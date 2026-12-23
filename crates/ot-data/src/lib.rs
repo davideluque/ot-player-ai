@@ -3,9 +3,12 @@
 
 pub mod chat_filter;
 pub mod items;
+pub mod map;
+pub mod spawns;
 pub mod tree;
 
 pub use items::{ItemGroup, ItemKind, ItemType, ItemTypes};
+pub use map::Map;
 
 #[derive(Debug, thiserror::Error)]
 pub enum DataError {
