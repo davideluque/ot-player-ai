@@ -156,6 +156,10 @@ impl World {
     }
 
     /// The creature standing on `pos`, if the bot sees one.
+    pub fn item_types(&self) -> &ItemTypes {
+        &self.items
+    }
+
     pub fn creature_at(&self, pos: Position) -> Option<&Creature> {
         self.tiles.get(&pos)?.iter().find_map(|e| match e {
             Entry::Creature(id) => self.creatures.get(id),
@@ -590,6 +594,7 @@ pub(crate) mod tests {
     const XML_TELEPORT: u16 = 516;
     const FIRE: u16 = 2120;
     const COIN: u16 = 3031;
+    const POTION: u16 = 266;
 
     pub(crate) fn item_types() -> Rc<ItemTypes> {
         let ground = |id| ItemType { id, group: ItemGroup::Ground, speed: 150, ..ItemType::default() };
@@ -600,6 +605,7 @@ pub(crate) mod tests {
             ground(XML_TELEPORT),
             ItemType { id: FIRE, ..ItemType::default() },
             ItemType { id: COIN, ..ItemType::default() },
+            ItemType { id: POTION, ..ItemType::default() },
         ]);
         // What only the server's items.xml knows about them.
         types
@@ -609,6 +615,7 @@ pub(crate) mod tests {
 <item id="419" name="floor"><attribute key="walkstack" value="0" /></item>
 <item id="516" name="carved stone tile"><attribute key="type" value="teleport" /></item>
 <item id="2120" name="fire field"><attribute key="type" value="magicfield" /></item>
+<item id="266" name="health potion" />
 </items>"#,
             )
             .unwrap();

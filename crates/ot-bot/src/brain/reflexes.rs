@@ -1,29 +1,87 @@
-//! Reflexes: what the body does before the mind has a say. They are few, fast, and
-//! any of them interrupts whatever plan is running. For now there is one: a bot
-//! that a monster attacks fights back.
+//! Reflexes: what the body does before the mind has a say. They are few and fast.
 //!
-//! The numbers come from the `[reflex.*]` sections of the behavior files.
+//! - **Heal**: hurt enough, the bot says a healing spell it knows, or drinks a
+//!   potion. It does so whatever else it is doing.
+//! - **Flee**: attacked and badly hurt, or attacked by something that could kill it
+//!   in two blows, the bot runs for the temple.
+//! - **Fight back**: a bot that a monster attacks turns on it.
+//!
+//! Fleeing and fighting take the body away from whatever plan is running; the plan
+//! starts over when the alarm has passed. The numbers come from the `[reflex.*]`
+//! sections of the behavior files.
 
 use super::pieces::Surroundings;
 use crate::mover::{MoveState, Mover};
+use crate::rng::Rng;
 use crate::world::{Event, World};
+use ot_protocol::game::client::Speech;
+use ot_protocol::game::server::message_class;
 use ot_protocol::game::ClientMsg;
-use ot_protocol::CreatureKind;
+use ot_protocol::{CreatureKind, Position};
 use std::collections::HashMap;
 
 /// Asking the server again for a target it did not take is not done faster than this.
 const ASK_AGAIN_SECONDS: f64 = 1.0;
+/// An attacker counts for this long after its last blow when no reflex says otherwise.
+const CALM_AFTER_SECONDS: f64 = 8.0;
+/// A remedy the server refused is not tried again for this long.
+const REFUSED_SECONDS: f64 = 600.0;
+/// The server's answer to a spell or a potion comes within this time.
+const ANSWER_SECONDS: f64 = 1.0;
+/// A bot on the run turns round again when it is this much above the health at
+/// which it ran, as a share of full health.
+const TURN_ROUND_MARGIN: f64 = 0.25;
+/// After a death, a bot runs this much sooner.
+const CAREFUL_FACTOR: f64 = 1.5;
+/// Using something the character carries, as with a hotkey: the server looks for it.
+const CARRIED: Position = Position { x: 0xFFFF, y: 0, z: 0 };
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct ReflexDefs {
     /// `None`: the bot lets itself be bitten.
     pub fight_back: Option<FightBack>,
+    pub heal: Option<Heal>,
+    pub flee: Option<Flee>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct FightBack {
     /// An attacker that has not struck for this long is no longer one.
     pub calm_after_seconds: f64,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Heal {
+    /// Heal when health is below this share of full health.
+    pub below: f64,
+    /// Names of potions to drink when no spell can be cast, best first.
+    pub potions: Vec<String>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Flee {
+    /// Run when attacked with health below this share of full health. A brave bot
+    /// runs later, a timid one sooner.
+    pub below: f64,
+    /// After a death the bot runs sooner for this long.
+    pub careful_minutes: f64,
+}
+
+/// Whom the reflexes act for.
+#[derive(Clone, Copy, Debug)]
+pub struct Me<'a> {
+    pub vocation: &'a str,
+    /// 0 to 1.
+    pub brave: f64,
+    /// It died not long ago.
+    pub careful: bool,
+}
+
+/// What a reflex wants the body for.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Urge {
+    Flee { to: Position },
+    Fight { id: u32 },
 }
 
 #[derive(Default)]
@@ -33,6 +91,16 @@ pub struct Reflexes {
     /// The creature the server was last asked to attack, and when.
     target: Option<u32>,
     asked_at: f64,
+    fleeing: bool,
+    /// When the bot notices that it is hurt: not at once.
+    notices_at: Option<f64>,
+    next_remedy: f64,
+    /// The remedy last tried, and when.
+    tried: Option<(String, f64)>,
+    /// Remedies the server refused, and until when they are left alone.
+    refused: HashMap<String, f64>,
+    /// How many potions are left, once the server has said.
+    pub potions_left: Option<u32>,
 }
 
 impl Reflexes {
@@ -52,58 +120,175 @@ impl Reflexes {
                 Event::Died => {
                     self.attackers.clear();
                     self.target = None;
+                    self.fleeing = false;
                 }
+                Event::Message { class, text } => self.on_message(*class, text, now),
                 _ => {}
             }
         }
     }
 
-    /// The monsters that are at the bot right now, nearest first.
-    fn threats(&self, defs: &ReflexDefs, world: &World, now: f64) -> Vec<u32> {
-        let (Some(fight), Some(here)) = (&defs.fight_back, world.pos) else { return Vec::new() };
-        let mut found: Vec<(u32, u8, u32)> = world
-            .visible_creatures()
-            .filter(|c| c.kind == CreatureKind::Monster && c.pos.z == here.z && c.health_percent > 0)
-            .filter(|c| self.attackers.get(&c.id).is_some_and(|at| now - at < fight.calm_after_seconds))
-            .map(|c| (c.pos.distance(here), c.health_percent, c.id))
-            .collect();
-        found.sort();
-        found.into_iter().map(|(_, _, id)| id).collect()
+    /// What the server says about a spell or a potion just tried.
+    fn on_message(&mut self, class: u8, text: &str, now: f64) {
+        let tried = self.tried.as_ref().filter(|(_, at)| now - at <= ANSWER_SECONDS).map(|(what, _)| what.clone());
+        let Some(what) = tried else { return };
+        let said = text.to_lowercase();
+        if class == message_class::INFO_DESCR && said.starts_with("using ") {
+            // "Using one of 10 health potions...", "Using the last health potion..."
+            let before = said.split_whitespace().find_map(|word| word.parse::<u32>().ok()).unwrap_or(1);
+            self.potions_left = Some(before - 1);
+            if before <= 1 {
+                self.refused.insert(what, now + REFUSED_SECONDS);
+            }
+        } else if class == message_class::STATUS_SMALL {
+            // Too soon and too little mana pass by themselves; anything else
+            // (the wrong vocation, no such potion, not learnt) will not.
+            if said.contains("exhausted") {
+                self.next_remedy = self.next_remedy.max(now + 1.0);
+            } else if !said.contains("mana") {
+                self.refused.insert(what, now + REFUSED_SECONDS);
+            }
+            self.tried = None;
+        }
     }
 
-    /// Whether a reflex wants the body now.
-    pub fn alarmed(&self, defs: &ReflexDefs, world: &World, now: f64) -> bool {
-        !self.threats(defs, world, now).is_empty()
-    }
-
-    /// Acts on the alarm. Returns what the bot is doing, for the debug view.
-    pub fn act(
+    /// Heals when hurt. Returns what it did, for the debug view.
+    pub fn heal(
         &mut self,
         defs: &ReflexDefs,
+        around: &Surroundings,
+        me: Me,
+        rng: &mut Rng,
+        now: f64,
+        out: &mut Vec<ClientMsg>,
+    ) -> Option<String> {
+        let heal = defs.heal.as_ref()?;
+        let (world, stats) = (around.world, &around.world.stats);
+        if world.dead || stats.max_health == 0 || health_share(world) >= heal.below {
+            self.notices_at = None;
+            return None;
+        }
+        // Nobody reacts within a tenth of a second.
+        let notices_at = *self.notices_at.get_or_insert_with(|| now + rng.range(0.3, 0.9));
+        if now < notices_at || now < self.next_remedy {
+            return None;
+        }
+        self.refused.retain(|_, until| *until > now);
+        // The best spell it can cast: the one that asks most of its caster.
+        let spell = around
+            .knowledge
+            .healing
+            .iter()
+            .filter(|s| s.castable_by(me.vocation, u32::from(stats.level)) && s.mana <= stats.mana)
+            .filter(|s| !self.refused.contains_key(&s.words))
+            .max_by_key(|s| (s.level, s.mana));
+        if let Some(spell) = spell {
+            out.push(ClientMsg::Say(Speech::Say(spell.words.clone())));
+            self.tried = Some((spell.words.clone(), now));
+            let pause = f64::from(spell.cooldown_ms.max(spell.group_cooldown_ms)) / 1000.0;
+            self.next_remedy = now + pause + rng.range(0.15, 0.7);
+            return Some(format!("healing: {}", spell.words));
+        }
+        for name in heal.potions.iter().filter(|name| !self.refused.contains_key(*name)) {
+            let Some(item_id) = world.item_types().id_of(name) else { continue };
+            let creature_id = world.player_id;
+            out.push(ClientMsg::UseOnCreature { from: CARRIED, item_id, stack_pos: 0, creature_id });
+            self.tried = Some((name.clone(), now));
+            self.next_remedy = now + 1.0 + rng.range(0.15, 0.7);
+            return Some(format!("healing: {name}"));
+        }
+        None
+    }
+
+    /// Everyone who struck at the bot lately and is still in sight: (id, monster?).
+    fn attackers_now(&self, defs: &ReflexDefs, world: &World, now: f64) -> Vec<(u32, bool)> {
+        let Some(here) = world.pos else { return Vec::new() };
+        let calm = defs.fight_back.as_ref().map_or(CALM_AFTER_SECONDS, |f| f.calm_after_seconds);
+        let mut found: Vec<(u32, u8, u32, bool)> = world
+            .visible_creatures()
+            .filter(|c| c.kind != CreatureKind::Npc && c.pos.z == here.z && c.health_percent > 0)
+            .filter(|c| self.attackers.get(&c.id).is_some_and(|at| now - at < calm))
+            .map(|c| (c.pos.distance(here), c.health_percent, c.id, c.kind == CreatureKind::Monster))
+            .collect();
+        found.sort();
+        found.into_iter().map(|(_, _, id, monster)| (id, monster)).collect()
+    }
+
+    /// Whether to run, and where to.
+    fn wants_to_flee(&mut self, defs: &ReflexDefs, around: &Surroundings, me: Me, attackers: &[(u32, bool)]) -> bool {
+        let (Some(flee), Some(here)) = (&defs.flee, around.world.pos) else { return false };
+        if attackers.is_empty() || around.knowledge.is_safe(here) {
+            return false;
+        }
+        let careful = if me.careful { CAREFUL_FACTOR } else { 1.0 };
+        let mut limit = (flee.below * (1.5 - me.brave.clamp(0.0, 1.0)) * careful).min(0.9);
+        if self.fleeing {
+            limit = (limit + TURN_ROUND_MARGIN).min(0.95);
+        }
+        // What the attackers could do with one blow each, as far as that is known.
+        let blows: u32 = attackers
+            .iter()
+            .filter_map(|(id, _)| around.world.creatures.get(id))
+            .filter_map(|c| around.knowledge.beast(&c.name))
+            .map(|beast| beast.worst_hit)
+            .sum();
+        let deadly = blows.saturating_mul(2) >= around.world.stats.health && blows > 0;
+        health_share(around.world) < limit || deadly
+    }
+
+    /// Whether a reflex wants the body now, and what for.
+    pub fn urge(&mut self, defs: &ReflexDefs, around: &Surroundings, me: Me, now: f64) -> Option<Urge> {
+        let attackers = self.attackers_now(defs, around.world, now);
+        let home = around.world.pos.and_then(|here| around.knowledge.home(here));
+        self.fleeing = self.wants_to_flee(defs, around, me, &attackers) && home.is_some();
+        if let (true, Some(to)) = (self.fleeing, home) {
+            return Some(Urge::Flee { to });
+        }
+        defs.fight_back.as_ref()?;
+        // Monsters only: what to do about a player who attacks is not a reflex.
+        // Finish what was started before turning to the next one.
+        let mut monsters = attackers.iter().filter(|(_, monster)| *monster).map(|(id, _)| *id);
+        let first = monsters.next()?;
+        let id = self.target.filter(|t| *t == first || monsters.any(|id| id == *t)).unwrap_or(first);
+        Some(Urge::Fight { id })
+    }
+
+    /// Carries the urge out. Returns what the bot is doing, for the debug view.
+    pub fn act(
+        &mut self,
+        urge: &Urge,
         around: &Surroundings,
         mover: &mut Mover,
         now: f64,
         out: &mut Vec<ClientMsg>,
     ) -> Option<String> {
-        let threats = self.threats(defs, around.world, now);
-        // Finish what was started before turning to the next one.
-        let id = self.target.filter(|t| threats.contains(t)).or_else(|| threats.first().copied())?;
-        let foe = around.world.creatures.get(&id)?;
         let here = around.world.pos?;
-        if self.target != Some(id) && now - self.asked_at >= ASK_AGAIN_SECONDS {
-            out.push(ClientMsg::Attack(id));
-            self.target = Some(id);
-            self.asked_at = now;
-        }
-        if foe.pos.distance(here) > 1 {
-            // Close in. The monster moves, so the walk is aimed anew when it has.
-            if mover.goal() != Some(foe.pos) || *mover.state() != MoveState::Moving {
-                mover.go(foe.pos, 1, now);
+        match urge {
+            Urge::Flee { to } => {
+                if mover.goal() != Some(*to) || *mover.state() != MoveState::Moving {
+                    mover.go(*to, 2, now);
+                }
+                let percent = (health_share(around.world) * 100.0).round();
+                Some(format!("fleeing to the temple: health {percent}%"))
             }
-        } else if *mover.state() == MoveState::Moving {
-            mover.stop();
+            Urge::Fight { id } => {
+                let foe = around.world.creatures.get(id)?;
+                if self.target != Some(*id) && now - self.asked_at >= ASK_AGAIN_SECONDS {
+                    out.push(ClientMsg::Attack(*id));
+                    self.target = Some(*id);
+                    self.asked_at = now;
+                }
+                if foe.pos.distance(here) > 1 {
+                    // Close in. The monster moves, so the walk is aimed anew when it has.
+                    if mover.goal() != Some(foe.pos) || *mover.state() != MoveState::Moving {
+                        mover.go(foe.pos, 1, now);
+                    }
+                } else if *mover.state() == MoveState::Moving {
+                    mover.stop();
+                }
+                Some(format!("fighting back: {}", foe.name))
+            }
         }
-        Some(format!("fighting back: {}", foe.name))
     }
 
     /// The alarm is over: let go of the fight.
@@ -115,17 +300,25 @@ impl Reflexes {
     }
 }
 
+/// Health as a share of full health; 1 when the server has not said yet.
+fn health_share(world: &World) -> f64 {
+    match world.stats.max_health {
+        0 => 1.0,
+        max => f64::from(world.stats.health) / f64::from(max),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::knowledge::{Claims, Knowledge};
+    use crate::knowledge::{Beast, Claims, Knowledge};
     use crate::world::tests::{creature, world, ME};
-    use ot_protocol::game::server::ServerMsg;
-    use ot_protocol::Position;
+    use ot_protocol::game::server::{PlayerStats, ServerMsg};
     use std::cell::RefCell;
 
     const RAT: u32 = 0x4000_0001;
     const BEAR: u32 = 0x4000_0002;
+    const KNIGHT: Me = Me { vocation: "knight", brave: 0.5, careful: false };
 
     struct Setup {
         world: World,
@@ -134,6 +327,7 @@ mod tests {
         defs: ReflexDefs,
         knowledge: Knowledge,
         claims: RefCell<Claims>,
+        rng: Rng,
     }
 
     impl Setup {
@@ -142,10 +336,21 @@ mod tests {
                 world: world(),
                 reflexes: Reflexes::default(),
                 mover: Mover::default(),
-                defs: ReflexDefs { fight_back: Some(FightBack { calm_after_seconds: 8.0 }) },
+                defs: ReflexDefs {
+                    fight_back: Some(FightBack { calm_after_seconds: 8.0 }),
+                    heal: Some(Heal { below: 0.6, potions: vec!["health potion".into()] }),
+                    flee: Some(Flee { below: 0.3, careful_minutes: 30.0 }),
+                },
                 knowledge: Knowledge::default(),
                 claims: RefCell::new(Claims::default()),
+                rng: Rng::seeded(3),
             }
+        }
+
+        /// A town with a temple at the east end; the bot stands at the west end.
+        fn with_a_temple() -> Setup {
+            let rows = ["................:::::", "................::T::", "................:::::"];
+            Setup { knowledge: crate::knowledge::tests::knowledge(&rows), ..Setup::new() }
         }
 
         fn appears(&mut self, id: u32, name: &str, x: u16, y: u16) {
@@ -160,13 +365,54 @@ mod tests {
             self.reflexes.on_events(&events, now);
         }
 
+        fn health(&mut self, health: u32, mana: u32, now: f64) {
+            let stats =
+                PlayerStats { health, max_health: 200, mana, max_mana: 100, level: 8, ..PlayerStats::default() };
+            self.server_says(ServerMsg::Stats(stats), now);
+        }
+
+        fn text(&mut self, class: u8, text: &str, now: f64) {
+            self.server_says(ServerMsg::TextMessage { class, text: text.into() }, now);
+        }
+
+        fn urge(&mut self, me: Me, now: f64) -> Option<Urge> {
+            let around =
+                Surroundings { world: &self.world, knowledge: &self.knowledge, claims: &self.claims, owner: ME };
+            self.reflexes.urge(&self.defs, &around, me, now)
+        }
+
         fn act(&mut self, now: f64) -> (Option<String>, Vec<ClientMsg>) {
+            let urge = self.urge(KNIGHT, now);
             let around =
                 Surroundings { world: &self.world, knowledge: &self.knowledge, claims: &self.claims, owner: ME };
             let mut out = Vec::new();
-            let doing = self.reflexes.act(&self.defs, &around, &mut self.mover, now, &mut out);
+            let doing = urge.and_then(|urge| self.reflexes.act(&urge, &around, &mut self.mover, now, &mut out));
             (doing, out)
         }
+
+        /// Ticks the heal reflex every tenth of a second from `from` to `to`.
+        fn heal(&mut self, me: Me, from: f64, to: f64) -> Vec<(f64, ClientMsg)> {
+            let mut sent = Vec::new();
+            let mut now = from;
+            while now <= to {
+                let around =
+                    Surroundings { world: &self.world, knowledge: &self.knowledge, claims: &self.claims, owner: ME };
+                let mut out = Vec::new();
+                self.reflexes.heal(&self.defs, &around, me, &mut self.rng, now, &mut out);
+                sent.extend(out.into_iter().map(|msg| (now, msg)));
+                now += 0.1;
+            }
+            sent
+        }
+    }
+
+    fn spell(words: &str, level: u32, mana: u32, vocation: &str) -> ot_data::Spell {
+        let source = format!(
+            "combat:setParameter(COMBAT_PARAM_TYPE, COMBAT_HEALING)\nlocal spell = Spell(\"instant\")\nspell:words(\"{words}\")\nspell:group(\"healing\")\nspell:level({level})\n\
+             spell:mana({mana})\nspell:isSelfTarget(true)\nspell:isAggressive(false)\nspell:vocation(\"{vocation}\")\n\
+             spell:register()\n"
+        );
+        ot_data::Spell::parse_all(&source).remove(0)
     }
 
     #[test]
@@ -174,9 +420,9 @@ mod tests {
         let mut s = Setup::new();
         s.appears(RAT, "Rat", 101, 100);
         s.appears(BEAR, "Bear", 103, 100);
-        assert!(!s.reflexes.alarmed(&s.defs, &s.world, 1.0), "a monster that only stands there is left alone");
+        assert_eq!(s.urge(KNIGHT, 1.0), None, "a monster that only stands there is left alone");
         s.server_says(ServerMsg::CreatureSquare { id: BEAR, color: 0 }, 1.0);
-        assert!(s.reflexes.alarmed(&s.defs, &s.world, 1.0));
+        assert_eq!(s.urge(KNIGHT, 1.0), Some(Urge::Fight { id: BEAR }));
         let (doing, out) = s.act(1.1);
         assert_eq!(doing.as_deref(), Some("fighting back: Bear"));
         assert_eq!(out, [ClientMsg::Attack(BEAR)]);
@@ -199,13 +445,13 @@ mod tests {
         let mut s = Setup::new();
         s.appears(RAT, "Rat", 101, 100);
         s.server_says(ServerMsg::CreatureSquare { id: RAT, color: 0 }, 1.0);
-        assert!(s.reflexes.alarmed(&s.defs, &s.world, 5.0));
-        assert!(!s.reflexes.alarmed(&s.defs, &s.world, 9.5), "it has not struck for a while");
+        assert!(s.urge(KNIGHT, 5.0).is_some());
+        assert_eq!(s.urge(KNIGHT, 9.5), None, "it has not struck for a while");
         s.server_says(ServerMsg::CreatureSquare { id: RAT, color: 0 }, 10.0);
         let (_, out) = s.act(10.1);
         assert_eq!(out, [ClientMsg::Attack(RAT)]);
         s.server_says(ServerMsg::TileRemove { pos: Position::new(101, 100, 7), stack_pos: 1 }, 11.0);
-        assert!(!s.reflexes.alarmed(&s.defs, &s.world, 11.1));
+        assert_eq!(s.urge(KNIGHT, 11.1), None);
         // Standing down tells the server so, once.
         let mut out = Vec::new();
         s.reflexes.target = Some(RAT);
@@ -216,7 +462,7 @@ mod tests {
         s.defs.fight_back = None;
         s.appears(BEAR, "Bear", 101, 101);
         s.server_says(ServerMsg::CreatureSquare { id: BEAR, color: 0 }, 12.0);
-        assert!(!s.reflexes.alarmed(&s.defs, &s.world, 12.1));
+        assert_eq!(s.urge(KNIGHT, 12.1), None);
     }
 
     #[test]
@@ -224,6 +470,118 @@ mod tests {
         let mut s = Setup::new();
         s.appears(0x1000_0077, "Ana", 101, 100);
         s.server_says(ServerMsg::CreatureSquare { id: 0x1000_0077, color: 0 }, 1.0);
-        assert!(!s.reflexes.alarmed(&s.defs, &s.world, 1.1));
+        assert_eq!(s.urge(KNIGHT, 1.1), None);
+    }
+
+    #[test]
+    fn heals_with_the_best_spell_it_can_cast_after_a_moment() {
+        let mut s = Setup::new();
+        s.knowledge.healing = vec![
+            spell("exura infir ico", 1, 10, "knight"),
+            spell("exura ico", 8, 40, "knight"),
+            spell("exura gran ico", 80, 200, "knight"),
+            spell("exura", 8, 20, "druid"),
+        ];
+        s.health(150, 100, 0.0);
+        assert!(s.heal(KNIGHT, 0.0, 3.0).is_empty(), "three quarters is healthy enough");
+        s.health(100, 100, 10.0);
+        let sent = s.heal(KNIGHT, 10.0, 11.0);
+        assert_eq!(sent.len(), 1, "one cast, then the spell's pause: {sent:?}");
+        assert_eq!(sent[0].1, ClientMsg::Say(Speech::Say("exura ico".into())));
+        assert!(sent[0].0 >= 10.3, "nobody reacts at once: {}", sent[0].0);
+        // The server took the mana; still hurt, and there is only enough for the small one.
+        s.health(113, 30, 11.0);
+        let sent = s.heal(KNIGHT, 11.0, 14.0);
+        assert_eq!(sent[0].1, ClientMsg::Say(Speech::Say("exura infir ico".into())), "{sent:?}");
+        assert!(sent[0].0 >= 11.4, "after the pause: {}", sent[0].0);
+        // Healthy again: nothing more.
+        s.health(190, 20, 14.0);
+        assert!(s.heal(KNIGHT, 14.0, 17.0).is_empty());
+    }
+
+    #[test]
+    fn drinks_a_potion_when_no_spell_will_do_and_learns_from_refusals() {
+        let mut s = Setup::new();
+        s.knowledge.healing = vec![spell("exura ico", 8, 40, "knight")];
+        // No mana: the potion.
+        s.health(90, 5, 0.0);
+        let sent = s.heal(KNIGHT, 0.0, 1.0);
+        let potion = s.world.item_types().id_of("health potion").expect("the test items have one");
+        let drink = ClientMsg::UseOnCreature { from: CARRIED, item_id: potion, stack_pos: 0, creature_id: ME };
+        assert_eq!(sent.into_iter().map(|(_, m)| m).collect::<Vec<_>>(), [drink]);
+        s.text(message_class::INFO_DESCR, "Using one of 2 health potions...", 1.0);
+        assert_eq!(s.reflexes.potions_left, Some(1));
+        let sent = s.heal(KNIGHT, 1.0, 3.0);
+        assert_eq!(sent.len(), 1, "{sent:?}");
+        s.text(message_class::INFO_DESCR, "Using the last health potion...", sent[0].0 + 0.1);
+        assert_eq!(s.reflexes.potions_left, Some(0));
+        assert!(s.heal(KNIGHT, 3.0, 9.0).is_empty(), "none left, and it knows");
+
+        // A spell the server refuses for good is not said again and again.
+        let mut s = Setup::new();
+        s.defs.heal = Some(Heal { below: 0.6, potions: Vec::new() });
+        s.knowledge.healing = vec![spell("exura ico", 8, 40, "knight")];
+        s.health(90, 100, 0.0);
+        let sent = s.heal(KNIGHT, 0.0, 1.0);
+        assert_eq!(sent.len(), 1);
+        s.text(message_class::STATUS_SMALL, "You have the wrong vocation to cast this spell.", sent[0].0 + 0.1);
+        assert!(s.heal(KNIGHT, 1.0, 20.0).is_empty());
+        // "Exhausted" only means: a little later.
+        let mut s = Setup::new();
+        s.knowledge.healing = vec![spell("exura ico", 8, 40, "knight")];
+        s.health(90, 100, 0.0);
+        let first = s.heal(KNIGHT, 0.0, 1.0)[0].0;
+        s.text(message_class::STATUS_SMALL, "You are exhausted.", first + 0.1);
+        assert_eq!(s.heal(KNIGHT, 1.0, 5.0).len(), 2, "it goes on healing");
+    }
+
+    #[test]
+    fn runs_for_the_temple_when_badly_hurt_and_turns_round_when_better() {
+        let mut s = Setup::with_a_temple();
+        let temple = s.knowledge.home(s.world.pos.unwrap()).expect("a temple");
+        s.appears(RAT, "Rat", 101, 100);
+        s.health(200, 0, 0.0);
+        s.server_says(ServerMsg::CreatureSquare { id: RAT, color: 0 }, 1.0);
+        assert_eq!(s.urge(KNIGHT, 1.0), Some(Urge::Fight { id: RAT }));
+        // Below three tenths: run.
+        s.health(50, 0, 2.0);
+        assert_eq!(s.urge(KNIGHT, 2.0), Some(Urge::Flee { to: temple }));
+        let (doing, _) = s.act(2.1);
+        assert_eq!(doing.as_deref(), Some("fleeing to the temple: health 25%"));
+        assert_eq!(s.mover.goal(), Some(temple));
+        // A little better is not enough to turn round; a lot better is.
+        s.health(80, 0, 3.0);
+        assert_eq!(s.urge(KNIGHT, 3.0), Some(Urge::Flee { to: temple }), "40% while running");
+        s.health(120, 0, 4.0);
+        assert_eq!(s.urge(KNIGHT, 4.0), Some(Urge::Fight { id: RAT }));
+        // The brave run later, the timid and the lately dead sooner.
+        s.health(50, 0, 5.0);
+        assert_eq!(s.urge(Me { brave: 1.0, ..KNIGHT }, 5.0), Some(Urge::Fight { id: RAT }));
+        s.health(80, 0, 6.0);
+        assert_eq!(s.urge(Me { brave: 0.0, ..KNIGHT }, 6.0), Some(Urge::Flee { to: temple }));
+        s.health(120, 0, 6.5);
+        assert_eq!(s.urge(KNIGHT, 6.5), Some(Urge::Fight { id: RAT }));
+        s.health(80, 0, 7.0);
+        assert_eq!(s.urge(Me { careful: true, ..KNIGHT }, 7.0), Some(Urge::Flee { to: temple }));
+        // Nobody attacking: nothing to run from.
+        s.health(20, 0, 30.0);
+        assert_eq!(s.urge(KNIGHT, 30.0), None);
+    }
+
+    #[test]
+    fn runs_at_once_from_what_could_kill_it_in_two_blows_and_from_players_too() {
+        let mut s = Setup::with_a_temple();
+        let temple = s.knowledge.home(s.world.pos.unwrap()).expect("a temple");
+        s.knowledge.add_beast("Bear", Beast { health: 800, worst_hit: 110, damage_per_second: 40.0, experience: 500 });
+        s.health(200, 0, 0.0);
+        s.appears(BEAR, "Bear", 101, 100);
+        s.server_says(ServerMsg::CreatureSquare { id: BEAR, color: 0 }, 1.0);
+        assert_eq!(s.urge(KNIGHT, 1.0), Some(Urge::Flee { to: temple }), "in full health");
+        // A player who attacks is not fought by reflex, but run from when it hurts.
+        let mut s = Setup::with_a_temple();
+        s.appears(0x1000_0077, "Ana", 101, 100);
+        s.health(40, 0, 0.0);
+        s.server_says(ServerMsg::CreatureSquare { id: 0x1000_0077, color: 0 }, 1.0);
+        assert_eq!(s.urge(KNIGHT, 1.0), Some(Urge::Flee { to: temple }));
     }
 }

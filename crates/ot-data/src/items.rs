@@ -212,6 +212,12 @@ impl ItemTypes {
         Ok(described)
     }
 
+    /// The item with this name in `items.xml`, whatever the case; the lowest id
+    /// when several share it.
+    pub fn id_of(&self, name: &str) -> Option<u16> {
+        self.names.iter().filter(|(_, n)| n.eq_ignore_ascii_case(name)).map(|(id, _)| *id).min()
+    }
+
     /// The item's name from `items.xml`, or "" when it has none.
     pub fn name(&self, id: u16) -> &str {
         self.names.get(&id).map_or("", String::as_str)

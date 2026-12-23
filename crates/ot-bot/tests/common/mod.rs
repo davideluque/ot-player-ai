@@ -42,7 +42,7 @@ impl Install {
             .iter()
             .map(|a| {
                 format!(
-                    "[[bot]]\nname = \"{}\"\naccount = \"{}\"\npassword = \"{}\"\n",
+                    "[[bot]]\nname = \"{}\"\naccount = \"{}\"\npassword = \"{}\"\nvocation = \"knight\"\n",
                     a.character, a.account, a.password
                 )
             })

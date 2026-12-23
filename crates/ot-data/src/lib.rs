@@ -7,11 +7,13 @@ pub mod lua_table;
 pub mod map;
 pub mod monsters;
 pub mod spawns;
+pub mod spells;
 pub mod tree;
 
 pub use items::{ItemGroup, ItemKind, ItemType, ItemTypes};
 pub use map::Map;
 pub use monsters::{Monster, Monsters};
+pub use spells::{Spell, Spells};
 
 #[derive(Debug, thiserror::Error)]
 pub enum DataError {

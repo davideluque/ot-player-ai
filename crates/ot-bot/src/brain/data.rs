@@ -6,7 +6,7 @@ use super::goals::Band;
 use super::needs::{Need, NeedRates};
 use super::pieces::{Curve, Input, Place};
 use super::reactions::{ReactionDef, Trigger};
-use super::reflexes::{FightBack, ReflexDefs};
+use super::reflexes::{FightBack, Flee, Heal, ReflexDefs};
 use crate::knowledge::PlaceKind;
 use anyhow::{anyhow, bail, Context, Result};
 use ot_protocol::Direction;
@@ -462,11 +462,36 @@ impl Behavior {
                                 "fight_back" if reflexes.fight_back.is_some() => {
                                     bail!("{at}: there is already a reflex with this name")
                                 }
+                                "heal" if reflexes.heal.is_some() => {
+                                    bail!("{at}: there is already a reflex with this name")
+                                }
+                                "flee" if reflexes.flee.is_some() => {
+                                    bail!("{at}: there is already a reflex with this name")
+                                }
                                 "fight_back" => {
                                     let calm = f.number_in("calm_after_seconds", 2.0, 120.0)?.unwrap_or(8.0);
                                     reflexes.fight_back = Some(FightBack { calm_after_seconds: calm });
                                 }
-                                _ => bail!("{at}: unknown reflex (known: fight_back)"),
+                                "heal" => {
+                                    let missing = || anyhow!("{at}: needs `below`, a share of full health");
+                                    let below = f.number_in("below", 0.05, 0.95)?.ok_or_else(missing)?;
+                                    let mut potions = Vec::new();
+                                    if f.has("potions") {
+                                        for potion in f.list("potions")? {
+                                            let name = potion.as_str().map(str::trim).filter(|name| !name.is_empty());
+                                            let wrong = || anyhow!("{at}: `potions` must be a list of item names");
+                                            potions.push(name.ok_or_else(wrong)?.to_string());
+                                        }
+                                    }
+                                    reflexes.heal = Some(Heal { below, potions });
+                                }
+                                "flee" => {
+                                    let missing = || anyhow!("{at}: needs `below`, a share of full health");
+                                    let below = f.number_in("below", 0.05, 0.9)?.ok_or_else(missing)?;
+                                    let careful_minutes = f.number_in("careful_minutes", 0.0, 600.0)?.unwrap_or(30.0);
+                                    reflexes.flee = Some(Flee { below, careful_minutes });
+                                }
+                                _ => bail!("{at}: unknown reflex (known: fight_back, heal, flee)"),
                             }
                             f.finish()?;
                         }

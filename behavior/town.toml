@@ -48,6 +48,18 @@ score = [
 [reflex.fight_back]
 calm_after_seconds = 8 # an attacker that has not struck for this long is forgotten
 
+# Hurt enough, a bot says the best healing spell it knows and has the mana for
+# (it learns the spells from the server's own spell files), or drinks a potion.
+[reflex.heal]
+below = 0.6 # of full health
+potions = ["health potion", "small health potion"]
+
+# Attacked and badly hurt, or attacked by something that could kill it in two
+# blows, a bot runs for the temple. Brave bots run later, timid ones sooner.
+[reflex.flee]
+below = 0.35         # of full health, for a bot of middling courage
+careful_minutes = 30 # after a death it runs sooner for this long
+
 # --- Errands in town ---------------------------------------------------------
 # The walk there is part of the plan, so these run for a while once chosen.
 

@@ -44,6 +44,9 @@ pub struct MindStatus {
     pub reason: String,
     /// The plan steps being run right now.
     pub activity: String,
+    /// What a reflex did a moment ago beside that, such as healing.
+    #[serde(default)]
+    pub reflex: String,
     pub scores: Vec<ScoreLine>,
     pub needs: Vec<(String, f64)>,
 }
@@ -57,6 +60,10 @@ pub struct Shared {
     pub bots: Rc<HashSet<String>>,
     /// This bot's number among them.
     pub owner: u32,
+    /// As the bots file says: "knight", "druid", ...
+    pub vocation: String,
+    /// How long before this session began the bot last died, if it has.
+    pub seconds_since_death: Option<f64>,
 }
 
 pub struct Brain {
@@ -78,6 +85,7 @@ pub struct Brain {
     alarmed: bool,
     /// The server has been told how this bot fights.
     fight_modes_sent: bool,
+    reflex_shown_until: f64,
     pub mover: Mover,
     pub voice: Voice,
     pub status: MindStatus,
@@ -111,6 +119,7 @@ impl Brain {
             reflexes: reflexes::Reflexes::default(),
             alarmed: false,
             fight_modes_sent: false,
+            reflex_shown_until: 0.0,
             voice: Voice::new(blocked_words),
             status: MindStatus::default(),
         }
@@ -192,24 +201,35 @@ impl Brain {
         }
         // A reflex takes the body away from whatever plan is running. The plan
         // starts over when the alarm has passed.
-        let alarmed = self.reflexes.alarmed(&self.behavior.reflexes, world, now);
-        if alarmed != self.alarmed {
-            self.alarmed = alarmed;
+        let around = pieces::Surroundings {
+            world,
+            knowledge: &self.shared.knowledge,
+            claims: &self.shared.claims,
+            owner: self.shared.owner,
+        };
+        let me = reflexes::Me { vocation: &self.shared.vocation, brave: self.personality.brave, careful: false };
+        let defs = &self.behavior.reflexes;
+        let careful_for = defs.flee.as_ref().map_or(0.0, |flee| flee.careful_minutes * 60.0);
+        let me = reflexes::Me { careful: self.shared.seconds_since_death.is_some_and(|s| s + now < careful_for), ..me };
+        // Healing needs no hands: it goes on beside whatever else is done.
+        if let Some(remedy) = self.reflexes.heal(defs, &around, me, &mut self.rng, now, out) {
+            self.status.reflex = remedy;
+            self.reflex_shown_until = now + 3.0;
+        } else if now >= self.reflex_shown_until {
+            self.status.reflex.clear();
+        }
+        let urge = self.reflexes.urge(defs, &around, me, now);
+        if urge.is_some() != self.alarmed {
+            self.alarmed = urge.is_some();
             if let Some(cur) = self.chooser.current {
                 self.plans[cur].reset(&mut self.mover, &mut self.voice);
             }
-            if !alarmed {
+            if !self.alarmed {
                 self.reflexes.stand_down(&mut self.mover, out);
             }
         }
-        if alarmed {
-            let around = pieces::Surroundings {
-                world,
-                knowledge: &self.shared.knowledge,
-                claims: &self.shared.claims,
-                owner: self.shared.owner,
-            };
-            let doing = self.reflexes.act(&self.behavior.reflexes, &around, &mut self.mover, now, out);
+        if let Some(urge) = urge {
+            let doing = self.reflexes.act(&urge, &around, &mut self.mover, now, out);
             self.status.activity = doing.unwrap_or_default();
             self.mover.tick(world, now, &mut self.rng, out);
             self.voice.tick(now, out);

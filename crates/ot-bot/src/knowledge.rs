@@ -12,9 +12,9 @@ use crate::rng::Rng;
 use anyhow::{anyhow, bail, Context, Result};
 use ot_data::items::flag;
 use ot_data::spawns::{self, Spawn};
-use ot_data::{ItemGroup, ItemKind, ItemTypes, Map, Monsters};
+use ot_data::{ItemGroup, ItemKind, ItemTypes, Map, Monsters, Spell, Spells};
 use ot_protocol::{Direction, Position};
-use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::path::Path;
 use std::time::{Duration, Instant};
 
@@ -145,6 +145,22 @@ pub struct Knowledge {
     pub places: Vec<Place>,
     pub grounds: Vec<Ground>,
     region_sizes: Vec<u32>,
+    /// The spells a player can heal itself with.
+    pub healing: Vec<Spell>,
+    /// What players say to cast a spell, in lower case: not talk.
+    spell_words: HashSet<String>,
+    /// Monsters by lower-case name.
+    beasts: HashMap<String, Beast>,
+}
+
+/// What a player knows about a kind of monster.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Beast {
+    pub health: u32,
+    /// The most one of its blows can take.
+    pub worst_hit: u32,
+    pub damage_per_second: f64,
+    pub experience: u32,
 }
 
 fn to_position(xyz: (u16, u16, u8)) -> Position {
@@ -202,7 +218,14 @@ impl Knowledge {
         } else {
             Monsters::default()
         };
-        Ok(Knowledge::build(&map, items, &spawns, &monsters, |name| spawns::npc_kind(&npc_dir, name)))
+        let mut know = Knowledge::build(&map, items, &spawns, &monsters, |name| spawns::npc_kind(&npc_dir, name));
+        // A server without spell scripts has no spells that the bots know of.
+        let spell_dir = data_dir.join("scripts").join("spells");
+        if spell_dir.is_dir() {
+            let spells = Spells::load(&spell_dir).map_err(|e| anyhow!("cannot read the spell files: {e}"))?;
+            know.learn_spells(&spells);
+        }
+        Ok(know)
     }
 
     pub fn build(
@@ -293,6 +316,25 @@ impl Knowledge {
     /// Whether this is a fair place to stop: walkable and in nobody's way.
     pub fn standable(&self, pos: Position) -> bool {
         self.flags(pos) & (bit::WALK | bit::NO_STAND) == bit::WALK
+    }
+
+    pub fn learn_spells(&mut self, spells: &Spells) {
+        let said = spells.iter().filter(|s| !s.rune && !s.words.is_empty() && !s.words.starts_with('#'));
+        self.spell_words = said.map(|s| s.words.to_lowercase()).collect();
+        self.healing = spells.iter().filter(|s| s.heals_the_caster() && !s.need_learn).cloned().collect();
+    }
+
+    /// Whether these are a spell's words rather than something said to people.
+    pub fn is_spell(&self, text: &str) -> bool {
+        self.spell_words.contains(&text.trim().to_lowercase())
+    }
+
+    pub fn add_beast(&mut self, name: &str, beast: Beast) {
+        self.beasts.insert(name.to_lowercase(), beast);
+    }
+
+    pub fn beast(&self, name: &str) -> Option<&Beast> {
+        self.beasts.get(&name.to_lowercase())
     }
 
     /// Whether monsters live close enough to notice someone standing here.
@@ -474,6 +516,15 @@ impl Knowledge {
     /// Groups the monsters of the spawn file into hunting grounds: those that start
     /// out close to one another, on ground connected on foot.
     fn find_grounds(&mut self, spawns: &[Spawn], monsters: &Monsters) {
+        for monster in monsters.iter() {
+            let beast = Beast {
+                health: monster.health,
+                worst_hit: monster.worst_hit(),
+                damage_per_second: monster.damage_per_second(),
+                experience: monster.experience,
+            };
+            self.add_beast(&monster.name, beast);
+        }
         // Where each monster starts, moved onto the nearest walkable tile.
         let mut members: Vec<(Position, &str)> = Vec::new();
         for spawn in spawns.iter().filter(|s| !s.is_npc) {
@@ -641,6 +692,18 @@ impl Knowledge {
             );
         }
         let unknown = self.grounds.iter().filter(|g| g.threat.is_none()).count();
+        let mut healing: Vec<&Spell> = self.healing.iter().collect();
+        healing.sort_by_key(|s| (s.level, s.mana));
+        out += &format!(
+            "{} kinds of monster, {} spells, {} of them to heal oneself:\n",
+            self.beasts.len(),
+            self.spell_words.len(),
+            healing.len()
+        );
+        for spell in healing {
+            let who = if spell.vocations.is_empty() { "anyone".to_string() } else { spell.vocations.join(", ") };
+            out += &format!("  {:22} level {:<4} {:>4} mana  {who}\n", spell.words, spell.level, spell.mana);
+        }
         out += &format!(
             "{} hunting grounds ({unknown} with monsters the server's files do not describe)\n",
             self.grounds.len()
