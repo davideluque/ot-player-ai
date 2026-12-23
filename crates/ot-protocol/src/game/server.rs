@@ -388,16 +388,15 @@ impl GameParser {
                 if center.z > MAX_FLOOR {
                     return Err(WireError::Invalid("map description on a floor that does not exist"));
                 }
-                self.center = Some(center);
                 let origin = (i32::from(center.x) - VIEW_X, i32::from(center.y) - VIEW_Y);
                 let tiles = read_map_area(r, items, origin, center.z, VIEW_WIDTH, VIEW_HEIGHT)?;
+                self.center = Some(center);
                 ServerMsg::MapDescription { center, tiles }
             }
             0x65..=0x68 => {
                 let mut c = self.need_center()?;
                 let (dx, dy) = [(0, -1), (1, 0), (0, 1), (-1, 0)][usize::from(opcode - 0x65)];
                 c = c.offset(dx, dy).ok_or(WireError::Invalid("map strip beyond the edge of the map"))?;
-                self.center = Some(c);
                 let (x, y) = (i32::from(c.x), i32::from(c.y));
                 let (origin, w, h) = match opcode {
                     0x65 => ((x - VIEW_X, y - VIEW_Y), VIEW_WIDTH, 1),
@@ -406,6 +405,7 @@ impl GameParser {
                     _ => ((x - VIEW_X, y - VIEW_Y), 1, VIEW_HEIGHT),
                 };
                 let tiles = read_map_area(r, items, origin, c.z, w, h)?;
+                self.center = Some(c);
                 ServerMsg::MapStrip { center: c, tiles }
             }
             0xBE | 0xBF => {
@@ -601,6 +601,29 @@ fn read_speak(r: &mut Reader) -> WireResult<Speak> {
     use super::client::speak::*;
     let statement_id = r.u32()?;
     let speaker = r.string()?;
+    // Anonymous red channel text has no level field: `"" , u8 13, u16 channel, text`
+    // (sendToChannel). Read the usual way, its class byte is the channel's high byte,
+    // which is no speak class, so the two layouts can be told apart.
+    if speaker.is_empty() && r.remaining() >= 3 {
+        let mut ahead = r.clone();
+        let (first, class_if_normal) = (ahead.u8()?, {
+            ahead.u8()?;
+            ahead.u8()?
+        });
+        if first == CHANNEL_RED && !(1..=MONSTER_YELL).contains(&class_if_normal) {
+            r.u8()?;
+            let channel = Some(r.u16()?);
+            return Ok(Speak {
+                statement_id,
+                speaker,
+                level: 0,
+                class: CHANNEL_RED_ANONYMOUS,
+                pos: None,
+                channel,
+                text: r.string()?,
+            });
+        }
+    }
     let level = r.u16()?;
     let class = r.u8()?;
     let (mut pos, mut channel) = (None, None);
@@ -1075,6 +1098,11 @@ impl ServerMsg {
                 w.u8(0xA3).u32(0);
             }
             ServerMsg::Speak(s) => {
+                if s.class == super::client::speak::CHANNEL_RED_ANONYMOUS {
+                    w.u8(0xAA).u32(s.statement_id).string("").u8(super::client::speak::CHANNEL_RED);
+                    w.u16(s.channel.unwrap_or(0)).string(&s.text);
+                    return;
+                }
                 w.u8(0xAA).u32(s.statement_id).string(&s.speaker).u16(s.level).u8(s.class);
                 if let Some(pos) = s.pos {
                     w.position(pos);

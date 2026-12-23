@@ -14,6 +14,7 @@ pub enum WireError {
 
 pub type WireResult<T> = Result<T, WireError>;
 
+#[derive(Clone)]
 pub struct Reader<'a> {
     data: &'a [u8],
     pos: usize,

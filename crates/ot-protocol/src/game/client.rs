@@ -43,8 +43,8 @@ pub enum Speech {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ClientMsg {
     Logout,
+    /// Also the answer to the server's ping: it expects the same byte back.
     Ping,
-    PingBack,
     /// Up to 255 steps; the server walks them at the character's speed.
     AutoWalk(Vec<Direction>),
     Walk(Direction),
@@ -120,8 +120,7 @@ pub enum ClientMsg {
         ignore_equipped: bool,
     },
     ShopClose,
-    /// Ask the server to resend one tile.
-    RefreshTile(Position),
+    /// Ask the server to resend one open container.
     RefreshContainer(u8),
 }
 
@@ -167,9 +166,6 @@ impl ClientMsg {
             }
             ClientMsg::Ping => {
                 w.u8(0x1E);
-            }
-            ClientMsg::PingBack => {
-                w.u8(0x1D);
             }
             ClientMsg::AutoWalk(path) => {
                 let steps = &path[..path.len().min(255)];
@@ -279,9 +275,6 @@ impl ClientMsg {
             ClientMsg::ShopClose => {
                 w.u8(0x7C);
             }
-            ClientMsg::RefreshTile(pos) => {
-                w.u8(0xC9).position(*pos);
-            }
             ClientMsg::RefreshContainer(id) => {
                 w.u8(0xCA).u8(*id);
             }
@@ -296,7 +289,6 @@ impl ClientMsg {
         let msg = match opcode {
             0x14 => ClientMsg::Logout,
             0x1E => ClientMsg::Ping,
-            0x1D => ClientMsg::PingBack,
             0x64 => {
                 let count = r.u8()?;
                 let mut path = Vec::with_capacity(count.into());
@@ -369,7 +361,6 @@ impl ClientMsg {
             0xA7 => ClientMsg::PartyLeave,
             0xA8 => ClientMsg::PartySharedExperience(r.u8()? != 0),
             0xBE => ClientMsg::CancelMove,
-            0xC9 => ClientMsg::RefreshTile(r.position()?),
             0xCA => ClientMsg::RefreshContainer(r.u8()?),
             opcode => return Err(WireError::UnknownOpcode { opcode, offset: 0 }),
         };
@@ -388,7 +379,6 @@ mod tests {
         let mut msgs = vec![
             ClientMsg::Logout,
             ClientMsg::Ping,
-            ClientMsg::PingBack,
             ClientMsg::AutoWalk(Direction::ALL.to_vec()),
             ClientMsg::StopWalk,
             ClientMsg::MoveThing { from: p, item_id: 3031, stack_pos: 2, to: q, count: 50 },
@@ -427,7 +417,6 @@ mod tests {
             ClientMsg::ShopBuy { item_id: 2666, subtype: 1, amount: 10, ignore_capacity: false, with_backpack: true },
             ClientMsg::ShopSell { item_id: 2666, subtype: 1, amount: 10, ignore_equipped: true },
             ClientMsg::ShopClose,
-            ClientMsg::RefreshTile(p),
             ClientMsg::RefreshContainer(0),
         ];
         msgs.extend(Direction::ALL.map(ClientMsg::Walk));

@@ -370,6 +370,17 @@ fn truncated_and_misplaced_packets_are_errors_not_panics() {
         let parsed = GameParser::new().parse(&bytes[..cut], &layout);
         assert!(parsed.error.is_some(), "cut at {cut}");
     }
+    // A message that fails to parse must not move the map center.
+    let mut parser = GameParser::new();
+    assert_eq!(parser.parse(&bytes, &layout).error, None);
+    let mut strip = Writer::new();
+    write_step_strips(&mut strip, &world, Position::new(1000, 1000, 7), Position::new(1001, 1000, 7));
+    let strip = strip.into_bytes();
+    assert!(parser.parse(&strip[..strip.len() - 1], &layout).error.is_some());
+    assert_eq!(parser.center(), Some(Position::new(1000, 1000, 7)));
+    assert_eq!(parser.parse(&strip, &layout).error, None);
+    assert_eq!(parser.center(), Some(Position::new(1001, 1000, 7)));
+    assert!(GameParser::new().parse(&bytes[..bytes.len() - 1], &layout).msgs.is_empty());
     // A strip or floor change with no map yet.
     for op in [0x65u8, 0xBE] {
         let parsed = GameParser::new().parse(&[op, 0, 0xFF], &layout);

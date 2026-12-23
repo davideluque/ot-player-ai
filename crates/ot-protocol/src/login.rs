@@ -158,6 +158,9 @@ pub fn parse_game_login(payload: &[u8], rsa: &RsaPrivateKey) -> WireResult<GameL
     let os = r.u16()?;
     let version = r.u16()?;
     let sealed: [u8; BLOCK_SIZE] = r.bytes(BLOCK_SIZE)?.try_into().unwrap();
+    if !r.is_empty() {
+        return Err(WireError::Invalid("bytes after the RSA block"));
+    }
     let block = rsa.decrypt(&sealed);
     let mut r = Reader::new(&block);
     if r.u8()? != 0 {
@@ -192,6 +195,9 @@ mod tests {
         let payload = game_login_request("acc", "Some Name", "secret pw", &key, challenge, &public).unwrap();
         assert_eq!(payload.len(), 1 + 2 + 2 + BLOCK_SIZE);
         let login = parse_game_login(&payload, &private).unwrap();
+        let mut longer = payload.clone();
+        longer.push(0);
+        assert!(parse_game_login(&longer, &private).is_err());
         assert_eq!(
             login,
             GameLogin {

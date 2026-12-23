@@ -19,12 +19,14 @@ pub enum FrameError {
     TooLong(usize),
 }
 
-/// Largest payload that still fits the u16 frame length after padding.
-pub const MAX_PAYLOAD: usize = 0xFFFF - 4 - 2 - 7;
+/// TFS closes a connection whose frame length field is this or more.
+pub const FRAME_LENGTH_LIMIT: usize = 65500 - 16;
+/// Largest payload whose encrypted frame stays under `FRAME_LENGTH_LIMIT`.
+pub const MAX_PAYLOAD: usize = (FRAME_LENGTH_LIMIT - 1 - 4) / 8 * 8 - 2;
 
 /// Frames a payload without encryption (the first packet a client sends).
 pub fn seal_plain(payload: &[u8]) -> Result<Vec<u8>, FrameError> {
-    if payload.len() > 0xFFFF - 4 {
+    if payload.len() + 4 >= FRAME_LENGTH_LIMIT {
         return Err(FrameError::TooLong(payload.len()));
     }
     let mut out = Vec::with_capacity(payload.len() + 6);
@@ -154,5 +156,7 @@ mod tests {
         let wire = seal(&[0u8; 3], &KEY).unwrap();
         assert!(open(&wire[2..], &[9, 9, 9, 9]).map(|p| p != [0u8; 3]).unwrap_or(true));
         assert_eq!(seal(&vec![0; MAX_PAYLOAD + 1], &KEY), Err(FrameError::TooLong(MAX_PAYLOAD + 1)));
+        let largest = seal(&vec![0; MAX_PAYLOAD], &KEY).unwrap();
+        assert!(usize::from(u16::from_le_bytes([largest[0], largest[1]])) < FRAME_LENGTH_LIMIT);
     }
 }
