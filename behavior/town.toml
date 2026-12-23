@@ -1,0 +1,61 @@
+# What the bots do, as data. The logic these files name (inputs, curves, actions,
+# places) is Rust: crates/ot-bot/src/brain/pieces.rs lists it. Everything here is
+# checked when the program starts, and again by `otbot reload` while it runs.
+#
+# A goal's score is its weight times every factor in `score` (each between 0 and 1).
+# The best-scoring goal in the highest band runs its plan.
+
+# How fast each need moves, in points per minute on a scale from 0 to 1.
+[need.restless]
+rise_per_minute = 0.9 # while standing still
+fall_per_minute = 1.6 # while on the move (a step in the last few seconds)
+
+# Say hello shortly after arriving, once in a long while.
+[goal.hello]
+band = "important"
+plan = "say_hello"
+cooldown_seconds = 3600
+score = [{ input = "always" }]
+
+[goal.wander]
+plan = "stroll"
+min_seconds = 12
+score = [
+  { input = "need.restless" },
+  { input = "personality.lazy", curve = "inverse", floor = 0.5 },
+]
+
+[goal.rest]
+plan = "stand_around"
+min_seconds = 10
+weight = 0.9
+score = [
+  { input = "need.restless", curve = "inverse" },
+  { input = "personality.lazy", floor = 0.6 },
+]
+
+[plan.say_hello]
+steps = [
+  { wait = [3, 9] },
+  { say = ["hi", "hello", "hey", "hi all", "hello there", "hey there", "hiho", "good day"] },
+]
+
+[plan.stroll]
+steps = [
+  { walk_to = "random_spot", radius = 6 },
+  { wait = [1, 6] },
+  { plan = "look_around", chance = 0.35 },
+]
+
+[plan.stand_around]
+steps = [
+  { wait = [4, 16] },
+  { plan = "look_around", chance = 0.5 },
+]
+
+[plan.look_around]
+steps = [
+  { turn = "random" },
+  { wait = [1, 4] },
+  { turn = "random", chance = 0.4 },
+]

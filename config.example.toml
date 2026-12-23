@@ -1,0 +1,25 @@
+# Copy to config.toml (git ignores it) and adjust.
+
+[server]
+# The only address bots ever connect to. Anything that is not this machine also
+# needs i_have_the_owners_permission = true: bots are only for servers whose
+# owner wants them.
+host = "127.0.0.1"
+game_port = 7172
+# The server's `data` folder. It is only read: items now, map and monsters later.
+data_dir = "/path/to/server/data"
+# Hex modulus of the server's RSA key. Leave out for the stock Open Tibia key.
+# rsa_modulus = ""
+
+[bots]
+# Never more than this many online.
+max_online = 5
+# Seconds between two logins: bots arrive one at a time.
+login_interval_seconds = 12
+# Names, accounts and passwords of the bots. Git ignores this file.
+file = "bots.toml"
+
+[paths]
+behavior = "behavior"
+# Control socket, pid file and log.
+runtime = "var"

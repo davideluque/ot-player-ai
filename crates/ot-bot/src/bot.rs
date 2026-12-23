@@ -1,0 +1,187 @@
+//! One bot's life: log in, sense, think, act, and log out when asked.
+
+use crate::brain::data::Behavior;
+use crate::brain::Brain;
+use crate::config::BotEntry;
+use crate::log;
+use crate::net::{Connection, Credentials, Layout, Refused};
+use crate::rng::Rng;
+use crate::status::BotStatus;
+use crate::world::{Event, World};
+use anyhow::Result;
+use ot_data::ItemTypes;
+use ot_protocol::game::server::{message_class, ServerMsg};
+use ot_protocol::game::{ClientMsg, GameParser};
+use ot_protocol::rsa::RsaPublicKey;
+use std::cell::RefCell;
+use std::rc::Rc;
+use std::time::{Duration, Instant};
+use tokio::sync::watch;
+
+/// How often a bot thinks.
+pub const TICK: Duration = Duration::from_millis(100);
+/// The server refuses a logout during or right after a fight; keep asking for this long.
+const LOGOUT_PATIENCE: f64 = 75.0;
+const LOGOUT_RETRY: f64 = 4.0;
+
+/// Everything a bot needs that it shares with the other bots.
+pub struct Setup {
+    pub address: String,
+    pub rsa: RsaPublicKey,
+    pub items: Rc<ItemTypes>,
+    /// Fragments the server's chat filter rejects.
+    pub blocked_words: Vec<String>,
+}
+
+#[derive(Debug, PartialEq)]
+pub enum SessionEnd {
+    /// The bot asked to leave and the server closed the connection.
+    LoggedOut,
+    Died,
+    /// The server ended the session and said why.
+    Kicked(String),
+    ConnectionLost,
+}
+
+/// Runs one session, from login to the end of the connection.
+/// `stop` turning true makes the bot log out; a new value in `behavior` is a reload.
+pub async fn run_session(
+    setup: &Setup,
+    entry: &BotEntry,
+    behavior: &mut watch::Receiver<Rc<Behavior>>,
+    status: &Rc<RefCell<BotStatus>>,
+    stop: &mut watch::Receiver<bool>,
+) -> Result<SessionEnd> {
+    let name = entry.name.as_str();
+    status.borrow_mut().set("connecting", "");
+    let credentials = Credentials { account: &entry.account, character: name, password: &entry.password };
+    let mut conn = Connection::login(&setup.address, &credentials, &setup.rsa).await?;
+    log::line(name, "logged in");
+
+    let mut world = World::new(Rc::clone(&setup.items));
+    let current = Rc::clone(&behavior.borrow_and_update());
+    let mut brain = Brain::new(current, entry.personality, setup.blocked_words.clone(), Rng::from_entropy());
+    let mut parser = GameParser::new();
+    let started = Instant::now();
+    let mut tick = tokio::time::interval(TICK);
+    tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    let mut out: Vec<ClientMsg> = Vec::new();
+    let mut events: Vec<Event> = Vec::new();
+    // When the bot started leaving, and when it last asked to log out.
+    let mut leaving: Option<(f64, f64)> = None;
+    let mut died = false;
+    let mut reloadable = true;
+    {
+        let mut s = status.borrow_mut();
+        s.set("online", "");
+        s.logins += 1;
+    }
+
+    loop {
+        let stopping = *stop.borrow();
+        tokio::select! {
+            payload = conn.recv() => {
+                let now = started.elapsed().as_secs_f64();
+                let Some(payload) = payload? else {
+                    return Ok(if died { SessionEnd::Died } else if leaving.is_some() { SessionEnd::LoggedOut } else { SessionEnd::ConnectionLost });
+                };
+                let parsed = parser.parse(&payload, &Layout(&setup.items));
+                world.begin_frame();
+                for msg in parsed.msgs {
+                    // The server expects its ping byte back.
+                    if msg == ServerMsg::Ping {
+                        out.push(ClientMsg::Ping);
+                    }
+                    world.apply(msg, now, &mut events);
+                }
+                world.end_frame(&mut events);
+                if let Some(error) = parsed.error {
+                    let mut s = status.borrow_mut();
+                    s.unread_frames += 1;
+                    s.last_unread = error.to_string();
+                    if s.unread_frames <= 5 {
+                        log::line(name, format!("could not read a packet: {error}"));
+                    }
+                }
+                for event in &events {
+                    match event {
+                        Event::Kicked { reason } => return Ok(SessionEnd::Kicked(reason.clone())),
+                        Event::Died => {
+                            // Nothing but a logout is accepted after death.
+                            died = true;
+                            log::line(name, "died");
+                            out.push(ClientMsg::Logout);
+                        }
+                        Event::Message { class, text } if *class == message_class::STATUS_SMALL && leaving.is_some() => {
+                            status.borrow_mut().detail = format!("waiting to log out: {text}");
+                        }
+                        _ => {}
+                    }
+                }
+                brain.on_events(&events, now);
+                events.clear();
+            }
+            _ = tick.tick() => {
+                let now = started.elapsed().as_secs_f64();
+                match &mut leaving {
+                    None if !died => brain.tick(&world, now, &mut out),
+                    Some((since, asked)) => {
+                        if now - *since > LOGOUT_PATIENCE {
+                            log::line(name, "the server never confirmed the logout; closing the connection");
+                            return Ok(SessionEnd::LoggedOut);
+                        }
+                        if now - *asked >= LOGOUT_RETRY {
+                            *asked = now;
+                            out.push(ClientMsg::Logout);
+                        }
+                    }
+                    None => {}
+                }
+                update_status(status, &world, &brain, started);
+            }
+            _ = stop.changed(), if !stopping => {}
+            changed = behavior.changed(), if reloadable => {
+                // An error means nobody can reload any more.
+                reloadable = changed.is_ok();
+                if reloadable {
+                    brain.set_behavior(Rc::clone(&behavior.borrow_and_update()));
+                    log::line(name, "behavior files reloaded");
+                }
+            }
+        }
+        if *stop.borrow() && leaving.is_none() && !died {
+            let now = started.elapsed().as_secs_f64();
+            leaving = Some((now, now));
+            brain.mover.stop();
+            out.push(ClientMsg::Logout);
+            status.borrow_mut().set("leaving", "");
+        }
+        for msg in out.drain(..) {
+            conn.send(&msg).await?;
+        }
+    }
+}
+
+fn update_status(status: &Rc<RefCell<BotStatus>>, world: &World, brain: &Brain, started: Instant) {
+    let mut s = status.borrow_mut();
+    s.pos = world.pos.map(|p| (p.x, p.y, p.z));
+    s.hp = world.stats.health;
+    s.max_hp = world.stats.max_health;
+    s.level = world.stats.level;
+    s.online_seconds = started.elapsed().as_secs();
+    s.desyncs = world.desyncs;
+    s.mind = brain.status.clone();
+}
+
+/// Whether a refused login can never succeed by trying again. Retrying a wrong
+/// password would get the account blocked by the server's own limit.
+pub fn is_permanent_refusal(error: &anyhow::Error) -> bool {
+    error.downcast_ref::<Refused>().is_some_and(|r| {
+        let text = r.0.to_lowercase();
+        text.contains("not correct")
+            || text.contains("banished")
+            || text.contains("banned")
+            || text.contains("namelock")
+            || text.contains("only clients with protocol")
+    })
+}
