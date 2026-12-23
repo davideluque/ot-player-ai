@@ -6,6 +6,7 @@ use super::goals::Band;
 use super::needs::{Need, NeedRates};
 use super::pieces::{Curve, Input, Place};
 use super::reactions::{ReactionDef, Trigger};
+use super::reflexes::{FightBack, ReflexDefs};
 use crate::knowledge::PlaceKind;
 use anyhow::{anyhow, bail, Context, Result};
 use ot_protocol::Direction;
@@ -90,6 +91,7 @@ pub struct Behavior {
     pub plans: BTreeMap<String, PlanDef>,
     pub needs: NeedRates,
     pub reactions: Vec<ReactionDef>,
+    pub reflexes: ReflexDefs,
 }
 
 /// Reads one table and complains about keys nobody asked for.
@@ -418,6 +420,7 @@ impl Behavior {
         let mut goals: Vec<GoalDef> = Vec::new();
         let mut plans: BTreeMap<String, PlanDef> = BTreeMap::new();
         let mut reactions: Vec<ReactionDef> = Vec::new();
+        let mut reflexes = ReflexDefs::default();
         let mut rise = [None; Need::ALL.len()];
         let mut fall = [None; Need::ALL.len()];
         for (file, text) in sources {
@@ -453,6 +456,20 @@ impl Behavior {
                             fall[need as usize] = Some(f.number_in("fall_per_minute", 0.0, 60.0)?.unwrap_or(0.0));
                             f.finish()?;
                         }
+                        "reflex" => {
+                            let mut f = Fields::new(entry, at.clone())?;
+                            match name.as_str() {
+                                "fight_back" if reflexes.fight_back.is_some() => {
+                                    bail!("{at}: there is already a reflex with this name")
+                                }
+                                "fight_back" => {
+                                    let calm = f.number_in("calm_after_seconds", 2.0, 120.0)?.unwrap_or(8.0);
+                                    reflexes.fight_back = Some(FightBack { calm_after_seconds: calm });
+                                }
+                                _ => bail!("{at}: unknown reflex (known: fight_back)"),
+                            }
+                            f.finish()?;
+                        }
                         "reaction" => {
                             if reactions.iter().any(|r| r.name == *name) {
                                 bail!("{at}: there is already a reaction with this name");
@@ -482,7 +499,7 @@ impl Behavior {
             }
         }
         reactions.sort_by(|a, b| a.name.cmp(&b.name));
-        let behavior = Behavior { goals, plans, needs, reactions };
+        let behavior = Behavior { goals, plans, needs, reactions, reflexes };
         behavior.check_references()?;
         Ok(behavior)
     }

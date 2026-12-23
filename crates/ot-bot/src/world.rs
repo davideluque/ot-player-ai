@@ -47,18 +47,57 @@ pub struct Container {
 #[derive(Clone, Debug, PartialEq)]
 pub enum Event {
     EnteredGame,
-    SelfMoved { from: Position, to: Position },
+    SelfMoved {
+        from: Position,
+        to: Position,
+    },
     WalkRefused,
-    CreatureAppeared { id: u32 },
-    CreatureGone { id: u32 },
-    CreatureMoved { id: u32, from: Position, to: Position },
-    CreatureHealth { id: u32, old: u8, new: u8 },
-    Heard { speaker: String, class: u8, text: String, pos: Option<Position>, channel: Option<u16> },
-    Message { class: u8, text: String },
-    HealthChanged { old: u32, new: u32 },
-    LevelChanged { old: u16, new: u16 },
+    CreatureAppeared {
+        id: u32,
+    },
+    CreatureGone {
+        id: u32,
+    },
+    CreatureMoved {
+        id: u32,
+        from: Position,
+        to: Position,
+    },
+    CreatureHealth {
+        id: u32,
+        old: u8,
+        new: u8,
+    },
+    Heard {
+        speaker: String,
+        class: u8,
+        text: String,
+        pos: Option<Position>,
+        channel: Option<u16>,
+    },
+    Message {
+        class: u8,
+        text: String,
+    },
+    HealthChanged {
+        old: u32,
+        new: u32,
+    },
+    LevelChanged {
+        old: u16,
+        new: u16,
+    },
     Died,
-    Kicked { reason: String },
+    /// The server marked this creature as attacking the bot (it does so on every
+    /// blow, whether it lands or not).
+    AttackedBy {
+        id: u32,
+    },
+    /// The server dropped the bot's attack target: it died, got away, or may not be attacked.
+    TargetLost,
+    Kicked {
+        reason: String,
+    },
 }
 
 /// A tile shows at most this many things; the server and the client both drop the rest.
@@ -337,6 +376,9 @@ impl World {
                 self.dead = true;
                 events.push(Event::Died);
             }
+            // A black square is drawn around whoever attacks the player.
+            ServerMsg::CreatureSquare { id, color: 0 } => events.push(Event::AttackedBy { id }),
+            ServerMsg::CancelTarget => events.push(Event::TargetLost),
             ServerMsg::Disconnect(reason) => events.push(Event::Kicked { reason }),
             ServerMsg::InventorySet { slot, item } => {
                 if let Some(s) = self.inventory.get_mut(usize::from(slot)) {

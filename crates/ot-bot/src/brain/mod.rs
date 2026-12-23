@@ -10,6 +10,7 @@ pub mod manners;
 pub mod needs;
 pub mod pieces;
 pub mod reactions;
+pub mod reflexes;
 pub mod tree;
 
 use crate::config::Personality;
@@ -72,6 +73,11 @@ pub struct Brain {
     last_step: f64,
     reactions: reactions::Reactions,
     manners: manners::Manners,
+    reflexes: reflexes::Reflexes,
+    /// A reflex has the body; the plan waits.
+    alarmed: bool,
+    /// The server has been told how this bot fights.
+    fight_modes_sent: bool,
     pub mover: Mover,
     pub voice: Voice,
     pub status: MindStatus,
@@ -102,6 +108,9 @@ impl Brain {
             last_step: f64::NEG_INFINITY,
             reactions: reactions::Reactions::default(),
             manners: manners::Manners::default(),
+            reflexes: reflexes::Reflexes::default(),
+            alarmed: false,
+            fight_modes_sent: false,
             voice: Voice::new(blocked_words),
             status: MindStatus::default(),
         }
@@ -128,6 +137,7 @@ impl Brain {
     pub fn on_events(&mut self, world: &World, events: &[Event], now: f64) {
         let scene = reactions::Scene { world, personality: &self.personality, bots: &self.shared.bots, now };
         self.reactions.on_events(&self.behavior.reactions, events, &scene, &mut self.rng);
+        self.reflexes.on_events(events, now);
         for event in events {
             if matches!(event, Event::SelfMoved { .. }) {
                 self.last_step = now;
@@ -172,6 +182,35 @@ impl Brain {
             self.status.needs = needs::Need::ALL.iter().map(|n| (n.name().to_string(), self.needs.get(*n))).collect();
         }
         self.status.activity.clear();
+        // Balanced, and standing its ground: the bot does its own walking in a fight.
+        if !std::mem::replace(&mut self.fight_modes_sent, true) {
+            out.push(ClientMsg::FightModes { fight: 2, chase: false, secure: true });
+        }
+        // A reflex takes the body away from whatever plan is running. The plan
+        // starts over when the alarm has passed.
+        let alarmed = self.reflexes.alarmed(&self.behavior.reflexes, world, now);
+        if alarmed != self.alarmed {
+            self.alarmed = alarmed;
+            if let Some(cur) = self.chooser.current {
+                self.plans[cur].reset(&mut self.mover, &mut self.voice);
+            }
+            if !alarmed {
+                self.reflexes.stand_down(&mut self.mover, out);
+            }
+        }
+        if alarmed {
+            let around = pieces::Surroundings {
+                world,
+                knowledge: &self.shared.knowledge,
+                claims: &self.shared.claims,
+                owner: self.shared.owner,
+            };
+            let doing = self.reflexes.act(&self.behavior.reflexes, &around, &mut self.mover, now, out);
+            self.status.activity = doing.unwrap_or_default();
+            self.mover.tick(world, now, &mut self.rng, out);
+            self.voice.tick(now, out);
+            return;
+        }
         if let Some(cur) = self.chooser.current {
             let mut ctx = Ctx {
                 now,
