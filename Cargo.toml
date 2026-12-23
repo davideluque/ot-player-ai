@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/ot-protocol", "crates/ot-data", "crates/ot-bot"]
+members = ["crates/ot-protocol", "crates/ot-data", "crates/ot-sim", "crates/ot-bot"]
 
 [workspace.package]
 edition = "2021"
