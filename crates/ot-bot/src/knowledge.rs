@@ -1,7 +1,8 @@
 //! Knowledge: what a bot knows about the world beyond its screen, worked out once
 //! from the server's own files when the program starts. Where one can walk, which
 //! tiles are bad places to stop (doorways, narrow passages, stairs), and the places
-//! of a town with spots to stand on: temple, depot, shops, bank.
+//! of a town with spots to stand on: temple, depot, shops, bank. And where the
+//! monsters live, with how dangerous they are.
 //!
 //! It is the same for every bot and never changes while the program runs. What a bot
 //! sees on its screen (`World`) always wins over what it knows from here.
@@ -11,7 +12,7 @@ use crate::rng::Rng;
 use anyhow::{anyhow, bail, Context, Result};
 use ot_data::items::flag;
 use ot_data::spawns::{self, Spawn};
-use ot_data::{ItemGroup, ItemKind, ItemTypes, Map};
+use ot_data::{ItemGroup, ItemKind, ItemTypes, Map, Monsters};
 use ot_protocol::{Direction, Position};
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::path::Path;
@@ -24,6 +25,8 @@ const ROUTE_SEARCH_NODES: usize = 300_000;
 const NPC_REACH: u32 = 3;
 const NPC_SPOTS: usize = 5;
 const TEMPLE_RADIUS: i32 = 5;
+/// Monsters that start out at most this far from one another share a hunting ground.
+const GROUND_LINK: u32 = 9;
 
 mod bit {
     pub const WALK: u8 = 1;
@@ -86,10 +89,53 @@ pub struct Place {
     pub spots: Vec<Spot>,
 }
 
+/// A stretch of land where monsters live.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Ground {
+    /// A tile to walk to: where one of its monsters starts out, near the middle.
+    pub center: Position,
+    pub region: u16,
+    /// How far from the center its monsters start out, at most.
+    pub radius: u32,
+    /// What lives there and how many, most numerous first.
+    pub monsters: Vec<(String, u32)>,
+    /// The worst to expect there. `None` when one of the monsters is not in the
+    /// server's files: nobody knows what it does, so nobody should go.
+    pub threat: Option<Threat>,
+    /// Experience for a kill, on average over the monsters there.
+    pub experience: u32,
+}
+
+/// The worst of every measure over the monsters of a ground.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Threat {
+    pub health: u32,
+    /// The most one monster can take off in a single turn.
+    pub worst_hit: u32,
+    pub damage_per_second: f64,
+    /// Something there hits from a distance or over an area.
+    pub ranged: bool,
+    /// Something there poisons, burns or the like.
+    pub lingering: bool,
+}
+
+impl Ground {
+    pub fn count(&self) -> u32 {
+        self.monsters.iter().map(|(_, n)| n).sum()
+    }
+
+    /// "12 snake, 3 spider".
+    pub fn describe(&self) -> String {
+        let parts: Vec<String> = self.monsters.iter().map(|(name, n)| format!("{n} {}", name.to_lowercase())).collect();
+        parts.join(", ")
+    }
+}
+
 #[derive(Default)]
 pub struct Knowledge {
     chunks: HashMap<(u8, u8, u8), Chunk>,
     pub places: Vec<Place>,
+    pub grounds: Vec<Ground>,
     region_sizes: Vec<u32>,
 }
 
@@ -141,13 +187,21 @@ impl Knowledge {
             spawns::load(&spawn_path).map_err(|e| anyhow!("cannot load {}: {e}", spawn_path.display()))?
         };
         let npc_dir = data_dir.join("npc");
-        Ok(Knowledge::build(&map, items, &spawns, |name| spawns::npc_kind(&npc_dir, name)))
+        // Without monster files every hunting ground counts as unknown, so as off limits.
+        let monster_dir = data_dir.join("monsters");
+        let monsters = if monster_dir.is_dir() {
+            Monsters::load(&monster_dir).map_err(|e| anyhow!("cannot read the monster files: {e}"))?
+        } else {
+            Monsters::default()
+        };
+        Ok(Knowledge::build(&map, items, &spawns, &monsters, |name| spawns::npc_kind(&npc_dir, name)))
     }
 
     pub fn build(
         map: &Map,
         items: &ItemTypes,
         spawns: &[Spawn],
+        monsters: &Monsters,
         npc_kind: impl Fn(&str) -> Option<String>,
     ) -> Knowledge {
         let mut know = Knowledge::default();
@@ -195,6 +249,7 @@ impl Knowledge {
         know.mark_bad_places_to_stand(&keep_clear);
         know.find_regions();
         know.find_places(map, spawns, npc_kind);
+        know.find_grounds(spawns, monsters);
         know
     }
 
@@ -216,13 +271,13 @@ impl Knowledge {
         chunk.flags[index] |= flags;
     }
 
-    /// Whether the map lets a creature walk here. Says nothing about who or what is
-    /// there right now.
     /// False only when the map is known and says one cannot walk there.
     pub fn allows(&self, pos: Position) -> bool {
         self.chunks.is_empty() || self.walkable(pos)
     }
 
+    /// Whether the map lets a creature walk here. Says nothing about who or what is
+    /// there right now.
     pub fn walkable(&self, pos: Position) -> bool {
         self.flags(pos) & bit::WALK != 0
     }
@@ -403,6 +458,93 @@ impl Knowledge {
         self.places = places;
     }
 
+    /// Groups the monsters of the spawn file into hunting grounds: those that start
+    /// out close to one another, on ground connected on foot.
+    fn find_grounds(&mut self, spawns: &[Spawn], monsters: &Monsters) {
+        // Where each monster starts, moved onto the nearest walkable tile.
+        let mut members: Vec<(Position, &str)> = Vec::new();
+        for spawn in spawns.iter().filter(|s| !s.is_npc) {
+            let at = to_position(spawn.pos);
+            let near = (0..=2u32).find_map(|ring| {
+                let mut tiles = around(at, ring).filter(|p| p.distance(at) == ring && self.walkable(*p));
+                tiles.next()
+            });
+            if let Some(pos) = near.filter(|p| !self.is_safe(*p)) {
+                members.push((pos, spawn.name.as_str()));
+            }
+        }
+        members.sort_by_key(|(pos, name)| (self.region(*pos), *pos, *name));
+        // Single-link clustering: a monster joins the ground of any neighbour.
+        let mut group: Vec<usize> = (0..members.len()).collect();
+        fn root(group: &mut [usize], mut i: usize) -> usize {
+            while group[i] != i {
+                group[i] = group[group[i]];
+                i = group[i];
+            }
+            i
+        }
+        for a in 0..members.len() {
+            for b in a + 1..members.len() {
+                let (pa, pb) = (members[a].0, members[b].0);
+                if self.region(pa) != self.region(pb) {
+                    break;
+                }
+                if pa.z == pb.z && pa.distance(pb) <= GROUND_LINK {
+                    let (ra, rb) = (root(&mut group, a), root(&mut group, b));
+                    group[ra.max(rb)] = ra.min(rb);
+                }
+            }
+        }
+        let mut clusters: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
+        for i in 0..members.len() {
+            clusters.entry(root(&mut group, i)).or_default().push(i);
+        }
+        for indexes in clusters.values() {
+            let positions: Vec<Position> = indexes.iter().map(|i| members[*i].0).collect();
+            let n = positions.len() as u32;
+            let (sx, sy) = positions.iter().fold((0u32, 0u32), |(x, y), p| (x + u32::from(p.x), y + u32::from(p.y)));
+            let middle = Position::new((sx / n) as u16, (sy / n) as u16, positions[0].z);
+            let center = *positions.iter().min_by_key(|p| (p.distance(middle), **p)).expect("a cluster has members");
+            let mut counts: BTreeMap<&str, u32> = BTreeMap::new();
+            for i in indexes {
+                *counts.entry(members[*i].1).or_default() += 1;
+            }
+            let mut threat = Some(Threat::default());
+            let mut experience = 0;
+            for (name, count) in &counts {
+                match (monsters.get(name), &mut threat) {
+                    (Some(m), Some(t)) => {
+                        t.health = t.health.max(m.health);
+                        t.worst_hit = t.worst_hit.max(m.worst_hit());
+                        t.damage_per_second = t.damage_per_second.max(m.damage_per_second());
+                        t.ranged |= m.has_ranged_attack();
+                        t.lingering |= m.attacks.iter().any(|a| a.condition.is_some());
+                        experience += m.experience * count;
+                    }
+                    _ => threat = None,
+                }
+            }
+            let mut kinds: Vec<(String, u32)> = counts.into_iter().map(|(name, n)| (name.to_string(), n)).collect();
+            kinds.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+            self.grounds.push(Ground {
+                center,
+                region: self.region(center),
+                radius: positions.iter().map(|p| p.distance(center)).max().unwrap_or(0),
+                monsters: kinds,
+                threat,
+                experience: experience / n,
+            });
+        }
+    }
+
+    /// The hunting grounds one can walk to from `from`, nearest first.
+    pub fn grounds_from(&self, from: Position) -> Vec<&Ground> {
+        let region = self.region(from);
+        let mut found: Vec<&Ground> = self.grounds.iter().filter(|g| region != 0 && g.region == region).collect();
+        found.sort_by_key(|g| (g.center.z != from.z, g.center.distance(from)));
+        found
+    }
+
     /// The tiles to walk over from `from` to within `near` of `to`, `from` not
     /// included. `None` when the map has no way. Different values of `whim` give
     /// slightly different ways of about the same length: which side of the street,
@@ -463,8 +605,50 @@ impl Knowledge {
                 self.region_size(place.region)
             );
         }
+        let unknown = self.grounds.iter().filter(|g| g.threat.is_none()).count();
+        out += &format!(
+            "{} hunting grounds ({unknown} with monsters the server's files do not describe)\n",
+            self.grounds.len()
+        );
+        for temple in self.places.iter().filter(|p| p.kind == PlaceKind::Temple) {
+            let grounds = self.grounds_from(temple.center);
+            out += &format!("  on foot from the temple of {}: {}\n", temple.name, grounds.len());
+            for ground in grounds {
+                let c = ground.center;
+                let threat = match &ground.threat {
+                    Some(t) => format!(
+                        "up to {} hp, hits up to {}, {:.1} damage a second{}{}",
+                        t.health,
+                        t.worst_hit,
+                        t.damage_per_second,
+                        if t.ranged { ", from afar" } else { "" },
+                        if t.lingering { ", lingering" } else { "" }
+                    ),
+                    None => "unknown monsters".to_string(),
+                };
+                out += &format!(
+                    "    {:4} tiles away at {},{},{}: {} ({threat}; {} exp each)\n",
+                    c.distance(temple.center),
+                    c.x,
+                    c.y,
+                    c.z,
+                    ground.describe(),
+                    ground.experience
+                );
+            }
+        }
         out
     }
+}
+
+/// Every tile at most `radius` from `center` on its floor.
+fn around(center: Position, radius: u32) -> impl Iterator<Item = Position> {
+    let r = radius.min(100) as i32;
+    (-r..=r).flat_map(move |dy| (-r..=r).map(move |dx| (dx, dy))).filter_map(move |(dx, dy)| {
+        let x = u16::try_from(i32::from(center.x) + dx).ok()?;
+        let y = u16::try_from(i32::from(center.y) + dy).ok()?;
+        Some(Position::new(x, y, center.z))
+    })
 }
 
 fn middle(spots: &[Spot]) -> Position {
@@ -473,12 +657,12 @@ fn middle(spots: &[Spot]) -> Position {
     Position::new((x / n) as u16, (y / n) as u16, spots.first().map_or(7, |s| s.pos.z))
 }
 
-/// Who stands where: bots of one program do not pick the same spot. A claim ends
-/// when its owner lets go, and by itself after a while, so that a bot that crashed
-/// or wandered off never keeps a spot for ever.
 /// How long a spot stays taken after its holder chose another one.
 const LEAVING_GRACE: Duration = Duration::from_secs(15);
 
+/// Who stands where: bots of one program do not pick the same spot. A claim ends
+/// when its owner lets go, and by itself after a while, so that a bot that crashed
+/// or wandered off never keeps a spot for ever.
 #[derive(Default)]
 pub struct Claims {
     taken: HashMap<Position, (u32, Instant)>,
@@ -562,6 +746,14 @@ pub(crate) mod tests {
                         map.towns.push(Town { id: 1, name: "Testville".into(), temple: xyz });
                     }
                     'N' => spawns.push(Spawn { name: "Rashid".into(), is_npc: true, pos: xyz, radius: 1 }),
+                    's' | 'r' | 'x' => {
+                        let name = match c {
+                            's' => "Snake",
+                            'r' => "Rat",
+                            _ => "Mystery Beast",
+                        };
+                        spawns.push(Spawn { name: name.into(), is_npc: false, pos: xyz, radius: 3 });
+                    }
                     _ => {}
                 }
                 map.tiles.insert(xyz, tile);
@@ -572,7 +764,7 @@ pub(crate) mod tests {
 
     pub(crate) fn knowledge(rows: &[&str]) -> Knowledge {
         let (map, spawns) = town(rows);
-        Knowledge::build(&map, &item_types(), &spawns, |_| Some("sell".into()))
+        Knowledge::build(&map, &item_types(), &spawns, &Monsters::default(), |_| Some("sell".into()))
     }
 
     fn at(x: u16, y: u16) -> Position {
@@ -648,6 +840,61 @@ pub(crate) mod tests {
             let pos = k.random_standable(at(10, 4), 3, 8, &mut rng).unwrap();
             assert!(k.standable(pos) && (3..=8).contains(&pos.distance(at(10, 4))), "{pos:?}");
         }
+    }
+
+    #[test]
+    fn groups_monsters_into_hunting_grounds_and_rates_them() {
+        use ot_data::monsters::{Attack, Monster};
+        let rows = [
+            "########################################",
+            "#:::::#................................#",
+            "#::T::d..s.s...................r.x.....#",
+            "#:::::#...s............................#",
+            "########################################",
+        ];
+        let (map, spawns) = town(&rows);
+        let bite = |max_damage, poison: u32| Attack {
+            name: "melee".into(),
+            interval_ms: 2000,
+            chance: 100,
+            max_damage,
+            condition: (poison > 0).then(|| "poison".to_string()),
+            condition_damage: poison,
+            ..Attack::default()
+        };
+        let mut monsters = Monsters::default();
+        monsters.add(Monster {
+            name: "Snake".into(),
+            health: 15,
+            experience: 10,
+            attacks: vec![bite(8, 15)],
+            ..Monster::default()
+        });
+        monsters.add(Monster {
+            name: "Rat".into(),
+            health: 20,
+            experience: 5,
+            attacks: vec![bite(8, 0)],
+            ..Monster::default()
+        });
+        let k = Knowledge::build(&map, &item_types(), &spawns, &monsters, |_| None);
+        assert_eq!(k.grounds.len(), 2, "{:?}", k.grounds);
+        let temple = at(3, 2);
+        let grounds = k.grounds_from(temple);
+        assert_eq!(grounds.len(), 2, "both lie on ground one can walk to from the temple");
+        let snakes = grounds[0];
+        assert_eq!(snakes.monsters, [("Snake".to_string(), 3)]);
+        assert_eq!((snakes.center, snakes.radius, snakes.experience), (at(9, 2), 2, 10));
+        let threat = snakes.threat.expect("snakes are known");
+        assert_eq!((threat.health, threat.worst_hit, threat.ranged, threat.lingering), (15, 8, false, true));
+        assert!((threat.damage_per_second - 3.875).abs() < 1e-9, "4 / 2 s + 15 / 8 s: {}", threat.damage_per_second);
+        // A ground with something nobody can look up is marked as such.
+        let other = grounds[1];
+        assert_eq!(other.describe(), "1 mystery beast, 1 rat");
+        assert_eq!(other.threat, None);
+        assert!(k.summary().contains("3 snake"), "{}", k.summary());
+        // From behind the walls there is no way to any of them.
+        assert!(k.grounds_from(at(0, 0)).is_empty());
     }
 
     #[test]

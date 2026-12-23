@@ -133,7 +133,13 @@ mod tests {
         for ((x, y, z), tile) in map.tiles {
             shifted.tiles.insert((x - 5, y - 5, z), tile);
         }
-        let knowledge = Knowledge::build(&shifted, &crate::knowledge::tests::item_types(), &[], |_| None);
+        let knowledge = Knowledge::build(
+            &shifted,
+            &crate::knowledge::tests::item_types(),
+            &[],
+            &ot_data::Monsters::default(),
+            |_| None,
+        );
         let world = world();
         let here = world.pos.unwrap();
         assert!(knowledge.walkable(here) && !knowledge.standable(here));
