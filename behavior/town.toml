@@ -41,6 +41,13 @@ score = [
   { input = "personality.lazy", floor = 0.6 },
 ]
 
+# --- Reflexes -----------------------------------------------------------------
+# What the body does before the mind has a say. A reflex interrupts any plan; the
+# plan starts over when the alarm has passed.
+
+[reflex.fight_back]
+calm_after_seconds = 8 # an attacker that has not struck for this long is forgotten
+
 # --- Errands in town ---------------------------------------------------------
 # The walk there is part of the plan, so these run for a while once chosen.
 

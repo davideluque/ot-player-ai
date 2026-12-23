@@ -4,14 +4,14 @@
 |---|---|
 | 1. One bot logs in, stays online, walks, talks, logs out | works on the simulated server, on a private copy of the real server (five bots), and on the shared test server (one bot) |
 | 2. Five bots live in town | done: works on the simulated server, a private copy of the real server and the shared test server |
-| 3. Hunting | started: monsters and hunting grounds are known; fighting comes next |
+| 3. Hunting | started: monsters and hunting grounds are known, bots fight back when bitten; healing, fleeing and the hunt itself come next |
 | 4. Join and help a player | not started |
 
 ## Done
 
 - `ot-protocol`: framing, XTEA, RSA, Adler-32, login, every game packet a plain 8.60 client can receive from TFS, and the packets a player sends. Tested against a simulated world (map descriptions, steps and floor changes round-trip exactly).
 - `ot-data`: the item table (`items.otb`, with what `items.xml` adds: names, teleports, magic fields, holes and stairs), the map (`.otbm`), the spawn file, an NPC's kind, the monster files (health, attacks, loot; read as data, never run), and the server's chat word filter.
-- `ot-sim`: a tiny game server for tests: a walled town with a temple, two depot lockers, a shopkeeper, a teleport, pings and a logout it can refuse. It writes its world as the files a real server has, so tests load it the way the program loads a real map.
+- `ot-sim`: a tiny game server for tests: a walled town with a temple, two depot lockers, a shopkeeper, a teleport, pings and a logout it can refuse, and monsters that go for players and bite. It writes its world as the files a real server has, so tests load it the way the program loads a real map.
 - `ot-bot`:
   - Senses: the map in view, creatures, own stats, inventory, containers and events, built only from what the server sends.
   - Knowledge: built at startup from the server's files. Where one can walk, which tiles are bad places to stop (doorways, one-tile passages, the foot of stairs), routes across the map, and places with spots to stand on: temples, depot booths, shops, banks.
@@ -19,6 +19,7 @@
   - Voice: human typing delays, at most one line every 3 seconds, nothing the server's word filter would block.
   - Mind: needs (restless, errands), scored goals with commitment, and plans, all described in `behavior/*.toml` and checked at startup. In town: strolls, longer walks through the streets, errands at the depot, the shops and the bank, time at the temple, standing around and looking about.
   - Reactions: a bot greets someone it has not met lately, and answers a hello; always when its name is said. One hello per person in hours, less talk the more people stand around, and silence when others already answered.
+  - Reflexes: a bot that a monster attacks fights back, whatever it was doing, and takes up its plan again afterwards.
   - Manners: steps aside for someone walking straight at it, leaves doorways and narrow passages, and bots of one program never take the same spot.
   - Program: `otbot start | stop | status | reload | check | knowledge`, slow one-at-a-time logins, at most `max_online` bots, reconnect with backoff, a wrong password is never retried, every bot logs out when the program stops, and `otbot stop` says so only when the server confirmed each logout.
 

@@ -71,6 +71,7 @@ pub const ITEMS_XML: &str = r#"<?xml version="1.0"?>
 	<item id="300" name="gold coin" />
 	<item id="400" name="magic forcefield"><attribute key="type" value="teleport" /></item>
 	<item id="500" name="locker"><attribute key="type" value="depot" /></item>
+	<item id="600" name="dead rat" />
 </items>
 "#;
 
@@ -142,6 +143,7 @@ pub fn item_types() -> Vec<ItemType> {
         item(TELEPORT, ItemGroup::None, flag::BLOCK_PATHFIND | flag::ALWAYS_ON_TOP, 0, 2),
         item(COINS, ItemGroup::None, flag::STACKABLE | flag::PICKUPABLE | flag::MOVEABLE, 0, 0),
         item(LOCKER, ItemGroup::Container, flag::BLOCK_SOLID | flag::BLOCK_PROJECTILE | flag::BLOCK_PATHFIND, 0, 0),
+        item(CORPSE, ItemGroup::Container, 0, 0, 0),
     ]
 }
 
@@ -181,6 +183,10 @@ pub struct SimConfig {
     pub step_time: Duration,
     /// Every player's first this-many logout requests are refused, as after a fight.
     pub logout_refusals: u32,
+    /// How often a creature in a fight strikes. The real server: every 2 seconds.
+    pub fight_turn: Duration,
+    /// The least and the most a player's blow takes off a monster.
+    pub player_hit: (u32, u32),
 }
 
 impl Default for SimConfig {
@@ -190,6 +196,8 @@ impl Default for SimConfig {
             ping_every: Duration::from_millis(500),
             step_time: Duration::from_millis(680),
             logout_refusals: 0,
+            fight_turn: Duration::from_millis(2000),
+            player_hit: (6, 10),
         }
     }
 }
@@ -224,6 +232,23 @@ pub enum SimEvent {
     Logout(String),
     /// The player stepped on the teleport.
     Teleported(String),
+    /// The player chose a creature to attack.
+    Attack {
+        who: String,
+        target: String,
+    },
+    /// A monster's blow landed on a player.
+    Hurt {
+        who: String,
+        by: String,
+        damage: u32,
+    },
+    Killed {
+        monster: String,
+        by: String,
+    },
+    /// The player's health ran out.
+    Died(String),
     /// The connection closed without a logout.
     Dropped(String),
     /// A message the sim does not act on.
@@ -246,7 +271,27 @@ struct Player {
     /// Payloads for this player's connection; `None` for a puppet.
     tx: Option<mpsc::UnboundedSender<Vec<u8>>>,
     is_npc: bool,
+    health: u32,
+    max_health: u32,
+    /// What makes this creature a monster.
+    beast: Option<Beast>,
+    /// The creature it attacks whenever that one is next to it.
+    target: Option<u32>,
+    next_blow: Option<tokio::time::Instant>,
+    next_move: Option<tokio::time::Instant>,
 }
+
+#[derive(Clone, Copy, Debug)]
+struct Beast {
+    max_hit: u32,
+    experience: u32,
+}
+
+const PLAYER_HEALTH: u32 = 185;
+/// What a dead monster leaves on its tile.
+pub const CORPSE: u16 = 600;
+/// A monster notices players this close.
+const MONSTER_SIGHT: u32 = 5;
 
 #[derive(Default)]
 struct State {
@@ -254,6 +299,9 @@ struct State {
     events: Vec<SimEvent>,
     next_id: u32,
     arrivals: u64,
+    /// Where dead monsters lie, oldest first.
+    corpses: Vec<Position>,
+    dice: u64,
 }
 
 impl State {
@@ -311,7 +359,7 @@ impl State {
         CreatureBlock {
             id: subject.id,
             intro,
-            health_percent: 100,
+            health_percent: (subject.health * 100).div_ceil(subject.max_health.max(1)).min(100) as u8,
             facing: subject.facing as u8,
             outfit: Outfit { look_type: 128, head: 78, body: 69, legs: 58, feet: 76, addons: 0, ..Outfit::default() },
             light_level: 0,
@@ -337,6 +385,10 @@ impl State {
         }
         for creature in self.creatures_at(pos) {
             things.push(Thing::Creature(Self::block(creature, known)));
+        }
+        // The newest lies on top.
+        for _ in self.corpses.iter().filter(|at| **at == pos) {
+            things.push(Thing::Item(Item::new(CORPSE)));
         }
         if pos == COINS_AT {
             things.push(Thing::Item(Item { id: COINS, subtype: Some(37) }));
@@ -374,9 +426,23 @@ impl State {
         refusals: u32,
         tx: Option<mpsc::UnboundedSender<Vec<u8>>>,
     ) -> u32 {
+        self.add_creature(0x1000_0000, None, name, pos, refusals, tx)
+    }
+
+    /// Clients tell players, monsters and NPCs apart by the range their ids are in.
+    fn add_creature(
+        &mut self,
+        id_range: u32,
+        beast: Option<(u32, Beast)>,
+        name: &str,
+        pos: Position,
+        refusals: u32,
+        tx: Option<mpsc::UnboundedSender<Vec<u8>>>,
+    ) -> u32 {
         self.next_id += 1;
         self.arrivals += 1;
-        let id = 0x1000_0000 + self.next_id;
+        let id = id_range + self.next_id;
+        let health = beast.map_or(PLAYER_HEALTH, |(health, _)| health);
         self.players.push(Player {
             id,
             name: name.into(),
@@ -387,6 +453,12 @@ impl State {
             logout_refusals_left: refusals,
             tx,
             is_npc: false,
+            health,
+            max_health: health,
+            beast: beast.map(|(_, beast)| beast),
+            target: None,
+            next_blow: None,
+            next_move: None,
         });
         let me = self.players.len() - 1;
         if self.players[me].tx.is_some() {
@@ -395,18 +467,7 @@ impl State {
                 ServerMsg::SelfAppear { player_id: id, can_report_bugs: false }.encode(&mut w);
                 let cell = std::cell::RefCell::new(known);
                 server::write_map_description(&mut w, &|p: Position| state.tile_for(p, &mut cell.borrow_mut()), pos);
-                ServerMsg::Stats(PlayerStats {
-                    health: 185,
-                    max_health: 185,
-                    free_capacity: 47000,
-                    level: 8,
-                    mana: 35,
-                    max_mana: 35,
-                    soul: 100,
-                    stamina_minutes: 2520,
-                    ..PlayerStats::default()
-                })
-                .encode(&mut w);
+                stats(PLAYER_HEALTH).encode(&mut w);
                 ServerMsg::TextMessage {
                     class: message_class::STATUS_DEFAULT,
                     text: "Welcome to the test arena.".into(),
@@ -450,6 +511,9 @@ impl State {
         let from = self.players[who].pos;
         let Some(to) = from.step(dir).filter(|to| self.walkable(*to)) else {
             let to = from.step(dir).unwrap_or(from);
+            if self.players[who].beast.is_some() {
+                return;
+            }
             self.events.push(SimEvent::StepRefused { who: name, to });
             self.send_msg(who, &ServerMsg::CancelWalk { facing: self.players[who].facing as u8 });
             return;
@@ -465,7 +529,10 @@ impl State {
             _ => Direction::South,
         };
         let new_stack = self.stack_pos(id);
-        self.events.push(SimEvent::Step { who: name, to });
+        // What monsters do is told by what happens to players.
+        if self.players[who].beast.is_none() {
+            self.events.push(SimEvent::Step { who: name, to });
+        }
         for viewer in 0..self.players.len() {
             if viewer == who {
                 let payload = self.with_known(viewer, |state, known| {
@@ -542,16 +609,187 @@ impl State {
     }
 }
 
+fn stats(health: u32) -> ServerMsg {
+    ServerMsg::Stats(PlayerStats {
+        health,
+        max_health: PLAYER_HEALTH,
+        free_capacity: 47000,
+        level: 8,
+        mana: 35,
+        max_mana: 35,
+        soul: 100,
+        stamina_minutes: 2520,
+        ..PlayerStats::default()
+    })
+}
+
+fn points(n: u32) -> String {
+    format!("{n} hitpoint{}", if n == 1 { "" } else { "s" })
+}
+
+/// Fights: monsters go for the nearest player and bite; a player's target is hit
+/// whenever it stands next to the player.
+impl State {
+    fn roll(&mut self, low: u32, high: u32) -> u32 {
+        self.dice = self.dice.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+        low + ((self.dice >> 33) % u64::from(high.saturating_sub(low) + 1)) as u32
+    }
+
+    fn add_monster(&mut self, name: &str, pos: Position, health: u32, max_hit: u32) -> u32 {
+        let beast = Beast { max_hit, experience: health / 2 };
+        self.add_creature(0x4000_0000, Some((health, beast)), name, pos, 0, None)
+    }
+
+    /// Tells everyone in sight how healthy a creature looks now.
+    fn show_health(&self, who: usize) {
+        let subject = &self.players[who];
+        let percent = (subject.health * 100).div_ceil(subject.max_health.max(1)).min(100) as u8;
+        for viewer in 0..self.players.len() {
+            if can_see(self.players[viewer].pos, subject.pos) {
+                self.send_msg(viewer, &ServerMsg::CreatureHealth { id: subject.id, percent });
+            }
+        }
+    }
+
+    fn attack(&mut self, id: u32, target: u32) {
+        let Some(who) = self.index(id) else { return };
+        let monster = self.index(target).filter(|t| self.players[*t].beast.is_some());
+        match monster {
+            Some(t) => {
+                let event =
+                    SimEvent::Attack { who: self.players[who].name.clone(), target: self.players[t].name.clone() };
+                self.events.push(event);
+                self.players[who].target = Some(target);
+            }
+            None => {
+                self.players[who].target = None;
+                if target != 0 {
+                    self.send_msg(who, &ServerMsg::CancelTarget);
+                }
+            }
+        }
+    }
+
+    fn tick(&mut self, now: tokio::time::Instant, config: &SimConfig) {
+        let ids: Vec<u32> = self.players.iter().map(|p| p.id).collect();
+        for id in ids {
+            let Some(who) = self.index(id) else { continue };
+            if self.players[who].beast.is_some() {
+                self.monster_turn(who, now, config);
+            } else if let Some(target) = self.players[who].target {
+                self.player_turn(who, target, now, config);
+            }
+        }
+    }
+
+    fn monster_turn(&mut self, who: usize, now: tokio::time::Instant, config: &SimConfig) {
+        let (at, beast) = (self.players[who].pos, self.players[who].beast.expect("a monster"));
+        let prey = self
+            .players
+            .iter()
+            .filter(|p| p.beast.is_none() && !p.is_npc && p.pos.z == at.z && !is_safe(p.pos))
+            .filter(|p| p.pos.distance(at) <= MONSTER_SIGHT)
+            .min_by_key(|p| (p.pos.distance(at), p.id))
+            .map(|p| (p.id, p.pos));
+        let Some((prey_id, prey_at)) = prey else { return };
+        if prey_at.distance(at) > 1 {
+            if self.players[who].next_move.is_none_or(|t| now >= t) {
+                self.players[who].next_move = Some(now + config.step_time * 2);
+                let (dx, dy) = (i32::from(prey_at.x) - i32::from(at.x), i32::from(prey_at.y) - i32::from(at.y));
+                // Straight at it, or along either side when something is in the way.
+                let ways = [(dx.signum(), dy.signum()), (dx.signum(), 0), (0, dy.signum())];
+                let free = ways
+                    .into_iter()
+                    .filter_map(|(x, y)| Direction::from_delta(x, y))
+                    .find(|dir| at.step(*dir).is_some_and(|to| self.walkable(to) && !is_safe(to) && to != TELEPORT_AT));
+                if let Some(dir) = free {
+                    self.step(self.players[who].id, dir);
+                }
+            }
+            return;
+        }
+        if self.players[who].next_blow.is_some_and(|t| now < t) {
+            return;
+        }
+        self.players[who].next_blow = Some(now + config.fight_turn);
+        let Some(victim) = self.index(prey_id) else { return };
+        let monster_id = self.players[who].id;
+        self.send_msg(victim, &ServerMsg::CreatureSquare { id: monster_id, color: 0 });
+        let damage = self.roll(0, beast.max_hit).min(self.players[victim].health);
+        if damage == 0 {
+            return;
+        }
+        let by = self.players[who].name.to_lowercase();
+        self.players[victim].health -= damage;
+        let health = self.players[victim].health;
+        self.events.push(SimEvent::Hurt { who: self.players[victim].name.clone(), by: by.clone(), damage });
+        let text = format!("You lose {} due to an attack by a {by}.", points(damage));
+        self.send_msg(victim, &ServerMsg::TextMessage { class: message_class::STATUS_DEFAULT, text });
+        self.send_msg(victim, &stats(health));
+        self.show_health(victim);
+        if health == 0 {
+            self.events.push(SimEvent::Died(self.players[victim].name.clone()));
+            self.send_msg(victim, &ServerMsg::Death);
+            self.remove_player(prey_id);
+        }
+    }
+
+    fn player_turn(&mut self, who: usize, target: u32, now: tokio::time::Instant, config: &SimConfig) {
+        let Some(prey) = self.index(target) else {
+            self.players[who].target = None;
+            self.send_msg(who, &ServerMsg::CancelTarget);
+            return;
+        };
+        let (at, prey_at) = (self.players[who].pos, self.players[prey].pos);
+        if at.z != prey_at.z || at.distance(prey_at) > 1 || self.players[who].next_blow.is_some_and(|t| now < t) {
+            return;
+        }
+        self.players[who].next_blow = Some(now + config.fight_turn);
+        let damage = self.roll(config.player_hit.0, config.player_hit.1).min(self.players[prey].health);
+        self.players[prey].health -= damage;
+        let name = self.players[prey].name.clone();
+        let text = format!("A {} loses {} due to your attack.", name.to_lowercase(), points(damage));
+        self.send_msg(who, &ServerMsg::TextMessage { class: message_class::STATUS_DEFAULT, text });
+        self.show_health(prey);
+        if self.players[prey].health > 0 {
+            return;
+        }
+        let experience = self.players[prey].beast.map_or(0, |b| b.experience);
+        let by = self.players[who].name.clone();
+        self.remove_player(target);
+        // The body: on top of whatever lies there, below nobody.
+        self.corpses.push(prey_at);
+        let stack_pos = 1 + u8::from(prey_at == TELEPORT_AT) + self.creatures_at(prey_at).len() as u8;
+        for viewer in 0..self.players.len() {
+            if can_see(self.players[viewer].pos, prey_at) {
+                let thing = Thing::Item(Item::new(CORPSE));
+                self.send_msg(viewer, &ServerMsg::TileAdd { pos: prey_at, stack_pos, thing });
+            }
+            if self.players[viewer].target == Some(target) {
+                self.players[viewer].target = None;
+                self.send_msg(viewer, &ServerMsg::CancelTarget);
+            }
+        }
+        if let Some(killer) = self.players.iter().position(|p| p.name == by) {
+            let text = format!("You gained {experience} experience points for killing {name}.");
+            self.send_msg(killer, &ServerMsg::TextMessage { class: message_class::STATUS_DEFAULT, text });
+        }
+        self.events.push(SimEvent::Killed { monster: name, by });
+    }
+}
+
 /// A running sim. Dropping it stops the server.
 pub struct Sim {
     address: String,
     state: Arc<Mutex<State>>,
     accept: tokio::task::JoinHandle<()>,
+    clock: tokio::task::JoinHandle<()>,
 }
 
 impl Drop for Sim {
     fn drop(&mut self) {
         self.accept.abort();
+        self.clock.abort();
     }
 }
 
@@ -563,21 +801,29 @@ impl Sim {
         {
             // The shopkeeper: a creature like any other, with an id from the NPCs' range.
             let mut state = state.lock().unwrap();
-            let id = state.add_player(NPC_NAME, NPC_AT, 0, None);
+            let id = state.add_creature(0x8000_0000, None, NPC_NAME, NPC_AT, 0, None);
             if let Some(npc) = state.index(id).map(|i| &mut state.players[i]) {
-                npc.id = 0x8000_0001;
                 npc.is_npc = true;
             }
         }
-        let shared = Arc::clone(&state);
+        let config = Arc::new(config);
+        let (shared, settings) = (Arc::clone(&state), Arc::clone(&config));
         let accept = tokio::spawn(async move {
-            let config = Arc::new(config);
             let mut tasks = tokio::task::JoinSet::new();
             while let Ok((stream, _)) = listener.accept().await {
-                tasks.spawn(serve(stream, Arc::clone(&shared), Arc::clone(&config)));
+                tasks.spawn(serve(stream, Arc::clone(&shared), Arc::clone(&settings)));
             }
         });
-        Sim { address, state, accept }
+        // The world's own clock: fights go on whoever sends what.
+        let shared = Arc::clone(&state);
+        let clock = tokio::spawn(async move {
+            let mut tick = tokio::time::interval(Duration::from_millis(50));
+            loop {
+                let now = tick.tick().await;
+                shared.lock().unwrap().tick(now, &config);
+            }
+        });
+        Sim { address, state, accept, clock }
     }
 
     /// `127.0.0.1:port`.
@@ -605,7 +851,8 @@ impl Sim {
     }
 
     pub fn online(&self) -> Vec<String> {
-        self.state.lock().unwrap().players.iter().filter(|p| !p.is_npc).map(|p| p.name.clone()).collect()
+        let state = self.state.lock().unwrap();
+        state.players.iter().filter(|p| !p.is_npc && p.beast.is_none()).map(|p| p.name.clone()).collect()
     }
 
     pub fn position_of(&self, name: &str) -> Option<Position> {
@@ -631,6 +878,16 @@ impl Sim {
     /// for a real player. Returns its creature id.
     pub fn add_puppet(&self, name: &str, pos: Position) -> u32 {
         self.state.lock().unwrap().add_player(name, pos, 0, None)
+    }
+
+    /// Adds a monster that goes for any player it notices outside the temple and
+    /// bites for up to `max_hit`. Returns its creature id.
+    pub fn add_monster(&self, name: &str, pos: Position, health: u32, max_hit: u32) -> u32 {
+        self.state.lock().unwrap().add_monster(name, pos, health, max_hit)
+    }
+
+    pub fn health_of(&self, name: &str) -> Option<u32> {
+        self.state.lock().unwrap().players.iter().find(|p| p.name == name).map(|p| p.health)
     }
 
     pub fn puppet_step(&self, id: u32, dir: Direction) {
@@ -737,37 +994,42 @@ async fn serve(mut stream: TcpStream, state: Arc<Mutex<State>>, config: Arc<SimC
                 state.lock().unwrap().step(id, dir);
                 walking_until = tokio::time::Instant::now() + config.step_time * if dir.is_diagonal() { 3 } else { 1 };
             }
-            Some(payload) = rx.recv() => {
-                let Ok(sealed) = frame::seal(&payload, &key) else { break false };
+            payload = rx.recv() => {
+                // No sender left: the character died and is gone from the world. The
+                // death notice went out before; the client is left to hang up.
+                let Some(payload) = payload else { break None };
+                let Ok(sealed) = frame::seal(&payload, &key) else { break Some(false) };
                 if stream.write_all(&sealed).await.is_err() {
-                    break false;
+                    break Some(false);
                 }
             }
             _ = ping.tick() => {
                 let mut w = Writer::new();
                 ServerMsg::Ping.encode(&mut w);
-                let Ok(sealed) = frame::seal(w.as_slice(), &key) else { break false };
+                let Ok(sealed) = frame::seal(w.as_slice(), &key) else { break Some(false) };
                 if stream.write_all(&sealed).await.is_err() {
-                    break false;
+                    break Some(false);
                 }
             }
             incoming = read_frame(&mut stream, &mut frames) => {
-                let Some(sealed) = incoming else { break false };
-                let Ok(msg) = frame::open(&sealed, &key).map_err(|_| ()).and_then(|p| ClientMsg::decode(&p).map_err(|_| ())) else { break false };
+                let Some(sealed) = incoming else { break Some(false) };
+                let Ok(msg) = frame::open(&sealed, &key).map_err(|_| ()).and_then(|p| ClientMsg::decode(&p).map_err(|_| ())) else { break Some(false) };
                 match msg {
                     ClientMsg::Walk(dir) => queued_step = Some(dir),
                     ClientMsg::Turn(dir) => state.lock().unwrap().turn(id, dir),
+                    ClientMsg::Attack(target) => state.lock().unwrap().attack(id, target),
+                    ClientMsg::FightModes { .. } => {}
                     ClientMsg::Say(Speech::Say(text)) => state.lock().unwrap().say(id, &text),
                     ClientMsg::Ping => state.lock().unwrap().events.push(SimEvent::Pong(name.clone())),
                     ClientMsg::Logout => {
                         let mut state = state.lock().unwrap();
-                        let Some(who) = state.index(id) else { break false };
+                        let Some(who) = state.index(id) else { break Some(false) };
                         if state.players[who].logout_refusals_left > 0 {
                             state.players[who].logout_refusals_left -= 1;
                             state.events.push(SimEvent::LogoutRefused(name.clone()));
                             state.send_msg(who, &ServerMsg::TextMessage { class: message_class::STATUS_SMALL, text: LOGOUT_REFUSED.into() });
                         } else {
-                            break true;
+                            break Some(true);
                         }
                     }
                     other => state.lock().unwrap().events.push(SimEvent::Other { who: name.clone(), msg: format!("{other:?}") }),
@@ -776,6 +1038,7 @@ async fn serve(mut stream: TcpStream, state: Arc<Mutex<State>>, config: Arc<SimC
         }
     };
     let mut state = state.lock().unwrap();
+    let Some(clean) = clean else { return };
     state.remove_player(id);
     state.events.push(if clean { SimEvent::Logout(name) } else { SimEvent::Dropped(name) });
     // The real server confirms a logout by closing the connection, with no message.

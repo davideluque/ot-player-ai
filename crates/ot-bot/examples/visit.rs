@@ -4,8 +4,9 @@
 //!
 //!     cargo run --example visit -- config.toml "Character Name" goto:1000,996 wait:20 say:"hi all" wait:10
 //!
-//! Actions: `goto:X,Y` (same floor), `say:TEXT`, `wait:SECONDS`, `who` (players in view),
-//! `approach:NAME` (walk straight at a player in view).
+//! Actions: `goto:X,Y[,NEAR]` (same floor), `say:TEXT`, `wait:SECONDS`, `who` (players in view),
+//! `approach:NAME` (walk straight at a player in view), `attack:NAME` (the nearest
+//! creature of that name), `log:on` / `log:off` (print what the server sends, map aside).
 
 use anyhow::{anyhow, Context, Result};
 use ot_bot::config::Config;
@@ -31,6 +32,8 @@ struct Player {
     rng: Rng,
     items: Rc<ItemTypes>,
     start: Instant,
+    /// Print what the server sends, the map aside.
+    log: bool,
 }
 
 impl Player {
@@ -52,6 +55,10 @@ impl Player {
                     for msg in parsed.msgs {
                         if msg == ServerMsg::Ping {
                             self.conn.send(&ClientMsg::Ping).await?;
+                        }
+                        if self.log && worth_printing(&msg) {
+                            let text: String = format!("{msg:?}").chars().take(260).collect();
+                            println!("{now:7.1}  << {text}");
                         }
                         self.world.apply(msg, now, &mut events);
                     }
@@ -80,12 +87,35 @@ impl Player {
         let mut seen: Vec<String> = self
             .world
             .visible_creatures()
-            .filter(|c| c.kind == CreatureKind::Player && c.id != self.world.player_id)
-            .map(|c| format!("{} at {},{} ({} away)", c.name, c.pos.x, c.pos.y, c.pos.distance(here)))
+            .filter(|c| c.id != self.world.player_id && c.pos.z == here.z)
+            .map(|c| {
+                let what = if c.kind == CreatureKind::Player { "" } else { " (creature)" };
+                format!(
+                    "{}{what} at {},{} ({} away, {}%)",
+                    c.name,
+                    c.pos.x,
+                    c.pos.y,
+                    c.pos.distance(here),
+                    c.health_percent
+                )
+            })
             .collect();
         seen.sort();
         println!("{:7.1}  at {},{},{}; in view: {}", self.now(), here.x, here.y, here.z, seen.join("; "));
     }
+}
+
+/// Everything but the map and the weather.
+fn worth_printing(msg: &ServerMsg) -> bool {
+    !matches!(
+        msg,
+        ServerMsg::Ping
+            | ServerMsg::MapDescription { .. }
+            | ServerMsg::MapStrip { .. }
+            | ServerMsg::FloorChange { .. }
+            | ServerMsg::WorldLight { .. }
+            | ServerMsg::CreatureLight { .. }
+    )
 }
 
 #[tokio::main(flavor = "current_thread")]
@@ -117,6 +147,7 @@ async fn main() -> Result<()> {
         rng: Rng::from_entropy(),
         items,
         start: Instant::now(),
+        log: false,
     };
     player.live(Duration::from_secs(2), false).await?;
     player.who();
@@ -125,10 +156,14 @@ async fn main() -> Result<()> {
         println!("{:7.1}  >>> {action}", player.now());
         match verb {
             "goto" => {
-                let (x, y) = rest.split_once(',').ok_or_else(|| anyhow!("goto:X,Y"))?;
+                let parts: Vec<&str> = rest.split(',').collect();
+                let (&[x, y], near) = parts.split_at(parts.len().min(2)) else {
+                    return Err(anyhow!("goto:X,Y[,NEAR]"));
+                };
+                let near = near.first().map_or(Ok(0), |n| n.parse())?;
                 let z = player.world.pos.map_or(7, |p| p.z);
                 let now = player.now();
-                player.mover.go(Position::new(x.parse()?, y.parse()?, z), 0, now);
+                player.mover.go(Position::new(x.parse()?, y.parse()?, z), near, now);
                 player.live(Duration::from_secs(120), true).await?;
                 println!("{:7.1}  walk: {:?}", player.now(), player.mover.state());
             }
@@ -138,6 +173,25 @@ async fn main() -> Result<()> {
             }
             "wait" => player.live(Duration::from_secs_f64(rest.parse()?), false).await?,
             "who" => {}
+            "log" => player.log = rest == "on",
+            "attack" => {
+                let here = player.world.pos.ok_or_else(|| anyhow!("not in the game"))?;
+                let wanted = rest.to_lowercase();
+                let target = player
+                    .world
+                    .visible_creatures()
+                    .filter(|c| c.name.to_lowercase() == wanted && c.pos.z == here.z)
+                    .min_by_key(|c| c.pos.distance(here))
+                    .map(|c| (c.id, c.pos));
+                match target {
+                    Some((id, at)) => {
+                        println!("{:7.1}  attacking {rest} (id {id:#x}) at {},{}", player.now(), at.x, at.y);
+                        player.conn.send(&ClientMsg::FightModes { fight: 2, chase: true, secure: true }).await?;
+                        player.conn.send(&ClientMsg::Attack(id)).await?;
+                    }
+                    None => println!("{:7.1}  no {rest} in view", player.now()),
+                }
+            }
             // Walks straight at a player from three tiles away, as someone would who
             // wants to get past: the polite ones step aside.
             "approach" => {
