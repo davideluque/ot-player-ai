@@ -4,6 +4,7 @@ pub mod bot;
 pub mod brain;
 pub mod config;
 pub mod control;
+pub mod knowledge;
 pub mod log;
 pub mod manager;
 pub mod mover;

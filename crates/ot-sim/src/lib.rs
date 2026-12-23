@@ -45,6 +45,85 @@ pub const COINS_AT: Position = Position::new(1003, 1002, FLOOR);
 pub const TELEPORT_AT: Position = Position::new(1001, 1002, FLOOR);
 pub const TELEPORT_TO: Position = Position::new(1015, 1005, FLOOR);
 
+/// Depot lockers set into the north wall of the eastern half.
+pub const LOCKER: u16 = 500;
+pub const LOCKERS: [Position; 2] = [Position::new(1013, NORTH, FLOOR), Position::new(1015, NORTH, FLOOR)];
+/// A shopkeeper who never moves.
+pub const NPC_NAME: &str = "Rashid";
+pub const NPC_AT: Position = Position::new(1018, 1008, FLOOR);
+/// The town's temple, in a protection zone in the north-west corner.
+pub const TOWN_NAME: &str = "Simville";
+pub const TEMPLE: Position = Position::new(994, 994, FLOOR);
+
+pub fn is_safe(pos: Position) -> bool {
+    pos.z == FLOOR && (991..=997).contains(&pos.x) && (991..=997).contains(&pos.y)
+}
+
+pub fn is_locker(pos: Position) -> bool {
+    LOCKERS.contains(&pos)
+}
+
+/// What the server's `items.xml` would say about the sim's items.
+pub const ITEMS_XML: &str = r#"<?xml version="1.0"?>
+<items>
+	<item id="100" name="grass" />
+	<item id="200" name="stone wall" />
+	<item id="300" name="gold coin" />
+	<item id="400" name="magic forcefield"><attribute key="type" value="teleport" /></item>
+	<item id="500" name="locker"><attribute key="type" value="depot" /></item>
+</items>
+"#;
+
+/// The sim's world as the map file a real server would load.
+pub fn map() -> ot_data::Map {
+    use ot_data::map::{tile_flag, MapItem, MapTile, Town};
+    let mut map = ot_data::Map {
+        width: 2048,
+        height: 2048,
+        description: "the test arena".into(),
+        spawn_file: "world-spawn.xml".into(),
+        ..ot_data::Map::default()
+    };
+    for x in WEST..=EAST {
+        for y in NORTH..=SOUTH {
+            let pos = Position::new(x, y, FLOOR);
+            let mut tile = MapTile { items: vec![MapItem::new(GROUND)], ..MapTile::default() };
+            if is_locker(pos) {
+                tile.items.push(MapItem { id: LOCKER, depot_id: Some(1), ..MapItem::default() });
+            } else if is_wall(pos) {
+                tile.items.push(MapItem::new(WALL));
+            }
+            if pos == TELEPORT_AT {
+                let to = (TELEPORT_TO.x, TELEPORT_TO.y, TELEPORT_TO.z);
+                tile.items.push(MapItem { id: TELEPORT, teleport_to: Some(to), ..MapItem::default() });
+            }
+            if is_safe(pos) {
+                tile.flags = tile_flag::PROTECTION_ZONE;
+            }
+            map.tiles.insert((x, y, FLOOR), tile);
+        }
+    }
+    map.towns.push(Town { id: 1, name: TOWN_NAME.into(), temple: (TEMPLE.x, TEMPLE.y, TEMPLE.z) });
+    map
+}
+
+/// Writes a server data folder for the sim's world: item files, the map, its spawn
+/// file and the NPC's script, laid out as a real server lays them out.
+pub fn write_data_dir(dir: &std::path::Path) -> std::io::Result<()> {
+    std::fs::create_dir_all(dir.join("items"))?;
+    std::fs::create_dir_all(dir.join("world"))?;
+    std::fs::create_dir_all(dir.join("npc/shops"))?;
+    std::fs::write(dir.join("items/items.otb"), ot_data::items::write_otb(&item_types()))?;
+    std::fs::write(dir.join("items/items.xml"), ITEMS_XML)?;
+    std::fs::write(dir.join("world/world.otbm"), map().to_otbm())?;
+    let spawns = format!(
+        "<?xml version=\"1.0\"?>\n<spawns>\n\t<spawn centerx=\"{}\" centery=\"{}\" centerz=\"{}\" radius=\"1\">\n\t\t<npc name=\"{NPC_NAME}\" x=\"0\" y=\"0\" z=\"{}\" spawntime=\"60\" />\n\t</spawn>\n</spawns>\n",
+        NPC_AT.x, NPC_AT.y, NPC_AT.z, NPC_AT.z
+    );
+    std::fs::write(dir.join("world/world-spawn.xml"), spawns)?;
+    std::fs::write(dir.join(format!("npc/shops/{}.lua", NPC_NAME.to_lowercase())), "-- a shopkeeper\n")
+}
+
 pub const LOGOUT_REFUSED: &str = "You may not logout during or immediately after a fight!";
 
 /// The item types of the sim's world, as the bot would read them from `items.otb`.
@@ -62,6 +141,7 @@ pub fn item_types() -> Vec<ItemType> {
         ),
         item(TELEPORT, ItemGroup::None, flag::BLOCK_PATHFIND | flag::ALWAYS_ON_TOP, 0, 2),
         item(COINS, ItemGroup::None, flag::STACKABLE | flag::PICKUPABLE | flag::MOVEABLE, 0, 0),
+        item(LOCKER, ItemGroup::Container, flag::BLOCK_SOLID | flag::BLOCK_PROJECTILE | flag::BLOCK_PATHFIND, 0, 0),
     ]
 }
 
@@ -95,7 +175,9 @@ pub struct SimConfig {
     pub accounts: Vec<Account>,
     /// The real server pings every 5 seconds.
     pub ping_every: Duration,
-    /// How long a step takes before the server confirms it.
+    /// How long a step takes: like the real server, the sim carries out the next
+    /// step only when the one before is over (three times as long diagonally). The
+    /// default is what the real server gives a level 8 character on plain ground.
     pub step_time: Duration,
     /// Every player's first this-many logout requests are refused, as after a fight.
     pub logout_refusals: u32,
@@ -106,7 +188,7 @@ impl Default for SimConfig {
         Self {
             accounts: Vec::new(),
             ping_every: Duration::from_millis(500),
-            step_time: Duration::from_millis(30),
+            step_time: Duration::from_millis(680),
             logout_refusals: 0,
         }
     }
@@ -163,6 +245,7 @@ struct Player {
     logout_refusals_left: u32,
     /// Payloads for this player's connection; `None` for a puppet.
     tx: Option<mpsc::UnboundedSender<Vec<u8>>>,
+    is_npc: bool,
 }
 
 #[derive(Default)]
@@ -246,7 +329,7 @@ impl State {
             return None;
         }
         let mut things = vec![Thing::Item(Item::new(GROUND))];
-        if is_wall(pos) {
+        if is_wall(pos) && !is_locker(pos) {
             things.push(Thing::Item(Item::new(WALL)));
         }
         if pos == TELEPORT_AT {
@@ -257,6 +340,9 @@ impl State {
         }
         if pos == COINS_AT {
             things.push(Thing::Item(Item { id: COINS, subtype: Some(37) }));
+        }
+        if is_locker(pos) {
+            things.push(Thing::Item(Item::new(LOCKER)));
         }
         Some(things)
     }
@@ -300,6 +386,7 @@ impl State {
             known: HashSet::new(),
             logout_refusals_left: refusals,
             tx,
+            is_npc: false,
         });
         let me = self.players.len() - 1;
         if self.players[me].tx.is_some() {
@@ -473,6 +560,15 @@ impl Sim {
         let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind a local port");
         let address = listener.local_addr().expect("local address").to_string();
         let state = Arc::new(Mutex::new(State::default()));
+        {
+            // The shopkeeper: a creature like any other, with an id from the NPCs' range.
+            let mut state = state.lock().unwrap();
+            let id = state.add_player(NPC_NAME, NPC_AT, 0, None);
+            if let Some(npc) = state.index(id).map(|i| &mut state.players[i]) {
+                npc.id = 0x8000_0001;
+                npc.is_npc = true;
+            }
+        }
         let shared = Arc::clone(&state);
         let accept = tokio::spawn(async move {
             let config = Arc::new(config);
@@ -499,7 +595,9 @@ impl Sim {
     }
 
     pub fn item_types() -> ItemTypes {
-        ItemTypes::from_types(item_types())
+        let mut types = ItemTypes::from_types(item_types());
+        types.apply_xml(ITEMS_XML).expect("the sim's own items.xml");
+        types
     }
 
     pub fn events(&self) -> Vec<SimEvent> {
@@ -507,7 +605,7 @@ impl Sim {
     }
 
     pub fn online(&self) -> Vec<String> {
-        self.state.lock().unwrap().players.iter().map(|p| p.name.clone()).collect()
+        self.state.lock().unwrap().players.iter().filter(|p| !p.is_npc).map(|p| p.name.clone()).collect()
     }
 
     pub fn position_of(&self, name: &str) -> Option<Position> {
@@ -629,8 +727,16 @@ async fn serve(mut stream: TcpStream, state: Arc<Mutex<State>>, config: Arc<SimC
 
     let mut ping = tokio::time::interval(config.ping_every);
     ping.tick().await;
+    // The step asked for and not yet carried out, and when the last one is over.
+    let mut queued_step: Option<Direction> = None;
+    let mut walking_until = tokio::time::Instant::now();
     let clean = loop {
         tokio::select! {
+            _ = tokio::time::sleep_until(walking_until), if queued_step.is_some() => {
+                let dir = queued_step.take().expect("checked by the guard");
+                state.lock().unwrap().step(id, dir);
+                walking_until = tokio::time::Instant::now() + config.step_time * if dir.is_diagonal() { 3 } else { 1 };
+            }
             Some(payload) = rx.recv() => {
                 let Ok(sealed) = frame::seal(&payload, &key) else { break false };
                 if stream.write_all(&sealed).await.is_err() {
@@ -649,10 +755,7 @@ async fn serve(mut stream: TcpStream, state: Arc<Mutex<State>>, config: Arc<SimC
                 let Some(sealed) = incoming else { break false };
                 let Ok(msg) = frame::open(&sealed, &key).map_err(|_| ()).and_then(|p| ClientMsg::decode(&p).map_err(|_| ())) else { break false };
                 match msg {
-                    ClientMsg::Walk(dir) => {
-                        tokio::time::sleep(config.step_time).await;
-                        state.lock().unwrap().step(id, dir);
-                    }
+                    ClientMsg::Walk(dir) => queued_step = Some(dir),
                     ClientMsg::Turn(dir) => state.lock().unwrap().turn(id, dir),
                     ClientMsg::Say(Speech::Say(text)) => state.lock().unwrap().say(id, &text),
                     ClientMsg::Ping => state.lock().unwrap().events.push(SimEvent::Pong(name.clone())),

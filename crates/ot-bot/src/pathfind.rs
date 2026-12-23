@@ -17,6 +17,20 @@ pub fn find_path(
     max_nodes: usize,
     walkable: impl Fn(Position) -> bool,
 ) -> Option<Vec<Direction>> {
+    find_path_with(start, goal, near, max_nodes, walkable, |_| 0)
+}
+
+/// Like `find_path`, with a small extra cost per tile: `liking` says how much the
+/// walker would rather not step there (0 for "no matter"). Used to make routes differ
+/// from one walk to the next without making them longer than they need to be.
+pub fn find_path_with(
+    start: Position,
+    goal: Position,
+    near: u32,
+    max_nodes: usize,
+    walkable: impl Fn(Position) -> bool,
+    dislike: impl Fn(Position) -> u32,
+) -> Option<Vec<Direction>> {
     if start.z != goal.z {
         return None;
     }
@@ -53,7 +67,7 @@ pub fn find_path(
             if !walkable(next) {
                 continue;
             }
-            let next_cost = cost + if dir.is_diagonal() { DIAGONAL_COST } else { STRAIGHT_COST };
+            let next_cost = cost + if dir.is_diagonal() { DIAGONAL_COST } else { STRAIGHT_COST } + dislike(next);
             if best.get(&next).is_none_or(|(c, _)| next_cost < *c) {
                 best.insert(next, (next_cost, Some((pos, dir))));
                 open.push(Reverse((next_cost + heuristic(next), next_cost, next)));

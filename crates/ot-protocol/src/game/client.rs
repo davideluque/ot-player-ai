@@ -40,6 +40,16 @@ pub enum Speech {
     },
 }
 
+impl Speech {
+    /// The words, whatever the way of saying them.
+    pub fn text(&self) -> &str {
+        match self {
+            Speech::Say(t) | Speech::Whisper(t) | Speech::Yell(t) | Speech::ToNpc(t) => t,
+            Speech::Private { text, .. } | Speech::Channel { text, .. } => text,
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ClientMsg {
     Logout,

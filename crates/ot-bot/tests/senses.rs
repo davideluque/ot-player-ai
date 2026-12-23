@@ -3,14 +3,13 @@
 
 mod common;
 
-use common::sim_with;
 use ot_bot::net::{Connection, Credentials, Layout};
 use ot_bot::world::{Entry, Event, World};
 use ot_protocol::game::server::ServerMsg;
 use ot_protocol::game::{ClientMsg, GameParser};
 use ot_protocol::rsa::RsaPublicKey;
 use ot_protocol::{Direction, Item, Position};
-use ot_sim::{Account, Sim, COINS_AT, FLOOR, TELEPORT_AT, TELEPORT_TO};
+use ot_sim::{Account, Sim, SimConfig, COINS_AT, FLOOR, TELEPORT_AT, TELEPORT_TO};
 use std::rc::Rc;
 use std::time::Duration;
 
@@ -74,7 +73,9 @@ fn at(x: u16, y: u16) -> Position {
 #[tokio::test(flavor = "current_thread")]
 async fn the_bot_sees_what_the_server_knows() {
     let accounts = [Account::new("a", "pa", "Ana", at(1000, 1001)), Account::new("b", "pb", "Ben", at(1002, 1001))];
-    let sim = sim_with(&accounts, 0).await;
+    // Steps take no time here: this test is about what is seen, not about pace.
+    let config = SimConfig { accounts: accounts.to_vec(), step_time: Duration::from_millis(5), ..SimConfig::default() };
+    let sim = Sim::start(config).await;
     let mut ana = Client::login(&sim, &accounts[0]).await;
 
     // The map: floor is walkable, walls and unknown ground are not, the teleport only on purpose.

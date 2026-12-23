@@ -26,6 +26,9 @@ pub struct Server {
     pub login_port: u16,
     /// The server's `data` folder, read only: items, map, monsters, NPCs.
     pub data_dir: PathBuf,
+    /// The map file, absolute or inside `data_dir`. Empty for the only `.otbm` file
+    /// in the data folder's `world` folder.
+    pub map_file: PathBuf,
     /// Hex modulus of the server's RSA key; empty for the stock Open Tibia key.
     pub rsa_modulus: String,
     /// Must be true to use a host that is not this machine: bots are only for servers
@@ -40,6 +43,7 @@ impl Default for Server {
             game_port: 7172,
             login_port: 7171,
             data_dir: PathBuf::new(),
+            map_file: PathBuf::new(),
             rsa_modulus: String::new(),
             i_have_the_owners_permission: false,
         }

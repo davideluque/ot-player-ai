@@ -1,0 +1,648 @@
+//! Knowledge: what a bot knows about the world beyond its screen, worked out once
+//! from the server's own files when the program starts. Where one can walk, which
+//! tiles are bad places to stop (doorways, narrow passages, stairs), and the places
+//! of a town with spots to stand on: temple, depot, shops, bank.
+//!
+//! It is the same for every bot and never changes while the program runs. What a bot
+//! sees on its screen (`World`) always wins over what it knows from here.
+
+use crate::pathfind::find_path_with;
+use crate::rng::Rng;
+use anyhow::{anyhow, bail, Context, Result};
+use ot_data::items::flag;
+use ot_data::spawns::{self, Spawn};
+use ot_data::{ItemGroup, ItemKind, ItemTypes, Map};
+use ot_protocol::{Direction, Position};
+use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::path::Path;
+use std::time::{Duration, Instant};
+
+const CHUNK: usize = 256;
+/// A route may look at this many tiles before giving up.
+const ROUTE_SEARCH_NODES: usize = 300_000;
+/// A shop or bank is talked to from at most this far.
+const NPC_REACH: u32 = 3;
+const NPC_SPOTS: usize = 5;
+const TEMPLE_RADIUS: i32 = 5;
+
+mod bit {
+    pub const WALK: u8 = 1;
+    /// A protection zone: nobody can be attacked here.
+    pub const SAFE: u8 = 2;
+    /// Fine to walk over, rude to stop on: it would be in somebody's way.
+    pub const NO_STAND: u8 = 4;
+}
+
+struct Chunk {
+    flags: Box<[u8]>,
+    region: Box<[u16]>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum PlaceKind {
+    Temple,
+    Depot,
+    Shop,
+    Bank,
+    /// Any other NPC.
+    Npc,
+}
+
+impl PlaceKind {
+    pub const NAMES: &'static str = "temple, depot, shop, bank, npc";
+
+    pub fn name(self) -> &'static str {
+        match self {
+            PlaceKind::Temple => "temple",
+            PlaceKind::Depot => "depot",
+            PlaceKind::Shop => "shop",
+            PlaceKind::Bank => "bank",
+            PlaceKind::Npc => "npc",
+        }
+    }
+
+    pub fn parse(name: &str) -> Option<PlaceKind> {
+        [PlaceKind::Temple, PlaceKind::Depot, PlaceKind::Shop, PlaceKind::Bank, PlaceKind::Npc]
+            .into_iter()
+            .find(|k| k.name() == name)
+    }
+}
+
+/// A tile to stand on at a place, and where to look from there.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Spot {
+    pub pos: Position,
+    pub face: Option<Direction>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Place {
+    pub kind: PlaceKind,
+    /// The town's name for a temple or depot, the NPC's name otherwise.
+    pub name: String,
+    pub center: Position,
+    /// Which connected part of the map the spots are in.
+    pub region: u16,
+    pub spots: Vec<Spot>,
+}
+
+#[derive(Default)]
+pub struct Knowledge {
+    chunks: HashMap<(u8, u8, u8), Chunk>,
+    pub places: Vec<Place>,
+    region_sizes: Vec<u32>,
+}
+
+fn to_position(xyz: (u16, u16, u8)) -> Position {
+    Position::new(xyz.0, xyz.1, xyz.2)
+}
+
+/// The cardinal direction that looks most nearly from `from` to `to`.
+fn facing(from: Position, to: Position) -> Option<Direction> {
+    let (dx, dy) = (i32::from(to.x) - i32::from(from.x), i32::from(to.y) - i32::from(from.y));
+    if dx == 0 && dy == 0 {
+        None
+    } else if dx.abs() > dy.abs() {
+        Direction::from_delta(dx.signum(), 0)
+    } else {
+        Direction::from_delta(0, dy.signum())
+    }
+}
+
+impl Knowledge {
+    /// Reads the map named in `map_file`, or the only map in the data folder's
+    /// `world` folder, and the spawn and NPC files that go with it. Reads only.
+    pub fn load(data_dir: &Path, map_file: &Path, items: &ItemTypes) -> Result<Knowledge> {
+        let map_path = if map_file.as_os_str().is_empty() {
+            let world = data_dir.join("world");
+            let mut maps: Vec<_> = std::fs::read_dir(&world)
+                .with_context(|| format!("cannot read {}", world.display()))?
+                .flatten()
+                .map(|e| e.path())
+                .filter(|p| p.extension().is_some_and(|e| e == "otbm"))
+                .collect();
+            maps.sort();
+            match maps.len() {
+                1 => maps.remove(0),
+                0 => bail!("no .otbm map in {}: set server.map_file", world.display()),
+                _ => bail!("several maps in {}: say which one with server.map_file", world.display()),
+            }
+        } else if map_file.is_absolute() {
+            map_file.to_path_buf()
+        } else {
+            data_dir.join(map_file)
+        };
+        let map = Map::load(&map_path, items).map_err(|e| anyhow!("cannot load {}: {e}", map_path.display()))?;
+        let spawn_path = map_path.with_file_name(&map.spawn_file);
+        // A map without a spawn file has no NPCs to visit; it still has its streets.
+        let spawns = if map.spawn_file.is_empty() || !spawn_path.exists() {
+            Vec::new()
+        } else {
+            spawns::load(&spawn_path).map_err(|e| anyhow!("cannot load {}: {e}", spawn_path.display()))?
+        };
+        let npc_dir = data_dir.join("npc");
+        Ok(Knowledge::build(&map, items, &spawns, |name| spawns::npc_kind(&npc_dir, name)))
+    }
+
+    pub fn build(
+        map: &Map,
+        items: &ItemTypes,
+        spawns: &[Spawn],
+        npc_kind: impl Fn(&str) -> Option<String>,
+    ) -> Knowledge {
+        let mut know = Knowledge::default();
+        // Tiles that must stay clear around them: doors, stairs, holes, teleports.
+        let mut keep_clear: Vec<Position> = Vec::new();
+        for (xyz, tile) in &map.tiles {
+            let pos = to_position(*xyz);
+            let (mut ground, mut blocked, mut clear) = (false, false, false);
+            for item in &tile.items {
+                let Some(t) = items.get(item.id) else {
+                    blocked = true;
+                    continue;
+                };
+                ground |= t.is_ground();
+                let door = t.kind == ItemKind::Door || t.group == ItemGroup::Door;
+                let moves_you = t.kind == ItemKind::Teleport
+                    || t.group == ItemGroup::Teleport
+                    || t.floor_change
+                    || item.teleport_to.is_some();
+                clear |= door || moves_you;
+                blocked |= t.has(flag::BLOCK_SOLID)
+                    || t.has(flag::BLOCK_PATHFIND)
+                    || moves_you
+                    || t.kind == ItemKind::MagicField
+                    || t.group == ItemGroup::MagicField;
+            }
+            if clear {
+                keep_clear.push(pos);
+            }
+            let mut flags = 0;
+            if ground && !blocked {
+                flags |= bit::WALK;
+            }
+            if tile.is_protection_zone() {
+                flags |= bit::SAFE;
+            }
+            // An open door can be walked through but is nowhere to stand.
+            if clear {
+                flags |= bit::NO_STAND;
+            }
+            if flags != 0 {
+                know.set_flags(pos, flags);
+            }
+        }
+        know.mark_bad_places_to_stand(&keep_clear);
+        know.find_regions();
+        know.find_places(map, spawns, npc_kind);
+        know
+    }
+
+    fn chunk_key(pos: Position) -> ((u8, u8, u8), usize) {
+        (((pos.x >> 8) as u8, (pos.y >> 8) as u8, pos.z), usize::from(pos.y & 0xFF) * CHUNK + usize::from(pos.x & 0xFF))
+    }
+
+    fn flags(&self, pos: Position) -> u8 {
+        let (key, index) = Self::chunk_key(pos);
+        self.chunks.get(&key).map_or(0, |c| c.flags[index])
+    }
+
+    fn set_flags(&mut self, pos: Position, flags: u8) {
+        let (key, index) = Self::chunk_key(pos);
+        let chunk = self.chunks.entry(key).or_insert_with(|| Chunk {
+            flags: vec![0; CHUNK * CHUNK].into_boxed_slice(),
+            region: vec![0; CHUNK * CHUNK].into_boxed_slice(),
+        });
+        chunk.flags[index] |= flags;
+    }
+
+    /// Whether the map lets a creature walk here. Says nothing about who or what is
+    /// there right now.
+    pub fn walkable(&self, pos: Position) -> bool {
+        self.flags(pos) & bit::WALK != 0
+    }
+
+    /// Whether this is a fair place to stop: walkable and in nobody's way.
+    pub fn standable(&self, pos: Position) -> bool {
+        self.flags(pos) & (bit::WALK | bit::NO_STAND) == bit::WALK
+    }
+
+    pub fn is_safe(&self, pos: Position) -> bool {
+        self.flags(pos) & bit::SAFE != 0
+    }
+
+    /// The connected part of the map `pos` belongs to; 0 for a tile nobody can walk on.
+    pub fn region(&self, pos: Position) -> u16 {
+        let (key, index) = Self::chunk_key(pos);
+        self.chunks.get(&key).map_or(0, |c| c.region[index])
+    }
+
+    fn walk_positions(&self) -> Vec<Position> {
+        let mut all = Vec::new();
+        for (&(cx, cy, z), chunk) in &self.chunks {
+            for (index, flags) in chunk.flags.iter().enumerate() {
+                if flags & bit::WALK != 0 {
+                    let x = (u16::from(cx) << 8) | (index % CHUNK) as u16;
+                    let y = (u16::from(cy) << 8) | (index / CHUNK) as u16;
+                    all.push(Position::new(x, y, z));
+                }
+            }
+        }
+        // The map's own order is random; everything derived here must not be.
+        all.sort();
+        all
+    }
+
+    fn mark_bad_places_to_stand(&mut self, keep_clear: &[Position]) {
+        let mut marked: Vec<Position> = Vec::new();
+        for pos in self.walk_positions() {
+            let open = |dir: Direction| pos.step(dir).is_some_and(|p| self.walkable(p));
+            let (n, e, s, w) =
+                (open(Direction::North), open(Direction::East), open(Direction::South), open(Direction::West));
+            let ways = [n, e, s, w].into_iter().filter(|o| *o).count();
+            // One tile wide with a way on through: whoever stops here blocks it. A
+            // dead end, like a depot booth, blocks nobody.
+            if ways >= 2 && ((!n && !s) || (!e && !w)) {
+                marked.push(pos);
+            }
+        }
+        // Nobody waits right in front of a door or at the foot of the stairs.
+        for pos in keep_clear {
+            marked.extend(Direction::CARDINAL.into_iter().filter_map(|dir| pos.step(dir)));
+        }
+        for pos in marked {
+            if self.walkable(pos) {
+                self.set_flags(pos, bit::NO_STAND);
+            }
+        }
+    }
+
+    fn find_regions(&mut self) {
+        self.region_sizes = vec![0];
+        for start in self.walk_positions() {
+            if self.region(start) != 0 {
+                continue;
+            }
+            // Region numbers run out long after any real map does; what is left
+            // over then shares the last one and is simply "somewhere else".
+            let id = u16::try_from(self.region_sizes.len()).unwrap_or(u16::MAX);
+            let mut size = 0u32;
+            let mut queue = VecDeque::from([start]);
+            self.set_region(start, id);
+            while let Some(pos) = queue.pop_front() {
+                size += 1;
+                for next in Direction::ALL.into_iter().filter_map(|dir| pos.step(dir)) {
+                    if self.walkable(next) && self.region(next) == 0 {
+                        self.set_region(next, id);
+                        queue.push_back(next);
+                    }
+                }
+            }
+            if usize::from(id) == self.region_sizes.len() {
+                self.region_sizes.push(size);
+            }
+        }
+    }
+
+    fn set_region(&mut self, pos: Position, id: u16) {
+        let (key, index) = Self::chunk_key(pos);
+        if let Some(chunk) = self.chunks.get_mut(&key) {
+            chunk.region[index] = id;
+        }
+    }
+
+    fn region_size(&self, region: u16) -> u32 {
+        self.region_sizes.get(usize::from(region)).copied().unwrap_or(0)
+    }
+
+    fn find_places(&mut self, map: &Map, spawns: &[Spawn], npc_kind: impl Fn(&str) -> Option<String>) {
+        let mut places = Vec::new();
+        for town in &map.towns {
+            let temple = to_position(town.temple);
+            let region = self.region(temple);
+            let mut spots = Vec::new();
+            for dy in -TEMPLE_RADIUS..=TEMPLE_RADIUS {
+                for dx in -TEMPLE_RADIUS..=TEMPLE_RADIUS {
+                    let Some(pos) = temple.offset(dx, dy) else { continue };
+                    // Not on the temple tile or right beside it: that is where
+                    // people appear when they log in or come back from the dead.
+                    let apart = pos.distance(temple) >= 2;
+                    // A temple is a safe room; the street outside its door is not it.
+                    let inside = self.is_safe(pos) == self.is_safe(temple);
+                    if apart && inside && region != 0 && self.region(pos) == region && self.standable(pos) {
+                        spots.push(Spot { pos, face: None });
+                    }
+                }
+            }
+            if !spots.is_empty() {
+                places.push(Place { kind: PlaceKind::Temple, name: town.name.clone(), center: temple, region, spots });
+            }
+        }
+
+        // Depot lockers: one place per depot, floor and connected area.
+        let mut depots: BTreeMap<(u16, u8, u16), Vec<Spot>> = BTreeMap::new();
+        let mut lockers: Vec<(Position, u16)> = map
+            .tiles
+            .iter()
+            .flat_map(|(xyz, tile)| tile.items.iter().filter_map(|i| i.depot_id.map(|d| (to_position(*xyz), d))))
+            .collect();
+        lockers.sort();
+        for (locker, depot_id) in lockers {
+            for dir in Direction::CARDINAL {
+                let Some(pos) = locker.step(dir) else { continue };
+                if self.walkable(pos) {
+                    let spot = Spot { pos, face: Some(dir.opposite()) };
+                    depots.entry((depot_id, pos.z, self.region(pos))).or_default().push(spot);
+                }
+            }
+        }
+        for ((depot_id, _, region), spots) in depots {
+            let name = map
+                .towns
+                .iter()
+                .find(|t| t.id == u32::from(depot_id))
+                .map_or_else(|| format!("depot {depot_id}"), |t| t.name.clone());
+            places.push(Place { kind: PlaceKind::Depot, name, center: middle(&spots), region, spots });
+        }
+
+        for spawn in spawns.iter().filter(|s| s.is_npc) {
+            let npc = to_position(spawn.pos);
+            let reach = NPC_REACH as i32;
+            let mut near: Vec<Position> = Vec::new();
+            for dy in -reach..=reach {
+                for dx in -reach..=reach {
+                    if let Some(pos) = npc.offset(dx, dy).filter(|p| *p != npc && self.walkable(*p)) {
+                        near.push(pos);
+                    }
+                }
+            }
+            // The NPC often stands behind a counter in a nook of its own: customers
+            // come from the biggest connected area around it.
+            let Some(region) = near.iter().map(|p| self.region(*p)).max_by_key(|r| (self.region_size(*r), *r)) else {
+                continue;
+            };
+            near.retain(|p| self.region(*p) == region);
+            if near.iter().any(|p| self.standable(*p)) {
+                near.retain(|p| self.standable(*p));
+            }
+            near.sort_by_key(|p| (p.distance(npc), *p));
+            near.truncate(NPC_SPOTS);
+            let spots: Vec<Spot> = near.into_iter().map(|pos| Spot { pos, face: facing(pos, npc) }).collect();
+            let kind = match npc_kind(&spawn.name).as_deref() {
+                Some("bank") => PlaceKind::Bank,
+                Some("shops" | "shop" | "buy" | "sell" | "mixed") => PlaceKind::Shop,
+                _ => PlaceKind::Npc,
+            };
+            places.push(Place { kind, name: spawn.name.clone(), center: npc, region, spots });
+        }
+        self.places = places;
+    }
+
+    /// The tiles to walk over from `from` to within `near` of `to`, `from` not
+    /// included. `None` when the map has no way. Different values of `whim` give
+    /// slightly different ways of about the same length: which side of the street,
+    /// which of two alleys.
+    pub fn route(&self, from: Position, to: Position, near: u32, whim: u64) -> Option<Vec<Position>> {
+        if near == 0 && (self.region(from) == 0 || self.region(from) != self.region(to)) {
+            return None;
+        }
+        // Less than half a step per tile, so a whim never makes a real detour.
+        let dislike = |p: Position| {
+            let mixed = (u64::from(p.x) << 32 | u64::from(p.y) << 8 | u64::from(p.z)) ^ whim;
+            (mixed.wrapping_mul(0x9E37_79B9_7F4A_7C15) >> 61) as u32 % 5
+        };
+        let steps = find_path_with(from, to, near, ROUTE_SEARCH_NODES, |p| self.walkable(p), dislike)?;
+        let mut at = from;
+        Some(steps.into_iter().filter_map(|dir| at.step(dir).inspect(|next| at = *next)).collect())
+    }
+
+    /// The places of one kind that can be walked to from `from`, nearest first.
+    pub fn places_of(&self, kind: PlaceKind, from: Position) -> Vec<&Place> {
+        let region = self.region(from);
+        let mut found: Vec<&Place> =
+            self.places.iter().filter(|p| p.kind == kind && p.region == region && region != 0).collect();
+        found.sort_by_key(|p| (p.center.distance(from), p.center));
+        found
+    }
+
+    /// A fair place to stop between `min` and `max` tiles from `around`, reachable
+    /// on foot from it.
+    pub fn random_standable(&self, around: Position, min: u32, max: u32, rng: &mut Rng) -> Option<Position> {
+        let region = self.region(around);
+        let reach = i64::from(max.min(200));
+        (0..60).find_map(|_| {
+            let pos = around.offset(rng.int(-reach, reach) as i32, rng.int(-reach, reach) as i32)?;
+            let far_enough = pos.distance(around) >= min;
+            (far_enough && region != 0 && self.region(pos) == region && self.standable(pos)).then_some(pos)
+        })
+    }
+
+    /// What `otbot knowledge` prints.
+    pub fn summary(&self) -> String {
+        let walkable = self.walk_positions().len();
+        let mut out = format!(
+            "{walkable} walkable tiles in {} connected areas, {} places\n",
+            self.region_sizes.len().saturating_sub(1),
+            self.places.len()
+        );
+        for place in &self.places {
+            let c = place.center;
+            out += &format!(
+                "  {:6} {:24} at {},{},{}  {} spot(s), area of {} tiles\n",
+                place.kind.name(),
+                place.name,
+                c.x,
+                c.y,
+                c.z,
+                place.spots.len(),
+                self.region_size(place.region)
+            );
+        }
+        out
+    }
+}
+
+fn middle(spots: &[Spot]) -> Position {
+    let n = spots.len().max(1) as u32;
+    let (x, y) = spots.iter().fold((0u32, 0u32), |(x, y), s| (x + u32::from(s.pos.x), y + u32::from(s.pos.y)));
+    Position::new((x / n) as u16, (y / n) as u16, spots.first().map_or(7, |s| s.pos.z))
+}
+
+/// Who stands where: bots of one program do not pick the same spot. A claim ends
+/// when its owner lets go, and by itself after a while, so that a bot that crashed
+/// or wandered off never keeps a spot for ever.
+#[derive(Default)]
+pub struct Claims {
+    taken: HashMap<Position, (u32, Instant)>,
+}
+
+impl Claims {
+    pub fn is_free(&self, pos: Position, owner: u32) -> bool {
+        self.taken.get(&pos).is_none_or(|(by, until)| *by == owner || *until <= Instant::now())
+    }
+
+    /// Takes the spot for `owner`, giving up whatever it held before.
+    pub fn claim(&mut self, pos: Position, owner: u32, hold: Duration) -> bool {
+        if !self.is_free(pos, owner) {
+            return false;
+        }
+        self.release(owner);
+        self.taken.insert(pos, (owner, Instant::now() + hold));
+        true
+    }
+
+    pub fn release(&mut self, owner: u32) {
+        self.taken.retain(|_, (by, until)| *by != owner && *until > Instant::now());
+    }
+
+    pub fn held_by(&self, owner: u32) -> Option<Position> {
+        self.taken.iter().find(|(_, (by, until))| *by == owner && *until > Instant::now()).map(|(pos, _)| *pos)
+    }
+}
+
+#[cfg(test)]
+pub(crate) mod tests {
+    use super::*;
+    use ot_data::map::{tile_flag, MapItem, MapTile, Town};
+    use ot_data::ItemType;
+
+    const GROUND: u16 = 100;
+    const WALL: u16 = 200;
+    const LOCKER: u16 = 300;
+    const DOOR: u16 = 400;
+    const STAIRS: u16 = 500;
+
+    pub(crate) fn item_types() -> ItemTypes {
+        let solid = flag::BLOCK_SOLID | flag::BLOCK_PATHFIND;
+        ItemTypes::from_types([
+            ItemType { id: GROUND, group: ItemGroup::Ground, speed: 150, ..ItemType::default() },
+            ItemType { id: WALL, flags: solid, ..ItemType::default() },
+            ItemType { id: LOCKER, flags: solid, kind: ItemKind::Depot, ..ItemType::default() },
+            ItemType { id: DOOR, kind: ItemKind::Door, ..ItemType::default() },
+            ItemType { id: STAIRS, group: ItemGroup::Ground, floor_change: true, ..ItemType::default() },
+        ])
+    }
+
+    /// Draws a map: `#` wall, `.` street, `:` protection zone, `T` temple, `L` depot
+    /// locker, `d` open door, `>` stairs, `N` an NPC standing on its own tile.
+    /// The top left corner is 100,100 on floor 7.
+    pub(crate) fn town(rows: &[&str]) -> (Map, Vec<Spawn>) {
+        let mut map = Map::default();
+        let mut spawns = Vec::new();
+        for (y, row) in rows.iter().enumerate() {
+            for (x, c) in row.chars().enumerate() {
+                let xyz = (100 + x as u16, 100 + y as u16, 7);
+                let mut tile = MapTile { items: vec![MapItem::new(GROUND)], ..MapTile::default() };
+                match c {
+                    '#' => tile.items.push(MapItem::new(WALL)),
+                    'L' => tile.items.push(MapItem { id: LOCKER, depot_id: Some(1), ..MapItem::default() }),
+                    'd' => tile.items.push(MapItem::new(DOOR)),
+                    '>' => tile.items = vec![MapItem::new(STAIRS)],
+                    ':' => tile.flags = tile_flag::PROTECTION_ZONE,
+                    'T' => {
+                        tile.flags = tile_flag::PROTECTION_ZONE;
+                        map.towns.push(Town { id: 1, name: "Testville".into(), temple: xyz });
+                    }
+                    'N' => spawns.push(Spawn { name: "Rashid".into(), is_npc: true, pos: xyz, radius: 1 }),
+                    _ => {}
+                }
+                map.tiles.insert(xyz, tile);
+            }
+        }
+        (map, spawns)
+    }
+
+    pub(crate) fn knowledge(rows: &[&str]) -> Knowledge {
+        let (map, spawns) = town(rows);
+        Knowledge::build(&map, &item_types(), &spawns, |_| Some("sell".into()))
+    }
+
+    fn at(x: u16, y: u16) -> Position {
+        Position::new(100 + x, 100 + y, 7)
+    }
+
+    const TOWN: [&str; 9] = [
+        "#####################",
+        "#:::::#......#L#L#..#",
+        "#:::::#......#.#.#..#",
+        "#::T::d.............#",
+        "#:::::#......####...#",
+        "#:::::#......#N##.>.#",
+        "#######......####...#",
+        "#...................#",
+        "#####################",
+    ];
+
+    #[test]
+    fn knows_where_one_can_walk_and_where_not_to_stop() {
+        let k = knowledge(&TOWN);
+        assert!(k.walkable(at(8, 3)) && k.standable(at(8, 4)));
+        assert!(!k.walkable(at(0, 0)) && !k.walkable(at(14, 1)), "walls and lockers");
+        assert!(!k.walkable(at(18, 5)), "stairs are not walked over by accident");
+        assert!(!k.standable(at(18, 4)) && !k.standable(at(17, 5)), "the foot of the stairs stays free");
+        assert!(k.walkable(at(6, 3)) && !k.standable(at(6, 3)), "an open door is walked through, not stood in");
+        assert!(!k.standable(at(5, 3)) && !k.standable(at(7, 3)), "nor does anyone wait right at a door");
+        assert!(k.walkable(at(3, 7)) && !k.standable(at(3, 7)), "a passage one tile wide with a way on");
+        assert!(k.standable(at(14, 2)), "a depot booth is a dead end: standing there blocks nobody");
+        assert!(k.is_safe(at(2, 2)) && !k.is_safe(at(8, 2)));
+        assert_eq!(k.region(at(1, 1)), k.region(at(19, 7)));
+        assert_eq!(k.region(at(0, 0)), 0);
+    }
+
+    #[test]
+    fn finds_the_places_of_a_town_and_spots_to_stand_on() {
+        let k = knowledge(&TOWN);
+        let from = at(10, 7);
+        let temple = k.places_of(PlaceKind::Temple, from)[0];
+        assert_eq!((temple.name.as_str(), temple.center), ("Testville", at(3, 3)));
+        assert!(temple.spots.iter().all(|s| s.pos.distance(at(3, 3)) >= 2 && k.is_safe(s.pos)));
+        assert!(!temple.spots.is_empty());
+        let depot = k.places_of(PlaceKind::Depot, from)[0];
+        let booths: Vec<_> = depot.spots.iter().map(|s| (s.pos, s.face)).collect();
+        assert_eq!(booths, vec![(at(14, 2), Some(Direction::North)), (at(16, 2), Some(Direction::North))]);
+        assert_eq!(depot.name, "Testville");
+        let shop = k.places_of(PlaceKind::Shop, from)[0];
+        assert_eq!(shop.name, "Rashid");
+        // Customers stand in the street, not in the nook the NPC lives in.
+        assert!(shop.spots.iter().all(|s| k.region(s.pos) == k.region(from)));
+        assert!(shop.spots.len() <= NPC_SPOTS && !shop.spots.is_empty());
+        assert!(k.places_of(PlaceKind::Bank, from).is_empty());
+        assert!(k.summary().contains("depot  Testville"));
+    }
+
+    #[test]
+    fn finds_routes_and_random_places_to_stop() {
+        let k = knowledge(&TOWN);
+        let route = k.route(at(3, 4), at(14, 2), 0, 1).unwrap();
+        assert_eq!(route.last(), Some(&at(14, 2)));
+        assert!(route.contains(&at(6, 3)), "the only way out of the temple is its door");
+        assert!(route.windows(2).all(|w| w[0].distance(w[1]) == 1));
+        assert_eq!(k.route(at(3, 4), at(0, 0), 0, 1), None);
+        assert_eq!(k.route(at(3, 4), at(14, 5), 0, 1), None, "the NPC's nook is closed off");
+        // Another whim, another way of about the same length.
+        let ways: std::collections::HashSet<Vec<Position>> =
+            (0..20).map(|whim| k.route(at(8, 1), at(19, 7), 0, whim).unwrap()).collect();
+        assert!(ways.len() > 1, "routes vary");
+        let lengths: Vec<usize> = ways.iter().map(Vec::len).collect();
+        assert!(lengths.iter().max().unwrap() - lengths.iter().min().unwrap() <= 2, "{lengths:?}");
+        let mut rng = Rng::seeded(5);
+        for _ in 0..50 {
+            let pos = k.random_standable(at(10, 4), 3, 8, &mut rng).unwrap();
+            assert!(k.standable(pos) && (3..=8).contains(&pos.distance(at(10, 4))), "{pos:?}");
+        }
+    }
+
+    #[test]
+    fn a_spot_is_claimed_by_one_bot_at_a_time() {
+        let mut claims = Claims::default();
+        let (a, b) = (at(1, 1), at(2, 2));
+        assert!(claims.claim(a, 1, Duration::from_secs(60)));
+        assert!(!claims.claim(a, 2, Duration::from_secs(60)) && !claims.is_free(a, 2));
+        // Taking another spot lets go of the first.
+        assert!(claims.claim(b, 1, Duration::from_secs(60)));
+        assert!(claims.is_free(a, 2) && claims.held_by(1) == Some(b));
+        claims.release(1);
+        assert!(claims.claim(b, 2, Duration::ZERO));
+        assert!(claims.is_free(b, 1), "a claim ends by itself");
+    }
+}

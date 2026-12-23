@@ -389,6 +389,11 @@ impl World {
         }
     }
 
+    /// Whether `pos` is on the bot's screen right now.
+    pub fn sees(&self, pos: Position) -> bool {
+        self.tiles.contains_key(&pos)
+    }
+
     /// The speed of the ground at `pos` (lower is faster), if the bot sees that tile.
     pub fn ground_speed(&self, pos: Position) -> Option<u16> {
         self.tiles.get(&pos)?.iter().find_map(|e| match e {

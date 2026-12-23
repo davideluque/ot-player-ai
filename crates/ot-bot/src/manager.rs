@@ -5,6 +5,7 @@ use crate::bot::{self, SessionEnd, Setup};
 use crate::brain::data::Behavior;
 use crate::config::{BotEntry, Config};
 use crate::control::{self, Command};
+use crate::knowledge::Knowledge;
 use crate::log;
 use crate::net::WaitList;
 use crate::rng::Rng;
@@ -40,7 +41,16 @@ fn load_setup(config: &Config) -> Result<Setup> {
         "" => RsaPublicKey::otserv(),
         hex => RsaPublicKey::from_hex(hex).ok_or_else(|| anyhow!("server.rsa_modulus is not a 1024-bit hex number"))?,
     };
-    Ok(Setup { address: config.game_address(), rsa, items: Rc::new(items), blocked_words })
+    let knowledge = Knowledge::load(data, &config.server.map_file, &items)?;
+    Ok(Setup {
+        address: config.game_address(),
+        rsa,
+        items: Rc::new(items),
+        blocked_words,
+        knowledge: Rc::new(knowledge),
+        claims: Rc::default(),
+        bots: Rc::new(config.load_bots()?.iter().map(|b| b.name.to_lowercase()).collect()),
+    })
 }
 
 fn load_entries(config: &Config) -> Result<Vec<BotEntry>> {
@@ -61,14 +71,20 @@ pub enum Farewell {
     Unconfirmed(String),
 }
 
+/// What the bots know about the map: its places and how many spots each has.
+pub fn knowledge(config: &Config) -> Result<String> {
+    Ok(load_setup(config)?.knowledge.summary())
+}
+
 /// Checks everything `run` would load, without connecting anywhere.
 pub fn check(config: &Config) -> Result<String> {
     let setup = load_setup(config)?;
     let behavior = Behavior::load(&config.paths.behavior, &setup.blocked_words)?;
     let bots = load_entries(config)?;
     Ok(format!(
-        "ok: {} item types, {} blocked chat fragments, {} goals, {} plans, {} bot(s) for {}",
+        "ok: {} item types, {} places on the map, {} blocked chat fragments, {} goals, {} plans, {} bot(s) for {}",
         setup.items.len(),
+        setup.knowledge.places.len(),
         setup.blocked_words.len(),
         behavior.goals.len(),
         behavior.plans.len(),

@@ -8,14 +8,19 @@ use crate::rng::Rng;
 pub enum Need {
     /// The urge to move: grows while standing still, fades while on the move.
     Restless,
+    /// Things to see to in town (depot, shops, bank): grows with time, and eases
+    /// when a goal that `satisfies` it is done.
+    Errands,
 }
 
 impl Need {
-    pub const ALL: [Need; 1] = [Need::Restless];
+    pub const ALL: [Need; 2] = [Need::Restless, Need::Errands];
+    pub const NAMES: &'static str = "restless, errands";
 
     pub fn name(self) -> &'static str {
         match self {
             Need::Restless => "restless",
+            Need::Errands => "errands",
         }
     }
 
@@ -25,7 +30,7 @@ impl Need {
 }
 
 /// Change per minute, per need, in the order of `Need::ALL`.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct NeedRates {
     pub rise_per_minute: [f64; Need::ALL.len()],
     pub fall_per_minute: [f64; Need::ALL.len()],
@@ -50,8 +55,14 @@ impl Needs {
         self.values[need as usize] = value.clamp(0.0, 1.0);
     }
 
+    /// Lowers a need: something was done about it.
+    pub fn ease(&mut self, need: Need, amount: f64) {
+        self.set(need, self.get(need) - amount);
+    }
+
     /// Advances the needs by `seconds`.
     pub fn update(&mut self, seconds: f64, walking: bool, rates: &NeedRates, personality: &Personality) {
+        let minutes = seconds / 60.0;
         let i = Need::Restless as usize;
         // A lazy bot gets restless slowly and has enough of walking quickly.
         let change = if walking {
@@ -59,6 +70,8 @@ impl Needs {
         } else {
             rates.rise_per_minute[i] * (1.4 - 0.8 * personality.lazy)
         };
-        self.values[i] = (self.values[i] + change * seconds / 60.0).clamp(0.0, 1.0);
+        self.values[i] = (self.values[i] + change * minutes).clamp(0.0, 1.0);
+        let i = Need::Errands as usize;
+        self.values[i] = (self.values[i] + rates.rise_per_minute[i] * minutes).clamp(0.0, 1.0);
     }
 }

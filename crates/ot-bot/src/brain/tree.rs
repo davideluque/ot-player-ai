@@ -2,7 +2,8 @@
 //! small thing, takes as many ticks as it needs, and can be abandoned at any tick.
 
 use super::data::{Action, Behavior, PlanKind, StepDef};
-use super::pieces::Place;
+use super::pieces::{Place, Surroundings};
+use crate::knowledge::{Claims, Knowledge};
 use crate::mover::{MoveState, Mover};
 use crate::rng::Rng;
 use crate::voice::Voice;
@@ -10,6 +11,7 @@ use crate::world::World;
 use ot_protocol::game::client::Speech;
 use ot_protocol::game::ClientMsg;
 use ot_protocol::Direction;
+use std::cell::RefCell;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Status {
@@ -28,6 +30,10 @@ pub struct Ctx<'a> {
     pub rng: &'a mut Rng,
     pub mover: &'a mut Mover,
     pub voice: &'a mut Voice,
+    pub knowledge: &'a Knowledge,
+    pub claims: &'a RefCell<Claims>,
+    /// This bot, to the other bots of the program.
+    pub owner: u32,
     pub out: &'a mut Vec<ClientMsg>,
     /// Names of the steps being run, outermost first: the debug view's "what is it doing".
     pub trail: Vec<String>,
@@ -43,7 +49,7 @@ enum Kind {
     OneOf { children: Vec<Node>, chosen: Option<usize> },
     Wait { min: f64, max: f64, until: Option<f64> },
     Say { lines: Vec<String>, queued: bool },
-    WalkTo { place: Place, near: u32, started: bool },
+    WalkTo { place: Place, near: u32, started: bool, face: Option<Direction> },
     Turn { dir: Option<Direction> },
 }
 
@@ -77,7 +83,7 @@ impl Node {
             Action::Wait { min, max } => Node::leaf("wait", Kind::Wait { min: *min, max: *max, until: None }),
             Action::Say { lines } => Node::leaf("say", Kind::Say { lines: lines.clone(), queued: false }),
             Action::WalkTo { place, near } => {
-                Node::leaf("walk", Kind::WalkTo { place: *place, near: *near, started: false })
+                Node::leaf(&place.label(), Kind::WalkTo { place: *place, near: *near, started: false, face: None })
             }
             Action::Turn { dir } => Node::leaf("turn", Kind::Turn { dir: *dir }),
         };
@@ -185,10 +191,17 @@ impl Node {
                     Status::Running
                 }
             }
-            Kind::WalkTo { place, near, started } => {
+            Kind::WalkTo { place, near, started, face } => {
                 if !*started {
-                    let Some(dest) = place.find(ctx.world, ctx.rng) else { return Status::Failure };
-                    ctx.mover.go(dest, *near, ctx.now);
+                    let around = Surroundings {
+                        world: ctx.world,
+                        knowledge: ctx.knowledge,
+                        claims: ctx.claims,
+                        owner: ctx.owner,
+                    };
+                    let Some(found) = place.find(&around, ctx.rng) else { return Status::Failure };
+                    ctx.mover.go(found.pos, *near, ctx.now);
+                    *face = found.face;
                     *started = true;
                 }
                 match ctx.mover.state() {
@@ -198,11 +211,17 @@ impl Node {
                         // Arriving counts only if the bot is still there: it may have
                         // been pushed or teleported since.
                         let there = ctx.world.pos.is_some_and(|pos| pos.z == dest.z && pos.distance(*dest) <= *near);
-                        if there {
-                            Status::Success
-                        } else {
-                            Status::Failure
+                        if !there {
+                            return Status::Failure;
                         }
+                        // At a counter or a locker one looks at it.
+                        if let Some(dir) =
+                            face.take().filter(|dir| ctx.world.me().is_some_and(|me| me.facing != Some(*dir)))
+                        {
+                            ctx.out.push(ClientMsg::Turn(dir));
+                            ctx.acted = true;
+                        }
+                        Status::Success
                     }
                     MoveState::Idle | MoveState::Failed(_) => {
                         *started = false;

@@ -6,8 +6,10 @@
 # owner wants them.
 host = "127.0.0.1"
 game_port = 7172
-# The server's `data` folder. It is only read: items now, map and monsters later.
+# The server's `data` folder. It is only read: items, map, spawns and NPCs.
 data_dir = "/path/to/server/data"
+# The map, if the data folder's `world` folder holds more than one.
+# map_file = "world/world.otbm"
 # Hex modulus of the server's RSA key. Leave out for the stock Open Tibia key.
 # rsa_modulus = ""
 
