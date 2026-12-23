@@ -143,6 +143,27 @@ impl Brain {
         &mut self.needs
     }
 
+    /// For the time between asking to log out and the server letting the bot go:
+    /// it does nothing of its own accord, but it does not stand there and die.
+    pub fn survive(&mut self, world: &World, now: f64, out: &mut Vec<ClientMsg>) {
+        let around = pieces::Surroundings {
+            world,
+            knowledge: &self.shared.knowledge,
+            claims: &self.shared.claims,
+            owner: self.shared.owner,
+        };
+        let me = reflexes::Me { vocation: &self.shared.vocation, brave: self.personality.brave, careful: false };
+        let defs = &self.behavior.reflexes;
+        // No plans and no new fights, but it still heals and still runs.
+        let healing = self.reflexes.heal(defs, &around, me, &mut self.rng, now, out);
+        let doing = match self.reflexes.urge(defs, &around, me, now) {
+            Some(urge @ reflexes::Urge::Flee { .. }) => self.reflexes.act(&urge, &around, &mut self.mover, now, out),
+            _ => healing,
+        };
+        self.status.activity = doing.unwrap_or_default();
+        self.mover.tick(world, now, &mut self.rng, out);
+    }
+
     pub fn knowledge(&self) -> &Knowledge {
         &self.shared.knowledge
     }

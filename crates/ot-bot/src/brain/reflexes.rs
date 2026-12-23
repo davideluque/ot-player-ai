@@ -33,6 +33,12 @@ const ANSWER_SECONDS: f64 = 1.0;
 const TURN_ROUND_MARGIN: f64 = 0.25;
 /// After a death, a bot runs this much sooner.
 const CAREFUL_FACTOR: f64 = 1.5;
+/// How the server words a refusal that will not pass by waiting a moment.
+const REFUSALS: [&str; 8] =
+    ["vocation", "not possible", "level", "learn", "premium", "cannot use", "can not use", "soul"];
+/// Setting out for safety again (the way was blocked, or led nowhere safe) is not
+/// tried more often than this.
+const SET_OUT_AGAIN_SECONDS: f64 = 1.0;
 /// Using something the character carries, as with a hotkey: the server looks for it.
 const CARRIED: Position = Position { x: 0xFFFF, y: 0, z: 0 };
 
@@ -95,6 +101,10 @@ pub struct Reflexes {
     /// When the bot notices that it is hurt: not at once.
     notices_at: Option<f64>,
     next_remedy: f64,
+    /// When each spell may be said again: some have a long pause of their own.
+    ready_at: HashMap<String, f64>,
+    /// When the walk to safety was last set out on.
+    set_out_at: f64,
     /// The remedy last tried, and when.
     tried: Option<(String, f64)>,
     /// Remedies the server refused, and until when they are left alone.
@@ -140,15 +150,24 @@ impl Reflexes {
             if before <= 1 {
                 self.refused.insert(what, now + REFUSED_SECONDS);
             }
+        } else if class == message_class::STATUS_DEFAULT
+            && (said.starts_with("you healed") || said.starts_with("you gained"))
+        {
+            // It worked; whatever the server says next is about something else.
+            self.tried = None;
         } else if class == message_class::STATUS_SMALL {
-            // Too soon and too little mana pass by themselves; anything else
-            // (the wrong vocation, no such potion, not learnt) will not.
+            // Other small notices turn up at any time ("Target lost."): only what
+            // reads like a refusal of the remedy counts. Too soon passes by itself;
+            // the wrong vocation, a missing potion or an unlearnt spell do not.
             if said.contains("exhausted") {
                 self.next_remedy = self.next_remedy.max(now + 1.0);
-            } else if !said.contains("mana") {
-                self.refused.insert(what, now + REFUSED_SECONDS);
+                self.ready_at.remove(&what);
+                self.tried = None;
+            } else if REFUSALS.iter().any(|phrase| said.contains(phrase)) {
+                self.refused.insert(what.clone(), now + REFUSED_SECONDS);
+                self.ready_at.remove(&what);
+                self.tried = None;
             }
-            self.tried = None;
         }
     }
 
@@ -181,11 +200,14 @@ impl Reflexes {
             .iter()
             .filter(|s| s.castable_by(me.vocation, u32::from(stats.level)) && s.mana <= stats.mana)
             .filter(|s| !self.refused.contains_key(&s.words))
+            .filter(|s| self.ready_at.get(&s.words).is_none_or(|at| now >= *at))
             .max_by_key(|s| (s.level, s.mana));
         if let Some(spell) = spell {
             out.push(ClientMsg::Say(Speech::Say(spell.words.clone())));
             self.tried = Some((spell.words.clone(), now));
-            let pause = f64::from(spell.cooldown_ms.max(spell.group_cooldown_ms)) / 1000.0;
+            // The spell's own pause holds back that spell; its group's, all healing.
+            self.ready_at.insert(spell.words.clone(), now + f64::from(spell.cooldown_ms) / 1000.0);
+            let pause = f64::from(spell.group_cooldown_ms.max(1000)) / 1000.0;
             self.next_remedy = now + pause + rng.range(0.15, 0.7);
             return Some(format!("healing: {}", spell.words));
         }
@@ -232,7 +254,9 @@ impl Reflexes {
             .filter_map(|c| around.knowledge.beast(&c.name))
             .map(|beast| beast.worst_hit)
             .sum();
-        let deadly = blows.saturating_mul(2) >= around.world.stats.health && blows > 0;
+        // Two such rounds would kill; on the run, three: no turning round on a hair.
+        let rounds = if self.fleeing { 3 } else { 2 };
+        let deadly = blows.saturating_mul(rounds) >= around.world.stats.health && blows > 0;
         health_share(around.world) < limit || deadly
     }
 
@@ -245,6 +269,10 @@ impl Reflexes {
             return Some(Urge::Flee { to });
         }
         defs.fight_back.as_ref()?;
+        // Nothing can hurt it where it stands: no reason to walk out to them.
+        if around.world.pos.is_some_and(|here| around.knowledge.is_safe(here)) {
+            return None;
+        }
         // Monsters only: what to do about a player who attacks is not a reflex.
         // Finish what was started before turning to the next one.
         let mut monsters = attackers.iter().filter(|(_, monster)| *monster).map(|(id, _)| *id);
@@ -265,13 +293,18 @@ impl Reflexes {
         let here = around.world.pos?;
         match urge {
             Urge::Flee { to } => {
-                if mover.goal() != Some(*to) || *mover.state() != MoveState::Moving {
-                    mover.go(*to, 2, now);
+                mover.hurry();
+                if *mover.state() != MoveState::Moving && now - self.set_out_at >= SET_OUT_AGAIN_SECONDS {
+                    // Close to the temple and still not safe: right onto it.
+                    let near = u32::from(here.distance(*to) > 2);
+                    mover.go(*to, near, now);
+                    self.set_out_at = now;
                 }
                 let percent = (health_share(around.world) * 100.0).round();
                 Some(format!("fleeing to the temple: health {percent}%"))
             }
             Urge::Fight { id } => {
+                mover.hurry();
                 let foe = around.world.creatures.get(id)?;
                 if self.target != Some(*id) && now - self.asked_at >= ASK_AGAIN_SECONDS {
                     out.push(ClientMsg::Attack(*id));
@@ -526,6 +559,22 @@ mod tests {
         assert_eq!(sent.len(), 1);
         s.text(message_class::STATUS_SMALL, "You have the wrong vocation to cast this spell.", sent[0].0 + 0.1);
         assert!(s.heal(KNIGHT, 1.0, 20.0).is_empty());
+        // Other notices that happen to arrive just then are not about the spell.
+        let mut s = Setup::new();
+        s.knowledge.healing = vec![spell("exura ico", 8, 40, "knight")];
+        s.health(90, 100, 0.0);
+        let first = s.heal(KNIGHT, 0.0, 1.0)[0].0;
+        s.text(message_class::STATUS_SMALL, "Target lost.", first + 0.1);
+        assert_eq!(s.heal(KNIGHT, 1.0, 5.0).len(), 2, "it goes on healing");
+        // A spell with a long pause of its own does not hold up the others.
+        let mut s = Setup::new();
+        let mut great = spell("exura gran ico", 8, 60, "knight");
+        great.cooldown_ms = 120_000;
+        s.knowledge.healing = vec![spell("exura ico", 8, 40, "knight"), great];
+        s.health(60, 500, 0.0);
+        let said: Vec<ClientMsg> = s.heal(KNIGHT, 0.0, 6.0).into_iter().map(|(_, m)| m).collect();
+        assert_eq!(said[0], ClientMsg::Say(Speech::Say("exura gran ico".into())));
+        assert!(said.len() >= 3 && said[1..].iter().all(|m| *m == ClientMsg::Say(Speech::Say("exura ico".into()))));
         // "Exhausted" only means: a little later.
         let mut s = Setup::new();
         s.knowledge.healing = vec![spell("exura ico", 8, 40, "knight")];
@@ -563,6 +612,10 @@ mod tests {
         assert_eq!(s.urge(KNIGHT, 6.5), Some(Urge::Fight { id: RAT }));
         s.health(80, 0, 7.0);
         assert_eq!(s.urge(Me { careful: true, ..KNIGHT }, 7.0), Some(Urge::Flee { to: temple }));
+        // Once inside the temple, it does not walk back out to the one that chased it.
+        let outside = s.world.pos.replace(temple);
+        assert_eq!(s.urge(KNIGHT, 7.5), None, "safe: neither running nor fighting");
+        s.world.pos = outside;
         // Nobody attacking: nothing to run from.
         s.health(20, 0, 30.0);
         assert_eq!(s.urge(KNIGHT, 30.0), None);

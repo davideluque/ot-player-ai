@@ -160,6 +160,10 @@ pub async fn run_session(
                             *asked = now;
                             out.push(ClientMsg::Logout);
                         }
+                        // The server lets nobody leave in a fight: stay alive meanwhile.
+                        if !died {
+                            brain.survive(&world, now, &mut out);
+                        }
                     }
                     None => {}
                 }

@@ -61,6 +61,8 @@ pub struct Mover {
     pending: Option<Pending>,
     blocked: HashMap<Position, f64>,
     next_step_at: f64,
+    /// Standing still on purpose until then, as when answering someone.
+    paused_until: f64,
     /// How often each tile was stepped on during this walk: going back and forth
     /// is no way to get anywhere.
     visits: HashMap<Position, u8>,
@@ -97,6 +99,7 @@ impl Mover {
             pending: None,
             blocked: HashMap::new(),
             next_step_at: 0.0,
+            paused_until: 0.0,
             visits: HashMap::new(),
             direct_failed: false,
             stuck_since: None,
@@ -126,8 +129,13 @@ impl Mover {
 
     /// Stand still until `until`, then walk on as if nothing had happened.
     pub fn pause(&mut self, until: f64) {
-        self.next_step_at = self.next_step_at.max(until);
+        self.paused_until = self.paused_until.max(until);
         self.last_progress = self.last_progress.max(until);
+    }
+
+    /// No time for manners: whatever pause was asked for is over.
+    pub fn hurry(&mut self) {
+        self.paused_until = 0.0;
     }
 
     /// Forget the goal. The step already under way finishes on the server.
@@ -228,7 +236,7 @@ impl Mover {
         if self.visits.get(&pos).is_some_and(|n| *n >= MAX_VISITS) {
             return self.fail("going in circles");
         }
-        if now < self.next_step_at {
+        if now < self.next_step_at || now < self.paused_until {
             return;
         }
         // Nobody walks onto the exact tile someone else is standing on.
