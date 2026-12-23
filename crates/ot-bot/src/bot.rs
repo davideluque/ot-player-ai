@@ -77,6 +77,8 @@ pub async fn run_session(
         claims: Rc::clone(&setup.claims),
         bots: Rc::clone(&setup.bots),
         owner,
+        vocation: entry.vocation.clone(),
+        seconds_since_death: status.borrow().died_at.map(|at| at.elapsed().as_secs_f64()),
     };
     let mut brain = Brain::new(current, entry.personality, setup.blocked_words.clone(), Rng::from_entropy(), shared);
     let mut parser = GameParser::new();
@@ -130,6 +132,10 @@ pub async fn run_session(
                             // Nothing but a logout is accepted after death.
                             died = true;
                             log::line(name, "died");
+                            let mut s = status.borrow_mut();
+                            s.deaths += 1;
+                            s.died_at = Some(Instant::now());
+                            drop(s);
                             out.push(ClientMsg::Logout);
                         }
                         Event::Message { class, text } if *class == message_class::STATUS_SMALL && leaving.is_some() => {
@@ -154,6 +160,10 @@ pub async fn run_session(
                             *asked = now;
                             out.push(ClientMsg::Logout);
                         }
+                        // The server lets nobody leave in a fight: stay alive meanwhile.
+                        if !died {
+                            brain.survive(&world, now, &mut out);
+                        }
                     }
                     None => {}
                 }
@@ -177,9 +187,21 @@ pub async fn run_session(
             status.borrow_mut().set("leaving", "");
         }
         for msg in out.drain(..) {
-            if let ClientMsg::Say(speech) = &msg {
-                log::line(name, format!("says: {}", speech.text()));
-                status.borrow_mut().lines_said += 1;
+            match &msg {
+                // A spell's words are not talk.
+                ClientMsg::Say(speech) if setup.knowledge.is_spell(speech.text()) => {
+                    log::line(name, format!("casts: {}", speech.text()));
+                    status.borrow_mut().remedies += 1;
+                }
+                ClientMsg::Say(speech) => {
+                    log::line(name, format!("says: {}", speech.text()));
+                    status.borrow_mut().lines_said += 1;
+                }
+                ClientMsg::UseOnCreature { item_id, .. } => {
+                    log::line(name, format!("uses: {}", setup.items.name(*item_id)));
+                    status.borrow_mut().remedies += 1;
+                }
+                _ => {}
             }
             conn.send(&msg).await?;
         }

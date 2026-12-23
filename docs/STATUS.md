@@ -19,14 +19,16 @@
   - Voice: human typing delays, at most one line every 3 seconds, nothing the server's word filter would block.
   - Mind: needs (restless, errands), scored goals with commitment, and plans, all described in `behavior/*.toml` and checked at startup. In town: strolls, longer walks through the streets, errands at the depot, the shops and the bank, time at the temple, standing around and looking about.
   - Reactions: a bot greets someone it has not met lately, and answers a hello; always when its name is said. One hello per person in hours, less talk the more people stand around, and silence when others already answered.
-  - Reflexes: a bot that a monster attacks fights back, whatever it was doing, and takes up its plan again afterwards.
+  - Reflexes: a bot that a monster attacks fights back, whatever it was doing, and takes up its plan again afterwards. Hurt, it says the best healing spell it knows and has the mana for (the spells come from the server's own spell files) or drinks a potion, and learns from the server's refusals. Attacked and badly hurt, or attacked by something that could kill it in two blows, it runs for the temple; brave bots later, timid ones and those that died lately sooner.
   - Town life stays in town: the land around where monsters live is known as wild. Strolls and street walks do not end there, routes go round it when that is not much longer, and a bot that finds itself there with nothing to do walks back towards the temple.
   - Manners: steps aside for someone walking straight at it, leaves doorways and narrow passages, and bots of one program never take the same spot.
   - Program: `otbot start | stop | status | reload | check | knowledge`, slow one-at-a-time logins, at most `max_online` bots, reconnect with backoff, a wrong password is never retried, every bot logs out when the program stops, and `otbot stop` says so only when the server confirmed each logout.
 
 ## Known limits
 
-- A bot that is being attacked cannot log out (the server refuses). On stop it keeps asking for 75 seconds, then closes the connection; `otbot stop` then reports that bot's logout as not confirmed, and the server removes the character once the fight ends (on a tile where logging out is not allowed, it can stay longer). Walking away from danger comes with milestone 3.
+- A bot that is being attacked cannot log out (the server refuses). On stop it keeps asking for 75 seconds, then closes the connection; `otbot stop` then reports that bot's logout as not confirmed, and the server removes the character once the fight ends (on a tile where logging out is not allowed, it can stay longer). While it waits it still heals itself and still runs for the temple when it has to.
+- A bot runs to the temple of the land it stands on. Where there is none to walk to, it stands and fights.
+- Long walks go round monster territory; the last few steps to a place nearby take the straight way, whatever lives beside it.
 - Bots stay on the floor they are on: no stairs, no teleports, no doors to open. The first town needs none of them between temple, depot, shops and bank.
 - Bots stand at the depot and at shop counters, but do not open lockers or trade yet (milestone 3).
 - Whom a bot has met is remembered only while it stays online: after a reconnect or a restart it may greet the same people again.

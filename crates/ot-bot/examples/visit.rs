@@ -192,6 +192,26 @@ async fn main() -> Result<()> {
                     None => println!("{:7.1}  no {rest} in view", player.now()),
                 }
             }
+            // Uses an item the character carries on itself, as a hotkey would.
+            "use" => {
+                let item_id: u16 = rest.parse().map_err(|_| anyhow!("use:ITEM_ID"))?;
+                let from = Position::new(0xFFFF, 0, 0);
+                let creature_id = player.world.player_id;
+                println!("{:7.1}  using item {item_id} on itself", player.now());
+                player.conn.send(&ClientMsg::UseOnCreature { from, item_id, stack_pos: 0, creature_id }).await?;
+            }
+            "stats" => {
+                let s = &player.world.stats;
+                println!(
+                    "{:7.1}  health {}/{}, mana {}/{}, level {}",
+                    player.now(),
+                    s.health,
+                    s.max_health,
+                    s.mana,
+                    s.max_mana,
+                    s.level
+                );
+            }
             // Walks straight at a player from three tiles away, as someone would who
             // wants to get past: the polite ones step aside.
             "approach" => {

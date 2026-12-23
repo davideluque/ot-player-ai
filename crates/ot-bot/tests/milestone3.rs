@@ -1,5 +1,5 @@
 //! Milestone 3 against the simulated server, as far as it goes: monsters that bite,
-//! and a bot that bites back.
+//! and a bot that bites back, heals itself, and runs when it has to.
 
 mod common;
 
@@ -85,5 +85,113 @@ async fn a_bitten_bot_fights_back_and_then_carries_on() {
     // One target asked for, once: the server does the rest.
     assert_eq!(count(&events, |e| matches!(e, SimEvent::Attack { .. })), 1, "{events:#?}");
     assert_eq!(count(&events, |e| matches!(e, SimEvent::Died(_))), 0);
+    assert!(sim.online().is_empty(), "logged out: {:?}", sim.online());
+}
+
+/// A stroller with the given reflexes, a monster set on it, and the status asked
+/// for now and then. `body` runs while the manager does.
+async fn bot_with_reflexes(test: &str, reflexes: &str, config: SimConfig) -> (Sim, Install) {
+    let sim = Sim::start(config).await;
+    let install = Install::new(test, &sim, &[account(1, 1004, 1004)], "");
+    let strolling = STROLLER.split("[reflex.fight_back]").next().unwrap();
+    install.use_behavior(&format!("{strolling}{reflexes}"));
+    (sim, install)
+}
+
+fn quick_fights(mana: u32, potions: u32) -> SimConfig {
+    SimConfig {
+        accounts: vec![account(1, 1004, 1004)],
+        step_time: Duration::from_millis(160),
+        fight_turn: Duration::from_millis(400),
+        mana,
+        potions,
+        ..SimConfig::default()
+    }
+}
+
+/// Somewhere free, outside the temple, three tiles from the bot.
+fn beside_the_bot(sim: &Sim) -> Position {
+    let near = sim.position_of("Bot 1").unwrap();
+    [(3, 0), (-3, 0), (0, 3), (0, -3), (3, 3), (-3, -3)]
+        .into_iter()
+        .map(|(dx, dy)| Position::new((near.x as i32 + dx) as u16, (near.y as i32 + dy) as u16, FLOOR))
+        .find(|p| !ot_sim::is_wall(*p) && !ot_sim::is_safe(*p) && Some(*p) != sim.position_of("Rashid"))
+        .expect("room for a monster")
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_hurt_bot_heals_itself_with_a_spell_and_then_with_potions() {
+    let reflexes = r#"
+[reflex.fight_back]
+calm_after_seconds = 4
+
+[reflex.heal]
+below = 0.8
+potions = ["health potion"]
+"#;
+    // Mana for one spell; after that, potions.
+    let (sim, install) = bot_with_reflexes("m3-heal", reflexes, quick_fights(50, 5)).await;
+    let killed = |e: &[SimEvent]| count(e, |e| matches!(e, SimEvent::Killed { .. })) > 0;
+    let result = with_manager(&install, async {
+        sim.wait_for("the bot", Duration::from_secs(20), |e| count(e, |e| matches!(e, SimEvent::Step { .. })) >= 1)
+            .await;
+        sim.add_monster("Wolf", beside_the_bot(&sim), 110, 22);
+        sim.wait_for("the wolf's end", Duration::from_secs(40), killed).await;
+    })
+    .await;
+    result.unwrap();
+
+    let events = sim.events();
+    let casts =
+        count(&events, |e| matches!(e, SimEvent::Cast { who, words } if who == "Bot 1" && words == "exura ico"));
+    let drunk = count(&events, |e| matches!(e, SimEvent::Drank(who) if who == "Bot 1"));
+    let hurt: u32 = events.iter().map(|e| if let SimEvent::Hurt { damage, .. } = e { *damage } else { 0 }).sum();
+    assert_eq!(count(&events, |e| matches!(e, SimEvent::Died(_))), 0, "{events:#?}");
+    assert_eq!(casts, 1, "one spell is all the mana it had (it lost {hurt} health): {events:#?}");
+    assert!(drunk >= 1, "then potions (it lost {hurt} health): {events:#?}");
+    // A spell's words are not talk, and healing is not done in a frenzy.
+    assert_eq!(count(&events, |e| matches!(e, SimEvent::Said { .. })), 0);
+    assert!(casts + drunk <= 1 + hurt as usize / 25, "{casts} casts and {drunk} potions for {hurt} lost health");
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_badly_hurt_bot_runs_for_the_temple_and_lives() {
+    let reflexes = r#"
+[reflex.fight_back]
+calm_after_seconds = 4
+
+[reflex.flee]
+below = 0.5
+"#;
+    let (sim, install) = bot_with_reflexes("m3-flee", reflexes, quick_fights(0, 0)).await;
+    let runtime = install.config().paths.runtime.clone();
+    let result = with_manager(&install, async {
+        sim.wait_for("the bot", Duration::from_secs(20), |e| count(e, |e| matches!(e, SimEvent::Step { .. })) >= 1)
+            .await;
+        // Far too strong to kill: the only way out is the temple, where it cannot follow.
+        sim.add_monster("Bear", beside_the_bot(&sim), 100_000, 18);
+        let (mut fought, mut fled, mut safe) = (false, false, false);
+        for _ in 0..600 {
+            let answer = control::send(&runtime, Command::Status).await.unwrap().expect("the manager answers");
+            let bots: Vec<BotStatus> = serde_json::from_str(&answer).unwrap();
+            fought |= bots[0].mind.activity == "fighting back: Bear";
+            fled |= bots[0].mind.activity.starts_with("fleeing to the temple");
+            safe = fled && sim.position_of("Bot 1").is_some_and(ot_sim::is_safe);
+            if safe || sim.position_of("Bot 1").is_none() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        assert!(fought, "it stood its ground at first");
+        assert!(fled, "then it ran");
+        assert!(safe, "and reached the temple: {:?}", sim.position_of("Bot 1"));
+    })
+    .await;
+    result.unwrap();
+
+    let events = sim.events();
+    assert_eq!(count(&events, |e| matches!(e, SimEvent::Died(_))), 0, "{events:#?}");
+    let health = events.iter().map(|e| if let SimEvent::Hurt { damage, .. } = e { *damage } else { 0 }).sum::<u32>();
+    assert!(health >= 185 / 2, "it ran when it was down to half, not before: lost {health}");
     assert!(sim.online().is_empty(), "logged out: {:?}", sim.online());
 }

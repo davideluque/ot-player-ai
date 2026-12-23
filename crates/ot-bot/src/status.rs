@@ -32,6 +32,14 @@ pub struct BotStatus {
     /// Standing where monsters live.
     #[serde(default)]
     pub near_monsters: bool,
+    #[serde(default)]
+    pub deaths: u32,
+    /// When it last died, for as long as the program runs.
+    #[serde(skip)]
+    pub died_at: Option<std::time::Instant>,
+    /// Spells cast and potions drunk.
+    #[serde(default)]
+    pub remedies: u64,
 }
 
 impl BotStatus {
@@ -68,6 +76,9 @@ pub fn render(bots: &[BotStatus]) -> String {
             }
             if !bot.mind.activity.is_empty() {
                 out.push_str(&format!("  doing:  {}\n", bot.mind.activity));
+            }
+            if !bot.mind.reflex.is_empty() {
+                out.push_str(&format!("  reflex: {}\n", bot.mind.reflex));
             }
             for line in &bot.mind.scores {
                 let factors: Vec<String> = line.factors.iter().map(|(k, v)| format!("{k} {v:.2}")).collect();

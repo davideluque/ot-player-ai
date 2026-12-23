@@ -72,6 +72,7 @@ pub const ITEMS_XML: &str = r#"<?xml version="1.0"?>
 	<item id="400" name="magic forcefield"><attribute key="type" value="teleport" /></item>
 	<item id="500" name="locker"><attribute key="type" value="depot" /></item>
 	<item id="600" name="dead rat" />
+	<item id="700" name="health potion" />
 </items>
 "#;
 
@@ -122,10 +123,39 @@ pub fn write_data_dir(dir: &std::path::Path) -> std::io::Result<()> {
         NPC_AT.x, NPC_AT.y, NPC_AT.z, NPC_AT.z
     );
     std::fs::write(dir.join("world/world-spawn.xml"), spawns)?;
+    std::fs::create_dir_all(dir.join("scripts/spells/healing"))?;
+    std::fs::write(dir.join("scripts/spells/healing/wound_cleansing.lua"), SPELL_LUA)?;
     std::fs::write(dir.join(format!("npc/shops/{}.lua", NPC_NAME.to_lowercase())), "-- a shopkeeper\n")
 }
 
 pub const LOGOUT_REFUSED: &str = "You may not logout during or immediately after a fight!";
+
+/// The one spell of the sim's world, for knights, as a real server's script states it.
+pub const SPELL_WORDS: &str = "exura ico";
+pub const SPELL_MANA: u32 = 40;
+pub const SPELL_HEALS: u32 = 30;
+pub const POTION_HEALS: u32 = 50;
+const SPELL_LUA: &str = r#"local combat = Combat()
+combat:setParameter(COMBAT_PARAM_TYPE, COMBAT_HEALING)
+
+local spell = Spell("instant")
+function spell.onCastSpell(creature, variant)
+	return true
+end
+
+spell:name("Wound Cleansing")
+spell:words("exura ico")
+spell:group("healing")
+spell:vocation("knight;true", "elite knight;true")
+spell:cooldown(1 * 1000)
+spell:groupCooldown(1 * 1000)
+spell:level(8)
+spell:mana(40)
+spell:isSelfTarget(true)
+spell:isAggressive(false)
+spell:needLearn(false)
+spell:register()
+"#;
 
 /// The item types of the sim's world, as the bot would read them from `items.otb`.
 pub fn item_types() -> Vec<ItemType> {
@@ -144,6 +174,7 @@ pub fn item_types() -> Vec<ItemType> {
         item(COINS, ItemGroup::None, flag::STACKABLE | flag::PICKUPABLE | flag::MOVEABLE, 0, 0),
         item(LOCKER, ItemGroup::Container, flag::BLOCK_SOLID | flag::BLOCK_PROJECTILE | flag::BLOCK_PATHFIND, 0, 0),
         item(CORPSE, ItemGroup::Container, 0, 0, 0),
+        item(POTION, ItemGroup::None, flag::PICKUPABLE | flag::MOVEABLE, 0, 0),
     ]
 }
 
@@ -187,6 +218,9 @@ pub struct SimConfig {
     pub fight_turn: Duration,
     /// The least and the most a player's blow takes off a monster.
     pub player_hit: (u32, u32),
+    /// What every player logs in with.
+    pub mana: u32,
+    pub potions: u32,
 }
 
 impl Default for SimConfig {
@@ -198,6 +232,8 @@ impl Default for SimConfig {
             logout_refusals: 0,
             fight_turn: Duration::from_millis(2000),
             player_hit: (6, 10),
+            mana: 35,
+            potions: 0,
         }
     }
 }
@@ -247,6 +283,13 @@ pub enum SimEvent {
         monster: String,
         by: String,
     },
+    /// The player said a spell's words and the spell worked.
+    Cast {
+        who: String,
+        words: String,
+    },
+    /// The player drank a potion.
+    Drank(String),
     /// The player's health ran out.
     Died(String),
     /// The connection closed without a logout.
@@ -277,6 +320,9 @@ struct Player {
     beast: Option<Beast>,
     /// The creature it attacks whenever that one is next to it.
     target: Option<u32>,
+    mana: u32,
+    potions: u32,
+    next_spell: Option<tokio::time::Instant>,
     next_blow: Option<tokio::time::Instant>,
     next_move: Option<tokio::time::Instant>,
 }
@@ -290,6 +336,7 @@ struct Beast {
 const PLAYER_HEALTH: u32 = 185;
 /// What a dead monster leaves on its tile.
 pub const CORPSE: u16 = 600;
+pub const POTION: u16 = 700;
 /// A monster notices players this close.
 const MONSTER_SIGHT: u32 = 5;
 
@@ -302,6 +349,8 @@ struct State {
     /// Where dead monsters lie, oldest first.
     corpses: Vec<Position>,
     dice: u64,
+    /// The mana and the potions a player logs in with.
+    purse: (u32, u32),
 }
 
 impl State {
@@ -457,6 +506,9 @@ impl State {
             max_health: health,
             beast: beast.map(|(_, beast)| beast),
             target: None,
+            mana: self.purse.0,
+            potions: self.purse.1,
+            next_spell: None,
             next_blow: None,
             next_move: None,
         });
@@ -467,7 +519,7 @@ impl State {
                 ServerMsg::SelfAppear { player_id: id, can_report_bugs: false }.encode(&mut w);
                 let cell = std::cell::RefCell::new(known);
                 server::write_map_description(&mut w, &|p: Position| state.tile_for(p, &mut cell.borrow_mut()), pos);
-                stats(PLAYER_HEALTH).encode(&mut w);
+                stats(PLAYER_HEALTH, state.purse.0).encode(&mut w);
                 ServerMsg::TextMessage {
                     class: message_class::STATUS_DEFAULT,
                     text: "Welcome to the test arena.".into(),
@@ -609,14 +661,14 @@ impl State {
     }
 }
 
-fn stats(health: u32) -> ServerMsg {
+fn stats(health: u32, mana: u32) -> ServerMsg {
     ServerMsg::Stats(PlayerStats {
         health,
         max_health: PLAYER_HEALTH,
         free_capacity: 47000,
         level: 8,
-        mana: 35,
-        max_mana: 35,
+        mana: mana.min(u32::from(u16::MAX)) as _,
+        max_mana: 90,
         soul: 100,
         stamina_minutes: 2520,
         ..PlayerStats::default()
@@ -668,6 +720,67 @@ impl State {
                 }
             }
         }
+    }
+
+    /// Whether these were a spell's words, and so not something said to anyone.
+    fn cast(&mut self, id: u32, text: &str, now: tokio::time::Instant) -> bool {
+        let Some(who) = self.index(id).filter(|_| text.trim().eq_ignore_ascii_case(SPELL_WORDS)) else {
+            return false;
+        };
+        let refusal = if self.players[who].next_spell.is_some_and(|t| now < t) {
+            Some("You are exhausted.")
+        } else if self.players[who].mana < SPELL_MANA {
+            Some("You do not have enough mana.")
+        } else {
+            None
+        };
+        if let Some(text) = refusal {
+            self.send_msg(who, &ServerMsg::TextMessage { class: message_class::STATUS_SMALL, text: text.into() });
+            return true;
+        }
+        self.players[who].mana -= SPELL_MANA;
+        self.players[who].next_spell = Some(now + Duration::from_millis(1000));
+        self.events.push(SimEvent::Cast { who: self.players[who].name.clone(), words: SPELL_WORDS.into() });
+        self.heal(who, SPELL_HEALS, "You healed yourself for");
+        let (pos, speaker) = (self.players[who].pos, self.players[who].name.clone());
+        let class = speak::SAY;
+        let said =
+            Speak { statement_id: 0, speaker, level: 8, class, pos: Some(pos), channel: None, text: text.into() };
+        for viewer in 0..self.players.len() {
+            if can_see(self.players[viewer].pos, pos) {
+                self.send_msg(viewer, &ServerMsg::Speak(said.clone()));
+            }
+        }
+        true
+    }
+
+    /// A player uses something it carries on a creature, as with a hotkey.
+    fn use_on(&mut self, id: u32, item_id: u16, target: u32) {
+        let Some(who) = self.index(id) else { return };
+        if item_id != POTION || target != id || self.players[who].potions == 0 {
+            let text = "Sorry, not possible.".to_string();
+            self.send_msg(who, &ServerMsg::TextMessage { class: message_class::STATUS_SMALL, text });
+            return;
+        }
+        let text = match self.players[who].potions {
+            1 => "Using the last health potion...".to_string(),
+            n => format!("Using one of {n} health potions..."),
+        };
+        self.players[who].potions -= 1;
+        self.send_msg(who, &ServerMsg::TextMessage { class: message_class::INFO_DESCR, text });
+        self.events.push(SimEvent::Drank(self.players[who].name.clone()));
+        self.heal(who, POTION_HEALS, "You gained");
+    }
+
+    fn heal(&mut self, who: usize, points_healed: u32, words: &str) {
+        let player = &mut self.players[who];
+        let gained = points_healed.min(player.max_health - player.health);
+        player.health += gained;
+        let (health, mana) = (player.health, player.mana);
+        self.send_msg(who, &stats(health, mana));
+        self.show_health(who);
+        let text = format!("{words} {gained} hitpoints.");
+        self.send_msg(who, &ServerMsg::TextMessage { class: message_class::STATUS_DEFAULT, text });
     }
 
     fn tick(&mut self, now: tokio::time::Instant, config: &SimConfig) {
@@ -725,7 +838,7 @@ impl State {
         self.events.push(SimEvent::Hurt { who: self.players[victim].name.clone(), by: by.clone(), damage });
         let text = format!("You lose {} due to an attack by a {by}.", points(damage));
         self.send_msg(victim, &ServerMsg::TextMessage { class: message_class::STATUS_DEFAULT, text });
-        self.send_msg(victim, &stats(health));
+        self.send_msg(victim, &stats(health, self.players[victim].mana));
         self.show_health(victim);
         if health == 0 {
             self.events.push(SimEvent::Died(self.players[victim].name.clone()));
@@ -797,7 +910,7 @@ impl Sim {
     pub async fn start(config: SimConfig) -> Sim {
         let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind a local port");
         let address = listener.local_addr().expect("local address").to_string();
-        let state = Arc::new(Mutex::new(State::default()));
+        let state = Arc::new(Mutex::new(State { purse: (config.mana, config.potions), ..State::default() }));
         {
             // The shopkeeper: a creature like any other, with an id from the NPCs' range.
             let mut state = state.lock().unwrap();
@@ -1019,7 +1132,15 @@ async fn serve(mut stream: TcpStream, state: Arc<Mutex<State>>, config: Arc<SimC
                     ClientMsg::Turn(dir) => state.lock().unwrap().turn(id, dir),
                     ClientMsg::Attack(target) => state.lock().unwrap().attack(id, target),
                     ClientMsg::FightModes { .. } => {}
-                    ClientMsg::Say(Speech::Say(text)) => state.lock().unwrap().say(id, &text),
+                    ClientMsg::Say(Speech::Say(text)) => {
+                        let mut state = state.lock().unwrap();
+                        if !state.cast(id, &text, tokio::time::Instant::now()) {
+                            state.say(id, &text);
+                        }
+                    }
+                    ClientMsg::UseOnCreature { item_id, creature_id, .. } => {
+                        state.lock().unwrap().use_on(id, item_id, creature_id)
+                    }
                     ClientMsg::Ping => state.lock().unwrap().events.push(SimEvent::Pong(name.clone())),
                     ClientMsg::Logout => {
                         let mut state = state.lock().unwrap();
