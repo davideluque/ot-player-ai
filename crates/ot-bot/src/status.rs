@@ -1,0 +1,92 @@
+//! What `otbot status` shows: one record per bot, shared between the bot and the
+//! control socket.
+
+use crate::brain::MindStatus;
+use serde::{Deserialize, Serialize};
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct BotStatus {
+    pub name: String,
+    /// waiting, connecting, online, leaving, offline, failed.
+    pub state: String,
+    /// Why it is in this state, when there is something to say.
+    pub detail: String,
+    pub pos: Option<(u16, u16, u8)>,
+    pub hp: u32,
+    pub max_hp: u32,
+    pub level: u16,
+    pub online_seconds: u64,
+    pub logins: u32,
+    pub mind: MindStatus,
+    /// Packets the bot could not read, and references to things it had not seen.
+    pub unread_frames: u64,
+    pub desyncs: u64,
+    pub last_unread: String,
+}
+
+impl BotStatus {
+    pub fn set(&mut self, state: &str, detail: impl Into<String>) {
+        self.state = state.into();
+        self.detail = detail.into();
+    }
+}
+
+/// The debug view as text.
+pub fn render(bots: &[BotStatus]) -> String {
+    let mut out = String::new();
+    for bot in bots {
+        let place = bot.pos.map_or("-".into(), |(x, y, z)| format!("{x},{y},{z}"));
+        out.push_str(&format!("{}  [{}]", bot.name, bot.state));
+        if bot.state == "online" || bot.state == "leaving" {
+            out.push_str(&format!(
+                "  level {}  hp {}/{}  at {}  online {}",
+                bot.level,
+                bot.hp,
+                bot.max_hp,
+                place,
+                minutes(bot.online_seconds)
+            ));
+        }
+        out.push('\n');
+        if !bot.detail.is_empty() {
+            out.push_str(&format!("  note:   {}\n", bot.detail));
+        }
+        if bot.state == "online" {
+            out.push_str(&format!("  goal:   {}\n", bot.mind.goal.as_deref().unwrap_or("none")));
+            if !bot.mind.reason.is_empty() {
+                out.push_str(&format!("  why:    {}\n", bot.mind.reason));
+            }
+            if !bot.mind.activity.is_empty() {
+                out.push_str(&format!("  doing:  {}\n", bot.mind.activity));
+            }
+            for line in &bot.mind.scores {
+                let factors: Vec<String> = line.factors.iter().map(|(k, v)| format!("{k} {v:.2}")).collect();
+                let detail = if line.note.is_empty() { factors.join(" × ") } else { line.note.clone() };
+                out.push_str(&format!(
+                    "  score:  {:<12} {:>5.2}  {:<9}  {}\n",
+                    line.goal, line.score, line.band, detail
+                ));
+            }
+            if !bot.mind.needs.is_empty() {
+                let needs: Vec<String> = bot.mind.needs.iter().map(|(k, v)| format!("{k} {v:.2}")).collect();
+                out.push_str(&format!("  needs:  {}\n", needs.join(", ")));
+            }
+        }
+        if bot.unread_frames > 0 || bot.desyncs > 0 {
+            out.push_str(&format!(
+                "  senses: {} unread packet(s), {} mismatch(es){}\n",
+                bot.unread_frames,
+                bot.desyncs,
+                if bot.last_unread.is_empty() { String::new() } else { format!("; last: {}", bot.last_unread) }
+            ));
+        }
+    }
+    if bots.is_empty() {
+        out.push_str("no bots\n");
+    }
+    out
+}
+
+fn minutes(seconds: u64) -> String {
+    format!("{}:{:02}", seconds / 60, seconds % 60)
+}
