@@ -1,0 +1,15 @@
+/target
+# Local settings and secrets: server address, account names, passwords.
+/config.toml
+/bots.toml
+*.local
+*.local.*
+.env
+# Generated from the server's files, and runtime state.
+/var/
+# Game files must never be committed.
+*.otbm
+*.otb
+*.dat
+*.spr
+*.pic
