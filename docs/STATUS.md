@@ -3,14 +3,14 @@
 | Milestone | State |
 |---|---|
 | 1. One bot logs in, stays online, walks, talks, logs out | works on the simulated server, on a private copy of the real server (five bots), and on the shared test server (one bot) |
-| 2. Five bots live in town | works on the simulated server and on a private copy of the real server; the shared test server is next |
-| 3. Hunting | not started |
+| 2. Five bots live in town | done: works on the simulated server, a private copy of the real server and the shared test server |
+| 3. Hunting | started: monsters and hunting grounds are known; fighting comes next |
 | 4. Join and help a player | not started |
 
 ## Done
 
 - `ot-protocol`: framing, XTEA, RSA, Adler-32, login, every game packet a plain 8.60 client can receive from TFS, and the packets a player sends. Tested against a simulated world (map descriptions, steps and floor changes round-trip exactly).
-- `ot-data`: the item table (`items.otb`, with what `items.xml` adds: names, teleports, magic fields, holes and stairs), the map (`.otbm`), the spawn file, an NPC's kind, and the server's chat word filter.
+- `ot-data`: the item table (`items.otb`, with what `items.xml` adds: names, teleports, magic fields, holes and stairs), the map (`.otbm`), the spawn file, an NPC's kind, the monster files (health, attacks, loot; read as data, never run), and the server's chat word filter.
 - `ot-sim`: a tiny game server for tests: a walled town with a temple, two depot lockers, a shopkeeper, a teleport, pings and a logout it can refuse. It writes its world as the files a real server has, so tests load it the way the program loads a real map.
 - `ot-bot`:
   - Senses: the map in view, creatures, own stats, inventory, containers and events, built only from what the server sends.
@@ -33,4 +33,4 @@
 
 ## Next
 
-- Milestone 2 on the shared test server, then milestone 3: hunting.
+- Milestone 3, hunting (plan in issue #4). Done so far: the monster files are read, and the bots know the hunting grounds around a town and how dangerous each is.
