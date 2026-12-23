@@ -1,0 +1,274 @@
+//! `config.toml` (where the server is) and `bots.toml` (who the bots are).
+//! Both stay out of git.
+
+use anyhow::{bail, Context, Result};
+use serde::Deserialize;
+use std::net::IpAddr;
+use std::path::{Path, PathBuf};
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Config {
+    #[serde(default)]
+    pub server: Server,
+    #[serde(default)]
+    pub bots: Bots,
+    #[serde(default)]
+    pub paths: Paths,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct Server {
+    /// The only address bots ever connect to.
+    pub host: String,
+    pub game_port: u16,
+    pub login_port: u16,
+    /// The server's `data` folder, read only: items, map, monsters, NPCs.
+    pub data_dir: PathBuf,
+    /// Hex modulus of the server's RSA key; empty for the stock Open Tibia key.
+    pub rsa_modulus: String,
+    /// Must be true to use a host that is not this machine: bots are only for servers
+    /// whose owner wants them.
+    pub i_have_the_owners_permission: bool,
+}
+
+impl Default for Server {
+    fn default() -> Self {
+        Self {
+            host: "127.0.0.1".into(),
+            game_port: 7172,
+            login_port: 7171,
+            data_dir: PathBuf::new(),
+            rsa_modulus: String::new(),
+            i_have_the_owners_permission: false,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct Bots {
+    /// Never more than this many bots online.
+    pub max_online: usize,
+    /// Seconds between two logins: bots arrive one at a time.
+    pub login_interval_seconds: f64,
+    pub file: PathBuf,
+}
+
+impl Default for Bots {
+    fn default() -> Self {
+        Self { max_online: 5, login_interval_seconds: 12.0, file: "bots.toml".into() }
+    }
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct Paths {
+    /// Behavior data files (goals, plans, needs).
+    pub behavior: PathBuf,
+    /// Runtime state: control socket, pid file, log, generated knowledge.
+    pub runtime: PathBuf,
+}
+
+impl Default for Paths {
+    fn default() -> Self {
+        Self { behavior: "behavior".into(), runtime: "var".into() }
+    }
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct BotsFile {
+    #[serde(default, rename = "bot")]
+    pub bots: Vec<BotEntry>,
+}
+
+#[derive(Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct BotEntry {
+    /// The character's name.
+    pub name: String,
+    pub account: String,
+    pub password: String,
+    #[serde(default = "yes")]
+    pub enabled: bool,
+    #[serde(default)]
+    pub vocation: String,
+    #[serde(default)]
+    pub personality: Personality,
+}
+
+// Hand-written so a password can never end up in a log line.
+impl std::fmt::Debug for BotEntry {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("BotEntry").field("name", &self.name).field("enabled", &self.enabled).finish_non_exhaustive()
+    }
+}
+
+fn yes() -> bool {
+    true
+}
+
+/// Each from 0 to 1. They shift goal scores and delays; they never decide alone.
+#[derive(Debug, Clone, Copy, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields, default)]
+pub struct Personality {
+    pub brave: f64,
+    pub greedy: f64,
+    pub social: f64,
+    pub lazy: f64,
+    pub patient: f64,
+}
+
+impl Default for Personality {
+    fn default() -> Self {
+        Self { brave: 0.5, greedy: 0.5, social: 0.5, lazy: 0.5, patient: 0.5 }
+    }
+}
+
+impl Config {
+    /// Reads `path`; relative paths inside it are relative to its folder.
+    pub fn load(path: &Path) -> Result<Self> {
+        let text = std::fs::read_to_string(path).with_context(|| format!("cannot read {}", path.display()))?;
+        let mut config: Config = toml::from_str(&text).with_context(|| format!("{} is not valid", path.display()))?;
+        let base = path.parent().unwrap_or(Path::new("."));
+        for p in
+            [&mut config.server.data_dir, &mut config.bots.file, &mut config.paths.behavior, &mut config.paths.runtime]
+        {
+            if !p.as_os_str().is_empty() && p.is_relative() {
+                *p = base.join(&*p);
+            }
+        }
+        config.validate()?;
+        Ok(config)
+    }
+
+    pub fn validate(&self) -> Result<()> {
+        if !self.is_local_host() && !self.server.i_have_the_owners_permission {
+            bail!(
+                "server.host is \"{}\", which is not this machine. Bots are only for servers whose owner wants them: \
+                 set server.i_have_the_owners_permission = true if that is the case.",
+                self.server.host
+            );
+        }
+        if self.bots.max_online == 0 {
+            bail!("bots.max_online is 0: no bot could log in");
+        }
+        if !(1.0..=86400.0).contains(&self.bots.login_interval_seconds) {
+            bail!("bots.login_interval_seconds must be between 1 and 86400: bots log in slowly, one at a time");
+        }
+        Ok(())
+    }
+
+    pub fn is_local_host(&self) -> bool {
+        let host = self.server.host.as_str();
+        host == "localhost" || host.parse::<IpAddr>().is_ok_and(|ip| ip.is_loopback())
+    }
+
+    pub fn game_address(&self) -> String {
+        // "localhost" is passed on as the loopback address itself, so that no name
+        // lookup can ever point it somewhere else.
+        let host = if self.server.host == "localhost" { "127.0.0.1" } else { self.server.host.as_str() };
+        format!("{host}:{}", self.server.game_port)
+    }
+
+    pub fn load_bots(&self) -> Result<Vec<BotEntry>> {
+        let path = &self.bots.file;
+        let text = std::fs::read_to_string(path).with_context(|| format!("cannot read {}", path.display()))?;
+        // The file holds passwords, and a parser's message can quote the value it
+        // tripped over. So only the place of the mistake is reported.
+        let file: BotsFile = toml::from_str(&text).map_err(|e| {
+            let line = e.span().map_or(0, |span| text[..span.start.min(text.len())].matches('\n').count() + 1);
+            anyhow::anyhow!(
+                "{} is not valid near line {line}: each [[bot]] takes name, account and password (in quotes), and optionally enabled, vocation and [bot.personality]",
+                path.display()
+            )
+        })?;
+        let mut seen = std::collections::HashSet::new();
+        for bot in &file.bots {
+            if bot.name.trim().is_empty() || bot.account.is_empty() {
+                bail!("{}: every bot needs a name and an account", path.display());
+            }
+            if !seen.insert(bot.name.to_lowercase()) {
+                bail!("{}: the bot \"{}\" is listed twice", path.display(), bot.name);
+            }
+            let p = bot.personality;
+            if [p.brave, p.greedy, p.social, p.lazy, p.patient].iter().any(|v| !(0.0..=1.0).contains(v)) {
+                bail!("{}: personality values of \"{}\" must be between 0 and 1", path.display(), bot.name);
+            }
+        }
+        Ok(file.bots.into_iter().filter(|b| b.enabled).collect())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn parse(text: &str) -> Result<Config> {
+        let config: Config = toml::from_str(text)?;
+        config.validate()?;
+        Ok(config)
+    }
+
+    #[test]
+    fn defaults_are_local_and_small() {
+        let config = parse("").unwrap();
+        assert_eq!(config.server.host, "127.0.0.1");
+        assert_eq!(config.bots.max_online, 5);
+        assert!(config.is_local_host());
+        assert_eq!(config.game_address(), "127.0.0.1:7172");
+    }
+
+    #[test]
+    fn a_remote_host_needs_the_owner_flag() {
+        let err = parse("[server]\nhost = \"203.0.113.7\"").unwrap_err().to_string();
+        assert!(err.contains("owner"), "{err}");
+        assert!(parse("[server]\nhost = \"203.0.113.7\"\ni_have_the_owners_permission = true").is_ok());
+        assert!(parse("[server]\nhost = \"localhost\"").is_ok());
+        assert!(parse("[server]\nhost = \"::1\"").is_ok());
+        assert!(parse("[server]\nhost = \"example.org\"").is_err());
+    }
+
+    #[test]
+    fn unknown_keys_and_bad_values_are_rejected() {
+        assert!(parse("[server]\nhots = \"127.0.0.1\"").is_err());
+        assert!(parse("[bots]\nmax_online = 0").is_err());
+        assert!(parse("[bots]\nlogin_interval_seconds = 0.1").is_err());
+        assert!(parse("[bots]\nlogin_interval_seconds = nan").is_err());
+        assert!(parse("[bots]\nlogin_interval_seconds = inf").is_err());
+        assert_eq!(parse("[server]\nhost = \"localhost\"\ngame_port = 7").unwrap().game_address(), "127.0.0.1:7");
+    }
+
+    #[test]
+    fn bots_file_is_checked_and_passwords_stay_out_of_debug_output() {
+        let dir = std::env::temp_dir().join(format!("otbot-config-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let write = |text: &str| std::fs::write(dir.join("bots.toml"), text).unwrap();
+        let config = Config {
+            server: Server::default(),
+            bots: Bots { file: dir.join("bots.toml"), ..Bots::default() },
+            paths: Paths::default(),
+        };
+
+        write("[[bot]]\nname = \"Ana\"\naccount = \"a1\"\npassword = \"hunter2\"\n[bot.personality]\nbrave = 0.9\n\n[[bot]]\nname = \"Off\"\naccount = \"a2\"\npassword = \"x\"\nenabled = false\n");
+        let bots = config.load_bots().unwrap();
+        assert_eq!(bots.len(), 1);
+        assert_eq!(bots[0].personality.brave, 0.9);
+        assert_eq!(bots[0].personality.social, 0.5);
+        assert!(!format!("{:?}", bots[0]).contains("hunter2"));
+
+        write("[[bot]]\nname = \"Ana\"\naccount = \"a\"\npassword = \"p\"\n[[bot]]\nname = \"ana\"\naccount = \"b\"\npassword = \"p\"\n");
+        assert!(config.load_bots().unwrap_err().to_string().contains("twice"));
+        write("[[bot]]\nname = \"Ana\"\naccount = \"a\"\npassword = \"p\"\n[bot.personality]\nlazy = 3\n");
+        assert!(config.load_bots().is_err());
+        write("[[bot]]\nname = \"Ana\"\naccount = \"a\"\npassword = \"topsecret\"\noops = 1\n");
+        assert!(!config.load_bots().unwrap_err().to_string().contains("topsecret"));
+        // A password without quotes is a number to the parser, which would quote it back.
+        write("[[bot]]\nname = \"Ana\"\naccount = \"a\"\npassword = 31337666\n");
+        let message = config.load_bots().unwrap_err().to_string();
+        assert!(!message.contains("31337666") && message.contains("line 4"), "{message}");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+}

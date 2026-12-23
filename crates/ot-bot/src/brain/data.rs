@@ -1,0 +1,505 @@
+//! The behavior data files: goals, plans and the numbers behind them, in TOML.
+//! Everything is checked when it is loaded, so a mistake stops the start (or a reload)
+//! with a message that says where it is, instead of surprising a bot later.
+
+use super::goals::Band;
+use super::needs::{Need, NeedRates};
+use super::pieces::{Curve, Input, Place};
+use anyhow::{anyhow, bail, Context, Result};
+use ot_protocol::Direction;
+use std::collections::{BTreeMap, HashSet};
+use std::path::Path;
+use toml::{Table, Value};
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Consideration {
+    pub name: String,
+    pub input: Input,
+    pub curve: Curve,
+    /// The factor never goes below this, so the input can lower a score without vetoing it.
+    pub floor: f64,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct GoalDef {
+    pub name: String,
+    pub band: Band,
+    pub weight: f64,
+    /// Once chosen, it runs at least this long unless a higher band calls.
+    pub min_seconds: f64,
+    /// After its plan succeeds, the goal is not chosen again for this long.
+    pub cooldown_seconds: f64,
+    pub score: Vec<Consideration>,
+    pub plan: String,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PlanKind {
+    /// Every step in order; stops when one fails.
+    Sequence,
+    /// Tries the steps in order; stops when one succeeds.
+    FirstOf,
+    /// One step, picked at random.
+    OneOf,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum Action {
+    Wait {
+        min: f64,
+        max: f64,
+    },
+    Say {
+        lines: Vec<String>,
+    },
+    WalkTo {
+        place: Place,
+        near: u32,
+    },
+    /// `None` picks a direction at random.
+    Turn {
+        dir: Option<Direction>,
+    },
+    Plan {
+        name: String,
+    },
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct StepDef {
+    pub action: Action,
+    /// The step is skipped this share of the time (1 = always done).
+    pub chance: Option<f64>,
+    /// Once done, the step is skipped for this many seconds.
+    pub cooldown: Option<f64>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct PlanDef {
+    pub kind: PlanKind,
+    pub steps: Vec<StepDef>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Behavior {
+    pub goals: Vec<GoalDef>,
+    pub plans: BTreeMap<String, PlanDef>,
+    pub needs: NeedRates,
+}
+
+/// Reads one table and complains about keys nobody asked for.
+struct Fields<'a> {
+    table: &'a Table,
+    seen: HashSet<&'static str>,
+    at: String,
+}
+
+impl<'a> Fields<'a> {
+    fn new(value: &'a Value, at: String) -> Result<Self> {
+        let table = value.as_table().ok_or_else(|| anyhow!("{at}: expected a table"))?;
+        Ok(Self { table, seen: HashSet::new(), at })
+    }
+
+    fn get(&mut self, key: &'static str) -> Option<&'a Value> {
+        self.seen.insert(key);
+        self.table.get(key)
+    }
+
+    fn has(&self, key: &str) -> bool {
+        self.table.contains_key(key)
+    }
+
+    fn number(&mut self, key: &'static str) -> Result<Option<f64>> {
+        match self.get(key) {
+            None => Ok(None),
+            Some(v) => as_number(v).map(Some).ok_or_else(|| anyhow!("{}: `{key}` must be a number", self.at)),
+        }
+    }
+
+    fn number_in(&mut self, key: &'static str, low: f64, high: f64) -> Result<Option<f64>> {
+        match self.number(key)? {
+            Some(n) if n < low || n > high => bail!("{}: `{key}` must be between {low} and {high}", self.at),
+            other => Ok(other),
+        }
+    }
+
+    fn text(&mut self, key: &'static str) -> Result<Option<&'a str>> {
+        match self.get(key) {
+            None => Ok(None),
+            Some(v) => v.as_str().map(Some).ok_or_else(|| anyhow!("{}: `{key}` must be text", self.at)),
+        }
+    }
+
+    fn required_text(&mut self, key: &'static str) -> Result<&'a str> {
+        let at = self.at.clone();
+        self.text(key)?.ok_or_else(|| anyhow!("{at}: `{key}` is missing"))
+    }
+
+    fn list(&mut self, key: &'static str) -> Result<&'a [Value]> {
+        match self.get(key) {
+            None => bail!("{}: `{key}` is missing", self.at),
+            Some(v) => v.as_array().map(Vec::as_slice).ok_or_else(|| anyhow!("{}: `{key}` must be a list", self.at)),
+        }
+    }
+
+    fn finish(self) -> Result<()> {
+        let mut unknown: Vec<&str> = self.table.keys().map(String::as_str).filter(|k| !self.seen.contains(k)).collect();
+        unknown.sort_unstable();
+        match unknown.first() {
+            Some(key) => bail!("{}: unknown key `{key}`", self.at),
+            None => Ok(()),
+        }
+    }
+}
+
+fn as_number(value: &Value) -> Option<f64> {
+    match value {
+        Value::Integer(i) => Some(*i as f64),
+        Value::Float(f) if f.is_finite() => Some(*f),
+        _ => None,
+    }
+}
+
+fn parse_goal(name: &str, value: &Value, at: String) -> Result<GoalDef> {
+    let mut f = Fields::new(value, at.clone())?;
+    let band = match f.text("band")? {
+        None => Band::Casual,
+        Some(b) => Band::parse(b).ok_or_else(|| anyhow!("{at}: unknown band \"{b}\" (casual, important or urgent)"))?,
+    };
+    let weight = f.number_in("weight", 0.001, 1000.0)?.unwrap_or(1.0);
+    let min_seconds = f.number_in("min_seconds", 0.0, 86400.0)?.unwrap_or(0.0);
+    let cooldown_seconds = f.number_in("cooldown_seconds", 0.0, 86400.0 * 7.0)?.unwrap_or(0.0);
+    let plan = f.required_text("plan")?.to_string();
+    let mut score = Vec::new();
+    for (i, item) in f.list("score")?.iter().enumerate() {
+        let at = format!("{at}, score {}", i + 1);
+        let mut c = Fields::new(item, at.clone())?;
+        let input_name = c.required_text("input")?;
+        let input = Input::parse(input_name)
+            .ok_or_else(|| anyhow!("{at}: unknown input \"{input_name}\" (known: {})", Input::NAMES))?;
+        let curve = match c.text("curve")? {
+            None => Curve::Linear,
+            Some(n) => {
+                Curve::parse(n).ok_or_else(|| anyhow!("{at}: unknown curve \"{n}\" (known: {})", Curve::NAMES))?
+            }
+        };
+        let floor = c.number_in("floor", 0.0, 1.0)?.unwrap_or(0.0);
+        c.finish()?;
+        score.push(Consideration { name: input_name.to_string(), input, curve, floor });
+    }
+    if score.is_empty() {
+        bail!("{at}: `score` needs at least one input (use {{ input = \"always\" }} for a constant)");
+    }
+    f.finish()?;
+    Ok(GoalDef { name: name.to_string(), band, weight, min_seconds, cooldown_seconds, score, plan })
+}
+
+/// The most steps one goal's plan may have once the plans it uses are unfolded.
+pub const MAX_PLAN_STEPS: usize = 500;
+
+const ACTIONS: [&str; 5] = ["wait", "say", "walk_to", "turn", "plan"];
+
+fn parse_step(value: &Value, at: String, check_line: &dyn Fn(&str) -> Result<()>) -> Result<StepDef> {
+    let mut f = Fields::new(value, at.clone())?;
+    let named: Vec<&str> = ACTIONS.into_iter().filter(|a| f.has(a)).collect();
+    let [action] = named[..] else {
+        bail!("{at}: a step does exactly one of: {}", ACTIONS.join(", "));
+    };
+    let action = match action {
+        "wait" => {
+            let (min, max) = match f.get("wait").unwrap() {
+                Value::Array(a) if a.len() == 2 => (as_number(&a[0]), as_number(&a[1])),
+                v => (as_number(v), as_number(v)),
+            };
+            match (min, max) {
+                (Some(min), Some(max)) if min >= 0.0 && max >= min && max <= 86400.0 => Action::Wait { min, max },
+                _ => bail!("{at}: `wait` is a number of seconds, or [shortest, longest]"),
+            }
+        }
+        "say" => {
+            let lines: Option<Vec<String>> = match f.get("say").unwrap() {
+                Value::String(s) => Some(vec![s.clone()]),
+                Value::Array(a) => a.iter().map(|v| v.as_str().map(str::to_string)).collect(),
+                _ => None,
+            };
+            let lines = lines
+                .filter(|l| !l.is_empty())
+                .ok_or_else(|| anyhow!("{at}: `say` is a line, or a list of lines to pick from"))?;
+            for line in &lines {
+                check_line(line).with_context(|| at.clone())?;
+            }
+            Action::Say { lines }
+        }
+        "walk_to" => {
+            let place = match f.required_text("walk_to")? {
+                "random_spot" => Place::RandomSpot { radius: f.number_in("radius", 1.0, 7.0)?.unwrap_or(5.0) as u32 },
+                other => bail!("{at}: unknown place \"{other}\" (known: {})", Place::NAMES),
+            };
+            Action::WalkTo { place, near: f.number_in("near", 0.0, 10.0)?.unwrap_or(0.0) as u32 }
+        }
+        "turn" => match f.required_text("turn")? {
+            "random" => Action::Turn { dir: None },
+            name => match Direction::from_name(name).filter(|d| !d.is_diagonal()) {
+                Some(dir) => Action::Turn { dir: Some(dir) },
+                None => bail!("{at}: `turn` is north, east, south, west or random"),
+            },
+        },
+        _ => Action::Plan { name: f.required_text("plan")?.to_string() },
+    };
+    let chance = f.number_in("chance", 0.0, 1.0)?;
+    let cooldown = f.number_in("cooldown", 0.0, 86400.0 * 7.0)?;
+    f.finish()?;
+    Ok(StepDef { action, chance, cooldown })
+}
+
+fn parse_plan(value: &Value, at: String, check_line: &dyn Fn(&str) -> Result<()>) -> Result<PlanDef> {
+    let mut f = Fields::new(value, at.clone())?;
+    let kind = match f.text("kind")? {
+        None | Some("sequence") => PlanKind::Sequence,
+        Some("first_of") => PlanKind::FirstOf,
+        Some("one_of") => PlanKind::OneOf,
+        Some(other) => bail!("{at}: unknown kind \"{other}\" (sequence, first_of or one_of)"),
+    };
+    let mut steps = Vec::new();
+    for (i, step) in f.list("steps")?.iter().enumerate() {
+        steps.push(parse_step(step, format!("{at}, step {}", i + 1), check_line)?);
+    }
+    if steps.is_empty() {
+        bail!("{at}: a plan needs at least one step");
+    }
+    f.finish()?;
+    Ok(PlanDef { kind, steps })
+}
+
+impl Behavior {
+    /// Reads every `.toml` file in `dir`. `blocked_words` are the fragments the server's
+    /// chat filter rejects: a line containing one is an error here, not a public
+    /// "message blocked" notice in the game.
+    pub fn load(dir: &Path, blocked_words: &[String]) -> Result<Behavior> {
+        let mut files: Vec<_> = std::fs::read_dir(dir)
+            .with_context(|| format!("cannot read the behavior folder {}", dir.display()))?
+            .filter_map(|e| e.ok().map(|e| e.path()))
+            .filter(|p| p.extension().is_some_and(|x| x == "toml"))
+            .collect();
+        files.sort();
+        let mut sources = Vec::new();
+        for file in files {
+            let text = std::fs::read_to_string(&file).with_context(|| format!("cannot read {}", file.display()))?;
+            sources.push((file.display().to_string(), text));
+        }
+        Behavior::from_sources(&sources, blocked_words)
+    }
+
+    /// `sources` are (file name, contents) pairs.
+    pub fn from_sources(sources: &[(String, String)], blocked_words: &[String]) -> Result<Behavior> {
+        let check_line = |line: &str| -> Result<()> {
+            let seen = ot_data::chat_filter::normalize(line);
+            if line.trim().is_empty() || line.chars().count() > crate::voice::MAX_TEXT_LENGTH {
+                bail!("a line must have between 1 and {} characters", crate::voice::MAX_TEXT_LENGTH);
+            }
+            match blocked_words.iter().find(|w| seen.contains(w.as_str())) {
+                Some(word) => bail!("the line \"{line}\" contains \"{word}\", which the server's chat filter blocks"),
+                None => Ok(()),
+            }
+        };
+        let mut goals: Vec<GoalDef> = Vec::new();
+        let mut plans: BTreeMap<String, PlanDef> = BTreeMap::new();
+        let mut rise = [None; Need::ALL.len()];
+        let mut fall = [None; Need::ALL.len()];
+        for (file, text) in sources {
+            let root: Table = toml::from_str(text).map_err(|e| anyhow!("{file}: {e}"))?;
+            for (section, value) in &root {
+                let entries = value.as_table().ok_or_else(|| anyhow!("{file}: `{section}` must be a table"))?;
+                for (name, entry) in entries {
+                    let at = format!("{file}: {section} \"{name}\"");
+                    match section.as_str() {
+                        "goal" => {
+                            if goals.iter().any(|g| g.name == *name) {
+                                bail!("{at}: there is already a goal with this name");
+                            }
+                            goals.push(parse_goal(name, entry, at)?);
+                        }
+                        "plan" => {
+                            let plan = parse_plan(entry, at.clone(), &check_line)?;
+                            if plans.insert(name.clone(), plan).is_some() {
+                                bail!("{at}: there is already a plan with this name");
+                            }
+                        }
+                        "need" => {
+                            let need = Need::parse(name).ok_or_else(|| anyhow!("{at}: unknown need"))?;
+                            if rise[need as usize].is_some() {
+                                bail!("{at}: this need already has its rates");
+                            }
+                            let mut f = Fields::new(entry, at.clone())?;
+                            let missing = || anyhow!("{at}: needs `rise_per_minute` and `fall_per_minute`");
+                            rise[need as usize] = Some(f.number_in("rise_per_minute", 0.0, 60.0)?.ok_or_else(missing)?);
+                            fall[need as usize] = Some(f.number_in("fall_per_minute", 0.0, 60.0)?.ok_or_else(missing)?);
+                            f.finish()?;
+                        }
+                        other => bail!("{file}: unknown section `{other}` (goal, plan or need)"),
+                    }
+                }
+            }
+        }
+        if goals.is_empty() {
+            bail!("no goals found: the bots would have nothing to do");
+        }
+        goals.sort_by(|a, b| a.name.cmp(&b.name));
+        let mut needs = NeedRates { rise_per_minute: [0.0; Need::ALL.len()], fall_per_minute: [0.0; Need::ALL.len()] };
+        for need in Need::ALL {
+            let i = need as usize;
+            match (rise[i], fall[i]) {
+                (Some(r), Some(f)) => (needs.rise_per_minute[i], needs.fall_per_minute[i]) = (r, f),
+                _ => bail!("the need \"{}\" has no rates: add a [need.{}] section", need.name(), need.name()),
+            }
+        }
+        let behavior = Behavior { goals, plans, needs };
+        behavior.check_references()?;
+        Ok(behavior)
+    }
+
+    fn check_references(&self) -> Result<()> {
+        for goal in &self.goals {
+            if !self.plans.contains_key(&goal.plan) {
+                bail!("goal \"{}\": there is no plan named \"{}\"", goal.name, goal.plan);
+            }
+        }
+        // A plan may use other plans, but never itself, however indirectly.
+        fn visit<'a>(
+            plans: &'a BTreeMap<String, PlanDef>,
+            name: &'a str,
+            path: &mut Vec<&'a str>,
+            done: &mut HashSet<&'a str>,
+        ) -> Result<()> {
+            if path.contains(&name) {
+                bail!("plan \"{name}\" ends up using itself ({} > {name})", path.join(" > "));
+            }
+            if done.contains(name) {
+                return Ok(());
+            }
+            path.push(name);
+            for step in &plans[name].steps {
+                if let Action::Plan { name: inner } = &step.action {
+                    if !plans.contains_key(inner) {
+                        bail!("plan \"{name}\": there is no plan named \"{inner}\"");
+                    }
+                    visit(plans, inner, path, done)?;
+                }
+            }
+            path.pop();
+            done.insert(name);
+            Ok(())
+        }
+        let mut done = HashSet::new();
+        for name in self.plans.keys() {
+            visit(&self.plans, name, &mut Vec::new(), &mut done)?;
+        }
+        // A plan that uses plans that use plans can grow without anyone noticing.
+        fn size(plans: &BTreeMap<String, PlanDef>, name: &str, sizes: &mut BTreeMap<String, usize>) -> usize {
+            if let Some(known) = sizes.get(name) {
+                return *known;
+            }
+            let mut total = 1usize;
+            for step in &plans[name].steps {
+                total = total.saturating_add(match &step.action {
+                    Action::Plan { name: inner } => size(plans, inner, sizes),
+                    _ => 1,
+                });
+            }
+            sizes.insert(name.to_string(), total);
+            total
+        }
+        let mut sizes = BTreeMap::new();
+        for goal in &self.goals {
+            let steps = size(&self.plans, &goal.plan, &mut sizes);
+            if steps > MAX_PLAN_STEPS {
+                bail!("goal \"{}\": its plan unfolds to {steps} steps; the limit is {MAX_PLAN_STEPS}", goal.name);
+            }
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const GOOD: &str = r#"
+[need.restless]
+rise_per_minute = 0.5
+fall_per_minute = 2
+
+[goal.wander]
+plan = "stroll"
+min_seconds = 10
+score = [{ input = "need.restless" }, { input = "personality.lazy", curve = "inverse", floor = 0.3 }]
+
+[plan.stroll]
+steps = [{ walk_to = "random_spot", radius = 4 }, { plan = "pause" }, { say = ["hi", "hello"], chance = 0.2, cooldown = 60 }]
+
+[plan.pause]
+kind = "one_of"
+steps = [{ wait = [1, 3] }, { turn = "random" }, { turn = "north" }, { wait = 2 }]
+"#;
+
+    fn load(text: &str) -> Result<Behavior> {
+        Behavior::from_sources(&[("test.toml".to_string(), text.to_string())], &["com".to_string()])
+    }
+
+    fn error(text: &str) -> String {
+        format!("{:#}", load(text).unwrap_err())
+    }
+
+    #[test]
+    fn reads_goals_plans_and_needs() {
+        let b = load(GOOD).unwrap();
+        assert_eq!(b.goals.len(), 1);
+        let goal = &b.goals[0];
+        assert_eq!((goal.name.as_str(), goal.band, goal.weight, goal.min_seconds), ("wander", Band::Casual, 1.0, 10.0));
+        assert_eq!(
+            goal.score[1],
+            Consideration { name: "personality.lazy".into(), input: Input::Lazy, curve: Curve::Inverse, floor: 0.3 }
+        );
+        assert_eq!(
+            b.plans["stroll"].steps[0].action,
+            Action::WalkTo { place: Place::RandomSpot { radius: 4 }, near: 0 }
+        );
+        assert_eq!(b.plans["stroll"].steps[2].chance, Some(0.2));
+        assert_eq!(b.plans["pause"].kind, PlanKind::OneOf);
+        assert_eq!(b.plans["pause"].steps[3].action, Action::Wait { min: 2.0, max: 2.0 });
+        assert_eq!(b.needs.fall_per_minute, [2.0]);
+    }
+
+    #[test]
+    fn mistakes_are_reported_with_their_place() {
+        let cases = [
+            (GOOD.replace("min_seconds", "min_secnds"), "goal \"wander\": unknown key `min_secnds`"),
+            (GOOD.replace("need.restless\" }", "need.hungry\" }"), "score 1: unknown input \"need.hungry\""),
+            (GOOD.replace("\"inverse\"", "\"upside_down\""), "unknown curve"),
+            (GOOD.replace("plan = \"stroll\"", "plan = \"march\""), "there is no plan named \"march\""),
+            (GOOD.replace("{ plan = \"pause\" }", "{ plan = \"stroll\" }"), "ends up using itself"),
+            (GOOD.replace("\"hello\"]", "\"welcome\"]"), "contains \"com\", which the server's chat filter blocks"),
+            (GOOD.replace("{ wait = 2 }", "{ wait = 2, turn = \"north\" }"), "step 4: a step does exactly one of"),
+            (GOOD.replace("{ wait = 2 }", "{ dance = 2 }"), "a step does exactly one of"),
+            (GOOD.replace("chance = 0.2", "chance = 2"), "`chance` must be between 0 and 1"),
+            (GOOD.replace("[need.restless]", "[need.sleepy]"), "unknown need"),
+            (GOOD.replace("rise_per_minute = 0.5", ""), "needs `rise_per_minute` and `fall_per_minute`"),
+            (GOOD.replace("\"north\"", "\"northeast\""), "`turn` is north, east, south, west or random"),
+            (GOOD.replace("[goal.wander]", "[gaol.wander]"), "unknown section `gaol`"),
+            ("[need.restless]\nrise_per_minute = 1\nfall_per_minute = 1\n".to_string(), "no goals found"),
+            ("[goal.x".to_string(), "test.toml:"),
+            (format!("{GOOD}\n[need.restless]\nrise_per_minute = 1\nfall_per_minute = 1\n"), "test.toml:"),
+            (
+                (0..12).fold(GOOD.replace("plan = \"stroll\"", "plan = \"p0\""), |text, i| {
+                    let next = if i == 11 { "pause".to_string() } else { format!("p{}", i + 1) };
+                    format!("{text}\n[plan.p{i}]\nsteps = [{{ plan = \"{next}\" }}, {{ plan = \"{next}\" }}]\n")
+                }),
+                "the limit is 500",
+            ),
+        ];
+        for (text, expected) in cases {
+            let message = error(&text);
+            assert!(message.contains(expected), "expected \"{expected}\" in \"{message}\"");
+        }
+    }
+}

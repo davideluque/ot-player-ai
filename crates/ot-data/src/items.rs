@@ -5,6 +5,7 @@
 
 use crate::tree::{self, Node, Props};
 use crate::DataError;
+use std::collections::HashMap;
 use std::path::Path;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
@@ -69,6 +70,50 @@ pub struct ItemType {
     pub speed: u16,
     /// 1 to 3 for things drawn above creatures' feet (borders, walls, doors); 0 otherwise.
     pub top_order: u8,
+    /// What `items.xml` says the item is. `items.otb` alone does not tell.
+    pub kind: ItemKind,
+    /// Stepping on it takes a creature to another floor: a hole, a ramp, stairs.
+    pub floor_change: bool,
+    /// Ground on which a player cannot walk through another player, even where the
+    /// server otherwise allows that.
+    pub no_walk_stack: bool,
+}
+
+/// The `type` an item has in `items.xml`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum ItemKind {
+    #[default]
+    Plain,
+    Teleport,
+    MagicField,
+    Door,
+    Depot,
+    Mailbox,
+    TrashHolder,
+    Bed,
+    Container,
+    Key,
+    Rune,
+    /// A type this reader has no use for.
+    Other,
+}
+
+impl ItemKind {
+    fn parse(word: &str) -> ItemKind {
+        match word.to_ascii_lowercase().as_str() {
+            "teleport" => ItemKind::Teleport,
+            "magicfield" => ItemKind::MagicField,
+            "door" => ItemKind::Door,
+            "depot" => ItemKind::Depot,
+            "mailbox" => ItemKind::Mailbox,
+            "trashholder" => ItemKind::TrashHolder,
+            "bed" => ItemKind::Bed,
+            "container" => ItemKind::Container,
+            "key" => ItemKind::Key,
+            "rune" => ItemKind::Rune,
+            _ => ItemKind::Other,
+        }
+    }
 }
 
 impl ItemType {
@@ -112,13 +157,64 @@ pub enum StackClass {
 #[derive(Clone, Debug, Default)]
 pub struct ItemTypes {
     types: Vec<Option<ItemType>>,
+    names: HashMap<u16, String>,
     pub otb_major: u32,
     pub otb_minor: u32,
 }
 
 impl ItemTypes {
+    /// Reads `items.otb` and, when it lies next to it, `items.xml`.
     pub fn load(otb_path: &Path) -> Result<Self, DataError> {
-        Self::from_otb(&crate::read_file(otb_path)?)
+        let mut types = Self::from_otb(&crate::read_file(otb_path)?)?;
+        let xml_path = otb_path.with_extension("xml");
+        if xml_path.exists() {
+            types.apply_xml(&String::from_utf8_lossy(&crate::read_file(&xml_path)?))?;
+        }
+        Ok(types)
+    }
+
+    /// Adds what `items.xml` knows and `items.otb` does not: names, and which items
+    /// are teleports, magic fields, doors or ways to another floor. Returns how many
+    /// item types it described.
+    pub fn apply_xml(&mut self, xml: &str) -> Result<usize, DataError> {
+        let doc = roxmltree::Document::parse(xml).map_err(|e| DataError::format(format!("items.xml: {e}")))?;
+        let mut described = 0;
+        for node in doc.root_element().children().filter(|n| n.has_tag_name("item")) {
+            let number = |name: &str| node.attribute(name).and_then(|v| v.trim().parse::<u16>().ok());
+            let (from, to) = match (number("id"), number("fromid"), number("toid")) {
+                (Some(id), _, _) => (id, id),
+                (None, Some(from), Some(to)) if from <= to => (from, to),
+                _ => continue,
+            };
+            let (mut kind, mut floor_change, mut no_walk_stack) = (None, false, false);
+            for attribute in node.children().filter(|n| n.has_tag_name("attribute")) {
+                let value = attribute.attribute("value").unwrap_or("");
+                // The server reads these keys without regard to case.
+                match attribute.attribute("key").unwrap_or("").to_ascii_lowercase().as_str() {
+                    "type" => kind = Some(ItemKind::parse(value)),
+                    "floorchange" => floor_change = true,
+                    "walkstack" => no_walk_stack = value.trim() == "0",
+                    _ => {}
+                }
+            }
+            let name = node.attribute("name").unwrap_or("");
+            for id in from..=to {
+                let Some(Some(item)) = self.types.get_mut(usize::from(id)) else { continue };
+                item.kind = kind.unwrap_or(item.kind);
+                item.floor_change |= floor_change;
+                item.no_walk_stack |= no_walk_stack;
+                if !name.is_empty() {
+                    self.names.insert(id, name.to_string());
+                }
+                described += 1;
+            }
+        }
+        Ok(described)
+    }
+
+    /// The item's name from `items.xml`, or "" when it has none.
+    pub fn name(&self, id: u16) -> &str {
+        self.names.get(&id).map_or("", String::as_str)
     }
 
     pub fn from_otb(bytes: &[u8]) -> Result<Self, DataError> {
@@ -233,13 +329,14 @@ mod tests {
 
     fn sample() -> Vec<ItemType> {
         vec![
-            ItemType { id: 106, group: ItemGroup::Ground, flags: 0, speed: 150, top_order: 0 },
+            ItemType { id: 106, group: ItemGroup::Ground, flags: 0, speed: 150, top_order: 0, ..ItemType::default() },
             ItemType {
                 id: 1025,
                 group: ItemGroup::None,
                 flags: flag::BLOCK_SOLID | flag::ALWAYS_ON_TOP,
                 speed: 0,
                 top_order: 3,
+                ..ItemType::default()
             },
             ItemType {
                 id: 3031,
@@ -247,11 +344,26 @@ mod tests {
                 flags: flag::STACKABLE | flag::PICKUPABLE | flag::MOVEABLE,
                 speed: 0,
                 top_order: 0,
+                ..ItemType::default()
             },
-            ItemType { id: 2016, group: ItemGroup::Splash, flags: 0, speed: 0, top_order: 0 },
-            ItemType { id: 2006, group: ItemGroup::Fluid, flags: flag::PICKUPABLE, speed: 0, top_order: 0 },
+            ItemType { id: 2016, group: ItemGroup::Splash, flags: 0, speed: 0, top_order: 0, ..ItemType::default() },
+            ItemType {
+                id: 2006,
+                group: ItemGroup::Fluid,
+                flags: flag::PICKUPABLE,
+                speed: 0,
+                top_order: 0,
+                ..ItemType::default()
+            },
             // An id that contains the node markers, to exercise escaping.
-            ItemType { id: 0xFEFF, group: ItemGroup::Container, flags: 0xFD, speed: 0, top_order: 0 },
+            ItemType {
+                id: 0xFEFF,
+                group: ItemGroup::Container,
+                flags: 0xFD,
+                speed: 0,
+                top_order: 0,
+                ..ItemType::default()
+            },
         ]
     }
 
@@ -288,5 +400,39 @@ mod tests {
             &Node { kind: 0, props: vec![], children: vec![Node { kind: 99, props: vec![0; 4], children: vec![] }] },
         );
         assert!(ItemTypes::from_otb(&bytes).is_err());
+    }
+
+    #[test]
+    fn the_xml_file_adds_what_the_binary_file_lacks() {
+        let ground = |id| ItemType { id, group: ItemGroup::Ground, speed: 150, ..ItemType::default() };
+        let mut types = ItemTypes::from_types([
+            ground(293),
+            ground(419),
+            ground(516),
+            ground(517),
+            ItemType { id: 2120, ..ItemType::default() },
+        ]);
+        let described = types
+            .apply_xml(
+                r#"<?xml version='1.0' encoding='utf-8'?>
+<items>
+	<item id="293" name="grass"><attribute key="floorchange" value="down" /></item>
+	<item id="419" name="floor"><attribute key="walkStack" value="0" /></item>
+	<item fromid="516" toid="518" article="a" name="carved stone tile"><attribute key="Type" value="teleport" /></item>
+	<item id="2120" article="a" name="fire field"><attribute key="type" value="magicfield" /></item>
+	<item id="9999" name="not in the binary file" />
+	<item name="no id at all" />
+</items>"#,
+            )
+            .unwrap();
+        assert_eq!(described, 5);
+        assert!(types.get(293).unwrap().floor_change);
+        assert!(types.get(419).unwrap().no_walk_stack);
+        assert_eq!(types.get(516).unwrap().kind, ItemKind::Teleport);
+        assert_eq!(types.get(517).unwrap().kind, ItemKind::Teleport);
+        assert_eq!(types.get(2120).unwrap().kind, ItemKind::MagicField);
+        assert_eq!(types.name(517), "carved stone tile");
+        assert_eq!(types.name(9999), "");
+        assert!(types.apply_xml("<items><item").is_err());
     }
 }

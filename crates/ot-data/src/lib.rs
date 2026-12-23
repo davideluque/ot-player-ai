@@ -5,7 +5,7 @@ pub mod chat_filter;
 pub mod items;
 pub mod tree;
 
-pub use items::{ItemGroup, ItemType, ItemTypes};
+pub use items::{ItemGroup, ItemKind, ItemType, ItemTypes};
 
 #[derive(Debug, thiserror::Error)]
 pub enum DataError {

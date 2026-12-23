@@ -1,0 +1,15 @@
+//! Simulated players for Open Tibia servers. See the README for the design.
+
+pub mod bot;
+pub mod brain;
+pub mod config;
+pub mod control;
+pub mod log;
+pub mod manager;
+pub mod mover;
+pub mod net;
+pub mod pathfind;
+pub mod rng;
+pub mod status;
+pub mod voice;
+pub mod world;

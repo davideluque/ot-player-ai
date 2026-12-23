@@ -13,7 +13,7 @@ A separate Rust program. Each bot logs in over the real 8.60 game protocol, exac
 Three layers:
 
 1. **Core (Rust)**: connection, protocol, what the bot sees, pathfinding, many bots in one process.
-2. **Behavior (Lua and data files)**: goals, plans and reactions. New behavior needs no Rust.
+2. **Behavior (Rust pieces, combined in data files)**: every piece of logic (an input to a score, a condition, an action, a place) is a small named piece of Rust. What the bots actually do is written in TOML files under `behavior/` that only name those pieces: goals, plans, lines, and every number. The files are checked completely at startup and can be reloaded while the bots run (`otbot reload`), so tuning needs no rebuild. They are data, not a programming language: when a plan needs real logic, that is a new Rust piece. The catalog of pieces (`crates/ot-bot/src/brain/pieces.rs`) is the one boundary a scripting language would plug into if other people want to write behaviors later.
 3. **Chat model (later, optional)**: an AI model for conversation only. Not built; the reactions system is where it would plug in.
 
 Crates:
@@ -23,6 +23,7 @@ Crates:
 | `crates/ot-protocol` | The 8.60 wire protocol: framing, XTEA, RSA, login and game packets. No I/O, no game logic, so a Rust server can reuse it. |
 | `crates/ot-data` | Readers for the server's own files (items, map, spawns, monsters, NPCs, spells). |
 | `crates/ot-bot` | The `otbot` program: the bot engine and the command line. |
+| `crates/ot-sim` | A tiny 8.60 game server for tests: enough to log in, walk, talk, be teleported and log out. |
 
 ### How a bot thinks
 
@@ -32,13 +33,13 @@ Small independent systems. They talk only through the bot's memory and events, s
 |---|---|---|
 | Senses | Turn server packets into memory: my state, who and what I see, recent events ("attacked by X"). A bot knows only what a player could see. | Rust |
 | Knowledge | A local database generated from the server's files: monsters with strength and loot, spawns, spells per vocation, shops and prices, key places. Never written by hand, never in git. | Rust, `otbot knowledge` |
-| Needs | Score the possible goals (survive, hunt, sell, restock, rest, socialize, explore) and pick the best, without flip-flopping. | engine in Rust, goals in `scripts/goals/` |
-| Plans | Each goal runs as a behavior tree of small, reusable, interruptible steps. | engine in Rust, trees in Lua |
-| Reflexes | Heal, flee, fight back. Fast, separate, and able to interrupt any plan. | engine in Rust, rules in `scripts/reflexes.lua` |
+| Needs | Score the possible goals (survive, hunt, sell, restock, rest, socialize, explore) and pick the best, without flip-flopping. | Rust; goals and their numbers in `behavior/*.toml` |
+| Plans | Each goal runs as a behavior tree of small, reusable, interruptible steps. | Rust; plans in `behavior/*.toml` |
+| Reflexes | Heal, flee, fight back. Fast, separate, and able to interrupt any plan. | Rust; thresholds in `behavior/*.toml` |
 | Personality | A few numbers per bot (brave, greedy, social, lazy, patient) that shift the scores, plus its own routine and human delays. | `bots.toml` |
-| Reactions | Short lines and actions triggered by events (greeting, level up, near death), with cooldowns. | `scripts/reactions.lua` |
+| Reactions | Short lines and actions triggered by events (greeting, level up, near death), with cooldowns. | Rust; lines and cooldowns in `behavior/*.toml` |
 
-`otbot status` shows, for each bot, its current goal, every goal's score and the reason it won.
+`otbot status` shows, for each bot, its current goal, every goal's score with each factor, the reason it won and the plan step it is on. `otbot status --watch` keeps it on screen.
 
 ## Milestones
 
@@ -51,7 +52,7 @@ Each system grows only as far as the current milestone needs. Progress is tracke
 
 ## Running
 
-Requirements: Rust (via [rustup](https://rustup.rs)) and a C compiler (Lua is built from source).
+Requirements: Rust (via [rustup](https://rustup.rs)).
 
 ```sh
 cargo build --release
@@ -65,9 +66,11 @@ cp bots.example.toml bots.toml         # one entry per bot: account, password, c
 ./target/release/otbot start     # log every bot in, one at a time, and keep running
 ./target/release/otbot status    # what each bot is doing and why
 ./target/release/otbot stop      # log every bot out and exit
+./target/release/otbot reload    # re-read behavior/*.toml without stopping
+./target/release/otbot check     # check config and behavior files without connecting
 ```
 
-`start` stays in the foreground; add `--detach` to run it in the background. Ctrl-C, `otbot stop` or a `kill` all log every bot out before the program ends.
+`start` stays in the foreground; add `--detach` to run it in the background. Ctrl-C, `otbot stop` or a `kill` all log every bot out before the program ends. `otbot stop` names any bot whose logout the server did not confirm.
 
 ## Rules the program keeps
 
