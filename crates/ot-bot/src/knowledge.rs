@@ -218,6 +218,11 @@ impl Knowledge {
 
     /// Whether the map lets a creature walk here. Says nothing about who or what is
     /// there right now.
+    /// False only when the map is known and says one cannot walk there.
+    pub fn allows(&self, pos: Position) -> bool {
+        self.chunks.is_empty() || self.walkable(pos)
+    }
+
     pub fn walkable(&self, pos: Position) -> bool {
         self.flags(pos) & bit::WALK != 0
     }
@@ -471,6 +476,9 @@ fn middle(spots: &[Spot]) -> Position {
 /// Who stands where: bots of one program do not pick the same spot. A claim ends
 /// when its owner lets go, and by itself after a while, so that a bot that crashed
 /// or wandered off never keeps a spot for ever.
+/// How long a spot stays taken after its holder chose another one.
+const LEAVING_GRACE: Duration = Duration::from_secs(15);
+
 #[derive(Default)]
 pub struct Claims {
     taken: HashMap<Position, (u32, Instant)>,
@@ -481,13 +489,20 @@ impl Claims {
         self.taken.get(&pos).is_none_or(|(by, until)| *by == owner || *until <= Instant::now())
     }
 
-    /// Takes the spot for `owner`, giving up whatever it held before.
+    /// Takes the spot for `owner`. What it held before stays its own for a moment
+    /// longer: it is still standing there while it turns to go.
     pub fn claim(&mut self, pos: Position, owner: u32, hold: Duration) -> bool {
         if !self.is_free(pos, owner) {
             return false;
         }
-        self.release(owner);
-        self.taken.insert(pos, (owner, Instant::now() + hold));
+        let now = Instant::now();
+        self.taken.retain(|_, (_, until)| *until > now);
+        for (by, until) in self.taken.values_mut() {
+            if *by == owner {
+                *until = (*until).min(now + LEAVING_GRACE);
+            }
+        }
+        self.taken.insert(pos, (owner, now + hold));
         true
     }
 
@@ -495,8 +510,11 @@ impl Claims {
         self.taken.retain(|_, (by, until)| *by != owner && *until > Instant::now());
     }
 
+    /// The spot `owner` holds: the one it is going to, when it is leaving another.
     pub fn held_by(&self, owner: u32) -> Option<Position> {
-        self.taken.iter().find(|(_, (by, until))| *by == owner && *until > Instant::now()).map(|(pos, _)| *pos)
+        let now = Instant::now();
+        let own = self.taken.iter().filter(|(_, (by, until))| *by == owner && *until > now);
+        own.max_by_key(|(_, (_, until))| *until).map(|(pos, _)| *pos)
     }
 }
 
@@ -638,10 +656,13 @@ pub(crate) mod tests {
         let (a, b) = (at(1, 1), at(2, 2));
         assert!(claims.claim(a, 1, Duration::from_secs(60)));
         assert!(!claims.claim(a, 2, Duration::from_secs(60)) && !claims.is_free(a, 2));
-        // Taking another spot lets go of the first.
+        // Taking another spot lets go of the first, though not at once: its holder
+        // still stands there.
         assert!(claims.claim(b, 1, Duration::from_secs(60)));
-        assert!(claims.is_free(a, 2) && claims.held_by(1) == Some(b));
+        assert!(!claims.is_free(a, 2) && claims.held_by(1) == Some(b));
+        assert!(claims.taken[&a].1 <= Instant::now() + LEAVING_GRACE);
         claims.release(1);
+        assert!(claims.is_free(a, 2) && claims.is_free(b, 2));
         assert!(claims.claim(b, 2, Duration::ZERO));
         assert!(claims.is_free(b, 1), "a claim ends by itself");
     }

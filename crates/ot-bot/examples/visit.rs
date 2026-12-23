@@ -149,7 +149,7 @@ async fn main() -> Result<()> {
                     let back = dir.opposite();
                     let tiles: Vec<Position> =
                         (1..=3).scan(target, |at, _| at.step(back).inspect(|next| *at = *next)).collect();
-                    (tiles.len() == 3 && tiles.iter().all(|p| player.world.walkable(*p))).then_some((dir, tiles[2]))
+                    (tiles.len() == 3 && tiles.iter().all(|p| player.world.walkable(*p))).then(|| (dir, tiles[2]))
                 });
                 let Some((dir, start)) = lane else {
                     println!("{:7.1}  no free lane towards {rest}", player.now());

@@ -27,7 +27,8 @@
 - A bot that is being attacked cannot log out (the server refuses). On stop it keeps asking for 75 seconds, then closes the connection; `otbot stop` then reports that bot's logout as not confirmed, and the server removes the character once the fight ends (on a tile where logging out is not allowed, it can stay longer). Walking away from danger comes with milestone 3.
 - Bots stay on the floor they are on: no stairs, no teleports, no doors to open. The first town needs none of them between temple, depot, shops and bank.
 - Bots stand at the depot and at shop counters, but do not open lockers or trade yet (milestone 3).
-- Whom a bot has met is remembered only while the program runs.
+- Whom a bot has met is remembered only while it stays online: after a reconnect or a restart it may greet the same people again.
+- A bot that steps aside for someone during an errand does not go back to its spot; the errand still counts as done.
 - Bots raise the server's public online count.
 
 ## Next

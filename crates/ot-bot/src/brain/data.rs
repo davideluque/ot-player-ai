@@ -128,6 +128,16 @@ impl<'a> Fields<'a> {
         }
     }
 
+    /// A count of tiles: a whole number.
+    fn tiles_in(&mut self, key: &'static str, low: u32, high: u32) -> Result<Option<u32>> {
+        match self.number(key)? {
+            Some(n) if n.fract() != 0.0 || n < f64::from(low) || n > f64::from(high) => {
+                bail!("{}: `{key}` must be a whole number between {low} and {high}", self.at)
+            }
+            other => Ok(other.map(|n| n as u32)),
+        }
+    }
+
     fn text(&mut self, key: &'static str) -> Result<Option<&'a str>> {
         match self.get(key) {
             None => Ok(None),
@@ -243,19 +253,22 @@ fn parse_reaction(
     if on == Trigger::Greeted && words.is_empty() {
         bail!("{at}: a `greeted` reaction needs `words`: what counts as a hello");
     }
+    if let Some(word) = words.iter().find(|w| !w.chars().any(char::is_alphanumeric)) {
+        bail!("{at}: \"{word}\" in `words` has no letters: nobody could say it");
+    }
     let delay = match f.get("delay") {
         None => (1.0, 4.0),
         Some(Value::Array(a)) if a.len() == 2 => as_number(&a[0])
             .zip(as_number(&a[1]))
-            .filter(|(min, max)| *min >= 0.0 && min <= max && *max <= 600.0)
-            .ok_or_else(|| anyhow!("{at}: `delay` is [shortest, longest] in seconds"))?,
-        Some(_) => bail!("{at}: `delay` is [shortest, longest] in seconds"),
+            .filter(|(min, max)| *min >= 0.0 && min <= max && *max <= MAX_REACTION_DELAY)
+            .ok_or_else(|| anyhow!("{at}: `delay` is [shortest, longest] in seconds, at most {MAX_REACTION_DELAY}"))?,
+        Some(_) => bail!("{at}: `delay` is [shortest, longest] in seconds, at most {MAX_REACTION_DELAY}"),
     };
     let chance = f.number_in("chance", 0.0, 1.0)?.unwrap_or(0.5);
     let def = ReactionDef {
         name: name.to_string(),
         on,
-        within: f.number_in("within", 1.0, 7.0)?.unwrap_or(4.0) as u32,
+        within: f.tiles_in("within", 1, 7)?.unwrap_or(4),
         chance,
         chance_for_bots: f.number_in("chance_for_bots", 0.0, 1.0)?.unwrap_or(chance),
         cooldown_seconds: f.number_in("cooldown_seconds", 5.0, 86400.0)?.unwrap_or(30.0),
@@ -270,6 +283,9 @@ fn parse_reaction(
 
 /// The most steps one goal's plan may have once the plans it uses are unfolded.
 pub const MAX_PLAN_STEPS: usize = 500;
+/// The longest a reaction may be thought over. It must stay well inside the time a
+/// bot remembers whom it just greeted, or two bots could answer each other for ever.
+const MAX_REACTION_DELAY: f64 = 30.0;
 
 const ACTIONS: [&str; 5] = ["wait", "say", "walk_to", "turn", "plan"];
 
@@ -306,18 +322,25 @@ fn parse_step(value: &Value, at: String, check_line: &dyn Fn(&str) -> Result<()>
         }
         "walk_to" => {
             let place = match f.required_text("walk_to")? {
-                "random_spot" => Place::RandomSpot { radius: f.number_in("radius", 1.0, 7.0)?.unwrap_or(5.0) as u32 },
+                "random_spot" => Place::RandomSpot { radius: f.tiles_in("radius", 1, 7)?.unwrap_or(5) },
                 "street" => {
                     let range = match f.get("distance") {
                         None => Some((8.0, 30.0)),
                         Some(Value::Array(a)) if a.len() == 2 => as_number(&a[0]).zip(as_number(&a[1])),
                         Some(_) => None,
                     };
+                    let whole = |n: f64| n.fract() == 0.0;
                     match range {
-                        Some((min, max)) if (1.0..=200.0).contains(&min) && min <= max && max <= 200.0 => {
+                        Some((min, max))
+                            if (1.0..=200.0).contains(&min)
+                                && min <= max
+                                && max <= 200.0
+                                && whole(min)
+                                && whole(max) =>
+                        {
                             Place::Street { min: min as u32, max: max as u32 }
                         }
-                        _ => bail!("{at}: `distance` is [nearest, farthest] in tiles, between 1 and 200"),
+                        _ => bail!("{at}: `distance` is [nearest, farthest] in whole tiles, between 1 and 200"),
                     }
                 }
                 other => match PlaceKind::parse(other) {
@@ -325,7 +348,7 @@ fn parse_step(value: &Value, at: String, check_line: &dyn Fn(&str) -> Result<()>
                     None => bail!("{at}: unknown place \"{other}\" (known: {})", Place::NAMES),
                 },
             };
-            Action::WalkTo { place, near: f.number_in("near", 0.0, 10.0)?.unwrap_or(0.0) as u32 }
+            Action::WalkTo { place, near: f.tiles_in("near", 0, 10)?.unwrap_or(0) }
         }
         "turn" => match f.required_text("turn")? {
             "random" => Action::Turn { dir: None },
@@ -424,6 +447,9 @@ impl Behavior {
                             let mut f = Fields::new(entry, at.clone())?;
                             let missing = || anyhow!("{at}: needs `rise_per_minute`");
                             rise[need as usize] = Some(f.number_in("rise_per_minute", 0.0, 60.0)?.ok_or_else(missing)?);
+                            if need != Need::Restless && f.has("fall_per_minute") {
+                                bail!("{at}: this need only rises; goals ease it with `satisfies`");
+                            }
                             fall[need as usize] = Some(f.number_in("fall_per_minute", 0.0, 60.0)?.unwrap_or(0.0));
                             f.finish()?;
                         }
@@ -551,6 +577,26 @@ steps = [{ wait = [1, 3] }, { turn = "random" }, { turn = "north" }, { wait = 2 
 
     fn error(text: &str) -> String {
         format!("{:#}", load(text).unwrap_err())
+    }
+
+    #[test]
+    fn numbers_that_would_quietly_mean_something_else_are_refused() {
+        let with = |extra: &str| format!("{GOOD}\n{extra}");
+        let reaction =
+            |fields: &str| with(&format!("[reaction.greet]\non = \"player_near\"\nsay = [\"hi\"]\n{fields}\n"));
+        assert!(load(&reaction("within = 3")).is_ok());
+        assert!(error(&reaction("within = 2.5")).contains("whole number"));
+        assert!(error(&reaction("delay = [100, 100]")).contains("at most 30"));
+        let greeted = with("[reaction.back]\non = \"greeted\"\nsay = [\"hi\"]\nwords = [\"hi\", \"!\"]\n");
+        assert!(error(&greeted).contains("no letters"));
+        let errands = with("[need.errands]\nrise_per_minute = 1\nfall_per_minute = 1\n");
+        assert!(error(&errands).contains("only rises"), "{}", error(&errands));
+        let street = |distance: &str| {
+            let plan = format!("[plan.far]\nsteps = [{{ walk_to = \"street\", distance = {distance} }}]\n");
+            with(&format!("[goal.far]\nplan = \"far\"\nscore = [{{ input = \"always\" }}]\n{plan}"))
+        };
+        assert!(load(&street("[2, 9]")).is_ok(), "{}", error(&street("[2, 9]")));
+        assert!(error(&street("[1.9, 9]")).contains("whole tiles"));
     }
 
     #[test]

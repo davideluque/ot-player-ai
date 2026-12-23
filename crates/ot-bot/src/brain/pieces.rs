@@ -160,13 +160,12 @@ impl Place {
         let here = around.world.pos?;
         // Nobody on it, as far as the bot can see from here.
         let looks_free = |pos: Position| !around.world.sees(pos) || pos == here || around.world.standable(pos);
+        let unclaimed = |pos: Position| around.claims.borrow().is_free(pos, around.owner);
         match self {
-            Place::RandomSpot { radius } => {
-                random_spot(around.world, around.knowledge, rng, radius).map(|pos| Found { pos, face: None })
-            }
+            Place::RandomSpot { radius } => random_spot(around, rng, radius).map(|pos| Found { pos, face: None }),
             Place::Street { min, max } => (0..8)
                 .filter_map(|_| around.knowledge.random_standable(here, min, max, rng))
-                .find(|pos| looks_free(*pos))
+                .find(|pos| looks_free(*pos) && unclaimed(*pos))
                 .map(|pos| Found { pos, face: None }),
             Place::Spot { kind } => {
                 let mut places = around.knowledge.places_of(kind, here);
@@ -196,7 +195,8 @@ impl Place {
 
 /// Picks among the tiles the bot can actually walk to in at most `radius` steps,
 /// so a spot behind a wall is never chosen and a bot in a small room still moves.
-pub fn random_spot(world: &World, knowledge: &Knowledge, rng: &mut Rng, radius: u32) -> Option<Position> {
+pub fn random_spot(around: &Surroundings, rng: &mut Rng, radius: u32) -> Option<Position> {
+    let (world, knowledge) = (around.world, around.knowledge);
     let here = world.pos?;
     let mut steps_to: HashMap<Position, u32> = HashMap::from([(here, 0)]);
     let mut queue = VecDeque::from([here]);
@@ -208,15 +208,16 @@ pub fn random_spot(world: &World, knowledge: &Knowledge, rng: &mut Rng, radius: 
         }
         for dir in Direction::CARDINAL {
             let Some(next) = pos.step(dir) else { continue };
-            if !steps_to.contains_key(&next) && world.walkable(next) {
+            if !steps_to.contains_key(&next) && world.walkable(next) && knowledge.allows(next) {
                 steps_to.insert(next, steps + 1);
                 queue.push_back(next);
                 reachable.push(next);
             }
         }
     }
-    // Somewhere to stop, so not where someone else already stands.
-    reachable.retain(|pos| world.standable(*pos));
+    // Somewhere to stop, so not where someone else already stands, or is about to.
+    let claims = around.claims.borrow();
+    reachable.retain(|pos| world.standable(*pos) && claims.is_free(*pos, around.owner));
     // Nor right next to somebody, when there is room elsewhere.
     let crowded = |pos: &Position| {
         world.visible_creatures().any(|c| c.id != world.player_id && c.pos.z == pos.z && c.pos.distance(*pos) <= 1)

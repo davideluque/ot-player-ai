@@ -40,7 +40,8 @@ impl Manners {
             let mut free: Vec<Position> = Direction::ALL
                 .into_iter()
                 .filter_map(|dir| here.step(dir))
-                .filter(|p| !line.contains(p) && around.world.standable(*p))
+                .filter(|p| !line.contains(p) && around.world.standable(*p) && around.knowledge.allows(*p))
+                .filter(|p| around.claims.borrow().is_free(*p, around.owner))
                 .collect();
             if free.iter().any(|p| around.knowledge.standable(*p)) {
                 free.retain(|p| around.knowledge.standable(*p));
@@ -58,7 +59,10 @@ impl Manners {
         let in_the_way = around.knowledge.walkable(here) && !around.knowledge.standable(here);
         let own_spot = around.claims.borrow().held_by(around.owner) == Some(here);
         if in_the_way && !own_spot && now - still_since > IN_THE_WAY_SECONDS {
-            if let Some(better) = pieces::random_spot(around.world, around.knowledge, rng, 3) {
+            // A place close by, or, in a long passage, the way out of it.
+            let close = pieces::random_spot(around, rng, 3).filter(|p| around.knowledge.standable(*p));
+            let out = || around.knowledge.random_standable(here, 2, 12, rng);
+            if let Some(better) = close.or_else(out) {
                 mover.go(better, 0, now);
                 self.quiet_until = now + ASIDE_PAUSE_SECONDS;
             }

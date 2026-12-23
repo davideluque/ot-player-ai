@@ -7,8 +7,8 @@
 
 # How fast each need moves, in points per minute on a scale from 0 to 1.
 [need.restless]
-rise_per_minute = 0.55 # while standing still
-fall_per_minute = 1.6  # while on the move (a step in the last few seconds)
+rise_per_minute = 0.8  # while standing still
+fall_per_minute = 1.3  # while on the move (a step in the last few seconds)
 
 [need.errands]
 rise_per_minute = 0.11 # things to see to in town pile up; `satisfies` eases them
@@ -27,9 +27,8 @@ score = [
 plan = "walk_the_streets"
 min_seconds = 25
 cooldown_seconds = 150
-weight = 0.9
 score = [
-  { input = "need.restless", curve = "square" },
+  { input = "need.restless" },
   { input = "personality.lazy", curve = "inverse", floor = 0.4 },
 ]
 

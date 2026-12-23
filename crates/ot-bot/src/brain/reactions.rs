@@ -106,11 +106,13 @@ fn first_name(name: &str) -> &str {
     name.split_whitespace().next().unwrap_or(name)
 }
 
+/// "hi", "hi all", "hey Ana", "good day everyone": short, and starting with a hello.
 fn is_hello(text: &str, words: &[String]) -> bool {
     let said = words_of(text);
-    // "hi", "hi all", "hey Ana": short, and starting with a hello.
-    let whole = said.join(" ");
-    said.len() <= 4 && (words.contains(&whole) || said.first().is_some_and(|first| words.contains(first)))
+    words.iter().any(|hello| {
+        let hello = words_of(hello);
+        !hello.is_empty() && said.len() <= hello.len() + 3 && said.starts_with(&hello)
+    })
 }
 
 impl Reactions {
@@ -125,6 +127,20 @@ impl Reactions {
             .count();
         // A shy bot reacts to few, an outgoing one to most.
         (base * (0.4 + 1.2 * scene.personality.social) / (1.0 + others as f64).powf(0.7)).clamp(0.0, 1.0)
+    }
+
+    /// Reactions thought about but not yet said are dropped: after a reload of the
+    /// behavior files they may no longer mean what they meant.
+    pub fn forget_pending(&mut self) {
+        self.pending.clear();
+    }
+
+    /// Keeps the memory from growing with every passer-by.
+    fn forget_the_old(&mut self, defs: &[ReactionDef], now: f64) {
+        let window = |name: &str| defs.iter().find(|d| d.name == name).map(|d| d.again_after_seconds);
+        self.met.retain(|(reaction, _), at| window(reaction).is_some_and(|w| now - *at < w));
+        self.greeted.retain(|_, at| now - *at < ANSWER_WINDOW_SECONDS);
+        self.last_used.retain(|reaction, _| defs.iter().any(|d| d.name == *reaction));
     }
 
     fn recently(&self, def: &ReactionDef, person: &str, now: f64) -> bool {
@@ -147,11 +163,15 @@ impl Reactions {
                 continue;
             };
             let (other_id, other_pos) = (other.id, other.pos);
+            // One hello is one hello, however many reactions listen for it.
+            let mut counted = false;
             for (index, def) in defs.iter().enumerate().filter(|(_, d)| d.on == Trigger::Greeted) {
                 if !is_hello(text, &def.words) {
                     continue;
                 }
-                self.hellos.push_back((now, speaker.to_lowercase()));
+                if !std::mem::replace(&mut counted, true) {
+                    self.hellos.push_back((now, speaker.to_lowercase()));
+                }
                 if pos.z != here.z || pos.distance(here) > def.within {
                     continue;
                 }
@@ -165,6 +185,11 @@ impl Reactions {
                     continue;
                 }
                 self.met.insert((def.name.clone(), key), now);
+                // Already about to say something to them: that will do for an answer.
+                if let Some(pending) = self.pending.iter_mut().find(|p| p.person_id == other_id) {
+                    pending.named |= named;
+                    continue;
+                }
                 if named || rng.chance(Self::chance(def, speaker, other_pos, scene)) {
                     let due = now + rng.range(def.delay.0, def.delay.1);
                     self.pending.push(Pending {
@@ -199,6 +224,7 @@ impl Reactions {
         let now = scene.now;
         if now >= self.next_look {
             self.next_look = now + LOOK_EVERY_SECONDS;
+            self.forget_the_old(defs, now);
             for (index, def) in defs.iter().enumerate().filter(|(_, d)| d.on == Trigger::PlayerNear) {
                 let near: Vec<(u32, String, Position)> = scene
                     .world
@@ -213,6 +239,9 @@ impl Reactions {
                     }
                     // Considered once per meeting, whatever the dice say.
                     self.met.insert((def.name.clone(), name.to_lowercase()), now);
+                    if self.pending.iter().any(|p| p.person_id == id) {
+                        continue;
+                    }
                     if rng.chance(Self::chance(def, &name, at, scene)) {
                         let due = now + rng.range(def.delay.0, def.delay.1);
                         self.pending.push(Pending {
@@ -486,6 +515,48 @@ say = ["hey"]
         s.run(1.2, 30.0);
         assert_eq!(s.said, ["hey"]);
         assert_eq!(s.standing, None, "and on it goes");
+    }
+
+    #[test]
+    fn calling_its_name_again_and_again_gets_one_answer_and_one_short_stop() {
+        let mut s = Setup::new();
+        s.personality.social = 0.0;
+        (s.defs[0].chance, s.defs[1].chance) = (0.0, 0.0);
+        s.arrives(7, "Ana Lind", 102, 100);
+        for n in 0..5 {
+            s.hears("Ana Lind", "hi me", 1.0 + f64::from(n) * 0.1);
+        }
+        assert_eq!(s.reactions.pending.len(), 1);
+        s.run(1.5, 60.0);
+        assert_eq!(s.said, ["hey"]);
+        assert_eq!(s.standing, None);
+    }
+
+    #[test]
+    fn what_counts_as_a_hello() {
+        let words: Vec<String> = ["hi", "good day", "Hey!"].iter().map(|w| w.to_string()).collect();
+        for hello in ["hi", "Hi!", "hi all", "hey Ana", "good day", "Good day, Ana Lind", "hi there you two"] {
+            assert!(is_hello(hello, &words), "{hello}");
+        }
+        for other in ["", "good", "day", "high", "oh hi", "hi does anyone know the way", "good grief"] {
+            assert!(!is_hello(other, &words), "{other}");
+        }
+    }
+
+    #[test]
+    fn passers_by_are_forgotten_in_time() {
+        let mut s = Setup::new();
+        s.personality.social = 1.0;
+        for n in 0..50u32 {
+            s.arrives(100 + n, &format!("Walker {n}"), 102, 100);
+            s.run(f64::from(n), f64::from(n) + 0.6);
+            let leave = ServerMsg::TileRemove { pos: Position::new(102, 100, 7), stack_pos: 1 };
+            s.world.apply(leave, 0.0, &mut Vec::new());
+        }
+        assert!(s.reactions.met.len() >= 50);
+        // Two hours on, past the 60 minutes of the test's `again_after_minutes`.
+        s.run(7200.0, 7201.0);
+        assert!(s.reactions.met.is_empty() && s.reactions.greeted.is_empty(), "{}", s.reactions.met.len());
     }
 
     #[test]

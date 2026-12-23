@@ -117,6 +117,7 @@ impl Brain {
         // A goal that is resting keeps resting: a reload must not make every bot greet again.
         self.chooser = self.chooser.carried_over(&self.behavior.goals, &behavior.goals);
         self.behavior = behavior;
+        self.reactions.forget_pending();
         self.next_evaluation = 0.0;
     }
 
@@ -191,7 +192,8 @@ impl Brain {
             match status {
                 Status::Running => self.status.activity = activity,
                 done => {
-                    if done != Status::Failure {
+                    // A plan whose steps were all skipped has seen to nothing.
+                    if done == Status::Success {
                         for (need, amount) in &goals[cur].satisfies {
                             self.needs.ease(*need, *amount);
                         }
