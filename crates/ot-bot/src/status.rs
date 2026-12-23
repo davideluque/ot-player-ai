@@ -29,6 +29,9 @@ pub struct BotStatus {
     pub refused_steps: u64,
     #[serde(default)]
     pub lines_said: u64,
+    /// Standing where monsters live.
+    #[serde(default)]
+    pub near_monsters: bool,
 }
 
 impl BotStatus {

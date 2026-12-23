@@ -134,6 +134,10 @@ impl Brain {
         &mut self.needs
     }
 
+    pub fn knowledge(&self) -> &Knowledge {
+        &self.shared.knowledge
+    }
+
     pub fn on_events(&mut self, world: &World, events: &[Event], now: f64) {
         let scene = reactions::Scene { world, personality: &self.personality, bots: &self.shared.bots, now };
         self.reactions.on_events(&self.behavior.reactions, events, &scene, &mut self.rng);
@@ -252,7 +256,7 @@ impl Brain {
             claims: &self.shared.claims,
             owner: self.shared.owner,
         };
-        self.manners.tick(&around, &mut self.mover, self.last_step, now, &mut self.rng);
+        self.manners.tick(&around, &mut self.mover, self.last_step, true, now, &mut self.rng);
         self.mover.tick(world, now, &mut self.rng, out);
         self.voice.tick(now, out);
     }
