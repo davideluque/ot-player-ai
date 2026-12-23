@@ -6,4 +6,5 @@ license.workspace = true
 repository.workspace = true
 
 [dependencies]
+roxmltree = "0.20"
 thiserror = "2"

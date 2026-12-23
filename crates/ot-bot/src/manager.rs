@@ -6,6 +6,7 @@ use crate::brain::data::Behavior;
 use crate::config::{BotEntry, Config};
 use crate::control::{self, Command};
 use crate::log;
+use crate::net::WaitList;
 use crate::rng::Rng;
 use crate::status::BotStatus;
 use anyhow::{anyhow, bail, Context, Result};
@@ -42,11 +43,29 @@ fn load_setup(config: &Config) -> Result<Setup> {
     Ok(Setup { address: config.game_address(), rsa, items: Rc::new(items), blocked_words })
 }
 
+fn load_entries(config: &Config) -> Result<Vec<BotEntry>> {
+    let entries = config.load_bots()?;
+    if entries.is_empty() {
+        bail!("{} has no enabled bots", config.bots.file.display());
+    }
+    Ok(entries)
+}
+
+/// How a bot's time in the game ended.
+#[derive(Debug, PartialEq)]
+pub enum Farewell {
+    /// Out of the game for certain: logged out, or never got in.
+    Out,
+    /// The connection is closed but the server did not confirm the logout: the
+    /// character may still be standing in the game.
+    Unconfirmed(String),
+}
+
 /// Checks everything `run` would load, without connecting anywhere.
 pub fn check(config: &Config) -> Result<String> {
     let setup = load_setup(config)?;
     let behavior = Behavior::load(&config.paths.behavior, &setup.blocked_words)?;
-    let bots = config.load_bots()?;
+    let bots = load_entries(config)?;
     Ok(format!(
         "ok: {} item types, {} blocked chat fragments, {} goals, {} plans, {} bot(s) for {}",
         setup.items.len(),
@@ -93,23 +112,53 @@ async fn supervise(
     mut behavior: watch::Receiver<Rc<Behavior>>,
     status: Rc<RefCell<BotStatus>>,
     mut stop: watch::Receiver<bool>,
-) {
+) -> Farewell {
     let name = entry.name.clone();
     let mut rng = Rng::from_entropy();
     let mut failures = 0u32;
+    let mut farewell = Farewell::Out;
+    // After the server's waiting list the bot asks again when told to, not in turn.
+    let mut in_queue = false;
     loop {
-        let slot = gate.take_slot();
-        status.borrow_mut().set("waiting", "its turn to log in");
-        if sleep_or_stop(slot.saturating_duration_since(Instant::now()), &mut stop).await {
-            break;
+        if !std::mem::take(&mut in_queue) {
+            let slot = gate.take_slot();
+            status.borrow_mut().set("waiting", "its turn to log in");
+            if sleep_or_stop(slot.saturating_duration_since(Instant::now()), &mut stop).await {
+                break;
+            }
         }
         let began = Instant::now();
+        let logins = status.borrow().logins;
         let outcome = bot::run_session(&setup, &entry, &mut behavior, &status, &mut stop).await;
+        let was_online = status.borrow().logins > logins;
         if began.elapsed() > Duration::from_secs(300) {
             failures = 0;
         }
+        if *stop.borrow() && was_online {
+            // Asked to stop while in the game: only a logout the server confirmed,
+            // or the server ending the session itself, counts as being out.
+            farewell = match &outcome {
+                Ok(SessionEnd::LoggedOut | SessionEnd::Died | SessionEnd::Kicked(_)) => Farewell::Out,
+                Ok(SessionEnd::Unconfirmed) => Farewell::Unconfirmed("the server kept refusing the logout".into()),
+                Ok(SessionEnd::ConnectionLost) => {
+                    Farewell::Unconfirmed("lost the connection before logging out".into())
+                }
+                Err(error) => Farewell::Unconfirmed(format!("{error:#}")),
+            };
+            break;
+        }
         let (note, wait) = match outcome {
             Ok(SessionEnd::LoggedOut) => break,
+            Ok(SessionEnd::Unconfirmed) => ("hung up without a confirmed logout".to_string(), MIN_RETRY_SECONDS),
+            Err(error) if error.downcast_ref::<WaitList>().is_some() => {
+                let seconds = error.downcast_ref::<WaitList>().map_or(5, |w| w.retry_seconds).clamp(1, 60);
+                status.borrow_mut().set("waiting", format!("{error:#}; asking again in {seconds} s"));
+                if sleep_or_stop(Duration::from_secs(u64::from(seconds)), &mut stop).await {
+                    break;
+                }
+                in_queue = true;
+                continue;
+            }
             Ok(SessionEnd::Died) => ("died; back in a while".to_string(), rng.range(60.0, 180.0)),
             Ok(SessionEnd::Kicked(reason)) => {
                 (format!("the server ended the session: {}", reason.replace('\n', " ")), MIN_RETRY_SECONDS)
@@ -119,7 +168,7 @@ async fn supervise(
                 log::line(&name, format!("{error:#}; not trying again"));
                 status.borrow_mut().set("failed", format!("{error:#}"));
                 // Keep the reason on show; the program goes on with the other bots.
-                return;
+                return Farewell::Out;
             }
             Err(error) => (format!("{error:#}"), MIN_RETRY_SECONDS),
         };
@@ -134,8 +183,17 @@ async fn supervise(
             break;
         }
     }
-    status.borrow_mut().set("offline", "");
-    log::line(&name, "logged out");
+    match &farewell {
+        Farewell::Out => {
+            status.borrow_mut().set("offline", "");
+            log::line(&name, "logged out");
+        }
+        Farewell::Unconfirmed(why) => {
+            status.borrow_mut().set("offline", format!("logout not confirmed: {why}"));
+            log::line(&name, format!("logout not confirmed: {why}"));
+        }
+    }
+    farewell
 }
 
 /// Runs until `shutdown` completes or a `stop` command arrives, then logs every bot
@@ -143,10 +201,7 @@ async fn supervise(
 pub async fn run(config: Config, shutdown: impl Future<Output = ()>) -> Result<()> {
     let setup = Rc::new(load_setup(&config)?);
     let behavior = Rc::new(Behavior::load(&config.paths.behavior, &setup.blocked_words)?);
-    let mut entries = config.load_bots()?;
-    if entries.is_empty() {
-        bail!("{} has no enabled bots", config.bots.file.display());
-    }
+    let mut entries = load_entries(&config)?;
     if entries.len() > config.bots.max_online {
         log::line(
             "otbot",
@@ -181,7 +236,9 @@ pub async fn run(config: Config, shutdown: impl Future<Output = ()>) -> Result<(
             Rc::new(RefCell::new(BotStatus { name: e.name.clone(), state: "waiting".into(), ..BotStatus::default() }))
         })
         .collect();
-    let (done_tx, mut done_rx) = mpsc::unbounded_channel::<()>();
+    let (done_tx, mut done_rx) = mpsc::unbounded_channel::<(String, Farewell)>();
+    let names: Vec<String> = entries.iter().map(|e| e.name.clone()).collect();
+    let mut farewells: Vec<(String, Farewell)> = Vec::new();
     for (entry, status) in entries.into_iter().zip(&statuses) {
         let task = supervise(
             Rc::clone(&setup),
@@ -192,9 +249,10 @@ pub async fn run(config: Config, shutdown: impl Future<Output = ()>) -> Result<(
             stop_rx.clone(),
         );
         let done = done_tx.clone();
+        let name = entry_name(status);
         tokio::task::spawn_local(async move {
-            task.await;
-            drop(done);
+            let farewell = task.await;
+            let _ = done.send((name, farewell));
         });
     }
     drop(done_tx);
@@ -212,7 +270,11 @@ pub async fn run(config: Config, shutdown: impl Future<Output = ()>) -> Result<(
                 stop_tx.send_replace(true);
             }
             // Every supervisor has finished when the channel closes.
-            _ = done_rx.recv() => {
+            farewell = done_rx.recv() => {
+                if let Some(farewell) = farewell {
+                    farewells.push(farewell);
+                    continue;
+                }
                 if stopping_since.is_none() {
                     // Nobody asked to stop: every bot gave up.
                     let why: Vec<String> = statuses.iter().map(|s| format!("{}: {}", s.borrow().name, s.borrow().detail)).collect();
@@ -221,7 +283,7 @@ pub async fn run(config: Config, shutdown: impl Future<Output = ()>) -> Result<(
                 break;
             }
             _ = tokio::time::sleep(patience), if stopping_since.is_some() => {
-                result = Err(anyhow!("some bots did not log out in time; closing their connections"));
+                // Leaving this function drops the connections of whoever is left.
                 break;
             }
             Some(request) = control.next() => match request.command {
@@ -250,7 +312,29 @@ pub async fn run(config: Config, shutdown: impl Future<Output = ()>) -> Result<(
             },
         }
     }
-    control.close();
+    // Say plainly who is certainly out of the game and who may not be.
+    let mut doubts: Vec<String> = Vec::new();
+    for name in &names {
+        match farewells.iter().find(|(n, _)| n == name) {
+            Some((_, Farewell::Out)) => {}
+            Some((_, Farewell::Unconfirmed(why))) => doubts.push(format!("{name} ({why})")),
+            None => doubts.push(format!("{name} (did not log out in time)")),
+        }
+    }
+    if result.is_ok() && !doubts.is_empty() {
+        result = Err(anyhow!(
+            "not every logout was confirmed: {}. Those connections are closed, but the server may keep the characters in the game for a minute, or longer where logging out is not allowed",
+            doubts.join(", ")
+        ));
+    }
+    match &result {
+        Ok(()) => control.close("ok: every bot is logged out"),
+        Err(error) => control.close(&format!("error: {error:#}")),
+    }
     log::line("otbot", "stopped");
     result
+}
+
+fn entry_name(status: &Rc<RefCell<BotStatus>>) -> String {
+    status.borrow().name.clone()
 }

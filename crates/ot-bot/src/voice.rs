@@ -53,6 +53,11 @@ impl Voice {
         true
     }
 
+    /// Drops lines not said yet: the plan that wanted them was abandoned.
+    pub fn cancel_queued(&mut self) {
+        self.queue.clear();
+    }
+
     pub fn is_idle(&self) -> bool {
         self.queue.is_empty()
     }

@@ -49,7 +49,8 @@ pub const LOGOUT_REFUSED: &str = "You may not logout during or immediately after
 
 /// The item types of the sim's world, as the bot would read them from `items.otb`.
 pub fn item_types() -> Vec<ItemType> {
-    let item = |id, group, flags, speed, top_order| ItemType { id, group, flags, speed, top_order };
+    let item =
+        |id, group, flags, speed, top_order| ItemType { id, group, flags, speed, top_order, ..ItemType::default() };
     vec![
         item(GROUND, ItemGroup::Ground, 0, 150, 0),
         item(

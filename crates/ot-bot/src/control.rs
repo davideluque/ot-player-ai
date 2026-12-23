@@ -57,6 +57,8 @@ pub struct Server {
     requests: mpsc::UnboundedReceiver<Request>,
     runtime: PathBuf,
     held: Vec<Request>,
+    /// Held locked for as long as the program runs: the proof that it is the only one.
+    _lock: std::fs::File,
 }
 
 impl Server {
@@ -65,17 +67,34 @@ impl Server {
         std::fs::create_dir_all(runtime).with_context(|| format!("cannot create {}", runtime.display()))?;
         std::fs::set_permissions(runtime, std::fs::Permissions::from_mode(0o700)).ok();
         let path = socket_path(runtime);
-        if UnixStream::connect(&path).await.is_ok() {
+        // The lock, not the socket, decides who runs here: two programs started at the
+        // same moment cannot both get it, and it is gone when its holder dies.
+        let lock_path = runtime.join("otbot.lock");
+        let lock = std::fs::OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .open(&lock_path)
+            .with_context(|| format!("cannot open {}", lock_path.display()))?;
+        if lock.try_lock().is_err() {
             bail!("otbot is already running here (stop it with `otbot stop`)");
         }
-        // A socket nobody answers is left over from a crash.
+        // With the lock held, a socket here is left over from a crash.
         let _ = std::fs::remove_file(&path);
         let listener = UnixListener::bind(&path).with_context(|| format!("cannot create {}", path.display()))?;
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).ok();
         std::fs::write(pid_path(runtime), format!("{}\n", std::process::id())).context("cannot write the pid file")?;
         let (tx, requests) = mpsc::unbounded_channel();
         tokio::task::spawn_local(async move {
-            while let Ok((stream, _)) = listener.accept().await {
+            loop {
+                let stream = match listener.accept().await {
+                    Ok((stream, _)) => stream,
+                    // Out of file handles, say: wait and listen again.
+                    Err(_) => {
+                        tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+                        continue;
+                    }
+                };
                 let tx = tx.clone();
                 tokio::task::spawn_local(async move {
                     let mut reader = BufReader::new(stream);
@@ -94,7 +113,7 @@ impl Server {
                 });
             }
         });
-        Ok(Server { requests, runtime: runtime.to_path_buf(), held: Vec::new() })
+        Ok(Server { requests, runtime: runtime.to_path_buf(), held: Vec::new(), _lock: lock })
     }
 
     pub async fn next(&mut self) -> Option<Request> {
@@ -106,13 +125,14 @@ impl Server {
         self.held.push(request);
     }
 
-    /// Removes the socket and pid file and releases whoever waits for the stop.
-    pub fn close(&mut self) {
+    /// Removes the socket and pid file and tells whoever waits for the stop how it
+    /// went: a line that starts with "ok" or with "error".
+    pub fn close(&mut self, outcome: &str) {
         let _ = std::fs::remove_file(socket_path(&self.runtime));
         let _ = std::fs::remove_file(pid_path(&self.runtime));
         for request in self.held.drain(..) {
             // Best effort, without waiting: the program is about to exit.
-            let _ = request.stream.try_write(b"stopped\n");
+            let _ = request.stream.try_write(format!("{outcome}\n").as_bytes());
         }
     }
 }
@@ -120,9 +140,24 @@ impl Server {
 /// Sends one command to the running program and returns its answer.
 /// `Ok(None)` when nothing is running.
 pub async fn send(runtime: &Path, command: Command) -> Result<Option<String>> {
-    let Ok(mut stream) = UnixStream::connect(socket_path(runtime)).await else { return Ok(None) };
+    use std::io::ErrorKind;
+    let path = socket_path(runtime);
+    let mut stream = match UnixStream::connect(&path).await {
+        Ok(stream) => stream,
+        // No socket, or one nobody listens on: nothing runs here.
+        Err(e) if matches!(e.kind(), ErrorKind::NotFound | ErrorKind::ConnectionRefused) => return Ok(None),
+        Err(e) => bail!("cannot reach otbot through {}: {e}", path.display()),
+    };
     stream.write_all(format!("{}\n", command.word()).as_bytes()).await?;
+    // A stop is answered when every bot is out, which can take a fight's length.
+    let patience = std::time::Duration::from_secs(if command == Command::Stop { 150 } else { 5 });
     let mut answer = String::new();
-    BufReader::new(stream).read_line(&mut answer).await.map_err(|e| anyhow!("no answer from otbot: {e}"))?;
+    tokio::time::timeout(patience, BufReader::new(stream).read_line(&mut answer))
+        .await
+        .map_err(|_| anyhow!("otbot did not answer"))?
+        .map_err(|e| anyhow!("no answer from otbot: {e}"))?;
+    if answer.trim().is_empty() {
+        bail!("otbot closed the connection without an answer");
+    }
     Ok(Some(answer.trim_end().to_string()))
 }

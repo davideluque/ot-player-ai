@@ -148,6 +148,8 @@ fn random_spot(world: &World, rng: &mut Rng, radius: u32) -> Option<Position> {
             }
         }
     }
+    // Somewhere to stop, so not where someone else already stands.
+    reachable.retain(|pos| world.standable(*pos));
     // Sorted, so the same dice give the same spot whatever the map's hashing order.
     reachable.sort();
     // Prefer going somewhere over shuffling one tile: two draws, keep the farther.

@@ -123,7 +123,10 @@ async fn several_bots_arrive_one_at_a_time_and_stop_together() {
         // A second program in the same folder is refused.
         assert!(control::Server::bind(&runtime).await.is_err());
         // The stop command logs everyone out and answers when it is done.
-        assert_eq!(control::send(&runtime, Command::Stop).await.unwrap().as_deref(), Some("stopped"));
+        assert_eq!(
+            control::send(&runtime, Command::Stop).await.unwrap().as_deref(),
+            Some("ok: every bot is logged out")
+        );
     })
     .await;
     result.unwrap();

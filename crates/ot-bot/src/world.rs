@@ -2,7 +2,7 @@
 //! which is what a player's client would show.
 
 use ot_data::items::{flag, ItemGroup, StackClass};
-use ot_data::ItemTypes;
+use ot_data::{ItemKind, ItemTypes};
 use ot_protocol::game::server::{can_see, PlayerSkills, PlayerStats, ServerMsg, TileChange};
 use ot_protocol::{CreatureBlock, CreatureKind, Direction, Item, Outfit, Position, Thing};
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -60,6 +60,9 @@ pub enum Event {
     Died,
     Kicked { reason: String },
 }
+
+/// A tile shows at most this many things; the server and the client both drop the rest.
+pub const MAX_STACK: usize = 10;
 
 pub struct World {
     items: Rc<ItemTypes>,
@@ -137,16 +140,24 @@ impl World {
 
     fn passable(&self, pos: Position, on_purpose: bool) -> bool {
         let Some(entries) = self.tiles.get(&pos) else { return false };
-        let mut has_ground = false;
+        let (mut has_ground, mut no_walk_stack, mut someone) = (false, false, false);
         for entry in entries {
             match entry {
                 Entry::Item(item) => match self.items.get(item.id) {
                     Some(t) => {
                         has_ground |= t.is_ground();
-                        if t.has(flag::BLOCK_SOLID) || t.group == ItemGroup::MagicField {
+                        no_walk_stack |= t.no_walk_stack;
+                        if t.has(flag::BLOCK_SOLID)
+                            || t.group == ItemGroup::MagicField
+                            || t.kind == ItemKind::MagicField
+                        {
                             return false;
                         }
-                        if !on_purpose && (t.has(flag::BLOCK_PATHFIND) || t.group == ItemGroup::Teleport) {
+                        // Tiles that take whoever steps on them somewhere else are
+                        // only entered deliberately.
+                        let moves_you =
+                            t.group == ItemGroup::Teleport || t.kind == ItemKind::Teleport || t.floor_change;
+                        if !on_purpose && (t.has(flag::BLOCK_PATHFIND) || moves_you) {
                             return false;
                         }
                     }
@@ -154,11 +165,20 @@ impl World {
                     None => return false,
                 },
                 Entry::Creature(id) => {
-                    if *id != self.player_id && self.creatures.get(id).is_some_and(|c| c.blocks_path) {
-                        return false;
+                    if *id != self.player_id {
+                        someone = true;
+                        // A creature the bot sees standing there but knows nothing
+                        // more about is taken to be in the way.
+                        if self.creatures.get(id).is_none_or(|c| c.blocks_path) {
+                            return false;
+                        }
                     }
                 }
             }
+        }
+        // Even a player the server lets others walk through blocks on some grounds.
+        if someone && no_walk_stack {
+            return false;
         }
         has_ground
     }
@@ -216,9 +236,7 @@ impl World {
             },
             ServerMsg::TileAdd { pos, stack_pos, thing } => {
                 let entry = self.learn(pos, thing);
-                let tile = self.tiles.entry(pos).or_default();
-                let index = usize::from(stack_pos).min(tile.len());
-                tile.insert(index, entry);
+                self.insert_bounded(pos, usize::from(stack_pos), entry);
             }
             ServerMsg::TileChange { pos, stack_pos, change } => match change {
                 TileChange::Turn { creature_id, facing } => {
@@ -358,6 +376,37 @@ impl World {
         }
     }
 
+    /// Puts `entry` into the stack at `index`. A full tile drops its last thing, as the
+    /// server's view of it does; a creature dropped that way is no longer seen.
+    fn insert_bounded(&mut self, pos: Position, index: usize, entry: Entry) {
+        let tile = self.tiles.entry(pos).or_default();
+        tile.insert(index.min(tile.len()), entry);
+        let dropped: Vec<Entry> = if tile.len() > MAX_STACK { tile.drain(MAX_STACK..).collect() } else { Vec::new() };
+        for entry in dropped {
+            if let Entry::Creature(id) = entry {
+                self.hide(id, pos);
+            }
+        }
+    }
+
+    /// The speed of the ground at `pos` (lower is faster), if the bot sees that tile.
+    pub fn ground_speed(&self, pos: Position) -> Option<u16> {
+        self.tiles.get(&pos)?.iter().find_map(|e| match e {
+            Entry::Item(item) => self.items.get(item.id).filter(|t| t.is_ground()).map(|t| t.speed),
+            Entry::Creature(_) => None,
+        })
+    }
+
+    /// Whether `pos` is a place to stop at: walkable, and nobody stands there. A bot
+    /// may pass a player the server lets it walk through, but it does not stop on them.
+    pub fn standable(&self, pos: Position) -> bool {
+        self.walkable(pos)
+            && self
+                .tiles
+                .get(&pos)
+                .is_some_and(|stack| !stack.iter().any(|e| matches!(e, Entry::Creature(id) if *id != self.player_id)))
+    }
+
     fn set_tile(&mut self, pos: Position, things: Vec<Thing>) {
         self.drop_tile(pos);
         let entries: Vec<Entry> = things.into_iter().map(|thing| self.learn(pos, thing)).collect();
@@ -397,7 +446,13 @@ impl World {
 
     fn learn_creature(&mut self, pos: Position, block: CreatureBlock) {
         if let Some(intro) = &block.intro {
-            if intro.forget_id != 0 && intro.forget_id != block.id {
+            // The server reuses a slot in its list of creatures this client knows. If the
+            // creature is still in view it is still there; only its record of being
+            // "known" is gone, which matters to the server, not to the bot.
+            if intro.forget_id != 0
+                && intro.forget_id != block.id
+                && self.creatures.get(&intro.forget_id).is_some_and(|c| !c.visible)
+            {
                 self.creatures.remove(&intro.forget_id);
             }
         } else if !self.creatures.contains_key(&block.id) {
@@ -441,14 +496,13 @@ impl World {
         let Some(found) = found else { return };
         let Entry::Creature(id) = tile.remove(found) else { return };
         let items = Rc::clone(&self.items);
-        match self.tiles.get_mut(&to) {
+        match self.tiles.get(&to) {
             Some(dest) => {
                 // After the creatures already there, before the items lying on the floor.
                 let at = dest
                     .iter()
                     .position(|e| matches!(e, Entry::Item(item) if items.get(item.id).is_none_or(|t| t.stack_class() == StackClass::Down)))
                     .unwrap_or(dest.len());
-                dest.insert(at, Entry::Creature(id));
                 if let Some(c) = self.creatures.get_mut(&id) {
                     c.pos = to;
                     c.visible = true;
@@ -464,6 +518,7 @@ impl World {
                         events.push(Event::CreatureMoved { id, from, to });
                     }
                 }
+                self.insert_bounded(to, at, Entry::Creature(id));
             }
             None => {
                 if let Some(c) = self.creatures.get_mut(&id) {
@@ -471,5 +526,148 @@ impl World {
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+pub(crate) mod tests {
+    use super::*;
+    use ot_data::ItemType;
+    use ot_protocol::game::server::TileData;
+    use ot_protocol::{CreatureBlock, CreatureIntro, Item, Outfit};
+
+    pub(crate) const ME: u32 = 0x1000_0001;
+    const GROUND: u16 = 100;
+    const HOLE: u16 = 293;
+    const NO_STACK_GROUND: u16 = 419;
+    const XML_TELEPORT: u16 = 516;
+    const FIRE: u16 = 2120;
+    const COIN: u16 = 3031;
+
+    pub(crate) fn item_types() -> Rc<ItemTypes> {
+        let ground = |id| ItemType { id, group: ItemGroup::Ground, speed: 150, ..ItemType::default() };
+        let mut types = ItemTypes::from_types([
+            ground(GROUND),
+            ground(HOLE),
+            ground(NO_STACK_GROUND),
+            ground(XML_TELEPORT),
+            ItemType { id: FIRE, ..ItemType::default() },
+            ItemType { id: COIN, ..ItemType::default() },
+        ]);
+        // What only the server's items.xml knows about them.
+        types
+            .apply_xml(
+                r#"<items>
+<item id="293" name="grass"><attribute key="floorchange" value="down" /></item>
+<item id="419" name="floor"><attribute key="walkstack" value="0" /></item>
+<item id="516" name="carved stone tile"><attribute key="type" value="teleport" /></item>
+<item id="2120" name="fire field"><attribute key="type" value="magicfield" /></item>
+</items>"#,
+            )
+            .unwrap();
+        Rc::new(types)
+    }
+
+    pub(crate) fn creature(id: u32, name: &str, blocks_path: bool, forget_id: u32) -> Thing {
+        Thing::Creature(CreatureBlock {
+            id,
+            intro: Some(CreatureIntro { forget_id, name: name.into(), guild_emblem: 0 }),
+            health_percent: 100,
+            facing: 2,
+            outfit: Outfit::default(),
+            light_level: 0,
+            light_color: 0,
+            speed: 220,
+            skull: 0,
+            party_shield: 0,
+            blocks_path,
+        })
+    }
+
+    fn item(id: u16) -> Thing {
+        Thing::Item(Item { id, subtype: None })
+    }
+
+    /// A world of plain ground around the bot at 100,100,7.
+    pub(crate) fn world() -> World {
+        let mut world = World::new(item_types());
+        let center = Position::new(100, 100, 7);
+        let mut tiles = Vec::new();
+        for x in 95..=105 {
+            for y in 95..=105 {
+                let pos = Position::new(x, y, 7);
+                let mut things = vec![item(GROUND)];
+                if pos == center {
+                    things.push(creature(ME, "Me", true, 0));
+                }
+                tiles.push(TileData { pos, things });
+            }
+        }
+        let mut events = Vec::new();
+        world.apply(ServerMsg::SelfAppear { player_id: ME, can_report_bugs: false }, 0.0, &mut events);
+        world.apply(ServerMsg::MapDescription { center, tiles }, 0.0, &mut events);
+        world
+    }
+
+    fn put(world: &mut World, pos: Position, things: Vec<Thing>) {
+        world.apply(ServerMsg::TileReplace { pos, things: Some(things) }, 0.0, &mut Vec::new());
+    }
+
+    #[test]
+    fn tiles_that_take_you_elsewhere_or_burn_are_not_walked_onto_by_accident() {
+        let mut world = world();
+        let at = |x| Position::new(x, 98, 7);
+        put(&mut world, at(96), vec![item(HOLE)]);
+        put(&mut world, at(97), vec![item(XML_TELEPORT)]);
+        put(&mut world, at(98), vec![item(GROUND), item(FIRE)]);
+        put(&mut world, at(99), vec![item(GROUND), item(COIN)]);
+        // Each of these looks like plain ground in items.otb.
+        assert!(!world.walkable(at(96)) && world.enterable(at(96)), "a hole");
+        assert!(!world.walkable(at(97)) && world.enterable(at(97)), "a teleport");
+        assert!(!world.walkable(at(98)) && !world.enterable(at(98)), "a fire field");
+        assert!(world.walkable(at(99)) && world.standable(at(99)), "a coin on the floor");
+        assert_eq!(world.ground_speed(at(99)), Some(150));
+    }
+
+    #[test]
+    fn a_player_one_may_walk_through_is_passed_but_not_stood_on() {
+        let mut world = world();
+        let (plain, no_stack) = (Position::new(101, 100, 7), Position::new(102, 100, 7));
+        put(&mut world, plain, vec![item(GROUND), creature(7, "Ana", false, 0)]);
+        put(&mut world, no_stack, vec![item(NO_STACK_GROUND), creature(8, "Bo", false, 0)]);
+        assert!(world.walkable(plain) && !world.standable(plain));
+        assert!(!world.walkable(no_stack), "this ground does not let players share a tile");
+    }
+
+    #[test]
+    fn a_full_tile_drops_its_last_thing() {
+        let mut world = world();
+        let pos = Position::new(103, 103, 7);
+        let mut things = vec![item(GROUND)];
+        things.extend((0..9).map(|i| creature(20 + i, "Rat", true, 0)));
+        put(&mut world, pos, things);
+        assert_eq!(world.visible_creatures().filter(|c| c.pos == pos).count(), 9);
+        let add = ServerMsg::TileAdd { pos, stack_pos: 1, thing: creature(40, "Cat", true, 0) };
+        world.apply(add, 0.0, &mut Vec::new());
+        assert_eq!(world.tiles[&pos].len(), MAX_STACK);
+        let seen: Vec<u32> = world.visible_creatures().filter(|c| c.pos == pos).map(|c| c.id).collect();
+        assert!(seen.contains(&40) && !seen.contains(&28), "the last one fell off the stack: {seen:?}");
+        // The same when a creature walks onto a full tile.
+        let from = Position::new(102, 103, 7);
+        put(&mut world, from, vec![item(GROUND), creature(50, "Dog", true, 0)]);
+        world.apply(ServerMsg::CreatureMove { from, stack_pos: 1, to: pos }, 1.0, &mut Vec::new());
+        assert_eq!(world.tiles[&pos].len(), MAX_STACK);
+        assert_eq!(world.creature_at(from).map(|c| c.id), None);
+    }
+
+    #[test]
+    fn a_creature_the_server_forgets_while_in_view_is_still_there() {
+        let mut world = world();
+        let (first, second) = (Position::new(101, 101, 7), Position::new(99, 99, 7));
+        put(&mut world, first, vec![item(GROUND), creature(7, "Ana", true, 0)]);
+        // The server reuses Ana's slot in the list of creatures the client knows.
+        put(&mut world, second, vec![item(GROUND), creature(8, "Bo", true, 7)]);
+        assert_eq!(world.creature_at(first).map(|c| c.name.as_str()), Some("Ana"));
+        assert!(!world.walkable(first));
     }
 }

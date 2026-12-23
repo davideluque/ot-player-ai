@@ -16,6 +16,9 @@ pub enum Status {
     Running,
     Success,
     Failure,
+    /// The step was not tried: it is cooling down or lost its roll. A sequence moves
+    /// on as if it had succeeded; a `first_of` looks at its next step.
+    Skipped,
 }
 
 /// What a running plan may read and touch.
@@ -29,6 +32,9 @@ pub struct Ctx<'a> {
     /// Names of the steps being run, outermost first: the debug view's "what is it doing".
     pub trail: Vec<String>,
     pub activity: String,
+    /// Set by a step that sent something and finished at once. The plan then waits
+    /// for the next tick, so one tick never floods the server with packets.
+    pub acted: bool,
 }
 
 enum Kind {
@@ -93,9 +99,8 @@ impl Node {
 
     pub fn tick(&mut self, ctx: &mut Ctx) -> Status {
         if !self.active {
-            // A step that is cooling down or lost its roll is skipped, which is not a failure.
             if ctx.now < self.ready_at || self.chance.is_some_and(|p| !ctx.rng.chance(p)) {
-                return Status::Success;
+                return Status::Skipped;
             }
             self.active = true;
         }
@@ -119,12 +124,15 @@ impl Node {
             Kind::Sequence { children, at } => {
                 while *at < children.len() {
                     match children[*at].tick(ctx) {
-                        Status::Success => *at += 1,
+                        Status::Success | Status::Skipped => *at += 1,
                         Status::Running => return Status::Running,
                         Status::Failure => {
                             *at = 0;
                             return Status::Failure;
                         }
+                    }
+                    if ctx.acted && *at < children.len() {
+                        return Status::Running;
                     }
                 }
                 *at = 0;
@@ -133,7 +141,7 @@ impl Node {
             Kind::FirstOf { children, at } => {
                 while *at < children.len() {
                     match children[*at].tick(ctx) {
-                        Status::Failure => *at += 1,
+                        Status::Failure | Status::Skipped => *at += 1,
                         Status::Running => return Status::Running,
                         Status::Success => {
                             *at = 0;
@@ -141,6 +149,7 @@ impl Node {
                         }
                     }
                 }
+                // Nothing could be done.
                 *at = 0;
                 Status::Failure
             }
@@ -179,14 +188,21 @@ impl Node {
             Kind::WalkTo { place, near, started } => {
                 if !*started {
                     let Some(dest) = place.find(ctx.world, ctx.rng) else { return Status::Failure };
-                    ctx.mover.go(dest, *near);
+                    ctx.mover.go(dest, *near, ctx.now);
                     *started = true;
                 }
                 match ctx.mover.state() {
                     MoveState::Moving => Status::Running,
-                    MoveState::Arrived => {
+                    MoveState::Arrived(dest) => {
                         *started = false;
-                        Status::Success
+                        // Arriving counts only if the bot is still there: it may have
+                        // been pushed or teleported since.
+                        let there = ctx.world.pos.is_some_and(|pos| pos.z == dest.z && pos.distance(*dest) <= *near);
+                        if there {
+                            Status::Success
+                        } else {
+                            Status::Failure
+                        }
                     }
                     MoveState::Idle | MoveState::Failed(_) => {
                         *started = false;
@@ -197,26 +213,33 @@ impl Node {
             Kind::Turn { dir } => {
                 let dir = dir.unwrap_or_else(|| *ctx.rng.pick(&Direction::CARDINAL).unwrap());
                 ctx.out.push(ClientMsg::Turn(dir));
+                ctx.acted = true;
                 Status::Success
             }
         }
     }
 
-    /// Abandons whatever the tree was doing, so it starts fresh next time.
+    /// Abandons whatever the tree was doing, so it starts fresh next time, and takes
+    /// back what it had asked of the channels: a walk under way, a line not yet said.
     /// Cooldowns are kept: they are about the past, not about this run.
-    pub fn reset(&mut self, mover: &mut Mover) {
+    pub fn reset(&mut self, mover: &mut Mover, voice: &mut Voice) {
         self.active = false;
         match &mut self.kind {
             Kind::Sequence { children, at } | Kind::FirstOf { children, at } => {
                 *at = 0;
-                children.iter_mut().for_each(|c| c.reset(mover));
+                children.iter_mut().for_each(|c| c.reset(mover, voice));
             }
             Kind::OneOf { children, chosen } => {
                 *chosen = None;
-                children.iter_mut().for_each(|c| c.reset(mover));
+                children.iter_mut().for_each(|c| c.reset(mover, voice));
             }
             Kind::Wait { until, .. } => *until = None,
-            Kind::Say { queued, .. } => *queued = false,
+            Kind::Say { queued, .. } => {
+                if *queued {
+                    voice.cancel_queued();
+                }
+                *queued = false;
+            }
             Kind::WalkTo { started, .. } => {
                 if *started {
                     mover.stop();

@@ -70,7 +70,7 @@ cp bots.example.toml bots.toml         # one entry per bot: account, password, c
 ./target/release/otbot check     # check config and behavior files without connecting
 ```
 
-`start` stays in the foreground; add `--detach` to run it in the background. Ctrl-C, `otbot stop` or a `kill` all log every bot out before the program ends.
+`start` stays in the foreground; add `--detach` to run it in the background. Ctrl-C, `otbot stop` or a `kill` all log every bot out before the program ends. `otbot stop` names any bot whose logout the server did not confirm.
 
 ## Rules the program keeps
 

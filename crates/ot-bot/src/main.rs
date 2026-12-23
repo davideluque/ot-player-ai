@@ -117,23 +117,37 @@ fn start_detached(config: &Config, config_path: &Path, runtime: &tokio::runtime:
         .process_group(0)
         .spawn()
         .context("cannot start otbot in the background")?;
-    for _ in 0..50 {
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    while std::time::Instant::now() < deadline {
         std::thread::sleep(Duration::from_millis(100));
         if let Some(code) = child.try_wait()? {
             bail!("otbot stopped right away ({code}); see {}", log_path.display());
         }
-        if runtime.block_on(control::send(dir, Command::Status))?.is_some() {
+        if matches!(runtime.block_on(control::send(dir, Command::Status)), Ok(Some(_))) {
             println!("started in the background (pid {}); log: {}", child.id(), log_path.display());
             return Ok(());
         }
     }
-    bail!("otbot did not come up; see {}", log_path.display())
+    // Do not leave a half-started program behind: ask it to stop as Ctrl-C would, so
+    // that a bot that did get in logs out, and only then insist.
+    let _ = std::process::Command::new("kill").arg("-TERM").arg(child.id().to_string()).status();
+    let patience = std::time::Instant::now() + Duration::from_secs(100);
+    while child.try_wait()?.is_none() {
+        if std::time::Instant::now() > patience {
+            let _ = child.kill();
+            let _ = child.wait();
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(200));
+    }
+    bail!("otbot did not come up and was stopped again; see {}", log_path.display())
 }
 
 async fn stop(runtime: &Path) -> Result<()> {
     match control::send(runtime, Command::Stop).await? {
-        // The answer arrives when every bot is out, or the socket just closes.
-        Some(_) => say("stopped: every bot is logged out"),
+        // The answer arrives when the program is done stopping, and says how it went.
+        Some(answer) if answer.starts_with("ok") => say("stopped: every bot is logged out"),
+        Some(answer) => Err(anyhow!("stopped, but {}", answer.trim_start_matches("error: "))),
         None => say("otbot is not running"),
     }
 }

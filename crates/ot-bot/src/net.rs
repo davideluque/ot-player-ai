@@ -14,6 +14,8 @@ use tokio::net::TcpStream;
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(8);
 const LOGIN_TIMEOUT: Duration = Duration::from_secs(15);
+/// A healthy connection takes a small packet at once.
+const SEND_TIMEOUT: Duration = Duration::from_secs(10);
 
 pub struct Credentials<'a> {
     pub account: &'a str,
@@ -32,6 +34,22 @@ impl std::fmt::Display for Refused {
 }
 
 impl std::error::Error for Refused {}
+
+/// The server is full and put the character in its queue.
+#[derive(Debug)]
+pub struct WaitList {
+    pub message: String,
+    /// When the server wants to be asked again; it keeps the place for a short while.
+    pub retry_seconds: u8,
+}
+
+impl std::fmt::Display for WaitList {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "the server is full: {}", self.message.replace('\n', " "))
+    }
+}
+
+impl std::error::Error for WaitList {}
 
 pub struct Connection {
     stream: TcpStream,
@@ -92,7 +110,9 @@ impl Connection {
             Some(0x16) => {
                 let parsed = GameParser::new().parse(&payload, &|_| false);
                 match parsed.msgs.into_iter().next() {
-                    Some(ServerMsg::WaitList { message, .. }) => Err(Refused(message).into()),
+                    Some(ServerMsg::WaitList { message, retry_seconds }) => {
+                        Err(WaitList { message, retry_seconds }.into())
+                    }
                     _ => bail!("the server is full"),
                 }
             }
@@ -130,7 +150,12 @@ impl Connection {
     }
 
     pub async fn send(&mut self, msg: &ClientMsg) -> Result<()> {
-        self.stream.write_all(&frame::seal(&msg.encode(), &self.key)?).await?;
+        let frame = frame::seal(&msg.encode(), &self.key)?;
+        // Without a limit, a stalled connection would keep the bot from noticing
+        // anything else, a request to stop included.
+        tokio::time::timeout(SEND_TIMEOUT, self.stream.write_all(&frame))
+            .await
+            .map_err(|_| anyhow!("the connection stalled"))??;
         Ok(())
     }
 }

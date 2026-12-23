@@ -92,6 +92,18 @@ impl Chooser {
         Self { resting_until: vec![f64::NEG_INFINITY; goal_count], ..Self::default() }
     }
 
+    /// A fresh chooser for reloaded goals that remembers, by goal name, which of them
+    /// are resting.
+    pub fn carried_over(&self, old: &[GoalDef], new: &[GoalDef]) -> Chooser {
+        let mut next = Chooser::new(new.len());
+        for (i, goal) in new.iter().enumerate() {
+            if let Some(j) = old.iter().position(|g| g.name == goal.name) {
+                next.resting_until[i] = self.resting_until[j];
+            }
+        }
+        next
+    }
+
     /// Scores every goal. Returns `Some(new choice)` when the running goal changed;
     /// the caller then resets the old plan.
     pub fn evaluate(&mut self, goals: &[GoalDef], mind: &Mind, rng: &mut Rng) -> Option<Option<usize>> {

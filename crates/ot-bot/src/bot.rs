@@ -37,6 +37,9 @@ pub struct Setup {
 pub enum SessionEnd {
     /// The bot asked to leave and the server closed the connection.
     LoggedOut,
+    /// The bot asked to leave, the server kept refusing, and the bot hung up. The
+    /// character may stay in the game for a while.
+    Unconfirmed,
     Died,
     /// The server ended the session and said why.
     Kicked(String),
@@ -128,7 +131,7 @@ pub async fn run_session(
                     Some((since, asked)) => {
                         if now - *since > LOGOUT_PATIENCE {
                             log::line(name, "the server never confirmed the logout; closing the connection");
-                            return Ok(SessionEnd::LoggedOut);
+                            return Ok(SessionEnd::Unconfirmed);
                         }
                         if now - *asked >= LOGOUT_RETRY {
                             *asked = now;

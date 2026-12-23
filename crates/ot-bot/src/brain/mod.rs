@@ -83,10 +83,11 @@ impl Brain {
     /// its needs carry over.
     pub fn set_behavior(&mut self, behavior: Rc<Behavior>) {
         if let Some(cur) = self.chooser.current {
-            self.plans[cur].reset(&mut self.mover);
+            self.plans[cur].reset(&mut self.mover, &mut self.voice);
         }
         self.plans = behavior.goals.iter().map(|g| Node::build(&behavior, &g.plan)).collect();
-        self.chooser = Chooser::new(behavior.goals.len());
+        // A goal that is resting keeps resting: a reload must not make every bot greet again.
+        self.chooser = self.chooser.carried_over(&self.behavior.goals, &behavior.goals);
         self.behavior = behavior;
         self.next_evaluation = 0.0;
     }
@@ -122,7 +123,7 @@ impl Brain {
             let mind = Mind { world, personality: &self.personality, needs: &self.needs, now };
             if self.chooser.evaluate(goals, &mind, &mut self.rng).is_some() {
                 if let Some(old) = before {
-                    self.plans[old].reset(&mut self.mover);
+                    self.plans[old].reset(&mut self.mover, &mut self.voice);
                 }
             }
             self.status.scores = self.chooser.last.clone();
@@ -141,6 +142,7 @@ impl Brain {
                 out,
                 trail: vec![goals[cur].name.clone()],
                 activity: String::new(),
+                acted: false,
             };
             let status = self.plans[cur].tick(&mut ctx);
             let activity = std::mem::take(&mut ctx.activity);
@@ -151,5 +153,71 @@ impl Brain {
         }
         self.mover.tick(world, now, &mut self.rng, out);
         self.voice.tick(now, out);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::world::tests::world;
+
+    fn brain(plans: &str) -> Brain {
+        let text = format!("[need.restless]\nrise_per_minute = 1\nfall_per_minute = 1\n[goal.go]\nplan = \"main\"\nscore = [{{ input = \"always\" }}]\n{plans}");
+        let behavior = Behavior::from_sources(&[("test.toml".to_string(), text)], &[]).unwrap();
+        Brain::new(Rc::new(behavior), Personality::default(), Vec::new(), Rng::seeded(7))
+    }
+
+    fn turns(out: &[ClientMsg]) -> usize {
+        out.iter().filter(|m| matches!(m, ClientMsg::Turn(_))).count()
+    }
+
+    #[test]
+    fn a_skipped_step_lets_first_of_try_the_next_one() {
+        let mut brain =
+            brain("[plan.main]\nkind = \"first_of\"\nsteps = [{ say = [\"hi\"], chance = 0 }, { turn = \"north\" }]\n");
+        let mut out = Vec::new();
+        brain.tick(&world(), 1.0, &mut out);
+        assert_eq!(turns(&out), 1, "{out:?}");
+    }
+
+    #[test]
+    fn a_plan_sends_one_thing_per_tick() {
+        let steps = vec!["{ turn = \"north\" }"; 30].join(", ");
+        let mut brain = brain(&format!("[plan.main]\nsteps = [{steps}]\n"));
+        let world = world();
+        let mut total = 0;
+        for tick in 0..30 {
+            let mut out = Vec::new();
+            brain.tick(&world, 1.0 + f64::from(tick) * 0.1, &mut out);
+            assert!(turns(&out) <= 1, "tick {tick}: {out:?}");
+            total += turns(&out);
+        }
+        assert_eq!(total, 30);
+    }
+
+    #[test]
+    fn an_abandoned_plan_takes_its_unsaid_line_back_and_a_reload_keeps_cooldowns() {
+        let plans = "[plan.main]\nsteps = [{ say = [\"hello there\"] }, { wait = 60 }]\n";
+        let mut brain = brain(plans);
+        let world = world();
+        let mut out = Vec::new();
+        brain.tick(&world, 1.0, &mut out);
+        assert!(!brain.voice.is_idle(), "the line is being typed");
+        // A reload while typing: the old plan is dropped, and its line with it.
+        let text = "[need.restless]\nrise_per_minute = 1\nfall_per_minute = 1\n[goal.go]\nplan = \"main\"\ncooldown_seconds = 600\nscore = [{ input = \"always\" }]\n[plan.main]\nsteps = [{ turn = \"north\" }]\n".to_string();
+        let reloaded = Rc::new(Behavior::from_sources(&[("test.toml".to_string(), text)], &[]).unwrap());
+        brain.set_behavior(Rc::clone(&reloaded));
+        assert!(brain.voice.is_idle());
+        for tick in 0..100 {
+            brain.tick(&world, 2.0 + f64::from(tick) * 0.1, &mut out);
+        }
+        assert!(!out.iter().any(|m| matches!(m, ClientMsg::Say(_))), "{out:?}");
+        assert_eq!(turns(&out), 1, "the goal ran once and now rests");
+        // Reloading again does not wake the resting goal.
+        brain.set_behavior(reloaded);
+        for tick in 0..100 {
+            brain.tick(&world, 20.0 + f64::from(tick) * 0.1, &mut out);
+        }
+        assert_eq!(turns(&out), 1);
     }
 }

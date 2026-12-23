@@ -155,8 +155,8 @@ impl Config {
         if self.bots.max_online == 0 {
             bail!("bots.max_online is 0: no bot could log in");
         }
-        if self.bots.login_interval_seconds < 1.0 {
-            bail!("bots.login_interval_seconds must be at least 1: bots log in slowly, one at a time");
+        if !(1.0..=86400.0).contains(&self.bots.login_interval_seconds) {
+            bail!("bots.login_interval_seconds must be between 1 and 86400: bots log in slowly, one at a time");
         }
         Ok(())
     }
@@ -167,15 +167,24 @@ impl Config {
     }
 
     pub fn game_address(&self) -> String {
-        format!("{}:{}", self.server.host, self.server.game_port)
+        // "localhost" is passed on as the loopback address itself, so that no name
+        // lookup can ever point it somewhere else.
+        let host = if self.server.host == "localhost" { "127.0.0.1" } else { self.server.host.as_str() };
+        format!("{host}:{}", self.server.game_port)
     }
 
     pub fn load_bots(&self) -> Result<Vec<BotEntry>> {
         let path = &self.bots.file;
         let text = std::fs::read_to_string(path).with_context(|| format!("cannot read {}", path.display()))?;
-        // The file holds passwords, so a parse error must not echo its contents.
-        let file: BotsFile =
-            toml::from_str(&text).map_err(|e| anyhow::anyhow!("{} is not valid: {}", path.display(), e.message()))?;
+        // The file holds passwords, and a parser's message can quote the value it
+        // tripped over. So only the place of the mistake is reported.
+        let file: BotsFile = toml::from_str(&text).map_err(|e| {
+            let line = e.span().map_or(0, |span| text[..span.start.min(text.len())].matches('\n').count() + 1);
+            anyhow::anyhow!(
+                "{} is not valid near line {line}: each [[bot]] takes name, account and password (in quotes), and optionally enabled, vocation and [bot.personality]",
+                path.display()
+            )
+        })?;
         let mut seen = std::collections::HashSet::new();
         for bot in &file.bots {
             if bot.name.trim().is_empty() || bot.account.is_empty() {
@@ -227,6 +236,9 @@ mod tests {
         assert!(parse("[server]\nhots = \"127.0.0.1\"").is_err());
         assert!(parse("[bots]\nmax_online = 0").is_err());
         assert!(parse("[bots]\nlogin_interval_seconds = 0.1").is_err());
+        assert!(parse("[bots]\nlogin_interval_seconds = nan").is_err());
+        assert!(parse("[bots]\nlogin_interval_seconds = inf").is_err());
+        assert_eq!(parse("[server]\nhost = \"localhost\"\ngame_port = 7").unwrap().game_address(), "127.0.0.1:7");
     }
 
     #[test]
@@ -253,6 +265,10 @@ mod tests {
         assert!(config.load_bots().is_err());
         write("[[bot]]\nname = \"Ana\"\naccount = \"a\"\npassword = \"topsecret\"\noops = 1\n");
         assert!(!config.load_bots().unwrap_err().to_string().contains("topsecret"));
+        // A password without quotes is a number to the parser, which would quote it back.
+        write("[[bot]]\nname = \"Ana\"\naccount = \"a\"\npassword = 31337666\n");
+        let message = config.load_bots().unwrap_err().to_string();
+        assert!(!message.contains("31337666") && message.contains("line 4"), "{message}");
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }

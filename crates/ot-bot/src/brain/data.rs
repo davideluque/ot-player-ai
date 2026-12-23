@@ -194,6 +194,9 @@ fn parse_goal(name: &str, value: &Value, at: String) -> Result<GoalDef> {
     Ok(GoalDef { name: name.to_string(), band, weight, min_seconds, cooldown_seconds, score, plan })
 }
 
+/// The most steps one goal's plan may have once the plans it uses are unfolded.
+pub const MAX_PLAN_STEPS: usize = 500;
+
 const ACTIONS: [&str; 5] = ["wait", "say", "walk_to", "turn", "plan"];
 
 fn parse_step(value: &Value, at: String, check_line: &dyn Fn(&str) -> Result<()>) -> Result<StepDef> {
@@ -324,6 +327,9 @@ impl Behavior {
                         }
                         "need" => {
                             let need = Need::parse(name).ok_or_else(|| anyhow!("{at}: unknown need"))?;
+                            if rise[need as usize].is_some() {
+                                bail!("{at}: this need already has its rates");
+                            }
                             let mut f = Fields::new(entry, at.clone())?;
                             let missing = || anyhow!("{at}: needs `rise_per_minute` and `fall_per_minute`");
                             rise[need as usize] = Some(f.number_in("rise_per_minute", 0.0, 60.0)?.ok_or_else(missing)?);
@@ -387,6 +393,28 @@ impl Behavior {
         let mut done = HashSet::new();
         for name in self.plans.keys() {
             visit(&self.plans, name, &mut Vec::new(), &mut done)?;
+        }
+        // A plan that uses plans that use plans can grow without anyone noticing.
+        fn size(plans: &BTreeMap<String, PlanDef>, name: &str, sizes: &mut BTreeMap<String, usize>) -> usize {
+            if let Some(known) = sizes.get(name) {
+                return *known;
+            }
+            let mut total = 1usize;
+            for step in &plans[name].steps {
+                total = total.saturating_add(match &step.action {
+                    Action::Plan { name: inner } => size(plans, inner, sizes),
+                    _ => 1,
+                });
+            }
+            sizes.insert(name.to_string(), total);
+            total
+        }
+        let mut sizes = BTreeMap::new();
+        for goal in &self.goals {
+            let steps = size(&self.plans, &goal.plan, &mut sizes);
+            if steps > MAX_PLAN_STEPS {
+                bail!("goal \"{}\": its plan unfolds to {steps} steps; the limit is {MAX_PLAN_STEPS}", goal.name);
+            }
         }
         Ok(())
     }
@@ -460,6 +488,14 @@ steps = [{ wait = [1, 3] }, { turn = "random" }, { turn = "north" }, { wait = 2 
             (GOOD.replace("[goal.wander]", "[gaol.wander]"), "unknown section `gaol`"),
             ("[need.restless]\nrise_per_minute = 1\nfall_per_minute = 1\n".to_string(), "no goals found"),
             ("[goal.x".to_string(), "test.toml:"),
+            (format!("{GOOD}\n[need.restless]\nrise_per_minute = 1\nfall_per_minute = 1\n"), "test.toml:"),
+            (
+                (0..12).fold(GOOD.replace("plan = \"stroll\"", "plan = \"p0\""), |text, i| {
+                    let next = if i == 11 { "pause".to_string() } else { format!("p{}", i + 1) };
+                    format!("{text}\n[plan.p{i}]\nsteps = [{{ plan = \"{next}\" }}, {{ plan = \"{next}\" }}]\n")
+                }),
+                "the limit is 500",
+            ),
         ];
         for (text, expected) in cases {
             let message = error(&text);
