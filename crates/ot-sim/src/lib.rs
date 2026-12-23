@@ -1,0 +1,678 @@
+//! A tiny 8.60 game server for tests. It speaks the same wire format as the real
+//! server (through `ot-protocol`) over a real TCP socket on 127.0.0.1, in a small
+//! made-up world, and records what its players did so tests can check it.
+//!
+//! It is not a game: no monsters, no items to pick up, no rules beyond walls,
+//! one creature per tile and the things a bot must cope with (pings, refused steps,
+//! a refused logout).
+
+use ot_data::items::{flag, ItemGroup, ItemType, ItemTypes};
+use ot_protocol::frame::{self, FrameBuffer};
+use ot_protocol::game::client::{speak, Speech};
+use ot_protocol::game::server::{self, can_see, message_class, PlayerStats, ServerMsg, Speak, TileChange};
+use ot_protocol::game::ClientMsg;
+use ot_protocol::login::{self, Challenge};
+use ot_protocol::rsa::{test_key, RsaPrivateKey};
+use ot_protocol::wire::Writer;
+use ot_protocol::xtea::XteaKey;
+use ot_protocol::{CreatureBlock, CreatureIntro, Direction, Item, Outfit, Position, Thing};
+use std::collections::HashSet;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::{TcpListener, TcpStream};
+use tokio::sync::mpsc;
+
+pub const GROUND: u16 = 100;
+pub const WALL: u16 = 200;
+pub const COINS: u16 = 300;
+pub const TELEPORT: u16 = 400;
+
+/// The arena: floor 7, walls all around, a few pillars and a wall with one gap.
+pub const WEST: u16 = 990;
+pub const EAST: u16 = 1020;
+pub const NORTH: u16 = 990;
+pub const SOUTH: u16 = 1010;
+pub const FLOOR: u8 = 7;
+/// The wall across the arena and the only way through it.
+pub const DIVIDER_X: u16 = 1010;
+pub const GAP: Position = Position::new(DIVIDER_X, 1000, FLOOR);
+/// A walkable tile with a pile of coins on it.
+pub const COINS_AT: Position = Position::new(1003, 1002, FLOOR);
+
+/// Stepping here moves the player to `TELEPORT_TO`, as a scripted tile would. Like the
+/// real thing it is marked "avoid when pathing", and it sits right next to the spawn.
+pub const TELEPORT_AT: Position = Position::new(1001, 1002, FLOOR);
+pub const TELEPORT_TO: Position = Position::new(1015, 1005, FLOOR);
+
+pub const LOGOUT_REFUSED: &str = "You may not logout during or immediately after a fight!";
+
+/// The item types of the sim's world, as the bot would read them from `items.otb`.
+pub fn item_types() -> Vec<ItemType> {
+    let item = |id, group, flags, speed, top_order| ItemType { id, group, flags, speed, top_order };
+    vec![
+        item(GROUND, ItemGroup::Ground, 0, 150, 0),
+        item(
+            WALL,
+            ItemGroup::None,
+            flag::BLOCK_SOLID | flag::BLOCK_PROJECTILE | flag::BLOCK_PATHFIND | flag::ALWAYS_ON_TOP,
+            0,
+            3,
+        ),
+        item(TELEPORT, ItemGroup::None, flag::BLOCK_PATHFIND | flag::ALWAYS_ON_TOP, 0, 2),
+        item(COINS, ItemGroup::None, flag::STACKABLE | flag::PICKUPABLE | flag::MOVEABLE, 0, 0),
+    ]
+}
+
+pub fn is_wall(pos: Position) -> bool {
+    let edge = pos.x == WEST || pos.x == EAST || pos.y == NORTH || pos.y == SOUTH;
+    let divider = pos.x == DIVIDER_X && pos != GAP;
+    let pillar = pos.x < DIVIDER_X && pos.x.is_multiple_of(4) && pos.y.is_multiple_of(4);
+    edge || divider || pillar
+}
+
+pub fn in_arena(pos: Position) -> bool {
+    pos.z == FLOOR && (WEST..=EAST).contains(&pos.x) && (NORTH..=SOUTH).contains(&pos.y)
+}
+
+#[derive(Clone, Debug)]
+pub struct Account {
+    pub account: String,
+    pub password: String,
+    pub character: String,
+    pub spawn: Position,
+}
+
+impl Account {
+    pub fn new(account: &str, password: &str, character: &str, spawn: Position) -> Self {
+        Self { account: account.into(), password: password.into(), character: character.into(), spawn }
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct SimConfig {
+    pub accounts: Vec<Account>,
+    /// The real server pings every 5 seconds.
+    pub ping_every: Duration,
+    /// How long a step takes before the server confirms it.
+    pub step_time: Duration,
+    /// Every player's first this-many logout requests are refused, as after a fight.
+    pub logout_refusals: u32,
+}
+
+impl Default for SimConfig {
+    fn default() -> Self {
+        Self {
+            accounts: Vec::new(),
+            ping_every: Duration::from_millis(500),
+            step_time: Duration::from_millis(30),
+            logout_refusals: 0,
+        }
+    }
+}
+
+/// What happened, in order.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum SimEvent {
+    Login(String),
+    LoginRefused {
+        character: String,
+        reason: String,
+    },
+    Step {
+        who: String,
+        to: Position,
+    },
+    StepRefused {
+        who: String,
+        to: Position,
+    },
+    Turn {
+        who: String,
+        dir: Direction,
+    },
+    Said {
+        who: String,
+        text: String,
+    },
+    /// The player answered a ping.
+    Pong(String),
+    LogoutRefused(String),
+    Logout(String),
+    /// The player stepped on the teleport.
+    Teleported(String),
+    /// The connection closed without a logout.
+    Dropped(String),
+    /// A message the sim does not act on.
+    Other {
+        who: String,
+        msg: String,
+    },
+}
+
+struct Player {
+    id: u32,
+    name: String,
+    pos: Position,
+    facing: Direction,
+    /// Lower arrived earlier on its tile; fixes the order of creatures in a stack.
+    arrival: u64,
+    /// Creatures this client has been introduced to.
+    known: HashSet<u32>,
+    logout_refusals_left: u32,
+    /// Payloads for this player's connection; `None` for a puppet.
+    tx: Option<mpsc::UnboundedSender<Vec<u8>>>,
+}
+
+#[derive(Default)]
+struct State {
+    players: Vec<Player>,
+    events: Vec<SimEvent>,
+    next_id: u32,
+    arrivals: u64,
+}
+
+impl State {
+    fn index(&self, id: u32) -> Option<usize> {
+        self.players.iter().position(|p| p.id == id)
+    }
+
+    /// The creatures on a tile, in stack order.
+    fn creatures_at(&self, pos: Position) -> Vec<&Player> {
+        let mut found: Vec<&Player> = self.players.iter().filter(|p| p.pos == pos).collect();
+        found.sort_by_key(|p| p.arrival);
+        found
+    }
+
+    fn walkable(&self, pos: Position) -> bool {
+        in_arena(pos) && !is_wall(pos) && self.creatures_at(pos).is_empty()
+    }
+
+    /// Stack position of a creature: after the ground and anything drawn on top of it.
+    fn stack_pos(&self, id: u32) -> u8 {
+        let Some(p) = self.index(id).map(|i| &self.players[i]) else { return 1 };
+        let below = 1 + u8::from(p.pos == TELEPORT_AT);
+        below + self.creatures_at(p.pos).iter().position(|c| c.id == id).unwrap_or(0) as u8
+    }
+
+    /// Moves a player somewhere out of step range, as a teleport does: it vanishes
+    /// for those who saw it, gets a whole new map, and appears for those who see it now.
+    fn teleport(&mut self, id: u32, to: Position) {
+        let Some(who) = self.index(id) else { return };
+        let (from, stack_pos) = (self.players[who].pos, self.stack_pos(id));
+        for viewer in 0..self.players.len() {
+            if viewer != who && can_see(self.players[viewer].pos, from) {
+                self.send_msg(viewer, &ServerMsg::TileRemove { pos: from, stack_pos });
+            }
+        }
+        self.arrivals += 1;
+        self.players[who].pos = to;
+        self.players[who].arrival = self.arrivals;
+        let payload = self.with_known(who, |state, known| {
+            let mut w = Writer::new();
+            let cell = std::cell::RefCell::new(known);
+            server::write_map_description(&mut w, &|p: Position| state.tile_for(p, &mut cell.borrow_mut()), to);
+            w.into_bytes()
+        });
+        self.send(who, payload);
+        self.announce_arrival(who);
+    }
+
+    fn block(subject: &Player, known: &mut HashSet<u32>) -> CreatureBlock {
+        let intro = known.insert(subject.id).then(|| CreatureIntro {
+            forget_id: 0,
+            name: subject.name.clone(),
+            guild_emblem: 0,
+        });
+        CreatureBlock {
+            id: subject.id,
+            intro,
+            health_percent: 100,
+            facing: subject.facing as u8,
+            outfit: Outfit { look_type: 128, head: 78, body: 69, legs: 58, feet: 76, addons: 0, ..Outfit::default() },
+            light_level: 0,
+            light_color: 0,
+            speed: 220,
+            skull: 0,
+            party_shield: 0,
+            blocks_path: true,
+        }
+    }
+
+    /// The things on a tile as `viewer` is told about them. Introduces creatures.
+    fn tile_for(&self, pos: Position, known: &mut HashSet<u32>) -> Option<Vec<Thing>> {
+        if !in_arena(pos) {
+            return None;
+        }
+        let mut things = vec![Thing::Item(Item::new(GROUND))];
+        if is_wall(pos) {
+            things.push(Thing::Item(Item::new(WALL)));
+        }
+        if pos == TELEPORT_AT {
+            things.push(Thing::Item(Item::new(TELEPORT)));
+        }
+        for creature in self.creatures_at(pos) {
+            things.push(Thing::Creature(Self::block(creature, known)));
+        }
+        if pos == COINS_AT {
+            things.push(Thing::Item(Item { id: COINS, subtype: Some(37) }));
+        }
+        Some(things)
+    }
+
+    fn send(&self, to: usize, payload: Vec<u8>) {
+        if let Some(tx) = &self.players[to].tx {
+            let _ = tx.send(payload);
+        }
+    }
+
+    fn send_msg(&self, to: usize, msg: &ServerMsg) {
+        let mut w = Writer::new();
+        msg.encode(&mut w);
+        self.send(to, w.into_bytes());
+    }
+
+    /// Writes with the viewer's knowledge of creatures, which the closure may extend.
+    fn with_known<R>(&mut self, viewer: usize, f: impl FnOnce(&State, &mut HashSet<u32>) -> R) -> R {
+        let mut known = std::mem::take(&mut self.players[viewer].known);
+        let result = f(self, &mut known);
+        self.players[viewer].known = known;
+        result
+    }
+
+    fn add_player(
+        &mut self,
+        name: &str,
+        pos: Position,
+        refusals: u32,
+        tx: Option<mpsc::UnboundedSender<Vec<u8>>>,
+    ) -> u32 {
+        self.next_id += 1;
+        self.arrivals += 1;
+        let id = 0x1000_0000 + self.next_id;
+        self.players.push(Player {
+            id,
+            name: name.into(),
+            pos,
+            facing: Direction::South,
+            arrival: self.arrivals,
+            known: HashSet::new(),
+            logout_refusals_left: refusals,
+            tx,
+        });
+        let me = self.players.len() - 1;
+        if self.players[me].tx.is_some() {
+            let payload = self.with_known(me, |state, known| {
+                let mut w = Writer::new();
+                ServerMsg::SelfAppear { player_id: id, can_report_bugs: false }.encode(&mut w);
+                let cell = std::cell::RefCell::new(known);
+                server::write_map_description(&mut w, &|p: Position| state.tile_for(p, &mut cell.borrow_mut()), pos);
+                ServerMsg::Stats(PlayerStats {
+                    health: 185,
+                    max_health: 185,
+                    free_capacity: 47000,
+                    level: 8,
+                    mana: 35,
+                    max_mana: 35,
+                    soul: 100,
+                    stamina_minutes: 2520,
+                    ..PlayerStats::default()
+                })
+                .encode(&mut w);
+                ServerMsg::TextMessage {
+                    class: message_class::STATUS_DEFAULT,
+                    text: "Welcome to the test arena.".into(),
+                }
+                .encode(&mut w);
+                w.into_bytes()
+            });
+            self.send(me, payload);
+        }
+        self.announce_arrival(me);
+        id
+    }
+
+    /// Tells everyone who can see it that `who` now stands where it stands.
+    fn announce_arrival(&mut self, who: usize) {
+        let (id, pos) = (self.players[who].id, self.players[who].pos);
+        let stack_pos = self.stack_pos(id);
+        for viewer in 0..self.players.len() {
+            if viewer != who && can_see(self.players[viewer].pos, pos) {
+                let thing =
+                    self.with_known(viewer, |state, known| Thing::Creature(State::block(&state.players[who], known)));
+                self.send_msg(viewer, &ServerMsg::TileAdd { pos, stack_pos, thing });
+            }
+        }
+    }
+
+    fn remove_player(&mut self, id: u32) {
+        let Some(who) = self.index(id) else { return };
+        let (pos, stack_pos) = (self.players[who].pos, self.stack_pos(id));
+        for viewer in 0..self.players.len() {
+            if viewer != who && can_see(self.players[viewer].pos, pos) {
+                self.send_msg(viewer, &ServerMsg::TileRemove { pos, stack_pos });
+            }
+        }
+        self.players.remove(who);
+    }
+
+    fn step(&mut self, id: u32, dir: Direction) {
+        let Some(who) = self.index(id) else { return };
+        let name = self.players[who].name.clone();
+        let from = self.players[who].pos;
+        let Some(to) = from.step(dir).filter(|to| self.walkable(*to)) else {
+            let to = from.step(dir).unwrap_or(from);
+            self.events.push(SimEvent::StepRefused { who: name, to });
+            self.send_msg(who, &ServerMsg::CancelWalk { facing: self.players[who].facing as u8 });
+            return;
+        };
+        let old_stack = self.stack_pos(id);
+        self.arrivals += 1;
+        self.players[who].pos = to;
+        self.players[who].arrival = self.arrivals;
+        self.players[who].facing = match dir.delta() {
+            (dx, _) if dx > 0 => Direction::East,
+            (dx, _) if dx < 0 => Direction::West,
+            (_, dy) if dy < 0 => Direction::North,
+            _ => Direction::South,
+        };
+        let new_stack = self.stack_pos(id);
+        self.events.push(SimEvent::Step { who: name, to });
+        for viewer in 0..self.players.len() {
+            if viewer == who {
+                let payload = self.with_known(viewer, |state, known| {
+                    let mut w = Writer::new();
+                    ServerMsg::CreatureMove { from, stack_pos: old_stack, to }.encode(&mut w);
+                    let cell = std::cell::RefCell::new(known);
+                    server::write_step_strips(
+                        &mut w,
+                        &|p: Position| state.tile_for(p, &mut cell.borrow_mut()),
+                        from,
+                        to,
+                    );
+                    w.into_bytes()
+                });
+                self.send(viewer, payload);
+                continue;
+            }
+            let at = self.players[viewer].pos;
+            match (can_see(at, from), can_see(at, to)) {
+                (true, true) => self.send_msg(viewer, &ServerMsg::CreatureMove { from, stack_pos: old_stack, to }),
+                (true, false) => self.send_msg(viewer, &ServerMsg::TileRemove { pos: from, stack_pos: old_stack }),
+                (false, true) => {
+                    let thing = self
+                        .with_known(viewer, |state, known| Thing::Creature(State::block(&state.players[who], known)));
+                    self.send_msg(viewer, &ServerMsg::TileAdd { pos: to, stack_pos: new_stack, thing });
+                }
+                (false, false) => {}
+            }
+        }
+        if to == TELEPORT_AT {
+            self.events.push(SimEvent::Teleported(self.players[who].name.clone()));
+            self.teleport(id, TELEPORT_TO);
+        }
+    }
+
+    fn turn(&mut self, id: u32, dir: Direction) {
+        let Some(who) = self.index(id) else { return };
+        self.players[who].facing = dir;
+        let (pos, stack_pos) = (self.players[who].pos, self.stack_pos(id));
+        self.events.push(SimEvent::Turn { who: self.players[who].name.clone(), dir });
+        for viewer in 0..self.players.len() {
+            if can_see(self.players[viewer].pos, pos) {
+                self.send_msg(
+                    viewer,
+                    &ServerMsg::TileChange {
+                        pos,
+                        stack_pos,
+                        change: TileChange::Turn { creature_id: id, facing: dir as u8 },
+                    },
+                );
+            }
+        }
+    }
+
+    fn say(&mut self, id: u32, text: &str) {
+        let Some(who) = self.index(id) else { return };
+        let (pos, name) = (self.players[who].pos, self.players[who].name.clone());
+        self.events.push(SimEvent::Said { who: name.clone(), text: text.into() });
+        let msg = ServerMsg::Speak(Speak {
+            statement_id: 0,
+            speaker: name,
+            level: 8,
+            class: speak::SAY,
+            pos: Some(pos),
+            channel: None,
+            text: text.into(),
+        });
+        for viewer in 0..self.players.len() {
+            let at = self.players[viewer].pos;
+            if at.z == pos.z && at.distance(pos) <= 7 {
+                self.send_msg(viewer, &msg);
+            }
+        }
+    }
+}
+
+/// A running sim. Dropping it stops the server.
+pub struct Sim {
+    address: String,
+    state: Arc<Mutex<State>>,
+    accept: tokio::task::JoinHandle<()>,
+}
+
+impl Drop for Sim {
+    fn drop(&mut self) {
+        self.accept.abort();
+    }
+}
+
+impl Sim {
+    pub async fn start(config: SimConfig) -> Sim {
+        let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind a local port");
+        let address = listener.local_addr().expect("local address").to_string();
+        let state = Arc::new(Mutex::new(State::default()));
+        let shared = Arc::clone(&state);
+        let accept = tokio::spawn(async move {
+            let config = Arc::new(config);
+            let mut tasks = tokio::task::JoinSet::new();
+            while let Ok((stream, _)) = listener.accept().await {
+                tasks.spawn(serve(stream, Arc::clone(&shared), Arc::clone(&config)));
+            }
+        });
+        Sim { address, state, accept }
+    }
+
+    /// `127.0.0.1:port`.
+    pub fn address(&self) -> &str {
+        &self.address
+    }
+
+    pub fn port(&self) -> u16 {
+        self.address.rsplit(':').next().and_then(|p| p.parse().ok()).unwrap_or(0)
+    }
+
+    /// The public half of the key the sim decrypts logins with.
+    pub fn rsa_modulus() -> &'static str {
+        test_key::MODULUS_HEX
+    }
+
+    pub fn item_types() -> ItemTypes {
+        ItemTypes::from_types(item_types())
+    }
+
+    pub fn events(&self) -> Vec<SimEvent> {
+        self.state.lock().unwrap().events.clone()
+    }
+
+    pub fn online(&self) -> Vec<String> {
+        self.state.lock().unwrap().players.iter().map(|p| p.name.clone()).collect()
+    }
+
+    pub fn position_of(&self, name: &str) -> Option<Position> {
+        self.state.lock().unwrap().players.iter().find(|p| p.name == name).map(|p| p.pos)
+    }
+
+    /// Waits until `condition` holds for the sim's events, or panics after `timeout`.
+    pub async fn wait_for(&self, what: &str, timeout: Duration, condition: impl Fn(&[SimEvent]) -> bool) {
+        let deadline = tokio::time::Instant::now() + timeout;
+        loop {
+            let events = self.events();
+            if condition(&events) {
+                return;
+            }
+            if tokio::time::Instant::now() >= deadline {
+                panic!("timed out waiting for {what}; events so far: {events:#?}");
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    }
+
+    /// Adds a character with no connection behind it, moved by the test: a stand-in
+    /// for a real player. Returns its creature id.
+    pub fn add_puppet(&self, name: &str, pos: Position) -> u32 {
+        self.state.lock().unwrap().add_player(name, pos, 0, None)
+    }
+
+    pub fn puppet_step(&self, id: u32, dir: Direction) {
+        self.state.lock().unwrap().step(id, dir);
+    }
+
+    pub fn puppet_say(&self, id: u32, text: &str) {
+        self.state.lock().unwrap().say(id, text);
+    }
+
+    pub fn remove_puppet(&self, id: u32) {
+        self.state.lock().unwrap().remove_player(id);
+    }
+}
+
+async fn read_frame(stream: &mut TcpStream, frames: &mut FrameBuffer) -> Option<Vec<u8>> {
+    let mut buf = [0u8; 4096];
+    loop {
+        if let Some(frame) = frames.next_frame() {
+            return Some(frame);
+        }
+        match stream.read(&mut buf).await {
+            Ok(n) if n > 0 => frames.extend(&buf[..n]),
+            _ => return None,
+        }
+    }
+}
+
+async fn refuse(stream: &mut TcpStream, key: &XteaKey, reason: &str) {
+    let mut w = Writer::new();
+    ServerMsg::Disconnect(reason.into()).encode(&mut w);
+    if let Ok(sealed) = frame::seal(w.as_slice(), key) {
+        let _ = stream.write_all(&sealed).await;
+    }
+}
+
+async fn serve(mut stream: TcpStream, state: Arc<Mutex<State>>, config: Arc<SimConfig>) {
+    let _ = stream.set_nodelay(true);
+    let challenge = Challenge { timestamp: 0x5E0F_F1CE, random: 0x42 };
+    let Ok(hello) = frame::seal_plain(&login::challenge_body(challenge)) else { return };
+    if stream.write_all(&hello).await.is_err() {
+        return;
+    }
+    let mut frames = FrameBuffer::new();
+    let Some(first) = read_frame(&mut stream, &mut frames).await else { return };
+    let private = RsaPrivateKey::from_hex(test_key::MODULUS_HEX, test_key::PRIVATE_EXPONENT_HEX).expect("the test key");
+    let Ok(request) = frame::open_plain(&first)
+        .map_err(|_| ())
+        .and_then(|body| login::parse_game_login(body, &private).map_err(|_| ()))
+    else {
+        return;
+    };
+    let key = request.key;
+    let refusal = if request.version != login::PROTOCOL_VERSION {
+        Some("Only clients with protocol 8.60 allowed!")
+    } else if request.challenge != challenge {
+        Some("Wrong challenge.")
+    } else {
+        None
+    };
+    let account = config
+        .accounts
+        .iter()
+        .find(|a| a.account == request.account && a.password == request.password && a.character == request.character);
+    let (tx, mut rx) = mpsc::unbounded_channel::<Vec<u8>>();
+    let joined = {
+        let mut state = state.lock().unwrap();
+        let already = state.players.iter().any(|p| p.name == request.character);
+        match (refusal, account) {
+            (Some(reason), _) => Err(reason),
+            (None, None) => Err("Account name or password is not correct."),
+            (None, Some(_)) if already => Err("You are already logged in."),
+            (None, Some(account)) => {
+                state.events.push(SimEvent::Login(account.character.clone()));
+                Ok((
+                    state.add_player(&account.character, account.spawn, config.logout_refusals, Some(tx)),
+                    account.character.clone(),
+                ))
+            }
+        }
+    };
+    let (id, name) = match joined {
+        Ok(joined) => joined,
+        Err(reason) => {
+            state
+                .lock()
+                .unwrap()
+                .events
+                .push(SimEvent::LoginRefused { character: request.character.clone(), reason: reason.into() });
+            refuse(&mut stream, &key, reason).await;
+            return;
+        }
+    };
+
+    let mut ping = tokio::time::interval(config.ping_every);
+    ping.tick().await;
+    let clean = loop {
+        tokio::select! {
+            Some(payload) = rx.recv() => {
+                let Ok(sealed) = frame::seal(&payload, &key) else { break false };
+                if stream.write_all(&sealed).await.is_err() {
+                    break false;
+                }
+            }
+            _ = ping.tick() => {
+                let mut w = Writer::new();
+                ServerMsg::Ping.encode(&mut w);
+                let Ok(sealed) = frame::seal(w.as_slice(), &key) else { break false };
+                if stream.write_all(&sealed).await.is_err() {
+                    break false;
+                }
+            }
+            incoming = read_frame(&mut stream, &mut frames) => {
+                let Some(sealed) = incoming else { break false };
+                let Ok(msg) = frame::open(&sealed, &key).map_err(|_| ()).and_then(|p| ClientMsg::decode(&p).map_err(|_| ())) else { break false };
+                match msg {
+                    ClientMsg::Walk(dir) => {
+                        tokio::time::sleep(config.step_time).await;
+                        state.lock().unwrap().step(id, dir);
+                    }
+                    ClientMsg::Turn(dir) => state.lock().unwrap().turn(id, dir),
+                    ClientMsg::Say(Speech::Say(text)) => state.lock().unwrap().say(id, &text),
+                    ClientMsg::Ping => state.lock().unwrap().events.push(SimEvent::Pong(name.clone())),
+                    ClientMsg::Logout => {
+                        let mut state = state.lock().unwrap();
+                        let Some(who) = state.index(id) else { break false };
+                        if state.players[who].logout_refusals_left > 0 {
+                            state.players[who].logout_refusals_left -= 1;
+                            state.events.push(SimEvent::LogoutRefused(name.clone()));
+                            state.send_msg(who, &ServerMsg::TextMessage { class: message_class::STATUS_SMALL, text: LOGOUT_REFUSED.into() });
+                        } else {
+                            break true;
+                        }
+                    }
+                    other => state.lock().unwrap().events.push(SimEvent::Other { who: name.clone(), msg: format!("{other:?}") }),
+                }
+            }
+        }
+    };
+    let mut state = state.lock().unwrap();
+    state.remove_player(id);
+    state.events.push(if clean { SimEvent::Logout(name) } else { SimEvent::Dropped(name) });
+    // The real server confirms a logout by closing the connection, with no message.
+}

@@ -1,2 +1,26 @@
 //! Readers for an Open Tibia server's own data files (items, map, spawns, monsters, NPCs).
 //! The files themselves are never part of this repository.
+
+pub mod chat_filter;
+pub mod items;
+pub mod tree;
+
+pub use items::{ItemGroup, ItemType, ItemTypes};
+
+#[derive(Debug, thiserror::Error)]
+pub enum DataError {
+    #[error("{0}")]
+    Format(String),
+    #[error("{path}: {source}")]
+    Io { path: String, source: std::io::Error },
+}
+
+impl DataError {
+    pub(crate) fn format(msg: impl Into<String>) -> Self {
+        DataError::Format(msg.into())
+    }
+}
+
+pub(crate) fn read_file(path: &std::path::Path) -> Result<Vec<u8>, DataError> {
+    std::fs::read(path).map_err(|source| DataError::Io { path: path.display().to_string(), source })
+}
