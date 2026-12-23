@@ -1,0 +1,14 @@
+[workspace]
+resolver = "2"
+members = ["crates/ot-protocol", "crates/ot-data", "crates/ot-bot"]
+
+[workspace.package]
+edition = "2021"
+license = "MIT"
+repository = "https://github.com/davideluque/ot-player-ai"
+
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.release]
+debug = "line-tables-only"

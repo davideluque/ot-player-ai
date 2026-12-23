@@ -1,0 +1,3 @@
+# The game server runs on the same machine: keep builds gentle.
+[build]
+jobs = 2

@@ -1,2 +1,85 @@
 # OpenTibia Player AI
+
 Simulated players for Open Tibia servers. They log in like real players, then walk, hunt, trade and chat, so the world feels alive.
+
+**Only for servers whose owner wants them.** The bots connect to the one address in the config file, which is `127.0.0.1` unless you change it. Do not point them at a server you do not run or have no permission to use.
+
+No generative AI is involved: the bots are driven by small rule systems, like the characters of an open-world game.
+
+## Design
+
+A separate Rust program. Each bot logs in over the real 8.60 game protocol, exactly like a player. Nothing changes inside the game server.
+
+Three layers:
+
+1. **Core (Rust)**: connection, protocol, what the bot sees, pathfinding, many bots in one process.
+2. **Behavior (Lua and data files)**: goals, plans and reactions. New behavior needs no Rust.
+3. **Chat model (later, optional)**: an AI model for conversation only. Not built; the reactions system is where it would plug in.
+
+Crates:
+
+| Crate | What it is |
+|---|---|
+| `crates/ot-protocol` | The 8.60 wire protocol: framing, XTEA, RSA, login and game packets. No I/O, no game logic, so a Rust server can reuse it. |
+| `crates/ot-data` | Readers for the server's own files (items, map, spawns, monsters, NPCs, spells). |
+| `crates/ot-bot` | The `otbot` program: the bot engine and the command line. |
+
+### How a bot thinks
+
+Small independent systems. They talk only through the bot's memory and events, so each one can be tested, switched off or replaced alone.
+
+| System | Job | Where |
+|---|---|---|
+| Senses | Turn server packets into memory: my state, who and what I see, recent events ("attacked by X"). A bot knows only what a player could see. | Rust |
+| Knowledge | A local database generated from the server's files: monsters with strength and loot, spawns, spells per vocation, shops and prices, key places. Never written by hand, never in git. | Rust, `otbot knowledge` |
+| Needs | Score the possible goals (survive, hunt, sell, restock, rest, socialize, explore) and pick the best, without flip-flopping. | engine in Rust, goals in `scripts/goals/` |
+| Plans | Each goal runs as a behavior tree of small, reusable, interruptible steps. | engine in Rust, trees in Lua |
+| Reflexes | Heal, flee, fight back. Fast, separate, and able to interrupt any plan. | engine in Rust, rules in `scripts/reflexes.lua` |
+| Personality | A few numbers per bot (brave, greedy, social, lazy, patient) that shift the scores, plus its own routine and human delays. | `bots.toml` |
+| Reactions | Short lines and actions triggered by events (greeting, level up, near death), with cooldowns. | `scripts/reactions.lua` |
+
+`otbot status` shows, for each bot, its current goal, every goal's score and the reason it won.
+
+## Milestones
+
+1. One bot logs in, stays online, walks, says something and logs out cleanly.
+2. Five bots with their own names and vocations live in town: they walk between the depot, the shops and the temple, pause, look around and greet players nearby, without spamming, blocking doors or standing in a player's way.
+3. Hunting: leave town, fight easy monsters, loot, heal, flee when hurt, come back and sell.
+4. A bot joins a player who asks in chat, follows and helps in fights.
+
+Each system grows only as far as the current milestone needs. Progress is tracked in [docs/STATUS.md](docs/STATUS.md).
+
+## Running
+
+Requirements: Rust (via [rustup](https://rustup.rs)) and a C compiler (Lua is built from source).
+
+```sh
+cargo build --release
+cp config.example.toml config.toml     # server address, path to the server's data folder
+cp bots.example.toml bots.toml         # one entry per bot: account, password, character, personality
+```
+
+`config.toml` and `bots.toml` are ignored by git. Create the accounts and characters on your server first, with whatever tool your server offers.
+
+```sh
+./target/release/otbot start     # log every bot in, one at a time, and keep running
+./target/release/otbot status    # what each bot is doing and why
+./target/release/otbot stop      # log every bot out and exit
+```
+
+`start` stays in the foreground; add `--detach` to run it in the background. Ctrl-C, `otbot stop` or a `kill` all log every bot out before the program ends.
+
+## Rules the program keeps
+
+- It connects only to the `host` in `config.toml`, default `127.0.0.1`.
+- It logs bots in slowly, one at a time, and never more than `max_bots` (default 5).
+- It never writes to the server's files or database. It only reads the data folder you point it at.
+- Game files, maps, account names and passwords stay out of git.
+
+## Development
+
+```sh
+cargo test          # everything runs against a simulated server; no game server needed
+cargo clippy --all-targets -- -D warnings
+cargo fmt --check
+```
