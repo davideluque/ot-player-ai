@@ -20,6 +20,7 @@
   - Mind: needs (restless, errands), scored goals with commitment, and plans, all described in `behavior/*.toml` and checked at startup. In town: strolls, longer walks through the streets, errands at the depot, the shops and the bank, time at the temple, standing around and looking about.
   - Reactions: a bot greets someone it has not met lately, and answers a hello; always when its name is said. One hello per person in hours, less talk the more people stand around, and silence when others already answered.
   - Reflexes: a bot that a monster attacks fights back, whatever it was doing, and takes up its plan again afterwards.
+  - Town life stays in town: the land around where monsters live is known as wild. Strolls and street walks do not end there, routes go round it when that is not much longer, and a bot that finds itself there with nothing to do walks back towards the temple.
   - Manners: steps aside for someone walking straight at it, leaves doorways and narrow passages, and bots of one program never take the same spot.
   - Program: `otbot start | stop | status | reload | check | knowledge`, slow one-at-a-time logins, at most `max_online` bots, reconnect with backoff, a wrong password is never retried, every bot logs out when the program stops, and `otbot stop` says so only when the server confirmed each logout.
 

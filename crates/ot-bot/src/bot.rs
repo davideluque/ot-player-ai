@@ -189,6 +189,7 @@ pub async fn run_session(
 fn update_status(status: &Rc<RefCell<BotStatus>>, world: &World, brain: &Brain, started: Instant) {
     let mut s = status.borrow_mut();
     s.pos = world.pos.map(|p| (p.x, p.y, p.z));
+    s.near_monsters = world.pos.is_some_and(|p| brain.knowledge().is_wild(p));
     s.hp = world.stats.health;
     s.max_hp = world.stats.max_health;
     s.level = world.stats.level;

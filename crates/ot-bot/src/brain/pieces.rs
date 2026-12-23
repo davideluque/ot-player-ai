@@ -225,6 +225,10 @@ pub fn random_spot(around: &Surroundings, rng: &mut Rng, radius: u32) -> Option<
     if reachable.iter().any(|pos| !crowded(pos)) {
         reachable.retain(|pos| !crowded(pos));
     }
+    // Not where monsters would notice, when there is somewhere else to go.
+    if reachable.iter().any(|pos| !knowledge.is_wild(*pos)) {
+        reachable.retain(|pos| !knowledge.is_wild(*pos));
+    }
     // And preferably not in a doorway or a narrow passage.
     if reachable.iter().any(|pos| knowledge.standable(*pos)) {
         reachable.retain(|pos| knowledge.standable(*pos));

@@ -27,6 +27,12 @@ const NPC_SPOTS: usize = 5;
 const TEMPLE_RADIUS: i32 = 5;
 /// Monsters that start out at most this far from one another share a hunting ground.
 const GROUND_LINK: u32 = 9;
+/// How far around a monster's home the land counts as wild: as far as it roams,
+/// plus as far as it sees, and a little more.
+const WILD_MARGIN: u32 = 14;
+/// What a wild tile costs on a route, in steps: a way round is taken when it is
+/// not much longer.
+const WILD_COST: u32 = 6;
 
 mod bit {
     pub const WALK: u8 = 1;
@@ -34,6 +40,8 @@ mod bit {
     pub const SAFE: u8 = 2;
     /// Fine to walk over, rude to stop on: it would be in somebody's way.
     pub const NO_STAND: u8 = 4;
+    /// Close enough to where a monster lives for it to notice whoever passes.
+    pub const WILD: u8 = 8;
 }
 
 struct Chunk {
@@ -287,6 +295,11 @@ impl Knowledge {
         self.flags(pos) & (bit::WALK | bit::NO_STAND) == bit::WALK
     }
 
+    /// Whether monsters live close enough to notice someone standing here.
+    pub fn is_wild(&self, pos: Position) -> bool {
+        self.flags(pos) & bit::WILD != 0
+    }
+
     pub fn is_safe(&self, pos: Position) -> bool {
         self.flags(pos) & bit::SAFE != 0
     }
@@ -473,6 +486,14 @@ impl Knowledge {
                 members.push((pos, spawn.name.as_str()));
             }
         }
+        // The land around them is theirs. Protection zones stay what they are.
+        for (home, _) in &members {
+            for pos in around(*home, WILD_MARGIN) {
+                if self.walkable(pos) && !self.is_safe(pos) {
+                    self.set_flags(pos, bit::WILD);
+                }
+            }
+        }
         members.sort_by_key(|(pos, name)| (self.region(*pos), *pos, *name));
         // Single-link clustering: a monster joins the ground of any neighbour.
         let mut group: Vec<usize> = (0..members.len()).collect();
@@ -553,10 +574,14 @@ impl Knowledge {
         if near == 0 && (self.region(from) == 0 || self.region(from) != self.region(to)) {
             return None;
         }
-        // Less than half a step per tile, so a whim never makes a real detour.
+        // Less than half a step per tile, so a whim never makes a real detour. Wild
+        // land is passed through only when the way round is much longer, or when
+        // the walk starts or ends there.
+        let through_the_wild = self.is_wild(from) || self.is_wild(to);
         let dislike = |p: Position| {
             let mixed = (u64::from(p.x) << 32 | u64::from(p.y) << 8 | u64::from(p.z)) ^ whim;
-            (mixed.wrapping_mul(0x9E37_79B9_7F4A_7C15) >> 61) as u32 % 5
+            let whim = (mixed.wrapping_mul(0x9E37_79B9_7F4A_7C15) >> 61) as u32 % 5;
+            whim + if !through_the_wild && self.is_wild(p) { WILD_COST * 10 } else { 0 }
         };
         let steps = find_path_with(from, to, near, ROUTE_SEARCH_NODES, |p| self.walkable(p), dislike)?;
         let mut at = from;
@@ -580,28 +605,38 @@ impl Knowledge {
         (0..60).find_map(|_| {
             let pos = around.offset(rng.int(-reach, reach) as i32, rng.int(-reach, reach) as i32)?;
             let far_enough = pos.distance(around) >= min;
-            (far_enough && region != 0 && self.region(pos) == region && self.standable(pos)).then_some(pos)
+            let good = region != 0 && self.region(pos) == region && self.standable(pos) && !self.is_wild(pos);
+            (far_enough && good).then_some(pos)
         })
+    }
+
+    /// The nearest place of a town from `from`: a temple one can walk to.
+    pub fn home(&self, from: Position) -> Option<Position> {
+        self.places_of(PlaceKind::Temple, from).first().map(|temple| temple.center)
     }
 
     /// What `otbot knowledge` prints.
     pub fn summary(&self) -> String {
-        let walkable = self.walk_positions().len();
+        let positions = self.walk_positions();
+        let walkable = positions.len();
+        let wild = positions.iter().filter(|p| self.is_wild(**p)).count();
         let mut out = format!(
-            "{walkable} walkable tiles in {} connected areas, {} places\n",
+            "{walkable} walkable tiles in {} connected areas ({wild} of them near monsters), {} places\n",
             self.region_sizes.len().saturating_sub(1),
             self.places.len()
         );
         for place in &self.places {
             let c = place.center;
+            let wild = place.spots.iter().filter(|s| self.is_wild(s.pos)).count();
             out += &format!(
-                "  {:6} {:24} at {},{},{}  {} spot(s), area of {} tiles\n",
+                "  {:6} {:24} at {},{},{}  {} spot(s){}, area of {} tiles\n",
                 place.kind.name(),
                 place.name,
                 c.x,
                 c.y,
                 c.z,
                 place.spots.len(),
+                if wild > 0 { format!(" ({wild} near monsters)") } else { String::new() },
                 self.region_size(place.region)
             );
         }
@@ -893,6 +928,18 @@ pub(crate) mod tests {
         assert_eq!(other.describe(), "1 mystery beast, 1 rat");
         assert_eq!(other.threat, None);
         assert!(k.summary().contains("3 snake"), "{}", k.summary());
+        // The land around the monsters is wild; the temple never is, and the far
+        // end of the street is out of their sight.
+        assert!(k.is_wild(at(10, 2)) && k.is_wild(at(20, 1)) && k.is_wild(at(7, 3)));
+        assert!(!k.is_wild(at(3, 2)) && !k.is_wild(at(5, 1)), "a protection zone is not wild");
+        assert!(!k.is_wild(at(38, 1)) || at(38, 1).distance(at(33, 2)) <= WILD_MARGIN);
+        let mut rng = Rng::seeded(5);
+        for _ in 0..50 {
+            if let Some(pos) = k.random_standable(at(8, 1), 1, 30, &mut rng) {
+                assert!(!k.is_wild(pos), "{pos:?}");
+            }
+        }
+        assert_eq!(k.home(at(20, 2)), Some(temple));
         // From behind the walls there is no way to any of them.
         assert!(k.grounds_from(at(0, 0)).is_empty());
     }
