@@ -3,27 +3,34 @@
 | Milestone | State |
 |---|---|
 | 1. One bot logs in, stays online, walks, talks, logs out | works on the simulated server, on a private copy of the real server (five bots), and on the shared test server (one bot) |
-| 2. Five bots live in town | not started |
+| 2. Five bots live in town | works on the simulated server and on a private copy of the real server; the shared test server is next |
 | 3. Hunting | not started |
 | 4. Join and help a player | not started |
 
 ## Done
 
 - `ot-protocol`: framing, XTEA, RSA, Adler-32, login, every game packet a plain 8.60 client can receive from TFS, and the packets a player sends. Tested against a simulated world (map descriptions, steps and floor changes round-trip exactly).
-- `ot-data`: the item table (`items.otb`, with what `items.xml` adds: names, teleports, magic fields, holes and stairs) and the server's chat word filter.
-- `ot-sim`: a tiny game server for tests, with walls, a teleport, pings and a logout it can refuse.
+- `ot-data`: the item table (`items.otb`, with what `items.xml` adds: names, teleports, magic fields, holes and stairs), the map (`.otbm`), the spawn file, an NPC's kind, and the server's chat word filter.
+- `ot-sim`: a tiny game server for tests: a walled town with a temple, two depot lockers, a shopkeeper, a teleport, pings and a logout it can refuse. It writes its world as the files a real server has, so tests load it the way the program loads a real map.
 - `ot-bot`:
   - Senses: the map in view, creatures, own stats, inventory, containers and events, built only from what the server sends.
-  - Movement: step-by-step walking around what the bot sees, with refused steps and timeouts handled. Like the server's own path finder, it never walks over teleports, holes, stairs or fields by accident, and a walk the server keeps refusing ends instead of being retried for ever.
+  - Knowledge: built at startup from the server's files. Where one can walk, which tiles are bad places to stop (doorways, one-tile passages, the foot of stairs), routes across the map, and places with spots to stand on: temples, depot booths, shops, banks.
+  - Movement: step-by-step walking around what the bot sees, along routes longer than the screen, a little different each time. It never walks over teleports, holes, stairs or fields by accident, and a walk the server keeps refusing ends instead of being retried for ever.
   - Voice: human typing delays, at most one line every 3 seconds, nothing the server's word filter would block.
-  - Mind: needs, scored goals with commitment, and plans, all described in `behavior/*.toml` and checked at startup.
-  - Program: `otbot start | stop | status | reload | check`, slow one-at-a-time logins, at most `max_online` bots, reconnect with backoff, a wrong password is never retried, every bot logs out when the program stops, and `otbot stop` says so only when the server confirmed each logout.
+  - Mind: needs (restless, errands), scored goals with commitment, and plans, all described in `behavior/*.toml` and checked at startup. In town: strolls, longer walks through the streets, errands at the depot, the shops and the bank, time at the temple, standing around and looking about.
+  - Reactions: a bot greets someone it has not met lately, and answers a hello; always when its name is said. One hello per person in hours, less talk the more people stand around, and silence when others already answered.
+  - Manners: steps aside for someone walking straight at it, leaves doorways and narrow passages, and bots of one program never take the same spot.
+  - Program: `otbot start | stop | status | reload | check | knowledge`, slow one-at-a-time logins, at most `max_online` bots, reconnect with backoff, a wrong password is never retried, every bot logs out when the program stops, and `otbot stop` says so only when the server confirmed each logout.
 
 ## Known limits
 
 - A bot that is being attacked cannot log out (the server refuses). On stop it keeps asking for 75 seconds, then closes the connection; `otbot stop` then reports that bot's logout as not confirmed, and the server removes the character once the fight ends (on a tile where logging out is not allowed, it can stay longer). Walking away from danger comes with milestone 3.
-- Bots see only the screen around them. Places (depot, shops), the full map and long routes come with milestone 2.
+- Bots stay on the floor they are on: no stairs, no teleports, no doors to open. The first town needs none of them between temple, depot, shops and bank.
+- Bots stand at the depot and at shop counters, but do not open lockers or trade yet (milestone 3).
+- Whom a bot has met is remembered only while it stays online: after a reconnect or a restart it may greet the same people again.
+- A bot that steps aside for someone during an errand does not go back to its spot; the errand still counts as done.
+- Bots raise the server's public online count.
 
 ## Next
 
-- Milestone 2: read the map and NPC files, generate places with spots to stand on, town-life goals, greetings and chat manners, five bots with their own routines.
+- Milestone 2 on the shared test server, then milestone 3: hunting.

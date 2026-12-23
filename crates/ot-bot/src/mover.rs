@@ -2,17 +2,24 @@
 //! go somewhere; it paths around what the bot sees, one step at a time, and reports
 //! whether it arrived.
 
+use crate::knowledge::Knowledge;
 use crate::pathfind::find_path;
 use crate::rng::Rng;
 use crate::world::{Event, World};
 use ot_protocol::game::ClientMsg;
 use ot_protocol::{Direction, Position};
 use std::collections::HashMap;
+use std::rc::Rc;
 
 /// How long a tile that refused a step is avoided.
 const BLOCKED_SECONDS: f64 = 4.0;
 /// Give up after this long without any way to the goal.
 const NO_WAY_SECONDS: f64 = 6.0;
+/// How long the straight way to a nearby destination may look closed before the bot
+/// takes the long way round.
+const DIRECT_PATIENCE_SECONDS: f64 = 1.5;
+/// Stepping on the same tile this often within one walk is going in circles.
+const MAX_VISITS: u8 = 4;
 /// Give up after this long, or this many failed steps, without getting anywhere.
 const NO_PROGRESS_SECONDS: f64 = 25.0;
 const MAX_FAILED_STEPS: u32 = 6;
@@ -27,6 +34,19 @@ pub enum MoveState {
     Failed(&'static str),
 }
 
+/// A way across the map, further than the bot can see, from what it knows.
+struct Route {
+    dest: Position,
+    points: Vec<Position>,
+    /// The furthest point the bot has had in reach so far.
+    cursor: usize,
+}
+
+/// Whether `p` is well inside the screen of a bot standing at `pos`.
+fn within(pos: Position, p: Position, dx: u16, dy: u16) -> bool {
+    pos.z == p.z && pos.x.abs_diff(p.x) <= dx && pos.y.abs_diff(p.y) <= dy
+}
+
 struct Pending {
     from: Position,
     target: Position,
@@ -34,11 +54,18 @@ struct Pending {
 }
 
 pub struct Mover {
+    knowledge: Rc<Knowledge>,
+    route: Option<Route>,
     goal: Option<(Position, u32)>,
     state: MoveState,
     pending: Option<Pending>,
     blocked: HashMap<Position, f64>,
     next_step_at: f64,
+    /// How often each tile was stepped on during this walk: going back and forth
+    /// is no way to get anywhere.
+    visits: HashMap<Position, u8>,
+    /// The straight way to a nearby destination turned out to be closed.
+    direct_failed: bool,
     stuck_since: Option<f64>,
     last_progress: f64,
     failed_steps: u32,
@@ -46,7 +73,7 @@ pub struct Mover {
 
 impl Default for Mover {
     fn default() -> Self {
-        Self::new()
+        Self::new(Rc::default())
     }
 }
 
@@ -61,13 +88,17 @@ fn step_patience(world: &World, target: Position, dir: Direction) -> f64 {
 }
 
 impl Mover {
-    pub fn new() -> Self {
+    pub fn new(knowledge: Rc<Knowledge>) -> Self {
         Self {
+            knowledge,
+            route: None,
             goal: None,
             state: MoveState::Idle,
             pending: None,
             blocked: HashMap::new(),
             next_step_at: 0.0,
+            visits: HashMap::new(),
+            direct_failed: false,
             stuck_since: None,
             last_progress: 0.0,
             failed_steps: 0,
@@ -89,16 +120,62 @@ impl Mover {
         self.stuck_since = None;
         self.last_progress = now;
         self.failed_steps = 0;
+        self.visits.clear();
+        self.direct_failed = false;
+    }
+
+    /// Stand still until `until`, then walk on as if nothing had happened.
+    pub fn pause(&mut self, until: f64) {
+        self.next_step_at = self.next_step_at.max(until);
+        self.last_progress = self.last_progress.max(until);
     }
 
     /// Forget the goal. The step already under way finishes on the server.
     pub fn stop(&mut self) {
+        self.route = None;
         self.goal = None;
         self.state = MoveState::Idle;
         self.stuck_since = None;
     }
 
+    /// Where to head for right now: the destination itself when it is on the screen,
+    /// otherwise a point further along the route there.
+    fn target(
+        &mut self,
+        pos: Position,
+        dest: Position,
+        near: u32,
+        rng: &mut Rng,
+    ) -> Result<(Position, u32), &'static str> {
+        if within(pos, dest, 7, 5) && !self.direct_failed {
+            self.route = None;
+            return Ok((dest, near));
+        }
+        // The furthest point of the route that is still on the screen without the
+        // route having left it in between: a later stretch may pass close by on the
+        // other side of a wall.
+        let ahead = |route: &Route| {
+            let points = route.points.iter().enumerate().skip(route.cursor);
+            points.take_while(|(_, p)| within(pos, **p, 6, 4)).map(|(i, _)| i).last()
+        };
+        // No route yet, a route to somewhere else, or the bot was moved off it.
+        if !self.route.as_ref().is_some_and(|r| r.dest == dest && ahead(r).is_some()) {
+            let points =
+                self.knowledge.route(pos, dest, near, rng.next_u64()).ok_or("no way there that the bot knows of")?;
+            self.route = Some(Route { dest, points, cursor: 0 });
+        }
+        let route = self.route.as_mut().ok_or("no route")?;
+        let index = ahead(route).ok_or("lost the way")?;
+        route.cursor = index;
+        // The end of the route is in sight: from here it is the destination that counts.
+        if index + 1 == route.points.len() {
+            return Ok((dest, near));
+        }
+        Ok((route.points[index], 1))
+    }
+
     fn fail(&mut self, why: &'static str) {
+        self.route = None;
         self.goal = None;
         self.state = MoveState::Failed(why);
     }
@@ -113,7 +190,9 @@ impl Mover {
                 // A person notices and reconsiders; they do not retry within a frame.
                 self.next_step_at = now + rng.range(0.3, 0.9);
             }
-            Event::SelfMoved { .. } => {
+            Event::SelfMoved { to, .. } => {
+                let visits = self.visits.entry(*to).or_default();
+                *visits = visits.saturating_add(1);
                 self.pending = None;
                 self.last_progress = now;
                 self.failed_steps = 0;
@@ -146,6 +225,9 @@ impl Mover {
         if self.failed_steps >= MAX_FAILED_STEPS || now - self.last_progress > NO_PROGRESS_SECONDS {
             return self.fail("not getting anywhere");
         }
+        if self.visits.get(&pos).is_some_and(|n| *n >= MAX_VISITS) {
+            return self.fail("going in circles");
+        }
         if now < self.next_step_at {
             return;
         }
@@ -154,8 +236,15 @@ impl Mover {
             return self.fail("someone is standing there");
         }
         self.blocked.retain(|_, until| *until > now);
-        let path =
-            find_path(pos, dest, near, MAX_SEARCH_NODES, |p| world.walkable(p) && !self.blocked.contains_key(&p));
+        let (target, target_near) = match self.target(pos, dest, near, rng) {
+            Ok(target) => target,
+            Err(why) => return self.fail(why),
+        };
+        // What the bot sees decides, but never against what the map says: a tile the
+        // map marks as a teleport or a hole stays one, whatever it looks like.
+        let path = find_path(pos, target, target_near, MAX_SEARCH_NODES, |p| {
+            world.walkable(p) && !self.blocked.contains_key(&p) && self.knowledge.allows(p)
+        });
         match path.as_deref() {
             Some([first, ..]) => {
                 self.stuck_since = None;
@@ -164,14 +253,20 @@ impl Mover {
                 self.pending =
                     Some(Pending { from: pos, target, give_up_at: now + step_patience(world, target, *first) });
             }
-            Some([]) => {
+            Some([]) if target == dest => {
                 self.goal = None;
                 self.state = MoveState::Arrived(dest);
             }
+            // Already at this point of the route; the next tick aims further.
+            Some([]) => {}
             None => {
                 // Someone may be standing in the way: wait a little before giving up.
                 let since = *self.stuck_since.get_or_insert(now);
-                if now - since > NO_WAY_SECONDS {
+                if target == dest && !self.direct_failed && now - since > DIRECT_PATIENCE_SECONDS {
+                    // Near, but not by any way in sight: around the block, then.
+                    self.direct_failed = true;
+                    self.stuck_since = None;
+                } else if now - since > NO_WAY_SECONDS {
                     self.fail("there is no way");
                 } else {
                     self.next_step_at = now + rng.range(0.4, 1.0);
@@ -187,9 +282,91 @@ mod tests {
     use crate::world::tests::world;
 
     #[test]
+    fn a_pause_holds_the_next_step_and_is_not_taken_for_being_stuck() {
+        let world = world();
+        let (mut mover, mut rng) = (Mover::default(), Rng::seeded(3));
+        mover.go(Position::new(104, 100, 7), 0, 0.0);
+        mover.pause(40.0);
+        let (mut first_step, mut now) = (None, 0.0);
+        while first_step.is_none() && now < 60.0 {
+            let mut out = Vec::new();
+            mover.tick(&world, now, &mut rng, &mut out);
+            first_step = (!out.is_empty()).then_some(now);
+            now += 0.1;
+        }
+        assert!(first_step.is_some_and(|at| (40.0..41.0).contains(&at)), "{first_step:?}");
+        assert_eq!(*mover.state(), MoveState::Moving);
+    }
+
+    /// Ticks the mover for a while and returns when it first asked for a step.
+    fn first_step(mover: &mut Mover, world: &World, until: f64) -> Option<f64> {
+        let (mut rng, mut now) = (Rng::seeded(3), 0.0);
+        while now < until {
+            let mut out = Vec::new();
+            mover.tick(world, now, &mut rng, &mut out);
+            if !out.is_empty() {
+                return Some(now);
+            }
+            now += 0.1;
+        }
+        None
+    }
+
+    #[test]
+    fn going_back_and_forth_over_the_same_tiles_ends_the_walk() {
+        let world = world();
+        let here = world.pos.unwrap();
+        let (mut mover, mut rng) = (Mover::default(), Rng::seeded(3));
+        mover.go(Position::new(104, 100, 7), 0, 0.0);
+        // The server reports the bot back on this very tile again and again.
+        for n in 0..MAX_VISITS {
+            assert_eq!(*mover.state(), MoveState::Moving);
+            let from = Position::new(101, 100, 7);
+            mover.on_event(&Event::SelfMoved { from, to: here }, f64::from(n), &mut rng);
+            mover.tick(&world, f64::from(n) + 0.5, &mut rng, &mut Vec::new());
+        }
+        assert_eq!(*mover.state(), MoveState::Failed("going in circles"));
+    }
+
+    #[test]
+    fn a_wide_arrival_radius_does_not_stall_at_the_end_of_the_route() {
+        // A lane three tiles wide running south from the bot, longer than it can see.
+        let lane = vec!["..."; 14];
+        let mut mover = Mover::new(Rc::new(crate::knowledge::tests::knowledge(&lane)));
+        let world = world();
+        // Seven tiles south, and six tiles short of it is near enough: the route
+        // ends one step from here, yet the bot is not there.
+        mover.go(Position::new(100, 107, 7), 6, 0.0);
+        assert!(first_step(&mut mover, &world, 3.0).is_some(), "{:?}", mover.state());
+    }
+
+    #[test]
+    fn a_destination_close_by_but_behind_a_wall_is_reached_the_long_way_round() {
+        // The wall ends beyond what the bot can see from where it stands.
+        let rows = [".........", ".........", "########.", ".........", "........."];
+        let mut mover = Mover::new(Rc::new(crate::knowledge::tests::knowledge(&rows)));
+        let world = world();
+        mover.go(Position::new(100, 104, 7), 0, 0.0);
+        let started = first_step(&mut mover, &world, 5.0);
+        assert!(started.is_some_and(|at| at > DIRECT_PATIENCE_SECONDS), "{started:?} {:?}", mover.state());
+        assert_eq!(*mover.state(), MoveState::Moving);
+    }
+
+    #[test]
+    fn what_the_map_forbids_is_not_walked_on_even_when_it_looks_fine() {
+        // The map has a wall right through the open ground the bot sees.
+        let rows = ["...", "###", "..."];
+        let mut mover = Mover::new(Rc::new(crate::knowledge::tests::knowledge(&rows)));
+        let world = world();
+        mover.go(Position::new(100, 102, 7), 0, 0.0);
+        assert_eq!(first_step(&mut mover, &world, 10.0), None);
+        assert!(matches!(mover.state(), MoveState::Failed(_)), "{:?}", mover.state());
+    }
+
+    #[test]
     fn steps_the_server_keeps_refusing_end_the_walk() {
         let world = world();
-        let (mut mover, mut rng) = (Mover::new(), Rng::seeded(3));
+        let (mut mover, mut rng) = (Mover::default(), Rng::seeded(3));
         mover.go(Position::new(104, 100, 7), 0, 0.0);
         let (mut sent, mut now) = (0, 0.0);
         while *mover.state() == MoveState::Moving && now < 120.0 {

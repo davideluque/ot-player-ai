@@ -5,6 +5,8 @@
 use super::goals::Band;
 use super::needs::{Need, NeedRates};
 use super::pieces::{Curve, Input, Place};
+use super::reactions::{ReactionDef, Trigger};
+use crate::knowledge::PlaceKind;
 use anyhow::{anyhow, bail, Context, Result};
 use ot_protocol::Direction;
 use std::collections::{BTreeMap, HashSet};
@@ -31,6 +33,8 @@ pub struct GoalDef {
     pub cooldown_seconds: f64,
     pub score: Vec<Consideration>,
     pub plan: String,
+    /// When its plan succeeds, these needs ease by this much.
+    pub satisfies: Vec<(Need, f64)>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -85,6 +89,7 @@ pub struct Behavior {
     pub goals: Vec<GoalDef>,
     pub plans: BTreeMap<String, PlanDef>,
     pub needs: NeedRates,
+    pub reactions: Vec<ReactionDef>,
 }
 
 /// Reads one table and complains about keys nobody asked for.
@@ -120,6 +125,16 @@ impl<'a> Fields<'a> {
         match self.number(key)? {
             Some(n) if n < low || n > high => bail!("{}: `{key}` must be between {low} and {high}", self.at),
             other => Ok(other),
+        }
+    }
+
+    /// A count of tiles: a whole number.
+    fn tiles_in(&mut self, key: &'static str, low: u32, high: u32) -> Result<Option<u32>> {
+        match self.number(key)? {
+            Some(n) if n.fract() != 0.0 || n < f64::from(low) || n > f64::from(high) => {
+                bail!("{}: `{key}` must be a whole number between {low} and {high}", self.at)
+            }
+            other => Ok(other.map(|n| n as u32)),
         }
     }
 
@@ -190,12 +205,87 @@ fn parse_goal(name: &str, value: &Value, at: String) -> Result<GoalDef> {
     if score.is_empty() {
         bail!("{at}: `score` needs at least one input (use {{ input = \"always\" }} for a constant)");
     }
+    let mut satisfies = Vec::new();
+    if let Some(value) = f.get("satisfies") {
+        let table =
+            value.as_table().ok_or_else(|| anyhow!("{at}: `satisfies` is a table, like {{ errands = 0.8 }}"))?;
+        for (need_name, amount) in table {
+            let need = Need::parse(need_name)
+                .ok_or_else(|| anyhow!("{at}: unknown need \"{need_name}\" (known: {})", Need::NAMES))?;
+            let amount = as_number(amount)
+                .filter(|a| (0.0..=1.0).contains(a))
+                .ok_or_else(|| anyhow!("{at}: `satisfies.{need_name}` must be between 0 and 1"))?;
+            satisfies.push((need, amount));
+        }
+    }
     f.finish()?;
-    Ok(GoalDef { name: name.to_string(), band, weight, min_seconds, cooldown_seconds, score, plan })
+    Ok(GoalDef { name: name.to_string(), band, weight, min_seconds, cooldown_seconds, score, plan, satisfies })
+}
+
+fn parse_reaction(
+    name: &str,
+    value: &Value,
+    at: String,
+    check_line: &dyn Fn(&str) -> Result<()>,
+) -> Result<ReactionDef> {
+    let mut f = Fields::new(value, at.clone())?;
+    let on_name = f.required_text("on")?;
+    let on = Trigger::parse(on_name)
+        .ok_or_else(|| anyhow!("{at}: unknown trigger \"{on_name}\" (known: {})", Trigger::NAMES))?;
+    let texts = |value: Option<&Value>| -> Option<Vec<String>> {
+        match value? {
+            Value::String(s) => Some(vec![s.clone()]),
+            Value::Array(a) => a.iter().map(|v| v.as_str().map(str::to_string)).collect(),
+            _ => None,
+        }
+    };
+    let lines = texts(f.get("say"))
+        .filter(|l| !l.is_empty())
+        .ok_or_else(|| anyhow!("{at}: `say` is a line, or a list of lines to pick from"))?;
+    for line in &lines {
+        // `{name}` becomes a name when the line is said; it is checked again then.
+        check_line(&line.replace("{name}", "x")).with_context(|| at.clone())?;
+    }
+    let words = match f.get("words") {
+        None => Vec::new(),
+        value => texts(value).ok_or_else(|| anyhow!("{at}: `words` is a list of words"))?,
+    };
+    if on == Trigger::Greeted && words.is_empty() {
+        bail!("{at}: a `greeted` reaction needs `words`: what counts as a hello");
+    }
+    if let Some(word) = words.iter().find(|w| !w.chars().any(char::is_alphanumeric)) {
+        bail!("{at}: \"{word}\" in `words` has no letters: nobody could say it");
+    }
+    let delay = match f.get("delay") {
+        None => (1.0, 4.0),
+        Some(Value::Array(a)) if a.len() == 2 => as_number(&a[0])
+            .zip(as_number(&a[1]))
+            .filter(|(min, max)| *min >= 0.0 && min <= max && *max <= MAX_REACTION_DELAY)
+            .ok_or_else(|| anyhow!("{at}: `delay` is [shortest, longest] in seconds, at most {MAX_REACTION_DELAY}"))?,
+        Some(_) => bail!("{at}: `delay` is [shortest, longest] in seconds, at most {MAX_REACTION_DELAY}"),
+    };
+    let chance = f.number_in("chance", 0.0, 1.0)?.unwrap_or(0.5);
+    let def = ReactionDef {
+        name: name.to_string(),
+        on,
+        within: f.tiles_in("within", 1, 7)?.unwrap_or(4),
+        chance,
+        chance_for_bots: f.number_in("chance_for_bots", 0.0, 1.0)?.unwrap_or(chance),
+        cooldown_seconds: f.number_in("cooldown_seconds", 5.0, 86400.0)?.unwrap_or(30.0),
+        again_after_seconds: f.number_in("again_after_minutes", 1.0, 100_000.0)?.unwrap_or(240.0) * 60.0,
+        delay,
+        lines,
+        words: words.iter().map(|w| w.to_lowercase()).collect(),
+    };
+    f.finish()?;
+    Ok(def)
 }
 
 /// The most steps one goal's plan may have once the plans it uses are unfolded.
 pub const MAX_PLAN_STEPS: usize = 500;
+/// The longest a reaction may be thought over. It must stay well inside the time a
+/// bot remembers whom it just greeted, or two bots could answer each other for ever.
+const MAX_REACTION_DELAY: f64 = 30.0;
 
 const ACTIONS: [&str; 5] = ["wait", "say", "walk_to", "turn", "plan"];
 
@@ -232,10 +322,33 @@ fn parse_step(value: &Value, at: String, check_line: &dyn Fn(&str) -> Result<()>
         }
         "walk_to" => {
             let place = match f.required_text("walk_to")? {
-                "random_spot" => Place::RandomSpot { radius: f.number_in("radius", 1.0, 7.0)?.unwrap_or(5.0) as u32 },
-                other => bail!("{at}: unknown place \"{other}\" (known: {})", Place::NAMES),
+                "random_spot" => Place::RandomSpot { radius: f.tiles_in("radius", 1, 7)?.unwrap_or(5) },
+                "street" => {
+                    let range = match f.get("distance") {
+                        None => Some((8.0, 30.0)),
+                        Some(Value::Array(a)) if a.len() == 2 => as_number(&a[0]).zip(as_number(&a[1])),
+                        Some(_) => None,
+                    };
+                    let whole = |n: f64| n.fract() == 0.0;
+                    match range {
+                        Some((min, max))
+                            if (1.0..=200.0).contains(&min)
+                                && min <= max
+                                && max <= 200.0
+                                && whole(min)
+                                && whole(max) =>
+                        {
+                            Place::Street { min: min as u32, max: max as u32 }
+                        }
+                        _ => bail!("{at}: `distance` is [nearest, farthest] in whole tiles, between 1 and 200"),
+                    }
+                }
+                other => match PlaceKind::parse(other) {
+                    Some(kind) => Place::Spot { kind },
+                    None => bail!("{at}: unknown place \"{other}\" (known: {})", Place::NAMES),
+                },
             };
-            Action::WalkTo { place, near: f.number_in("near", 0.0, 10.0)?.unwrap_or(0.0) as u32 }
+            Action::WalkTo { place, near: f.tiles_in("near", 0, 10)?.unwrap_or(0) }
         }
         "turn" => match f.required_text("turn")? {
             "random" => Action::Turn { dir: None },
@@ -304,6 +417,7 @@ impl Behavior {
         };
         let mut goals: Vec<GoalDef> = Vec::new();
         let mut plans: BTreeMap<String, PlanDef> = BTreeMap::new();
+        let mut reactions: Vec<ReactionDef> = Vec::new();
         let mut rise = [None; Need::ALL.len()];
         let mut fall = [None; Need::ALL.len()];
         for (file, text) in sources {
@@ -331,12 +445,21 @@ impl Behavior {
                                 bail!("{at}: this need already has its rates");
                             }
                             let mut f = Fields::new(entry, at.clone())?;
-                            let missing = || anyhow!("{at}: needs `rise_per_minute` and `fall_per_minute`");
+                            let missing = || anyhow!("{at}: needs `rise_per_minute`");
                             rise[need as usize] = Some(f.number_in("rise_per_minute", 0.0, 60.0)?.ok_or_else(missing)?);
-                            fall[need as usize] = Some(f.number_in("fall_per_minute", 0.0, 60.0)?.ok_or_else(missing)?);
+                            if need != Need::Restless && f.has("fall_per_minute") {
+                                bail!("{at}: this need only rises; goals ease it with `satisfies`");
+                            }
+                            fall[need as usize] = Some(f.number_in("fall_per_minute", 0.0, 60.0)?.unwrap_or(0.0));
                             f.finish()?;
                         }
-                        other => bail!("{file}: unknown section `{other}` (goal, plan or need)"),
+                        "reaction" => {
+                            if reactions.iter().any(|r| r.name == *name) {
+                                bail!("{at}: there is already a reaction with this name");
+                            }
+                            reactions.push(parse_reaction(name, entry, at, &check_line)?);
+                        }
+                        other => bail!("{file}: unknown section `{other}` (goal, plan, need or reaction)"),
                     }
                 }
             }
@@ -345,15 +468,21 @@ impl Behavior {
             bail!("no goals found: the bots would have nothing to do");
         }
         goals.sort_by(|a, b| a.name.cmp(&b.name));
-        let mut needs = NeedRates { rise_per_minute: [0.0; Need::ALL.len()], fall_per_minute: [0.0; Need::ALL.len()] };
+        let mut needs = NeedRates::default();
         for need in Need::ALL {
             let i = need as usize;
+            // A need no goal looks at may go without rates.
+            let used = goals.iter().any(|g| {
+                g.score.iter().any(|c| c.input == Input::Need(need)) || g.satisfies.iter().any(|(n, _)| *n == need)
+            });
             match (rise[i], fall[i]) {
                 (Some(r), Some(f)) => (needs.rise_per_minute[i], needs.fall_per_minute[i]) = (r, f),
-                _ => bail!("the need \"{}\" has no rates: add a [need.{}] section", need.name(), need.name()),
+                _ if used => bail!("the need \"{}\" has no rates: add a [need.{}] section", need.name(), need.name()),
+                _ => {}
             }
         }
-        let behavior = Behavior { goals, plans, needs };
+        reactions.sort_by(|a, b| a.name.cmp(&b.name));
+        let behavior = Behavior { goals, plans, needs, reactions };
         behavior.check_references()?;
         Ok(behavior)
     }
@@ -451,6 +580,26 @@ steps = [{ wait = [1, 3] }, { turn = "random" }, { turn = "north" }, { wait = 2 
     }
 
     #[test]
+    fn numbers_that_would_quietly_mean_something_else_are_refused() {
+        let with = |extra: &str| format!("{GOOD}\n{extra}");
+        let reaction =
+            |fields: &str| with(&format!("[reaction.greet]\non = \"player_near\"\nsay = [\"hi\"]\n{fields}\n"));
+        assert!(load(&reaction("within = 3")).is_ok());
+        assert!(error(&reaction("within = 2.5")).contains("whole number"));
+        assert!(error(&reaction("delay = [100, 100]")).contains("at most 30"));
+        let greeted = with("[reaction.back]\non = \"greeted\"\nsay = [\"hi\"]\nwords = [\"hi\", \"!\"]\n");
+        assert!(error(&greeted).contains("no letters"));
+        let errands = with("[need.errands]\nrise_per_minute = 1\nfall_per_minute = 1\n");
+        assert!(error(&errands).contains("only rises"), "{}", error(&errands));
+        let street = |distance: &str| {
+            let plan = format!("[plan.far]\nsteps = [{{ walk_to = \"street\", distance = {distance} }}]\n");
+            with(&format!("[goal.far]\nplan = \"far\"\nscore = [{{ input = \"always\" }}]\n{plan}"))
+        };
+        assert!(load(&street("[2, 9]")).is_ok(), "{}", error(&street("[2, 9]")));
+        assert!(error(&street("[1.9, 9]")).contains("whole tiles"));
+    }
+
+    #[test]
     fn reads_goals_plans_and_needs() {
         let b = load(GOOD).unwrap();
         assert_eq!(b.goals.len(), 1);
@@ -467,7 +616,7 @@ steps = [{ wait = [1, 3] }, { turn = "random" }, { turn = "north" }, { wait = 2 
         assert_eq!(b.plans["stroll"].steps[2].chance, Some(0.2));
         assert_eq!(b.plans["pause"].kind, PlanKind::OneOf);
         assert_eq!(b.plans["pause"].steps[3].action, Action::Wait { min: 2.0, max: 2.0 });
-        assert_eq!(b.needs.fall_per_minute, [2.0]);
+        assert_eq!(b.needs.fall_per_minute, [2.0, 0.0]);
     }
 
     #[test]
@@ -483,7 +632,7 @@ steps = [{ wait = [1, 3] }, { turn = "random" }, { turn = "north" }, { wait = 2 
             (GOOD.replace("{ wait = 2 }", "{ dance = 2 }"), "a step does exactly one of"),
             (GOOD.replace("chance = 0.2", "chance = 2"), "`chance` must be between 0 and 1"),
             (GOOD.replace("[need.restless]", "[need.sleepy]"), "unknown need"),
-            (GOOD.replace("rise_per_minute = 0.5", ""), "needs `rise_per_minute` and `fall_per_minute`"),
+            (GOOD.replace("rise_per_minute = 0.5", ""), "needs `rise_per_minute`"),
             (GOOD.replace("\"north\"", "\"northeast\""), "`turn` is north, east, south, west or random"),
             (GOOD.replace("[goal.wander]", "[gaol.wander]"), "unknown section `gaol`"),
             ("[need.restless]\nrise_per_minute = 1\nfall_per_minute = 1\n".to_string(), "no goals found"),

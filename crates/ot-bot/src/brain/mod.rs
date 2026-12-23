@@ -6,11 +6,14 @@
 
 pub mod data;
 pub mod goals;
+pub mod manners;
 pub mod needs;
 pub mod pieces;
+pub mod reactions;
 pub mod tree;
 
 use crate::config::Personality;
+use crate::knowledge::{Claims, Knowledge};
 use crate::mover::Mover;
 use crate::rng::Rng;
 use crate::voice::Voice;
@@ -21,6 +24,8 @@ use needs::Needs;
 use ot_protocol::game::ClientMsg;
 use pieces::Mind;
 use serde::{Deserialize, Serialize};
+use std::cell::RefCell;
+use std::collections::HashSet;
 use std::rc::Rc;
 use tree::{Ctx, Node, Status};
 
@@ -42,7 +47,19 @@ pub struct MindStatus {
     pub needs: Vec<(String, f64)>,
 }
 
+/// What a bot shares with the other bots of the program.
+#[derive(Clone, Default)]
+pub struct Shared {
+    pub knowledge: Rc<Knowledge>,
+    pub claims: Rc<RefCell<Claims>>,
+    /// Lower-case names of all the bots this program runs.
+    pub bots: Rc<HashSet<String>>,
+    /// This bot's number among them.
+    pub owner: u32,
+}
+
 pub struct Brain {
+    shared: Shared,
     behavior: Rc<Behavior>,
     /// One plan per goal, in the order of `behavior.goals`.
     plans: Vec<Node>,
@@ -53,17 +70,27 @@ pub struct Brain {
     next_evaluation: f64,
     last_tick: Option<f64>,
     last_step: f64,
+    reactions: reactions::Reactions,
+    manners: manners::Manners,
     pub mover: Mover,
     pub voice: Voice,
     pub status: MindStatus,
 }
 
 impl Brain {
-    pub fn new(behavior: Rc<Behavior>, personality: Personality, blocked_words: Vec<String>, mut rng: Rng) -> Brain {
+    pub fn new(
+        behavior: Rc<Behavior>,
+        personality: Personality,
+        blocked_words: Vec<String>,
+        mut rng: Rng,
+        shared: Shared,
+    ) -> Brain {
         let plans = behavior.goals.iter().map(|g| Node::build(&behavior, &g.plan)).collect();
         let chooser = Chooser::new(behavior.goals.len());
         let needs = Needs::new(&mut rng);
         Brain {
+            mover: Mover::new(Rc::clone(&shared.knowledge)),
+            shared,
             behavior,
             plans,
             chooser,
@@ -73,7 +100,8 @@ impl Brain {
             next_evaluation: 0.0,
             last_tick: None,
             last_step: f64::NEG_INFINITY,
-            mover: Mover::new(),
+            reactions: reactions::Reactions::default(),
+            manners: manners::Manners::default(),
             voice: Voice::new(blocked_words),
             status: MindStatus::default(),
         }
@@ -89,6 +117,7 @@ impl Brain {
         // A goal that is resting keeps resting: a reload must not make every bot greet again.
         self.chooser = self.chooser.carried_over(&self.behavior.goals, &behavior.goals);
         self.behavior = behavior;
+        self.reactions.forget_pending();
         self.next_evaluation = 0.0;
     }
 
@@ -96,7 +125,9 @@ impl Brain {
         &mut self.needs
     }
 
-    pub fn on_events(&mut self, events: &[Event], now: f64) {
+    pub fn on_events(&mut self, world: &World, events: &[Event], now: f64) {
+        let scene = reactions::Scene { world, personality: &self.personality, bots: &self.shared.bots, now };
+        self.reactions.on_events(&self.behavior.reactions, events, &scene, &mut self.rng);
         for event in events {
             if matches!(event, Event::SelfMoved { .. }) {
                 self.last_step = now;
@@ -126,6 +157,15 @@ impl Brain {
                     self.plans[old].reset(&mut self.mover, &mut self.voice);
                 }
             }
+            // A spot belongs to the bot while it walks there and while it stands on it.
+            let held = self.shared.claims.borrow().held_by(self.shared.owner);
+            if let Some(spot) = held {
+                if self.mover.goal() == Some(spot) || world.pos == Some(spot) {
+                    self.shared.claims.borrow_mut().claim(spot, self.shared.owner, pieces::CLAIM_HOLD);
+                } else {
+                    self.shared.claims.borrow_mut().release(self.shared.owner);
+                }
+            }
             self.status.scores = self.chooser.last.clone();
             self.status.reason = self.chooser.reason.clone();
             self.status.goal = self.chooser.current.map(|i| goals[i].name.clone());
@@ -139,6 +179,9 @@ impl Brain {
                 rng: &mut self.rng,
                 mover: &mut self.mover,
                 voice: &mut self.voice,
+                knowledge: &self.shared.knowledge,
+                claims: &self.shared.claims,
+                owner: self.shared.owner,
                 out,
                 trail: vec![goals[cur].name.clone()],
                 activity: String::new(),
@@ -148,11 +191,38 @@ impl Brain {
             let activity = std::mem::take(&mut ctx.activity);
             match status {
                 Status::Running => self.status.activity = activity,
-                done => self.chooser.finished(goals, done == Status::Failure, now),
+                done => {
+                    // A plan whose steps were all skipped has seen to nothing.
+                    if done == Status::Success {
+                        for (need, amount) in &goals[cur].satisfies {
+                            self.needs.ease(*need, *amount);
+                        }
+                    }
+                    self.chooser.finished(goals, done == Status::Failure, now);
+                }
             }
         }
+        let scene = reactions::Scene { world, personality: &self.personality, bots: &self.shared.bots, now };
+        let stand_until = self.reactions.tick(&self.behavior.reactions, &scene, &mut self.voice, &mut self.rng, out);
+        if let Some(until) = stand_until {
+            self.mover.pause(until);
+        }
+        let around = pieces::Surroundings {
+            world,
+            knowledge: &self.shared.knowledge,
+            claims: &self.shared.claims,
+            owner: self.shared.owner,
+        };
+        self.manners.tick(&around, &mut self.mover, self.last_step, now, &mut self.rng);
         self.mover.tick(world, now, &mut self.rng, out);
         self.voice.tick(now, out);
+    }
+}
+
+impl Drop for Brain {
+    /// A bot that leaves the game keeps no spot.
+    fn drop(&mut self) {
+        self.shared.claims.borrow_mut().release(self.shared.owner);
     }
 }
 
@@ -164,7 +234,7 @@ mod tests {
     fn brain(plans: &str) -> Brain {
         let text = format!("[need.restless]\nrise_per_minute = 1\nfall_per_minute = 1\n[goal.go]\nplan = \"main\"\nscore = [{{ input = \"always\" }}]\n{plans}");
         let behavior = Behavior::from_sources(&[("test.toml".to_string(), text)], &[]).unwrap();
-        Brain::new(Rc::new(behavior), Personality::default(), Vec::new(), Rng::seeded(7))
+        Brain::new(Rc::new(behavior), Personality::default(), Vec::new(), Rng::seeded(7), Shared::default())
     }
 
     fn turns(out: &[ClientMsg]) -> usize {

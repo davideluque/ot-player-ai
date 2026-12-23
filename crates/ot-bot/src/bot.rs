@@ -1,8 +1,9 @@
 //! One bot's life: log in, sense, think, act, and log out when asked.
 
 use crate::brain::data::Behavior;
-use crate::brain::Brain;
+use crate::brain::{Brain, Shared};
 use crate::config::BotEntry;
+use crate::knowledge::{Claims, Knowledge};
 use crate::log;
 use crate::net::{Connection, Credentials, Layout, Refused};
 use crate::rng::Rng;
@@ -31,6 +32,12 @@ pub struct Setup {
     pub items: Rc<ItemTypes>,
     /// Fragments the server's chat filter rejects.
     pub blocked_words: Vec<String>,
+    /// What every bot knows about the map and its places.
+    pub knowledge: Rc<Knowledge>,
+    /// Which bot of this program stands on which spot.
+    pub claims: Rc<RefCell<Claims>>,
+    /// Lower-case names of all the bots this program runs.
+    pub bots: Rc<std::collections::HashSet<String>>,
 }
 
 #[derive(Debug, PartialEq)]
@@ -63,7 +70,15 @@ pub async fn run_session(
 
     let mut world = World::new(Rc::clone(&setup.items));
     let current = Rc::clone(&behavior.borrow_and_update());
-    let mut brain = Brain::new(current, entry.personality, setup.blocked_words.clone(), Rng::from_entropy());
+    // A number for this bot that the others do not have: its name, hashed.
+    let owner = name.bytes().fold(2166136261u32, |h, b| (h ^ u32::from(b)).wrapping_mul(16777619));
+    let shared = Shared {
+        knowledge: Rc::clone(&setup.knowledge),
+        claims: Rc::clone(&setup.claims),
+        bots: Rc::clone(&setup.bots),
+        owner,
+    };
+    let mut brain = Brain::new(current, entry.personality, setup.blocked_words.clone(), Rng::from_entropy(), shared);
     let mut parser = GameParser::new();
     let started = Instant::now();
     let mut tick = tokio::time::interval(TICK);
@@ -108,6 +123,8 @@ pub async fn run_session(
                 }
                 for event in &events {
                     match event {
+                        Event::SelfMoved { from, to } if from.distance(*to) == 1 => status.borrow_mut().steps += 1,
+                        Event::WalkRefused => status.borrow_mut().refused_steps += 1,
                         Event::Kicked { reason } => return Ok(SessionEnd::Kicked(reason.clone())),
                         Event::Died => {
                             // Nothing but a logout is accepted after death.
@@ -121,7 +138,7 @@ pub async fn run_session(
                         _ => {}
                     }
                 }
-                brain.on_events(&events, now);
+                brain.on_events(&world, &events, now);
                 events.clear();
             }
             _ = tick.tick() => {
@@ -160,6 +177,10 @@ pub async fn run_session(
             status.borrow_mut().set("leaving", "");
         }
         for msg in out.drain(..) {
+            if let ClientMsg::Say(speech) = &msg {
+                log::line(name, format!("says: {}", speech.text()));
+                status.borrow_mut().lines_said += 1;
+            }
             conn.send(&msg).await?;
         }
     }

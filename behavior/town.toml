@@ -7,15 +7,13 @@
 
 # How fast each need moves, in points per minute on a scale from 0 to 1.
 [need.restless]
-rise_per_minute = 0.9 # while standing still
-fall_per_minute = 1.6 # while on the move (a step in the last few seconds)
+rise_per_minute = 0.8  # while standing still
+fall_per_minute = 1.3  # while on the move (a step in the last few seconds)
 
-# Say hello shortly after arriving, once in a long while.
-[goal.hello]
-band = "important"
-plan = "say_hello"
-cooldown_seconds = 3600
-score = [{ input = "always" }]
+[need.errands]
+rise_per_minute = 0.11 # things to see to in town pile up; `satisfies` eases them
+
+# --- Moving about -----------------------------------------------------------
 
 [goal.wander]
 plan = "stroll"
@@ -23,6 +21,15 @@ min_seconds = 12
 score = [
   { input = "need.restless" },
   { input = "personality.lazy", curve = "inverse", floor = 0.5 },
+]
+
+[goal.walk_about]
+plan = "walk_the_streets"
+min_seconds = 25
+cooldown_seconds = 150
+score = [
+  { input = "need.restless" },
+  { input = "personality.lazy", curve = "inverse", floor = 0.4 },
 ]
 
 [goal.rest]
@@ -34,17 +41,66 @@ score = [
   { input = "personality.lazy", floor = 0.6 },
 ]
 
-[plan.say_hello]
-steps = [
-  { wait = [3, 9] },
-  { say = ["hi", "hello", "hey", "hi all", "hello there", "hey there", "hiho", "good day"] },
+# --- Errands in town ---------------------------------------------------------
+# The walk there is part of the plan, so these run for a while once chosen.
+
+[goal.depot]
+plan = "visit_depot"
+min_seconds = 150
+cooldown_seconds = 300
+satisfies = { errands = 0.6 }
+score = [
+  { input = "need.errands" },
+  { input = "personality.greedy", floor = 0.6 },
 ]
+
+[goal.shop]
+plan = "visit_shop"
+min_seconds = 110
+cooldown_seconds = 360
+weight = 0.9
+satisfies = { errands = 0.5 }
+score = [
+  { input = "need.errands" },
+  { input = "personality.greedy", floor = 0.5 },
+]
+
+[goal.bank]
+plan = "visit_bank"
+min_seconds = 90
+cooldown_seconds = 900
+weight = 0.7
+satisfies = { errands = 0.4 }
+score = [
+  { input = "need.errands" },
+  { input = "personality.greedy", floor = 0.4 },
+]
+
+# The temple is where people meet.
+[goal.temple]
+plan = "hang_out_at_the_temple"
+min_seconds = 180
+cooldown_seconds = 420
+weight = 0.55
+score = [
+  { input = "personality.social", floor = 0.4 },
+  { input = "need.restless", curve = "inverse", floor = 0.5 },
+]
+
+# --- Plans --------------------------------------------------------------------
 
 [plan.stroll]
 steps = [
   { walk_to = "random_spot", radius = 6 },
   { wait = [1, 6] },
   { plan = "look_around", chance = 0.35 },
+]
+
+[plan.walk_the_streets]
+steps = [
+  { walk_to = "street", distance = [10, 45] },
+  { wait = [2, 10] },
+  { plan = "look_around", chance = 0.4 },
 ]
 
 [plan.stand_around]
@@ -59,3 +115,60 @@ steps = [
   { wait = [1, 4] },
   { turn = "random", chance = 0.4 },
 ]
+
+# A free booth, some time at the locker, sometimes a little longer.
+[plan.visit_depot]
+steps = [
+  { walk_to = "depot" },
+  { wait = [15, 70] },
+  { wait = [10, 40], chance = 0.4 },
+]
+
+[plan.visit_shop]
+steps = [
+  { walk_to = "shop" },
+  { wait = [8, 35] },
+  { plan = "look_around", chance = 0.3 },
+]
+
+[plan.visit_bank]
+steps = [
+  { walk_to = "bank" },
+  { wait = [6, 22] },
+]
+
+[plan.hang_out_at_the_temple]
+steps = [
+  { walk_to = "temple" },
+  { wait = [20, 80] },
+  { plan = "look_around", chance = 0.6 },
+  { wait = [10, 60], chance = 0.6 },
+]
+
+# --- Reactions ----------------------------------------------------------------
+# A line said because something happened. `chance` is for a bot of average
+# sociability; shy bots react less, outgoing ones more. Each person is greeted
+# once in a long while, and when several bots are around, mostly only one speaks.
+
+# Someone comes close whom the bot has not met lately.
+[reaction.greet]
+on = "player_near"
+within = 4
+chance = 0.5
+chance_for_bots = 0.08
+cooldown_seconds = 45
+again_after_minutes = 300
+delay = [1, 6]     # thinking time; typing comes on top
+say = ["hi", "hey", "hello", "hi {name}", "hey {name}", "hello {name}", "hiho", "hi :)"]
+
+# Someone close by says hello. A hello with the bot's name in it is always answered.
+[reaction.greet_back]
+on = "greeted"
+within = 5
+words = ["hi", "hello", "hey", "hiho", "hallo", "hola", "ola", "oi", "yo", "sup", "greetings", "heya", "hii", "good day"]
+chance = 0.65
+chance_for_bots = 0.3
+cooldown_seconds = 20
+again_after_minutes = 30
+delay = [0.8, 5]
+say = ["hi", "hey", "hello", "hi {name}", "hey {name}", "hello :)", "hey there"]

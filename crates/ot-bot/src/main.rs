@@ -18,6 +18,7 @@ usage: otbot [--config FILE] COMMAND
   status [--watch]   what each bot is doing and why (--json for the raw data)
   reload             re-read the behavior files without stopping
   check              check the config and behavior files without connecting
+  knowledge          what the bots know about the map: places and spots to stand on
 
 FILE defaults to config.toml in the current folder.";
 
@@ -68,6 +69,7 @@ fn run(mut args: Vec<String>) -> Result<()> {
             None => Err(anyhow!("otbot is not running")),
         },
         "check" => say(&manager::check(&config)?),
+        "knowledge" => say(manager::knowledge(&config)?.trim_end()),
         other => bail!("unknown command \"{other}\"\n\n{USAGE}"),
     }
 }

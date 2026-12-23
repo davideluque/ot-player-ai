@@ -32,7 +32,8 @@ Small independent systems. They talk only through the bot's memory and events, s
 | System | Job | Where |
 |---|---|---|
 | Senses | Turn server packets into memory: my state, who and what I see, recent events ("attacked by X"). A bot knows only what a player could see. | Rust |
-| Knowledge | A local database generated from the server's files: monsters with strength and loot, spawns, spells per vocation, shops and prices, key places. Never written by hand, never in git. | Rust, `otbot knowledge` |
+| Knowledge | Worked out from the server's own files when the program starts: where one can walk, routes across the map, and the places of a town with spots to stand on (temple, depot booths, shops, bank). Later also monsters, loot, spells and prices. Never written by hand, never in git. | Rust, `otbot knowledge` |
+| Manners | The things a person does without thinking: step aside for someone walking at you, never loiter in a doorway or a narrow passage, do not stand on a spot another bot has taken. | Rust |
 | Needs | Score the possible goals (survive, hunt, sell, restock, rest, socialize, explore) and pick the best, without flip-flopping. | Rust; goals and their numbers in `behavior/*.toml` |
 | Plans | Each goal runs as a behavior tree of small, reusable, interruptible steps. | Rust; plans in `behavior/*.toml` |
 | Reflexes | Heal, flee, fight back. Fast, separate, and able to interrupt any plan. | Rust; thresholds in `behavior/*.toml` |
@@ -68,6 +69,7 @@ cp bots.example.toml bots.toml         # one entry per bot: account, password, c
 ./target/release/otbot stop      # log every bot out and exit
 ./target/release/otbot reload    # re-read behavior/*.toml without stopping
 ./target/release/otbot check     # check config and behavior files without connecting
+./target/release/otbot knowledge # the places the bots know on this server's map
 ```
 
 `start` stays in the foreground; add `--detach` to run it in the background. Ctrl-C, `otbot stop` or a `kill` all log every bot out before the program ends. `otbot stop` names any bot whose logout the server did not confirm.

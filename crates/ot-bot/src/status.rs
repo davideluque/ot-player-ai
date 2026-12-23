@@ -22,6 +22,13 @@ pub struct BotStatus {
     pub unread_frames: u64,
     pub desyncs: u64,
     pub last_unread: String,
+    /// Plain counts since the program started, for judging how the bot comes across.
+    #[serde(default)]
+    pub steps: u64,
+    #[serde(default)]
+    pub refused_steps: u64,
+    #[serde(default)]
+    pub lines_said: u64,
 }
 
 impl BotStatus {
@@ -71,6 +78,12 @@ pub fn render(bots: &[BotStatus]) -> String {
                 let needs: Vec<String> = bot.mind.needs.iter().map(|(k, v)| format!("{k} {v:.2}")).collect();
                 out.push_str(&format!("  needs:  {}\n", needs.join(", ")));
             }
+        }
+        if bot.steps > 0 || bot.lines_said > 0 {
+            out.push_str(&format!(
+                "  so far: {} steps ({} refused), {} line(s) said\n",
+                bot.steps, bot.refused_steps, bot.lines_said
+            ));
         }
         if bot.unread_frames > 0 || bot.desyncs > 0 {
             out.push_str(&format!(

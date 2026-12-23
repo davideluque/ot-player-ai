@@ -46,10 +46,24 @@ impl Voice {
         if self.queue.len() >= MAX_QUEUED || !self.allowed(text) {
             return false;
         }
-        // Thinking, then typing: about five characters a second.
-        let typing = rng.range(0.5, 1.2) + text.chars().count() as f64 * rng.range(0.14, 0.24);
+        let typing = Self::typing_seconds(text, rng);
         let after = self.queue.back().map_or(now, |(_, due)| *due);
         self.queue.push_back((speech, after.max(now) + typing));
+        true
+    }
+
+    /// Thinking, then typing: about five characters a second.
+    pub fn typing_seconds(text: &str, rng: &mut Rng) -> f64 {
+        rng.range(0.5, 1.2) + text.chars().count() as f64 * rng.range(0.14, 0.24)
+    }
+
+    /// Queues a line whose typing time the caller has already waited out. The pause
+    /// between two lines still holds.
+    pub fn say_typed(&mut self, speech: Speech, now: f64) -> bool {
+        if self.queue.len() >= MAX_QUEUED || !self.allowed(speech.text()) {
+            return false;
+        }
+        self.queue.push_back((speech, now));
         true
     }
 

@@ -3,40 +3,12 @@
 
 mod common;
 
-use common::{sim_with, Install};
+use common::{account, count, said_by_the_bot, sim_with, with_manager, Install};
 use ot_bot::control::{self, Command};
-use ot_bot::manager;
 use ot_bot::status::BotStatus;
 use ot_protocol::Position;
-use ot_sim::{Account, SimEvent};
+use ot_sim::{Account, SimEvent, FLOOR};
 use std::time::Duration;
-use tokio::sync::oneshot;
-
-fn account(n: u32, x: u16, y: u16) -> Account {
-    Account::new(&format!("acc{n}"), &format!("secret{n}"), &format!("Bot {n}"), Position::new(x, y, ot_sim::FLOOR))
-}
-
-fn count(events: &[SimEvent], f: impl Fn(&SimEvent) -> bool) -> usize {
-    events.iter().filter(|e| f(e)).count()
-}
-
-/// Runs the manager on a local task set until `body` is done, then stops it through
-/// `stop` and returns the manager's result.
-async fn with_manager<F: std::future::Future<Output = ()>>(install: &Install, body: F) -> anyhow::Result<()> {
-    let local = tokio::task::LocalSet::new();
-    let config = install.config();
-    local
-        .run_until(async move {
-            let (stop_tx, stop_rx) = oneshot::channel::<()>();
-            let running = tokio::task::spawn_local(manager::run(config, async {
-                let _ = stop_rx.await;
-            }));
-            body.await;
-            let _ = stop_tx.send(());
-            running.await.unwrap()
-        })
-        .await
-}
 
 #[tokio::test(flavor = "current_thread")]
 async fn one_bot_logs_in_walks_talks_and_logs_out() {
@@ -46,12 +18,17 @@ async fn one_bot_logs_in_walks_talks_and_logs_out() {
     let runtime = install.config().paths.runtime.clone();
 
     let result = with_manager(&install, async {
-        sim.wait_for("the greeting", Duration::from_secs(40), |e| {
-            count(e, |e| matches!(e, SimEvent::Said { .. })) >= 1
-        })
-        .await;
-        sim.wait_for("some walking", Duration::from_secs(60), |e| {
-            count(e, |e| matches!(e, SimEvent::Step { .. })) >= 8
+        sim.wait_for("the login", Duration::from_secs(20), |e| count(e, |e| matches!(e, SimEvent::Login(_))) >= 1)
+            .await;
+        // Someone walks up and says hello by name: that is always answered, once.
+        let visitor = sim.add_puppet("Visitor", Position::new(1002, 1001, FLOOR));
+        tokio::time::sleep(Duration::from_millis(1500)).await;
+        sim.puppet_say(visitor, "hi Bot");
+        sim.wait_for("the greeting", Duration::from_secs(40), |e| count(e, said_by_the_bot) >= 1).await;
+        sim.remove_puppet(visitor);
+        // How much it walks is its own business: it may well stand around for a while.
+        sim.wait_for("some walking", Duration::from_secs(90), |e| {
+            count(e, |e| matches!(e, SimEvent::Step { .. })) >= 2
         })
         .await;
         sim.wait_for("ping answers", Duration::from_secs(10), |e| count(e, |e| matches!(e, SimEvent::Pong(_))) >= 3)
@@ -63,7 +40,8 @@ async fn one_bot_logs_in_walks_talks_and_logs_out() {
         assert_eq!(bots.len(), 1);
         assert_eq!((bots[0].name.as_str(), bots[0].state.as_str()), ("Bot 1", "online"));
         assert_eq!(bots[0].level, 8);
-        assert_eq!(bots[0].mind.scores.len(), 3, "hello, rest and wander are scored");
+        let scored: Vec<&str> = bots[0].mind.scores.iter().map(|line| line.goal.as_str()).collect();
+        assert!(["rest", "wander", "depot", "temple"].iter().all(|goal| scored.contains(goal)), "{scored:?}");
         assert!(bots[0].mind.reason.contains("chose"), "{:?}", bots[0].mind);
         assert_eq!((bots[0].unread_frames, bots[0].desyncs), (0, 0), "the bot read everything the server sent");
         // Where the bot thinks it is, is where the server has it.
@@ -92,7 +70,7 @@ async fn one_bot_logs_in_walks_talks_and_logs_out() {
         "{events:#?}"
     );
     // No chat spam: one greeting in this short life.
-    assert_eq!(count(&events, |e| matches!(e, SimEvent::Said { .. })), 1);
+    assert_eq!(count(&events, said_by_the_bot), 1);
     // It never walked into a wall: the path finder only uses what it sees.
     assert_eq!(count(&events, |e| matches!(e, SimEvent::StepRefused { .. })), 0, "{events:#?}");
     // It wandered right next to a teleport and never stepped on it.

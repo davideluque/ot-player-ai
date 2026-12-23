@@ -4,10 +4,18 @@
 
 use super::needs::{Need, Needs};
 use crate::config::Personality;
+use crate::knowledge::{Claims, Knowledge, PlaceKind};
 use crate::rng::Rng;
 use crate::world::World;
 use ot_protocol::{Direction, Position};
+use std::cell::RefCell;
 use std::collections::{HashMap, VecDeque};
+use std::time::Duration;
+
+/// A spot is kept for its bot this long without being renewed.
+pub const CLAIM_HOLD: Duration = Duration::from_secs(600);
+/// Places further away than this are not walked to on a whim.
+const FAR: u32 = 150;
 
 /// What the bot's mind can be asked about.
 pub struct Mind<'a> {
@@ -33,7 +41,7 @@ pub enum Input {
 
 impl Input {
     pub const NAMES: &'static str =
-        "always, health, personality.brave, personality.greedy, personality.social, personality.lazy, personality.patient, need.restless";
+        "always, health, personality.brave, personality.greedy, personality.social, personality.lazy, personality.patient, need.restless, need.errands";
 
     pub fn parse(name: &str) -> Option<Input> {
         Some(match name {
@@ -110,26 +118,85 @@ impl Curve {
     }
 }
 
+/// What a step may look at when it works out where to go.
+pub struct Surroundings<'a> {
+    pub world: &'a World,
+    pub knowledge: &'a Knowledge,
+    pub claims: &'a RefCell<Claims>,
+    /// This bot, to the other bots of the program.
+    pub owner: u32,
+}
+
+/// Where to go, and which way to look once there.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Found {
+    pub pos: Position,
+    pub face: Option<Direction>,
+}
+
 /// Somewhere to go, worked out when the step starts.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Place {
     /// A free tile the bot can reach within `radius` steps of where it stands.
     RandomSpot { radius: u32 },
+    /// A free spot at a place of this kind: a depot booth, a shop's counter.
+    Spot { kind: PlaceKind },
+    /// Somewhere in the streets, between `min` and `max` tiles away.
+    Street { min: u32, max: u32 },
 }
 
 impl Place {
-    pub const NAMES: &'static str = "random_spot";
+    pub const NAMES: &'static str = "random_spot, street, temple, depot, shop, bank, npc";
 
-    pub fn find(self, world: &World, rng: &mut Rng) -> Option<Position> {
+    pub fn label(self) -> String {
         match self {
-            Place::RandomSpot { radius } => random_spot(world, rng, radius),
+            Place::RandomSpot { .. } => "walk".into(),
+            Place::Spot { kind } => format!("walk to {}", kind.name()),
+            Place::Street { .. } => "walk down the street".into(),
+        }
+    }
+
+    pub fn find(self, around: &Surroundings, rng: &mut Rng) -> Option<Found> {
+        let here = around.world.pos?;
+        // Nobody on it, as far as the bot can see from here.
+        let looks_free = |pos: Position| !around.world.sees(pos) || pos == here || around.world.standable(pos);
+        let unclaimed = |pos: Position| around.claims.borrow().is_free(pos, around.owner);
+        match self {
+            Place::RandomSpot { radius } => random_spot(around, rng, radius).map(|pos| Found { pos, face: None }),
+            Place::Street { min, max } => (0..8)
+                .filter_map(|_| around.knowledge.random_standable(here, min, max, rng))
+                .find(|pos| looks_free(*pos) && unclaimed(*pos))
+                .map(|pos| Found { pos, face: None }),
+            Place::Spot { kind } => {
+                let mut places = around.knowledge.places_of(kind, here);
+                places.retain(|p| p.center.distance(here) <= FAR);
+                // Mostly the nearest, sometimes another: people have their favourites.
+                if places.len() > 1 && rng.chance(0.4) {
+                    let other = 1 + rng.index(places.len() - 1);
+                    places.swap(0, other);
+                }
+                for place in places {
+                    let mut spots = place.spots.clone();
+                    for i in (1..spots.len()).rev() {
+                        spots.swap(i, rng.index(i + 1));
+                    }
+                    for spot in spots {
+                        let free = around.claims.borrow().is_free(spot.pos, around.owner) && looks_free(spot.pos);
+                        if free && around.claims.borrow_mut().claim(spot.pos, around.owner, CLAIM_HOLD) {
+                            return Some(Found { pos: spot.pos, face: spot.face });
+                        }
+                    }
+                }
+                None
+            }
         }
     }
 }
 
 /// Picks among the tiles the bot can actually walk to in at most `radius` steps,
 /// so a spot behind a wall is never chosen and a bot in a small room still moves.
-fn random_spot(world: &World, rng: &mut Rng, radius: u32) -> Option<Position> {
+pub fn random_spot(around: &Surroundings, rng: &mut Rng, radius: u32) -> Option<Position> {
+    let (world, knowledge) = (around.world, around.knowledge);
     let here = world.pos?;
     let mut steps_to: HashMap<Position, u32> = HashMap::from([(here, 0)]);
     let mut queue = VecDeque::from([here]);
@@ -141,15 +208,27 @@ fn random_spot(world: &World, rng: &mut Rng, radius: u32) -> Option<Position> {
         }
         for dir in Direction::CARDINAL {
             let Some(next) = pos.step(dir) else { continue };
-            if !steps_to.contains_key(&next) && world.walkable(next) {
+            if !steps_to.contains_key(&next) && world.walkable(next) && knowledge.allows(next) {
                 steps_to.insert(next, steps + 1);
                 queue.push_back(next);
                 reachable.push(next);
             }
         }
     }
-    // Somewhere to stop, so not where someone else already stands.
-    reachable.retain(|pos| world.standable(*pos));
+    // Somewhere to stop, so not where someone else already stands, or is about to.
+    let claims = around.claims.borrow();
+    reachable.retain(|pos| world.standable(*pos) && claims.is_free(*pos, around.owner));
+    // Nor right next to somebody, when there is room elsewhere.
+    let crowded = |pos: &Position| {
+        world.visible_creatures().any(|c| c.id != world.player_id && c.pos.z == pos.z && c.pos.distance(*pos) <= 1)
+    };
+    if reachable.iter().any(|pos| !crowded(pos)) {
+        reachable.retain(|pos| !crowded(pos));
+    }
+    // And preferably not in a doorway or a narrow passage.
+    if reachable.iter().any(|pos| knowledge.standable(*pos)) {
+        reachable.retain(|pos| knowledge.standable(*pos));
+    }
     // Sorted, so the same dice give the same spot whatever the map's hashing order.
     reachable.sort();
     // Prefer going somewhere over shuffling one tile: two draws, keep the farther.
