@@ -10,6 +10,7 @@ use crate::log;
 use crate::net::WaitList;
 use crate::rng::Rng;
 use crate::status::BotStatus;
+use crate::wardrobe::Wardrobe;
 use anyhow::{anyhow, bail, Context, Result};
 use ot_data::ItemTypes;
 use ot_protocol::rsa::RsaPublicKey;
@@ -51,6 +52,7 @@ fn load_setup(config: &Config) -> Result<Setup> {
         claims: Rc::default(),
         bots: Rc::new(config.load_bots()?.iter().map(|b| b.name.to_lowercase()).collect()),
         online: Rc::default(),
+        wardrobe: Rc::new(RefCell::new(Wardrobe::load(&config.paths.runtime.join("wardrobe.txt")))),
     })
 }
 

@@ -99,6 +99,12 @@ pub enum Event {
         new: u16,
     },
     Died,
+    /// The outfit window: what the character wears, and the styles it may
+    /// wear, each with its name and the addons it has.
+    OutfitsOffered {
+        current: Outfit,
+        outfits: Vec<(u16, String, u8)>,
+    },
     /// The server marked this creature as attacking the bot (it does so on every
     /// blow, whether it lands or not).
     AttackedBy {
@@ -336,6 +342,9 @@ impl World {
                         c.health_percent = percent;
                     }
                 }
+            }
+            ServerMsg::OutfitWindow { current, outfits, .. } => {
+                events.push(Event::OutfitsOffered { current, outfits });
             }
             ServerMsg::CreatureOutfit { id, outfit } => {
                 if let Some(c) = self.creatures.get_mut(&id) {

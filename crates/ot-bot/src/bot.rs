@@ -41,6 +41,8 @@ pub struct Setup {
     pub bots: Rc<std::collections::HashSet<String>>,
     /// Those of them that are in the game right now, by this program's hand.
     pub online: Rc<RefCell<std::collections::HashSet<String>>>,
+    /// What each bot wears, from one run of the program to the next.
+    pub wardrobe: Rc<RefCell<crate::wardrobe::Wardrobe>>,
 }
 
 /// Marks a bot as in the game for as long as its session lasts, however it ends.
@@ -94,6 +96,7 @@ pub async fn run_session(
         online: Rc::clone(&setup.online),
         people: Rc::clone(people),
         savings: Rc::clone(savings),
+        wardrobe: Rc::clone(&setup.wardrobe),
         owner,
         vocation: entry.vocation.clone(),
         name: entry.name.clone(),

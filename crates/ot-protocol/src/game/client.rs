@@ -1,6 +1,6 @@
 //! Client → server game packets: what a player can do.
 
-use crate::types::{Direction, Position};
+use crate::types::{Direction, Outfit, Position};
 use crate::wire::{Reader, WireError, WireResult, Writer};
 
 /// Speak classes (server `SpeakClasses`).
@@ -110,6 +110,10 @@ pub enum ClientMsg {
     /// 0 stops following.
     Follow(u32),
     CancelMove,
+    /// Asks for the outfit window: what the character wears and may wear.
+    RequestOutfit,
+    /// The choice made in the outfit window. No mount is ever asked for.
+    SetOutfit(Outfit),
     PartyInvite(u32),
     PartyJoin(u32),
     PartyRevoke(u32),
@@ -247,6 +251,12 @@ impl ClientMsg {
             ClientMsg::Attack(id) => {
                 w.u8(0xA1).u32(*id);
             }
+            ClientMsg::RequestOutfit => {
+                w.u8(0xD2);
+            }
+            ClientMsg::SetOutfit(o) => {
+                w.u8(0xD3).u16(o.look_type).u8(o.head).u8(o.body).u8(o.legs).u8(o.feet).u8(o.addons).u16(o.mount);
+            }
             ClientMsg::Follow(id) => {
                 w.u8(0xA2).u32(*id);
             }
@@ -371,6 +381,13 @@ impl ClientMsg {
             0xA7 => ClientMsg::PartyLeave,
             0xA8 => ClientMsg::PartySharedExperience(r.u8()? != 0),
             0xBE => ClientMsg::CancelMove,
+            0xD2 => ClientMsg::RequestOutfit,
+            0xD3 => {
+                let look_type = r.u16()?;
+                let (head, body, legs, feet, addons) = (r.u8()?, r.u8()?, r.u8()?, r.u8()?, r.u8()?);
+                let mount = r.u16()?;
+                ClientMsg::SetOutfit(Outfit { look_type, head, body, legs, feet, addons, look_item: 0, mount })
+            }
             0xCA => ClientMsg::RefreshContainer(r.u8()?),
             opcode => return Err(WireError::UnknownOpcode { opcode, offset: 0 }),
         };
@@ -443,6 +460,9 @@ mod tests {
         assert_eq!(ClientMsg::Turn(Direction::SouthWest).encode(), [0x72]);
         assert_eq!(ClientMsg::AutoWalk(vec![Direction::North, Direction::East]).encode(), [0x64, 2, 3, 1]);
         assert_eq!(ClientMsg::Attack(0x4000_0001).encode(), [0xA1, 1, 0, 0, 0x40]);
+        assert_eq!(ClientMsg::RequestOutfit.encode(), [0xD2]);
+        let outfit = Outfit { look_type: 131, head: 1, body: 2, legs: 3, feet: 4, addons: 3, look_item: 0, mount: 0 };
+        assert_eq!(ClientMsg::SetOutfit(outfit).encode(), [0xD3, 131, 0, 1, 2, 3, 4, 3, 0, 0]);
         assert!(matches!(ClientMsg::decode(&[0x02]), Err(WireError::UnknownOpcode { opcode: 2, .. })));
     }
 }

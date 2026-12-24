@@ -13,4 +13,5 @@ pub mod pathfind;
 pub mod rng;
 pub mod status;
 pub mod voice;
+pub mod wardrobe;
 pub mod world;
