@@ -4,7 +4,7 @@
 |---|---|
 | 1. One bot logs in, stays online, walks, talks, logs out | works on the simulated server, on a private copy of the real server (five bots), and on the shared test server (one bot) |
 | 2. Five bots live in town | done: works on the simulated server, a private copy of the real server and the shared test server |
-| 3. Hunting | done: on the simulated server, on a private copy of the real server (an hour with five bots) and, since 2026-12-24, on the shared test server. Bots go out to a ground that suits them, fight (blade, wand or bow), heal, run when they must, take gold, food and what a shop near them pays for, eat, come home, sell and buy food, potions and arrows. Each has a temperament and remembers who helped and who hurt it. What is still poor is listed under "Next". |
+| 3. Hunting | done: on the simulated server, on a private copy of the real server (an hour with five bots) and, since 2026-12-24, on the shared test server. Bots go out to a ground that suits them, fight (blade, wand or bow), heal, run when they must, take gold, food and what a shop near them pays for, eat, come home, sell and buy food, potions and arrows. Each has a temperament and remembers who helped and who hurt it. Since then the gaps of that milestone were closed on the private copy: stairs, ladders and doors, getting back on its feet after a death, and savings at the bank (see "Milestone 3, the gaps" below). |
 | 4. Join and help a player | not started |
 
 ## Done
@@ -14,8 +14,8 @@
 - `ot-sim`: a tiny game server for tests: a walled town with a temple, two depot lockers, a shopkeeper, a teleport, pings and a logout it can refuse, and monsters that go for players and bite. It writes its world as the files a real server has, so tests load it the way the program loads a real map.
 - `ot-bot`:
   - Senses: the map in view, creatures, own stats, inventory, containers and events, built only from what the server sends.
-  - Knowledge: built at startup from the server's files. Where one can walk, which tiles are bad places to stop (doorways, one-tile passages, the foot of stairs), routes across the map, and places with spots to stand on: temples, depot booths, shops, banks.
-  - Movement: step-by-step walking around what the bot sees, along routes longer than the screen, a little different each time. It never walks over teleports, holes, stairs or fields by accident, and a walk the server keeps refusing ends instead of being retried for ever.
+  - Knowledge: built at startup from the server's files. Where one can walk, which tiles are bad places to stop (doorways, one-tile passages, the foot of stairs), routes across the map, and places with spots to stand on: temples, depot booths, shops, banks. Floors are joined by what the server's files say about stairs, ladders, grates and holes (where each one leads is worked out the way the server does it), and the map is divided into lands one can walk around in and come back from: a pit with no way up is not part of the town.
+  - Movement: step-by-step walking around what the bot sees, along routes longer than the screen, a little different each time. It never walks over teleports, holes, stairs or fields by accident, and a walk the server keeps refusing ends instead of being retried for ever. To another floor it takes the stairs, climbs the ladder or goes down the grate that makes the shortest way, and keeps to the one it chose. An ordinary closed door on its way it opens (once, and waits for it); locked doors, quest doors and houses are left alone.
   - Voice: human typing delays, at most one line every 3 seconds, nothing the server's word filter would block.
   - Mind: needs (restless, errands), scored goals with commitment, and plans, all described in `behavior/*.toml` and checked at startup. In town: strolls, longer walks through the streets, errands at the depot, the shops and the bank, time at the temple, standing around and looking about.
   - Reactions: a bot greets someone it has not met lately, and answers a hello; always when its name is said. One hello per person in hours, less talk the more people stand around, and silence when others already answered.
@@ -23,6 +23,8 @@
   - The hunt: when the wish to hunt has grown (faster in the brave) and the bot is healthy, it picks a ground whose monsters cannot do much to it (judged from the server's monster files, its own health and courage), preferring better pay, a shorter walk and a ground no other bot is on. It walks there round anything more dangerous, fights what lives there one at a time (leaving alone what another player is fighting and what it cannot reach), looks around when nothing is in sight, and walks home after a while or when nothing is left. Running away ends the trip; after a death it keeps away from that place for a while. A hunter below half its health starts no new fight and goes home; a monster that loses no health for 45 seconds is left alone; a bite on the way home is answered, but the hunt is not started again. Grounds further than 120 tiles are not considered. Two bots can end up on the same ground now and then (a taken ground is only less likely to be chosen), but neither goes for a monster the other is standing next to. As a bot grows, stronger grounds come within its means.
   - What a bot carries: it keeps its backpack open, as players do, and so knows what it has. From the bodies of what it killed on a hunt it takes what `[pack.loot]` in `behavior/hunting.toml` lists (gold) and anything edible; it does not open bodies of monsters that never carry anything, and it leaves everything else where it is. When its health or mana are not full and it has food, it eats every minute or so until the server says it is full. What can be eaten is read from the server's food script.
   - Shops: which NPC sells and buys what, and at what price, is read from the server's NPC scripts. A bot greets the NPC aloud, asks for a trade, sells and buys with small pauses and says goodbye, as a player does. Before a hunt it stocks up on food and on the potions its heal reflex drinks, when it is down to half of what `[pack.supplies]` says and can pay; it spends at most a share of its money, and buys no more than it can carry. From bodies it also takes what a shop it knows pays at least `worth` gold for, and sells exactly those pieces when it is back: it keeps count of what it took for that, so nothing it came with is ever sold, nor food, potions, anything on the `keep` list or anything it wears. (The count is lost when the program restarts; such loot then stays in the backpack. Milestone 5's memory will keep it.) After each deal it waits for the server's answer. The town's shop visit does the same errands. After a purchase that brought nothing it does not try that kind of purchase again for half an hour, and a shop where nobody answered is left alone for ten minutes. Food and potions are counted wherever the bot holds them, since a shop puts purchases into a free hand or belt first.
+  - Getting back on its feet: what a bot cannot do without it goes for at once, before anything else it had in mind: a backpack when it has none, arrows when the quiver is empty, something to fight with when its hands are empty, food when it is hurt and has nothing to eat (`[goal.restock]`, `[pack.supplies]` and `[pack.weapons]` in `behavior/hunting.toml`). For these it may spend all it has. A weapon it finds in its backpack it takes up first; an archer goes back to the bow when it has arrows again. A bow with nothing to shoot is put away, never used as a club: a bot holding one does not hunt and runs from what attacks it. With nothing but its fists and no money, it hunts only what fists can kill, until it can pay for a spear. `otbot status` shows what a bot lacks ("lacks:").
+  - The bank: with more gold on it than it needs (`[pack.savings]`), a bot goes to the banker after selling its loot and deposits the rest, in the banker's own words ("hi", "balance", "deposit 230", "yes"). It knows its balance from what the banker tells it and from the money a shop window shows, counts on it at the shops (which take it as payment on this server), and asks at the bank before it gives up on something it cannot pay for.
   - Temperament: each bot is friendly, neutral, pushy, a thief or (rarely) a killer, drawn from its name; the chances and the one switch that keeps real players from ever being attacked are in `behavior/temperament.toml`. A bot remembers who helped and who hurt it, across a death or a lost connection, until the program stops. `otbot status` shows both.
   - Town life stays in town: the land around where monsters live is known as wild. Strolls and street walks do not end there, routes go round it when that is not much longer, and a bot that finds itself there with nothing to do walks back towards the temple.
   - Manners: steps aside for someone walking straight at it, leaves doorways and narrow passages, and bots of one program never take the same spot.
@@ -33,8 +35,11 @@
 - A bot that is being attacked cannot log out (the server refuses). On stop it keeps asking for 75 seconds, then closes the connection; `otbot stop` then reports that bot's logout as not confirmed, and the server removes the character once the fight ends (on a tile where logging out is not allowed, it can stay longer). While it waits it still heals itself, fights off what is at it and runs for the temple when it has to.
 - A bot runs to the temple of the land it stands on. Where there is none to walk to, it stands and fights.
 - Long walks go round monster territory; the last few steps to a place nearby take the straight way, whatever lives beside it.
-- Bots stay on the floor they are on: no stairs, no teleports, no doors to open. The first town needs none of them between temple, depot, shops and bank.
-- Bots stand at the depot but do not open their lockers, and never use the bank.
+- Hunting grounds are still chosen on the town's own floor: caves and upper floors are walked through, not hunted in. Teleports are not used, nor holes that need a rope or a shovel.
+- Bots stand at the depot but do not open their lockers.
+- What a bot has in the bank it has to ask again after the program restarts (milestone 5's memory will keep it).
+- A bot without a backpack whose hands are full cannot take up a weapon it buys (it lands in the belt); it buys the backpack first when it can pay for both.
+- Knights can buy no blade in the first town (no shop near sells one they could pay for): a knight who lost everything buys spears.
 - Whom a bot has met is remembered only while it stays online: after a reconnect or a restart it may greet the same people again.
 - A bot that steps aside for someone during an errand does not go back to its spot; the errand still counts as done.
 - Bots raise the server's public online count.
@@ -43,6 +48,25 @@
 
 The order of work is in [ROADMAP.md](ROADMAP.md) and in the issues (one per milestone).
 Milestones 1 to 3 are done; 4 is next; 5 to 8 have not started.
+
+### Before milestone 4: what playing with the bots showed
+
+From the owner, after meeting the bots in the game. In this order:
+
+1. **Outfits.** Every bot gets a random outfit (style and all four colors) from
+   what its character may really wear, keeps it across restarts and changes it
+   only rarely. Once for the five bots that exist, too.
+2. **Less running around.** A bot that hops between places near the depot looks
+   like a robot. Activities become long and focused, with a reason for every
+   walk: a long hunt far away, then many idle minutes at the depot, sorting
+   things or just being away. The depot is neither empty nor always full of the
+   same names; bots spread over different places and are sometimes offline.
+   The times differ by personality and stay in the data files. To show for it:
+   how a few hours on the private copy were divided, per bot, between hunting,
+   idling, shopping, walking and offline, and how often each changed its mind.
+3. **Things on the floor** (low priority). A bot picks up something valuable it
+   sees lying about when that fits what it is doing, and leaves alone what a
+   real player just dropped or killed.
 
 ### Milestone 4, next (issue #5)
 
@@ -55,7 +79,7 @@ due to an attack by Ana."), which is how a follower can know what its leader
 fights. Open questions for that milestone: the words that ask a bot along and
 send it away (English and Spanish, kept few until milestone 7), how long it
 stays, and that it must never follow anybody into a place it cannot leave on
-foot (no stairs yet).
+foot.
 
 On the shared server the five bots run the full behavior (`behavior/`) since
 2026-12-24 06:21 UTC. Their temperaments, by their names: Aldric Vane friendly,
@@ -64,9 +88,7 @@ The switch for attacks on real players is off.
 
 ### Milestone 3, how it ended (issue #4)
 
-1. **Shops**: done (see above). Known gaps: a bot with no food and no money that
-   cannot hunt either has no way out yet (fishing, or begging, would be one); money
-   is never brought to the bank.
+1. **Shops**: done (see above).
 2. **Fighting from a distance**: done. What `items.xml` says about weapons is read
    (kind, range, what a bow shoots). A bot with a wand, or with a bow and the right
    arrows in its belt, stands up to four tiles off its target instead of walking up
@@ -74,8 +96,7 @@ The switch for attacks on real players is off.
    no blade or wand in hand that carries a bow and arrows puts them on (shield off
    first, one thing at a time); arrows are bought like food (`ammo` under
    `[pack.supplies]`, the `ammo` errand). Known gaps: no stepping back from a
-   monster that comes close; spears are not picked up again; a bot never buys a
-   weapon (milestone 5).
+   monster that comes close; spears are not picked up again.
 3. **Good and bad sides of players**: built. One file, `behavior/temperament.toml`,
    holds the chances of each temperament (friendly, neutral, pushy, thief, killer)
    and the one switch, `on_real_players`, that keeps real players from ever being
@@ -121,24 +142,36 @@ The switch for attacks on real players is off.
    gold and a dozen other things from bodies and spent 120 gold on fifteen hams;
    nothing was sold. Then the bots on the shared server got hunting.
 
-What that hour showed, and milestone 5 has to see to first:
-- **Stairs.** The only arrow seller (Perac) and one of the two buyers of loot
-  (Mad) stand on an upper floor. Bots stay on one floor, so a paladin cannot buy
-  arrows, and loot only Mad buys is now left lying (a bot values loot by the
-  buyers it can walk to).
-- **After a death** a bot has lost its backpack and often its weapon and has no
-  plan to get them back: the paladin of the development copy ended the night
-  boxing boars with an empty bow. It lives, but it looks poor.
-- A paladin who took up a blade does not go back to the bow when it has arrows
-  again.
+### Milestone 3, the gaps (closed on the private copy, 2026-12-24)
 
-Moved out of this milestone: **stairs and ladders** (hunting grounds on other
-floors). Beginners now find something to hunt on the surface, so it is not needed
-here; it belongs with "move to harder places" in milestone 5.
+What that hour showed, and what was done about it:
+- **Stairs, ladders, doors.** The only arrow seller and one of the two buyers of
+  loot stand on an upper floor, the arrow seller behind a closed street door.
+  Bots now change floors and open doors. Seen: the test player and the bots
+  walk from the street through the door, up the stairs and to the counter; down
+  a sewer grate and back up its ladder; a bot reached a beach through a tunnel
+  one floor down and came back the same way.
+- **After a death.** Seen: the paladin with the empty bow no longer goes
+  hunting with it. With money in its account it asked the banker for its
+  balance, bought 41 arrows and went hunting; later, out of arrows and money,
+  it put the bow away and went for the tamest ground with its fists. A test
+  character with no weapon at all asked at the bank, bought three spears and
+  held them; one with its axe in the backpack took it up three seconds after
+  logging in.
+- **Hurt and nothing to eat.** Seen: a bot at three quarters of its health with
+  no food went straight to the food seller, bought and ate. Without money, a
+  bot treats the health it has as all it will get, and picks its hunting
+  ground by that.
+- **Selling and saving.** Seen: a bot sold a looted short sword and then
+  deposited about 700 gold, twice.
+- An archer who took up a blade goes back to the bow when it has arrows again.
+
+Still only in the tests, not seen live: a friendly bot helping, a thief taking
+loot, and the switch being turned off in the middle of a fight.
 
 Small things seen and not yet seen to: a mage without mana keeps its distance though
-its wand does nothing (it gives the fight up after a while); a bot with no food and
-no money that cannot hunt has no way out; money is never taken to the bank.
+its wand does nothing (it gives the fight up after a while); spears that fall to
+the ground are not picked up again.
 
 ### How the work is done
 

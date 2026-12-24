@@ -379,7 +379,11 @@ impl Node {
                     return Status::Success;
                 }
                 // The last arrow is shot: the hunt is over, whatever the clock says.
-                if ctx.pack.kit(ctx.world, ctx.knowledge).armed == Armed::Empty {
+                // So it is for one left with its fists where fists will not do.
+                let armed = ctx.pack.kit(ctx.world, ctx.knowledge).armed;
+                let ground = ctx.trip.and_then(|i| ctx.knowledge.grounds.get(i));
+                let beyond_it = armed == Armed::Not && ground.is_some_and(|g| !hunting::suits(g, &ctx.hunter));
+                if armed == Armed::Empty || beyond_it {
                     *ctx.trip_over = true;
                     return Status::Success;
                 }

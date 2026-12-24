@@ -602,6 +602,20 @@ impl Behavior {
                                 "loot" if pack.loot.is_some() => bail!("{at}: this is already set"),
                                 "eat" if pack.eat.is_some() => bail!("{at}: this is already set"),
                                 "supplies" if pack.supplies.is_some() => bail!("{at}: this is already set"),
+                                "weapons" => {
+                                    for vocation in ["knight", "paladin", "sorcerer", "druid"] {
+                                        if !f.has(vocation) {
+                                            continue;
+                                        }
+                                        let wrong = || anyhow!("{at}.{vocation}: must be a list of item names");
+                                        let mut list = Vec::new();
+                                        for item in f.list(vocation)? {
+                                            let name = item.as_str().map(str::trim).filter(|name| !name.is_empty());
+                                            list.push(name.ok_or_else(wrong)?.to_lowercase());
+                                        }
+                                        pack.weapons.insert(vocation.to_string(), list);
+                                    }
+                                }
                                 "savings" if pack.savings.is_some() => bail!("{at}: this is already set"),
                                 "savings" => {
                                     let pocket = f.tiles_in("pocket", 0, 1_000_000)?.unwrap_or(100);
@@ -665,7 +679,7 @@ impl Behavior {
                                         _ => return Err(wrong()),
                                     }
                                 }
-                                _ => bail!("{at}: unknown (known: loot, eat, supplies, savings)"),
+                                _ => bail!("{at}: unknown (known: loot, eat, supplies, savings, weapons)"),
                             }
                             f.finish()?;
                         }

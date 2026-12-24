@@ -102,7 +102,7 @@ impl Banking {
             .find(|c| c.kind == CreatureKind::Npc && c.name.eq_ignore_ascii_case(&self.npc) && c.pos.z == here.z)
             .map(|c| c.pos);
         let say = |ctx: &mut Ctx, words: String| ctx.out.push(ClientMsg::Say(Speech::ToNpc(words)));
-        let heard = ctx.pack.shops.balance_heard_at() >= self.asked_at;
+        let heard = ctx.pack.shops.npc_spoke_at() >= self.asked_at;
         let answered = heard || now - self.asked_at > ANSWER_SECONDS;
         match self.stage {
             Stage::Walking => match (ctx.mover.state(), banker) {
@@ -126,8 +126,11 @@ impl Banking {
             Stage::Greet if now >= self.next_at => {
                 ctx.out.push(ClientMsg::Say(Speech::Say("hi".into())));
                 self.stage = Stage::Balance;
+                self.asked_at = now;
                 self.next_at = now + ctx.rng.range(1.3, 2.4);
             }
+            // Not before the banker has said its welcome: it hears nobody it has not greeted.
+            Stage::Balance if now >= self.next_at && !answered => {}
             Stage::Balance if now >= self.next_at => {
                 say(ctx, "balance".into());
                 self.asked_at = now;
@@ -138,12 +141,13 @@ impl Banking {
                     0 => self.stage = Stage::Leave,
                     amount => {
                         say(ctx, format!("deposit {amount}"));
+                        self.asked_at = now;
                         self.stage = Stage::Confirm;
                     }
                 }
                 self.next_at = now + ctx.rng.range(1.5, 2.6);
             }
-            Stage::Confirm if now >= self.next_at => {
+            Stage::Confirm if now >= self.next_at && answered => {
                 say(ctx, "yes".into());
                 self.asked_at = now;
                 self.stage = Stage::Leave;

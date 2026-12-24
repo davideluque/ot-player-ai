@@ -52,6 +52,8 @@ const AMMO_AT_LEAST: u32 = 20;
 const AMMO_IN_NEED: u32 = 10;
 /// Below this share of its health a bot with nothing to eat needs food now.
 const HURT_SHARE: f64 = 0.8;
+/// How many a bot buys of a weapon that comes in a bundle, like spears.
+const SPARE_WEAPONS: u32 = 3;
 /// What the bot carries is not known before its backpack is open: the errands
 /// wait this long for that, at most.
 const BAG_SECONDS: f64 = 12.0;
@@ -65,6 +67,8 @@ pub enum Errand {
     Ammo,
     /// A backpack, for a bot that has none.
     Bag,
+    /// Something to fight with, for a bot that has nothing.
+    Weapon,
 }
 
 impl Errand {
@@ -77,6 +81,7 @@ impl Errand {
             "potions" => Some(Errand::Potions),
             "ammo" => Some(Errand::Ammo),
             "bag" => Some(Errand::Bag),
+            "weapon" => Some(Errand::Weapon),
             _ => None,
         }
     }
@@ -94,6 +99,8 @@ pub struct Memory {
     /// What the bot has in the bank, once it has heard or seen it, and when it
     /// last did.
     balance: Option<(u32, f64)>,
+    /// When an NPC last said something to the bot.
+    npc_spoke_at: Option<f64>,
 }
 
 impl Memory {
@@ -118,6 +125,15 @@ impl Memory {
     /// When the bot last learned what it has in the bank; long ago if never.
     pub fn balance_heard_at(&self) -> f64 {
         self.balance.map_or(f64::NEG_INFINITY, |(_, at)| at)
+    }
+
+    /// When an NPC last said something to the bot; long ago if never.
+    pub fn npc_spoke_at(&self) -> f64 {
+        self.npc_spoke_at.unwrap_or(f64::NEG_INFINITY)
+    }
+
+    pub fn npc_spoke(&mut self, now: f64) {
+        self.npc_spoke_at = Some(now);
     }
 
     pub fn learn_balance(&mut self, gold: u32, now: f64) {
@@ -201,6 +217,8 @@ pub struct Shopping {
 struct Wishes<'a> {
     world: &'a World,
     knowledge: &'a Knowledge,
+    /// What a bot with nothing to fight with would buy.
+    weapon: Option<u16>,
     food: u32,
     /// The potions of the heal reflex, best first: item and the name it goes by there.
     potion_kinds: Vec<(u16, String)>,
@@ -231,7 +249,8 @@ pub fn pressing(
 ) -> (Vec<Errand>, Vec<Errand>) {
     let Some(here) = world.pos else { return (Vec::new(), Vec::new()) };
     let wishes = Wishes::new(world, knowledge, pack, defs, reflex_defs, now);
-    let wanted = [Errand::Bag, Errand::Ammo, Errand::Food].into_iter().filter(|errand| wishes.pressing(*errand));
+    let wanted = [Errand::Bag, Errand::Ammo, Errand::Weapon, Errand::Food];
+    let wanted = wanted.into_iter().filter(|errand| wishes.pressing(*errand));
     wanted.partition(|errand| !knowledge.shops_with(here, |ware| wishes.served_by(*errand, ware)).is_empty())
 }
 
@@ -475,7 +494,19 @@ impl<'a> Wishes<'a> {
         let ammo_kind = pack.shoots(world, |item| pack.shops.for_sale(item) > 0);
         let stats = &world.stats;
         let is_ammo = |id: u16| is_ammo(items, id, ammo_kind.as_deref());
+        let money = gold(world, pack.carried(world)) + pack.shops.balance().unwrap_or(0);
+        // The first on its vocation's list that it can pay for; if none, the
+        // first that is to be had at all.
+        let sold = |name: &String, most: u32| {
+            let item = items.id_of(name)?;
+            let offered = |ware: &Ware| ware.item == item && ware.charges > 0 && ware.charges <= most;
+            world.pos.filter(|here| !knowledge.shops_with(*here, offered).is_empty()).map(|_| item)
+        };
+        let listed = defs.weapons.get(pack.vocation()).map_or(&[][..], Vec::as_slice);
+        let weapon =
+            listed.iter().find_map(|name| sold(name, money)).or_else(|| listed.iter().find_map(|n| sold(n, u32::MAX)));
         Self {
+            weapon,
             world,
             knowledge,
             ammo: count(&is_ammo),
@@ -484,7 +515,7 @@ impl<'a> Wishes<'a> {
             potions: count(&|id| potion_kinds.iter().any(|(kind, _)| *kind == id)),
             potion_kinds,
             // What is in the bank pays at a shop as well as what is in the backpack.
-            gold: gold(world, pack.carried(world)) + pack.shops.balance().unwrap_or(0),
+            gold: money,
             now,
             memory: pack.shops.clone(),
             defs,
@@ -499,7 +530,14 @@ impl<'a> Wishes<'a> {
     fn pressing(&self, errand: Errand) -> bool {
         match errand {
             Errand::Bag => !self.kit.bag && self.likes(Errand::Bag) > 0,
-            Errand::Ammo => self.kit.armed == Armed::Empty && self.likes(Errand::Ammo) > 0,
+            // An archer out of arrows, whether it still holds the bow or has put it away.
+            Errand::Ammo => {
+                self.kit.armed != Armed::Ready
+                    && self.ammo_kind.is_some()
+                    && self.ammo == 0
+                    && self.likes(Errand::Ammo) > 0
+            }
+            Errand::Weapon => self.kit.armed != Armed::Ready && self.weapon.is_some(),
             // Nothing heals on an empty stomach.
             Errand::Food => self.hurt && self.food == 0 && self.likes(Errand::Food) > 0,
             Errand::Sell | Errand::Potions => false,
@@ -539,6 +577,12 @@ impl<'a> Wishes<'a> {
             (Some(supplies), Errand::Potions) => supplies.potions,
             (Some(supplies), Errand::Ammo) => supplies.ammo,
             (Some(supplies), Errand::Bag) => u32::from(!supplies.bag.is_empty()),
+            // Spears break: a few of what comes in a bundle, one of anything else.
+            (_, Errand::Weapon) => match self.weapon.and_then(|item| self.world.item_types().get(item)) {
+                Some(kind) if kind.is_stackable() => SPARE_WEAPONS,
+                Some(_) => 1,
+                None => 0,
+            },
             _ => 0,
         }
     }
@@ -550,6 +594,8 @@ impl<'a> Wishes<'a> {
             Errand::Potions => self.potions,
             Errand::Ammo => self.ammo,
             Errand::Bag => u32::from(self.kit.bag),
+            Errand::Weapon if self.kit.armed == Armed::Ready => self.likes(Errand::Weapon),
+            Errand::Weapon => 0,
             Errand::Sell => 0,
         };
         self.likes(errand).saturating_sub(has)
@@ -573,6 +619,7 @@ impl<'a> Wishes<'a> {
             Errand::Potions => ware.charges > 0 && self.is_potion(ware.item),
             Errand::Ammo => ware.charges > 0 && is_ammo(self.world.item_types(), ware.item, self.ammo_kind.as_deref()),
             Errand::Bag => ware.charges > 0 && self.is_bag(ware.item),
+            Errand::Weapon => ware.charges > 0 && self.weapon == Some(ware.item),
         }
     }
 
@@ -583,7 +630,7 @@ impl<'a> Wishes<'a> {
     fn served_by(&self, errand: Errand, ware: &Ware) -> bool {
         match errand {
             Errand::Sell => ware.pays > 0 && self.carried.contains(&ware.item) && self.sells(ware.item) > 0,
-            Errand::Food | Errand::Potions | Errand::Ammo | Errand::Bag => {
+            Errand::Food | Errand::Potions | Errand::Ammo | Errand::Bag | Errand::Weapon => {
                 let (short, pressing) = (self.short_of(errand), self.pressing(errand));
                 // A handful of arrows is not worth the walk.
                 let least = match errand {
@@ -620,7 +667,7 @@ impl<'a> Wishes<'a> {
                         return Some((request, Asked::Sale { item: item_id, amount }));
                     }
                 }
-                Errand::Food | Errand::Potions | Errand::Ammo | Errand::Bag
+                Errand::Food | Errand::Potions | Errand::Ammo | Errand::Bag | Errand::Weapon
                     if !visit.tried.contains(errand) && !self.memory.is_futile(*errand, self.now) =>
                 {
                     visit.tried.push(*errand);
@@ -640,6 +687,7 @@ impl<'a> Wishes<'a> {
                         Errand::Bag => {
                             offers.filter(|o| self.is_bag(o.item_id)).min_by_key(|o| (o.buy_price, o.item_id))
                         }
+                        Errand::Weapon => offers.filter(|o| self.weapon == Some(o.item_id)).min_by_key(|o| o.buy_price),
                         // The cheapest that the bow takes.
                         Errand::Ammo => offers
                             .filter(|o| is_ammo(self.world.item_types(), o.item_id, self.ammo_kind.as_deref()))
@@ -696,7 +744,7 @@ pub fn gold(world: &World, carried: &[ot_protocol::Item]) -> u32 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::brain::pack::tests::{items, ARROW, BACKPACK, BOW, COIN, HAM, SWORD};
+    use crate::brain::pack::tests::{items, ARROW, BACKPACK, BOW, COIN, HAM, SPEAR, SWORD};
     use crate::brain::pack::Supplies;
     use ot_protocol::Item;
     use std::rc::Rc;
@@ -705,14 +753,15 @@ mod tests {
     fn town() -> Knowledge {
         let mut town = crate::knowledge::tests::knowledge(&["#######", "#..T..#", "#.....#", "#..N..#", "#######"]);
         let sells = |item, charges| Ware { item, charges, pays: 0 };
-        town.learn_wares("Rashid", vec![sells(ARROW, 3), sells(HAM, 8), sells(BACKPACK, 20)]);
+        town.learn_wares("Rashid", vec![sells(ARROW, 3), sells(HAM, 8), sells(BACKPACK, 20), sells(SPEAR, 10)]);
         town.learn_foods(&[ot_data::foods::Food { item: HAM, filling: 30 }]);
         town
     }
 
     fn defs() -> PackDefs {
         let supplies = Supplies { food: 8, potions: 0, ammo: 100, spend: 0.6, bag: vec!["backpack".into()] };
-        PackDefs { supplies: Some(supplies), ..PackDefs::default() }
+        let weapons = [("paladin".to_string(), vec!["spear".to_string()])].into();
+        PackDefs { supplies: Some(supplies), weapons, ..PackDefs::default() }
     }
 
     /// A bot in the town with these things in its hand, belt and on its back, and
@@ -732,10 +781,36 @@ mod tests {
     }
 
     #[test]
+    fn with_nothing_to_fight_with_a_bot_buys_what_its_money_reaches_to() {
+        let wants =
+            |world: &World| pressing(world, &town(), &Pack::of("Paladin"), &defs(), &ReflexDefs::default(), 0.0);
+        // Not enough for arrows worth the walk, enough for a spear.
+        let poor = bot(Some(BOW), Some((COIN, 15)), true, 100);
+        assert_eq!(wants(&poor), (vec![Errand::Weapon], vec![Errand::Ammo]));
+        assert_eq!(wants(&bot(Some(BOW), Some((COIN, 5)), true, 100)), (vec![], vec![Errand::Ammo, Errand::Weapon]));
+        // The bow is lost and the hands are empty: a spear; arrows are no use without a bow.
+        assert_eq!(wants(&bot(None, Some((COIN, 50)), true, 100)), (vec![Errand::Weapon], vec![]));
+        assert_eq!(wants(&bot(Some(SPEAR), Some((COIN, 50)), true, 100)), (vec![], vec![]));
+        // A knight's list is empty here: nothing to go for.
+        let knight = pressing(
+            &bot(None, Some((COIN, 50)), true, 100),
+            &town(),
+            &Pack::of("knight"),
+            &defs(),
+            &ReflexDefs::default(),
+            0.0,
+        );
+        assert_eq!(knight, (vec![], vec![]));
+    }
+
+    #[test]
     fn what_a_bot_cannot_do_without_it_goes_for_when_it_can_pay() {
         // A paladin back from the dead: the bow, and nothing else.
         let broke = bot(Some(BOW), None, false, 100);
-        assert_eq!(Pack::default().kit(&broke, &town()), Kit { bag: false, armed: Armed::Empty, food: 0 });
+        assert_eq!(
+            Pack::default().kit(&broke, &town()),
+            Kit { bag: false, armed: Armed::Empty, food: 0, archer: true }
+        );
         assert_eq!(wants(&broke), (vec![], vec![Errand::Bag, Errand::Ammo]), "no money: nothing a shop can do");
         // Thirty gold buy ten arrows, or a backpack: each is worth the walk.
         assert_eq!(wants(&bot(Some(BOW), Some((COIN, 30)), false, 100)), (vec![Errand::Bag, Errand::Ammo], vec![]));

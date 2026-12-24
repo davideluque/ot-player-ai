@@ -127,12 +127,14 @@ pub struct Brain {
     can_hunt: bool,
     /// When this session's first tick was.
     in_the_game_since: Option<f64>,
+    /// With nothing but its fists, on ground it would not hunt on that way.
+    out_of_its_depth: bool,
     /// It lacks something vital that a shop it can pay would sell it.
     needy: bool,
     /// Hurt, nothing to eat and no money for food.
     wont_mend: bool,
     can_hunt_known_until: f64,
-    can_hunt_at_health: u32,
+    can_hunt_at_health: (u32, bool),
     pub mover: Mover,
     pub voice: Voice,
     pub status: MindStatus,
@@ -172,6 +174,7 @@ impl Brain {
         let temper = behavior.temperaments.of(&shared.name, shared.temperament.as_deref());
         shared.people.borrow_mut().begin_session();
         let status = MindStatus { temperament: temper.name.clone(), ..MindStatus::default() };
+        let pack = pack::Pack::of(&shared.vocation);
         Brain {
             temper,
             mover: Mover::new(Rc::clone(&shared.knowledge)),
@@ -188,7 +191,7 @@ impl Brain {
             reactions: reactions::Reactions::default(),
             manners: manners::Manners::default(),
             reflexes: reflexes::Reflexes::default(),
-            pack: pack::Pack::default(),
+            pack,
             shop_closed_at: 0.0,
             alarmed: false,
             fight_modes_sent: false,
@@ -199,10 +202,11 @@ impl Brain {
             fleeing: false,
             can_hunt: false,
             in_the_game_since: None,
+            out_of_its_depth: false,
             needy: false,
             wont_mend: false,
             can_hunt_known_until: 0.0,
-            can_hunt_at_health: 0,
+            can_hunt_at_health: (0, false),
             voice: Voice::new(blocked_words),
             status,
         }
@@ -358,7 +362,7 @@ impl Brain {
         // called missing before that.
         let arrived = *self.in_the_game_since.get_or_insert(now);
         let kit = if now - arrived < SETTLE_IN_SECONDS {
-            pack::Kit { bag: true, armed: pack::Armed::Ready, food: 1 }
+            pack::Kit { bag: true, armed: pack::Armed::Ready, food: 1, archer: false }
         } else {
             self.pack.kit(world, &self.shared.knowledge)
         };
@@ -371,14 +375,15 @@ impl Brain {
             brave: self.personality.brave,
             died_at: self.shared.death_place.filter(|_| careful),
             pushy: self.temper.takes_monsters,
+            bare_handed: kit.armed == pack::Armed::Not,
         };
         if now >= self.next_evaluation || self.chooser.current.is_none() {
             self.next_evaluation = now + EVALUATE_EVERY;
             // Where it could hunt is judged from home, and what it fears, from here.
             // Finding out means walking the ways there in thought: now and then is enough.
-            let grown = hunter.max_health != self.can_hunt_at_health;
+            let grown = (hunter.max_health, hunter.bare_handed) != self.can_hunt_at_health;
             if let Some(here) = world.pos.filter(|_| now >= self.can_hunt_known_until || grown) {
-                self.can_hunt_at_health = hunter.max_health;
+                self.can_hunt_at_health = (hunter.max_health, hunter.bare_handed);
                 // Standing somewhere the map does not know as land (pushed onto
                 // something odd, or just arrived), there is no telling: ask again soon.
                 let home = self.shared.knowledge.home(here);
@@ -386,6 +391,12 @@ impl Brain {
                 self.mover.fear(hunting::fears(&self.shared.knowledge, here, &hunter));
                 self.can_hunt_known_until = now + if home.is_some() { CAN_HUNT_HOLDS_SECONDS } else { 3.0 };
             }
+            // With bare hands a bot holds its own only where it would go hunting
+            // that way; anywhere wilder it is as good as unarmed.
+            self.out_of_its_depth = hunter.bare_handed
+                && world
+                    .pos
+                    .is_some_and(|here| hunting::feared(&hunting::fears(&self.shared.knowledge, here, &hunter), here));
             let (settled, stuck) = if now - arrived < SETTLE_IN_SECONDS {
                 (Vec::new(), Vec::new())
             } else {
@@ -471,7 +482,7 @@ impl Brain {
             }
         }
         let (vocation, brave) = (self.shared.vocation.as_str(), self.personality.brave);
-        let harmless = kit.armed == pack::Armed::Empty;
+        let harmless = kit.armed == pack::Armed::Empty || (hunter.bare_handed && self.out_of_its_depth);
         let me = reflexes::Me { vocation, brave, careful, fights, harmless };
         let defs = &self.behavior.reflexes;
         // Healing needs no hands: it goes on beside whatever else is done. Only

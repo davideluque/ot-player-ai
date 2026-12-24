@@ -39,6 +39,15 @@ ammo = 100     # arrows or bolts, for those who have a bow or crossbow
 spend = 0.6    # of the money at hand, at most, on one visit
 bag = ["backpack", "bag"]   # what a bot that lost its backpack buys, the cheapest the shop has
 
+# What a bot left with nothing to fight with buys: the first on its vocation's
+# list that it can pay for. A weapon it finds in its backpack it takes up
+# before that. With its fists alone it hunts only what fists can kill.
+[pack.weapons]
+knight = ["spear"]
+paladin = ["spear"]
+sorcerer = ["wand of vortex", "spear"]
+druid = ["moonlight rod", "spear"]
+
 # What dies with a bot is what it carries. What it has put in the bank is still
 # there afterwards, and the shops take it as payment.
 [pack.savings]
@@ -62,7 +71,7 @@ score = [
 [plan.get_what_is_missing]
 steps = [
   { bank = "ask" },
-  { shop = ["bag", "ammo", "food", "potions"] },
+  { shop = ["bag", "ammo", "weapon", "food", "potions"] },
 ]
 
 [pack.eat]

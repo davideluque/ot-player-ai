@@ -18,6 +18,8 @@ const BLOW_SHARE: f64 = 0.2;
 /// beginner little, and never less than `LEAST_CUT`.
 const HEALTH_PER_CUT: f64 = 20.0;
 const LEAST_CUT: f64 = 5.0;
+/// What fists take off a monster each second.
+const BARE_CUT: f64 = 2.0;
 /// No monster falls faster than in one exchange of blows.
 const TURN_SECONDS: f64 = 2.0;
 /// Those who help see a player in trouble this far off, and count as badly hurt
@@ -40,6 +42,8 @@ pub struct Hunter {
     pub died_at: Option<Position>,
     /// It does not care who was there first.
     pub pushy: bool,
+    /// It has nothing to fight with but its fists.
+    pub bare_handed: bool,
 }
 
 /// Whether the bot can hunt on this ground without much risk.
@@ -55,7 +59,8 @@ pub fn suits(ground: &Ground, hunter: &Hunter) -> bool {
         return false;
     }
     // The ones that hurt most for what it takes to kill them go first.
-    let cut = (f64::from(hunter.max_health) / HEALTH_PER_CUT).max(LEAST_CUT);
+    let armed = (f64::from(hunter.max_health) / HEALTH_PER_CUT).max(LEAST_CUT);
+    let cut = if hunter.bare_handed { BARE_CUT } else { armed };
     let mut pack: Vec<(f64, f64)> = threat.pack.iter().filter(|m| m.0 > 0).map(|m| (f64::from(m.0), m.1)).collect();
     pack.sort_by(|a, b| (b.1 / b.0).total_cmp(&(a.1 / a.0)));
     let (mut seconds, mut taken) = (0.0, 0.0);
@@ -232,7 +237,7 @@ mod tests {
 
     #[test]
     fn a_ground_suits_when_its_monsters_cannot_do_much() {
-        let novice = Hunter { max_health: 185, brave: 0.5, died_at: None, pushy: false };
+        let novice = Hunter { max_health: 185, brave: 0.5, died_at: None, pushy: false, bare_handed: false };
         assert!(suits(&ground(0, 8, 1.5, 10), &novice), "snakes");
         assert!(suits(&ground(0, 30, 3.0, 20), &novice), "trolls");
         assert!(!suits(&ground(0, 105, 26.0, 150), &novice), "cyclopes");
@@ -252,6 +257,12 @@ mod tests {
         assert!(suits(&snakes, &timid));
         let tough = Threat { health: 200, pack: [(200, 3.9); 3], ..snakes.threat.unwrap() };
         assert!(!suits(&Ground { threat: Some(tough), ..snakes }, &timid));
+        // With nothing but fists, only what dies easily and bites little.
+        let fists = Hunter { bare_handed: true, ..novice };
+        assert!(suits(&ground(0, 5, 1.0, 5), &fists), "bugs");
+        assert!(!suits(&ground(0, 8, 1.5, 10), &fists), "snakes take too long");
+        assert!(!suits(&ground(0, 30, 3.0, 20), &fists), "trolls");
+        assert!(!suits(&ground(0, 30, 3.0, 20), &Hunter { max_health: 400, ..fists }), "trolls, for one grown");
         // Nobody goes where the monsters are not known.
         assert!(!suits(&Ground { threat: None, ..trolls }, &Hunter { max_health: 100_000, ..novice }));
     }
@@ -319,7 +330,7 @@ mod tests {
         ];
         let k = crate::knowledge::tests::knowledge_with(&rows, &bestiary());
         let temple = Position::new(103, 102, 7);
-        let novice = Hunter { max_health: 185, brave: 0.5, died_at: None, pushy: false };
+        let novice = Hunter { max_health: 185, brave: 0.5, died_at: None, pushy: false, bare_handed: false };
         let mut rng = Rng::seeded(1);
         let (near, far) = (Position::new(110, 102, 7), Position::new(151, 102, 7));
         let center = |i: usize| k.grounds[i].center;
@@ -358,7 +369,7 @@ mod tests {
         ];
         let k = crate::knowledge::tests::knowledge_with(&rows, &bestiary());
         let temple = Position::new(103, 102, 7);
-        let novice = Hunter { max_health: 185, brave: 0.5, died_at: None, pushy: false };
+        let novice = Hunter { max_health: 185, brave: 0.5, died_at: None, pushy: false, bare_handed: false };
         assert!(!any(&k, temple, &novice));
         assert_eq!(pick(&k, &Claims::default(), 1, temple, &novice, &mut Rng::seeded(1)), None);
         let veteran = Hunter { max_health: 4000, ..novice };
@@ -392,7 +403,7 @@ mod tests {
     #[test]
     fn those_who_help_see_a_badly_hurt_player_with_a_monster_at_them() {
         let here = Position::new(100, 100, 7);
-        let novice = Hunter { max_health: 185, brave: 0.5, died_at: None, pushy: false };
+        let novice = Hunter { max_health: 185, brave: 0.5, died_at: None, pushy: false, bare_handed: false };
         let trouble = |who: &[(u32, &str, u16, u16, u8)]| {
             let (world, knowledge) = scene(who);
             in_trouble(&world, &knowledge, here, &novice, &[], &[])
