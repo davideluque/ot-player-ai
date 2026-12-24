@@ -103,6 +103,9 @@ pub struct Memory {
     balance: Option<(u32, f64)>,
     /// When an NPC last said something to the bot.
     npc_spoke: Option<(String, f64)>,
+    /// Bankers that turned out to keep no account for the bot: a guild's banker,
+    /// say. Learned once, by asking.
+    no_bank: Vec<Position>,
 }
 
 impl Memory {
@@ -139,6 +142,17 @@ impl Memory {
 
     pub fn npc_spoke(&mut self, npc: &str, now: f64) {
         self.npc_spoke = Some((npc.to_string(), now));
+    }
+
+    /// Whether the bot has found this banker to be none for it.
+    pub fn is_no_bank(&self, banker: Position) -> bool {
+        self.no_bank.contains(&banker)
+    }
+
+    pub fn learn_it_is_no_bank(&mut self, banker: Position) {
+        if !self.is_no_bank(banker) {
+            self.no_bank.push(banker);
+        }
     }
 
     pub fn learn_balance(&mut self, gold: u32, now: f64) {

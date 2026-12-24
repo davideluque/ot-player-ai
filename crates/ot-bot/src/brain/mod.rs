@@ -19,7 +19,7 @@ pub mod temperament;
 pub mod tree;
 
 use crate::config::Personality;
-use crate::knowledge::{Claims, Knowledge, PlaceKind};
+use crate::knowledge::{Claims, Knowledge};
 use crate::mover::Mover;
 use crate::rng::Rng;
 use crate::voice::Voice;
@@ -464,7 +464,7 @@ impl Brain {
             // With no money on it for what it lacks, there may be some in the bank:
             // a bot that does not know goes and asks.
             let (knowledge, savings) = (&self.shared.knowledge, self.behavior.pack.savings.is_some());
-            let bank = world.pos.is_some_and(|here| !knowledge.places_of(PlaceKind::Bank, here).is_empty());
+            let bank = world.pos.is_some_and(|here| banking::bank(knowledge, &self.pack.shops, here).is_some());
             let ask_the_bank = !stuck.is_empty() && savings && bank && self.pack.shops.balance().is_none();
             let needy_before = self.needy;
             self.needy = !settled.is_empty() || ask_the_bank;
@@ -480,9 +480,7 @@ impl Brain {
                 || (settled_in
                     && shopping::worth_a_visit(world, knowledge, &self.pack, &defs.pack, &defs.reflexes, now));
             self.savings = (at_a_counter && self.savings)
-                || (settled_in
-                    && banking::surplus(&self.pack, world, defs.pack.savings) > 0
-                    && world.pos.is_some_and(|here| !knowledge.places_of(PlaceKind::Bank, here).is_empty()));
+                || (settled_in && banking::surplus(&self.pack, world, defs.pack.savings) > 0 && bank);
             self.wont_mend = stuck.contains(&shopping::Errand::Food);
             self.status.kit = match (kit.missing(), stuck.is_empty()) {
                 (missing, _) if missing.is_empty() => missing,

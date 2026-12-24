@@ -1383,6 +1383,8 @@ pub(crate) mod tests {
                         map.towns.push(Town { id: 1, name: "Testville".into(), temple: xyz });
                     }
                     'N' => spawns.push(Spawn { name: "Rashid".into(), is_npc: true, pos: xyz, radius: 1 }),
+                    'B' => spawns.push(Spawn { name: "Banker".into(), is_npc: true, pos: xyz, radius: 0 }),
+                    'g' => spawns.push(Spawn { name: "Guild Banker".into(), is_npc: true, pos: xyz, radius: 0 }),
                     's' | 'r' | 'x' => {
                         let name = match c {
                             's' => "Snake",
@@ -1405,7 +1407,9 @@ pub(crate) mod tests {
     /// `s` in a row is a snake, `r` a rat, `x` something the files do not describe.
     pub(crate) fn knowledge_with(rows: &[&str], monsters: &Monsters) -> Knowledge {
         let (map, spawns) = town(rows);
-        Knowledge::build(&map, &item_types(), &spawns, monsters, &passages(), |_| Some("sell".into()))
+        // Both bankers come from the folder of bank NPCs, as on a real server.
+        let kind = |name: &str| Some(if name.ends_with("Banker") { "bank" } else { "sell" }.to_string());
+        Knowledge::build(&map, &item_types(), &spawns, monsters, &passages(), kind)
     }
 
     fn at(x: u16, y: u16) -> Position {

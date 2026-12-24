@@ -189,6 +189,17 @@ pub struct MovingOn {
     walks: Option<u32>,
     /// When it last had something to fight or to take, on this trip.
     fought_at: Option<f64>,
+    /// When the hunt began.
+    began: Option<f64>,
+}
+
+impl MovingOn {
+    /// The hunt is over: says so, with the reason, for the log.
+    fn over(&mut self, why: &str, ctx: &mut Ctx) {
+        let minutes = self.began.map_or(0.0, |began| (ctx.now - began) / 60.0);
+        ctx.people.tell(format!("ends the hunt after {minutes:.0} minutes: {why}"), ctx.now);
+        *self = MovingOn::default();
+    }
 }
 
 /// The server's sign for "was in a fight a moment ago": the crossed swords.
@@ -467,16 +478,20 @@ impl Node {
             }
             Kind::Hunt { min, max, until, next_look, quiet_since, given_up, failed, progress, moving_on } => {
                 if *ctx.trip_over {
-                    *moving_on = MovingOn::default();
+                    if moving_on.began.is_some() {
+                        moving_on.over("called home", ctx);
+                    }
                     return Status::Success;
                 }
+                moving_on.began.get_or_insert(ctx.now);
                 // The last arrow is shot: the hunt is over, whatever the clock says.
                 // So it is for one left with its fists where fists will not do.
                 let armed = ctx.pack.kit(ctx.world, ctx.knowledge).armed;
                 let ground = ctx.trip.and_then(|i| ctx.knowledge.grounds.get(i));
                 let beyond_it = armed == Armed::Not && ground.is_some_and(|g| !hunting::suits(g, &ctx.hunter));
                 if armed == Armed::Empty || beyond_it {
-                    (*until, *quiet_since, *moving_on) = (None, None, MovingOn::default());
+                    moving_on.over(if beyond_it { "nothing to fight with" } else { "nothing left to shoot" }, ctx);
+                    (*until, *quiet_since) = (None, None);
                     ctx.fights = false;
                     *ctx.trip_over = true;
                     return Status::Success;
@@ -600,9 +615,17 @@ impl Node {
                 let quiet = *quiet_since.get_or_insert(ctx.now);
                 // Time is up, or it is hurt, or there has been nothing to fight
                 // anywhere for so long that the day is better spent in town.
-                let mut home = ctx.now >= end || hurt || ctx.now - fought_at > BARREN_SECONDS;
+                let mut home = if ctx.now >= end {
+                    Some("time to go")
+                } else if hurt {
+                    Some("hurt")
+                } else if ctx.now - fought_at > BARREN_SECONDS {
+                    Some("nothing to hunt anywhere")
+                } else {
+                    None
+                };
                 // On the way to another ground: there, or still walking, or no way.
-                if let (Some(walks), false) = (moving_on.walks, home) {
+                if let (Some(walks), None) = (moving_on.walks, home) {
                     if here.z == ground.center.z && here.distance(ground.center) <= ground.radius + 2 {
                         moving_on.walks = None;
                         *quiet_since = Some(ctx.now);
@@ -612,15 +635,15 @@ impl Node {
                         ctx.mover.go(ground.center, ground.radius.min(3) + 1, ctx.now);
                         moving_on.walks = Some(walks + 1);
                     } else {
-                        home = true;
+                        home = Some("no way to the next ground");
                     }
-                    if !home {
+                    if home.is_none() {
                         return Status::Running;
                     }
                 }
                 // Nothing left to fight here: on to another ground while there is
                 // time for one, and home when there is none.
-                if !home && ctx.now - quiet > QUIET_SECONDS {
+                if home.is_none() && ctx.now - quiet > QUIET_SECONDS {
                     moving_on.left.extend(*ctx.trip);
                     let time_left = end - ctx.now > MOVE_ON_SECONDS;
                     let mut choose = |left: &[usize]| {
@@ -648,11 +671,12 @@ impl Node {
                             *quiet_since = None;
                             return Status::Running;
                         }
-                        None => home = true,
+                        None => home = Some("this ground is empty and there is no time for another"),
                     }
                 }
-                if home {
-                    (*until, *quiet_since, *moving_on) = (None, None, MovingOn::default());
+                if let Some(why) = home {
+                    moving_on.over(why, ctx);
+                    (*until, *quiet_since) = (None, None);
                     ctx.fights = false;
                     *ctx.trip_over = true;
                     return Status::Success;
