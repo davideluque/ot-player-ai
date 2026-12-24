@@ -21,9 +21,11 @@ const HOPELESS: f64 = 0.65;
 const GOING_BADLY: f64 = 0.45;
 /// How long a warning is given to work, in seconds.
 const WARNING_SECONDS: f64 = 6.0;
-/// Who has not struck for this long and is out of reach has let go.
-const LET_GO_SECONDS: f64 = 5.0;
-const OUT_OF_REACH: u32 = 5;
+/// Who has not landed a blow for this long has let go, and is let go of. Blows
+/// that miss are not told of, so now and then this ends a fight too early: if
+/// they strike again the bot is back at once. The other way round it would go on
+/// hitting somebody who has stopped.
+pub const LET_GO_SECONDS: f64 = 6.0;
 /// A bot on the run whose attacker is out of sight goes on for this long.
 const RUN_ON_SECONDS: f64 = 12.0;
 /// Whom it has dealt with, a bot knows for this long: no second warning.
@@ -238,7 +240,8 @@ impl Duels {
         }
         self.refuge = None;
         if self.current.is_none() {
-            let Some((id, _)) = eye.attackers.first().filter(|_| !safe) else { return Advice::default() };
+            let fresh = |(_, at): &&(u32, f64)| !safe && now - at <= LET_GO_SECONDS;
+            let Some((id, _)) = eye.attackers.first().filter(fresh) else { return Advice::default() };
             let Some(foe) = world.creatures.get(id) else { return Advice::default() };
             self.current = Some(Duel {
                 id: *id,
@@ -282,9 +285,7 @@ impl Duels {
                 _ => None,
             }
         } else {
-            let far = foe.is_none_or(|foe| foe.pos.distance(here) > OUT_OF_REACH);
-            let quiet = struck_at.is_none_or(|at| now - at > LET_GO_SECONDS);
-            (struck_at.is_none() || (far && quiet)).then_some("they let go")
+            struck_at.is_none_or(|at| now - at > LET_GO_SECONDS).then_some("they let go")
         };
         if let Some(how) = over {
             if duel.decided {
@@ -577,7 +578,9 @@ mod tests {
     fn it_strikes_back_only_while_the_other_goes_on() {
         let mut s = Scene::new(1.0);
         assert_eq!(s.pass(20.0, true).fights, Some(ANA));
-        assert_eq!(s.pass(17.0, false), Advice::default());
+        assert_eq!(s.pass(5.0, false).fights, Some(ANA), "a blow may miss");
+        assert_eq!(s.pass(1.5, false), Advice::default(), "she has stopped: so does the bot");
+        assert_eq!(s.pass(3.0, false), Advice::default());
     }
 
     #[test]

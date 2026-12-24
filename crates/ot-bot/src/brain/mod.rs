@@ -457,7 +457,8 @@ impl Brain {
 
     fn names_of_attackers(&self, world: &World, now: f64) -> Vec<String> {
         let name = |id: u32| world.creatures.get(&id).map(|c| c.name.clone());
-        self.reflexes.players_attacking(world, now).into_iter().filter_map(name).collect()
+        let blows = self.reflexes.blows_of_players(world, now).into_iter();
+        blows.filter(|(_, at)| now - at <= duel::LET_GO_SECONDS).filter_map(|(id, _)| name(id)).collect()
     }
 
     /// Drops any target the bot may not fight, whatever led to it.
@@ -990,6 +991,7 @@ mod tests {
         assert_eq!(at_ana(&out), 1, "{out:?}");
         let out = pass(&mut brain, false);
         assert!(out.contains(&Deed::Attack(0)) && out.contains(&catch(true)), "it lets go: {out:?}");
+        assert_eq!(brain.reflexes.target(), None);
         assert_eq!(at_ana(&out), 0, "{out:?}");
     }
 

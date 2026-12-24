@@ -110,7 +110,7 @@ cp bots.example.toml bots.toml         # one entry per bot: account, password, c
 - It connects only to the `host` in `config.toml`, default `127.0.0.1`.
 - It logs bots in slowly, one at a time, and never more than `max_online` in `config.toml` (default 5).
 - It never writes to the server's files or database. It only reads the data folder you point it at.
-- Bots never attack a real player, not even one who attacked them, unless you turn on the one switch for it: `on_real_players` in `behavior/temperament.toml`. Among themselves they do fight now and then. The server's own PvP rules apply to them as to anybody.
+- Bots do not begin a fight with a real player unless you say so. What they may do is one switch, `on_real_players` in `behavior/temperament.toml`: `"off"` (never strike at one), `"defend"` (strike back at one who attacks, only while they do) or `"full"` (treat them as bots treat each other, which does let them begin). Among themselves they do fight now and then. The server's own PvP rules apply to them as to anybody.
 - Game files, maps, account names and passwords stay out of git.
 
 ## Development
