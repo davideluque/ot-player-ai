@@ -306,19 +306,22 @@ What still looked fake in it:
 
 ### Next steps, in order
 
-1. Milestone 4 (issue #5): bots join the owner. They accept his party, follow
-   him, also on stairs, hunt with him and help him. See "Parties on this
-   server" below.
-2. Bots that hunt together (issue #33), right after 4.
-3. Milestone 5 (issue #16): a long life, with the memory database described in
-   [ROADMAP.md](ROADMAP.md). To be proven with a run of several hours.
-4. Milestones 6, 7 and 8 (issues #17, #18, #19).
+The owner's order of 2026-12-24:
 
-Along the way, when there is a quiet moment: a run of several hours that
-shows the breaks offline; the two live scenes above; "gets nowhere with" an
-NPC that did not answer (six times in a day: a shopkeeper right after its
-"Here is what I offer!", the banker after "deposit"). The poor archer and the
-mage without mana are dealt with: see "Since the handover" above.
+1. Bots that defend themselves: done, `on_real_players = "defend"`.
+2. Relationships that survive a restart, kept for each server by itself; a
+   fixed gender for every bot, in the bots file; the three fields the dashboard
+   asked for (an id of the map file, the band of each goal, the monsters of the
+   hunting ground).
+3. The real Tibia world: bots on the Canary server. First one bot that lives in
+   Thais for an hour (walks, eats, shops, hunts, comes home), then five. The
+   bots on the current server go on until the owner decides to switch.
+4. Milestone 4 (issue #5): joining the owner; see "Parties on this server".
+5. Bots that hunt together (issue #33).
+6. Milestone 5 (issue #16): a long life, to be proven with a run of several
+   hours that shows the breaks offline.
+7. Milestones 6, 7 and 8 (issues #17, #18, #19). Milestone 6 has helping a
+   friend who is attacked, logging out to escape and reacting to skulls.
 
 The owner's standing wishes: quality before speed, no milestone started while
 the last one feels fake; at most 10 bots on the shared server; the switch

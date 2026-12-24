@@ -14,7 +14,7 @@
 #   "full"    treat them as bots treat each other
 # Bots pick fights with each other whatever it says.
 [players.attacks]
-on_real_players = "off"
+on_real_players = "defend"
 
 # What a bot says to a player who attacks it: when it warns them, when it runs,
 # and when it stands where nobody can be attacked. {name} is the attacker.
