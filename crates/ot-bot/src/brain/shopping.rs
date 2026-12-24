@@ -12,17 +12,17 @@
 //! Only what the bot took from a body in order to sell it is sold: never what
 //! it came with.
 
+use super::counter::{self, Approach, Coming};
 use super::pack::{Armed, Kit, Pack, PackDefs};
 use super::reflexes::ReflexDefs;
 use super::tree::{Ctx, Status};
 use crate::knowledge::Knowledge;
-use crate::mover::MoveState;
 use crate::world::{Shop, World};
 use ot_data::npcs::Ware;
 use ot_data::{ItemTypes, WeaponKind};
 use ot_game::report::ShopOffer;
 use ot_game::Deed;
-use ot_game::{CreatureKind, Position};
+use ot_game::Position;
 use std::collections::HashMap;
 
 /// A visit that takes longer than this, from the greeting on, is broken off.
@@ -33,9 +33,6 @@ const WALK_SECONDS: f64 = 240.0;
 const ANSWER_SECONDS: f64 = 6.0;
 /// The server answers a deal within this long, or nothing came of it.
 const DEAL_SECONDS: f64 = 3.0;
-/// How long to wait for an NPC that has strolled out of earshot behind its
-/// counter to come back.
-const STROLL_SECONDS: f64 = 20.0;
 /// Nobody strikes more deals than this in one visit.
 const DEALS_A_VISIT: u8 = 12;
 /// After paying for nothing (too heavy, not enough money after all, or whatever
@@ -61,6 +58,8 @@ const FOOD_IN_NEED: u32 = 2;
 /// Having bought what its money allowed of something, a bot does not walk back
 /// for more of the same for this long, unless it cannot do without.
 const BOUGHT_SECONDS: f64 = 1200.0;
+/// Who greeted an NPC longer ago than this is forgotten.
+const GREETED_SECONDS: f64 = 60.0;
 /// How long something a bot needed and could not get at a shop is left alone.
 const NEED_FUTILE_SECONDS: f64 = 600.0;
 /// What the bot carries is not known before its backpack is open: the errands
@@ -113,6 +112,8 @@ pub struct Memory {
     balance: Option<(u32, f64)>,
     /// When an NPC last said something to the bot.
     npc_spoke: Option<(String, f64)>,
+    /// Who near by has said what one greets an NPC with, and when they last did.
+    greeted: Vec<(String, f64)>,
     /// Bankers that turned out to keep no account for the bot: a guild's banker,
     /// say. Learned once, by asking.
     no_bank: Vec<Position>,
@@ -152,6 +153,17 @@ impl Memory {
 
     pub fn npc_spoke(&mut self, npc: &str, now: f64) {
         self.npc_spoke = Some((npc.to_string(), now));
+    }
+
+    /// When this player near by last greeted an NPC; long ago if never.
+    pub fn greeted_an_npc_at(&self, player: &str) -> f64 {
+        let greeted = self.greeted.iter().find(|(name, _)| name.eq_ignore_ascii_case(player));
+        greeted.map_or(f64::NEG_INFINITY, |(_, at)| *at)
+    }
+
+    pub fn somebody_greeted(&mut self, player: &str, now: f64) {
+        self.greeted.retain(|(name, at)| !name.eq_ignore_ascii_case(player) && now - at < GREETED_SECONDS);
+        self.greeted.push((player.to_string(), now));
     }
 
     /// Whether the bot has found this banker to be none for it.
@@ -194,9 +206,9 @@ impl Memory {
 
 #[derive(Debug)]
 enum Stage {
-    Walking { walks: u8 },
+    Walking,
     Greet { closed_at: f64 },
-    Ask { since: f64, asked: bool },
+    Ask { since: f64, asked: bool, next_at: f64 },
     Deal,
     Leave { since: f64, said: bool },
 }
@@ -222,6 +234,7 @@ struct Visit {
     npc: String,
     /// The shop's place in the knowledge.
     shop: Position,
+    approach: Approach,
     stage: Stage,
     since: f64,
     next_at: f64,
@@ -361,15 +374,16 @@ impl Shopping {
                         // Where customers stand: an NPC behind a counter cannot
                         // be walked up to. One of the nearest few, not always the same.
                         let choice = ctx.rng.int(0, place.spots.len().clamp(1, 3) as i64 - 1) as usize;
-                        match place.spots.get(choice) {
-                            Some(spot) => ctx.mover.go(spot.pos, 1, now),
-                            None => ctx.mover.go(place.center, earshot, now),
-                        }
+                        let (stand, near) = match place.spots.get(choice) {
+                            Some(spot) => (spot.pos, 1),
+                            None => (place.center, earshot),
+                        };
                         self.visited.push(place.center);
                         self.visit = Some(Visit {
                             npc: place.name.clone(),
                             shop: place.center,
-                            stage: Stage::Walking { walks: 1 },
+                            approach: Approach::set_out(stand, near, ctx.mover, now),
+                            stage: Stage::Walking,
                             since: now,
                             next_at: now,
                             greetings: 0,
@@ -393,36 +407,24 @@ impl Shopping {
             return Status::Success;
         };
         ctx.activity = format!("{} > at the shop: {}", ctx.trail.join(" > "), visit.npc);
-        let npc_at = world
-            .visible_creatures()
-            .find(|c| c.kind == CreatureKind::Npc && c.name.eq_ignore_ascii_case(&visit.npc) && c.pos.z == here.z)
-            .map(|c| c.pos);
-        let walking = matches!(visit.stage, Stage::Walking { .. });
+        let npc_at = counter::npc_at(world, &visit.npc);
+        let walking = matches!(visit.stage, Stage::Walking);
         let mut over = now - visit.since > if walking { WALK_SECONDS } else { VISIT_SECONDS };
+        let mut why = if over { "it takes too long" } else { "" };
+        // The NPC has answered what was last said to it.
+        let answered = |since: f64| ctx.pack.shops.npc_spoke_at(&visit.npc) > since;
         match &mut visit.stage {
             _ if over => {}
-            Stage::Walking { walks } => match (ctx.mover.state(), npc_at) {
-                (MoveState::Moving, _) => {}
-                (MoveState::Arrived(_) | MoveState::Failed(_), Some(at)) if at.distance(here) <= earshot => {
+            Stage::Walking => match visit.approach.tick(npc_at, world, &ctx.pack.shops, ctx.mover, now) {
+                Coming::OnTheWay => {}
+                Coming::Near => {
                     if visit.greetings == 0 {
                         visit.since = now;
                     }
                     visit.stage = Stage::Greet { closed_at: f64::NEG_INFINITY };
                     visit.next_at = now + ctx.rng.range(0.6, 1.6);
                 }
-                // The NPC strolls about: right up to it.
-                (MoveState::Arrived(_), Some(at)) if *walks < 3 => {
-                    ctx.mover.go(at, 2, now);
-                    *walks += 1;
-                }
-                // Out of earshot behind its counter: it will stroll back.
-                (MoveState::Arrived(_) | MoveState::Failed(_), Some(_)) if *walks < 4 => {
-                    *walks = 4;
-                    visit.next_at = now + STROLL_SECONDS;
-                }
-                (MoveState::Arrived(_) | MoveState::Failed(_), Some(_)) if now < visit.next_at => {}
-                // Not at its post, or no way there.
-                _ => over = true,
+                Coming::Never(reason) => (over, why) = (true, reason),
             },
             Stage::Greet { closed_at } => {
                 if world.shop.is_some() {
@@ -431,34 +433,42 @@ impl Shopping {
                         ctx.out.push(Deed::ShopClose);
                         *closed_at = now;
                     }
+                } else if !counter::hears(world, npc_at) {
+                    // It has strolled off while the bot made up its mind to speak.
+                    visit.stage = Stage::Walking;
                 } else if now >= visit.next_at {
                     ctx.out.push(Deed::Say(words.greet()));
                     visit.greetings += 1;
-                    visit.stage = Stage::Ask { since: now, asked: false };
-                    visit.next_at = now + ctx.rng.range(1.3, 2.4);
+                    visit.stage = Stage::Ask { since: now, asked: false, next_at: now + ctx.rng.range(1.3, 2.4) };
                 }
             }
-            Stage::Ask { since, asked } => {
+            Stage::Ask { since, asked, next_at } => {
                 if *asked && world.shop.as_ref().is_some_and(|shop| shop.updates > 0) {
                     // A look down the list.
                     visit.stage = Stage::Deal;
                     visit.next_at = now + ctx.rng.range(1.0, 2.2);
-                } else if !*asked && now >= visit.next_at {
+                } else if !*asked && now >= *next_at && answered(*since) {
+                    // Not before its welcome: it hears nobody it has not greeted.
                     ctx.out.push(Deed::Say(words.to_npc(words.trade)));
-                    *asked = true;
+                    (*since, *asked) = (now, true);
                 } else if now - *since > ANSWER_SECONDS {
-                    // It did not hear, or walked off: once more from closer, then never mind.
-                    match npc_at {
-                        Some(at) if visit.greetings < 2 => {
-                            ctx.mover.go(at, 1, now);
-                            visit.stage = Stage::Walking { walks: 3 };
-                        }
-                        _ => over = true,
+                    // It did not hear, or walked off: once more, then never mind.
+                    if visit.greetings < counter::GREETINGS {
+                        visit.approach.again();
+                        visit.stage = Stage::Walking;
+                    } else {
+                        (over, why) = (true, if *asked { "it shows no wares" } else { "it does not greet back" });
                     }
                 }
             }
             Stage::Deal => match (&world.shop, visit.pending.take()) {
-                (None, _) => over = true,
+                // The window went away in the middle of it: a player asks again.
+                (None, _) if visit.greetings < counter::GREETINGS => {
+                    ctx.people.tell(format!("asks {} again: the window closed", visit.npc), now);
+                    visit.approach.again();
+                    visit.stage = Stage::Walking;
+                }
+                (None, _) => (over, why) = (true, "its window closed"),
 
                 // The server has not said yet what came of the last deal.
                 (Some(shop), Some(pending)) if shop.updates == pending.updates && now - pending.at <= DEAL_SECONDS => {
@@ -542,7 +552,7 @@ impl Shopping {
                 self.todo.retain(|errand| *errand == Errand::Sell || !wares.iter().any(|w| wishes.kind(*errand, w)));
             } else {
                 // Nobody there, or no answer: another shop may do, this one not for a while.
-                ctx.people.tell(format!("gets nowhere with {}", visit.npc), now);
+                ctx.people.tell(format!("gets nowhere with {}: {why}", visit.npc), now);
                 ctx.pack.shops.shunned.push((visit.shop, now + SHUN_SECONDS));
             }
             self.visit = None;
@@ -1009,6 +1019,7 @@ mod tests {
         Visit {
             npc: "Rashid".into(),
             shop: Position::new(103, 103, 7),
+            approach: Approach::default(),
             stage: Stage::Deal,
             since: 0.0,
             next_at: 0.0,

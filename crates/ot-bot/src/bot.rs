@@ -292,6 +292,7 @@ pub async fn run_session(
                     log::line(name, format!("says: {}", speech.text()));
                     status.borrow_mut().lines_said += 1;
                 }
+                Deed::ShopClose => log::line(name, "closes the shop's window"),
                 Deed::UseOnCreature { item_id, .. } => {
                     log::line(name, format!("uses: {}", setup.items.name(*item_id)));
                     status.borrow_mut().remedies += 1;

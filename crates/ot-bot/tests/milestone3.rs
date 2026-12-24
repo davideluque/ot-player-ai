@@ -340,3 +340,35 @@ async fn a_bot_goes_out_to_hunt_and_comes_home() {
     assert_eq!(asked, ot_sim::RATS.len() + 1, "{events:#?}");
     assert!(sim.online().is_empty(), "logged out: {:?}", sim.online());
 }
+
+/// A shop window that shuts in the middle of a visit: the bot asks again, like
+/// anybody would, and gets what it came for.
+#[tokio::test(flavor = "current_thread")]
+async fn a_bot_asks_again_when_the_shop_window_shuts_on_it() {
+    let config =
+        SimConfig { accounts: vec![account(1, 1013, 1006)], coins: 60, windows_that_shut: 1, ..quick_fights(0, 0) };
+    let sim = Sim::start(config).await;
+    let install = Install::new("m3-window", &sim, &[account(1, 1013, 1006)], "");
+    let to_the_shop = r#"steps = [{ shop = ["food"] }, { wait = [30, 30] }]"#;
+    install.use_behavior(
+        &HUNTER
+            .replace(
+                "score = [{ input = \"need.hunt\" }, { input = \"can_hunt\" }]",
+                "score = [{ input = \"always\" }]",
+            )
+            .replace(
+                &HUNTER[HUNTER.find("[plan.go_hunting]").unwrap()..HUNTER.find("[pack.loot]").unwrap()],
+                &format!("[plan.go_hunting]\n{to_the_shop}\n\n"),
+            ),
+    );
+    let bought = |e: &[SimEvent]| count(e, |e| matches!(e, SimEvent::Bought { item: ot_sim::CHEESE, .. }));
+    let closed = |e: &[SimEvent]| count(e, |e| matches!(e, SimEvent::ShopClosed(_)));
+    with_manager(&install, async {
+        sim.wait_for("cheese bought", Duration::from_secs(60), |e| bought(e) == 1).await;
+        sim.wait_for("the shop closed", Duration::from_secs(20), |e| closed(e) == 2).await;
+    })
+    .await
+    .unwrap();
+    let greetings = count(&sim.events(), |e| matches!(e, SimEvent::Said { text, .. } if text == "hi"));
+    assert_eq!(greetings, 2, "{:#?}", sim.events());
+}

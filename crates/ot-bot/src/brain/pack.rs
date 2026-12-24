@@ -205,6 +205,12 @@ impl Pack {
                         self.shops.learn_balance(balance, f64::NEG_INFINITY);
                     }
                 }
+                // Somebody greets an NPC, aloud as one does: it is theirs for a while.
+                Event::Heard { class: Voice::Say, text, speaker, .. }
+                    if text.trim().eq_ignore_ascii_case(rules.words.greeting) =>
+                {
+                    self.shops.somebody_greeted(speaker, now);
+                }
                 Event::Heard { class: Voice::FromNpc, text, speaker, .. } => {
                     self.shops.npc_spoke(speaker, now);
                     if let Some(balance) = super::banking::account(&rules.lines, text, self.shops.balance()) {

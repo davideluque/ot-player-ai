@@ -5,6 +5,7 @@
 //! do is described in data files (`data`), which only name those pieces.
 
 pub mod banking;
+pub mod counter;
 pub mod data;
 pub mod finds;
 pub mod goals;

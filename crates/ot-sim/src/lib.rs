@@ -314,6 +314,10 @@ pub struct SimConfig {
     pub tame: bool,
     /// What lies in the body of every monster that dies.
     pub loot: Vec<Item>,
+    /// The coins every player logs in with.
+    pub coins: u8,
+    /// So many of the first shop windows shut by themselves after a moment.
+    pub windows_that_shut: u32,
 }
 
 impl Default for SimConfig {
@@ -330,6 +334,8 @@ impl Default for SimConfig {
             wildlife: false,
             tame: false,
             loot: Vec::new(),
+            coins: 0,
+            windows_that_shut: 0,
         }
     }
 }
@@ -453,6 +459,8 @@ struct Player {
     /// The shopkeeper is listening to this player; with its window open.
     greeted: bool,
     shop_open: bool,
+    /// When the window shuts by itself.
+    shuts_at: Option<tokio::time::Instant>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -508,6 +516,8 @@ struct State {
     dice: u64,
     /// The mana and the potions a player logs in with.
     purse: (u32, u32),
+    coins: u8,
+    windows_that_shut: u32,
 }
 
 impl State {
@@ -669,12 +679,16 @@ impl State {
             next_spell: None,
             next_blow: None,
             next_move: None,
-            bag: Vec::new(),
+            bag: match self.coins {
+                0 => Vec::new(),
+                coins => vec![Item { id: COINS, subtype: Some(coins) }],
+            },
             open: Vec::new(),
             fed_until: None,
             next_regen: None,
             greeted: false,
             shop_open: false,
+            shuts_at: None,
         });
         let me = self.players.len() - 1;
         if self.players[me].tx.is_some() {
@@ -1122,6 +1136,10 @@ impl State {
                 };
                 let offers = vec![offer(CHEESE, "cheese", CHEESE_COSTS, 0), offer(PELT, "rat pelt", 0, PELT_PAYS)];
                 self.players[who].shop_open = true;
+                if self.windows_that_shut > 0 {
+                    self.windows_that_shut -= 1;
+                    self.players[who].shuts_at = Some(tokio::time::Instant::now() + Duration::from_millis(500));
+                }
                 self.send_msg(who, &ServerMsg::ShopOpen(offers));
                 self.shop_goods(who);
                 self.npc_says(who, "Here is what I offer!".into());
@@ -1208,8 +1226,15 @@ impl State {
         self.events.push(SimEvent::Ate(self.players[who].name.clone()));
     }
 
-    /// Food at work: a little health every second while it lasts.
+    /// What time does to a player: food at work, a little health every second
+    /// while it lasts, and a window that shuts by itself.
     fn digest(&mut self, who: usize, now: tokio::time::Instant) {
+        let player = &mut self.players[who];
+        if player.shuts_at.is_some_and(|at| at <= now) {
+            player.shuts_at = None;
+            let id = player.id;
+            self.shop_close(id);
+        }
         let player = &mut self.players[who];
         let fed = player.fed_until.is_some_and(|until| until > now);
         if !fed || player.health >= player.max_health || player.next_regen.is_some_and(|at| now < at) {
@@ -1370,6 +1395,8 @@ impl Sim {
         let state = Arc::new(Mutex::new(State {
             purse: (config.mana, config.potions),
             loot: config.loot.clone(),
+            coins: config.coins,
+            windows_that_shut: config.windows_that_shut,
             ..State::default()
         }));
         {
