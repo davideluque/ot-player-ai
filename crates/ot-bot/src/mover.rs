@@ -25,6 +25,11 @@ const MAX_VISITS: u8 = 4;
 const NO_PROGRESS_SECONDS: f64 = 25.0;
 const MAX_FAILED_STEPS: u32 = 6;
 const MAX_SEARCH_NODES: usize = 4000;
+/// How long a door is given to open before a hand is put on it again: a second
+/// push on a door that was only slow would close it.
+const DOOR_SECONDS: f64 = 3.0;
+/// How often a ladder is tried before it is taken for one that does not work.
+const LADDER_TRIES: u8 = 3;
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum MoveState {
@@ -74,6 +79,15 @@ pub struct Mover {
     stuck_since: Option<f64>,
     last_progress: f64,
     failed_steps: u32,
+    /// The passage to another floor the bot has made up its mind to take: choosing
+    /// anew at every step, it could dither between two that are about as good.
+    via: Option<Link>,
+    /// How often the ladder there was tried.
+    climbs: u8,
+    /// Passages that would not let the bot through on this walk.
+    shunned: Vec<Position>,
+    /// The door the bot last put a hand on, and when.
+    door_asked: Option<(Position, f64)>,
 }
 
 impl Default for Mover {
@@ -121,6 +135,10 @@ impl Mover {
             stuck_since: None,
             last_progress: 0.0,
             failed_steps: 0,
+            via: None,
+            climbs: 0,
+            shunned: Vec::new(),
+            door_asked: None,
         }
     }
 
@@ -141,6 +159,8 @@ impl Mover {
         self.failed_steps = 0;
         self.visits.clear();
         self.direct_failed = false;
+        (self.via, self.climbs) = (None, 0);
+        self.shunned.clear();
     }
 
     /// Stand still until `until`, then walk on as if nothing had happened.
@@ -169,6 +189,7 @@ impl Mover {
         self.goal = None;
         self.state = MoveState::Idle;
         self.stuck_since = None;
+        self.via = None;
     }
 
     /// Where to head for right now: the destination itself when it is on the screen,
@@ -212,6 +233,12 @@ impl Mover {
     /// Goes through the passage the bot stands next to: a step onto the stairs,
     /// which no walk takes by accident, or a hand on the ladder.
     fn take(&mut self, link: Link, pos: Position, world: &World, now: f64, rng: &mut Rng, out: &mut Vec<ClientMsg>) {
+        // It would not let the bot through a moment ago: another way, if there is one.
+        if self.blocked.contains_key(&link.at) || self.climbs >= LADDER_TRIES {
+            self.shunned.push(link.at);
+            (self.via, self.climbs) = (None, 0);
+            return;
+        }
         match link.how {
             Passage::Step => {
                 let Some(dir) = pos.direction_to(link.at) else { return };
@@ -228,6 +255,7 @@ impl Mover {
                 out.push(ClientMsg::UseItem { pos: link.at, item_id: item, stack_pos, index: 0 });
                 // Counted as a step that failed until the bot finds itself elsewhere.
                 self.failed_steps += 1;
+                self.climbs += 1;
                 self.next_step_at = now + rng.range(0.8, 1.4);
             }
         }
@@ -297,13 +325,21 @@ impl Mover {
         self.blocked.retain(|_, until| *until > now);
         // Another floor, or a part of this one that only stairs lead to: first to
         // the passage that leads there.
-        let via = match self.knowledge.way(pos, dest, near) {
-            Way::Here => None,
-            Way::Through(link) => Some(link),
-            // In plain sight the eyes may know better than the map.
-            Way::None if within(pos, dest, 7, 5) => None,
-            Way::None => return self.fail("no way there that the bot knows of"),
+        // One passage is chosen and kept to until the bot is through it.
+        let kept = self.via.filter(|link| link.at.z == pos.z && !self.shunned.contains(&link.at));
+        let via = match kept {
+            Some(link) => Some(link),
+            None => match self.knowledge.way(pos, dest, near, &self.shunned) {
+                Way::Here => None,
+                Way::Through(link) => Some(link),
+                // In plain sight the eyes may know better than the map.
+                Way::None if within(pos, dest, 7, 5) => None,
+                Way::None => return self.fail("no way there that the bot knows of"),
+            },
         };
+        if via != self.via {
+            (self.via, self.climbs) = (via, 0);
+        }
         if let Some(link) = via.filter(|link| pos.z == link.at.z && pos.distance(link.at) <= 1) {
             return self.take(link, pos, world, now, rng, out);
         }
@@ -333,7 +369,12 @@ impl Mover {
                 let Some(target) = pos.step(*first) else { return };
                 if let Some((stack_pos, item_id)) = shut_door(&self.knowledge, world, target) {
                     // A hand on the handle first; the step follows when it is open.
+                    // A door already asked takes its time: no second push.
+                    if self.door_asked.is_some_and(|(at, when)| at == target && now - when < DOOR_SECONDS) {
+                        return;
+                    }
                     out.push(ClientMsg::UseItem { pos: target, item_id, stack_pos, index: 0 });
+                    self.door_asked = Some((target, now));
                     self.failed_steps += 1;
                     self.next_step_at = now + rng.range(0.4, 0.9);
                     return;
@@ -388,7 +429,7 @@ mod tests {
                 match c {
                     '#' => things.push(item(1000)),
                     'H' => things.push(item(LADDER)),
-                    'D' if !opened.contains(&pos) => things.push(item(SHUT_DOOR)),
+                    'D' | 'o' if !opened.contains(&pos) => things.push(item(SHUT_DOOR)),
                     _ => {}
                 }
                 if pos == me {
@@ -427,7 +468,7 @@ mod tests {
                 match &msg {
                     ClientMsg::Walk(dir) => {
                         let target = me.step(*dir).expect("a step on the map");
-                        let shut = drawn(target) == Some('D') && !opened.contains(&target);
+                        let shut = matches!(drawn(target), Some('D' | 'o')) && !opened.contains(&target);
                         if drawn(target).is_none_or(|c| c == '#') || shut {
                             mover.on_event(&Event::WalkRefused, now, &mut rng);
                         } else {
@@ -492,6 +533,95 @@ mod tests {
         let opened: Vec<&ClientMsg> =
             asked.iter().filter(|m| matches!(m, ClientMsg::UseItem { item_id: SHUT_DOOR, .. })).collect();
         assert_eq!(opened.len(), 1, "the door is opened once, and not walked into: {asked:?}");
+    }
+
+    #[test]
+    fn a_door_that_stood_open_on_the_map_and_was_closed_since_is_opened_too() {
+        use crate::knowledge::tests::{on, SHUT_DOOR};
+        let rows: &[&str] = &["#########", "#...#...#", "#...o...#", "#...#...#", "#########"];
+        let (state, _, asked) = walk(&[(7, rows)], on(1, 1, 7), on(7, 3, 7));
+        assert_eq!(state, MoveState::Arrived(on(7, 3, 7)));
+        assert!(asked.iter().any(|m| matches!(m, ClientMsg::UseItem { item_id: SHUT_DOOR, .. })));
+    }
+
+    #[test]
+    fn a_door_that_is_slow_to_open_is_not_pushed_shut_again() {
+        use crate::knowledge::tests::{knowledge, on, SHUT_DOOR};
+        let rows: &[&str] = &["#####", "#.D.#", "#####"];
+        let mut mover = Mover::new(Rc::new(knowledge(rows)));
+        let (mut rng, mut now, mut hands) = (Rng::seeded(5), 0.0, 0);
+        // The server never answers: the door stays as it is.
+        let world = sight(&[(7, rows)], on(1, 1, 7), &[]);
+        mover.go(on(3, 1, 7), 0, now);
+        while now < DOOR_SECONDS - 0.2 {
+            let mut out = Vec::new();
+            mover.tick(&world, now, &mut rng, &mut out);
+            hands += out.iter().filter(|m| matches!(m, ClientMsg::UseItem { item_id: SHUT_DOOR, .. })).count();
+            now += 0.1;
+        }
+        assert_eq!(hands, 1);
+    }
+
+    #[test]
+    fn one_of_two_staircases_is_chosen_and_kept_to() {
+        use crate::knowledge::tests::on;
+        // Each staircase is reached by first walking away from it, towards the
+        // other: a bot that chose anew at every step would turn round for ever.
+        let ground: &[&str] = &[
+            "#############",
+            "#^.........##",
+            "##########.##",
+            "#...........#",
+            "#.###########",
+            "#..........^#",
+            "#############",
+        ];
+        let upstairs: &[&str] = &[
+            "#.###########",
+            "#...........#",
+            "#...........#",
+            "#.....v.....#",
+            "#...........#",
+            "#...........#",
+            "#############",
+        ];
+        let (state, trail, _) = walk(&[(7, ground), (6, upstairs)], on(6, 3, 7), on(6, 5, 6));
+        assert_eq!(state, MoveState::Arrived(on(6, 5, 6)), "{trail:?}");
+    }
+
+    #[test]
+    fn stairs_that_refuse_are_left_for_another_way() {
+        use crate::knowledge::tests::{on, storeys};
+        let ground: &[&str] = &["#######", "#^...^#", "#.....#", "#######"];
+        let upstairs: &[&str] = &["#.###.#", "#.....#", "#..v..#", "#######"];
+        let floors: &[(u8, &[&str])] = &[(7, ground), (6, upstairs)];
+        let mut mover = Mover::new(Rc::new(storeys(floors)));
+        let (mut rng, mut now, mut me) = (Rng::seeded(5), 0.0, on(2, 2, 7));
+        let mut stepped_on = Vec::new();
+        mover.go(on(3, 1, 6), 0, now);
+        while now < 60.0 && *mover.state() == MoveState::Moving && me.z == 7 {
+            let world = sight(floors, me, &[]);
+            let mut out = Vec::new();
+            mover.tick(&world, now, &mut rng, &mut out);
+            for msg in out {
+                let ClientMsg::Walk(dir) = msg else { continue };
+                let target = me.step(dir).expect("a step on the map");
+                if target == on(1, 1, 7) {
+                    // The nearer stairs do not work today.
+                    stepped_on.push(target);
+                    mover.on_event(&Event::WalkRefused, now, &mut rng);
+                } else if target == on(5, 1, 7) {
+                    stepped_on.push(target);
+                    mover.on_event(&Event::SelfMoved { from: me, to: on(5, 0, 6) }, now, &mut rng);
+                    me = on(5, 0, 6);
+                } else {
+                    mover.on_event(&Event::SelfMoved { from: me, to: target }, now, &mut rng);
+                    me = target;
+                }
+            }
+            now += 0.1;
+        }
+        assert_eq!(stepped_on, vec![on(1, 1, 7), on(5, 1, 7)], "{:?}", mover.state());
     }
 
     #[test]

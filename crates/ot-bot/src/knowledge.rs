@@ -50,6 +50,11 @@ mod bit {
     pub const WILD: u8 = 8;
     /// A door stands here that anyone can open, and that may be found closed.
     pub const DOOR: u8 = 16;
+    /// Where stairs or a ladder come out.
+    pub const TOP: u8 = 32;
+    /// What the server's scripts call walkable: ground, and nothing solid that
+    /// cannot be moved. Says where a ladder puts whoever climbs it.
+    pub const OPEN: u8 = 64;
 }
 
 struct Chunk {
@@ -314,33 +319,40 @@ impl Knowledge {
         let mut know = Knowledge { doors: passages.doors.iter().copied().collect(), ..Knowledge::default() };
         // Tiles that must stay clear around them: doors, stairs, holes, teleports.
         let mut keep_clear: Vec<Position> = Vec::new();
-        // Which way each tile with stairs takes whoever steps on it.
+        // Which way each tile with stairs takes whoever steps on it, and which of
+        // them one can step on at all.
         let mut stairs: HashMap<Position, u8> = HashMap::new();
+        let mut enterable: HashSet<Position> = HashSet::new();
         // Ladders and grates: where, which item, and whether it leads up.
         let mut climbs: Vec<(Position, u16, bool)> = Vec::new();
         for (xyz, tile) in &map.tiles {
             let pos = to_position(*xyz);
             // Nobody walks into a house without being asked in.
             let (mut ground, mut blocked, mut clear) = (false, tile.house_id != 0, false);
-            let mut door_here = false;
+            let (mut door_here, mut solid) = (false, false);
             for item in &tile.items {
                 let (up, down) = (passages.up.contains(&item.id), passages.down.contains(&item.id));
-                if up || down {
+                if (up || down) && tile.house_id == 0 {
                     climbs.push((pos, item.id, up));
                     clear = true;
                 }
-                // Closed on the map, but a hand opens it.
-                if know.doors.contains(&item.id) && item.house_door_id.is_none() {
+                // Closed on the map, but a hand opens it; or open, and a hand may
+                // have closed it by the time the bot comes by.
+                let shut = know.doors.contains(&item.id);
+                if (shut || passages.open_doors.contains(&item.id)) && item.house_door_id.is_none() {
                     ground |= items.get(item.id).is_some_and(|t| t.is_ground());
+                    solid |= shut;
                     door_here = true;
                     clear = true;
                     continue;
                 }
                 let Some(t) = items.get(item.id) else {
-                    blocked = true;
+                    (blocked, solid) = (true, true);
                     continue;
                 };
                 ground |= t.is_ground();
+                let field = t.kind == ItemKind::MagicField || t.group == ItemGroup::MagicField;
+                solid |= t.has(flag::BLOCK_SOLID) && !t.has(flag::MOVEABLE) && !field;
                 // As on the server, the first such thing on a tile decides.
                 if t.floor != 0 {
                     stairs.entry(pos).or_insert(t.floor);
@@ -374,13 +386,20 @@ impl Knowledge {
             if door_here && flags & bit::WALK != 0 {
                 flags |= bit::DOOR;
             }
+            if ground && !solid {
+                flags |= bit::OPEN;
+                // Stairs under a wall or in somebody's house are no way for a bot.
+                if tile.house_id == 0 && stairs.contains_key(&pos) {
+                    enterable.insert(pos);
+                }
+            }
             if flags != 0 {
                 know.set_flags(pos, flags);
             }
         }
         know.mark_bad_places_to_stand(&keep_clear);
         let patch_sizes = know.find_patches();
-        know.find_links(&stairs, climbs);
+        know.find_links(&stairs, &enterable, climbs);
         know.find_lands(&patch_sizes);
         know.find_places(map, spawns, npc_kind);
         know.find_grounds(spawns, monsters);
@@ -558,8 +577,8 @@ impl Knowledge {
                 continue;
             }
             // The numbers run out long after any real map does; what is left over
-            // then shares the last one and is simply "somewhere else".
-            let id = u16::try_from(sizes.len()).unwrap_or(u16::MAX);
+            // then is nowhere a bot goes.
+            let Ok(id) = u16::try_from(sizes.len()) else { break };
             let mut size = 0u32;
             let mut queue = VecDeque::from([start]);
             self.set_patch(start, id);
@@ -572,9 +591,7 @@ impl Knowledge {
                     }
                 }
             }
-            if usize::from(id) == sizes.len() {
-                sizes.push(size);
-            }
+            sizes.push(size);
         }
         sizes
     }
@@ -588,11 +605,17 @@ impl Knowledge {
 
     /// Works out where every staircase, ramp, hole and ladder of the map leads, by
     /// the server's own rules, and keeps those that come out where one can walk.
-    fn find_links(&mut self, stairs: &HashMap<Position, u8>, mut climbs: Vec<(Position, u16, bool)>) {
+    fn find_links(
+        &mut self,
+        stairs: &HashMap<Position, u8>,
+        enterable: &HashSet<Position>,
+        mut climbs: Vec<(Position, u16, bool)>,
+    ) {
         let way = |pos: Option<Position>| pos.and_then(|p| stairs.get(&p)).copied().unwrap_or(0);
         let level = |pos: Position, z: Option<u8>| z.filter(|z| *z <= 15).map(|z| Position::new(pos.x, pos.y, z));
         let mut links = Vec::new();
-        let mut steps: Vec<(Position, u8)> = stairs.iter().map(|(pos, bits)| (*pos, *bits)).collect();
+        let mut steps: Vec<(Position, u8)> =
+            stairs.iter().filter(|(pos, _)| enterable.contains(pos)).map(|(pos, bits)| (*pos, *bits)).collect();
         steps.sort();
         for (at, bits) in steps {
             let has = |bits: u8, bit: u8| bits & bit != 0;
@@ -629,10 +652,14 @@ impl Knowledge {
         for (at, item, up) in climbs {
             let to = if up {
                 let Some(above) = level(at, at.z.checked_sub(1)) else { continue };
-                // South of the ladder's top if one can stand there, else the first
-                // free tile around it, in the order the server tries them.
+                // South of the ladder's top if the server finds it free, else the
+                // first free tile around it in the order the server tries them,
+                // else south all the same. Whether a bot can stand there is another
+                // question.
                 let around = [(0, 1), (0, -1), (1, 0), (-1, 0), (-1, 1), (1, 1), (-1, -1), (1, -1)];
-                around.into_iter().filter_map(|(dx, dy)| above.offset(dx, dy)).find(|p| self.walkable(*p))
+                let free = |p: &Position| self.flags(*p) & bit::OPEN != 0;
+                let mut tiles = around.into_iter().filter_map(|(dx, dy)| above.offset(dx, dy));
+                tiles.find(free).or_else(|| above.offset(0, 1)).filter(|p| self.walkable(*p))
             } else {
                 level(at, at.z.checked_add(1)).filter(|p| self.walkable(*p))
             };
@@ -734,13 +761,14 @@ impl Knowledge {
         let tops: Vec<Position> =
             self.links.iter().zip(&kept).filter(|(_, kept)| **kept).map(|(link, _)| link.to).collect();
         for top in tops {
-            self.set_flags(top, bit::NO_STAND);
+            self.set_flags(top, bit::NO_STAND | bit::TOP);
         }
     }
 
     /// Whether getting from `from` to within `near` of `to` takes a change of floor,
-    /// and if so which passage to make for first.
-    pub fn way(&self, from: Position, to: Position, near: u32) -> Way {
+    /// and if so which passage to make for first. Passages at `avoid` are left out:
+    /// they would not let the walker through.
+    pub fn way(&self, from: Position, to: Position, near: u32, avoid: &[Position]) -> Way {
         if self.links_from.is_empty() {
             return Way::Here;
         }
@@ -772,7 +800,7 @@ impl Knowledge {
             for index in self.links_from.get(&patch).into_iter().flatten() {
                 let link = self.links[*index as usize];
                 let next = self.patch(link.to);
-                if done.contains(&next) {
+                if done.contains(&next) || avoid.contains(&link.at) {
                     continue;
                 }
                 let last = if goals.contains(&next) { link.to.distance(to) } else { 0 };
@@ -828,7 +856,8 @@ impl Knowledge {
         for (locker, depot_id) in lockers {
             for dir in Direction::CARDINAL {
                 let Some(pos) = locker.step(dir) else { continue };
-                if self.walkable(pos) {
+                // Not in a doorway, nor where others come up the stairs.
+                if self.walkable(pos) && self.flags(pos) & (bit::DOOR | bit::TOP) == 0 {
                     let spot = Spot { pos, face: Some(dir.opposite()) };
                     depots.entry((depot_id, pos.z, self.region(pos))).or_default().push(spot);
                 }
@@ -1015,7 +1044,7 @@ impl Knowledge {
         let mut points = Vec::new();
         let mut at = from;
         for _ in 0..MAX_FLOORS_ON_A_ROUTE {
-            match self.way(at, to, near) {
+            match self.way(at, to, near, &[]) {
                 Way::Here => {
                     points.extend(self.stretch(at, to, near, whim, fears)?);
                     return Some(points);
@@ -1255,9 +1284,10 @@ pub(crate) mod tests {
 
     pub(crate) const SHUT_DOOR: u16 = 505;
     const LOCKED_DOOR: u16 = 506;
+    const OPEN_DOOR: u16 = 507;
 
     pub(crate) fn passages() -> Passages {
-        Passages { up: vec![LADDER], down: vec![GRATE], doors: vec![SHUT_DOOR] }
+        Passages { up: vec![LADDER], down: vec![GRATE], doors: vec![SHUT_DOOR], open_doors: vec![OPEN_DOOR] }
     }
 
     pub(crate) fn item_types() -> ItemTypes {
@@ -1286,6 +1316,7 @@ pub(crate) mod tests {
             ItemType { id: GRATE, ..ItemType::default() },
             ItemType { id: SHUT_DOOR, flags: solid, kind: ItemKind::Door, ..ItemType::default() },
             ItemType { id: LOCKED_DOOR, flags: solid, kind: ItemKind::Door, ..ItemType::default() },
+            ItemType { id: OPEN_DOOR, kind: ItemKind::Door, ..ItemType::default() },
         ])
     }
 
@@ -1293,7 +1324,8 @@ pub(crate) mod tests {
     /// locker, `d` open door, `>` stairs that lead nowhere, `N` an NPC standing on its
     /// own tile, `^` stairs up to the north, `v` a hole or the top of stairs, `H` a
     /// ladder, `G` a grate, `D` a closed door that anyone can open, `K` a locked one,
-    /// `h` the floor of somebody's house. The top left corner is 100,100 on floor 7.
+    /// `o` such a door standing open, `h` the floor of somebody's house, `W` stairs up
+    /// with a wall built over them. The top left corner is 100,100 on floor 7.
     pub(crate) fn town(rows: &[&str]) -> (Map, Vec<Spawn>) {
         let mut map = Map::default();
         let mut spawns = Vec::new();
@@ -1327,6 +1359,8 @@ pub(crate) mod tests {
                     'G' => tile.items.push(MapItem::new(GRATE)),
                     'D' => tile.items.push(MapItem::new(SHUT_DOOR)),
                     'K' => tile.items.push(MapItem::new(LOCKED_DOOR)),
+                    'o' => tile.items.push(MapItem::new(OPEN_DOOR)),
+                    'W' => tile.items = vec![MapItem::new(STAIRS_UP), MapItem::new(WALL)],
                     'h' => tile.house_id = 5,
                     ':' => tile.flags = tile_flag::PROTECTION_ZONE,
                     'T' => {
@@ -1405,15 +1439,16 @@ pub(crate) mod tests {
     #[test]
     fn the_way_to_another_floor_starts_with_the_right_passage() {
         let k = storeys(&HOUSE);
-        let passage = |from, to| match k.way(from, to, 0) {
+        let passage = |from, to| match k.way(from, to, 0, &[]) {
             Way::Through(link) => Some(link.at),
             _ => None,
         };
-        assert_eq!(k.way(on(1, 1, 7), on(7, 5, 7), 0), Way::Here);
+        assert_eq!(k.way(on(1, 1, 7), on(7, 5, 7), 0, &[]), Way::Here);
+        assert_eq!(k.way(on(1, 1, 7), on(6, 1, 6), 0, &[on(4, 2, 7)]), Way::None, "the only stairs are closed");
         assert_eq!(passage(on(1, 1, 7), on(6, 1, 6)), Some(on(4, 2, 7)), "the stairs to the north room");
         assert_eq!(passage(on(1, 1, 7), on(6, 5, 6)), Some(on(2, 4, 7)), "the ladder to the south room");
         assert_eq!(passage(on(1, 1, 6), on(6, 5, 6)), Some(on(4, 2, 6)), "down first to get next door");
-        assert_eq!(k.way(on(1, 1, 7), on(6, 4, 8), 0), Way::None);
+        assert_eq!(k.way(on(1, 1, 7), on(6, 4, 8), 0, &[]), Way::None);
         assert_eq!(k.route(on(1, 1, 7), on(6, 4, 8), 0, 1), None);
 
         let route = k.route(on(1, 1, 6), on(6, 5, 6), 0, 1).expect("a way down, across and up again");
@@ -1434,9 +1469,21 @@ pub(crate) mod tests {
         assert_eq!(k.region(at(1, 1)), k.region(at(6, 1)), "through the door");
         assert!(!k.walkable(at(2, 4)) && k.region(at(1, 5)) != k.region(at(1, 1)), "a locked door stays a wall");
         assert!(k.is_door(at(6, 4)) && !k.walkable(at(6, 5)), "the door opens, but the house behind is not ours");
-        assert!(k.opens(SHUT_DOOR) && !k.opens(LOCKED_DOOR));
+        assert!(k.opens(SHUT_DOOR) && !k.opens(LOCKED_DOOR) && !k.opens(OPEN_DOOR));
+        let open = knowledge(&["#####", "#.o.#", "#####"]);
+        assert!(open.is_door(at(2, 1)), "an open door may be found closed: it is still a door");
         let route = k.route(at(1, 1), at(7, 3), 0, 1).expect("a way through the door");
         assert!(route.contains(&at(4, 2)));
+    }
+
+    #[test]
+    fn a_way_down_counts_only_if_the_way_back_can_be_entered() {
+        // The stairs back up from the cellar have a wall built over them.
+        let ground: &[&str] = &["#####", "#...#", "#.v.#", "#...#", "#####"];
+        let cellar: &[&str] = &["#####", "#...#", "#...#", "#.W.#", "#####"];
+        let k = storeys(&[(7, ground), (8, cellar)]);
+        assert!(k.region(on(1, 1, 8)) != 0 && k.region(on(1, 1, 8)) != k.region(on(1, 1, 7)));
+        assert_eq!(k.links().count(), 0);
     }
 
     const TOWN: [&str; 9] = [

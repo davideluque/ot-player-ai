@@ -39,6 +39,8 @@ pub struct Passages {
     pub down: Vec<u16>,
     /// Closed doors that anyone can open.
     pub doors: Vec<u16>,
+    /// The same doors standing open: anyone may close them again.
+    pub open_doors: Vec<u16>,
 }
 
 /// The numbers between the first `open` after `marker` and the next `close`.
@@ -62,10 +64,16 @@ pub fn parse_ladders(source: &str) -> (Vec<u16>, Vec<u16>) {
     (up.into_iter().filter(|id| all.contains(id)).collect(), down)
 }
 
-/// Reads the door tables: the closed doors that open for anyone.
-pub fn parse_doors(source: &str) -> Vec<u16> {
+/// Reads the door tables: the closed doors that open for anyone, and what they
+/// look like open.
+pub fn parse_doors(source: &str) -> (Vec<u16>, Vec<u16>) {
     let code = without_comments(source);
-    let (mut doors, mut table) = (Vec::new(), "");
+    let (mut doors, mut open, mut table) = (Vec::new(), Vec::new(), "");
+    let number_after = |line: &str, key: &str| {
+        let (_, rest) = line.split_once(key)?;
+        let number = rest.trim_start().strip_prefix('=')?.trim_start();
+        number.chars().take_while(char::is_ascii_digit).collect::<String>().parse::<u16>().ok()
+    };
     for line in code.lines() {
         let line = line.trim();
         // `Name = {` begins a table; a row begins with a brace.
@@ -77,16 +85,13 @@ pub fn parse_doors(source: &str) -> Vec<u16> {
         if table != "KeyDoorTable" && table != "CustomDoorTable" {
             continue;
         }
-        let Some((_, rest)) = line.split_once("closedDoor") else { continue };
-        let number = rest.trim_start().strip_prefix('=').unwrap_or("").trim_start();
-        let digits: String = number.chars().take_while(char::is_ascii_digit).collect();
-        if let Ok(id) = digits.parse::<u16>() {
-            if !doors.contains(&id) {
-                doors.push(id);
+        for (key, list) in [("closedDoor", &mut doors), ("openDoor", &mut open)] {
+            if let Some(id) = number_after(line, key).filter(|id| !list.contains(id)) {
+                list.push(id);
             }
         }
     }
-    doors
+    (doors, open)
 }
 
 /// The ladders, grates and doors of this server; none where it has no such script.
@@ -99,8 +104,8 @@ pub fn load(data_dir: &Path) -> Result<Passages, DataError> {
         crate::read_file(&path).map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
     };
     let (up, down) = parse_ladders(&read("scripts/actions/others/teleport.lua")?);
-    let doors = parse_doors(&read("lib/core/doors.lua")?);
-    Ok(Passages { up, down, doors })
+    let (doors, open_doors) = parse_doors(&read("lib/core/doors.lua")?);
+    Ok(Passages { up, down, doors, open_doors })
 }
 
 #[cfg(test)]
@@ -124,7 +129,7 @@ mod tests {
                       CustomDoorTable = {\n\t{ closedDoor = 6894, openDoor = 6895 },\n}\n\n\
                       QuestDoorTable = {\n\t{ closedDoor = 1642, openDoor = 1643 },\n}\n\
                       LevelDoorTable = {\n\t{ closedDoor = 1646, openDoor = 1647 },\n}\n";
-        assert_eq!(parse_doors(source), vec![1629, 1632, 6894]);
-        assert_eq!(parse_doors(""), Vec::<u16>::new());
+        assert_eq!(parse_doors(source), (vec![1629, 1632, 6894], vec![1630, 1633, 6895]));
+        assert_eq!(parse_doors(""), (vec![], vec![]));
     }
 }
