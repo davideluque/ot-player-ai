@@ -58,6 +58,8 @@ Milestones 5 to 8, their limits and the plan for the bots' long-term memory are 
 
 Each system grows only as far as the current milestone needs. Progress is tracked in [docs/STATUS.md](docs/STATUS.md).
 
+The libraries used, and what follows the game client and server closely, are listed with their licenses in [docs/THIRD_PARTY.md](docs/THIRD_PARTY.md).
+
 ## Running
 
 Requirements: Rust (via [rustup](https://rustup.rs)).
