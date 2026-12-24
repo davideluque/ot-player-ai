@@ -533,7 +533,7 @@ impl Node {
                 ctx.fights = true;
                 ctx.pack.watch(ctx.world, ctx.knowledge, ctx.reflexes.target(), ctx.now);
                 if ctx.temper.steals && ctx.pack.spy(ctx.world, ctx.knowledge, ctx.reflexes.target(), ctx.now) > 0 {
-                    ctx.people.tell("has its eye on a body that is not its own".into(), ctx.now);
+                    ctx.people.tell("has an eye on a body that is not their own".into(), ctx.now);
                 }
                 let end = *until.get_or_insert_with(|| ctx.now + ctx.rng.range(*min, *max) * 60.0 * ctx.stretch);
                 let around =

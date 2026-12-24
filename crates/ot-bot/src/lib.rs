@@ -1,5 +1,6 @@
 //! Simulated players for Open Tibia servers. See the README for the design.
 
+pub mod api;
 pub mod bot;
 pub mod brain;
 pub mod config;

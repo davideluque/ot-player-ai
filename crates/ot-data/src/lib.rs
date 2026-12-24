@@ -26,7 +26,15 @@ pub use passages::Passages;
 pub use spawns::Spawn;
 pub use spells::{Spell, Spells};
 
+use std::collections::HashMap;
 use std::path::Path;
+
+/// What a character is; it decides which looks they can wear.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Sex {
+    Female,
+    Male,
+}
 
 /// Everything a bot learns from a server's own files before it logs in.
 #[derive(Clone, Debug, Default)]
@@ -42,6 +50,8 @@ pub struct GameData {
     pub passages: Passages,
     pub spells: Spells,
     pub foods: Vec<Food>,
+    /// The looks a character can wear, and whether they are a woman's or a man's.
+    pub looks: HashMap<u16, Sex>,
     /// Fragments the server's chat filter rejects, in lower case.
     pub blocked_words: Vec<String>,
 }

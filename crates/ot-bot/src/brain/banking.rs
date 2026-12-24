@@ -172,7 +172,7 @@ impl Banking {
                     // banker, say). Nothing is handed to it, and it is not asked again.
                     _ if !told => {
                         ctx.pack.shops.learn_it_is_no_bank(self.at.unwrap_or(here));
-                        ctx.people.tell(format!("learns that {} keeps no account for it", self.npc), now);
+                        ctx.people.tell(format!("learns that {} keeps no account for them", self.npc), now);
                         self.stage = Stage::Leave;
                     }
                     0 => self.stage = Stage::Leave,

@@ -107,6 +107,8 @@ const PICKED_ON_SECONDS: f64 = 3600.0;
 #[derive(Clone, Debug, Default)]
 pub struct People {
     known: HashMap<String, Standing>,
+    /// The same names as they are written.
+    names: HashMap<String, String>,
     choices: HashMap<(String, &'static str), (bool, f64)>,
     /// When the bot last went for somebody of its own accord, and for whom.
     picked_at: Option<f64>,
@@ -130,7 +132,7 @@ impl People {
     /// Somebody came to the bot's help.
     pub fn helped(&mut self, name: &str, now: f64) {
         if self.note(name, 1.0, now) {
-            self.tell(format!("{name} came to its help"), now);
+            self.tell(format!("{name} came to their help"), now);
         }
     }
 
@@ -154,7 +156,7 @@ impl People {
             return;
         }
         if self.note(name, -3.0, now) {
-            self.tell(format!("{name} attacked it"), now);
+            self.tell(format!("{name} attacked them"), now);
         }
     }
 
@@ -176,6 +178,7 @@ impl People {
     /// Whether this was new, and counted.
     fn note(&mut self, name: &str, weight: f64, now: f64) -> bool {
         let at = now + self.session_began;
+        self.names.insert(name.to_lowercase(), name.to_string());
         let standing = self.known.entry(name.to_lowercase()).or_default();
         let counted = if weight > 0.0 { standing.helped } else { standing.hurt };
         if counted > 0 && (at - standing.last_noted).abs() < NOTE_AGAIN_SECONDS {
@@ -216,13 +219,20 @@ impl People {
         self.choices.clear();
     }
 
-    /// For the debug view: "ana +2 (helped it 2, hurt it 0)", friends first.
+    /// Everybody the bot remembers, friends first, by the name as it is written.
+    pub fn known(&self) -> Vec<(&str, Standing)> {
+        let mut all: Vec<(&str, Standing)> =
+            self.known.iter().map(|(key, s)| (self.names.get(key).unwrap_or(key).as_str(), *s)).collect();
+        all.sort_by(|a, b| b.1.score.total_cmp(&a.1.score).then(a.0.cmp(b.0)));
+        all
+    }
+
+    /// For the debug view: "ana +2 (helped 2, hurt 0)", friends first.
     pub fn summary(&self) -> Vec<String> {
         let mut all: Vec<(&String, &Standing)> = self.known.iter().collect();
         all.sort_by(|a, b| b.1.score.total_cmp(&a.1.score).then(a.0.cmp(b.0)));
-        let line = |(name, s): (&String, &Standing)| {
-            format!("{name} {:+.0} (helped it {}, hurt it {})", s.score, s.helped, s.hurt)
-        };
+        let line =
+            |(name, s): (&String, &Standing)| format!("{name} {:+.0} (helped {}, hurt {})", s.score, s.helped, s.hurt);
         all.into_iter().map(line).collect()
     }
 }
@@ -278,10 +288,10 @@ mod tests {
         people.session_began = 10_000.0;
         assert_eq!(people.seconds_since_pick(5.0), Some(10_000.0 + 5.0 - 40.0));
         assert_eq!(people.standing("Ana").helped, 2);
-        assert_eq!(people.summary()[0], "ana +2 (helped it 2, hurt it 0)");
+        assert_eq!(people.summary()[0], "ana +2 (helped 2, hurt 0)");
         assert_eq!(
             people.news(),
-            ["Ana came to its help", "Ana came to its help", "Bruno attacked it", "Carla attacked it"]
+            ["Ana came to their help", "Ana came to their help", "Bruno attacked them", "Carla attacked them"]
         );
         assert!(people.news().is_empty(), "told once");
         let mut rng = Rng::seeded(3);

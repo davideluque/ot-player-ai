@@ -180,7 +180,7 @@ impl Dresser {
                 self.done = true;
                 if !same(&wears, &look.outfit) {
                     out.push(Deed::SetOutfit(look.outfit));
-                    return Some("puts its own outfit on again".into());
+                    return Some("puts on their own outfit again".into());
                 }
             }
             _ => {

@@ -1,6 +1,7 @@
 //! Runs all the bots: brings them online slowly, one at a time, keeps them online,
 //! answers the control socket, and logs everyone out when asked to stop.
 
+use crate::api::watch::Watches;
 use crate::bot::{self, SessionEnd, Setup};
 use crate::brain::data::Behavior;
 use crate::config::{BotEntry, Config};
@@ -56,7 +57,7 @@ fn load_setup(config: &Config) -> Result<Setup> {
     let knowledge = Knowledge::from_data(&data, profile.rules());
     // The map is big, and all the bots need of it is in what they now know: only
     // the items and the chat filter are kept.
-    let GameData { items, blocked_words, .. } = data;
+    let GameData { items, blocked_words, looks, .. } = data;
     Ok(Setup {
         address: config.game_address(),
         profile,
@@ -69,6 +70,8 @@ fn load_setup(config: &Config) -> Result<Setup> {
         online: Rc::default(),
         wardrobe: Rc::new(RefCell::new(Wardrobe::load(&config.paths.runtime.join("wardrobe.txt")))),
         roster: Rc::new(Roster::new(roster::remembered(&config.paths.runtime, config.bots.max_online))),
+        looks,
+        watches: Watches::default(),
     })
 }
 
@@ -200,6 +203,7 @@ async fn supervise(
         let logins = status.borrow().logins;
         let outcome = bot::run_session(&setup, &entry, &mut behavior, &status, (&people, &savings), &mut stop).await;
         let was_online = status.borrow().logins > logins;
+        setup.watches.of(&name, |watch| watch.away(&status.borrow(), &entry.vocation));
         if began.elapsed() > Duration::from_secs(300) {
             failures = 0;
         }
@@ -313,11 +317,19 @@ async fn supervise(
 /// Runs until `shutdown` completes or a `stop` command arrives, then logs every bot
 /// out. Must be called inside a `tokio::task::LocalSet`.
 pub async fn run(config: Config, shutdown: impl Future<Output = ()>) -> Result<()> {
-    let setup = Rc::new(load_setup(&config)?);
+    let mut setup = load_setup(&config)?;
     let rules = setup.profile.rules();
     let behavior = Rc::new(Behavior::load(&config.paths.behavior, &setup.blocked_words, rules)?);
     let entries = load_entries(&config)?;
     let mut control = control::Server::bind(&config.paths.runtime).await?;
+    let mut opened = None;
+    if config.api.enabled {
+        let (feed, address) = crate::api::open(config.api.port, Some(config.paths.runtime.join("events.jsonl")))?;
+        setup.watches = Watches::new(feed);
+        setup.watches.world(&setup.knowledge);
+        opened = Some(address);
+    }
+    let setup = Rc::new(setup);
     let roster = Rc::clone(&setup.roster);
     log::line(
         "otbot",
@@ -329,6 +341,10 @@ pub async fn run(config: Config, shutdown: impl Future<Output = ()>) -> Result<(
             config.bots.login_interval_seconds
         ),
     );
+
+    if let Some(address) = opened {
+        log::line("otbot", format!("the API answers on http://{address}/v1, to this machine only"));
+    }
 
     let (stop_tx, stop_rx) = watch::channel(false);
     let (behavior_tx, behavior_rx) = watch::channel(behavior);
@@ -345,6 +361,7 @@ pub async fn run(config: Config, shutdown: impl Future<Output = ()>) -> Result<(
         let name = entry.name.clone();
         let status =
             Rc::new(RefCell::new(BotStatus { name: name.clone(), state: "waiting".into(), ..Default::default() }));
+        setup.watches.of(&name, |watch| watch.away(&status.borrow(), &entry.vocation));
         let task = supervise(
             Rc::clone(&setup),
             entry,
@@ -407,6 +424,7 @@ pub async fn run(config: Config, shutdown: impl Future<Output = ()>) -> Result<(
                     let mut status = status.borrow_mut();
                     if !matches!(status.state.as_str(), "online" | "leaving") {
                         status.day.add("offline", OUT_OF_THE_GAME_TICK.as_secs_f64());
+                        setup.watches.of(&status.name, |watch| watch.away(&status, ""));
                     }
                 }
             }
