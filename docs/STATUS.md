@@ -57,7 +57,9 @@ Only in the tests, still not seen live:
   it proves nothing;
 - a bot that leaves alone what lies near a standing real player (the unit test
   covers it; the live scene had the player log out);
-- the break offline when the server refuses the logout.
+- a bot getting tired and logging off for its break, and coming back (see the
+  long run: it was too short), and the same when the server refuses the
+  logout.
 
 Staging the two scenes: wait for `doing: hunt > go_hunting > hunt` in `otbot
 status`, walk the test player there, and for the helper let a monster bring
@@ -66,7 +68,66 @@ thief, kill something within five tiles of the thief and leave the body.
 
 ### The long run
 
-RESULTS_HERE
+The proof the owner asked for after "less running around": how each bot's
+time was divided, and how often it changed its mind. Five bots on the private
+copy, with the shipped behavior files and everything that is on `main` except
+`otbot online`. **The run was shorter than planned: 66 minutes instead of a few
+hours**, stopped on the owner's word when the session had to end. An hour shows
+the long hunts and the long stands; it does not show a whole day. A longer run
+is still owed, and belongs to milestone 5 anyway.
+
+| Bot | Hunting | Idle | Shops and bank | Walking | Offline | Plans carried through | Ended by running away | Dropped for something else |
+|---|---|---|---|---|---|---|---|---|
+| knight, level 60 to 64 | 65% | 30% | 0% | 4% | 0% | 3 | 0 | 0 |
+| druid, level 41 to 43 | 56% | 27% | 1% | 16% | 0% | 2 | 0 | 0 |
+| paladin, level 44 to 45, penniless | 33% | 58% | 0% | 8% | 1% | 6 | 2 | 4 (3.6 an hour) |
+| sorcerer, level 40 to 42 | 44% | 49% | 0% | 6% | 1% | 2 | 0 | 2 (1.8 an hour) |
+| knight, level 55 to 57 | 71% | 26% | 0% | 2% | 1% | 1 | 0 | 0 |
+
+("Shops and bank" is under one percent everywhere because a visit takes half a
+minute. The offline share here is only the seconds before each bot's first
+login.)
+
+What it showed:
+
+- **Long, focused activities.** Three hunts ended inside the hour, after 35, 46
+  and 42 minutes ("this ground is empty and there is no time for another",
+  twice "time to go"); two more were under way at the end. Hunters moved on to
+  another ground seven times instead of going home. The bots that began in
+  town stood in one place for 17 to 22 minutes before going out. Three of the
+  five never dropped a plan.
+- **A reason for every walk.** After its hunt each bot went to the loot buyer
+  only with something to sell, then to the banker with its gold, then to a
+  place to stand. Nobody went to a shop for nothing.
+- **Spread out.** At any moment two or three were out on different grounds and
+  the others stood at different places in town.
+- **Nobody died**, and nobody got stuck.
+- **Money and items**, all five together: 1291 gold and 79 other things taken
+  from bodies; 7 pieces sold for 215 gold; 138 gold spent (23 arrows, 9 hams,
+  one potion); 2079 gold put in the bank. No shop was emptied and nothing was
+  left on the street. An hour of five bots brings about 1500 gold into the
+  world.
+- **No break offline was seen.** A bot tires over two or three hours; after an
+  hour the wish to log off stood at a fifth of what it takes. It is built and
+  tested in pieces, and has not been seen live in any run so far.
+
+What still looked fake in it:
+
+- The penniless paladin made every change of mind in the table but two. He
+  boxed the tamest monsters for eight minutes, bought 13 arrows with the 26
+  gold that brought, shot them all in 47 seconds, ran from the monsters with
+  an empty bow, and did the same again half an hour later with 10 arrows. The
+  fix for spears (never buy fewer than three, they last) has no counterpart
+  for arrows: a poor archer should keep to its fists or a spear until it can
+  pay for a quiver worth a hunt.
+- Two bots reached the banker within ten seconds of each other; the first got
+  no answer to its "deposit 255", said "gets nowhere", and started over at
+  once with "hi", which worked. To a watcher: one bot greeting the banker
+  twice in ten seconds.
+- One knight, after the bank, found no place to stand ("gives up on hang_out
+  (at: find a place to stand)") and stood where it was. Seen once.
+- After a restart of the program every bot asks the guilds' banker first again,
+  once, because what it learned is forgotten (milestone 5's memory).
 
 ### Next steps, in order
 
@@ -78,10 +139,12 @@ RESULTS_HERE
    [ROADMAP.md](ROADMAP.md). To be proven with a run of several hours.
 4. Milestones 6, 7 and 8 (issues #17, #18, #19).
 
-Along the way, when there is a quiet moment: the two live scenes above; "gets
-nowhere with (a shopkeeper)" right after the shopkeeper's "Here is what I
-offer!" (five times in a day, not looked into); a mage without mana that keeps
-its distance though its wand does nothing.
+Along the way, when there is a quiet moment: the poor archer and its handful
+of arrows (see the long run); a run of several hours that shows the breaks
+offline; the two live scenes above; "gets nowhere with" an NPC that did not
+answer (six times in a day: a shopkeeper right after its "Here is what I
+offer!", the banker after "deposit"; not looked into); a mage without mana
+that keeps its distance though its wand does nothing.
 
 The owner's standing wishes: quality before speed, no milestone started while
 the last one feels fake; at most 10 bots on the shared server; the switch
@@ -237,7 +300,7 @@ From the owner, after meeting the bots in the game. In this order:
    it only rarely. The bots that exist choose once, the next time they are in
    town after the program is updated.
 2. **Less running around.** Done; the run that shows it is in the handover
-   above. A bot that hopped between places near the depot looked like a robot.
+   above (an hour, not the few hours asked for). A bot that hopped between places near the depot looked like a robot.
    Now:
    - A bot does one thing for a long time. A hunt lasts 25 to 60 minutes
      (longer for the patient): when a ground is empty the hunter moves on to
@@ -261,7 +324,8 @@ From the owner, after meeting the bots in the game. In this order:
      idling, shops and bank, walking and offline, how many plans it carried
      through, and how often it dropped one for something else. The log says
      why a bot turned to something ("turns to: hunt (...)"), why a hunt ended,
-     and what NPCs answer.
+     and what NPCs answer. To make such a table again: run the bots for a
+     while and read the `time:` lines of `otbot status`.
 
    What the first short runs showed and what was done: hunts ended after four
    minutes because the ground was empty (now the hunter moves on); a fight on
