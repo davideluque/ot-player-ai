@@ -181,6 +181,7 @@ mod tests {
             &crate::knowledge::tests::item_types(),
             &[],
             &ot_data::Monsters::default(),
+            &crate::knowledge::tests::passages(),
             |_| None,
         );
         let world = world();

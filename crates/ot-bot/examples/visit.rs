@@ -4,7 +4,7 @@
 //!
 //!     cargo run --example visit -- config.toml "Character Name" goto:1000,996 wait:20 say:"hi all" wait:10
 //!
-//! Actions: `goto:X,Y[,NEAR]` (same floor), `say:TEXT`, `wait:SECONDS`, `who` (players in view),
+//! Actions: `goto:X,Y[,NEAR]` (same floor), `to:X,Y,Z[,NEAR]` (any floor), `say:TEXT`, `wait:SECONDS`, `who` (players in view),
 //! `approach:NAME` (walk straight at a player in view), `attack:NAME` (the nearest
 //! creature of that name), `log:on` / `log:off` (print what the server sends, map aside).
 
@@ -166,6 +166,19 @@ async fn main() -> Result<()> {
                 player.mover.go(Position::new(x.parse()?, y.parse()?, z), near, now);
                 player.live(Duration::from_secs(120), true).await?;
                 println!("{:7.1}  walk: {:?}", player.now(), player.mover.state());
+            }
+            // to:X,Y,Z walks to a place on any floor: stairs, ladders and doors on the way.
+            "to" => {
+                let parts: Vec<&str> = rest.split(',').collect();
+                let &[x, y, z, ref near @ ..] = parts.as_slice() else {
+                    return Err(anyhow!("to:X,Y,Z[,NEAR]"));
+                };
+                let near = near.first().map_or(Ok(0), |n| n.parse())?;
+                let now = player.now();
+                player.mover.go(Position::new(x.parse()?, y.parse()?, z.parse()?), near, now);
+                player.live(Duration::from_secs(180), true).await?;
+                let at = player.world.pos.map(|p| (p.x, p.y, p.z));
+                println!("{:7.1}  walk: {:?}, now at {at:?}", player.now(), player.mover.state());
             }
             "say" => {
                 player.conn.send(&ClientMsg::Say(Speech::Say(rest.to_string()))).await?;

@@ -89,8 +89,10 @@ fn candidates<'a>(knowledge: &'a Knowledge, from: Position, hunter: &'a Hunter) 
     let bad_memory = move |g: &Ground| {
         hunter.died_at.is_some_and(|at| at.z == g.center.z && at.distance(g.center) <= g.radius + BAD_MEMORY_TILES)
     };
-    // Not further than a bot finds its way home from.
-    let near = move |g: &Ground| g.center.z == from.z && g.center.distance(from) <= MAX_TRIP_TILES;
+    // Not further than a bot finds its way home from, and on the floor of its
+    // town, wherever in a house it stands right now: the caves are another matter.
+    let floor = knowledge.home(from).map_or(from.z, |home| home.z);
+    let near = move |g: &Ground| g.center.z == floor && g.center.distance(from) <= MAX_TRIP_TILES;
     knowledge.grounds_from(from).into_iter().filter(move |g| near(g) && suits(g, hunter) && !bad_memory(g))
 }
 
