@@ -4,7 +4,7 @@
 //! one that pays best for the walk. As it grows, stronger grounds come within its
 //! means and the weak ones stop being worth the trip.
 
-use crate::knowledge::{Claims, Ground, Knowledge, WILD_MARGIN};
+use crate::knowledge::{Claims, Ground, Knowledge, PlaceKind, WILD_MARGIN};
 use crate::rng::Rng;
 use crate::world::World;
 use ot_game::{CreatureKind, Position};
@@ -99,10 +99,12 @@ fn candidates<'a>(knowledge: &'a Knowledge, from: Position, hunter: &'a Hunter) 
         hunter.died_at.is_some_and(|at| at.z == g.center.z && at.distance(g.center) <= g.radius + BAD_MEMORY_TILES)
     };
     // Not further than a bot finds its way home from, and on the floor of its
-    // town, wherever in a house it stands right now: the caves are another matter.
+    // town, wherever in a house it stands right now, unless it is at home in the
+    // caves as well.
     let floor = knowledge.home(from).map_or(from.z, |home| home.z);
-    let near = move |g: &Ground| g.center.z == floor && g.center.distance(from) <= MAX_TRIP_TILES;
-    knowledge.grounds_from(from).into_iter().filter(move |g| near(g) && suits(g, hunter) && !bad_memory(g))
+    let floors = knowledge.hunt_floors();
+    let near = move |g: &Ground| g.center.z.abs_diff(floor) <= floors && g.center.distance(from) <= MAX_TRIP_TILES;
+    knowledge.grounds_at_home(from).into_iter().filter(move |g| near(g) && suits(g, hunter) && !bad_memory(g))
 }
 
 /// Whether there is anywhere to hunt from here at all. This walks the ways there
@@ -110,6 +112,49 @@ fn candidates<'a>(knowledge: &'a Knowledge, from: Position, hunter: &'a Hunter) 
 pub fn any(knowledge: &Knowledge, from: Position, hunter: &Hunter) -> bool {
     let fears = fears(knowledge, from, hunter);
     candidates(knowledge, from, hunter).any(|ground| reachable(knowledge, from, ground, &fears))
+}
+
+/// Which grounds near home suit whom, and the way to the places of the town: what
+/// `otbot knowledge` prints for bots that live in one town.
+pub fn prospects(knowledge: &Knowledge) -> String {
+    let Some(temple) = knowledge.home_temple() else { return String::new() };
+    let mut out = format!("at home around the temple at {},{},{}:\n", temple.x, temple.y, temple.z);
+    for kind in [PlaceKind::Depot, PlaceKind::Shop, PlaceKind::Bank] {
+        for place in knowledge.places_of(kind, temple) {
+            let steps = knowledge.route(temple, place.center, 2, 0).map(|route| route.len());
+            let way = steps.map_or("no way".to_string(), |steps| format!("{steps} steps"));
+            out += &format!("  {:6} {:24} {way}\n", kind.name(), place.name);
+        }
+    }
+    let rules = knowledge.rules;
+    for (who, max_health) in rules.characters.examples {
+        let hunter = Hunter {
+            max_health: *max_health,
+            brave: 0.5,
+            died_at: None,
+            pushy: false,
+            bare_handed: false,
+            spent: false,
+            turn_seconds: rules.fights.turn_seconds,
+        };
+        let choices = choices(knowledge, temple, &hunter);
+        out += &format!("  {who} could hunt on {} grounds:\n", choices.len());
+        for (ground, steps) in choices {
+            let c = ground.center;
+            let (what, each) = (ground.describe(), ground.experience);
+            out += &format!("    {steps:4} steps away at {},{},{}: {what} ({each} exp each)\n", c.x, c.y, c.z);
+        }
+    }
+    out
+}
+
+/// Every ground the bot could hunt on from here and what it takes to get there, in
+/// steps.
+fn choices<'a>(knowledge: &'a Knowledge, from: Position, hunter: &'a Hunter) -> Vec<(&'a Ground, usize)> {
+    let fears = fears(knowledge, from, hunter);
+    let steps = |g: &Ground| knowledge.route_fearing(from, g.center, g.radius.min(3), 0, &fears).map(|r| r.len());
+    let open = candidates(knowledge, from, hunter).filter(|g| reachable(knowledge, from, g, &fears));
+    open.filter_map(|g| Some((g, steps(g)?))).collect()
 }
 
 /// The ground to go to: its place in `knowledge.grounds`. One that another bot of

@@ -4,6 +4,7 @@
 use crate::api::watch::Watches;
 use crate::bot::{self, SessionEnd, Setup};
 use crate::brain::data::Behavior;
+use crate::brain::hunting;
 use crate::brain::temperament::People;
 use crate::config::{BotEntry, Config};
 use crate::control::{self, Command};
@@ -46,7 +47,9 @@ fn stop_patience(rules: &Rules) -> Duration {
     Duration::from_secs_f64(rules.fights.lasts_seconds + STOP_MARGIN_SECONDS)
 }
 
-fn load_setup(config: &Config) -> Result<Setup> {
+/// Everything a run needs, and the behavior files as they are now. The land the bots
+/// live in is taken from those files once, here.
+fn load_setup(config: &Config) -> Result<(Setup, Behavior)> {
     let dir = &config.server.data_dir;
     if dir.as_os_str().is_empty() {
         bail!("server.data_dir is not set: point it at the server's data folder (it is only read)");
@@ -56,11 +59,15 @@ fn load_setup(config: &Config) -> Result<Setup> {
         bail!("server.rsa_modulus is not a 1024-bit hex number");
     }
     let data = profile.reader().read(&Source { dir, map_file: &config.server.map_file })?;
-    let knowledge = Knowledge::from_data(&data, profile.rules());
+    let behavior = Behavior::load(&config.paths.behavior, &data.blocked_words, profile.rules())?;
+    let mut knowledge = Knowledge::from_data(&data, profile.rules());
+    if let Some(home) = &behavior.home {
+        knowledge.live_in(&home.town, home.reach, home.hunt_floors).map_err(|e| anyhow!("home.town: {e}"))?;
+    }
     // The map is big, and all the bots need of it is in what they now know: only
     // the items and the chat filter are kept.
     let GameData { items, blocked_words, looks, map_id, .. } = data;
-    Ok(Setup {
+    let setup = Setup {
         address: config.game_address(),
         profile,
         server_key: config.server.rsa_modulus.clone(),
@@ -76,7 +83,8 @@ fn load_setup(config: &Config) -> Result<Setup> {
         map_id,
         memory: Memory::default(),
         watches: Watches::default(),
-    })
+    };
+    Ok((setup, behavior))
 }
 
 fn load_entries(config: &Config) -> Result<Vec<BotEntry>> {
@@ -99,13 +107,13 @@ pub enum Farewell {
 
 /// What the bots know about the map: its places and how many spots each has.
 pub fn knowledge(config: &Config) -> Result<String> {
-    Ok(load_setup(config)?.knowledge.summary())
+    let (setup, _) = load_setup(config)?;
+    Ok(setup.knowledge.summary() + &hunting::prospects(&setup.knowledge))
 }
 
 /// Checks everything `run` would load, without connecting anywhere.
 pub fn check(config: &Config) -> Result<String> {
-    let setup = load_setup(config)?;
-    let behavior = Behavior::load(&config.paths.behavior, &setup.blocked_words, setup.profile.rules())?;
+    let (setup, behavior) = load_setup(config)?;
     let bots = load_entries(config)?;
     Ok(format!(
         "ok: {} item types, {} places on the map, {} blocked chat fragments, {} goals, {} plans, {} bot(s) for {}",
@@ -322,9 +330,9 @@ async fn supervise(
 /// Runs until `shutdown` completes or a `stop` command arrives, then logs every bot
 /// out. Must be called inside a `tokio::task::LocalSet`.
 pub async fn run(config: Config, shutdown: impl Future<Output = ()>) -> Result<()> {
-    let mut setup = load_setup(&config)?;
-    let rules = setup.profile.rules();
-    let behavior = Rc::new(Behavior::load(&config.paths.behavior, &setup.blocked_words, rules)?);
+    let (mut setup, behavior) = load_setup(&config)?;
+    let (rules, home) = (setup.profile.rules(), behavior.home.clone());
+    let behavior = Rc::new(behavior);
     let entries = load_entries(&config)?;
     let mut control = control::Server::bind(&config.paths.runtime).await?;
     setup.memory = Memory::open(&config.paths.runtime.join("memory.sqlite"), &config.world())?;
@@ -454,9 +462,11 @@ pub async fn run(config: Config, shutdown: impl Future<Output = ()>) -> Result<(
                 }
                 Command::Reload => match Behavior::load(&config.paths.behavior, &setup.blocked_words, rules) {
                     Ok(new) => {
+                        let moved = new.home != home;
                         behavior_tx.send_replace(Rc::new(new));
                         log::line("otbot", "behavior files reloaded");
-                        request.reply("ok: reloaded".into());
+                        let answer = if moved { "ok: reloaded, but [home.town] only counts after a restart" } else { "ok: reloaded" };
+                        request.reply(answer.into());
                     }
                     // The bots keep the files they had.
                     Err(error) => request.reply(format!("error: {error:#}")),

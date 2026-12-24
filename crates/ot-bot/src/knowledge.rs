@@ -199,6 +199,8 @@ pub struct Knowledge {
     chunks: HashMap<(u8, u8, u8), Chunk>,
     pub places: Vec<Place>,
     pub grounds: Vec<Ground>,
+    /// The part of the map the bots live in; the whole of it when nobody said.
+    home_land: Option<HomeLand>,
     region_sizes: Vec<u32>,
     /// The stairs, ramps, holes and ladders that lead back as well as there.
     links: Vec<Link>,
@@ -219,6 +221,17 @@ pub struct Knowledge {
     /// The things one could pick up that the map itself put where they lie.
     placed: HashSet<(Position, u16)>,
 }
+
+/// The surroundings of a town, for bots that live in one part of a large world.
+#[derive(Clone, Copy, Debug)]
+struct HomeLand {
+    temple: Position,
+    reach: u32,
+    hunt_floors: u8,
+}
+
+/// Danger is known this far beyond the land the bots live in.
+const BEYOND_HOME_TILES: u32 = 100;
 
 /// What a player knows about a kind of monster.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -264,6 +277,7 @@ impl Knowledge {
             chunks: HashMap::new(),
             places: Vec::new(),
             grounds: Vec::new(),
+            home_land: None,
             region_sizes: Vec::new(),
             links: Vec::new(),
             links_from: HashMap::new(),
@@ -1022,12 +1036,51 @@ impl Knowledge {
         }
     }
 
-    /// The hunting grounds one can walk to from `from`, nearest first.
+    /// From now on the bots live in this town and at most `reach` tiles around it.
+    pub fn live_in(&mut self, town: &str, reach: u32, hunt_floors: u8) -> Result<(), String> {
+        let temples = || self.places.iter().filter(|p| p.kind == PlaceKind::Temple);
+        let Some(temple) = temples().find(|p| p.name.eq_ignore_ascii_case(town)).map(|p| p.center) else {
+            let known: Vec<&str> = temples().map(|p| p.name.as_str()).collect();
+            return Err(format!("the map has no town \"{town}\" with a temple (it has {})", known.join(", ")));
+        };
+        self.home_land = Some(HomeLand { temple, reach, hunt_floors });
+        Ok(())
+    }
+
+    /// Whether the bots have business here, or at most `more` tiles outside.
+    fn at_home(&self, pos: Position, more: u32) -> bool {
+        self.home_land.is_none_or(|home| home.temple.distance(pos) <= home.reach + more)
+    }
+
+    /// The temple of the town the bots live in, when they live in one.
+    pub fn home_temple(&self) -> Option<Position> {
+        self.home_land.map(|home| home.temple)
+    }
+
+    /// How many floors from its town's a hunt may lead.
+    pub fn hunt_floors(&self) -> u8 {
+        self.home_land.map_or(0, |home| home.hunt_floors)
+    }
+
+    /// The hunting grounds one can walk to from `from`, nearest first, and a little
+    /// beyond the land the bots live in: what lives there may be a danger.
     pub fn grounds_from(&self, from: Position) -> Vec<&Ground> {
         let region = self.region(from);
-        let mut found: Vec<&Ground> = self.grounds.iter().filter(|g| region != 0 && g.region == region).collect();
+        let mut found: Vec<&Ground> = self
+            .grounds
+            .iter()
+            .filter(|g| region != 0 && g.region == region)
+            .filter(|g| self.at_home(g.center, BEYOND_HOME_TILES))
+            .collect();
         found.sort_by_key(|g| (g.center.z != from.z, g.center.distance(from)));
         found
+    }
+
+    /// The hunting grounds in the land the bots live in, nearest first.
+    pub fn grounds_at_home(&self, from: Position) -> Vec<&Ground> {
+        let mut grounds = self.grounds_from(from);
+        grounds.retain(|ground| self.at_home(ground.center, 0));
+        grounds
     }
 
     /// The tiles to walk over from `from` to within `near` of `to`, `from` not
@@ -1101,8 +1154,12 @@ impl Knowledge {
     /// The places of one kind that can be walked to from `from`, nearest first.
     pub fn places_of(&self, kind: PlaceKind, from: Position) -> Vec<&Place> {
         let region = self.region(from);
-        let mut found: Vec<&Place> =
-            self.places.iter().filter(|p| p.kind == kind && p.region == region && region != 0).collect();
+        let mut found: Vec<&Place> = self
+            .places
+            .iter()
+            .filter(|p| p.kind == kind && p.region == region && region != 0)
+            .filter(|p| self.at_home(p.center, 0))
+            .collect();
         found.sort_by_key(|p| (p.center.distance(from), p.center));
         found
     }
@@ -1677,6 +1734,16 @@ pub(crate) mod tests {
         assert_eq!(k.home(at(20, 2)), Some(temple));
         // From behind the walls there is no way to any of them.
         assert!(k.grounds_from(at(0, 0)).is_empty());
+
+        // Bots that live in one town have no business further away than it says,
+        // but still know what is dangerous there.
+        let mut k = k;
+        assert!(k.live_in("Nowhere", 50, 0).unwrap_err().contains("Testville"));
+        assert_eq!((k.home_temple(), k.hunt_floors()), (None, 0));
+        let far = k.grounds_from(temple).last().unwrap().center;
+        k.live_in("testville", far.distance(temple) - 1, 2).unwrap();
+        assert_eq!((k.home_temple(), k.hunt_floors()), (Some(temple), 2));
+        assert_eq!((k.grounds_from(temple).len(), k.grounds_at_home(temple).len()), (2, 1));
     }
 
     #[test]

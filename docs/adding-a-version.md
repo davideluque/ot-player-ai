@@ -175,3 +175,19 @@ wire, the reader and the rules. Then:
 The first profile is `tfs-860`: a server built on The Forgotten Server that
 speaks 8.60. It is the default when `config.toml` names none. The second is
 `canary-860`: Canary with an 8.60 port and the map of the real Tibia world.
+
+## A large world
+
+The bots of a large world live in one part of it. A behavior file says which (put
+it in the behavior folder of that world's config; without it they live on the
+whole map):
+
+```toml
+[home.town]
+name = "Thais"     # a town on the map
+reach = 170        # tiles from its temple
+hunt_floors = 1    # how many floors above or below the temple's they hunt
+```
+
+`otbot knowledge` then also shows how far it is from the temple to every depot,
+shop and bank there, and which hunting grounds suit characters of some levels.

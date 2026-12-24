@@ -62,6 +62,9 @@ struct Pending {
 }
 
 pub struct Mover {
+    /// Where the last walk that came to nothing ended, and where it was bound: for the log.
+    lost_at: Option<(Position, Position)>,
+    was_at: Option<Position>,
     knowledge: Rc<Knowledge>,
     route: Option<Route>,
     goal: Option<(Position, u32)>,
@@ -126,6 +129,8 @@ fn step_patience(world: &World, target: Position, dir: Direction) -> f64 {
 impl Mover {
     pub fn new(knowledge: Rc<Knowledge>) -> Self {
         Self {
+            lost_at: None,
+            was_at: None,
             knowledge,
             route: None,
             goal: None,
@@ -281,7 +286,15 @@ impl Mover {
         }
     }
 
+    /// What to write in the log about a walk that came to nothing.
+    pub fn trouble(&self) -> Option<String> {
+        let (MoveState::Failed(why), Some((at, dest))) = (&self.state, self.lost_at) else { return None };
+        let spot = |p: Position| format!("{},{},{}", p.x, p.y, p.z);
+        Some(format!("{why}: from {} to {}", spot(at), spot(dest)))
+    }
+
     fn fail(&mut self, why: &'static str) {
+        self.lost_at = self.was_at.zip(self.via.map(|link| link.at).or(self.goal.map(|(dest, _)| dest)));
         self.route = None;
         self.goal = None;
         self.state = MoveState::Failed(why);
@@ -310,6 +323,7 @@ impl Mover {
 
     pub fn tick(&mut self, world: &World, now: f64, rng: &mut Rng, out: &mut Vec<Deed>) {
         let (Some((dest, near)), Some(pos)) = (self.goal, world.pos) else { return };
+        self.was_at = Some(pos);
         if let Some(pending) = &self.pending {
             if pos != pending.from {
                 self.pending = None;

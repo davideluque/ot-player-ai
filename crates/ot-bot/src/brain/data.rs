@@ -128,6 +128,18 @@ pub struct Behavior {
     pub reflexes: ReflexDefs,
     pub pack: PackDefs,
     pub outfit: crate::wardrobe::OutfitDefs,
+    pub home: Option<HomeDef>,
+}
+
+/// The part of the world the bots live in, where the map has more than that.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HomeDef {
+    /// The name of its town, as the map has it.
+    pub town: String,
+    /// How many tiles from the town's temple the bots have business.
+    pub reach: u32,
+    /// How many floors above or below the temple's they go hunting.
+    pub hunt_floors: u8,
 }
 
 /// Reads one table and complains about keys nobody asked for.
@@ -529,6 +541,7 @@ impl Behavior {
         let mut reflexes = ReflexDefs::default();
         let mut pack = PackDefs::default();
         let mut outfit = crate::wardrobe::OutfitDefs::default();
+        let mut home: Option<HomeDef> = None;
         let mut temperaments = Temperaments::default();
         let mut switch_set = false;
         let mut rise = [None; Need::ALL.len()];
@@ -694,6 +707,25 @@ impl Behavior {
                             }
                             f.finish()?;
                         }
+                        "home" => {
+                            if name != "town" {
+                                bail!("{at}: unknown (known: town)");
+                            }
+                            if home.is_some() {
+                                bail!("{at}: this is already set");
+                            }
+                            let mut f = Fields::new(entry, at.clone())?;
+                            let town = f.get("name").and_then(Value::as_str).map(str::trim).unwrap_or_default();
+                            if town.is_empty() {
+                                bail!("{at}: needs `name`, the name of a town on the map");
+                            }
+                            home = Some(HomeDef {
+                                town: town.to_string(),
+                                reach: f.tiles_in("reach", 20, 5000)?.unwrap_or(150),
+                                hunt_floors: f.tiles_in("hunt_floors", 0, 15)?.unwrap_or(0) as u8,
+                            });
+                            f.finish()?;
+                        }
                         "pack" => {
                             let mut f = Fields::new(entry, at.clone())?;
                             match name.as_str() {
@@ -786,7 +818,9 @@ impl Behavior {
                             f.finish()?;
                         }
                         other => {
-                            bail!("{file}: unknown section `{other}` (goal, plan, need, reflex, pack or reaction)")
+                            bail!(
+                                "{file}: unknown section `{other}` (goal, plan, need, reflex, pack, home or reaction)"
+                            )
                         }
                     }
                 }
@@ -810,7 +844,7 @@ impl Behavior {
             }
         }
         reactions.sort_by(|a, b| a.name.cmp(&b.name));
-        let behavior = Behavior { temperaments, goals, plans, needs, reactions, reflexes, pack, outfit };
+        let behavior = Behavior { temperaments, goals, plans, needs, reactions, reflexes, pack, outfit, home };
         behavior.check_references()?;
         Ok(behavior)
     }
@@ -906,6 +940,15 @@ steps = [{ wait = [1, 3] }, { turn = "random" }, { turn = "north" }, { wait = 2 
 
     fn error(text: &str) -> String {
         format!("{:#}", load(text).unwrap_err())
+    }
+
+    #[test]
+    fn a_home_is_a_town_and_its_surroundings() {
+        assert_eq!(load(GOOD).unwrap().home, None);
+        let home = load(&format!("{GOOD}\n[home.town]\nname = \"Thais\"")).unwrap().home.unwrap();
+        assert_eq!((home.town.as_str(), home.reach, home.hunt_floors), ("Thais", 150, 0));
+        assert!(error("[home.town]\nreach = 100").contains("needs `name`"));
+        assert!(load("[home.village]\nname = \"Thais\"").is_err());
     }
 
     #[test]
