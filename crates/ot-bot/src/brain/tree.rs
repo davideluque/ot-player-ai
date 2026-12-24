@@ -5,10 +5,11 @@ use super::banking::Banking;
 use super::data::{Action, Behavior, PlanKind, StepDef};
 use super::hunting::{self, Hunter};
 use super::pack::{Armed, Pack, PackDefs};
-use super::pieces::{Place, Surroundings, CLAIM_HOLD};
+use super::pieces::{Input, Place, Surroundings, CLAIM_HOLD};
 use super::reflexes::{self, ReflexDefs, Reflexes};
 use super::shopping::{Errand, Shopping};
 use super::temperament::{People, Temperament};
+use crate::config::Personality;
 use crate::knowledge::{Claims, Knowledge};
 use crate::mover::{MoveState, Mover};
 use crate::rng::Rng;
@@ -69,10 +70,22 @@ pub struct Ctx<'a> {
     /// Whether this player may be attacked at all: another bot, or anybody when
     /// the switch for real players is on.
     pub fair_game: &'a dyn Fn(&str) -> bool,
+    /// Set by the bank step while it runs.
+    pub banking: bool,
+    pub personality: &'a Personality,
+    /// How much longer than written the step being run takes for this bot.
+    pub stretch: f64,
+    /// Set by a step that wants the bot out of the game for a while: seconds.
+    pub break_for: &'a mut Option<f64>,
 }
 
 /// A hunter who has seen nothing to fight for this long has had enough.
 const QUIET_SECONDS: f64 = 100.0;
+/// A hunter that has found nothing to fight for this long, wherever it looked,
+/// goes home.
+const BARREN_SECONDS: f64 = 600.0;
+/// With less of the hunt left than this, an empty ground means going home.
+const MOVE_ON_SECONDS: f64 = 300.0;
 /// A monster the hunter found no way to is left alone for this long.
 const GIVEN_UP_SECONDS: f64 = 60.0;
 /// ... after this many walks towards it failed in a row.
@@ -131,6 +144,16 @@ enum Kind {
         ask: bool,
         state: Banking,
     },
+    Idle {
+        min: f64,
+        max: f64,
+        until: Option<f64>,
+        next_turn: f64,
+    },
+    Offline {
+        min: f64,
+        max: f64,
+    },
     Hunt {
         min: f64,
         max: f64,
@@ -143,6 +166,7 @@ enum Kind {
         failed: (u32, u32),
         /// The monster being fought, the least health it was seen with, and since when.
         progress: (u32, u8, f64),
+        moving_on: MovingOn,
     },
 }
 
@@ -151,9 +175,49 @@ pub struct Node {
     kind: Kind,
     chance: Option<f64>,
     cooldown: Option<f64>,
+    longer_for: Option<Input>,
     ready_at: f64,
     /// Between the tick that started this step and the one that ended it.
     active: bool,
+}
+
+/// A hunter whose ground has gone quiet: the grounds it has left on this trip,
+/// and how many times it has set out for the next one, while it is on the way.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct MovingOn {
+    left: Vec<usize>,
+    walks: Option<u32>,
+    /// When it last had something to fight or to take, on this trip.
+    fought_at: Option<f64>,
+    /// When the hunt began.
+    began: Option<f64>,
+}
+
+impl MovingOn {
+    /// The hunt is over: says so, with the reason, for the log.
+    fn over(&mut self, why: &str, ctx: &mut Ctx) {
+        let minutes = self.began.map_or(0.0, |began| (ctx.now - began) / 60.0);
+        ctx.people.tell(format!("ends the hunt after {minutes:.0} minutes: {why}"), ctx.now);
+        *self = MovingOn::default();
+    }
+}
+
+/// The server's sign for "was in a fight a moment ago": the crossed swords.
+pub const IN_A_FIGHT: u16 = 1 << 7;
+
+/// How often someone standing idle may turn to look another way: seconds.
+const FIDGET_SECONDS: (f64, f64) = (40.0, 170.0);
+
+/// The side of a personality a step's time grows with, 0 to 1.
+fn side_of(side: Input, personality: &Personality) -> f64 {
+    match side {
+        Input::Brave => personality.brave,
+        Input::Greedy => personality.greedy,
+        Input::Social => personality.social,
+        Input::Lazy => personality.lazy,
+        Input::Patient => personality.patient,
+        _ => 0.5,
+    }
 }
 
 impl Node {
@@ -167,7 +231,8 @@ impl Node {
             PlanKind::FirstOf => Kind::FirstOf { children, at: 0 },
             PlanKind::OneOf => Kind::OneOf { children, chosen: None },
         };
-        Node { label: plan.to_string(), kind, chance: None, cooldown: None, ready_at: f64::NEG_INFINITY, active: false }
+        let (chance, cooldown, longer_for) = (None, None, None);
+        Node { label: plan.to_string(), kind, chance, cooldown, longer_for, ready_at: f64::NEG_INFINITY, active: false }
     }
 
     fn from_step(behavior: &Behavior, step: &StepDef) -> Node {
@@ -183,17 +248,23 @@ impl Node {
                 Node::leaf("shop", Kind::Shop { errands: errands.clone(), state: Shopping::default() })
             }
             Action::Bank { ask } => Node::leaf("bank", Kind::Bank { ask: *ask, state: Banking::default() }),
+            Action::Idle { min, max } => {
+                Node::leaf("idle", Kind::Idle { min: *min, max: *max, until: None, next_turn: 0.0 })
+            }
+            Action::Offline { min, max } => Node::leaf("log off", Kind::Offline { min: *min, max: *max }),
             Action::WalkToGround => Node::leaf("walk to the hunting ground", Kind::WalkToGround { started: false }),
             Action::Hunt { min, max } => {
                 let (until, quiet_since, given_up) = (None, None, Vec::new());
-                let (failed, progress) = ((0, 0), (0, 0, 0.0));
+                let (failed, progress, moving_on) = ((0, 0), (0, 0, 0.0), MovingOn::default());
                 let (min, max, next_look) = (*min, *max, 0.0);
-                let kind = Kind::Hunt { min, max, until, next_look, quiet_since, given_up, failed, progress };
+                let kind =
+                    Kind::Hunt { min, max, until, next_look, quiet_since, given_up, failed, progress, moving_on };
                 Node::leaf("hunt", kind)
             }
         };
         node.chance = step.chance;
         node.cooldown = step.cooldown;
+        node.longer_for = step.longer_for;
         node
     }
 
@@ -203,6 +274,7 @@ impl Node {
             kind,
             chance: None,
             cooldown: None,
+            longer_for: None,
             ready_at: f64::NEG_INFINITY,
             active: false,
         }
@@ -216,6 +288,7 @@ impl Node {
             self.active = true;
         }
         ctx.trail.push(self.label.clone());
+        ctx.stretch = self.longer_for.map_or(1.0, |side| 0.6 + 0.8 * side_of(side, ctx.personality));
         let status = self.run(ctx);
         if status == Status::Running && ctx.activity.is_empty() {
             ctx.activity = ctx.trail.join(" > ");
@@ -272,8 +345,37 @@ impl Node {
                 }
                 status
             }
+            Kind::Idle { min, max, until, next_turn } => {
+                let end = *until.get_or_insert_with(|| {
+                    *next_turn = ctx.now + ctx.rng.range(FIDGET_SECONDS.0, FIDGET_SECONDS.1);
+                    ctx.now + ctx.rng.range(*min, *max) * ctx.stretch
+                });
+                if ctx.now >= end {
+                    *until = None;
+                    return Status::Success;
+                }
+                // Somebody at the keyboard after all: a look in another direction.
+                if ctx.now >= *next_turn {
+                    *next_turn = ctx.now + ctx.rng.range(FIDGET_SECONDS.0, FIDGET_SECONDS.1);
+                    if ctx.rng.chance(0.5) {
+                        ctx.out.push(ClientMsg::Turn(*ctx.rng.pick(&Direction::CARDINAL).unwrap()));
+                    }
+                }
+                Status::Running
+            }
+            Kind::Offline { min, max } => {
+                // Nobody logs off in the middle of a fight, whoever started it:
+                // the server would refuse, and it is no way to leave.
+                if ctx.world.icons & IN_A_FIGHT != 0 {
+                    return Status::Running;
+                }
+                if ctx.break_for.is_none() {
+                    *ctx.break_for = Some(ctx.rng.range(*min, *max) * 60.0 * ctx.stretch);
+                }
+                Status::Running
+            }
             Kind::Wait { min, max, until } => {
-                let end = *until.get_or_insert_with(|| ctx.now + ctx.rng.range(*min, *max));
+                let end = *until.get_or_insert_with(|| ctx.now + ctx.rng.range(*min, *max) * ctx.stretch);
                 if ctx.now >= end {
                     *until = None;
                     Status::Success
@@ -352,7 +454,7 @@ impl Node {
                     // way does not change the bot's mind.
                     if ctx.trip.is_none() {
                         let claims = ctx.claims.borrow();
-                        *ctx.trip = hunting::pick(ctx.knowledge, &claims, ctx.owner, here, &ctx.hunter, ctx.rng);
+                        *ctx.trip = hunting::pick(ctx.knowledge, &claims, ctx.owner, here, &ctx.hunter, ctx.rng, &[]);
                     }
                     let Some(ground) = ctx.trip.and_then(|i| ctx.knowledge.grounds.get(i)) else {
                         return Status::Failure;
@@ -374,16 +476,21 @@ impl Node {
                     }
                 }
             }
-            Kind::Hunt { min, max, until, next_look, quiet_since, given_up, failed, progress } => {
+            Kind::Hunt { min, max, until, next_look, quiet_since, given_up, failed, progress, moving_on } => {
                 if *ctx.trip_over {
+                    if moving_on.began.is_some() {
+                        moving_on.over("called home", ctx);
+                    }
                     return Status::Success;
                 }
+                moving_on.began.get_or_insert(ctx.now);
                 // The last arrow is shot: the hunt is over, whatever the clock says.
                 // So it is for one left with its fists where fists will not do.
                 let armed = ctx.pack.kit(ctx.world, ctx.knowledge).armed;
                 let ground = ctx.trip.and_then(|i| ctx.knowledge.grounds.get(i));
                 let beyond_it = armed == Armed::Not && ground.is_some_and(|g| !hunting::suits(g, &ctx.hunter));
                 if armed == Armed::Empty || beyond_it {
+                    moving_on.over(if beyond_it { "nothing to fight with" } else { "nothing left to shoot" }, ctx);
                     (*until, *quiet_since) = (None, None);
                     ctx.fights = false;
                     *ctx.trip_over = true;
@@ -398,7 +505,7 @@ impl Node {
                 if ctx.temper.steals && ctx.pack.spy(ctx.world, ctx.knowledge, ctx.reflexes.target(), ctx.now) > 0 {
                     ctx.people.tell("has its eye on a body that is not its own".into(), ctx.now);
                 }
-                let end = *until.get_or_insert_with(|| ctx.now + ctx.rng.range(*min, *max) * 60.0);
+                let end = *until.get_or_insert_with(|| ctx.now + ctx.rng.range(*min, *max) * 60.0 * ctx.stretch);
                 let around =
                     Surroundings { world: ctx.world, knowledge: ctx.knowledge, claims: ctx.claims, owner: ctx.owner };
                 // What it is fighting; else what is at it; else, while there is time,
@@ -498,13 +605,80 @@ impl Node {
                 }
                 // What was just gone for may be dead before the next look.
                 ctx.pack.watch(ctx.world, ctx.knowledge, ctx.reflexes.target(), ctx.now);
+                let fought_at = *moving_on.fought_at.get_or_insert(ctx.now);
                 if let Some(what) = busy_with {
                     *quiet_since = None;
+                    moving_on.fought_at = Some(ctx.now);
                     ctx.activity = format!("{} > {}", ctx.trail.join(" > "), what);
                     return Status::Running;
                 }
                 let quiet = *quiet_since.get_or_insert(ctx.now);
-                if ctx.now >= end || hurt || ctx.now - quiet > QUIET_SECONDS {
+                // Time is up, or it is hurt, or there has been nothing to fight
+                // anywhere for so long that the day is better spent in town.
+                let mut home = if ctx.now >= end {
+                    Some("time to go")
+                } else if hurt {
+                    Some("hurt")
+                } else if ctx.now - fought_at > BARREN_SECONDS {
+                    Some("nothing to hunt anywhere")
+                } else {
+                    None
+                };
+                // On the way to another ground: there, or still walking, or no way.
+                if let (Some(walks), None) = (moving_on.walks, home) {
+                    if here.z == ground.center.z && here.distance(ground.center) <= ground.radius + 2 {
+                        moving_on.walks = None;
+                        *quiet_since = Some(ctx.now);
+                    } else if *ctx.mover.state() == MoveState::Moving {
+                        ctx.activity = format!("{} > moving on to another ground", ctx.trail.join(" > "));
+                    } else if !matches!(ctx.mover.state(), MoveState::Failed(_)) {
+                        // Something on the way had to be fought or picked up: on with the walk.
+                        ctx.mover.go(ground.center, ground.radius.min(3) + 1, ctx.now);
+                    } else if walks < WALKS_TO_GIVE_UP {
+                        ctx.mover.go(ground.center, ground.radius.min(3) + 1, ctx.now);
+                        moving_on.walks = Some(walks + 1);
+                    } else {
+                        home = Some("no way to the next ground");
+                    }
+                    if home.is_none() {
+                        return Status::Running;
+                    }
+                }
+                // Nothing left to fight here: on to another ground while there is
+                // time for one, and home when there is none.
+                if home.is_none() && ctx.now - quiet > QUIET_SECONDS {
+                    moving_on.left.extend(*ctx.trip);
+                    let time_left = end - ctx.now > MOVE_ON_SECONDS;
+                    let mut choose = |left: &[usize]| {
+                        let claims = ctx.claims.borrow();
+                        hunting::pick(ctx.knowledge, &claims, ctx.owner, here, &ctx.hunter, ctx.rng, left)
+                    };
+                    let mut next = time_left.then(|| choose(&moving_on.left)).flatten();
+                    // Been everywhere: back to where it began, for what has grown
+                    // back there meanwhile. With one ground only, it waits on it.
+                    if let (None, true, Some(current)) = (next, time_left, *ctx.trip) {
+                        moving_on.left = vec![current];
+                        next = choose(&moving_on.left);
+                        if next.is_none() {
+                            *quiet_since = Some(ctx.now);
+                            return Status::Running;
+                        }
+                    }
+                    match next.and_then(|i| Some((i, ctx.knowledge.grounds.get(i)?))) {
+                        Some((i, next)) => {
+                            *ctx.trip = Some(i);
+                            ctx.claims.borrow_mut().claim(next.center, ctx.owner, CLAIM_HOLD);
+                            ctx.mover.go(next.center, next.radius.min(3) + 1, ctx.now);
+                            ctx.people.tell("moves on to another hunting ground".into(), ctx.now);
+                            moving_on.walks = Some(1);
+                            *quiet_since = None;
+                            return Status::Running;
+                        }
+                        None => home = Some("this ground is empty and there is no time for another"),
+                    }
+                }
+                if let Some(why) = home {
+                    moving_on.over(why, ctx);
                     (*until, *quiet_since) = (None, None);
                     ctx.fights = false;
                     *ctx.trip_over = true;
@@ -547,7 +721,8 @@ impl Node {
                 *chosen = None;
                 children.iter_mut().for_each(|c| c.reset(mover, voice));
             }
-            Kind::Wait { until, .. } => *until = None,
+            Kind::Wait { until, .. } | Kind::Idle { until, .. } => *until = None,
+            Kind::Offline { .. } => {}
             Kind::Say { queued, .. } => {
                 if *queued {
                     voice.cancel_queued();
@@ -579,7 +754,8 @@ impl Node {
                 }
                 *state = Banking::default();
             }
-            Kind::Hunt { until, quiet_since, given_up, failed, progress, .. } => {
+            Kind::Hunt { until, quiet_since, given_up, failed, progress, moving_on, .. } => {
+                *moving_on = MovingOn::default();
                 if until.is_some() {
                     mover.stop();
                 }

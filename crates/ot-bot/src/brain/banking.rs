@@ -8,12 +8,14 @@
 
 use super::pack::Pack;
 use super::shopping::gold;
+use super::shopping::Memory;
 use super::tree::{Ctx, Status};
-use crate::knowledge::PlaceKind;
+use crate::knowledge::{Knowledge, Place, PlaceKind};
 use crate::mover::MoveState;
 use ot_protocol::game::client::Speech;
 use ot_protocol::game::ClientMsg;
 use ot_protocol::CreatureKind;
+use ot_protocol::Position;
 
 /// A bot talks to a banker from this close.
 const EARSHOT: u32 = 3;
@@ -21,6 +23,9 @@ const EARSHOT: u32 = 3;
 const VISIT_SECONDS: f64 = 240.0;
 /// How long an answer is waited for.
 const ANSWER_SECONDS: f64 = 6.0;
+/// A banker that has answered "balance" with anything but a balance for this
+/// long keeps no account for the bot.
+const NO_BALANCE_SECONDS: f64 = 4.0;
 /// How long to wait for a banker that has strolled out of earshot.
 const STROLL_SECONDS: f64 = 20.0;
 
@@ -48,6 +53,8 @@ enum Stage {
 pub struct Banking {
     started: bool,
     npc: String,
+    /// Where the banker has its place.
+    at: Option<Position>,
     stage: Stage,
     since: f64,
     next_at: f64,
@@ -55,10 +62,17 @@ pub struct Banking {
     asked_at: f64,
     waited: bool,
     went_closer: bool,
+    greeted_again: bool,
+}
+
+/// The nearest banker that the bot has not found to be none for it: not every
+/// NPC in a bank keeps accounts for everybody.
+pub fn bank<'a>(knowledge: &'a Knowledge, memory: &Memory, here: Position) -> Option<&'a Place> {
+    knowledge.places_of(PlaceKind::Bank, here).into_iter().find(|place| !memory.is_no_bank(place.center))
 }
 
 /// What the bot would put in the bank right now.
-fn surplus(pack: &Pack, world: &crate::world::World, savings: Option<Savings>) -> u32 {
+pub fn surplus(pack: &Pack, world: &crate::world::World, savings: Option<Savings>) -> u32 {
     let (Some(savings), true) = (savings, pack.knows_its_bag(world)) else { return 0 };
     let on_it = gold(world, pack.carried(world));
     if on_it > savings.above {
@@ -76,6 +90,7 @@ impl Banking {
     /// `ask`: go also when there is nothing to deposit, to hear what the account
     /// holds, if the bot does not know.
     pub fn tick(&mut self, ask: bool, ctx: &mut Ctx) -> Status {
+        ctx.banking = true;
         let (world, now) = (ctx.world, ctx.now);
         let Some(here) = world.pos else { return Status::Failure };
         let savings = ctx.pack_defs.savings;
@@ -84,14 +99,15 @@ impl Banking {
             if surplus(ctx.pack, world, savings) == 0 && !unknown {
                 return Status::Success;
             }
-            let Some(bank) = ctx.knowledge.places_of(PlaceKind::Bank, here).into_iter().next() else {
+            let Some(bank) = bank(ctx.knowledge, &ctx.pack.shops, here) else {
                 return Status::Success;
             };
             match bank.spots.first() {
                 Some(spot) => ctx.mover.go(spot.pos, 1, now),
                 None => ctx.mover.go(bank.center, EARSHOT, now),
             }
-            *self = Self { started: true, npc: bank.name.clone(), since: now, ..Self::default() };
+            *self =
+                Self { started: true, npc: bank.name.clone(), at: Some(bank.center), since: now, ..Self::default() };
         }
         ctx.activity = format!("{} > at the bank: {}", ctx.trail.join(" > "), self.npc);
         if now - self.since > VISIT_SECONDS {
@@ -106,6 +122,13 @@ impl Banking {
         // The banker has answered what was last said to it; or it never will.
         let spoke = ctx.pack.shops.npc_spoke_at(&self.npc) >= self.asked_at;
         let silent = !spoke && now - self.asked_at > ANSWER_SECONDS;
+        // No welcome: it was busy, or did not hear. Once more, as anybody would.
+        if silent && matches!(self.stage, Stage::Balance) && !std::mem::replace(&mut self.greeted_again, true) {
+            ctx.out.push(ClientMsg::Say(Speech::Say("hi".into())));
+            self.asked_at = now;
+            self.next_at = now + ctx.rng.range(1.3, 2.4);
+            return Status::Running;
+        }
         if silent && !matches!(self.stage, Stage::Walking | Stage::Greet) {
             // Nothing is asked of, and nothing confirmed to, somebody who does not answer.
             ctx.people.tell(format!("gets nowhere with {}", self.npc), now);
@@ -149,7 +172,17 @@ impl Banking {
                 self.stage = Stage::Deposit;
             }
             Stage::Deposit if spoke && now >= self.asked_at + 1.0 => {
+                let told = ctx.pack.shops.balance_heard_at() >= self.asked_at;
                 match surplus(ctx.pack, world, savings) {
+                    // It answered, but not with what the account holds.
+                    _ if !told && now < self.asked_at + NO_BALANCE_SECONDS => return Status::Running,
+                    // Still not: this one keeps no account for the bot (a guild's
+                    // banker, say). Nothing is handed to it, and it is not asked again.
+                    _ if !told => {
+                        ctx.pack.shops.learn_it_is_no_bank(self.at.unwrap_or(here));
+                        ctx.people.tell(format!("learns that {} keeps no account for it", self.npc), now);
+                        self.stage = Stage::Leave;
+                    }
                     0 => self.stage = Stage::Leave,
                     amount => {
                         say(ctx, format!("deposit {amount}"));
@@ -181,7 +214,9 @@ impl Banking {
 pub fn account(line: &str, known: Option<u32>) -> Option<u32> {
     let number_after = |marker: &str| {
         let (_, rest) = line.split_once(marker)?;
-        rest.trim_start().chars().take_while(char::is_ascii_digit).collect::<String>().parse::<u32>().ok()
+        let rest = rest.trim_start();
+        let rest = rest.strip_prefix("now ").unwrap_or(rest);
+        rest.chars().take_while(char::is_ascii_digit).collect::<String>().parse::<u32>().ok()
     };
     if let Some(balance) = number_after("account balance is") {
         return Some(balance);
@@ -197,8 +232,27 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_banker_that_keeps_no_account_for_the_bot_is_not_gone_to_again() {
+        // Two NPCs in the bank: the guilds' banker is the nearer one.
+        let rows = ["##########", "#..g...B.#", "#........#", "##########"];
+        let knowledge = crate::knowledge::tests::knowledge(&rows);
+        let here = Position::new(102, 102, 7);
+        let mut memory = Memory::default();
+        let first = bank(&knowledge, &memory, here).expect("a bank");
+        assert_eq!(first.name, "Guild Banker");
+        memory.learn_it_is_no_bank(first.center);
+        assert_eq!(bank(&knowledge, &memory, here).map(|place| place.name.as_str()), Some("Banker"));
+        let other = bank(&knowledge, &memory, here).unwrap().center;
+        memory.learn_it_is_no_bank(other);
+        assert!(bank(&knowledge, &memory, here).is_none(), "no bank for it in this town");
+    }
+
+    #[test]
     fn a_bankers_lines_say_what_the_account_holds() {
         assert_eq!(account("Your account balance is 94 gold.", None), Some(94));
+        assert_eq!(account("Your account balance is now 12 gold.", Some(94)), Some(12));
+        let guilds = "I'm busy serving guilds. My colleague the {Banker} can assist with personal accounts.";
+        assert_eq!(account(guilds, None), None);
         assert_eq!(
             account("You certainly have made a pretty penny. Your account balance is 120000 gold.", Some(3)),
             Some(120_000)

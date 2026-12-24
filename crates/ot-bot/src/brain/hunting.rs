@@ -117,10 +117,12 @@ pub fn pick(
     from: Position,
     hunter: &Hunter,
     rng: &mut Rng,
+    not: &[usize],
 ) -> Option<usize> {
     let fears = fears(knowledge, from, hunter);
     let mut best: Option<(f64, &Ground)> = None;
-    for ground in candidates(knowledge, from, hunter) {
+    let left = |ground: &Ground| not.iter().any(|i| knowledge.grounds.get(*i).is_some_and(|g| std::ptr::eq(g, ground)));
+    for ground in candidates(knowledge, from, hunter).filter(|ground| !left(ground)) {
         // More experience is better, a long walk and company are worse, and no
         // two days are the same.
         let walk = 1.0 + f64::from(ground.center.distance(from)) / 60.0;
@@ -339,7 +341,7 @@ mod tests {
         // Free to choose, it takes the near snakes mostly: same pay, less of a walk.
         let mut claims = Claims::default();
         let picks: Vec<Position> =
-            (0..20).filter_map(|_| pick(&k, &claims, 1, temple, &novice, &mut rng)).map(center).collect();
+            (0..20).filter_map(|_| pick(&k, &claims, 1, temple, &novice, &mut rng, &[])).map(center).collect();
         assert_eq!(picks.len(), 20);
         assert!(picks.iter().all(|p| p.distance(near) <= 2 || p.distance(far) <= 2), "never the rats: {picks:?}");
         assert!(picks.iter().filter(|p| p.distance(near) <= 2).count() >= 12, "{picks:?}");
@@ -347,11 +349,19 @@ mod tests {
         let taken = picks.iter().copied().find(|p| p.distance(near) <= 2).unwrap();
         claims.claim(taken, 2, std::time::Duration::from_secs(600));
         let picks: Vec<Position> =
-            (0..20).filter_map(|_| pick(&k, &claims, 1, temple, &novice, &mut rng)).map(center).collect();
+            (0..20).filter_map(|_| pick(&k, &claims, 1, temple, &novice, &mut rng, &[])).map(center).collect();
         assert!(picks.iter().filter(|p| p.distance(far) <= 2).count() >= 14, "{picks:?}");
+        // A ground it has just left empty is not gone back to: the other one, or none.
+        let near_one = k.grounds.iter().position(|g| g.center.distance(near) <= 2).unwrap();
+        let far_one = k.grounds.iter().position(|g| g.center.distance(far) <= 2).unwrap();
+        let free = Claims::default();
+        for _ in 0..10 {
+            assert_eq!(pick(&k, &free, 1, near, &novice, &mut rng, &[near_one]), Some(far_one));
+        }
+        assert_eq!(pick(&k, &free, 1, near, &novice, &mut rng, &[near_one, far_one]), None);
         // Having died by the near ones lately, it keeps away from them.
         let shaken = Hunter { died_at: Some(near), brave: 1.0, ..novice };
-        let pick = pick(&k, &Claims::default(), 1, temple, &shaken, &mut rng).map(center).unwrap();
+        let pick = pick(&k, &Claims::default(), 1, temple, &shaken, &mut rng, &[]).map(center).unwrap();
         assert!(pick.distance(far) <= 2, "{pick:?}");
         // Someone much stronger has nothing to fear from the rats.
         let veteran = Hunter { max_health: 4000, ..novice };
@@ -371,7 +381,7 @@ mod tests {
         let temple = Position::new(103, 102, 7);
         let novice = Hunter { max_health: 185, brave: 0.5, died_at: None, pushy: false, bare_handed: false };
         assert!(!any(&k, temple, &novice));
-        assert_eq!(pick(&k, &Claims::default(), 1, temple, &novice, &mut Rng::seeded(1)), None);
+        assert_eq!(pick(&k, &Claims::default(), 1, temple, &novice, &mut Rng::seeded(1), &[]), None);
         let veteran = Hunter { max_health: 4000, ..novice };
         assert!(any(&k, temple, &veteran));
     }

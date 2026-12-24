@@ -59,17 +59,52 @@ From the owner, after meeting the bots in the game. In this order:
    from what its character may really wear, keeps it across restarts and changes
    it only rarely. The bots that exist choose once, the next time they are in
    town after the program is updated.
-2. **Less running around.** A bot that hops between places near the depot looks
-   like a robot. Activities become long and focused, with a reason for every
-   walk: a long hunt far away, then many idle minutes at the depot, sorting
-   things or just being away. The depot is neither empty nor always full of the
-   same names; bots spread over different places and are sometimes offline.
-   The times differ by personality and stay in the data files. To show for it:
-   how a few hours on the private copy were divided, per bot, between hunting,
-   idling, shopping, walking and offline, and how often each changed its mind.
+2. **Less running around.** Built; the run of a few hours that is to show it
+   is under way on the private copy. A bot that hopped between places near the
+   depot looked like a robot. Now:
+   - A bot does one thing for a long time. A hunt lasts 25 to 60 minutes
+     (longer for the patient): when a ground is empty the hunter moves on to
+     another and comes back to the first for what has grown again, and goes
+     home when its time is up, when it is hurt, or when there was nothing to
+     fight anywhere for ten minutes. In town a bot stands in one place for 7
+     to 25 minutes (longer for the lazy) and only turns its head now and then.
+   - Every walk has a reason: to the shops only when there is something to buy
+     or sell, to the bank only with gold to put away. The old strolling between
+     depot, temple and shops is gone.
+   - Bots spread out: where to stand is chosen among depot, temple, bank and a
+     shop front, by each bot's own liking and by how many already stand there.
+     A hurt bot stands outside the protection zones, because nothing heals
+     inside them on this server.
+   - Bots get tired and log off for 15 to 75 minutes (`[goal.log_off]`), never
+     in the middle of a fight.
+   - All the times are in `behavior/town.toml` and `behavior/hunting.toml`;
+     `longer_for = "personality.lazy"` (or `patient`) on a step makes it differ
+     by personality.
+   - `otbot status` shows, per bot, how its time was divided between hunting,
+     idling, shops and bank, walking and offline, how many plans it carried
+     through, and how often it dropped one for something else. The log says
+     why a bot turned to something ("turns to: hunt (...)"), why a hunt ended,
+     and what NPCs answer.
+
+   What the first short runs showed and what was done: hunts ended after four
+   minutes because the ground was empty (now the hunter moves on); a fight on
+   the way to the next ground counted as "no way there" (fixed); a hurt knight
+   ate five hams in the temple and did not heal (see above); and bots that
+   stood nearer to the guilds' banker asked it for their balance, "deposited"
+   into thin air and came back to try again. A bot now learns from the answer
+   which banker keeps its account.
 3. **Things on the floor** (low priority). A bot picks up something valuable it
    sees lying about when that fits what it is doing, and leaves alone what a
-   real player just dropped or killed.
+   real player just dropped or killed. Built on its own branch; next.
+4. **How many bots are online.** `otbot online 8`: one command to see and change
+   the number, without a restart, remembered after one, bots coming and going
+   one at a time. Built on its own branch; after the pickups.
+
+After milestone 4, before milestone 5: **bots that hunt together** (the owner's
+wish). Two to four bots who like each other meet, form a party, walk to the
+ground together, share roles (the knight in front), wait for each other, heal
+and help, share the loot fairly and go home together. Not always: many still
+hunt alone, and a thief may be a bad partner.
 
 ### Milestone 4, next (issue #5)
 
@@ -98,8 +133,9 @@ The switch for attacks on real players is off.
    to it, and comes a step closer when its shots do nothing for a while. A bot with
    no blade or wand in hand that carries a bow and arrows puts them on (shield off
    first, one thing at a time); arrows are bought like food (`ammo` under
-   `[pack.supplies]`, the `ammo` errand). Known gaps: no stepping back from a
-   monster that comes close; spears are not picked up again.
+   `[pack.supplies]`, the `ammo` errand). Known gap: no stepping back from a
+   monster that comes close. (A thrown spear stays in the hand on this server
+   and breaks now and then; there is nothing to pick up.)
 3. **Good and bad sides of players**: built. One file, `behavior/temperament.toml`,
    holds the chances of each temperament (friendly, neutral, pushy, thief, killer)
    and the one switch, `on_real_players`, that keeps real players from ever being
@@ -169,12 +205,12 @@ What that hour showed, and what was done about it:
   deposited about 700 gold, twice.
 - An archer who took up a blade goes back to the bow when it has arrows again.
 
-Still only in the tests, not seen live: a friendly bot helping, a thief taking
-loot, and the switch being turned off in the middle of a fight.
+Seen live since: the switch turned off in the middle of a fight (the bot that
+was hitting back at the test player stopped at once). Still only in the tests,
+not seen live: a friendly bot helping, and a thief taking loot.
 
 Small things seen and not yet seen to: a mage without mana keeps its distance though
-its wand does nothing (it gives the fight up after a while); spears that fall to
-the ground are not picked up again.
+its wand does nothing (it gives the fight up after a while).
 
 ### How the work is done
 

@@ -5,148 +5,112 @@
 # A goal's score is its weight times every factor in `score` (each between 0 and 1).
 # The best-scoring goal in the highest band runs its plan.
 
+# A day in a bot's life is a few long things, not many short ones: a long hunt
+# far from town, then a good while standing at the depot or another place
+# people stand at, now and then a walk to a shop or the bank when there is a
+# reason for one, and after some hours a break from the game. How long each
+# takes is written here, in the plans; `longer_for` makes a step longer for
+# bots with much of one side of the personality (from six tenths of the time
+# written to fourteen), so no two bots keep the same hours.
+
 # How fast each need moves, in points per minute on a scale from 0 to 1.
-[need.restless]
-rise_per_minute = 0.8  # while standing still
-fall_per_minute = 1.3  # while on the move (a step in the last few seconds)
+# (`restless` and `errands` exist too; the goals below do without them.)
+[need.tired]
+rise_per_minute = 0.006 # all the time a bot is online; the lazy tire sooner. A session of two hours or three.
 
-[need.errands]
-rise_per_minute = 0.11 # things to see to in town pile up; `satisfies` eases them
+# --- Standing about ---------------------------------------------------------
+# Where a bot is when it is not out hunting: at a depot mostly, at the temple,
+# by the bank, in front of a shop. Each bot has places it likes better, goes
+# where few of the others are, and after one stay moves on to another place
+# rather than standing at the same one again.
 
-# --- Moving about -----------------------------------------------------------
-
-[goal.wander]
-plan = "stroll"
-min_seconds = 12
-score = [
-  { input = "need.restless" },
-  { input = "personality.lazy", curve = "inverse", floor = 0.5 },
-]
-
-[goal.walk_about]
-plan = "walk_the_streets"
-min_seconds = 25
-cooldown_seconds = 150
-score = [
-  { input = "need.restless" },
-  { input = "personality.lazy", curve = "inverse", floor = 0.4 },
-]
-
-[goal.rest]
-plan = "stand_around"
-min_seconds = 10
-weight = 0.9
-score = [
-  { input = "need.restless", curve = "inverse" },
-  { input = "personality.lazy", floor = 0.6 },
-]
-
-# --- Errands in town ---------------------------------------------------------
-# The walk there is part of the plan, so these run for a while once chosen.
-
-[goal.depot]
-plan = "visit_depot"
-min_seconds = 150
-cooldown_seconds = 300
-satisfies = { errands = 0.6 }
-score = [
-  { input = "need.errands" },
-  { input = "personality.greedy", floor = 0.6 },
-]
-
-[goal.shop]
-plan = "visit_shop"
-min_seconds = 110
-cooldown_seconds = 360
-weight = 0.9
-satisfies = { errands = 0.5 }
-score = [
-  { input = "need.errands" },
-  { input = "personality.greedy", floor = 0.5 },
-]
-
-[goal.bank]
-plan = "visit_bank"
-min_seconds = 90
-cooldown_seconds = 900
-weight = 0.7
-satisfies = { errands = 0.4 }
-score = [
-  { input = "need.errands" },
-  { input = "personality.greedy", floor = 0.4 },
-]
-
-# The temple is where people meet.
-[goal.temple]
-plan = "hang_out_at_the_temple"
-min_seconds = 180
-cooldown_seconds = 420
+[goal.hang_out]
+plan = "stand_somewhere"
+min_seconds = 7200       # the plan ends by itself; nothing of its own kind cuts it short
 weight = 0.55
 score = [
-  { input = "personality.social", floor = 0.4 },
-  { input = "need.restless", curve = "inverse", floor = 0.5 },
+  { input = "personality.lazy", floor = 0.7 },
 ]
 
-# --- Plans --------------------------------------------------------------------
-
-[plan.stroll]
+[plan.stand_somewhere]
 steps = [
-  { walk_to = "random_spot", radius = 6 },
-  { wait = [1, 6] },
-  { plan = "look_around", chance = 0.35 },
+  { walk_to = "hangout" },
+  { idle = [420, 1500], longer_for = "personality.lazy" },   # seconds: seven to twenty-five minutes, as written
 ]
 
-[plan.walk_the_streets]
-steps = [
-  { walk_to = "street", distance = [10, 45] },
-  { wait = [2, 10] },
-  { plan = "look_around", chance = 0.4 },
+# With nowhere to go (no place of that kind near): where it stands, for a while.
+[goal.rest]
+plan = "stand_around"
+min_seconds = 600
+weight = 0.2
+score = [
+  { input = "always" },
 ]
 
 [plan.stand_around]
 steps = [
-  { wait = [4, 16] },
-  { plan = "look_around", chance = 0.5 },
+  { idle = [120, 400] },
 ]
 
-[plan.look_around]
-steps = [
-  { turn = "random" },
-  { wait = [1, 4] },
-  { turn = "random", chance = 0.4 },
+# --- Errands, when there is a reason for one ---------------------------------
+# A hunt begins and ends at the shops and the bank already (see hunting.toml).
+# Besides that a bot walks there only when the walk would do something: a shop
+# buys what it carries to sell or sells what it is short of, or it has more
+# gold on it than it likes to carry.
+
+[goal.shop]
+plan = "visit_shop"
+min_seconds = 600
+cooldown_seconds = 900
+weight = 0.8
+score = [
+  { input = "errand" },
 ]
 
-# A free booth, some time at the locker, sometimes a little longer.
-[plan.visit_depot]
-steps = [
-  { walk_to = "depot" },
-  { wait = [15, 70] },
-  { wait = [10, 40], chance = 0.4 },
+[goal.bank]
+plan = "visit_bank"
+min_seconds = 600
+cooldown_seconds = 900
+weight = 0.75
+score = [
+  { input = "savings" },
 ]
 
 [plan.visit_shop]
 steps = [
-  # Real errands first, for those who have any (see `[pack.supplies]`): selling
-  # what they brought home, buying food and potions when short of them.
   { shop = ["sell", "food", "potions", "ammo"] },
-  { walk_to = "shop" },
-  { wait = [8, 35] },
-  { plan = "look_around", chance = 0.3 },
 ]
 
 [plan.visit_bank]
 steps = [
-  { bank = "ask" },            # puts away what it does not need on it, and hears its balance
-  { walk_to = "bank" },
-  { wait = [6, 22] },
+  { bank = "deposit" },
 ]
 
-[plan.hang_out_at_the_temple]
+# Somewhere to stand, or failing that, where it is.
+[plan.find_a_place]
+kind = "first_of"
 steps = [
-  { walk_to = "temple" },
-  { wait = [20, 80] },
-  { plan = "look_around", chance = 0.6 },
-  { wait = [10, 60], chance = 0.6 },
+  { walk_to = "hangout" },
+  { wait = 1 },
+]
+
+# --- A break from the game ----------------------------------------------------
+# After some hours a bot has had enough: it goes to stand somewhere in town,
+# and after a moment logs off. It comes back by itself, in its turn with the
+# others, as fresh as anyone who logs in.
+
+[goal.log_off]
+plan = "take_a_break"
+min_seconds = 7200
+score = [
+  { input = "need.tired", curve = "square" },
+]
+
+[plan.take_a_break]
+steps = [
+  { plan = "find_a_place" },
+  { idle = [20, 90] },
+  { offline = [15, 75], longer_for = "personality.lazy" },   # minutes
 ]
 
 # --- Reactions ----------------------------------------------------------------

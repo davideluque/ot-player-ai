@@ -65,6 +65,11 @@ pub enum SessionEnd {
     /// The server ended the session and said why.
     Kicked(String),
     ConnectionLost,
+    /// The bot logged out of its own accord, to be away for this many seconds.
+    Break(f64),
+    /// The same, but the server never confirmed the logout: the connection is
+    /// closed, and the character may stand in the game a while longer.
+    BreakUnconfirmed(f64),
 }
 
 /// Runs one session, from login to the end of the connection.
@@ -115,6 +120,9 @@ pub async fn run_session(
     let mut leaving: Option<(f64, f64)> = None;
     let mut died = false;
     let mut reloadable = true;
+    // A break the bot's own plan asked for, and what of its counters is already in the tally.
+    let mut away: Option<f64> = None;
+    let (mut counted, mut tallied_at) = ((0u32, 0u32, 0u32), 0.0f64);
     {
         let mut s = status.borrow_mut();
         s.set("online", "");
@@ -127,7 +135,12 @@ pub async fn run_session(
             payload = conn.recv() => {
                 let now = started.elapsed().as_secs_f64();
                 let Some(payload) = payload? else {
-                    return Ok(if died { SessionEnd::Died } else if leaving.is_some() { SessionEnd::LoggedOut } else { SessionEnd::ConnectionLost });
+                    return Ok(match (died, leaving.is_some(), away) {
+                        (true, _, _) => SessionEnd::Died,
+                        (_, true, Some(seconds)) if !*stop.borrow() => SessionEnd::Break(seconds),
+                        (_, true, _) => SessionEnd::LoggedOut,
+                        _ => SessionEnd::ConnectionLost,
+                    });
                 };
                 let parsed = parser.parse(&payload, &Layout(&setup.items));
                 world.begin_frame();
@@ -163,6 +176,12 @@ pub async fn run_session(
                             drop(s);
                             out.push(ClientMsg::Logout);
                         }
+                        // What an NPC says to the bot alone: the other half of its deals.
+                        Event::Heard { class, text, speaker, .. }
+                            if *class == ot_protocol::game::client::speak::PRIVATE_FROM_NPC =>
+                        {
+                            log::line(name, format!("hears {speaker}: {text}"));
+                        }
                         Event::Message { class, text } if *class == message_class::STATUS_SMALL && leaving.is_some() => {
                             status.borrow_mut().detail = format!("waiting to log out: {text}");
                         }
@@ -179,6 +198,10 @@ pub async fn run_session(
                     Some((since, asked)) => {
                         if now - *since > LOGOUT_PATIENCE {
                             log::line(name, "the server never confirmed the logout; closing the connection");
+                            // A break is a break, however the bot got out.
+                            if let Some(seconds) = away.filter(|_| !*stop.borrow()) {
+                                return Ok(SessionEnd::BreakUnconfirmed(seconds));
+                            }
                             return Ok(SessionEnd::Unconfirmed);
                         }
                         if now - *asked >= LOGOUT_RETRY {
@@ -193,6 +216,16 @@ pub async fn run_session(
                     None => {}
                 }
                 update_status(status, &world, &brain, started);
+                // The day's tally: what this stretch of time went on.
+                let mut s = status.borrow_mut();
+                let doing = if leaving.is_some() { "idle" } else { brain.status.doing.as_str() };
+                s.day.add(doing, (now - tallied_at).clamp(0.0, 5.0));
+                tallied_at = now;
+                let seen = (brain.status.changes_of_mind, brain.status.plans_done, brain.status.flights);
+                s.day.changes_of_mind += seen.0 - counted.0;
+                s.day.plans_done += seen.1 - counted.1;
+                s.day.flights += seen.2 - counted.2;
+                counted = seen;
             }
             _ = stop.changed(), if !stopping => {}
             changed = behavior.changed(), if reloadable => {
@@ -204,12 +237,22 @@ pub async fn run_session(
                 }
             }
         }
-        if *stop.borrow() && leaving.is_none() && !died {
+        let stopping = *stop.borrow();
+        if (stopping || brain.wants_a_break().is_some()) && leaving.is_none() && !died {
             let now = started.elapsed().as_secs_f64();
             leaving = Some((now, now));
+            away = brain.wants_a_break().filter(|_| !stopping);
+            // The plan that ends in a break is carried through when the break begins.
+            status.borrow_mut().day.plans_done += u32::from(away.is_some());
             brain.leave(&mut out);
             out.push(ClientMsg::Logout);
-            status.borrow_mut().set("leaving", "");
+            match away {
+                Some(seconds) => {
+                    log::line(name, format!("logs off for {:.0} minutes", seconds / 60.0));
+                    status.borrow_mut().set("leaving", "taking a break");
+                }
+                None => status.borrow_mut().set("leaving", ""),
+            }
         }
         for what in brain.news() {
             log::line(name, what);

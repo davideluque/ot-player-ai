@@ -1254,6 +1254,21 @@ impl Claims {
         true
     }
 
+    /// How many others hold a spot within `tiles` of this place.
+    pub fn others_near(&self, center: Position, tiles: u32, owner: u32) -> usize {
+        let now = Instant::now();
+        let near = |pos: &Position| pos.z == center.z && pos.distance(center) <= tiles;
+        let mut owners: Vec<u32> = self
+            .taken
+            .iter()
+            .filter(|(pos, (by, until))| *by != owner && *until > now && near(pos))
+            .map(|(_, v)| v.0)
+            .collect();
+        owners.sort_unstable();
+        owners.dedup();
+        owners.len()
+    }
+
     pub fn release(&mut self, owner: u32) {
         self.taken.retain(|_, (by, until)| *by != owner && *until > Instant::now());
     }
@@ -1368,6 +1383,8 @@ pub(crate) mod tests {
                         map.towns.push(Town { id: 1, name: "Testville".into(), temple: xyz });
                     }
                     'N' => spawns.push(Spawn { name: "Rashid".into(), is_npc: true, pos: xyz, radius: 1 }),
+                    'B' => spawns.push(Spawn { name: "Banker".into(), is_npc: true, pos: xyz, radius: 0 }),
+                    'g' => spawns.push(Spawn { name: "Guild Banker".into(), is_npc: true, pos: xyz, radius: 0 }),
                     's' | 'r' | 'x' => {
                         let name = match c {
                             's' => "Snake",
@@ -1390,7 +1407,9 @@ pub(crate) mod tests {
     /// `s` in a row is a snake, `r` a rat, `x` something the files do not describe.
     pub(crate) fn knowledge_with(rows: &[&str], monsters: &Monsters) -> Knowledge {
         let (map, spawns) = town(rows);
-        Knowledge::build(&map, &item_types(), &spawns, monsters, &passages(), |_| Some("sell".into()))
+        // Both bankers come from the folder of bank NPCs, as on a real server.
+        let kind = |name: &str| Some(if name.ends_with("Banker") { "bank" } else { "sell" }.to_string());
+        Knowledge::build(&map, &item_types(), &spawns, monsters, &passages(), kind)
     }
 
     fn at(x: u16, y: u16) -> Position {

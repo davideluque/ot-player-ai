@@ -6,6 +6,14 @@ What the owner of the project asked for, in order. Milestones 1 to 4 are describ
 Milestones 1 to 4 are finished and properly tested before 5 starts. After that, in this
 order. No generative AI anywhere, chat included.
 
+## Between 4 and 5: hunting together
+
+Right after the milestone in which bots join a player, because it needs the same skills.
+Two to four bots who like each other meet, form a party, walk to the hunting ground
+together, share roles (the knight in front, the others behind), wait for each other, heal
+or help, share the loot fairly, and go home together. Not always: many still hunt alone,
+and a thief may be a bad partner.
+
 ## 5. A long life
 
 Bots play for days: they level up, save money, buy better equipment and spells, move to

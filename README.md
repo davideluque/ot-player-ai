@@ -41,6 +41,7 @@ Small independent systems. They talk only through the bot's memory and events, s
 | Reactions | Short lines and actions triggered by events (greeting, level up, near death), with cooldowns. | Rust; lines and cooldowns in `behavior/*.toml` |
 | Temperament | The good and the bad sides of players. Each bot has one, drawn from its name: most are friendly or mind their own business, some push in on others' hunting, a few steal from others' kills, and a rare one picks fights. A bot remembers who helped it and who hurt it. | Rust; the chances and the switch in `behavior/temperament.toml` |
 | Looks | Each bot chooses a style and four colours from what the server says its character may wear, keeps them across restarts, and changes them once in some weeks. | Rust; how often in `behavior/town.toml`; the choice in `wardrobe.txt` in the running folder |
+| Rhythm | A day is a few long things: a long hunt far from town, a long stand at a depot, the temple or another place people stand at (each bot has its favourites and avoids the crowd), a walk to a shop or the bank only when there is a reason, and after some hours a break offline. The times differ by personality. | Rust; times in `behavior/town.toml` and `behavior/hunting.toml` |
 
 `otbot status` shows, for each bot, its current goal, every goal's score with each factor, the reason it won and the plan step it is on. `otbot status --watch` keeps it on screen.
 
@@ -81,6 +82,8 @@ cp bots.example.toml bots.toml         # one entry per bot: account, password, c
 ./target/release/otbot check     # check config and behavior files without connecting
 ./target/release/otbot knowledge # the places the bots know on this server's map
 ```
+
+`otbot status` also shows, for each bot, how its time since the start was divided between hunting, standing idle, shops and bank, walking and being offline, and how many plans it carried through, ran away from, or dropped for something else.
 
 `start` stays in the foreground; add `--detach` to run it in the background. Ctrl-C, `otbot stop` or a `kill` all log every bot out before the program ends. `otbot stop` names any bot whose logout the server did not confirm.
 

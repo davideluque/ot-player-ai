@@ -41,7 +41,10 @@ async fn one_bot_logs_in_walks_talks_and_logs_out() {
         assert_eq!((bots[0].name.as_str(), bots[0].state.as_str()), ("Bot 1", "online"));
         assert_eq!(bots[0].level, 8);
         let scored: Vec<&str> = bots[0].mind.scores.iter().map(|line| line.goal.as_str()).collect();
-        assert!(["rest", "wander", "depot", "temple"].iter().all(|goal| scored.contains(goal)), "{scored:?}");
+        assert!(["rest", "hang_out", "shop", "log_off"].iter().all(|goal| scored.contains(goal)), "{scored:?}");
+        // And how its time went so far: every second of it on something.
+        let day = &bots[0].day;
+        assert!(day.total() > 3.0 && day.offline < 5.0 && day.changes_of_mind == 0, "{day:?}");
         assert!(bots[0].mind.reason.contains("chose"), "{:?}", bots[0].mind);
         assert_eq!((bots[0].unread_frames, bots[0].desyncs), (0, 0), "the bot read everything the server sent");
         // Where the bot thinks it is, is where the server has it.

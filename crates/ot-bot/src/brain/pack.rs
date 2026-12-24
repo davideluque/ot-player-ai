@@ -26,6 +26,8 @@ const ANSWER_SECONDS: f64 = 2.0;
 const BODY_SECONDS: f64 = 60.0;
 /// Bodies further off than this are somebody else's.
 const BODY_TILES: u32 = 8;
+/// A player this near a hurt monster is taken to be the one fighting it.
+const REACH_TILES: u32 = 5;
 /// After "You are full." there is no point in trying for a while.
 const FULL_SECONDS: f64 = 300.0;
 /// With nothing to eat, look again after this long.
@@ -442,15 +444,17 @@ impl Pack {
             .map(|c| c.pos)
             .collect();
         for monster in world.visible_creatures().filter(|c| c.kind == CreatureKind::Monster && c.health_percent > 0) {
-            let fought = players.iter().any(|p| p.z == monster.pos.z && p.distance(monster.pos) <= 1);
+            // Somebody else is at it: beside it, or within a spear's or an arrow's reach.
+            let fought = players.iter().any(|p| p.z == monster.pos.z && p.distance(monster.pos) <= REACH_TILES);
             let drops = knowledge.beast(&monster.name).is_none_or(|beast| beast.drops);
             if own_target == Some(monster.id) || !drops {
                 continue;
             }
             match self.spied.iter_mut().find(|(id, _)| *id == monster.id) {
                 Some(entry) => entry.1 = monster.pos,
-                // Nearly down, with somebody at it.
-                None if fought && monster.health_percent < 60 && near(monster.pos) => {
+                // Somebody is at it. One blow may be all it takes, so it is
+                // watched from the first moment, not only when nearly down.
+                None if fought && near(monster.pos) => {
                     self.spied.push((monster.id, monster.pos));
                 }
                 None => {}
@@ -969,7 +973,8 @@ pub(crate) mod tests {
         let (rat, ana) = (0x4000_0001, 0x1000_0010);
         let mut world = world();
         let at = Position::new(103, 100, 7);
-        for (id, name, pos) in [(rat, "Rat", at), (ana, "Ana", Position::new(104, 100, 7))] {
+        // Ana stands three steps from the rat: she throws spears.
+        for (id, name, pos) in [(rat, "Rat", at), (ana, "Ana", Position::new(106, 100, 7))] {
             let add = ServerMsg::TileAdd { pos, stack_pos: 1, thing: creature(id, name, true, 0) };
             world.apply(add, 0.0, &mut Vec::new());
         }
@@ -977,9 +982,6 @@ pub(crate) mod tests {
         knowledge
             .add_beast("Rat", Beast { health: 20, worst_hit: 8, damage_per_second: 2.0, experience: 5, drops: true });
         let mut pack = Pack::default();
-        pack.spy(&world, &knowledge, None, 1.0);
-        assert!(pack.spied.is_empty(), "in full health it is nobody's yet");
-        world.apply(ServerMsg::CreatureHealth { id: rat, percent: 40 }, 2.0, &mut Vec::new());
         pack.spy(&world, &knowledge, Some(rat), 2.0);
         assert!(pack.spied.is_empty(), "its own fight is not spied on");
         pack.spy(&world, &knowledge, None, 2.0);
@@ -988,6 +990,7 @@ pub(crate) mod tests {
         assert!(pack.spied.is_empty(), "what it has come to fight itself is its own");
         pack.spy(&world, &knowledge, None, 2.4);
         assert_eq!(pack.spied, [(rat, at)]);
+        // One blow, and it is dead.
         world.apply(ServerMsg::CreatureHealth { id: rat, percent: 0 }, 3.0, &mut Vec::new());
         pack.spy(&world, &knowledge, None, 3.0);
         assert_eq!(pack.bodies, [(at, 3.0 + OWNERS_SECONDS)], "not before the killer had its turn");

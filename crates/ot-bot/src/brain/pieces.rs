@@ -34,6 +34,10 @@ pub struct Mind<'a> {
     pub needy: bool,
     /// Hurt, nothing to eat and no money for food: waiting will not mend it.
     pub wont_mend: bool,
+    /// A shop would do something for it right now.
+    pub errand: bool,
+    /// It has more gold on it than it likes to carry.
+    pub savings: bool,
 }
 
 /// A number between 0 and 1 that a goal's score can use.
@@ -52,11 +56,16 @@ pub enum Input {
     CanHunt,
     /// 1 when the bot lacks something vital that a shop would sell it, else 0.
     Needy,
+    /// 1 when a shop would do something for the bot right now: buy what it
+    /// carries to sell, or sell it what it is short of.
+    Errand,
+    /// 1 when the bot has more gold on it than it likes to carry.
+    Savings,
 }
 
 impl Input {
     pub const NAMES: &'static str =
-        "always, health, can_hunt, needy, personality.brave, personality.greedy, personality.social, personality.lazy, personality.patient, need.restless, need.errands, need.hunt";
+        "always, health, can_hunt, needy, errand, savings, personality.brave, personality.greedy, personality.social, personality.lazy, personality.patient, need.restless, need.errands, need.hunt, need.tired";
 
     pub fn parse(name: &str) -> Option<Input> {
         Some(match name {
@@ -64,6 +73,8 @@ impl Input {
             "health" => Input::Health,
             "can_hunt" => Input::CanHunt,
             "needy" => Input::Needy,
+            "errand" => Input::Errand,
+            "savings" => Input::Savings,
             "personality.brave" => Input::Brave,
             "personality.greedy" => Input::Greedy,
             "personality.social" => Input::Social,
@@ -84,6 +95,8 @@ impl Input {
             Input::Need(need) => mind.needs.get(need),
             Input::CanHunt => f64::from(u8::from(mind.can_hunt)),
             Input::Needy => f64::from(u8::from(mind.needy)),
+            Input::Errand => f64::from(u8::from(mind.errand)),
+            Input::Savings => f64::from(u8::from(mind.savings)),
             Input::Health => {
                 let stats = &mind.world.stats;
                 let share = f64::from(stats.health) / f64::from(stats.max_health.max(1));
@@ -165,16 +178,22 @@ pub enum Place {
     Spot { kind: PlaceKind },
     /// Somewhere in the streets, between `min` and `max` tiles away.
     Street { min: u32, max: u32 },
+    /// One of the places people stand around at in town, for a good while:
+    /// mostly a depot, also the temple, the bank, the front of a shop. Each
+    /// bot has its favourites, goes where few of the others are, and not to
+    /// the place it has just been.
+    Hangout,
 }
 
 impl Place {
-    pub const NAMES: &'static str = "random_spot, street, temple, depot, shop, bank, npc";
+    pub const NAMES: &'static str = "random_spot, street, hangout, temple, depot, shop, bank, npc";
 
     pub fn label(self) -> String {
         match self {
             Place::RandomSpot { .. } => "walk".into(),
             Place::Spot { kind } => format!("walk to {}", kind.name()),
             Place::Street { .. } => "walk down the street".into(),
+            Place::Hangout => "find a place to stand".into(),
         }
     }
 
@@ -189,6 +208,49 @@ impl Place {
                 .filter_map(|_| around.knowledge.random_standable(here, min, max, rng))
                 .find(|pos| looks_free(*pos) && unclaimed(*pos))
                 .map(|pos| Found { pos, face: None }),
+            Place::Hangout => {
+                let mut places: Vec<(f64, &crate::knowledge::Place)> = Vec::new();
+                // Nobody gets well in a protection zone: the hurt and the spent
+                // stand where food and rest do them good.
+                let stats = &around.world.stats;
+                let spent = stats.max_mana > 0 && u64::from(stats.mana) * 2 < u64::from(stats.max_mana);
+                let unwell = super::reflexes::health_share(around.world) < WELL_SHARE || spent;
+                for (kind, liked) in HANGOUTS {
+                    for place in around.knowledge.places_of(kind, here) {
+                        if place.center.distance(here) > FAR || place.spots.is_empty() {
+                            continue;
+                        }
+                        let crowd = around.claims.borrow().others_near(place.center, CROWD_TILES, around.owner);
+                        let been = place.center.z == here.z && place.center.distance(here) <= CROWD_TILES;
+                        let no_rest = unwell && around.knowledge.is_safe(place.center);
+                        let weight = liked * taste(around.owner, place.center) / (1.0 + 1.5 * crowd as f64)
+                            * if been { 0.1 } else { 1.0 }
+                            * if no_rest { 0.03 } else { 1.0 };
+                        places.push((weight, place));
+                    }
+                }
+                // By the dice, the likelier the better liked: tried in that order.
+                while !places.is_empty() {
+                    let total: f64 = places.iter().map(|(weight, _)| weight).sum();
+                    let mut roll = rng.unit() * total;
+                    let chosen = places.iter().position(|(weight, _)| {
+                        roll -= weight;
+                        roll <= 0.0
+                    });
+                    let (_, place) = places.swap_remove(chosen.unwrap_or(0));
+                    let mut spots = place.spots.clone();
+                    for i in (1..spots.len()).rev() {
+                        spots.swap(i, rng.index(i + 1));
+                    }
+                    for spot in spots {
+                        let free = around.claims.borrow().is_free(spot.pos, around.owner) && looks_free(spot.pos);
+                        if free && around.claims.borrow_mut().claim(spot.pos, around.owner, CLAIM_HOLD) {
+                            return Some(Found { pos: spot.pos, face: spot.face });
+                        }
+                    }
+                }
+                None
+            }
             Place::Spot { kind } => {
                 let mut places = around.knowledge.places_of(kind, here);
                 places.retain(|p| p.center.distance(here) <= FAR);
@@ -213,6 +275,24 @@ impl Place {
             }
         }
     }
+}
+
+/// Where people stand around in town, and how well liked each kind of place is.
+const HANGOUTS: [(PlaceKind, f64); 4] =
+    [(PlaceKind::Depot, 3.0), (PlaceKind::Temple, 1.6), (PlaceKind::Bank, 0.8), (PlaceKind::Shop, 0.35)];
+/// Below this share of its health a bot looks for a place where it gets well.
+const WELL_SHARE: f64 = 0.9;
+/// Bots standing within this many tiles of a place's middle make it crowded.
+const CROWD_TILES: u32 = 7;
+
+/// How much this bot likes this place, 0.4 to 1.6: the same every day.
+fn taste(owner: u32, place: Position) -> f64 {
+    let mut h = owner ^ 0x9E37_79B9;
+    for part in [u32::from(place.x), u32::from(place.y), u32::from(place.z)] {
+        h = (h ^ part).wrapping_mul(16777619);
+        h ^= h >> 13;
+    }
+    0.4 + 1.2 * f64::from(h % 1000) / 999.0
 }
 
 /// Picks among the tiles the bot can actually walk to in at most `radius` steps,
@@ -261,4 +341,87 @@ pub fn random_spot(around: &Surroundings, rng: &mut Rng, radius: u32) -> Option<
     let a = *rng.pick(&reachable)?;
     let b = *rng.pick(&reachable)?;
     Some(if steps_to[&a] >= steps_to[&b] { a } else { b })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::knowledge::tests::knowledge;
+    use crate::knowledge::Claims;
+    use std::cell::RefCell;
+    use std::rc::Rc;
+
+    /// Where `owner`, standing at `from`, goes to stand a hundred times over:
+    /// how often at the lockers (the top rows) and how often elsewhere.
+    fn stands(owner: u32, from: (u16, u16), crowd: &[u32]) -> (u32, u32) {
+        let (depot, temple, shop) = stands_at(owner, from, crowd, 100);
+        (depot, temple + shop)
+    }
+
+    /// The same, with the bot at this many hundredths of its health: at the
+    /// lockers, in the temple (a protection zone), in front of the shop.
+    fn stands_at(owner: u32, from: (u16, u16), crowd: &[u32], health: u32) -> (u32, u32, u32) {
+        let town = knowledge(&[
+            "#################",
+            "#L.L.L.L........#",
+            "#...............#",
+            "#...............#",
+            "#...............#",
+            "#...............#",
+            "#...............#",
+            "#...............#",
+            "#...............#",
+            "#...............#",
+            "#...............#",
+            "#...............#",
+            "#...............#",
+            "#....:::::......#",
+            "#....:::::......#",
+            "#....::T::....N.#",
+            "#################",
+        ]);
+        let mut world = World::new(Rc::new(ot_data::ItemTypes::default()));
+        world.pos = Some(Position::new(100 + from.0, 100 + from.1, 7));
+        (world.stats.health, world.stats.max_health) = (health, 100);
+        let depot = town.places_of(PlaceKind::Depot, world.pos.unwrap())[0].clone();
+        let (mut at_the_depot, mut in_the_temple, mut at_the_shop) = (0, 0, 0);
+        let mut rng = Rng::seeded(u64::from(owner));
+        for _ in 0..100 {
+            let claims = RefCell::new(Claims::default());
+            for (other, spot) in crowd.iter().zip(&depot.spots) {
+                assert!(claims.borrow_mut().claim(spot.pos, *other, CLAIM_HOLD));
+            }
+            let around = Surroundings { world: &world, knowledge: &town, claims: &claims, owner };
+            let found = Place::Hangout.find(&around, &mut rng).expect("somewhere to stand");
+            if found.pos.y <= 103 {
+                at_the_depot += 1;
+            } else if town.is_safe(found.pos) {
+                in_the_temple += 1;
+            } else {
+                at_the_shop += 1;
+            }
+        }
+        (at_the_depot, in_the_temple, at_the_shop)
+    }
+
+    #[test]
+    fn bots_stand_mostly_at_the_depot_but_not_all_of_them_and_not_for_ever() {
+        // From the middle of town, the depot is the likeliest place, not the only one.
+        let (mut depot, mut elsewhere) = (0, 0);
+        for owner in 1..=8 {
+            let (d, e) = stands(owner, (8, 8), &[]);
+            (depot, elsewhere) = (depot + d, elsewhere + e);
+        }
+        assert!(depot > elsewhere && elsewhere > 80, "{depot} at the depot, {elsewhere} elsewhere");
+        // With three others there already, fewer go.
+        let crowded: u32 = (1..=8).map(|owner| stands(owner, (8, 8), &[91, 92, 93]).0).sum();
+        assert!(crowded * 2 < depot, "{crowded} of {depot} still go where three stand already");
+        // Hurt, a bot keeps out of the temple: nobody gets well in a protection zone.
+        let well: u32 = (1..=8).map(|owner| stands_at(owner, (8, 8), &[], 100).1).sum();
+        let hurt: u32 = (1..=8).map(|owner| stands_at(owner, (8, 8), &[], 60).1).sum();
+        assert!(well > 100 && hurt < 20, "{well} stands in the temple when well, {hurt} when hurt");
+        // One who has just stood at the depot goes somewhere else next.
+        let again: u32 = (1..=8).map(|owner| stands(owner, (3, 2), &[]).0).sum();
+        assert!(again * 3 < depot, "{again} of {depot} stay at the depot they are at");
+    }
 }

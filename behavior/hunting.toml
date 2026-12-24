@@ -84,11 +84,11 @@ every_seconds = [40, 90]   # between two bites, while health or mana are not ful
 # Running away ends the trip.
 
 [need.hunt]
-rise_per_minute = 0.05 # for a bot of middling courage; the brave want out sooner
+rise_per_minute = 0.035 # for a bot of middling courage; the brave want out sooner
 
 [goal.hunt]
 plan = "go_hunting"
-min_seconds = 900
+min_seconds = 7200       # the plan ends by itself; only something more important cuts it short
 cooldown_seconds = 420
 satisfies = { hunt = 0.9 }
 score = [
@@ -101,10 +101,8 @@ score = [
 steps = [
   { shop = ["food", "potions", "ammo"] },   # only when it is short of them and can pay
   { walk_to = "hunting_ground" },
-  { hunt = [6, 14] },          # minutes; less when nothing is left to fight
+  { hunt = [25, 60], longer_for = "personality.patient" },   # minutes; less when nothing is left to fight
   { wait = [1, 4] },
-  { walk_to = "temple" },
-  { wait = [5, 20] },
   { shop = ["sell", "food", "potions", "ammo"] },
   { bank = "deposit" },        # what it does not need on it
 ]

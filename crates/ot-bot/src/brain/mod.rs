@@ -19,7 +19,7 @@ pub mod temperament;
 pub mod tree;
 
 use crate::config::Personality;
-use crate::knowledge::{Claims, Knowledge, PlaceKind};
+use crate::knowledge::{Claims, Knowledge};
 use crate::mover::Mover;
 use crate::rng::Rng;
 use crate::voice::Voice;
@@ -43,6 +43,8 @@ const ON_THE_MOVE_SECONDS: f64 = 8.0;
 const EVALUATE_EVERY: f64 = 1.0;
 /// How long a bot that has just come into the game takes to see what it has on it.
 const SETTLE_IN_SECONDS: f64 = 15.0;
+/// A step this long ago still counts as being on the way somewhere.
+const WALKING_SECONDS: f64 = 3.0;
 /// Whether there is somewhere to hunt is looked into this often.
 const CAN_HUNT_HOLDS_SECONDS: f64 = 60.0;
 
@@ -67,6 +69,18 @@ pub struct MindStatus {
     /// What the bot lacks of the things it should not be without.
     #[serde(default)]
     pub kit: String,
+    /// What kind of thing it is doing: hunting, idle, shopping or walking.
+    #[serde(default)]
+    pub doing: String,
+    /// How many times this session it dropped what it was doing for something
+    /// else before it was done, and how many plans it carried through.
+    #[serde(default)]
+    pub changes_of_mind: u32,
+    #[serde(default)]
+    pub plans_done: u32,
+    /// Plans that ended because the bot had to run.
+    #[serde(default)]
+    pub flights: u32,
 }
 
 /// What a bot shares with the other bots of the program.
@@ -132,6 +146,14 @@ pub struct Brain {
     /// When this session's first tick was.
     in_the_game_since: Option<f64>,
     dresser: crate::wardrobe::Dresser,
+    /// A plan wants the bot out of the game for this many seconds.
+    break_for: Option<f64>,
+    /// At a shop's or the bank's counter, in the middle of a visit.
+    at_a_counter: bool,
+    /// What the bot turned to, and why, since the log last asked.
+    notes: Vec<String>,
+    errand: bool,
+    savings: bool,
     /// What a reaction to an event wants sent: it goes out with the next tick.
     outbox: Vec<ClientMsg>,
     /// With nothing but its fists, on ground it would not hunt on that way.
@@ -213,6 +235,11 @@ impl Brain {
             can_hunt: false,
             in_the_game_since: None,
             dresser: Default::default(),
+            break_for: None,
+            at_a_counter: false,
+            notes: Vec::new(),
+            errand: false,
+            savings: false,
             outbox: Vec::new(),
             out_of_its_depth: false,
             needy: false,
@@ -252,6 +279,11 @@ impl Brain {
 
     /// The bot is about to leave the game: whatever it was fighting or walking to
     /// is dropped. Only what attacks it is still seen to, in `survive`.
+    /// A plan wants the bot out of the game for a while: for how many seconds.
+    pub fn wants_a_break(&self) -> Option<f64> {
+        self.break_for
+    }
+
     pub fn leave(&mut self, out: &mut Vec<ClientMsg>) {
         self.reflexes.stand_down(&mut self.mover, out);
         self.pack.leave_the_bodies(out);
@@ -325,7 +357,9 @@ impl Brain {
     /// What happened between the bot and others since this was last asked, in
     /// plain words: for the log.
     pub fn news(&mut self) -> Vec<String> {
-        self.shared.people.borrow_mut().news()
+        let mut news = std::mem::take(&mut self.notes);
+        news.extend(self.shared.people.borrow_mut().news());
+        news
     }
 
     /// Whether the bot may fight this player at all: another bot that this
@@ -430,10 +464,23 @@ impl Brain {
             // With no money on it for what it lacks, there may be some in the bank:
             // a bot that does not know goes and asks.
             let (knowledge, savings) = (&self.shared.knowledge, self.behavior.pack.savings.is_some());
-            let bank = world.pos.is_some_and(|here| !knowledge.places_of(PlaceKind::Bank, here).is_empty());
+            let bank = world.pos.is_some_and(|here| banking::bank(knowledge, &self.pack.shops, here).is_some());
             let ask_the_bank = !stuck.is_empty() && savings && bank && self.pack.shops.balance().is_none();
+            let needy_before = self.needy;
             self.needy = !settled.is_empty() || ask_the_bank;
             self.shared.savings.set(self.pack.shops.balance());
+            // Reasons for a walk to the shops or the bank, if there are any.
+            let settled_in = now - arrived >= SETTLE_IN_SECONDS;
+            let (knowledge, defs) = (&self.shared.knowledge, &self.behavior);
+            // A visit under way is finished, deal and goodbye, though the reason
+            // for it went with the deal: nobody walks off in the middle of one.
+            let at_a_counter = self.at_a_counter;
+            self.needy |= at_a_counter && needy_before;
+            self.errand = (at_a_counter && self.errand)
+                || (settled_in
+                    && shopping::worth_a_visit(world, knowledge, &self.pack, &defs.pack, &defs.reflexes, now));
+            self.savings = (at_a_counter && self.savings)
+                || (settled_in && banking::surplus(&self.pack, world, defs.pack.savings) > 0 && bank);
             self.wont_mend = stuck.contains(&shopping::Errand::Food);
             self.status.kit = match (kit.missing(), stuck.is_empty()) {
                 (missing, _) if missing.is_empty() => missing,
@@ -450,9 +497,14 @@ impl Brain {
                 can_hunt: self.can_hunt && kit.armed != pack::Armed::Empty,
                 needy: self.needy,
                 wont_mend: self.wont_mend,
+                errand: self.errand,
+                savings: self.savings,
             };
-            if self.chooser.evaluate(goals, &mind, &mut self.rng).is_some() {
+            if let Some(chosen) = self.chooser.evaluate(goals, &mind, &mut self.rng) {
+                let what = chosen.map_or("nothing", |i| goals[i].name.as_str());
+                self.notes.push(format!("turns to: {what} ({})", self.chooser.reason));
                 if let Some(old) = before {
+                    self.status.changes_of_mind += 1;
                     self.plans[old].reset(&mut self.mover, &mut self.voice);
                     // The hunting trip, if there was one, is off.
                     (self.trip, self.trip_over) = (None, false);
@@ -550,6 +602,9 @@ impl Brain {
         // Whatever the bot was about when it had to run is over, not put off.
         let fleeing = matches!(urge, Some(reflexes::Urge::Flee { .. }));
         if fleeing && !std::mem::replace(&mut self.fleeing, fleeing) {
+            // Wherever it was going, it is not going there now.
+            self.mover.stop();
+            self.status.flights += u32::from(self.chooser.current.is_some());
             self.chooser.finished(goals, true, now);
             self.pack.leave_the_bodies(out);
             (self.trip, self.trip_over) = (None, false);
@@ -560,11 +615,13 @@ impl Brain {
             close_a_stray_shop(world, &mut self.shop_closed_at, now, out);
             let doing = self.reflexes.act(&urge, &around, &mut self.mover, now, out);
             self.status.activity = doing.unwrap_or_default();
+            // A fight or a flight: time out in the field either way.
+            self.status.doing = "hunting".into();
             self.mover.tick(world, now, &mut self.rng, out);
             self.voice.tick(now, out);
             return;
         }
-        let mut at_a_shop = false;
+        let (mut at_a_shop, mut at_the_bank) = (false, false);
         let attack_real = self.behavior.temperaments.attack_real_players;
         let online = Rc::clone(&self.shared.online);
         let fair_game = move |name: &str| attack_real || online.borrow().contains(&name.to_lowercase());
@@ -594,11 +651,16 @@ impl Brain {
                 temper: &self.temper,
                 people: &mut people,
                 fair_game: &fair_game,
+                banking: false,
+                personality: &self.personality,
+                stretch: 1.0,
+                break_for: &mut self.break_for,
             };
             let status = self.plans[cur].tick(&mut ctx);
             let activity = std::mem::take(&mut ctx.activity);
             let fights = ctx.fights && status == Status::Running;
             at_a_shop = ctx.shopping && status == Status::Running;
+            at_the_bank = ctx.banking && status == Status::Running;
             // The fighting step is over: let go of whatever it was fighting.
             if std::mem::replace(&mut self.plan_fights, fights) && !fights {
                 self.reflexes.disengage(out);
@@ -615,9 +677,29 @@ impl Brain {
                         }
                     }
                     self.chooser.finished(goals, done == Status::Failure, now);
+                    self.status.plans_done += u32::from(done == Status::Success);
                 }
             }
         }
+        self.at_a_counter = at_a_shop || at_the_bank;
+        // What kind of thing this moment was spent on, for the day's tally.
+        let on_the_ground = self.plan_fights
+            || self.trip.is_some_and(|i| {
+                let ground = self.shared.knowledge.grounds.get(i);
+                ground
+                    .zip(world.pos)
+                    .is_some_and(|(g, here)| g.center.z == here.z && g.center.distance(here) <= g.radius + 8)
+            });
+        self.status.doing = if on_the_ground {
+            "hunting"
+        } else if now - self.last_step < WALKING_SECONDS {
+            "walking"
+        } else if at_a_shop || at_the_bank {
+            "shopping"
+        } else {
+            "idle"
+        }
+        .into();
         if !at_a_shop {
             close_a_stray_shop(world, &mut self.shop_closed_at, now, out);
         }
@@ -725,6 +807,71 @@ mod tests {
         let mut out = Vec::new();
         brain.tick(&world(), 1.0, &mut out);
         assert_eq!(turns(&out), 1, "{out:?}");
+    }
+
+    /// Ticks the brain every 100 ms from `from` for `seconds`: how often it turned.
+    fn live(brain: &mut Brain, from: f64, seconds: f64) -> usize {
+        let world = world();
+        let mut out = Vec::new();
+        for tick in 0..(seconds * 10.0) as u32 {
+            brain.tick(&world, from + f64::from(tick) * 0.1, &mut out);
+        }
+        turns(&out)
+    }
+
+    #[test]
+    fn an_idle_bot_stands_for_minutes_and_only_looks_about_now_and_then() {
+        let mut brain = brain("[plan.main]\nsteps = [{ idle = [600, 600] }, { offline = [30, 30] }]\n");
+        let turned = live(&mut brain, 1.0, 590.0);
+        assert!(turned <= 8, "{turned} turns in ten minutes of standing");
+        assert_eq!(brain.status.doing, "idle");
+        assert_eq!((brain.status.plans_done, brain.status.changes_of_mind), (0, 0));
+        assert_eq!(brain.wants_a_break(), None);
+        // The stand over, it is time to log off: for half an hour, as written.
+        live(&mut brain, 591.0, 20.0);
+        assert_eq!(brain.wants_a_break(), Some(1800.0));
+    }
+
+    #[test]
+    fn nobody_logs_off_in_a_fight_and_the_files_say_so_when_a_break_is_misplaced() {
+        let mut brain = brain("[plan.main]\nsteps = [{ offline = [30, 30] }]\n");
+        let mut world = world();
+        world.icons = tree::IN_A_FIGHT;
+        let mut out = Vec::new();
+        for tick in 0..50 {
+            brain.tick(&world, 1.0 + f64::from(tick) * 0.1, &mut out);
+        }
+        assert_eq!(brain.wants_a_break(), None, "the crossed swords are still up");
+        world.icons = 0;
+        brain.tick(&world, 7.0, &mut out);
+        assert_eq!(brain.wants_a_break(), Some(1800.0));
+        // Steps after a break would never be done; a turn takes no time to stretch.
+        let goal = "[goal.go]\nplan = \"main\"\nscore = [{ input = \"always\" }]\n";
+        for (plan, complaint) in [
+            ("steps = [{ offline = [5, 5] }, { turn = \"north\" }]", "last step"),
+            ("steps = [{ turn = \"north\", longer_for = \"personality.lazy\" }]", "takes its time"),
+            ("steps = [{ idle = [5, 5], longer_for = \"need.hunt\" }]", "side of the personality"),
+            ("steps = [{ offline = [0, 5] }]", "in minutes"),
+        ] {
+            let text = format!("{goal}[plan.main]\n{plan}\n");
+            let error = Behavior::from_sources(&[("test.toml".to_string(), text)], &[]).unwrap_err();
+            assert!(format!("{error:#}").contains(complaint), "{plan}: {error:#}");
+        }
+    }
+
+    #[test]
+    fn times_are_longer_for_those_it_is_in_their_nature() {
+        let plans = "[plan.main]\nsteps = [{ offline = [100, 100], longer_for = \"personality.lazy\" }]\n";
+        let text = format!("[goal.go]\nplan = \"main\"\nscore = [{{ input = \"always\" }}]\n{plans}");
+        let behavior = Rc::new(Behavior::from_sources(&[("test.toml".to_string(), text)], &[]).unwrap());
+        let away = |lazy: f64| {
+            let personality = Personality { lazy, ..Personality::default() };
+            let mut brain =
+                Brain::new(Rc::clone(&behavior), personality, Vec::new(), Rng::seeded(7), Shared::default());
+            live(&mut brain, 1.0, 1.0);
+            brain.wants_a_break().unwrap() / 60.0
+        };
+        assert_eq!((away(0.0).round(), away(0.5).round(), away(1.0).round()), (60.0, 100.0, 140.0));
     }
 
     #[test]

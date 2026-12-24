@@ -103,6 +103,9 @@ pub struct Memory {
     balance: Option<(u32, f64)>,
     /// When an NPC last said something to the bot.
     npc_spoke: Option<(String, f64)>,
+    /// Bankers that turned out to keep no account for the bot: a guild's banker,
+    /// say. Learned once, by asking.
+    no_bank: Vec<Position>,
 }
 
 impl Memory {
@@ -139,6 +142,17 @@ impl Memory {
 
     pub fn npc_spoke(&mut self, npc: &str, now: f64) {
         self.npc_spoke = Some((npc.to_string(), now));
+    }
+
+    /// Whether the bot has found this banker to be none for it.
+    pub fn is_no_bank(&self, banker: Position) -> bool {
+        self.no_bank.contains(&banker)
+    }
+
+    pub fn learn_it_is_no_bank(&mut self, banker: Position) {
+        if !self.is_no_bank(banker) {
+            self.no_bank.push(banker);
+        }
     }
 
     pub fn learn_balance(&mut self, gold: u32, now: f64) {
@@ -259,6 +273,27 @@ pub fn pressing(
     // A shop where nobody answered a moment ago is no help for now.
     let open = |place: &&crate::knowledge::Place| !wishes.memory.is_shunned(place.center, now);
     wanted.partition(|errand| knowledge.shops_with(here, |ware| wishes.served_by(*errand, ware)).iter().any(open))
+}
+
+/// Whether a walk to a shop would do something for the bot right now: one buys
+/// what it carries to sell, or sells what it is short of and can pay for.
+pub fn worth_a_visit(
+    world: &World,
+    knowledge: &Knowledge,
+    pack: &Pack,
+    defs: &PackDefs,
+    reflex_defs: &ReflexDefs,
+    now: f64,
+) -> bool {
+    let Some(here) = world.pos else { return false };
+    if !pack.knows_its_bag(world) {
+        return false;
+    }
+    let wishes = Wishes::new(world, knowledge, pack, defs, reflex_defs, now);
+    let open = |place: &&crate::knowledge::Place| !wishes.memory.is_shunned(place.center, now);
+    [Errand::Sell, Errand::Food, Errand::Potions, Errand::Ammo]
+        .into_iter()
+        .any(|errand| knowledge.shops_with(here, |ware| wishes.served_by(errand, ware)).iter().any(open))
 }
 
 impl Shopping {
