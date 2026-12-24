@@ -257,8 +257,9 @@ default; what it knows of today's map is the same as before, byte for byte.
   ways the map knows, and those all lead back, so nobody can lead it into a
   place it cannot leave on foot. Lost for two minutes, it goes its own way.
 - **Seen live** with the test player: yes in both languages, no from one that
-  remembered an attack, down the stairs, party joined, wait, follow again, a
-  tortoise killed at their side, goodbye by name. Not seen live yet: the potion
+  remembered an attack, down the stairs, party joined, wait, follow again, fights
+  at their side with tortoises, goodbye by name. That one of those died there was
+  not seen, only that it was gone from view. Not seen live yet: the potion
   for a hurt friend, and leaving a party that refuses because of a fight.
 - **The word "come" does not pass** this server's advertising filter (it blocks
   every line with "com" in it, davideluque/otserver-860#28). "Follow me" does.

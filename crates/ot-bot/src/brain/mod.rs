@@ -1042,6 +1042,7 @@ impl Brain {
         };
         let about = match (in_company, self.trip) {
             (true, _) => manners::About::Company,
+            _ if self.at_a_counter => manners::About::Counter,
             (false, Some(_)) => manners::About::Hunt,
             (false, None) => manners::About::Town,
         };

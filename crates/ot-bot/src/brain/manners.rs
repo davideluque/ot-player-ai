@@ -23,6 +23,9 @@ pub enum About {
     Hunt,
     /// With somebody, standing where they want it: it only makes way.
     Company,
+    /// At a shop's or the bank's counter: customers stand there, however narrow it
+    /// is, and who walks off in the middle of a deal loses it.
+    Counter,
 }
 
 #[derive(Default)]
@@ -78,7 +81,7 @@ impl Manners {
             }
             return;
         }
-        if about == About::Company {
+        if matches!(about, About::Company | About::Counter) {
             return;
         }
 
@@ -228,6 +231,11 @@ mod tests {
         tick(&world, &knowledge, &claims, &mut mover, 0.0, 10.0);
         let better = mover.goal().expect("the bot moves on");
         assert!(knowledge.standable(better), "{better:?}");
+        // At a counter it stays until it is done.
+        let mut mover = Mover::default();
+        let around = Surroundings { world: &world, knowledge: &knowledge, claims: &claims, owner: ME };
+        Manners::default().tick(&around, &mut mover, 0.0, About::Counter, 10.0, &mut Rng::seeded(4));
+        assert_eq!(mover.goal(), None);
         // A spot the bot came for is kept, whatever it looks like.
         let mut mover = Mover::default();
         claims.borrow_mut().claim(here, ME, Duration::from_secs(60));
