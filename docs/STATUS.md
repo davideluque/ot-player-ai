@@ -11,7 +11,7 @@
 | The read-only HTTP API (issue #37) | done: seen on a private copy of the real server |
 | The real Tibia world: bots on a Canary server | under way: the profile `canary-860` reads its files and the whole map and speaks its 8.60; one bot has lived in Thais for an hour; the run with five is under way |
 | 4. Join and help a player | done: on the simulated server and seen on a private copy of the real server; on the shared test server since 2026-12-24 (see "Milestone 4: going along with a player") |
-| Hunting together (issue #33) | not started; comes right after 4 |
+| Hunting together (issue #33) | built and tested on the simulated server; being tried on a private copy of the real server (see "Hunting together") |
 | 5 to 8 | not started |
 
 ## Since the handover
@@ -237,6 +237,32 @@ default; what it knows of today's map is the same as before, byte for byte.
 - The profile and the bots for it have a config and runtime folder of their own,
   outside the repo, so today's bots are not touched.
 
+### Hunting together
+
+- Before a hunt a bot may ask others (`gather` in `behavior/hunting.toml`): idle
+  ones in town, in good health and with all they need, at a level within two
+  thirds of each other (the servers share experience only then), and not those it
+  dislikes. It asks in a private message, and they answer when they have heard
+  it; `sociable` in `behavior/company.toml` says how likely a yes is.
+- Who fights hand to hand leads. A mage or an archer leads only others like it.
+- They meet at the depot, form the server's party and share experience. Whoever
+  goes along does so by the rules of milestone 4; the leader hunts as it would
+  alone, stands still while somebody is behind, and gives up on them after a
+  minute.
+- The ground: its hardest blow must suit the weakest of them, but the time to
+  bring the monsters down counts what all of them strike together.
+- Bodies go round, one each in turn. Both servers let a party open them all.
+- When the leader's hunt ends they walk home together and part there. If the
+  leader has to run, dies or changes its plans, the band is over at once.
+- What the bots agree on is kept in the program (`brain/band.rs`); where the
+  others are, each sees for itself in the game.
+
+### At the counter
+
+A bot at a shop in Thais walked off in the middle of a deal, which closed the
+window: the counter stood where people pass, and its manners told it to move on.
+At a counter it now stays, and it goes back when it was moved.
+
 ### Milestone 4: going along with a player
 
 - **Asking.** In chat, with the bot's name or when it is the only one close by,
@@ -396,7 +422,7 @@ The owner's order of 2026-12-24:
    hour: done. Five for three hours: running. The
    bots on the current server go on until the owner decides to switch.
 4. Milestone 4 (issue #5): joining the owner: done, on the shared server.
-5. Bots that hunt together (issue #33).
+5. Under way: bots that hunt together (issue #33).
 6. Milestone 5 (issue #16): a long life, to be proven with a run of several
    hours that shows the breaks offline.
 7. Milestones 6, 7 and 8 (issues #17, #18, #19). Milestone 6 has helping a
