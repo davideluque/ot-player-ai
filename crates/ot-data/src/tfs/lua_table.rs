@@ -98,6 +98,26 @@ pub fn assignments(source: &str, object: &str) -> Vec<(String, Value)> {
     found
 }
 
+/// Every `local <name> = { ... }` that starts a line of `source`. Tables that hold
+/// more than plain data are left out.
+pub fn local_tables(source: &str) -> Vec<(String, Table)> {
+    let mut found = Vec::new();
+    let mut offset = 0;
+    for line in source.split_inclusive('\n') {
+        let start = offset;
+        offset += line.len();
+        let Some((name, value)) = line.strip_prefix("local ").and_then(|rest| rest.split_once('=')) else { continue };
+        if !value.trim_start().starts_with('{') {
+            continue;
+        }
+        let mut parser = Parser { text: source.as_bytes(), at: start + line.len() - value.len(), depth: 0 };
+        if let Some(Value::Table(table)) = parser.expression() {
+            found.push((name.trim().to_string(), table));
+        }
+    }
+    found
+}
+
 /// Parses one value, for tests and small inputs.
 pub fn parse_value(text: &str) -> Option<Value> {
     let mut parser = Parser { text: text.as_bytes(), at: 0, depth: 0 };
