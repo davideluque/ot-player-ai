@@ -150,6 +150,8 @@ pub struct Brain {
     break_for: Option<f64>,
     /// At a shop's or the bank's counter, in the middle of a visit.
     at_a_counter: bool,
+    /// The step the plan was on when it last ran.
+    was_at: String,
     /// What the bot turned to, and why, since the log last asked.
     notes: Vec<String>,
     errand: bool,
@@ -237,6 +239,7 @@ impl Brain {
             dresser: Default::default(),
             break_for: None,
             at_a_counter: false,
+            was_at: String::new(),
             notes: Vec::new(),
             errand: false,
             savings: false,
@@ -670,9 +673,17 @@ impl Brain {
                 self.pack.leave_the_bodies(out);
             }
             match status {
-                Status::Running => self.status.activity = activity,
+                Status::Running => {
+                    self.was_at.clone_from(&activity);
+                    self.status.activity = activity;
+                }
                 done => {
                     (self.trip, self.trip_over) = (None, false);
+                    // For the log: what it was at when the plan came to nothing.
+                    if done == Status::Failure {
+                        let (goal, step) = (&goals[cur].name, &self.was_at);
+                        self.notes.push(format!("gives up on {goal} (at: {step})"));
+                    }
                     // A plan whose steps were all skipped has seen to nothing.
                     if done == Status::Success {
                         for (need, amount) in &goals[cur].satisfies {
