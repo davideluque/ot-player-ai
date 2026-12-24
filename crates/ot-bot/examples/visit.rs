@@ -14,7 +14,7 @@ use ot_bot::knowledge::Knowledge;
 use ot_bot::mover::{MoveState, Mover};
 use ot_bot::net::{Connection, Credentials, Layout};
 use ot_bot::rng::Rng;
-use ot_bot::world::{Event, World};
+use ot_bot::world::{Entry, Event, World};
 use ot_data::ItemTypes;
 use ot_protocol::game::client::Speech;
 use ot_protocol::game::server::ServerMsg;
@@ -199,6 +199,122 @@ async fn main() -> Result<()> {
                 let creature_id = player.world.player_id;
                 println!("{:7.1}  using item {item_id} on itself", player.now());
                 player.conn.send(&ClientMsg::UseOnCreature { from, item_id, stack_pos: 0, creature_id }).await?;
+            }
+            // What lies on a tile, bottom first, with the place of each thing in the stack.
+            "tile" | "open" => {
+                let here = player.world.pos.ok_or_else(|| anyhow!("not in the game"))?;
+                // `near`: the closest tile within two steps on which something dead lies.
+                let pos = if rest == "near" {
+                    let dead = |p: &Position| {
+                        player.world.tiles.get(p).is_some_and(|entries| {
+                            entries.iter().any(|e| match e {
+                                Entry::Item(item) => player.world.items().name(item.id).contains("dead"),
+                                Entry::Creature(_) => false,
+                            })
+                        })
+                    };
+                    let around = player.world.tiles.keys().filter(|p| p.z == here.z && p.distance(here) <= 2);
+                    let Some(pos) = around.filter(|p| dead(p)).min_by_key(|p| p.distance(here)).copied() else {
+                        println!("{:7.1}  nothing dead nearby", player.now());
+                        continue;
+                    };
+                    println!("{:7.1}  something dead at {},{}", player.now(), pos.x, pos.y);
+                    pos
+                } else {
+                    let (x, y) = rest.split_once(',').ok_or_else(|| anyhow!("{verb}:X,Y or {verb}:near"))?;
+                    Position::new(x.parse()?, y.parse()?, here.z)
+                };
+                let entries = player.world.tiles.get(&pos).cloned().unwrap_or_default();
+                for (i, entry) in entries.iter().enumerate() {
+                    match entry {
+                        Entry::Item(item) => {
+                            let kind = player.world.items().get(item.id).map(|t| t.kind);
+                            let name = player.world.items().name(item.id).to_string();
+                            println!("{:7.1}  [{i}] item {} \"{name}\" {kind:?}", player.now(), item.id);
+                        }
+                        Entry::Creature(id) => println!("{:7.1}  [{i}] creature {id:#x}", player.now()),
+                    }
+                }
+                if verb == "open" {
+                    // The last thing put down lies right above the creatures.
+                    let body = entries.iter().enumerate().find_map(|(i, e)| match e {
+                        Entry::Item(item)
+                            if player
+                                .world
+                                .items()
+                                .get(item.id)
+                                .is_some_and(|t| t.top_order == 0 && !t.is_ground()) =>
+                        {
+                            Some((i, item.id))
+                        }
+                        _ => None,
+                    });
+                    let Some((stack_pos, item_id)) = body else {
+                        println!("{:7.1}  nothing to open there", player.now());
+                        continue;
+                    };
+                    let index = (0..16).find(|i| !player.world.containers.contains_key(i)).unwrap_or(0);
+                    println!("{:7.1}  opening item {item_id} at stack {stack_pos} as container {index}", player.now());
+                    player.conn.send(&ClientMsg::UseItem { pos, item_id, stack_pos: stack_pos as u8, index }).await?;
+                    player.live(Duration::from_millis(600), false).await?;
+                }
+            }
+            // What the character wears and what is in its open containers.
+            "bag" => {
+                for (slot, item) in player.world.inventory.iter().enumerate() {
+                    if let Some(item) = item {
+                        let name = player.world.items().name(item.id).to_string();
+                        println!("{:7.1}  slot {slot}: {} \"{name}\" x{}", player.now(), item.id, item.count());
+                    }
+                }
+                for (id, c) in &player.world.containers {
+                    println!(
+                        "{:7.1}  container {id} \"{}\" holds {} of {}",
+                        player.now(),
+                        c.name,
+                        c.items.len(),
+                        c.capacity
+                    );
+                    for (slot, item) in c.items.iter().enumerate() {
+                        let name = player.world.items().name(item.id).to_string();
+                        println!("{:7.1}    [{slot}] {} \"{name}\" x{}", player.now(), item.id, item.count());
+                    }
+                }
+            }
+            // Opens the backpack the character wears.
+            "openbag" => {
+                let Some(bag) = player.world.inventory[3] else {
+                    println!("{:7.1}  no backpack", player.now());
+                    continue;
+                };
+                let index = (0..16).find(|i| !player.world.containers.contains_key(i)).unwrap_or(0);
+                let pos = Position::new(0xFFFF, 3, 0);
+                player.conn.send(&ClientMsg::UseItem { pos, item_id: bag.id, stack_pos: 0, index }).await?;
+                player.live(Duration::from_millis(600), false).await?;
+            }
+            // Moves what lies in a slot of an open container into the backpack worn.
+            "take" => {
+                let parts: Vec<u8> = rest.split(',').map(str::parse).collect::<Result<_, _>>()?;
+                let &[container, slot] = parts.as_slice() else { return Err(anyhow!("take:CONTAINER,SLOT")) };
+                let item =
+                    player.world.containers.get(&container).and_then(|c| c.items.get(usize::from(slot))).copied();
+                let Some(item) = item else {
+                    println!("{:7.1}  nothing in container {container} slot {slot}", player.now());
+                    continue;
+                };
+                let from = Position::new(0xFFFF, 0x40 | u16::from(container), slot);
+                let to = Position::new(0xFFFF, 3, 0);
+                let count = item.count().min(255) as u8;
+                println!("{:7.1}  taking {} x{count}", player.now(), item.id);
+                player.conn.send(&ClientMsg::MoveThing { from, item_id: item.id, stack_pos: slot, to, count }).await?;
+                player.live(Duration::from_millis(600), false).await?;
+            }
+            // Eats (or otherwise uses) an item the character carries, as a hotkey would.
+            "eat" => {
+                let item_id: u16 = rest.parse().map_err(|_| anyhow!("eat:ITEM_ID"))?;
+                let pos = Position::new(0xFFFF, 0, 0);
+                player.conn.send(&ClientMsg::UseItem { pos, item_id, stack_pos: 0, index: 0 }).await?;
+                player.live(Duration::from_millis(600), false).await?;
             }
             "stats" => {
                 let s = &player.world.stats;

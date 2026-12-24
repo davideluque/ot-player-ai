@@ -73,6 +73,8 @@ pub const ITEMS_XML: &str = r#"<?xml version="1.0"?>
 	<item id="500" name="locker"><attribute key="type" value="depot" /></item>
 	<item id="600" name="dead rat" />
 	<item id="700" name="health potion" />
+	<item id="710" name="backpack" />
+	<item id="720" name="cheese" />
 </items>
 "#;
 
@@ -120,6 +122,8 @@ pub fn write_data_dir(dir: &std::path::Path) -> std::io::Result<()> {
     std::fs::create_dir_all(dir.join("npc/shops"))?;
     std::fs::write(dir.join("items/items.otb"), ot_data::items::write_otb(&item_types()))?;
     std::fs::write(dir.join("items/items.xml"), ITEMS_XML)?;
+    std::fs::create_dir_all(dir.join("scripts/actions/others"))?;
+    std::fs::write(dir.join("scripts/actions/others/food.lua"), FOOD_LUA)?;
     std::fs::write(dir.join("world/world.otbm"), map().to_otbm())?;
     let rats: String = RATS
         .iter()
@@ -199,6 +203,18 @@ spell:needLearn(false)
 spell:register()
 "#;
 
+/// What the server's food script would say: how filling each food is.
+pub const FOOD_LUA: &str = r#"local action = Action()
+
+local foods = {
+	[720] = {9, "Smack."}, -- cheese
+}
+
+function action.onUse(player, item, fromPosition, target, toPosition, isHotkey)
+	return true
+end
+"#;
+
 /// The item types of the sim's world, as the bot would read them from `items.otb`.
 pub fn item_types() -> Vec<ItemType> {
     let item =
@@ -217,6 +233,8 @@ pub fn item_types() -> Vec<ItemType> {
         item(LOCKER, ItemGroup::Container, flag::BLOCK_SOLID | flag::BLOCK_PROJECTILE | flag::BLOCK_PATHFIND, 0, 0),
         item(CORPSE, ItemGroup::Container, 0, 0, 0),
         item(POTION, ItemGroup::None, flag::PICKUPABLE | flag::MOVEABLE, 0, 0),
+        item(BACKPACK, ItemGroup::Container, flag::PICKUPABLE | flag::MOVEABLE, 0, 0),
+        item(CHEESE, ItemGroup::None, flag::STACKABLE | flag::PICKUPABLE | flag::MOVEABLE, 0, 0),
     ]
 }
 
@@ -287,6 +305,8 @@ pub struct SimConfig {
     pub wildlife: bool,
     /// The wildlife keeps to itself: it neither comes for anybody nor bites.
     pub tame: bool,
+    /// What lies in the body of every monster that dies.
+    pub loot: Vec<Item>,
 }
 
 impl Default for SimConfig {
@@ -302,6 +322,7 @@ impl Default for SimConfig {
             potions: 0,
             wildlife: false,
             tame: false,
+            loot: Vec::new(),
         }
     }
 }
@@ -358,6 +379,14 @@ pub enum SimEvent {
     },
     /// The player drank a potion.
     Drank(String),
+    /// The player took something out of a body.
+    Looted {
+        who: String,
+        item: u16,
+        count: u32,
+    },
+    /// The player ate.
+    Ate(String),
     /// The player's health ran out.
     Died(String),
     /// The connection closed without a logout.
@@ -393,6 +422,25 @@ struct Player {
     next_spell: Option<tokio::time::Instant>,
     next_blow: Option<tokio::time::Instant>,
     next_move: Option<tokio::time::Instant>,
+    /// What is in the backpack, the first slot first.
+    bag: Vec<Item>,
+    /// The containers this client has open, by the number it gave each.
+    open: Vec<(u8, Open)>,
+    /// Food keeps healing until then.
+    fed_until: Option<tokio::time::Instant>,
+    next_regen: Option<tokio::time::Instant>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Open {
+    Bag,
+    /// The body with this place in `State::corpses`.
+    Body(usize),
+}
+
+struct Corpse {
+    at: Position,
+    loot: Vec<Item>,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -405,6 +453,14 @@ const PLAYER_HEALTH: u32 = 185;
 /// What a dead monster leaves on its tile.
 pub const CORPSE: u16 = 600;
 pub const POTION: u16 = 700;
+/// What every player carries on its back.
+pub const BACKPACK: u16 = 710;
+pub const CHEESE: u16 = 720;
+/// How long one piece of food keeps healing, and how much each second.
+const FOOD_LASTS: Duration = Duration::from_secs(60);
+const FOOD_HEALS: u32 = 2;
+/// With this much eaten ahead, nobody can eat more.
+const FULL: Duration = Duration::from_secs(150);
 /// A monster notices players this close.
 const MONSTER_SIGHT: u32 = 5;
 
@@ -415,7 +471,9 @@ struct State {
     next_id: u32,
     arrivals: u64,
     /// Where dead monsters lie, oldest first.
-    corpses: Vec<Position>,
+    corpses: Vec<Corpse>,
+    /// What every body holds.
+    loot: Vec<Item>,
     dice: u64,
     /// The mana and the potions a player logs in with.
     purse: (u32, u32),
@@ -504,7 +562,7 @@ impl State {
             things.push(Thing::Creature(Self::block(creature, known)));
         }
         // The newest lies on top.
-        for _ in self.corpses.iter().filter(|at| **at == pos) {
+        for _ in self.corpses.iter().filter(|c| c.at == pos) {
             things.push(Thing::Item(Item::new(CORPSE)));
         }
         if pos == COINS_AT {
@@ -579,6 +637,10 @@ impl State {
             next_spell: None,
             next_blow: None,
             next_move: None,
+            bag: Vec::new(),
+            open: Vec::new(),
+            fed_until: None,
+            next_regen: None,
         });
         let me = self.players.len() - 1;
         if self.players[me].tx.is_some() {
@@ -588,6 +650,7 @@ impl State {
                 let cell = std::cell::RefCell::new(known);
                 server::write_map_description(&mut w, &|p: Position| state.tile_for(p, &mut cell.borrow_mut()), pos);
                 stats(PLAYER_HEALTH, state.purse.0).encode(&mut w);
+                ServerMsg::InventorySet { slot: 3, item: Item::new(BACKPACK) }.encode(&mut w);
                 ServerMsg::TextMessage {
                     class: message_class::STATUS_DEFAULT,
                     text: "Welcome to the test arena.".into(),
@@ -840,6 +903,154 @@ impl State {
         self.heal(who, POTION_HEALS, "You gained");
     }
 
+    fn refuse(&self, who: usize, text: &str) {
+        self.send_msg(who, &ServerMsg::TextMessage { class: message_class::STATUS_SMALL, text: text.into() });
+    }
+
+    /// The client's number for the backpack, when it has it open.
+    fn bag_open(&self, who: usize) -> Option<u8> {
+        self.players[who].open.iter().find(|(_, open)| *open == Open::Bag).map(|(cid, _)| *cid)
+    }
+
+    fn use_item(&mut self, id: u32, pos: Position, item_id: u16, index: u8, now: tokio::time::Instant) {
+        let Some(who) = self.index(id) else { return };
+        if pos.x == 0xFFFF {
+            if pos.y == 3 && item_id == BACKPACK {
+                // Using an open container closes it.
+                if let Some(cid) = self.bag_open(who) {
+                    self.close_container(id, cid);
+                    return;
+                }
+                self.players[who].open.retain(|(cid, _)| *cid != index);
+                self.players[who].open.push((index, Open::Bag));
+                let (item, name, items) = (Item::new(BACKPACK), "backpack".to_string(), self.players[who].bag.clone());
+                let open = ServerMsg::ContainerOpen { id: index, item, name, capacity: 20, has_parent: false, items };
+                self.send_msg(who, &open);
+            } else if pos.y == 0 && item_id == CHEESE {
+                self.eat(who, now);
+            } else {
+                self.refuse(who, "Sorry, not possible.");
+            }
+            return;
+        }
+        // The newest body on the tile, and only from next to it.
+        let at = self.players[who].pos;
+        let body = self.corpses.iter().rposition(|c| c.at == pos);
+        match body {
+            Some(body) if item_id == CORPSE && at.z == pos.z && at.distance(pos) <= 1 => {
+                if self.corpses[body].loot.is_empty() {
+                    return self.refuse(who, "You cannot use this object.");
+                }
+                self.players[who].open.retain(|(cid, _)| *cid != index);
+                self.players[who].open.push((index, Open::Body(body)));
+                let (item, name, items) = (Item::new(CORPSE), "dead rat".to_string(), self.corpses[body].loot.clone());
+                let open = ServerMsg::ContainerOpen { id: index, item, name, capacity: 5, has_parent: false, items };
+                self.send_msg(who, &open);
+            }
+            _ => self.refuse(who, "Sorry, not possible."),
+        }
+    }
+
+    fn close_container(&mut self, id: u32, cid: u8) {
+        let Some(who) = self.index(id) else { return };
+        let before = self.players[who].open.len();
+        self.players[who].open.retain(|(open, _)| *open != cid);
+        if self.players[who].open.len() < before {
+            self.send_msg(who, &ServerMsg::ContainerClose(cid));
+        }
+    }
+
+    /// Out of an open body into the backpack: the only move there is here.
+    fn move_thing(&mut self, id: u32, from: Position, item_id: u16, to: Position) {
+        let Some(who) = self.index(id) else { return };
+        let cid = (from.y & 0x0F) as u8;
+        let body = self.players[who].open.iter().find(|(open, _)| *open == cid).map(|(_, what)| *what);
+        let (Some(Open::Body(body)), true) = (body, from.x == 0xFFFF && from.y & 0x40 != 0) else {
+            return self.refuse(who, "Sorry, not possible.");
+        };
+        let slot = usize::from(from.z);
+        let item = self.corpses[body].loot.get(slot).copied().filter(|item| item.id == item_id);
+        let (Some(item), true) = (item, to.x == 0xFFFF && to.y == 3) else {
+            return self.refuse(who, "Sorry, not possible.");
+        };
+        self.corpses[body].loot.remove(slot);
+        self.send_msg(who, &ServerMsg::ContainerRemove { id: cid, slot: slot as u8 });
+        // Coins and food pile up; anything else takes the first slot.
+        let bag = self.bag_open(who);
+        let pile = self.players[who].bag.iter().position(|have| have.id == item.id && item.subtype.is_some());
+        match pile {
+            Some(slot) => {
+                // A pile holds a hundred; what is over starts a new one.
+                let together = self.players[who].bag[slot].count() + item.count();
+                self.players[who].bag[slot].subtype = Some(together.min(100) as u8);
+                let pile = self.players[who].bag[slot];
+                if let Some(id) = bag {
+                    self.send_msg(who, &ServerMsg::ContainerUpdate { id, slot: slot as u8, item: pile });
+                }
+                if together > 100 {
+                    let rest = Item { id: item.id, subtype: Some((together - 100) as u8) };
+                    self.players[who].bag.insert(0, rest);
+                    if let Some(id) = bag {
+                        self.send_msg(who, &ServerMsg::ContainerAdd { id, item: rest });
+                    }
+                }
+            }
+            None => {
+                self.players[who].bag.insert(0, item);
+                if let Some(id) = bag {
+                    self.send_msg(who, &ServerMsg::ContainerAdd { id, item });
+                }
+            }
+        }
+        let who = self.players[who].name.clone();
+        self.events.push(SimEvent::Looted { who, item: item.id, count: item.count() });
+    }
+
+    fn eat(&mut self, who: usize, now: tokio::time::Instant) {
+        let Some(slot) = self.players[who].bag.iter().position(|item| item.id == CHEESE) else {
+            return self.refuse(who, "Sorry, not possible.");
+        };
+        if self.players[who].fed_until.is_some_and(|until| until > now + FULL) {
+            return self.refuse(who, "You are full.");
+        }
+        let text = match self.players[who].bag[slot].count() {
+            1 => "Using the last cheese...".to_string(),
+            n => format!("Using one of {n} cheese..."),
+        };
+        self.send_msg(who, &ServerMsg::TextMessage { class: message_class::INFO_DESCR, text });
+        let bag = self.bag_open(who);
+        let left = self.players[who].bag[slot].count() - 1;
+        if left == 0 {
+            self.players[who].bag.remove(slot);
+            if let Some(id) = bag {
+                self.send_msg(who, &ServerMsg::ContainerRemove { id, slot: slot as u8 });
+            }
+        } else {
+            self.players[who].bag[slot].subtype = Some(left as u8);
+            let item = self.players[who].bag[slot];
+            if let Some(id) = bag {
+                self.send_msg(who, &ServerMsg::ContainerUpdate { id, slot: slot as u8, item });
+            }
+        }
+        let player = &mut self.players[who];
+        player.fed_until = Some(player.fed_until.map_or(now, |until| until.max(now)) + FOOD_LASTS);
+        self.events.push(SimEvent::Ate(self.players[who].name.clone()));
+    }
+
+    /// Food at work: a little health every second while it lasts.
+    fn digest(&mut self, who: usize, now: tokio::time::Instant) {
+        let player = &mut self.players[who];
+        let fed = player.fed_until.is_some_and(|until| until > now);
+        if !fed || player.health >= player.max_health || player.next_regen.is_some_and(|at| now < at) {
+            return;
+        }
+        player.next_regen = Some(now + Duration::from_secs(1));
+        player.health = (player.health + FOOD_HEALS).min(player.max_health);
+        let (health, mana) = (player.health, player.mana);
+        self.send_msg(who, &stats(health, mana));
+        self.show_health(who);
+    }
+
     fn heal(&mut self, who: usize, points_healed: u32, words: &str) {
         let player = &mut self.players[who];
         let gained = points_healed.min(player.max_health - player.health);
@@ -857,7 +1068,10 @@ impl State {
             let Some(who) = self.index(id) else { continue };
             if self.players[who].beast.is_some() {
                 self.monster_turn(who, now, config);
-            } else if let Some(target) = self.players[who].target {
+                continue;
+            }
+            self.digest(who, now);
+            if let Some(target) = self.players[who].target {
                 self.player_turn(who, target, now, config);
             }
         }
@@ -943,7 +1157,7 @@ impl State {
         let by = self.players[who].name.clone();
         self.remove_player(target);
         // The body: on top of whatever lies there, below nobody.
-        self.corpses.push(prey_at);
+        self.corpses.push(Corpse { at: prey_at, loot: self.loot.clone() });
         let stack_pos = 1 + u8::from(prey_at == TELEPORT_AT) + self.creatures_at(prey_at).len() as u8;
         for viewer in 0..self.players.len() {
             if can_see(self.players[viewer].pos, prey_at) {
@@ -982,7 +1196,11 @@ impl Sim {
     pub async fn start(config: SimConfig) -> Sim {
         let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind a local port");
         let address = listener.local_addr().expect("local address").to_string();
-        let state = Arc::new(Mutex::new(State { purse: (config.mana, config.potions), ..State::default() }));
+        let state = Arc::new(Mutex::new(State {
+            purse: (config.mana, config.potions),
+            loot: config.loot.clone(),
+            ..State::default()
+        }));
         {
             // The shopkeeper: a creature like any other, with an id from the NPCs' range.
             let mut state = state.lock().unwrap();
@@ -1074,6 +1292,12 @@ impl Sim {
     /// bites for up to `max_hit`. Returns its creature id.
     pub fn add_monster(&self, name: &str, pos: Position, health: u32, max_hit: u32) -> u32 {
         self.state.lock().unwrap().add_monster(name, pos, health, max_hit)
+    }
+
+    /// What the player carries in its backpack.
+    pub fn bag_of(&self, name: &str) -> Vec<Item> {
+        let state = self.state.lock().unwrap();
+        state.players.iter().find(|p| p.name == name).map(|p| p.bag.clone()).unwrap_or_default()
     }
 
     pub fn health_of(&self, name: &str) -> Option<u32> {
@@ -1218,6 +1442,11 @@ async fn serve(mut stream: TcpStream, state: Arc<Mutex<State>>, config: Arc<SimC
                     ClientMsg::UseOnCreature { item_id, creature_id, .. } => {
                         state.lock().unwrap().use_on(id, item_id, creature_id)
                     }
+                    ClientMsg::UseItem { pos, item_id, index, .. } => {
+                        state.lock().unwrap().use_item(id, pos, item_id, index, tokio::time::Instant::now())
+                    }
+                    ClientMsg::MoveThing { from, item_id, to, .. } => state.lock().unwrap().move_thing(id, from, item_id, to),
+                    ClientMsg::CloseContainer(cid) => state.lock().unwrap().close_container(id, cid),
                     ClientMsg::Ping => state.lock().unwrap().events.push(SimEvent::Pong(name.clone())),
                     ClientMsg::Logout => {
                         let mut state = state.lock().unwrap();

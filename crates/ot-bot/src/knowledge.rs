@@ -154,6 +154,8 @@ pub struct Knowledge {
     spell_words: HashSet<String>,
     /// Monsters by lower-case name.
     beasts: HashMap<String, Beast>,
+    /// What can be eaten, and how filling each thing is.
+    foods: HashMap<u16, u32>,
 }
 
 /// What a player knows about a kind of monster.
@@ -164,6 +166,8 @@ pub struct Beast {
     pub worst_hit: u32,
     pub damage_per_second: f64,
     pub experience: u32,
+    /// Whether its body ever holds anything.
+    pub drops: bool,
 }
 
 fn to_position(xyz: (u16, u16, u8)) -> Position {
@@ -228,6 +232,8 @@ impl Knowledge {
             let spells = Spells::load(&spell_dir).map_err(|e| anyhow!("cannot read the spell files: {e}"))?;
             know.learn_spells(&spells);
         }
+        let foods = ot_data::foods::load(data_dir).map_err(|e| anyhow!("cannot read the food script: {e}"))?;
+        know.learn_foods(&foods);
         Ok(know)
     }
 
@@ -325,6 +331,15 @@ impl Knowledge {
         let said = spells.iter().filter(|s| !s.rune && !s.words.is_empty() && !s.words.starts_with('#'));
         self.spell_words = said.map(|s| s.words.to_lowercase()).collect();
         self.healing = spells.iter().filter(|s| s.heals_the_caster() && !s.need_learn).cloned().collect();
+    }
+
+    pub fn learn_foods(&mut self, foods: &[ot_data::foods::Food]) {
+        self.foods = foods.iter().map(|food| (food.item, food.filling)).collect();
+    }
+
+    /// How filling this item is; `None` for what nobody eats.
+    pub fn food(&self, item: u16) -> Option<u32> {
+        self.foods.get(&item).copied()
     }
 
     /// Whether these are a spell's words rather than something said to people.
@@ -525,6 +540,7 @@ impl Knowledge {
                 worst_hit: monster.worst_hit(),
                 damage_per_second: monster.damage_per_second(),
                 experience: monster.experience,
+                drops: !monster.loot.is_empty(),
             };
             self.add_beast(&monster.name, beast);
         }
@@ -731,6 +747,7 @@ impl Knowledge {
             let who = if spell.vocations.is_empty() { "anyone".to_string() } else { spell.vocations.join(", ") };
             out += &format!("  {:22} level {:<4} {:>4} mana  {who}\n", spell.words, spell.level, spell.mana);
         }
+        out += &format!("{} things to eat\n", self.foods.len());
         out += &format!(
             "{} hunting grounds ({unknown} with monsters the server's files do not describe)\n",
             self.grounds.len()
