@@ -40,6 +40,7 @@ Small independent systems. They talk only through the bot's memory and events, s
 | Personality | A few numbers per bot (brave, greedy, social, lazy, patient) that shift the scores, plus its own routine and human delays. | `bots.toml` |
 | Reactions | Short lines and actions triggered by events (greeting, level up, near death), with cooldowns. | Rust; lines and cooldowns in `behavior/*.toml` |
 | Temperament | The good and the bad sides of players. Each bot has one, drawn from its name: most are friendly or mind their own business, some push in on others' hunting, a few steal from others' kills, and a rare one picks fights. A bot remembers who helped it and who hurt it. | Rust; the chances and the switch in `behavior/temperament.toml` |
+| Looks | Each bot chooses a style and four colours from what the server says its character may wear, keeps them across restarts, and changes them once in some weeks. | Rust; how often in `behavior/town.toml`; the choice in `wardrobe.txt` in the running folder |
 
 `otbot status` shows, for each bot, its current goal, every goal's score with each factor, the reason it won and the plan step it is on. `otbot status --watch` keeps it on screen.
 

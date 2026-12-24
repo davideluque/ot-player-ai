@@ -213,6 +213,39 @@ async fn main() -> Result<()> {
                     None => println!("{:7.1}  {who} never came", player.now()),
                 }
             }
+            // hunt:SECONDS goes for the nearest monster in view, again and again,
+            // and never opens a body: for trying what bots do with what others kill.
+            "hunt" => {
+                let until = player.now() + rest.parse::<f64>()?;
+                let mut target: Option<u32> = None;
+                player.conn.send(&ClientMsg::FightModes { fight: 2, chase: true, secure: true }).await?;
+                while player.now() < until {
+                    let here = player.world.pos.ok_or_else(|| anyhow!("not in the game"))?;
+                    let alive = target.is_some_and(|id| {
+                        player.world.creatures.get(&id).is_some_and(|c| c.visible && c.health_percent > 0)
+                    });
+                    if !alive {
+                        if let Some(id) = target.take() {
+                            println!("{:7.1}  it is dead (id {id:#x}), at about {},{}", player.now(), here.x, here.y);
+                        }
+                        let monsters = player.world.visible_creatures().filter(|c| {
+                            c.kind == ot_protocol::CreatureKind::Monster && c.pos.z == here.z && c.health_percent > 0
+                        });
+                        if let Some(next) = monsters.min_by_key(|c| c.pos.distance(here)) {
+                            println!(
+                                "{:7.1}  going for a {} at {},{}",
+                                player.now(),
+                                next.name,
+                                next.pos.x,
+                                next.pos.y
+                            );
+                            target = Some(next.id);
+                            player.conn.send(&ClientMsg::Attack(next.id)).await?;
+                        }
+                    }
+                    player.live(Duration::from_millis(500), false).await?;
+                }
+            }
             "attack" => {
                 let here = player.world.pos.ok_or_else(|| anyhow!("not in the game"))?;
                 let wanted = rest.to_lowercase();

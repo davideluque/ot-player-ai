@@ -148,7 +148,8 @@ pub struct Dresser {
 impl Dresser {
     /// Looks at what the bot wears, once it has settled in and nothing is at
     /// it: puts on again what it chose before, or asks for the outfit window
-    /// when it has never chosen or the time for a change has come.
+    /// when it has never chosen or the time for a change has come. Says so
+    /// when it had to put its look on again.
     pub fn tick(
         &mut self,
         world: &World,
@@ -157,30 +158,32 @@ impl Dresser {
         calm: bool,
         now: f64,
         out: &mut Vec<ClientMsg>,
-    ) {
+    ) -> Option<String> {
         let since = *self.since.get_or_insert(now);
         if self.done || !calm || now - since < SETTLE_SECONDS || now < self.next_look {
-            return;
+            return None;
         }
         if let Some(asked) = self.asked {
             if now - asked > ANSWER_SECONDS {
                 (self.asked, self.next_look) = (None, now + AGAIN_SECONDS);
             }
-            return;
+            return None;
         }
-        let Some(wears) = world.me().map(|me| me.outfit) else { return };
+        let wears = world.me().map(|me| me.outfit)?;
         match wardrobe.borrow().look(name) {
             Some(look) if today() < look.until => {
+                self.done = true;
                 if !same(&wears, &look.outfit) {
                     out.push(ClientMsg::SetOutfit(look.outfit));
+                    return Some("puts its own outfit on again".into());
                 }
-                self.done = true;
             }
             _ => {
                 out.push(ClientMsg::RequestOutfit);
                 self.asked = Some(now);
             }
         }
+        None
     }
 
     /// The outfit window, if the bot asked for it: the choice is made, sent and

@@ -371,7 +371,9 @@ impl Brain {
         out.append(&mut self.outbox);
         // What it wears is seen to in town, not on a hunt.
         let in_town = self.trip.is_none();
-        self.dresser.tick(world, &self.shared.name, &self.shared.wardrobe, in_town, now, out);
+        if let Some(dressed) = self.dresser.tick(world, &self.shared.name, &self.shared.wardrobe, in_town, now, out) {
+            self.shared.people.borrow_mut().tell(dressed, now);
+        }
         let elapsed = self.last_tick.map_or(0.0, |t| (now - t).clamp(0.0, 5.0));
         self.last_tick = Some(now);
         let on_the_move = now - self.last_step < ON_THE_MOVE_SECONDS;
