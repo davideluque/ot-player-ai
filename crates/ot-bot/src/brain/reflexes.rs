@@ -50,6 +50,9 @@ const CAREFUL_FACTOR: f64 = 1.5;
 /// Setting out for safety again (the way was blocked, or led nowhere safe) is not
 /// tried more often than this.
 const SET_OUT_AGAIN_SECONDS: f64 = 1.0;
+/// On the run and not a step further for this long: something stands in the only
+/// way out, even if there is a free tile beside the bot.
+const HELD_UP_SECONDS: f64 = 4.0;
 /// Using something the character carries, as with a hotkey: the server looks for it.
 const CARRIED: Place = Place::Anywhere;
 
@@ -142,6 +145,10 @@ pub struct Reflexes {
     ready_at: HashMap<String, f64>,
     /// When the walk to safety was last set out on.
     set_out_at: f64,
+    /// Where the bot stands on the run, since when, and when it last looked.
+    held_up: Option<(Position, f64, f64)>,
+    /// The monster it is cutting down to get out.
+    cutting: Option<u32>,
     /// The remedy last tried, and when.
     tried: Option<(String, f64)>,
     /// Remedies the server refused, and until when they are left alone.
@@ -373,7 +380,9 @@ impl Reflexes {
         match urge {
             Urge::Flee { to } => {
                 // No way out: whoever stands in it has to fall first.
-                if let Some(id) = self.in_the_way(around.world, here) {
+                let held_up = self.is_held_up(around.world, here, now);
+                self.cutting = self.in_the_way(around.world, here, held_up);
+                if let Some(id) = self.cutting {
                     let name = self.engage(id, around, mover, now, out)?;
                     return Some(format!("cornered, fighting back: {name}"));
                 }
@@ -404,11 +413,23 @@ impl Reflexes {
         }
     }
 
-    /// The monster to cut down when there is no tile left to step on: the one it is
-    /// at already, or the weakest.
-    fn in_the_way(&self, world: &World, here: Position) -> Option<u32> {
+    /// Whether running has got the bot nowhere for a while. Each time one of those
+    /// in its way has fallen, it tries to run again first.
+    fn is_held_up(&mut self, world: &World, here: Position, now: f64) -> bool {
+        let fallen = self.cutting.is_some_and(|id| world.creatures.get(&id).is_none_or(|foe| foe.health_percent == 0));
+        let since = match self.held_up {
+            Some((at, since, seen)) if at == here && now - seen < HELD_UP_SECONDS && !fallen => since,
+            _ => now,
+        };
+        self.held_up = Some((here, since, now));
+        now - since >= HELD_UP_SECONDS
+    }
+
+    /// The monster to cut down when there is no tile left to step on, or none that
+    /// leads anywhere (`held_up`): the one it is at already, or the weakest.
+    fn in_the_way(&self, world: &World, here: Position, held_up: bool) -> Option<u32> {
         let around = |p: Position| (0..9).filter_map(move |i| p.offset(i % 3 - 1, i / 3 - 1)).filter(move |q| *q != p);
-        if around(here).any(|p| world.standable(p)) {
+        if !held_up && around(here).any(|p| world.standable(p)) {
             return None;
         }
         let beside = |c: &&crate::world::Creature| {
@@ -991,6 +1012,31 @@ mod tests {
         assert_eq!(s.urge(KNIGHT, 1.5), Some(Urge::Flee { to: temple }));
         assert_eq!(s.act(1.6).0.as_deref(), Some("cornered, fighting back: Rat"));
         assert_eq!(s.reflexes.target(), Some(RAT + 1), "the weakest of them");
+    }
+
+    #[test]
+    fn held_up_on_the_run_it_fights_although_a_tile_is_free() {
+        let mut s = Setup::with_a_temple();
+        let here = s.world.pos.unwrap();
+        s.health(50, 0, 0.0);
+        let ring = (0..9).filter(|i| *i != 4).filter_map(|i| here.offset(i % 3 - 1, i / 3 - 1));
+        let free: Vec<Position> = ring.filter(|p| s.world.standable(*p)).collect();
+        for (i, p) in free.iter().enumerate().skip(1) {
+            s.appears(RAT + i as u32, "Rat", p.x, p.y);
+        }
+        s.server_says(Report::CreatureHealth { id: RAT + 1, percent: 40 }, 0.5);
+        let doing = |s: &mut Setup, now: f64| {
+            s.server_says(Report::CreatureSquare { id: RAT + 2, mark: Square::Attacking }, now);
+            s.act(now).0.unwrap()
+        };
+        for tenth in 10..=49 {
+            assert!(doing(&mut s, f64::from(tenth) / 10.0).starts_with("fleeing"), "it may still get away");
+        }
+        assert_eq!(doing(&mut s, 5.1), "cornered, fighting back: Rat");
+        assert_eq!(s.reflexes.target(), Some(RAT + 1));
+        // One down: perhaps the way is free now.
+        s.server_says(Report::CreatureHealth { id: RAT + 1, percent: 0 }, 5.5);
+        assert!(doing(&mut s, 5.6).starts_with("fleeing"));
     }
 
     #[test]

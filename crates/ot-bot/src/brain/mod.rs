@@ -58,6 +58,9 @@ const MANA_SPENT: f64 = 0.15;
 const MANA_BACK: f64 = 0.5;
 /// With this many spears left, or fewer, a bot is as good as bare-handed.
 const LAST_THROWS: u32 = 1;
+/// Whoever throws what it fights with asks others along only with this many left:
+/// they break, and the hunt ends for everybody when its leader has none.
+const THROWS_TO_LEAD: u32 = 3;
 /// Below this share the wand does nothing to speak of: attacked, such a bot runs.
 const MANA_OUT: f64 = 0.03;
 
@@ -1075,6 +1078,7 @@ impl Brain {
         let settled = self.in_the_game_since.is_some_and(|since| now - since >= SETTLE_IN_SECONDS + EVALUATE_EVERY);
         let fit = settled
             && kit.armed == pack::Armed::Ready
+            && self.pack.throws_left(world).is_none_or(|left| left >= THROWS_TO_LEAD)
             && !self.spent
             && !self.needy
             && self.can_hunt
