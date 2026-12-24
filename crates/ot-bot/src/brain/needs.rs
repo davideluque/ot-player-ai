@@ -14,17 +14,21 @@ pub enum Need {
     /// The wish to go out and fight something: grows with time, faster in the
     /// brave, and eases when a hunt is over.
     Hunt,
+    /// Having been in the game long enough for now: grows all the time the bot
+    /// is online, sooner in the lazy, and is gone when it comes back.
+    Tired,
 }
 
 impl Need {
-    pub const ALL: [Need; 3] = [Need::Restless, Need::Errands, Need::Hunt];
-    pub const NAMES: &'static str = "restless, errands, hunt";
+    pub const ALL: [Need; 4] = [Need::Restless, Need::Errands, Need::Hunt, Need::Tired];
+    pub const NAMES: &'static str = "restless, errands, hunt, tired";
 
     pub fn name(self) -> &'static str {
         match self {
             Need::Restless => "restless",
             Need::Errands => "errands",
             Need::Hunt => "hunt",
+            Need::Tired => "tired",
         }
     }
 
@@ -48,7 +52,10 @@ pub struct Needs {
 impl Needs {
     /// Bots do not all start in the same mood.
     pub fn new(rng: &mut Rng) -> Self {
-        Self { values: std::array::from_fn(|_| rng.range(0.2, 0.8)) }
+        let mut needs = Self { values: std::array::from_fn(|_| rng.range(0.2, 0.8)) };
+        // Nobody logs in tired of the game.
+        needs.values[Need::Tired as usize] = rng.range(0.0, 0.15);
+        needs
     }
 
     pub fn get(&self, need: Need) -> f64 {
@@ -79,6 +86,9 @@ impl Needs {
         self.values[i] = (self.values[i] + rates.rise_per_minute[i] * minutes).clamp(0.0, 1.0);
         let i = Need::Hunt as usize;
         let rise = rates.rise_per_minute[i] * (0.5 + personality.brave);
+        self.values[i] = (self.values[i] + rise * minutes).clamp(0.0, 1.0);
+        let i = Need::Tired as usize;
+        let rise = rates.rise_per_minute[i] * (0.6 + 0.8 * personality.lazy);
         self.values[i] = (self.values[i] + rise * minutes).clamp(0.0, 1.0);
     }
 }

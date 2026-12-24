@@ -110,6 +110,23 @@ impl LoginGate {
     }
 }
 
+/// Stays out of the game for `seconds`, counting them as time offline and
+/// showing how long is left. Returns true when stopping.
+async fn away(seconds: f64, why: &str, status: &Rc<RefCell<BotStatus>>, stop: &mut watch::Receiver<bool>) -> bool {
+    let mut left = seconds.max(0.0);
+    while left > 0.0 {
+        let back = if left >= 90.0 { format!("{:.0} min", left / 60.0) } else { format!("{left:.0} s") };
+        status.borrow_mut().set("offline", format!("{why}; back in {back}"));
+        let slice = left.min(5.0);
+        if sleep_or_stop(Duration::from_secs_f64(slice), stop).await {
+            return true;
+        }
+        status.borrow_mut().day.add("offline", slice);
+        left -= slice;
+    }
+    false
+}
+
 /// Sleeps, unless a stop is requested first. Returns true when stopping.
 async fn sleep_or_stop(duration: Duration, stop: &mut watch::Receiver<bool>) -> bool {
     if *stop.borrow() {
@@ -161,7 +178,9 @@ async fn supervise(
             // Asked to stop while in the game: only a logout the server confirmed,
             // or the server ending the session itself, counts as being out.
             farewell = match &outcome {
-                Ok(SessionEnd::LoggedOut | SessionEnd::Died | SessionEnd::Kicked(_)) => Farewell::Out,
+                Ok(SessionEnd::LoggedOut | SessionEnd::Died | SessionEnd::Kicked(_) | SessionEnd::Break(_)) => {
+                    Farewell::Out
+                }
                 Ok(SessionEnd::Unconfirmed) => Farewell::Unconfirmed("the server kept refusing the logout".into()),
                 Ok(SessionEnd::ConnectionLost) => {
                     Farewell::Unconfirmed("lost the connection before logging out".into())
@@ -172,6 +191,15 @@ async fn supervise(
         }
         let (note, wait) = match outcome {
             Ok(SessionEnd::LoggedOut) => break,
+            // Away of its own accord: no failure, and back when it said.
+            Ok(SessionEnd::Break(seconds)) => {
+                failures = 0;
+                log::line(&name, "logged out");
+                if away(seconds, "taking a break", &status, &mut stop).await {
+                    break;
+                }
+                continue;
+            }
             Ok(SessionEnd::Unconfirmed) => ("hung up without a confirmed logout".to_string(), MIN_RETRY_SECONDS),
             Err(error) if error.downcast_ref::<WaitList>().is_some() => {
                 let seconds = error.downcast_ref::<WaitList>().map_or(5, |w| w.retry_seconds).clamp(1, 60);
@@ -201,8 +229,7 @@ async fn supervise(
         failures += 1;
         let wait = (wait * f64::from(1u32 << (failures - 1).min(4))).min(MAX_RETRY_SECONDS) * rng.range(1.0, 1.3);
         log::line(&name, format!("{note}; trying again in {wait:.0} s"));
-        status.borrow_mut().set("offline", format!("{note}; trying again in {wait:.0} s"));
-        if sleep_or_stop(Duration::from_secs_f64(wait), &mut stop).await {
+        if away(wait, &format!("{note}; trying again"), &status, &mut stop).await {
             break;
         }
     }

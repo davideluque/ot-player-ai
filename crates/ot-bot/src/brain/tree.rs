@@ -5,10 +5,11 @@ use super::banking::Banking;
 use super::data::{Action, Behavior, PlanKind, StepDef};
 use super::hunting::{self, Hunter};
 use super::pack::{Armed, Pack, PackDefs};
-use super::pieces::{Place, Surroundings, CLAIM_HOLD};
+use super::pieces::{Input, Place, Surroundings, CLAIM_HOLD};
 use super::reflexes::{self, ReflexDefs, Reflexes};
 use super::shopping::{Errand, Shopping};
 use super::temperament::{People, Temperament};
+use crate::config::Personality;
 use crate::knowledge::{Claims, Knowledge};
 use crate::mover::{MoveState, Mover};
 use crate::rng::Rng;
@@ -69,6 +70,13 @@ pub struct Ctx<'a> {
     /// Whether this player may be attacked at all: another bot, or anybody when
     /// the switch for real players is on.
     pub fair_game: &'a dyn Fn(&str) -> bool,
+    /// Set by the bank step while it runs.
+    pub banking: bool,
+    pub personality: &'a Personality,
+    /// How much longer than written the step being run takes for this bot.
+    pub stretch: f64,
+    /// Set by a step that wants the bot out of the game for a while: seconds.
+    pub break_for: &'a mut Option<f64>,
 }
 
 /// A hunter who has seen nothing to fight for this long has had enough.
@@ -131,6 +139,16 @@ enum Kind {
         ask: bool,
         state: Banking,
     },
+    Idle {
+        min: f64,
+        max: f64,
+        until: Option<f64>,
+        next_turn: f64,
+    },
+    Offline {
+        min: f64,
+        max: f64,
+    },
     Hunt {
         min: f64,
         max: f64,
@@ -151,9 +169,25 @@ pub struct Node {
     kind: Kind,
     chance: Option<f64>,
     cooldown: Option<f64>,
+    longer_for: Option<Input>,
     ready_at: f64,
     /// Between the tick that started this step and the one that ended it.
     active: bool,
+}
+
+/// How often someone standing idle may turn to look another way: seconds.
+const FIDGET_SECONDS: (f64, f64) = (40.0, 170.0);
+
+/// The side of a personality a step's time grows with, 0 to 1.
+fn side_of(side: Input, personality: &Personality) -> f64 {
+    match side {
+        Input::Brave => personality.brave,
+        Input::Greedy => personality.greedy,
+        Input::Social => personality.social,
+        Input::Lazy => personality.lazy,
+        Input::Patient => personality.patient,
+        _ => 0.5,
+    }
 }
 
 impl Node {
@@ -167,7 +201,8 @@ impl Node {
             PlanKind::FirstOf => Kind::FirstOf { children, at: 0 },
             PlanKind::OneOf => Kind::OneOf { children, chosen: None },
         };
-        Node { label: plan.to_string(), kind, chance: None, cooldown: None, ready_at: f64::NEG_INFINITY, active: false }
+        let (chance, cooldown, longer_for) = (None, None, None);
+        Node { label: plan.to_string(), kind, chance, cooldown, longer_for, ready_at: f64::NEG_INFINITY, active: false }
     }
 
     fn from_step(behavior: &Behavior, step: &StepDef) -> Node {
@@ -183,6 +218,10 @@ impl Node {
                 Node::leaf("shop", Kind::Shop { errands: errands.clone(), state: Shopping::default() })
             }
             Action::Bank { ask } => Node::leaf("bank", Kind::Bank { ask: *ask, state: Banking::default() }),
+            Action::Idle { min, max } => {
+                Node::leaf("idle", Kind::Idle { min: *min, max: *max, until: None, next_turn: 0.0 })
+            }
+            Action::Offline { min, max } => Node::leaf("log off", Kind::Offline { min: *min, max: *max }),
             Action::WalkToGround => Node::leaf("walk to the hunting ground", Kind::WalkToGround { started: false }),
             Action::Hunt { min, max } => {
                 let (until, quiet_since, given_up) = (None, None, Vec::new());
@@ -194,6 +233,7 @@ impl Node {
         };
         node.chance = step.chance;
         node.cooldown = step.cooldown;
+        node.longer_for = step.longer_for;
         node
     }
 
@@ -203,6 +243,7 @@ impl Node {
             kind,
             chance: None,
             cooldown: None,
+            longer_for: None,
             ready_at: f64::NEG_INFINITY,
             active: false,
         }
@@ -216,6 +257,7 @@ impl Node {
             self.active = true;
         }
         ctx.trail.push(self.label.clone());
+        ctx.stretch = self.longer_for.map_or(1.0, |side| 0.6 + 0.8 * side_of(side, ctx.personality));
         let status = self.run(ctx);
         if status == Status::Running && ctx.activity.is_empty() {
             ctx.activity = ctx.trail.join(" > ");
@@ -272,8 +314,32 @@ impl Node {
                 }
                 status
             }
+            Kind::Idle { min, max, until, next_turn } => {
+                let end = *until.get_or_insert_with(|| {
+                    *next_turn = ctx.now + ctx.rng.range(FIDGET_SECONDS.0, FIDGET_SECONDS.1);
+                    ctx.now + ctx.rng.range(*min, *max) * ctx.stretch
+                });
+                if ctx.now >= end {
+                    *until = None;
+                    return Status::Success;
+                }
+                // Somebody at the keyboard after all: a look in another direction.
+                if ctx.now >= *next_turn {
+                    *next_turn = ctx.now + ctx.rng.range(FIDGET_SECONDS.0, FIDGET_SECONDS.1);
+                    if ctx.rng.chance(0.5) {
+                        ctx.out.push(ClientMsg::Turn(*ctx.rng.pick(&Direction::CARDINAL).unwrap()));
+                    }
+                }
+                Status::Running
+            }
+            Kind::Offline { min, max } => {
+                if ctx.break_for.is_none() {
+                    *ctx.break_for = Some(ctx.rng.range(*min, *max) * 60.0 * ctx.stretch);
+                }
+                Status::Running
+            }
             Kind::Wait { min, max, until } => {
-                let end = *until.get_or_insert_with(|| ctx.now + ctx.rng.range(*min, *max));
+                let end = *until.get_or_insert_with(|| ctx.now + ctx.rng.range(*min, *max) * ctx.stretch);
                 if ctx.now >= end {
                     *until = None;
                     Status::Success
@@ -398,7 +464,7 @@ impl Node {
                 if ctx.temper.steals && ctx.pack.spy(ctx.world, ctx.knowledge, ctx.reflexes.target(), ctx.now) > 0 {
                     ctx.people.tell("has its eye on a body that is not its own".into(), ctx.now);
                 }
-                let end = *until.get_or_insert_with(|| ctx.now + ctx.rng.range(*min, *max) * 60.0);
+                let end = *until.get_or_insert_with(|| ctx.now + ctx.rng.range(*min, *max) * 60.0 * ctx.stretch);
                 let around =
                     Surroundings { world: ctx.world, knowledge: ctx.knowledge, claims: ctx.claims, owner: ctx.owner };
                 // What it is fighting; else what is at it; else, while there is time,
@@ -547,7 +613,8 @@ impl Node {
                 *chosen = None;
                 children.iter_mut().for_each(|c| c.reset(mover, voice));
             }
-            Kind::Wait { until, .. } => *until = None,
+            Kind::Wait { until, .. } | Kind::Idle { until, .. } => *until = None,
+            Kind::Offline { .. } => {}
             Kind::Say { queued, .. } => {
                 if *queued {
                     voice.cancel_queued();

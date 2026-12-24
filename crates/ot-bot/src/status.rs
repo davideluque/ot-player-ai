@@ -51,6 +51,64 @@ pub struct BotStatus {
     /// Sales and purchases at shops.
     #[serde(default)]
     pub deals: u64,
+    /// How the bot's time was spent since the program started.
+    #[serde(default)]
+    pub day: Tally,
+}
+
+/// Seconds spent on each kind of thing since the program started, and how
+/// often the bot dropped a plan for another.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Tally {
+    pub hunting: f64,
+    pub idle: f64,
+    pub shopping: f64,
+    pub walking: f64,
+    pub offline: f64,
+    pub changes_of_mind: u32,
+    pub plans_done: u32,
+    /// Plans that ended because the bot had to run from something.
+    #[serde(default)]
+    pub flights: u32,
+}
+
+impl Tally {
+    pub fn add(&mut self, doing: &str, seconds: f64) {
+        match doing {
+            "hunting" => self.hunting += seconds,
+            "shopping" => self.shopping += seconds,
+            "walking" => self.walking += seconds,
+            "offline" => self.offline += seconds,
+            _ => self.idle += seconds,
+        }
+    }
+
+    pub fn total(&self) -> f64 {
+        self.hunting + self.idle + self.shopping + self.walking + self.offline
+    }
+
+    /// "hunting 41%, idle 33%, ..." and the changes of mind per hour.
+    pub fn in_words(&self) -> String {
+        let total = self.total();
+        if total < 60.0 {
+            return String::new();
+        }
+        let share = |seconds: f64| (100.0 * seconds / total).round();
+        let hours = total / 3600.0;
+        format!(
+            "hunting {}%, idle {}%, shops and bank {}%, walking {}%, offline {}% of {:.1} h; {} plans carried through, {} ended by running away, {} dropped for something else ({:.1} an hour)",
+            share(self.hunting),
+            share(self.idle),
+            share(self.shopping),
+            share(self.walking),
+            share(self.offline),
+            hours,
+            self.plans_done,
+            self.flights,
+            self.changes_of_mind,
+            f64::from(self.changes_of_mind) / hours
+        )
+    }
 }
 
 impl BotStatus {
@@ -105,6 +163,10 @@ pub fn render(bots: &[BotStatus]) -> String {
             }
             if !bot.mind.kit.is_empty() {
                 out.push_str(&format!("  lacks:  {}\n", bot.mind.kit));
+            }
+            let day = bot.day.in_words();
+            if !day.is_empty() {
+                out.push_str(&format!("  time:   {day}\n"));
             }
             if !bot.mind.temperament.is_empty() {
                 out.push_str(&format!("  temper: {}\n", bot.mind.temperament));

@@ -1254,6 +1254,21 @@ impl Claims {
         true
     }
 
+    /// How many others hold a spot within `tiles` of this place.
+    pub fn others_near(&self, center: Position, tiles: u32, owner: u32) -> usize {
+        let now = Instant::now();
+        let near = |pos: &Position| pos.z == center.z && pos.distance(center) <= tiles;
+        let mut owners: Vec<u32> = self
+            .taken
+            .iter()
+            .filter(|(pos, (by, until))| *by != owner && *until > now && near(pos))
+            .map(|(_, v)| v.0)
+            .collect();
+        owners.sort_unstable();
+        owners.dedup();
+        owners.len()
+    }
+
     pub fn release(&mut self, owner: u32) {
         self.taken.retain(|_, (by, until)| *by != owner && *until > Instant::now());
     }

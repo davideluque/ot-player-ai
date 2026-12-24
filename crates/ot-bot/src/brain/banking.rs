@@ -58,7 +58,7 @@ pub struct Banking {
 }
 
 /// What the bot would put in the bank right now.
-fn surplus(pack: &Pack, world: &crate::world::World, savings: Option<Savings>) -> u32 {
+pub fn surplus(pack: &Pack, world: &crate::world::World, savings: Option<Savings>) -> u32 {
     let (Some(savings), true) = (savings, pack.knows_its_bag(world)) else { return 0 };
     let on_it = gold(world, pack.carried(world));
     if on_it > savings.above {
@@ -76,6 +76,7 @@ impl Banking {
     /// `ask`: go also when there is nothing to deposit, to hear what the account
     /// holds, if the bot does not know.
     pub fn tick(&mut self, ask: bool, ctx: &mut Ctx) -> Status {
+        ctx.banking = true;
         let (world, now) = (ctx.world, ctx.now);
         let Some(here) = world.pos else { return Status::Failure };
         let savings = ctx.pack_defs.savings;

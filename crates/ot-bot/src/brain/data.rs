@@ -79,6 +79,17 @@ pub enum Action {
     Bank {
         ask: bool,
     },
+    /// Stands where it is for this long, in seconds, as someone sorting a
+    /// backpack or away from the keyboard does: a turn now and then.
+    Idle {
+        min: f64,
+        max: f64,
+    },
+    /// Logs out and stays away for this long, in minutes.
+    Offline {
+        min: f64,
+        max: f64,
+    },
     /// `None` picks a direction at random.
     Turn {
         dir: Option<Direction>,
@@ -95,6 +106,10 @@ pub struct StepDef {
     pub chance: Option<f64>,
     /// Once done, the step is skipped for this many seconds.
     pub cooldown: Option<f64>,
+    /// A side of the bot's personality that makes the step's time longer: from
+    /// six tenths of it for a bot with none of that side to fourteen for one
+    /// that is all of it.
+    pub longer_for: Option<Input>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -310,7 +325,7 @@ pub const MAX_PLAN_STEPS: usize = 500;
 /// bot remembers whom it just greeted, or two bots could answer each other for ever.
 const MAX_REACTION_DELAY: f64 = 30.0;
 
-const ACTIONS: [&str; 8] = ["wait", "say", "walk_to", "hunt", "shop", "bank", "turn", "plan"];
+const ACTIONS: [&str; 10] = ["wait", "idle", "offline", "say", "walk_to", "hunt", "shop", "bank", "turn", "plan"];
 
 fn parse_step(value: &Value, at: String, check_line: &dyn Fn(&str) -> Result<()>) -> Result<StepDef> {
     let mut f = Fields::new(value, at.clone())?;
@@ -327,6 +342,28 @@ fn parse_step(value: &Value, at: String, check_line: &dyn Fn(&str) -> Result<()>
             match (min, max) {
                 (Some(min), Some(max)) if min >= 0.0 && max >= min && max <= 86400.0 => Action::Wait { min, max },
                 _ => bail!("{at}: `wait` is a number of seconds, or [shortest, longest]"),
+            }
+        }
+        word @ ("idle" | "offline") => {
+            let idle = word == "idle";
+            let (min, max) = match f.table.get(word) {
+                Some(Value::Array(a)) if a.len() == 2 => (as_number(&a[0]), as_number(&a[1])),
+                _ => (None, None),
+            };
+            if idle {
+                f.get("idle");
+            } else {
+                f.get("offline");
+            }
+            match (min, max) {
+                (Some(min), Some(max)) if idle && min > 0.0 && max >= min && max <= 86400.0 => {
+                    Action::Idle { min, max }
+                }
+                (Some(min), Some(max)) if !idle && min > 0.0 && max >= min && max <= 1440.0 => {
+                    Action::Offline { min, max }
+                }
+                _ if idle => bail!("{at}: `idle` is [shortest, longest] in seconds"),
+                _ => bail!("{at}: `offline` is [shortest, longest] in minutes, up to a day"),
             }
         }
         "say" => {
@@ -374,6 +411,7 @@ fn parse_step(value: &Value, at: String, check_line: &dyn Fn(&str) -> Result<()>
         "walk_to" => {
             let place = match f.required_text("walk_to")? {
                 "random_spot" => Place::RandomSpot { radius: f.tiles_in("radius", 1, 7)?.unwrap_or(5) },
+                "hangout" => Place::Hangout,
                 "street" => {
                     let range = match f.get("distance") {
                         None => Some((8.0, 30.0)),
@@ -412,8 +450,15 @@ fn parse_step(value: &Value, at: String, check_line: &dyn Fn(&str) -> Result<()>
     };
     let chance = f.number_in("chance", 0.0, 1.0)?;
     let cooldown = f.number_in("cooldown", 0.0, 86400.0 * 7.0)?;
+    let longer_for = match f.text("longer_for")? {
+        None => None,
+        Some(side) => match Input::parse(side) {
+            Some(input @ (Input::Brave | Input::Greedy | Input::Social | Input::Lazy | Input::Patient)) => Some(input),
+            _ => bail!("{at}: `longer_for` is a side of the personality, such as \"personality.lazy\""),
+        },
+    };
     f.finish()?;
-    Ok(StepDef { action, chance, cooldown })
+    Ok(StepDef { action, chance, cooldown, longer_for })
 }
 
 fn parse_plan(value: &Value, at: String, check_line: &dyn Fn(&str) -> Result<()>) -> Result<PlanDef> {
@@ -867,7 +912,7 @@ steps = [{ wait = [1, 3] }, { turn = "random" }, { turn = "north" }, { wait = 2 
         assert_eq!(b.plans["stroll"].steps[2].chance, Some(0.2));
         assert_eq!(b.plans["pause"].kind, PlanKind::OneOf);
         assert_eq!(b.plans["pause"].steps[3].action, Action::Wait { min: 2.0, max: 2.0 });
-        assert_eq!(b.needs.fall_per_minute, [2.0, 0.0, 0.0]);
+        assert_eq!(b.needs.fall_per_minute, [2.0, 0.0, 0.0, 0.0]);
     }
 
     #[test]

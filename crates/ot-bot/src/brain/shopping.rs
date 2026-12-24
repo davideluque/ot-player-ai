@@ -261,6 +261,27 @@ pub fn pressing(
     wanted.partition(|errand| knowledge.shops_with(here, |ware| wishes.served_by(*errand, ware)).iter().any(open))
 }
 
+/// Whether a walk to a shop would do something for the bot right now: one buys
+/// what it carries to sell, or sells what it is short of and can pay for.
+pub fn worth_a_visit(
+    world: &World,
+    knowledge: &Knowledge,
+    pack: &Pack,
+    defs: &PackDefs,
+    reflex_defs: &ReflexDefs,
+    now: f64,
+) -> bool {
+    let Some(here) = world.pos else { return false };
+    if !pack.knows_its_bag(world) {
+        return false;
+    }
+    let wishes = Wishes::new(world, knowledge, pack, defs, reflex_defs, now);
+    let open = |place: &&crate::knowledge::Place| !wishes.memory.is_shunned(place.center, now);
+    [Errand::Sell, Errand::Food, Errand::Potions, Errand::Ammo]
+        .into_iter()
+        .any(|errand| knowledge.shops_with(here, |ware| wishes.served_by(errand, ware)).iter().any(open))
+}
+
 impl Shopping {
     pub fn started(&self) -> bool {
         self.started
