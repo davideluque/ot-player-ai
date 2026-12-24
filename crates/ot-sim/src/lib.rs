@@ -79,6 +79,7 @@ pub const ITEMS_XML: &str = r#"<?xml version="1.0"?>
 	<item id="710" name="backpack" />
 	<item id="720" name="cheese" />
 	<item id="730" name="rat pelt" />
+	<item id="740" name="sword"><attribute key="weaponType" value="sword" /></item>
 </items>
 "#;
 
@@ -242,6 +243,7 @@ pub fn item_types() -> Vec<ItemType> {
         item(BACKPACK, ItemGroup::Container, flag::PICKUPABLE | flag::MOVEABLE, 0, 0),
         item(CHEESE, ItemGroup::None, flag::STACKABLE | flag::PICKUPABLE | flag::MOVEABLE, 0, 0),
         item(PELT, ItemGroup::None, flag::PICKUPABLE | flag::MOVEABLE, 0, 0),
+        item(SWORD, ItemGroup::None, flag::PICKUPABLE | flag::MOVEABLE, 0, 0),
     ]
 }
 
@@ -316,6 +318,8 @@ pub struct SimConfig {
     pub loot: Vec<Item>,
     /// The coins every player logs in with.
     pub coins: u8,
+    /// Every player logs in with a sword in the right hand.
+    pub armed: bool,
     /// So many of the first shop windows shut by themselves after a moment.
     pub windows_that_shut: u32,
 }
@@ -331,6 +335,7 @@ impl Default for SimConfig {
             player_hit: (6, 10),
             mana: 35,
             potions: 0,
+            armed: false,
             wildlife: false,
             tame: false,
             loot: Vec::new(),
@@ -498,6 +503,7 @@ pub const BACKPACK: u16 = 710;
 pub const CHEESE: u16 = 720;
 /// Something a monster leaves that the shopkeeper pays for.
 pub const PELT: u16 = 730;
+pub const SWORD: u16 = 740;
 /// What the shopkeeper charges for a piece of cheese, and pays for a pelt.
 pub const CHEESE_COSTS: u32 = 5;
 pub const PELT_PAYS: u32 = 4;
@@ -524,6 +530,7 @@ struct State {
     dice: u64,
     /// The mana and the potions a player logs in with.
     purse: (u32, u32),
+    armed: bool,
     coins: u8,
     windows_that_shut: u32,
     /// Who invited whom into a party, and who is in whose: (leader, the other).
@@ -773,6 +780,9 @@ impl State {
                 );
                 stats(PLAYER_HEALTH, state.purse.0).encode(&mut w);
                 ServerMsg::InventorySet { slot: Slot::Back, item: Item::new(BACKPACK) }.encode(&mut w);
+                if state.armed {
+                    ServerMsg::InventorySet { slot: Slot::RightHand, item: Item::new(SWORD) }.encode(&mut w);
+                }
                 ServerMsg::TextMessage { class: Notice::Status, text: "Welcome to the test arena.".into() }
                     .encode(&mut w);
                 w.into_bytes()
@@ -1489,6 +1499,7 @@ impl Sim {
         let address = listener.local_addr().expect("local address").to_string();
         let state = Arc::new(Mutex::new(State {
             purse: (config.mana, config.potions),
+            armed: config.armed,
             loot: config.loot.clone(),
             coins: config.coins,
             windows_that_shut: config.windows_that_shut,

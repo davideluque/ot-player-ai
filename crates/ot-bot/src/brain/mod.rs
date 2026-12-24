@@ -623,7 +623,7 @@ impl Brain {
         };
         // With others, it plans for all of them.
         let hunter = self.shared.bands.borrow().together(self.shared.owner, hunter);
-        self.tell_the_others(world, &kit);
+        self.tell_the_others(world, &kit, now);
         // Going along with somebody, it has no plans of its own.
         let own_plans = self.company.with().is_none();
         if now >= self.next_evaluation || (own_plans && self.chooser.current.is_none()) {
@@ -1060,7 +1060,7 @@ impl Brain {
 
 impl Brain {
     /// Lets the other bots know how things stand, so that they can ask it along.
-    fn tell_the_others(&self, world: &World, kit: &pack::Kit) {
+    fn tell_the_others(&self, world: &World, kit: &pack::Kit, now: f64) {
         let Some(at) = world.pos else { return };
         let owner = self.shared.owner;
         let busy = self.company.with().is_some()
@@ -1071,7 +1071,10 @@ impl Brain {
             || self.at_a_counter
             || self.making_room.is_some()
             || self.shared.bands.borrow().leads(owner);
-        let fit = kit.armed == pack::Armed::Ready
+        // Just arrived, it has not yet looked at what it has on it.
+        let settled = self.in_the_game_since.is_some_and(|since| now - since >= SETTLE_IN_SECONDS + EVALUATE_EVERY);
+        let fit = settled
+            && kit.armed == pack::Armed::Ready
             && !self.spent
             && !self.needy
             && self.can_hunt

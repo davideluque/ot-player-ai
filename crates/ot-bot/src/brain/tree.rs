@@ -805,8 +805,12 @@ impl Node {
             }
             Kind::Turn { .. } => {}
             Kind::Gather { state, .. } => {
+                if state.under_way() {
+                    // A question that is no longer meant is not asked.
+                    voice.cancel_queued();
+                    mover.stop();
+                }
                 *state = Default::default();
-                mover.stop();
             }
             Kind::WalkToGround { started } | Kind::Part { started } => {
                 if *started {

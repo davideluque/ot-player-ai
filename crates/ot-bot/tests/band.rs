@@ -33,10 +33,10 @@ steps = [{ walk_to = "random_spot", radius = 3 }, { wait = [0.3, 0.8] }]
 
 [plan.go_hunting]
 steps = [
-  { wait = [6, 6] },
+  { wait = [18, 20] },
   { gather = 1 },
   { walk_to = "hunting_ground" },
-  { hunt = [0.2, 0.3] },
+  { hunt = [0.7, 0.8] },
   { part = "at_the_depot" },
   { wait = [60, 60] },
 ]
@@ -66,6 +66,7 @@ async fn two_bots_meet_hunt_share_and_part() {
         fight_turn: Duration::from_millis(400),
         wildlife: true,
         tame: true,
+        armed: true,
         loot: vec![Item { id: ot_sim::COINS, subtype: Some(3) }],
         ..SimConfig::default()
     };

@@ -147,6 +147,13 @@ impl Bands {
         yes
     }
 
+    /// They go now: whoever has not answered is not asked any more.
+    fn set_out(&mut self, leader: u32) {
+        if let Some(band) = self.bands.iter_mut().find(|band| band.leader == leader) {
+            band.asked.clear();
+        }
+    }
+
     pub fn leave(&mut self, owner: u32) {
         for band in &mut self.bands {
             band.members.retain(|id| *id != owner);
@@ -220,6 +227,12 @@ pub struct Gathering {
     invited: Vec<(u32, f64)>,
 }
 
+impl Gathering {
+    pub fn under_way(&self) -> bool {
+        self.since.is_some()
+    }
+}
+
 /// The step that gets a band together before a hunt. It always ends well: with
 /// nobody to go with, the bot goes alone.
 pub fn gather(state: &mut Gathering, minutes: f64, ctx: &mut Ctx) -> Status {
@@ -229,6 +242,11 @@ pub fn gather(state: &mut Gathering, minutes: f64, ctx: &mut Ctx) -> Status {
     }
     let Some(here) = ctx.world.pos else { return Status::Success };
     let Some(since) = state.since else {
+        // Somebody was quicker and asks this bot along: it hears them out.
+        if ctx.bands.borrow().question(ctx.owner).is_some() {
+            ctx.activity = format!("{} > somebody has a question", ctx.trail.join(" > "));
+            return Status::Running;
+        }
         let meet = ctx.knowledge.places_of(PlaceKind::Depot, here).into_iter().map(|place| place.center);
         let Some(meet) = meet.min_by_key(|at| at.distance(here)) else { return Status::Success };
         let mut willing = ctx.bands.borrow().willing(ctx.owner);
@@ -286,6 +304,7 @@ pub fn gather(state: &mut Gathering, minutes: f64, ctx: &mut Ctx) -> Status {
             ctx.bands.borrow_mut().leave(*id);
         }
     }
+    ctx.bands.borrow_mut().set_out(ctx.owner);
     if joined == 0 {
         ctx.bands.borrow_mut().dissolve(ctx.owner);
         ctx.people.tell("goes hunting alone after all".into(), ctx.now);
