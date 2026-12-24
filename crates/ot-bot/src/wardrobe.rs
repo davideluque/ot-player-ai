@@ -6,11 +6,13 @@
 
 use crate::rng::Rng;
 use crate::world::{Event, World};
+use ot_data::Sex;
 use ot_game::Deed;
 use ot_game::Outfit;
 use std::cell::RefCell;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 
 /// A bot that has just come into the game looks at itself after this long.
 const SETTLE_SECONDS: f64 = 12.0;
@@ -39,6 +41,26 @@ impl Default for OutfitDefs {
 pub struct Look {
     pub outfit: Outfit,
     pub until: u64,
+}
+
+/// Who a bot is, as far as clothes go.
+#[derive(Clone, Debug, Default)]
+pub struct Figure {
+    /// From the bots file. `None` in tests that are not about clothes.
+    pub sex: Option<Sex>,
+    /// Whose looks are whose, from the server's files.
+    pub looks: Rc<HashMap<u16, Sex>>,
+}
+
+impl Figure {
+    /// Whether it wears this style. One the files do not know is nobody's in
+    /// particular.
+    fn wears(&self, style: u16) -> bool {
+        match (self.sex, self.looks.get(&style)) {
+            (Some(sex), Some(whose)) => sex == *whose,
+            _ => true,
+        }
+    }
 }
 
 /// The looks of all bots, by lower-case name, and the file they are kept in.
@@ -155,10 +177,12 @@ impl Dresser {
     /// it: puts on again what it chose before, or asks for the outfit window
     /// when it has never chosen or the time for a change has come. Says so
     /// when it had to put its look on again.
+    #[allow(clippy::too_many_arguments)]
     pub fn tick(
         &mut self,
         world: &World,
         name: &str,
+        figure: &Figure,
         wardrobe: &RefCell<Wardrobe>,
         calm: bool,
         now: f64,
@@ -176,7 +200,7 @@ impl Dresser {
         }
         let wears = world.me().map(|me| me.outfit)?;
         match wardrobe.borrow().look(name) {
-            Some(look) if today() < look.until => {
+            Some(look) if today() < look.until && figure.wears(look.outfit.look_type) => {
                 self.done = true;
                 if !same(&wears, &look.outfit) {
                     out.push(Deed::SetOutfit(look.outfit));
@@ -198,6 +222,7 @@ impl Dresser {
         &mut self,
         events: &[Event],
         name: &str,
+        figure: &Figure,
         wardrobe: &RefCell<Wardrobe>,
         defs: &OutfitDefs,
         last_colour: u8,
@@ -211,7 +236,15 @@ impl Dresser {
         })?;
         (self.asked, self.done) = (None, true);
         let old = wardrobe.borrow().look(name).map(|look| look.outfit);
-        let outfit = choose(offered, old, defs, last_colour, rng)?;
+        let own: Vec<(u16, String, u8)> =
+            offered.iter().filter(|(style, _, _)| figure.wears(*style)).cloned().collect();
+        if own.is_empty() {
+            // The server takes the character for somebody else; nothing a player
+            // can do about it.
+            let sex = figure.sex.map_or("", Sex::name);
+            return Some(format!("finds no {sex} outfit in the outfit window, and changes nothing"));
+        }
+        let outfit = choose(&own, old, defs, last_colour, rng)?;
         let days = rng.range(defs.keep_days.0, defs.keep_days.1.max(defs.keep_days.0));
         out.push(Deed::SetOutfit(outfit));
         wardrobe.borrow_mut().keep(name, Look { outfit, until: today() + (days * DAY) as u64 });
@@ -281,5 +314,34 @@ mod tests {
         assert_eq!(again.look("ana rook"), Some(look));
         assert_eq!(again.look("Bo").map(|look| look.until), Some(5));
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_bot_wears_only_what_fits_who_it_is() {
+        let looks = [(128, Sex::Male), (129, Sex::Male), (136, Sex::Female), (137, Sex::Female)];
+        let figure = Figure { sex: Some(Sex::Female), looks: Rc::new(looks.into()) };
+        let mans = Outfit { look_type: 128, head: 9, ..Outfit::default() };
+        let wardrobe = RefCell::new(Wardrobe::default());
+        wardrobe.borrow_mut().keep("Mira", Look { outfit: mans, until: u64::MAX });
+        let world = crate::world::tests::world();
+        let mut rng = Rng::seeded(3);
+        // What she wore before is not hers: she looks for something else at once.
+        let mut ask = |styles: &[u16]| {
+            let (mut dresser, mut out) = (Dresser::default(), Vec::new());
+            dresser.tick(&world, "Mira", &figure, &wardrobe, true, 0.0, &mut out);
+            dresser.tick(&world, "Mira", &figure, &wardrobe, true, SETTLE_SECONDS, &mut out);
+            assert_eq!(out, [Deed::RequestOutfit]);
+            let outfits = styles.iter().map(|style| (*style, format!("Style {style}"), 0)).collect();
+            let offer = Event::OutfitsOffered { current: mans, outfits };
+            out.clear();
+            let defs = OutfitDefs::default();
+            let said =
+                dresser.on_events(&[offer], "Mira", &figure, &wardrobe, &defs, last_colour(), &mut rng, &mut out);
+            (said.unwrap(), out)
+        };
+        let (said, out) = ask(&[128, 129]);
+        assert!(said.contains("no female outfit") && out.is_empty(), "{said}");
+        let (_, out) = ask(&[128, 129, 136, 137]);
+        assert!(matches!(out[..], [Deed::SetOutfit(outfit)] if [136, 137].contains(&outfit.look_type)), "{out:?}");
     }
 }

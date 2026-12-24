@@ -3,7 +3,7 @@
 //! do a little of everything the API can tell of. Everybody here is made up.
 
 use super::view::{Acquaintance, Bot, Counts, Day, Doing, Happening, Look, Named, Need, PlaceView, Score};
-use super::view::{Seen, SkillView, Step, Thing, WorldView};
+use super::view::{Recollection, Seen, SkillView, Step, Thing, WorldView};
 use super::{model::Note, now_ms, watch::floors, Feed};
 use crate::rng::Rng;
 use anyhow::Result;
@@ -66,6 +66,7 @@ fn new_bot(
 ) -> Bot {
     let thing = |name: &str, count, slot| Thing { name: name.into(), count, slot };
     let need = |id: &str, value| Need { name: Named::of(id), value };
+    let past = |what| Recollection { what, at: now_ms() - 86_400_000, place: Some(MIDDLE) };
     let friend = BOTS.iter().find(|b| b.0 != name).map_or("", |b| b.0);
     Bot {
         name: name.into(),
@@ -93,8 +94,26 @@ fn new_bot(
             SkillView { name: Skill::Shielding, level: 35, percent: 60 },
         ],
         people: vec![
-            Acquaintance { name: friend.into(), kind: "bot", score: 2.0, helped: 2, hurt: 0 },
-            Acquaintance { name: "Edda Stone".into(), kind: "player", score: -3.0, helped: 0, hurt: 1 },
+            Acquaintance {
+                name: friend.into(),
+                kind: "bot",
+                score: 2.0,
+                helped: 2,
+                hurt: 0,
+                stole: 0,
+                killed: 0,
+                memories: vec![past("helped")],
+            },
+            Acquaintance {
+                name: "Edda Stone".into(),
+                kind: "player",
+                score: -3.0,
+                helped: 0,
+                hurt: 1,
+                stole: 0,
+                killed: 0,
+                memories: vec![past("attacked")],
+            },
         ],
         counts: Counts { logins: 1, ..Counts::default() },
         minutes: Day::default(),
@@ -126,6 +145,7 @@ impl Fake {
         let place = |name: &str, kind, dx, dy| PlaceView { name: name.into(), kind, place: at(dx, dy) };
         let world = WorldView {
             map: "invented".into(),
+            map_file: "invented".into(),
             floors: floors([6, 7, 8]),
             places: vec![
                 place("Greendale", "temple", -8, -8),
@@ -165,13 +185,18 @@ impl Fake {
         bot.why = why.into();
         bot.scores = plans
             .iter()
-            .map(|(id, ..)| Score { goal: Named::of(id), score: if *id == goal.id { 0.7 } else { 0.4 } })
+            .map(|(id, ..)| Score {
+                goal: Named::of(id),
+                band: "casual".into(),
+                score: if *id == goal.id { 0.7 } else { 0.4 },
+            })
             .collect();
         bot.doing = Doing {
             text: format!("{}{}: {step}", goal.label[..1].to_uppercase(), &goal.label[1..]),
             steps: vec![goal.label.clone(), step.into()],
             kind: kind.into(),
             goal: Some(goal),
+            monsters: if kind == "hunting" { vec!["Wolf".into(), "Snake".into()] } else { Vec::new() },
         };
         let what = Happening::new("plan", format!("turns to: {}", bot.doing.text), bot.place);
         self.happened(i, what);

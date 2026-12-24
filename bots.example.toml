@@ -5,6 +5,7 @@
 name = "Character Name"
 account = "account name"
 password = "password"
+gender = "female"   # or "male": which outfits it wears
 vocation = "knight"
 # enabled = false
 

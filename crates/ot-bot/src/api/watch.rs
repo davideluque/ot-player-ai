@@ -3,7 +3,7 @@
 //! hands over; it never waits.
 
 use super::view::{Acquaintance, Bot, Counts, Day, Doing, Floor, Happening, Look, Named, Need, PlaceView, Score};
-use super::view::{Seen, SkillView, Step, Thing, WorldView};
+use super::view::{Recollection, Seen, SkillView, Step, Thing, WorldView};
 use super::{model::Note, now_ms, Feed};
 use crate::brain::Brain;
 use crate::knowledge::Knowledge;
@@ -19,6 +19,8 @@ use std::time::{Duration, Instant};
 const BOT_EVERY: Duration = Duration::from_millis(500);
 /// A creature faster than this is not to be believed; a step takes at least so long.
 const SHORTEST_STEP_MS: u32 = 50;
+/// So many of the things there were with somebody are told.
+const MEMORIES: usize = 5;
 
 /// One [`Watch`] for each bot, for as long as the program runs.
 #[derive(Default)]
@@ -40,9 +42,9 @@ impl Watches {
         }
     }
 
-    pub fn world(&self, knowledge: &Knowledge) {
+    pub fn world(&self, knowledge: &Knowledge, map_file: &str) {
         if self.feed.is_on() {
-            self.feed.send(Note::World(Box::new(world_view(knowledge))));
+            self.feed.send(Note::World(Box::new(world_view(knowledge, map_file))));
         }
     }
 }
@@ -66,6 +68,11 @@ impl Watch {
         if !self.feed.send(note) {
             self.afresh = true;
         }
+    }
+
+    /// Who the bot is, from the bots file.
+    pub fn is(&mut self, sex: Sex) {
+        self.bot.sex = Some(sex.name());
     }
 
     pub fn happened(&mut self, what: Happening) {
@@ -111,14 +118,7 @@ impl Watch {
     }
 
     /// How the bot itself is doing, now and then while it is in the game.
-    pub fn looks(
-        &mut self,
-        world: &World,
-        brain: &Brain,
-        status: &BotStatus,
-        vocation: &str,
-        looks: &HashMap<u16, Sex>,
-    ) {
+    pub fn looks(&mut self, world: &World, brain: &Brain, status: &BotStatus, vocation: &str) {
         if !self.afresh && self.looked.is_some_and(|at| at.elapsed() < BOT_EVERY) {
             return;
         }
@@ -130,12 +130,6 @@ impl Watch {
         bot.place = world.pos.or(bot.place);
         bot.direction = me.and_then(|me| me.facing).or(bot.direction);
         bot.outfit = me.map(|me| me.outfit.into()).or(bot.outfit);
-        if let Some(sex) = me.and_then(|me| looks.get(&me.outfit.look_type)) {
-            bot.sex = Some(match sex {
-                Sex::Female => "female",
-                Sex::Male => "male",
-            });
-        }
         let since = now_ms().saturating_sub(status.online_seconds * 1000);
         // Seconds are rounded down: the same moment, give or take one.
         bot.online_since = bot.online_since.or(Some(since));
@@ -196,10 +190,13 @@ impl Watch {
             (bot.level, bot.health, bot.max_health) = (status.level, status.hp, status.max_hp);
             (bot.mana, bot.max_mana) = (status.mana, status.max_mana);
         }
-        bot.doing = doing(mind.goal.as_deref(), &mind.doing, &mind.activity);
+        bot.doing = Doing { monsters: mind.ground.clone(), ..doing(mind.goal.as_deref(), &mind.doing, &mind.activity) };
         bot.why = why(mind);
-        bot.scores =
-            mind.scores.iter().map(|s| Score { goal: Named::of(&s.goal), score: hundredths(s.score) }).collect();
+        bot.scores = mind
+            .scores
+            .iter()
+            .map(|s| Score { goal: Named::of(&s.goal), band: s.band.clone(), score: hundredths(s.score) })
+            .collect();
         bot.needs = mind.needs.iter().map(|(n, v)| Need { name: Named::of(n), value: hundredths(*v) }).collect();
         bot.lacks = mind.kit.split(", ").filter(|what| !what.is_empty()).map(str::to_string).collect();
         bot.counts = Counts {
@@ -281,7 +278,7 @@ fn doing(goal: Option<&str>, kind: &str, activity: &str) -> Doing {
         (None, Some(step)) => sentence(step),
         (None, None) => String::new(),
     };
-    Doing { goal, kind: kind.to_string(), steps, text }
+    Doing { goal, kind: kind.to_string(), steps, text, monsters: Vec::new() }
 }
 
 /// "Chosen for need hunt 1; next best was bank at 0.75."
@@ -315,14 +312,22 @@ pub fn acquaintances(people: &crate::brain::temperament::People, bots: &HashSet<
         score: hundredths(s.score),
         helped: s.helped,
         hurt: s.hurt,
+        stole: s.stole,
+        killed: s.killed,
+        memories: people
+            .moments_with(name)
+            .take(MEMORIES)
+            .map(|m| Recollection { what: m.what.name(), at: m.at * 1000, place: m.place })
+            .collect(),
     };
     known.into_iter().map(one).collect()
 }
 
-pub fn world_view(knowledge: &Knowledge) -> WorldView {
+pub fn world_view(knowledge: &Knowledge, map_file: &str) -> WorldView {
     let place = |p: &crate::knowledge::Place| PlaceView { name: p.name.clone(), kind: p.kind.name(), place: p.center };
     WorldView {
         map: knowledge.fingerprint(),
+        map_file: map_file.to_string(),
         floors: floors(knowledge.floors()),
         places: knowledge.places.iter().map(place).collect(),
     }

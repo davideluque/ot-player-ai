@@ -153,10 +153,16 @@ struct Job {
     moving: Option<(usize, u16, f64, u32)>,
     /// Things that would not come out.
     stuck: Vec<u16>,
+    /// How many things were in it when the bot last looked.
+    held: Option<usize>,
 }
 
 #[derive(Debug, Default)]
 pub struct Pack {
+    /// Who was seen to take something out of the bot's own kill.
+    pub robbed_by: Option<String>,
+    /// The body it is at is its own kill.
+    own_kill: bool,
     /// The number of the open backpack.
     bag: Option<u8>,
     asked: Option<(u8, f64)>,
@@ -168,6 +174,8 @@ pub struct Pack {
     /// Where things the bot killed lie, and since when. A thief's finds are
     /// entered with a time still to come: not before then.
     bodies: Vec<(Position, f64)>,
+    /// Those of them that somebody else killed.
+    spied_at: Vec<Position>,
     /// Monsters that others are fighting, and where each was last seen: a thief's list.
     spied: Vec<(u32, Position)>,
     job: Option<Job>,
@@ -475,6 +483,7 @@ impl Pack {
             // Only what fell where the bot can see: gone from sight is not dead.
             if near(at) && world.sees(at) {
                 self.bodies.push((at, now + world.rules.things.body_owner_seconds));
+                self.spied_at.push(at);
                 marked += 1;
             }
         }
@@ -526,8 +535,11 @@ impl Pack {
             let nearest = ripe.min_by_key(|i| self.bodies[*i].0.distance(here));
             let Some(i) = nearest else { return false };
             let (at, _) = self.bodies.remove(i);
+            self.own_kill = !self.spied_at.contains(&at);
+            self.spied_at.retain(|spied| *spied != at);
             let (since, walks) = (now, 0);
-            self.job = Some(Job { at, since, walks, asked: None, open: None, moving: None, stuck: Vec::new() });
+            self.job =
+                Some(Job { at, since, walks, asked: None, open: None, moving: None, stuck: Vec::new(), held: None });
             // A look at what fell, then the hands.
             self.hands_free_at = now + rng.range(0.3, 1.0);
         }
@@ -583,6 +595,20 @@ impl Pack {
             self.job = None;
             return false;
         };
+        // Something is gone that the bot did not take: whoever stands at the
+        // body took it, if it is only one who does.
+        if job.moving.is_none() && job.held.is_some_and(|held| body.items.len() < held) && self.own_kill {
+            let mut near = world.visible_creatures().filter(|c| {
+                c.kind == CreatureKind::Player
+                    && c.id != world.player_id
+                    && c.pos.z == job.at.z
+                    && c.pos.distance(job.at) <= 1
+            });
+            if let (Some(one), None) = (near.next(), near.next()) {
+                self.robbed_by = Some(one.name.clone());
+            }
+        }
+        job.held = Some(body.items.len());
         if let Some((before, item, since, to_sell)) = job.moving {
             if body.items.len() < before {
                 self.shops.took_to_sell(item, to_sell);
@@ -627,6 +653,7 @@ impl Pack {
     pub fn leave_the_bodies(&mut self, out: &mut Vec<Deed>) {
         self.drop_job(out);
         self.bodies.clear();
+        self.spied_at.clear();
         self.spied.clear();
         self.watched = None;
     }

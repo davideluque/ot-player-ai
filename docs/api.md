@@ -70,6 +70,7 @@ What stays the same while the program runs.
 ```json
 {
   "map": "9f86d081884c7d65",
+  "map_file": "b1946ac92492d234",
   "floors": [
     { "z": 6, "name": "1 up", "ground": false },
     { "z": 7, "name": "ground floor", "ground": true }
@@ -82,7 +83,8 @@ What stays the same while the program runs.
 
 | Field | Meaning |
 | --- | --- |
-| `map` | an id that changes when the map does |
+| `map` | an id that changes when the map, or what the bots know of it, does |
+| `map_file` | an id of the map file alone: the one to keep pictures of the map under |
 | `floors` | from the highest to the deepest; `ground` is true for the street |
 | `places` | what the bots know by name; `kind` is `temple`, `depot`, `shop`, `bank` or `npc`; the `name` is the town's for a temple or depot, the NPC's otherwise |
 
@@ -121,12 +123,13 @@ the game or not.
       "goal": { "id": "hunt", "label": "hunt" },
       "kind": "hunting",
       "steps": ["hunt", "Wolf"],
-      "text": "Hunt: Wolf"
+      "text": "Hunt: Wolf",
+      "monsters": ["Wolf", "Snake"]
     },
     "why": "Chosen for need hunt 0.7; next best was hang out at 0.45.",
     "scores": [
-      { "goal": { "id": "hunt", "label": "hunt" }, "score": 0.7 },
-      { "goal": { "id": "hang_out", "label": "hang out" }, "score": 0.45 }
+      { "goal": { "id": "hunt", "label": "hunt" }, "band": "casual", "score": 0.7 },
+      { "goal": { "id": "hang_out", "label": "hang out" }, "band": "casual", "score": 0.45 }
     ],
     "needs": [{ "id": "hunt", "label": "hunt", "value": 0.7 }],
     "gold": 87,
@@ -136,7 +139,8 @@ the game or not.
     "lacks": [],
     "skills": [{ "name": "sword", "level": 38, "percent": 12 }],
     "people": [
-      { "name": "Bruno Falk", "kind": "bot", "score": 2.0, "helped": 2, "hurt": 0 }
+      { "name": "Bruno Falk", "kind": "bot", "score": 2.0, "helped": 2, "hurt": 0, "stole": 0, "killed": 0,
+        "memories": [{ "what": "helped", "at": 1798120000000, "place": { "x": 1012, "y": 998, "z": 7 } }] }
     ],
     "counts": {
       "logins": 1, "deaths": 0, "steps": 1, "meals": 0,
@@ -155,22 +159,22 @@ the game or not.
 | `state` | `waiting` (for its turn to log in), `connecting`, `online`, `leaving`, `offline` or `failed` (it will not try again) |
 | `detail` | why it is in this state, in words; often empty |
 | `vocation` | as the bots file has it, such as `knight`; may be empty |
-| `sex` | `female` or `male`, from the look it wears, never from its name; left out while unknown |
+| `sex` | `female` or `male`, from the bot's own profile |
 | `temperament` | what it is like with others |
 | `level`, `level_percent`, `experience` | `level_percent` is how far it is to the next level, 0 to 100 |
 | `health`, `max_health`, `mana`, `max_mana` | points |
 | `place`, `direction`, `outfit` | where it is, which way it looks, what it looks like; the last known ones while it is offline |
 | `online_since` | when it came into the game; left out while it is not in it |
-| `doing` | `goal`: what it is after (left out if nothing); `kind`: `hunting`, `idle`, `shopping` or `walking`; `steps`: its plan down to the step it is at; `text`: the same as a short line |
+| `doing` | `goal`: what it is after (left out if nothing); `kind`: `hunting`, `idle`, `shopping` or `walking`; `steps`: its plan down to the step it is at; `text`: the same as a short line; `monsters`: what the hunting ground it is out for is known for, most numerous first, empty when it is not on a hunting trip |
 | `why` | why it chose that, as a sentence; may be empty |
-| `scores` | every goal it weighed and the score it got; the highest usually wins |
+| `scores` | every goal it weighed, its `band` (`casual`, `important` or `urgent`) and the score it got; a goal of a higher band goes first, within a band the highest score usually wins |
 | `needs` | what it feels, each from 0 to 1 |
 | `gold`, `bank` | gold on it; and in the bank, left out until the bank has told it |
 | `wears` | what it wears and holds; `slot` is `head`, `necklace`, `back`, `armor`, `right_hand`, `left_hand`, `legs`, `feet`, `ring` or `belt` |
 | `carries` | what is in its backpack |
 | `lacks` | what it should not be without and is, in words |
 | `skills` | `fist`, `club`, `sword`, `axe`, `distance`, `shielding`, `fishing`; `percent` is the way to the next level |
-| `people` | whom it remembers, friends first; `kind` is `bot` or `player`; `score` above 0 is a friend, below 0 somebody to be wary of; `helped` and `hurt` count what they did |
+| `people` | whom it remembers, friends first; `kind` is `bot` or `player`; `score` above 0 is a friend, below 0 somebody to be wary of, and fades slowly; `helped`, `hurt`, `stole` and `killed` count what they did; `memories` are the last five things there were between the two, the latest first: `what` is `helped`, `attacked`, `stole`, `killed` or `picked_on` (the bot went for them), with `at` and, if known, `place`. All of it survives a restart |
 | `counts` | since the program started; `deals` are sales and purchases, `taken` is loot, `remedies` are potions and healing spells |
 | `minutes` | how its time was spent since the program started |
 | `sees` | the ids of the creatures it sees right now, without itself; look them up in `/v1/creatures` |

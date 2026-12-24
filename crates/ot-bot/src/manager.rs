@@ -4,10 +4,12 @@
 use crate::api::watch::Watches;
 use crate::bot::{self, SessionEnd, Setup};
 use crate::brain::data::Behavior;
+use crate::brain::temperament::People;
 use crate::config::{BotEntry, Config};
 use crate::control::{self, Command};
 use crate::knowledge::Knowledge;
 use crate::log;
+use crate::memory::Memory;
 use crate::net::WaitList;
 use crate::rng::Rng;
 use crate::roster::{self, Roster};
@@ -57,7 +59,7 @@ fn load_setup(config: &Config) -> Result<Setup> {
     let knowledge = Knowledge::from_data(&data, profile.rules());
     // The map is big, and all the bots need of it is in what they now know: only
     // the items and the chat filter are kept.
-    let GameData { items, blocked_words, looks, .. } = data;
+    let GameData { items, blocked_words, looks, map_id, .. } = data;
     Ok(Setup {
         address: config.game_address(),
         profile,
@@ -70,7 +72,9 @@ fn load_setup(config: &Config) -> Result<Setup> {
         online: Rc::default(),
         wardrobe: Rc::new(RefCell::new(Wardrobe::load(&config.paths.runtime.join("wardrobe.txt")))),
         roster: Rc::new(Roster::new(roster::remembered(&config.paths.runtime, config.bots.max_online))),
-        looks,
+        looks: Rc::new(looks),
+        map_id,
+        memory: Memory::default(),
         watches: Watches::default(),
     })
 }
@@ -176,7 +180,8 @@ async fn supervise(
     let mut failures = 0u32;
     let mut farewell = Farewell::Out;
     // Whom the bot remembers: kept from one session to the next.
-    let people = Rc::default();
+    let (remembered, pen) = setup.memory.of(&name);
+    let people = Rc::new(RefCell::new(People::remember(remembered, pen)));
     // What it has in the bank, as far as it knows: likewise.
     let savings = Rc::default();
     // After the server's waiting list the bot asks again when told to, not in turn.
@@ -322,11 +327,13 @@ pub async fn run(config: Config, shutdown: impl Future<Output = ()>) -> Result<(
     let behavior = Rc::new(Behavior::load(&config.paths.behavior, &setup.blocked_words, rules)?);
     let entries = load_entries(&config)?;
     let mut control = control::Server::bind(&config.paths.runtime).await?;
+    setup.memory = Memory::open(&config.paths.runtime.join("memory.sqlite"), &config.world())?;
+    log::line("otbot", format!("{} bot(s) remember somebody in this world", setup.memory.len()));
     let mut opened = None;
     if config.api.enabled {
         let (feed, address) = crate::api::open(config.api.port, Some(config.paths.runtime.join("events.jsonl")))?;
         setup.watches = Watches::new(feed);
-        setup.watches.world(&setup.knowledge);
+        setup.watches.world(&setup.knowledge, &setup.map_id);
         opened = Some(address);
     }
     let setup = Rc::new(setup);
@@ -361,6 +368,7 @@ pub async fn run(config: Config, shutdown: impl Future<Output = ()>) -> Result<(
         let name = entry.name.clone();
         let status =
             Rc::new(RefCell::new(BotStatus { name: name.clone(), state: "waiting".into(), ..Default::default() }));
+        setup.watches.of(&name, |watch| watch.is(entry.gender));
         setup.watches.of(&name, |watch| watch.away(&status.borrow(), &entry.vocation));
         let task = supervise(
             Rc::clone(&setup),

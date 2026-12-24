@@ -45,7 +45,10 @@ impl Reader for Tfs {
             .map(|b| chat_filter::blocked_words(&String::from_utf8_lossy(&b)))
             .unwrap_or_default();
         let map_path = map_path(source)?;
-        let map = map::load(&map_path, &items)
+        let bytes = crate::read_file(&map_path)
+            .map_err(|e| DataError::format(format!("cannot load {}: {e}", map_path.display())))?;
+        let map_id = file_id(&bytes);
+        let map = map::from_otbm(&bytes, &items)
             .map_err(|e| DataError::format(format!("cannot load {}: {e}", map_path.display())))?;
         let spawn_path = map_path.with_file_name(&map.spawn_file);
         // A map without a spawn file has no monsters and no NPCs; it still has its streets.
@@ -78,8 +81,17 @@ impl Reader for Tfs {
         let looks = std::fs::read(dir.join("XML").join("outfits.xml"))
             .map(|b| outfits::looks(&String::from_utf8_lossy(&b)))
             .unwrap_or_default();
-        Ok(GameData { items, map, spawns, npcs, monsters, passages, spells, foods, looks, blocked_words })
+        drop(bytes);
+        Ok(GameData { items, map, map_id, spawns, npcs, monsters, passages, spells, foods, looks, blocked_words })
     }
+}
+
+/// FNV-1a over the whole file: it never changes with the program.
+fn file_id(bytes: &[u8]) -> String {
+    let hash = bytes
+        .iter()
+        .fold(0xcbf2_9ce4_8422_2325_u64, |hash, byte| (hash ^ u64::from(*byte)).wrapping_mul(0x0000_0100_0000_01b3));
+    format!("{hash:016x}")
 }
 
 /// The map to read: the one `map_file` names, or the only one in the `world` folder.
