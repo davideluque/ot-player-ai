@@ -14,7 +14,8 @@ data_dir = "/path/to/server/data"
 # rsa_modulus = ""
 
 [bots]
-# Never more than this many online.
+# Never more than this many online. `otbot online N` chooses a number up to
+# this one while the bots run, and remembers it; a higher N is refused.
 max_online = 5
 # Seconds between two logins: bots arrive one at a time.
 login_interval_seconds = 12
