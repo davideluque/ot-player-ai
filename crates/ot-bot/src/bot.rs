@@ -333,6 +333,14 @@ fn update_status(status: &Rc<RefCell<BotStatus>>, world: &World, brain: &Brain, 
     s.hp = world.stats.health;
     s.max_hp = world.stats.max_health;
     s.level = world.stats.level;
+    (s.mana, s.max_mana) = (world.stats.mana, world.stats.max_mana);
+    // Hands first, then the belt, where the arrows are.
+    let held = [6, 5, 10].into_iter().filter_map(|slot| world.inventory[slot]);
+    let in_words = |item: ot_protocol::Item| match item.count() {
+        1 => world.items().name(item.id).to_string(),
+        count => format!("{count} {}", world.items().name(item.id)),
+    };
+    s.holds = held.map(in_words).collect::<Vec<_>>().join(", ");
     s.online_seconds = started.elapsed().as_secs();
     s.desyncs = world.desyncs;
     s.mind = brain.status.clone();

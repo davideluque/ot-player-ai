@@ -15,6 +15,13 @@ pub struct BotStatus {
     pub hp: u32,
     pub max_hp: u32,
     pub level: u16,
+    #[serde(default)]
+    pub mana: u32,
+    #[serde(default)]
+    pub max_mana: u32,
+    /// What it holds in its hands and has in its belt, in words: "bow, 40 arrow".
+    #[serde(default)]
+    pub holds: String,
     pub online_seconds: u64,
     pub logins: u32,
     pub mind: MindStatus,
@@ -126,10 +133,12 @@ pub fn render(bots: &[BotStatus]) -> String {
         out.push_str(&format!("{}  [{}]", bot.name, bot.state));
         if bot.state == "online" || bot.state == "leaving" {
             out.push_str(&format!(
-                "  level {}  hp {}/{}  at {}  online {}",
+                "  level {}  hp {}/{}  mana {}/{}  at {}  online {}",
                 bot.level,
                 bot.hp,
                 bot.max_hp,
+                bot.mana,
+                bot.max_mana,
                 place,
                 minutes(bot.online_seconds)
             ));
@@ -160,6 +169,9 @@ pub fn render(bots: &[BotStatus]) -> String {
             if !bot.mind.needs.is_empty() {
                 let needs: Vec<String> = bot.mind.needs.iter().map(|(k, v)| format!("{k} {v:.2}")).collect();
                 out.push_str(&format!("  needs:  {}\n", needs.join(", ")));
+            }
+            if !bot.holds.is_empty() {
+                out.push_str(&format!("  holds:  {}\n", bot.holds));
             }
             if !bot.mind.kit.is_empty() {
                 out.push_str(&format!("  lacks:  {}\n", bot.mind.kit));

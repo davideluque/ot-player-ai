@@ -35,13 +35,20 @@ keep = ["rope", "shovel", "light shovel", "pick", "machete", "scythe", "fishing 
 [pack.supplies]
 food = 8
 potions = 5    # of the first kind under [reflex.heal] `potions` that the shop has
-ammo = 100     # arrows or bolts, for those who have a bow or crossbow
+# Arrows and bolts are gone with the hunt, so an archer buys them by the quiver
+# or not at all: `ammo` is what it likes to leave town with, enough for a whole
+# trip, and with money for less than `ammo_least` it buys none, keeps to the
+# weapon from [pack.weapons] below, which lasts, and saves. With few arrows
+# left it carries that weapon as well, to go on with when they are shot.
+ammo = 300
+ammo_least = 150
 spend = 0.6    # of the money at hand, at most, on one visit
 bag = ["backpack", "bag"]   # what a bot that lost its backpack buys, the cheapest the shop has
 
 # What a bot left with nothing to fight with buys: the first on its vocation's
 # list that it can pay for. A weapon it finds in its backpack it takes up
-# before that. With its fists alone it hunts only what fists can kill.
+# before that. With its fists alone it hunts only what fists can kill. It is
+# also what an archer fights with while it has no money for a quiver.
 [pack.weapons]
 knight = ["spear"]
 paladin = ["spear"]
@@ -55,9 +62,11 @@ pocket = 100   # gold a bot keeps on it
 above = 250    # with more than this on it, it takes the rest to the bank
 
 # A bot does not put off what it cannot do without: a backpack when it has none,
-# arrows when the quiver is empty, food when it is hurt and has nothing to eat.
-# For these it goes at once and may spend all the money it has on it. With an
-# empty bow it does not hunt, and runs from what attacks it. A bot that has no
+# something to fight with when its hands are empty, food when it is hurt and
+# has nothing to eat. For these it goes at once and may spend all the money it
+# has on it. Arrows for an empty quiver it goes for at once too, but only when
+# it can pay for a quiver's worth out of what it may spend. With an empty bow
+# and nothing else it does not hunt, and runs from what attacks it. A bot that has no
 # money on it for these asks at the bank what its account holds.
 [goal.restock]
 plan = "get_what_is_missing"
@@ -71,7 +80,7 @@ score = [
 [plan.get_what_is_missing]
 steps = [
   { bank = "ask" },
-  { shop = ["bag", "ammo", "weapon", "food", "potions"] },
+  { shop = ["bag", "weapon", "ammo", "food", "potions"] },
 ]
 
 [pack.eat]
@@ -81,7 +90,9 @@ every_seconds = [40, 90]   # between two bites, while health or mana are not ful
 # A bot picks a ground whose monsters cannot do much to it (judged from the
 # server's own monster files and the bot's health and courage), walks there round
 # anything more dangerous, fights what lives there for a while, and comes home.
-# Running away ends the trip.
+# Running away ends the trip. So does running out: the last arrow shot, the last
+# spear but one broken where fists would not do, or, for a bot that fights with
+# a wand, mana down to 15% (it stays home until half is back).
 
 [need.hunt]
 rise_per_minute = 0.035 # for a bot of middling courage; the brave want out sooner
@@ -99,10 +110,10 @@ score = [
 
 [plan.go_hunting]
 steps = [
-  { shop = ["food", "potions", "ammo"] },   # only when it is short of them and can pay
+  { shop = ["food", "potions", "weapon", "ammo"] },   # only when it is short of them and can pay
   { walk_to = "hunting_ground" },
   { hunt = [25, 60], longer_for = "personality.patient" },   # minutes; less when nothing is left to fight
   { wait = [1, 4] },
-  { shop = ["sell", "food", "potions", "ammo"] },
+  { shop = ["sell", "food", "potions", "weapon", "ammo"] },
   { bank = "deposit" },        # what it does not need on it
 ]

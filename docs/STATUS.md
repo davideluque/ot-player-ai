@@ -6,9 +6,81 @@
 | 2. Five bots live in town | done: works on the simulated server, a private copy of the real server and the shared test server |
 | 3. Hunting | done: on the simulated server, on a private copy of the real server (an hour with five bots) and, since 2026-12-24, on the shared test server. Bots go out to a ground that suits them, fight (blade, wand or bow), heal, run when they must, take gold, food and what a shop near them pays for, eat, come home, sell and buy food, potions and arrows. Each has a temperament and remembers who helped and who hurt it. Since then the gaps of that milestone were closed on the private copy: stairs, ladders and doors, getting back on its feet after a death, and savings at the bank (see "Milestone 3, the gaps" below). |
 | Between 3 and 4: what playing with the bots showed (outfits, a calmer day, things on the floor, `otbot online`) | done and merged; each seen on a private copy of the real server; on the shared test server since 2026-12-24 (see the handover) |
+| After the handover: the poor archer, and the others who run out of what they fight with | done: arrows by the quiver or not at all, spears for the trip, a mage's mana; seen on a private copy of the real server but for the two things named under "Since the handover" |
+| Not tied to one game version or server | next: before the HTTP API and milestone 4 |
 | 4. Join and help a player | not started; the facts about parties on this server are collected below |
 | Hunting together (issue #33) | not started; comes right after 4 |
 | 5 to 8 | not started |
+
+## Since the handover
+
+The owner's second brief sets the order of work: the poor archer; NPCs that
+do not answer; a read-only HTTP API for a dashboard (issue #37); bots that may
+defend themselves against real players; milestone 4; hunting together;
+milestones 5 to 8. One rule came in between and goes before all but the
+first: the bots must not be tied to one game version or server (neutral
+brain, world and memory; each protocol version and each server's data files
+behind an interface; one profile in `config.toml`).
+
+### The poor archer, and the others who run out (done)
+
+What a bot shoots or throws away is bought for a whole trip or not at all,
+and a bot goes home before the last of it is gone:
+
+- **Arrows by the quiver.** `ammo` under `[pack.supplies]` is what an archer
+  likes to leave town with (300), `ammo_least` the fewest worth buying for
+  (150). With money for less it buys none, keeps to spears, which cost a
+  tenth of that for each throw, and saves. An empty quiver is still something
+  it goes for at once, but only when what it may spend pays for a quiver, and
+  never with its last coin. A quiver is bought in several deals of a hundred.
+- **Spears for the trip.** An archer with few arrows carries spears as well
+  and goes on with them when the arrows are shot. Spears break (3 in a
+  hundred throws on this server): a bot with money buys twelve, a poor one
+  three, and whoever is down to its last one counts as bare-handed: it ends
+  the hunt ("little left to throw") where fists would not do, and walks home
+  still armed.
+- **First things first.** A bot with nothing to fight with keeps its coins
+  for the weapon and buys no more food than it needs meanwhile. Nobody walks
+  back to a shop at once for more of what it has just bought.
+- **A mage's mana is its quiver.** A bot that fights with a wand ends its
+  hunt with 15% of its mana left ("out of mana") and does not set out again
+  before half is back. Below 3% it runs from what attacks it instead of
+  standing off with a wand that does nothing. Nothing comes back without
+  food on this server, so a mage short of mana with nothing to eat goes for
+  food as the hurt do, and one with no money for it hunts on with the mana it
+  has, for the gold that feeds it. A mage that makes do with spears buys a
+  wand when it can pay for one.
+- `otbot status` shows mana and what a bot holds ("holds:").
+
+Seen on the private copy: the penniless paladin boxing for ten minutes
+without buying a handful of arrows; three spears bought with his first 30
+gold; with 300 gold twelve spears, eight hams and a potion, and still no
+arrows; home from a hunt with eight spears left. Then, given a bow and 370
+gold by hand (he had lost his bow dying): potions, 59 arrows in one deal (the
+dev copy's quiver is 60, at least 30), spears and ham put away, bow and
+arrows on, out hunting; five and a half minutes later the arrows were shot,
+in the middle of a fight he put the bow away and the spears on, and hunted
+on. For the mage: woken with 1 mana among monsters she ran at 73% of her
+health; with 8% of her mana, no food and no money she asked the bank and then
+hunted on with what she had; given 30 gold she bought four hams at once and
+stayed in town, the hunt off her list, while she ate.
+
+Not seen live: a hunt ended by "out of mana" (mana regenerates faster than a
+cheap wand drinks it, so it takes a long fight with much healing; the unit
+tests cover the rule), and the walk home with the last spear ("little left
+to throw").
+
+An archer shot about 15 arrows for each minute at the hunting ground, so the
+shipped quiver (300, at least 150) is ten to twenty minutes of shooting and
+costs 300 to 600 gold at 2 gold an arrow: a poor paladin lives on spears and
+shoots a quiver now and then, when it has saved for one.
+
+What went wrong on the way, for whoever tunes this: three spears are gone in
+three to four minutes of fighting, and a paladin who threw his last one deep
+in a cave died on the walk home. Hence the rule of the last spear.
+
+Known limit: a mage with no mana at all, no food and no money still stands
+off with a wand that does nothing. Fists would be the answer.
 
 ## Handover, 2026-12-24
 
@@ -139,12 +211,11 @@ What still looked fake in it:
    [ROADMAP.md](ROADMAP.md). To be proven with a run of several hours.
 4. Milestones 6, 7 and 8 (issues #17, #18, #19).
 
-Along the way, when there is a quiet moment: the poor archer and its handful
-of arrows (see the long run); a run of several hours that shows the breaks
-offline; the two live scenes above; "gets nowhere with" an NPC that did not
-answer (six times in a day: a shopkeeper right after its "Here is what I
-offer!", the banker after "deposit"; not looked into); a mage without mana
-that keeps its distance though its wand does nothing.
+Along the way, when there is a quiet moment: a run of several hours that
+shows the breaks offline; the two live scenes above; "gets nowhere with" an
+NPC that did not answer (six times in a day: a shopkeeper right after its
+"Here is what I offer!", the banker after "deposit"). The poor archer and the
+mage without mana are dealt with: see "Since the handover" above.
 
 The owner's standing wishes: quality before speed, no milestone started while
 the last one feels fake; at most 10 bots on the shared server; the switch
@@ -263,7 +334,7 @@ Read from the server's source, not yet tried in the game:
   - The hunt: when the wish to hunt has grown (faster in the brave) and the bot is healthy, it picks a ground whose monsters cannot do much to it (judged from the server's monster files, its own health and courage), preferring better pay, a shorter walk and a ground no other bot is on. It walks there round anything more dangerous, fights what lives there one at a time (leaving alone what another player is fighting and what it cannot reach), looks around when nothing is in sight, and walks home after a while or when nothing is left. Running away ends the trip; after a death it keeps away from that place for a while. A hunter below half its health starts no new fight and goes home; a monster that loses no health for 45 seconds is left alone; a bite on the way home is answered, but the hunt is not started again. Grounds further than 120 tiles are not considered. Two bots can end up on the same ground now and then (a taken ground is only less likely to be chosen), but neither goes for a monster the other is standing next to. As a bot grows, stronger grounds come within its means.
   - What a bot carries: it keeps its backpack open, as players do, and so knows what it has. From the bodies of what it killed on a hunt it takes what `[pack.loot]` in `behavior/hunting.toml` lists (gold) and anything edible; it does not open bodies of monsters that never carry anything, and it leaves everything else where it is. When its health or mana are not full and it has food, it eats every minute or so until the server says it is full. What can be eaten is read from the server's food script: what is in its table and what the script is registered for.
   - Shops: which NPC sells and buys what, and at what price, is read from the server's NPC scripts. A bot greets the NPC aloud, asks for a trade, sells and buys with small pauses and says goodbye, as a player does. Before a hunt it stocks up on food and on the potions its heal reflex drinks, when it is down to half of what `[pack.supplies]` says and can pay; it spends at most a share of its money, and buys no more than it can carry. From bodies it also takes what a shop it knows pays at least `worth` gold for, and sells exactly those pieces when it is back: it keeps count of what it took for that, so nothing it came with is ever sold, nor food, potions, anything on the `keep` list or anything it wears. (The count is lost when the program restarts; such loot then stays in the backpack. Milestone 5's memory will keep it.) After each deal it waits for the server's answer. The town's shop visit does the same errands. After a purchase that brought nothing it does not try that kind of purchase again for half an hour, and a shop where nobody answered is left alone for ten minutes. Food and potions are counted wherever the bot holds them, since a shop puts purchases into a free hand or belt first.
-  - Getting back on its feet: what a bot cannot do without it goes for at once, before anything else it had in mind: a backpack when it has none, arrows when the quiver is empty, something to fight with when its hands are empty, food when it is hurt and has nothing to eat (`[goal.restock]`, `[pack.supplies]` and `[pack.weapons]` in `behavior/hunting.toml`). For these it may spend all it has. A weapon it finds in its backpack it takes up first; an archer goes back to the bow when it has arrows again. A bow with nothing to shoot is put away, never used as a club: a bot holding one does not hunt and runs from what attacks it. With nothing but its fists and no money, it hunts only what fists can kill, until it can pay for a spear. `otbot status` shows what a bot lacks ("lacks:").
+  - Getting back on its feet: what a bot cannot do without it goes for at once, before anything else it had in mind: a backpack when it has none, arrows when the quiver is empty, something to fight with when its hands are empty, food when it is hurt (or, fighting with a wand, short of mana) and has nothing to eat (`[goal.restock]`, `[pack.supplies]` and `[pack.weapons]` in `behavior/hunting.toml`). For these it may spend all it has, except for arrows, which it buys by the quiver out of what it may spend, or not at all. A weapon it finds in its backpack it takes up first; an archer goes back to the bow when it has arrows again. A bow with nothing to shoot is put away, never used as a club: a bot holding one does not hunt and runs from what attacks it. With nothing but its fists and no money, it hunts only what fists can kill, until it can pay for a spear. `otbot status` shows what a bot lacks ("lacks:").
   - The bank: with more gold on it than it needs (`[pack.savings]`), a bot goes to the banker after selling its loot and deposits the rest, in the banker's own words ("hi", "balance", "deposit 230", "yes"). It knows its balance from what the banker tells it and from the money a shop window shows, counts on it at the shops (which take it as payment on this server), and asks at the bank before it gives up on something it cannot pay for.
   - Looks: a bot that has never chosen opens the outfit window, as a player does, and takes a style and four colours at random from what the server offers its character. The choice is kept in `wardrobe.txt` in the running folder (git ignores it), so it is the same bot after a restart; after some weeks (`[looks.outfit]` in `behavior/town.toml`) it takes another style, sometimes with new colours. A bot whose look the server has changed puts its own on again.
   - Temperament: each bot is friendly, neutral, pushy, a thief or (rarely) a killer, drawn from its name; the chances and the one switch that keeps real players from ever being attacked are in `behavior/temperament.toml`. A bot remembers who helped and who hurt it, across a death or a lost connection, until the program stops. `otbot status` shows both.
@@ -483,8 +554,8 @@ Seen live since: the switch turned off in the middle of a fight (the bot that
 was hitting back at the test player stopped at once). Still only in the tests,
 not seen live: a friendly bot helping, and a thief taking loot.
 
-Small things seen and not yet seen to: a mage without mana keeps its distance though
-its wand does nothing (it gives the fight up after a while).
+Small things seen then: a mage without mana kept its distance though its wand
+did nothing (seen to since: see "The poor archer, and the others who run out").
 
 ### How the work is done
 

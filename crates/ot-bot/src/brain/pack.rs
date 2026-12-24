@@ -65,8 +65,12 @@ pub struct Supplies {
     pub food: u32,
     /// Potions, of the kinds the heal reflex drinks.
     pub potions: u32,
-    /// Arrows or bolts, for a bot that has a bow or crossbow.
+    /// Arrows or bolts, for a bot that has a bow or crossbow: what it likes to
+    /// leave town with, enough for a whole hunt.
     pub ammo: u32,
+    /// The fewest worth buying for: with money for less than brings its quiver
+    /// to this, an archer buys none and fights with something that lasts.
+    pub ammo_least: u32,
     /// The share of the money at hand that one visit to a shop may cost.
     pub spend: f64,
     /// What a bot without a backpack buys to carry its things in: names, the
@@ -224,6 +228,13 @@ impl Pack {
         &self.vocation
     }
 
+    /// For tests: the backpack is open under this number.
+    #[cfg(test)]
+    pub(crate) fn with_open_bag(mut self, number: u8) -> Self {
+        self.bag = Some(number);
+        self
+    }
+
     #[cfg(test)]
     pub(crate) fn refused(&mut self, item: u16) {
         self.unwearable.push(item);
@@ -324,6 +335,26 @@ impl Pack {
         let bows = held.chain(&own).filter(|item| !self.unwearable.contains(&item.id));
         let mut kinds = bows.filter_map(|item| items.arms(item.id).filter(|a| fights(a.kind))?.ammo.clone());
         kinds.next().filter(|_| prefers == Some(WeaponKind::Distance))
+    }
+
+    /// The kind of weapon the bot would fight with right now, if it has one
+    /// that is of use: a blade, a wand, something thrown or shot.
+    pub fn fights_with(&self, world: &World) -> Option<WeaponKind> {
+        let own: Vec<Item> = self.carried(world).iter().copied().filter(|i| self.shops.for_sale(i.id) == 0).collect();
+        let choice = weapon(world.item_types(), &world.inventory, &own, &self.unwearable, prefers(&self.vocation))?;
+        choice.loaded.then_some(choice.arms.kind)
+    }
+
+    /// How many of what it throws the bot has left, when what it fights with
+    /// is thrown (spears and the like): every throw may be the last of one.
+    pub fn throws_left(&self, world: &World) -> Option<u32> {
+        let items = world.item_types();
+        let own: Vec<Item> = self.carried(world).iter().copied().filter(|i| self.shops.for_sale(i.id) == 0).collect();
+        let choice = weapon(items, &world.inventory, &own, &self.unwearable, prefers(&self.vocation))?;
+        let thrown = |arms: &ot_data::items::Arms| arms.kind == WeaponKind::Distance && arms.ammo.is_none();
+        let left =
+            || world.inventory.iter().flatten().chain(&own).filter(|item| items.arms(item.id).is_some_and(thrown));
+        (choice.loaded && thrown(choice.arms)).then(|| left().map(Item::count).sum())
     }
 
     /// What the bot has of the things it should not be without.
@@ -780,12 +811,13 @@ pub(crate) mod tests {
     pub(crate) const COIN: u16 = 6;
     pub(crate) const BACKPACK: u16 = 7;
     pub(crate) const SPEAR: u16 = 8;
+    pub(crate) const WAND: u16 = 9;
 
     pub(crate) fn items() -> ItemTypes {
         // Spears come in bundles, like arrows and coins.
         let flags = |id| if [ARROW, COIN, SPEAR].contains(&id) { ot_data::items::flag::STACKABLE } else { 0 };
         let mut items =
-            ItemTypes::from_types((1..=8).map(|id| ot_data::ItemType { id, flags: flags(id), ..Default::default() }));
+            ItemTypes::from_types((1..=9).map(|id| ot_data::ItemType { id, flags: flags(id), ..Default::default() }));
         let xml = r#"<items>
 	<item id="1" name="sword"><attribute key="weaponType" value="sword" /></item>
 	<item id="2" name="bow">
@@ -804,6 +836,10 @@ pub(crate) mod tests {
 	<item id="7" name="backpack" />
 	<item id="8" name="spear">
 		<attribute key="weaponType" value="distance" />
+		<attribute key="range" value="3" />
+	</item>
+	<item id="9" name="wand">
+		<attribute key="weaponType" value="wand" />
 		<attribute key="range" value="3" />
 	</item>
 </items>"#;
@@ -844,6 +880,25 @@ pub(crate) mod tests {
         assert_eq!(moves, 4);
         assert_eq!((inventory[5], inventory[6], inventory[BELT]), (None, Some(Item::new(BOW)), Some(arrows)));
         assert_eq!(bag.iter().map(|item| item.id).collect::<Vec<_>>(), [HAM, SHIELD, HAM]);
+    }
+
+    #[test]
+    fn a_bot_that_throws_spears_knows_how_many_it_has_left() {
+        let with = |hand: Option<Item>, bag: Vec<Item>| {
+            let mut world = World::new(std::rc::Rc::new(items()));
+            world.inventory[6] = hand;
+            world.containers.insert(0, crate::world::Container { capacity: 20, items: bag, ..Default::default() });
+            Pack::of("paladin").with_open_bag(0).throws_left(&world)
+        };
+        let spears = |count: u8| Item { id: SPEAR, subtype: Some(count) };
+        assert_eq!(with(Some(spears(1)), vec![]), Some(1));
+        assert_eq!(with(Some(spears(2)), vec![Item::new(HAM), spears(3)]), Some(5));
+        // A paladin takes the spears in its backpack up before the sword in its hand.
+        assert_eq!(with(Some(Item::new(SWORD)), vec![spears(3)]), Some(3));
+        // What is not thrown does not run out: a blade, a bow with its arrows.
+        assert_eq!(with(Some(Item::new(SWORD)), vec![]), None);
+        assert_eq!(with(Some(Item::new(BOW)), vec![Item { id: ARROW, subtype: Some(50) }, spears(3)]), None);
+        assert_eq!(with(None, vec![]), None);
     }
 
     #[test]

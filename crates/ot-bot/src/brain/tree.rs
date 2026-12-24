@@ -508,12 +508,19 @@ impl Node {
                 }
                 moving_on.began.get_or_insert(ctx.now);
                 // The last arrow is shot: the hunt is over, whatever the clock says.
-                // So it is for one left with its fists where fists will not do.
+                // So it is for one left with its fists, or its last spear, where
+                // fists will not do, and for one whose wand has drunk its mana.
                 let armed = ctx.pack.kit(ctx.world, ctx.knowledge).armed;
                 let ground = ctx.trip.and_then(|i| ctx.knowledge.grounds.get(i));
-                let beyond_it = armed == Armed::Not && ground.is_some_and(|g| !hunting::suits(g, &ctx.hunter));
-                if armed == Armed::Empty || beyond_it {
-                    moving_on.over(if beyond_it { "nothing to fight with" } else { "nothing left to shoot" }, ctx);
+                let beyond_it = ctx.hunter.bare_handed && ground.is_some_and(|g| !hunting::suits(g, &ctx.hunter));
+                if armed == Armed::Empty || beyond_it || ctx.hunter.spent {
+                    let why = match (beyond_it, ctx.hunter.spent) {
+                        (true, _) if armed == Armed::Ready => "little left to throw",
+                        (true, _) => "nothing to fight with",
+                        (false, true) => "out of mana",
+                        (false, false) => "nothing left to shoot",
+                    };
+                    moving_on.over(why, ctx);
                     (*until, *quiet_since) = (None, None);
                     ctx.fights = false;
                     *ctx.trip_over = true;
