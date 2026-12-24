@@ -129,6 +129,7 @@ pub struct Behavior {
     pub pack: PackDefs,
     pub outfit: crate::wardrobe::OutfitDefs,
     pub home: Option<HomeDef>,
+    pub company: super::company::CompanyDefs,
 }
 
 /// The part of the world the bots live in, where the map has more than that.
@@ -543,6 +544,7 @@ impl Behavior {
         let mut outfit = crate::wardrobe::OutfitDefs::default();
         let mut home: Option<HomeDef> = None;
         let mut temperaments = Temperaments::default();
+        let mut company = super::company::CompanyDefs::default();
         let mut switch_set = false;
         let mut rise = [None; Need::ALL.len()];
         let mut fall = [None; Need::ALL.len()];
@@ -682,6 +684,57 @@ impl Behavior {
                             temperaments.real_players = wanted
                                 .and_then(RealPlayers::parse)
                                 .ok_or_else(|| anyhow!("{at}: needs `on_real_players`: {}", RealPlayers::NAMES))?;
+                            f.finish()?;
+                        }
+                        "company" if name == "manners" => {
+                            let mut f = Fields::new(entry, at.clone())?;
+                            let mut pair = |key: &'static str, high: f64| -> Result<(f64, f64)> {
+                                let numbers: Option<Vec<f64>> = f.list(key)?.iter().map(as_number).collect();
+                                match numbers.as_deref() {
+                                    Some([low, top]) if *low >= 0.0 && top >= low && *top <= high => Ok((*low, *top)),
+                                    _ => bail!("{at}: `{key}` is [least, most], 0 to {high}"),
+                                }
+                            };
+                            (company.sociable, company.stay_minutes) =
+                                (pair("sociable", 1.0)?, pair("stay_minutes", 1440.0)?);
+                            let missing = |key: &str| anyhow!("{at}: `{key}` is missing");
+                            company.wait_for_seconds = f
+                                .number_in("wait_for_seconds", 10.0, 3600.0)?
+                                .ok_or_else(|| missing("wait_for_seconds"))?;
+                            company.heal_below =
+                                f.number_in("heal_below", 0.0, 1.0)?.ok_or_else(|| missing("heal_below"))?;
+                            f.finish()?;
+                        }
+                        // Everything else in there is a language.
+                        "company" => {
+                            let mut f = Fields::new(entry, at.clone())?;
+                            let mut phrases = |key: &'static str, said: bool| -> Result<Vec<String>> {
+                                let list: Option<Vec<String>> =
+                                    f.list(key)?.iter().map(|v| v.as_str().map(str::to_string)).collect();
+                                let list = list.filter(|list| !list.is_empty());
+                                let list = list.ok_or_else(|| anyhow!("{at}: `{key}` is a list of lines"))?;
+                                for line in list.iter().filter(|_| said) {
+                                    check_line(&line.replace("{name}", "x")).with_context(|| at.clone())?;
+                                }
+                                Ok(list)
+                            };
+                            company.tongues.push(super::company::Tongue {
+                                come: phrases("come", false)?,
+                                wait: phrases("wait", false)?,
+                                follow: phrases("follow", false)?,
+                                help: phrases("help", false)?,
+                                leave: phrases("leave", false)?,
+                                not: phrases("not", false)?,
+                                yes: phrases("yes", true)?,
+                                no: phrases("no", true)?,
+                                later: phrases("later", true)?,
+                                taken: phrases("taken", true)?,
+                                ok: phrases("ok", true)?,
+                                lost: phrases("lost", true)?,
+                                no_way: phrases("no_way", true)?,
+                                bye: phrases("bye", true)?,
+                                must_go: phrases("must_go", true)?,
+                            });
                             f.finish()?;
                         }
                         "looks" => {
@@ -844,7 +897,7 @@ impl Behavior {
             }
         }
         reactions.sort_by(|a, b| a.name.cmp(&b.name));
-        let behavior = Behavior { temperaments, goals, plans, needs, reactions, reflexes, pack, outfit, home };
+        let behavior = Behavior { temperaments, goals, plans, needs, reactions, reflexes, pack, outfit, home, company };
         behavior.check_references()?;
         Ok(behavior)
     }

@@ -1,0 +1,47 @@
+# Going along with a player who asks: following, helping, and leaving politely.
+#
+# A bot listens when its name is in the line, when the line is a private message
+# to it, or when it is the only one the speaker can mean. Whoever it goes along
+# with needs no name. An invitation to a party counts as asking.
+
+[company.manners]
+sociable = [0.5, 1.0]        # how likely the shyest and the most outgoing say yes; friends always hear one
+stay_minutes = [60, 120]     # then it has to go; longer for the patient
+wait_for_seconds = 120       # out of sight for this long, and it goes its own way
+heal_below = 0.4             # of the other's health: it gives them a potion, when it has some to spare
+
+# What people say, by language. A line may hold a few words more. The bot answers
+# in the language it was asked in.
+[company.english]
+come = ["come with me", "come along", "join me", "join us", "hunt with me", "lets hunt", "let s hunt", "lets go", "let s go", "want to hunt", "wanna hunt", "party", "come"]
+wait = ["wait here", "wait", "stay here", "stay", "stop"]
+follow = ["follow me", "follow", "come on", "come", "lets go", "let s go", "go on"]
+help = ["help me", "help", "attack", "kill it"]
+leave = ["you can go", "go home", "leave", "goodbye", "good bye", "bye", "cya", "see you"]
+not = ["dont", "don t", "not", "never"]
+yes = ["ok", "sure", "ok lets go", "yes, wait for me", "sure, i follow you"]
+no = ["no thanks", "not now, sorry", "sorry, not today", "maybe later"]
+later = ["one moment", "wait a moment please", "give me a minute"]
+taken = ["sorry, i am with {name}", "i am with {name} right now"]
+ok = ["ok", "ok!", "sure"]
+lost = ["where are you?", "i lost you"]
+no_way = ["i dont know the way there", "i cant go there"]
+bye = ["bye", "bye {name}", "thanks, bye", "was fun, bye", "see you {name}"]
+must_go = ["i have to go now, bye", "need to go now, was fun", "i go home now, bye {name}"]
+
+[company.spanish]
+come = ["ven conmigo", "ven", "vente", "acompañame", "vamos a cazar", "vamos", "cazamos", "cazas conmigo", "unete"]
+wait = ["espera aqui", "esperame", "espera", "quedate aqui", "quedate"]
+follow = ["sigueme", "sigue", "ven", "vamos", "vente"]
+help = ["ayudame", "ayuda", "ataca", "matalo"]
+leave = ["puedes irte", "vete a casa", "vete", "adios", "chao", "chau", "nos vemos", "hasta luego"]
+not = ["no"]
+yes = ["ok", "dale", "vamos", "ok, voy contigo", "claro"]
+no = ["no gracias", "ahora no, perdon", "hoy no", "quizas luego"]
+later = ["un momento", "espera un momento", "dame un minuto"]
+taken = ["perdon, estoy con {name}", "ahora estoy con {name}"]
+ok = ["ok", "dale", "vale"]
+lost = ["donde estas?", "te perdi"]
+no_way = ["no conozco el camino", "no puedo ir ahi"]
+bye = ["chao", "chao {name}", "gracias, adios", "nos vemos {name}"]
+must_go = ["me tengo que ir, chao", "ya me voy a casa, chao {name}"]

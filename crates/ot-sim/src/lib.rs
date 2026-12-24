@@ -390,6 +390,8 @@ pub enum SimEvent {
         who: String,
         words: String,
     },
+    JoinedParty(String),
+    LeftParty(String),
     /// The player drank a potion.
     Drank(String),
     /// The player took something out of a body.
@@ -518,6 +520,9 @@ struct State {
     purse: (u32, u32),
     coins: u8,
     windows_that_shut: u32,
+    /// Who invited whom into a party, and who is in whose: (leader, the other).
+    invitations: Vec<(u32, u32)>,
+    members: Vec<(u32, u32)>,
 }
 
 impl State {
@@ -559,14 +564,73 @@ impl State {
         let payload = self.with_known(who, |state, known| {
             let mut w = Writer::new();
             let cell = std::cell::RefCell::new(known);
-            server::write_map_description(&mut w, &|p: Position| state.tile_for(p, &mut cell.borrow_mut()), to);
+            server::write_map_description(
+                &mut w,
+                &|p: Position| state.tile_for(state.players[who].id, p, &mut cell.borrow_mut()),
+                to,
+            );
             w.into_bytes()
         });
         self.send(who, payload);
         self.announce_arrival(who);
     }
 
-    fn block(subject: &Player, known: &mut HashSet<u32>) -> CreatureBlock {
+    /// How `subject` stands to `viewer`, as the shield next to its name shows.
+    fn party_mark(&self, viewer: u32, subject: u32) -> PartyMark {
+        let leader = |id: u32| {
+            let member = self.members.iter().find(|(_, member)| *member == id).map(|(leader, _)| *leader);
+            member.or_else(|| self.members.iter().any(|(leader, _)| *leader == id).then_some(id))
+        };
+        if leader(subject).is_some() && leader(subject) == leader(viewer) {
+            return if leader(subject) == Some(subject) { PartyMark::Leader } else { PartyMark::Member };
+        }
+        if self.invitations.contains(&(subject, viewer)) {
+            PartyMark::Inviting
+        } else if self.invitations.contains(&(viewer, subject)) {
+            PartyMark::Invited
+        } else {
+            PartyMark::None
+        }
+    }
+
+    /// Everybody is told how everybody stands now.
+    fn tell_parties(&mut self) {
+        for viewer in 0..self.players.len() {
+            let known: Vec<u32> = self.players[viewer].known.iter().copied().collect();
+            for id in known {
+                let shield = self.party_mark(self.players[viewer].id, id);
+                self.send_msg(viewer, &ServerMsg::CreatureShield { id, shield });
+            }
+        }
+    }
+
+    fn invite(&mut self, leader: u32, guest: u32) {
+        self.invitations.push((leader, guest));
+        self.tell_parties();
+    }
+
+    fn join_party(&mut self, id: u32, leader: u32) {
+        let Some(who) = self.index(id) else { return };
+        let before = self.invitations.len();
+        self.invitations.retain(|invitation| *invitation != (leader, id));
+        if self.invitations.len() < before {
+            self.members.push((leader, id));
+            self.events.push(SimEvent::JoinedParty(self.players[who].name.clone()));
+            self.tell_parties();
+        }
+    }
+
+    fn leave_party(&mut self, id: u32) {
+        let Some(who) = self.index(id) else { return };
+        let before = self.members.len();
+        self.members.retain(|(_, member)| *member != id);
+        if self.members.len() < before {
+            self.events.push(SimEvent::LeftParty(self.players[who].name.clone()));
+            self.tell_parties();
+        }
+    }
+
+    fn block(&self, viewer: u32, subject: &Player, known: &mut HashSet<u32>) -> CreatureBlock {
         let intro = known.insert(subject.id).then(|| CreatureIntro {
             forget_id: 0,
             name: subject.name.clone(),
@@ -583,13 +647,13 @@ impl State {
             light_color: 0,
             speed: 220,
             skull: Skull::None,
-            party_shield: PartyMark::None,
+            party_shield: self.party_mark(viewer, subject.id),
             blocks_path: true,
         }
     }
 
     /// The things on a tile as `viewer` is told about them. Introduces creatures.
-    fn tile_for(&self, pos: Position, known: &mut HashSet<u32>) -> Option<Vec<Thing>> {
+    fn tile_for(&self, viewer: u32, pos: Position, known: &mut HashSet<u32>) -> Option<Vec<Thing>> {
         if !in_arena(pos) {
             return None;
         }
@@ -601,7 +665,7 @@ impl State {
             things.push(Thing::Item(Item::new(TELEPORT)));
         }
         for creature in self.creatures_at(pos) {
-            things.push(Thing::Creature(Self::block(creature, known)));
+            things.push(Thing::Creature(self.block(viewer, creature, known)));
         }
         // The newest lies on top.
         for _ in self.corpses.iter().filter(|c| c.at == pos) {
@@ -696,7 +760,11 @@ impl State {
                 let mut w = Writer::new();
                 ServerMsg::SelfAppear { player_id: id, can_report_bugs: false }.encode(&mut w);
                 let cell = std::cell::RefCell::new(known);
-                server::write_map_description(&mut w, &|p: Position| state.tile_for(p, &mut cell.borrow_mut()), pos);
+                server::write_map_description(
+                    &mut w,
+                    &|p: Position| state.tile_for(state.players[me].id, p, &mut cell.borrow_mut()),
+                    pos,
+                );
                 stats(PLAYER_HEALTH, state.purse.0).encode(&mut w);
                 ServerMsg::InventorySet { slot: Slot::Back, item: Item::new(BACKPACK) }.encode(&mut w);
                 ServerMsg::TextMessage { class: Notice::Status, text: "Welcome to the test arena.".into() }
@@ -715,8 +783,9 @@ impl State {
         let stack_pos = self.stack_pos(id);
         for viewer in 0..self.players.len() {
             if viewer != who && can_see(self.players[viewer].pos, pos) {
-                let thing =
-                    self.with_known(viewer, |state, known| Thing::Creature(State::block(&state.players[who], known)));
+                let thing = self.with_known(viewer, |state, known| {
+                    Thing::Creature(state.block(state.players[viewer].id, &state.players[who], known))
+                });
                 self.send_msg(viewer, &ServerMsg::TileAdd { pos, stack_pos, thing });
             }
         }
@@ -769,7 +838,7 @@ impl State {
                     let cell = std::cell::RefCell::new(known);
                     server::write_step_strips(
                         &mut w,
-                        &|p: Position| state.tile_for(p, &mut cell.borrow_mut()),
+                        &|p: Position| state.tile_for(state.players[viewer].id, p, &mut cell.borrow_mut()),
                         from,
                         to,
                     );
@@ -783,8 +852,9 @@ impl State {
                 (true, true) => self.send_msg(viewer, &ServerMsg::CreatureMove { from, stack_pos: old_stack, to }),
                 (true, false) => self.send_msg(viewer, &ServerMsg::TileRemove { pos: from, stack_pos: old_stack }),
                 (false, true) => {
-                    let thing = self
-                        .with_known(viewer, |state, known| Thing::Creature(State::block(&state.players[who], known)));
+                    let thing = self.with_known(viewer, |state, known| {
+                        Thing::Creature(state.block(state.players[viewer].id, &state.players[who], known))
+                    });
                     self.send_msg(viewer, &ServerMsg::TileAdd { pos: to, stack_pos: new_stack, thing });
                 }
                 (false, false) => {}
@@ -1510,6 +1580,14 @@ impl Sim {
         self.state.lock().unwrap().say(id, text);
     }
 
+    /// The puppet asks this player into its party.
+    pub fn puppet_invite(&self, id: u32, name: &str) {
+        let mut state = self.state.lock().unwrap();
+        if let Some(guest) = state.players.iter().find(|p| p.name == name).map(|p| p.id) {
+            state.invite(id, guest);
+        }
+    }
+
     pub fn remove_puppet(&self, id: u32) {
         self.state.lock().unwrap().remove_player(id);
     }
@@ -1641,6 +1719,8 @@ async fn serve(mut stream: TcpStream, state: Arc<Mutex<State>>, config: Arc<SimC
                     ClientMsg::Say(Speech::ToNpc(text)) => state.lock().unwrap().tell_npc(id, &text),
                     ClientMsg::ShopSell { item_id, amount, .. } => state.lock().unwrap().shop_sell(id, item_id, amount),
                     ClientMsg::ShopBuy { item_id, amount, .. } => state.lock().unwrap().shop_buy(id, item_id, amount),
+                    ClientMsg::PartyJoin(leader) => state.lock().unwrap().join_party(id, leader),
+                    ClientMsg::PartyLeave => state.lock().unwrap().leave_party(id),
                     ClientMsg::ShopClose => state.lock().unwrap().shop_close(id),
                     ClientMsg::UseOnCreature { item_id, creature_id, .. } => {
                         state.lock().unwrap().use_on(id, item_id, creature_id)

@@ -5,6 +5,7 @@
 //! do is described in data files (`data`), which only name those pieces.
 
 pub mod banking;
+pub mod company;
 pub mod counter;
 pub mod data;
 pub mod duel;
@@ -163,6 +164,8 @@ pub struct Brain {
     last_step: f64,
     reactions: reactions::Reactions,
     manners: manners::Manners,
+    /// The player it goes along with, if any.
+    company: company::Company,
     reflexes: reflexes::Reflexes,
     pack: pack::Pack,
     shop_closed_at: f64,
@@ -271,6 +274,7 @@ impl Brain {
             last_step: f64::NEG_INFINITY,
             reactions: reactions::Reactions::default(),
             manners: manners::Manners::default(),
+            company: company::Company::default(),
             reflexes: reflexes::Reflexes::default(),
             pack,
             shop_closed_at: 0.0,
@@ -359,6 +363,7 @@ impl Brain {
         self.pack.leave_the_bodies(out);
         self.end_trip();
         self.plan_fights = false;
+        self.company = company::Company::default();
     }
 
     pub fn needs_mut(&mut self) -> &mut Needs {
@@ -429,6 +434,25 @@ impl Brain {
         let bots = bots.borrow();
         let scene = reactions::Scene { world, personality: &self.personality, bots: &bots, now };
         self.reactions.on_events(&self.behavior.reactions, events, &scene, &mut self.rng);
+        let scene = company::Scene {
+            around: pieces::Surroundings {
+                world,
+                knowledge: &self.shared.knowledge,
+                claims: &self.shared.claims,
+                owner: self.shared.owner,
+            },
+            defs: &self.behavior.company,
+            bots: &bots,
+            social: self.personality.social,
+            patient: self.personality.patient,
+            busy: false,
+            spent: self.spent,
+            must_leave: self.making_room.is_some(),
+            at_me: &[],
+            potions: &[],
+            now,
+        };
+        self.company.on_events(events, &scene, &mut self.shared.people.borrow_mut(), &mut self.voice, &mut self.rng);
         self.reflexes.on_events(events, world.rules, now);
         self.pack.on_events(events, world.rules, now);
         let (wardrobe, looks) = (&self.shared.wardrobe, &self.behavior.outfit);
@@ -504,6 +528,7 @@ impl Brain {
     /// Ana." names one who strikes at the monster that has the bot in trouble.
     fn on_blow(&mut self, world: &World, text: &str, now: f64) {
         let Some((who, by)) = blow(&world.rules.lines, text) else { return };
+        self.company.struck(by, who, now);
         let by = by.to_lowercase();
         let mut players = world.visible_creatures().filter(|c| c.kind == CreatureKind::Player);
         let Some(player) = players.find(|c| c.id != world.player_id && c.name.to_lowercase() == by) else { return };
@@ -577,7 +602,9 @@ impl Brain {
             spent: self.spent,
             turn_seconds: world.rules.fights.turn_seconds,
         };
-        if now >= self.next_evaluation || self.chooser.current.is_none() {
+        // Going along with somebody, it has no plans of its own.
+        let own_plans = self.company.with().is_none();
+        if now >= self.next_evaluation || (own_plans && self.chooser.current.is_none()) {
             self.next_evaluation = now + EVALUATE_EVERY;
             // Where it could hunt is judged from home, and what it fears, from here.
             // Finding out means walking the ways there in thought: now and then is enough.
@@ -644,7 +671,8 @@ impl Brain {
                 errand: self.errand,
                 savings: self.savings,
             };
-            if let Some(chosen) = self.chooser.evaluate(goals, &mind, &mut self.rng) {
+            let chosen = if own_plans { self.chooser.evaluate(goals, &mind, &mut self.rng) } else { None };
+            if let Some(chosen) = chosen {
                 let what = chosen.map_or("nothing", |i| goals[i].name.as_str());
                 self.notes.push(format!("turns to: {what} ({})", self.chooser.reason));
                 if let Some(old) = before {
@@ -765,7 +793,7 @@ impl Brain {
         // A player it has made up its mind to fight is not the plan's business.
         let monster = |id: &u32| world.creatures.get(id).is_none_or(|c| c.kind != CreatureKind::Player);
         let urge = match self.reflexes.urge(defs, &around, me, now) {
-            Some(reflexes::Urge::Fight { id }) if self.plan_fights && monster(&id) => None,
+            Some(reflexes::Urge::Fight { id }) if (self.plan_fights || !own_plans) && monster(&id) => None,
             urge => urge,
         };
         if urge.is_some() != self.alarmed {
@@ -817,7 +845,7 @@ impl Brain {
         }
         // The fight is over: what fell right here is seen to before going on. A plan
         // that hunts does so by itself, and goes further for it.
-        if let (Some(loot), false) = (&self.behavior.pack.loot, self.plan_fights) {
+        if let (Some(loot), false) = (&self.behavior.pack.loot, self.plan_fights || !own_plans) {
             let (knowledge, hold) = (&self.shared.knowledge, self.reflexes.remedy_pending(now));
             if self.pack.loot_in_reach(loot, world, knowledge, &mut self.mover, &mut self.rng, hold, now, out) {
                 self.status.activity = "looting".into();
@@ -832,7 +860,44 @@ impl Brain {
         let fair_game = move |name: &str| attack_real || online.borrow().contains(&name.to_lowercase());
         let bots = Rc::clone(&self.shared.bots);
         let is_bot = move |name: &str| bots.borrow().contains(&name.to_lowercase());
-        if let Some(cur) = self.chooser.current {
+        // Somebody asked it along: that comes before any plan of its own.
+        let at_me = self.reflexes.monsters_attacking(defs, world, now);
+        if let Some(cur) = self.chooser.current.filter(|_| self.company.begins(now) && !self.at_a_counter) {
+            // Before the yes is said: a plan let go of takes back its own lines.
+            self.plans[cur].reset(&mut self.mover, &mut self.voice);
+        }
+        let company = {
+            let bots = self.shared.bots.borrow();
+            let scene = company::Scene {
+                around,
+                defs: &self.behavior.company,
+                bots: &bots,
+                social: self.personality.social,
+                patient: self.personality.patient,
+                busy: self.at_a_counter,
+                spent: self.spent || kit.armed == pack::Armed::Empty,
+                must_leave: self.making_room.is_some(),
+                at_me: &at_me,
+                potions: defs.heal.as_ref().map_or(&[], |heal| heal.potions.as_slice()),
+                now,
+            };
+            let carried = self.pack.carried(world);
+            let (voice, mover, reflexes) = (&mut self.voice, &mut self.mover, &mut self.reflexes);
+            self.company.tick(&scene, &mut people, voice, reflexes, mover, carried, &mut self.rng, out)
+        };
+        let in_company = company.is_some();
+        if let Some(doing) = company {
+            if self.chooser.current.is_some() {
+                // Whatever it was about is dropped for them.
+                self.finds.forget_the_job();
+                self.pack.leave_the_bodies(out);
+                self.chooser.finished(goals, false, now);
+                (self.trip, self.trip_over, self.plan_fights) = (None, false, false);
+            }
+            self.status.goal = Some("company".into());
+            self.status.reason.clear();
+            self.status.activity = doing;
+        } else if let Some(cur) = self.chooser.current {
             let mut ctx = Ctx {
                 now,
                 world,
@@ -903,6 +968,7 @@ impl Brain {
         self.at_a_counter = at_a_shop || at_the_bank;
         // What kind of thing this moment was spent on, for the day's tally.
         let on_the_ground = self.plan_fights
+            || (in_company && self.reflexes.target().is_some())
             || self.trip.is_some_and(|i| {
                 let ground = self.shared.knowledge.grounds.get(i);
                 ground
@@ -935,9 +1001,12 @@ impl Brain {
             claims: &self.shared.claims,
             owner: self.shared.owner,
         };
-        // Out hunting, the wild is where the bot means to be.
-        let at_home = self.trip.is_none();
-        self.manners.tick(&around, &mut self.mover, self.last_step, at_home, now, &mut self.rng);
+        let about = match (in_company, self.trip) {
+            (true, _) => manners::About::Company,
+            (false, Some(_)) => manners::About::Hunt,
+            (false, None) => manners::About::Town,
+        };
+        self.manners.tick(&around, &mut self.mover, self.last_step, about, now, &mut self.rng);
         self.mover.tick(world, now, &mut self.rng, out);
         self.voice.tick(now, out);
     }
