@@ -16,6 +16,8 @@ usage: otbot [--config FILE] COMMAND
   start [--detach]   log the bots in, one at a time; --detach runs in the background
   stop               log every bot out and end the program
   status [--watch]   what each bot is doing and why (--json for the raw data)
+  online [N]         how many bots may be online at once; with N, change it now
+                     (no restart; it is remembered; bots come and go one at a time)
   reload             re-read the behavior files without stopping
   check              check the config and behavior files without connecting
   knowledge          what the bots know about the map: places and spots to stand on
@@ -47,6 +49,16 @@ fn run(mut args: Vec<String>) -> Result<()> {
     };
     args.remove(0);
     let (detach, watch, json) = (flag(&mut args, "--detach"), flag(&mut args, "--watch"), flag(&mut args, "--json"));
+    // `online` takes a number, or nothing.
+    let wanted = match (command.as_str(), args.first()) {
+        ("online", Some(number)) => {
+            let wanted: usize =
+                number.parse().map_err(|_| anyhow!("`otbot online` takes a whole number, such as `otbot online 8`"))?;
+            args.remove(0);
+            Some(wanted)
+        }
+        _ => None,
+    };
     if let Some(extra) = args.first() {
         bail!("unexpected \"{extra}\"\n\n{USAGE}");
     }
@@ -68,10 +80,34 @@ fn run(mut args: Vec<String>) -> Result<()> {
             Some(answer) => Err(anyhow!("{}; the bots keep the files they had", answer.trim_start_matches("error: "))),
             None => Err(anyhow!("otbot is not running")),
         },
+        "online" => match runtime.block_on(control::send(&config.paths.runtime, Command::Online(wanted)))? {
+            Some(answer) if answer.starts_with("ok: ") => say(answer.trim_start_matches("ok: ")),
+            Some(answer) => Err(anyhow!("{}", answer.trim_start_matches("error: "))),
+            None => online_while_stopped(&config, wanted),
+        },
         "check" => say(&manager::check(&config)?),
         "knowledge" => say(manager::knowledge(&config)?.trim_end()),
         other => bail!("unknown command \"{other}\"\n\n{USAGE}"),
     }
+}
+
+/// `otbot online` with the program not running: the number is kept in its file,
+/// so it can be read and changed all the same.
+fn online_while_stopped(config: &Config, wanted: Option<usize>) -> Result<()> {
+    let most = config.bots.max_online;
+    let Some(wanted) = wanted else {
+        let kept = ot_bot::roster::remembered(&config.paths.runtime, most);
+        return say(&format!(
+            "otbot is not running. When it starts, {kept} may be online at once (the config file allows up to {most})."
+        ));
+    };
+    if wanted > most {
+        bail!(
+            "the config file allows at most {most} online (max_online under [bots]); {wanted} is more than that, so nothing was changed"
+        );
+    }
+    ot_bot::roster::remember(&config.paths.runtime, wanted).context("cannot remember the number")?;
+    say(&format!("otbot is not running. When it starts, {wanted} may be online at once."))
 }
 
 fn say(line: &str) -> Result<()> {

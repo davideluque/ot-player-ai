@@ -11,6 +11,7 @@ pub mod mover;
 pub mod net;
 pub mod pathfind;
 pub mod rng;
+pub mod roster;
 pub mod status;
 pub mod voice;
 pub mod wardrobe;

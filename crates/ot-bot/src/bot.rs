@@ -38,11 +38,13 @@ pub struct Setup {
     /// Which bot of this program stands on which spot.
     pub claims: Rc<RefCell<Claims>>,
     /// Lower-case names of all the bots this program runs.
-    pub bots: Rc<std::collections::HashSet<String>>,
+    pub bots: Rc<RefCell<std::collections::HashSet<String>>>,
     /// Those of them that are in the game right now, by this program's hand.
     pub online: Rc<RefCell<std::collections::HashSet<String>>>,
     /// What each bot wears, from one run of the program to the next.
     pub wardrobe: Rc<RefCell<crate::wardrobe::Wardrobe>>,
+    /// How many may be online, and whose turn it is.
+    pub roster: Rc<crate::roster::Roster>,
 }
 
 /// Marks a bot as in the game for as long as its session lasts, however it ends.
@@ -70,6 +72,8 @@ pub enum SessionEnd {
     /// The same, but the server never confirmed the logout: the connection is
     /// closed, and the character may stand in the game a while longer.
     BreakUnconfirmed(f64),
+    /// The bot logged out because fewer may be online now.
+    MadeRoom,
 }
 
 /// Runs one session, from login to the end of the connection.
@@ -135,8 +139,10 @@ pub async fn run_session(
             payload = conn.recv() => {
                 let now = started.elapsed().as_secs_f64();
                 let Some(payload) = payload? else {
+                    let made_room = setup.roster.asked_to_leave(name);
                     return Ok(match (died, leaving.is_some(), away) {
                         (true, _, _) => SessionEnd::Died,
+                        (_, true, Some(_)) if made_room && !*stop.borrow() => SessionEnd::MadeRoom,
                         (_, true, Some(seconds)) if !*stop.borrow() => SessionEnd::Break(seconds),
                         (_, true, _) => SessionEnd::LoggedOut,
                         _ => SessionEnd::ConnectionLost,
@@ -200,6 +206,7 @@ pub async fn run_session(
                             log::line(name, "the server never confirmed the logout; closing the connection");
                             // A break is a break, however the bot got out.
                             if let Some(seconds) = away.filter(|_| !*stop.borrow()) {
+                                // Whichever way it meant to go, nobody can say it is out.
                                 return Ok(SessionEnd::BreakUnconfirmed(seconds));
                             }
                             return Ok(SessionEnd::Unconfirmed);
@@ -238,15 +245,25 @@ pub async fn run_session(
             }
         }
         let stopping = *stop.borrow();
+        // Fewer may be online, and this bot is the one asked to go.
+        if setup.roster.asked_to_leave(name) && !died {
+            let in_a_fight = world.icons & crate::brain::tree::IN_A_FIGHT != 0;
+            brain.make_room(in_a_fight, started.elapsed().as_secs_f64());
+        }
         if (stopping || brain.wants_a_break().is_some()) && leaving.is_none() && !died {
             let now = started.elapsed().as_secs_f64();
             leaving = Some((now, now));
             away = brain.wants_a_break().filter(|_| !stopping);
             // The plan that ends in a break is carried through when the break begins.
-            status.borrow_mut().day.plans_done += u32::from(away.is_some());
+            let made_room = setup.roster.asked_to_leave(name);
+            status.borrow_mut().day.plans_done += u32::from(away.is_some() && !made_room);
             brain.leave(&mut out);
             out.push(ClientMsg::Logout);
             match away {
+                Some(_) if setup.roster.asked_to_leave(name) => {
+                    log::line(name, "logs off to make room");
+                    status.borrow_mut().set("leaving", "making room");
+                }
                 Some(seconds) => {
                     log::line(name, format!("logs off for {:.0} minutes", seconds / 60.0));
                     status.borrow_mut().set("leaving", "taking a break");

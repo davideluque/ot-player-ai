@@ -9,6 +9,7 @@ use crate::knowledge::Knowledge;
 use crate::log;
 use crate::net::WaitList;
 use crate::rng::Rng;
+use crate::roster::{self, Roster};
 use crate::status::BotStatus;
 use crate::wardrobe::Wardrobe;
 use anyhow::{anyhow, bail, Context, Result};
@@ -52,9 +53,10 @@ fn load_setup(config: &Config) -> Result<Setup> {
         blocked_words,
         knowledge: Rc::new(knowledge),
         claims: Rc::default(),
-        bots: Rc::new(config.load_bots()?.iter().map(|b| b.name.to_lowercase()).collect()),
+        bots: Rc::new(RefCell::new(config.load_bots()?.iter().map(|b| b.name.to_lowercase()).collect())),
         online: Rc::default(),
         wardrobe: Rc::new(RefCell::new(Wardrobe::load(&config.paths.runtime.join("wardrobe.txt")))),
+        roster: Rc::new(Roster::new(roster::remembered(&config.paths.runtime, config.bots.max_online))),
     })
 }
 
@@ -105,9 +107,11 @@ struct LoginGate {
 }
 
 impl LoginGate {
-    fn take_slot(&self) -> Instant {
+    /// The next free moment. Nobody arrives on the dot: each interval is up to
+    /// half as long again.
+    fn take_slot(&self, rng: &mut Rng) -> Instant {
         let slot = self.next.get().max(Instant::now());
-        self.next.set(slot + self.interval);
+        self.next.set(slot + self.interval.mul_f64(rng.range(1.0, 1.5)));
         slot
     }
 }
@@ -160,9 +164,19 @@ async fn supervise(
     let savings = Rc::default();
     // After the server's waiting list the bot asks again when told to, not in turn.
     let mut in_queue = false;
+    // Whether the bot holds one of the places for bots in the game.
+    let mut has_place = false;
     loop {
+        if !has_place {
+            let wanted = setup.roster.wanted();
+            status.borrow_mut().set("offline", format!("waiting for a free place ({wanted} may be online)"));
+            if !setup.roster.take_place(&name, &mut stop).await {
+                break;
+            }
+            has_place = true;
+        }
         if !std::mem::take(&mut in_queue) {
-            let slot = gate.take_slot();
+            let slot = gate.take_slot(&mut rng);
             status.borrow_mut().set("waiting", "its turn to log in");
             if sleep_or_stop(slot.saturating_duration_since(Instant::now()), &mut stop).await {
                 break;
@@ -175,13 +189,23 @@ async fn supervise(
         if began.elapsed() > Duration::from_secs(300) {
             failures = 0;
         }
+        // Out of the game, however it went: the place is free for whoever waits.
+        // On the server's own waiting list the bot is still on its way in.
+        if !outcome.as_ref().is_err_and(|error| error.downcast_ref::<WaitList>().is_some()) || *stop.borrow() {
+            setup.roster.give_up_place(&name);
+            has_place = false;
+        }
         if *stop.borrow() && was_online {
             // Asked to stop while in the game: only a logout the server confirmed,
             // or the server ending the session itself, counts as being out.
             farewell = match &outcome {
-                Ok(SessionEnd::LoggedOut | SessionEnd::Died | SessionEnd::Kicked(_) | SessionEnd::Break(_)) => {
-                    Farewell::Out
-                }
+                Ok(
+                    SessionEnd::LoggedOut
+                    | SessionEnd::Died
+                    | SessionEnd::Kicked(_)
+                    | SessionEnd::Break(_)
+                    | SessionEnd::MadeRoom,
+                ) => Farewell::Out,
                 Ok(SessionEnd::Unconfirmed | SessionEnd::BreakUnconfirmed(_)) => {
                     Farewell::Unconfirmed("the server kept refusing the logout".into())
                 }
@@ -194,6 +218,12 @@ async fn supervise(
         }
         let (note, wait) = match outcome {
             Ok(SessionEnd::LoggedOut) => break,
+            // Fewer may be online: out, and back in the line for a place.
+            Ok(SessionEnd::MadeRoom) => {
+                failures = 0;
+                log::line(&name, "logged out");
+                continue;
+            }
             // Away of its own accord: no failure, and back when it said.
             Ok(SessionEnd::Break(seconds)) => {
                 failures = 0;
@@ -250,6 +280,9 @@ async fn supervise(
             break;
         }
     }
+    if has_place {
+        setup.roster.give_up_place(&name);
+    }
     match &farewell {
         Farewell::Out => {
             status.borrow_mut().set("offline", "");
@@ -268,25 +301,16 @@ async fn supervise(
 pub async fn run(config: Config, shutdown: impl Future<Output = ()>) -> Result<()> {
     let setup = Rc::new(load_setup(&config)?);
     let behavior = Rc::new(Behavior::load(&config.paths.behavior, &setup.blocked_words)?);
-    let mut entries = load_entries(&config)?;
-    if entries.len() > config.bots.max_online {
-        log::line(
-            "otbot",
-            format!(
-                "{} bots are enabled but bots.max_online is {}: the rest stay offline",
-                entries.len(),
-                config.bots.max_online
-            ),
-        );
-        entries.truncate(config.bots.max_online);
-    }
+    let entries = load_entries(&config)?;
     let mut control = control::Server::bind(&config.paths.runtime).await?;
+    let roster = Rc::clone(&setup.roster);
     log::line(
         "otbot",
         format!(
-            "{} bot(s) for {}, one login every {} s",
+            "{} bot(s) for {}, {} may be online at once, one login every {} s or so",
             entries.len(),
             setup.address,
+            roster.wanted(),
             config.bots.login_interval_seconds
         ),
     );
@@ -297,33 +321,38 @@ pub async fn run(config: Config, shutdown: impl Future<Output = ()>) -> Result<(
         next: Cell::new(Instant::now()),
         interval: Duration::from_secs_f64(config.bots.login_interval_seconds),
     });
-    let statuses: Vec<Rc<RefCell<BotStatus>>> = entries
-        .iter()
-        .map(|e| {
-            Rc::new(RefCell::new(BotStatus { name: e.name.clone(), state: "waiting".into(), ..BotStatus::default() }))
-        })
-        .collect();
+    let mut statuses: Vec<Rc<RefCell<BotStatus>>> = Vec::new();
     let (done_tx, mut done_rx) = mpsc::unbounded_channel::<(String, Farewell)>();
-    let names: Vec<String> = entries.iter().map(|e| e.name.clone()).collect();
+    let mut names: Vec<String> = Vec::new();
     let mut farewells: Vec<(String, Farewell)> = Vec::new();
-    for (entry, status) in entries.into_iter().zip(&statuses) {
+    // Starts a bot's life in the program: it waits its turn for a place by itself.
+    let start = |entry: BotEntry| -> Rc<RefCell<BotStatus>> {
+        let name = entry.name.clone();
+        let status =
+            Rc::new(RefCell::new(BotStatus { name: name.clone(), state: "waiting".into(), ..Default::default() }));
         let task = supervise(
             Rc::clone(&setup),
             entry,
             Rc::clone(&gate),
             behavior_rx.clone(),
-            Rc::clone(status),
+            Rc::clone(&status),
             stop_rx.clone(),
         );
         let done = done_tx.clone();
-        let name = entry_name(status);
         tokio::task::spawn_local(async move {
             let farewell = task.await;
             let _ = done.send((name, farewell));
         });
+        status
+    };
+    for entry in entries {
+        names.push(entry.name.clone());
+        statuses.push(start(entry));
     }
-    drop(done_tx);
-    drop(behavior_rx);
+    let mut rng = Rng::from_entropy();
+    // When the next bot may be asked to make room: one at a time.
+    let mut next_farewell = Instant::now();
+    let mut look = tokio::time::interval(Duration::from_secs(2));
 
     // Time out of the game is counted here, by the clock, whatever the reason
     // for it: a break, a wait for its turn, a server that is away.
@@ -340,10 +369,10 @@ pub async fn run(config: Config, shutdown: impl Future<Output = ()>) -> Result<(
                 stopping_since = Some(Instant::now());
                 stop_tx.send_replace(true);
             }
-            // Every supervisor has finished when the channel closes.
+            // Every bot's life in the program has ended when all have said farewell.
             farewell = done_rx.recv() => {
-                if let Some(farewell) = farewell {
-                    farewells.push(farewell);
+                farewells.extend(farewell);
+                if farewells.len() < names.len() {
                     continue;
                 }
                 if stopping_since.is_none() {
@@ -365,6 +394,17 @@ pub async fn run(config: Config, shutdown: impl Future<Output = ()>) -> Result<(
                     }
                 }
             }
+            // More are in the game than may be: one of them is asked to make room.
+            _ = look.tick(), if stopping_since.is_none() => {
+                if roster.too_many() > 0 && Instant::now() >= next_farewell {
+                    if let Some(name) = who_makes_room(&roster, &statuses) {
+                        log::line("otbot", format!("{name} is asked to make room"));
+                        roster.ask_to_leave(&name);
+                        let pause = config.bots.login_interval_seconds * rng.range(1.5, 4.0);
+                        next_farewell = Instant::now() + Duration::from_secs_f64(pause);
+                    }
+                }
+            }
             Some(request) = control.next() => match request.command {
                 Command::Status => {
                     let all: Vec<BotStatus> = statuses.iter().map(|s| s.borrow().clone()).collect();
@@ -379,6 +419,42 @@ pub async fn run(config: Config, shutdown: impl Future<Output = ()>) -> Result<(
                     // The bots keep the files they had.
                     Err(error) => request.reply(format!("error: {error:#}")),
                 },
+                Command::Online(None) => request.reply(online_now(&config, &roster, &statuses)),
+                Command::Online(Some(wanted)) => {
+                    if wanted > config.bots.max_online {
+                        request.reply(too_many_for_the_config(&config, wanted));
+                        continue;
+                    }
+                    // Bots added to the bots file since the start join the others.
+                    let mut joined = Vec::new();
+                    match config.load_bots() {
+                        Ok(entries) => {
+                            for entry in entries {
+                                if names.contains(&entry.name) {
+                                    continue;
+                                }
+                                setup.bots.borrow_mut().insert(entry.name.to_lowercase());
+                                names.push(entry.name.clone());
+                                joined.push(entry.name.clone());
+                                statuses.push(start(entry));
+                            }
+                        }
+                        Err(error) => {
+                            request.reply(format!("error: {error:#}; nothing was changed"));
+                            continue;
+                        }
+                    }
+                    let before = roster.wanted();
+                    if let Err(error) = roster::remember(&config.paths.runtime, wanted) {
+                        log::line("otbot", format!("cannot write {}: {error}", roster::file(&config.paths.runtime).display()));
+                    }
+                    roster.set_wanted(wanted);
+                    log::line("otbot", format!("{wanted} may be online now (it was {before})"));
+                    for name in &joined {
+                        log::line("otbot", format!("{name} is new in the bots file and joins"));
+                    }
+                    request.reply(online_changed(&config, &roster, &statuses, before, &joined));
+                }
                 Command::Stop => {
                     if stopping_since.is_none() {
                         log::line("otbot", "stop requested: logging every bot out");
@@ -414,6 +490,72 @@ pub async fn run(config: Config, shutdown: impl Future<Output = ()>) -> Result<(
     result
 }
 
-fn entry_name(status: &Rc<RefCell<BotStatus>>) -> String {
-    status.borrow().name.clone()
+/// The bot to ask when fewer may be online: one that is in the game and has
+/// not been asked yet; rather one standing about in town than one out hunting,
+/// and of those the one that has been in the game longest.
+fn who_makes_room(roster: &Roster, statuses: &[Rc<RefCell<BotStatus>>]) -> Option<String> {
+    let holders = roster.holders();
+    let candidates = statuses.iter().map(|status| status.borrow()).filter(|status| {
+        status.state == "online" && holders.contains(&status.name) && !roster.asked_to_leave(&status.name)
+    });
+    let best = candidates.max_by_key(|status| (status.mind.doing != "hunting", status.online_seconds));
+    best.map(|status| status.name.clone())
+}
+
+fn online_count(statuses: &[Rc<RefCell<BotStatus>>]) -> usize {
+    statuses.iter().filter(|status| matches!(status.borrow().state.as_str(), "online" | "leaving")).count()
+}
+
+/// The answer to `otbot online`.
+fn online_now(config: &Config, roster: &Roster, statuses: &[Rc<RefCell<BotStatus>>]) -> String {
+    format!(
+        "ok: {} may be online at once; {} are in the game now. {} bots are in {}; the config file allows up to {} (max_online).",
+        roster.wanted(),
+        online_count(statuses),
+        statuses.len(),
+        config.bots.file.display(),
+        config.bots.max_online,
+    )
+}
+
+/// The answer to `otbot online N` for a number the config does not allow.
+fn too_many_for_the_config(config: &Config, wanted: usize) -> String {
+    format!(
+        "error: the config file allows at most {} online (max_online under [bots]); {wanted} is more than that, so \
+         nothing was changed. To allow more, raise max_online there, then `otbot stop` and `otbot start`",
+        config.bots.max_online,
+    )
+}
+
+/// The answer to `otbot online N`: what changes now, and what to do when there
+/// are not enough bots for the number.
+fn online_changed(
+    config: &Config,
+    roster: &Roster,
+    statuses: &[Rc<RefCell<BotStatus>>],
+    before: usize,
+    joined: &[String],
+) -> String {
+    let (wanted, bots, online) = (roster.wanted(), statuses.len(), online_count(statuses));
+    let mut answer = format!("ok: {wanted} may be online at once now (it was {before}).");
+    if !joined.is_empty() {
+        answer.push_str(&format!(" New in the bots file: {}.", joined.join(", ")));
+    }
+    let leaving = roster.too_many() + roster.holders().iter().filter(|name| roster.asked_to_leave(name)).count();
+    if leaving > 0 {
+        answer.push_str(&format!(
+            " {leaving} will log off, one at a time, each when it has finished what it is doing: that takes some minutes."
+        ));
+    } else if online < wanted.min(bots) {
+        answer.push_str(" Those who are not in the game come in one at a time; some may be taking a break just now.");
+    }
+    if wanted > bots {
+        answer.push_str(&format!(
+            " There are only {bots} bots in {file}, so {bots} is the most that will be online. For more: create an \
+             account with a character on the server for each new bot (with whatever tool your server has for \
+             that), add a [[bot]] entry for each to {file}, and run `otbot online {wanted}` again. No restart is needed.",
+            file = config.bots.file.display(),
+        ));
+    }
+    answer
 }
