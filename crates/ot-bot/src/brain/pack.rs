@@ -782,7 +782,10 @@ pub(crate) mod tests {
     pub(crate) const SPEAR: u16 = 8;
 
     pub(crate) fn items() -> ItemTypes {
-        let mut items = ItemTypes::from_types((1..=8).map(|id| ot_data::ItemType { id, ..Default::default() }));
+        // Spears come in bundles, like arrows and coins.
+        let flags = |id| if [ARROW, COIN, SPEAR].contains(&id) { ot_data::items::flag::STACKABLE } else { 0 };
+        let mut items =
+            ItemTypes::from_types((1..=8).map(|id| ot_data::ItemType { id, flags: flags(id), ..Default::default() }));
         let xml = r#"<items>
 	<item id="1" name="sword"><attribute key="weaponType" value="sword" /></item>
 	<item id="2" name="bow">

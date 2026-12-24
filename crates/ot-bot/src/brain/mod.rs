@@ -605,6 +605,9 @@ impl Brain {
             // Wherever it was going, it is not going there now.
             self.mover.stop();
             self.status.flights += u32::from(self.chooser.current.is_some());
+            let health = (reflexes::health_share(world) * 100.0).round();
+            let unarmed = if self.out_of_its_depth { ", with nothing to fight with" } else { "" };
+            self.notes.push(format!("runs for it at {health:.0}% of its health{unarmed}"));
             self.chooser.finished(goals, true, now);
             self.pack.leave_the_bodies(out);
             (self.trip, self.trip_over) = (None, false);
