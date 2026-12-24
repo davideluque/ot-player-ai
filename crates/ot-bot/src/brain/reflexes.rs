@@ -611,13 +611,20 @@ mod tests {
         }
     }
 
+    /// A spell that gives its caster health back, as the server's files would describe it.
     fn spell(words: &str, level: u32, mana: u32, vocation: &str) -> ot_data::Spell {
-        let source = format!(
-            "combat:setParameter(COMBAT_PARAM_TYPE, COMBAT_HEALING)\nlocal spell = Spell(\"instant\")\nspell:words(\"{words}\")\nspell:group(\"healing\")\nspell:level({level})\n\
-             spell:mana({mana})\nspell:isSelfTarget(true)\nspell:isAggressive(false)\nspell:vocation(\"{vocation}\")\n\
-             spell:register()\n"
-        );
-        ot_data::Spell::parse_all(&source).remove(0)
+        ot_data::Spell {
+            words: words.into(),
+            group: "healing".into(),
+            level,
+            mana,
+            vocations: vec![vocation.into()],
+            self_target: true,
+            cooldown_ms: 1000,
+            group_cooldown_ms: 1000,
+            restores_health: true,
+            ..Default::default()
+        }
     }
 
     #[test]
@@ -859,24 +866,16 @@ mod tests {
     #[test]
     fn a_wand_or_a_loaded_bow_reaches_far() {
         let mut items = ItemTypes::from_types((1..=5).map(|id| ot_data::ItemType { id, ..Default::default() }));
-        let xml = r#"<items>
-	<item id="1" name="sword"><attribute key="weaponType" value="sword" /></item>
-	<item id="2" name="wand"><attribute key="weaponType" value="wand" /><attribute key="range" value="3" /></item>
-	<item id="3" name="bow">
-		<attribute key="weaponType" value="distance" />
-		<attribute key="ammotype" value="arrow" />
-		<attribute key="range" value="6" />
-	</item>
-	<item id="4" name="arrow">
-		<attribute key="weaponType" value="ammunition" />
-		<attribute key="ammotype" value="arrow" />
-	</item>
-	<item id="5" name="bolt">
-		<attribute key="weaponType" value="ammunition" />
-		<attribute key="ammotype" value="bolt" />
-	</item>
-</items>"#;
-        items.apply_xml(xml).unwrap();
+        for (id, name) in (1..).zip(["sword", "wand", "bow", "arrow", "bolt"]) {
+            items.set_name(id, name);
+        }
+        let arms =
+            |kind, range, ammo: Option<&str>| Arms { kind, range, ammo: ammo.map(str::to_string), two_handed: false };
+        items.set_arms(1, arms(WeaponKind::Melee, 0, None));
+        items.set_arms(2, arms(WeaponKind::Wand, 3, None));
+        items.set_arms(3, arms(WeaponKind::Distance, 6, Some("arrow")));
+        items.set_arms(4, arms(WeaponKind::Ammunition, 0, Some("arrow")));
+        items.set_arms(5, arms(WeaponKind::Ammunition, 0, Some("bolt")));
         let holding = |hand: u16, belt: Option<u16>| {
             let mut inventory = Inventory::default();
             inventory[Slot::LeftHand] = Some(Item::new(hand));

@@ -8,7 +8,7 @@ use ot_bot::config::Config;
 use ot_bot::net::{Connection, Credentials, Layout};
 use ot_bot::profile::Profile;
 use ot_bot::world::{Entry, World};
-use ot_data::ItemTypes;
+use ot_data::{ItemTypes, Source};
 use ot_game::deed::Speech;
 use ot_game::Direction;
 use ot_game::{Deed, Report};
@@ -132,8 +132,10 @@ async fn main() -> Result<()> {
         .into_iter()
         .find(|b| &b.name == name)
         .ok_or_else(|| anyhow!("no enabled bot named {name}"))?;
-    let items = Rc::new(ItemTypes::load(&config.server.data_dir.join("items/items.otb")).map_err(|e| anyhow!("{e}"))?);
     let profile = Profile::named(&config.server.profile)?;
+    let source = Source { dir: &config.server.data_dir, map_file: &config.server.map_file };
+    // Of all the reader finds, looking needs the items only.
+    let items = Rc::new(profile.reader().read(&source)?.items);
     let start = Instant::now();
     let mut conn = Connection::login(
         &config.game_address(),

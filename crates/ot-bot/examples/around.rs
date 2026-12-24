@@ -9,9 +9,10 @@
 //! other door or window, `T` a teleport, `H` a ladder or a grate, and `n s e w v`
 //! stairs by the way they lead. Below the drawing, what those tiles hold.
 
-use anyhow::{anyhow, bail, Result};
+use anyhow::{bail, Result};
 use ot_data::items::{flag, floor};
-use ot_data::{ItemGroup, ItemKind, ItemTypes, Map};
+use ot_data::tfs::Tfs;
+use ot_data::{ItemGroup, ItemKind, Reader, Source};
 use std::path::Path;
 
 fn main() -> Result<()> {
@@ -21,10 +22,8 @@ fn main() -> Result<()> {
     };
     let (x, y, z): (u16, u16, u8) = (x.parse()?, y.parse()?, z.parse()?);
     let radius: u16 = rest.first().map_or(Ok(10), |r| r.parse())?;
-    let data = Path::new(data);
-    let items = ItemTypes::load(&data.join("items").join("items.otb")).map_err(|e| anyhow!("items: {e}"))?;
-    let ladders = ot_data::passages::load(data).map_err(|e| anyhow!("ladders and doors: {e}"))?;
-    let map = Map::load(&data.join(map_file), &items).map_err(|e| anyhow!("map: {e}"))?;
+    let data = Tfs.read(&Source { dir: Path::new(data), map_file: Path::new(map_file) })?;
+    let (items, ladders, map) = (&data.items, &data.passages, &data.map);
     let mut notes = Vec::new();
     for ty in y.saturating_sub(radius)..=y.saturating_add(radius) {
         let mut row = String::new();
@@ -85,7 +84,7 @@ fn main() -> Result<()> {
         println!("{ty:5} {row}");
     }
     println!("{}", notes.join("\n"));
-    let know = ot_bot::knowledge::Knowledge::load(data, Path::new(map_file), &items)?;
+    let know = ot_bot::knowledge::Knowledge::from_data(&data);
     let here = ot_game::Position::new(x, y, z);
     println!("land {} at {x},{y},{z}", know.region(here));
     for link in know.links().filter(|link| link.at.z.abs_diff(z) <= 1 && link.at.distance(here) <= u32::from(radius)) {

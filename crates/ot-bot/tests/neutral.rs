@@ -1,10 +1,15 @@
 //! The bots are not tied to one version of the game: what they sense, know and
 //! decide is written in the words of `ot-game`. Only the profile names versions.
+//!
+//! Nor are they tied to one server's files: what they learn from them comes in the
+//! words of `ot-data`. Only the profile names the reader that understands them.
 
 use std::path::{Path, PathBuf};
 
 /// The crates that belong to one version of the wire.
 const VERSIONS: &[&str] = &["ot_protocol"];
+/// The readers of one kind of server's data files, as code names them.
+const READERS: &[&str] = &["ot_data::tfs", "tfs::"];
 /// The one file of the program that may name them.
 const PROFILE: &str = "profile.rs";
 
@@ -19,27 +24,62 @@ fn sources(dir: &Path, found: &mut Vec<PathBuf>) {
     }
 }
 
-#[test]
-fn only_the_profile_knows_a_version_of_the_game_by_name() {
-    let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+/// The lines under `src` that `named` finds fault with, in the files `checked` lets in.
+fn offenders(src: &Path, checked: impl Fn(&Path) -> bool, named: impl Fn(&Path, &str) -> bool) -> Vec<String> {
     let mut files = Vec::new();
-    sources(&src, &mut files);
-    assert!(files.iter().any(|file| file.ends_with("brain/mod.rs")), "the brain is where it was looked for");
+    sources(src, &mut files);
     let mut offenders = Vec::new();
-    for file in files.iter().filter(|file| !file.ends_with(PROFILE)) {
+    for file in files.iter().filter(|file| checked(file)) {
         let text = std::fs::read_to_string(file).unwrap();
         for (number, line) in text.lines().enumerate() {
-            if VERSIONS.iter().any(|version| line.contains(version)) {
+            if named(file, line) {
                 offenders.push(format!(
                     "{}:{}: {}",
-                    file.strip_prefix(&src).unwrap().display(),
+                    file.strip_prefix(src).unwrap().display(),
                     number + 1,
                     line.trim()
                 ));
             }
         }
     }
+    offenders
+}
+
+#[test]
+fn only_the_profile_knows_a_version_of_the_game_by_name() {
+    let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    assert!(src.join("brain/mod.rs").is_file(), "the brain is where it was looked for");
+    let offenders = offenders(
+        &src,
+        |file| !file.ends_with(PROFILE),
+        |_, line| VERSIONS.iter().any(|version| line.contains(version)),
+    );
     assert!(offenders.is_empty(), "a version of the game is named outside the profile:\n{}", offenders.join("\n"));
+}
+
+#[test]
+fn only_the_profile_knows_a_reader_of_data_files_by_name() {
+    let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    assert!(src.join("knowledge.rs").is_file(), "the knowledge is where it was looked for");
+    let offenders =
+        offenders(&src, |file| !file.ends_with(PROFILE), |_, line| READERS.iter().any(|reader| line.contains(reader)));
+    assert!(offenders.is_empty(), "a reader of data files is named outside the profile:\n{}", offenders.join("\n"));
+}
+
+#[test]
+fn the_neutral_picture_of_the_data_names_no_reader() {
+    let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("../ot-data/src");
+    let reader = src.join("tfs");
+    assert!(reader.join("mod.rs").is_file(), "the reader is where it was looked for");
+    assert!(src.join("items.rs").is_file(), "the picture is where it was looked for");
+    // The one line that may: where the crate says the reader's module is there.
+    let declared = |file: &Path, line: &str| file.ends_with("src/lib.rs") && line.trim() == "pub mod tfs;";
+    let offenders = offenders(
+        &src,
+        |file| !file.starts_with(&reader),
+        |file, line| line.to_lowercase().contains("tfs") && !declared(file, line),
+    );
+    assert!(offenders.is_empty(), "the neutral part of ot-data speaks of a reader:\n{}", offenders.join("\n"));
 }
 
 #[test]

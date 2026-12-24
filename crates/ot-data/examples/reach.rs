@@ -1,6 +1,6 @@
 //! Development tool: what can be reached on foot from a point, with and without doors.
 use ot_data::items::flag;
-use ot_data::{spawns, ItemKind, ItemTypes, Map};
+use ot_data::{tfs, ItemKind};
 use std::collections::{HashSet, VecDeque};
 use std::path::Path;
 
@@ -8,9 +8,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let data = Path::new(&args[0]);
     let start: (u16, u16, u8) = (args[1].parse()?, args[2].parse()?, args[3].parse()?);
-    let items = ItemTypes::load(&data.join("items/items.otb"))?;
-    let map = Map::load(&data.join("world/world.otbm"), &items)?;
-    let spawns = spawns::load(&data.join("world").join(&map.spawn_file))?;
+    let items = tfs::items::load(&data.join("items/items.otb"))?;
+    let map = tfs::map::load(&data.join("world/world.otbm"), &items)?;
+    let spawns = tfs::spawns::load(&data.join("world").join(&map.spawn_file))?;
     for with_doors in [false, true] {
         let ok = |p: &(u16, u16, u8)| {
             let Some(tile) = map.tiles.get(p) else { return false };
@@ -57,7 +57,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 "  npc {:14} {:?} kind {:?} reachable-next-to: {}",
                 s.name,
                 s.pos,
-                spawns::npc_kind(&data.join("npc"), &s.name),
+                tfs::npcs::npc_kind(&data.join("npc"), &s.name),
                 near(s.pos)
             );
         }

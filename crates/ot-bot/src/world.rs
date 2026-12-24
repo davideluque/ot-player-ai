@@ -662,6 +662,7 @@ impl World {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+    use ot_data::items::floor;
     use ot_data::ItemType;
     use ot_game::report::TileData;
     use ot_game::{CreatureBlock, CreatureIntro, Item, Outfit};
@@ -694,30 +695,29 @@ pub(crate) mod tests {
         let ground = |id| ItemType { id, group: ItemGroup::Ground, speed: 150, ..ItemType::default() };
         let mut types = ItemTypes::from_types([
             ground(GROUND),
-            ground(HOLE),
-            ground(NO_STACK_GROUND),
-            ground(XML_TELEPORT),
+            ItemType { floor_change: true, floor: floor::DOWN, ..ground(HOLE) },
+            ItemType { no_walk_stack: true, ..ground(NO_STACK_GROUND) },
+            // A teleport by what it is, though its group says ground.
+            ItemType { kind: ItemKind::Teleport, ..ground(XML_TELEPORT) },
             ItemType { id: WALL, flags: flag::BLOCK_SOLID | flag::BLOCK_PROJECTILE, ..ItemType::default() },
-            ItemType { id: FIRE, ..ItemType::default() },
+            ItemType { id: FIRE, kind: ItemKind::MagicField, ..ItemType::default() },
             ItemType { id: COIN, ..ItemType::default() },
             ItemType { id: POTION, ..ItemType::default() },
             ItemType { id: NUGGET, flags: flag::PICKUPABLE | flag::MOVEABLE, ..ItemType::default() },
             ItemType { id: OLD_SHOE, flags: flag::PICKUPABLE | flag::MOVEABLE, ..ItemType::default() },
         ]);
-        // What only the server's items.xml knows about them.
-        types
-            .apply_xml(
-                r#"<items>
-<item id="293" name="grass"><attribute key="floorchange" value="down" /></item>
-<item id="419" name="floor"><attribute key="walkstack" value="0" /></item>
-<item id="516" name="carved stone tile"><attribute key="type" value="teleport" /></item>
-<item id="2120" name="fire field"><attribute key="type" value="magicfield" /></item>
-<item id="266" name="health potion" />
-<item id="3040" name="gold nugget" />
-<item id="3041" name="old shoe" />
-</items>"#,
-            )
-            .unwrap();
+        let names = [
+            (HOLE, "grass"),
+            (NO_STACK_GROUND, "floor"),
+            (XML_TELEPORT, "carved stone tile"),
+            (FIRE, "fire field"),
+            (POTION, "health potion"),
+            (NUGGET, "gold nugget"),
+            (OLD_SHOE, "old shoe"),
+        ];
+        for (id, name) in names {
+            types.set_name(id, name);
+        }
         Rc::new(types)
     }
 

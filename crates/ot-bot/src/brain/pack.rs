@@ -812,32 +812,24 @@ pub(crate) mod tests {
         let flags = |id| if [ARROW, COIN, SPEAR].contains(&id) { ot_data::items::flag::STACKABLE } else { 0 };
         let mut items =
             ItemTypes::from_types((1..=9).map(|id| ot_data::ItemType { id, flags: flags(id), ..Default::default() }));
-        let xml = r#"<items>
-	<item id="1" name="sword"><attribute key="weaponType" value="sword" /></item>
-	<item id="2" name="bow">
-		<attribute key="weaponType" value="distance" />
-		<attribute key="slotType" value="two-handed" />
-		<attribute key="ammotype" value="arrow" />
-		<attribute key="range" value="6" />
-	</item>
-	<item id="3" name="arrow">
-		<attribute key="weaponType" value="ammunition" />
-		<attribute key="ammotype" value="arrow" />
-	</item>
-	<item id="4" name="shield"><attribute key="weaponType" value="shield" /></item>
-	<item id="5" name="ham" />
-	<item id="6" name="gold coin" />
-	<item id="7" name="backpack" />
-	<item id="8" name="spear">
-		<attribute key="weaponType" value="distance" />
-		<attribute key="range" value="3" />
-	</item>
-	<item id="9" name="wand">
-		<attribute key="weaponType" value="wand" />
-		<attribute key="range" value="3" />
-	</item>
-</items>"#;
-        items.apply_xml(xml).unwrap();
+        for (id, name) in
+            (1..).zip(["sword", "bow", "arrow", "shield", "ham", "gold coin", "backpack", "spear", "wand"])
+        {
+            items.set_name(id, name);
+        }
+        let arms = |kind, range, ammo: Option<&str>, two_handed| Arms {
+            kind,
+            range,
+            ammo: ammo.map(str::to_string),
+            two_handed,
+        };
+        items.set_arms(SWORD, arms(WeaponKind::Melee, 0, None, false));
+        items.set_arms(BOW, arms(WeaponKind::Distance, 6, Some("arrow"), true));
+        items.set_arms(ARROW, arms(WeaponKind::Ammunition, 0, Some("arrow"), false));
+        items.set_arms(SHIELD, arms(WeaponKind::Shield, 0, None, false));
+        // A spear is thrown: it needs nothing to shoot.
+        items.set_arms(SPEAR, arms(WeaponKind::Distance, 3, None, false));
+        items.set_arms(WAND, arms(WeaponKind::Wand, 3, None, false));
         items
     }
 

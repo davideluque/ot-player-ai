@@ -13,7 +13,7 @@ use crate::roster::{self, Roster};
 use crate::status::BotStatus;
 use crate::wardrobe::Wardrobe;
 use anyhow::{anyhow, bail, Context, Result};
-use ot_data::ItemTypes;
+use ot_data::{GameData, Source};
 use std::cell::{Cell, RefCell};
 use std::future::Future;
 use std::rc::Rc;
@@ -30,21 +30,19 @@ const OUT_OF_THE_GAME_TICK: Duration = Duration::from_secs(2);
 const STOP_PATIENCE: Duration = Duration::from_secs(90);
 
 fn load_setup(config: &Config) -> Result<Setup> {
-    let data = &config.server.data_dir;
-    if data.as_os_str().is_empty() {
+    let dir = &config.server.data_dir;
+    if dir.as_os_str().is_empty() {
         bail!("server.data_dir is not set: point it at the server's data folder (it is only read)");
     }
-    let otb = data.join("items").join("items.otb");
-    let items = ItemTypes::load(&otb).map_err(|e| anyhow!("cannot load {}: {e}", otb.display()))?;
-    // A server without the filter file has no filter.
-    let blocked_words = std::fs::read(data.join("anti_advertising.lua"))
-        .map(|b| ot_data::chat_filter::blocked_words(&String::from_utf8_lossy(&b)))
-        .unwrap_or_default();
     let profile = crate::profile::Profile::named(&config.server.profile)?;
     if !profile.knows_key(&config.server.rsa_modulus) {
         bail!("server.rsa_modulus is not a 1024-bit hex number");
     }
-    let knowledge = Knowledge::load(data, &config.server.map_file, &items)?;
+    let data = profile.reader().read(&Source { dir, map_file: &config.server.map_file })?;
+    let knowledge = Knowledge::from_data(&data);
+    // The map is big, and all the bots need of it is in what they now know: only
+    // the items and the chat filter are kept.
+    let GameData { items, blocked_words, .. } = data;
     Ok(Setup {
         address: config.game_address(),
         profile,

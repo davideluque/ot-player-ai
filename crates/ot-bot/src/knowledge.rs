@@ -9,16 +9,14 @@
 
 use crate::pathfind::find_path_with;
 use crate::rng::Rng;
-use anyhow::{anyhow, bail, Context, Result};
 use ot_data::items::{flag, floor};
 use ot_data::npcs::Ware;
 use ot_data::passages::Passages;
-use ot_data::spawns::{self, Spawn};
-use ot_data::{ItemGroup, ItemKind, ItemTypes, Map, Monsters, Spell, Spells};
+use ot_data::spawns::Spawn;
+use ot_data::{GameData, ItemGroup, ItemKind, ItemTypes, Map, Monsters, Spell, Spells};
 use ot_game::{Direction, Position};
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, BinaryHeap, HashMap, HashSet, VecDeque};
-use std::path::Path;
 use std::time::{Duration, Instant};
 
 const CHUNK: usize = 256;
@@ -251,63 +249,18 @@ fn facing(from: Position, to: Position) -> Option<Direction> {
 }
 
 impl Knowledge {
-    /// Reads the map named in `map_file`, or the only map in the data folder's
-    /// `world` folder, and the spawn and NPC files that go with it. Reads only.
-    pub fn load(data_dir: &Path, map_file: &Path, items: &ItemTypes) -> Result<Knowledge> {
-        let map_path = if map_file.as_os_str().is_empty() {
-            let world = data_dir.join("world");
-            let mut maps: Vec<_> = std::fs::read_dir(&world)
-                .with_context(|| format!("cannot read {}", world.display()))?
-                .flatten()
-                .map(|e| e.path())
-                .filter(|p| p.extension().is_some_and(|e| e == "otbm"))
-                .collect();
-            maps.sort();
-            match maps.len() {
-                1 => maps.remove(0),
-                0 => bail!("no .otbm map in {}: set server.map_file", world.display()),
-                _ => bail!("several maps in {}: say which one with server.map_file", world.display()),
-            }
-        } else if map_file.is_absolute() {
-            map_file.to_path_buf()
-        } else {
-            data_dir.join(map_file)
-        };
-        let map = Map::load(&map_path, items).map_err(|e| anyhow!("cannot load {}: {e}", map_path.display()))?;
-        let spawn_path = map_path.with_file_name(&map.spawn_file);
-        // A map without a spawn file has no NPCs to visit; it still has its streets.
-        let spawns = if map.spawn_file.is_empty() || !spawn_path.exists() {
-            Vec::new()
-        } else {
-            spawns::load(&spawn_path).map_err(|e| anyhow!("cannot load {}: {e}", spawn_path.display()))?
-        };
-        let npc_dir = data_dir.join("npc");
-        // Without monster files every hunting ground counts as unknown, so as off limits.
-        let monster_dir = data_dir.join("monsters");
-        let monsters = if monster_dir.is_dir() {
-            Monsters::load(&monster_dir).map_err(|e| anyhow!("cannot read the monster files: {e}"))?
-        } else {
-            Monsters::default()
-        };
-        let passages = ot_data::passages::load(data_dir)
-            .map_err(|e| anyhow!("cannot read the scripts for ladders and doors: {e}"))?;
-        let mut know =
-            Knowledge::build(&map, items, &spawns, &monsters, &passages, |name| spawns::npc_kind(&npc_dir, name));
-        // A server without spell scripts has no spells that the bots know of.
-        let spell_dir = data_dir.join("scripts").join("spells");
-        if spell_dir.is_dir() {
-            let spells = Spells::load(&spell_dir).map_err(|e| anyhow!("cannot read the spell files: {e}"))?;
-            know.learn_spells(&spells);
-        }
+    /// Works out what the bots know from what a reader found in the server's files.
+    pub fn from_data(data: &GameData) -> Knowledge {
+        let npc_kind = |name: &str| data.npcs.kind(name).map(str::to_string);
+        let mut know = Knowledge::build(&data.map, &data.items, &data.spawns, &data.monsters, &data.passages, npc_kind);
+        know.learn_spells(&data.spells);
         let shops: Vec<String> =
             know.places.iter().filter(|p| p.kind == PlaceKind::Shop).map(|p| p.name.clone()).collect();
-        let scripts = ot_data::npcs::Scripts::index(&npc_dir);
         for name in shops {
-            know.learn_wares(&name, scripts.wares_of(&name));
+            know.learn_wares(&name, data.npcs.wares(&name).to_vec());
         }
-        let foods = ot_data::foods::load(data_dir).map_err(|e| anyhow!("cannot read the food script: {e}"))?;
-        know.learn_foods(&foods);
-        Ok(know)
+        know.learn_foods(&data.foods);
+        know
     }
 
     pub fn build(
@@ -1657,6 +1610,30 @@ pub(crate) mod tests {
         assert_eq!(k.home(at(20, 2)), Some(temple));
         // From behind the walls there is no way to any of them.
         assert!(k.grounds_from(at(0, 0)).is_empty());
+    }
+
+    #[test]
+    fn learns_from_what_a_reader_found_and_takes_only_shops_for_shops() {
+        use ot_data::{Food, Npc};
+        let (map, spawns) = town(&["#########", "#:::::..#", "#::T::.N#", "#:::::.B#", "#########"]);
+        let mut data = GameData { items: item_types(), map, spawns, passages: passages(), ..GameData::default() };
+        let wares = vec![Ware { item: 7, charges: 20, pays: 0 }];
+        data.npcs.add("Rashid", Npc { kind: Some("shops".into()), wares: wares.clone() });
+        // A banker's script may list wares too; nobody goes shopping at a bank.
+        data.npcs.add("Banker", Npc { kind: Some("bank".into()), wares: wares.clone() });
+        data.spells.add(Spell { words: "Exura".into(), ..Spell::default() });
+        data.foods.push(Food { item: 7, filling: 30 });
+        let k = Knowledge::from_data(&data);
+        let kinds: Vec<(PlaceKind, &str)> = k.places.iter().map(|place| (place.kind, place.name.as_str())).collect();
+        assert_eq!(kinds, [(PlaceKind::Temple, "Testville"), (PlaceKind::Shop, "Rashid"), (PlaceKind::Bank, "Banker")]);
+        assert_eq!((k.wares("rashid"), k.wares("Banker").len()), (&wares[..], 0));
+        assert_eq!((k.food(7), k.food(8)), (Some(30), None));
+        assert!(k.is_spell("exura") && !k.is_spell("hello"));
+        // An NPC the files say nothing about is still a place to go to.
+        data.npcs = ot_data::Npcs::default();
+        let k = Knowledge::from_data(&data);
+        assert!(k.places.iter().all(|place| place.kind == PlaceKind::Temple || place.kind == PlaceKind::Npc));
+        assert_eq!(k.places.len(), 3);
     }
 
     #[test]

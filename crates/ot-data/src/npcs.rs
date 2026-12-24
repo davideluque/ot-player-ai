@@ -1,9 +1,7 @@
-//! What a shop NPC sells and buys, from its script under the server's `npc`
-//! folder: rows such as `shop:addItem(2854, 20, 0)` (the item, the price the NPC
-//! charges, the price it pays; 0 where it does not deal that way).
+//! What the server's files say about its NPCs: what kind each one is, and what a
+//! shop NPC sells and buys.
 
 use std::collections::HashMap;
-use std::path::{Path, PathBuf};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Ware {
@@ -14,80 +12,56 @@ pub struct Ware {
     pub pays: u32,
 }
 
-/// Reads the `shop:addItem(item, charges, pays)` rows of a script. What is
-/// commented out, by line or by block, does not count.
-pub fn parse_wares(source: &str) -> Vec<Ware> {
-    let mut in_block = false;
-    let mut uncommented = |line: &str| -> String {
-        let mut rest = line;
-        let mut kept = String::new();
-        loop {
-            if in_block {
-                let Some((_, after)) = rest.split_once("]]") else { return kept };
-                (in_block, rest) = (false, after);
-            } else if let Some((before, after)) = rest.split_once("--") {
-                kept += before;
-                if !after.starts_with("[[") {
-                    return kept;
-                }
-                (in_block, rest) = (true, after);
-            } else {
-                return kept + rest;
-            }
-        }
-    };
-    let row = |line: String| {
-        let (_, rest) = line.split_once("shop:addItem(")?;
-        let (args, _) = rest.split_once(')')?;
-        let mut numbers = args.split(',').map(|n| n.trim().parse::<u32>());
-        let (item, charges, pays) = (numbers.next()?.ok()?, numbers.next()?.ok()?, numbers.next()?.ok()?);
-        Some(Ware { item: u16::try_from(item).ok()?, charges, pays })
-    };
-    source.lines().map(&mut uncommented).filter_map(row).collect()
+/// What is known of one NPC before anyone has talked to it.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Npc {
+    /// What it is there for, in the server's own word: "shops", "bank", "travel", ...
+    /// `None` when the server's files do not say.
+    pub kind: Option<String>,
+    /// What it deals in; nothing for an NPC without a shop.
+    pub wares: Vec<Ware>,
 }
 
-/// The NPC scripts of a server, by the name they carry (`Dark Rodo` is
-/// `dark_rodo.lua` or `Dark Rodo.lua`).
-#[derive(Debug, Default)]
-pub struct Scripts {
-    by_name: HashMap<String, Vec<PathBuf>>,
+/// The NPCs that stand somewhere on the map, by lower-case name.
+#[derive(Clone, Debug, Default)]
+pub struct Npcs {
+    by_name: HashMap<String, Npc>,
 }
 
-fn plain(name: &str) -> String {
-    name.trim().to_lowercase().replace(' ', "_")
+fn key(name: &str) -> String {
+    name.trim().to_lowercase()
 }
 
-impl Scripts {
-    /// Looks through everything under the server's `npc` folder, once.
-    pub fn index(npc_dir: &Path) -> Self {
-        let mut by_name: HashMap<String, Vec<PathBuf>> = HashMap::new();
-        let mut folders = vec![npc_dir.to_path_buf()];
-        while let Some(folder) = folders.pop() {
-            let Ok(entries) = std::fs::read_dir(&folder) else { continue };
-            for entry in entries.flatten() {
-                let path = entry.path();
-                if path.is_dir() {
-                    folders.push(path);
-                } else if let Some(name) = entry.file_name().to_string_lossy().strip_suffix(".lua") {
-                    by_name.entry(plain(name)).or_default().push(path);
-                }
-            }
-        }
-        by_name.values_mut().for_each(|paths| paths.sort());
-        Self { by_name }
+impl Npcs {
+    pub fn add(&mut self, name: &str, npc: Npc) {
+        self.by_name.insert(key(name), npc);
     }
 
-    /// What the NPC of this name deals in; nothing when it has no script or no
-    /// shop. Where a server keeps several scripts for one name, the first that
-    /// lists wares is taken.
-    pub fn wares_of(&self, name: &str) -> Vec<Ware> {
-        let paths = self.by_name.get(&plain(name)).map_or(&[][..], Vec::as_slice);
-        paths
-            .iter()
-            .filter_map(|path| std::fs::read(path).ok())
-            .map(|bytes| parse_wares(&String::from_utf8_lossy(&bytes)))
-            .find(|wares| !wares.is_empty())
-            .unwrap_or_default()
+    pub fn get(&self, name: &str) -> Option<&Npc> {
+        self.by_name.get(&key(name))
+    }
+
+    /// The kind of the NPC of this name; `None` when nothing is known of it.
+    pub fn kind(&self, name: &str) -> Option<&str> {
+        self.get(name).and_then(|npc| npc.kind.as_deref())
+    }
+
+    /// What the NPC of this name deals in; nothing when nothing is known of it.
+    pub fn wares(&self, name: &str) -> &[Ware] {
+        self.get(name).map_or(&[], |npc| npc.wares.as_slice())
+    }
+
+    pub fn len(&self) -> usize {
+        self.by_name.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.by_name.is_empty()
+    }
+
+    /// Every NPC with its lower-case name.
+    pub fn iter(&self) -> impl Iterator<Item = (&str, &Npc)> {
+        self.by_name.iter().map(|(name, npc)| (name.as_str(), npc))
     }
 }
 
@@ -96,19 +70,15 @@ mod tests {
     use super::*;
 
     #[test]
-    fn reads_what_a_shop_sells_and_buys() {
-        let source = r#"local shop = NpcShop("Somebody", 1)
-shop:addItem(2854,    20, 0)   -- backpack
--- shop:addItem(1, 2, 3)
---[[ shop:addItem(4, 5, 6)
-shop:addItem(7, 8, 9) ]] shop:addItem( 3327, 0,110 ) -- a mace it buys
-shop:addItem(5710, 2000)
-shop:addItem(name, 1, 2)
-other:addItem(10, 11, 12)
-trade:shop(1)
-"#;
-        let wares = parse_wares(source);
-        let expected = vec![Ware { item: 2854, charges: 20, pays: 0 }, Ware { item: 3327, charges: 0, pays: 110 }];
-        assert_eq!(wares, expected);
+    fn an_npc_is_found_by_its_name_whatever_the_case() {
+        let mut npcs = Npcs::default();
+        let wares = vec![Ware { item: 2854, charges: 20, pays: 0 }];
+        npcs.add("Dark Rodo", Npc { kind: Some("shops".into()), wares: wares.clone() });
+        npcs.add("Oldrak", Npc::default());
+        assert_eq!(npcs.kind(" dark RODO"), Some("shops"));
+        assert_eq!(npcs.wares("Dark Rodo"), wares);
+        assert_eq!((npcs.kind("Oldrak"), npcs.wares("Oldrak").len()), (None, 0));
+        assert_eq!((npcs.kind("Nobody"), npcs.wares("Nobody").len()), (None, 0));
+        assert_eq!(npcs.len(), 2);
     }
 }
