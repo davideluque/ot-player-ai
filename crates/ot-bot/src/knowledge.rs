@@ -11,6 +11,7 @@ use crate::pathfind::find_path_with;
 use crate::rng::Rng;
 use anyhow::{anyhow, bail, Context, Result};
 use ot_data::items::flag;
+use ot_data::npcs::Ware;
 use ot_data::spawns::{self, Spawn};
 use ot_data::{ItemGroup, ItemKind, ItemTypes, Map, Monsters, Spell, Spells};
 use ot_protocol::{Direction, Position};
@@ -156,6 +157,8 @@ pub struct Knowledge {
     beasts: HashMap<String, Beast>,
     /// What can be eaten, and how filling each thing is.
     foods: HashMap<u16, u32>,
+    /// What each shop NPC deals in, by lower-case name.
+    wares: HashMap<String, Vec<Ware>>,
 }
 
 /// What a player knows about a kind of monster.
@@ -231,6 +234,11 @@ impl Knowledge {
         if spell_dir.is_dir() {
             let spells = Spells::load(&spell_dir).map_err(|e| anyhow!("cannot read the spell files: {e}"))?;
             know.learn_spells(&spells);
+        }
+        let shops: Vec<String> =
+            know.places.iter().filter(|p| p.kind == PlaceKind::Shop).map(|p| p.name.clone()).collect();
+        for name in shops {
+            know.learn_wares(&name, ot_data::npcs::wares_of(&npc_dir, &name));
         }
         let foods = ot_data::foods::load(data_dir).map_err(|e| anyhow!("cannot read the food script: {e}"))?;
         know.learn_foods(&foods);
@@ -335,6 +343,29 @@ impl Knowledge {
 
     pub fn learn_foods(&mut self, foods: &[ot_data::foods::Food]) {
         self.foods = foods.iter().map(|food| (food.item, food.filling)).collect();
+    }
+
+    pub fn learn_wares(&mut self, npc: &str, wares: Vec<Ware>) {
+        if !wares.is_empty() {
+            self.wares.insert(npc.to_lowercase(), wares);
+        }
+    }
+
+    /// What the NPC of this name sells and buys, as far as its script says.
+    pub fn wares(&self, npc: &str) -> &[Ware] {
+        self.wares.get(&npc.to_lowercase()).map_or(&[], Vec::as_slice)
+    }
+
+    /// The most any shop the bots know of pays for this item; 0 when none buys it.
+    pub fn worth(&self, item: u16) -> u32 {
+        let pays = self.wares.values().flatten().filter(|ware| ware.item == item).map(|ware| ware.pays);
+        pays.max().unwrap_or(0)
+    }
+
+    /// The shops on foot from here whose wares answer to `wanted`, nearest first.
+    pub fn shops_with(&self, from: Position, wanted: impl Fn(&Ware) -> bool) -> Vec<&Place> {
+        let shops = self.places_of(PlaceKind::Shop, from).into_iter();
+        shops.filter(|place| self.wares(&place.name).iter().any(&wanted)).collect()
     }
 
     /// How filling this item is; `None` for what nobody eats.
@@ -748,6 +779,13 @@ impl Knowledge {
             out += &format!("  {:22} level {:<4} {:>4} mana  {who}\n", spell.words, spell.level, spell.mana);
         }
         out += &format!("{} things to eat\n", self.foods.len());
+        let mut shops: Vec<(&String, &Vec<Ware>)> = self.wares.iter().collect();
+        shops.sort_by_key(|(npc, _)| npc.as_str());
+        for (npc, wares) in shops {
+            let (sells, buys) =
+                (wares.iter().filter(|w| w.charges > 0).count(), wares.iter().filter(|w| w.pays > 0).count());
+            out += &format!("  shop {npc}: sells {sells} things, buys {buys}\n");
+        }
         out += &format!(
             "{} hunting grounds ({unknown} with monsters the server's files do not describe)\n",
             self.grounds.len()
