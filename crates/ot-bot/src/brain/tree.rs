@@ -376,7 +376,8 @@ impl Node {
                 // The walk to the one it was after keeps coming to nothing (once or
                 // twice, something was only in the way): not that one, then.
                 if let (Some(id), MoveState::Failed(_)) = (ctx.reflexes.target(), ctx.mover.state()) {
-                    let next_to_it = ctx.world.creatures.get(&id).is_some_and(|c| c.pos.distance(here) <= 1);
+                    let near = ctx.reflexes.keeps();
+                    let next_to_it = ctx.world.creatures.get(&id).is_some_and(|c| c.pos.distance(here) <= near);
                     *failed =
                         if failed.0 == id && !next_to_it { (id, failed.1 + 1) } else { (id, u32::from(!next_to_it)) };
                     ctx.mover.stop();

@@ -48,7 +48,15 @@ Milestones 1 and 2 are done; 3 is under way; 4 to 8 have not started.
 1. **Shops**: done (see above). Known gaps: a bot with no food and no money that
    cannot hunt either has no way out yet (fishing, or begging, would be one); money
    is never brought to the bank.
-2. **Ranged fighting** for mages and paladins (they fight with fists and blades now).
+2. **Fighting from a distance**: done. What `items.xml` says about weapons is read
+   (kind, range, what a bow shoots). A bot with a wand, or with a bow and the right
+   arrows in its belt, stands up to four tiles off its target instead of walking up
+   to it, and comes a step closer when its shots do nothing for a while. A bot with
+   no blade or wand in hand that carries a bow and arrows puts them on (shield off
+   first, one thing at a time); arrows are bought like food (`ammo` under
+   `[pack.supplies]`, the `ammo` errand). Known gaps: no stepping back from a
+   monster that comes close; spears are not picked up again; a bot never buys a
+   weapon (milestone 5).
 3. **Stairs and ladders**, for hunting grounds on other floors.
 4. **Good and bad sides of players**: one config file with the chances (thief, bully,
    killer, helper, vengeful) and the one switch that turns off attacks on real

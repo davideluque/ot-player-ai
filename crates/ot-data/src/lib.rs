@@ -12,7 +12,7 @@ pub mod spawns;
 pub mod spells;
 pub mod tree;
 
-pub use items::{ItemGroup, ItemKind, ItemType, ItemTypes};
+pub use items::{Arms, ItemGroup, ItemKind, ItemType, ItemTypes, WeaponKind};
 pub use map::Map;
 pub use monsters::{Monster, Monsters};
 pub use spells::{Spell, Spells};

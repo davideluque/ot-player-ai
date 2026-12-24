@@ -14,10 +14,11 @@ use super::pieces::Surroundings;
 use crate::mover::{MoveState, Mover};
 use crate::rng::Rng;
 use crate::world::{Event, World};
+use ot_data::{Arms, ItemTypes, WeaponKind};
 use ot_protocol::game::client::Speech;
 use ot_protocol::game::server::message_class;
 use ot_protocol::game::ClientMsg;
-use ot_protocol::{CreatureKind, Position};
+use ot_protocol::{CreatureKind, Item, Position};
 use std::collections::HashMap;
 
 /// Asking the server again for a target it did not take is not done faster than this.
@@ -26,6 +27,11 @@ const ASK_AGAIN_SECONDS: f64 = 1.0;
 const CALM_AFTER_SECONDS: f64 = 8.0;
 /// A remedy the server refused is not tried again for this long.
 const REFUSED_SECONDS: f64 = 600.0;
+/// Those who fight from afar stand this far off at most, whatever the weapon reaches.
+const STAND_OFF: u32 = 4;
+/// A foe that takes no harm for this long is closed in on by a step: something
+/// may be in the way of the shot.
+const NO_EFFECT_SECONDS: f64 = 6.0;
 /// The server's answer to a spell or a potion comes within this time.
 pub(crate) const ANSWER_SECONDS: f64 = 1.0;
 /// A bot on the run turns round again when it is this much above the health at
@@ -94,6 +100,9 @@ pub enum Urge {
 pub struct Reflexes {
     /// Who struck at the bot, and when last.
     attackers: HashMap<u32, f64>,
+    /// How the foe being fought from afar is doing: who, its health when last
+    /// looked at, since when that has not changed, and how near to keep to it.
+    aim: Option<(u32, u8, f64, u32)>,
     /// The creature the server was last asked to attack, and when.
     target: Option<u32>,
     asked_at: f64,
@@ -315,7 +324,8 @@ impl Reflexes {
         }
     }
 
-    /// Fights this creature: asks the server to attack it and keeps next to it.
+    /// Fights this creature: asks the server to attack it and keeps next to it,
+    /// or as far off as the weapon in hand allows.
     /// Returns its name; `None` when it is no longer there.
     pub fn engage(
         &mut self,
@@ -338,15 +348,32 @@ impl Reflexes {
             self.target = Some(id);
             self.asked_at = now;
         }
-        if foe.pos.distance(here) > 1 {
+        let reach = reach(around.world.item_types(), &around.world.inventory).min(STAND_OFF);
+        let distance = foe.pos.distance(here);
+        let (_, health, unchanged_since, keep) =
+            self.aim.filter(|(target, ..)| *target == id).unwrap_or((id, foe.health_percent, now, reach));
+        let mut aim = (id, foe.health_percent, unchanged_since, keep.clamp(1, reach));
+        if health != foe.health_percent || distance > aim.3 {
+            aim.2 = now;
+        } else if now - unchanged_since > NO_EFFECT_SECONDS && aim.3 > 1 {
+            (aim.2, aim.3) = (now, aim.3 - 1);
+        }
+        self.aim = Some(aim);
+        let keep = aim.3;
+        if distance > keep {
             // Close in. The monster moves, so the walk is aimed anew when it has.
             if mover.goal() != Some(foe.pos) || *mover.state() != MoveState::Moving {
-                mover.go(foe.pos, 1, now);
+                mover.go(foe.pos, keep, now);
             }
         } else if *mover.state() == MoveState::Moving {
             mover.stop();
         }
         Some(foe.name.clone())
+    }
+
+    /// How near the bot keeps to what it fights just now.
+    pub fn keeps(&self) -> u32 {
+        self.aim.map_or(1, |(.., keep)| keep)
     }
 
     /// The bot has this remedy again: running out of it no longer counts.
@@ -392,6 +419,25 @@ pub(crate) fn health_share(world: &World) -> f64 {
         max => f64::from(world.stats.health) / f64::from(max),
     }
 }
+
+/// How far the weapon in the bot's hands reaches: 1 for a blade or bare hands,
+/// more for a wand, or for a bow with the right arrows in the belt.
+pub fn reach(items: &ItemTypes, inventory: &[Option<Item>; 11]) -> u32 {
+    let in_slot = |slot: usize| inventory[slot].and_then(|item| items.arms(item.id));
+    let loaded = |wanted: &str| {
+        in_slot(BELT).is_some_and(|arms| arms.kind == WeaponKind::Ammunition && arms.ammo.as_deref() == Some(wanted))
+    };
+    let reach_of = |arms: &Arms| match (arms.kind, &arms.ammo) {
+        (WeaponKind::Wand, _) | (WeaponKind::Distance, None) => u32::from(arms.range),
+        (WeaponKind::Distance, Some(ammo)) if loaded(ammo) => u32::from(arms.range),
+        _ => 1,
+    };
+    HANDS.iter().filter_map(|slot| in_slot(*slot)).map(reach_of).max().unwrap_or(1).max(1)
+}
+
+/// The body's slots for what is held in the hands, and the belt for ammunition.
+pub const HANDS: [usize; 2] = [5, 6];
+pub const BELT: usize = 10;
 
 #[cfg(test)]
 mod tests {
@@ -691,5 +737,40 @@ mod tests {
         s.health(40, 0, 0.0);
         s.server_says(ServerMsg::CreatureSquare { id: 0x1000_0077, color: 0 }, 1.0);
         assert_eq!(s.urge(KNIGHT, 1.0), Some(Urge::Flee { to: temple }));
+    }
+
+    #[test]
+    fn a_wand_or_a_loaded_bow_reaches_far() {
+        let mut items = ItemTypes::from_types((1..=5).map(|id| ot_data::ItemType { id, ..Default::default() }));
+        let xml = r#"<items>
+	<item id="1" name="sword"><attribute key="weaponType" value="sword" /></item>
+	<item id="2" name="wand"><attribute key="weaponType" value="wand" /><attribute key="range" value="3" /></item>
+	<item id="3" name="bow">
+		<attribute key="weaponType" value="distance" />
+		<attribute key="ammotype" value="arrow" />
+		<attribute key="range" value="6" />
+	</item>
+	<item id="4" name="arrow">
+		<attribute key="weaponType" value="ammunition" />
+		<attribute key="ammotype" value="arrow" />
+	</item>
+	<item id="5" name="bolt">
+		<attribute key="weaponType" value="ammunition" />
+		<attribute key="ammotype" value="bolt" />
+	</item>
+</items>"#;
+        items.apply_xml(xml).unwrap();
+        let holding = |hand: u16, belt: Option<u16>| {
+            let mut inventory = [None; 11];
+            inventory[6] = Some(Item::new(hand));
+            inventory[BELT] = belt.map(Item::new);
+            reach(&items, &inventory)
+        };
+        assert_eq!(reach(&items, &[None; 11]), 1, "bare hands");
+        assert_eq!(holding(1, None), 1);
+        assert_eq!(holding(2, None), 3);
+        assert_eq!(holding(3, Some(4)), 6);
+        assert_eq!(holding(3, None), 1, "a bow without arrows is a stick");
+        assert_eq!(holding(3, Some(5)), 1, "bolts do not go on a bow");
     }
 }

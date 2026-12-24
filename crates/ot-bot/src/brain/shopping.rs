@@ -17,6 +17,7 @@ use crate::knowledge::Knowledge;
 use crate::mover::MoveState;
 use crate::world::{Shop, World};
 use ot_data::npcs::Ware;
+use ot_data::{ItemTypes, WeaponKind};
 use ot_protocol::game::client::Speech;
 use ot_protocol::game::server::ShopOffer;
 use ot_protocol::game::ClientMsg;
@@ -41,6 +42,8 @@ const DEALS_A_VISIT: u8 = 12;
 const FUTILE_SECONDS: f64 = 1800.0;
 /// A shop where nobody answered is left alone for this long.
 const SHUN_SECONDS: f64 = 600.0;
+/// Nobody walks to a shop for fewer arrows than this, unless that is all it lacks.
+const AMMO_AT_LEAST: u32 = 20;
 /// What the bot carries is not known before its backpack is open: the errands
 /// wait this long for that, at most.
 const BAG_SECONDS: f64 = 12.0;
@@ -50,16 +53,19 @@ pub enum Errand {
     Sell,
     Food,
     Potions,
+    /// Arrows or bolts for the bow or crossbow the bot has.
+    Ammo,
 }
 
 impl Errand {
-    pub const NAMES: &'static str = "sell, food, potions";
+    pub const NAMES: &'static str = "sell, food, potions, ammo";
 
     pub fn parse(name: &str) -> Option<Self> {
         match name {
             "sell" => Some(Errand::Sell),
             "food" => Some(Errand::Food),
             "potions" => Some(Errand::Potions),
+            "ammo" => Some(Errand::Ammo),
             _ => None,
         }
     }
@@ -171,6 +177,9 @@ struct Wishes<'a> {
     /// The potions of the heal reflex, best first: item and the name it goes by there.
     potion_kinds: Vec<(u16, String)>,
     potions: u32,
+    /// What the bot's bow or crossbow shoots, and how much of it the bot has.
+    ammo_kind: Option<String>,
+    ammo: u32,
     gold: u32,
     now: f64,
     memory: Memory,
@@ -383,9 +392,17 @@ impl<'a> Wishes<'a> {
         let potion_kinds: Vec<(u16, String)> = potion_names.iter().filter_map(kind).collect();
         let count =
             |wanted: &dyn Fn(u16) -> bool| ctx.pack.at_hand(world).filter(|i| wanted(i.id)).map(|i| i.count()).sum();
+        let items = world.item_types();
+        let shoots = |item: &ot_protocol::Item| {
+            items.arms(item.id).filter(|arms| arms.kind == WeaponKind::Distance).and_then(|arms| arms.ammo.clone())
+        };
+        let ammo_kind = ctx.pack.at_hand(world).find_map(shoots);
+        let is_ammo = |id: u16| is_ammo(items, id, ammo_kind.as_deref());
         Self {
             world,
             knowledge: ctx.knowledge,
+            ammo: count(&is_ammo),
+            ammo_kind: ammo_kind.clone(),
             food: count(&|id| ctx.knowledge.food(id).is_some()),
             potions: count(&|id| potion_kinds.iter().any(|(kind, _)| *kind == id)),
             potion_kinds,
@@ -422,13 +439,19 @@ impl<'a> Wishes<'a> {
         match (&self.defs.supplies, errand) {
             (Some(supplies), Errand::Food) => supplies.food,
             (Some(supplies), Errand::Potions) => supplies.potions,
+            (Some(supplies), Errand::Ammo) => supplies.ammo,
             _ => 0,
         }
     }
 
     /// How many more of them it wants.
     fn short_of(&self, errand: Errand) -> u32 {
-        let has = if errand == Errand::Food { self.food } else { self.potions };
+        let has = match errand {
+            Errand::Food => self.food,
+            Errand::Potions => self.potions,
+            Errand::Ammo => self.ammo,
+            Errand::Sell => 0,
+        };
         self.likes(errand).saturating_sub(has)
     }
 
@@ -448,6 +471,7 @@ impl<'a> Wishes<'a> {
             Errand::Sell => ware.pays > 0,
             Errand::Food => ware.charges > 0 && self.knowledge.food(ware.item).is_some(),
             Errand::Potions => ware.charges > 0 && self.is_potion(ware.item),
+            Errand::Ammo => ware.charges > 0 && is_ammo(self.world.item_types(), ware.item, self.ammo_kind.as_deref()),
         }
     }
 
@@ -460,13 +484,15 @@ impl<'a> Wishes<'a> {
                 let carried = ctx.pack.carried(self.world).iter().any(|item| item.id == ware.item);
                 ware.pays > 0 && carried && self.sells(ware.item) > 0
             }
-            Errand::Food | Errand::Potions => {
+            Errand::Food | Errand::Potions | Errand::Ammo => {
                 let short = self.short_of(errand);
+                // A handful of arrows is not worth the walk.
+                let least = if errand == Errand::Ammo { short.min(AMMO_AT_LEAST) } else { 1 };
                 self.kind(errand, ware)
                     && !self.memory.is_futile(errand, self.now)
                     && short > 0
                     && short * 2 >= self.likes(errand)
-                    && ware.charges <= self.budget(self.gold)
+                    && ware.charges * least <= self.budget(self.gold)
             }
         }
     }
@@ -490,7 +516,7 @@ impl<'a> Wishes<'a> {
                         return Some((request, Asked::Sale { item: item_id, amount }));
                     }
                 }
-                Errand::Food | Errand::Potions
+                Errand::Food | Errand::Potions | Errand::Ammo
                     if !visit.tried.contains(errand) && !self.memory.is_futile(*errand, self.now) =>
                 {
                     visit.tried.push(*errand);
@@ -506,6 +532,10 @@ impl<'a> Wishes<'a> {
                             })
                             .max_by_key(|(o, feeds)| (*feeds, std::cmp::Reverse(o.buy_price * amount(o)), o.item_id))
                             .map(|(o, _)| o),
+                        // The cheapest that the bow takes.
+                        Errand::Ammo => offers
+                            .filter(|o| is_ammo(self.world.item_types(), o.item_id, self.ammo_kind.as_deref()))
+                            .min_by_key(|o| (o.buy_price, o.item_id)),
                         // The first of the bot's potions that is to be had.
                         _ => {
                             let offers: Vec<&ShopOffer> = offers.collect();
@@ -533,6 +563,11 @@ impl<'a> Wishes<'a> {
         }
         None
     }
+}
+
+/// Whether the item is ammunition of this kind ("arrow", "bolt").
+fn is_ammo(items: &ItemTypes, item: u16, kind: Option<&str>) -> bool {
+    kind.is_some() && items.arms(item).is_some_and(|a| a.kind == WeaponKind::Ammunition && a.ammo.as_deref() == kind)
 }
 
 /// The coins the bot has on it, in gold: in the backpack and in its slots.
