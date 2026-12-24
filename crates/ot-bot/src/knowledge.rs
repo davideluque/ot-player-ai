@@ -29,7 +29,10 @@ const TEMPLE_RADIUS: i32 = 5;
 const GROUND_LINK: u32 = 9;
 /// How far around a monster's home the land counts as wild: as far as it roams,
 /// plus as far as it sees, and a little more.
-const WILD_MARGIN: u32 = 14;
+pub const WILD_MARGIN: u32 = 14;
+/// What a tile near something feared costs on a route, in steps: as good as a wall
+/// while there is any other way.
+const FEAR_COST: u32 = 60;
 /// What a wild tile costs on a route, in steps: a way round is taken when it is
 /// not much longer.
 const WILD_COST: u32 = 6;
@@ -622,6 +625,19 @@ impl Knowledge {
     /// slightly different ways of about the same length: which side of the street,
     /// which of two alleys.
     pub fn route(&self, from: Position, to: Position, near: u32, whim: u64) -> Option<Vec<Position>> {
+        self.route_fearing(from, to, near, whim, &[])
+    }
+
+    /// A route that keeps out of reach of `fears` (a tile and how far from it)
+    /// wherever there is another way.
+    pub fn route_fearing(
+        &self,
+        from: Position,
+        to: Position,
+        near: u32,
+        whim: u64,
+        fears: &[(Position, u32)],
+    ) -> Option<Vec<Position>> {
         if near == 0 && (self.region(from) == 0 || self.region(from) != self.region(to)) {
             return None;
         }
@@ -632,7 +648,9 @@ impl Knowledge {
         let dislike = |p: Position| {
             let mixed = (u64::from(p.x) << 32 | u64::from(p.y) << 8 | u64::from(p.z)) ^ whim;
             let whim = (mixed.wrapping_mul(0x9E37_79B9_7F4A_7C15) >> 61) as u32 % 5;
-            whim + if !through_the_wild && self.is_wild(p) { WILD_COST * 10 } else { 0 }
+            let feared = fears.iter().any(|(center, reach)| center.z == p.z && center.distance(p) <= *reach);
+            let wild = !through_the_wild && self.is_wild(p);
+            whim + if wild { WILD_COST * 10 } else { 0 } + if feared { FEAR_COST * 10 } else { 0 }
         };
         let steps = find_path_with(from, to, near, ROUTE_SEARCH_NODES, |p| self.walkable(p), dislike)?;
         let mut at = from;
@@ -658,6 +676,15 @@ impl Knowledge {
             let far_enough = pos.distance(around) >= min;
             let good = region != 0 && self.region(pos) == region && self.standable(pos) && !self.is_wild(pos);
             (far_enough && good).then_some(pos)
+        })
+    }
+
+    /// Somewhere to walk to within `reach` of `center`, on the same land.
+    pub fn roam_point(&self, center: Position, reach: u32, rng: &mut Rng) -> Option<Position> {
+        let (region, reach) = (self.region(center), i64::from(reach.clamp(1, 30)));
+        (0..40).find_map(|_| {
+            let pos = center.offset(rng.int(-reach, reach) as i32, rng.int(-reach, reach) as i32)?;
+            (region != 0 && self.region(pos) == region && !self.is_safe(pos)).then_some(pos)
         })
     }
 
@@ -861,8 +888,13 @@ pub(crate) mod tests {
     }
 
     pub(crate) fn knowledge(rows: &[&str]) -> Knowledge {
+        knowledge_with(rows, &Monsters::default())
+    }
+
+    /// `s` in a row is a snake, `r` a rat, `x` something the files do not describe.
+    pub(crate) fn knowledge_with(rows: &[&str], monsters: &Monsters) -> Knowledge {
         let (map, spawns) = town(rows);
-        Knowledge::build(&map, &item_types(), &spawns, &Monsters::default(), |_| Some("sell".into()))
+        Knowledge::build(&map, &item_types(), &spawns, monsters, |_| Some("sell".into()))
     }
 
     fn at(x: u16, y: u16) -> Position {

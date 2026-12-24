@@ -4,7 +4,7 @@
 |---|---|
 | 1. One bot logs in, stays online, walks, talks, logs out | works on the simulated server, on a private copy of the real server (five bots), and on the shared test server (one bot) |
 | 2. Five bots live in town | done: works on the simulated server, a private copy of the real server and the shared test server |
-| 3. Hunting | started: monsters and hunting grounds are known, bots fight back when bitten; healing, fleeing and the hunt itself come next |
+| 3. Hunting | under way: bots know the monsters and where they live, fight back, heal, run when they must, and go out to hunt on a ground that suits them and come home. Looting, eating, selling and stairs come next |
 | 4. Join and help a player | not started |
 
 ## Done
@@ -20,13 +20,14 @@
   - Mind: needs (restless, errands), scored goals with commitment, and plans, all described in `behavior/*.toml` and checked at startup. In town: strolls, longer walks through the streets, errands at the depot, the shops and the bank, time at the temple, standing around and looking about.
   - Reactions: a bot greets someone it has not met lately, and answers a hello; always when its name is said. One hello per person in hours, less talk the more people stand around, and silence when others already answered.
   - Reflexes: a bot that a monster attacks fights back, whatever it was doing, and takes up its plan again afterwards. Hurt, it says the best healing spell it knows and has the mana for (the spells come from the server's own spell files) or drinks a potion, and learns from the server's refusals. Attacked and badly hurt, or attacked by something that could kill it in two blows, it runs for the temple; brave bots later, timid ones and those that died lately sooner.
+  - The hunt: when the wish to hunt has grown (faster in the brave) and the bot is healthy, it picks a ground whose monsters cannot do much to it (judged from the server's monster files, its own health and courage), preferring better pay, a shorter walk and a ground no other bot is on. It walks there round anything more dangerous, fights what lives there one at a time (leaving alone what another player is fighting and what it cannot reach), looks around when nothing is in sight, and walks home after a while or when nothing is left. Running away ends the trip; after a death it keeps away from that place for a while. As a bot grows, stronger grounds come within its means.
   - Town life stays in town: the land around where monsters live is known as wild. Strolls and street walks do not end there, routes go round it when that is not much longer, and a bot that finds itself there with nothing to do walks back towards the temple.
   - Manners: steps aside for someone walking straight at it, leaves doorways and narrow passages, and bots of one program never take the same spot.
   - Program: `otbot start | stop | status | reload | check | knowledge`, slow one-at-a-time logins, at most `max_online` bots, reconnect with backoff, a wrong password is never retried, every bot logs out when the program stops, and `otbot stop` says so only when the server confirmed each logout.
 
 ## Known limits
 
-- A bot that is being attacked cannot log out (the server refuses). On stop it keeps asking for 75 seconds, then closes the connection; `otbot stop` then reports that bot's logout as not confirmed, and the server removes the character once the fight ends (on a tile where logging out is not allowed, it can stay longer). While it waits it still heals itself and still runs for the temple when it has to.
+- A bot that is being attacked cannot log out (the server refuses). On stop it keeps asking for 75 seconds, then closes the connection; `otbot stop` then reports that bot's logout as not confirmed, and the server removes the character once the fight ends (on a tile where logging out is not allowed, it can stay longer). While it waits it still heals itself, fights off what is at it and runs for the temple when it has to.
 - A bot runs to the temple of the land it stands on. Where there is none to walk to, it stands and fights.
 - Long walks go round monster territory; the last few steps to a place nearby take the straight way, whatever lives beside it.
 - Bots stay on the floor they are on: no stairs, no teleports, no doors to open. The first town needs none of them between temple, depot, shops and bank.

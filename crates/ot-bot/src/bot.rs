@@ -79,6 +79,7 @@ pub async fn run_session(
         owner,
         vocation: entry.vocation.clone(),
         seconds_since_death: status.borrow().died_at.map(|at| at.elapsed().as_secs_f64()),
+        death_place: status.borrow().died_where.map(|(x, y, z)| ot_protocol::Position::new(x, y, z)),
     };
     let mut brain = Brain::new(current, entry.personality, setup.blocked_words.clone(), Rng::from_entropy(), shared);
     let mut parser = GameParser::new();
@@ -135,6 +136,7 @@ pub async fn run_session(
                             let mut s = status.borrow_mut();
                             s.deaths += 1;
                             s.died_at = Some(Instant::now());
+                            s.died_where = world.pos.map(|p| (p.x, p.y, p.z));
                             drop(s);
                             out.push(ClientMsg::Logout);
                         }

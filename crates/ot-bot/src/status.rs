@@ -37,6 +37,8 @@ pub struct BotStatus {
     /// When it last died, for as long as the program runs.
     #[serde(skip)]
     pub died_at: Option<std::time::Instant>,
+    #[serde(default)]
+    pub died_where: Option<(u16, u16, u8)>,
     /// Spells cast and potions drunk.
     #[serde(default)]
     pub remedies: u64,

@@ -293,6 +293,7 @@ impl Reflexes {
         let here = around.world.pos?;
         match urge {
             Urge::Flee { to } => {
+                let _ = here;
                 mover.hurry();
                 if *mover.state() != MoveState::Moving && now - self.set_out_at >= SET_OUT_AGAIN_SECONDS {
                     // Close to the temple and still not safe: right onto it.
@@ -304,32 +305,68 @@ impl Reflexes {
                 Some(format!("fleeing to the temple: health {percent}%"))
             }
             Urge::Fight { id } => {
-                mover.hurry();
-                let foe = around.world.creatures.get(id)?;
-                if self.target != Some(*id) && now - self.asked_at >= ASK_AGAIN_SECONDS {
-                    out.push(ClientMsg::Attack(*id));
-                    self.target = Some(*id);
-                    self.asked_at = now;
-                }
-                if foe.pos.distance(here) > 1 {
-                    // Close in. The monster moves, so the walk is aimed anew when it has.
-                    if mover.goal() != Some(foe.pos) || *mover.state() != MoveState::Moving {
-                        mover.go(foe.pos, 1, now);
-                    }
-                } else if *mover.state() == MoveState::Moving {
-                    mover.stop();
-                }
-                Some(format!("fighting back: {}", foe.name))
+                let name = self.engage(*id, around, mover, now, out)?;
+                Some(format!("fighting back: {name}"))
             }
         }
     }
 
+    /// Fights this creature: asks the server to attack it and keeps next to it.
+    /// Returns its name; `None` when it is no longer there.
+    pub fn engage(
+        &mut self,
+        id: u32,
+        around: &Surroundings,
+        mover: &mut Mover,
+        now: f64,
+        out: &mut Vec<ClientMsg>,
+    ) -> Option<String> {
+        let here = around.world.pos?;
+        let Some(foe) = around.world.creatures.get(&id).filter(|c| c.pos.z == here.z && c.health_percent > 0) else {
+            if self.target == Some(id) {
+                self.target = None;
+            }
+            return None;
+        };
+        mover.hurry();
+        if self.target != Some(id) && now - self.asked_at >= ASK_AGAIN_SECONDS {
+            out.push(ClientMsg::Attack(id));
+            self.target = Some(id);
+            self.asked_at = now;
+        }
+        if foe.pos.distance(here) > 1 {
+            // Close in. The monster moves, so the walk is aimed anew when it has.
+            if mover.goal() != Some(foe.pos) || *mover.state() != MoveState::Moving {
+                mover.go(foe.pos, 1, now);
+            }
+        } else if *mover.state() == MoveState::Moving {
+            mover.stop();
+        }
+        Some(foe.name.clone())
+    }
+
+    /// The creature being fought, as far as the server was told.
+    pub fn target(&self) -> Option<u32> {
+        self.target
+    }
+
+    /// The monsters that are at the bot right now, nearest first.
+    pub fn monsters_attacking(&self, defs: &ReflexDefs, world: &World, now: f64) -> Vec<u32> {
+        let attackers = self.attackers_now(defs, world, now);
+        attackers.into_iter().filter(|(_, monster)| *monster).map(|(id, _)| id).collect()
+    }
+
     /// The alarm is over: let go of the fight.
     pub fn stand_down(&mut self, mover: &mut Mover, out: &mut Vec<ClientMsg>) {
+        self.disengage(out);
+        mover.stop();
+    }
+
+    /// Stops attacking, and leaves the walking to whoever has the body next.
+    pub fn disengage(&mut self, out: &mut Vec<ClientMsg>) {
         if self.target.take().is_some() {
             out.push(ClientMsg::Attack(0));
         }
-        mover.stop();
     }
 }
 

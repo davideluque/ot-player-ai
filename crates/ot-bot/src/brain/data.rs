@@ -61,6 +61,13 @@ pub enum Action {
         place: Place,
         near: u32,
     },
+    /// To the hunting ground the bot picks for this trip.
+    WalkToGround,
+    /// Fight what lives on the ground of this trip, for so many minutes.
+    Hunt {
+        min: f64,
+        max: f64,
+    },
     /// `None` picks a direction at random.
     Turn {
         dir: Option<Direction>,
@@ -289,7 +296,7 @@ pub const MAX_PLAN_STEPS: usize = 500;
 /// bot remembers whom it just greeted, or two bots could answer each other for ever.
 const MAX_REACTION_DELAY: f64 = 30.0;
 
-const ACTIONS: [&str; 5] = ["wait", "say", "walk_to", "turn", "plan"];
+const ACTIONS: [&str; 6] = ["wait", "say", "walk_to", "hunt", "turn", "plan"];
 
 fn parse_step(value: &Value, at: String, check_line: &dyn Fn(&str) -> Result<()>) -> Result<StepDef> {
     let mut f = Fields::new(value, at.clone())?;
@@ -321,6 +328,17 @@ fn parse_step(value: &Value, at: String, check_line: &dyn Fn(&str) -> Result<()>
                 check_line(line).with_context(|| at.clone())?;
             }
             Action::Say { lines }
+        }
+        "hunt" => match f.get("hunt") {
+            Some(Value::Array(a)) if a.len() == 2 => match (as_number(&a[0]), as_number(&a[1])) {
+                (Some(min), Some(max)) if min > 0.0 && max >= min && max <= 600.0 => Action::Hunt { min, max },
+                _ => bail!("{at}: `hunt` is [shortest, longest] in minutes, up to 600"),
+            },
+            _ => bail!("{at}: `hunt` is [shortest, longest] in minutes, up to 600"),
+        },
+        "walk_to" if f.table.get("walk_to").and_then(Value::as_str) == Some("hunting_ground") => {
+            f.required_text("walk_to")?;
+            Action::WalkToGround
         }
         "walk_to" => {
             let place = match f.required_text("walk_to")? {
@@ -658,7 +676,7 @@ steps = [{ wait = [1, 3] }, { turn = "random" }, { turn = "north" }, { wait = 2 
         assert_eq!(b.plans["stroll"].steps[2].chance, Some(0.2));
         assert_eq!(b.plans["pause"].kind, PlanKind::OneOf);
         assert_eq!(b.plans["pause"].steps[3].action, Action::Wait { min: 2.0, max: 2.0 });
-        assert_eq!(b.needs.fall_per_minute, [2.0, 0.0]);
+        assert_eq!(b.needs.fall_per_minute, [2.0, 0.0, 0.0]);
     }
 
     #[test]

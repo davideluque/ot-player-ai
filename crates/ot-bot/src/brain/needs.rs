@@ -11,16 +11,20 @@ pub enum Need {
     /// Things to see to in town (depot, shops, bank): grows with time, and eases
     /// when a goal that `satisfies` it is done.
     Errands,
+    /// The wish to go out and fight something: grows with time, faster in the
+    /// brave, and eases when a hunt is over.
+    Hunt,
 }
 
 impl Need {
-    pub const ALL: [Need; 2] = [Need::Restless, Need::Errands];
-    pub const NAMES: &'static str = "restless, errands";
+    pub const ALL: [Need; 3] = [Need::Restless, Need::Errands, Need::Hunt];
+    pub const NAMES: &'static str = "restless, errands, hunt";
 
     pub fn name(self) -> &'static str {
         match self {
             Need::Restless => "restless",
             Need::Errands => "errands",
+            Need::Hunt => "hunt",
         }
     }
 
@@ -73,5 +77,8 @@ impl Needs {
         self.values[i] = (self.values[i] + change * minutes).clamp(0.0, 1.0);
         let i = Need::Errands as usize;
         self.values[i] = (self.values[i] + rates.rise_per_minute[i] * minutes).clamp(0.0, 1.0);
+        let i = Need::Hunt as usize;
+        let rise = rates.rise_per_minute[i] * (0.5 + personality.brave);
+        self.values[i] = (self.values[i] + rise * minutes).clamp(0.0, 1.0);
     }
 }
