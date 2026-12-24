@@ -208,6 +208,14 @@ pub async fn run_session(
                     log::line(name, format!("eats: {}", setup.items.name(*item_id)));
                     status.borrow_mut().meals += 1;
                 }
+                ClientMsg::ShopSell { item_id, amount, .. } => {
+                    log::line(name, format!("sells: {amount} {}", setup.items.name(*item_id)));
+                    status.borrow_mut().deals += 1;
+                }
+                ClientMsg::ShopBuy { item_id, amount, .. } => {
+                    log::line(name, format!("buys: {amount} {}", setup.items.name(*item_id)));
+                    status.borrow_mut().deals += 1;
+                }
                 ClientMsg::MoveThing { item_id, count, .. } => {
                     log::line(name, format!("takes: {count} {}", setup.items.name(*item_id)));
                     status.borrow_mut().taken += 1;

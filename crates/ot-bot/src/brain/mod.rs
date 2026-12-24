@@ -13,6 +13,7 @@ pub mod pack;
 pub mod pieces;
 pub mod reactions;
 pub mod reflexes;
+pub mod shopping;
 pub mod tree;
 
 use crate::config::Personality;
@@ -89,6 +90,7 @@ pub struct Brain {
     manners: manners::Manners,
     reflexes: reflexes::Reflexes,
     pack: pack::Pack,
+    shop_closed_at: f64,
     /// A reflex has the body; the plan waits.
     alarmed: bool,
     /// The server has been told how this bot fights.
@@ -136,6 +138,7 @@ impl Brain {
             manners: manners::Manners::default(),
             reflexes: reflexes::Reflexes::default(),
             pack: pack::Pack::default(),
+            shop_closed_at: 0.0,
             alarmed: false,
             fight_modes_sent: false,
             reflex_shown_until: 0.0,
@@ -359,6 +362,7 @@ impl Brain {
             self.voice.tick(now, out);
             return;
         }
+        let mut at_a_shop = false;
         if let Some(cur) = self.chooser.current {
             let mut ctx = Ctx {
                 now,
@@ -381,10 +385,12 @@ impl Brain {
                 trip: &mut self.trip,
                 trip_over: &mut self.trip_over,
                 fights: false,
+                shopping: false,
             };
             let status = self.plans[cur].tick(&mut ctx);
             let activity = std::mem::take(&mut ctx.activity);
             let fights = ctx.fights && status == Status::Running;
+            at_a_shop = ctx.shopping && status == Status::Running;
             // The fighting step is over: let go of whatever it was fighting.
             if std::mem::replace(&mut self.plan_fights, fights) && !fights {
                 self.reflexes.disengage(out);
@@ -403,6 +409,11 @@ impl Brain {
                     self.chooser.finished(goals, done == Status::Failure, now);
                 }
             }
+        }
+        // A shop window nobody is at any more is closed, as a player would close it.
+        if world.shop.is_some() && !at_a_shop && now >= self.shop_closed_at + 2.0 {
+            out.push(ClientMsg::ShopClose);
+            self.shop_closed_at = now;
         }
         let scene = reactions::Scene { world, personality: &self.personality, bots: &self.shared.bots, now };
         let stand_until = self.reactions.tick(&self.behavior.reactions, &scene, &mut self.voice, &mut self.rng, out);

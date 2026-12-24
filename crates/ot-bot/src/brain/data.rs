@@ -4,10 +4,11 @@
 
 use super::goals::Band;
 use super::needs::{Need, NeedRates};
-use super::pack::{Eat, Loot, PackDefs};
+use super::pack::{Eat, Loot, PackDefs, Supplies};
 use super::pieces::{Curve, Input, Place};
 use super::reactions::{ReactionDef, Trigger};
 use super::reflexes::{FightBack, Flee, Heal, ReflexDefs};
+use super::shopping::Errand;
 use crate::knowledge::PlaceKind;
 use anyhow::{anyhow, bail, Context, Result};
 use ot_protocol::Direction;
@@ -68,6 +69,10 @@ pub enum Action {
     Hunt {
         min: f64,
         max: f64,
+    },
+    /// Errands at shop NPCs, in this order.
+    Shop {
+        errands: Vec<Errand>,
     },
     /// `None` picks a direction at random.
     Turn {
@@ -298,7 +303,7 @@ pub const MAX_PLAN_STEPS: usize = 500;
 /// bot remembers whom it just greeted, or two bots could answer each other for ever.
 const MAX_REACTION_DELAY: f64 = 30.0;
 
-const ACTIONS: [&str; 6] = ["wait", "say", "walk_to", "hunt", "turn", "plan"];
+const ACTIONS: [&str; 7] = ["wait", "say", "walk_to", "hunt", "shop", "turn", "plan"];
 
 fn parse_step(value: &Value, at: String, check_line: &dyn Fn(&str) -> Result<()>) -> Result<StepDef> {
     let mut f = Fields::new(value, at.clone())?;
@@ -330,6 +335,16 @@ fn parse_step(value: &Value, at: String, check_line: &dyn Fn(&str) -> Result<()>
                 check_line(line).with_context(|| at.clone())?;
             }
             Action::Say { lines }
+        }
+        "shop" => {
+            let wrong = || anyhow!("{at}: `shop` is a list of errands ({})", Errand::NAMES);
+            let named = match f.get("shop") {
+                Some(Value::Array(names)) if !names.is_empty() => names.iter().map(Value::as_str).collect(),
+                Some(Value::String(name)) => vec![Some(name.as_str())],
+                _ => return Err(wrong()),
+            };
+            let errands: Option<Vec<Errand>> = named.into_iter().map(|name| Errand::parse(name?)).collect();
+            Action::Shop { errands: errands.ok_or_else(wrong)? }
         }
         "hunt" => match f.get("hunt") {
             Some(Value::Array(a)) if a.len() == 2 => match (as_number(&a[0]), as_number(&a[1])) {
@@ -527,6 +542,13 @@ impl Behavior {
                             match name.as_str() {
                                 "loot" if pack.loot.is_some() => bail!("{at}: this is already set"),
                                 "eat" if pack.eat.is_some() => bail!("{at}: this is already set"),
+                                "supplies" if pack.supplies.is_some() => bail!("{at}: this is already set"),
+                                "supplies" => {
+                                    let food = f.tiles_in("food", 0, 100)?.unwrap_or(0);
+                                    let potions = f.tiles_in("potions", 0, 100)?.unwrap_or(0);
+                                    let spend = f.number_in("spend", 0.0, 1.0)?.unwrap_or(0.5);
+                                    pack.supplies = Some(Supplies { food, potions, spend });
+                                }
                                 "loot" => {
                                     let mut take = Vec::new();
                                     if f.has("take") {
@@ -541,7 +563,16 @@ impl Behavior {
                                         Some(Value::Boolean(food)) => *food,
                                         Some(_) => bail!("{at}: `food` is true or false"),
                                     };
-                                    pack.loot = Some(Loot { take, food });
+                                    let worth = f.tiles_in("worth", 1, 1_000_000)?;
+                                    let mut keep = Vec::new();
+                                    if f.has("keep") {
+                                        for item in f.list("keep")? {
+                                            let name = item.as_str().map(str::trim).filter(|name| !name.is_empty());
+                                            let wrong = || anyhow!("{at}: `keep` must be a list of item names");
+                                            keep.push(name.ok_or_else(wrong)?.to_lowercase());
+                                        }
+                                    }
+                                    pack.loot = Some(Loot { take, food, worth, keep });
                                 }
                                 "eat" => {
                                     let wrong =
@@ -557,7 +588,7 @@ impl Behavior {
                                         _ => return Err(wrong()),
                                     }
                                 }
-                                _ => bail!("{at}: unknown (known: loot, eat)"),
+                                _ => bail!("{at}: unknown (known: loot, eat, supplies)"),
                             }
                             f.finish()?;
                         }

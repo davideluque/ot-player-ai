@@ -220,14 +220,25 @@ score = [{ input = "need.hunt" }, { input = "can_hunt" }]
 steps = [{ walk_to = "random_spot", radius = 3 }, { wait = [0.3, 0.8] }]
 
 [plan.go_hunting]
-steps = [{ walk_to = "hunting_ground" }, { hunt = [0.2, 0.3] }, { walk_to = "temple" }, { wait = [30, 30] }]
+steps = [
+  { walk_to = "hunting_ground" },
+  { hunt = [0.2, 0.3] },
+  { walk_to = "temple" },
+  { shop = ["sell", "food"] },
+  { wait = [30, 30] },
+]
 
 [pack.loot]
 take = ["gold coin"]
 food = true
+worth = 1
 
 [pack.eat]
 every_seconds = [5, 8]
+
+[pack.supplies]
+food = 6
+spend = 1.0
 
 [reflex.fight_back]
 calm_after_seconds = 4
@@ -236,8 +247,12 @@ calm_after_seconds = 4
 #[tokio::test(flavor = "current_thread")]
 async fn a_bot_goes_out_to_hunt_and_comes_home() {
     // The rats mind their own business: every fight is one the bot went looking for.
-    // Each carries three coins and a piece of cheese.
-    let loot = vec![Item { id: ot_sim::COINS, subtype: Some(3) }, Item { id: ot_sim::CHEESE, subtype: Some(1) }];
+    // Each carries three coins, a piece of cheese and its pelt.
+    let loot = vec![
+        Item { id: ot_sim::COINS, subtype: Some(3) },
+        Item { id: ot_sim::CHEESE, subtype: Some(1) },
+        Item::new(ot_sim::PELT),
+    ];
     // Full of mana, so that only a wound makes it hungry.
     let config = SimConfig { wildlife: true, tame: true, loot, ..quick_fights(90, 0) };
     let sim = Sim::start(config).await;
@@ -277,6 +292,13 @@ async fn a_bot_goes_out_to_hunt_and_comes_home() {
         assert_eq!(kills(&sim.events()), ot_sim::RATS.len() + 1, "the rat on the road");
         // Bitten on the road, it eats some of the cheese it found.
         sim.wait_for("a meal", Duration::from_secs(30), |e| count(e, |e| matches!(e, SimEvent::Ate(_))) > 0).await;
+        // From the temple it goes to the shopkeeper, sells the pelts and buys cheese
+        // with the money, in one visit.
+        let sold = |e: &[SimEvent]| count(e, |e| matches!(e, SimEvent::Sold { item: ot_sim::PELT, count: 3, .. }));
+        let bought = |e: &[SimEvent]| count(e, |e| matches!(e, SimEvent::Bought { item: ot_sim::CHEESE, .. }));
+        sim.wait_for("the pelts sold", Duration::from_secs(60), |e| sold(e) == 1).await;
+        sim.wait_for("cheese bought", Duration::from_secs(20), |e| bought(e) == 1).await;
+        tokio::time::sleep(Duration::from_secs(4)).await;
         let answer = control::send(&runtime, Command::Status).await.unwrap().expect("the manager answers");
         let bots: Vec<BotStatus> = serde_json::from_str(&answer).unwrap();
         assert!(home, "back at the temple: {:?} {:?}", sim.position_of("Bot 1"), bots[0].mind);
@@ -293,8 +315,12 @@ async fn a_bot_goes_out_to_hunt_and_comes_home() {
         let took = |e: &&SimEvent| matches!(e, SimEvent::Looted { who, item: it, .. } if who == "Bot 1" && *it == item);
         events.iter().filter(took).map(|e| if let SimEvent::Looted { count, .. } = e { *count } else { 0 }).sum()
     };
-    assert_eq!((taken(ot_sim::COINS), taken(ot_sim::CHEESE)), (9, 3), "{events:#?}");
-    assert_eq!(count(&events, |e| matches!(e, SimEvent::Looted { .. })), 6, "{events:#?}");
+    assert_eq!((taken(ot_sim::COINS), taken(ot_sim::CHEESE), taken(ot_sim::PELT)), (9, 3, 3), "{events:#?}");
+    assert_eq!(count(&events, |e| matches!(e, SimEvent::Looted { .. })), 9, "{events:#?}");
+    // One greeting for the whole visit, and nothing sold or bought twice.
+    let greetings = count(&events, |e| matches!(e, SimEvent::Said { who, text } if who == "Bot 1" && text == "hi"));
+    assert_eq!(greetings, 1, "{events:#?}");
+    assert_eq!(count(&events, |e| matches!(e, SimEvent::Sold { .. } | SimEvent::Bought { .. })), 2, "{events:#?}");
     // One request per rat: the server does the rest.
     let asked = count(&events, |e| matches!(e, SimEvent::Attack { .. }));
     assert_eq!(asked, ot_sim::RATS.len() + 1, "{events:#?}");

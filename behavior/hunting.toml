@@ -27,6 +27,15 @@ careful_minutes = 30 # after a death it runs sooner for this long
 [pack.loot]
 take = ["gold coin", "platinum coin"]
 food = true
+worth = 20   # and anything a shop the bot knows of pays at least this much for
+# Never sold, whatever a shop would pay:
+keep = ["rope", "shovel", "light shovel", "pick", "machete", "scythe", "fishing rod"]
+
+# What a bot likes to leave town with. It goes shopping when it is down to half.
+[pack.supplies]
+food = 8
+potions = 5    # of the first kind under [reflex.heal] `potions` that the shop has
+spend = 0.6    # of the money at hand, at most, on one visit
 
 [pack.eat]
 every_seconds = [40, 90]   # between two bites, while health or mana are not full
@@ -53,9 +62,11 @@ score = [
 
 [plan.go_hunting]
 steps = [
+  { shop = ["food", "potions"] },   # only when it is short of them and can pay
   { walk_to = "hunting_ground" },
   { hunt = [6, 14] },          # minutes; less when nothing is left to fight
   { wait = [1, 4] },
   { walk_to = "temple" },
   { wait = [5, 20] },
+  { shop = ["sell", "food", "potions"] },
 ]

@@ -75,6 +75,7 @@ pub const ITEMS_XML: &str = r#"<?xml version="1.0"?>
 	<item id="700" name="health potion" />
 	<item id="710" name="backpack" />
 	<item id="720" name="cheese" />
+	<item id="730" name="rat pelt" />
 </items>
 "#;
 
@@ -141,7 +142,9 @@ pub fn write_data_dir(dir: &std::path::Path) -> std::io::Result<()> {
     std::fs::write(dir.join("world/world-spawn.xml"), spawns)?;
     std::fs::create_dir_all(dir.join("scripts/spells/healing"))?;
     std::fs::write(dir.join("scripts/spells/healing/wound_cleansing.lua"), SPELL_LUA)?;
-    std::fs::write(dir.join(format!("npc/shops/{}.lua", NPC_NAME.to_lowercase())), "-- a shopkeeper\n")
+    std::fs::write(dir.join(format!("npc/shops/{}.lua", NPC_NAME.to_lowercase())), format!(
+            "-- a shopkeeper\nlocal shop = NpcShop(\"{NPC_NAME}\", 1)\nshop:addItem({CHEESE}, {CHEESE_COSTS}, 0) -- cheese\nshop:addItem({PELT}, 0, {PELT_PAYS}) -- rat pelt\n"
+        ))
 }
 
 pub const LOGOUT_REFUSED: &str = "You may not logout during or immediately after a fight!";
@@ -235,6 +238,7 @@ pub fn item_types() -> Vec<ItemType> {
         item(POTION, ItemGroup::None, flag::PICKUPABLE | flag::MOVEABLE, 0, 0),
         item(BACKPACK, ItemGroup::Container, flag::PICKUPABLE | flag::MOVEABLE, 0, 0),
         item(CHEESE, ItemGroup::None, flag::STACKABLE | flag::PICKUPABLE | flag::MOVEABLE, 0, 0),
+        item(PELT, ItemGroup::None, flag::PICKUPABLE | flag::MOVEABLE, 0, 0),
     ]
 }
 
@@ -387,6 +391,18 @@ pub enum SimEvent {
     },
     /// The player ate.
     Ate(String),
+    /// The player sold something to the shopkeeper.
+    Sold {
+        who: String,
+        item: u16,
+        count: u32,
+    },
+    /// The player bought something from the shopkeeper.
+    Bought {
+        who: String,
+        item: u16,
+        count: u32,
+    },
     /// The player's health ran out.
     Died(String),
     /// The connection closed without a logout.
@@ -429,6 +445,9 @@ struct Player {
     /// Food keeps healing until then.
     fed_until: Option<tokio::time::Instant>,
     next_regen: Option<tokio::time::Instant>,
+    /// The shopkeeper is listening to this player; with its window open.
+    greeted: bool,
+    shop_open: bool,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -456,6 +475,13 @@ pub const POTION: u16 = 700;
 /// What every player carries on its back.
 pub const BACKPACK: u16 = 710;
 pub const CHEESE: u16 = 720;
+/// Something a monster leaves that the shopkeeper pays for.
+pub const PELT: u16 = 730;
+/// What the shopkeeper charges for a piece of cheese, and pays for a pelt.
+pub const CHEESE_COSTS: u32 = 2;
+pub const PELT_PAYS: u32 = 4;
+/// The shopkeeper hears a player this far off.
+const EARSHOT: u32 = 3;
 /// How long one piece of food keeps healing, and how much each second.
 const FOOD_LASTS: Duration = Duration::from_secs(60);
 const FOOD_HEALS: u32 = 2;
@@ -641,6 +667,8 @@ impl State {
             open: Vec::new(),
             fed_until: None,
             next_regen: None,
+            greeted: false,
+            shop_open: false,
         });
         let me = self.players.len() - 1;
         if self.players[me].tx.is_some() {
@@ -975,7 +1003,13 @@ impl State {
         };
         self.corpses[body].loot.remove(slot);
         self.send_msg(who, &ServerMsg::ContainerRemove { id: cid, slot: slot as u8 });
-        // Coins and food pile up; anything else takes the first slot.
+        self.put_in_bag(who, item);
+        let who = self.players[who].name.clone();
+        self.events.push(SimEvent::Looted { who, item: item.id, count: item.count() });
+    }
+
+    /// Coins and food pile up; anything else takes the first slot.
+    fn put_in_bag(&mut self, who: usize, item: Item) {
         let bag = self.bag_open(who);
         let pile = self.players[who].bag.iter().position(|have| have.id == item.id && item.subtype.is_some());
         match pile {
@@ -1002,8 +1036,132 @@ impl State {
                 }
             }
         }
+    }
+
+    /// Takes up to `count` of an item out of the backpack; says how many it got.
+    fn take_from_bag(&mut self, who: usize, item: u16, count: u32) -> u32 {
+        let bag = self.bag_open(who);
+        let mut left = count;
+        for slot in (0..self.players[who].bag.len()).rev() {
+            if left == 0 || self.players[who].bag[slot].id != item {
+                continue;
+            }
+            let here = self.players[who].bag[slot].count();
+            if here <= left {
+                self.players[who].bag.remove(slot);
+                left -= here;
+                if let Some(id) = bag {
+                    self.send_msg(who, &ServerMsg::ContainerRemove { id, slot: slot as u8 });
+                }
+            } else {
+                self.players[who].bag[slot].subtype = Some((here - left) as u8);
+                left = 0;
+                let item = self.players[who].bag[slot];
+                if let Some(id) = bag {
+                    self.send_msg(who, &ServerMsg::ContainerUpdate { id, slot: slot as u8, item });
+                }
+            }
+        }
+        count - left
+    }
+
+    fn carries(&self, who: usize, item: u16) -> u32 {
+        self.players[who].bag.iter().filter(|have| have.id == item).map(Item::count).sum()
+    }
+
+    fn npc_says(&self, who: usize, text: String) {
+        let speak = Speak {
+            statement_id: 0,
+            speaker: NPC_NAME.into(),
+            level: 0,
+            class: speak::PRIVATE_FROM_NPC,
+            pos: Some(NPC_AT),
+            channel: None,
+            text,
+        };
+        self.send_msg(who, &ServerMsg::Speak(speak));
+    }
+
+    fn shop_goods(&self, who: usize) {
+        let pelts = self.carries(who, PELT).min(100) as u8;
+        let sellable = if pelts > 0 { vec![(PELT, pelts)] } else { Vec::new() };
+        self.send_msg(who, &ServerMsg::ShopGoods { money: self.carries(who, COINS), sellable });
+    }
+
+    /// A greeting said aloud near the shopkeeper makes it listen.
+    fn greet(&mut self, id: u32, text: &str) {
+        let Some(who) = self.index(id) else { return };
+        let at = self.players[who].pos;
+        let near = at.z == NPC_AT.z && at.distance(NPC_AT) <= EARSHOT;
+        if near && matches!(text.trim().to_lowercase().as_str(), "hi" | "hello") {
+            self.players[who].greeted = true;
+            self.npc_says(who, format!("Hello {}. Say {{trade}}!", self.players[who].name));
+        }
+    }
+
+    /// What a player says to the shopkeeper once it listens.
+    fn tell_npc(&mut self, id: u32, text: &str) {
+        let Some(who) = self.index(id) else { return };
+        if !self.players[who].greeted {
+            return;
+        }
+        match text.trim().to_lowercase().as_str() {
+            "trade" => {
+                let offer = |item_id, name: &str, buy_price, sell_price| server::ShopOffer {
+                    item_id,
+                    subtype: 0,
+                    name: name.into(),
+                    weight: 100,
+                    buy_price,
+                    sell_price,
+                };
+                let offers = vec![offer(CHEESE, "cheese", CHEESE_COSTS, 0), offer(PELT, "rat pelt", 0, PELT_PAYS)];
+                self.players[who].shop_open = true;
+                self.send_msg(who, &ServerMsg::ShopOpen(offers));
+                self.shop_goods(who);
+                self.npc_says(who, "Here is what I offer!".into());
+            }
+            "bye" => self.shop_close(id),
+            _ => {}
+        }
+    }
+
+    fn shop_close(&mut self, id: u32) {
+        let Some(who) = self.index(id) else { return };
+        if std::mem::take(&mut self.players[who].shop_open) {
+            self.send_msg(who, &ServerMsg::ShopClose);
+        }
+        self.players[who].greeted = false;
+    }
+
+    fn shop_sell(&mut self, id: u32, item: u16, amount: u8) {
+        let Some(who) = self.index(id) else { return };
+        if !self.players[who].shop_open || item != PELT {
+            return self.refuse(who, "Sorry, not possible.");
+        }
+        let sold = self.take_from_bag(who, PELT, u32::from(amount));
+        if sold == 0 {
+            return self.refuse(who, "Sorry, not possible.");
+        }
+        self.put_in_bag(who, Item { id: COINS, subtype: Some((sold * PELT_PAYS).min(100) as u8) });
+        self.shop_goods(who);
+        self.npc_says(who, format!("You sold {sold} rat pelt(s) for {} gold.", sold * PELT_PAYS));
         let who = self.players[who].name.clone();
-        self.events.push(SimEvent::Looted { who, item: item.id, count: item.count() });
+        self.events.push(SimEvent::Sold { who, item, count: sold });
+    }
+
+    fn shop_buy(&mut self, id: u32, item: u16, amount: u8) {
+        let Some(who) = self.index(id) else { return };
+        let cost = u32::from(amount) * CHEESE_COSTS;
+        if !self.players[who].shop_open || item != CHEESE || amount == 0 || self.carries(who, COINS) < cost {
+            return self.refuse(who, "Sorry, not possible.");
+        }
+        self.take_from_bag(who, COINS, cost);
+        self.put_in_bag(who, Item { id: CHEESE, subtype: Some(amount) });
+        self.shop_goods(who);
+        self.npc_says(who, format!("You bought {amount} cheese(s) for {cost} gold."));
+        let who = self.players[who].name.clone();
+        self.events.push(SimEvent::Bought { who, item, count: u32::from(amount) });
     }
 
     fn eat(&mut self, who: usize, now: tokio::time::Instant) {
@@ -1437,8 +1595,13 @@ async fn serve(mut stream: TcpStream, state: Arc<Mutex<State>>, config: Arc<SimC
                         let mut state = state.lock().unwrap();
                         if !state.cast(id, &text, tokio::time::Instant::now()) {
                             state.say(id, &text);
+                            state.greet(id, &text);
                         }
                     }
+                    ClientMsg::Say(Speech::ToNpc(text)) => state.lock().unwrap().tell_npc(id, &text),
+                    ClientMsg::ShopSell { item_id, amount, .. } => state.lock().unwrap().shop_sell(id, item_id, amount),
+                    ClientMsg::ShopBuy { item_id, amount, .. } => state.lock().unwrap().shop_buy(id, item_id, amount),
+                    ClientMsg::ShopClose => state.lock().unwrap().shop_close(id),
                     ClientMsg::UseOnCreature { item_id, creature_id, .. } => {
                         state.lock().unwrap().use_on(id, item_id, creature_id)
                     }

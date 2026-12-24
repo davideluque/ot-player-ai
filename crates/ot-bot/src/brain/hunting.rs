@@ -15,6 +15,10 @@ const BLOW_SHARE: f64 = 0.2;
 /// ... and when a few of its monsters together need this long to wear it down.
 const STAND_SECONDS: f64 = 15.0;
 const AT_ONCE: f64 = 3.0;
+/// What even a weak fighter takes off a monster each second, at a guess: the
+/// tougher the monster, the longer its bites must be stood.
+const HEALTH_CUT_A_SECOND: f64 = 5.0;
+const MIN_STAND_SECONDS: f64 = 4.0;
 /// A bot that died lately keeps this far from where it happened.
 const BAD_MEMORY_TILES: u32 = 25;
 /// A ground further from where the bot stands than this is out of the question:
@@ -41,7 +45,9 @@ pub fn suits(ground: &Ground, hunter: &Hunter) -> bool {
     let nerve = (0.6 + 0.8 * hunter.brave.clamp(0.0, 1.0)) * if hunter.died_at.is_some() { 0.6 } else { 1.0 };
     let health = f64::from(hunter.max_health) * nerve;
     let together = f64::from(ground.count()).min(AT_ONCE);
-    f64::from(threat.worst_hit) <= health * BLOW_SHARE && threat.damage_per_second * together * STAND_SECONDS <= health
+    // What is soon cut down does not bite for long.
+    let stand = (f64::from(threat.health) / HEALTH_CUT_A_SECOND).clamp(MIN_STAND_SECONDS, STAND_SECONDS);
+    f64::from(threat.worst_hit) <= health * BLOW_SHARE && threat.damage_per_second * together * stand <= health
 }
 
 /// The land to keep out of on any walk: around every ground that does not suit.
@@ -169,6 +175,13 @@ mod tests {
         assert!(suits(&wasps, &Hunter { brave: 1.0, ..novice }));
         let trolls = ground(0, 30, 3.0, 20);
         assert!(!suits(&trolls, &Hunter { died_at: Some(Position::new(500, 500, 7)), ..novice }));
+        // What dies quickly is stood for a short while only: even the timid go for
+        // snakes with a troll among them, but not for something as biting that lasts.
+        let timid = Hunter { brave: 0.2, ..novice };
+        let snakes = ground(0, 15, 3.9, 12);
+        assert!(suits(&snakes, &timid));
+        let tough = Threat { health: 200, ..snakes.threat.unwrap() };
+        assert!(!suits(&Ground { threat: Some(tough), ..snakes }, &timid));
         // Nobody goes where the monsters are not known.
         assert!(!suits(&Ground { threat: None, ..trolls }, &Hunter { max_health: 100_000, ..novice }));
     }

@@ -126,6 +126,9 @@ steps = [
 
 [plan.visit_shop]
 steps = [
+  # Real errands first, for those who have any (see `[pack.supplies]`): selling
+  # what they brought home, buying food and potions when short of them.
+  { shop = ["sell", "food", "potions"] },
   { walk_to = "shop" },
   { wait = [8, 35] },
   { plan = "look_around", chance = 0.3 },

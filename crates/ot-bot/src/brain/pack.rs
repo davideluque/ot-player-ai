@@ -39,6 +39,19 @@ pub struct PackDefs {
     pub loot: Option<Loot>,
     /// `None`: the bot does not eat.
     pub eat: Option<Eat>,
+    /// `None`: the bot buys nothing.
+    pub supplies: Option<Supplies>,
+}
+
+/// What a bot likes to leave town with.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Supplies {
+    /// Pieces of food.
+    pub food: u32,
+    /// Potions, of the kinds the heal reflex drinks.
+    pub potions: u32,
+    /// The share of the money at hand that one visit to a shop may cost.
+    pub spend: f64,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -47,6 +60,11 @@ pub struct Loot {
     pub take: Vec<String>,
     /// Whether anything edible is taken too.
     pub food: bool,
+    /// Anything a shop the bot knows pays at least this much for is taken, and
+    /// sold in town. `None`: nothing is taken to be sold.
+    pub worth: Option<u32>,
+    /// Item names, in lower case, that are never sold.
+    pub keep: Vec<String>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -294,8 +312,9 @@ impl Pack {
         }
         let wanted = |item: &ot_protocol::Item| {
             let name = world.items().name(item.id).to_lowercase();
+            let to_sell = def.worth.is_some_and(|worth| knowledge.worth(item.id) >= worth.max(1));
             !job.stuck.contains(&item.id)
-                && (def.take.contains(&name) || (def.food && knowledge.food(item.id).is_some()))
+                && (def.take.contains(&name) || to_sell || (def.food && knowledge.food(item.id).is_some()))
         };
         match body.items.iter().position(wanted) {
             Some(slot) => {

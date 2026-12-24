@@ -6,6 +6,7 @@ use super::hunting::{self, Hunter};
 use super::pack::{Pack, PackDefs};
 use super::pieces::{Place, Surroundings, CLAIM_HOLD};
 use super::reflexes::{self, ReflexDefs, Reflexes};
+use super::shopping::{Errand, Shopping};
 use crate::knowledge::{Claims, Knowledge};
 use crate::mover::{MoveState, Mover};
 use crate::rng::Rng;
@@ -58,6 +59,8 @@ pub struct Ctx<'a> {
     /// Set by a step that fights of its own accord: being attacked is then its
     /// business, not an interruption.
     pub fights: bool,
+    /// Set by a step that is at a shop: the open window is its business.
+    pub shopping: bool,
 }
 
 /// A hunter who has seen nothing to fight for this long has had enough.
@@ -108,6 +111,10 @@ enum Kind {
     WalkToGround {
         started: bool,
     },
+    Shop {
+        errands: Vec<Errand>,
+        state: Shopping,
+    },
     Hunt {
         min: f64,
         max: f64,
@@ -156,6 +163,9 @@ impl Node {
                 Node::leaf(&place.label(), Kind::WalkTo { place: *place, near: *near, started: false, face: None })
             }
             Action::Turn { dir } => Node::leaf("turn", Kind::Turn { dir: *dir }),
+            Action::Shop { errands } => {
+                Node::leaf("shop", Kind::Shop { errands: errands.clone(), state: Shopping::default() })
+            }
             Action::WalkToGround => Node::leaf("walk to the hunting ground", Kind::WalkToGround { started: false }),
             Action::Hunt { min, max } => {
                 let (until, quiet_since, given_up) = (None, None, Vec::new());
@@ -313,6 +323,7 @@ impl Node {
                 ctx.acted = true;
                 Status::Success
             }
+            Kind::Shop { errands, state } => state.tick(errands, ctx),
             Kind::WalkToGround { started } => {
                 let Some(here) = ctx.world.pos else { return Status::Failure };
                 if *ctx.trip_over {
@@ -482,6 +493,12 @@ impl Node {
                     mover.stop();
                 }
                 *started = false;
+            }
+            Kind::Shop { state, .. } => {
+                if state.started() {
+                    mover.stop();
+                }
+                *state = Shopping::default();
             }
             Kind::Hunt { until, quiet_since, given_up, failed, progress, .. } => {
                 if until.is_some() {
