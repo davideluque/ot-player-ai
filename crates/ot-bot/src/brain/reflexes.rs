@@ -34,6 +34,9 @@ const STAND_OFF: u32 = 4;
 /// A foe that takes no harm for this long is closed in on by a step: something
 /// may be in the way of the shot.
 const NO_EFFECT_SECONDS: f64 = 6.0;
+/// After this many blows from one kind of monster the bot knows how hard they hit it,
+/// through its armour, and no longer goes by the worst they could do.
+const BLOWS_TO_KNOW: u32 = 20;
 /// The target stands within reach and is none the worse for it for this long: a
 /// server may have dropped the attack without a word. The bot attacks a monster again.
 const ATTACK_AGAIN_SECONDS: f64 = 10.0;
@@ -118,6 +121,12 @@ pub enum Urge {
 pub struct Reflexes {
     /// Who struck at the bot, and when last.
     attackers: HashMap<u32, f64>,
+    /// Blows struck at the bot since it last looked who they came from.
+    struck: HashMap<u32, u32>,
+    /// How often each kind of monster, by lower-case name, has struck at it.
+    blows_from: HashMap<String, u32>,
+    /// The most one blow took, by who the server said it came from ("a troll").
+    hardest: HashMap<String, u32>,
     /// How the fight from afar is going.
     aim: Option<Aim>,
     /// The safety catch against attacking players is off.
@@ -147,6 +156,7 @@ impl Reflexes {
             match event {
                 Event::AttackedBy { id } => {
                     self.attackers.insert(*id, now);
+                    *self.struck.entry(*id).or_default() += 1;
                 }
                 Event::CreatureGone { id } => {
                     self.attackers.remove(id);
@@ -157,6 +167,8 @@ impl Reflexes {
                 Event::TargetLost => (self.target, self.aim) = (None, None),
                 Event::Died => {
                     self.attackers.clear();
+                    // It wakes up with less on it: what it knew of blows is no use.
+                    (self.blows_from, self.hardest) = Default::default();
                     (self.target, self.aim) = (None, None);
                     self.fleeing = false;
                 }
@@ -170,6 +182,11 @@ impl Reflexes {
     /// the rules give for it.
     fn on_message(&mut self, class: Notice, text: &str, rules: &Rules, now: f64) {
         let lines = &rules.lines;
+        if let Some((who, by)) = super::blow(lines, text).filter(|(who, _)| *who == lines.you) {
+            let lost = text[who.len()..].split_whitespace().find_map(|word| word.parse::<u32>().ok()).unwrap_or(0);
+            let hardest = self.hardest.entry(by.to_lowercase()).or_default();
+            *hardest = lost.max(*hardest);
+        }
         let tried = self.tried.as_ref().filter(|(_, at)| now - at <= ANSWER_SECONDS).map(|(what, _)| what.clone());
         let Some(what) = tried else { return };
         let said = text.to_lowercase();
@@ -272,6 +289,18 @@ impl Reflexes {
         found.into_iter().map(|(_, _, id, monster)| (id, monster)).collect()
     }
 
+    /// The most one blow of this kind of monster is likely to take: by the book, or
+    /// from experience, with something to spare, once there is enough of it.
+    fn worst_blow(&self, name: &str, by_the_book: u32) -> u32 {
+        let name = name.to_lowercase();
+        if self.blows_from.get(&name).is_none_or(|blows| *blows < BLOWS_TO_KNOW) {
+            return by_the_book;
+        }
+        let its = |by: &str| by.strip_suffix(name.as_str()).is_some_and(|rest| rest.is_empty() || rest.ends_with(' '));
+        let felt = self.hardest.iter().filter(|(by, _)| its(by)).map(|(_, lost)| *lost).max().unwrap_or(0);
+        (felt * 2).max(by_the_book / 5).min(by_the_book)
+    }
+
     /// Whether to run, and where to.
     fn wants_to_flee(&mut self, defs: &ReflexDefs, around: &Surroundings, me: Me, attackers: &[(u32, bool)]) -> bool {
         let (Some(flee), Some(here)) = (&defs.flee, around.world.pos) else { return false };
@@ -283,12 +312,16 @@ impl Reflexes {
         if self.fleeing {
             limit = (limit + TURN_ROUND_MARGIN).min(0.95);
         }
+        for (id, blows) in std::mem::take(&mut self.struck) {
+            if let Some(foe) = around.world.creatures.get(&id).filter(|c| c.kind == CreatureKind::Monster) {
+                *self.blows_from.entry(foe.name.to_lowercase()).or_default() += blows;
+            }
+        }
         // What the attackers could do with one blow each, as far as that is known.
         let blows: u32 = attackers
             .iter()
             .filter_map(|(id, _)| around.world.creatures.get(id))
-            .filter_map(|c| around.knowledge.beast(&c.name))
-            .map(|beast| beast.worst_hit)
+            .filter_map(|c| Some(self.worst_blow(&c.name, around.knowledge.beast(&c.name)?.worst_hit)))
             .sum();
         // Two such rounds would kill; on the run, three: no turning round on a hair.
         let rounds = if self.fleeing { 3 } else { 2 };
@@ -906,6 +939,36 @@ mod tests {
         assert!(!attacks(&mut s, 10.6) && !attacks(&mut s, 20.0));
         assert!(attacks(&mut s, 21.0), "ten seconds of nothing");
         assert!(!attacks(&mut s, 22.0), "once, not on every look");
+    }
+
+    #[test]
+    fn learns_how_hard_a_monster_hits_it() {
+        let mut s = Setup::with_a_temple();
+        let temple = s.knowledge.home(s.world.pos.unwrap()).expect("a temple");
+        s.knowledge.add_beast(
+            "Bear",
+            Beast { health: 80, worst_hit: 110, damage_per_second: 40.0, experience: 50, drops: true },
+        );
+        s.health(200, 0, 0.0);
+        s.appears(BEAR, "Bear", 101, 100);
+        let strikes = |s: &mut Setup, times: u32| {
+            for _ in 0..times {
+                s.server_says(Report::CreatureSquare { id: BEAR, mark: Square::Attacking }, 1.0);
+            }
+        };
+        strikes(&mut s, 5);
+        s.text(Notice::Status, "You lose 9 hitpoints due to an attack by a bear.", 1.0);
+        assert_eq!(s.urge(KNIGHT, 1.0), Some(Urge::Flee { to: temple }), "five blows prove nothing");
+        strikes(&mut s, 20);
+        assert_eq!(s.reflexes.worst_blow("Bear", 110), 110);
+        assert_eq!(s.urge(KNIGHT, 1.1), Some(Urge::Fight { id: BEAR }), "they hardly scratch it");
+        assert_eq!(s.reflexes.worst_blow("Bear", 110), 22, "never quite harmless");
+        assert_eq!(s.reflexes.worst_blow("Polar Bear", 110), 110);
+        s.text(Notice::Status, "You lose 45 hitpoints due to an attack by a bear.", 1.2);
+        assert_eq!(s.reflexes.worst_blow("Bear", 110), 90);
+        // Dead, and without its armour: by the book again.
+        s.reflexes.on_events(&[Event::Died], s.world.rules, 2.0);
+        assert_eq!(s.reflexes.worst_blow("Bear", 110), 110);
     }
 
     #[test]
