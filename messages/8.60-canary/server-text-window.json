@@ -1,0 +1,22 @@
+{
+  "version": "8.60-canary",
+  "from": "server",
+  "about": "What the text stands on is written like any other item, with its count if it has one.",
+  "bytes": "96 01 00 00 00 d1 07 01 28 00 0d 00 4d 69 6e 64 20 74 68 65 20 77 6f 6c 66 03 00 41 6e 61 00 00",
+  "meaning": {
+    "text_window": {
+      "date": "",
+      "item": {
+        "id": 2001,
+        "subtype": 1
+      },
+      "max_length": 40,
+      "text": "Mind the wolf",
+      "window_id": 1,
+      "writer": "Ana"
+    }
+  },
+  "items_with_a_count": [
+    2001
+  ]
+}

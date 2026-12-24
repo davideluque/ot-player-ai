@@ -1,0 +1,38 @@
+{
+  "version": "8.60-canary",
+  "from": "server",
+  "about": "The count of outfits has 1 byte; mounts follow.",
+  "bytes": "c8 82 00 4e 45 3a 4c 01 02 80 00 07 00 43 69 74 69 7a 65 6e 00 81 00 06 00 48 75 6e 74 65 72 01 01 70 01 09 00 47 72 65 79 20 4d 61 72 65",
+  "meaning": {
+    "outfit_window": {
+      "current": {
+        "addons": 1,
+        "body": 69,
+        "feet": 76,
+        "head": 78,
+        "legs": 58,
+        "look_item": 0,
+        "look_type": 130,
+        "mount": 0
+      },
+      "mounts": [
+        [
+          368,
+          "Grey Mare"
+        ]
+      ],
+      "outfits": [
+        [
+          128,
+          "Citizen",
+          0
+        ],
+        [
+          129,
+          "Hunter",
+          1
+        ]
+      ]
+    }
+  }
+}

@@ -1,0 +1,36 @@
+{
+  "version": "8.60-canary",
+  "from": "server",
+  "about": "A question with buttons and a list: each has a text and a number.",
+  "bytes": "fa 07 00 00 00 09 00 54 68 65 20 66 65 72 72 79 09 00 57 68 65 72 65 20 74 6f 3f 02 02 00 47 6f 01 04 00 53 74 61 79 02 02 0b 00 4e 6f 72 74 68 20 73 68 6f 72 65 01 0b 00 53 6f 75 74 68 20 73 68 6f 72 65 02 02 01 00",
+  "meaning": {
+    "choice_window": {
+      "buttons": [
+        [
+          "Go",
+          1
+        ],
+        [
+          "Stay",
+          2
+        ]
+      ],
+      "choices": [
+        [
+          "North shore",
+          1
+        ],
+        [
+          "South shore",
+          2
+        ]
+      ],
+      "enter_button": 1,
+      "escape_button": 2,
+      "priority": 0,
+      "text": "Where to?",
+      "title": "The ferry",
+      "window_id": 7
+    }
+  }
+}

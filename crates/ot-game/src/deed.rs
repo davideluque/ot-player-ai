@@ -124,4 +124,10 @@ pub enum Deed {
     ShopClose,
     /// Ask the server to resend one open container.
     RefreshContainer(u8),
+    /// Presses a button of a choice window, with this line of its list chosen.
+    AnswerChoice {
+        window_id: u32,
+        button: u8,
+        choice: u8,
+    },
 }

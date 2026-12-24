@@ -6,6 +6,7 @@
 //! relative to where the server believes the player stands, so the parser keeps that
 //! position (`center`).
 
+use super::dialect::{self, Dialect};
 use super::numbers::{
     conditions_mask, conditions_of, facing_byte, facing_of, kind_of, notice_byte, notice_of, party_mark_byte,
     party_mark_of, skull_byte, skull_of, slot_byte, slot_of, speak, square_byte, square_of, voice_byte, voice_of,
@@ -48,17 +49,26 @@ const MARK_CREATURE_TURN: u16 = 0x63;
 pub struct Parsed {
     pub msgs: Vec<ServerMsg>,
     pub error: Option<WireError>,
+    /// The message before the one that could not be read, by its number: a
+    /// layout read wrong shows only in what comes after it.
+    pub before: Option<u8>,
 }
 
 /// Parses game frames and tracks the map center across them.
 #[derive(Clone, Debug, Default)]
 pub struct GameParser {
     center: Option<Position>,
+    dialect: Dialect,
 }
 
 impl GameParser {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// For a server that writes this way.
+    pub fn of(dialect: Dialect) -> Self {
+        Self { center: None, dialect }
     }
 
     /// Where the server last placed the player, once a map description has arrived.
@@ -67,9 +77,10 @@ impl GameParser {
     }
 
     pub fn parse(&mut self, payload: &[u8], items: &dyn ItemLayout) -> Parsed {
-        let mut r = Reader::new(payload);
+        let mut r = Reader::new(payload).of(self.dialect);
         let mut out = Parsed::default();
         while !r.is_empty() {
+            let opcode = r.clone().u8().ok();
             match self.message(&mut r, items) {
                 Ok(Some(msg)) => out.msgs.push(msg),
                 Ok(None) => {}
@@ -78,6 +89,7 @@ impl GameParser {
                     break;
                 }
             }
+            out.before = opcode;
         }
         out
     }
@@ -224,7 +236,7 @@ impl GameParser {
                 ServerMsg::ShopOpen(offers)
             }
             0x7B => {
-                let money = r.u32()?;
+                let money = dialect::read_money(r)?;
                 let count = r.u8()?;
                 let mut sellable = Vec::with_capacity(count.into());
                 for _ in 0..count {
@@ -251,27 +263,14 @@ impl GameParser {
             0x92 => ServerMsg::CreaturePassable { id: r.u32()?, blocks_path: r.u8()? != 0 },
             0x96 => ServerMsg::TextWindow {
                 window_id: r.u32()?,
-                item_id: r.u16()?,
+                item: dialect::read_text_item(r, items)?,
                 max_length: r.u16()?,
                 text: r.string()?,
                 writer: r.string()?,
                 date: r.string()?,
             },
             0x97 => ServerMsg::HouseWindow { door: r.u8()?, window_id: r.u32()?, text: r.string()? },
-            0xA0 => ServerMsg::Stats(PlayerStats {
-                health: r.u32()?,
-                max_health: r.u32()?,
-                free_capacity: r.u32()?,
-                experience: r.u32()?,
-                level: r.u16()?,
-                level_percent: r.u8()?,
-                mana: r.u32()?,
-                max_mana: r.u32()?,
-                magic_level: r.u8()?,
-                magic_level_percent: r.u8()?,
-                soul: r.u8()?,
-                stamina_minutes: r.u16()?,
-            }),
+            0xA0 => ServerMsg::Stats(dialect::read_stats(r)?),
             0xA1 => {
                 let mut skills = Vec::with_capacity(SKILLS.len());
                 for skill in SKILLS {
@@ -301,7 +300,7 @@ impl GameParser {
             0xB5 => ServerMsg::CancelWalk { facing: facing_of(r.u8()?) },
             0xC8 => {
                 let current = read_outfit(r)?;
-                let count = r.u16()?;
+                let count = dialect::read_outfit_count(r)?;
                 let mut outfits = Vec::with_capacity(count.into());
                 for _ in 0..count {
                     outfits.push((r.u16()?, r.string()?, r.u8()?));
@@ -319,6 +318,11 @@ impl GameParser {
             0xDC => ServerMsg::Tutorial(r.u8()?),
             0xDD => ServerMsg::MinimapMark { pos: r.position()?, icon: r.u8()?, text: r.string()? },
             0xE7 => ServerMsg::PreyTimeLeft { slot: r.u8()?, seconds: r.u16()? },
+            0xF0 | 0xF1 if self.dialect == Dialect::Canary => {
+                dialect::skip_quests(r, opcode)?;
+                return Ok(None);
+            }
+            0xFA if self.dialect == Dialect::Canary => ServerMsg::ChoiceWindow(dialect::read_choice_window(r)?),
             opcode => return Err(WireError::UnknownOpcode { opcode, offset }),
         }))
     }
@@ -376,11 +380,11 @@ fn read_outfit(r: &mut Reader) -> WireResult<Outfit> {
     } else {
         outfit.look_item = r.u16()?;
     }
-    outfit.mount = r.u16()?;
+    outfit.mount = dialect::read_mount(r)?;
     Ok(outfit)
 }
 
-fn read_item(r: &mut Reader, items: &dyn ItemLayout) -> WireResult<Item> {
+pub(super) fn read_item(r: &mut Reader, items: &dyn ItemLayout) -> WireResult<Item> {
     let id = r.u16()?;
     let subtype = if items.has_subtype(id) { Some(r.u8()?) } else { None };
     Ok(Item { id, subtype })
@@ -504,10 +508,10 @@ fn write_outfit(w: &mut Writer, outfit: &Outfit) {
     } else {
         w.u16(outfit.look_item);
     }
-    w.u16(outfit.mount);
+    dialect::write_mount(w, outfit);
 }
 
-fn write_item(w: &mut Writer, item: &Item) {
+pub(super) fn write_item(w: &mut Writer, item: &Item) {
     w.u16(item.id);
     if let Some(subtype) = item.subtype {
         w.u8(subtype);
@@ -757,7 +761,9 @@ impl ServerWire for ServerMsg {
                 }
             }
             ServerMsg::ShopGoods { money, sellable } => {
-                w.u8(0x7B).u32(*money).u8(sellable.len().min(255) as u8);
+                w.u8(0x7B);
+                dialect::write_money(w, *money);
+                w.u8(sellable.len().min(255) as u8);
                 for (id, amount) in sellable.iter().take(255) {
                     w.u16(*id).u8(*amount);
                 }
@@ -809,16 +815,17 @@ impl ServerWire for ServerMsg {
             ServerMsg::CreaturePassable { id, blocks_path } => {
                 w.u8(0x92).u32(*id).u8(u8::from(*blocks_path));
             }
-            ServerMsg::TextWindow { window_id, item_id, max_length, text, writer, date } => {
-                w.u8(0x96).u32(*window_id).u16(*item_id).u16(*max_length).string(text).string(writer).string(date);
+            ServerMsg::TextWindow { window_id, item, max_length, text, writer, date } => {
+                w.u8(0x96).u32(*window_id);
+                dialect::write_text_item(w, item);
+                w.u16(*max_length).string(text).string(writer).string(date);
             }
             ServerMsg::HouseWindow { door, window_id, text } => {
                 w.u8(0x97).u8(*door).u32(*window_id).string(text);
             }
             ServerMsg::Stats(s) => {
-                w.u8(0xA0).u32(s.health).u32(s.max_health).u32(s.free_capacity).u32(s.experience);
-                w.u16(s.level).u8(s.level_percent).u32(s.mana).u32(s.max_mana);
-                w.u8(s.magic_level).u8(s.magic_level_percent).u8(s.soul).u16(s.stamina_minutes);
+                w.u8(0xA0);
+                dialect::write_stats(w, s);
             }
             ServerMsg::Skills(skills) => {
                 w.u8(0xA1);
@@ -878,8 +885,8 @@ impl ServerWire for ServerMsg {
             ServerMsg::OutfitWindow { current, outfits, mounts } => {
                 w.u8(0xC8);
                 write_outfit(w, current);
-                w.u16(outfits.len() as u16);
-                for (look_type, name, addons) in outfits {
+                let count = dialect::write_outfit_count(w, outfits.len());
+                for (look_type, name, addons) in outfits.iter().take(count) {
                     w.u16(*look_type).string(name).u8(*addons);
                 }
                 w.u8(mounts.len().min(255) as u8);
@@ -901,6 +908,10 @@ impl ServerWire for ServerMsg {
             }
             ServerMsg::MinimapMark { pos, icon, text } => {
                 w.u8(0xDD).position(*pos).u8(*icon).string(text);
+            }
+            ServerMsg::ChoiceWindow(window) => {
+                w.u8(0xFA);
+                dialect::write_choice_window(w, window);
             }
             ServerMsg::PreyTimeLeft { slot, seconds } => {
                 w.u8(0xE7).u8(*slot).u16(*seconds);

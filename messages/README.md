@@ -4,7 +4,7 @@ One folder per version of the game. Each file is one message as plain JSON:
 
 | field | what it holds |
 | --- | --- |
-| `version` | the version of the game the bytes belong to, e.g. `"8.60"` |
+| `version` | the version of the game the bytes belong to, e.g. `"8.60"`; `"8.60-canary"` holds only what a Canary server writes in another way |
 | `from` | `"server"` for what a server reports, `"player"` for what a player does |
 | `about` | one line about the message |
 | `bytes` | the message as it travels inside a frame, before any encryption: hex, a space between bytes |
@@ -17,7 +17,7 @@ and never a number, a way of talking is `"from_npc"`, a condition is
 
 The module of each version is tested against its folder in both directions:
 the bytes must read as the meaning, and the meaning must be written as the
-bytes. For 8.60 that is `crates/ot-protocol/tests/examples.rs`, which also
+bytes. For both folders that is `crates/ot-protocol/tests/examples.rs`, which also
 writes the files (`cargo test -p ot-protocol --test examples -- --ignored`).
 Any other program that speaks the same version can test against the same
 files.

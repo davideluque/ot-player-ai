@@ -183,6 +183,9 @@ impl ClientWire for ClientMsg {
             ClientMsg::ShopClose => {
                 w.u8(0x7C);
             }
+            ClientMsg::AnswerChoice { window_id, button, choice } => {
+                w.u8(0xF9).u32(*window_id).u8(*button).u8(*choice);
+            }
             ClientMsg::RefreshContainer(id) => {
                 w.u8(0xCA).u8(*id);
             }
@@ -274,6 +277,7 @@ impl ClientWire for ClientMsg {
                 ClientMsg::SetOutfit(Outfit { look_type, head, body, legs, feet, addons, look_item: 0, mount })
             }
             0xCA => ClientMsg::RefreshContainer(r.u8()?),
+            0xF9 => ClientMsg::AnswerChoice { window_id: r.u32()?, button: r.u8()?, choice: r.u8()? },
             opcode => return Err(WireError::UnknownOpcode { opcode, offset: 0 }),
         };
         Ok(msg)
@@ -330,6 +334,7 @@ mod tests {
             ClientMsg::ShopSell { item_id: 2666, subtype: 1, amount: 10, ignore_equipped: true },
             ClientMsg::ShopClose,
             ClientMsg::RefreshContainer(0),
+            ClientMsg::AnswerChoice { window_id: 7, button: 2, choice: 1 },
         ];
         msgs.extend(Direction::ALL.map(ClientMsg::Walk));
         msgs.extend(Direction::CARDINAL.map(ClientMsg::Turn));

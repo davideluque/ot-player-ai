@@ -1,0 +1,45 @@
+{
+  "version": "8.60-canary",
+  "from": "server",
+  "about": "The outfit of a creature ends with the addons: no mount.",
+  "bytes": "6a 65 00 64 00 07 01 61 00 00 00 00 00 21 00 00 40 09 00 47 72 65 79 20 57 6f 6c 66 50 03 1b 00 00 00 00 00 00 00 00 b4 00 00 00 00 01",
+  "meaning": {
+    "tile_add": {
+      "pos": {
+        "x": 101,
+        "y": 100,
+        "z": 7
+      },
+      "stack_pos": 1,
+      "thing": {
+        "creature": {
+          "blocks_path": true,
+          "facing": "west",
+          "health_percent": 80,
+          "id": 1073741857,
+          "intro": {
+            "forget_id": 0,
+            "guild_emblem": 0,
+            "name": "Grey Wolf"
+          },
+          "kind": "monster",
+          "light_color": 0,
+          "light_level": 0,
+          "outfit": {
+            "addons": 0,
+            "body": 0,
+            "feet": 0,
+            "head": 0,
+            "legs": 0,
+            "look_item": 0,
+            "look_type": 27,
+            "mount": 0
+          },
+          "party_shield": "none",
+          "skull": "none",
+          "speed": 180
+        }
+      }
+    }
+  }
+}
