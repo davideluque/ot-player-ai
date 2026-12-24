@@ -7,14 +7,13 @@
 //! The bot knows what it has in the bank from what the banker tells it, and
 //! from the money a shop window shows.
 
+use super::counter::{self, Approach, Coming};
 use super::pack::Pack;
 use super::shopping::gold;
 use super::shopping::Memory;
 use super::tree::{Ctx, Status};
 use crate::knowledge::{Knowledge, Place, PlaceKind};
-use crate::mover::MoveState;
 use ot_game::rules::Lines;
-use ot_game::CreatureKind;
 use ot_game::Deed;
 use ot_game::Position;
 
@@ -25,8 +24,6 @@ const ANSWER_SECONDS: f64 = 6.0;
 /// A banker that has answered "balance" with anything but a balance for this
 /// long keeps no account for the bot.
 const NO_BALANCE_SECONDS: f64 = 4.0;
-/// How long to wait for a banker that has strolled out of earshot.
-const STROLL_SECONDS: f64 = 20.0;
 
 /// What a bot keeps on it and what it takes to the bank.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -59,9 +56,8 @@ pub struct Banking {
     next_at: f64,
     /// When the last thing was said that the banker has to answer.
     asked_at: f64,
-    waited: bool,
-    went_closer: bool,
-    greeted_again: bool,
+    approach: Approach,
+    greetings: u8,
 }
 
 /// The nearest banker that the bot has not found to be none for it: not every
@@ -86,6 +82,12 @@ impl Banking {
         self.started
     }
 
+    fn give_up(&mut self, why: &str, ctx: &mut Ctx) -> Status {
+        ctx.people.tell(format!("gets nowhere with {}: {why}", self.npc), ctx.now);
+        *self = Self::default();
+        Status::Success
+    }
+
     /// `ask`: go also when there is nothing to deposit, to hear what the account
     /// holds, if the bot does not know.
     pub fn tick(&mut self, ask: bool, ctx: &mut Ctx) -> Status {
@@ -103,65 +105,54 @@ impl Banking {
             let Some(bank) = bank(ctx.knowledge, &ctx.pack.shops, here) else {
                 return Status::Success;
             };
-            match bank.spots.first() {
-                Some(spot) => ctx.mover.go(spot.pos, 1, now),
-                None => ctx.mover.go(bank.center, earshot, now),
-            }
-            *self =
-                Self { started: true, npc: bank.name.clone(), at: Some(bank.center), since: now, ..Self::default() };
+            let (stand, near) = match bank.spots.first() {
+                Some(spot) => (spot.pos, 1),
+                None => (bank.center, earshot),
+            };
+            *self = Self {
+                started: true,
+                npc: bank.name.clone(),
+                at: Some(bank.center),
+                since: now,
+                approach: Approach::set_out(stand, near, ctx.mover, now),
+                ..Self::default()
+            };
         }
         ctx.activity = format!("{} > at the bank: {}", ctx.trail.join(" > "), self.npc);
         if now - self.since > VISIT_SECONDS {
             *self = Self::default();
             return Status::Success;
         }
-        let banker = world
-            .visible_creatures()
-            .find(|c| c.kind == CreatureKind::Npc && c.name.eq_ignore_ascii_case(&self.npc) && c.pos.z == here.z)
-            .map(|c| c.pos);
+        let banker = counter::npc_at(world, &self.npc);
         let say = |ctx: &mut Ctx, text: String| ctx.out.push(Deed::Say(words.to_npc(text)));
         // The banker has answered what was last said to it; or it never will.
-        let spoke = ctx.pack.shops.npc_spoke_at(&self.npc) >= self.asked_at;
+        let spoke = ctx.pack.shops.npc_spoke_at(&self.npc) > self.asked_at;
         let silent = !spoke && now - self.asked_at > ANSWER_SECONDS;
-        // No welcome: it was busy, or did not hear. Once more, as anybody would.
-        if silent && matches!(self.stage, Stage::Balance) && !std::mem::replace(&mut self.greeted_again, true) {
-            ctx.out.push(Deed::Say(words.greet()));
-            self.asked_at = now;
-            self.next_at = now + ctx.rng.range(1.3, 2.4);
-            return Status::Running;
-        }
         if silent && !matches!(self.stage, Stage::Walking | Stage::Greet) {
+            if self.greetings < counter::GREETINGS {
+                // It was busy, or did not hear: up to it and from the start, as
+                // anybody would. What is there to deposit is looked at afresh.
+                self.stage = Stage::Walking;
+                self.approach.again();
+                return Status::Running;
+            }
             // Nothing is asked of, and nothing confirmed to, somebody who does not answer.
-            ctx.people.tell(format!("gets nowhere with {}", self.npc), now);
-            *self = Self::default();
-            return Status::Success;
+            return self.give_up("it does not answer", ctx);
         }
         match self.stage {
-            Stage::Walking => match (ctx.mover.state(), banker) {
-                (MoveState::Moving, _) => {}
-                (_, Some(at)) if at.distance(here) <= earshot => {
+            Stage::Walking => match self.approach.tick(banker, world, &ctx.pack.shops, ctx.mover, now) {
+                Coming::OnTheWay => {}
+                Coming::Near => {
                     self.stage = Stage::Greet;
                     self.next_at = now + ctx.rng.range(0.6, 1.6);
                 }
-                // Too far to be heard from where customers stand: right up to it.
-                (MoveState::Arrived(_), Some(at)) if !self.went_closer => {
-                    self.went_closer = true;
-                    ctx.mover.go(at, 2, now);
-                }
-                // Out of earshot behind its counter: it will stroll back.
-                (_, Some(_)) if !self.waited => {
-                    self.waited = true;
-                    self.next_at = now + STROLL_SECONDS;
-                }
-                (_, Some(_)) if now < self.next_at => {}
-                _ => {
-                    ctx.people.tell(format!("gets nowhere with {}", self.npc), now);
-                    *self = Self::default();
-                    return Status::Success;
-                }
+                Coming::Never(why) => return self.give_up(why, ctx),
             },
+            // It has strolled off while the bot made up its mind to speak.
+            Stage::Greet if !counter::hears(world, banker) => self.stage = Stage::Walking,
             Stage::Greet if now >= self.next_at => {
                 ctx.out.push(Deed::Say(words.greet()));
+                self.greetings += 1;
                 self.stage = Stage::Balance;
                 self.asked_at = now;
                 self.next_at = now + ctx.rng.range(1.3, 2.4);
