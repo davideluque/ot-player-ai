@@ -382,6 +382,20 @@ async fn main() -> Result<()> {
                 player.conn.send(&ClientMsg::MoveThing { from, item_id: item.id, stack_pos: 0, to, count }).await?;
                 player.live(Duration::from_millis(800), false).await?;
             }
+            // Lays what is worn in a slot on the ground at the character's feet.
+            "drop" => {
+                let slot: u8 = rest.parse().map_err(|_| anyhow!("drop:BODY_SLOT"))?;
+                let worn = player.world.inventory.get(usize::from(slot)).copied().flatten();
+                let (Some(item), Some(to)) = (worn, player.world.pos) else {
+                    println!("{:7.1}  nothing worn in slot {slot}", player.now());
+                    continue;
+                };
+                let from = Position::new(0xFFFF, u16::from(slot), 0);
+                let count = item.count().min(100) as u8;
+                println!("{:7.1}  dropping {} x{count}", player.now(), item.id);
+                player.conn.send(&ClientMsg::MoveThing { from, item_id: item.id, stack_pos: 0, to, count }).await?;
+                player.live(Duration::from_millis(800), false).await?;
+            }
             // Eats (or otherwise uses) an item the character carries, as a hotkey would.
             "eat" => {
                 let item_id: u16 = rest.parse().map_err(|_| anyhow!("eat:ITEM_ID"))?;

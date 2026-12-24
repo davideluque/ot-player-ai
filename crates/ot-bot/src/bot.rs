@@ -72,7 +72,7 @@ pub async fn run_session(
     entry: &BotEntry,
     behavior: &mut watch::Receiver<Rc<Behavior>>,
     status: &Rc<RefCell<BotStatus>>,
-    people: &Rc<RefCell<People>>,
+    (people, savings): (&Rc<RefCell<People>>, &Rc<std::cell::Cell<Option<u32>>>),
     stop: &mut watch::Receiver<bool>,
 ) -> Result<SessionEnd> {
     let name = entry.name.as_str();
@@ -93,6 +93,7 @@ pub async fn run_session(
         bots: Rc::clone(&setup.bots),
         online: Rc::clone(&setup.online),
         people: Rc::clone(people),
+        savings: Rc::clone(savings),
         owner,
         vocation: entry.vocation.clone(),
         name: entry.name.clone(),

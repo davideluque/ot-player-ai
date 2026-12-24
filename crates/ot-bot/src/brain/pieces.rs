@@ -17,6 +17,10 @@ pub const CLAIM_HOLD: Duration = Duration::from_secs(600);
 /// Places further away than this are not walked to on a whim.
 const FAR: u32 = 150;
 
+/// A bot whose health will not mend still goes about its day above this share
+/// of it: the hunt itself sends home whoever is below half.
+const FIT_TO_GO: f64 = 0.5;
+
 /// What the bot's mind can be asked about.
 pub struct Mind<'a> {
     pub world: &'a World,
@@ -25,6 +29,11 @@ pub struct Mind<'a> {
     pub now: f64,
     /// There is a hunting ground that suits the bot, within walking distance.
     pub can_hunt: bool,
+    /// It lacks something it should not be without, and a shop it can pay would
+    /// put that right.
+    pub needy: bool,
+    /// Hurt, nothing to eat and no money for food: waiting will not mend it.
+    pub wont_mend: bool,
 }
 
 /// A number between 0 and 1 that a goal's score can use.
@@ -41,17 +50,20 @@ pub enum Input {
     Health,
     /// 1 when there is somewhere suitable to hunt, else 0.
     CanHunt,
+    /// 1 when the bot lacks something vital that a shop would sell it, else 0.
+    Needy,
 }
 
 impl Input {
     pub const NAMES: &'static str =
-        "always, health, can_hunt, personality.brave, personality.greedy, personality.social, personality.lazy, personality.patient, need.restless, need.errands, need.hunt";
+        "always, health, can_hunt, needy, personality.brave, personality.greedy, personality.social, personality.lazy, personality.patient, need.restless, need.errands, need.hunt";
 
     pub fn parse(name: &str) -> Option<Input> {
         Some(match name {
             "always" => Input::Always,
             "health" => Input::Health,
             "can_hunt" => Input::CanHunt,
+            "needy" => Input::Needy,
             "personality.brave" => Input::Brave,
             "personality.greedy" => Input::Greedy,
             "personality.social" => Input::Social,
@@ -71,12 +83,16 @@ impl Input {
             Input::Patient => mind.personality.patient,
             Input::Need(need) => mind.needs.get(need),
             Input::CanHunt => f64::from(u8::from(mind.can_hunt)),
+            Input::Needy => f64::from(u8::from(mind.needy)),
             Input::Health => {
                 let stats = &mind.world.stats;
-                if stats.max_health == 0 {
+                let share = f64::from(stats.health) / f64::from(stats.max_health.max(1));
+                // Health that will not come back by waiting is no reason to wait,
+                // as long as there is enough of it to go anywhere at all.
+                if stats.max_health == 0 || (mind.wont_mend && share >= FIT_TO_GO) {
                     1.0
                 } else {
-                    f64::from(stats.health) / f64::from(stats.max_health)
+                    share
                 }
             }
         };

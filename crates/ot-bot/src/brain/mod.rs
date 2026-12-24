@@ -4,6 +4,7 @@
 //! Logic lives in Rust (`pieces`, `tree`, `goals`, `needs`); what the bots actually
 //! do is described in data files (`data`), which only name those pieces.
 
+pub mod banking;
 pub mod data;
 pub mod goals;
 pub mod hunting;
@@ -18,7 +19,7 @@ pub mod temperament;
 pub mod tree;
 
 use crate::config::Personality;
-use crate::knowledge::{Claims, Knowledge};
+use crate::knowledge::{Claims, Knowledge, PlaceKind};
 use crate::mover::Mover;
 use crate::rng::Rng;
 use crate::voice::Voice;
@@ -40,6 +41,8 @@ use tree::{Ctx, Node, Status};
 const ON_THE_MOVE_SECONDS: f64 = 8.0;
 /// Goals are re-scored this often, and at once when a plan ends.
 const EVALUATE_EVERY: f64 = 1.0;
+/// How long a bot that has just come into the game takes to see what it has on it.
+const SETTLE_IN_SECONDS: f64 = 15.0;
 /// Whether there is somewhere to hunt is looked into this often.
 const CAN_HUNT_HOLDS_SECONDS: f64 = 60.0;
 
@@ -61,6 +64,9 @@ pub struct MindStatus {
     pub temperament: String,
     #[serde(default)]
     pub people: Vec<String>,
+    /// What the bot lacks of the things it should not be without.
+    #[serde(default)]
+    pub kit: String,
 }
 
 /// What a bot shares with the other bots of the program.
@@ -75,6 +81,8 @@ pub struct Shared {
     pub online: Rc<RefCell<HashSet<String>>>,
     /// Whom this bot remembers. It outlives the session.
     pub people: Rc<RefCell<temperament::People>>,
+    /// What this bot has in the bank, as far as it knows. Likewise.
+    pub savings: Rc<std::cell::Cell<Option<u32>>>,
     /// This bot's number among them.
     pub owner: u32,
     /// As the bots file says: "knight", "druid", ...
@@ -119,8 +127,16 @@ pub struct Brain {
     plan_fights: bool,
     fleeing: bool,
     can_hunt: bool,
+    /// When this session's first tick was.
+    in_the_game_since: Option<f64>,
+    /// With nothing but its fists, on ground it would not hunt on that way.
+    out_of_its_depth: bool,
+    /// It lacks something vital that a shop it can pay would sell it.
+    needy: bool,
+    /// Hurt, nothing to eat and no money for food.
+    wont_mend: bool,
     can_hunt_known_until: f64,
-    can_hunt_at_health: u32,
+    can_hunt_at_health: (u32, bool),
     pub mover: Mover,
     pub voice: Voice,
     pub status: MindStatus,
@@ -160,6 +176,10 @@ impl Brain {
         let temper = behavior.temperaments.of(&shared.name, shared.temperament.as_deref());
         shared.people.borrow_mut().begin_session();
         let status = MindStatus { temperament: temper.name.clone(), ..MindStatus::default() };
+        let mut pack = pack::Pack::of(&shared.vocation);
+        if let Some(balance) = shared.savings.get() {
+            pack.shops.learn_balance(balance, f64::NEG_INFINITY);
+        }
         Brain {
             temper,
             mover: Mover::new(Rc::clone(&shared.knowledge)),
@@ -176,7 +196,7 @@ impl Brain {
             reactions: reactions::Reactions::default(),
             manners: manners::Manners::default(),
             reflexes: reflexes::Reflexes::default(),
-            pack: pack::Pack::default(),
+            pack,
             shop_closed_at: 0.0,
             alarmed: false,
             fight_modes_sent: false,
@@ -186,8 +206,12 @@ impl Brain {
             plan_fights: false,
             fleeing: false,
             can_hunt: false,
+            in_the_game_since: None,
+            out_of_its_depth: false,
+            needy: false,
+            wont_mend: false,
             can_hunt_known_until: 0.0,
-            can_hunt_at_health: 0,
+            can_hunt_at_health: (0, false),
             voice: Voice::new(blocked_words),
             status,
         }
@@ -243,7 +267,8 @@ impl Brain {
             owner: self.shared.owner,
         };
         let (vocation, brave) = (self.shared.vocation.as_str(), self.personality.brave);
-        let me = reflexes::Me { vocation, brave, careful: false, fights: None };
+        let harmless = self.pack.kit(world, &self.shared.knowledge).armed == pack::Armed::Empty;
+        let me = reflexes::Me { vocation, brave, careful: false, fights: None, harmless };
         let defs = &self.behavior.reflexes;
         // No plans, but it still heals, still runs, and still sees off what is at
         // it: the server lets nobody go while a monster keeps biting.
@@ -338,19 +363,32 @@ impl Brain {
         let goals = &self.behavior.goals;
         let careful_for = self.behavior.reflexes.flee.as_ref().map_or(0.0, |flee| flee.careful_minutes * 60.0);
         let careful = self.shared.seconds_since_death.is_some_and(|s| s + now < careful_for);
+        // Just arrived, the bot has not yet seen all it has on it: nothing is
+        // called missing before that.
+        let arrived = *self.in_the_game_since.get_or_insert(now);
+        let kit = if now - arrived < SETTLE_IN_SECONDS {
+            pack::Kit { bag: true, armed: pack::Armed::Ready, food: 1, archer: false }
+        } else {
+            self.pack.kit(world, &self.shared.knowledge)
+        };
+        // Health that is not coming back is all the health there is: in tenths, so
+        // that every scratch does not mean thinking the hunting grounds over.
+        let tenth = (world.stats.max_health / 10).max(1);
+        let lasting = if self.wont_mend { world.stats.health / tenth * tenth } else { world.stats.max_health };
         let hunter = hunting::Hunter {
-            max_health: world.stats.max_health,
+            max_health: lasting,
             brave: self.personality.brave,
             died_at: self.shared.death_place.filter(|_| careful),
             pushy: self.temper.takes_monsters,
+            bare_handed: kit.armed == pack::Armed::Not,
         };
         if now >= self.next_evaluation || self.chooser.current.is_none() {
             self.next_evaluation = now + EVALUATE_EVERY;
             // Where it could hunt is judged from home, and what it fears, from here.
             // Finding out means walking the ways there in thought: now and then is enough.
-            let grown = hunter.max_health != self.can_hunt_at_health;
+            let grown = (hunter.max_health, hunter.bare_handed) != self.can_hunt_at_health;
             if let Some(here) = world.pos.filter(|_| now >= self.can_hunt_known_until || grown) {
-                self.can_hunt_at_health = hunter.max_health;
+                self.can_hunt_at_health = (hunter.max_health, hunter.bare_handed);
                 // Standing somewhere the map does not know as land (pushed onto
                 // something odd, or just arrived), there is no telling: ask again soon.
                 let home = self.shared.knowledge.home(here);
@@ -358,8 +396,42 @@ impl Brain {
                 self.mover.fear(hunting::fears(&self.shared.knowledge, here, &hunter));
                 self.can_hunt_known_until = now + if home.is_some() { CAN_HUNT_HOLDS_SECONDS } else { 3.0 };
             }
+            // With bare hands a bot holds its own only where it would go hunting
+            // that way; anywhere wilder it is as good as unarmed.
+            self.out_of_its_depth = hunter.bare_handed
+                && world
+                    .pos
+                    .is_some_and(|here| hunting::feared(&hunting::fears(&self.shared.knowledge, here, &hunter), here));
+            let (settled, stuck) = if now - arrived < SETTLE_IN_SECONDS {
+                (Vec::new(), Vec::new())
+            } else {
+                let (knowledge, defs) = (&self.shared.knowledge, &self.behavior);
+                shopping::pressing(world, knowledge, &self.pack, &defs.pack, &defs.reflexes, now)
+            };
+            // With no money on it for what it lacks, there may be some in the bank:
+            // a bot that does not know goes and asks.
+            let (knowledge, savings) = (&self.shared.knowledge, self.behavior.pack.savings.is_some());
+            let bank = world.pos.is_some_and(|here| !knowledge.places_of(PlaceKind::Bank, here).is_empty());
+            let ask_the_bank = !stuck.is_empty() && savings && bank && self.pack.shops.balance().is_none();
+            self.needy = !settled.is_empty() || ask_the_bank;
+            self.shared.savings.set(self.pack.shops.balance());
+            self.wont_mend = stuck.contains(&shopping::Errand::Food);
+            self.status.kit = match (kit.missing(), stuck.is_empty()) {
+                (missing, _) if missing.is_empty() => missing,
+                (missing, true) => missing,
+                (missing, false) => format!("{missing} (and no money to put it right)"),
+            };
             let before = self.chooser.current;
-            let mind = Mind { world, personality: &self.personality, needs: &self.needs, now, can_hunt: self.can_hunt };
+            let mind = Mind {
+                world,
+                personality: &self.personality,
+                needs: &self.needs,
+                now,
+                // Nobody goes hunting with a bow and nothing to shoot.
+                can_hunt: self.can_hunt && kit.armed != pack::Armed::Empty,
+                needy: self.needy,
+                wont_mend: self.wont_mend,
+            };
             if self.chooser.evaluate(goals, &mind, &mut self.rng).is_some() {
                 if let Some(old) = before {
                     self.plans[old].reset(&mut self.mover, &mut self.voice);
@@ -416,7 +488,8 @@ impl Brain {
             }
         }
         let (vocation, brave) = (self.shared.vocation.as_str(), self.personality.brave);
-        let me = reflexes::Me { vocation, brave, careful, fights };
+        let harmless = kit.armed == pack::Armed::Empty || (hunter.bare_handed && self.out_of_its_depth);
+        let me = reflexes::Me { vocation, brave, careful, fights, harmless };
         let defs = &self.behavior.reflexes;
         // Healing needs no hands: it goes on beside whatever else is done. Only
         // one thing at a time waits for the server's answer, though: "Sorry, not

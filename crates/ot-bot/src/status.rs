@@ -103,6 +103,9 @@ pub fn render(bots: &[BotStatus]) -> String {
                 let needs: Vec<String> = bot.mind.needs.iter().map(|(k, v)| format!("{k} {v:.2}")).collect();
                 out.push_str(&format!("  needs:  {}\n", needs.join(", ")));
             }
+            if !bot.mind.kit.is_empty() {
+                out.push_str(&format!("  lacks:  {}\n", bot.mind.kit));
+            }
             if !bot.mind.temperament.is_empty() {
                 out.push_str(&format!("  temper: {}\n", bot.mind.temperament));
             }

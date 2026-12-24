@@ -136,6 +136,7 @@ steps = [
 
 [plan.visit_bank]
 steps = [
+  { bank = "ask" },            # puts away what it does not need on it, and hears its balance
   { walk_to = "bank" },
   { wait = [6, 22] },
 ]

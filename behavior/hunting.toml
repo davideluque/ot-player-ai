@@ -37,6 +37,42 @@ food = 8
 potions = 5    # of the first kind under [reflex.heal] `potions` that the shop has
 ammo = 100     # arrows or bolts, for those who have a bow or crossbow
 spend = 0.6    # of the money at hand, at most, on one visit
+bag = ["backpack", "bag"]   # what a bot that lost its backpack buys, the cheapest the shop has
+
+# What a bot left with nothing to fight with buys: the first on its vocation's
+# list that it can pay for. A weapon it finds in its backpack it takes up
+# before that. With its fists alone it hunts only what fists can kill.
+[pack.weapons]
+knight = ["spear"]
+paladin = ["spear"]
+sorcerer = ["wand of vortex", "spear"]
+druid = ["moonlight rod", "spear"]
+
+# What dies with a bot is what it carries. What it has put in the bank is still
+# there afterwards, and the shops take it as payment.
+[pack.savings]
+pocket = 100   # gold a bot keeps on it
+above = 250    # with more than this on it, it takes the rest to the bank
+
+# A bot does not put off what it cannot do without: a backpack when it has none,
+# arrows when the quiver is empty, food when it is hurt and has nothing to eat.
+# For these it goes at once and may spend all the money it has on it. With an
+# empty bow it does not hunt, and runs from what attacks it. A bot that has no
+# money on it for these asks at the bank what its account holds.
+[goal.restock]
+plan = "get_what_is_missing"
+band = "important"
+min_seconds = 60
+cooldown_seconds = 90
+score = [
+  { input = "needy" },
+]
+
+[plan.get_what_is_missing]
+steps = [
+  { bank = "ask" },
+  { shop = ["bag", "ammo", "weapon", "food", "potions"] },
+]
 
 [pack.eat]
 every_seconds = [40, 90]   # between two bites, while health or mana are not full
@@ -70,4 +106,5 @@ steps = [
   { walk_to = "temple" },
   { wait = [5, 20] },
   { shop = ["sell", "food", "potions", "ammo"] },
+  { bank = "deposit" },        # what it does not need on it
 ]

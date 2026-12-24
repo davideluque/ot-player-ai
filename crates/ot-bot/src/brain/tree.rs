@@ -1,9 +1,10 @@
 //! Plans at run time: a behavior tree built from the data files. Every leaf does one
 //! small thing, takes as many ticks as it needs, and can be abandoned at any tick.
 
+use super::banking::Banking;
 use super::data::{Action, Behavior, PlanKind, StepDef};
 use super::hunting::{self, Hunter};
-use super::pack::{Pack, PackDefs};
+use super::pack::{Armed, Pack, PackDefs};
 use super::pieces::{Place, Surroundings, CLAIM_HOLD};
 use super::reflexes::{self, ReflexDefs, Reflexes};
 use super::shopping::{Errand, Shopping};
@@ -126,6 +127,10 @@ enum Kind {
         errands: Vec<Errand>,
         state: Shopping,
     },
+    Bank {
+        ask: bool,
+        state: Banking,
+    },
     Hunt {
         min: f64,
         max: f64,
@@ -177,6 +182,7 @@ impl Node {
             Action::Shop { errands } => {
                 Node::leaf("shop", Kind::Shop { errands: errands.clone(), state: Shopping::default() })
             }
+            Action::Bank { ask } => Node::leaf("bank", Kind::Bank { ask: *ask, state: Banking::default() }),
             Action::WalkToGround => Node::leaf("walk to the hunting ground", Kind::WalkToGround { started: false }),
             Action::Hunt { min, max } => {
                 let (until, quiet_since, given_up) = (None, None, Vec::new());
@@ -335,6 +341,7 @@ impl Node {
                 Status::Success
             }
             Kind::Shop { errands, state } => state.tick(errands, ctx),
+            Kind::Bank { ask, state } => state.tick(*ask, ctx),
             Kind::WalkToGround { started } => {
                 let Some(here) = ctx.world.pos else { return Status::Failure };
                 if *ctx.trip_over {
@@ -369,6 +376,17 @@ impl Node {
             }
             Kind::Hunt { min, max, until, next_look, quiet_since, given_up, failed, progress } => {
                 if *ctx.trip_over {
+                    return Status::Success;
+                }
+                // The last arrow is shot: the hunt is over, whatever the clock says.
+                // So it is for one left with its fists where fists will not do.
+                let armed = ctx.pack.kit(ctx.world, ctx.knowledge).armed;
+                let ground = ctx.trip.and_then(|i| ctx.knowledge.grounds.get(i));
+                let beyond_it = armed == Armed::Not && ground.is_some_and(|g| !hunting::suits(g, &ctx.hunter));
+                if armed == Armed::Empty || beyond_it {
+                    (*until, *quiet_since) = (None, None);
+                    ctx.fights = false;
+                    *ctx.trip_over = true;
                     return Status::Success;
                 }
                 let (Some(here), Some(ground)) = (ctx.world.pos, ctx.trip.and_then(|i| ctx.knowledge.grounds.get(i)))
@@ -554,6 +572,12 @@ impl Node {
                     mover.stop();
                 }
                 *state = Shopping::default();
+            }
+            Kind::Bank { state, .. } => {
+                if state.started() {
+                    mover.stop();
+                }
+                *state = Banking::default();
             }
             Kind::Hunt { until, quiet_since, given_up, failed, progress, .. } => {
                 if until.is_some() {

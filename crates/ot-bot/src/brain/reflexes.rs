@@ -89,6 +89,8 @@ pub struct Me<'a> {
     pub careful: bool,
     /// A player who attacked the bot and whom it has made up its mind to fight.
     pub fights: Option<u32>,
+    /// It holds a bow and has nothing to shoot: whatever comes at it, it runs.
+    pub harmless: bool,
 }
 
 /// What a reflex wants the body for.
@@ -277,7 +279,11 @@ impl Reflexes {
     pub fn urge(&mut self, defs: &ReflexDefs, around: &Surroundings, me: Me, now: f64) -> Option<Urge> {
         let attackers = self.attackers_now(defs, around.world, now);
         let home = around.world.pos.and_then(|here| around.knowledge.home(here));
-        self.fleeing = self.wants_to_flee(defs, around, me, &attackers) && home.is_some();
+        // Nobody boxes with a bow in their hands.
+        let outgunned = me.harmless
+            && !attackers.is_empty()
+            && around.world.pos.is_some_and(|here| !around.knowledge.is_safe(here));
+        self.fleeing = (outgunned || self.wants_to_flee(defs, around, me, &attackers)) && home.is_some();
         if let (true, Some(to)) = (self.fleeing, home) {
             return Some(Urge::Flee { to });
         }
@@ -518,7 +524,7 @@ mod tests {
 
     const RAT: u32 = 0x4000_0001;
     const BEAR: u32 = 0x4000_0002;
-    const KNIGHT: Me = Me { vocation: "knight", brave: 0.5, careful: false, fights: None };
+    const KNIGHT: Me = Me { vocation: "knight", brave: 0.5, careful: false, fights: None, harmless: false };
 
     struct Setup {
         world: World,
@@ -749,6 +755,18 @@ mod tests {
         let first = s.heal(KNIGHT, 0.0, 1.0)[0].0;
         s.text(message_class::STATUS_SMALL, "You are exhausted.", first + 0.1);
         assert_eq!(s.heal(KNIGHT, 1.0, 5.0).len(), 2, "it goes on healing");
+    }
+
+    #[test]
+    fn a_bot_with_a_bow_and_nothing_to_shoot_runs_from_whatever_bites() {
+        let mut s = Setup::with_a_temple();
+        let temple = s.knowledge.home(s.world.pos.unwrap()).expect("a temple");
+        s.appears(RAT, "Rat", 101, 100);
+        s.health(200, 0, 0.0);
+        assert_eq!(s.urge(Me { harmless: true, ..KNIGHT }, 0.5), None, "nothing is at it");
+        s.server_says(ServerMsg::CreatureSquare { id: RAT, color: 0 }, 1.0);
+        assert_eq!(s.urge(Me { harmless: true, ..KNIGHT }, 1.0), Some(Urge::Flee { to: temple }), "in full health");
+        assert_eq!(s.urge(KNIGHT, 1.5), Some(Urge::Fight { id: RAT }), "with arrows it would stand");
     }
 
     #[test]
