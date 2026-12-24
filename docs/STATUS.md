@@ -4,7 +4,7 @@
 |---|---|
 | 1. One bot logs in, stays online, walks, talks, logs out | works on the simulated server, on a private copy of the real server (five bots), and on the shared test server (one bot) |
 | 2. Five bots live in town | done: works on the simulated server, a private copy of the real server and the shared test server |
-| 3. Hunting | under way: bots know the monsters and where they live, fight back, heal, run when they must, and go out to hunt on a ground that suits them and come home. They take gold and food from their kills and eat. Selling, buying food and potions, ranged fighting and stairs come next |
+| 3. Hunting | done: on the simulated server, on a private copy of the real server (an hour with five bots) and, since 2026-12-24, on the shared test server. Bots go out to a ground that suits them, fight (blade, wand or bow), heal, run when they must, take gold, food and what a shop near them pays for, eat, come home, sell and buy food, potions and arrows. Each has a temperament and remembers who helped and who hurt it. What is still poor is listed under "Next". |
 | 4. Join and help a player | not started |
 
 ## Done
@@ -23,6 +23,7 @@
   - The hunt: when the wish to hunt has grown (faster in the brave) and the bot is healthy, it picks a ground whose monsters cannot do much to it (judged from the server's monster files, its own health and courage), preferring better pay, a shorter walk and a ground no other bot is on. It walks there round anything more dangerous, fights what lives there one at a time (leaving alone what another player is fighting and what it cannot reach), looks around when nothing is in sight, and walks home after a while or when nothing is left. Running away ends the trip; after a death it keeps away from that place for a while. A hunter below half its health starts no new fight and goes home; a monster that loses no health for 45 seconds is left alone; a bite on the way home is answered, but the hunt is not started again. Grounds further than 120 tiles are not considered. Two bots can end up on the same ground now and then (a taken ground is only less likely to be chosen), but neither goes for a monster the other is standing next to. As a bot grows, stronger grounds come within its means.
   - What a bot carries: it keeps its backpack open, as players do, and so knows what it has. From the bodies of what it killed on a hunt it takes what `[pack.loot]` in `behavior/hunting.toml` lists (gold) and anything edible; it does not open bodies of monsters that never carry anything, and it leaves everything else where it is. When its health or mana are not full and it has food, it eats every minute or so until the server says it is full. What can be eaten is read from the server's food script.
   - Shops: which NPC sells and buys what, and at what price, is read from the server's NPC scripts. A bot greets the NPC aloud, asks for a trade, sells and buys with small pauses and says goodbye, as a player does. Before a hunt it stocks up on food and on the potions its heal reflex drinks, when it is down to half of what `[pack.supplies]` says and can pay; it spends at most a share of its money, and buys no more than it can carry. From bodies it also takes what a shop it knows pays at least `worth` gold for, and sells exactly those pieces when it is back: it keeps count of what it took for that, so nothing it came with is ever sold, nor food, potions, anything on the `keep` list or anything it wears. (The count is lost when the program restarts; such loot then stays in the backpack. Milestone 5's memory will keep it.) After each deal it waits for the server's answer. The town's shop visit does the same errands. After a purchase that brought nothing it does not try that kind of purchase again for half an hour, and a shop where nobody answered is left alone for ten minutes. Food and potions are counted wherever the bot holds them, since a shop puts purchases into a free hand or belt first.
+  - Temperament: each bot is friendly, neutral, pushy, a thief or (rarely) a killer, drawn from its name; the chances and the one switch that keeps real players from ever being attacked are in `behavior/temperament.toml`. A bot remembers who helped and who hurt it, across a death or a lost connection, until the program stops. `otbot status` shows both.
   - Town life stays in town: the land around where monsters live is known as wild. Strolls and street walks do not end there, routes go round it when that is not much longer, and a bot that finds itself there with nothing to do walks back towards the temple.
   - Manners: steps aside for someone walking straight at it, leaves doorways and narrow passages, and bots of one program never take the same spot.
   - Program: `otbot start | stop | status | reload | check | knowledge`, slow one-at-a-time logins, at most `max_online` bots, reconnect with backoff, a wrong password is never retried, every bot logs out when the program stops, and `otbot stop` says so only when the server confirmed each logout.
@@ -33,7 +34,7 @@
 - A bot runs to the temple of the land it stands on. Where there is none to walk to, it stands and fights.
 - Long walks go round monster territory; the last few steps to a place nearby take the straight way, whatever lives beside it.
 - Bots stay on the floor they are on: no stairs, no teleports, no doors to open. The first town needs none of them between temple, depot, shops and bank.
-- Bots stand at the depot and at shop counters, but do not open lockers or trade yet (milestone 3).
+- Bots stand at the depot but do not open their lockers, and never use the bank.
 - Whom a bot has met is remembered only while it stays online: after a reconnect or a restart it may greet the same people again.
 - A bot that steps aside for someone during an errand does not go back to its spot; the errand still counts as done.
 - Bots raise the server's public online count.
@@ -41,9 +42,27 @@
 ## Next
 
 The order of work is in [ROADMAP.md](ROADMAP.md) and in the issues (one per milestone).
-Milestones 1 and 2 are done; 3 is under way; 4 to 8 have not started.
+Milestones 1 to 3 are done; 4 is next; 5 to 8 have not started.
 
-### Milestone 3, what is left (issue #4)
+### Milestone 4, next (issue #5)
+
+A bot joins a player who asks in chat, follows and helps in fights. Nothing is
+built yet. What is there to build on: reactions already hear what is said near a
+bot and know when its name is in it; the mover follows routes; the hunt step
+already helps a badly hurt player (`hunting::in_trouble`) and engages what it is
+told to; the server tells onlookers who strikes whom ("A rat loses 9 hitpoints
+due to an attack by Ana."), which is how a follower can know what its leader
+fights. Open questions for that milestone: the words that ask a bot along and
+send it away (English and Spanish, kept few until milestone 7), how long it
+stays, and that it must never follow anybody into a place it cannot leave on
+foot (no stairs yet).
+
+On the shared server the five bots run the full behavior (`behavior/`) since
+2026-12-24 06:21 UTC. Their temperaments, by their names: Aldric Vane friendly,
+Mira Tallow pushy, Joren Pike thief, Sela Ashdown friendly, Tobin Oakes neutral.
+The switch for attacks on real players is off.
+
+### Milestone 3, how it ended (issue #4)
 
 1. **Shops**: done (see above). Known gaps: a bot with no food and no money that
    cannot hunt either has no way out yet (fishing, or begging, would be one); money
