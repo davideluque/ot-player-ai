@@ -148,6 +148,8 @@ pub struct Brain {
     dresser: crate::wardrobe::Dresser,
     /// A plan wants the bot out of the game for this many seconds.
     break_for: Option<f64>,
+    /// What the bot turned to, and why, since the log last asked.
+    notes: Vec<String>,
     errand: bool,
     savings: bool,
     /// What a reaction to an event wants sent: it goes out with the next tick.
@@ -232,6 +234,7 @@ impl Brain {
             in_the_game_since: None,
             dresser: Default::default(),
             break_for: None,
+            notes: Vec::new(),
             errand: false,
             savings: false,
             outbox: Vec::new(),
@@ -351,7 +354,9 @@ impl Brain {
     /// What happened between the bot and others since this was last asked, in
     /// plain words: for the log.
     pub fn news(&mut self) -> Vec<String> {
-        self.shared.people.borrow_mut().news()
+        let mut news = std::mem::take(&mut self.notes);
+        news.extend(self.shared.people.borrow_mut().news());
+        news
     }
 
     /// Whether the bot may fight this player at all: another bot that this
@@ -487,7 +492,9 @@ impl Brain {
                 errand: self.errand,
                 savings: self.savings,
             };
-            if self.chooser.evaluate(goals, &mind, &mut self.rng).is_some() {
+            if let Some(chosen) = self.chooser.evaluate(goals, &mind, &mut self.rng) {
+                let what = chosen.map_or("nothing", |i| goals[i].name.as_str());
+                self.notes.push(format!("turns to: {what} ({})", self.chooser.reason));
                 if let Some(old) = before {
                     self.status.changes_of_mind += 1;
                     self.plans[old].reset(&mut self.mover, &mut self.voice);

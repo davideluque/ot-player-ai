@@ -81,6 +81,8 @@ pub struct Ctx<'a> {
 
 /// A hunter who has seen nothing to fight for this long has had enough.
 const QUIET_SECONDS: f64 = 100.0;
+/// With less of the hunt left than this, an empty ground means going home.
+const MOVE_ON_SECONDS: f64 = 300.0;
 /// A monster the hunter found no way to is left alone for this long.
 const GIVEN_UP_SECONDS: f64 = 60.0;
 /// ... after this many walks towards it failed in a row.
@@ -161,6 +163,7 @@ enum Kind {
         failed: (u32, u32),
         /// The monster being fought, the least health it was seen with, and since when.
         progress: (u32, u8, f64),
+        moving_on: MovingOn,
     },
 }
 
@@ -173,6 +176,14 @@ pub struct Node {
     ready_at: f64,
     /// Between the tick that started this step and the one that ended it.
     active: bool,
+}
+
+/// A hunter whose ground has gone quiet: the grounds it has left on this trip,
+/// and how many times it has set out for the next one, while it is on the way.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct MovingOn {
+    left: Vec<usize>,
+    walks: Option<u32>,
 }
 
 /// How often someone standing idle may turn to look another way: seconds.
@@ -225,9 +236,10 @@ impl Node {
             Action::WalkToGround => Node::leaf("walk to the hunting ground", Kind::WalkToGround { started: false }),
             Action::Hunt { min, max } => {
                 let (until, quiet_since, given_up) = (None, None, Vec::new());
-                let (failed, progress) = ((0, 0), (0, 0, 0.0));
+                let (failed, progress, moving_on) = ((0, 0), (0, 0, 0.0), MovingOn::default());
                 let (min, max, next_look) = (*min, *max, 0.0);
-                let kind = Kind::Hunt { min, max, until, next_look, quiet_since, given_up, failed, progress };
+                let kind =
+                    Kind::Hunt { min, max, until, next_look, quiet_since, given_up, failed, progress, moving_on };
                 Node::leaf("hunt", kind)
             }
         };
@@ -418,7 +430,7 @@ impl Node {
                     // way does not change the bot's mind.
                     if ctx.trip.is_none() {
                         let claims = ctx.claims.borrow();
-                        *ctx.trip = hunting::pick(ctx.knowledge, &claims, ctx.owner, here, &ctx.hunter, ctx.rng);
+                        *ctx.trip = hunting::pick(ctx.knowledge, &claims, ctx.owner, here, &ctx.hunter, ctx.rng, &[]);
                     }
                     let Some(ground) = ctx.trip.and_then(|i| ctx.knowledge.grounds.get(i)) else {
                         return Status::Failure;
@@ -440,8 +452,9 @@ impl Node {
                     }
                 }
             }
-            Kind::Hunt { min, max, until, next_look, quiet_since, given_up, failed, progress } => {
+            Kind::Hunt { min, max, until, next_look, quiet_since, given_up, failed, progress, moving_on } => {
                 if *ctx.trip_over {
+                    *moving_on = MovingOn::default();
                     return Status::Success;
                 }
                 // The last arrow is shot: the hunt is over, whatever the clock says.
@@ -570,8 +583,57 @@ impl Node {
                     return Status::Running;
                 }
                 let quiet = *quiet_since.get_or_insert(ctx.now);
-                if ctx.now >= end || hurt || ctx.now - quiet > QUIET_SECONDS {
-                    (*until, *quiet_since) = (None, None);
+                let mut home = ctx.now >= end || hurt;
+                // On the way to another ground: there, or still walking, or no way.
+                if let (Some(walks), false) = (moving_on.walks, home) {
+                    if here.z == ground.center.z && here.distance(ground.center) <= ground.radius + 2 {
+                        moving_on.walks = None;
+                        *quiet_since = Some(ctx.now);
+                    } else if *ctx.mover.state() == MoveState::Moving {
+                        ctx.activity = format!("{} > moving on to another ground", ctx.trail.join(" > "));
+                    } else if walks < WALKS_TO_GIVE_UP {
+                        ctx.mover.go(ground.center, ground.radius.min(3) + 1, ctx.now);
+                        moving_on.walks = Some(walks + 1);
+                    } else {
+                        home = true;
+                    }
+                    if !home {
+                        return Status::Running;
+                    }
+                }
+                // Nothing left to fight here: on to another ground while there is
+                // time for one, and home when there is none.
+                if !home && ctx.now - quiet > QUIET_SECONDS {
+                    moving_on.left.extend(*ctx.trip);
+                    let next = (end - ctx.now > MOVE_ON_SECONDS)
+                        .then(|| {
+                            let claims = ctx.claims.borrow();
+                            hunting::pick(
+                                ctx.knowledge,
+                                &claims,
+                                ctx.owner,
+                                here,
+                                &ctx.hunter,
+                                ctx.rng,
+                                &moving_on.left,
+                            )
+                        })
+                        .flatten();
+                    match next.and_then(|i| Some((i, ctx.knowledge.grounds.get(i)?))) {
+                        Some((i, next)) => {
+                            *ctx.trip = Some(i);
+                            ctx.claims.borrow_mut().claim(next.center, ctx.owner, CLAIM_HOLD);
+                            ctx.mover.go(next.center, next.radius.min(3) + 1, ctx.now);
+                            ctx.people.tell("moves on to another hunting ground".into(), ctx.now);
+                            moving_on.walks = Some(1);
+                            *quiet_since = None;
+                            return Status::Running;
+                        }
+                        None => home = true,
+                    }
+                }
+                if home {
+                    (*until, *quiet_since, *moving_on) = (None, None, MovingOn::default());
                     ctx.fights = false;
                     *ctx.trip_over = true;
                     return Status::Success;
@@ -646,7 +708,8 @@ impl Node {
                 }
                 *state = Banking::default();
             }
-            Kind::Hunt { until, quiet_since, given_up, failed, progress, .. } => {
+            Kind::Hunt { until, quiet_since, given_up, failed, progress, moving_on, .. } => {
+                *moving_on = MovingOn::default();
                 if until.is_some() {
                     mover.stop();
                 }

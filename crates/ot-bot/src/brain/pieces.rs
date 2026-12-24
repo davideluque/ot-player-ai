@@ -210,6 +210,11 @@ impl Place {
                 .map(|pos| Found { pos, face: None }),
             Place::Hangout => {
                 let mut places: Vec<(f64, &crate::knowledge::Place)> = Vec::new();
+                // Nobody gets well in a protection zone: the hurt and the spent
+                // stand where food and rest do them good.
+                let stats = &around.world.stats;
+                let spent = stats.max_mana > 0 && stats.mana * 2 < stats.max_mana;
+                let unwell = super::reflexes::health_share(around.world) < WELL_SHARE || spent;
                 for (kind, liked) in HANGOUTS {
                     for place in around.knowledge.places_of(kind, here) {
                         if place.center.distance(here) > FAR || place.spots.is_empty() {
@@ -217,8 +222,10 @@ impl Place {
                         }
                         let crowd = around.claims.borrow().others_near(place.center, CROWD_TILES, around.owner);
                         let been = place.center.z == here.z && place.center.distance(here) <= CROWD_TILES;
+                        let no_rest = unwell && around.knowledge.is_safe(place.center);
                         let weight = liked * taste(around.owner, place.center) / (1.0 + 1.5 * crowd as f64)
-                            * if been { 0.1 } else { 1.0 };
+                            * if been { 0.1 } else { 1.0 }
+                            * if no_rest { 0.03 } else { 1.0 };
                         places.push((weight, place));
                     }
                 }
@@ -273,6 +280,8 @@ impl Place {
 /// Where people stand around in town, and how well liked each kind of place is.
 const HANGOUTS: [(PlaceKind, f64); 4] =
     [(PlaceKind::Depot, 3.0), (PlaceKind::Temple, 1.6), (PlaceKind::Bank, 0.8), (PlaceKind::Shop, 0.35)];
+/// Below this share of its health a bot looks for a place where it gets well.
+const WELL_SHARE: f64 = 0.9;
 /// Bots standing within this many tiles of a place's middle make it crowded.
 const CROWD_TILES: u32 = 7;
 
@@ -345,6 +354,13 @@ mod tests {
     /// Where `owner`, standing at `from`, goes to stand a hundred times over:
     /// how often at the lockers (the top rows) and how often elsewhere.
     fn stands(owner: u32, from: (u16, u16), crowd: &[u32]) -> (u32, u32) {
+        let (depot, temple, shop) = stands_at(owner, from, crowd, 100);
+        (depot, temple + shop)
+    }
+
+    /// The same, with the bot at this many hundredths of its health: at the
+    /// lockers, in the temple (a protection zone), in front of the shop.
+    fn stands_at(owner: u32, from: (u16, u16), crowd: &[u32], health: u32) -> (u32, u32, u32) {
         let town = knowledge(&[
             "#################",
             "#L.L.L.L........#",
@@ -366,8 +382,9 @@ mod tests {
         ]);
         let mut world = World::new(Rc::new(ot_data::ItemTypes::default()));
         world.pos = Some(Position::new(100 + from.0, 100 + from.1, 7));
+        (world.stats.health, world.stats.max_health) = (health, 100);
         let depot = town.places_of(PlaceKind::Depot, world.pos.unwrap())[0].clone();
-        let (mut at_the_depot, mut elsewhere) = (0, 0);
+        let (mut at_the_depot, mut in_the_temple, mut at_the_shop) = (0, 0, 0);
         let mut rng = Rng::seeded(u64::from(owner));
         for _ in 0..100 {
             let claims = RefCell::new(Claims::default());
@@ -378,11 +395,13 @@ mod tests {
             let found = Place::Hangout.find(&around, &mut rng).expect("somewhere to stand");
             if found.pos.y <= 103 {
                 at_the_depot += 1;
+            } else if town.is_safe(found.pos) {
+                in_the_temple += 1;
             } else {
-                elsewhere += 1;
+                at_the_shop += 1;
             }
         }
-        (at_the_depot, elsewhere)
+        (at_the_depot, in_the_temple, at_the_shop)
     }
 
     #[test]
@@ -397,6 +416,10 @@ mod tests {
         // With three others there already, fewer go.
         let crowded: u32 = (1..=8).map(|owner| stands(owner, (8, 8), &[91, 92, 93]).0).sum();
         assert!(crowded * 2 < depot, "{crowded} of {depot} still go where three stand already");
+        // Hurt, a bot keeps out of the temple: nobody gets well in a protection zone.
+        let well: u32 = (1..=8).map(|owner| stands_at(owner, (8, 8), &[], 100).1).sum();
+        let hurt: u32 = (1..=8).map(|owner| stands_at(owner, (8, 8), &[], 60).1).sum();
+        assert!(well > 100 && hurt < 20, "{well} stands in the temple when well, {hurt} when hurt");
         // One who has just stood at the depot goes somewhere else next.
         let again: u32 = (1..=8).map(|owner| stands(owner, (3, 2), &[]).0).sum();
         assert!(again * 3 < depot, "{again} of {depot} stay at the depot they are at");
