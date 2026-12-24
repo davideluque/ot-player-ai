@@ -23,6 +23,8 @@ pub struct Mind<'a> {
     pub personality: &'a Personality,
     pub needs: &'a Needs,
     pub now: f64,
+    /// There is a hunting ground that suits the bot, within walking distance.
+    pub can_hunt: bool,
 }
 
 /// A number between 0 and 1 that a goal's score can use.
@@ -37,16 +39,19 @@ pub enum Input {
     Need(Need),
     /// The bot's health as a share of its maximum.
     Health,
+    /// 1 when there is somewhere suitable to hunt, else 0.
+    CanHunt,
 }
 
 impl Input {
     pub const NAMES: &'static str =
-        "always, health, personality.brave, personality.greedy, personality.social, personality.lazy, personality.patient, need.restless, need.errands";
+        "always, health, can_hunt, personality.brave, personality.greedy, personality.social, personality.lazy, personality.patient, need.restless, need.errands, need.hunt";
 
     pub fn parse(name: &str) -> Option<Input> {
         Some(match name {
             "always" => Input::Always,
             "health" => Input::Health,
+            "can_hunt" => Input::CanHunt,
             "personality.brave" => Input::Brave,
             "personality.greedy" => Input::Greedy,
             "personality.social" => Input::Social,
@@ -65,6 +70,7 @@ impl Input {
             Input::Lazy => mind.personality.lazy,
             Input::Patient => mind.personality.patient,
             Input::Need(need) => mind.needs.get(need),
+            Input::CanHunt => f64::from(u8::from(mind.can_hunt)),
             Input::Health => {
                 let stats = &mind.world.stats;
                 if stats.max_health == 0 {

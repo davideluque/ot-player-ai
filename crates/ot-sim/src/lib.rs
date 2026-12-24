@@ -86,9 +86,12 @@ pub fn map() -> ot_data::Map {
         spawn_file: "world-spawn.xml".into(),
         ..ot_data::Map::default()
     };
-    for x in WEST..=EAST {
+    for x in WEST..=WILDS_EAST {
         for y in NORTH..=SOUTH {
             let pos = Position::new(x, y, FLOOR);
+            if !in_arena(pos) {
+                continue;
+            }
             let mut tile = MapTile { items: vec![MapItem::new(GROUND)], ..MapTile::default() };
             if is_locker(pos) {
                 tile.items.push(MapItem { id: LOCKER, depot_id: Some(1), ..MapItem::default() });
@@ -118,10 +121,19 @@ pub fn write_data_dir(dir: &std::path::Path) -> std::io::Result<()> {
     std::fs::write(dir.join("items/items.otb"), ot_data::items::write_otb(&item_types()))?;
     std::fs::write(dir.join("items/items.xml"), ITEMS_XML)?;
     std::fs::write(dir.join("world/world.otbm"), map().to_otbm())?;
+    let rats: String = RATS
+        .iter()
+        .map(|rat| {
+            let (x, y) = (i32::from(rat.x) - i32::from(RATS[0].x), i32::from(rat.y) - i32::from(RATS[0].y));
+            format!("\t\t<monster name=\"Rat\" x=\"{x}\" y=\"{y}\" z=\"{FLOOR}\" spawntime=\"60\" />\n")
+        })
+        .collect();
     let spawns = format!(
-        "<?xml version=\"1.0\"?>\n<spawns>\n\t<spawn centerx=\"{}\" centery=\"{}\" centerz=\"{}\" radius=\"1\">\n\t\t<npc name=\"{NPC_NAME}\" x=\"0\" y=\"0\" z=\"{}\" spawntime=\"60\" />\n\t</spawn>\n</spawns>\n",
-        NPC_AT.x, NPC_AT.y, NPC_AT.z, NPC_AT.z
+        "<?xml version=\"1.0\"?>\n<spawns>\n\t<spawn centerx=\"{}\" centery=\"{}\" centerz=\"{}\" radius=\"1\">\n\t\t<npc name=\"{NPC_NAME}\" x=\"0\" y=\"0\" z=\"{}\" spawntime=\"60\" />\n\t</spawn>\n\t<spawn centerx=\"{}\" centery=\"{}\" centerz=\"{FLOOR}\" radius=\"4\">\n{rats}\t</spawn>\n</spawns>\n",
+        NPC_AT.x, NPC_AT.y, NPC_AT.z, NPC_AT.z, RATS[0].x, RATS[0].y
     );
+    std::fs::create_dir_all(dir.join("monsters"))?;
+    std::fs::write(dir.join("monsters/rat.lua"), RAT_LUA)?;
     std::fs::write(dir.join("world/world-spawn.xml"), spawns)?;
     std::fs::create_dir_all(dir.join("scripts/spells/healing"))?;
     std::fs::write(dir.join("scripts/spells/healing/wound_cleansing.lua"), SPELL_LUA)?;
@@ -129,6 +141,36 @@ pub fn write_data_dir(dir: &std::path::Path) -> std::io::Result<()> {
 }
 
 pub const LOGOUT_REFUSED: &str = "You may not logout during or immediately after a fight!";
+
+/// The rat as a real server's monster file describes one.
+const RAT_LUA: &str = r#"local mType = Game.createMonsterType("Rat")
+local monster = {}
+
+monster.name = "Rat"
+monster.description = "a rat"
+monster.experience = 5
+monster.health = 30
+monster.maxHealth = 30
+monster.corpse = 600
+monster.speed = 67
+
+monster.flags = {
+	attackable = true,
+	hostile = true,
+	targetDistance = 1,
+	runHealth = 0,
+}
+
+monster.attacks = {
+	{ name = "melee", interval = 2000, chance = 100, minDamage = 0, maxDamage = -4 },
+}
+
+monster.loot = {
+	{ name = "gold coin", chance = 100000, maxCount = 4 },
+}
+
+mType:register(monster)
+"#;
 
 /// The one spell of the sim's world, for knights, as a real server's script states it.
 pub const SPELL_WORDS: &str = "exura ico";
@@ -178,15 +220,35 @@ pub fn item_types() -> Vec<ItemType> {
     ]
 }
 
+/// The way out of town: a gate in the east wall, a road, and at its end a field
+/// where rats live.
+pub const GATE: Position = Position::new(EAST, 1000, FLOOR);
+pub const WILDS_WEST: u16 = 1045;
+pub const WILDS_EAST: u16 = 1057;
+/// Where the rats of the field start out. They are only there when the sim is
+/// started with `wildlife`.
+pub const RATS: [Position; 3] =
+    [Position::new(1051, 1000, FLOOR), Position::new(1053, 1003, FLOOR), Position::new(1050, 997, FLOOR)];
+pub const RAT_HEALTH: u32 = 30;
+
+fn in_town(pos: Position) -> bool {
+    pos.z == FLOOR && (WEST..=EAST).contains(&pos.x) && (NORTH..=SOUTH).contains(&pos.y)
+}
+
 pub fn is_wall(pos: Position) -> bool {
-    let edge = pos.x == WEST || pos.x == EAST || pos.y == NORTH || pos.y == SOUTH;
+    if !in_town(pos) {
+        return false;
+    }
+    let edge = (pos.x == WEST || pos.x == EAST || pos.y == NORTH || pos.y == SOUTH) && pos != GATE;
     let divider = pos.x == DIVIDER_X && pos != GAP;
     let pillar = pos.x < DIVIDER_X && pos.x.is_multiple_of(4) && pos.y.is_multiple_of(4);
     edge || divider || pillar
 }
 
 pub fn in_arena(pos: Position) -> bool {
-    pos.z == FLOOR && (WEST..=EAST).contains(&pos.x) && (NORTH..=SOUTH).contains(&pos.y)
+    let road = (EAST..WILDS_WEST).contains(&pos.x) && (GATE.y - 1..=GATE.y + 1).contains(&pos.y);
+    let field = (WILDS_WEST..=WILDS_EAST).contains(&pos.x) && (GATE.y - 6..=GATE.y + 6).contains(&pos.y);
+    in_town(pos) || (pos.z == FLOOR && (road || field))
 }
 
 #[derive(Clone, Debug)]
@@ -221,6 +283,10 @@ pub struct SimConfig {
     /// What every player logs in with.
     pub mana: u32,
     pub potions: u32,
+    /// Whether the rats of the field outside town are there.
+    pub wildlife: bool,
+    /// The wildlife keeps to itself: it neither comes for anybody nor bites.
+    pub tame: bool,
 }
 
 impl Default for SimConfig {
@@ -234,6 +300,8 @@ impl Default for SimConfig {
             player_hit: (6, 10),
             mana: 35,
             potions: 0,
+            wildlife: false,
+            tame: false,
         }
     }
 }
@@ -796,6 +864,10 @@ impl State {
     }
 
     fn monster_turn(&mut self, who: usize, now: tokio::time::Instant, config: &SimConfig) {
+        // One that cannot hurt anybody does not try.
+        if self.players[who].beast.is_some_and(|b| b.max_hit == 0) {
+            return;
+        }
         let (at, beast) = (self.players[who].pos, self.players[who].beast.expect("a monster"));
         let prey = self
             .players
@@ -917,6 +989,11 @@ impl Sim {
             let id = state.add_creature(0x8000_0000, None, NPC_NAME, NPC_AT, 0, None);
             if let Some(npc) = state.index(id).map(|i| &mut state.players[i]) {
                 npc.is_npc = true;
+            }
+            if config.wildlife {
+                for rat in RATS {
+                    state.add_monster("Rat", rat, RAT_HEALTH, if config.tame { 0 } else { 3 });
+                }
             }
         }
         let config = Arc::new(config);

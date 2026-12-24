@@ -1,0 +1,49 @@
+# Fighting and hunting. See town.toml for how these files work.
+
+# --- Reflexes -----------------------------------------------------------------
+# What the body does before the mind has a say. A reflex interrupts any plan; the
+# plan starts over when the alarm has passed.
+
+[reflex.fight_back]
+calm_after_seconds = 8 # an attacker that has not struck for this long is forgotten
+
+# Hurt enough, a bot says the best healing spell it knows and has the mana for
+# (it learns the spells from the server's own spell files), or drinks a potion.
+[reflex.heal]
+below = 0.6 # of full health
+potions = ["health potion", "small health potion"]
+
+# Attacked and badly hurt, or attacked by something that could kill it in two
+# blows, a bot runs for the temple. Brave bots run later, timid ones sooner.
+[reflex.flee]
+below = 0.35         # of full health, for a bot of middling courage
+careful_minutes = 30 # after a death it runs sooner for this long
+
+# --- The hunt -----------------------------------------------------------------
+# A bot picks a ground whose monsters cannot do much to it (judged from the
+# server's own monster files and the bot's health and courage), walks there round
+# anything more dangerous, fights what lives there for a while, and comes home.
+# Running away ends the trip.
+
+[need.hunt]
+rise_per_minute = 0.05 # for a bot of middling courage; the brave want out sooner
+
+[goal.hunt]
+plan = "go_hunting"
+min_seconds = 900
+cooldown_seconds = 420
+satisfies = { hunt = 0.9 }
+score = [
+  { input = "need.hunt" },
+  { input = "health", curve = "square" },
+  { input = "can_hunt" },
+]
+
+[plan.go_hunting]
+steps = [
+  { walk_to = "hunting_ground" },
+  { hunt = [6, 14] },          # minutes; less when nothing is left to fight
+  { wait = [1, 4] },
+  { walk_to = "temple" },
+  { wait = [5, 20] },
+]

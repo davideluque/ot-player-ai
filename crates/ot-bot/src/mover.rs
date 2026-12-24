@@ -63,6 +63,8 @@ pub struct Mover {
     next_step_at: f64,
     /// Standing still on purpose until then, as when answering someone.
     paused_until: f64,
+    /// Land to keep out of on the way: a tile and how far from it.
+    fears: Vec<(Position, u32)>,
     /// How often each tile was stepped on during this walk: going back and forth
     /// is no way to get anywhere.
     visits: HashMap<Position, u8>,
@@ -100,6 +102,7 @@ impl Mover {
             blocked: HashMap::new(),
             next_step_at: 0.0,
             paused_until: 0.0,
+            fears: Vec::new(),
             visits: HashMap::new(),
             direct_failed: false,
             stuck_since: None,
@@ -131,6 +134,15 @@ impl Mover {
     pub fn pause(&mut self, until: f64) {
         self.paused_until = self.paused_until.max(until);
         self.last_progress = self.last_progress.max(until);
+    }
+
+    /// Routes from now on keep out of reach of these wherever there is another way.
+    pub fn fear(&mut self, fears: Vec<(Position, u32)>) {
+        self.fears = fears;
+    }
+
+    pub fn fears(&self) -> &[(Position, u32)] {
+        &self.fears
     }
 
     /// No time for manners: whatever pause was asked for is over.
@@ -168,8 +180,10 @@ impl Mover {
         };
         // No route yet, a route to somewhere else, or the bot was moved off it.
         if !self.route.as_ref().is_some_and(|r| r.dest == dest && ahead(r).is_some()) {
-            let points =
-                self.knowledge.route(pos, dest, near, rng.next_u64()).ok_or("no way there that the bot knows of")?;
+            let points = self
+                .knowledge
+                .route_fearing(pos, dest, near, rng.next_u64(), &self.fears)
+                .ok_or("no way there that the bot knows of")?;
             self.route = Some(Route { dest, points, cursor: 0 });
         }
         let route = self.route.as_mut().ok_or("no route")?;
@@ -250,9 +264,13 @@ impl Mover {
         };
         // What the bot sees decides, but never against what the map says: a tile the
         // map marks as a teleport or a hole stays one, whatever it looks like.
-        let path = find_path(pos, target, target_near, MAX_SEARCH_NODES, |p| {
-            world.walkable(p) && !self.blocked.contains_key(&p) && self.knowledge.allows(p)
-        });
+        let open = |p: Position| world.walkable(p) && !self.blocked.contains_key(&p) && self.knowledge.allows(p);
+        // Round what the bot fears where there is a way round, on the short
+        // stretches too. Already in it, or bound for it, there is nothing to go round.
+        let feared = |p: Position| self.fears.iter().any(|(c, reach)| c.z == p.z && c.distance(p) <= *reach);
+        let careful = !self.fears.is_empty() && !feared(pos) && !feared(target);
+        let round = careful.then(|| find_path(pos, target, target_near, MAX_SEARCH_NODES, |p| open(p) && !feared(p)));
+        let path = round.flatten().or_else(|| find_path(pos, target, target_near, MAX_SEARCH_NODES, open));
         match path.as_deref() {
             Some([first, ..]) => {
                 self.stuck_since = None;
