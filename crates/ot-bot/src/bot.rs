@@ -56,8 +56,10 @@ pub struct Setup {
     pub roster: Rc<crate::roster::Roster>,
     /// What the bots remember of others from the last run of the program.
     pub memory: crate::memory::Memory,
+    /// An id of the server's map file.
+    pub map_id: String,
     /// Whose looks are whose.
-    pub looks: std::collections::HashMap<u16, ot_data::Sex>,
+    pub looks: Rc<std::collections::HashMap<u16, ot_data::Sex>>,
     /// Where what the bots do and see is told, for the API.
     pub watches: crate::api::watch::Watches,
 }
@@ -123,6 +125,7 @@ pub async fn run_session(
         people: Rc::clone(people),
         savings: Rc::clone(savings),
         wardrobe: Rc::clone(&setup.wardrobe),
+        figure: crate::wardrobe::Figure { sex: Some(entry.gender), looks: Rc::clone(&setup.looks) },
         owner,
         vocation: entry.vocation.clone(),
         name: entry.name.clone(),
@@ -256,7 +259,7 @@ pub async fn run_session(
                 s.day.plans_done += seen.1 - counted.1;
                 s.day.flights += seen.2 - counted.2;
                 counted = seen;
-                setup.watches.of(name, |watch| watch.looks(&world, &brain, &s, &entry.vocation, &setup.looks));
+                setup.watches.of(name, |watch| watch.looks(&world, &brain, &s, &entry.vocation));
             }
             _ = stop.changed(), if !stopping => {}
             changed = behavior.changed(), if reloadable => {

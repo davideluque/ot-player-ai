@@ -185,6 +185,24 @@ Every decision is in the log and the API's events with its reasons.
 Not there yet: helping a friend who is attacked, logging out to get away, and
 reacting to skulls; those belong to milestone 6.
 
+### Relationships that survive a restart, and who the bots are
+
+- `crates/ot-bot/src/memory.rs`: friends, enemies and what is behind it (who
+  helped, attacked, stole or killed, when and where; whom the bot went for
+  itself) in `memory.sqlite` in the runtime folder. Bots think with what is in
+  RAM; a thread of its own writes. A copy a day goes to `backups/`, seven are
+  kept. Every row belongs to a world: `world` under `[server]` names it (the
+  address if left out). Choose a new name when a world starts afresh.
+- Feelings fade by half in 60 days; details go after 180 days.
+- A theft counts only when the bot sees it: something it did not take is gone
+  from the body of its own kill, open before it, and one player stands there.
+- Seen: a bot attacked on the private copy, the program restarted, and the API
+  said the same before and after, to the last letter.
+- `gender` in the bots file is `"female"` or `"male"` and has to be there. The
+  bot wears only outfits that fit, and the API's `sex` comes from it. A server
+  offers outfits by the character's own sex, and no character can change that:
+  a wrong one is corrected in the server's database, by whoever looks after it.
+
 ## Handover, 2026-12-24
 
 A new session takes over here, before milestone 4. Everything is merged; `main`

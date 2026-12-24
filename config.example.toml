@@ -10,6 +10,10 @@
 # owner wants them.
 host = "127.0.0.1"
 game_port = 7172
+# What the bots call this world. They remember friends and enemies under this
+# name: keep it when the server moves, choose a new one when the world starts
+# afresh. Leave out for the address above.
+# world = "my world"
 # The server's `data` folder. It is only read: items, map, spawns and NPCs.
 data_dir = "/path/to/server/data"
 # The map, if the data folder's `world` folder holds more than one.

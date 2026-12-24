@@ -191,11 +191,7 @@ impl Memory {
     pub fn open(path: &Path, world: &str) -> Result<Self> {
         let now = crate::wardrobe::today();
         let mut db = Connection::open(path).with_context(|| format!("cannot open {}", path.display()))?;
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))?;
-        }
+        for_nobody_else(path)?;
         migrate(&mut db).with_context(|| format!("cannot use {}", path.display()))?;
         tidy(&db, now)?;
         let all = read(&db, world, now).with_context(|| format!("cannot read {}", path.display()))?;
@@ -231,6 +227,16 @@ impl Drop for Memory {
             let _ = thread.join();
         }
     }
+}
+
+/// Names of real players are in it.
+fn for_nobody_else(path: &Path) -> std::io::Result<()> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))?;
+    }
+    Ok(())
 }
 
 fn migrate(db: &mut Connection) -> Result<()> {
@@ -370,6 +376,7 @@ fn back_up(db: &Connection, path: &Path, now: u64) -> Result<()> {
     let copy = folder.join(format!("memory-{:06}.sqlite", now / DAY));
     if !copy.exists() {
         db.execute("VACUUM INTO ?1", [copy.to_string_lossy()])?;
+        for_nobody_else(&copy)?;
     }
     let mut copies: Vec<PathBuf> = std::fs::read_dir(&folder)?
         .flatten()

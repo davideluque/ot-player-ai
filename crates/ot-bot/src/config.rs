@@ -2,6 +2,7 @@
 //! Both stay out of git.
 
 use anyhow::{bail, Context, Result};
+use ot_data::Sex;
 use serde::Deserialize;
 use std::net::IpAddr;
 use std::path::{Path, PathBuf};
@@ -115,6 +116,9 @@ pub struct BotEntry {
     pub name: String,
     pub account: String,
     pub password: String,
+    /// "female" or "male": who the bot is, and so which outfits it wears.
+    #[serde(deserialize_with = "gender")]
+    pub gender: Sex,
     #[serde(default = "yes")]
     pub enabled: bool,
     #[serde(default)]
@@ -132,6 +136,11 @@ impl std::fmt::Debug for BotEntry {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("BotEntry").field("name", &self.name).field("enabled", &self.enabled).finish_non_exhaustive()
     }
+}
+
+fn gender<'de, D: serde::Deserializer<'de>>(from: D) -> Result<Sex, D::Error> {
+    let name = String::deserialize(from)?;
+    Sex::parse(&name).ok_or_else(|| serde::de::Error::custom("gender is \"female\" or \"male\""))
 }
 
 fn yes() -> bool {
@@ -219,7 +228,7 @@ impl Config {
         let file: BotsFile = toml::from_str(&text).map_err(|e| {
             let line = e.span().map_or(0, |span| text[..span.start.min(text.len())].matches('\n').count() + 1);
             anyhow::anyhow!(
-                "{} is not valid near line {line}: each [[bot]] takes name, account and password (in quotes), and optionally enabled, vocation, temperament and [bot.personality]",
+                "{} is not valid near line {line}: each [[bot]] takes name, account, password and gender (\"female\" or \"male\"), all in quotes, and optionally enabled, vocation, temperament and [bot.personality]",
                 path.display()
             )
         })?;
@@ -291,21 +300,21 @@ mod tests {
             api: Api::default(),
         };
 
-        write("[[bot]]\nname = \"Ana\"\naccount = \"a1\"\npassword = \"hunter2\"\n[bot.personality]\nbrave = 0.9\n\n[[bot]]\nname = \"Off\"\naccount = \"a2\"\npassword = \"x\"\nenabled = false\n");
+        write("[[bot]]\nname = \"Ana\"\naccount = \"a1\"\npassword = \"hunter2\"\ngender = \"female\"\n[bot.personality]\nbrave = 0.9\n\n[[bot]]\nname = \"Off\"\naccount = \"a2\"\npassword = \"x\"\ngender = \"female\"\nenabled = false\n");
         let bots = config.load_bots().unwrap();
         assert_eq!(bots.len(), 1);
         assert_eq!(bots[0].personality.brave, 0.9);
         assert_eq!(bots[0].personality.social, 0.5);
         assert!(!format!("{:?}", bots[0]).contains("hunter2"));
 
-        write("[[bot]]\nname = \"Ana\"\naccount = \"a\"\npassword = \"p\"\n[[bot]]\nname = \"ana\"\naccount = \"b\"\npassword = \"p\"\n");
+        write("[[bot]]\nname = \"Ana\"\naccount = \"a\"\npassword = \"p\"\ngender = \"female\"\n[[bot]]\nname = \"ana\"\naccount = \"b\"\npassword = \"p\"\ngender = \"female\"\n");
         assert!(config.load_bots().unwrap_err().to_string().contains("twice"));
-        write("[[bot]]\nname = \"Ana\"\naccount = \"a\"\npassword = \"p\"\n[bot.personality]\nlazy = 3\n");
+        write("[[bot]]\nname = \"Ana\"\naccount = \"a\"\npassword = \"p\"\ngender = \"female\"\n[bot.personality]\nlazy = 3\n");
         assert!(config.load_bots().is_err());
-        write("[[bot]]\nname = \"Ana\"\naccount = \"a\"\npassword = \"topsecret\"\noops = 1\n");
+        write("[[bot]]\nname = \"Ana\"\naccount = \"a\"\npassword = \"topsecret\"\ngender = \"female\"\noops = 1\n");
         assert!(!config.load_bots().unwrap_err().to_string().contains("topsecret"));
         // A password without quotes is a number to the parser, which would quote it back.
-        write("[[bot]]\nname = \"Ana\"\naccount = \"a\"\npassword = 31337666\n");
+        write("[[bot]]\nname = \"Ana\"\naccount = \"a\"\npassword = 31337666\ngender = \"female\"\n");
         let message = config.load_bots().unwrap_err().to_string();
         assert!(!message.contains("31337666") && message.contains("line 4"), "{message}");
         std::fs::remove_dir_all(&dir).unwrap();

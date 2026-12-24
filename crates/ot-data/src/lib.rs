@@ -36,11 +36,26 @@ pub enum Sex {
     Male,
 }
 
+impl Sex {
+    pub fn name(self) -> &'static str {
+        match self {
+            Sex::Female => "female",
+            Sex::Male => "male",
+        }
+    }
+
+    pub fn parse(name: &str) -> Option<Self> {
+        [Sex::Female, Sex::Male].into_iter().find(|sex| sex.name() == name)
+    }
+}
+
 /// Everything a bot learns from a server's own files before it logs in.
 #[derive(Clone, Debug, Default)]
 pub struct GameData {
     pub items: ItemTypes,
     pub map: Map,
+    /// An id of the map file: the same for as long as the file is the same.
+    pub map_id: String,
     /// Where monsters and NPCs appear on the map.
     pub spawns: Vec<Spawn>,
     /// What the files say of the NPCs that `spawns` names.

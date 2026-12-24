@@ -145,6 +145,7 @@ impl Fake {
         let place = |name: &str, kind, dx, dy| PlaceView { name: name.into(), kind, place: at(dx, dy) };
         let world = WorldView {
             map: "invented".into(),
+            map_file: "invented".into(),
             floors: floors([6, 7, 8]),
             places: vec![
                 place("Greendale", "temple", -8, -8),
@@ -184,13 +185,18 @@ impl Fake {
         bot.why = why.into();
         bot.scores = plans
             .iter()
-            .map(|(id, ..)| Score { goal: Named::of(id), score: if *id == goal.id { 0.7 } else { 0.4 } })
+            .map(|(id, ..)| Score {
+                goal: Named::of(id),
+                band: "casual".into(),
+                score: if *id == goal.id { 0.7 } else { 0.4 },
+            })
             .collect();
         bot.doing = Doing {
             text: format!("{}{}: {step}", goal.label[..1].to_uppercase(), &goal.label[1..]),
             steps: vec![goal.label.clone(), step.into()],
             kind: kind.into(),
             goal: Some(goal),
+            monsters: if kind == "hunting" { vec!["Wolf".into(), "Snake".into()] } else { Vec::new() },
         };
         let what = Happening::new("plan", format!("turns to: {}", bot.doing.text), bot.place);
         self.happened(i, what);

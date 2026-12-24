@@ -82,6 +82,10 @@ pub struct MindStatus {
     pub reason: String,
     /// The plan steps being run right now.
     pub activity: String,
+    /// The monsters its hunting ground is known for, most numerous first; empty
+    /// when it is not on a hunting trip.
+    #[serde(default)]
+    pub ground: Vec<String>,
     /// What a reflex did a moment ago beside that, such as healing.
     #[serde(default)]
     pub reflex: String,
@@ -126,6 +130,8 @@ pub struct Shared {
     pub savings: Rc<std::cell::Cell<Option<u32>>>,
     /// What each bot wears, from one run of the program to the next.
     pub wardrobe: Rc<RefCell<crate::wardrobe::Wardrobe>>,
+    /// Whether this bot is a woman or a man, and whose looks are whose.
+    pub figure: crate::wardrobe::Figure,
     /// This bot's number among them.
     pub owner: u32,
     /// As the bots file says: "knight", "druid", ...
@@ -166,6 +172,8 @@ pub struct Brain {
     reflex_shown_until: f64,
     /// The hunting ground of the trip under way: its place in the knowledge.
     trip: Option<usize>,
+    /// The one whose monsters the status tells.
+    ground_shown: Option<usize>,
     /// The hunting of this trip is done; the bot is on its way home.
     trip_over: bool,
     /// The plan under way does its own fighting.
@@ -268,6 +276,7 @@ impl Brain {
             fight_modes_sent: false,
             reflex_shown_until: 0.0,
             trip: None,
+            ground_shown: None,
             trip_over: false,
             plan_fights: false,
             fleeing: false,
@@ -422,8 +431,16 @@ impl Brain {
         self.pack.on_events(events, world.rules, now);
         let (wardrobe, looks) = (&self.shared.wardrobe, &self.behavior.outfit);
         let (name, last_colour) = (&self.shared.name, world.rules.characters.last_colour);
-        let dressed =
-            self.dresser.on_events(events, name, wardrobe, looks, last_colour, &mut self.rng, &mut self.outbox);
+        let dressed = self.dresser.on_events(
+            events,
+            name,
+            &self.shared.figure,
+            wardrobe,
+            looks,
+            last_colour,
+            &mut self.rng,
+            &mut self.outbox,
+        );
         if let Some(dressed) = dressed {
             self.shared.people.borrow_mut().tell(dressed, now);
         }
@@ -511,7 +528,9 @@ impl Brain {
         }
         // What it wears is seen to in town, not on a hunt.
         let in_town = self.trip.is_none();
-        if let Some(dressed) = self.dresser.tick(world, &self.shared.name, &self.shared.wardrobe, in_town, now, out) {
+        if let Some(dressed) =
+            self.dresser.tick(world, &self.shared.name, &self.shared.figure, &self.shared.wardrobe, in_town, now, out)
+        {
             self.shared.people.borrow_mut().tell(dressed, now);
         }
         let elapsed = self.last_tick.map_or(0.0, |t| (now - t).clamp(0.0, 5.0));
@@ -658,6 +677,12 @@ impl Brain {
             self.status.people = self.shared.people.borrow().summary();
         }
         self.status.activity.clear();
+        let ground = self.trip.and_then(|i| self.shared.knowledge.grounds.get(i));
+        if self.status.ground.is_empty() != ground.is_none() || self.ground_shown != self.trip {
+            self.ground_shown = self.trip;
+            self.status.ground =
+                ground.map_or(Vec::new(), |g| g.monsters.iter().map(|(name, _)| name.clone()).collect());
+        }
         // What lies about is noted whatever the bot is doing: a thing dropped
         // while it fought is still known to have been dropped by somebody.
         if let Some(loot) = &self.behavior.pack.loot {

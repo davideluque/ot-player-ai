@@ -59,7 +59,7 @@ fn load_setup(config: &Config) -> Result<Setup> {
     let knowledge = Knowledge::from_data(&data, profile.rules());
     // The map is big, and all the bots need of it is in what they now know: only
     // the items and the chat filter are kept.
-    let GameData { items, blocked_words, looks, .. } = data;
+    let GameData { items, blocked_words, looks, map_id, .. } = data;
     Ok(Setup {
         address: config.game_address(),
         profile,
@@ -72,7 +72,8 @@ fn load_setup(config: &Config) -> Result<Setup> {
         online: Rc::default(),
         wardrobe: Rc::new(RefCell::new(Wardrobe::load(&config.paths.runtime.join("wardrobe.txt")))),
         roster: Rc::new(Roster::new(roster::remembered(&config.paths.runtime, config.bots.max_online))),
-        looks,
+        looks: Rc::new(looks),
+        map_id,
         memory: Memory::default(),
         watches: Watches::default(),
     })
@@ -332,7 +333,7 @@ pub async fn run(config: Config, shutdown: impl Future<Output = ()>) -> Result<(
     if config.api.enabled {
         let (feed, address) = crate::api::open(config.api.port, Some(config.paths.runtime.join("events.jsonl")))?;
         setup.watches = Watches::new(feed);
-        setup.watches.world(&setup.knowledge);
+        setup.watches.world(&setup.knowledge, &setup.map_id);
         opened = Some(address);
     }
     let setup = Rc::new(setup);
@@ -367,6 +368,7 @@ pub async fn run(config: Config, shutdown: impl Future<Output = ()>) -> Result<(
         let name = entry.name.clone();
         let status =
             Rc::new(RefCell::new(BotStatus { name: name.clone(), state: "waiting".into(), ..Default::default() }));
+        setup.watches.of(&name, |watch| watch.is(entry.gender));
         setup.watches.of(&name, |watch| watch.away(&status.borrow(), &entry.vocation));
         let task = supervise(
             Rc::clone(&setup),
