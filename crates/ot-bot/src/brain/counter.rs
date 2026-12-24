@@ -16,6 +16,8 @@ use ot_game::{CreatureKind, Position};
 const STROLL_SECONDS: f64 = 20.0;
 /// Walks up to an NPC that keeps strolling off, before the bot stands and waits.
 const WALKS: u8 = 3;
+/// Times the way to the NPC may come to nothing before the bot believes it.
+const SETBACKS: u8 = 2;
 /// Whoever greeted the NPC this short a while ago is still talking with it.
 const TURN_SECONDS: f64 = 12.0;
 /// Nobody waits longer than this for their turn: the NPC can talk with several.
@@ -38,6 +40,7 @@ pub struct Approach {
     /// Where customers of this NPC stand, and how near to it is near enough.
     dest: (Position, u32),
     walks: u8,
+    setbacks: u8,
     strolled_at: Option<f64>,
     queued_at: Option<f64>,
 }
@@ -46,7 +49,7 @@ impl Approach {
     /// Sets out for the place where the NPC's customers stand.
     pub fn set_out(dest: Position, near: u32, mover: &mut Mover, now: f64) -> Self {
         mover.go(dest, near, now);
-        Self { dest: (dest, near), walks: 0, strolled_at: None, queued_at: None }
+        Self { dest: (dest, near), walks: 0, setbacks: 0, strolled_at: None, queued_at: None }
     }
 
     /// Once more up to the same NPC: it did not answer.
@@ -75,7 +78,13 @@ impl Approach {
                     mover.go(self.dest.0, self.dest.1, now);
                     Coming::OnTheWay
                 }
-                MoveState::Failed(_) => Coming::Never("there is no way to it"),
+                // Something stood in the way: whoever wants bread sets out again.
+                MoveState::Failed(_) if self.setbacks < SETBACKS => {
+                    self.setbacks += 1;
+                    mover.go(self.dest.0, self.dest.1, now);
+                    Coming::OnTheWay
+                }
+                MoveState::Failed(why) => Coming::Never(why),
                 _ => Coming::Never("it is not at its place"),
             };
         };
@@ -216,5 +225,19 @@ mod tests {
         mover.stop();
         assert_eq!(approach.tick(None, &world, &Memory::default(), &mut mover, 1.0), Coming::OnTheWay);
         assert_eq!(*mover.state(), MoveState::Moving);
+    }
+    #[test]
+    fn a_bot_whose_way_was_blocked_sets_out_again_and_then_says_what_stopped_it() {
+        let (world, _) = square(3);
+        let mut mover = Mover::new(std::rc::Rc::new(crate::knowledge::Knowledge::default()));
+        let mut approach = Approach::set_out(Position::new(500, 500, 7), 1, &mut mover, 0.0);
+        let memory = Memory::default();
+        for _ in 0..SETBACKS {
+            mover.fail_for_tests("not getting anywhere");
+            assert_eq!(approach.tick(None, &world, &memory, &mut mover, 1.0), Coming::OnTheWay);
+            assert_eq!(*mover.state(), MoveState::Moving, "it is on its way again");
+        }
+        mover.fail_for_tests("not getting anywhere");
+        assert_eq!(approach.tick(None, &world, &memory, &mut mover, 2.0), Coming::Never("not getting anywhere"));
     }
 }

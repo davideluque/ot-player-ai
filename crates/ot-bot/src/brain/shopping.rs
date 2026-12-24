@@ -462,6 +462,12 @@ impl Shopping {
                 }
             }
             Stage::Deal => match (&world.shop, visit.pending.take()) {
+                // The window went away in the middle of it: a player asks again.
+                (None, _) if visit.greetings < counter::GREETINGS => {
+                    ctx.people.tell(format!("asks {} again: the window closed", visit.npc), now);
+                    visit.approach.again();
+                    visit.stage = Stage::Walking;
+                }
                 (None, _) => (over, why) = (true, "its window closed"),
 
                 // The server has not said yet what came of the last deal.

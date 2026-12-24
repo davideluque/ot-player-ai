@@ -112,32 +112,34 @@ Not in the rules yet: where stairs and ladders come out, how doors open, and
 that houses are closed to strangers. These are still written into the bot's
 knowledge of the map.
 
-### NPCs that do not answer: what is known before the work starts
+### NPCs that do not answer (done, one cause open)
 
-Found while the type change ran, on the private copy with the test player;
-the fix comes after the version work.
+It was mostly the bot. The server lets an NPC hear only players within 3 tiles
+on the same floor, and an NPC nobody talks to strolls about. The bot decided to
+speak from 3 tiles, waited a second, and spoke to an NPC that had stepped out of
+hearing. An NPC talks with several players at once; nobody has to queue.
 
-- The server lets an NPC hear only players within 3 tiles (both ways, same
-  floor). Farther away it hears nothing and says nothing, not even to
-  somebody it is already talking with. It keeps that conversation open until
-  5 tiles or 60 seconds, so at 4 tiles a player is neither heard nor sent
-  away. Seen: "hi" from 4 tiles got no welcome, and every line after it was
-  ignored too, although the banker had walked back to 3 tiles by then.
-- An NPC that talks to nobody strolls about, a step every second or two. The
-  bot decides to greet when it is within 3 tiles and then waits 0.6 to 1.6
-  seconds before it speaks: time enough for the NPC to step out of hearing.
-- Nothing is lost by speed: a line that follows an answer at once is answered
-  (eight quick bank visits in the bots' rhythm, every line answered).
-- An NPC talks with several players at once and keeps no queue.
-- Not explained yet: one logged case where a banker answered "balance" and
-  then not "deposit 255" a moment later. The scripts answer every line of
-  somebody they attend to; the server's log of that hour is gone.
+A bot now comes up to an NPC like a polite player (`brain/counter.rs`):
 
-So the bot is at least part of it (too far, too blind), and the plan is: look
-at the distance at the moment of speaking, step closer than the limit so a
-stroll does not matter, greet again when the NPC has come back instead of
-giving up, and wait when somebody else is being served. Whether the gap
-between 3 and 5 tiles is meant so is a question for the server's issue list.
+- it walks closer than the limit, and looks again at the moment it speaks;
+- if the NPC has strolled off, it follows or waits a while;
+- it lets somebody who is being served finish, up to 12 seconds;
+- it asks for the wares only after the welcome;
+- when an answer or the shop window does not come, or the window shuts before
+  the deal is done, it greets again, three times at most, and then the log
+  says why it gave up ("gets nowhere with Lector: it does not greet back").
+
+Before: 9 failed talks in about 180. After: none in the talks seen so far on the
+private copy, too few yet to call the rate zero.
+
+Open: in 4 of those 9 the shop window went away about a second after "trade". The
+server's scripts do not explain it, eight talks by the test player did not show
+it, and neither did the new version. The bot now asks again when it happens and
+writes "asks Lector again: the window closed", and "closes the shop's window"
+when it was the bot itself: the two lines together will tell the cause.
+
+One thing on the server's side may be meant so: between 3 and 5 tiles an NPC
+ignores a player it is still in conversation with, without saying goodbye.
 
 ## Handover, 2026-12-24
 

@@ -191,6 +191,12 @@ impl Mover {
     /// Forget the goal. The step already under way finishes on the server.
     /// As if the walk were over: tests of what comes after one.
     #[cfg(test)]
+    pub(crate) fn fail_for_tests(&mut self, why: &'static str) {
+        self.stop();
+        self.state = MoveState::Failed(why);
+    }
+
+    #[cfg(test)]
     pub(crate) fn arrive_for_tests(&mut self) {
         let goal = self.goal.map(|(pos, _)| pos).unwrap_or_default();
         self.stop();
