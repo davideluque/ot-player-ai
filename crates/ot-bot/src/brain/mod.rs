@@ -14,6 +14,7 @@ pub mod pieces;
 pub mod reactions;
 pub mod reflexes;
 pub mod shopping;
+pub mod temperament;
 pub mod tree;
 
 use crate::config::Personality;
@@ -26,7 +27,7 @@ use data::Behavior;
 use goals::{Chooser, ScoreLine};
 use needs::Needs;
 use ot_protocol::game::ClientMsg;
-use ot_protocol::Position;
+use ot_protocol::{CreatureKind, Position};
 use pieces::Mind;
 use serde::{Deserialize, Serialize};
 use std::cell::RefCell;
@@ -55,6 +56,11 @@ pub struct MindStatus {
     pub reflex: String,
     pub scores: Vec<ScoreLine>,
     pub needs: Vec<(String, f64)>,
+    /// The bot's temperament, and how it stands with the people it remembers.
+    #[serde(default)]
+    pub temperament: String,
+    #[serde(default)]
+    pub people: Vec<String>,
 }
 
 /// What a bot shares with the other bots of the program.
@@ -64,10 +70,18 @@ pub struct Shared {
     pub claims: Rc<RefCell<Claims>>,
     /// Lower-case names of all the bots this program runs.
     pub bots: Rc<HashSet<String>>,
+    /// Those of them that are in the game right now, by this program's hand:
+    /// the only players a bot may fight while real players are off limits.
+    pub online: Rc<RefCell<HashSet<String>>>,
+    /// Whom this bot remembers. It outlives the session.
+    pub people: Rc<RefCell<temperament::People>>,
     /// This bot's number among them.
     pub owner: u32,
     /// As the bots file says: "knight", "druid", ...
     pub vocation: String,
+    /// The bot's own name, and the temperament the bots file gives it, if any.
+    pub name: String,
+    pub temperament: Option<String>,
     /// How long before this session began the bot last died, if it has.
     pub seconds_since_death: Option<f64>,
     /// And where.
@@ -91,6 +105,7 @@ pub struct Brain {
     reflexes: reflexes::Reflexes,
     pack: pack::Pack,
     shop_closed_at: f64,
+    temper: temperament::Temperament,
     /// A reflex has the body; the plan waits.
     alarmed: bool,
     /// The server has been told how this bot fights.
@@ -109,6 +124,18 @@ pub struct Brain {
     pub mover: Mover,
     pub voice: Voice,
     pub status: MindStatus,
+}
+
+/// Below this share of its health the bot is glad of anybody's help.
+const IN_TROUBLE_SHARE: f64 = 0.5;
+
+/// Who lost health and who struck, from the server's "You lose 12 hitpoints due
+/// to an attack by Ana." or, to onlookers, "A rat loses 9 hitpoints due to an
+/// attack by Ana." (also said of mana, and sometimes with a note after it).
+fn blow(text: &str) -> Option<(&str, &str)> {
+    let (lost, by) = text.split_once(" due to an attack by ")?;
+    let (who, _) = lost.split_once(" lose")?;
+    Some((who, by.split('.').next()?.trim()))
 }
 
 /// A shop window nobody is at any more is closed, as a player would close it.
@@ -130,7 +157,11 @@ impl Brain {
         let plans = behavior.goals.iter().map(|g| Node::build(&behavior, &g.plan)).collect();
         let chooser = Chooser::new(behavior.goals.len());
         let needs = Needs::new(&mut rng);
+        let temper = behavior.temperaments.of(&shared.name, shared.temperament.as_deref());
+        shared.people.borrow_mut().begin_session();
+        let status = MindStatus { temperament: temper.name.clone(), ..MindStatus::default() };
         Brain {
+            temper,
             mover: Mover::new(Rc::clone(&shared.knowledge)),
             shared,
             behavior,
@@ -158,7 +189,7 @@ impl Brain {
             can_hunt_known_until: 0.0,
             can_hunt_at_health: 0,
             voice: Voice::new(blocked_words),
-            status: MindStatus::default(),
+            status,
         }
     }
 
@@ -171,6 +202,10 @@ impl Brain {
         self.plans = behavior.goals.iter().map(|g| Node::build(&behavior, &g.plan)).collect();
         // A goal that is resting keeps resting: a reload must not make every bot greet again.
         self.chooser = self.chooser.carried_over(&self.behavior.goals, &behavior.goals);
+        self.temper = behavior.temperaments.of(&self.shared.name, self.shared.temperament.as_deref());
+        self.status.temperament = self.temper.name.clone();
+        // The chances may have changed: yesterday's choices do not stand.
+        self.shared.people.borrow_mut().forget_choices();
         self.behavior = behavior;
         self.reactions.forget_pending();
         self.next_evaluation = 0.0;
@@ -200,13 +235,15 @@ impl Brain {
     /// For the time between asking to log out and the server letting the bot go:
     /// it does nothing of its own accord, but it does not stand there and die.
     pub fn survive(&mut self, world: &World, now: f64, out: &mut Vec<ClientMsg>) {
+        self.keep_the_peace(world, out);
         let around = pieces::Surroundings {
             world,
             knowledge: &self.shared.knowledge,
             claims: &self.shared.claims,
             owner: self.shared.owner,
         };
-        let me = reflexes::Me { vocation: &self.shared.vocation, brave: self.personality.brave, careful: false };
+        let (vocation, brave) = (self.shared.vocation.as_str(), self.personality.brave);
+        let me = reflexes::Me { vocation, brave, careful: false, fights: None };
         let defs = &self.behavior.reflexes;
         // No plans, but it still heals, still runs, and still sees off what is at
         // it: the server lets nobody go while a monster keeps biting.
@@ -235,6 +272,9 @@ impl Brain {
         self.reflexes.on_events(events, now);
         self.pack.on_events(events, now);
         for event in events {
+            if let Event::Message { text, .. } = event {
+                self.on_blow(world, text, now);
+            }
             if matches!(event, Event::SelfMoved { .. }) {
                 self.last_step = now;
             }
@@ -244,10 +284,52 @@ impl Brain {
 
     /// One thinking step: update needs, choose a goal if it is time, advance its plan,
     /// then move and speak.
+    /// What happened between the bot and others since this was last asked, in
+    /// plain words: for the log.
+    pub fn news(&mut self) -> Vec<String> {
+        self.shared.people.borrow_mut().news()
+    }
+
+    /// Whether the bot may fight this player at all: another bot that this
+    /// program has in the game, or anybody once the switch for real players is on.
+    fn may_fight(&self, name: &str) -> bool {
+        let online = self.shared.online.borrow();
+        self.behavior.temperaments.attack_real_players || online.contains(&name.to_lowercase())
+    }
+
+    /// Drops any target the bot may not fight, whatever led to it.
+    fn keep_the_peace(&mut self, world: &World, out: &mut Vec<ClientMsg>) {
+        let attack_real = self.behavior.temperaments.attack_real_players;
+        let online = Rc::clone(&self.shared.online);
+        let may_fight = |name: &str| attack_real || online.borrow().contains(&name.to_lowercase());
+        self.reflexes.keep_the_peace(world, may_fight, out);
+    }
+
+    /// The server tells who struck whom. "You lose 12 hitpoints due to an attack
+    /// by Ana." names a player who struck the bot (the black square is drawn
+    /// only around monsters); "A rat loses 9 hitpoints due to an attack by
+    /// Ana." names one who strikes at the monster that has the bot in trouble.
+    fn on_blow(&mut self, world: &World, text: &str, now: f64) {
+        let Some((who, by)) = blow(text) else { return };
+        let by = by.to_lowercase();
+        let mut players = world.visible_creatures().filter(|c| c.kind == CreatureKind::Player);
+        let Some(player) = players.find(|c| c.id != world.player_id && c.name.to_lowercase() == by) else { return };
+        let mine = self.reflexes.target().and_then(|id| world.creatures.get(&id));
+        let mine = mine.filter(|c| c.kind == CreatureKind::Monster).map(|c| c.name.to_lowercase());
+        if who == "You" {
+            self.reflexes.struck_by(player.id, now);
+        } else if reflexes::health_share(world) < IN_TROUBLE_SHARE
+            && mine.is_some_and(|mine| who.to_lowercase().ends_with(&mine))
+        {
+            self.shared.people.borrow_mut().helped(&player.name, now);
+        }
+    }
+
     pub fn tick(&mut self, world: &World, now: f64, out: &mut Vec<ClientMsg>) {
         if world.pos.is_none() {
             return;
         }
+        self.keep_the_peace(world, out);
         let elapsed = self.last_tick.map_or(0.0, |t| (now - t).clamp(0.0, 5.0));
         self.last_tick = Some(now);
         let on_the_move = now - self.last_step < ON_THE_MOVE_SECONDS;
@@ -260,6 +342,7 @@ impl Brain {
             max_health: world.stats.max_health,
             brave: self.personality.brave,
             died_at: self.shared.death_place.filter(|_| careful),
+            pushy: self.temper.takes_monsters,
         };
         if now >= self.next_evaluation || self.chooser.current.is_none() {
             self.next_evaluation = now + EVALUATE_EVERY;
@@ -303,6 +386,7 @@ impl Brain {
             self.status.reason = self.chooser.reason.clone();
             self.status.goal = self.chooser.current.map(|i| goals[i].name.clone());
             self.status.needs = needs::Need::ALL.iter().map(|n| (n.name().to_string(), self.needs.get(*n))).collect();
+            self.status.people = self.shared.people.borrow().summary();
         }
         self.status.activity.clear();
         // Balanced, and standing its ground: the bot does its own walking in a fight.
@@ -317,7 +401,22 @@ impl Brain {
             claims: &self.shared.claims,
             owner: self.shared.owner,
         };
-        let me = reflexes::Me { vocation: &self.shared.vocation, brave: self.personality.brave, careful };
+        // Players who struck at the bot: remembered, and fought by those who are
+        // that way, if such a player may be fought at all.
+        let people = Rc::clone(&self.shared.people);
+        let mut people = people.borrow_mut();
+        let mut fights = None;
+        for id in self.reflexes.players_attacking(world, now) {
+            let Some(name) = world.creatures.get(&id).map(|c| c.name.clone()) else { continue };
+            people.hurt(&name, now);
+            let fair = self.may_fight(&name);
+            if fair && people.chooses(&name, "fight back", self.temper.fights_back, &mut self.rng, now) {
+                fights = fights.or(Some(id));
+                people.tell(format!("fights back against {name}"), now);
+            }
+        }
+        let (vocation, brave) = (self.shared.vocation.as_str(), self.personality.brave);
+        let me = reflexes::Me { vocation, brave, careful, fights };
         let defs = &self.behavior.reflexes;
         // Healing needs no hands: it goes on beside whatever else is done. Only
         // one thing at a time waits for the server's answer, though: "Sorry, not
@@ -340,9 +439,11 @@ impl Brain {
                 }
             }
         }
-        // A plan that fights of its own accord sees to its attackers itself.
+        // A plan that fights of its own accord sees to the monsters at it itself.
+        // A player it has made up its mind to fight is not the plan's business.
+        let monster = |id: &u32| world.creatures.get(id).is_none_or(|c| c.kind != CreatureKind::Player);
         let urge = match self.reflexes.urge(defs, &around, me, now) {
-            Some(reflexes::Urge::Fight { .. }) if self.plan_fights => None,
+            Some(reflexes::Urge::Fight { id }) if self.plan_fights && monster(&id) => None,
             urge => urge,
         };
         if urge.is_some() != self.alarmed {
@@ -372,6 +473,9 @@ impl Brain {
             return;
         }
         let mut at_a_shop = false;
+        let attack_real = self.behavior.temperaments.attack_real_players;
+        let online = Rc::clone(&self.shared.online);
+        let fair_game = move |name: &str| attack_real || online.borrow().contains(&name.to_lowercase());
         if let Some(cur) = self.chooser.current {
             let mut ctx = Ctx {
                 now,
@@ -395,6 +499,9 @@ impl Brain {
                 trip_over: &mut self.trip_over,
                 fights: false,
                 shopping: false,
+                temper: &self.temper,
+                people: &mut people,
+                fair_game: &fair_game,
             };
             let status = self.plans[cur].tick(&mut ctx);
             let activity = std::mem::take(&mut ctx.activity);
@@ -453,10 +560,66 @@ mod tests {
     use super::*;
     use crate::world::tests::world;
 
+    #[test]
+    fn a_players_blow_is_known_by_the_servers_own_words() {
+        assert_eq!(blow("You lose 12 hitpoints due to an attack by Ana Bell."), Some(("You", "Ana Bell")));
+        assert_eq!(blow("You lose 3 mana due to an attack by Ana. (Prey Damage Reduction -5%)"), Some(("You", "Ana")));
+        assert_eq!(blow("A rat loses 9 hitpoints due to an attack by Bruno."), Some(("A rat", "Bruno")));
+        assert_eq!(blow("You lose 12 hitpoints due to your own attack."), None);
+        assert_eq!(blow("You lose 12 hitpoints."), None);
+    }
+
     fn brain(plans: &str) -> Brain {
         let text = format!("[need.restless]\nrise_per_minute = 1\nfall_per_minute = 1\n[goal.go]\nplan = \"main\"\nscore = [{{ input = \"always\" }}]\n{plans}");
         let behavior = Behavior::from_sources(&[("test.toml".to_string(), text)], &[]).unwrap();
         Brain::new(Rc::new(behavior), Personality::default(), Vec::new(), Rng::seeded(7), Shared::default())
+    }
+
+    #[test]
+    fn a_real_player_who_strikes_is_never_struck_back_while_the_switch_is_off() {
+        use crate::world::tests::creature;
+        use ot_protocol::game::server::ServerMsg;
+        let hothead = "[plan.main]\nsteps = [{ wait = [50, 60] }]\n[reflex.fight_back]\ncalm_after_seconds = 4\n\
+                       [temperament.hothead]\nchance = 1\nfights_back = 1.0\n\
+                       [players.attacks]\non_real_players = false\n";
+        let mut brain = brain(hothead);
+        let mut world = world();
+        let ana = 0x1000_0010;
+        let add =
+            ServerMsg::TileAdd { pos: Position::new(101, 100, 7), stack_pos: 1, thing: creature(ana, "Ana", true, 0) };
+        world.apply(add, 0.0, &mut Vec::new());
+        // Ana strikes every half second for three seconds; what the bot sends meanwhile.
+        let mut clock = 1.0;
+        let mut fight = |brain: &mut Brain| {
+            let mut out = Vec::new();
+            for tick in 0..30 {
+                if tick % 5 == 0 {
+                    let text = "You lose 12 hitpoints due to an attack by Ana.".to_string();
+                    brain.on_events(&world, &[Event::Message { class: 0, text }], clock);
+                }
+                brain.tick(&world, clock, &mut out);
+                clock += 0.1;
+            }
+            out
+        };
+        let at_ana = |out: &[ClientMsg]| out.iter().filter(|m| **m == ClientMsg::Attack(ana)).count();
+        let catch = |secure| ClientMsg::FightModes { fight: 2, chase: false, secure };
+        // A real player: remembered, and left alone.
+        let out = fight(&mut brain);
+        assert_eq!(at_ana(&out), 0, "{out:?}");
+        assert!(!out.contains(&catch(false)), "{out:?}");
+        assert_eq!(brain.shared.people.borrow().standing("Ana").hurt, 1);
+        // Another bot that this program has in the game: that one is fought.
+        brain.shared.online.borrow_mut().insert("ana".into());
+        let out = fight(&mut brain);
+        assert_eq!(at_ana(&out), 1, "{out:?}");
+        assert!(out.contains(&catch(false)), "{out:?}");
+        // She is not the program's any more (or the switch was turned off under
+        // way): the attack is called off at once, and not taken up again.
+        brain.shared.online.borrow_mut().clear();
+        let out = fight(&mut brain);
+        assert_eq!(out[..2], [ClientMsg::Attack(0), catch(true)], "{out:?}");
+        assert_eq!(at_ana(&out), 0, "{out:?}");
     }
 
     fn turns(out: &[ClientMsg]) -> usize {

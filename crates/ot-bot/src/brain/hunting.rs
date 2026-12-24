@@ -20,6 +20,10 @@ const HEALTH_PER_CUT: f64 = 20.0;
 const LEAST_CUT: f64 = 5.0;
 /// No monster falls faster than in one exchange of blows.
 const TURN_SECONDS: f64 = 2.0;
+/// Those who help see a player in trouble this far off, and count as badly hurt
+/// whoever is at this share of their health or below.
+const HELP_TILES: u32 = 6;
+const HURT_PERCENT: u8 = 45;
 /// A bot that died lately keeps this far from where it happened.
 const BAD_MEMORY_TILES: u32 = 25;
 /// A ground further from where the bot stands than this is out of the question:
@@ -34,6 +38,8 @@ pub struct Hunter {
     pub brave: f64,
     /// It died not long ago, here.
     pub died_at: Option<Position>,
+    /// It does not care who was there first.
+    pub pushy: bool,
 }
 
 /// Whether the bot can hunt on this ground without much risk.
@@ -111,7 +117,7 @@ pub fn pick(
         // More experience is better, a long walk and company are worse, and no
         // two days are the same.
         let walk = 1.0 + f64::from(ground.center.distance(from)) / 60.0;
-        let company = if claims.is_free(ground.center, owner) { 1.0 } else { 0.25 };
+        let company = if hunter.pushy || claims.is_free(ground.center, owner) { 1.0 } else { 0.25 };
         let worth = f64::from(ground.experience.max(1)) * f64::from(ground.count()).sqrt() / walk
             * company
             * rng.range(0.6, 1.4);
@@ -127,14 +133,59 @@ pub fn pick(
     knowledge.grounds.iter().position(|g| std::ptr::eq(g, chosen))
 }
 
+/// A monster that is at a badly hurt player nearby, and that player's name: for
+/// those who help. Only what the hunter could take on itself, and never on land
+/// it fears.
+pub fn in_trouble(
+    world: &World,
+    knowledge: &Knowledge,
+    here: Position,
+    hunter: &Hunter,
+    given_up: &[u32],
+    fears: &[(Position, u32)],
+) -> Option<(u32, String)> {
+    let nerve = 0.6 + 0.8 * hunter.brave.clamp(0.0, 1.0);
+    let bearable = |name: &str| {
+        let most = f64::from(hunter.max_health) * nerve * BLOW_SHARE;
+        knowledge.beast(name).is_some_and(|beast| f64::from(beast.worst_hit) <= most)
+    };
+    let hurt = world.visible_creatures().filter(|c| {
+        let near = c.pos.z == here.z && c.pos.distance(here) <= HELP_TILES;
+        let player = c.kind == CreatureKind::Player && c.id != world.player_id;
+        player && near && (1..=HURT_PERCENT).contains(&c.health_percent)
+    });
+    let monsters = || world.visible_creatures().filter(|c| c.kind == CreatureKind::Monster && c.health_percent > 0);
+    hurt.filter_map(|player| {
+        let at_them = |m: &&crate::world::Creature| m.pos.z == player.pos.z && m.pos.distance(player.pos) <= 1;
+        let open = |m: &&crate::world::Creature| !given_up.contains(&m.id) && !feared(fears, m.pos);
+        let monster = monsters().filter(at_them).filter(open).find(|m| bearable(&m.name))?;
+        Some((player.pos.distance(here), monster.id, player.name.clone()))
+    })
+    .min_by_key(|(distance, id, _)| (*distance, *id))
+    .map(|(_, id, name)| (id, name))
+}
+
+/// Somebody for a killer to go for: a player who is alone in sight, outside any
+/// safe place, and whom the bot may attack (`fair_game` says so by name).
+pub fn victim(world: &World, knowledge: &Knowledge, here: Position, fair_game: impl Fn(&str) -> bool) -> Option<u32> {
+    let mut others = world
+        .visible_creatures()
+        .filter(|c| c.kind == CreatureKind::Player && c.id != world.player_id && c.pos.z == here.z);
+    let (one, more) = (others.next()?, others.next());
+    let open = !knowledge.is_safe(one.pos) && !knowledge.is_safe(here);
+    (more.is_none() && open && one.health_percent > 0 && fair_game(&one.name)).then_some(one.id)
+}
+
 /// The next monster of this ground to go for: the nearest in sight that nobody
-/// else is at, that is not one of `given_up` and does not stand on feared land.
+/// else is at (unless the hunter does not care), that is not one of `given_up`
+/// and does not stand on feared land.
 pub fn prey(
     world: &World,
     ground: &Ground,
     here: Position,
     given_up: &[u32],
     fears: &[(Position, u32)],
+    pushy: bool,
 ) -> Option<u32> {
     let players: Vec<Position> = world
         .visible_creatures()
@@ -149,7 +200,7 @@ pub fn prey(
         .filter(|c| c.pos.distance(ground.center) <= ground.radius + WILD_MARGIN)
         .filter(|c| !feared(fears, c.pos))
         // Somebody is standing next to it: that one is taken.
-        .filter(|c| !players.iter().any(|p| p.z == c.pos.z && p.distance(c.pos) <= 1))
+        .filter(|c| pushy || !players.iter().any(|p| p.z == c.pos.z && p.distance(c.pos) <= 1))
         .min_by_key(|c| (c.pos.distance(here), c.id))
         .map(|c| c.id)
 }
@@ -179,7 +230,7 @@ mod tests {
 
     #[test]
     fn a_ground_suits_when_its_monsters_cannot_do_much() {
-        let novice = Hunter { max_health: 185, brave: 0.5, died_at: None };
+        let novice = Hunter { max_health: 185, brave: 0.5, died_at: None, pushy: false };
         assert!(suits(&ground(0, 8, 1.5, 10), &novice), "snakes");
         assert!(suits(&ground(0, 30, 3.0, 20), &novice), "trolls");
         assert!(!suits(&ground(0, 105, 26.0, 150), &novice), "cyclopes");
@@ -266,7 +317,7 @@ mod tests {
         ];
         let k = crate::knowledge::tests::knowledge_with(&rows, &bestiary());
         let temple = Position::new(103, 102, 7);
-        let novice = Hunter { max_health: 185, brave: 0.5, died_at: None };
+        let novice = Hunter { max_health: 185, brave: 0.5, died_at: None, pushy: false };
         let mut rng = Rng::seeded(1);
         let (near, far) = (Position::new(110, 102, 7), Position::new(151, 102, 7));
         let center = |i: usize| k.grounds[i].center;
@@ -305,10 +356,76 @@ mod tests {
         ];
         let k = crate::knowledge::tests::knowledge_with(&rows, &bestiary());
         let temple = Position::new(103, 102, 7);
-        let novice = Hunter { max_health: 185, brave: 0.5, died_at: None };
+        let novice = Hunter { max_health: 185, brave: 0.5, died_at: None, pushy: false };
         assert!(!any(&k, temple, &novice));
         assert_eq!(pick(&k, &Claims::default(), 1, temple, &novice, &mut Rng::seeded(1)), None);
         let veteran = Hunter { max_health: 4000, ..novice };
         assert!(any(&k, temple, &veteran));
+    }
+
+    /// The bot at 100,100 on open ground, with whoever is named: (id, name, x, y, health).
+    fn scene(who: &[(u32, &str, u16, u16, u8)]) -> (World, Knowledge) {
+        use crate::knowledge::Beast;
+        use crate::world::tests::{creature, world};
+        use ot_protocol::game::server::ServerMsg;
+        let mut world = world();
+        for (id, name, x, y, percent) in who {
+            let pos = Position::new(*x, *y, 7);
+            let add = ServerMsg::TileAdd { pos, stack_pos: 1, thing: creature(*id, name, true, 0) };
+            world.apply(add, 0.0, &mut Vec::new());
+            world.apply(ServerMsg::CreatureHealth { id: *id, percent: *percent }, 0.0, &mut Vec::new());
+        }
+        let mut knowledge = Knowledge::default();
+        let beast = |worst_hit| Beast { health: 20, worst_hit, damage_per_second: 2.0, experience: 5, drops: true };
+        knowledge.add_beast("Rat", beast(8));
+        knowledge.add_beast("Bear", beast(110));
+        (world, knowledge)
+    }
+
+    const RAT: u32 = 0x4000_0001;
+    const BEAR: u32 = 0x4000_0002;
+    const ANA: u32 = 0x1000_0010;
+    const BRUNO: u32 = 0x1000_0011;
+
+    #[test]
+    fn those_who_help_see_a_badly_hurt_player_with_a_monster_at_them() {
+        let here = Position::new(100, 100, 7);
+        let novice = Hunter { max_health: 185, brave: 0.5, died_at: None, pushy: false };
+        let trouble = |who: &[(u32, &str, u16, u16, u8)]| {
+            let (world, knowledge) = scene(who);
+            in_trouble(&world, &knowledge, here, &novice, &[], &[])
+        };
+        let hurt_ana = (ANA, "Ana", 103, 100, 30);
+        assert_eq!(trouble(&[hurt_ana, (RAT, "Rat", 104, 100, 100)]), Some((RAT, "Ana".to_string())));
+        assert_eq!(trouble(&[(ANA, "Ana", 103, 100, 90), (RAT, "Rat", 104, 100, 100)]), None, "she is doing fine");
+        assert_eq!(trouble(&[hurt_ana, (RAT, "Rat", 98, 100, 100)]), None, "that rat is not at her");
+        assert_eq!(trouble(&[hurt_ana, (BEAR, "Bear", 104, 100, 100)]), None, "nobody dies for a stranger");
+        assert_eq!(trouble(&[hurt_ana]), None);
+        // On land the hunter fears, it does not go in either.
+        let (world, knowledge) = scene(&[hurt_ana, (RAT, "Rat", 104, 100, 100)]);
+        assert_eq!(in_trouble(&world, &knowledge, here, &novice, &[], &[(Position::new(104, 100, 7), 2)]), None);
+        // Nor for a monster it could not get to a moment ago.
+        assert_eq!(in_trouble(&world, &knowledge, here, &novice, &[RAT], &[]), None);
+    }
+
+    #[test]
+    fn a_killer_goes_only_for_somebody_alone_whom_it_may_attack() {
+        let here = Position::new(100, 100, 7);
+        let (world, knowledge) = scene(&[(ANA, "Ana", 103, 100, 100), (RAT, "Rat", 98, 98, 100)]);
+        assert_eq!(victim(&world, &knowledge, here, |_| true), Some(ANA));
+        assert_eq!(victim(&world, &knowledge, here, |name| name != "Ana"), None, "a real player, with the switch off");
+        let (world, knowledge) = scene(&[(ANA, "Ana", 103, 100, 100), (BRUNO, "Bruno", 97, 100, 100)]);
+        assert_eq!(victim(&world, &knowledge, here, |_| true), None, "not with a witness");
+        let (world, knowledge) = scene(&[(RAT, "Rat", 98, 98, 100)]);
+        assert_eq!(victim(&world, &knowledge, here, |_| true), None);
+    }
+
+    #[test]
+    fn only_the_pushy_go_for_a_monster_somebody_is_at() {
+        let here = Position::new(100, 100, 7);
+        let ground = Ground { monsters: vec![("Rat".into(), 3)], ..ground(100, 8, 1.5, 5) };
+        let (world, _) = scene(&[(ANA, "Ana", 103, 100, 100), (RAT, "Rat", 104, 100, 100)]);
+        assert_eq!(prey(&world, &ground, here, &[], &[], false), None);
+        assert_eq!(prey(&world, &ground, here, &[], &[], true), Some(RAT));
     }
 }

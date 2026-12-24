@@ -50,6 +50,7 @@ fn load_setup(config: &Config) -> Result<Setup> {
         knowledge: Rc::new(knowledge),
         claims: Rc::default(),
         bots: Rc::new(config.load_bots()?.iter().map(|b| b.name.to_lowercase()).collect()),
+        online: Rc::default(),
     })
 }
 
@@ -133,6 +134,8 @@ async fn supervise(
     let mut rng = Rng::from_entropy();
     let mut failures = 0u32;
     let mut farewell = Farewell::Out;
+    // Whom the bot remembers: kept from one session to the next.
+    let people = Rc::default();
     // After the server's waiting list the bot asks again when told to, not in turn.
     let mut in_queue = false;
     loop {
@@ -145,7 +148,7 @@ async fn supervise(
         }
         let began = Instant::now();
         let logins = status.borrow().logins;
-        let outcome = bot::run_session(&setup, &entry, &mut behavior, &status, &mut stop).await;
+        let outcome = bot::run_session(&setup, &entry, &mut behavior, &status, &people, &mut stop).await;
         let was_online = status.borrow().logins > logins;
         if began.elapsed() > Duration::from_secs(300) {
             failures = 0;

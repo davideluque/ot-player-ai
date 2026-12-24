@@ -363,10 +363,13 @@ impl Knowledge {
         self.wares.get(&npc.to_lowercase()).map_or(&[], Vec::as_slice)
     }
 
-    /// The most any shop the bots know of pays for this item; 0 when none buys it.
-    pub fn worth(&self, item: u16) -> u32 {
-        let pays = self.wares.values().flatten().filter(|ware| ware.item == item).map(|ware| ware.pays);
-        pays.max().unwrap_or(0)
+    /// The most a shop that can be walked to from here pays for this item; 0
+    /// when none buys it. A buyer up a staircase or in another town is no buyer:
+    /// what nobody near buys is left where it lies.
+    pub fn worth(&self, item: u16, from: Position) -> u32 {
+        let buyers = self.shops_with(from, |ware| ware.item == item && ware.pays > 0);
+        let pays = buyers.iter().flat_map(|shop| self.wares(&shop.name)).filter(|ware| ware.item == item);
+        pays.map(|ware| ware.pays).max().unwrap_or(0)
     }
 
     /// The shops on foot from here whose wares answer to `wanted`, nearest first.

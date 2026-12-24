@@ -9,6 +9,7 @@ use super::pieces::{Curve, Input, Place};
 use super::reactions::{ReactionDef, Trigger};
 use super::reflexes::{FightBack, Flee, Heal, ReflexDefs};
 use super::shopping::Errand;
+use super::temperament::{Temperament, Temperaments};
 use crate::knowledge::PlaceKind;
 use anyhow::{anyhow, bail, Context, Result};
 use ot_protocol::Direction;
@@ -100,6 +101,7 @@ pub struct PlanDef {
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Behavior {
+    pub temperaments: Temperaments,
     pub goals: Vec<GoalDef>,
     pub plans: BTreeMap<String, PlanDef>,
     pub needs: NeedRates,
@@ -457,6 +459,8 @@ impl Behavior {
         let mut reactions: Vec<ReactionDef> = Vec::new();
         let mut reflexes = ReflexDefs::default();
         let mut pack = PackDefs::default();
+        let mut temperaments = Temperaments::default();
+        let mut switch_set = false;
         let mut rise = [None; Need::ALL.len()];
         let mut fall = [None; Need::ALL.len()];
         for (file, text) in sources {
@@ -536,6 +540,50 @@ impl Behavior {
                                 bail!("{at}: there is already a reaction with this name");
                             }
                             reactions.push(parse_reaction(name, entry, at, &check_line)?);
+                        }
+                        "temperament" => {
+                            if temperaments.kinds.iter().any(|k| k.name == *name) {
+                                bail!("{at}: there is already a temperament with this name");
+                            }
+                            let mut f = Fields::new(entry, at.clone())?;
+                            let mut flag = |key: &'static str| match f.get(key) {
+                                None => Ok(false),
+                                Some(Value::Boolean(yes)) => Ok(*yes),
+                                Some(_) => Err(anyhow!("{at}: `{key}` must be true or false")),
+                            };
+                            let (takes_monsters, steals, attacks) =
+                                (flag("takes_monsters")?, flag("steals")?, flag("attacks")?);
+                            let missing = || anyhow!("{at}: needs `chance`, how many bots are like this");
+                            let chance = f.number_in("chance", 0.0, 1000.0)?.ok_or_else(missing)?;
+                            let helps = f.number_in("helps", 0.0, 1.0)?.unwrap_or(0.0);
+                            let fights_back = f.number_in("fights_back", 0.0, 1.0)?.unwrap_or(0.0);
+                            f.finish()?;
+                            let name = name.clone();
+                            temperaments.kinds.push(Temperament {
+                                name,
+                                chance,
+                                helps,
+                                takes_monsters,
+                                steals,
+                                fights_back,
+                                attacks,
+                            });
+                        }
+                        "players" => {
+                            if name != "attacks" {
+                                bail!("{at}: unknown (known: attacks)");
+                            }
+                            // One switch, in one place: a second file must not
+                            // quietly turn it the other way.
+                            if std::mem::replace(&mut switch_set, true) {
+                                bail!("{at}: the switch is already set in another place");
+                            }
+                            let mut f = Fields::new(entry, at.clone())?;
+                            temperaments.attack_real_players = match f.get("on_real_players") {
+                                Some(Value::Boolean(yes)) => *yes,
+                                _ => bail!("{at}: needs `on_real_players`, true or false"),
+                            };
+                            f.finish()?;
                         }
                         "pack" => {
                             let mut f = Fields::new(entry, at.clone())?;
@@ -618,7 +666,7 @@ impl Behavior {
             }
         }
         reactions.sort_by(|a, b| a.name.cmp(&b.name));
-        let behavior = Behavior { goals, plans, needs, reactions, reflexes, pack };
+        let behavior = Behavior { temperaments, goals, plans, needs, reactions, reflexes, pack };
         behavior.check_references()?;
         Ok(behavior)
     }
@@ -753,6 +801,22 @@ steps = [{ wait = [1, 3] }, { turn = "random" }, { turn = "north" }, { wait = 2 
         assert_eq!(b.plans["pause"].kind, PlanKind::OneOf);
         assert_eq!(b.plans["pause"].steps[3].action, Action::Wait { min: 2.0, max: 2.0 });
         assert_eq!(b.needs.fall_per_minute, [2.0, 0.0, 0.0]);
+    }
+
+    #[test]
+    fn the_switch_for_real_players_is_set_in_one_place_only() {
+        let off = ("a.toml".to_string(), "[players.attacks]\non_real_players = false\n".to_string());
+        let on = ("b.toml".to_string(), "[players.attacks]\non_real_players = true\n".to_string());
+        let error = Behavior::from_sources(&[off.clone(), on], &[]).unwrap_err().to_string();
+        assert!(error.contains("already set"), "{error}");
+        let typo = ("a.toml".to_string(), "[players.attacks]\non_real_player = true\n".to_string());
+        let error = Behavior::from_sources(&[typo], &[]).unwrap_err().to_string();
+        assert!(error.contains("on_real_players"), "a misspelt switch is not a switch left off: {error}");
+        let kinds = "[temperament.thief]\nchance = 0.1\nsteals = true\n[temperament.kind]\nchance = 0.9\nhelps = 0.5\n";
+        let behavior = Behavior::from_sources(&[off, ("c.toml".to_string(), format!("{GOOD}{kinds}"))], &[]).unwrap();
+        assert!(!behavior.temperaments.attack_real_players);
+        let names: Vec<_> = behavior.temperaments.kinds.iter().map(|k| (k.name.as_str(), k.steals, k.helps)).collect();
+        assert_eq!(names, [("kind", false, 0.5), ("thief", true, 0.0)]);
     }
 
     #[test]

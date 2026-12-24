@@ -174,6 +174,32 @@ async fn main() -> Result<()> {
             "wait" => player.live(Duration::from_secs_f64(rest.parse()?), false).await?,
             "who" => {}
             "log" => player.log = rest == "on",
+            // ambush:NAME,SECONDS waits for a player to come into view and goes
+            // for them, with the safety catch off: for trying how bots take it.
+            "ambush" => {
+                let (who, patience) = rest.split_once(',').ok_or_else(|| anyhow!("ambush:NAME,SECONDS"))?;
+                let (wanted, until) = (who.to_lowercase(), player.now() + patience.parse::<f64>()?);
+                let seen = loop {
+                    let here = player.world.pos.ok_or_else(|| anyhow!("not in the game"))?;
+                    let found = player
+                        .world
+                        .visible_creatures()
+                        .find(|c| c.name.to_lowercase() == wanted && c.pos.z == here.z)
+                        .map(|c| (c.id, c.pos));
+                    if found.is_some() || player.now() >= until {
+                        break found;
+                    }
+                    player.live(Duration::from_millis(500), false).await?;
+                };
+                match seen {
+                    Some((id, at)) => {
+                        println!("{:7.1}  going for {who} (id {id:#x}) at {},{}", player.now(), at.x, at.y);
+                        player.conn.send(&ClientMsg::FightModes { fight: 2, chase: true, secure: false }).await?;
+                        player.conn.send(&ClientMsg::Attack(id)).await?;
+                    }
+                    None => println!("{:7.1}  {who} never came", player.now()),
+                }
+            }
             "attack" => {
                 let here = player.world.pos.ok_or_else(|| anyhow!("not in the game"))?;
                 let wanted = rest.to_lowercase();

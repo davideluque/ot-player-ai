@@ -7,6 +7,7 @@ use super::pack::{Pack, PackDefs};
 use super::pieces::{Place, Surroundings, CLAIM_HOLD};
 use super::reflexes::{self, ReflexDefs, Reflexes};
 use super::shopping::{Errand, Shopping};
+use super::temperament::{People, Temperament};
 use crate::knowledge::{Claims, Knowledge};
 use crate::mover::{MoveState, Mover};
 use crate::rng::Rng;
@@ -61,6 +62,12 @@ pub struct Ctx<'a> {
     pub fights: bool,
     /// Set by a step that is at a shop: the open window is its business.
     pub shopping: bool,
+    /// The bot's good and bad sides, and whom it remembers.
+    pub temper: &'a Temperament,
+    pub people: &'a mut People,
+    /// Whether this player may be attacked at all: another bot, or anybody when
+    /// the switch for real players is on.
+    pub fair_game: &'a dyn Fn(&str) -> bool,
 }
 
 /// A hunter who has seen nothing to fight for this long has had enough.
@@ -74,6 +81,10 @@ const WALKS_TO_GIVE_UP: u32 = 4;
 const STALE_FIGHT_SECONDS: f64 = 45.0;
 /// However the fight stands, this long after its time the hunter turns for home.
 const OVERTIME_SECONDS: f64 = 90.0;
+/// A fight picked with a player is broken off after this long, and the next
+/// one is not picked before the second time has passed.
+const PICKED_FIGHT_SECONDS: f64 = 90.0;
+const PICK_A_FIGHT_AGAIN_SECONDS: f64 = 8.0 * 3600.0;
 /// Below this share of its health a hunter picks no new fight and heads home.
 const HURT_SHARE: f64 = 0.5;
 
@@ -366,6 +377,9 @@ impl Node {
                 };
                 ctx.fights = true;
                 ctx.pack.watch(ctx.world, ctx.knowledge, ctx.reflexes.target(), ctx.now);
+                if ctx.temper.steals && ctx.pack.spy(ctx.world, ctx.knowledge, ctx.reflexes.target(), ctx.now) > 0 {
+                    ctx.people.tell("has its eye on a body that is not its own".into(), ctx.now);
+                }
                 let end = *until.get_or_insert_with(|| ctx.now + ctx.rng.range(*min, *max) * 60.0);
                 let around =
                     Surroundings { world: ctx.world, knowledge: ctx.knowledge, claims: ctx.claims, owner: ctx.owner };
@@ -412,6 +426,28 @@ impl Node {
                 for id in at_it.into_iter().flatten().filter(|_| !overtime) {
                     busy_with = busy_with.or_else(|| ctx.reflexes.engage(id, &around, ctx.mover, ctx.now, ctx.out));
                 }
+                // A fight it picked with a player does not go on for ever.
+                let picked = ctx.people.seconds_since_pick(ctx.now).filter(|_| {
+                    let target = ctx.reflexes.target().and_then(|id| ctx.world.creatures.get(&id));
+                    target.is_some_and(|c| c.kind == ot_protocol::CreatureKind::Player)
+                });
+                if picked.is_some_and(|since| since > PICKED_FIGHT_SECONDS) {
+                    ctx.reflexes.stand_down(ctx.mover, ctx.out);
+                    busy_with = None;
+                }
+                // Somebody nearby is in trouble with a monster: those who help, help.
+                if let (None, true, false) = (&busy_with, looking, hurt) {
+                    let found = hunting::in_trouble(ctx.world, ctx.knowledge, here, &ctx.hunter, &skip, &fears);
+                    if let Some((id, name)) = found {
+                        if ctx.people.chooses(&name, "help", ctx.temper.helps, ctx.rng, ctx.now) {
+                            let monster = ctx.reflexes.engage(id, &around, ctx.mover, ctx.now, ctx.out);
+                            busy_with = monster.map(|monster| format!("helping {name}: {monster}"));
+                            if busy_with.is_some() {
+                                ctx.people.tell(format!("helps {name}"), ctx.now);
+                            }
+                        }
+                    }
+                }
                 if let (None, Some(loot), false) = (&busy_with, &ctx.pack_defs.loot, overtime) {
                     let (world, knowledge) = (ctx.world, ctx.knowledge);
                     // The hands wait while a remedy waits for the server's answer.
@@ -421,8 +457,26 @@ impl Node {
                     }
                 }
                 if let (None, true) = (&busy_with, looking) {
-                    let prey = hunting::prey(ctx.world, ground, here, &skip, &fears);
+                    let prey = hunting::prey(ctx.world, ground, here, &skip, &fears, ctx.hunter.pushy);
                     busy_with = prey.and_then(|id| ctx.reflexes.engage(id, &around, ctx.mover, ctx.now, ctx.out));
+                }
+                // The rare one that picks fights: somebody alone, now and then.
+                // Not while the server has it marked for the last one: that way lies
+                // the red skull.
+                let marked = ctx.world.creatures.get(&ctx.world.player_id).is_some_and(|me| me.skull != 0);
+                let since = ctx.people.seconds_since_pick(ctx.now);
+                let rested = !marked && since.is_none_or(|since| since > PICK_A_FIGHT_AGAIN_SECONDS);
+                if let (None, true, false, true, true) = (&busy_with, looking, hurt, ctx.temper.attacks, rested) {
+                    if let Some(id) = hunting::victim(ctx.world, ctx.knowledge, here, ctx.fair_game) {
+                        let name = ctx.reflexes.engage(id, &around, ctx.mover, ctx.now, ctx.out);
+                        busy_with = name.map(|name| format!("attacking {name}"));
+                        // Only an attack that was really asked for counts as one.
+                        let asked = ctx.reflexes.target() == Some(id);
+                        if let (Some(doing), Some(victim), true) = (&busy_with, ctx.world.creatures.get(&id), asked) {
+                            ctx.people.picks_on(&victim.name, ctx.now);
+                            ctx.people.tell(format!("picks a fight: {doing}"), ctx.now);
+                        }
+                    }
                 }
                 // What was just gone for may be dead before the next look.
                 ctx.pack.watch(ctx.world, ctx.knowledge, ctx.reflexes.target(), ctx.now);

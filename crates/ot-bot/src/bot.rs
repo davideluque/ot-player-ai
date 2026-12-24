@@ -1,6 +1,7 @@
 //! One bot's life: log in, sense, think, act, and log out when asked.
 
 use crate::brain::data::Behavior;
+use crate::brain::temperament::People;
 use crate::brain::{Brain, Shared};
 use crate::config::BotEntry;
 use crate::knowledge::{Claims, Knowledge};
@@ -38,6 +39,17 @@ pub struct Setup {
     pub claims: Rc<RefCell<Claims>>,
     /// Lower-case names of all the bots this program runs.
     pub bots: Rc<std::collections::HashSet<String>>,
+    /// Those of them that are in the game right now, by this program's hand.
+    pub online: Rc<RefCell<std::collections::HashSet<String>>>,
+}
+
+/// Marks a bot as in the game for as long as its session lasts, however it ends.
+struct InTheGame<'a>(&'a RefCell<std::collections::HashSet<String>>, String);
+
+impl Drop for InTheGame<'_> {
+    fn drop(&mut self) {
+        self.0.borrow_mut().remove(&self.1);
+    }
 }
 
 #[derive(Debug, PartialEq)]
@@ -60,6 +72,7 @@ pub async fn run_session(
     entry: &BotEntry,
     behavior: &mut watch::Receiver<Rc<Behavior>>,
     status: &Rc<RefCell<BotStatus>>,
+    people: &Rc<RefCell<People>>,
     stop: &mut watch::Receiver<bool>,
 ) -> Result<SessionEnd> {
     let name = entry.name.as_str();
@@ -67,6 +80,8 @@ pub async fn run_session(
     let credentials = Credentials { account: &entry.account, character: name, password: &entry.password };
     let mut conn = Connection::login(&setup.address, &credentials, &setup.rsa).await?;
     log::line(name, "logged in");
+    setup.online.borrow_mut().insert(name.to_lowercase());
+    let _in_the_game = InTheGame(&setup.online, name.to_lowercase());
 
     let mut world = World::new(Rc::clone(&setup.items));
     let current = Rc::clone(&behavior.borrow_and_update());
@@ -76,8 +91,12 @@ pub async fn run_session(
         knowledge: Rc::clone(&setup.knowledge),
         claims: Rc::clone(&setup.claims),
         bots: Rc::clone(&setup.bots),
+        online: Rc::clone(&setup.online),
+        people: Rc::clone(people),
         owner,
         vocation: entry.vocation.clone(),
+        name: entry.name.clone(),
+        temperament: entry.temperament.clone(),
         seconds_since_death: status.borrow().died_at.map(|at| at.elapsed().as_secs_f64()),
         death_place: status.borrow().died_where.map(|(x, y, z)| ot_protocol::Position::new(x, y, z)),
     };
@@ -187,6 +206,9 @@ pub async fn run_session(
             brain.leave(&mut out);
             out.push(ClientMsg::Logout);
             status.borrow_mut().set("leaving", "");
+        }
+        for what in brain.news() {
+            log::line(name, what);
         }
         for msg in out.drain(..) {
             match &msg {

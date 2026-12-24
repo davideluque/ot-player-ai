@@ -57,24 +57,61 @@ Milestones 1 and 2 are done; 3 is under way; 4 to 8 have not started.
    `[pack.supplies]`, the `ammo` errand). Known gaps: no stepping back from a
    monster that comes close; spears are not picked up again; a bot never buys a
    weapon (milestone 5).
-3. **Good and bad sides of players**: next. One file, `behavior/temperament.toml`,
-   with the chances of each temperament (most bots friendly or neutral, thieves
-   uncommon, killers rare) and the one switch that turns off attacks on real
-   players. Planned slice for this milestone, all without chat spam:
-   - each bot draws its temperament once, from its name, so it is the same bot
-     every day;
-   - helpful: joins in against a monster that is hurting another player nearby;
-   - pushy: hunts where others already hunt and goes for monsters others fight;
-   - thief: opens bodies of monsters that others killed;
-   - vengeful: fights back when a player attacks it (real players only when the
-     switch allows it; the server's own PvP rules, protection level and skulls,
-     are respected);
-   - killer: rare, and never against real players unless the switch allows it;
-   - a memory, in RAM for now, of who helped and who hurt the bot (it moves into
-     the database of milestone 5 and grows into relationships in milestone 6).
-4. A run of an hour or more on the development copy with all of it, then the bots on
-   the shared server get hunting (they run town life only there until then), and the
-   milestone is reported.
+3. **Good and bad sides of players**: built. One file, `behavior/temperament.toml`,
+   holds the chances of each temperament (friendly, neutral, pushy, thief, killer)
+   and the one switch, `on_real_players`, that keeps real players from ever being
+   attacked (off by default). Everybody is a real player except the bots this
+   program has in the game at that moment. Every thinking step first drops any
+   target the bot may not fight, whatever led to it (`keep_the_peace`), so a
+   reload that turns the switch off ends a fight under way. The switch may be
+   set in one file only.
+   - A bot draws its temperament once, from its name, so it is the same bot every
+     day; `temperament = "thief"` under a bot in the bots file names one outright.
+   - friendly: joins in against a monster that is at a badly hurt player nearby,
+     if it could bear that monster itself;
+   - pushy: hunts on ground another bot holds and goes for monsters others are at;
+   - thief: watches monsters others fight, and opens the body once the server no
+     longer keeps it for its killer;
+   - fighting back: a player's blow is known by the server's own words ("You lose
+     12 hitpoints due to an attack by Ana."; the black square is drawn only
+     around monsters). The bot remembers it, and by its temperament's chance
+     fights back, with the client's safety catch off for that fight only;
+   - killer: when it finds nothing to hunt and sees one player alone outside
+     town, it attacks, breaks off after a minute and a half unless the other
+     hits back, and leaves it at that for eight hours, and for as long as the
+     server shows a skull on it;
+   - a memory, in RAM for now, of who helped and who hurt the bot, shown in
+     `otbot status` ("knows:") and told in the log in plain words. Help is known
+     from what the server tells onlookers ("A rat loses 9 hitpoints due to an
+     attack by Ana."). The memory outlives a death or a lost connection, not a
+     restart of the program: it moves into the database of milestone 5 and
+     grows into relationships in milestone 6.
+   Not there yet: no revenge later on (milestone 6), nothing said about any of it
+   (milestone 7), thieves do not run from the owner.
+   Seen on the development copy: a killer bot went for another bot, which
+   noticed, healed, fought back and died within twenty seconds (fights between
+   players are quick on this server: a level 49 knight landed twelve blows in
+   three seconds); a test player who attacked bots with the switch off was
+   remembered and run from, never hit; with the switch on a bot hit back; a
+   thief marked a body that was not its own. Not seen live: a helper helping,
+   and the switch being turned off in the middle of a fight (both only in the
+   tests).
+4. **The hour on the development copy** (five bots, hunting made four times as
+   frequent as shipped): nobody died of monsters, nobody got stuck (longest stand
+   100 s, in a rest), each hunted about 40% of the time. Together they took 245
+   gold and a dozen other things from bodies and spent 120 gold on fifteen hams;
+   nothing was sold. Then the bots on the shared server got hunting.
+
+What that hour showed, and milestone 5 has to see to first:
+- **Stairs.** The only arrow seller (Perac) and one of the two buyers of loot
+  (Mad) stand on an upper floor. Bots stay on one floor, so a paladin cannot buy
+  arrows, and loot only Mad buys is now left lying (a bot values loot by the
+  buyers it can walk to).
+- **After a death** a bot has lost its backpack and often its weapon and has no
+  plan to get them back: the paladin of the development copy ended the night
+  boxing boars with an empty bow. It lives, but it looks poor.
+- A paladin who took up a blade does not go back to the bow when it has arrows
+  again.
 
 Moved out of this milestone: **stairs and ladders** (hunting grounds on other
 floors). Beginners now find something to hunt on the surface, so it is not needed

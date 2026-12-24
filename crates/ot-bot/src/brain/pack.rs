@@ -14,7 +14,7 @@ use ot_data::items::{flag, ItemGroup};
 use ot_data::{Arms, ItemTypes, WeaponKind};
 use ot_protocol::game::server::message_class;
 use ot_protocol::game::ClientMsg;
-use ot_protocol::{Item, Position};
+use ot_protocol::{CreatureKind, Item, Position};
 
 /// Something carried is addressed like this, whichever bag it is in.
 const CARRIED: Position = Position { x: 0xFFFF, y: 0, z: 0 };
@@ -34,6 +34,8 @@ const NO_FOOD_SECONDS: f64 = 5.0;
 const JOB_SECONDS: f64 = 30.0;
 /// The walk to a body is tried this often.
 const WALKS_TO_A_BODY: u8 = 2;
+/// The server keeps a body for its killer this long; a thief waits a little longer.
+const OWNERS_SECONDS: f64 = 12.0;
 /// The hand a weapon is held in.
 const WEAPON_HAND: usize = 6;
 /// When putting on a weapon came to nothing, it is not tried again for this long.
@@ -109,8 +111,11 @@ pub struct Pack {
     /// What is being fought, where it was last seen, and whether its kind ever
     /// carries anything.
     watched: Option<(u32, Position, bool)>,
-    /// Where things the bot killed lie, and since when.
+    /// Where things the bot killed lie, and since when. A thief's finds are
+    /// entered with a time still to come: not before then.
     bodies: Vec<(Position, f64)>,
+    /// Monsters that others are fighting, and where each was last seen: a thief's list.
+    spied: Vec<(u32, Position)>,
     job: Option<Job>,
     /// Nobody's hands are faster than this.
     hands_free_at: f64,
@@ -293,6 +298,50 @@ impl Pack {
         }
     }
 
+    /// For thieves: keeps an eye on monsters that others are fighting, and
+    /// remembers where they fall. The server keeps a fresh body for its killer
+    /// for a moment, so the thief gives it that long.
+    ///
+    /// Returns how many bodies it marked just now.
+    pub fn spy(&mut self, world: &World, knowledge: &Knowledge, own_target: Option<u32>, now: f64) -> usize {
+        let Some(here) = world.pos else { return 0 };
+        let alive = |id: u32| world.creatures.get(&id).is_some_and(|c| c.health_percent > 0);
+        let near = |at: Position| here.z == at.z && here.distance(at) <= BODY_TILES;
+        // What it fights itself is its own, and is seen to as its own.
+        self.spied.retain(|(id, _)| own_target != Some(*id));
+        let (fallen, standing): (Vec<_>, Vec<_>) = self.spied.drain(..).partition(|(id, _)| !alive(*id));
+        self.spied = standing;
+        let mut marked = 0;
+        for (_, at) in fallen {
+            // Only what fell where the bot can see: gone from sight is not dead.
+            if near(at) && world.sees(at) {
+                self.bodies.push((at, now + OWNERS_SECONDS));
+                marked += 1;
+            }
+        }
+        let players: Vec<Position> = world
+            .visible_creatures()
+            .filter(|c| c.kind == CreatureKind::Player && c.id != world.player_id)
+            .map(|c| c.pos)
+            .collect();
+        for monster in world.visible_creatures().filter(|c| c.kind == CreatureKind::Monster && c.health_percent > 0) {
+            let fought = players.iter().any(|p| p.z == monster.pos.z && p.distance(monster.pos) <= 1);
+            let drops = knowledge.beast(&monster.name).is_none_or(|beast| beast.drops);
+            if own_target == Some(monster.id) || !drops {
+                continue;
+            }
+            match self.spied.iter_mut().find(|(id, _)| *id == monster.id) {
+                Some(entry) => entry.1 = monster.pos,
+                // Nearly down, with somebody at it.
+                None if fought && monster.health_percent < 60 && near(monster.pos) => {
+                    self.spied.push((monster.id, monster.pos));
+                }
+                None => {}
+            }
+        }
+        marked
+    }
+
     /// Sees to the bodies, one at a time: walks up, opens, takes what is wanted.
     /// Returns whether it is busy with one. With `hold` it keeps its hands still:
     /// something else is waiting for the server's answer.
@@ -311,7 +360,9 @@ impl Pack {
         let Some(here) = world.pos else { return false };
         self.bodies.retain(|(_, since)| now - since < BODY_SECONDS);
         if self.job.is_none() {
-            let nearest = (0..self.bodies.len()).min_by_key(|i| self.bodies[*i].0.distance(here));
+            // A body that is not the bot's yet (a thief's find) waits its moment.
+            let ripe = (0..self.bodies.len()).filter(|i| self.bodies[*i].1 <= now);
+            let nearest = ripe.min_by_key(|i| self.bodies[*i].0.distance(here));
             let Some(i) = nearest else { return false };
             let (at, _) = self.bodies.remove(i);
             let (since, walks) = (now, 0);
@@ -388,7 +439,7 @@ impl Pack {
             def.take.contains(&name) || (def.food && knowledge.food(item.id).is_some())
         };
         let to_sell = |item: &ot_protocol::Item| {
-            !kept(item) && def.worth.is_some_and(|worth| knowledge.worth(item.id) >= worth.max(1))
+            !kept(item) && def.worth.is_some_and(|worth| knowledge.worth(item.id, here) >= worth.max(1))
         };
         let wanted = |item: &ot_protocol::Item| !job.stuck.contains(&item.id) && (kept(item) || to_sell(item));
         match body.items.iter().position(wanted) {
@@ -415,6 +466,7 @@ impl Pack {
     pub fn leave_the_bodies(&mut self, out: &mut Vec<ClientMsg>) {
         self.drop_job(out);
         self.bodies.clear();
+        self.spied.clear();
         self.watched = None;
     }
 
@@ -642,5 +694,38 @@ mod tests {
             (inventory[5], inventory[6].map(|i| i.id), inventory[BELT].map(|i| i.id)),
             (None, Some(BOW), Some(ARROW))
         );
+    }
+
+    #[test]
+    fn a_thief_marks_where_somebody_elses_monster_falls_and_waits_its_moment() {
+        use crate::knowledge::Beast;
+        use crate::world::tests::{creature, world};
+        use ot_protocol::game::server::ServerMsg;
+        let (rat, ana) = (0x4000_0001, 0x1000_0010);
+        let mut world = world();
+        let at = Position::new(103, 100, 7);
+        for (id, name, pos) in [(rat, "Rat", at), (ana, "Ana", Position::new(104, 100, 7))] {
+            let add = ServerMsg::TileAdd { pos, stack_pos: 1, thing: creature(id, name, true, 0) };
+            world.apply(add, 0.0, &mut Vec::new());
+        }
+        let mut knowledge = Knowledge::default();
+        knowledge
+            .add_beast("Rat", Beast { health: 20, worst_hit: 8, damage_per_second: 2.0, experience: 5, drops: true });
+        let mut pack = Pack::default();
+        pack.spy(&world, &knowledge, None, 1.0);
+        assert!(pack.spied.is_empty(), "in full health it is nobody's yet");
+        world.apply(ServerMsg::CreatureHealth { id: rat, percent: 40 }, 2.0, &mut Vec::new());
+        pack.spy(&world, &knowledge, Some(rat), 2.0);
+        assert!(pack.spied.is_empty(), "its own fight is not spied on");
+        pack.spy(&world, &knowledge, None, 2.0);
+        assert_eq!(pack.spied, [(rat, at)]);
+        pack.spy(&world, &knowledge, Some(rat), 2.2);
+        assert!(pack.spied.is_empty(), "what it has come to fight itself is its own");
+        pack.spy(&world, &knowledge, None, 2.4);
+        assert_eq!(pack.spied, [(rat, at)]);
+        world.apply(ServerMsg::CreatureHealth { id: rat, percent: 0 }, 3.0, &mut Vec::new());
+        pack.spy(&world, &knowledge, None, 3.0);
+        assert_eq!(pack.bodies, [(at, 3.0 + OWNERS_SECONDS)], "not before the killer had its turn");
+        assert!(pack.spied.is_empty());
     }
 }
