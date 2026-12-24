@@ -315,7 +315,7 @@ impl Duels {
             let decision = if duel.decided && duel.choice == Choice::FightBack && !allowed {
                 Some((Choice::WalkAway, "does not fight real players"))
             } else if duel.decided
-                && duel.choice != Choice::Run
+                && matches!(duel.choice, Choice::Warn | Choice::FightBack)
                 && (eye.fleeing || odds.ratio() * duel.misjudged < GOING_BADLY)
             {
                 Some((Choice::Run, "it goes badly"))
