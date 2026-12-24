@@ -159,6 +159,32 @@ the stream alone was the same as a fresh answer; no step told twice or missing i
 between; about 50 ms from a step to its message; under 4 kB a second for a
 reader. In the tests, 40 readers that never read a byte cost the bots nothing.
 
+### Bots that defend themselves
+
+`on_real_players` in `behavior/temperament.toml` has three values: `"off"`,
+`"defend"` (strike back at a real player who attacks, only while they do) and
+`"full"` (as bots treat each other; the owner's decision alone). Between bots
+everything is allowed whatever it says.
+
+`brain/duel.rs` is where a bot makes up its mind about a player who attacks it:
+
+- It compares level (read from how fast the other walks: the server does not
+  tell), health, who else is at it, friends in sight, whether it can fight and
+  heal. It is off by up to a quarter either way, so mistakes happen.
+- Much weaker: it calls for help and runs. Otherwise it mostly warns first, and
+  if that does not help it fights or walks off, by temperament and courage. A
+  fight that goes badly ends in running.
+- In a safe place it asks why, heals and waits 15 seconds to 2 minutes.
+- Whoever struck a player may not enter a safe place for a minute (the server
+  shows an icon). Such a bot keeps away from the other until that is over.
+- Six seconds without a blow that lands, and the other has stopped: so does the
+  bot. (At first it was sixteen, and a test player was killed after giving up.)
+- It remembers for ten minutes whom it has warned, and does not repeat itself.
+
+Every decision is in the log and the API's events with its reasons.
+Not there yet: helping a friend who is attacked, logging out to get away, and
+reacting to skulls; those belong to milestone 6.
+
 ## Handover, 2026-12-24
 
 A new session takes over here, before milestone 4. Everything is merged; `main`
@@ -296,7 +322,7 @@ mage without mana are dealt with: see "Since the handover" above.
 
 The owner's standing wishes: quality before speed, no milestone started while
 the last one feels fake; at most 10 bots on the shared server; the switch
-`on_real_players` stays off; no license; no generative AI; a short report at
+`on_real_players` is never "full" unless the owner says so; no license; no generative AI; a short report at
 each milestone (what works, what still looks fake, the best story between the
 bots, what needs the owner).
 
@@ -561,8 +587,8 @@ branch under work go live.
    and breaks now and then; there is nothing to pick up.)
 3. **Good and bad sides of players**: built. One file, `behavior/temperament.toml`,
    holds the chances of each temperament (friendly, neutral, pushy, thief, killer)
-   and the one switch, `on_real_players`, that keeps real players from ever being
-   attacked (off by default). Everybody is a real player except the bots this
+   and the one switch, `on_real_players` ("off", "defend" or "full"; see "Bots that
+   defend themselves"). Everybody is a real player except the bots this
    program has in the game at that moment. Every thinking step first drops any
    target the bot may not fight, whatever led to it (`keep_the_peace`), so a
    reload that turns the switch off ends a fight under way. The switch may be

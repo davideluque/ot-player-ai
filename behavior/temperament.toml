@@ -8,12 +8,20 @@
 # Bots keep to the server's own rules: they cannot hurt anybody the server
 # protects, and whoever attacks first is marked by the server, not by them.
 
-# THE SWITCH. While this is false, no bot ever attacks a real player: not the
-# killers, and not even a bot that a real player attacked (it only runs).
-# Bots still pick fights with each other. Set it to true to let them treat real
-# players as they treat each other.
+# THE SWITCH: what bots may do to real players.
+#   "off"     never strike at one, not even at one who attacks: warn them or run
+#   "defend"  strike back at one who attacks, only while they do; never begin
+#   "full"    treat them as bots treat each other
+# Bots pick fights with each other whatever it says.
 [players.attacks]
-on_real_players = false
+on_real_players = "off"
+
+# What a bot says to a player who attacks it: when it warns them, when it runs,
+# and when it stands where nobody can be attacked. {name} is the attacker.
+[players.says]
+warn = ["hey stop", "stop it {name}", "what are you doing", "leave me alone", "stop attacking me"]
+help = ["help!", "help {name} attacks me", "help me please"]
+why = ["why did you attack me", "what was that for {name}?", "what did I do to you?"]
 
 # Most are friendly: they help a stranger who is in trouble with a monster.
 [temperament.friendly]

@@ -6,7 +6,8 @@
 //!
 //! Actions: `goto:X,Y[,NEAR]` (same floor), `to:X,Y,Z[,NEAR]` (any floor), `say:TEXT`, `wait:SECONDS`, `who` (players in view),
 //! `approach:NAME` (walk straight at a player in view), `attack:NAME` (the nearest
-//! creature of that name), `log:on` / `log:off` (print what the server sends, map aside).
+//! creature of that name; `attack:nobody` stops), `strike:NAME,SECONDS`
+//! (wait for a player, attack for so long, then stop), `log:on` / `log:off` (print what the server sends, map aside).
 
 use anyhow::{anyhow, Result};
 use ot_bot::config::Config;
@@ -263,17 +264,41 @@ async fn main() -> Result<()> {
                     .visible_creatures()
                     .filter(|c| c.name.to_lowercase() == wanted && c.pos.z == here.z)
                     .min_by_key(|c| c.pos.distance(here))
-                    .map(|c| (c.id, c.pos));
+                    .map(|c| (c.id, c.pos, c.kind != CreatureKind::Player));
                 match target {
-                    Some((id, at)) => {
+                    // The safety catch comes off for a player, who is meant.
+                    Some((id, at, secure)) => {
                         println!("{:7.1}  attacking {rest} (id {id:#x}) at {},{}", player.now(), at.x, at.y);
-                        player
-                            .conn
-                            .send(&Deed::FightModes { fight: Stance::Balanced, chase: true, secure: true })
-                            .await?;
+                        player.conn.send(&Deed::FightModes { fight: Stance::Balanced, chase: true, secure }).await?;
                         player.conn.send(&Deed::Attack(id)).await?;
                     }
+                    None if wanted == "nobody" => player.conn.send(&Deed::Attack(0)).await?,
                     None => println!("{:7.1}  no {rest} in view", player.now()),
+                }
+            }
+            // `strike:NAME,SECONDS`: waits up to two minutes for this player to come
+            // into view, attacks them for so long, stops, and tells how that went.
+            "strike" => {
+                let (name, seconds) = rest.split_once(',').ok_or_else(|| anyhow!("strike:NAME,SECONDS"))?;
+                let seconds: f64 = seconds.parse()?;
+                let (from, mut since, mut on) = (player.now(), None, None);
+                while since.map_or(player.now() - from < 120.0, |at| player.now() - at < seconds) {
+                    let here = player.world.pos.ok_or_else(|| anyhow!("not in the game"))?;
+                    let target = player.world.visible_creatures().find(|c| c.name == name && c.pos.z == here.z);
+                    if let Some(id) = target.map(|c| c.id).filter(|id| on != Some(*id)) {
+                        println!("{:7.1}  strikes at {name}", player.now());
+                        let modes = Deed::FightModes { fight: Stance::Balanced, chase: true, secure: false };
+                        player.conn.send(&modes).await?;
+                        player.conn.send(&Deed::Attack(id)).await?;
+                        (on, since) = (Some(id), since.or(Some(player.now())));
+                    }
+                    player.live(Duration::from_millis(200), false).await?;
+                }
+                player.conn.send(&Deed::Attack(0)).await?;
+                println!("{:7.1}  stops, health {}", player.now(), player.world.stats.health);
+                for _ in 0..12 {
+                    player.live(Duration::from_secs(2), false).await?;
+                    println!("{:7.1}  health {}", player.now(), player.world.stats.health);
                 }
             }
             // Uses an item the character carries on itself, as a hotkey would.

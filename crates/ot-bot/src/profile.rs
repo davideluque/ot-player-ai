@@ -43,7 +43,7 @@ pub const PROFILES: &[Profile] = &[Profile {
 const TFS_860: Rules = Rules {
     // The wire reads map descriptions by the same numbers: the two cannot disagree.
     sight: ot_protocol::v860::SIGHT,
-    walking: Walking { diagonal_steps: 3, usual_ground: 150, usual_speed: 220 },
+    walking: Walking { diagonal_steps: 3, usual_ground: 150, usual_speed: 220, speed_per_level: 2 },
     fights: Fights {
         lasts_seconds: 60.0,
         dropped_seconds: 60.0,
@@ -163,7 +163,7 @@ mod tests {
         // server changes it here too, and so says that it was meant.
         let expected = Rules {
             sight: Sight { view_x: 8, view_y: 6, surface_floor: 7, deepest_floor: 15, tile_things: 10 },
-            walking: Walking { diagonal_steps: 3, usual_ground: 150, usual_speed: 220 },
+            walking: Walking { diagonal_steps: 3, usual_ground: 150, usual_speed: 220, speed_per_level: 2 },
             fights: Fights {
                 lasts_seconds: 60.0,
                 dropped_seconds: 60.0,
