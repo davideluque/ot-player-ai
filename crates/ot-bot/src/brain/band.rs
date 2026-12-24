@@ -8,7 +8,7 @@
 //! they see of each other they see in the game.
 
 use super::company::{self, CompanyDefs};
-use super::hunting::Hunter;
+use super::hunting::{self, Hunter};
 use super::tree::{Ctx, Status};
 use crate::knowledge::PlaceKind;
 use crate::mover::MoveState;
@@ -167,13 +167,18 @@ impl Bands {
         members.iter().filter_map(|id| Some((*id, self.mates.get(id)?.0.name.clone()))).collect()
     }
 
-    /// The hunter that a leader's plans are made for: no stronger and no braver
-    /// than the weakest of its band.
-    pub fn weakest(&self, leader: u32, mut hunter: Hunter) -> Hunter {
+    /// The hunter that a leader's plans are made for: whoever is bitten may be the
+    /// weakest of them, and the least brave has a say; but they strike together.
+    pub fn together(&self, leader: u32, mut hunter: Hunter) -> Hunter {
         let members = self.led_by(leader).map_or(&[][..], |band| &band.members);
+        let mut strike = hunting::cut(hunter.max_health);
         for mate in members.iter().filter_map(|id| self.mate(*id)) {
             hunter.max_health = hunter.max_health.min(mate.max_health);
             hunter.brave = hunter.brave.min(mate.brave);
+            strike += hunting::cut(mate.max_health);
+        }
+        if !members.is_empty() {
+            hunter.helped_by = strike - hunting::cut(hunter.max_health);
         }
         hunter
     }
@@ -407,7 +412,7 @@ mod tests {
     }
 
     #[test]
-    fn plans_are_made_for_the_weakest() {
+    fn plans_are_made_for_the_weakest_but_they_strike_together() {
         let mut bands = Bands::default();
         bands.report(1, mate("A", 60, true, true));
         bands.report(2, mate("B", 45, false, true));
@@ -421,9 +426,12 @@ mod tests {
             bare_handed: false,
             spent: false,
             turn_seconds: 2.0,
+            helped_by: 0.0,
         };
-        let weakest = bands.weakest(1, hunter);
-        assert_eq!((weakest.max_health, weakest.brave), (450, 0.5));
-        assert_eq!(bands.weakest(2, hunter).max_health, 600);
+        let both = bands.together(1, hunter);
+        assert_eq!((both.max_health, both.brave), (450, 0.5));
+        // 600 and 450 health: 30 and 22.5 a second, of which 22.5 are the weakest's own.
+        assert_eq!(both.helped_by, 30.0);
+        assert_eq!(bands.together(2, hunter).helped_by, 0.0, "who goes along plans nothing");
     }
 }

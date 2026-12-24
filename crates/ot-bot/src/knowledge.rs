@@ -20,6 +20,9 @@ use std::cmp::Reverse;
 use std::collections::{BTreeMap, BinaryHeap, HashMap, HashSet, VecDeque};
 use std::time::{Duration, Instant};
 
+/// Further from every temple than this, a place is nowhere in particular.
+const AREA_TILES: u32 = 250;
+
 const CHUNK: usize = 256;
 /// A route may look at this many tiles before giving up.
 const ROUTE_SEARCH_NODES: usize = 300_000;
@@ -1191,6 +1194,14 @@ impl Knowledge {
         self.places_of(PlaceKind::Temple, from).first().map(|temple| temple.center)
     }
 
+    /// The town whose surroundings this is, whatever the floor: the one with the
+    /// nearest temple, if that is not too far to be said.
+    pub fn area(&self, at: Position) -> Option<&str> {
+        let temples = self.places.iter().filter(|p| p.kind == PlaceKind::Temple);
+        let near = temples.filter(|p| p.center.distance(at) <= AREA_TILES);
+        near.min_by_key(|p| p.center.distance(at)).map(|p| p.name.as_str())
+    }
+
     /// The floors one can walk on somewhere, from the highest to the deepest.
     pub fn floors(&self) -> std::collections::BTreeSet<u8> {
         self.chunks.keys().map(|(_, _, z)| *z).collect()
@@ -1623,6 +1634,16 @@ pub(crate) mod tests {
         assert!(k.is_safe(at(2, 2)) && !k.is_safe(at(8, 2)));
         assert_eq!(k.region(at(1, 1)), k.region(at(19, 7)));
         assert_eq!(k.region(at(0, 0)), 0);
+    }
+
+    #[test]
+    fn a_place_belongs_to_the_town_with_the_nearest_temple_unless_that_is_far() {
+        let rows = ["#########", "#:::::..#", "#::T::..#", "#########"];
+        let knowledge = knowledge(&rows);
+        let temple = knowledge.places.iter().find(|p| p.kind == PlaceKind::Temple).unwrap().center;
+        let below = Position::new(temple.x + 40, temple.y, temple.z + 2);
+        assert_eq!(knowledge.area(below), Some("Testville"));
+        assert_eq!(knowledge.area(Position::new(temple.x + 251, temple.y, temple.z)), None);
     }
 
     #[test]

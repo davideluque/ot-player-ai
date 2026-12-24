@@ -128,6 +128,7 @@ impl Watch {
         let me = world.me();
         bot.id = Some(world.player_id).filter(|id| *id != 0).or(bot.id);
         bot.place = world.pos.or(bot.place);
+        bot.area = bot.place.and_then(|at| brain.area(at));
         bot.direction = me.and_then(|me| me.facing).or(bot.direction);
         bot.outfit = me.map(|me| me.outfit.into()).or(bot.outfit);
         let since = now_ms().saturating_sub(status.online_seconds * 1000);

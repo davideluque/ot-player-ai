@@ -48,6 +48,13 @@ pub struct Hunter {
     /// How long one exchange of blows takes in the game it plays: no monster
     /// falls faster.
     pub turn_seconds: f64,
+    /// What those it hunts with take off a monster each second.
+    pub helped_by: f64,
+}
+
+/// What an armed fighter of this health is guessed to take off a monster each second.
+pub fn cut(max_health: u32) -> f64 {
+    (f64::from(max_health) / HEALTH_PER_CUT).max(LEAST_CUT)
 }
 
 /// Whether the bot can hunt on this ground without much risk.
@@ -63,8 +70,7 @@ pub fn suits(ground: &Ground, hunter: &Hunter) -> bool {
         return false;
     }
     // The ones that hurt most for what it takes to kill them go first.
-    let armed = (f64::from(hunter.max_health) / HEALTH_PER_CUT).max(LEAST_CUT);
-    let cut = if hunter.bare_handed { BARE_CUT } else { armed };
+    let cut = if hunter.bare_handed { BARE_CUT } else { cut(hunter.max_health) } + hunter.helped_by;
     let mut pack: Vec<(f64, f64)> = threat.pack.iter().filter(|m| m.0 > 0).map(|m| (f64::from(m.0), m.1)).collect();
     pack.sort_by(|a, b| (b.1 / b.0).total_cmp(&(a.1 / a.0)));
     let (mut seconds, mut taken) = (0.0, 0.0);
@@ -136,6 +142,7 @@ pub fn prospects(knowledge: &Knowledge) -> String {
             bare_handed: false,
             spent: false,
             turn_seconds: rules.fights.turn_seconds,
+            helped_by: 0.0,
         };
         let choices = choices(knowledge, temple, &hunter);
         out += &format!("  {who} could hunt on {} grounds:\n", choices.len());
@@ -279,6 +286,7 @@ mod tests {
             bare_handed: false,
             spent: false,
             turn_seconds,
+            helped_by: 0.0,
         }
     }
 

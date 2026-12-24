@@ -436,6 +436,11 @@ impl Brain {
         self.shared.savings.get()
     }
 
+    /// The town whose surroundings this is, for the API.
+    pub fn area(&self, at: ot_game::Position) -> Option<String> {
+        self.shared.knowledge.area(at).map(str::to_string)
+    }
+
     /// Everybody the bot remembers, for the API.
     pub fn acquaintances(&self) -> Vec<crate::api::view::Acquaintance> {
         crate::api::watch::acquaintances(&self.shared.people.borrow(), &self.shared.bots.borrow())
@@ -614,9 +619,10 @@ impl Brain {
                 || self.pack.throws_left(world).is_some_and(|left| left <= LAST_THROWS),
             spent: self.spent,
             turn_seconds: world.rules.fights.turn_seconds,
+            helped_by: 0.0,
         };
-        // With others, it plans for the weakest of them.
-        let hunter = self.shared.bands.borrow().weakest(self.shared.owner, hunter);
+        // With others, it plans for all of them.
+        let hunter = self.shared.bands.borrow().together(self.shared.owner, hunter);
         self.tell_the_others(world, &kit);
         // Going along with somebody, it has no plans of its own.
         let own_plans = self.company.with().is_none();
