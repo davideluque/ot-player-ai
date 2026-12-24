@@ -90,7 +90,9 @@ every_seconds = [40, 90]   # between two bites, while health or mana are not ful
 # A bot picks a ground whose monsters cannot do much to it (judged from the
 # server's own monster files and the bot's health and courage), walks there round
 # anything more dangerous, fights what lives there for a while, and comes home.
-# Running away ends the trip.
+# Running away ends the trip. So does running out: the last arrow shot, the last
+# spear but one broken where fists would not do, or, for a bot that fights with
+# a wand, mana down to 15% (it stays home until half is back).
 
 [need.hunt]
 rise_per_minute = 0.035 # for a bot of middling courage; the brave want out sooner

@@ -345,6 +345,18 @@ impl Pack {
         choice.loaded.then_some(choice.arms.kind)
     }
 
+    /// How many of what it throws the bot has left, when what it fights with
+    /// is thrown (spears and the like): every throw may be the last of one.
+    pub fn throws_left(&self, world: &World) -> Option<u32> {
+        let items = world.item_types();
+        let own: Vec<Item> = self.carried(world).iter().copied().filter(|i| self.shops.for_sale(i.id) == 0).collect();
+        let choice = weapon(items, &world.inventory, &own, &self.unwearable, prefers(&self.vocation))?;
+        let thrown = |arms: &ot_data::items::Arms| arms.kind == WeaponKind::Distance && arms.ammo.is_none();
+        let left =
+            || world.inventory.iter().flatten().chain(&own).filter(|item| items.arms(item.id).is_some_and(thrown));
+        (choice.loaded && thrown(choice.arms)).then(|| left().map(Item::count).sum())
+    }
+
     /// What the bot has of the things it should not be without.
     pub fn kit(&self, world: &World, knowledge: &Knowledge) -> Kit {
         let items = world.item_types();
@@ -868,6 +880,25 @@ pub(crate) mod tests {
         assert_eq!(moves, 4);
         assert_eq!((inventory[5], inventory[6], inventory[BELT]), (None, Some(Item::new(BOW)), Some(arrows)));
         assert_eq!(bag.iter().map(|item| item.id).collect::<Vec<_>>(), [HAM, SHIELD, HAM]);
+    }
+
+    #[test]
+    fn a_bot_that_throws_spears_knows_how_many_it_has_left() {
+        let with = |hand: Option<Item>, bag: Vec<Item>| {
+            let mut world = World::new(std::rc::Rc::new(items()));
+            world.inventory[6] = hand;
+            world.containers.insert(0, crate::world::Container { capacity: 20, items: bag, ..Default::default() });
+            Pack::of("paladin").with_open_bag(0).throws_left(&world)
+        };
+        let spears = |count: u8| Item { id: SPEAR, subtype: Some(count) };
+        assert_eq!(with(Some(spears(1)), vec![]), Some(1));
+        assert_eq!(with(Some(spears(2)), vec![Item::new(HAM), spears(3)]), Some(5));
+        // A paladin takes the spears in its backpack up before the sword in its hand.
+        assert_eq!(with(Some(Item::new(SWORD)), vec![spears(3)]), Some(3));
+        // What is not thrown does not run out: a blade, a bow with its arrows.
+        assert_eq!(with(Some(Item::new(SWORD)), vec![]), None);
+        assert_eq!(with(Some(Item::new(BOW)), vec![Item { id: ARROW, subtype: Some(50) }, spears(3)]), None);
+        assert_eq!(with(None, vec![]), None);
     }
 
     #[test]

@@ -42,8 +42,11 @@ pub struct Hunter {
     pub died_at: Option<Position>,
     /// It does not care who was there first.
     pub pushy: bool,
-    /// It has nothing to fight with but its fists.
+    /// It has nothing to fight with but its fists, or is down to its last spear,
+    /// which may break with the next throw.
     pub bare_handed: bool,
+    /// It fights with a wand and has next to no mana left.
+    pub spent: bool,
 }
 
 /// Whether the bot can hunt on this ground without much risk.
@@ -239,7 +242,8 @@ mod tests {
 
     #[test]
     fn a_ground_suits_when_its_monsters_cannot_do_much() {
-        let novice = Hunter { max_health: 185, brave: 0.5, died_at: None, pushy: false, bare_handed: false };
+        let novice =
+            Hunter { max_health: 185, brave: 0.5, died_at: None, pushy: false, bare_handed: false, spent: false };
         assert!(suits(&ground(0, 8, 1.5, 10), &novice), "snakes");
         assert!(suits(&ground(0, 30, 3.0, 20), &novice), "trolls");
         assert!(!suits(&ground(0, 105, 26.0, 150), &novice), "cyclopes");
@@ -332,7 +336,8 @@ mod tests {
         ];
         let k = crate::knowledge::tests::knowledge_with(&rows, &bestiary());
         let temple = Position::new(103, 102, 7);
-        let novice = Hunter { max_health: 185, brave: 0.5, died_at: None, pushy: false, bare_handed: false };
+        let novice =
+            Hunter { max_health: 185, brave: 0.5, died_at: None, pushy: false, bare_handed: false, spent: false };
         let mut rng = Rng::seeded(1);
         let (near, far) = (Position::new(110, 102, 7), Position::new(151, 102, 7));
         let center = |i: usize| k.grounds[i].center;
@@ -379,7 +384,8 @@ mod tests {
         ];
         let k = crate::knowledge::tests::knowledge_with(&rows, &bestiary());
         let temple = Position::new(103, 102, 7);
-        let novice = Hunter { max_health: 185, brave: 0.5, died_at: None, pushy: false, bare_handed: false };
+        let novice =
+            Hunter { max_health: 185, brave: 0.5, died_at: None, pushy: false, bare_handed: false, spent: false };
         assert!(!any(&k, temple, &novice));
         assert_eq!(pick(&k, &Claims::default(), 1, temple, &novice, &mut Rng::seeded(1), &[]), None);
         let veteran = Hunter { max_health: 4000, ..novice };
@@ -413,7 +419,8 @@ mod tests {
     #[test]
     fn those_who_help_see_a_badly_hurt_player_with_a_monster_at_them() {
         let here = Position::new(100, 100, 7);
-        let novice = Hunter { max_health: 185, brave: 0.5, died_at: None, pushy: false, bare_handed: false };
+        let novice =
+            Hunter { max_health: 185, brave: 0.5, died_at: None, pushy: false, bare_handed: false, spent: false };
         let trouble = |who: &[(u32, &str, u16, u16, u8)]| {
             let (world, knowledge) = scene(who);
             in_trouble(&world, &knowledge, here, &novice, &[], &[])

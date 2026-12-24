@@ -441,6 +441,12 @@ async fn main() -> Result<()> {
                 player.conn.send(&ClientMsg::Say(Speech::ToNpc(rest.to_string()))).await?;
                 player.live(Duration::from_millis(1200), false).await?;
             }
+            // The same without waiting for the answer: for trying what an NPC
+            // makes of a player who talks faster than it answers.
+            "tell" => {
+                player.conn.send(&ClientMsg::Say(Speech::ToNpc(rest.to_string()))).await?;
+                println!("{:7.1}  tells: {rest}", player.now());
+            }
             // In an open shop window: buy:ITEM_ID,AMOUNT and sell:ITEM_ID,AMOUNT.
             "buy" | "sell" => {
                 let parts: Vec<u16> = rest.split(',').map(str::parse).collect::<Result<_, _>>()?;

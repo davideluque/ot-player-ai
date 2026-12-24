@@ -48,6 +48,9 @@ const FUTILE_SECONDS: f64 = 1800.0;
 const SHUN_SECONDS: f64 = 600.0;
 /// Below this share of its health a bot with nothing to eat needs food now.
 const HURT_SHARE: f64 = 0.8;
+/// A bot that fights with a wand and has less than this share of its mana is
+/// in the same need: mana, like health, only comes back to the fed.
+const DRAINED_SHARE: f64 = 0.5;
 /// How many a bot likes to have of a weapon that comes in a bundle and breaks,
 /// like spears.
 const SPARE_WEAPONS: u32 = 12;
@@ -269,7 +272,8 @@ struct Wishes<'a> {
     memory: Memory,
     defs: &'a PackDefs,
     kit: Kit,
-    /// Hurt enough to need food for it.
+    /// Hurt enough to need food for it, or, fighting with a wand, short of the
+    /// mana that only comes back to the fed.
     hurt: bool,
     /// What is in the backpack.
     carried: Vec<u16>,
@@ -586,7 +590,10 @@ impl<'a> Wishes<'a> {
             listed.iter().find_map(|name| sold(name, money)).or_else(|| listed.iter().find_map(|n| sold(n, u32::MAX)));
         let calling = super::pack::prefers(pack.vocation());
         let proper = |item: u16| calling.is_some() && items.arms(item).map(|arms| arms.kind) == calling;
-        let makeshift = weapon.is_some_and(proper) && pack.fights_with(world).is_some_and(|kind| Some(kind) != calling);
+        let fights_with = pack.fights_with(world);
+        let makeshift = weapon.is_some_and(proper) && fights_with.is_some_and(|kind| Some(kind) != calling);
+        let drained = fights_with == Some(ot_data::items::WeaponKind::Wand)
+            && f64::from(stats.mana) < f64::from(stats.max_mana) * DRAINED_SHARE;
         let mut wishes = Self {
             saving: 0,
             makeshift,
@@ -605,7 +612,7 @@ impl<'a> Wishes<'a> {
             memory: pack.shops.clone(),
             defs,
             kit: pack.kit(world, knowledge),
-            hurt: f64::from(stats.health) < f64::from(stats.max_health) * HURT_SHARE,
+            hurt: f64::from(stats.health) < f64::from(stats.max_health) * HURT_SHARE || drained,
             carried: pack.carried(world).iter().map(|item| item.id).collect(),
         };
         wishes.saving = wishes.vital_cost();
@@ -616,7 +623,7 @@ impl<'a> Wishes<'a> {
     fn vital_cost(&self) -> u32 {
         let Some(here) = self.world.pos else { return 0 };
         let cost = |errand: Errand| {
-            let least = self.likes(errand).min(WEAPONS_AT_LEAST).max(1);
+            let least = self.likes(errand).clamp(1, WEAPONS_AT_LEAST);
             let shops = self.knowledge.shops_with(here, |ware| self.kind(errand, ware));
             let price = |ware: &Ware| self.kind(errand, ware).then_some(ware.charges);
             let cheapest = shops.iter().flat_map(|place| self.knowledge.wares(&place.name)).filter_map(price).min();
@@ -1196,6 +1203,24 @@ mod tests {
         assert_eq!(wishes.next_deal(&window(400), &[Errand::Ammo], &mut a_visit()).map(|deal| deal.0), None);
         let spears = wishes.next_deal(&window(400), &[Errand::Weapon, Errand::Ammo], &mut a_visit());
         assert!(matches!(spears, Some((ClientMsg::ShopBuy { item_id: SPEAR, amount: 12, .. }, _))), "{spears:?}");
+    }
+
+    #[test]
+    fn a_mage_short_of_mana_with_nothing_to_eat_needs_food_as_the_hurt_do() {
+        use crate::brain::pack::tests::WAND;
+        let wants =
+            |world: &World| pressing(world, &town(), &Pack::of("sorcerer"), &defs(), &ReflexDefs::default(), 0.0);
+        let mage = |hand: u16, belt: (u16, u8), mana: u32| {
+            let mut world = bot(Some(hand), Some(belt), true, 100);
+            (world.stats.mana, world.stats.max_mana) = (mana, 1000);
+            world
+        };
+        assert_eq!(wants(&mage(WAND, (COIN, 9), 300)), (vec![Errand::Food], vec![]));
+        assert_eq!(wants(&mage(WAND, (COIN, 7), 300)), (vec![], vec![Errand::Food]), "and cannot pay for it");
+        assert_eq!(wants(&mage(WAND, (COIN, 9), 600)), (vec![], vec![]), "mana enough");
+        assert_eq!(wants(&mage(WAND, (HAM, 1), 300)), (vec![], vec![]), "it has something to eat");
+        // Whoever fights with a blade does not live by its mana.
+        assert_eq!(wants(&mage(SWORD, (COIN, 9), 0)), (vec![], vec![]));
     }
 
     #[test]
