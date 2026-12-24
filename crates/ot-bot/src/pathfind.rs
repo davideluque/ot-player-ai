@@ -1,6 +1,6 @@
 //! A* on one floor. The caller says which tiles can be walked.
 
-use ot_protocol::{Direction, Position};
+use ot_game::{Direction, Position};
 use std::cmp::Reverse;
 use std::collections::{BinaryHeap, HashMap};
 

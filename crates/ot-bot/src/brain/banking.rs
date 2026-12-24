@@ -12,10 +12,10 @@ use super::shopping::Memory;
 use super::tree::{Ctx, Status};
 use crate::knowledge::{Knowledge, Place, PlaceKind};
 use crate::mover::MoveState;
-use ot_protocol::game::client::Speech;
-use ot_protocol::game::ClientMsg;
-use ot_protocol::CreatureKind;
-use ot_protocol::Position;
+use ot_game::deed::Speech;
+use ot_game::CreatureKind;
+use ot_game::Deed;
+use ot_game::Position;
 
 /// A bot talks to a banker from this close.
 const EARSHOT: u32 = 3;
@@ -118,13 +118,13 @@ impl Banking {
             .visible_creatures()
             .find(|c| c.kind == CreatureKind::Npc && c.name.eq_ignore_ascii_case(&self.npc) && c.pos.z == here.z)
             .map(|c| c.pos);
-        let say = |ctx: &mut Ctx, words: String| ctx.out.push(ClientMsg::Say(Speech::ToNpc(words)));
+        let say = |ctx: &mut Ctx, words: String| ctx.out.push(Deed::Say(Speech::ToNpc(words)));
         // The banker has answered what was last said to it; or it never will.
         let spoke = ctx.pack.shops.npc_spoke_at(&self.npc) >= self.asked_at;
         let silent = !spoke && now - self.asked_at > ANSWER_SECONDS;
         // No welcome: it was busy, or did not hear. Once more, as anybody would.
         if silent && matches!(self.stage, Stage::Balance) && !std::mem::replace(&mut self.greeted_again, true) {
-            ctx.out.push(ClientMsg::Say(Speech::Say("hi".into())));
+            ctx.out.push(Deed::Say(Speech::Say("hi".into())));
             self.asked_at = now;
             self.next_at = now + ctx.rng.range(1.3, 2.4);
             return Status::Running;
@@ -160,7 +160,7 @@ impl Banking {
                 }
             },
             Stage::Greet if now >= self.next_at => {
-                ctx.out.push(ClientMsg::Say(Speech::Say("hi".into())));
+                ctx.out.push(Deed::Say(Speech::Say("hi".into())));
                 self.stage = Stage::Balance;
                 self.asked_at = now;
                 self.next_at = now + ctx.rng.range(1.3, 2.4);

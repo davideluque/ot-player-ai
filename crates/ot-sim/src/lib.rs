@@ -10,7 +10,7 @@ use ot_data::items::{flag, ItemGroup, ItemType, ItemTypes};
 use ot_protocol::frame::{self, FrameBuffer};
 use ot_protocol::game::client::{speak, Speech};
 use ot_protocol::game::server::{self, can_see, message_class, PlayerStats, ServerMsg, Speak, TileChange};
-use ot_protocol::game::ClientMsg;
+use ot_protocol::game::{ClientMsg, ClientWire, ServerWire};
 use ot_protocol::login::{self, Challenge};
 use ot_protocol::rsa::{test_key, RsaPrivateKey};
 use ot_protocol::wire::Writer;

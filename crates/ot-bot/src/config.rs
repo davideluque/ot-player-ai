@@ -20,6 +20,9 @@ pub struct Config {
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields, default)]
 pub struct Server {
+    /// Which game the bots play: the version of the wire the server speaks.
+    /// See `profile.rs` for the ones there are.
+    pub profile: String,
     /// The only address bots ever connect to.
     pub host: String,
     pub game_port: u16,
@@ -45,6 +48,7 @@ impl Default for Server {
             data_dir: PathBuf::new(),
             map_file: PathBuf::new(),
             rsa_modulus: String::new(),
+            profile: crate::profile::DEFAULT.to_string(),
             i_have_the_owners_permission: false,
         }
     }

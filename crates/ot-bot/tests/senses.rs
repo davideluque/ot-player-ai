@@ -4,18 +4,16 @@
 mod common;
 
 use ot_bot::net::{Connection, Credentials, Layout};
+use ot_bot::profile::Profile;
 use ot_bot::world::{Entry, Event, World};
-use ot_protocol::game::server::ServerMsg;
-use ot_protocol::game::{ClientMsg, GameParser};
-use ot_protocol::rsa::RsaPublicKey;
-use ot_protocol::{Direction, Item, Position};
+use ot_game::{Deed, Report};
+use ot_game::{Direction, Item, Position};
 use ot_sim::{Account, Sim, SimConfig, COINS_AT, FLOOR, TELEPORT_AT, TELEPORT_TO};
 use std::rc::Rc;
 use std::time::Duration;
 
 struct Client {
     conn: Connection,
-    parser: GameParser,
     world: World,
     events: Vec<Event>,
     unread: u32,
@@ -23,17 +21,12 @@ struct Client {
 
 impl Client {
     async fn login(sim: &Sim, account: &Account) -> Client {
-        let rsa = RsaPublicKey::from_hex(Sim::rsa_modulus()).unwrap();
         let credentials =
             Credentials { account: &account.account, character: &account.character, password: &account.password };
-        let conn = Connection::login(sim.address(), &credentials, &rsa).await.unwrap();
-        let mut client = Client {
-            conn,
-            parser: GameParser::new(),
-            world: World::new(Rc::new(Sim::item_types())),
-            events: Vec::new(),
-            unread: 0,
-        };
+        let conn = Connection::login(sim.address(), &credentials, Profile::default().wire(), Sim::rsa_modulus())
+            .await
+            .unwrap();
+        let mut client = Client { conn, world: World::new(Rc::new(Sim::item_types())), events: Vec::new(), unread: 0 };
         client.settle().await;
         client
     }
@@ -41,22 +34,21 @@ impl Client {
     /// Reads until the server has been quiet for a moment.
     async fn settle(&mut self) {
         let items = Sim::item_types();
-        while let Ok(payload) = tokio::time::timeout(Duration::from_millis(150), self.conn.recv()).await {
-            let payload = payload.unwrap().expect("the server keeps the connection");
-            let parsed = self.parser.parse(&payload, &Layout(&items));
+        while let Ok(heard) = tokio::time::timeout(Duration::from_millis(150), self.conn.recv(&Layout(&items))).await {
+            let parsed = heard.unwrap().expect("the server keeps the connection");
             self.world.begin_frame();
-            for msg in parsed.msgs {
-                if msg == ServerMsg::Ping {
-                    self.conn.send(&ClientMsg::Ping).await.unwrap();
+            for msg in parsed.reports {
+                if msg == Report::Ping {
+                    self.conn.send(&Deed::Ping).await.unwrap();
                 }
                 self.world.apply(msg, 0.0, &mut self.events);
             }
             self.world.end_frame(&mut self.events);
-            self.unread += u32::from(parsed.error.is_some());
+            self.unread += u32::from(parsed.fault.is_some());
         }
     }
 
-    async fn act(&mut self, msg: ClientMsg) {
+    async fn act(&mut self, msg: Deed) {
         self.conn.send(&msg).await.unwrap();
         self.settle().await;
     }
@@ -98,14 +90,14 @@ async fn the_bot_sees_what_the_server_knows() {
     assert!(ana.events.iter().any(|e| matches!(e, Event::CreatureAppeared { .. })));
     assert!(!ana.world.walkable(at(1002, 1001)), "a player stands there");
     for dir in [Direction::West, Direction::West] {
-        ben.act(ClientMsg::Walk(dir)).await;
+        ben.act(Deed::Walk(dir)).await;
     }
     // The second step is refused: Ana is in the way.
     assert_eq!(ben.world.pos, Some(at(1001, 1001)));
     assert!(ben.events.contains(&Event::WalkRefused));
     ana.settle().await;
     assert_eq!(ana.sees("Ben"), Some(at(1001, 1001)));
-    ben.act(ClientMsg::Say(ot_protocol::game::client::Speech::Say("hi Ana".into()))).await;
+    ben.act(Deed::Say(ot_game::deed::Speech::Say("hi Ana".into()))).await;
     ana.settle().await;
     assert!(ana
         .events
@@ -114,7 +106,7 @@ async fn the_bot_sees_what_the_server_knows() {
 
     // Ben walks onto a tile with coins: he stands between the ground and the coins.
     for dir in [Direction::East, Direction::East, Direction::South] {
-        ben.act(ClientMsg::Walk(dir)).await;
+        ben.act(Deed::Walk(dir)).await;
     }
     assert_eq!(ben.world.pos, Some(COINS_AT));
     ana.settle().await;
@@ -124,7 +116,7 @@ async fn the_bot_sees_what_the_server_knows() {
         ana.world.tiles[&COINS_AT],
         vec![Entry::Item(Item::new(ot_sim::GROUND)), Entry::Creature(ben_id), coins]
     );
-    ben.act(ClientMsg::Walk(Direction::North)).await;
+    ben.act(Deed::Walk(Direction::North)).await;
     ana.settle().await;
     assert_eq!(ana.world.tiles[&COINS_AT], vec![Entry::Item(Item::new(ot_sim::GROUND)), coins]);
     assert_eq!(ana.sees("Ben"), Some(at(1003, 1001)));
@@ -132,7 +124,7 @@ async fn the_bot_sees_what_the_server_knows() {
     // Ana walks a loop that ends on the teleport; at every step she is where the server has her.
     for dir in [Direction::South, Direction::South, Direction::East, Direction::East, Direction::North, Direction::West]
     {
-        ana.act(ClientMsg::Walk(dir)).await;
+        ana.act(Deed::Walk(dir)).await;
         assert_eq!(ana.world.pos, sim.position_of("Ana"));
     }
     assert_eq!(ana.world.pos, Some(TELEPORT_TO));
@@ -151,7 +143,7 @@ async fn the_bot_sees_what_the_server_knows() {
     let path = ot_bot::pathfind::find_path(ben.world.pos.unwrap(), ot_sim::GAP, 0, 4000, |p| ben.world.walkable(p))
         .expect("a way to the gap");
     for dir in path {
-        ben.act(ClientMsg::Walk(dir)).await;
+        ben.act(Deed::Walk(dir)).await;
         assert_eq!(ben.world.pos, sim.position_of("Ben"));
     }
     assert_eq!(ben.sees("Ana"), Some(TELEPORT_TO));

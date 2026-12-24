@@ -4,7 +4,7 @@
 
 use ot_bot::config::Config;
 use ot_bot::manager;
-use ot_protocol::Position;
+use ot_game::Position;
 use ot_sim::{Account, Sim, SimConfig, SimEvent};
 use std::path::{Path, PathBuf};
 use tokio::sync::oneshot;

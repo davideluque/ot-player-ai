@@ -7,7 +7,7 @@ use crate::config::Personality;
 use crate::knowledge::{Claims, Knowledge, PlaceKind};
 use crate::rng::Rng;
 use crate::world::World;
-use ot_protocol::{Direction, Position};
+use ot_game::{Direction, Position};
 use std::cell::RefCell;
 use std::collections::{HashMap, VecDeque};
 use std::time::Duration;

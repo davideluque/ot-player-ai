@@ -115,6 +115,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "ot-data",
+ "ot-game",
  "ot-protocol",
  "ot-sim",
  "serde",
@@ -132,10 +133,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "ot-game"
+version = "0.1.0"
+
+[[package]]
 name = "ot-protocol"
 version = "0.1.0"
 dependencies = [
  "num-bigint",
+ "ot-game",
  "thiserror",
 ]
 
@@ -144,6 +150,7 @@ name = "ot-sim"
 version = "0.1.0"
 dependencies = [
  "ot-data",
+ "ot-game",
  "ot-protocol",
  "tokio",
 ]

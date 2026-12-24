@@ -19,10 +19,10 @@ use crate::mover::MoveState;
 use crate::world::{Shop, World};
 use ot_data::npcs::Ware;
 use ot_data::{ItemTypes, WeaponKind};
-use ot_protocol::game::client::Speech;
-use ot_protocol::game::server::ShopOffer;
-use ot_protocol::game::ClientMsg;
-use ot_protocol::{CreatureKind, Position};
+use ot_game::deed::Speech;
+use ot_game::report::ShopOffer;
+use ot_game::Deed;
+use ot_game::{CreatureKind, Position};
 use std::collections::HashMap;
 
 /// A visit that takes longer than this, from the greeting on, is broken off.
@@ -428,11 +428,11 @@ impl Shopping {
                 if world.shop.is_some() {
                     // A window left open by an earlier talk: that one first.
                     if now - *closed_at > 2.0 {
-                        ctx.out.push(ClientMsg::ShopClose);
+                        ctx.out.push(Deed::ShopClose);
                         *closed_at = now;
                     }
                 } else if now >= visit.next_at {
-                    ctx.out.push(ClientMsg::Say(Speech::Say("hi".into())));
+                    ctx.out.push(Deed::Say(Speech::Say("hi".into())));
                     visit.greetings += 1;
                     visit.stage = Stage::Ask { since: now, asked: false };
                     visit.next_at = now + ctx.rng.range(1.3, 2.4);
@@ -444,7 +444,7 @@ impl Shopping {
                     visit.stage = Stage::Deal;
                     visit.next_at = now + ctx.rng.range(1.0, 2.2);
                 } else if !*asked && now >= visit.next_at {
-                    ctx.out.push(ClientMsg::Say(Speech::ToNpc("trade".into())));
+                    ctx.out.push(Deed::Say(Speech::ToNpc("trade".into())));
                     *asked = true;
                 } else if now - *since > ANSWER_SECONDS {
                     // It did not hear, or walked off: once more from closer, then never mind.
@@ -524,7 +524,7 @@ impl Shopping {
             },
             Stage::Leave { since, said } => {
                 if !*said && now >= visit.next_at {
-                    ctx.out.push(ClientMsg::Say(Speech::ToNpc("bye".into())));
+                    ctx.out.push(Deed::Say(Speech::ToNpc("bye".into())));
                     *said = true;
                 }
                 over = (*said && world.shop.is_none()) || now - *since > ANSWER_SECONDS;
@@ -532,7 +532,7 @@ impl Shopping {
         }
         if over {
             if world.shop.is_some() {
-                ctx.out.push(ClientMsg::ShopClose);
+                ctx.out.push(Deed::ShopClose);
             }
             if visit.done {
                 // What this NPC could do for the bot is done. Selling goes on
@@ -800,7 +800,7 @@ impl<'a> Wishes<'a> {
     }
 
     /// The next thing to do in the open shop: one sale or one purchase.
-    fn next_deal(&self, shop: &Shop, todo: &[Errand], visit: &mut Visit) -> Option<(ClientMsg, Asked)> {
+    fn next_deal(&self, shop: &Shop, todo: &[Errand], visit: &mut Visit) -> Option<(Deed, Asked)> {
         for errand in todo {
             match errand {
                 Errand::Sell => {
@@ -813,8 +813,7 @@ impl<'a> Wishes<'a> {
                     if let Some((offer, amount)) = next {
                         visit.sold.push(offer.item_id);
                         let (item_id, subtype) = (offer.item_id, offer.subtype);
-                        let request =
-                            ClientMsg::ShopSell { item_id, subtype, amount: amount as u8, ignore_equipped: true };
+                        let request = Deed::ShopSell { item_id, subtype, amount: amount as u8, ignore_equipped: true };
                         return Some((request, Asked::Sale { item: item_id, amount }));
                     }
                 }
@@ -858,13 +857,8 @@ impl<'a> Wishes<'a> {
                         let amount = amount(offer);
                         let (item_id, subtype) = (offer.item_id, offer.subtype);
                         let (ignore_capacity, with_backpack) = (false, false);
-                        let request = ClientMsg::ShopBuy {
-                            item_id,
-                            subtype,
-                            amount: amount as u8,
-                            ignore_capacity,
-                            with_backpack,
-                        };
+                        let request =
+                            Deed::ShopBuy { item_id, subtype, amount: amount as u8, ignore_capacity, with_backpack };
                         let cost = amount * offer.buy_price;
                         return Some((request, Asked::Purchase { errand: *errand, item: item_id, cost }));
                     }
@@ -882,8 +876,8 @@ fn is_ammo(items: &ItemTypes, item: u16, kind: Option<&str>) -> bool {
 }
 
 /// The coins the bot has on it, in gold: in the backpack and in its slots.
-pub fn gold(world: &World, carried: &[ot_protocol::Item]) -> u32 {
-    let value = |item: &ot_protocol::Item| {
+pub fn gold(world: &World, carried: &[ot_game::Item]) -> u32 {
+    let value = |item: &ot_game::Item| {
         let each = match world.items().name(item.id).to_lowercase().as_str() {
             "gold coin" => 1,
             "platinum coin" => 100,
@@ -901,7 +895,7 @@ mod tests {
     use super::*;
     use crate::brain::pack::tests::{items, ARROW, BACKPACK, BOW, COIN, HAM, SPEAR, SWORD};
     use crate::brain::pack::Supplies;
-    use ot_protocol::Item;
+    use ot_game::Item;
     use std::rc::Rc;
 
     /// A town with one shop that sells arrows at 3, spears at 5, ham at 8 and backpacks at 20.
@@ -1036,7 +1030,7 @@ mod tests {
         let (mut visit, mut shop, mut bought) = (a_visit(), window(money), Vec::new());
         for _ in 0..DEALS_A_VISIT {
             let wishes = Wishes::new(world, &town, pack, &defs, &reflexes, 0.0);
-            let Some((ClientMsg::ShopBuy { item_id, amount, .. }, Asked::Purchase { cost, .. })) =
+            let Some((Deed::ShopBuy { item_id, amount, .. }, Asked::Purchase { cost, .. })) =
                 wishes.next_deal(&shop, todo, &mut visit)
             else {
                 break;
@@ -1184,7 +1178,7 @@ mod tests {
         for _ in 0..DEALS_A_VISIT {
             let wishes = Wishes::new(&world, &town, &pack, &defs, &ReflexDefs::default(), 0.0);
             assert!(!wishes.spends_all_on(Errand::Ammo));
-            let Some((ClientMsg::ShopBuy { item_id, amount, .. }, Asked::Purchase { cost, .. })) =
+            let Some((Deed::ShopBuy { item_id, amount, .. }, Asked::Purchase { cost, .. })) =
                 wishes.next_deal(&shop, &[Errand::Ammo], &mut visit)
             else {
                 break;
@@ -1202,7 +1196,7 @@ mod tests {
         assert!(wishes.pressing(Errand::Ammo) && wishes.pressing(Errand::Weapon));
         assert_eq!(wishes.next_deal(&window(400), &[Errand::Ammo], &mut a_visit()).map(|deal| deal.0), None);
         let spears = wishes.next_deal(&window(400), &[Errand::Weapon, Errand::Ammo], &mut a_visit());
-        assert!(matches!(spears, Some((ClientMsg::ShopBuy { item_id: SPEAR, amount: 12, .. }, _))), "{spears:?}");
+        assert!(matches!(spears, Some((Deed::ShopBuy { item_id: SPEAR, amount: 12, .. }, _))), "{spears:?}");
     }
 
     #[test]

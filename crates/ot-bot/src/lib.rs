@@ -10,6 +10,7 @@ pub mod manager;
 pub mod mover;
 pub mod net;
 pub mod pathfind;
+pub mod profile;
 pub mod rng;
 pub mod roster;
 pub mod status;

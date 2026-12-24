@@ -8,25 +8,23 @@
 //! `approach:NAME` (walk straight at a player in view), `attack:NAME` (the nearest
 //! creature of that name), `log:on` / `log:off` (print what the server sends, map aside).
 
-use anyhow::{anyhow, Context, Result};
+use anyhow::{anyhow, Result};
 use ot_bot::config::Config;
 use ot_bot::knowledge::Knowledge;
 use ot_bot::mover::{MoveState, Mover};
 use ot_bot::net::{Connection, Credentials, Layout};
+use ot_bot::profile::Profile;
 use ot_bot::rng::Rng;
 use ot_bot::world::{Entry, Event, World};
 use ot_data::ItemTypes;
-use ot_protocol::game::client::Speech;
-use ot_protocol::game::server::ServerMsg;
-use ot_protocol::game::{ClientMsg, GameParser};
-use ot_protocol::rsa::RsaPublicKey;
-use ot_protocol::{CreatureKind, Direction, Position};
+use ot_game::deed::Speech;
+use ot_game::{CreatureKind, Direction, Position};
+use ot_game::{Deed, Report};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 struct Player {
     conn: Connection,
-    parser: GameParser,
     world: World,
     mover: Mover,
     rng: Rng,
@@ -45,16 +43,17 @@ impl Player {
     async fn live(&mut self, time: Duration, walking: bool) -> Result<()> {
         let until = Instant::now() + time;
         let mut tick = tokio::time::interval(Duration::from_millis(100));
+        let items = Rc::clone(&self.items);
+        let layout = Layout(&items);
         while Instant::now() < until && !(walking && *self.mover.state() != MoveState::Moving) {
             tokio::select! {
-                payload = self.conn.recv() => {
-                    let payload = payload?.ok_or_else(|| anyhow!("the server closed the connection"))?;
-                    let parsed = self.parser.parse(&payload, &Layout(&self.items));
+                heard = self.conn.recv(&layout) => {
+                    let parsed = heard?.ok_or_else(|| anyhow!("the server closed the connection"))?;
                     let (now, mut events) = (self.now(), Vec::new());
                     self.world.begin_frame();
-                    for msg in parsed.msgs {
-                        if msg == ServerMsg::Ping {
-                            self.conn.send(&ClientMsg::Ping).await?;
+                    for msg in parsed.reports {
+                        if msg == Report::Ping {
+                            self.conn.send(&Deed::Ping).await?;
                         }
                         if self.log && worth_printing(&msg) {
                             let text: String = format!("{msg:?}").chars().take(260).collect();
@@ -106,15 +105,15 @@ impl Player {
 }
 
 /// Everything but the map and the weather.
-fn worth_printing(msg: &ServerMsg) -> bool {
+fn worth_printing(msg: &Report) -> bool {
     !matches!(
         msg,
-        ServerMsg::Ping
-            | ServerMsg::MapDescription { .. }
-            | ServerMsg::MapStrip { .. }
-            | ServerMsg::FloorChange { .. }
-            | ServerMsg::WorldLight { .. }
-            | ServerMsg::CreatureLight { .. }
+        Report::Ping
+            | Report::MapDescription { .. }
+            | Report::MapStrip { .. }
+            | Report::FloorChange { .. }
+            | Report::WorldLight { .. }
+            | Report::CreatureLight { .. }
     )
 }
 
@@ -133,15 +132,12 @@ async fn main() -> Result<()> {
     let data = &config.server.data_dir;
     let items = Rc::new(ItemTypes::load(&data.join("items/items.otb")).map_err(|e| anyhow!("{e}"))?);
     let knowledge = Rc::new(Knowledge::load(data, &config.server.map_file, &items)?);
-    let rsa = match config.server.rsa_modulus.as_str() {
-        "" => RsaPublicKey::otserv(),
-        hex => RsaPublicKey::from_hex(hex).context("rsa_modulus")?,
-    };
+    let profile = Profile::named(&config.server.profile)?;
     let credentials = Credentials { account: &entry.account, character: &entry.name, password: &entry.password };
-    let conn = Connection::login(&config.game_address(), &credentials, &rsa).await?;
+    let conn =
+        Connection::login(&config.game_address(), &credentials, profile.wire(), &config.server.rsa_modulus).await?;
     let mut player = Player {
         conn,
-        parser: GameParser::new(),
         world: World::new(Rc::clone(&items)),
         mover: Mover::new(knowledge),
         rng: Rng::from_entropy(),
@@ -181,7 +177,7 @@ async fn main() -> Result<()> {
                 println!("{:7.1}  walk: {:?}, now at {at:?}", player.now(), player.mover.state());
             }
             "say" => {
-                player.conn.send(&ClientMsg::Say(Speech::Say(rest.to_string()))).await?;
+                player.conn.send(&Deed::Say(Speech::Say(rest.to_string()))).await?;
                 player.live(Duration::from_millis(300), false).await?;
             }
             "wait" => player.live(Duration::from_secs_f64(rest.parse()?), false).await?,
@@ -207,8 +203,8 @@ async fn main() -> Result<()> {
                 match seen {
                     Some((id, at)) => {
                         println!("{:7.1}  going for {who} (id {id:#x}) at {},{}", player.now(), at.x, at.y);
-                        player.conn.send(&ClientMsg::FightModes { fight: 2, chase: true, secure: false }).await?;
-                        player.conn.send(&ClientMsg::Attack(id)).await?;
+                        player.conn.send(&Deed::FightModes { fight: 2, chase: true, secure: false }).await?;
+                        player.conn.send(&Deed::Attack(id)).await?;
                     }
                     None => println!("{:7.1}  {who} never came", player.now()),
                 }
@@ -218,7 +214,7 @@ async fn main() -> Result<()> {
             "hunt" => {
                 let until = player.now() + rest.parse::<f64>()?;
                 let mut target: Option<u32> = None;
-                player.conn.send(&ClientMsg::FightModes { fight: 2, chase: true, secure: true }).await?;
+                player.conn.send(&Deed::FightModes { fight: 2, chase: true, secure: true }).await?;
                 while player.now() < until {
                     let here = player.world.pos.ok_or_else(|| anyhow!("not in the game"))?;
                     let alive = target.is_some_and(|id| {
@@ -229,7 +225,7 @@ async fn main() -> Result<()> {
                             println!("{:7.1}  it is dead (id {id:#x}), at about {},{}", player.now(), here.x, here.y);
                         }
                         let monsters = player.world.visible_creatures().filter(|c| {
-                            c.kind == ot_protocol::CreatureKind::Monster && c.pos.z == here.z && c.health_percent > 0
+                            c.kind == ot_game::CreatureKind::Monster && c.pos.z == here.z && c.health_percent > 0
                         });
                         if let Some(next) = monsters.min_by_key(|c| c.pos.distance(here)) {
                             println!(
@@ -240,7 +236,7 @@ async fn main() -> Result<()> {
                                 next.pos.y
                             );
                             target = Some(next.id);
-                            player.conn.send(&ClientMsg::Attack(next.id)).await?;
+                            player.conn.send(&Deed::Attack(next.id)).await?;
                         }
                     }
                     player.live(Duration::from_millis(500), false).await?;
@@ -258,8 +254,8 @@ async fn main() -> Result<()> {
                 match target {
                     Some((id, at)) => {
                         println!("{:7.1}  attacking {rest} (id {id:#x}) at {},{}", player.now(), at.x, at.y);
-                        player.conn.send(&ClientMsg::FightModes { fight: 2, chase: true, secure: true }).await?;
-                        player.conn.send(&ClientMsg::Attack(id)).await?;
+                        player.conn.send(&Deed::FightModes { fight: 2, chase: true, secure: true }).await?;
+                        player.conn.send(&Deed::Attack(id)).await?;
                     }
                     None => println!("{:7.1}  no {rest} in view", player.now()),
                 }
@@ -270,7 +266,7 @@ async fn main() -> Result<()> {
                 let from = Position::new(0xFFFF, 0, 0);
                 let creature_id = player.world.player_id;
                 println!("{:7.1}  using item {item_id} on itself", player.now());
-                player.conn.send(&ClientMsg::UseOnCreature { from, item_id, stack_pos: 0, creature_id }).await?;
+                player.conn.send(&Deed::UseOnCreature { from, item_id, stack_pos: 0, creature_id }).await?;
             }
             // What lies on a tile, bottom first, with the place of each thing in the stack.
             "tile" | "open" => {
@@ -327,7 +323,7 @@ async fn main() -> Result<()> {
                     };
                     let index = (0..16).find(|i| !player.world.containers.contains_key(i)).unwrap_or(0);
                     println!("{:7.1}  opening item {item_id} at stack {stack_pos} as container {index}", player.now());
-                    player.conn.send(&ClientMsg::UseItem { pos, item_id, stack_pos: stack_pos as u8, index }).await?;
+                    player.conn.send(&Deed::UseItem { pos, item_id, stack_pos: stack_pos as u8, index }).await?;
                     player.live(Duration::from_millis(600), false).await?;
                 }
             }
@@ -361,7 +357,7 @@ async fn main() -> Result<()> {
                 };
                 let index = (0..16).find(|i| !player.world.containers.contains_key(i)).unwrap_or(0);
                 let pos = Position::new(0xFFFF, 3, 0);
-                player.conn.send(&ClientMsg::UseItem { pos, item_id: bag.id, stack_pos: 0, index }).await?;
+                player.conn.send(&Deed::UseItem { pos, item_id: bag.id, stack_pos: 0, index }).await?;
                 player.live(Duration::from_millis(600), false).await?;
             }
             // Moves what lies in a slot of an open container into the backpack worn.
@@ -378,7 +374,7 @@ async fn main() -> Result<()> {
                 let to = Position::new(0xFFFF, 3, 0);
                 let count = item.count().min(255) as u8;
                 println!("{:7.1}  taking {} x{count}", player.now(), item.id);
-                player.conn.send(&ClientMsg::MoveThing { from, item_id: item.id, stack_pos: slot, to, count }).await?;
+                player.conn.send(&Deed::MoveThing { from, item_id: item.id, stack_pos: slot, to, count }).await?;
                 player.live(Duration::from_millis(600), false).await?;
             }
             // Puts what lies in a slot of an open container into a slot of the body
@@ -398,7 +394,7 @@ async fn main() -> Result<()> {
                 let to = Position::new(0xFFFF, u16::from(onto), 0);
                 let count = item.count().min(100) as u8;
                 println!("{:7.1}  wearing {} x{count} in slot {onto}", player.now(), item.id);
-                player.conn.send(&ClientMsg::MoveThing { from, item_id: item.id, stack_pos: slot, to, count }).await?;
+                player.conn.send(&Deed::MoveThing { from, item_id: item.id, stack_pos: slot, to, count }).await?;
                 player.live(Duration::from_millis(800), false).await?;
             }
             // Puts what is worn in a slot of the body into the backpack.
@@ -412,7 +408,7 @@ async fn main() -> Result<()> {
                 let to = Position::new(0xFFFF, 3, 0);
                 let count = item.count().min(100) as u8;
                 println!("{:7.1}  stowing {} x{count}", player.now(), item.id);
-                player.conn.send(&ClientMsg::MoveThing { from, item_id: item.id, stack_pos: 0, to, count }).await?;
+                player.conn.send(&Deed::MoveThing { from, item_id: item.id, stack_pos: 0, to, count }).await?;
                 player.live(Duration::from_millis(800), false).await?;
             }
             // Lays what is worn in a slot on the ground at the character's feet.
@@ -426,25 +422,25 @@ async fn main() -> Result<()> {
                 let from = Position::new(0xFFFF, u16::from(slot), 0);
                 let count = item.count().min(100) as u8;
                 println!("{:7.1}  dropping {} x{count}", player.now(), item.id);
-                player.conn.send(&ClientMsg::MoveThing { from, item_id: item.id, stack_pos: 0, to, count }).await?;
+                player.conn.send(&Deed::MoveThing { from, item_id: item.id, stack_pos: 0, to, count }).await?;
                 player.live(Duration::from_millis(800), false).await?;
             }
             // Eats (or otherwise uses) an item the character carries, as a hotkey would.
             "eat" => {
                 let item_id: u16 = rest.parse().map_err(|_| anyhow!("eat:ITEM_ID"))?;
                 let pos = Position::new(0xFFFF, 0, 0);
-                player.conn.send(&ClientMsg::UseItem { pos, item_id, stack_pos: 0, index: 0 }).await?;
+                player.conn.send(&Deed::UseItem { pos, item_id, stack_pos: 0, index: 0 }).await?;
                 player.live(Duration::from_millis(600), false).await?;
             }
             // Says something in the NPC channel, as a client does once an NPC has answered.
             "npc" => {
-                player.conn.send(&ClientMsg::Say(Speech::ToNpc(rest.to_string()))).await?;
+                player.conn.send(&Deed::Say(Speech::ToNpc(rest.to_string()))).await?;
                 player.live(Duration::from_millis(1200), false).await?;
             }
             // The same without waiting for the answer: for trying what an NPC
             // makes of a player who talks faster than it answers.
             "tell" => {
-                player.conn.send(&ClientMsg::Say(Speech::ToNpc(rest.to_string()))).await?;
+                player.conn.send(&Deed::Say(Speech::ToNpc(rest.to_string()))).await?;
                 println!("{:7.1}  tells: {rest}", player.now());
             }
             // In an open shop window: buy:ITEM_ID,AMOUNT and sell:ITEM_ID,AMOUNT.
@@ -453,15 +449,15 @@ async fn main() -> Result<()> {
                 let &[item_id, amount] = parts.as_slice() else { return Err(anyhow!("{verb}:ITEM_ID,AMOUNT")) };
                 let amount = amount.min(100) as u8;
                 let msg = if verb == "buy" {
-                    ClientMsg::ShopBuy { item_id, subtype: 0, amount, ignore_capacity: false, with_backpack: false }
+                    Deed::ShopBuy { item_id, subtype: 0, amount, ignore_capacity: false, with_backpack: false }
                 } else {
-                    ClientMsg::ShopSell { item_id, subtype: 0, amount, ignore_equipped: true }
+                    Deed::ShopSell { item_id, subtype: 0, amount, ignore_equipped: true }
                 };
                 player.conn.send(&msg).await?;
                 player.live(Duration::from_millis(1200), false).await?;
             }
             "shopclose" => {
-                player.conn.send(&ClientMsg::ShopClose).await?;
+                player.conn.send(&Deed::ShopClose).await?;
                 player.live(Duration::from_millis(500), false).await?;
             }
             "stats" => {
@@ -504,7 +500,7 @@ async fn main() -> Result<()> {
                     target.y
                 );
                 for _ in 0..4 {
-                    player.conn.send(&ClientMsg::Walk(dir)).await?;
+                    player.conn.send(&Deed::Walk(dir)).await?;
                     player.live(Duration::from_millis(450), false).await?;
                 }
                 let after = player.world.visible_creatures().find(|c| c.name == rest).map(|c| c.pos);
@@ -516,7 +512,7 @@ async fn main() -> Result<()> {
     }
     // A fight keeps a character in the game; ask a few times before giving up.
     for _ in 0..15 {
-        player.conn.send(&ClientMsg::Logout).await?;
+        player.conn.send(&Deed::Logout).await?;
         if player.live(Duration::from_secs(4), false).await.is_err() {
             println!("{:7.1}  logged out", player.now());
             return Ok(());

@@ -3,8 +3,9 @@
 
 use ot_data::items::{flag, ItemGroup, StackClass};
 use ot_data::{ItemKind, ItemTypes};
-use ot_protocol::game::server::{can_see, PlayerSkills, PlayerStats, ServerMsg, ShopOffer, TileChange};
-use ot_protocol::{CreatureBlock, CreatureKind, Direction, Item, Outfit, Position, Thing};
+use ot_game::report::{PlayerSkills, PlayerStats, Report, ShopOffer, TileChange};
+use ot_game::sight::can_see;
+use ot_game::{CreatureBlock, CreatureKind, Direction, Item, Outfit, Position, Thing};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::rc::Rc;
 
@@ -268,14 +269,14 @@ impl World {
         }
     }
 
-    pub fn apply(&mut self, msg: ServerMsg, now: f64, events: &mut Vec<Event>) {
+    pub fn apply(&mut self, msg: Report, now: f64, events: &mut Vec<Event>) {
         match msg {
-            ServerMsg::SelfAppear { player_id, .. } => {
+            Report::SelfAppear { player_id, .. } => {
                 self.player_id = player_id;
                 self.dead = false;
                 events.push(Event::EnteredGame);
             }
-            ServerMsg::MapDescription { center, tiles } => {
+            Report::MapDescription { center, tiles } => {
                 self.tiles.clear();
                 self.creatures.values_mut().for_each(|c| c.visible = false);
                 self.pos = Some(center);
@@ -283,7 +284,7 @@ impl World {
                     self.set_tile(tile.pos, tile.things);
                 }
             }
-            ServerMsg::MapStrip { center, tiles } | ServerMsg::FloorChange { center, tiles } => {
+            Report::MapStrip { center, tiles } | Report::FloorChange { center, tiles } => {
                 self.pos = Some(center);
                 let out_of_view: Vec<Position> = self.tiles.keys().filter(|p| !can_see(center, **p)).copied().collect();
                 for pos in out_of_view {
@@ -293,15 +294,15 @@ impl World {
                     self.set_tile(tile.pos, tile.things);
                 }
             }
-            ServerMsg::TileReplace { pos, things } => match things {
+            Report::TileReplace { pos, things } => match things {
                 Some(things) => self.set_tile(pos, things),
                 None => self.drop_tile(pos),
             },
-            ServerMsg::TileAdd { pos, stack_pos, thing } => {
+            Report::TileAdd { pos, stack_pos, thing } => {
                 let entry = self.learn(pos, thing);
                 self.insert_bounded(pos, usize::from(stack_pos), entry);
             }
-            ServerMsg::TileChange { pos, stack_pos, change } => match change {
+            Report::TileChange { pos, stack_pos, change } => match change {
                 TileChange::Turn { creature_id, facing } => {
                     if let Some(c) = self.creatures.get_mut(&creature_id) {
                         c.facing = Direction::from_facing(facing);
@@ -324,7 +325,7 @@ impl World {
                     }
                 }
             },
-            ServerMsg::TileRemove { pos, stack_pos } => {
+            Report::TileRemove { pos, stack_pos } => {
                 let removed = self.tiles.get_mut(&pos).and_then(|tile| {
                     (usize::from(stack_pos) < tile.len()).then(|| tile.remove(usize::from(stack_pos)))
                 });
@@ -334,8 +335,8 @@ impl World {
                     None => self.desyncs += 1,
                 }
             }
-            ServerMsg::CreatureMove { from, stack_pos, to } => self.move_creature(from, stack_pos, to, now, events),
-            ServerMsg::CreatureHealth { id, percent } => {
+            Report::CreatureMove { from, stack_pos, to } => self.move_creature(from, stack_pos, to, now, events),
+            Report::CreatureHealth { id, percent } => {
                 if let Some(c) = self.creatures.get_mut(&id) {
                     if c.health_percent != percent {
                         events.push(Event::CreatureHealth { id, old: c.health_percent, new: percent });
@@ -343,35 +344,35 @@ impl World {
                     }
                 }
             }
-            ServerMsg::OutfitWindow { current, outfits, .. } => {
+            Report::OutfitWindow { current, outfits, .. } => {
                 events.push(Event::OutfitsOffered { current, outfits });
             }
-            ServerMsg::CreatureOutfit { id, outfit } => {
+            Report::CreatureOutfit { id, outfit } => {
                 if let Some(c) = self.creatures.get_mut(&id) {
                     c.outfit = outfit;
                 }
             }
-            ServerMsg::CreatureSpeed { id, speed } => {
+            Report::CreatureSpeed { id, speed } => {
                 if let Some(c) = self.creatures.get_mut(&id) {
                     c.speed = speed;
                 }
             }
-            ServerMsg::CreatureSkull { id, skull } => {
+            Report::CreatureSkull { id, skull } => {
                 if let Some(c) = self.creatures.get_mut(&id) {
                     c.skull = skull;
                 }
             }
-            ServerMsg::CreatureShield { id, shield } => {
+            Report::CreatureShield { id, shield } => {
                 if let Some(c) = self.creatures.get_mut(&id) {
                     c.party_shield = shield;
                 }
             }
-            ServerMsg::CreaturePassable { id, blocks_path } => {
+            Report::CreaturePassable { id, blocks_path } => {
                 if let Some(c) = self.creatures.get_mut(&id) {
                     c.blocks_path = blocks_path;
                 }
             }
-            ServerMsg::Stats(stats) => {
+            Report::Stats(stats) => {
                 let old = std::mem::replace(&mut self.stats, stats);
                 if old.max_health != 0 {
                     if old.health != stats.health {
@@ -382,71 +383,71 @@ impl World {
                     }
                 }
             }
-            ServerMsg::Skills(skills) => self.skills = skills,
-            ServerMsg::Icons(icons) => self.icons = icons,
-            ServerMsg::Speak(s) => events.push(Event::Heard {
+            Report::Skills(skills) => self.skills = skills,
+            Report::Icons(icons) => self.icons = icons,
+            Report::Speak(s) => events.push(Event::Heard {
                 speaker: s.speaker,
                 class: s.class,
                 text: s.text,
                 pos: s.pos,
                 channel: s.channel,
             }),
-            ServerMsg::TextMessage { class, text } => events.push(Event::Message { class, text }),
-            ServerMsg::CancelWalk { facing } => {
+            Report::TextMessage { class, text } => events.push(Event::Message { class, text }),
+            Report::CancelWalk { facing } => {
                 let id = self.player_id;
                 if let Some(c) = self.creatures.get_mut(&id) {
                     c.facing = Direction::from_facing(facing);
                 }
                 events.push(Event::WalkRefused);
             }
-            ServerMsg::Death => {
+            Report::Death => {
                 self.dead = true;
                 events.push(Event::Died);
             }
             // A black square is drawn around whoever attacks the player.
-            ServerMsg::CreatureSquare { id, color: 0 } => events.push(Event::AttackedBy { id }),
-            ServerMsg::CancelTarget => events.push(Event::TargetLost),
-            ServerMsg::Disconnect(reason) => events.push(Event::Kicked { reason }),
-            ServerMsg::InventorySet { slot, item } => {
+            Report::CreatureSquare { id, color: 0 } => events.push(Event::AttackedBy { id }),
+            Report::CancelTarget => events.push(Event::TargetLost),
+            Report::Disconnect(reason) => events.push(Event::Kicked { reason }),
+            Report::InventorySet { slot, item } => {
                 if let Some(s) = self.inventory.get_mut(usize::from(slot)) {
                     *s = Some(item);
                 }
             }
-            ServerMsg::InventoryClear(slot) => {
+            Report::InventoryClear(slot) => {
                 if let Some(s) = self.inventory.get_mut(usize::from(slot)) {
                     *s = None;
                 }
             }
-            ServerMsg::ContainerOpen { id, item, name, capacity, has_parent, items } => {
+            Report::ContainerOpen { id, item, name, capacity, has_parent, items } => {
                 self.containers.insert(id, Container { item: Some(item), name, capacity, has_parent, items });
             }
-            ServerMsg::ContainerClose(id) => {
+            Report::ContainerClose(id) => {
                 self.containers.remove(&id);
             }
-            ServerMsg::ContainerAdd { id, item } => {
+            Report::ContainerAdd { id, item } => {
                 if let Some(c) = self.containers.get_mut(&id) {
                     c.items.insert(0, item);
                 }
             }
-            ServerMsg::ContainerUpdate { id, slot, item } => {
+            Report::ContainerUpdate { id, slot, item } => {
                 if let Some(s) = self.containers.get_mut(&id).and_then(|c| c.items.get_mut(usize::from(slot))) {
                     *s = item;
                 }
             }
-            ServerMsg::ContainerRemove { id, slot } => {
+            Report::ContainerRemove { id, slot } => {
                 if let Some(c) = self.containers.get_mut(&id) {
                     if usize::from(slot) < c.items.len() {
                         c.items.remove(usize::from(slot));
                     }
                 }
             }
-            ServerMsg::ShopOpen(offers) => self.shop = Some(Shop { offers, ..Shop::default() }),
-            ServerMsg::ShopGoods { money, sellable } => {
+            Report::ShopOpen(offers) => self.shop = Some(Shop { offers, ..Shop::default() }),
+            Report::ShopGoods { money, sellable } => {
                 if let Some(shop) = &mut self.shop {
                     (shop.money, shop.sellable, shop.updates) = (money, sellable, shop.updates + 1);
                 }
             }
-            ServerMsg::ShopClose => self.shop = None,
+            Report::ShopClose => self.shop = None,
             // Nothing the bot uses yet; they were parsed so the frame stays aligned.
             _ => {}
         }
@@ -634,8 +635,8 @@ impl World {
 pub(crate) mod tests {
     use super::*;
     use ot_data::ItemType;
-    use ot_protocol::game::server::TileData;
-    use ot_protocol::{CreatureBlock, CreatureIntro, Item, Outfit};
+    use ot_game::report::TileData;
+    use ot_game::{CreatureBlock, CreatureIntro, Item, Outfit};
 
     pub(crate) const ME: u32 = 0x1000_0001;
     const GROUND: u16 = 100;
@@ -717,13 +718,13 @@ pub(crate) mod tests {
             }
         }
         let mut events = Vec::new();
-        world.apply(ServerMsg::SelfAppear { player_id: ME, can_report_bugs: false }, 0.0, &mut events);
-        world.apply(ServerMsg::MapDescription { center, tiles }, 0.0, &mut events);
+        world.apply(Report::SelfAppear { player_id: ME, can_report_bugs: false }, 0.0, &mut events);
+        world.apply(Report::MapDescription { center, tiles }, 0.0, &mut events);
         world
     }
 
     fn put(world: &mut World, pos: Position, things: Vec<Thing>) {
-        world.apply(ServerMsg::TileReplace { pos, things: Some(things) }, 0.0, &mut Vec::new());
+        world.apply(Report::TileReplace { pos, things: Some(things) }, 0.0, &mut Vec::new());
     }
 
     #[test]
@@ -775,7 +776,7 @@ pub(crate) mod tests {
         things.extend((0..9).map(|i| creature(20 + i, "Rat", true, 0)));
         put(&mut world, pos, things);
         assert_eq!(world.visible_creatures().filter(|c| c.pos == pos).count(), 9);
-        let add = ServerMsg::TileAdd { pos, stack_pos: 1, thing: creature(40, "Cat", true, 0) };
+        let add = Report::TileAdd { pos, stack_pos: 1, thing: creature(40, "Cat", true, 0) };
         world.apply(add, 0.0, &mut Vec::new());
         assert_eq!(world.tiles[&pos].len(), MAX_STACK);
         let seen: Vec<u32> = world.visible_creatures().filter(|c| c.pos == pos).map(|c| c.id).collect();
@@ -783,7 +784,7 @@ pub(crate) mod tests {
         // The same when a creature walks onto a full tile.
         let from = Position::new(102, 103, 7);
         put(&mut world, from, vec![item(GROUND), creature(50, "Dog", true, 0)]);
-        world.apply(ServerMsg::CreatureMove { from, stack_pos: 1, to: pos }, 1.0, &mut Vec::new());
+        world.apply(Report::CreatureMove { from, stack_pos: 1, to: pos }, 1.0, &mut Vec::new());
         assert_eq!(world.tiles[&pos].len(), MAX_STACK);
         assert_eq!(world.creature_at(from).map(|c| c.id), None);
     }

@@ -15,10 +15,10 @@ use crate::mover::{MoveState, Mover};
 use crate::rng::Rng;
 use crate::world::{Event, World};
 use ot_data::{Arms, ItemTypes, WeaponKind};
-use ot_protocol::game::client::Speech;
-use ot_protocol::game::server::message_class;
-use ot_protocol::game::ClientMsg;
-use ot_protocol::{CreatureKind, Item, Position};
+use ot_game::deed::Speech;
+use ot_game::report::message_class;
+use ot_game::Deed;
+use ot_game::{CreatureKind, Item, Position};
 use std::collections::HashMap;
 
 /// Asking the server again for a target it did not take is not done faster than this.
@@ -194,7 +194,7 @@ impl Reflexes {
         me: Me,
         rng: &mut Rng,
         now: f64,
-        out: &mut Vec<ClientMsg>,
+        out: &mut Vec<Deed>,
     ) -> Option<String> {
         let heal = defs.heal.as_ref()?;
         let (world, stats) = (around.world, &around.world.stats);
@@ -218,7 +218,7 @@ impl Reflexes {
             .filter(|s| self.ready_at.get(&s.words).is_none_or(|at| now >= *at))
             .max_by_key(|s| (s.level, s.mana));
         if let Some(spell) = spell {
-            out.push(ClientMsg::Say(Speech::Say(spell.words.clone())));
+            out.push(Deed::Say(Speech::Say(spell.words.clone())));
             self.tried = Some((spell.words.clone(), now));
             // The spell's own pause holds back that spell; its group's, all healing.
             self.ready_at.insert(spell.words.clone(), now + f64::from(spell.cooldown_ms) / 1000.0);
@@ -229,7 +229,7 @@ impl Reflexes {
         for name in heal.potions.iter().filter(|name| !self.refused.contains_key(*name)) {
             let Some(item_id) = world.item_types().id_of(name) else { continue };
             let creature_id = world.player_id;
-            out.push(ClientMsg::UseOnCreature { from: CARRIED, item_id, stack_pos: 0, creature_id });
+            out.push(Deed::UseOnCreature { from: CARRIED, item_id, stack_pos: 0, creature_id });
             self.tried = Some((name.clone(), now));
             self.next_remedy = now + 1.0 + rng.range(0.15, 0.7);
             return Some(format!("healing: {name}"));
@@ -309,7 +309,7 @@ impl Reflexes {
         around: &Surroundings,
         mover: &mut Mover,
         now: f64,
-        out: &mut Vec<ClientMsg>,
+        out: &mut Vec<Deed>,
     ) -> Option<String> {
         let here = around.world.pos?;
         match urge {
@@ -344,7 +344,7 @@ impl Reflexes {
         around: &Surroundings,
         mover: &mut Mover,
         now: f64,
-        out: &mut Vec<ClientMsg>,
+        out: &mut Vec<Deed>,
     ) -> Option<String> {
         let here = around.world.pos?;
         let Some(foe) = around.world.creatures.get(&id).filter(|c| c.pos.z == here.z && c.health_percent > 0) else {
@@ -358,9 +358,9 @@ impl Reflexes {
             // The client's safety catch is on against hitting players by accident:
             // off for the one fight that is meant, and only as that fight begins.
             if foe.kind == CreatureKind::Player && !std::mem::replace(&mut self.catch_off, true) {
-                out.push(ClientMsg::FightModes { fight: 2, chase: false, secure: false });
+                out.push(Deed::FightModes { fight: 2, chase: false, secure: false });
             }
-            out.push(ClientMsg::Attack(id));
+            out.push(Deed::Attack(id));
             self.target = Some(id);
             self.asked_at = now;
         }
@@ -399,7 +399,7 @@ impl Reflexes {
     /// Nobody the bot may not fight stays its target, however it came to that
     /// (a plan, a reload that turned the switch off, an answer of the server
     /// taken for another); and the safety catch is on whenever no player is fought.
-    pub fn keep_the_peace(&mut self, world: &World, may_fight: impl Fn(&str) -> bool, out: &mut Vec<ClientMsg>) {
+    pub fn keep_the_peace(&mut self, world: &World, may_fight: impl Fn(&str) -> bool, out: &mut Vec<Deed>) {
         let target = self.target.and_then(|id| world.creatures.get(&id));
         let at_a_player = target.is_some_and(|c| c.kind == CreatureKind::Player);
         let forbidden = target.is_some_and(|c| c.kind == CreatureKind::Player && !may_fight(&c.name));
@@ -407,10 +407,10 @@ impl Reflexes {
         if forbidden || (self.catch_off && !at_a_player) {
             if !at_a_monster {
                 (self.target, self.aim) = (None, None);
-                out.push(ClientMsg::Attack(0));
+                out.push(Deed::Attack(0));
             }
             if std::mem::take(&mut self.catch_off) {
-                out.push(ClientMsg::FightModes { fight: 2, chase: false, secure: true });
+                out.push(Deed::FightModes { fight: 2, chase: false, secure: true });
             }
         }
     }
@@ -450,23 +450,23 @@ impl Reflexes {
     }
 
     /// The alarm is over: let go of the fight.
-    pub fn stand_down(&mut self, mover: &mut Mover, out: &mut Vec<ClientMsg>) {
+    pub fn stand_down(&mut self, mover: &mut Mover, out: &mut Vec<Deed>) {
         self.disengage(out);
         mover.stop();
     }
 
     /// Stops attacking, and leaves the walking to whoever has the body next.
-    pub fn disengage(&mut self, out: &mut Vec<ClientMsg>) {
+    pub fn disengage(&mut self, out: &mut Vec<Deed>) {
         self.aim = None;
         // With the catch off the server may hold a player the bot no longer
         // knows of as its target (the server's answers are not told apart):
         // then the attack is called off whatever the bot believes.
         let catch_was_off = std::mem::take(&mut self.catch_off);
         if catch_was_off {
-            out.push(ClientMsg::FightModes { fight: 2, chase: false, secure: true });
+            out.push(Deed::FightModes { fight: 2, chase: false, secure: true });
         }
         if self.target.take().is_some() || catch_was_off {
-            out.push(ClientMsg::Attack(0));
+            out.push(Deed::Attack(0));
         }
     }
 }
@@ -519,7 +519,7 @@ mod tests {
     use super::*;
     use crate::knowledge::{Beast, Claims, Knowledge};
     use crate::world::tests::{creature, world, ME};
-    use ot_protocol::game::server::{PlayerStats, ServerMsg};
+    use ot_game::report::{PlayerStats, Report};
     use std::cell::RefCell;
 
     const RAT: u32 = 0x4000_0001;
@@ -561,11 +561,11 @@ mod tests {
 
         fn appears(&mut self, id: u32, name: &str, x: u16, y: u16) {
             let pos = Position::new(x, y, 7);
-            let add = ServerMsg::TileAdd { pos, stack_pos: 1, thing: creature(id, name, true, 0) };
+            let add = Report::TileAdd { pos, stack_pos: 1, thing: creature(id, name, true, 0) };
             self.world.apply(add, 0.0, &mut Vec::new());
         }
 
-        fn server_says(&mut self, msg: ServerMsg, now: f64) {
+        fn server_says(&mut self, msg: Report, now: f64) {
             let mut events = Vec::new();
             self.world.apply(msg, now, &mut events);
             self.reflexes.on_events(&events, now);
@@ -574,11 +574,11 @@ mod tests {
         fn health(&mut self, health: u32, mana: u32, now: f64) {
             let stats =
                 PlayerStats { health, max_health: 200, mana, max_mana: 100, level: 8, ..PlayerStats::default() };
-            self.server_says(ServerMsg::Stats(stats), now);
+            self.server_says(Report::Stats(stats), now);
         }
 
         fn text(&mut self, class: u8, text: &str, now: f64) {
-            self.server_says(ServerMsg::TextMessage { class, text: text.into() }, now);
+            self.server_says(Report::TextMessage { class, text: text.into() }, now);
         }
 
         fn urge(&mut self, me: Me, now: f64) -> Option<Urge> {
@@ -587,7 +587,7 @@ mod tests {
             self.reflexes.urge(&self.defs, &around, me, now)
         }
 
-        fn act(&mut self, now: f64) -> (Option<String>, Vec<ClientMsg>) {
+        fn act(&mut self, now: f64) -> (Option<String>, Vec<Deed>) {
             let urge = self.urge(KNIGHT, now);
             let around =
                 Surroundings { world: &self.world, knowledge: &self.knowledge, claims: &self.claims, owner: ME };
@@ -597,7 +597,7 @@ mod tests {
         }
 
         /// Ticks the heal reflex every tenth of a second from `from` to `to`.
-        fn heal(&mut self, me: Me, from: f64, to: f64) -> Vec<(f64, ClientMsg)> {
+        fn heal(&mut self, me: Me, from: f64, to: f64) -> Vec<(f64, Deed)> {
             let mut sent = Vec::new();
             let mut now = from;
             while now <= to {
@@ -627,22 +627,22 @@ mod tests {
         s.appears(RAT, "Rat", 101, 100);
         s.appears(BEAR, "Bear", 103, 100);
         assert_eq!(s.urge(KNIGHT, 1.0), None, "a monster that only stands there is left alone");
-        s.server_says(ServerMsg::CreatureSquare { id: BEAR, color: 0 }, 1.0);
+        s.server_says(Report::CreatureSquare { id: BEAR, color: 0 }, 1.0);
         assert_eq!(s.urge(KNIGHT, 1.0), Some(Urge::Fight { id: BEAR }));
         let (doing, out) = s.act(1.1);
         assert_eq!(doing.as_deref(), Some("fighting back: Bear"));
-        assert_eq!(out, [ClientMsg::Attack(BEAR)]);
+        assert_eq!(out, [Deed::Attack(BEAR)]);
         assert_eq!(s.mover.goal(), Some(Position::new(103, 100, 7)), "it closes in");
         // The rat joins in, and is nearer: the bear is finished first all the same.
-        s.server_says(ServerMsg::CreatureSquare { id: RAT, color: 0 }, 2.0);
+        s.server_says(Report::CreatureSquare { id: RAT, color: 0 }, 2.0);
         let (doing, out) = s.act(2.1);
         assert_eq!((doing.as_deref(), out.len()), (Some("fighting back: Bear"), 0), "asked once");
         // The bear dies: on to the rat, which is right here, so no more walking.
-        s.server_says(ServerMsg::CancelTarget, 3.0);
-        s.server_says(ServerMsg::TileRemove { pos: Position::new(103, 100, 7), stack_pos: 1 }, 3.0);
+        s.server_says(Report::CancelTarget, 3.0);
+        s.server_says(Report::TileRemove { pos: Position::new(103, 100, 7), stack_pos: 1 }, 3.0);
         let (doing, out) = s.act(3.1);
         assert_eq!(doing.as_deref(), Some("fighting back: Rat"));
-        assert_eq!(out, [ClientMsg::Attack(RAT)]);
+        assert_eq!(out, [Deed::Attack(RAT)]);
         assert_ne!(*s.mover.state(), MoveState::Moving);
     }
 
@@ -650,24 +650,24 @@ mod tests {
     fn the_alarm_ends_when_the_attacker_is_gone_or_gives_up() {
         let mut s = Setup::new();
         s.appears(RAT, "Rat", 101, 100);
-        s.server_says(ServerMsg::CreatureSquare { id: RAT, color: 0 }, 1.0);
+        s.server_says(Report::CreatureSquare { id: RAT, color: 0 }, 1.0);
         assert!(s.urge(KNIGHT, 5.0).is_some());
         assert_eq!(s.urge(KNIGHT, 9.5), None, "it has not struck for a while");
-        s.server_says(ServerMsg::CreatureSquare { id: RAT, color: 0 }, 10.0);
+        s.server_says(Report::CreatureSquare { id: RAT, color: 0 }, 10.0);
         let (_, out) = s.act(10.1);
-        assert_eq!(out, [ClientMsg::Attack(RAT)]);
-        s.server_says(ServerMsg::TileRemove { pos: Position::new(101, 100, 7), stack_pos: 1 }, 11.0);
+        assert_eq!(out, [Deed::Attack(RAT)]);
+        s.server_says(Report::TileRemove { pos: Position::new(101, 100, 7), stack_pos: 1 }, 11.0);
         assert_eq!(s.urge(KNIGHT, 11.1), None);
         // Standing down tells the server so, once.
         let mut out = Vec::new();
         s.reflexes.target = Some(RAT);
         s.reflexes.stand_down(&mut s.mover, &mut out);
         s.reflexes.stand_down(&mut s.mover, &mut out);
-        assert_eq!(out, [ClientMsg::Attack(0)]);
+        assert_eq!(out, [Deed::Attack(0)]);
         // A bot told not to fight back does not.
         s.defs.fight_back = None;
         s.appears(BEAR, "Bear", 101, 101);
-        s.server_says(ServerMsg::CreatureSquare { id: BEAR, color: 0 }, 12.0);
+        s.server_says(Report::CreatureSquare { id: BEAR, color: 0 }, 12.0);
         assert_eq!(s.urge(KNIGHT, 12.1), None);
     }
 
@@ -675,7 +675,7 @@ mod tests {
     fn a_player_who_attacks_is_not_fought_by_reflex() {
         let mut s = Setup::new();
         s.appears(0x1000_0077, "Ana", 101, 100);
-        s.server_says(ServerMsg::CreatureSquare { id: 0x1000_0077, color: 0 }, 1.0);
+        s.server_says(Report::CreatureSquare { id: 0x1000_0077, color: 0 }, 1.0);
         assert_eq!(s.urge(KNIGHT, 1.1), None);
     }
 
@@ -693,12 +693,12 @@ mod tests {
         s.health(100, 100, 10.0);
         let sent = s.heal(KNIGHT, 10.0, 11.0);
         assert_eq!(sent.len(), 1, "one cast, then the spell's pause: {sent:?}");
-        assert_eq!(sent[0].1, ClientMsg::Say(Speech::Say("exura ico".into())));
+        assert_eq!(sent[0].1, Deed::Say(Speech::Say("exura ico".into())));
         assert!(sent[0].0 >= 10.3, "nobody reacts at once: {}", sent[0].0);
         // The server took the mana; still hurt, and there is only enough for the small one.
         s.health(113, 30, 11.0);
         let sent = s.heal(KNIGHT, 11.0, 14.0);
-        assert_eq!(sent[0].1, ClientMsg::Say(Speech::Say("exura infir ico".into())), "{sent:?}");
+        assert_eq!(sent[0].1, Deed::Say(Speech::Say("exura infir ico".into())), "{sent:?}");
         assert!(sent[0].0 >= 11.4, "after the pause: {}", sent[0].0);
         // Healthy again: nothing more.
         s.health(190, 20, 14.0);
@@ -713,7 +713,7 @@ mod tests {
         s.health(90, 5, 0.0);
         let sent = s.heal(KNIGHT, 0.0, 1.0);
         let potion = s.world.item_types().id_of("health potion").expect("the test items have one");
-        let drink = ClientMsg::UseOnCreature { from: CARRIED, item_id: potion, stack_pos: 0, creature_id: ME };
+        let drink = Deed::UseOnCreature { from: CARRIED, item_id: potion, stack_pos: 0, creature_id: ME };
         assert_eq!(sent.into_iter().map(|(_, m)| m).collect::<Vec<_>>(), [drink]);
         s.text(message_class::INFO_DESCR, "Using one of 2 health potions...", 1.0);
         assert_eq!(s.reflexes.potions_left, Some(1));
@@ -745,9 +745,9 @@ mod tests {
         great.cooldown_ms = 120_000;
         s.knowledge.healing = vec![spell("exura ico", 8, 40, "knight"), great];
         s.health(60, 500, 0.0);
-        let said: Vec<ClientMsg> = s.heal(KNIGHT, 0.0, 6.0).into_iter().map(|(_, m)| m).collect();
-        assert_eq!(said[0], ClientMsg::Say(Speech::Say("exura gran ico".into())));
-        assert!(said.len() >= 3 && said[1..].iter().all(|m| *m == ClientMsg::Say(Speech::Say("exura ico".into()))));
+        let said: Vec<Deed> = s.heal(KNIGHT, 0.0, 6.0).into_iter().map(|(_, m)| m).collect();
+        assert_eq!(said[0], Deed::Say(Speech::Say("exura gran ico".into())));
+        assert!(said.len() >= 3 && said[1..].iter().all(|m| *m == Deed::Say(Speech::Say("exura ico".into()))));
         // "Exhausted" only means: a little later.
         let mut s = Setup::new();
         s.knowledge.healing = vec![spell("exura ico", 8, 40, "knight")];
@@ -764,7 +764,7 @@ mod tests {
         s.appears(RAT, "Rat", 101, 100);
         s.health(200, 0, 0.0);
         assert_eq!(s.urge(Me { harmless: true, ..KNIGHT }, 0.5), None, "nothing is at it");
-        s.server_says(ServerMsg::CreatureSquare { id: RAT, color: 0 }, 1.0);
+        s.server_says(Report::CreatureSquare { id: RAT, color: 0 }, 1.0);
         assert_eq!(s.urge(Me { harmless: true, ..KNIGHT }, 1.0), Some(Urge::Flee { to: temple }), "in full health");
         assert_eq!(s.urge(KNIGHT, 1.5), Some(Urge::Fight { id: RAT }), "with arrows it would stand");
     }
@@ -775,7 +775,7 @@ mod tests {
         let temple = s.knowledge.home(s.world.pos.unwrap()).expect("a temple");
         s.appears(RAT, "Rat", 101, 100);
         s.health(200, 0, 0.0);
-        s.server_says(ServerMsg::CreatureSquare { id: RAT, color: 0 }, 1.0);
+        s.server_says(Report::CreatureSquare { id: RAT, color: 0 }, 1.0);
         assert_eq!(s.urge(KNIGHT, 1.0), Some(Urge::Fight { id: RAT }));
         // Below three tenths: run.
         s.health(50, 0, 2.0);
@@ -816,13 +816,13 @@ mod tests {
         );
         s.health(200, 0, 0.0);
         s.appears(BEAR, "Bear", 101, 100);
-        s.server_says(ServerMsg::CreatureSquare { id: BEAR, color: 0 }, 1.0);
+        s.server_says(Report::CreatureSquare { id: BEAR, color: 0 }, 1.0);
         assert_eq!(s.urge(KNIGHT, 1.0), Some(Urge::Flee { to: temple }), "in full health");
         // A player who attacks is not fought by reflex, but run from when it hurts.
         let mut s = Setup::with_a_temple();
         s.appears(0x1000_0077, "Ana", 101, 100);
         s.health(40, 0, 0.0);
-        s.server_says(ServerMsg::CreatureSquare { id: 0x1000_0077, color: 0 }, 1.0);
+        s.server_says(Report::CreatureSquare { id: 0x1000_0077, color: 0 }, 1.0);
         assert_eq!(s.urge(KNIGHT, 1.0), Some(Urge::Flee { to: temple }));
         // In good health it stands there, unless it has made up its mind to fight
         // that player; and then with the safety catch off, and on again after.
@@ -834,11 +834,11 @@ mod tests {
         let around = Surroundings { world: &s.world, knowledge: &s.knowledge, claims: &s.claims, owner: ME };
         let mut sent = Vec::new();
         s.reflexes.act(&Urge::Fight { id: 0x1000_0077 }, &around, &mut s.mover, 2.1, &mut sent);
-        let catch = |secure| ClientMsg::FightModes { fight: 2, chase: false, secure };
-        assert_eq!(sent[..2], [catch(false), ClientMsg::Attack(0x1000_0077)], "{sent:?}");
+        let catch = |secure| Deed::FightModes { fight: 2, chase: false, secure };
+        assert_eq!(sent[..2], [catch(false), Deed::Attack(0x1000_0077)], "{sent:?}");
         let mut out = Vec::new();
         s.reflexes.disengage(&mut out);
-        assert_eq!(out, [catch(true), ClientMsg::Attack(0)]);
+        assert_eq!(out, [catch(true), Deed::Attack(0)]);
         // A target it may not fight is dropped at once, and the catch put back
         // on, though nothing else has ended the fight.
         s.reflexes.act(&Urge::Fight { id: 0x1000_0077 }, &around, &mut s.mover, 4.0, &mut Vec::new());
@@ -847,14 +847,14 @@ mod tests {
         s.reflexes.keep_the_peace(&s.world, |_| true, &mut out);
         assert_eq!((s.reflexes.target(), out.len()), (Some(0x1000_0077), 0), "a fight that is allowed goes on");
         s.reflexes.keep_the_peace(&s.world, |_| false, &mut out);
-        assert_eq!((s.reflexes.target(), &out[..]), (None, &[ClientMsg::Attack(0), catch(true)][..]));
+        assert_eq!((s.reflexes.target(), &out[..]), (None, &[Deed::Attack(0), catch(true)][..]));
         // The server's answer to something else made it forget its target while
         // the catch is off: the attack is called off all the same.
         s.reflexes.act(&Urge::Fight { id: 0x1000_0077 }, &around, &mut s.mover, 8.0, &mut Vec::new());
         s.reflexes.on_events(&[Event::TargetLost], 8.1);
         let mut out = Vec::new();
         s.reflexes.keep_the_peace(&s.world, |_| true, &mut out);
-        assert_eq!(out, [ClientMsg::Attack(0), catch(true)]);
+        assert_eq!(out, [Deed::Attack(0), catch(true)]);
     }
 
     #[test]

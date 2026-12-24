@@ -6,7 +6,7 @@ mod common;
 use common::{account, count, with_manager, Install};
 use ot_bot::control::{self, Command};
 use ot_bot::status::BotStatus;
-use ot_protocol::{Item, Position};
+use ot_game::{Item, Position};
 use ot_sim::{Sim, SimConfig, SimEvent, FLOOR};
 use std::time::Duration;
 

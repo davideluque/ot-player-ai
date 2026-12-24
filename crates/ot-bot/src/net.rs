@@ -1,13 +1,7 @@
 //! One TCP connection to the game server.
 
-use anyhow::{anyhow, bail, Context, Result};
-use ot_protocol::frame::{self, FrameBuffer};
-use ot_protocol::game::server::ServerMsg;
-use ot_protocol::game::{ClientMsg, GameParser};
-use ot_protocol::login::{self, Challenge};
-use ot_protocol::rsa::RsaPublicKey;
-use ot_protocol::xtea::XteaKey;
-use ot_protocol::ItemLayout;
+use anyhow::{anyhow, Context, Result};
+use ot_game::{Deed, Entry, ItemLayout, Login, Reports, Wire};
 use std::time::Duration;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
@@ -53,114 +47,97 @@ impl std::error::Error for WaitList {}
 
 pub struct Connection {
     stream: TcpStream,
-    key: XteaKey,
-    frames: FrameBuffer,
-    /// The first game frame, read during login and handed out by the first `recv`.
-    first: Option<Vec<u8>>,
+    /// The version of the wire this server speaks.
+    wire: Box<dyn Wire>,
 }
 
-fn session_key() -> Result<XteaKey> {
-    let mut bytes = [0u8; 16];
+fn random_bytes() -> Result<[u8; 32]> {
+    let mut bytes = [0u8; 32];
     std::io::Read::read_exact(
         &mut std::fs::File::open("/dev/urandom").context("no source of random numbers")?,
         &mut bytes,
     )?;
-    Ok(std::array::from_fn(|i| u32::from_le_bytes(bytes[i * 4..i * 4 + 4].try_into().unwrap())))
+    Ok(bytes)
 }
 
 impl Connection {
-    /// Connects to the game port and logs the character in.
-    pub async fn login(address: &str, credentials: &Credentials<'_>, rsa: &RsaPublicKey) -> Result<Self> {
+    /// Connects to the game port and logs the character in, in the words of
+    /// `wire`. `server_key` is the server's public key, empty for the usual one.
+    pub async fn login(
+        address: &str,
+        credentials: &Credentials<'_>,
+        wire: Box<dyn Wire>,
+        server_key: &str,
+    ) -> Result<Self> {
         let stream = tokio::time::timeout(CONNECT_TIMEOUT, TcpStream::connect(address))
             .await
             .map_err(|_| anyhow!("no answer from {address}"))?
             .with_context(|| format!("cannot connect to {address}"))?;
         stream.set_nodelay(true).ok();
-        let mut conn = Connection { stream, key: session_key()?, frames: FrameBuffer::new(), first: None };
-        tokio::time::timeout(LOGIN_TIMEOUT, conn.handshake(credentials, rsa))
+        let mut conn = Connection { stream, wire };
+        tokio::time::timeout(LOGIN_TIMEOUT, conn.handshake(credentials, server_key))
             .await
             .map_err(|_| anyhow!("the server did not answer the login"))??;
         Ok(conn)
     }
 
-    async fn handshake(&mut self, credentials: &Credentials<'_>, rsa: &RsaPublicKey) -> Result<()> {
-        let frame =
-            self.read_frame().await?.ok_or_else(|| anyhow!("the server closed the connection before its challenge"))?;
-        let challenge: Challenge = login::parse_challenge(frame::open_plain(&frame)?)?;
-        let request = login::game_login_request(
-            credentials.account,
-            credentials.character,
-            credentials.password,
-            &self.key,
-            challenge,
-            rsa,
-        )?;
-        self.stream.write_all(&frame::seal_plain(&request)?).await?;
-        // The first answer tells whether we are in: a refusal is one short message.
-        let frame = self.read_frame().await?.ok_or_else(|| anyhow!("the server closed the connection during login"))?;
-        let payload = frame::open(&frame, &self.key).context("cannot read the server's answer (wrong RSA key?)")?;
-        match payload.first() {
-            Some(0x14) => {
-                let parsed = GameParser::new().parse(&payload, &|_| false);
-                match parsed.msgs.into_iter().next() {
-                    Some(ServerMsg::Disconnect(reason)) => Err(Refused(reason).into()),
-                    _ => bail!("the server refused the login"),
-                }
-            }
-            Some(0x16) => {
-                let parsed = GameParser::new().parse(&payload, &|_| false);
-                match parsed.msgs.into_iter().next() {
-                    Some(ServerMsg::WaitList { message, retry_seconds }) => {
-                        Err(WaitList { message, retry_seconds }.into())
+    async fn handshake(&mut self, credentials: &Credentials<'_>, server_key: &str) -> Result<()> {
+        let login = Login {
+            account: credentials.account,
+            character: credentials.character,
+            password: credentials.password,
+            server_key,
+            random: random_bytes()?,
+        };
+        loop {
+            match self.wire.enter(&login)? {
+                Entry::In => return Ok(()),
+                Entry::Send(bytes) => self.stream.write_all(&bytes).await?,
+                Entry::Refused(reason) => return Err(Refused(reason).into()),
+                Entry::Queue { message, retry_seconds } => return Err(WaitList { message, retry_seconds }.into()),
+                Entry::Waiting => {
+                    if !self.read_more().await? {
+                        return Err(anyhow!("the server closed the connection during login"));
                     }
-                    _ => bail!("the server is full"),
                 }
-            }
-            _ => {
-                self.first = Some(payload);
-                Ok(())
             }
         }
     }
 
-    async fn read_frame(&mut self) -> Result<Option<Vec<u8>>> {
+    /// Reads what has come from the server; false when it closed the connection.
+    async fn read_more(&mut self) -> Result<bool> {
         let mut buf = [0u8; 8192];
+        let n = self.stream.read(&mut buf).await?;
+        self.wire.received(&buf[..n]);
+        Ok(n > 0)
+    }
+
+    /// What the next message from the server reported; `None` when the server
+    /// closed the connection. Safe to use in `select!`: a cancelled call loses
+    /// no data.
+    pub async fn recv(&mut self, items: &dyn ItemLayout) -> Result<Option<Reports>> {
         loop {
-            if let Some(frame) = self.frames.next_frame() {
-                return Ok(Some(frame));
+            if let Some(reports) = self.wire.reports(items)? {
+                return Ok(Some(reports));
             }
-            let n = self.stream.read(&mut buf).await?;
-            if n == 0 {
+            if !self.read_more().await? {
                 return Ok(None);
             }
-            self.frames.extend(&buf[..n]);
         }
     }
 
-    /// The next decrypted game payload; `None` when the server closed the connection.
-    /// Safe to use in `select!`: a cancelled call loses no data.
-    pub async fn recv(&mut self) -> Result<Option<Vec<u8>>> {
-        if let Some(first) = self.first.take() {
-            return Ok(Some(first));
-        }
-        match self.read_frame().await? {
-            Some(frame) => Ok(Some(frame::open(&frame, &self.key)?)),
-            None => Ok(None),
-        }
-    }
-
-    pub async fn send(&mut self, msg: &ClientMsg) -> Result<()> {
-        let frame = frame::seal(&msg.encode(), &self.key)?;
+    pub async fn send(&mut self, deed: &Deed) -> Result<()> {
+        let bytes = self.wire.deed(deed)?;
         // Without a limit, a stalled connection would keep the bot from noticing
         // anything else, a request to stop included.
-        tokio::time::timeout(SEND_TIMEOUT, self.stream.write_all(&frame))
+        tokio::time::timeout(SEND_TIMEOUT, self.stream.write_all(&bytes))
             .await
             .map_err(|_| anyhow!("the connection stalled"))??;
         Ok(())
     }
 }
 
-/// Adapts the item table to what the protocol parser needs to know.
+/// Adapts the item table to what a wire needs to know of it.
 pub struct Layout<'a>(pub &'a ot_data::ItemTypes);
 
 impl ItemLayout for Layout<'_> {

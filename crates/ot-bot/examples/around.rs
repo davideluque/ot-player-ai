@@ -86,7 +86,7 @@ fn main() -> Result<()> {
     }
     println!("{}", notes.join("\n"));
     let know = ot_bot::knowledge::Knowledge::load(data, Path::new(map_file), &items)?;
-    let here = ot_protocol::Position::new(x, y, z);
+    let here = ot_game::Position::new(x, y, z);
     println!("land {} at {x},{y},{z}", know.region(here));
     for link in know.links().filter(|link| link.at.z.abs_diff(z) <= 1 && link.at.distance(here) <= u32::from(radius)) {
         let (at, to) = (link.at, link.to);
@@ -95,7 +95,7 @@ fn main() -> Result<()> {
             at.x,
             at.y,
             at.z,
-            ot_protocol::Direction::ALL
+            ot_game::Direction::ALL
                 .into_iter()
                 .filter_map(|dir| at.step(dir))
                 .map(|p| know.region(p))

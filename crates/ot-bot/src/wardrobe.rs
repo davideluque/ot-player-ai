@@ -6,8 +6,8 @@
 
 use crate::rng::Rng;
 use crate::world::{Event, World};
-use ot_protocol::game::ClientMsg;
-use ot_protocol::Outfit;
+use ot_game::Deed;
+use ot_game::Outfit;
 use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -157,7 +157,7 @@ impl Dresser {
         wardrobe: &RefCell<Wardrobe>,
         calm: bool,
         now: f64,
-        out: &mut Vec<ClientMsg>,
+        out: &mut Vec<Deed>,
     ) -> Option<String> {
         let since = *self.since.get_or_insert(now);
         if self.done || !calm || now - since < SETTLE_SECONDS || now < self.next_look {
@@ -174,12 +174,12 @@ impl Dresser {
             Some(look) if today() < look.until => {
                 self.done = true;
                 if !same(&wears, &look.outfit) {
-                    out.push(ClientMsg::SetOutfit(look.outfit));
+                    out.push(Deed::SetOutfit(look.outfit));
                     return Some("puts its own outfit on again".into());
                 }
             }
             _ => {
-                out.push(ClientMsg::RequestOutfit);
+                out.push(Deed::RequestOutfit);
                 self.asked = Some(now);
             }
         }
@@ -195,7 +195,7 @@ impl Dresser {
         wardrobe: &RefCell<Wardrobe>,
         defs: &OutfitDefs,
         rng: &mut Rng,
-        out: &mut Vec<ClientMsg>,
+        out: &mut Vec<Deed>,
     ) -> Option<String> {
         self.asked?;
         let offered = events.iter().find_map(|event| match event {
@@ -206,7 +206,7 @@ impl Dresser {
         let old = wardrobe.borrow().look(name).map(|look| look.outfit);
         let outfit = choose(offered, old, defs, rng)?;
         let days = rng.range(defs.keep_days.0, defs.keep_days.1.max(defs.keep_days.0));
-        out.push(ClientMsg::SetOutfit(outfit));
+        out.push(Deed::SetOutfit(outfit));
         wardrobe.borrow_mut().keep(name, Look { outfit, until: today() + (days * DAY) as u64 });
         let style = offered.iter().find(|(style, _, _)| *style == outfit.look_type).map_or("?", |(_, name, _)| name);
         Some(format!("{} outfit: {style}", if old.is_some() { "changes its" } else { "chooses an" }))

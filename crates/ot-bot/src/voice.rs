@@ -2,8 +2,8 @@
 //! well under the server's mute limit and refuses to pile up lines.
 
 use crate::rng::Rng;
-use ot_protocol::game::client::Speech;
-use ot_protocol::game::ClientMsg;
+use ot_game::deed::Speech;
+use ot_game::Deed;
 use std::collections::VecDeque;
 
 /// The server mutes a player who sends more than 4 messages faster than one per 1.5 s.
@@ -76,11 +76,11 @@ impl Voice {
         self.queue.is_empty()
     }
 
-    pub fn tick(&mut self, now: f64, out: &mut Vec<ClientMsg>) {
+    pub fn tick(&mut self, now: f64, out: &mut Vec<Deed>) {
         if let Some((_, due)) = self.queue.front() {
             if now >= *due && now - self.last_sent >= MIN_GAP_SECONDS {
                 let (speech, _) = self.queue.pop_front().unwrap();
-                out.push(ClientMsg::Say(speech));
+                out.push(Deed::Say(speech));
                 self.last_sent = now;
             }
         }
@@ -115,7 +115,7 @@ mod tests {
             }
             now += 0.1;
         }
-        assert_eq!(out, vec![ClientMsg::Say(say("hi")), ClientMsg::Say(say("how are you?"))]);
+        assert_eq!(out, vec![Deed::Say(say("hi")), Deed::Say(say("how are you?"))]);
         assert!(sent_at[0] >= 0.5 && sent_at[1] - sent_at[0] >= MIN_GAP_SECONDS - 1e-9);
         assert!(voice.is_idle());
     }

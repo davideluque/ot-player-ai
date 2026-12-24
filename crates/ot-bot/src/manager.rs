@@ -14,7 +14,6 @@ use crate::status::BotStatus;
 use crate::wardrobe::Wardrobe;
 use anyhow::{anyhow, bail, Context, Result};
 use ot_data::ItemTypes;
-use ot_protocol::rsa::RsaPublicKey;
 use std::cell::{Cell, RefCell};
 use std::future::Future;
 use std::rc::Rc;
@@ -41,14 +40,15 @@ fn load_setup(config: &Config) -> Result<Setup> {
     let blocked_words = std::fs::read(data.join("anti_advertising.lua"))
         .map(|b| ot_data::chat_filter::blocked_words(&String::from_utf8_lossy(&b)))
         .unwrap_or_default();
-    let rsa = match config.server.rsa_modulus.as_str() {
-        "" => RsaPublicKey::otserv(),
-        hex => RsaPublicKey::from_hex(hex).ok_or_else(|| anyhow!("server.rsa_modulus is not a 1024-bit hex number"))?,
-    };
+    let profile = crate::profile::Profile::named(&config.server.profile)?;
+    if !profile.knows_key(&config.server.rsa_modulus) {
+        bail!("server.rsa_modulus is not a 1024-bit hex number");
+    }
     let knowledge = Knowledge::load(data, &config.server.map_file, &items)?;
     Ok(Setup {
         address: config.game_address(),
-        rsa,
+        profile,
+        server_key: config.server.rsa_modulus.clone(),
         items: Rc::new(items),
         blocked_words,
         knowledge: Rc::new(knowledge),

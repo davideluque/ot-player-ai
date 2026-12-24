@@ -3,22 +3,20 @@
 //!
 //!     cargo run --example look -- config.toml "Character Name" [turn] [say] [walk]
 
-use anyhow::{anyhow, Context, Result};
+use anyhow::{anyhow, Result};
 use ot_bot::config::Config;
 use ot_bot::net::{Connection, Credentials, Layout};
+use ot_bot::profile::Profile;
 use ot_bot::world::{Entry, World};
 use ot_data::ItemTypes;
-use ot_protocol::game::client::Speech;
-use ot_protocol::game::server::ServerMsg;
-use ot_protocol::game::{ClientMsg, GameParser};
-use ot_protocol::rsa::RsaPublicKey;
-use ot_protocol::Direction;
+use ot_game::deed::Speech;
+use ot_game::Direction;
+use ot_game::{Deed, Report};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 async fn listen(
     conn: &mut Connection,
-    parser: &mut GameParser,
     world: &mut World,
     items: &ItemTypes,
     start: Instant,
@@ -28,27 +26,26 @@ async fn listen(
     let until = Instant::now() + time;
     loop {
         let left = until.saturating_duration_since(Instant::now());
-        let Ok(payload) = tokio::time::timeout(left, conn.recv()).await else { return Ok(true) };
-        let Some(payload) = payload? else {
+        let Ok(heard) = tokio::time::timeout(left, conn.recv(&Layout(items))).await else { return Ok(true) };
+        let Some(parsed) = heard? else {
             println!("{:7.2}  the server closed the connection", start.elapsed().as_secs_f64());
             return Ok(false);
         };
-        let parsed = parser.parse(&payload, &Layout(items));
         let mut events = Vec::new();
         world.begin_frame();
-        for msg in parsed.msgs {
-            if msg == ServerMsg::Ping {
-                conn.send(&ClientMsg::Ping).await?;
+        for msg in parsed.reports {
+            if msg == Report::Ping {
+                conn.send(&Deed::Ping).await?;
             }
             if !quiet {
                 let text = match &msg {
-                    ServerMsg::MapDescription { center, tiles } => {
+                    Report::MapDescription { center, tiles } => {
                         format!("MapDescription at {center}, {} tiles", tiles.len())
                     }
-                    ServerMsg::MapStrip { center, tiles } => {
+                    Report::MapStrip { center, tiles } => {
                         format!("MapStrip, now at {center}, {} tiles", tiles.len())
                     }
-                    ServerMsg::FloorChange { center, tiles } => {
+                    Report::FloorChange { center, tiles } => {
                         format!("FloorChange, now at {center}, {} tiles", tiles.len())
                     }
                     other => format!("{other:?}").chars().take(220).collect(),
@@ -58,12 +55,8 @@ async fn listen(
             world.apply(msg, start.elapsed().as_secs_f64(), &mut events);
         }
         world.end_frame(&mut events);
-        if let Some(error) = parsed.error {
-            println!(
-                "{:7.2}  UNREAD: {error}; frame starts {:02x?}",
-                start.elapsed().as_secs_f64(),
-                &payload[..payload.len().min(24)]
-            );
+        if let Some(error) = parsed.fault {
+            println!("{:7.2}  UNREAD: {error}", start.elapsed().as_secs_f64());
         }
     }
 }
@@ -140,19 +133,17 @@ async fn main() -> Result<()> {
         .find(|b| &b.name == name)
         .ok_or_else(|| anyhow!("no enabled bot named {name}"))?;
     let items = Rc::new(ItemTypes::load(&config.server.data_dir.join("items/items.otb")).map_err(|e| anyhow!("{e}"))?);
-    let rsa = match config.server.rsa_modulus.as_str() {
-        "" => RsaPublicKey::otserv(),
-        hex => RsaPublicKey::from_hex(hex).context("rsa_modulus")?,
-    };
+    let profile = Profile::named(&config.server.profile)?;
     let start = Instant::now();
     let mut conn = Connection::login(
         &config.game_address(),
         &Credentials { account: &entry.account, character: &entry.name, password: &entry.password },
-        &rsa,
+        profile.wire(),
+        &config.server.rsa_modulus,
     )
     .await?;
-    let (mut parser, mut world) = (GameParser::new(), World::new(Rc::clone(&items)));
-    listen(&mut conn, &mut parser, &mut world, &items, start, true, Duration::from_secs(2)).await?;
+    let mut world = World::new(Rc::clone(&items));
+    listen(&mut conn, &mut world, &items, start, true, Duration::from_secs(2)).await?;
     println!(
         "in the game at {:?}, {} creatures in view, desyncs {}",
         world.pos,
@@ -162,25 +153,25 @@ async fn main() -> Result<()> {
     picture(&world);
     for action in actions {
         let msg = match action.as_str() {
-            "turn" => ClientMsg::Turn(Direction::West),
-            "say" => ClientMsg::Say(Speech::Say("hello".into())),
+            "turn" => Deed::Turn(Direction::West),
+            "say" => Deed::Say(Speech::Say("hello".into())),
             "walk" => {
                 let me = world.pos.unwrap();
                 let dir = Direction::CARDINAL
                     .into_iter()
                     .find(|d| me.step(*d).is_some_and(|p| world.walkable(p)))
                     .unwrap_or(Direction::South);
-                ClientMsg::Walk(dir)
+                Deed::Walk(dir)
             }
             other => return Err(anyhow!("unknown action {other}")),
         };
         println!("{:7.2}  >>> {msg:?}", start.elapsed().as_secs_f64());
         conn.send(&msg).await?;
-        listen(&mut conn, &mut parser, &mut world, &items, start, false, Duration::from_secs(3)).await?;
+        listen(&mut conn, &mut world, &items, start, false, Duration::from_secs(3)).await?;
     }
     println!("{:7.2}  >>> Logout", start.elapsed().as_secs_f64());
-    conn.send(&ClientMsg::Logout).await?;
-    if listen(&mut conn, &mut parser, &mut world, &items, start, false, Duration::from_secs(8)).await? {
+    conn.send(&Deed::Logout).await?;
+    if listen(&mut conn, &mut world, &items, start, false, Duration::from_secs(8)).await? {
         println!("the server did not close the connection after the logout");
     }
     Ok(())

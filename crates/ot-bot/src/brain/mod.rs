@@ -28,8 +28,8 @@ use crate::world::{Event, World};
 use data::Behavior;
 use goals::{Chooser, ScoreLine};
 use needs::Needs;
-use ot_protocol::game::ClientMsg;
-use ot_protocol::{CreatureKind, Position};
+use ot_game::Deed;
+use ot_game::{CreatureKind, Position};
 use pieces::Mind;
 use serde::{Deserialize, Serialize};
 use std::cell::RefCell;
@@ -182,7 +182,7 @@ pub struct Brain {
     errand: bool,
     savings: bool,
     /// What a reaction to an event wants sent: it goes out with the next tick.
-    outbox: Vec<ClientMsg>,
+    outbox: Vec<Deed>,
     /// With nothing but its fists, on ground it would not hunt on that way.
     out_of_its_depth: bool,
     /// It fights with a wand and its mana is as good as gone: see `MANA_SPENT`.
@@ -211,9 +211,9 @@ fn blow(text: &str) -> Option<(&str, &str)> {
 }
 
 /// A shop window nobody is at any more is closed, as a player would close it.
-fn close_a_stray_shop(world: &World, closed_at: &mut f64, now: f64, out: &mut Vec<ClientMsg>) {
+fn close_a_stray_shop(world: &World, closed_at: &mut f64, now: f64, out: &mut Vec<Deed>) {
     if world.shop.is_some() && now >= *closed_at + 2.0 {
-        out.push(ClientMsg::ShopClose);
+        out.push(Deed::ShopClose);
         *closed_at = now;
     }
 }
@@ -333,7 +333,7 @@ impl Brain {
         }
     }
 
-    pub fn leave(&mut self, out: &mut Vec<ClientMsg>) {
+    pub fn leave(&mut self, out: &mut Vec<Deed>) {
         self.reflexes.stand_down(&mut self.mover, out);
         self.pack.leave_the_bodies(out);
         self.end_trip();
@@ -346,7 +346,7 @@ impl Brain {
 
     /// For the time between asking to log out and the server letting the bot go:
     /// it does nothing of its own accord, but it does not stand there and die.
-    pub fn survive(&mut self, world: &World, now: f64, out: &mut Vec<ClientMsg>) {
+    pub fn survive(&mut self, world: &World, now: f64, out: &mut Vec<Deed>) {
         self.keep_the_peace(world, out);
         let around = pieces::Surroundings {
             world,
@@ -421,7 +421,7 @@ impl Brain {
     }
 
     /// Drops any target the bot may not fight, whatever led to it.
-    fn keep_the_peace(&mut self, world: &World, out: &mut Vec<ClientMsg>) {
+    fn keep_the_peace(&mut self, world: &World, out: &mut Vec<Deed>) {
         let attack_real = self.behavior.temperaments.attack_real_players;
         let online = Rc::clone(&self.shared.online);
         let may_fight = |name: &str| attack_real || online.borrow().contains(&name.to_lowercase());
@@ -448,7 +448,7 @@ impl Brain {
         }
     }
 
-    pub fn tick(&mut self, world: &World, now: f64, out: &mut Vec<ClientMsg>) {
+    pub fn tick(&mut self, world: &World, now: f64, out: &mut Vec<Deed>) {
         if world.pos.is_none() {
             return;
         }
@@ -611,7 +611,7 @@ impl Brain {
         }
         // Balanced, and standing its ground: the bot does its own walking in a fight.
         if !std::mem::replace(&mut self.fight_modes_sent, true) {
-            out.push(ClientMsg::FightModes { fight: 2, chase: false, secure: true });
+            out.push(Deed::FightModes { fight: 2, chase: false, secure: true });
         }
         // A reflex takes the body away from whatever plan is running. The plan
         // starts over when the alarm has passed.
@@ -869,7 +869,7 @@ mod tests {
     #[test]
     fn a_real_player_who_strikes_is_never_struck_back_while_the_switch_is_off() {
         use crate::world::tests::creature;
-        use ot_protocol::game::server::ServerMsg;
+        use ot_game::Report;
         let hothead = "[plan.main]\nsteps = [{ wait = [50, 60] }]\n[reflex.fight_back]\ncalm_after_seconds = 4\n\
                        [temperament.hothead]\nchance = 1\nfights_back = 1.0\n\
                        [players.attacks]\non_real_players = false\n";
@@ -877,7 +877,7 @@ mod tests {
         let mut world = world();
         let ana = 0x1000_0010;
         let add =
-            ServerMsg::TileAdd { pos: Position::new(101, 100, 7), stack_pos: 1, thing: creature(ana, "Ana", true, 0) };
+            Report::TileAdd { pos: Position::new(101, 100, 7), stack_pos: 1, thing: creature(ana, "Ana", true, 0) };
         world.apply(add, 0.0, &mut Vec::new());
         // Ana strikes every half second for three seconds; what the bot sends meanwhile.
         let mut clock = 1.0;
@@ -893,8 +893,8 @@ mod tests {
             }
             out
         };
-        let at_ana = |out: &[ClientMsg]| out.iter().filter(|m| **m == ClientMsg::Attack(ana)).count();
-        let catch = |secure| ClientMsg::FightModes { fight: 2, chase: false, secure };
+        let at_ana = |out: &[Deed]| out.iter().filter(|m| **m == Deed::Attack(ana)).count();
+        let catch = |secure| Deed::FightModes { fight: 2, chase: false, secure };
         // A real player: remembered, and left alone.
         let out = fight(&mut brain);
         assert_eq!(at_ana(&out), 0, "{out:?}");
@@ -909,12 +909,12 @@ mod tests {
         // way): the attack is called off at once, and not taken up again.
         brain.shared.online.borrow_mut().clear();
         let out = fight(&mut brain);
-        assert_eq!(out[..2], [ClientMsg::Attack(0), catch(true)], "{out:?}");
+        assert_eq!(out[..2], [Deed::Attack(0), catch(true)], "{out:?}");
         assert_eq!(at_ana(&out), 0, "{out:?}");
     }
 
-    fn turns(out: &[ClientMsg]) -> usize {
-        out.iter().filter(|m| matches!(m, ClientMsg::Turn(_))).count()
+    fn turns(out: &[Deed]) -> usize {
+        out.iter().filter(|m| matches!(m, Deed::Turn(_))).count()
     }
 
     #[test]
@@ -1022,7 +1022,7 @@ mod tests {
         for tick in 0..100 {
             brain.tick(&world, 2.0 + f64::from(tick) * 0.1, &mut out);
         }
-        assert!(!out.iter().any(|m| matches!(m, ClientMsg::Say(_))), "{out:?}");
+        assert!(!out.iter().any(|m| matches!(m, Deed::Say(_))), "{out:?}");
         assert_eq!(turns(&out), 1, "the goal ran once and now rests");
         // Reloading again does not wake the resting goal.
         brain.set_behavior(reloaded);

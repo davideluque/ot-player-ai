@@ -11,7 +11,7 @@ mod common;
 use common::{account, count, said_by_the_bot, sim_in_a_hurry, with_manager, Install};
 use ot_bot::control::{self, Command};
 use ot_bot::status::BotStatus;
-use ot_protocol::Position;
+use ot_game::Position;
 use ot_sim::{SimEvent, FLOOR, GAP, LOCKERS, NPC_AT};
 use std::collections::HashMap;
 use std::time::Duration;

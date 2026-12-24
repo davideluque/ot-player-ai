@@ -12,9 +12,9 @@ use crate::rng::Rng;
 use crate::world::{Entry, Event, World};
 use ot_data::items::{flag, ItemGroup};
 use ot_data::{Arms, ItemTypes, WeaponKind};
-use ot_protocol::game::server::message_class;
-use ot_protocol::game::ClientMsg;
-use ot_protocol::{CreatureKind, Item, Position};
+use ot_game::report::message_class;
+use ot_game::Deed;
+use ot_game::{CreatureKind, Item, Position};
 
 /// Something carried is addressed like this, whichever bag it is in.
 const CARRIED: Position = Position { x: 0xFFFF, y: 0, z: 0 };
@@ -206,9 +206,7 @@ impl Pack {
                         self.shops.learn_balance(balance, f64::NEG_INFINITY);
                     }
                 }
-                Event::Heard { class, text, speaker, .. }
-                    if *class == ot_protocol::game::client::speak::PRIVATE_FROM_NPC =>
-                {
+                Event::Heard { class, text, speaker, .. } if *class == ot_game::deed::speak::PRIVATE_FROM_NPC => {
                     self.shops.npc_spoke(speaker, now);
                     if let Some(balance) = super::banking::account(text, self.shops.balance()) {
                         self.shops.learn_balance(balance, now);
@@ -246,14 +244,14 @@ impl Pack {
     }
 
     /// Keeps the backpack open: that is how the bot knows what it carries.
-    pub fn tick(&mut self, world: &World, now: f64, rng: &mut Rng, out: &mut Vec<ClientMsg>) {
+    pub fn tick(&mut self, world: &World, now: f64, rng: &mut Rng, out: &mut Vec<Deed>) {
         // A body that opens after the bot has turned away from it.
         self.late.retain(|(_, _, asked)| now - asked <= 2.0 * ANSWER_SECONDS);
         let opened = |(number, item, _): &(u8, u16, f64)| {
             world.containers.get(number).is_some_and(|c| c.item.is_some_and(|it| it.id == *item))
         };
         if let Some(i) = self.late.iter().position(opened) {
-            out.push(ClientMsg::CloseContainer(self.late.remove(i).0));
+            out.push(Deed::CloseContainer(self.late.remove(i).0));
         }
         let Some(bag) = world.inventory.get(usize::from(BACK)).copied().flatten() else { return };
         if self.bag.is_some_and(|number| !world.containers.contains_key(&number)) {
@@ -281,14 +279,14 @@ impl Pack {
         let for_a_body = self.job.as_ref().and_then(|job| job.asked).map(|(number, _, _)| number);
         let Some(number) = free_number(world, for_a_body) else { return };
         let pos = Position { x: 0xFFFF, y: BACK, z: 0 };
-        out.push(ClientMsg::UseItem { pos, item_id: bag.id, stack_pos: 0, index: number });
+        out.push(Deed::UseItem { pos, item_id: bag.id, stack_pos: 0, index: number });
         self.asked = Some((number, now));
         self.last_request = now;
     }
 
     /// Sees to it that a bot holds the weapon it would fight with, and has its
     /// arrows in the belt: one thing at a time, as hands do it.
-    fn arm(&mut self, world: &World, now: f64, rng: &mut Rng, out: &mut Vec<ClientMsg>) {
+    fn arm(&mut self, world: &World, now: f64, rng: &mut Rng, out: &mut Vec<Deed>) {
         if let Some((before, at, putting_on)) = self.arming {
             if world.inventory != before {
                 self.arming = None;
@@ -379,7 +377,7 @@ impl Pack {
     }
 
     /// What is in the backpack, as far as the bot has seen.
-    pub fn carried<'a>(&self, world: &'a World) -> &'a [ot_protocol::Item] {
+    pub fn carried<'a>(&self, world: &'a World) -> &'a [ot_game::Item] {
         self.bag.and_then(|number| world.containers.get(&number)).map_or(&[], |c| c.items.as_slice())
     }
 
@@ -391,7 +389,7 @@ impl Pack {
     /// Everything the bot has on it: what it wears or holds, and what is in the
     /// backpack. A shop puts what was bought into a free hand or the belt before
     /// it uses the backpack, so food and potions are counted here.
-    pub fn at_hand<'a>(&self, world: &'a World) -> impl Iterator<Item = &'a ot_protocol::Item> {
+    pub fn at_hand<'a>(&self, world: &'a World) -> impl Iterator<Item = &'a ot_game::Item> {
         world.inventory.iter().flatten().chain(self.carried(world))
     }
 
@@ -410,7 +408,7 @@ impl Pack {
         knowledge: &Knowledge,
         rng: &mut Rng,
         now: f64,
-        out: &mut Vec<ClientMsg>,
+        out: &mut Vec<Deed>,
     ) -> Option<String> {
         let stats = &world.stats;
         let at_its_best = stats.health >= stats.max_health && stats.mana >= stats.max_mana;
@@ -421,7 +419,7 @@ impl Pack {
             self.next_meal = now + NO_FOOD_SECONDS;
             return None;
         };
-        out.push(ClientMsg::UseItem { pos: CARRIED, item_id: food.id, stack_pos: 0, index: 0 });
+        out.push(Deed::UseItem { pos: CARRIED, item_id: food.id, stack_pos: 0, index: 0 });
         self.last_request = now;
         self.next_meal = now + rng.range(def.every.0, def.every.1);
         Some(format!("eats: {}", world.items().name(food.id)))
@@ -507,7 +505,7 @@ impl Pack {
         rng: &mut Rng,
         hold: bool,
         now: f64,
-        out: &mut Vec<ClientMsg>,
+        out: &mut Vec<Deed>,
     ) -> bool {
         let Some(here) = world.pos else { return false };
         self.bodies.retain(|(_, since)| now - since < BODY_SECONDS);
@@ -548,7 +546,7 @@ impl Pack {
             match job.asked {
                 None => match body_on(world, job.at).zip(free_number(world, self.asked.map(|(number, _)| number))) {
                     Some(((stack_pos, item_id), index)) => {
-                        out.push(ClientMsg::UseItem { pos: job.at, item_id, stack_pos, index });
+                        out.push(Deed::UseItem { pos: job.at, item_id, stack_pos, index });
                         job.asked = Some((index, item_id, now));
                         self.last_request = now;
                     }
@@ -586,14 +584,14 @@ impl Pack {
             return true;
         }
         // What is taken to be kept, and what only because a shop pays for it.
-        let kept = |item: &ot_protocol::Item| {
+        let kept = |item: &ot_game::Item| {
             let name = world.items().name(item.id).to_lowercase();
             def.take.contains(&name) || (def.food && knowledge.food(item.id).is_some())
         };
-        let to_sell = |item: &ot_protocol::Item| {
+        let to_sell = |item: &ot_game::Item| {
             !kept(item) && def.worth.is_some_and(|worth| knowledge.worth(item.id, here) >= worth.max(1))
         };
-        let wanted = |item: &ot_protocol::Item| !job.stuck.contains(&item.id) && (kept(item) || to_sell(item));
+        let wanted = |item: &ot_game::Item| !job.stuck.contains(&item.id) && (kept(item) || to_sell(item));
         match body.items.iter().position(wanted) {
             Some(slot) => {
                 let item = body.items[slot];
@@ -601,12 +599,12 @@ impl Pack {
                 let from = Position { x: 0xFFFF, y: 0x40 | u16::from(number), z: slot as u8 };
                 let to = Position { x: 0xFFFF, y: BACK, z: 0 };
                 let count = item.count().min(100) as u8;
-                out.push(ClientMsg::MoveThing { from, item_id: item.id, stack_pos: slot as u8, to, count });
+                out.push(Deed::MoveThing { from, item_id: item.id, stack_pos: slot as u8, to, count });
                 job.moving = Some((body.items.len(), item.id, now, for_a_shop));
                 self.last_request = now;
             }
             None => {
-                out.push(ClientMsg::CloseContainer(number));
+                out.push(Deed::CloseContainer(number));
                 self.job = None;
                 self.hands_free_at = pause(rng);
             }
@@ -615,7 +613,7 @@ impl Pack {
     }
 
     /// The hunt is over or was broken off: what lies there stays there.
-    pub fn leave_the_bodies(&mut self, out: &mut Vec<ClientMsg>) {
+    pub fn leave_the_bodies(&mut self, out: &mut Vec<Deed>) {
         self.drop_job(out);
         self.bodies.clear();
         self.spied.clear();
@@ -624,10 +622,10 @@ impl Pack {
 
     /// Turns away from the body in hand: closes it, or remembers to close it
     /// should the server still open it.
-    fn drop_job(&mut self, out: &mut Vec<ClientMsg>) {
+    fn drop_job(&mut self, out: &mut Vec<Deed>) {
         let Some(job) = self.job.take() else { return };
         match (job.open, job.asked) {
-            (Some(number), _) => out.push(ClientMsg::CloseContainer(number)),
+            (Some(number), _) => out.push(Deed::CloseContainer(number)),
             (None, Some(asked)) => self.late.push(asked),
             (None, None) => {}
         }
@@ -749,16 +747,16 @@ fn arming(
     room: bool,
     refused: &[u16],
     prefers: Option<WeaponKind>,
-) -> Option<(ClientMsg, Option<u16>)> {
+) -> Option<(Deed, Option<u16>)> {
     let body = |slot: usize| Position { x: 0xFFFF, y: slot as u16, z: 0 };
     let stow = |slot: usize, item: Item| {
         let (from, to, count) = (body(slot), body(BACK.into()), item.count().min(100) as u8);
-        room.then_some((ClientMsg::MoveThing { from, item_id: item.id, stack_pos: 0, to, count }, None))
+        room.then_some((Deed::MoveThing { from, item_id: item.id, stack_pos: 0, to, count }, None))
     };
     let wear = |index: usize, slot: usize| {
         let (item, from) = (bag[index], Position { x: 0xFFFF, y: 0x40 | u16::from(number), z: index as u8 });
         let count = item.count().min(100) as u8;
-        let request = ClientMsg::MoveThing { from, item_id: item.id, stack_pos: index as u8, to: body(slot), count };
+        let request = Deed::MoveThing { from, item_id: item.id, stack_pos: index as u8, to: body(slot), count };
         (request, Some(item.id))
     };
     let held = |slot: &usize| Some((*slot, inventory[*slot]?));
@@ -848,8 +846,8 @@ pub(crate) mod tests {
     }
 
     /// Does what the server would do with the move, so the next can be asked for.
-    fn carry_out(step: &ClientMsg, inventory: &mut [Option<Item>; 11], bag: &mut Vec<Item>) {
-        let ClientMsg::MoveThing { from, to, .. } = step else { panic!("{step:?}") };
+    fn carry_out(step: &Deed, inventory: &mut [Option<Item>; 11], bag: &mut Vec<Item>) {
+        let Deed::MoveThing { from, to, .. } = step else { panic!("{step:?}") };
         let item = if from.y >= 0x40 {
             bag.remove(usize::from(from.z))
         } else {
@@ -921,7 +919,7 @@ pub(crate) mod tests {
             arming(&items, &archer, 3, &[Item::new(HAM), Item { id: ARROW, subtype: Some(7) }], true, &[], None);
         let from = Position { x: 0xFFFF, y: 0x43, z: 1 };
         let to = Position { x: 0xFFFF, y: BELT as u16, z: 0 };
-        let wanted = ClientMsg::MoveThing { from, item_id: ARROW, stack_pos: 1, to, count: 7 };
+        let wanted = Deed::MoveThing { from, item_id: ARROW, stack_pos: 1, to, count: 7 };
         assert_eq!(refill, Some((wanted, Some(ARROW))));
         // Arrows the shop put into the free hand go into the backpack, then into the belt.
         let mut inventory = [None; 11];
@@ -1027,13 +1025,13 @@ pub(crate) mod tests {
     fn a_thief_marks_where_somebody_elses_monster_falls_and_waits_its_moment() {
         use crate::knowledge::Beast;
         use crate::world::tests::{creature, world};
-        use ot_protocol::game::server::ServerMsg;
+        use ot_game::Report;
         let (rat, ana) = (0x4000_0001, 0x1000_0010);
         let mut world = world();
         let at = Position::new(103, 100, 7);
         // Ana stands three steps from the rat: she throws spears.
         for (id, name, pos) in [(rat, "Rat", at), (ana, "Ana", Position::new(106, 100, 7))] {
-            let add = ServerMsg::TileAdd { pos, stack_pos: 1, thing: creature(id, name, true, 0) };
+            let add = Report::TileAdd { pos, stack_pos: 1, thing: creature(id, name, true, 0) };
             world.apply(add, 0.0, &mut Vec::new());
         }
         let mut knowledge = Knowledge::default();
@@ -1049,7 +1047,7 @@ pub(crate) mod tests {
         pack.spy(&world, &knowledge, None, 2.4);
         assert_eq!(pack.spied, [(rat, at)]);
         // One blow, and it is dead.
-        world.apply(ServerMsg::CreatureHealth { id: rat, percent: 0 }, 3.0, &mut Vec::new());
+        world.apply(Report::CreatureHealth { id: rat, percent: 0 }, 3.0, &mut Vec::new());
         pack.spy(&world, &knowledge, None, 3.0);
         assert_eq!(pack.bodies, [(at, 3.0 + OWNERS_SECONDS)], "not before the killer had its turn");
         assert!(pack.spied.is_empty());

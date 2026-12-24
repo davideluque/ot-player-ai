@@ -1,6 +1,6 @@
 //! Little-endian readers and writers for packet bodies.
 
-use crate::types::Position;
+use ot_game::Position;
 
 #[derive(Debug, thiserror::Error, PartialEq, Eq, Clone)]
 pub enum WireError {

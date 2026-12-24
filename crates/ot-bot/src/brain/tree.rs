@@ -16,9 +16,9 @@ use crate::mover::{MoveState, Mover};
 use crate::rng::Rng;
 use crate::voice::Voice;
 use crate::world::World;
-use ot_protocol::game::client::Speech;
-use ot_protocol::game::ClientMsg;
-use ot_protocol::Direction;
+use ot_game::deed::Speech;
+use ot_game::Deed;
+use ot_game::Direction;
 use std::cell::RefCell;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -42,7 +42,7 @@ pub struct Ctx<'a> {
     pub claims: &'a RefCell<Claims>,
     /// This bot, to the other bots of the program.
     pub owner: u32,
-    pub out: &'a mut Vec<ClientMsg>,
+    pub out: &'a mut Vec<Deed>,
     /// Names of the steps being run, outermost first: the debug view's "what is it doing".
     pub trail: Vec<String>,
     pub activity: String,
@@ -381,7 +381,7 @@ impl Node {
                 if ctx.now >= *next_turn {
                     *next_turn = ctx.now + ctx.rng.range(FIDGET_SECONDS.0, FIDGET_SECONDS.1);
                     if ctx.rng.chance(0.5) {
-                        ctx.out.push(ClientMsg::Turn(*ctx.rng.pick(&Direction::CARDINAL).unwrap()));
+                        ctx.out.push(Deed::Turn(*ctx.rng.pick(&Direction::CARDINAL).unwrap()));
                     }
                 }
                 Status::Running
@@ -448,7 +448,7 @@ impl Node {
                         if let Some(dir) =
                             face.take().filter(|dir| ctx.world.me().is_some_and(|me| me.facing != Some(*dir)))
                         {
-                            ctx.out.push(ClientMsg::Turn(dir));
+                            ctx.out.push(Deed::Turn(dir));
                             ctx.acted = true;
                         }
                         Status::Success
@@ -461,7 +461,7 @@ impl Node {
             }
             Kind::Turn { dir } => {
                 let dir = dir.unwrap_or_else(|| *ctx.rng.pick(&Direction::CARDINAL).unwrap());
-                ctx.out.push(ClientMsg::Turn(dir));
+                ctx.out.push(Deed::Turn(dir));
                 ctx.acted = true;
                 Status::Success
             }
@@ -584,7 +584,7 @@ impl Node {
                 // A fight it picked with a player does not go on for ever.
                 let picked = ctx.people.seconds_since_pick(ctx.now).filter(|_| {
                     let target = ctx.reflexes.target().and_then(|id| ctx.world.creatures.get(&id));
-                    target.is_some_and(|c| c.kind == ot_protocol::CreatureKind::Player)
+                    target.is_some_and(|c| c.kind == ot_game::CreatureKind::Player)
                 });
                 if picked.is_some_and(|since| since > PICKED_FIGHT_SECONDS) {
                     ctx.reflexes.stand_down(ctx.mover, ctx.out);

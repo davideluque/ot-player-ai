@@ -1,5 +1,5 @@
 use super::*;
-use crate::types::Direction;
+use ot_game::Direction;
 use std::collections::HashMap;
 
 /// Item ids below 100 carry a count byte in these tests.
