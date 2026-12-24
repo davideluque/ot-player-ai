@@ -348,12 +348,12 @@ impl Reflexes {
             return None;
         };
         mover.hurry();
-        // The client's safety catch is on against hitting players by accident:
-        // off for the one fight that is meant.
-        if foe.kind == CreatureKind::Player && !std::mem::replace(&mut self.catch_off, true) {
-            out.push(ClientMsg::FightModes { fight: 2, chase: false, secure: false });
-        }
         if self.target != Some(id) && now - self.asked_at >= ASK_AGAIN_SECONDS {
+            // The client's safety catch is on against hitting players by accident:
+            // off for the one fight that is meant, and only as that fight begins.
+            if foe.kind == CreatureKind::Player && !std::mem::replace(&mut self.catch_off, true) {
+                out.push(ClientMsg::FightModes { fight: 2, chase: false, secure: false });
+            }
             out.push(ClientMsg::Attack(id));
             self.target = Some(id);
             self.asked_at = now;
@@ -384,14 +384,35 @@ impl Reflexes {
         Some(foe.name.clone())
     }
 
-    /// A player's blow landed on the bot.
+    /// A player's blow landed on the bot. The server tells only of the blows
+    /// that land, so one counts for longer than a monster's.
     pub fn struck_by(&mut self, id: u32, now: f64) {
-        self.attackers.insert(id, now);
+        self.attackers.insert(id, now + PLAYER_BLOW_LINGERS_SECONDS);
+    }
+
+    /// Nobody the bot may not fight stays its target, however it came to that
+    /// (a plan, a reload that turned the switch off, an answer of the server
+    /// taken for another); and the safety catch is on whenever no player is fought.
+    pub fn keep_the_peace(&mut self, world: &World, may_fight: impl Fn(&str) -> bool, out: &mut Vec<ClientMsg>) {
+        let target = self.target.and_then(|id| world.creatures.get(&id));
+        let at_a_player = target.is_some_and(|c| c.kind == CreatureKind::Player);
+        let forbidden = target.is_some_and(|c| c.kind == CreatureKind::Player && !may_fight(&c.name));
+        let at_a_monster = target.is_some_and(|c| c.kind == CreatureKind::Monster);
+        if forbidden || (self.catch_off && !at_a_player) {
+            if !at_a_monster {
+                (self.target, self.aim) = (None, None);
+                out.push(ClientMsg::Attack(0));
+            }
+            if std::mem::take(&mut self.catch_off) {
+                out.push(ClientMsg::FightModes { fight: 2, chase: false, secure: true });
+            }
+        }
     }
 
     /// The players who struck at the bot lately and are still in sight.
     pub fn players_attacking(&self, world: &World, now: f64) -> Vec<u32> {
         let lately = |id: &u32| self.attackers.get(id).is_some_and(|at| now - at < CALM_AFTER_SECONDS);
+        let lately = |id: &u32| world.creatures.get(id).is_some_and(|c| c.health_percent > 0) && lately(id);
         world.visible_creatures().filter(|c| c.kind == CreatureKind::Player && lately(&c.id)).map(|c| c.id).collect()
     }
 
@@ -431,10 +452,14 @@ impl Reflexes {
     /// Stops attacking, and leaves the walking to whoever has the body next.
     pub fn disengage(&mut self, out: &mut Vec<ClientMsg>) {
         self.aim = None;
-        if std::mem::take(&mut self.catch_off) {
+        // With the catch off the server may hold a player the bot no longer
+        // knows of as its target (the server's answers are not told apart):
+        // then the attack is called off whatever the bot believes.
+        let catch_was_off = std::mem::take(&mut self.catch_off);
+        if catch_was_off {
             out.push(ClientMsg::FightModes { fight: 2, chase: false, secure: true });
         }
-        if self.target.take().is_some() {
+        if self.target.take().is_some() || catch_was_off {
             out.push(ClientMsg::Attack(0));
         }
     }
@@ -447,6 +472,10 @@ pub(crate) fn health_share(world: &World) -> f64 {
         max => f64::from(world.stats.health) / f64::from(max),
     }
 }
+
+/// A player's blow is told of only when it lands: it is held to be going on
+/// for this much longer than a monster's.
+const PLAYER_BLOW_LINGERS_SECONDS: f64 = 8.0;
 
 /// A foe fought from afar: who, its health when last looked at, since when that
 /// has not changed, how near the bot keeps to it, and how far its weapon reached
@@ -792,6 +821,22 @@ mod tests {
         let mut out = Vec::new();
         s.reflexes.disengage(&mut out);
         assert_eq!(out, [catch(true), ClientMsg::Attack(0)]);
+        // A target it may not fight is dropped at once, and the catch put back
+        // on, though nothing else has ended the fight.
+        s.reflexes.act(&Urge::Fight { id: 0x1000_0077 }, &around, &mut s.mover, 4.0, &mut Vec::new());
+        assert_eq!(s.reflexes.target(), Some(0x1000_0077));
+        let mut out = Vec::new();
+        s.reflexes.keep_the_peace(&s.world, |_| true, &mut out);
+        assert_eq!((s.reflexes.target(), out.len()), (Some(0x1000_0077), 0), "a fight that is allowed goes on");
+        s.reflexes.keep_the_peace(&s.world, |_| false, &mut out);
+        assert_eq!((s.reflexes.target(), &out[..]), (None, &[ClientMsg::Attack(0), catch(true)][..]));
+        // The server's answer to something else made it forget its target while
+        // the catch is off: the attack is called off all the same.
+        s.reflexes.act(&Urge::Fight { id: 0x1000_0077 }, &around, &mut s.mover, 8.0, &mut Vec::new());
+        s.reflexes.on_events(&[Event::TargetLost], 8.1);
+        let mut out = Vec::new();
+        s.reflexes.keep_the_peace(&s.world, |_| true, &mut out);
+        assert_eq!(out, [ClientMsg::Attack(0), catch(true)]);
     }
 
     #[test]

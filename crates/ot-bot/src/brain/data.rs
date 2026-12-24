@@ -460,6 +460,7 @@ impl Behavior {
         let mut reflexes = ReflexDefs::default();
         let mut pack = PackDefs::default();
         let mut temperaments = Temperaments::default();
+        let mut switch_set = false;
         let mut rise = [None; Need::ALL.len()];
         let mut fall = [None; Need::ALL.len()];
         for (file, text) in sources {
@@ -571,6 +572,11 @@ impl Behavior {
                         "players" => {
                             if name != "attacks" {
                                 bail!("{at}: unknown (known: attacks)");
+                            }
+                            // One switch, in one place: a second file must not
+                            // quietly turn it the other way.
+                            if std::mem::replace(&mut switch_set, true) {
+                                bail!("{at}: the switch is already set in another place");
                             }
                             let mut f = Fields::new(entry, at.clone())?;
                             temperaments.attack_real_players = match f.get("on_real_players") {
@@ -795,6 +801,22 @@ steps = [{ wait = [1, 3] }, { turn = "random" }, { turn = "north" }, { wait = 2 
         assert_eq!(b.plans["pause"].kind, PlanKind::OneOf);
         assert_eq!(b.plans["pause"].steps[3].action, Action::Wait { min: 2.0, max: 2.0 });
         assert_eq!(b.needs.fall_per_minute, [2.0, 0.0, 0.0]);
+    }
+
+    #[test]
+    fn the_switch_for_real_players_is_set_in_one_place_only() {
+        let off = ("a.toml".to_string(), "[players.attacks]\non_real_players = false\n".to_string());
+        let on = ("b.toml".to_string(), "[players.attacks]\non_real_players = true\n".to_string());
+        let error = Behavior::from_sources(&[off.clone(), on], &[]).unwrap_err().to_string();
+        assert!(error.contains("already set"), "{error}");
+        let typo = ("a.toml".to_string(), "[players.attacks]\non_real_player = true\n".to_string());
+        let error = Behavior::from_sources(&[typo], &[]).unwrap_err().to_string();
+        assert!(error.contains("on_real_players"), "a misspelt switch is not a switch left off: {error}");
+        let kinds = "[temperament.thief]\nchance = 0.1\nsteals = true\n[temperament.kind]\nchance = 0.9\nhelps = 0.5\n";
+        let behavior = Behavior::from_sources(&[off, ("c.toml".to_string(), format!("{GOOD}{kinds}"))], &[]).unwrap();
+        assert!(!behavior.temperaments.attack_real_players);
+        let names: Vec<_> = behavior.temperaments.kinds.iter().map(|k| (k.name.as_str(), k.steals, k.helps)).collect();
+        assert_eq!(names, [("kind", false, 0.5), ("thief", true, 0.0)]);
     }
 
     #[test]

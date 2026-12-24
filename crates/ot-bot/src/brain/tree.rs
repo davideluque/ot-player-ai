@@ -427,17 +427,17 @@ impl Node {
                     busy_with = busy_with.or_else(|| ctx.reflexes.engage(id, &around, ctx.mover, ctx.now, ctx.out));
                 }
                 // A fight it picked with a player does not go on for ever.
-                let picked = ctx.people.attacked_at.filter(|_| {
+                let picked = ctx.people.seconds_since_pick(ctx.now).filter(|_| {
                     let target = ctx.reflexes.target().and_then(|id| ctx.world.creatures.get(&id));
                     target.is_some_and(|c| c.kind == ot_protocol::CreatureKind::Player)
                 });
-                if picked.is_some_and(|at| ctx.now - at > PICKED_FIGHT_SECONDS) {
+                if picked.is_some_and(|since| since > PICKED_FIGHT_SECONDS) {
                     ctx.reflexes.stand_down(ctx.mover, ctx.out);
                     busy_with = None;
                 }
                 // Somebody nearby is in trouble with a monster: those who help, help.
                 if let (None, true, false) = (&busy_with, looking, hurt) {
-                    let found = hunting::in_trouble(ctx.world, ctx.knowledge, here, &ctx.hunter, &fears);
+                    let found = hunting::in_trouble(ctx.world, ctx.knowledge, here, &ctx.hunter, &skip, &fears);
                     if let Some((id, name)) = found {
                         if ctx.people.chooses(&name, "help", ctx.temper.helps, ctx.rng, ctx.now) {
                             let monster = ctx.reflexes.engage(id, &around, ctx.mover, ctx.now, ctx.out);
@@ -464,16 +464,16 @@ impl Node {
                 // Not while the server has it marked for the last one: that way lies
                 // the red skull.
                 let marked = ctx.world.creatures.get(&ctx.world.player_id).is_some_and(|me| me.skull != 0);
-                let rested =
-                    !marked && ctx.people.attacked_at.is_none_or(|at| ctx.now - at > PICK_A_FIGHT_AGAIN_SECONDS);
+                let since = ctx.people.seconds_since_pick(ctx.now);
+                let rested = !marked && since.is_none_or(|since| since > PICK_A_FIGHT_AGAIN_SECONDS);
                 if let (None, true, false, true, true) = (&busy_with, looking, hurt, ctx.temper.attacks, rested) {
                     if let Some(id) = hunting::victim(ctx.world, ctx.knowledge, here, ctx.fair_game) {
                         let name = ctx.reflexes.engage(id, &around, ctx.mover, ctx.now, ctx.out);
-                        if let Some(victim) = ctx.world.creatures.get(&id).filter(|_| name.is_some()) {
-                            ctx.people.picks_on(&victim.name, ctx.now);
-                        }
                         busy_with = name.map(|name| format!("attacking {name}"));
-                        if let Some(doing) = &busy_with {
+                        // Only an attack that was really asked for counts as one.
+                        let asked = ctx.reflexes.target() == Some(id);
+                        if let (Some(doing), Some(victim), true) = (&busy_with, ctx.world.creatures.get(&id), asked) {
+                            ctx.people.picks_on(&victim.name, ctx.now);
                             ctx.people.tell(format!("picks a fight: {doing}"), ctx.now);
                         }
                     }

@@ -307,6 +307,8 @@ impl Pack {
         let Some(here) = world.pos else { return 0 };
         let alive = |id: u32| world.creatures.get(&id).is_some_and(|c| c.health_percent > 0);
         let near = |at: Position| here.z == at.z && here.distance(at) <= BODY_TILES;
+        // What it fights itself is its own, and is seen to as its own.
+        self.spied.retain(|(id, _)| own_target != Some(*id));
         let (fallen, standing): (Vec<_>, Vec<_>) = self.spied.drain(..).partition(|(id, _)| !alive(*id));
         self.spied = standing;
         let mut marked = 0;
@@ -464,6 +466,7 @@ impl Pack {
     pub fn leave_the_bodies(&mut self, out: &mut Vec<ClientMsg>) {
         self.drop_job(out);
         self.bodies.clear();
+        self.spied.clear();
         self.watched = None;
     }
 
@@ -715,6 +718,10 @@ mod tests {
         pack.spy(&world, &knowledge, Some(rat), 2.0);
         assert!(pack.spied.is_empty(), "its own fight is not spied on");
         pack.spy(&world, &knowledge, None, 2.0);
+        assert_eq!(pack.spied, [(rat, at)]);
+        pack.spy(&world, &knowledge, Some(rat), 2.2);
+        assert!(pack.spied.is_empty(), "what it has come to fight itself is its own");
+        pack.spy(&world, &knowledge, None, 2.4);
         assert_eq!(pack.spied, [(rat, at)]);
         world.apply(ServerMsg::CreatureHealth { id: rat, percent: 0 }, 3.0, &mut Vec::new());
         pack.spy(&world, &knowledge, None, 3.0);

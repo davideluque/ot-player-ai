@@ -97,22 +97,36 @@ pub struct Standing {
 const NOTE_AGAIN_SECONDS: f64 = 120.0;
 /// A choice made about somebody holds this long.
 const CHOICE_HOLDS_SECONDS: f64 = 600.0;
+/// That the bot went for somebody first is held in mind this long: what they
+/// do to it in that time is not held against them.
+const PICKED_ON_SECONDS: f64 = 3600.0;
 
-/// Who the bot has met, by lower-case name, and what it decided about them lately.
+/// Who the bot has met, by lower-case name, and what it decided about them
+/// lately. It outlives a session: a bot that died and came back is the same
+/// bot. Every time given to it is the session's; it keeps its own clock.
 #[derive(Clone, Debug, Default)]
 pub struct People {
     known: HashMap<String, Standing>,
     choices: HashMap<(String, &'static str), (bool, f64)>,
-    /// When the bot last attacked somebody of its own accord, and whom.
-    pub attacked_at: Option<f64>,
-    picked_on: Vec<String>,
+    /// When the bot last went for somebody of its own accord, and for whom.
+    picked_at: Option<f64>,
+    picked_on: Vec<(String, f64)>,
     /// What happened between the bot and others, in plain words, for the log;
     /// and when each thing was last told, so nothing is told over and over.
     news: Vec<String>,
     told: HashMap<String, f64>,
+    /// When this memory began, and how long after that the session did.
+    born: Option<std::time::Instant>,
+    session_began: f64,
 }
 
 impl People {
+    /// A new session begins: its clock starts at zero, this one goes on.
+    pub fn begin_session(&mut self) {
+        let born = *self.born.get_or_insert_with(std::time::Instant::now);
+        self.session_began = born.elapsed().as_secs_f64();
+    }
+
     /// Somebody came to the bot's help.
     pub fn helped(&mut self, name: &str, now: f64) {
         if self.note(name, 1.0, now) {
@@ -122,13 +136,21 @@ impl People {
 
     /// The bot goes for somebody of its own accord.
     pub fn picks_on(&mut self, name: &str, now: f64) {
-        self.attacked_at = Some(now);
-        self.picked_on.push(name.to_lowercase());
+        let at = now + self.session_began;
+        self.picked_at = Some(at);
+        self.picked_on.retain(|(_, since)| at - since < PICKED_ON_SECONDS);
+        self.picked_on.push((name.to_lowercase(), at));
+    }
+
+    /// How long ago the bot last went for somebody of its own accord.
+    pub fn seconds_since_pick(&self, now: f64) -> Option<f64> {
+        self.picked_at.map(|at| now + self.session_began - at)
     }
 
     /// Somebody attacked the bot. Not held against those it went for first.
     pub fn hurt(&mut self, name: &str, now: f64) {
-        if self.picked_on.contains(&name.to_lowercase()) {
+        let (at, name_lower) = (now + self.session_began, name.to_lowercase());
+        if self.picked_on.iter().any(|(who, since)| *who == name_lower && at - since < PICKED_ON_SECONDS) {
             return;
         }
         if self.note(name, -3.0, now) {
@@ -138,9 +160,10 @@ impl People {
 
     /// Something for the log, once in a while at most.
     pub fn tell(&mut self, what: String, now: f64) {
-        self.told.retain(|_, at| now - *at < NOTE_AGAIN_SECONDS);
+        let at = now + self.session_began;
+        self.told.retain(|_, told| at - *told < NOTE_AGAIN_SECONDS);
         if !self.told.contains_key(&what) {
-            self.told.insert(what.clone(), now);
+            self.told.insert(what.clone(), at);
             self.news.push(what);
         }
     }
@@ -152,13 +175,14 @@ impl People {
 
     /// Whether this was new, and counted.
     fn note(&mut self, name: &str, weight: f64, now: f64) -> bool {
+        let at = now + self.session_began;
         let standing = self.known.entry(name.to_lowercase()).or_default();
         let counted = if weight > 0.0 { standing.helped } else { standing.hurt };
-        if counted > 0 && now - standing.last_noted < NOTE_AGAIN_SECONDS {
+        if counted > 0 && (at - standing.last_noted).abs() < NOTE_AGAIN_SECONDS {
             return false;
         }
         standing.score += weight;
-        standing.last_noted = now;
+        standing.last_noted = at;
         if weight > 0.0 {
             standing.helped += 1;
         } else {
@@ -174,18 +198,25 @@ impl People {
     /// Decides once, by chance, whether to do `what` about this person, and
     /// stands by it for a while: nobody helps and turns away by turns.
     pub fn chooses(&mut self, name: &str, what: &'static str, chance: f64, rng: &mut Rng, now: f64) -> bool {
+        let at = now + self.session_began;
         let key = (name.to_lowercase(), what);
         match self.choices.get(&key) {
-            Some((choice, until)) if now < *until => *choice,
+            Some((choice, until)) if at < *until => *choice,
             _ => {
+                self.choices.retain(|_, (_, until)| at < *until);
                 let choice = chance > 0.0 && rng.range(0.0, 1.0) < chance;
-                self.choices.insert(key, (choice, now + CHOICE_HOLDS_SECONDS));
+                self.choices.insert(key, (choice, at + CHOICE_HOLDS_SECONDS));
                 choice
             }
         }
     }
 
-    /// For the debug view: "Ana +2 (helped 2)", friends first.
+    /// The chances changed (the files were read again): every choice is made anew.
+    pub fn forget_choices(&mut self) {
+        self.choices.clear();
+    }
+
+    /// For the debug view: "ana +2 (helped it 2, hurt it 0)", friends first.
     pub fn summary(&self) -> Vec<String> {
         let mut all: Vec<(&String, &Standing)> = self.known.iter().collect();
         all.sort_by(|a, b| b.1.score.total_cmp(&a.1.score).then(a.0.cmp(b.0)));
@@ -239,14 +270,27 @@ mod tests {
         // Whoever it went for first did it no wrong by hitting back.
         people.picks_on("Carla", 40.0);
         people.hurt("carla", 45.0);
-        assert_eq!((people.standing("Carla"), people.attacked_at), (Standing::default(), Some(40.0)));
+        assert_eq!((people.standing("Carla"), people.seconds_since_pick(100.0)), (Standing::default(), Some(60.0)));
+        // An hour on, it is not the bot's doing any more.
+        people.hurt("Carla", 40.0 + PICKED_ON_SECONDS + 1.0);
+        assert_eq!(people.standing("Carla").hurt, 1);
+        // A new session starts its clock again; the memory's own goes on.
+        people.session_began = 10_000.0;
+        assert_eq!(people.seconds_since_pick(5.0), Some(10_000.0 + 5.0 - 40.0));
+        assert_eq!(people.standing("Ana").helped, 2);
         assert_eq!(people.summary()[0], "ana +2 (helped it 2, hurt it 0)");
-        assert_eq!(people.news(), ["Ana came to its help", "Ana came to its help", "Bruno attacked it"]);
+        assert_eq!(
+            people.news(),
+            ["Ana came to its help", "Ana came to its help", "Bruno attacked it", "Carla attacked it"]
+        );
         assert!(people.news().is_empty(), "told once");
         let mut rng = Rng::seeded(3);
         let first = people.chooses("Ana", "help", 0.5, &mut rng, 0.0);
         assert!((0..50).all(|i| people.chooses("Ana", "help", 0.5, &mut rng, f64::from(i)) == first));
         assert!(!people.chooses("Ana", "rob", 0.0, &mut rng, 0.0));
         assert!(people.chooses("Ana", "greet", 1.0, &mut rng, 0.0));
+        // When the chances change, yesterday's choice does not stand.
+        people.forget_choices();
+        assert!(!people.chooses("Ana", "greet", 0.0, &mut rng, 1.0));
     }
 }

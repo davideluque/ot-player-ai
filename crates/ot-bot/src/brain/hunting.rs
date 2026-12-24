@@ -141,6 +141,7 @@ pub fn in_trouble(
     knowledge: &Knowledge,
     here: Position,
     hunter: &Hunter,
+    given_up: &[u32],
     fears: &[(Position, u32)],
 ) -> Option<(u32, String)> {
     let nerve = 0.6 + 0.8 * hunter.brave.clamp(0.0, 1.0);
@@ -156,7 +157,8 @@ pub fn in_trouble(
     let monsters = || world.visible_creatures().filter(|c| c.kind == CreatureKind::Monster && c.health_percent > 0);
     hurt.filter_map(|player| {
         let at_them = |m: &&crate::world::Creature| m.pos.z == player.pos.z && m.pos.distance(player.pos) <= 1;
-        let monster = monsters().filter(at_them).find(|m| bearable(&m.name) && !feared(fears, m.pos))?;
+        let open = |m: &&crate::world::Creature| !given_up.contains(&m.id) && !feared(fears, m.pos);
+        let monster = monsters().filter(at_them).filter(open).find(|m| bearable(&m.name))?;
         Some((player.pos.distance(here), monster.id, player.name.clone()))
     })
     .min_by_key(|(distance, id, _)| (*distance, *id))
@@ -391,7 +393,7 @@ mod tests {
         let novice = Hunter { max_health: 185, brave: 0.5, died_at: None, pushy: false };
         let trouble = |who: &[(u32, &str, u16, u16, u8)]| {
             let (world, knowledge) = scene(who);
-            in_trouble(&world, &knowledge, here, &novice, &[])
+            in_trouble(&world, &knowledge, here, &novice, &[], &[])
         };
         let hurt_ana = (ANA, "Ana", 103, 100, 30);
         assert_eq!(trouble(&[hurt_ana, (RAT, "Rat", 104, 100, 100)]), Some((RAT, "Ana".to_string())));
@@ -401,7 +403,9 @@ mod tests {
         assert_eq!(trouble(&[hurt_ana]), None);
         // On land the hunter fears, it does not go in either.
         let (world, knowledge) = scene(&[hurt_ana, (RAT, "Rat", 104, 100, 100)]);
-        assert_eq!(in_trouble(&world, &knowledge, here, &novice, &[(Position::new(104, 100, 7), 2)]), None);
+        assert_eq!(in_trouble(&world, &knowledge, here, &novice, &[], &[(Position::new(104, 100, 7), 2)]), None);
+        // Nor for a monster it could not get to a moment ago.
+        assert_eq!(in_trouble(&world, &knowledge, here, &novice, &[RAT], &[]), None);
     }
 
     #[test]

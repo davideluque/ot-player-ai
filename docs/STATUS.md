@@ -60,7 +60,11 @@ Milestones 1 and 2 are done; 3 is under way; 4 to 8 have not started.
 3. **Good and bad sides of players**: built. One file, `behavior/temperament.toml`,
    holds the chances of each temperament (friendly, neutral, pushy, thief, killer)
    and the one switch, `on_real_players`, that keeps real players from ever being
-   attacked (off by default; bots count as "real" unless the program runs them).
+   attacked (off by default). Everybody is a real player except the bots this
+   program has in the game at that moment. Every thinking step first drops any
+   target the bot may not fight, whatever led to it (`keep_the_peace`), so a
+   reload that turns the switch off ends a fight under way. The switch may be
+   set in one file only.
    - A bot draws its temperament once, from its name, so it is the same bot every
      day; `temperament = "thief"` under a bot in the bots file names one outright.
    - friendly: joins in against a monster that is at a badly hurt player nearby,
@@ -73,12 +77,15 @@ Milestones 1 and 2 are done; 3 is under way; 4 to 8 have not started.
      around monsters). The bot remembers it, and by its temperament's chance
      fights back, with the client's safety catch off for that fight only;
    - killer: when it finds nothing to hunt and sees one player alone outside
-     town, it attacks, breaks off after a minute and a half, and leaves it at
-     that for eight hours, and for as long as the server shows a skull on it
-     (the count is in RAM: a restart forgets it, until milestone 5);
+     town, it attacks, breaks off after a minute and a half unless the other
+     hits back, and leaves it at that for eight hours, and for as long as the
+     server shows a skull on it;
    - a memory, in RAM for now, of who helped and who hurt the bot, shown in
-     `otbot status` ("knows:") and told in the log in plain words. It moves into
-     the database of milestone 5 and grows into relationships in milestone 6.
+     `otbot status` ("knows:") and told in the log in plain words. Help is known
+     from what the server tells onlookers ("A rat loses 9 hitpoints due to an
+     attack by Ana."). The memory outlives a death or a lost connection, not a
+     restart of the program: it moves into the database of milestone 5 and
+     grows into relationships in milestone 6.
    Not there yet: no revenge later on (milestone 6), nothing said about any of it
    (milestone 7), thieves do not run from the owner.
 4. A run of an hour or more on the development copy with all of it, then the bots on
