@@ -195,6 +195,8 @@ pub struct Pack {
     /// Bodies asked for and then left: should one still open, it is closed.
     /// What the bot remembers about its errands at shops.
     pub shops: super::shopping::Memory,
+    /// Those it hunts with take turns with the bodies.
+    pub band: Option<(std::rc::Rc<std::cell::RefCell<super::band::Bands>>, u32)>,
     late: Vec<(u8, u16, f64)>,
 }
 
@@ -452,10 +454,14 @@ impl Pack {
             if target != Some(id) || !alive(id) {
                 self.watched = None;
                 let near = world.pos.is_some_and(|here| here.z == at.z && here.distance(at) <= BODY_TILES);
-                if !alive(id) && near && drops {
+                let mine = || self.band.as_ref().is_none_or(|(bands, me)| bands.borrow_mut().mine(*me, id, at));
+                if !alive(id) && near && drops && mine() {
                     self.bodies.push((at, now));
                 }
             }
+        }
+        if let Some((bands, me)) = &self.band {
+            self.bodies.extend(bands.borrow_mut().kept_for(*me).into_iter().map(|at| (at, now)));
         }
         if let Some(foe) = target.and_then(|id| world.creatures.get(&id)).filter(|c| c.health_percent > 0) {
             // Everybody knows which monsters never carry anything; of one the

@@ -66,6 +66,12 @@ pub enum Action {
     },
     /// To the hunting ground the bot picks for this trip.
     WalkToGround,
+    /// Asks others to hunt together and waits for them, so many minutes at most.
+    Gather {
+        minutes: f64,
+    },
+    /// Home with those it hunted with, and goodbye.
+    Part,
     /// Fight what lives on the ground of this trip, for so many minutes.
     Hunt {
         min: f64,
@@ -338,7 +344,8 @@ pub const MAX_PLAN_STEPS: usize = 500;
 /// bot remembers whom it just greeted, or two bots could answer each other for ever.
 const MAX_REACTION_DELAY: f64 = 30.0;
 
-const ACTIONS: [&str; 10] = ["wait", "idle", "offline", "say", "walk_to", "hunt", "shop", "bank", "turn", "plan"];
+const ACTIONS: [&str; 12] =
+    ["wait", "idle", "offline", "say", "walk_to", "gather", "hunt", "part", "shop", "bank", "turn", "plan"];
 
 fn parse_step(value: &Value, at: String, check_line: &dyn Fn(&str) -> Result<()>) -> Result<StepDef> {
     let mut f = Fields::new(value, at.clone())?;
@@ -416,6 +423,14 @@ fn parse_step(value: &Value, at: String, check_line: &dyn Fn(&str) -> Result<()>
                 _ => bail!("{at}: `hunt` is [shortest, longest] in minutes, up to 600"),
             },
             _ => bail!("{at}: `hunt` is [shortest, longest] in minutes, up to 600"),
+        },
+        "gather" => {
+            let minutes = f.number_in("gather", 0.1, 30.0)?;
+            Action::Gather { minutes: minutes.ok_or_else(|| anyhow!("{at}: `gather` is a number of minutes"))? }
+        }
+        "part" => match f.required_text("part")? {
+            "at_the_depot" => Action::Part,
+            _ => bail!("{at}: `part` is \"at_the_depot\""),
         },
         "walk_to" if f.table.get("walk_to").and_then(Value::as_str) == Some("hunting_ground") => {
             f.required_text("walk_to")?;
@@ -703,6 +718,9 @@ impl Behavior {
                                 .ok_or_else(|| missing("wait_for_seconds"))?;
                             company.heal_below =
                                 f.number_in("heal_below", 0.0, 1.0)?.ok_or_else(|| missing("heal_below"))?;
+                            if let Some(most) = f.number_in("hunt_together", 1.0, 4.0)? {
+                                company.band_most = most as usize;
+                            }
                             f.finish()?;
                         }
                         // Everything else in there is a language.
@@ -734,6 +752,7 @@ impl Behavior {
                                 no_way: phrases("no_way", true)?,
                                 bye: phrases("bye", true)?,
                                 must_go: phrases("must_go", true)?,
+                                ask: phrases("ask", true)?,
                             });
                             f.finish()?;
                         }

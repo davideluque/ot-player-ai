@@ -4,6 +4,7 @@
 //! Logic lives in Rust (`pieces`, `tree`, `goals`, `needs`); what the bots actually
 //! do is described in data files (`data`), which only name those pieces.
 
+pub mod band;
 pub mod banking;
 pub mod company;
 pub mod counter;
@@ -66,6 +67,9 @@ fn spent(was: bool, by_wand: bool, mana: f64) -> bool {
     by_wand && mana < if was { MANA_BACK } else { MANA_SPENT }
 }
 
+/// Hurt worse than this, nobody is asked along to a hunt.
+const HEALTH_TO_GO_ALONG: f64 = 0.7;
+
 /// How long a bot that has just come into the game takes to see what it has on it.
 const SETTLE_IN_SECONDS: f64 = 15.0;
 /// Asked to make room in town, a bot logs off after this long.
@@ -122,6 +126,8 @@ pub struct MindStatus {
 pub struct Shared {
     pub knowledge: Rc<Knowledge>,
     pub claims: Rc<RefCell<Claims>>,
+    /// Which of them hunt together.
+    pub bands: Rc<RefCell<band::Bands>>,
     /// Lower-case names of all the bots this program runs.
     pub bots: Rc<RefCell<HashSet<String>>>,
     /// Those of them that are in the game right now, by this program's hand:
@@ -166,6 +172,9 @@ pub struct Brain {
     manners: manners::Manners,
     /// The player it goes along with, if any.
     company: company::Company,
+    /// Leading a band: the goal whose plan it is for, and who falls behind.
+    band_goal: Option<usize>,
+    looking_back: band::LookingBack,
     reflexes: reflexes::Reflexes,
     pack: pack::Pack,
     shop_closed_at: f64,
@@ -255,6 +264,7 @@ impl Brain {
         shared.people.borrow_mut().begin_session();
         let status = MindStatus { temperament: temper.name.clone(), ..MindStatus::default() };
         let mut pack = pack::Pack::of(&shared.vocation);
+        pack.band = Some((Rc::clone(&shared.bands), shared.owner));
         if let Some(balance) = shared.savings.get() {
             pack.shops.learn_balance(balance, f64::NEG_INFINITY);
         }
@@ -275,6 +285,8 @@ impl Brain {
             reactions: reactions::Reactions::default(),
             manners: manners::Manners::default(),
             company: company::Company::default(),
+            band_goal: None,
+            looking_back: band::LookingBack::default(),
             reflexes: reflexes::Reflexes::default(),
             pack,
             shop_closed_at: 0.0,
@@ -443,6 +455,7 @@ impl Brain {
             },
             defs: &self.behavior.company,
             bots: &bots,
+            bands: &self.shared.bands,
             social: self.personality.social,
             patient: self.personality.patient,
             busy: false,
@@ -602,6 +615,9 @@ impl Brain {
             spent: self.spent,
             turn_seconds: world.rules.fights.turn_seconds,
         };
+        // With others, it plans for the weakest of them.
+        let hunter = self.shared.bands.borrow().weakest(self.shared.owner, hunter);
+        self.tell_the_others(world, &kit);
         // Going along with somebody, it has no plans of its own.
         let own_plans = self.company.with().is_none();
         if now >= self.next_evaluation || (own_plans && self.chooser.current.is_none()) {
@@ -872,6 +888,7 @@ impl Brain {
                 around,
                 defs: &self.behavior.company,
                 bots: &bots,
+                bands: &self.shared.bands,
                 social: self.personality.social,
                 patient: self.personality.patient,
                 busy: self.at_a_counter,
@@ -884,6 +901,24 @@ impl Brain {
             let carried = self.pack.carried(world);
             let (voice, mover, reflexes) = (&mut self.voice, &mut self.mover, &mut self.reflexes);
             self.company.tick(&scene, &mut people, voice, reflexes, mover, carried, &mut self.rng, out)
+        };
+        let company = match &self.behavior.pack.loot {
+            // Between fights, and between blows, its share of the bodies.
+            Some(loot) if company.is_some() && self.shared.bands.borrow().follows(self.shared.owner) => {
+                let (knowledge, target) = (&self.shared.knowledge, self.reflexes.target());
+                let hold = self.reflexes.remedy_pending(now);
+                self.pack.watch(world, knowledge, target, now);
+                let (mover, rng) = (&mut self.mover, &mut self.rng);
+                if target.is_some() || !at_me.is_empty() {
+                    self.pack.loot_in_reach(loot, world, knowledge, mover, rng, hold, now, out);
+                    company
+                } else if self.pack.loot(loot, world, knowledge, mover, rng, hold, now, out) {
+                    Some("with the others: looting".to_string())
+                } else {
+                    company
+                }
+            }
+            _ => company,
         };
         let in_company = company.is_some();
         if let Some(doing) = company {
@@ -906,6 +941,8 @@ impl Brain {
                 voice: &mut self.voice,
                 knowledge: &self.shared.knowledge,
                 claims: &self.shared.claims,
+                bands: &self.shared.bands,
+                company: &self.behavior.company,
                 owner: self.shared.owner,
                 out,
                 trail: vec![goals[cur].name.clone()],
@@ -965,6 +1002,8 @@ impl Brain {
                 }
             }
         }
+        drop(people);
+        self.lead(world, now);
         self.at_a_counter = at_a_shop || at_the_bank;
         // What kind of thing this moment was spent on, for the day's tally.
         let on_the_ground = self.plan_fights
@@ -1012,10 +1051,71 @@ impl Brain {
     }
 }
 
+impl Brain {
+    /// Lets the other bots know how things stand, so that they can ask it along.
+    fn tell_the_others(&self, world: &World, kit: &pack::Kit) {
+        let Some(at) = world.pos else { return };
+        let owner = self.shared.owner;
+        let busy = self.company.with().is_some()
+            || self.trip.is_some()
+            || self.trip_over
+            || self.plan_fights
+            || self.alarmed
+            || self.at_a_counter
+            || self.making_room.is_some()
+            || self.shared.bands.borrow().leads(owner);
+        let fit = kit.armed == pack::Armed::Ready
+            && !self.spent
+            && !self.needy
+            && self.can_hunt
+            && reflexes::health_share(world) >= HEALTH_TO_GO_ALONG;
+        let in_front = self.pack.fights_with(world).is_none_or(|kind| kind == ot_data::items::WeaponKind::Melee);
+        let mate = band::Mate {
+            name: self.shared.name.clone(),
+            in_front,
+            level: u32::from(world.stats.level),
+            max_health: world.stats.max_health,
+            brave: self.personality.brave,
+            at,
+            free: !busy && fit,
+        };
+        self.shared.bands.borrow_mut().report(owner, mate);
+    }
+
+    /// Leading a band: waits for those behind; and when the plan it was for is
+    /// over, however it ended, so is the band.
+    fn lead(&mut self, world: &World, now: f64) {
+        let owner = self.shared.owner;
+        if !self.shared.bands.borrow().leads(owner) {
+            if self.band_goal.take().is_some() {
+                self.company.leave_party_soon(now);
+            }
+            return;
+        }
+        let goal = *self.band_goal.get_or_insert(self.chooser.current.unwrap_or(usize::MAX));
+        if self.chooser.current != Some(goal) {
+            self.shared.bands.borrow_mut().dissolve(owner);
+            return;
+        }
+        // Before they set out nobody is behind yet.
+        if self.trip.is_none() && !self.trip_over {
+            return;
+        }
+        let (wait, lost) = self.looking_back.tick(&mut self.shared.bands.borrow_mut(), owner, world, now);
+        for name in lost {
+            self.notes.push(format!("goes on without {name}"));
+        }
+        if wait && self.reflexes.target().is_none() {
+            self.mover.pause(now + 0.5);
+        }
+    }
+}
+
 impl Drop for Brain {
     /// A bot that leaves the game keeps no spot.
     fn drop(&mut self) {
         self.shared.claims.borrow_mut().release(self.shared.owner);
+        self.shared.bands.borrow_mut().gone(self.shared.owner);
     }
 }
 

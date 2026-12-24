@@ -40,6 +40,9 @@ pub struct Ctx<'a> {
     pub voice: &'a mut Voice,
     pub knowledge: &'a Knowledge,
     pub claims: &'a RefCell<Claims>,
+    /// Which bots hunt together, and how one asks another.
+    pub bands: &'a RefCell<super::band::Bands>,
+    pub company: &'a super::company::CompanyDefs,
     /// This bot, to the other bots of the program.
     pub owner: u32,
     pub out: &'a mut Vec<Deed>,
@@ -137,6 +140,13 @@ enum Kind {
     },
     Turn {
         dir: Option<Direction>,
+    },
+    Gather {
+        minutes: f64,
+        state: super::band::Gathering,
+    },
+    Part {
+        started: bool,
     },
     WalkToGround {
         started: bool,
@@ -261,6 +271,10 @@ impl Node {
                 Node::leaf("idle", Kind::Idle { min: *min, max: *max, until: None, next_turn: 0.0 })
             }
             Action::Offline { min, max } => Node::leaf("log off", Kind::Offline { min: *min, max: *max }),
+            Action::Gather { minutes } => {
+                Node::leaf("gather", Kind::Gather { minutes: *minutes, state: Default::default() })
+            }
+            Action::Part => Node::leaf("home together", Kind::Part { started: false }),
             Action::WalkToGround => Node::leaf("walk to the hunting ground", Kind::WalkToGround { started: false }),
             Action::Hunt { min, max } => {
                 let (until, quiet_since, given_up) = (None, None, Vec::new());
@@ -467,6 +481,8 @@ impl Node {
             }
             Kind::Shop { errands, state } => state.tick(errands, ctx),
             Kind::Bank { ask, state } => state.tick(*ask, ctx),
+            Kind::Gather { minutes, state } => super::band::gather(state, *minutes, ctx),
+            Kind::Part { started } => super::band::part(started, ctx),
             Kind::WalkToGround { started } => {
                 let Some(here) = ctx.world.pos else { return Status::Failure };
                 if *ctx.trip_over {
@@ -788,7 +804,11 @@ impl Node {
                 *started = false;
             }
             Kind::Turn { .. } => {}
-            Kind::WalkToGround { started } => {
+            Kind::Gather { state, .. } => {
+                *state = Default::default();
+                mover.stop();
+            }
+            Kind::WalkToGround { started } | Kind::Part { started } => {
                 if *started {
                     mover.stop();
                 }

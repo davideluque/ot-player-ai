@@ -364,6 +364,12 @@ pub enum SimEvent {
         who: String,
         text: String,
     },
+    /// A private message.
+    Whispered {
+        who: String,
+        to: String,
+        text: String,
+    },
     /// The player answered a ping.
     Pong(String),
     LogoutRefused(String),
@@ -903,6 +909,25 @@ impl State {
             if at.z == pos.z && at.distance(pos) <= 7 {
                 self.send_msg(viewer, &msg);
             }
+        }
+    }
+
+    /// A private message reaches the one it is for, wherever they are.
+    fn whisper(&mut self, id: u32, to: &str, text: &str) {
+        let Some(who) = self.index(id) else { return };
+        let name = self.players[who].name.clone();
+        self.events.push(SimEvent::Whispered { who: name.clone(), to: to.into(), text: text.into() });
+        let msg = ServerMsg::Speak(Speak {
+            statement_id: 0,
+            speaker: name,
+            level: 8,
+            class: Voice::Private,
+            pos: None,
+            channel: None,
+            text: text.into(),
+        });
+        if let Some(viewer) = self.players.iter().position(|p| p.name.eq_ignore_ascii_case(to)) {
+            self.send_msg(viewer, &msg);
         }
     }
 }
@@ -1716,10 +1741,12 @@ async fn serve(mut stream: TcpStream, state: Arc<Mutex<State>>, config: Arc<SimC
                             state.greet(id, &text);
                         }
                     }
+                    ClientMsg::Say(Speech::Private { to, text }) => state.lock().unwrap().whisper(id, &to, &text),
                     ClientMsg::Say(Speech::ToNpc(text)) => state.lock().unwrap().tell_npc(id, &text),
                     ClientMsg::ShopSell { item_id, amount, .. } => state.lock().unwrap().shop_sell(id, item_id, amount),
                     ClientMsg::ShopBuy { item_id, amount, .. } => state.lock().unwrap().shop_buy(id, item_id, amount),
                     ClientMsg::PartyJoin(leader) => state.lock().unwrap().join_party(id, leader),
+                    ClientMsg::PartyInvite(guest) => state.lock().unwrap().invite(id, guest),
                     ClientMsg::PartyLeave => state.lock().unwrap().leave_party(id),
                     ClientMsg::ShopClose => state.lock().unwrap().shop_close(id),
                     ClientMsg::UseOnCreature { item_id, creature_id, .. } => {

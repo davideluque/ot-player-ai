@@ -1,0 +1,423 @@
+//! Bots that hunt together. One that is about to go hunting asks others who are
+//! idle in town, they meet, form the server's own party, and go: the leader hunts
+//! as it would alone, but on a ground the weakest of them can bear, and waits for
+//! those who fall behind; the others go along as they would with any player (see
+//! `company`). They take turns with the bodies, walk home together and part there.
+//!
+//! What is agreed between them is kept here, for all the bots of the program; what
+//! they see of each other they see in the game.
+
+use super::company::{self, CompanyDefs};
+use super::hunting::Hunter;
+use super::tree::{Ctx, Status};
+use crate::knowledge::PlaceKind;
+use crate::mover::MoveState;
+use ot_game::{Deed, PartyMark, Position};
+use std::collections::HashMap;
+use std::time::{Duration, Instant};
+
+/// Nobody is asked to come further than this.
+const ASK_TILES: u32 = 100;
+/// The lowest level among them is at least this share of the highest: the games
+/// share out the experience of a party only within that.
+const LEVEL_SHARE: f64 = 2.0 / 3.0;
+/// They have met when everybody is this close to the leader.
+const MEET_TILES: u32 = 6;
+const INVITE_AGAIN_SECONDS: f64 = 8.0;
+/// One who is at a counter answers when the deal is done.
+const ANSWER_SECONDS: f64 = 100.0;
+/// What a bot said about itself is good for this long.
+const NEWS_HOLDS: Duration = Duration::from_secs(5);
+/// Which of them a body belongs to is remembered this long.
+const TURN_HOLDS: Duration = Duration::from_secs(120);
+
+/// What a bot lets the others know about itself.
+#[derive(Clone, Debug)]
+pub struct Mate {
+    pub name: String,
+    /// It fights hand to hand: such a one goes in front.
+    pub in_front: bool,
+    pub level: u32,
+    pub max_health: u32,
+    pub brave: f64,
+    pub at: Position,
+    /// Idle in town, in good health and with all it needs.
+    pub free: bool,
+}
+
+#[derive(Debug)]
+struct Band {
+    leader: u32,
+    /// Where they meet.
+    meet: Position,
+    /// Asked, and no answer yet.
+    asked: Vec<u32>,
+    members: Vec<u32>,
+    /// Whose each fallen monster is, by its id.
+    turns: Vec<(u32, u32, Instant)>,
+    next: usize,
+    /// Bodies that fell to somebody who was busy with another monster.
+    kept: Vec<(u32, Position)>,
+}
+
+#[derive(Debug, Default)]
+pub struct Bands {
+    mates: HashMap<u32, (Mate, Instant)>,
+    bands: Vec<Band>,
+}
+
+impl Bands {
+    pub fn report(&mut self, owner: u32, mate: Mate) {
+        self.mates.insert(owner, (mate, Instant::now()));
+    }
+
+    /// The bot left the game, one way or the other.
+    pub fn gone(&mut self, owner: u32) {
+        self.mates.remove(&owner);
+        self.dissolve(owner);
+        self.leave(owner);
+    }
+
+    fn mate(&self, owner: u32) -> Option<&Mate> {
+        self.mates.get(&owner).filter(|(_, at)| at.elapsed() < NEWS_HOLDS).map(|(mate, _)| mate)
+    }
+
+    fn led_by(&self, leader: u32) -> Option<&Band> {
+        self.bands.iter().find(|band| band.leader == leader)
+    }
+
+    fn of(&mut self, owner: u32) -> Option<&mut Band> {
+        self.bands.iter_mut().find(|band| band.leader == owner || band.members.contains(&owner))
+    }
+
+    pub fn leads(&self, owner: u32) -> bool {
+        self.led_by(owner).is_some()
+    }
+
+    /// Whether this bot goes along in somebody's band.
+    pub fn follows(&self, owner: u32) -> bool {
+        self.bands.iter().any(|band| band.members.contains(&owner))
+    }
+
+    /// Those this bot could ask along, the nearest first. One who does not fight
+    /// hand to hand leads only others like it: a knight goes in front.
+    fn willing(&self, owner: u32) -> Vec<(u32, Mate)> {
+        let Some(me) = self.mate(owner) else { return Vec::new() };
+        let alike = |other: &Mate| {
+            let (low, high) = (me.level.min(other.level), me.level.max(other.level));
+            f64::from(low) >= f64::from(high) * LEVEL_SHARE
+        };
+        let taken =
+            |id: u32| self.bands.iter().any(|b| b.leader == id || b.members.contains(&id) || b.asked.contains(&id));
+        let mut found: Vec<(u32, Mate)> = self
+            .mates
+            .keys()
+            .filter(|id| **id != owner && !taken(**id))
+            .filter_map(|id| Some((*id, self.mate(*id)?.clone())))
+            .filter(|(_, m)| m.free && alike(m) && (me.in_front || !m.in_front) && m.at.distance(me.at) <= ASK_TILES)
+            .collect();
+        found.sort_by_key(|(id, mate)| (mate.at.distance(me.at), *id));
+        found
+    }
+
+    fn begin(&mut self, leader: u32, meet: Position, asked: Vec<u32>) {
+        self.dissolve(leader);
+        let (members, turns, kept) = (Vec::new(), Vec::new(), Vec::new());
+        self.bands.push(Band { leader, meet, asked, members, turns, next: 0, kept });
+    }
+
+    /// Who asks this bot along, if somebody does, and where they are to meet.
+    pub fn question(&self, owner: u32) -> Option<(String, Position)> {
+        let band = self.bands.iter().find(|band| band.asked.contains(&owner))?;
+        Some((self.mate(band.leader)?.name.clone(), band.meet))
+    }
+
+    /// The answer; false when it comes too late.
+    pub fn answer(&mut self, owner: u32, yes: bool) -> bool {
+        let Some(band) = self.bands.iter_mut().find(|band| band.asked.contains(&owner)) else { return false };
+        band.asked.retain(|id| *id != owner);
+        if yes {
+            band.members.push(owner);
+        }
+        yes
+    }
+
+    pub fn leave(&mut self, owner: u32) {
+        for band in &mut self.bands {
+            band.members.retain(|id| *id != owner);
+            band.asked.retain(|id| *id != owner);
+        }
+    }
+
+    /// The leader's band is no more; returns whether there was one.
+    pub fn dissolve(&mut self, leader: u32) -> bool {
+        let before = self.bands.len();
+        self.bands.retain(|band| band.leader != leader);
+        self.bands.len() < before
+    }
+
+    /// Those who go along with this leader, by name.
+    pub fn members(&self, leader: u32) -> Vec<(u32, String)> {
+        let members = self.led_by(leader).map_or(&[][..], |band| &band.members);
+        members.iter().filter_map(|id| Some((*id, self.mates.get(id)?.0.name.clone()))).collect()
+    }
+
+    /// The hunter that a leader's plans are made for: no stronger and no braver
+    /// than the weakest of its band.
+    pub fn weakest(&self, leader: u32, mut hunter: Hunter) -> Hunter {
+        let members = self.led_by(leader).map_or(&[][..], |band| &band.members);
+        for mate in members.iter().filter_map(|id| self.mate(*id)) {
+            hunter.max_health = hunter.max_health.min(mate.max_health);
+            hunter.brave = hunter.brave.min(mate.brave);
+        }
+        hunter
+    }
+
+    /// A monster this bot was fighting fell here: whether its body is for this bot.
+    /// In a band they take turns; what is another's is kept for that one.
+    pub fn mine(&mut self, owner: u32, monster: u32, at: Position) -> bool {
+        let Some(band) = self.of(owner).filter(|band| !band.members.is_empty()) else { return true };
+        band.turns.retain(|(.., since)| since.elapsed() < TURN_HOLDS);
+        if band.turns.iter().any(|(id, ..)| *id == monster) {
+            return false;
+        }
+        let whose = match band.next % (band.members.len() + 1) {
+            0 => band.leader,
+            n => band.members[n - 1],
+        };
+        band.next += 1;
+        band.turns.push((monster, whose, Instant::now()));
+        if whose != owner {
+            band.kept.push((whose, at));
+        }
+        whose == owner
+    }
+
+    /// The bodies that were kept for this bot.
+    pub fn kept_for(&mut self, owner: u32) -> Vec<Position> {
+        let Some(band) = self.of(owner) else { return Vec::new() };
+        let (mine, others) = band.kept.drain(..).partition(|(whose, _)| *whose == owner);
+        band.kept = others;
+        let mine: Vec<(u32, Position)> = mine;
+        mine.into_iter().map(|(_, at)| at).collect()
+    }
+}
+
+/// Where a leader is with getting its band together.
+#[derive(Debug, Default)]
+pub struct Gathering {
+    since: Option<f64>,
+    invited: Vec<(u32, f64)>,
+}
+
+/// The step that gets a band together before a hunt. It always ends well: with
+/// nobody to go with, the bot goes alone.
+pub fn gather(state: &mut Gathering, minutes: f64, ctx: &mut Ctx) -> Status {
+    // On the way already, or on the way back.
+    if ctx.trip.is_some() || *ctx.trip_over {
+        return Status::Success;
+    }
+    let Some(here) = ctx.world.pos else { return Status::Success };
+    let Some(since) = state.since else {
+        let meet = ctx.knowledge.places_of(PlaceKind::Depot, here).into_iter().map(|place| place.center);
+        let Some(meet) = meet.min_by_key(|at| at.distance(here)) else { return Status::Success };
+        let mut willing = ctx.bands.borrow().willing(ctx.owner);
+        // Nobody asks those they do not like.
+        willing.retain(|(_, mate)| ctx.people.standing(&mate.name).score >= 0.0);
+        willing.truncate(ctx.company.band_most.saturating_sub(1));
+        if willing.is_empty() {
+            return Status::Success;
+        }
+        for (_, mate) in &willing {
+            company::say(&ctx.company.first().ask, &mate.name, true, ctx.voice, ctx.rng, ctx.now);
+        }
+        let names: Vec<&str> = willing.iter().map(|(_, mate)| mate.name.as_str()).collect();
+        ctx.people.tell(format!("asks along: {}", names.join(", ")), ctx.now);
+        ctx.bands.borrow_mut().begin(ctx.owner, meet, willing.iter().map(|(id, _)| *id).collect());
+        ctx.mover.go(meet, 2, ctx.now);
+        state.since = Some(ctx.now);
+        return Status::Running;
+    };
+    let (members, waiting) = {
+        let bands = ctx.bands.borrow();
+        (bands.members(ctx.owner), bands.led_by(ctx.owner).is_some_and(|band| !band.asked.is_empty()))
+    };
+    let walking = *ctx.mover.state() == MoveState::Moving;
+    let mut joined = 0;
+    for (id, name) in &members {
+        let Some(them) = company::by_name(ctx.world, name) else { continue };
+        if company::in_a_party(them.party_shield) {
+            joined += 1;
+            continue;
+        }
+        let near = them.pos.z == here.z && them.pos.distance(here) <= MEET_TILES;
+        let lately = state.invited.iter().any(|(who, at)| who == id && ctx.now - at < INVITE_AGAIN_SECONDS);
+        if near && !walking && !lately {
+            if them.party_shield != PartyMark::Invited {
+                ctx.out.push(Deed::PartyInvite(them.id));
+            }
+            state.invited.retain(|(who, _)| who != id);
+            state.invited.push((*id, ctx.now));
+        }
+    }
+    // No answer is an answer too, after a while.
+    let waiting = waiting && ctx.now - since < ANSWER_SECONDS;
+    let complete = !waiting && joined == members.len();
+    if !complete && ctx.now - since < minutes * 60.0 {
+        ctx.activity =
+            format!("{} > waiting for {} of {}", ctx.trail.join(" > "), members.len() - joined, members.len());
+        return Status::Running;
+    }
+    state.since = None;
+    state.invited.clear();
+    // Whoever is not there by now is not waited for.
+    for (id, name) in &members {
+        if !company::by_name(ctx.world, name).is_some_and(|c| company::in_a_party(c.party_shield)) {
+            ctx.bands.borrow_mut().leave(*id);
+        }
+    }
+    if joined == 0 {
+        ctx.bands.borrow_mut().dissolve(ctx.owner);
+        ctx.people.tell("goes hunting alone after all".into(), ctx.now);
+        return Status::Success;
+    }
+    ctx.out.push(Deed::PartySharedExperience(true));
+    ctx.acted = true;
+    ctx.people.tell(format!("sets out with {joined} other(s)"), ctx.now);
+    Status::Success
+}
+
+/// The step that ends a hunt together: home to where they met, and goodbye.
+pub fn part(started: &mut bool, ctx: &mut Ctx) -> Status {
+    let meet = ctx.bands.borrow().led_by(ctx.owner).map(|band| band.meet);
+    let Some(meet) = meet else { return Status::Success };
+    if !std::mem::replace(started, true) {
+        ctx.mover.go(meet, 3, ctx.now);
+    }
+    if *ctx.mover.state() == MoveState::Moving {
+        return Status::Running;
+    }
+    *started = false;
+    ctx.bands.borrow_mut().dissolve(ctx.owner);
+    ctx.people.tell("is home with the others, who go their own ways".into(), ctx.now);
+    Status::Success
+}
+
+/// A leader looks back: it stands still while somebody is behind, and goes on
+/// without those who do not turn up.
+#[derive(Debug, Default)]
+pub struct LookingBack {
+    behind_since: HashMap<u32, f64>,
+}
+
+/// Further off than this, or out of sight, somebody is behind.
+const BEHIND_TILES: u32 = 6;
+/// A few steps are nothing to wait for.
+const BEHIND_SECONDS: f64 = 2.0;
+/// This long the others are waited for.
+const WAIT_FOR_SECONDS: f64 = 60.0;
+
+impl LookingBack {
+    /// Whether to stand still for the others right now, and who was given up on.
+    pub fn tick(
+        &mut self,
+        bands: &mut Bands,
+        owner: u32,
+        world: &crate::world::World,
+        now: f64,
+    ) -> (bool, Vec<String>) {
+        let (mut wait, mut lost) = (false, Vec::new());
+        let members = bands.members(owner);
+        self.behind_since.retain(|id, _| members.iter().any(|(member, _)| member == id));
+        for (id, name) in members {
+            let near = |at: Position| world.pos.is_some_and(|me| me.z == at.z && me.distance(at) <= BEHIND_TILES);
+            if company::by_name(world, &name).is_some_and(|them| near(them.pos)) {
+                self.behind_since.remove(&id);
+                continue;
+            }
+            let behind_for = now - *self.behind_since.entry(id).or_insert(now);
+            if behind_for > WAIT_FOR_SECONDS {
+                bands.leave(id);
+                lost.push(name);
+            } else {
+                wait |= behind_for > BEHIND_SECONDS;
+            }
+        }
+        (wait, lost)
+    }
+}
+
+impl CompanyDefs {
+    /// The language the bots speak among themselves: the first in the file.
+    pub fn first(&self) -> company::Tongue {
+        self.tongues.first().cloned().unwrap_or_default()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn mate(name: &str, level: u32, in_front: bool, free: bool) -> Mate {
+        let at = Position::new(100, 100, 7);
+        Mate { name: name.into(), in_front, level, max_health: level * 10, brave: 0.5, at, free }
+    }
+
+    fn names(bands: &Bands, owner: u32) -> Vec<String> {
+        bands.willing(owner).into_iter().map(|(_, mate)| mate.name).collect()
+    }
+
+    #[test]
+    fn only_idle_ones_of_a_like_level_are_asked_and_knights_go_in_front() {
+        let mut bands = Bands::default();
+        bands.report(1, mate("Knight", 60, true, true));
+        bands.report(2, mate("Druid", 45, false, true));
+        bands.report(3, mate("Busy", 60, false, false));
+        bands.report(4, mate("Beginner", 39, false, true));
+        assert_eq!(names(&bands, 1), ["Druid"]);
+        assert_eq!(names(&bands, 2), ["Beginner"], "a druid does not lead a knight");
+    }
+
+    #[test]
+    fn bodies_go_round_and_nobody_gets_one_twice() {
+        let mut bands = Bands::default();
+        for (id, name) in [(1, "A"), (2, "B"), (3, "C")] {
+            bands.report(id, mate(name, 50, true, true));
+        }
+        let at = Position::new(100, 100, 8);
+        assert!(bands.mine(1, 900, at), "alone, everything is its own");
+        bands.begin(1, at, vec![2, 3]);
+        assert!(bands.answer(2, true) && !bands.answer(3, false));
+        assert!(bands.follows(2) && !bands.follows(3) && bands.leads(1));
+        // Both fought the first one; it is the leader's.
+        assert!(bands.mine(1, 901, at));
+        assert!(!bands.mine(2, 901, at));
+        // The second is the other's, though the leader saw it fall.
+        assert!(!bands.mine(1, 902, at));
+        assert_eq!(bands.kept_for(1), []);
+        assert_eq!(bands.kept_for(2), [at]);
+        assert_eq!(bands.kept_for(2), [], "once");
+        assert!(bands.dissolve(1) && !bands.follows(2));
+    }
+
+    #[test]
+    fn plans_are_made_for_the_weakest() {
+        let mut bands = Bands::default();
+        bands.report(1, mate("A", 60, true, true));
+        bands.report(2, mate("B", 45, false, true));
+        bands.begin(1, Position::new(100, 100, 7), vec![2]);
+        bands.answer(2, true);
+        let hunter = Hunter {
+            max_health: 600,
+            brave: 0.9,
+            died_at: None,
+            pushy: false,
+            bare_handed: false,
+            spent: false,
+            turn_seconds: 2.0,
+        };
+        let weakest = bands.weakest(1, hunter);
+        assert_eq!((weakest.max_health, weakest.brave), (450, 0.5));
+        assert_eq!(bands.weakest(2, hunter).max_health, 600);
+    }
+}
