@@ -14,6 +14,7 @@ pub mod pieces;
 pub mod reactions;
 pub mod reflexes;
 pub mod shopping;
+pub mod temperament;
 pub mod tree;
 
 use crate::config::Personality;
@@ -26,7 +27,7 @@ use data::Behavior;
 use goals::{Chooser, ScoreLine};
 use needs::Needs;
 use ot_protocol::game::ClientMsg;
-use ot_protocol::Position;
+use ot_protocol::{CreatureKind, Position};
 use pieces::Mind;
 use serde::{Deserialize, Serialize};
 use std::cell::RefCell;
@@ -55,6 +56,11 @@ pub struct MindStatus {
     pub reflex: String,
     pub scores: Vec<ScoreLine>,
     pub needs: Vec<(String, f64)>,
+    /// The bot's temperament, and how it stands with the people it remembers.
+    #[serde(default)]
+    pub temperament: String,
+    #[serde(default)]
+    pub people: Vec<String>,
 }
 
 /// What a bot shares with the other bots of the program.
@@ -68,6 +74,9 @@ pub struct Shared {
     pub owner: u32,
     /// As the bots file says: "knight", "druid", ...
     pub vocation: String,
+    /// The bot's own name, and the temperament the bots file gives it, if any.
+    pub name: String,
+    pub temperament: Option<String>,
     /// How long before this session began the bot last died, if it has.
     pub seconds_since_death: Option<f64>,
     /// And where.
@@ -91,6 +100,8 @@ pub struct Brain {
     reflexes: reflexes::Reflexes,
     pack: pack::Pack,
     shop_closed_at: f64,
+    temper: temperament::Temperament,
+    people: temperament::People,
     /// A reflex has the body; the plan waits.
     alarmed: bool,
     /// The server has been told how this bot fights.
@@ -130,7 +141,11 @@ impl Brain {
         let plans = behavior.goals.iter().map(|g| Node::build(&behavior, &g.plan)).collect();
         let chooser = Chooser::new(behavior.goals.len());
         let needs = Needs::new(&mut rng);
+        let temper = behavior.temperaments.of(&shared.name, shared.temperament.as_deref());
+        let status = MindStatus { temperament: temper.name.clone(), ..MindStatus::default() };
         Brain {
+            temper,
+            people: temperament::People::default(),
             mover: Mover::new(Rc::clone(&shared.knowledge)),
             shared,
             behavior,
@@ -158,7 +173,7 @@ impl Brain {
             can_hunt_known_until: 0.0,
             can_hunt_at_health: 0,
             voice: Voice::new(blocked_words),
-            status: MindStatus::default(),
+            status,
         }
     }
 
@@ -171,6 +186,8 @@ impl Brain {
         self.plans = behavior.goals.iter().map(|g| Node::build(&behavior, &g.plan)).collect();
         // A goal that is resting keeps resting: a reload must not make every bot greet again.
         self.chooser = self.chooser.carried_over(&self.behavior.goals, &behavior.goals);
+        self.temper = behavior.temperaments.of(&self.shared.name, self.shared.temperament.as_deref());
+        self.status.temperament = self.temper.name.clone();
         self.behavior = behavior;
         self.reactions.forget_pending();
         self.next_evaluation = 0.0;
@@ -206,7 +223,8 @@ impl Brain {
             claims: &self.shared.claims,
             owner: self.shared.owner,
         };
-        let me = reflexes::Me { vocation: &self.shared.vocation, brave: self.personality.brave, careful: false };
+        let (vocation, brave) = (self.shared.vocation.as_str(), self.personality.brave);
+        let me = reflexes::Me { vocation, brave, careful: false, fights: None };
         let defs = &self.behavior.reflexes;
         // No plans, but it still heals, still runs, and still sees off what is at
         // it: the server lets nobody go while a monster keeps biting.
@@ -260,6 +278,7 @@ impl Brain {
             max_health: world.stats.max_health,
             brave: self.personality.brave,
             died_at: self.shared.death_place.filter(|_| careful),
+            pushy: self.temper.takes_monsters,
         };
         if now >= self.next_evaluation || self.chooser.current.is_none() {
             self.next_evaluation = now + EVALUATE_EVERY;
@@ -303,6 +322,7 @@ impl Brain {
             self.status.reason = self.chooser.reason.clone();
             self.status.goal = self.chooser.current.map(|i| goals[i].name.clone());
             self.status.needs = needs::Need::ALL.iter().map(|n| (n.name().to_string(), self.needs.get(*n))).collect();
+            self.status.people = self.people.summary();
         }
         self.status.activity.clear();
         // Balanced, and standing its ground: the bot does its own walking in a fight.
@@ -317,7 +337,32 @@ impl Brain {
             claims: &self.shared.claims,
             owner: self.shared.owner,
         };
-        let me = reflexes::Me { vocation: &self.shared.vocation, brave: self.personality.brave, careful };
+        // Players who struck at the bot: remembered, and fought by those who are
+        // that way, if such a player may be fought at all.
+        let attack_real = self.behavior.temperaments.attack_real_players;
+        let mut fights = None;
+        for id in self.reflexes.players_attacking(world, now) {
+            let Some(name) = world.creatures.get(&id).map(|c| c.name.clone()) else { continue };
+            self.people.hurt(&name, now);
+            let fair = attack_real || self.shared.bots.contains(&name.to_lowercase());
+            if fair && self.people.chooses(&name, "fight back", self.temper.fights_back, &mut self.rng, now) {
+                fights = fights.or(Some(id));
+            }
+        }
+        // And whoever stands at the monster that has the bot in trouble came to help.
+        let monster = self.reflexes.target().and_then(|id| world.creatures.get(&id));
+        if let Some(monster) = monster.filter(|c| c.kind == CreatureKind::Monster) {
+            if reflexes::health_share(world) < 0.5 {
+                let at_it = |c: &&crate::world::Creature| c.pos.z == monster.pos.z && c.pos.distance(monster.pos) <= 1;
+                let helpers =
+                    world.visible_creatures().filter(|c| c.kind == CreatureKind::Player && c.id != world.player_id);
+                for helper in helpers.filter(at_it) {
+                    self.people.helped(&helper.name, now);
+                }
+            }
+        }
+        let (vocation, brave) = (self.shared.vocation.as_str(), self.personality.brave);
+        let me = reflexes::Me { vocation, brave, careful, fights };
         let defs = &self.behavior.reflexes;
         // Healing needs no hands: it goes on beside whatever else is done. Only
         // one thing at a time waits for the server's answer, though: "Sorry, not
@@ -372,6 +417,8 @@ impl Brain {
             return;
         }
         let mut at_a_shop = false;
+        let bots = Rc::clone(&self.shared.bots);
+        let fair_game = move |name: &str| attack_real || bots.contains(&name.to_lowercase());
         if let Some(cur) = self.chooser.current {
             let mut ctx = Ctx {
                 now,
@@ -395,6 +442,9 @@ impl Brain {
                 trip_over: &mut self.trip_over,
                 fights: false,
                 shopping: false,
+                temper: &self.temper,
+                people: &mut self.people,
+                fair_game: &fair_game,
             };
             let status = self.plans[cur].tick(&mut ctx);
             let activity = std::mem::take(&mut ctx.activity);

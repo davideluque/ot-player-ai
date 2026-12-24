@@ -131,12 +131,14 @@ potions = ["health potion"]
 "#;
     // Mana for one spell; after that, potions.
     let (sim, install) = bot_with_reflexes("m3-heal", reflexes, quick_fights(50, 5)).await;
-    let killed = |e: &[SimEvent]| count(e, |e| matches!(e, SimEvent::Killed { .. })) > 0;
+    // A wolf that lasts: how hard it bites is left to chance, and a fight that
+    // ends early would end before the first potion.
+    let drank = |e: &[SimEvent]| count(e, |e| matches!(e, SimEvent::Drank(_))) > 0;
     let result = with_manager(&install, async {
         sim.wait_for("the bot", Duration::from_secs(20), |e| count(e, |e| matches!(e, SimEvent::Step { .. })) >= 1)
             .await;
-        sim.add_monster("Wolf", beside_the_bot(&sim), 110, 22);
-        sim.wait_for("the wolf's end", Duration::from_secs(40), killed).await;
+        sim.add_monster("Wolf", beside_the_bot(&sim), 400, 22);
+        sim.wait_for("the first potion", Duration::from_secs(40), drank).await;
     })
     .await;
     result.unwrap();

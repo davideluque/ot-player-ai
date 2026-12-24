@@ -78,6 +78,8 @@ pub async fn run_session(
         bots: Rc::clone(&setup.bots),
         owner,
         vocation: entry.vocation.clone(),
+        name: entry.name.clone(),
+        temperament: entry.temperament.clone(),
         seconds_since_death: status.borrow().died_at.map(|at| at.elapsed().as_secs_f64()),
         death_place: status.borrow().died_where.map(|(x, y, z)| ot_protocol::Position::new(x, y, z)),
     };

@@ -87,6 +87,8 @@ pub struct Me<'a> {
     pub brave: f64,
     /// It died not long ago.
     pub careful: bool,
+    /// A player who attacked the bot and whom it has made up its mind to fight.
+    pub fights: Option<u32>,
 }
 
 /// What a reflex wants the body for.
@@ -102,6 +104,8 @@ pub struct Reflexes {
     attackers: HashMap<u32, f64>,
     /// How the fight from afar is going.
     aim: Option<Aim>,
+    /// The safety catch against attacking players is off.
+    catch_off: bool,
     /// The creature the server was last asked to attack, and when.
     target: Option<u32>,
     asked_at: f64,
@@ -282,10 +286,12 @@ impl Reflexes {
         if around.world.pos.is_some_and(|here| around.knowledge.is_safe(here)) {
             return None;
         }
-        // Monsters only: what to do about a player who attacks is not a reflex.
+        // Monsters first. A player who attacks is fought only by a bot that has
+        // made up its mind to: that is temperament, not reflex.
         // Finish what was started before turning to the next one.
+        let player = me.fights.filter(|id| attackers.iter().any(|(attacker, monster)| attacker == id && !monster));
         let mut monsters = attackers.iter().filter(|(_, monster)| *monster).map(|(id, _)| *id);
-        let first = monsters.next()?;
+        let Some(first) = monsters.next() else { return player.map(|id| Urge::Fight { id }) };
         let id = self.target.filter(|t| *t == first || monsters.any(|id| id == *t)).unwrap_or(first);
         Some(Urge::Fight { id })
     }
@@ -342,6 +348,11 @@ impl Reflexes {
             return None;
         };
         mover.hurry();
+        // The client's safety catch is on against hitting players by accident:
+        // off for the one fight that is meant.
+        if foe.kind == CreatureKind::Player && !std::mem::replace(&mut self.catch_off, true) {
+            out.push(ClientMsg::FightModes { fight: 2, chase: false, secure: false });
+        }
         if self.target != Some(id) && now - self.asked_at >= ASK_AGAIN_SECONDS {
             out.push(ClientMsg::Attack(id));
             self.target = Some(id);
@@ -371,6 +382,12 @@ impl Reflexes {
             mover.stop();
         }
         Some(foe.name.clone())
+    }
+
+    /// The players who struck at the bot lately and are still in sight.
+    pub fn players_attacking(&self, world: &World, now: f64) -> Vec<u32> {
+        let lately = |id: &u32| self.attackers.get(id).is_some_and(|at| now - at < CALM_AFTER_SECONDS);
+        world.visible_creatures().filter(|c| c.kind == CreatureKind::Player && lately(&c.id)).map(|c| c.id).collect()
     }
 
     /// How near the bot keeps to what it fights just now.
@@ -409,6 +426,9 @@ impl Reflexes {
     /// Stops attacking, and leaves the walking to whoever has the body next.
     pub fn disengage(&mut self, out: &mut Vec<ClientMsg>) {
         self.aim = None;
+        if std::mem::take(&mut self.catch_off) {
+            out.push(ClientMsg::FightModes { fight: 2, chase: false, secure: true });
+        }
         if self.target.take().is_some() {
             out.push(ClientMsg::Attack(0));
         }
@@ -464,7 +484,7 @@ mod tests {
 
     const RAT: u32 = 0x4000_0001;
     const BEAR: u32 = 0x4000_0002;
-    const KNIGHT: Me = Me { vocation: "knight", brave: 0.5, careful: false };
+    const KNIGHT: Me = Me { vocation: "knight", brave: 0.5, careful: false, fights: None };
 
     struct Setup {
         world: World,
@@ -752,6 +772,21 @@ mod tests {
         s.health(40, 0, 0.0);
         s.server_says(ServerMsg::CreatureSquare { id: 0x1000_0077, color: 0 }, 1.0);
         assert_eq!(s.urge(KNIGHT, 1.0), Some(Urge::Flee { to: temple }));
+        // In good health it stands there, unless it has made up its mind to fight
+        // that player; and then with the safety catch off, and on again after.
+        s.health(200, 0, 2.0);
+        assert_eq!(s.urge(KNIGHT, 2.0), None);
+        let angry = Me { fights: Some(0x1000_0077), ..KNIGHT };
+        assert_eq!(s.urge(angry, 2.0), Some(Urge::Fight { id: 0x1000_0077 }));
+        assert_eq!(s.urge(Me { fights: Some(0x1000_0099), ..KNIGHT }, 2.0), None, "not somebody who did nothing");
+        let around = Surroundings { world: &s.world, knowledge: &s.knowledge, claims: &s.claims, owner: ME };
+        let mut sent = Vec::new();
+        s.reflexes.act(&Urge::Fight { id: 0x1000_0077 }, &around, &mut s.mover, 2.1, &mut sent);
+        let catch = |secure| ClientMsg::FightModes { fight: 2, chase: false, secure };
+        assert_eq!(sent[..2], [catch(false), ClientMsg::Attack(0x1000_0077)], "{sent:?}");
+        let mut out = Vec::new();
+        s.reflexes.disengage(&mut out);
+        assert_eq!(out, [catch(true), ClientMsg::Attack(0)]);
     }
 
     #[test]

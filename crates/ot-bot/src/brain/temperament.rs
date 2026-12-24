@@ -1,0 +1,212 @@
+//! The good and the bad sides of players. Each bot has one temperament, drawn
+//! once from its name, so it is the same bot every day: most are friendly or
+//! mind their own business, a few push in on others or steal, and one in many
+//! picks fights. What each temperament does, and how likely it is, stands in
+//! `behavior/temperament.toml`, with the one switch that keeps real players
+//! from ever being attacked.
+//!
+//! A bot also remembers who helped it and who hurt it. For now that memory
+//! lives as long as the program runs.
+
+use crate::rng::Rng;
+use std::collections::HashMap;
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Temperament {
+    pub name: String,
+    /// How many bots are like this, against the other temperaments.
+    pub chance: f64,
+    /// How likely it joins in when it sees a player in trouble with a monster.
+    pub helps: f64,
+    /// Hunts where others hunt already and goes for monsters others are at.
+    pub takes_monsters: bool,
+    /// Opens the bodies of what others killed.
+    pub steals: bool,
+    /// How likely it fights a player who attacks it, instead of only running.
+    pub fights_back: f64,
+    /// Attacks players of its own accord.
+    pub attacks: bool,
+}
+
+impl Temperament {
+    /// Minds its own business.
+    pub fn neutral() -> Self {
+        Self {
+            name: "neutral".into(),
+            chance: 1.0,
+            helps: 0.0,
+            takes_monsters: false,
+            steals: false,
+            fights_back: 0.0,
+            attacks: false,
+        }
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Temperaments {
+    /// The one switch: while this is off, no bot ever attacks a real player,
+    /// not even one who attacked it. Bots still fight each other.
+    pub attack_real_players: bool,
+    pub kinds: Vec<Temperament>,
+}
+
+impl Temperaments {
+    /// The temperament of the bot of this name: always the same for the same
+    /// name and the same chances. `forced` names one outright (the bots file).
+    pub fn of(&self, bot: &str, forced: Option<&str>) -> Temperament {
+        if let Some(kind) = forced.and_then(|name| self.kinds.iter().find(|k| k.name.eq_ignore_ascii_case(name))) {
+            return kind.clone();
+        }
+        let total: f64 = self.kinds.iter().map(|k| k.chance).sum();
+        if total <= 0.0 {
+            return Temperament::neutral();
+        }
+        // FNV-1a over the name: a number between 0 and 1 that never changes.
+        let hash = bot
+            .to_lowercase()
+            .bytes()
+            .fold(0xcbf2_9ce4_8422_2325_u64, |h, b| (h ^ u64::from(b)).wrapping_mul(0x0000_0100_0000_01b3));
+        // Names that differ by a letter must not land side by side: stirred once more.
+        let mut mixed = hash;
+        mixed = (mixed ^ (mixed >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+        mixed = (mixed ^ (mixed >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+        mixed ^= mixed >> 31;
+        let mut at = (mixed >> 11) as f64 / (1u64 << 53) as f64 * total;
+        for kind in &self.kinds {
+            if at < kind.chance {
+                return kind.clone();
+            }
+            at -= kind.chance;
+        }
+        self.kinds.last().cloned().unwrap_or_else(Temperament::neutral)
+    }
+}
+
+/// How the bot stands with somebody.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Standing {
+    /// Above zero: a friend. Below: somebody to be wary of.
+    pub score: f64,
+    pub helped: u32,
+    pub hurt: u32,
+    last_noted: f64,
+}
+
+/// The same thing is not noted twice within this time.
+const NOTE_AGAIN_SECONDS: f64 = 120.0;
+/// A choice made about somebody holds this long.
+const CHOICE_HOLDS_SECONDS: f64 = 600.0;
+
+/// Who the bot has met, by lower-case name, and what it decided about them lately.
+#[derive(Clone, Debug, Default)]
+pub struct People {
+    known: HashMap<String, Standing>,
+    choices: HashMap<(String, &'static str), (bool, f64)>,
+    /// When the bot last attacked somebody of its own accord.
+    pub attacked_at: Option<f64>,
+}
+
+impl People {
+    /// Somebody came to the bot's help.
+    pub fn helped(&mut self, name: &str, now: f64) {
+        self.note(name, 1.0, now);
+    }
+
+    /// Somebody attacked the bot.
+    pub fn hurt(&mut self, name: &str, now: f64) {
+        self.note(name, -3.0, now);
+    }
+
+    fn note(&mut self, name: &str, weight: f64, now: f64) {
+        let standing = self.known.entry(name.to_lowercase()).or_default();
+        let counted = if weight > 0.0 { standing.helped } else { standing.hurt };
+        if counted > 0 && now - standing.last_noted < NOTE_AGAIN_SECONDS {
+            return;
+        }
+        standing.score += weight;
+        standing.last_noted = now;
+        if weight > 0.0 {
+            standing.helped += 1;
+        } else {
+            standing.hurt += 1;
+        }
+    }
+
+    pub fn standing(&self, name: &str) -> Standing {
+        self.known.get(&name.to_lowercase()).copied().unwrap_or_default()
+    }
+
+    /// Decides once, by chance, whether to do `what` about this person, and
+    /// stands by it for a while: nobody helps and turns away by turns.
+    pub fn chooses(&mut self, name: &str, what: &'static str, chance: f64, rng: &mut Rng, now: f64) -> bool {
+        let key = (name.to_lowercase(), what);
+        match self.choices.get(&key) {
+            Some((choice, until)) if now < *until => *choice,
+            _ => {
+                let choice = chance > 0.0 && rng.range(0.0, 1.0) < chance;
+                self.choices.insert(key, (choice, now + CHOICE_HOLDS_SECONDS));
+                choice
+            }
+        }
+    }
+
+    /// For the debug view: "Ana +2 (helped 2)", friends first.
+    pub fn summary(&self) -> Vec<String> {
+        let mut all: Vec<(&String, &Standing)> = self.known.iter().collect();
+        all.sort_by(|a, b| b.1.score.total_cmp(&a.1.score).then(a.0.cmp(b.0)));
+        let line = |(name, s): (&String, &Standing)| {
+            format!("{name} {:+.0} (helped it {}, hurt it {})", s.score, s.helped, s.hurt)
+        };
+        all.into_iter().map(line).collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn kinds() -> Temperaments {
+        let kind = |name: &str, chance: f64| Temperament { name: name.into(), chance, ..Temperament::neutral() };
+        Temperaments {
+            attack_real_players: false,
+            kinds: vec![kind("friendly", 0.4), kind("neutral", 0.4), kind("thief", 0.15), kind("killer", 0.05)],
+        }
+    }
+
+    #[test]
+    fn a_bot_keeps_its_temperament_and_the_rare_ones_stay_rare() {
+        let kinds = kinds();
+        assert_eq!(kinds.of("Mira Tallow", None), kinds.of("mira tallow", None), "the same bot every day");
+        assert_eq!(kinds.of("Mira Tallow", Some("Killer")).name, "killer", "the bots file may say");
+        assert_eq!(kinds.of("Mira Tallow", Some("no such thing")), kinds.of("Mira Tallow", None));
+        let mut counts: HashMap<String, u32> = HashMap::new();
+        for i in 0..2000 {
+            *counts.entry(kinds.of(&format!("Bot Number {i}"), None).name).or_default() += 1;
+        }
+        let share = |name: &str| f64::from(counts.get(name).copied().unwrap_or(0)) / 2000.0;
+        assert!((share("friendly") - 0.4).abs() < 0.05, "{counts:?}");
+        assert!((share("thief") - 0.15).abs() < 0.04, "{counts:?}");
+        assert!((share("killer") - 0.05).abs() < 0.03, "{counts:?}");
+        // With nothing in the file, everybody minds their own business.
+        assert_eq!(Temperaments::default().of("Anyone", None), Temperament::neutral());
+    }
+
+    #[test]
+    fn it_remembers_who_helped_and_who_hurt_and_stands_by_a_choice() {
+        let mut people = People::default();
+        people.helped("Ana", 10.0);
+        people.helped("ana", 20.0);
+        assert_eq!(people.standing("ANA").helped, 1, "one rescue is one rescue");
+        people.helped("Ana", 500.0);
+        people.hurt("Bruno", 30.0);
+        assert_eq!((people.standing("Ana").score, people.standing("Bruno").score), (2.0, -3.0));
+        assert_eq!(people.standing("Nobody"), Standing::default());
+        assert_eq!(people.summary()[0], "ana +2 (helped it 2, hurt it 0)");
+        let mut rng = Rng::seeded(3);
+        let first = people.chooses("Ana", "help", 0.5, &mut rng, 0.0);
+        assert!((0..50).all(|i| people.chooses("Ana", "help", 0.5, &mut rng, f64::from(i)) == first));
+        assert!(!people.chooses("Ana", "rob", 0.0, &mut rng, 0.0));
+        assert!(people.chooses("Ana", "greet", 1.0, &mut rng, 0.0));
+    }
+}

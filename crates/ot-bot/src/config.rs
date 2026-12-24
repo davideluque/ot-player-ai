@@ -99,6 +99,10 @@ pub struct BotEntry {
     pub enabled: bool,
     #[serde(default)]
     pub vocation: String,
+    /// One of the temperaments of the behavior files, for a bot that is to
+    /// have that one whatever its name would draw.
+    #[serde(default)]
+    pub temperament: Option<String>,
     #[serde(default)]
     pub personality: Personality,
 }
@@ -185,7 +189,7 @@ impl Config {
         let file: BotsFile = toml::from_str(&text).map_err(|e| {
             let line = e.span().map_or(0, |span| text[..span.start.min(text.len())].matches('\n').count() + 1);
             anyhow::anyhow!(
-                "{} is not valid near line {line}: each [[bot]] takes name, account and password (in quotes), and optionally enabled, vocation and [bot.personality]",
+                "{} is not valid near line {line}: each [[bot]] takes name, account and password (in quotes), and optionally enabled, vocation, temperament and [bot.personality]",
                 path.display()
             )
         })?;

@@ -103,6 +103,12 @@ pub fn render(bots: &[BotStatus]) -> String {
                 let needs: Vec<String> = bot.mind.needs.iter().map(|(k, v)| format!("{k} {v:.2}")).collect();
                 out.push_str(&format!("  needs:  {}\n", needs.join(", ")));
             }
+            if !bot.mind.temperament.is_empty() {
+                out.push_str(&format!("  temper: {}\n", bot.mind.temperament));
+            }
+            for line in bot.mind.people.iter().take(6) {
+                out.push_str(&format!("  knows:  {line}\n"));
+            }
         }
         if bot.steps > 0 || bot.lines_said > 0 {
             out.push_str(&format!(

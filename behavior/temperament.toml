@@ -1,0 +1,48 @@
+# The good and the bad sides of players.
+#
+# Every bot has one temperament. It is drawn from the bot's name, so a bot is the
+# same every day; the chances below say how many bots of each kind there are (they
+# are shares, and need not add up to 1). To give a bot a temperament outright,
+# write `temperament = "thief"` under it in the bots file.
+#
+# Bots keep to the server's own rules: they cannot hurt anybody the server
+# protects, and whoever attacks first is marked by the server, not by them.
+
+# THE SWITCH. While this is false, no bot ever attacks a real player: not the
+# killers, and not even a bot that a real player attacked (it only runs).
+# Bots still pick fights with each other. Set it to true to let them treat real
+# players as they treat each other.
+[players.attacks]
+on_real_players = false
+
+# Most are friendly: they help a stranger who is in trouble with a monster.
+[temperament.friendly]
+chance = 0.36
+helps = 0.8          # how likely it joins in when it sees somebody badly hurt
+fights_back = 0.2    # how likely it fights a player who attacks it, instead of only running
+
+# Many mind their own business.
+[temperament.neutral]
+chance = 0.40
+helps = 0.15
+fights_back = 0.3
+
+# Some push in: they hunt where others hunt already and take their monsters.
+[temperament.pushy]
+chance = 0.14
+takes_monsters = true
+fights_back = 0.6
+
+# Thieves are uncommon: they open the bodies of what others killed.
+[temperament.thief]
+chance = 0.08
+steals = true
+takes_monsters = true
+fights_back = 0.4
+
+# Killers are rare: now and then they attack a player they meet alone outside town.
+[temperament.killer]
+chance = 0.02
+attacks = true
+takes_monsters = true
+fights_back = 1.0
