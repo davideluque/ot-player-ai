@@ -1070,7 +1070,7 @@ impl Brain {
             && !self.needy
             && self.can_hunt
             && reflexes::health_share(world) >= HEALTH_TO_GO_ALONG;
-        let in_front = self.pack.fights_with(world).is_none_or(|kind| kind == ot_data::items::WeaponKind::Melee);
+        let in_front = self.pack.fights_with(world) == Some(ot_data::items::WeaponKind::Melee);
         let mate = band::Mate {
             name: self.shared.name.clone(),
             in_front,
@@ -1078,7 +1078,8 @@ impl Brain {
             max_health: world.stats.max_health,
             brave: self.personality.brave,
             at,
-            free: !busy && fit,
+            fit,
+            idle: !busy,
         };
         self.shared.bands.borrow_mut().report(owner, mate);
     }

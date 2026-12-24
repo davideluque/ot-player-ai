@@ -41,8 +41,10 @@ pub struct Mate {
     pub max_health: u32,
     pub brave: f64,
     pub at: Position,
-    /// Idle in town, in good health and with all it needs.
-    pub free: bool,
+    /// In good health and with all it needs.
+    pub fit: bool,
+    /// Idle in town.
+    pub idle: bool,
 }
 
 #[derive(Debug)]
@@ -102,7 +104,8 @@ impl Bands {
     /// Those this bot could ask along, the nearest first. One who does not fight
     /// hand to hand leads only others like it: a knight goes in front.
     fn willing(&self, owner: u32) -> Vec<(u32, Mate)> {
-        let Some(me) = self.mate(owner) else { return Vec::new() };
+        // Nobody calls the others together with an empty quiver.
+        let Some(me) = self.mate(owner).filter(|me| me.fit) else { return Vec::new() };
         let alike = |other: &Mate| {
             let (low, high) = (me.level.min(other.level), me.level.max(other.level));
             f64::from(low) >= f64::from(high) * LEVEL_SHARE
@@ -114,7 +117,9 @@ impl Bands {
             .keys()
             .filter(|id| **id != owner && !taken(**id))
             .filter_map(|id| Some((*id, self.mate(*id)?.clone())))
-            .filter(|(_, m)| m.free && alike(m) && (me.in_front || !m.in_front) && m.at.distance(me.at) <= ASK_TILES)
+            .filter(|(_, m)| {
+                m.fit && m.idle && alike(m) && (me.in_front || !m.in_front) && m.at.distance(me.at) <= ASK_TILES
+            })
             .collect();
         found.sort_by_key(|(id, mate)| (mate.at.distance(me.at), *id));
         found
@@ -360,7 +365,7 @@ mod tests {
 
     fn mate(name: &str, level: u32, in_front: bool, free: bool) -> Mate {
         let at = Position::new(100, 100, 7);
-        Mate { name: name.into(), in_front, level, max_health: level * 10, brave: 0.5, at, free }
+        Mate { name: name.into(), in_front, level, max_health: level * 10, brave: 0.5, at, fit: free, idle: true }
     }
 
     fn names(bands: &Bands, owner: u32) -> Vec<String> {
@@ -375,6 +380,7 @@ mod tests {
         bands.report(3, mate("Busy", 60, false, false));
         bands.report(4, mate("Beginner", 39, false, true));
         assert_eq!(names(&bands, 1), ["Druid"]);
+        assert_eq!(names(&bands, 3), Vec::<String>::new(), "one that lacks something asks nobody");
         assert_eq!(names(&bands, 2), ["Beginner"], "a druid does not lead a knight");
     }
 
