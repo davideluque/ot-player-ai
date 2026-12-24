@@ -48,6 +48,12 @@ Small independent systems. They talk only through the bot's memory and events, s
 2. Five bots with their own names and vocations live in town: they walk between the depot, the shops and the temple, pause, look around and greet players nearby, without spamming, blocking doors or standing in a player's way.
 3. Hunting: leave town, fight easy monsters, loot, heal, flee when hurt, come back and sell.
 4. A bot joins a player who asks in chat, follows and helps in fights.
+5. A long life: bots play for days, grow, earn, die and recover, each with its own hours; everything survives a restart.
+6. Relationships: friends, rivals, hunting partners, parties, trades, grudges.
+7. Talking without an AI model: short fitting lines in English and Spanish, and simple requests understood.
+8. Ready to learn from a player: a recording format and a reader that turns recordings into habits and routes.
+
+Milestones 5 to 8, their limits and the plan for the bots' long-term memory are in [docs/ROADMAP.md](docs/ROADMAP.md).
 
 Each system grows only as far as the current milestone needs. Progress is tracked in [docs/STATUS.md](docs/STATUS.md).
 
