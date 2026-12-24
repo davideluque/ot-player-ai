@@ -508,11 +508,12 @@ fn online_count(statuses: &[Rc<RefCell<BotStatus>>]) -> usize {
 
 /// The answer to `otbot online`.
 fn online_now(config: &Config, roster: &Roster, statuses: &[Rc<RefCell<BotStatus>>]) -> String {
+    let (online, bots) = (online_count(statuses), statuses.len());
     format!(
-        "ok: {} may be online at once; {} are in the game now. {} bots are in {}; the config file allows up to {} (max_online).",
+        "ok: {} may be online at once; {} in the game now. {} in {}; the config file allows up to {} (max_online).",
         roster.wanted(),
-        online_count(statuses),
-        statuses.len(),
+        if online == 1 { "1 is".to_string() } else { format!("{online} are") },
+        if bots == 1 { "1 bot is".to_string() } else { format!("{bots} bots are") },
         config.bots.file.display(),
         config.bots.max_online,
     )
@@ -537,7 +538,11 @@ fn online_changed(
     joined: &[String],
 ) -> String {
     let (wanted, bots, online) = (roster.wanted(), statuses.len(), online_count(statuses));
-    let mut answer = format!("ok: {wanted} may be online at once now (it was {before}).");
+    let mut answer = if wanted == before {
+        format!("ok: {wanted} may be online at once, as before.")
+    } else {
+        format!("ok: {wanted} may be online at once now (it was {before}).")
+    };
     if !joined.is_empty() {
         answer.push_str(&format!(" New in the bots file: {}.", joined.join(", ")));
     }
