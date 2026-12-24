@@ -27,7 +27,7 @@ const CALM_AFTER_SECONDS: f64 = 8.0;
 /// A remedy the server refused is not tried again for this long.
 const REFUSED_SECONDS: f64 = 600.0;
 /// The server's answer to a spell or a potion comes within this time.
-const ANSWER_SECONDS: f64 = 1.0;
+pub(crate) const ANSWER_SECONDS: f64 = 1.0;
 /// A bot on the run turns round again when it is this much above the health at
 /// which it ran, as a share of full health.
 const TURN_ROUND_MARGIN: f64 = 0.25;
@@ -143,7 +143,8 @@ impl Reflexes {
         let tried = self.tried.as_ref().filter(|(_, at)| now - at <= ANSWER_SECONDS).map(|(what, _)| what.clone());
         let Some(what) = tried else { return };
         let said = text.to_lowercase();
-        if class == message_class::INFO_DESCR && said.starts_with("using ") {
+        // Only what is about this remedy: the bot also eats, and that reads alike.
+        if class == message_class::INFO_DESCR && said.starts_with("using ") && said.contains(&what.to_lowercase()) {
             // "Using one of 10 health potions...", "Using the last health potion..."
             let before = said.split_whitespace().find_map(|word| word.parse::<u32>().ok()).unwrap_or(1);
             self.potions_left = Some(before - 1);
@@ -346,6 +347,12 @@ impl Reflexes {
             mover.stop();
         }
         Some(foe.name.clone())
+    }
+
+    /// Whether a remedy was tried so lately that the server's next small line
+    /// is taken for its answer.
+    pub fn remedy_pending(&self, now: f64) -> bool {
+        self.tried.as_ref().is_some_and(|(_, at)| now - at <= ANSWER_SECONDS)
     }
 
     /// The creature being fought, as far as the server was told.

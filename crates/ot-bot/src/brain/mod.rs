@@ -308,19 +308,25 @@ impl Brain {
         };
         let me = reflexes::Me { vocation: &self.shared.vocation, brave: self.personality.brave, careful };
         let defs = &self.behavior.reflexes;
-        // Healing needs no hands: it goes on beside whatever else is done.
-        if let Some(remedy) = self.reflexes.heal(defs, &around, me, &mut self.rng, now, out) {
+        // Healing needs no hands: it goes on beside whatever else is done. Only
+        // one thing at a time waits for the server's answer, though: "Sorry, not
+        // possible." must not be taken for the answer to something else.
+        let asked_lately = now - self.pack.last_request() <= reflexes::ANSWER_SECONDS;
+        let remedy = if asked_lately { None } else { self.reflexes.heal(defs, &around, me, &mut self.rng, now, out) };
+        if let Some(remedy) = remedy {
             self.status.reflex = remedy;
             self.reflex_shown_until = now + 3.0;
         } else if now >= self.reflex_shown_until {
             self.status.reflex.clear();
         }
         // Nor does what the bot carries: the backpack stays open, and it eats.
-        self.pack.tick(world, now, &mut self.rng, out);
-        if let Some(eat) = &self.behavior.pack.eat {
-            if let Some(meal) = self.pack.eat(eat, world, &self.shared.knowledge, &mut self.rng, now, out) {
-                self.status.reflex = meal;
-                self.reflex_shown_until = now + 3.0;
+        if !self.reflexes.remedy_pending(now) {
+            self.pack.tick(world, now, &mut self.rng, out);
+            if let Some(eat) = &self.behavior.pack.eat {
+                if let Some(meal) = self.pack.eat(eat, world, &self.shared.knowledge, &mut self.rng, now, out) {
+                    self.status.reflex = meal;
+                    self.reflex_shown_until = now + 3.0;
+                }
             }
         }
         // A plan that fights of its own accord sees to its attackers itself.

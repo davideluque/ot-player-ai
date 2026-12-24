@@ -980,11 +980,19 @@ impl State {
         let pile = self.players[who].bag.iter().position(|have| have.id == item.id && item.subtype.is_some());
         match pile {
             Some(slot) => {
-                let together = (self.players[who].bag[slot].count() + item.count()).min(100) as u8;
-                self.players[who].bag[slot].subtype = Some(together);
-                let item = self.players[who].bag[slot];
+                // A pile holds a hundred; what is over starts a new one.
+                let together = self.players[who].bag[slot].count() + item.count();
+                self.players[who].bag[slot].subtype = Some(together.min(100) as u8);
+                let pile = self.players[who].bag[slot];
                 if let Some(id) = bag {
-                    self.send_msg(who, &ServerMsg::ContainerUpdate { id, slot: slot as u8, item });
+                    self.send_msg(who, &ServerMsg::ContainerUpdate { id, slot: slot as u8, item: pile });
+                }
+                if together > 100 {
+                    let rest = Item { id: item.id, subtype: Some((together - 100) as u8) };
+                    self.players[who].bag.insert(0, rest);
+                    if let Some(id) = bag {
+                        self.send_msg(who, &ServerMsg::ContainerAdd { id, item: rest });
+                    }
                 }
             }
             None => {

@@ -402,7 +402,9 @@ impl Node {
                 }
                 if let (None, Some(loot), false) = (&busy_with, &ctx.pack_defs.loot, overtime) {
                     let (world, knowledge) = (ctx.world, ctx.knowledge);
-                    if ctx.pack.loot(loot, world, knowledge, ctx.mover, ctx.rng, ctx.now, ctx.out) {
+                    // The hands wait while a remedy waits for the server's answer.
+                    let hold = ctx.reflexes.remedy_pending(ctx.now);
+                    if ctx.pack.loot(loot, world, knowledge, ctx.mover, ctx.rng, hold, ctx.now, ctx.out) {
                         busy_with = Some("looting".to_string());
                     }
                 }
@@ -410,6 +412,8 @@ impl Node {
                     let prey = hunting::prey(ctx.world, ground, here, &skip, &fears);
                     busy_with = prey.and_then(|id| ctx.reflexes.engage(id, &around, ctx.mover, ctx.now, ctx.out));
                 }
+                // What was just gone for may be dead before the next look.
+                ctx.pack.watch(ctx.world, ctx.knowledge, ctx.reflexes.target(), ctx.now);
                 if let Some(what) = busy_with {
                     *quiet_since = None;
                     ctx.activity = format!("{} > {}", ctx.trail.join(" > "), what);
