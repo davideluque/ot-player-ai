@@ -35,6 +35,8 @@ const LEFT_SECONDS: f64 = 600.0;
 const JOB_SECONDS: f64 = 25.0;
 /// What it has not seen for this long is forgotten.
 const FORGET_SECONDS: f64 = 900.0;
+/// Back at its place within this long, or it stays where it is.
+const HOME_SECONDS: f64 = 20.0;
 /// It looks about this often.
 const LOOK_SECONDS: f64 = 0.5;
 
@@ -51,8 +53,6 @@ struct Job {
     since: f64,
     asked: Option<f64>,
     walked: bool,
-    /// Where it stood, when it means to go back there.
-    home: Option<Position>,
 }
 
 /// What the bot has seen lying about, and the one thing it is going for.
@@ -60,8 +60,14 @@ struct Job {
 pub struct Finds {
     seen: HashMap<(Position, u16), Seen>,
     job: Option<Job>,
+    /// Where it stood when it left its place for something, and since when it
+    /// has been on its way back there.
+    home: Option<(Position, Option<f64>)>,
     next_look: f64,
     hands_free_at: f64,
+    /// What it took since this was last asked: the item, and how many of it only
+    /// because a shop pays for them.
+    taken: Vec<(u16, u32)>,
 }
 
 /// What the bot goes by when it looks at the floor.
@@ -83,15 +89,26 @@ impl Eyes<'_> {
         })
     }
 
-    fn wanted(&self, item: &Item, here: Position) -> bool {
-        let Some(kind) = self.world.items().get(item.id) else { return false };
-        if !kind.has(flag::PICKUPABLE) {
-            return false;
-        }
+    /// Kept for itself, as it would be from a body.
+    fn kept(&self, item: &Item) -> bool {
         let name = self.world.items().name(item.id).to_lowercase();
-        self.loot.take.contains(&name)
-            || (self.loot.food && self.knowledge.food(item.id).is_some())
-            || self.loot.worth.is_some_and(|worth| self.knowledge.worth(item.id, here) >= worth.max(1))
+        self.loot.take.contains(&name) || (self.loot.food && self.knowledge.food(item.id).is_some())
+    }
+
+    fn wanted(&self, item: &Item, here: Position) -> bool {
+        let pickupable = self.world.items().get(item.id).is_some_and(|kind| kind.has(flag::PICKUPABLE));
+        let sells = self.loot.worth.is_some_and(|worth| self.knowledge.worth(item.id, here) >= worth.max(1));
+        pickupable && (self.kept(item) || sells)
+    }
+
+    /// Not what the map put there, not from where a bot may not walk or cannot
+    /// just now, and not from under somebody's feet.
+    fn free_to_take(&self, at: Position, item: &Item, here: Position) -> bool {
+        self.wanted(item, here)
+            && !self.knowledge.is_placed(at, item.id)
+            && self.knowledge.walkable(at)
+            && (self.world.walkable(at) || self.world.pos == Some(at))
+            && !self.world.creature_at(at).is_some_and(|c| c.id != self.world.player_id)
     }
 
     /// The other players in view: where, and whether they are real ones.
@@ -101,79 +118,90 @@ impl Eyes<'_> {
         others.map(|c| (c.pos, !(self.is_bot)(&c.name))).collect()
     }
 
-    fn somebody_on(&self, at: Position) -> bool {
-        self.world.creature_at(at).is_some_and(|c| c.id != self.world.player_id)
+    fn real_player_near(&self, at: Position) -> bool {
+        self.players().iter().any(|(p, real)| *real && p.z == at.z && p.distance(at) <= REAL_PLAYER_TILES)
     }
 }
 
 impl Finds {
-    /// Looks about, and sees to one thing at a time: walks up and takes it.
-    /// Returns whether it is busy with one. Only what lies within `reach` tiles
-    /// is gone for; with `come_back` the bot returns to where it stood.
+    /// Notes what lies about, whatever the bot is doing: a thing dropped while
+    /// it was busy is still known to have been dropped by somebody.
+    pub fn watch(&mut self, eyes: &Eyes, rng: &mut Rng, now: f64) {
+        let Some(here) = eyes.world.pos else { return };
+        if now >= self.next_look {
+            self.next_look = now + LOOK_SECONDS;
+            self.look(eyes, here, rng, now);
+        }
+    }
+
+    /// Sees to one thing at a time: walks up and takes it. Returns whether it is
+    /// busy. Only what lies within `reach` tiles is gone for; with `come_back`
+    /// the bot returns to where it stood. With `hold` it keeps its hands still:
+    /// something else is waiting for the server's answer.
     #[allow(clippy::too_many_arguments)]
     pub fn tick(
         &mut self,
         eyes: &Eyes,
         reach: u32,
         come_back: bool,
+        hold: bool,
         mover: &mut Mover,
         rng: &mut Rng,
         now: f64,
         out: &mut Vec<ClientMsg>,
     ) -> bool {
         let Some(here) = eyes.world.pos else { return false };
+        self.watch(eyes, rng, now);
+        if !come_back {
+            self.home = None;
+        }
         // Nowhere to put it.
         if eyes.world.inventory[usize::from(BACK)].is_none() {
             self.job = None;
-            return false;
+        } else if self.job.is_none() {
+            self.job = self.choose(eyes, here, reach, now);
+            if self.job.is_some() {
+                self.hands_free_at = now + rng.range(0.4, 1.2);
+                if come_back && self.home.is_none() {
+                    self.home = Some((here, None));
+                }
+            }
         }
-        if now >= self.next_look {
-            self.next_look = now + LOOK_SECONDS;
-            self.look(eyes, here, rng, now);
-        }
-        if self.job.is_none() {
-            let players = eyes.players();
-            let free = |at: Position| {
-                let real_near =
-                    |(p, real): &(Position, bool)| *real && p.z == at.z && p.distance(at) <= REAL_PLAYER_TILES;
-                !players.iter().any(real_near) && !eyes.somebody_on(at)
-            };
-            let ripe = self.seen.iter().filter(|((at, _), seen)| {
-                seen.not_before <= now && seen.last_seen >= now - 1.0 && at.z == here.z && at.distance(here) <= reach
-            });
-            let ripe = ripe.filter(|((at, _), _)| free(*at));
-            let Some(((at, _), _)) = ripe.min_by_key(|((at, _), _)| at.distance(here)) else { return false };
-            let Some((_, item)) = eyes.top(*at) else { return false };
-            let home = come_back.then_some(here);
-            self.job = Some(Job { at: *at, item, since: now, asked: None, walked: false, home });
-            self.hands_free_at = now + rng.range(0.4, 1.2);
-        }
-        let Some(job) = self.job.as_mut() else { return false };
+        let Some(job) = self.job.as_mut() else { return self.go_home(here, mover, now) };
+        let key = (job.at, job.item.id);
         let top = eyes.top(job.at);
-        let still_there = top.is_some_and(|(_, item)| item == job.item);
-        // Taken (by this bot or by another), or the moment has passed.
-        if !still_there || now - job.since > JOB_SECONDS || eyes.somebody_on(job.at) {
-            let key = (job.at, job.item.id);
-            let home = job.home;
-            if still_there {
+        let lies_there = top.is_some_and(|(_, item)| item == job.item);
+        if !lies_there {
+            // Gone, or fewer of it: after the bot put its hand on it, that was the bot.
+            if job.asked.is_some() {
+                let left = top.filter(|(_, item)| item.id == job.item.id).map_or(0, |(_, item)| item.count());
+                let got = job.item.count().saturating_sub(left);
+                let for_a_shop = if eyes.kept(&job.item) { 0 } else { got };
+                self.taken.push((job.item.id, for_a_shop));
+            }
+            self.seen.remove(&key);
+            self.job = None;
+            return self.go_home(here, mover, now);
+        }
+        // The moment has passed: somebody came near, stands on it, or it took too long.
+        let ripe = self.seen.get(&key).is_some_and(|seen| seen.not_before <= now);
+        let may = ripe && eyes.free_to_take(job.at, &job.item, here) && !eyes.real_player_near(job.at);
+        let unanswered = job.asked.is_some_and(|asked| now - asked > ANSWER_SECONDS);
+        if !may || unanswered || now - job.since > JOB_SECONDS {
+            // Too heavy, no room, no way: not tried again for a while.
+            if may {
                 self.leave(key, now);
-            } else {
-                self.seen.remove(&key);
             }
             self.job = None;
-            if let Some(home) = home.filter(|home| *home != here) {
-                mover.go(home, 0, now);
-            }
-            return false;
+            return self.go_home(here, mover, now);
         }
         if here.z != job.at.z || here.distance(job.at) > 1 {
             let under_way = mover.goal() == Some(job.at) && *mover.state() == MoveState::Moving;
             if !under_way && job.walked {
                 // No way to it.
-                let key = (job.at, job.item.id);
                 self.leave(key, now);
                 self.job = None;
-                return false;
+                return self.go_home(here, mover, now);
             }
             if !under_way {
                 mover.go(job.at, 1, now);
@@ -181,36 +209,58 @@ impl Finds {
             }
             return true;
         }
-        if now < self.hands_free_at {
+        if now < self.hands_free_at || hold || job.asked.is_some() {
             return true;
         }
-        match job.asked {
-            None => {
-                let (stack_pos, item) = top.expect("it is still there");
-                let to = Position { x: 0xFFFF, y: BACK, z: 0 };
-                let count = item.count().min(100) as u8;
-                out.push(ClientMsg::MoveThing { from: job.at, item_id: item.id, stack_pos, to, count });
-                job.asked = Some(now);
-            }
-            // Too heavy, no room: whatever the reason, not this one.
-            Some(asked) if now - asked > ANSWER_SECONDS => {
-                let key = (job.at, job.item.id);
-                let home = job.home;
-                self.leave(key, now);
-                self.job = None;
-                if let Some(home) = home.filter(|home| *home != here) {
-                    mover.go(home, 0, now);
-                }
-                return false;
-            }
-            Some(_) => {}
-        }
+        let (stack_pos, item) = top.expect("it lies there");
+        let to = Position { x: 0xFFFF, y: BACK, z: 0 };
+        let count = item.count().min(100) as u8;
+        out.push(ClientMsg::MoveThing { from: job.at, item_id: item.id, stack_pos, to, count });
+        job.asked = Some(now);
         true
     }
 
-    /// Whatever it was going for stays where it is.
+    /// Whatever it was going for stays where it is, and it goes nowhere for it.
     pub fn forget_the_job(&mut self) {
-        self.job = None;
+        (self.job, self.home) = (None, None);
+    }
+
+    /// The place it left for something and means to come back to.
+    pub fn home(&self) -> Option<Position> {
+        self.home.map(|(home, _)| home)
+    }
+
+    /// What it took since this was last asked: each item, and how many of it only
+    /// because a shop pays for them.
+    pub fn taken(&mut self) -> Vec<(u16, u32)> {
+        std::mem::take(&mut self.taken)
+    }
+
+    /// The nearest thing within reach that may be taken now.
+    fn choose(&self, eyes: &Eyes, here: Position, reach: u32, now: f64) -> Option<Job> {
+        let near = |at: &Position| at.z == here.z && at.distance(here) <= reach;
+        let ripe = self.seen.iter().filter(|((at, _), seen)| seen.not_before <= now && near(at));
+        // Only what is still on top there: what lay under it is another matter.
+        let lying = ripe.filter_map(|((at, id), _)| {
+            let (_, item) = eyes.top(*at).filter(|(_, item)| item.id == *id)?;
+            (eyes.free_to_take(*at, &item, here) && !eyes.real_player_near(*at)).then_some((*at, item))
+        });
+        let (at, item) = lying.min_by_key(|(at, item)| (at.distance(here), at.x, at.y, item.id))?;
+        Some(Job { at, item, since: now, asked: None, walked: false })
+    }
+
+    /// Back to where it stood, if it left its place. Returns whether it is on its way.
+    fn go_home(&mut self, here: Position, mover: &mut Mover, now: f64) -> bool {
+        let Some((home, since)) = self.home.as_mut() else { return false };
+        let since = *since.get_or_insert(now);
+        if here == *home || now - since > HOME_SECONDS {
+            self.home = None;
+            return false;
+        }
+        if mover.goal() != Some(*home) || *mover.state() != MoveState::Moving {
+            mover.go(*home, 0, now);
+        }
+        true
     }
 
     fn leave(&mut self, key: (Position, u16), now: f64) {
@@ -225,7 +275,6 @@ impl Finds {
         let real_about = players.iter().any(|(_, real)| *real);
         for at in eyes.world.tiles.keys().filter(|at| at.z == here.z) {
             let Some((_, item)) = eyes.top(*at) else { continue };
-            // Not what the map put there, and not from where a bot may not walk.
             if !eyes.wanted(&item, here) || eyes.knowledge.is_placed(*at, item.id) || !eyes.knowledge.walkable(*at) {
                 continue;
             }
@@ -251,10 +300,7 @@ impl Finds {
         self.seen.retain(|(at, id), seen| {
             let in_view = world.tiles.contains_key(at) && world.sees(*at);
             let there = eyes.top(*at).is_some_and(|(_, item)| item.id == *id);
-            if in_view && !there {
-                return false;
-            }
-            now - seen.last_seen < FORGET_SECONDS
+            (!in_view || there) && now - seen.last_seen < FORGET_SECONDS
         });
     }
 }
@@ -289,12 +335,24 @@ mod tests {
     }
 
     fn run(finds: &mut Finds, world: &World, knowledge: &Knowledge, from: f64, seconds: f64) -> Vec<ClientMsg> {
-        let loot = Loot { take: vec!["gold nugget".into()], food: false, worth: None, keep: Vec::new() };
+        run_wanting(&["gold nugget"], finds, world, knowledge, from, seconds)
+    }
+
+    fn run_wanting(
+        take: &[&str],
+        finds: &mut Finds,
+        world: &World,
+        knowledge: &Knowledge,
+        from: f64,
+        seconds: f64,
+    ) -> Vec<ClientMsg> {
+        let take = take.iter().map(|name| name.to_string()).collect();
+        let loot = Loot { take, food: false, worth: None, keep: Vec::new() };
         let is_bot = |name: &str| name.starts_with("Bot");
         let eyes = Eyes { world, knowledge, loot: &loot, is_bot: &is_bot };
         let (mut mover, mut rng, mut out) = (Mover::default(), Rng::seeded(3), Vec::new());
         for tick in 0..(seconds * 10.0) as u32 {
-            finds.tick(&eyes, 6, false, &mut mover, &mut rng, from + f64::from(tick) * 0.1, &mut out);
+            finds.tick(&eyes, 6, false, false, &mut mover, &mut rng, from + f64::from(tick) * 0.1, &mut out);
         }
         out
     }
@@ -329,6 +387,60 @@ mod tests {
         let mut finds = Finds::default();
         assert!(run(&mut finds, &world, &knowledge, 0.0, 50.0).is_empty());
         assert_eq!(run(&mut finds, &world, &knowledge, 50.0, 30.0).len(), 1);
+    }
+
+    #[test]
+    fn a_thing_seen_while_busy_is_remembered_and_a_player_who_comes_near_stops_the_hand() {
+        // The bot is busy (nobody asks it to pick anything up) while a real
+        // player stands by the nugget; then the player leaves.
+        let (mut world, _) = scene();
+        let knowledge = knowledge(&ROW);
+        world.pos = Some(Position::new(102, 100, 7));
+        arrives(&mut world, 0x1000_0010, "Ana", 104);
+        let loot = Loot { take: vec!["gold nugget".into()], food: false, worth: None, keep: Vec::new() };
+        let is_bot = |name: &str| name.starts_with("Bot");
+        let mut finds = Finds::default();
+        finds.watch(
+            &Eyes { world: &world, knowledge: &knowledge, loot: &loot, is_bot: &is_bot },
+            &mut Rng::seeded(1),
+            0.0,
+        );
+        let gone = ServerMsg::TileRemove { pos: Position::new(104, 100, 7), stack_pos: 1 };
+        world.apply(gone, 1.0, &mut Vec::new());
+        assert!(run(&mut finds, &world, &knowledge, 1.0, 300.0).is_empty(), "she was there when it was first seen");
+        // Ten minutes on it is anybody's; but she walks up just as the bot reaches for it.
+        let mut fresh = Finds::default();
+        let (mut world, _) = scene();
+        world.pos = Some(Position::new(100, 100, 7));
+        assert!(run(&mut fresh, &world, &knowledge, 0.0, 25.0).is_empty(), "too far to take: it only walks");
+        arrives(&mut world, 0x1000_0010, "Ana", 105);
+        world.pos = Some(Position::new(102, 100, 7));
+        assert!(run(&mut fresh, &world, &knowledge, 25.0, 30.0).is_empty(), "she is two steps from it now");
+    }
+
+    #[test]
+    fn what_comes_to_light_under_a_thing_is_not_taken_for_it() {
+        // The nugget is the map's own, and somebody dropped a shoe on it. This
+        // bot would take either, were they anybody's.
+        let (mut world, at) = scene();
+        world.pos = Some(Position::new(102, 100, 7));
+        let mut knowledge = knowledge(&ROW);
+        knowledge.place(at, NUGGET);
+        let shoe = Thing::Item(Item::new(OLD_SHOE));
+        world.apply(ServerMsg::TileAdd { pos: at, stack_pos: 1, thing: shoe }, 0.0, &mut Vec::new());
+        let both = ["gold nugget", "old shoe"];
+        let mut finds = Finds::default();
+        let (mut out, mut now) = (Vec::new(), 0.0);
+        while out.is_empty() && now < 30.0 {
+            out = run_wanting(&both, &mut finds, &world, &knowledge, now, 0.1);
+            now += 0.1;
+        }
+        let to = Position { x: 0xFFFF, y: BACK, z: 0 };
+        assert_eq!(out, [ClientMsg::MoveThing { from: at, item_id: OLD_SHOE, stack_pos: 1, to, count: 1 }]);
+        // The server gives it the shoe; the nugget under it stays where the map put it.
+        world.apply(ServerMsg::TileRemove { pos: at, stack_pos: 1 }, now, &mut Vec::new());
+        assert!(run_wanting(&both, &mut finds, &world, &knowledge, now, 60.0).is_empty());
+        assert_eq!(finds.taken(), [(OLD_SHOE, 0)], "kept, not for a shop");
     }
 
     #[test]

@@ -526,7 +526,9 @@ impl Brain {
             let held = self.shared.claims.borrow().held_by(self.shared.owner);
             if let Some(spot) = held {
                 let ground = self.trip.and_then(|i| self.shared.knowledge.grounds.get(i)).map(|g| g.center);
-                if self.mover.goal() == Some(spot) || world.pos == Some(spot) || ground == Some(spot) {
+                // A few steps away for something on the floor, it still has its spot.
+                let fetching = self.finds.home() == Some(spot);
+                if self.mover.goal() == Some(spot) || world.pos == Some(spot) || ground == Some(spot) || fetching {
                     self.shared.claims.borrow_mut().claim(spot, self.shared.owner, pieces::CLAIM_HOLD);
                 } else {
                     self.shared.claims.borrow_mut().release(self.shared.owner);
@@ -539,6 +541,14 @@ impl Brain {
             self.status.people = self.shared.people.borrow().summary();
         }
         self.status.activity.clear();
+        // What lies about is noted whatever the bot is doing: a thing dropped
+        // while it fought is still known to have been dropped by somebody.
+        if let Some(loot) = &self.behavior.pack.loot {
+            let bots = Rc::clone(&self.shared.bots);
+            let is_bot = move |name: &str| bots.contains(&name.to_lowercase());
+            let eyes = finds::Eyes { world, knowledge: &self.shared.knowledge, loot, is_bot: &is_bot };
+            self.finds.watch(&eyes, &mut self.rng, now);
+        }
         // Balanced, and standing its ground: the bot does its own walking in a fight.
         if !std::mem::replace(&mut self.fight_modes_sent, true) {
             out.push(ClientMsg::FightModes { fight: 2, chase: false, secure: true });
@@ -700,6 +710,7 @@ impl Brain {
                         }
                     }
                     self.chooser.finished(goals, done == Status::Failure, now);
+                    self.finds.forget_the_job();
                     self.status.plans_done += u32::from(done == Status::Success);
                 }
             }
