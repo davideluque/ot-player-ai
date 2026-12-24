@@ -75,6 +75,10 @@ pub enum Action {
     Shop {
         errands: Vec<Errand>,
     },
+    /// A visit to the bank; `ask`: also just to hear what the account holds.
+    Bank {
+        ask: bool,
+    },
     /// `None` picks a direction at random.
     Turn {
         dir: Option<Direction>,
@@ -305,7 +309,7 @@ pub const MAX_PLAN_STEPS: usize = 500;
 /// bot remembers whom it just greeted, or two bots could answer each other for ever.
 const MAX_REACTION_DELAY: f64 = 30.0;
 
-const ACTIONS: [&str; 7] = ["wait", "say", "walk_to", "hunt", "shop", "turn", "plan"];
+const ACTIONS: [&str; 8] = ["wait", "say", "walk_to", "hunt", "shop", "bank", "turn", "plan"];
 
 fn parse_step(value: &Value, at: String, check_line: &dyn Fn(&str) -> Result<()>) -> Result<StepDef> {
     let mut f = Fields::new(value, at.clone())?;
@@ -348,6 +352,13 @@ fn parse_step(value: &Value, at: String, check_line: &dyn Fn(&str) -> Result<()>
             let errands: Option<Vec<Errand>> = named.into_iter().map(|name| Errand::parse(name?)).collect();
             Action::Shop { errands: errands.ok_or_else(wrong)? }
         }
+        "bank" => match f.required_text("bank")? {
+            "deposit" => Action::Bank { ask: false },
+            "ask" => Action::Bank { ask: true },
+            _ => bail!(
+                "{at}: `bank` is \"deposit\" (go when there is gold to put away) or \"ask\" (also to hear the balance)"
+            ),
+        },
         "hunt" => match f.get("hunt") {
             Some(Value::Array(a)) if a.len() == 2 => match (as_number(&a[0]), as_number(&a[1])) {
                 (Some(min), Some(max)) if min > 0.0 && max >= min && max <= 600.0 => Action::Hunt { min, max },
@@ -591,6 +602,15 @@ impl Behavior {
                                 "loot" if pack.loot.is_some() => bail!("{at}: this is already set"),
                                 "eat" if pack.eat.is_some() => bail!("{at}: this is already set"),
                                 "supplies" if pack.supplies.is_some() => bail!("{at}: this is already set"),
+                                "savings" if pack.savings.is_some() => bail!("{at}: this is already set"),
+                                "savings" => {
+                                    let pocket = f.tiles_in("pocket", 0, 1_000_000)?.unwrap_or(100);
+                                    let above = f.tiles_in("above", 0, 1_000_000)?.unwrap_or(pocket * 2);
+                                    if above < pocket {
+                                        bail!("{at}: `above` must not be less than `pocket`");
+                                    }
+                                    pack.savings = Some(super::banking::Savings { pocket, above });
+                                }
                                 "supplies" => {
                                     let food = f.tiles_in("food", 0, 100)?.unwrap_or(0);
                                     let potions = f.tiles_in("potions", 0, 100)?.unwrap_or(0);
@@ -645,7 +665,7 @@ impl Behavior {
                                         _ => return Err(wrong()),
                                     }
                                 }
-                                _ => bail!("{at}: unknown (known: loot, eat, supplies)"),
+                                _ => bail!("{at}: unknown (known: loot, eat, supplies, savings)"),
                             }
                             f.finish()?;
                         }

@@ -91,6 +91,9 @@ pub struct Memory {
     futile: Vec<(Errand, f64)>,
     /// Shops where nobody answered, and until when they are left alone.
     shunned: Vec<(Position, f64)>,
+    /// What the bot has in the bank, once it has heard or seen it, and when it
+    /// last did.
+    balance: Option<(u32, f64)>,
 }
 
 impl Memory {
@@ -105,6 +108,20 @@ impl Memory {
             *left = left.saturating_sub(count);
         }
         self.for_sale.retain(|_, left| *left > 0);
+    }
+
+    /// What the bot has in the bank, if it knows.
+    pub fn balance(&self) -> Option<u32> {
+        self.balance.map(|(gold, _)| gold)
+    }
+
+    /// When the bot last learned what it has in the bank; long ago if never.
+    pub fn balance_heard_at(&self) -> f64 {
+        self.balance.map_or(f64::NEG_INFINITY, |(_, at)| at)
+    }
+
+    pub fn learn_balance(&mut self, gold: u32, now: f64) {
+        self.balance = Some((gold, now));
     }
 
     pub(crate) fn for_sale(&self, item: u16) -> u32 {
@@ -354,6 +371,12 @@ impl Shopping {
             }
             Stage::Deal => match (&world.shop, visit.pending.take()) {
                 (None, _) => over = true,
+                // The window counts what is in the bank as money too: what it
+                // shows beyond what the bot carries is its account.
+                (Some(shop), None) if ctx.pack.shops.balance_heard_at() < visit.since => {
+                    let carried = gold(world, ctx.pack.carried(world));
+                    ctx.pack.shops.learn_balance(shop.money.saturating_sub(carried), now);
+                }
                 // The server has not said yet what came of the last deal.
                 (Some(shop), Some(pending)) if shop.updates == pending.updates && now - pending.at <= DEAL_SECONDS => {
                     visit.pending = Some(pending);
@@ -460,7 +483,8 @@ impl<'a> Wishes<'a> {
             food: count(&|id| knowledge.food(id).is_some()),
             potions: count(&|id| potion_kinds.iter().any(|(kind, _)| *kind == id)),
             potion_kinds,
-            gold: gold(world, pack.carried(world)),
+            // What is in the bank pays at a shop as well as what is in the backpack.
+            gold: gold(world, pack.carried(world)) + pack.shops.balance().unwrap_or(0),
             now,
             memory: pack.shops.clone(),
             defs,

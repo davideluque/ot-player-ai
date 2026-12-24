@@ -4,6 +4,7 @@
 //! Logic lives in Rust (`pieces`, `tree`, `goals`, `needs`); what the bots actually
 //! do is described in data files (`data`), which only name those pieces.
 
+pub mod banking;
 pub mod data;
 pub mod goals;
 pub mod hunting;
@@ -18,7 +19,7 @@ pub mod temperament;
 pub mod tree;
 
 use crate::config::Personality;
-use crate::knowledge::{Claims, Knowledge};
+use crate::knowledge::{Claims, Knowledge, PlaceKind};
 use crate::mover::Mover;
 use crate::rng::Rng;
 use crate::voice::Voice;
@@ -391,7 +392,12 @@ impl Brain {
                 let (knowledge, defs) = (&self.shared.knowledge, &self.behavior);
                 shopping::pressing(world, knowledge, &self.pack, &defs.pack, &defs.reflexes, now)
             };
-            self.needy = !settled.is_empty();
+            // With no money on it for what it lacks, there may be some in the bank:
+            // a bot that does not know goes and asks.
+            let (knowledge, savings) = (&self.shared.knowledge, self.behavior.pack.savings.is_some());
+            let bank = world.pos.is_some_and(|here| !knowledge.places_of(PlaceKind::Bank, here).is_empty());
+            let ask_the_bank = !stuck.is_empty() && savings && bank && self.pack.shops.balance().is_none();
+            self.needy = !settled.is_empty() || ask_the_bank;
             self.wont_mend = stuck.contains(&shopping::Errand::Food);
             self.status.kit = match (kit.missing(), stuck.is_empty()) {
                 (missing, _) if missing.is_empty() => missing,

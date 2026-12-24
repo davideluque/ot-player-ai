@@ -49,6 +49,8 @@ pub struct PackDefs {
     pub eat: Option<Eat>,
     /// `None`: the bot buys nothing.
     pub supplies: Option<Supplies>,
+    /// `None`: the bot takes nothing to the bank.
+    pub savings: Option<super::banking::Savings>,
 }
 
 /// What a bot likes to leave town with.
@@ -181,7 +183,19 @@ impl Pack {
                 Event::Message { class, text } if *class == message_class::STATUS_SMALL && text == "You are full." => {
                     self.next_meal = now + FULL_SECONDS;
                 }
-                Event::Died => *self = Self::default(),
+                // What is in the bank outlives the bot; the rest it must look at anew.
+                Event::Died => {
+                    let balance = self.shops.balance();
+                    *self = Self::default();
+                    if let Some(balance) = balance {
+                        self.shops.learn_balance(balance, f64::NEG_INFINITY);
+                    }
+                }
+                Event::Heard { class, text, .. } if *class == ot_protocol::game::client::speak::PRIVATE_FROM_NPC => {
+                    if let Some(balance) = super::banking::account(text, self.shops.balance()) {
+                        self.shops.learn_balance(balance, now);
+                    }
+                }
                 _ => {}
             }
         }
