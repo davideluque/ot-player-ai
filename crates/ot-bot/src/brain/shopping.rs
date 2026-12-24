@@ -52,8 +52,12 @@ const AMMO_AT_LEAST: u32 = 20;
 const AMMO_IN_NEED: u32 = 10;
 /// Below this share of its health a bot with nothing to eat needs food now.
 const HURT_SHARE: f64 = 0.8;
-/// How many a bot buys of a weapon that comes in a bundle, like spears.
-const SPARE_WEAPONS: u32 = 3;
+/// How many a bot likes to have of a weapon that comes in a bundle and breaks,
+/// like spears.
+const SPARE_WEAPONS: u32 = 12;
+/// Nobody goes out with fewer of them than this: the last one would break among
+/// the monsters. A bot that cannot pay for so many makes do with its fists first.
+const WEAPONS_AT_LEAST: u32 = 3;
 /// How long something a bot needed and could not get at a shop is left alone.
 const NEED_FUTILE_SECONDS: f64 = 600.0;
 /// What the bot carries is not known before its backpack is open: the errands
@@ -238,6 +242,8 @@ struct Wishes<'a> {
     knowledge: &'a Knowledge,
     /// What a bot with nothing to fight with would buy.
     weapon: Option<u16>,
+    /// How many of those it has, in its hands and its backpack.
+    weapons: u32,
     food: u32,
     /// The potions of the heal reflex, best first: item and the name it goes by there.
     potion_kinds: Vec<(u16, String)>,
@@ -562,6 +568,7 @@ impl<'a> Wishes<'a> {
             listed.iter().find_map(|name| sold(name, money)).or_else(|| listed.iter().find_map(|n| sold(n, u32::MAX)));
         Self {
             weapon,
+            weapons: count(&|id| Some(id) == weapon),
             world,
             knowledge,
             ammo: count(&is_ammo),
@@ -649,6 +656,8 @@ impl<'a> Wishes<'a> {
             Errand::Potions => self.potions,
             Errand::Ammo => self.ammo,
             Errand::Bag => u32::from(self.kit.bag),
+            // Armed with spears, it counts them; armed with anything else, it is not short.
+            Errand::Weapon if self.kit.armed == Armed::Ready && self.weapons > 0 => self.weapons,
             Errand::Weapon if self.kit.armed == Armed::Ready => self.likes(Errand::Weapon),
             Errand::Weapon => 0,
             Errand::Sell => 0,
@@ -691,6 +700,7 @@ impl<'a> Wishes<'a> {
                 let least = match errand {
                     Errand::Ammo if pressing => short.min(AMMO_IN_NEED),
                     Errand::Ammo => short.min(AMMO_AT_LEAST),
+                    Errand::Weapon => short.min(WEAPONS_AT_LEAST),
                     _ => 1,
                 };
                 let money = if pressing { self.gold } else { self.budget(self.gold) };
@@ -804,11 +814,11 @@ mod tests {
     use ot_protocol::Item;
     use std::rc::Rc;
 
-    /// A town with one shop that sells arrows at 3, ham at 8 and backpacks at 20.
+    /// A town with one shop that sells arrows at 3, spears at 5, ham at 8 and backpacks at 20.
     fn town() -> Knowledge {
         let mut town = crate::knowledge::tests::knowledge(&["#######", "#..T..#", "#.....#", "#..N..#", "#######"]);
         let sells = |item, charges| Ware { item, charges, pays: 0 };
-        town.learn_wares("Rashid", vec![sells(ARROW, 3), sells(HAM, 8), sells(BACKPACK, 20), sells(SPEAR, 10)]);
+        town.learn_wares("Rashid", vec![sells(ARROW, 3), sells(HAM, 8), sells(BACKPACK, 20), sells(SPEAR, 5)]);
         town.learn_foods(&[ot_data::foods::Food { item: HAM, filling: 30 }]);
         town
     }
@@ -839,9 +849,12 @@ mod tests {
     fn with_nothing_to_fight_with_a_bot_buys_what_its_money_reaches_to() {
         let wants =
             |world: &World| pressing(world, &town(), &Pack::of("Paladin"), &defs(), &ReflexDefs::default(), 0.0);
-        // Not enough for arrows worth the walk, enough for a spear.
+        // Not enough for arrows worth the walk, enough for a few spears.
         let poor = bot(Some(BOW), Some((COIN, 15)), true, 100);
         assert_eq!(wants(&poor), (vec![Errand::Weapon], vec![Errand::Ammo]));
+        // One spear breaks among the monsters within a minute: with money for
+        // one only, it makes do with its fists until it can pay for three.
+        assert_eq!(wants(&bot(Some(BOW), Some((COIN, 9)), true, 100)), (vec![], vec![Errand::Ammo, Errand::Weapon]));
         assert_eq!(wants(&bot(Some(BOW), Some((COIN, 5)), true, 100)), (vec![], vec![Errand::Ammo, Errand::Weapon]));
         // The bow is lost and the hands are empty: a spear; arrows are no use without a bow.
         assert_eq!(wants(&bot(None, Some((COIN, 50)), true, 100)), (vec![Errand::Weapon], vec![]));

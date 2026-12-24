@@ -222,10 +222,8 @@ impl Place {
                         }
                         let crowd = around.claims.borrow().others_near(place.center, CROWD_TILES, around.owner);
                         let been = place.center.z == here.z && place.center.distance(here) <= CROWD_TILES;
-                        let no_rest = unwell && around.knowledge.is_safe(place.center);
                         let weight = liked * taste(around.owner, place.center) / (1.0 + 1.5 * crowd as f64)
-                            * if been { 0.1 } else { 1.0 }
-                            * if no_rest { 0.03 } else { 1.0 };
+                            * if been { 0.1 } else { 1.0 };
                         places.push((weight, place));
                     }
                 }
@@ -242,11 +240,22 @@ impl Place {
                     for i in (1..spots.len()).rev() {
                         spots.swap(i, rng.index(i + 1));
                     }
-                    for spot in spots {
+                    let does_good = |pos: Position| !unwell || !around.knowledge.is_safe(pos);
+                    for spot in spots.into_iter().filter(|spot| does_good(spot.pos)) {
                         let free = around.claims.borrow().is_free(spot.pos, around.owner) && looks_free(spot.pos);
                         if free && around.claims.borrow_mut().claim(spot.pos, around.owner, CLAIM_HOLD) {
                             return Some(Found { pos: spot.pos, face: spot.face });
                         }
+                    }
+                    // Depots, temples and shops are mostly protection zones: the
+                    // hurt stand in the street outside the one they chose.
+                    let outside = (0..OUTSIDE_TRIES).filter(|_| unwell).find_map(|_| {
+                        let pos = around.knowledge.random_standable(place.center, 2, OUTSIDE_TILES, rng)?;
+                        let free = does_good(pos) && looks_free(pos) && unclaimed(pos);
+                        (free && around.claims.borrow_mut().claim(pos, around.owner, CLAIM_HOLD)).then_some(pos)
+                    });
+                    if let Some(pos) = outside {
+                        return Some(Found { pos, face: None });
                     }
                 }
                 None
@@ -278,6 +287,10 @@ impl Place {
 }
 
 /// Where people stand around in town, and how well liked each kind of place is.
+/// How far from a place the hurt look for somewhere outside it to stand, and
+/// how often they look.
+const OUTSIDE_TILES: u32 = 12;
+const OUTSIDE_TRIES: u32 = 12;
 const HANGOUTS: [(PlaceKind, f64); 4] =
     [(PlaceKind::Depot, 3.0), (PlaceKind::Temple, 1.6), (PlaceKind::Bank, 0.8), (PlaceKind::Shop, 0.35)];
 /// Below this share of its health a bot looks for a place where it gets well.
@@ -416,10 +429,11 @@ mod tests {
         // With three others there already, fewer go.
         let crowded: u32 = (1..=8).map(|owner| stands(owner, (8, 8), &[91, 92, 93]).0).sum();
         assert!(crowded * 2 < depot, "{crowded} of {depot} still go where three stand already");
-        // Hurt, a bot keeps out of the temple: nobody gets well in a protection zone.
+        // Hurt, a bot keeps out of the temple, and stands outside it instead:
+        // nobody gets well in a protection zone.
         let well: u32 = (1..=8).map(|owner| stands_at(owner, (8, 8), &[], 100).1).sum();
         let hurt: u32 = (1..=8).map(|owner| stands_at(owner, (8, 8), &[], 60).1).sum();
-        assert!(well > 100 && hurt < 20, "{well} stands in the temple when well, {hurt} when hurt");
+        assert!(well > 100 && hurt == 0, "{well} stands in the temple when well, {hurt} when hurt");
         // One who has just stood at the depot goes somewhere else next.
         let again: u32 = (1..=8).map(|owner| stands(owner, (3, 2), &[]).0).sum();
         assert!(again * 3 < depot, "{again} of {depot} stay at the depot they are at");
