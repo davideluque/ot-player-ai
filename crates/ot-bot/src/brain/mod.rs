@@ -81,6 +81,8 @@ pub struct Shared {
     pub online: Rc<RefCell<HashSet<String>>>,
     /// Whom this bot remembers. It outlives the session.
     pub people: Rc<RefCell<temperament::People>>,
+    /// What this bot has in the bank, as far as it knows. Likewise.
+    pub savings: Rc<std::cell::Cell<Option<u32>>>,
     /// This bot's number among them.
     pub owner: u32,
     /// As the bots file says: "knight", "druid", ...
@@ -174,7 +176,10 @@ impl Brain {
         let temper = behavior.temperaments.of(&shared.name, shared.temperament.as_deref());
         shared.people.borrow_mut().begin_session();
         let status = MindStatus { temperament: temper.name.clone(), ..MindStatus::default() };
-        let pack = pack::Pack::of(&shared.vocation);
+        let mut pack = pack::Pack::of(&shared.vocation);
+        if let Some(balance) = shared.savings.get() {
+            pack.shops.learn_balance(balance, f64::NEG_INFINITY);
+        }
         Brain {
             temper,
             mover: Mover::new(Rc::clone(&shared.knowledge)),
@@ -409,6 +414,7 @@ impl Brain {
             let bank = world.pos.is_some_and(|here| !knowledge.places_of(PlaceKind::Bank, here).is_empty());
             let ask_the_bank = !stuck.is_empty() && savings && bank && self.pack.shops.balance().is_none();
             self.needy = !settled.is_empty() || ask_the_bank;
+            self.shared.savings.set(self.pack.shops.balance());
             self.wont_mend = stuck.contains(&shopping::Errand::Food);
             self.status.kit = match (kit.missing(), stuck.is_empty()) {
                 (missing, _) if missing.is_empty() => missing,

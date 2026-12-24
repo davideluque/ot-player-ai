@@ -136,6 +136,8 @@ async fn supervise(
     let mut farewell = Farewell::Out;
     // Whom the bot remembers: kept from one session to the next.
     let people = Rc::default();
+    // What it has in the bank, as far as it knows: likewise.
+    let savings = Rc::default();
     // After the server's waiting list the bot asks again when told to, not in turn.
     let mut in_queue = false;
     loop {
@@ -148,7 +150,7 @@ async fn supervise(
         }
         let began = Instant::now();
         let logins = status.borrow().logins;
-        let outcome = bot::run_session(&setup, &entry, &mut behavior, &status, &people, &mut stop).await;
+        let outcome = bot::run_session(&setup, &entry, &mut behavior, &status, (&people, &savings), &mut stop).await;
         let was_online = status.borrow().logins > logins;
         if began.elapsed() > Duration::from_secs(300) {
             failures = 0;

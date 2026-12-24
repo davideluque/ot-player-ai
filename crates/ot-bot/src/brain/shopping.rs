@@ -54,6 +54,8 @@ const AMMO_IN_NEED: u32 = 10;
 const HURT_SHARE: f64 = 0.8;
 /// How many a bot buys of a weapon that comes in a bundle, like spears.
 const SPARE_WEAPONS: u32 = 3;
+/// How long something a bot needed and could not get at a shop is left alone.
+const NEED_FUTILE_SECONDS: f64 = 600.0;
 /// What the bot carries is not known before its backpack is open: the errands
 /// wait this long for that, at most.
 const BAG_SECONDS: f64 = 12.0;
@@ -100,7 +102,7 @@ pub struct Memory {
     /// last did.
     balance: Option<(u32, f64)>,
     /// When an NPC last said something to the bot.
-    npc_spoke_at: Option<f64>,
+    npc_spoke: Option<(String, f64)>,
 }
 
 impl Memory {
@@ -127,13 +129,16 @@ impl Memory {
         self.balance.map_or(f64::NEG_INFINITY, |(_, at)| at)
     }
 
-    /// When an NPC last said something to the bot; long ago if never.
-    pub fn npc_spoke_at(&self) -> f64 {
-        self.npc_spoke_at.unwrap_or(f64::NEG_INFINITY)
+    /// When this NPC last said something to the bot, if it was the last to; long ago if not.
+    pub fn npc_spoke_at(&self, npc: &str) -> f64 {
+        match &self.npc_spoke {
+            Some((name, at)) if name.eq_ignore_ascii_case(npc) => *at,
+            _ => f64::NEG_INFINITY,
+        }
     }
 
-    pub fn npc_spoke(&mut self, now: f64) {
-        self.npc_spoke_at = Some(now);
+    pub fn npc_spoke(&mut self, npc: &str, now: f64) {
+        self.npc_spoke = Some((npc.to_string(), now));
     }
 
     pub fn learn_balance(&mut self, gold: u32, now: f64) {
@@ -251,7 +256,9 @@ pub fn pressing(
     let wishes = Wishes::new(world, knowledge, pack, defs, reflex_defs, now);
     let wanted = [Errand::Bag, Errand::Ammo, Errand::Weapon, Errand::Food];
     let wanted = wanted.into_iter().filter(|errand| wishes.pressing(*errand));
-    wanted.partition(|errand| !knowledge.shops_with(here, |ware| wishes.served_by(*errand, ware)).is_empty())
+    // A shop where nobody answered a moment ago is no help for now.
+    let open = |place: &&crate::knowledge::Place| !wishes.memory.is_shunned(place.center, now);
+    wanted.partition(|errand| knowledge.shops_with(here, |ware| wishes.served_by(*errand, ware)).iter().any(open))
 }
 
 impl Shopping {
@@ -270,7 +277,8 @@ impl Shopping {
             }
             // Nothing to buy and nothing to sell, ever.
             let defs = ctx.pack_defs;
-            if defs.supplies.is_none() && defs.loot.as_ref().is_none_or(|loot| loot.worth.is_none()) {
+            let buys = defs.supplies.is_some() || !defs.weapons.is_empty();
+            if !buys && defs.loot.as_ref().is_none_or(|loot| loot.worth.is_none()) {
                 return Status::Success;
             }
             // Empty and not yet looked into are not the same.
@@ -390,12 +398,7 @@ impl Shopping {
             }
             Stage::Deal => match (&world.shop, visit.pending.take()) {
                 (None, _) => over = true,
-                // The window counts what is in the bank as money too: what it
-                // shows beyond what the bot carries is its account.
-                (Some(shop), None) if ctx.pack.shops.balance_heard_at() < visit.since => {
-                    let carried = gold(world, ctx.pack.carried(world));
-                    ctx.pack.shops.learn_balance(shop.money.saturating_sub(carried), now);
-                }
+
                 // The server has not said yet what came of the last deal.
                 (Some(shop), Some(pending)) if shop.updates == pending.updates && now - pending.at <= DEAL_SECONDS => {
                     visit.pending = Some(pending);
@@ -425,6 +428,13 @@ impl Shopping {
                 }
                 (Some(_), None) if now < visit.next_at => {}
                 (Some(shop), None) => {
+                    // The window counts what is in the bank as money too: what it
+                    // shows beyond what the bot carries is its account, before
+                    // the first deal and after every one.
+                    let in_the_bank = shop.money.saturating_sub(gold(world, ctx.pack.carried(world)));
+                    if ctx.pack.shops.balance() != Some(in_the_bank) {
+                        ctx.pack.shops.learn_balance(in_the_bank, now);
+                    }
                     let wishes = Wishes::of(ctx);
                     let deal =
                         (visit.deals < DEALS_A_VISIT).then(|| wishes.next_deal(shop, &self.todo, visit)).flatten();
@@ -435,6 +445,13 @@ impl Shopping {
                             visit.pending = Some(Pending { asked, at: now, updates: shop.updates, money: shop.money });
                         }
                         None => {
+                            // What it came for in need and could not get here (too
+                            // heavy, not on offer after all) is not tried again at once.
+                            for errand in self.todo.iter().filter(|errand| wishes.pressing(**errand)) {
+                                if wishes.knowledge.wares(&visit.npc).iter().any(|ware| wishes.kind(*errand, ware)) {
+                                    ctx.pack.shops.futile.push((*errand, now + NEED_FUTILE_SECONDS));
+                                }
+                            }
                             visit.done = true;
                             visit.stage = Stage::Leave { since: now, said: false };
                             visit.next_at = now + ctx.rng.range(0.7, 1.6);
@@ -497,10 +514,13 @@ impl<'a> Wishes<'a> {
         let money = gold(world, pack.carried(world)) + pack.shops.balance().unwrap_or(0);
         // The first on its vocation's list that it can pay for; if none, the
         // first that is to be had at all.
+        // Not what the server would not let it hold, nor from a shop where
+        // nobody answered a moment ago.
         let sold = |name: &String, most: u32| {
-            let item = items.id_of(name)?;
+            let item = items.id_of(name).filter(|item| !pack.refuses(*item))?;
             let offered = |ware: &Ware| ware.item == item && ware.charges > 0 && ware.charges <= most;
-            world.pos.filter(|here| !knowledge.shops_with(*here, offered).is_empty()).map(|_| item)
+            let open = |place: &&crate::knowledge::Place| !pack.shops.is_shunned(place.center, now);
+            world.pos.filter(|here| knowledge.shops_with(*here, offered).iter().any(open)).map(|_| item)
         };
         let listed = defs.weapons.get(pack.vocation()).map_or(&[][..], Vec::as_slice);
         let weapon =
@@ -791,6 +811,12 @@ mod tests {
         // The bow is lost and the hands are empty: a spear; arrows are no use without a bow.
         assert_eq!(wants(&bot(None, Some((COIN, 50)), true, 100)), (vec![Errand::Weapon], vec![]));
         assert_eq!(wants(&bot(Some(SPEAR), Some((COIN, 50)), true, 100)), (vec![], vec![]));
+        // What the server would not let it hold it does not buy again.
+        let mut burnt = Pack::of("paladin");
+        burnt.refused(SPEAR);
+        let again =
+            pressing(&bot(None, Some((COIN, 50)), true, 100), &town(), &burnt, &defs(), &ReflexDefs::default(), 0.0);
+        assert_eq!(again, (vec![], vec![]));
         // A knight's list is empty here: nothing to go for.
         let knight = pressing(
             &bot(None, Some((COIN, 50)), true, 100),

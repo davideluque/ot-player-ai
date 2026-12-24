@@ -17,6 +17,10 @@ pub const CLAIM_HOLD: Duration = Duration::from_secs(600);
 /// Places further away than this are not walked to on a whim.
 const FAR: u32 = 150;
 
+/// A bot whose health will not mend still goes about its day above this share
+/// of it: the hunt itself sends home whoever is below half.
+const FIT_TO_GO: f64 = 0.5;
+
 /// What the bot's mind can be asked about.
 pub struct Mind<'a> {
     pub world: &'a World,
@@ -82,11 +86,13 @@ impl Input {
             Input::Needy => f64::from(u8::from(mind.needy)),
             Input::Health => {
                 let stats = &mind.world.stats;
-                // Health that will not come back by waiting is no reason to wait.
-                if stats.max_health == 0 || mind.wont_mend {
+                let share = f64::from(stats.health) / f64::from(stats.max_health.max(1));
+                // Health that will not come back by waiting is no reason to wait,
+                // as long as there is enough of it to go anywhere at all.
+                if stats.max_health == 0 || (mind.wont_mend && share >= FIT_TO_GO) {
                     1.0
                 } else {
-                    f64::from(stats.health) / f64::from(stats.max_health)
+                    share
                 }
             }
         };

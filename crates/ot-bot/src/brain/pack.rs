@@ -200,8 +200,10 @@ impl Pack {
                         self.shops.learn_balance(balance, f64::NEG_INFINITY);
                     }
                 }
-                Event::Heard { class, text, .. } if *class == ot_protocol::game::client::speak::PRIVATE_FROM_NPC => {
-                    self.shops.npc_spoke(now);
+                Event::Heard { class, text, speaker, .. }
+                    if *class == ot_protocol::game::client::speak::PRIVATE_FROM_NPC =>
+                {
+                    self.shops.npc_spoke(speaker, now);
                     if let Some(balance) = super::banking::account(text, self.shops.balance()) {
                         self.shops.learn_balance(balance, now);
                     }
@@ -218,6 +220,16 @@ impl Pack {
 
     pub fn vocation(&self) -> &str {
         &self.vocation
+    }
+
+    #[cfg(test)]
+    pub(crate) fn refused(&mut self, item: u16) {
+        self.unwearable.push(item);
+    }
+
+    /// Whether the server would not let the bot put this on.
+    pub fn refuses(&self, item: u16) -> bool {
+        self.unwearable.contains(&item)
     }
 
     /// Keeps the backpack open: that is how the bot knows what it carries.
@@ -317,9 +329,15 @@ impl Pack {
         let items = world.item_types();
         // A bow it only carries to sell is not its weapon.
         let own: Vec<Item> = self.carried(world).iter().copied().filter(|i| self.shops.for_sale(i.id) == 0).collect();
-        let armed = match weapon(items, &world.inventory, &own, &self.unwearable, prefers(&self.vocation)) {
-            Some(choice) if choice.loaded => Armed::Ready,
-            Some(choice) if choice.carried.is_none() => Armed::Empty,
+        let bag = self.bag.and_then(|number| world.containers.get(&number));
+        let room = bag.is_some_and(|bag| bag.items.len() < usize::from(bag.capacity));
+        let all = weapons(items, &world.inventory, &own, &self.unwearable, prefers(&self.vocation));
+        let held = |loaded: bool| all.iter().any(|(_, w)| w.carried.is_none() && w.loaded == loaded);
+        let armed = match all.iter().max_by_key(|(worth, _)| *worth).map(|(_, choice)| choice) {
+            Some(choice) if choice.loaded && (choice.carried.is_none() || room || held(true)) => Armed::Ready,
+            // What it would use is in a backpack too full to put the empty bow into.
+            Some(choice) if choice.loaded && !held(false) => Armed::Ready,
+            Some(_) if held(false) => Armed::Empty,
             _ => Armed::Not,
         };
         let food = self.at_hand(world).filter(|item| knowledge.food(item.id).is_some()).map(|item| item.count()).sum();
@@ -625,13 +643,15 @@ pub struct Weapon<'a> {
     pub loaded: bool,
 }
 
-pub fn weapon<'a>(
+/// Everything the bot could fight with, each with what it is worth to it:
+/// what is in its hands first, then the backpack in its order.
+fn weapons<'a>(
     items: &'a ItemTypes,
     inventory: &[Option<Item>; 11],
     bag: &[Item],
     refused: &[u16],
     prefers: Option<WeaponKind>,
-) -> Option<Weapon<'a>> {
+) -> Vec<(u32, Weapon<'a>)> {
     let arms = |item: &Item| items.arms(item.id).filter(|_| !refused.contains(&item.id));
     let held = || HANDS.iter().filter_map(|slot| inventory[*slot].as_ref());
     let everything = || bag.iter().chain(held()).chain(inventory[BELT].iter());
@@ -652,11 +672,24 @@ pub fn weapon<'a>(
         let arms = fights(item)?;
         Some(Weapon { carried: Some(index), arms, loaded: loaded(arms) })
     });
+    in_hand.chain(in_bag).map(|weapon| (worth(&weapon), weapon)).collect()
+}
+
+pub fn weapon<'a>(
+    items: &'a ItemTypes,
+    inventory: &[Option<Item>; 11],
+    bag: &[Item],
+    refused: &[u16],
+    prefers: Option<WeaponKind>,
+) -> Option<Weapon<'a>> {
     // The first of the best: nobody swaps one blade for another like it.
-    in_hand.chain(in_bag).fold(None, |best: Option<Weapon>, next| match best {
-        Some(best) if worth(&best) >= worth(&next) => Some(best),
-        _ => Some(next),
-    })
+    weapons(items, inventory, bag, refused, prefers)
+        .into_iter()
+        .fold(None, |best: Option<(u32, Weapon)>, next| match best {
+            Some(best) if best.0 >= next.0 => Some(best),
+            _ => Some(next),
+        })
+        .map(|(_, weapon)| weapon)
 }
 
 /// Whether this is something to fight with, in a hand.
@@ -696,7 +729,7 @@ fn arming(
     let held = |slot: &usize| Some((*slot, inventory[*slot]?));
     let arms = |item: &Item| items.arms(item.id);
     // A weapon the shop put into the belt is of no use there.
-    if let Some(item) = inventory[BELT].filter(|item| arms(item).is_some_and(|a| fights(a.kind))) {
+    if let Some(item) = inventory[BELT].filter(|item| room && arms(item).is_some_and(|a| fights(a.kind))) {
         return stow(BELT, item);
     }
     let Some(choice) = weapon(items, inventory, bag, refused, prefers).filter(|choice| choice.loaded) else {
@@ -881,6 +914,34 @@ pub(crate) mod tests {
         assert_eq!(settle(&mut inventory, &mut bag, archer), 3);
         assert_eq!((inventory[6], inventory[BELT]), (Some(Item::new(BOW)), Some(arrows)));
         assert_eq!(bag.iter().map(|item| item.id).collect::<Vec<_>>(), [SPEAR, SWORD, HAM]);
+    }
+
+    #[test]
+    fn a_sword_in_a_backpack_too_full_for_the_bow_is_no_weapon_yet() {
+        use crate::world::Container;
+        let mut world = World::new(std::rc::Rc::new(items()));
+        world.inventory[6] = Some(Item::new(BOW));
+        world.inventory[usize::from(BACK)] = Some(Item::new(BACKPACK));
+        let full = Container { capacity: 2, items: vec![Item::new(SWORD), Item::new(HAM)], ..Container::default() };
+        world.containers.insert(0, full);
+        let pack = Pack { bag: Some(0), ..Pack::of("paladin") };
+        let knowledge = Knowledge::default();
+        assert_eq!(pack.kit(&world, &knowledge).armed, Armed::Empty, "the bow cannot be put away");
+        let bag = world.containers[&0].items.clone();
+        assert!(arming(world.item_types(), &world.inventory, 0, &bag, false, &[], pack_prefers(&pack)).is_none());
+        // With room for the bow, the sword is as good as in the hand.
+        world.containers.get_mut(&0).unwrap().capacity = 3;
+        assert_eq!(pack.kit(&world, &knowledge).armed, Armed::Ready);
+        // A spear stuck in the belt of a bot with a full backpack does not stop the hands.
+        world.containers.get_mut(&0).unwrap().capacity = 2;
+        world.inventory[6] = None;
+        world.inventory[BELT] = Some(Item::new(SPEAR));
+        let step = arming(world.item_types(), &world.inventory, 0, &bag, false, &[], Some(WeaponKind::Melee));
+        assert!(matches!(step, Some((_, Some(SWORD)))), "{step:?}");
+    }
+
+    fn pack_prefers(pack: &Pack) -> Option<WeaponKind> {
+        prefers(pack.vocation())
     }
 
     #[test]

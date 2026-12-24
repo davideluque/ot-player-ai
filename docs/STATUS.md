@@ -39,6 +39,7 @@
 - Bots stand at the depot but do not open their lockers.
 - What a bot has in the bank it has to ask again after the program restarts (milestone 5's memory will keep it).
 - A bot without a backpack whose hands are full cannot take up a weapon it buys (it lands in the belt); it buys the backpack first when it can pay for both.
+- A bot below half its health with nothing to eat, no money and no savings has no way out: nothing heals on an empty stomach on this server, and it is too hurt to hunt. It stays in town (fishing, or a friend's help in milestone 6, would be a way).
 - Knights can buy no blade in the first town (no shop near sells one they could pay for): a knight who lost everything buys spears.
 - Whom a bot has met is remembered only while it stays online: after a reconnect or a restart it may greet the same people again.
 - A bot that steps aside for someone during an errand does not go back to its spot; the errand still counts as done.

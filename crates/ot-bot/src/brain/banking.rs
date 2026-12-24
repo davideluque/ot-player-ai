@@ -54,6 +54,7 @@ pub struct Banking {
     /// When the last thing was said that the banker has to answer.
     asked_at: f64,
     waited: bool,
+    went_closer: bool,
 }
 
 /// What the bot would put in the bank right now.
@@ -102,14 +103,26 @@ impl Banking {
             .find(|c| c.kind == CreatureKind::Npc && c.name.eq_ignore_ascii_case(&self.npc) && c.pos.z == here.z)
             .map(|c| c.pos);
         let say = |ctx: &mut Ctx, words: String| ctx.out.push(ClientMsg::Say(Speech::ToNpc(words)));
-        let heard = ctx.pack.shops.npc_spoke_at() >= self.asked_at;
-        let answered = heard || now - self.asked_at > ANSWER_SECONDS;
+        // The banker has answered what was last said to it; or it never will.
+        let spoke = ctx.pack.shops.npc_spoke_at(&self.npc) >= self.asked_at;
+        let silent = !spoke && now - self.asked_at > ANSWER_SECONDS;
+        if silent && !matches!(self.stage, Stage::Walking | Stage::Greet) {
+            // Nothing is asked of, and nothing confirmed to, somebody who does not answer.
+            ctx.people.tell(format!("gets nowhere with {}", self.npc), now);
+            *self = Self::default();
+            return Status::Success;
+        }
         match self.stage {
             Stage::Walking => match (ctx.mover.state(), banker) {
                 (MoveState::Moving, _) => {}
                 (_, Some(at)) if at.distance(here) <= EARSHOT => {
                     self.stage = Stage::Greet;
                     self.next_at = now + ctx.rng.range(0.6, 1.6);
+                }
+                // Too far to be heard from where customers stand: right up to it.
+                (MoveState::Arrived(_), Some(at)) if !self.went_closer => {
+                    self.went_closer = true;
+                    ctx.mover.go(at, 2, now);
                 }
                 // Out of earshot behind its counter: it will stroll back.
                 (_, Some(_)) if !self.waited => {
@@ -130,13 +143,12 @@ impl Banking {
                 self.next_at = now + ctx.rng.range(1.3, 2.4);
             }
             // Not before the banker has said its welcome: it hears nobody it has not greeted.
-            Stage::Balance if now >= self.next_at && !answered => {}
-            Stage::Balance if now >= self.next_at => {
+            Stage::Balance if now >= self.next_at && spoke => {
                 say(ctx, "balance".into());
                 self.asked_at = now;
                 self.stage = Stage::Deposit;
             }
-            Stage::Deposit if answered && now >= self.asked_at + 1.0 => {
+            Stage::Deposit if spoke && now >= self.asked_at + 1.0 => {
                 match surplus(ctx.pack, world, savings) {
                     0 => self.stage = Stage::Leave,
                     amount => {
@@ -147,13 +159,13 @@ impl Banking {
                 }
                 self.next_at = now + ctx.rng.range(1.5, 2.6);
             }
-            Stage::Confirm if now >= self.next_at && answered => {
+            Stage::Confirm if now >= self.next_at && spoke => {
                 say(ctx, "yes".into());
                 self.asked_at = now;
                 self.stage = Stage::Leave;
                 self.next_at = now + ctx.rng.range(1.5, 2.6);
             }
-            Stage::Leave if now >= self.next_at && answered => {
+            Stage::Leave if now >= self.next_at && spoke => {
                 say(ctx, "bye".into());
                 *self = Self::default();
                 return Status::Success;
@@ -165,7 +177,7 @@ impl Banking {
 }
 
 /// What a banker's line says about the account: the balance it names, or the
-/// change a deposit or a withdrawal made to it.
+/// change a deposit or a withdrawal made to an account whose balance is known.
 pub fn account(line: &str, known: Option<u32>) -> Option<u32> {
     let number_after = |marker: &str| {
         let (_, rest) = line.split_once(marker)?;
@@ -175,9 +187,9 @@ pub fn account(line: &str, known: Option<u32>) -> Option<u32> {
         return Some(balance);
     }
     if let Some(amount) = number_after("You have deposited") {
-        return Some(known.unwrap_or(0).saturating_add(amount));
+        return Some(known?.saturating_add(amount));
     }
-    number_after("You have withdrawn").map(|amount| known.unwrap_or(0).saturating_sub(amount))
+    Some(known?.saturating_sub(number_after("You have withdrawn")?))
 }
 
 #[cfg(test)]
@@ -192,7 +204,7 @@ mod tests {
             Some(120_000)
         );
         assert_eq!(account("You have deposited 230 gold coins into your bank account.", Some(94)), Some(324));
-        assert_eq!(account("You have deposited 230 gold coins into your bank account.", None), Some(230));
+        assert_eq!(account("You have deposited 230 gold coins into your bank account.", None), None, "of how much?");
         assert_eq!(account("You have withdrawn 10 gold coins from your bank account.", Some(94)), Some(84));
         assert_eq!(account("You want to deposit 230 gold coins into your bank account?", Some(94)), None);
         assert_eq!(account("Hello! Welcome to the bank.", Some(94)), None);

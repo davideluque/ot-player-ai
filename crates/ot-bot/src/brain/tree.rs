@@ -384,6 +384,8 @@ impl Node {
                 let ground = ctx.trip.and_then(|i| ctx.knowledge.grounds.get(i));
                 let beyond_it = armed == Armed::Not && ground.is_some_and(|g| !hunting::suits(g, &ctx.hunter));
                 if armed == Armed::Empty || beyond_it {
+                    (*until, *quiet_since) = (None, None);
+                    ctx.fights = false;
                     *ctx.trip_over = true;
                     return Status::Success;
                 }
