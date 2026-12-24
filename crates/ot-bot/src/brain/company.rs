@@ -49,6 +49,8 @@ const SPARE_WORDS_BESIDE_ONE: usize = 2;
 const HELP_SECONDS: f64 = 10.0;
 /// After a walk to them that came to nothing it thinks again this much later.
 const WALK_AGAIN_SECONDS: f64 = 2.0;
+/// After so many in a row there is no way, and it says so.
+const WALKS_TO_GIVE_UP: u32 = 3;
 /// The way across town to those it is to hunt with.
 const MEET_SECONDS: f64 = 90.0;
 
@@ -171,6 +173,8 @@ struct Friend {
     last_here: Position,
     asked_where: bool,
     said_no_way: bool,
+    /// Walks to them that came to nothing, one after the other.
+    failed: u32,
     /// The spot they left the floor from, and where the passage there comes out.
     went: Option<(Position, Option<Position>)>,
     walk_again_at: f64,
@@ -541,7 +545,7 @@ impl Company {
         // seen, or through the passage by which they left.
         let (to, near) = match them {
             Some(them) if them.pos.distance(here) <= KEEP_TILES => {
-                friend.said_no_way = false;
+                (friend.said_no_way, friend.failed) = (false, 0);
                 if std::mem::take(&mut friend.walks) {
                     mover.stop();
                 }
@@ -563,7 +567,9 @@ impl Company {
         if matches!(mover.state(), MoveState::Failed(_)) {
             friend.walk_again_at = now + WALK_AGAIN_SECONDS;
             mover.stop();
-            if !std::mem::replace(&mut friend.said_no_way, true) {
+            friend.failed += 1;
+            // Once or twice, somebody was only in the way.
+            if friend.failed >= WALKS_TO_GIVE_UP && !std::mem::replace(&mut friend.said_no_way, true) {
                 say(&lines.no_way, &name, true, voice, rng, now);
                 people.tell(format!("finds no way to where {name} went"), now);
             }
@@ -684,6 +690,7 @@ impl Company {
                     last_here: there,
                     asked_where: false,
                     said_no_way: false,
+                    failed: 0,
                     went: None,
                     walk_again_at: 0.0,
                     walks: false,
