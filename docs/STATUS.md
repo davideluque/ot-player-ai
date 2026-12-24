@@ -108,15 +108,30 @@ From the owner, after meeting the bots in the game. In this order:
    left it alone for ten minutes, then took it and went back to where he
    stood. (He now waits up to four minutes longer than the ten, not to the
    second.)
-4. **How many bots are online.** `otbot online 8`: one command to see and change
-   the number, without a restart, remembered after one, bots coming and going
-   one at a time. Built on its own branch; after the pickups.
+4. **How many bots are online.** Built: `otbot online` shows the number that
+   may be online and how many are; `otbot online 8` changes it without a
+   restart and remembers it (`online.txt` in the running folder); it also works
+   while the program is stopped. `max_online` in the config file is the
+   ceiling: a higher number is refused. Bots come in one at a time; a bot that
+   has to go finishes what it is doing (a hunter comes home first), and nobody
+   logs off in a fight. With more bots in the bots file than may be online they
+   take turns: one comes in when another takes its break. New entries in the
+   bots file are picked up by the command, without a restart; when there are
+   fewer bots than the number asked for, the answer says what to do.
+
+   Seen on the private copy, with a second group of four test accounts: two of
+   three came in and the third waited; raised to four, the third came in and
+   the answer said that only three bots exist and how to add one; the fourth
+   was added to the file and joined on the next `otbot online 4`; lowered to
+   one, the two standing in town logged off 40 seconds apart, then the hunter
+   was called home ("ends the hunt after 2 minutes: called home") and logged
+   off a minute later; the fourth went on hunting. Six was refused.
 
 After milestone 4, before milestone 5: **bots that hunt together** (the owner's
 wish). Two to four bots who like each other meet, form a party, walk to the
 ground together, share roles (the knight in front), wait for each other, heal
 and help, share the loot fairly and go home together. Not always: many still
-hunt alone, and a thief may be a bad partner.
+hunt alone, and a thief may be a bad partner. Issue #33.
 
 ### Milestone 4, next (issue #5)
 
