@@ -646,6 +646,9 @@ pub(crate) mod tests {
     const COIN: u16 = 3031;
     const POTION: u16 = 266;
     const WALL: u16 = 1000;
+    /// Two things one can pick up: one worth having, one not.
+    pub(crate) const NUGGET: u16 = 3040;
+    pub(crate) const OLD_SHOE: u16 = 3041;
 
     pub(crate) fn item_types() -> Rc<ItemTypes> {
         let ground = |id| ItemType { id, group: ItemGroup::Ground, speed: 150, ..ItemType::default() };
@@ -658,6 +661,8 @@ pub(crate) mod tests {
             ItemType { id: FIRE, ..ItemType::default() },
             ItemType { id: COIN, ..ItemType::default() },
             ItemType { id: POTION, ..ItemType::default() },
+            ItemType { id: NUGGET, flags: flag::PICKUPABLE | flag::MOVEABLE, ..ItemType::default() },
+            ItemType { id: OLD_SHOE, flags: flag::PICKUPABLE | flag::MOVEABLE, ..ItemType::default() },
         ]);
         // What only the server's items.xml knows about them.
         types
@@ -668,6 +673,8 @@ pub(crate) mod tests {
 <item id="516" name="carved stone tile"><attribute key="type" value="teleport" /></item>
 <item id="2120" name="fire field"><attribute key="type" value="magicfield" /></item>
 <item id="266" name="health potion" />
+<item id="3040" name="gold nugget" />
+<item id="3041" name="old shoe" />
 </items>"#,
             )
             .unwrap();

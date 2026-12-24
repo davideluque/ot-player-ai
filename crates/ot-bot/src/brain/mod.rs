@@ -6,6 +6,7 @@
 
 pub mod banking;
 pub mod data;
+pub mod finds;
 pub mod goals;
 pub mod hunting;
 pub mod manners;
@@ -154,6 +155,7 @@ pub struct Brain {
     was_at: String,
     /// What the bot turned to, and why, since the log last asked.
     notes: Vec<String>,
+    finds: finds::Finds,
     errand: bool,
     savings: bool,
     /// What a reaction to an event wants sent: it goes out with the next tick.
@@ -241,6 +243,7 @@ impl Brain {
             at_a_counter: false,
             was_at: String::new(),
             notes: Vec::new(),
+            finds: Default::default(),
             errand: false,
             savings: false,
             outbox: Vec::new(),
@@ -508,6 +511,7 @@ impl Brain {
                 self.notes.push(format!("turns to: {what} ({})", self.chooser.reason));
                 if let Some(old) = before {
                     self.status.changes_of_mind += 1;
+                    self.finds.forget_the_job();
                     self.plans[old].reset(&mut self.mover, &mut self.voice);
                     // The hunting trip, if there was one, is off.
                     (self.trip, self.trip_over) = (None, false);
@@ -607,6 +611,7 @@ impl Brain {
         if fleeing && !std::mem::replace(&mut self.fleeing, fleeing) {
             // Wherever it was going, it is not going there now.
             self.mover.stop();
+            self.finds.forget_the_job();
             self.status.flights += u32::from(self.chooser.current.is_some());
             let health = (reflexes::health_share(world) * 100.0).round();
             let unarmed = if self.out_of_its_depth { ", with nothing to fight with" } else { "" };
@@ -631,6 +636,8 @@ impl Brain {
         let attack_real = self.behavior.temperaments.attack_real_players;
         let online = Rc::clone(&self.shared.online);
         let fair_game = move |name: &str| attack_real || online.borrow().contains(&name.to_lowercase());
+        let bots = Rc::clone(&self.shared.bots);
+        let is_bot = move |name: &str| bots.contains(&name.to_lowercase());
         if let Some(cur) = self.chooser.current {
             let mut ctx = Ctx {
                 now,
@@ -658,6 +665,8 @@ impl Brain {
                 people: &mut people,
                 fair_game: &fair_game,
                 banking: false,
+                finds: &mut self.finds,
+                is_bot: &is_bot,
                 personality: &self.personality,
                 stretch: 1.0,
                 break_for: &mut self.break_for,

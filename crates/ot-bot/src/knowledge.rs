@@ -218,6 +218,8 @@ pub struct Knowledge {
     foods: HashMap<u16, u32>,
     /// What each shop NPC deals in, by lower-case name.
     wares: HashMap<String, Vec<Ware>>,
+    /// The things one could pick up that the map itself put where they lie.
+    placed: HashSet<(Position, u16)>,
 }
 
 /// What a player knows about a kind of monster.
@@ -331,6 +333,9 @@ impl Knowledge {
             let (mut ground, mut blocked, mut clear) = (false, tile.house_id != 0, false);
             let (mut door_here, mut solid) = (false, false);
             for item in &tile.items {
+                if items.get(item.id).is_some_and(|t| t.has(flag::PICKUPABLE)) {
+                    know.placed.insert((pos, item.id));
+                }
                 let (up, down) = (passages.up.contains(&item.id), passages.down.contains(&item.id));
                 if (up || down) && tile.house_id == 0 {
                     climbs.push((pos, item.id, up));
@@ -432,6 +437,17 @@ impl Knowledge {
 
     /// Whether the map lets a creature walk here. Says nothing about who or what is
     /// there right now.
+    /// Whether the map itself put a thing of this kind here: a ware on a shop's
+    /// table, a decoration. Such things are not for taking.
+    pub fn is_placed(&self, pos: Position, item: u16) -> bool {
+        self.placed.contains(&(pos, item))
+    }
+
+    #[cfg(test)]
+    pub(crate) fn place(&mut self, pos: Position, item: u16) {
+        self.placed.insert((pos, item));
+    }
+
     pub fn walkable(&self, pos: Position) -> bool {
         self.flags(pos) & bit::WALK != 0
     }
