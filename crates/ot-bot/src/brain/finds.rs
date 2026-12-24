@@ -19,6 +19,8 @@ use std::collections::HashMap;
 
 /// Seen with a real player in view: theirs, for this long.
 const REAL_PLAYERS_SECONDS: f64 = 600.0;
+/// And up to this much longer: nobody watches the clock for it.
+const REAL_PLAYERS_SLACK: f64 = 240.0;
 /// Seen with another bot near it: that one gets the first chance.
 const OTHERS_SECONDS: f64 = 60.0;
 /// Nobody about: still a moment before a bot notices and makes up its mind.
@@ -280,10 +282,11 @@ impl Finds {
             }
             let bot_near = players.iter().any(|(p, real)| !real && p.z == at.z && p.distance(*at) <= NEAR_TILES);
             let seen = self.seen.entry((*at, item.id)).or_insert_with(|| {
+                // Never on the dot: a while after the time is up.
                 let wait = if real_about {
-                    REAL_PLAYERS_SECONDS
+                    REAL_PLAYERS_SECONDS + rng.range(0.0, REAL_PLAYERS_SLACK)
                 } else if bot_near {
-                    OTHERS_SECONDS
+                    OTHERS_SECONDS + rng.range(NOTICE_SECONDS.0, NOTICE_SECONDS.1)
                 } else {
                     rng.range(NOTICE_SECONDS.0, NOTICE_SECONDS.1)
                 };

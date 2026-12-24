@@ -102,6 +102,12 @@ From the owner, after meeting the bots in the game. In this order:
    real player stands near: that may be theirs. What another bot may have
    dropped waits a minute. What it took to sell goes on its list of things to
    sell.
+
+   Seen on the private copy: the test player walked up to a knight standing
+   idle, dropped a brass armor two steps from him and logged out. The knight
+   left it alone for ten minutes, then took it and went back to where he
+   stood. (He now waits up to four minutes longer than the ten, not to the
+   second.)
 4. **How many bots are online.** `otbot online 8`: one command to see and change
    the number, without a restart, remembered after one, bots coming and going
    one at a time. Built on its own branch; after the pickups.
