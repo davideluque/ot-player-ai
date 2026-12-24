@@ -3,7 +3,7 @@
 //! over their heads (`monster.name`). "Old Wolf" is one more "Wolf" to whoever meets it.
 
 use crate::monsters::Monsters;
-use crate::tfs::monsters::{each_script, made_as, parse};
+use crate::tfs::monsters::{each_script, made_as, parse_named};
 use crate::DataError;
 use std::collections::HashMap;
 use std::path::Path;
@@ -14,7 +14,10 @@ pub fn load(dir: &Path) -> Result<(Monsters, HashMap<String, String>), DataError
     let (mut monsters, mut shown) = (Monsters::default(), HashMap::new());
     let mut disguised = Vec::new();
     each_script(dir, |text| {
-        let read = text.and_then(|text| Some((made_as(text)?.trim(), parse(text)?)));
+        let read = text.and_then(|text| {
+            let made = made_as(text)?.trim();
+            Some((made, parse_named(text, Some(made))?))
+        });
         match read {
             Some((made, monster)) if !made.eq_ignore_ascii_case(&monster.name) => {
                 shown.insert(made.to_lowercase(), monster.name.clone());

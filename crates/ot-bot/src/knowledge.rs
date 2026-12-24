@@ -10,6 +10,7 @@
 use crate::pathfind::{find_path_with, STRAIGHT_COST};
 use crate::rng::Rng;
 use ot_data::items::{flag, floor};
+use ot_data::map::tile_flag;
 use ot_data::npcs::Ware;
 use ot_data::passages::Passages;
 use ot_data::spawns::Spawn;
@@ -309,10 +310,12 @@ impl Knowledge {
         let mut enterable: HashSet<Position> = HashSet::new();
         // Ladders and grates: where, which item, and whether it leads up.
         let mut climbs: Vec<(Position, u16, bool)> = Vec::new();
-        for (xyz, tile) in &map.tiles {
-            let pos = to_position(*xyz);
-            // Nobody walks into a house without being asked in.
-            let (mut ground, mut blocked, mut clear) = (false, tile.house_id != 0, false);
+        map.tiles.each(|xyz, tile| {
+            let pos = to_position(xyz);
+            // Nobody walks into a house without being asked in, nor to where a script
+            // of the server does who knows what.
+            let scripted = tile.flags & tile_flag::SCRIPTED != 0;
+            let (mut ground, mut blocked, mut clear) = (false, tile.house_id != 0 || scripted, scripted);
             let (mut door_here, mut solid) = (false, false);
             for item in &tile.items {
                 if items.get(item.id).is_some_and(|t| t.has(flag::PICKUPABLE)) {
@@ -376,14 +379,14 @@ impl Knowledge {
             if ground && !solid {
                 flags |= bit::OPEN;
                 // Stairs under a wall or in somebody's house are no way for a bot.
-                if tile.house_id == 0 && stairs.contains_key(&pos) {
+                if tile.house_id == 0 && !scripted && stairs.contains_key(&pos) {
                     enterable.insert(pos);
                 }
             }
             if flags != 0 {
                 know.set_flags(pos, flags);
             }
-        }
+        });
         know.mark_bad_places_to_stand(&keep_clear);
         let patch_sizes = know.find_patches();
         know.find_links(&stairs, &enterable, climbs);
@@ -810,6 +813,12 @@ impl Knowledge {
         Way::None
     }
 
+    /// How many stretches of floor and how many lands the map has.
+    pub fn sizes(&self) -> (usize, usize) {
+        let last = self.chunks.values().flat_map(|chunk| chunk.patch.iter()).max();
+        (last.map_or(0, |last| usize::from(*last)), self.region_sizes.len().saturating_sub(1))
+    }
+
     /// The passages that lead somewhere and back.
     pub fn links(&self) -> impl Iterator<Item = &Link> {
         let used: HashSet<u32> = self.links_from.values().flatten().copied().collect();
@@ -846,11 +855,8 @@ impl Knowledge {
 
         // Depot lockers: one place per depot, floor and connected area.
         let mut depots: BTreeMap<(u16, u8, u16), Vec<Spot>> = BTreeMap::new();
-        let mut lockers: Vec<(Position, u16)> = map
-            .tiles
-            .iter()
-            .flat_map(|(xyz, tile)| tile.items.iter().filter_map(|i| i.depot_id.map(|d| (to_position(*xyz), d))))
-            .collect();
+        let mut lockers: Vec<(Position, u16)> =
+            map.tiles.special().filter_map(|(xyz, item)| Some((to_position(xyz), item.depot_id?))).collect();
         lockers.sort();
         for (locker, depot_id) in lockers {
             for dir in Direction::CARDINAL {
@@ -949,17 +955,21 @@ impl Knowledge {
             }
             i
         }
-        for a in 0..members.len() {
-            for b in a + 1..members.len() {
-                let (pa, pb) = (members[a].0, members[b].0);
-                if self.region(pa) != self.region(pb) {
-                    break;
-                }
-                if pa.z == pb.z && pa.distance(pb) <= GROUND_LINK {
-                    let (ra, rb) = (root(&mut group, a), root(&mut group, b));
-                    group[ra.max(rb)] = ra.min(rb);
+        // Only those in the same or a neighbouring square of a grid can be neighbours:
+        // a large world has tens of thousands of monsters, too many to try them all.
+        let square = |pos: Position| (pos.x / GROUND_LINK as u16, pos.y / GROUND_LINK as u16);
+        let mut grid: HashMap<(u16, u8, u16, u16), Vec<usize>> = HashMap::new();
+        for (b, (pos, _)) in members.iter().enumerate() {
+            let ((x, y), region) = (square(*pos), self.region(*pos));
+            for (nx, ny) in (0..9).map(|i| ((x + i % 3).wrapping_sub(1), (y + i / 3).wrapping_sub(1))) {
+                for &a in grid.get(&(region, pos.z, nx, ny)).into_iter().flatten() {
+                    if members[a].0.distance(*pos) <= GROUND_LINK {
+                        let (ra, rb) = (root(&mut group, a), root(&mut group, b));
+                        group[ra.max(rb)] = ra.min(rb);
+                    }
                 }
             }
+            grid.entry((region, pos.z, x, y)).or_default().push(b);
         }
         let mut clusters: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
         for i in 0..members.len() {

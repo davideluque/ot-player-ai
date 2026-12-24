@@ -387,8 +387,7 @@ fn way_out(knowledge: &Knowledge, here: Position, foe: Position, rng: &mut Rng) 
 fn level_of(world: &World, foe: &Creature) -> f64 {
     let mine = f64::from(world.stats.level);
     let my_speed = world.me().map_or(world.rules.walking.usual_speed, |me| me.speed);
-    let faster = f64::from(foe.speed) - f64::from(my_speed);
-    (mine + faster / f64::from(world.rules.walking.speed_per_level.max(1))).max(1.0)
+    (mine + world.rules.walking.speeds.levels_between(my_speed, foe.speed)).max(1.0)
 }
 
 fn odds(eye: &Eye, foe: &Creature, people: &People) -> Odds {

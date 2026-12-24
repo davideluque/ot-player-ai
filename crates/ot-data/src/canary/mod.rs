@@ -16,9 +16,30 @@ pub mod npcs;
 pub mod passages;
 pub mod world;
 
+use crate::map::{tile_flag, Map, MapItem};
 use crate::spawns::Spawn;
-use crate::{tfs, DataError, GameData, Npcs, Source};
+use crate::{tfs, DataError, GameData, ItemTypes, Npcs, Reader, Source};
 use std::path::{Path, PathBuf};
+
+/// What this reader is called.
+pub const NAME: &str = "canary";
+
+/// Reads the folder that holds `data` and the datapack.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Canary;
+
+impl Reader for Canary {
+    fn name(&self) -> &'static str {
+        NAME
+    }
+
+    fn read(&self, source: &Source) -> Result<GameData, DataError> {
+        let folders = Folders::find(source)?;
+        let mut data = read_files(&folders)?;
+        (data.map, data.map_id) = read_map(&folders, &data.items)?;
+        Ok(data)
+    }
+}
 
 /// Where the files of one server are.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -87,6 +108,28 @@ fn filled<T>(what: &str, path: &Path, list: T, empty: impl Fn(&T) -> bool) -> Re
         return Err(DataError::format(format!("found no {what} in {}", path.display())));
     }
     Ok(list)
+}
+
+/// The map as the server has it once it has started, and the id of the file.
+pub fn read_map(folders: &Folders, items: &ItemTypes) -> Result<(Map, String), DataError> {
+    let layers = world::load(&folders.beside_map(".world.json"))?;
+    let bytes = crate::read_file(&folders.map)?;
+    let mut map = within(&folders.map, tfs::map::from_otbm(&bytes, items))?;
+    let id = tfs::file_id(&bytes);
+    drop(bytes);
+    if map.tiles.is_empty() || map.towns.is_empty() {
+        return Err(DataError::format(format!("{} has no tiles or no towns", folders.map.display())));
+    }
+    for (at, item) in layers.added {
+        if let Some(mut tile) = map.tiles.get(&at) {
+            tile.items.push(MapItem::new(item));
+            map.tiles.insert(at, tile);
+        }
+    }
+    for at in &layers.scripted {
+        map.tiles.mark(at, tile_flag::SCRIPTED);
+    }
+    Ok((map, id))
 }
 
 /// Everything but the map.

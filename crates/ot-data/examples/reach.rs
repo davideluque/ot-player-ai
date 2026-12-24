@@ -65,7 +65,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             .tiles
             .iter()
             .filter(|(p, t)| p.2 == start.2 && t.items.iter().any(|i| i.depot_id.is_some()))
-            .map(|(p, _)| *p)
+            .map(|(p, _)| p)
             .collect();
         println!(
             "  depot lockers reachable-next-to: {}/{}",
@@ -77,7 +77,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
         let doors: Vec<_> = seen
             .iter()
-            .filter(|p| map.tiles[*p].items.iter().any(|i| items.get(i.id).is_some_and(|t| t.kind == ItemKind::Door)))
+            .filter(|p| {
+                map.tiles
+                    .get(p)
+                    .unwrap()
+                    .items
+                    .iter()
+                    .any(|i| items.get(i.id).is_some_and(|t| t.kind == ItemKind::Door))
+            })
             .collect();
         println!("  door tiles inside the reachable area: {}", doors.len());
     }

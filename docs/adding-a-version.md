@@ -8,11 +8,11 @@ somewhere new.
 
 Three things differ from game to game, and each sits behind its own interface:
 
-| what differs | the interface | today's only implementation |
+| what differs | the interface | what there is |
 | --- | --- | --- |
-| the wire: how bytes say what happens | `ot_game::Wire` | `ot_protocol::v860` (version 8.60) |
-| the server's data files: items, map, monsters, NPCs, spawns, spells | `ot_data::Reader` | `ot_data::tfs` (The Forgotten Server's files) |
-| the rules: speeds, how far one sees, fights, what one says to an NPC, the lines the server writes | `ot_game::Rules` | the constant of the profile `tfs-860` |
+| the wire: how bytes say what happens | `ot_game::Wire` | `ot_protocol::v860` (version 8.60, in two dialects) |
+| the server's data files: items, map, monsters, NPCs, spawns, spells | `ot_data::Reader` | `ot_data::tfs` (The Forgotten Server's files), `ot_data::canary` (Canary's) |
+| the rules: speeds, how far one sees, fights, what one says to an NPC, the lines the server writes | `ot_game::Rules` | one constant for each of the profiles `tfs-860` and `canary-860` |
 
 A **profile** names one of each. `profile` under `[server]` in `config.toml`
 chooses the profile, and with it all three:
@@ -121,8 +121,10 @@ in: the item types, the map, the spawns, the NPCs with what kind each is and
 what it trades in, the monsters, the ladders and doors, the spells, the food,
 and the words the chat refuses. The reader for The Forgotten Server is
 `crates/ot-data/src/tfs/`; a server that keeps the same things in other files
-(Canary, for one) gets a module of its own next to it and fills the same
-picture.
+gets a module of its own next to it and fills the same picture, as
+`crates/ot-data/src/canary/` does; it uses what the two have in common. Its
+`a_real_server_is_read_whole` counts everything in a real server's folder, which
+is how to know that a reader misses nothing.
 
 What a reader must get right, because the bots lean on it:
 
@@ -171,4 +173,5 @@ wire, the reader and the rules. Then:
    bank, hunt. Something is only done when it has been seen in the game.
 
 The first profile is `tfs-860`: a server built on The Forgotten Server that
-speaks 8.60. It is the default when `config.toml` names none.
+speaks 8.60. It is the default when `config.toml` names none. The second is
+`canary-860`: Canary with an 8.60 port and the map of the real Tibia world.

@@ -2,8 +2,8 @@
 //! waypoints. Only what a bot's knowledge needs is kept: item ids, the action and
 //! unique ids that mark scripted tiles, teleport destinations, depots and doors.
 
-use super::tree::{self, Node, Props};
-use crate::map::{Map, MapItem, MapTile, Town, Xyz};
+use super::tree::{self, Node, Props, Walk};
+use crate::map::{tile_flag, Map, MapItem, MapTile, Town, Xyz};
 use crate::{DataError, ItemTypes};
 use std::path::Path;
 
@@ -38,7 +38,12 @@ const ATTR_WRITTEN_BY: u8 = 19;
 const ATTR_SLEEPER_GUID: u8 = 20;
 const ATTR_SLEEP_START: u8 = 21;
 const ATTR_CHARGES: u8 = 22;
+const ATTR_NPC_FILE: u8 = 23;
+const ATTR_ZONE_FILE: u8 = 24;
 
+/// The flags of a tile that mean something to a bot.
+const KNOWN_FLAGS: u32 =
+    tile_flag::PROTECTION_ZONE | tile_flag::NO_PVP_ZONE | tile_flag::NO_LOGOUT | tile_flag::PVP_ZONE;
 /// Set on a tile whose flags are followed by a list of zone ids.
 const TILE_ZONE_IDS: u32 = 1 << 6;
 
@@ -75,8 +80,8 @@ fn read_item_attributes(p: &mut Props, item: &mut MapItem) -> Result<(), DataErr
     Ok(())
 }
 
-fn read_item(node: &Node, inline_count: &dyn Fn(u16) -> bool) -> Result<MapItem, DataError> {
-    let mut p = Props::new(&node.props);
+fn read_item(data: &[u8], inline_count: &dyn Fn(u16) -> bool) -> Result<MapItem, DataError> {
+    let mut p = Props::new(data);
     let mut item = MapItem::new(p.u16()?);
     if inline_count(item.id) {
         p.u8()?;
@@ -85,18 +90,21 @@ fn read_item(node: &Node, inline_count: &dyn Fn(u16) -> bool) -> Result<MapItem,
     Ok(item)
 }
 
-fn read_tile(node: &Node, base: Xyz, inline_count: &dyn Fn(u16) -> bool) -> Result<(Xyz, MapTile), DataError> {
-    let mut p = Props::new(&node.props);
+/// Reads what a tile says of itself into `tile`; the items in nodes of their own follow.
+fn read_tile(kind: u8, data: &[u8], base: Xyz, tile: &mut MapTile) -> Result<Xyz, DataError> {
+    let mut p = Props::new(data);
     let pos = (base.0.wrapping_add(u16::from(p.u8()?)), base.1.wrapping_add(u16::from(p.u8()?)), base.2);
-    let mut tile = MapTile::default();
-    if node.kind == NODE_HOUSE_TILE {
+    tile.items.clear();
+    (tile.flags, tile.house_id) = (0, 0);
+    if kind == NODE_HOUSE_TILE {
         tile.house_id = p.u32()?;
     }
     while !p.is_empty() {
         match p.u8()? {
             ATTR_TILE_FLAGS => {
-                tile.flags = p.u32()?;
-                if tile.flags & TILE_ZONE_IDS != 0 {
+                let flags = p.u32()?;
+                tile.flags = flags & KNOWN_FLAGS;
+                if flags & TILE_ZONE_IDS != 0 {
                     // A list of zone ids, ended by a zero.
                     while p.u16()? != 0 {}
                 }
@@ -105,68 +113,110 @@ fn read_tile(node: &Node, base: Xyz, inline_count: &dyn Fn(u16) -> bool) -> Resu
             _ => return Err(DataError::format(format!("unknown tile attribute at {pos:?}"))),
         }
     }
-    for child in &node.children {
-        if child.kind == NODE_ITEM {
-            // Things inside a container on the map are of no interest here.
-            tile.items.push(read_item(child, inline_count)?);
-        }
-    }
-    Ok((pos, tile))
+    Ok(pos)
 }
 
 pub fn load(path: &Path, items: &ItemTypes) -> Result<Map, DataError> {
     from_otbm(&crate::read_file(path)?, items)
 }
 
+/// Reads the file from front to back and keeps no more of it than the map itself.
 pub fn from_otbm(bytes: &[u8], items: &ItemTypes) -> Result<Map, DataError> {
-    let root = tree::parse(bytes)?;
-    let mut header = Props::new(&root.props);
+    let mut walk = Walk::new(bytes)?;
+    let mut data = Vec::new();
+    let (_, mut inside) = walk.enter(&mut data)?;
+    let mut header = Props::new(&data);
     let version = header.u32()?;
     let mut map = Map { width: header.u16()?, height: header.u16()?, ..Map::default() };
     // The first version of the format wrote the count of a stackable or fluid item
     // right after its id.
     let inline_count = move |id: u16| version == 0 && items.has_wire_subtype(id);
-    let data = root
-        .children
-        .iter()
-        .find(|n| n.kind == NODE_MAP_DATA)
-        .ok_or_else(|| DataError::format("the map has no data node"))?;
-    let mut p = Props::new(&data.props);
+    let mut found = false;
+    while inside {
+        let (kind, deeper) = walk.enter(&mut data)?;
+        if kind == NODE_MAP_DATA && !found {
+            found = true;
+            read_map_header(&data, &mut map)?;
+            read_map_nodes(&mut walk, deeper, &mut map, &inline_count)?;
+        } else {
+            walk.leave(deeper)?;
+        }
+        inside = walk.another()?;
+    }
+    if !found {
+        return Err(DataError::format("the map has no data node"));
+    }
+    map.tiles.settle();
+    Ok(map)
+}
+
+fn read_map_header(data: &[u8], map: &mut Map) -> Result<(), DataError> {
+    let mut p = Props::new(data);
     while !p.is_empty() {
         match p.u8()? {
             ATTR_DESCRIPTION => map.description = p.string()?,
             ATTR_SPAWN_FILE => map.spawn_file = p.string()?,
             ATTR_HOUSE_FILE => map.house_file = p.string()?,
+            // Later versions of the format name more files.
+            ATTR_NPC_FILE | ATTR_ZONE_FILE => {
+                p.string()?;
+            }
             _ => return Err(DataError::format("unknown map header attribute")),
         }
     }
-    for node in &data.children {
-        match node.kind {
+    Ok(())
+}
+
+fn read_map_nodes(
+    walk: &mut Walk,
+    mut inside: bool,
+    map: &mut Map,
+    inline_count: &dyn Fn(u16) -> bool,
+) -> Result<(), DataError> {
+    let (mut data, mut tile) = (Vec::new(), MapTile::default());
+    while inside {
+        let (kind, mut deeper) = walk.enter(&mut data)?;
+        match kind {
             NODE_TILE_AREA => {
-                let base = xyz(&mut Props::new(&node.props))?;
-                for tile_node in &node.children {
-                    if matches!(tile_node.kind, NODE_TILE | NODE_HOUSE_TILE) {
-                        let (pos, tile) = read_tile(tile_node, base, &inline_count)?;
-                        map.tiles.insert(pos, tile);
+                let base = xyz(&mut Props::new(&data))?;
+                while deeper {
+                    let (kind, mut on_tile) = walk.enter(&mut data)?;
+                    if matches!(kind, NODE_TILE | NODE_HOUSE_TILE) {
+                        let pos = read_tile(kind, &data, base, &mut tile)?;
+                        while on_tile {
+                            let (kind, in_item) = walk.enter(&mut data)?;
+                            if kind == NODE_ITEM {
+                                tile.items.push(read_item(&data, inline_count)?);
+                            }
+                            // Things inside a container on the map are of no interest here.
+                            walk.leave(in_item)?;
+                            on_tile = walk.another()?;
+                        }
+                        map.tiles.push(pos, &tile);
+                    } else {
+                        walk.leave(on_tile)?;
                     }
+                    deeper = walk.another()?;
                 }
             }
-            NODE_TOWNS => {
-                for town in node.children.iter().filter(|n| n.kind == NODE_TOWN) {
-                    let mut p = Props::new(&town.props);
-                    map.towns.push(Town { id: p.u32()?, name: p.string()?, temple: xyz(&mut p)? });
+            NODE_TOWNS | NODE_WAYPOINTS => {
+                while deeper {
+                    let (kind, in_town) = walk.enter(&mut data)?;
+                    let mut p = Props::new(&data);
+                    match kind {
+                        NODE_TOWN => map.towns.push(Town { id: p.u32()?, name: p.string()?, temple: xyz(&mut p)? }),
+                        NODE_WAYPOINT => map.waypoints.push((p.string()?, xyz(&mut p)?)),
+                        _ => {}
+                    }
+                    walk.leave(in_town)?;
+                    deeper = walk.another()?;
                 }
             }
-            NODE_WAYPOINTS => {
-                for waypoint in node.children.iter().filter(|n| n.kind == NODE_WAYPOINT) {
-                    let mut p = Props::new(&waypoint.props);
-                    map.waypoints.push((p.string()?, xyz(&mut p)?));
-                }
-            }
-            _ => {}
+            _ => walk.leave(deeper)?,
         }
+        inside = walk.another()?;
     }
-    Ok(map)
+    Ok(())
 }
 
 /// Writes a map file. For tests and tools: servers ship their own.
@@ -194,17 +244,16 @@ pub fn to_otbm(map: &Map) -> Vec<u8> {
     text(&mut data.props, &map.spawn_file);
     data.props.push(ATTR_HOUSE_FILE);
     text(&mut data.props, &map.house_file);
-    let mut positions: Vec<&Xyz> = map.tiles.keys().collect();
-    positions.sort_by_key(|p| (p.2, p.0 & 0xFF00, p.1 & 0xFF00, p.0, p.1));
+    let mut tiles: Vec<(Xyz, MapTile)> = map.tiles.iter().collect();
+    tiles.sort_by_key(|(p, _)| (p.2, p.0 & 0xFF00, p.1 & 0xFF00, p.0, p.1));
     let mut areas: Vec<(Xyz, Node)> = Vec::new();
-    for p in positions {
+    for (p, tile) in &tiles {
         let base = (p.0 & 0xFF00, p.1 & 0xFF00, p.2);
         if areas.last().is_none_or(|(b, _)| *b != base) {
             let mut props = Vec::new();
             pos(&mut props, base);
             areas.push((base, Node { kind: NODE_TILE_AREA, props, children: Vec::new() }));
         }
-        let tile = &map.tiles[p];
         let mut node = Node {
             kind: if tile.house_id != 0 { NODE_HOUSE_TILE } else { NODE_TILE },
             props: vec![(p.0 & 0xFF) as u8, (p.1 & 0xFF) as u8],
@@ -215,7 +264,7 @@ pub fn to_otbm(map: &Map) -> Vec<u8> {
         }
         if tile.flags != 0 {
             node.props.push(ATTR_TILE_FLAGS);
-            node.props.extend((tile.flags & !TILE_ZONE_IDS).to_le_bytes());
+            node.props.extend((tile.flags & KNOWN_FLAGS).to_le_bytes());
         }
         for item in &tile.items {
             let mut props = item.id.to_le_bytes().to_vec();
@@ -306,7 +355,7 @@ mod tests {
         );
         let bytes = to_otbm(&map);
         assert_eq!(from_otbm(&bytes, &ItemTypes::default()).unwrap(), map);
-        assert!(map.tiles[&(1000, 1000, 7)].is_protection_zone());
+        assert!(map.tiles.get(&(1000, 1000, 7)).unwrap().is_protection_zone());
         // Truncated files are errors, not panics.
         for cut in [3, 10, bytes.len() / 2, bytes.len() - 1] {
             assert!(from_otbm(&bytes[..cut], &ItemTypes::default()).is_err());

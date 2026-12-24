@@ -12,7 +12,7 @@ use std::path::{Path, PathBuf};
 /// The crates that belong to one version of the wire.
 const VERSIONS: &[&str] = &["ot_protocol"];
 /// The readers of one kind of server's data files, as code names them.
-const READERS: &[&str] = &["ot_data::tfs", "tfs::"];
+const READERS: &[&str] = &["ot_data::tfs", "tfs::", "ot_data::canary", "canary::"];
 /// The one file of the program that may name them.
 const PROFILE: &str = "profile.rs";
 /// A handful of the lines a server writes and the words it understands, which

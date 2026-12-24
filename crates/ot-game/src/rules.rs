@@ -22,7 +22,7 @@ pub struct Rules {
 }
 
 /// How long a step takes.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Walking {
     /// A diagonal step takes as long as this many straight ones.
     pub diagonal_steps: u32,
@@ -30,15 +30,48 @@ pub struct Walking {
     pub usual_ground: u16,
     /// The speed of a creature nobody knows the speed of: a new character's.
     pub usual_speed: u16,
-    /// How much faster every level makes a character.
-    pub speed_per_level: u16,
+    /// How a character's speed grows with its level.
+    pub speeds: Speeds,
+    /// The server takes a straight step for no shorter than this many thousandths
+    /// of a second, or twice as many, or three times... 1 where it counts them all.
+    pub step_beat_ms: u32,
+}
+
+/// How a character's speed grows with its level, without spells or boots.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Speeds {
+    /// Every level adds this much.
+    Steady(u16),
+    /// Every level adds one to a number n, and the speed is
+    /// `stretch * ln(n + shift) - less`: the higher the level, the less it adds.
+    Slowing { stretch: f64, shift: f64, less: f64 },
+}
+
+impl Speeds {
+    /// How many levels lie between somebody of the speed `slow` and somebody of the
+    /// speed `fast`; negative when it is the other way round.
+    pub fn levels_between(&self, slow: u16, fast: u16) -> f64 {
+        let levels = |speed: u16| match self {
+            Speeds::Steady(each) => f64::from(speed) / f64::from((*each).max(1)),
+            Speeds::Slowing { stretch, shift, less } => ((f64::from(speed) + less) / stretch).exp() - shift,
+        };
+        levels(fast) - levels(slow)
+    }
 }
 
 impl Walking {
     /// How many seconds a step onto ground of this speed takes a creature of
     /// this speed: the one divided by the other, and more for a diagonal step.
     pub fn step_seconds(&self, ground: u16, speed: u16, diagonal: bool) -> f64 {
-        f64::from(ground) / f64::from(speed) * if diagonal { f64::from(self.diagonal_steps) } else { 1.0 }
+        let exact = f64::from(ground) / f64::from(speed);
+        let straight = if self.step_beat_ms > 1 {
+            let beat = f64::from(self.step_beat_ms) / 1000.0;
+            // A step that takes just so many beats must not become one more.
+            (exact / beat - 1e-9).ceil() * beat
+        } else {
+            exact
+        };
+        straight * if diagonal { f64::from(self.diagonal_steps) } else { 1.0 }
     }
 }
 
@@ -172,9 +205,9 @@ impl Words {
 /// letters or in small ones.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Lines {
-    /// Stands between who lost health and who struck, in the line about a blow:
-    /// "You lose 12 hitpoints due to an attack by Ana."
-    pub blow_by: &'static str,
+    /// One of these stands between who lost health and who struck, in the line about a
+    /// blow: "You lose 12 hitpoints due to an attack by Ana."
+    pub blow_by: &'static [&'static str],
     /// Follows the one who was struck in that line: "You lose", "A rat loses".
     pub blow_lost: &'static str,
     /// What the server calls the player in a line about the player itself.
@@ -227,5 +260,33 @@ impl Characters {
     /// What a character of this vocation (in small letters) fights with by choice.
     pub fn fights_with(&self, vocation: &str) -> Option<FightsWith> {
         self.vocations.iter().find(|(name, _)| *name == vocation).map(|(_, with)| *with)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const EXACT: Walking =
+        Walking { diagonal_steps: 3, usual_ground: 150, usual_speed: 220, speeds: Speeds::Steady(2), step_beat_ms: 1 };
+
+    #[test]
+    fn a_step_takes_whole_beats_where_the_server_counts_so() {
+        let close = |a: f64, b: f64| assert!((a - b).abs() < 1e-6, "{a} is not {b}");
+        close(EXACT.step_seconds(150, 220, false), 150.0 / 220.0);
+        let beats = Walking { step_beat_ms: 50, ..EXACT };
+        close(beats.step_seconds(150, 481, false), 0.35); // 312 ms
+        close(beats.step_seconds(150, 481, true), 1.05);
+        close(beats.step_seconds(150, 500, false), 0.3); // 300 ms: six beats, not seven
+    }
+
+    #[test]
+    fn a_speed_tells_the_level() {
+        assert_eq!(Speeds::Steady(2).levels_between(220, 230), 5.0);
+        let slowing = Speeds::Slowing { stretch: 857.36, shift: 261.29, less: 4795.01 };
+        let speed = |level: f64| (857.36 * (209.0 + level + 261.29).ln() - 4795.01).round() as u16;
+        assert_eq!((speed(1.0), speed(60.0)), (482, 584));
+        let between = slowing.levels_between(speed(8.0), speed(60.0));
+        assert!((between - 52.0).abs() < 1.0, "{between}");
     }
 }
