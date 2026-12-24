@@ -43,6 +43,8 @@ use tree::{Ctx, Node, Status};
 
 /// A bot that took a step this recently counts as on the move: a stroll with short
 /// pauses is still a stroll.
+/// Below this share of its health a bot under attack thinks of nothing but the fight.
+const HEALTH_TO_LOOT: f64 = 0.5;
 const ON_THE_MOVE_SECONDS: f64 = 8.0;
 /// Goals are re-scored this often, and at once when a plan ends.
 const EVALUATE_EVERY: f64 = 1.0;
@@ -799,11 +801,30 @@ impl Brain {
             close_a_stray_shop(world, &mut self.shop_closed_at, now, out);
             let doing = self.reflexes.act(&urge, &around, &mut self.mover, now, out);
             self.status.activity = doing.unwrap_or_default();
+            // On the way somewhere, too, a body within reach is seen to between blows.
+            if let (reflexes::Urge::Fight { id }, Some(loot)) = (&urge, &self.behavior.pack.loot) {
+                if monster(id) && reflexes::health_share(world) >= HEALTH_TO_LOOT {
+                    let (knowledge, hold) = (&self.shared.knowledge, self.reflexes.remedy_pending(now));
+                    self.pack.watch(world, knowledge, self.reflexes.target(), now);
+                    self.pack.loot_in_reach(loot, world, knowledge, &mut self.mover, &mut self.rng, hold, now, out);
+                }
+            }
             // A fight or a flight: time out in the field either way.
             self.status.doing = "hunting".into();
             self.mover.tick(world, now, &mut self.rng, out);
             self.voice.tick(now, out);
             return;
+        }
+        // The fight is over: what fell right here is seen to before going on. A plan
+        // that hunts does so by itself, and goes further for it.
+        if let (Some(loot), false) = (&self.behavior.pack.loot, self.plan_fights) {
+            let (knowledge, hold) = (&self.shared.knowledge, self.reflexes.remedy_pending(now));
+            if self.pack.loot_in_reach(loot, world, knowledge, &mut self.mover, &mut self.rng, hold, now, out) {
+                self.status.activity = "looting".into();
+                self.status.doing = "hunting".into();
+                self.voice.tick(now, out);
+                return;
+            }
         }
         let (mut at_a_shop, mut at_the_bank) = (false, false);
         let attack_real = self.behavior.temperaments.real_players == RealPlayers::Full;
