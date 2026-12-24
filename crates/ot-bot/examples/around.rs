@@ -34,6 +34,7 @@ fn main() -> Result<()> {
                 continue;
             };
             let (mut ground, mut blocked, mut mark) = (false, false, None);
+            let safe = tile.flags & ot_data::map::tile_flag::PROTECTION_ZONE != 0;
             for item in &tile.items {
                 let Some(kind) = items.get(item.id) else {
                     blocked = true;
@@ -77,7 +78,9 @@ fn main() -> Result<()> {
                     ));
                 }
             }
-            row.push(mark.unwrap_or(if ground && !blocked { '.' } else { '#' }));
+            // ':' is open ground in a protection zone.
+            let open = if safe { ':' } else { '.' };
+            row.push(mark.unwrap_or(if ground && !blocked { open } else { '#' }));
         }
         println!("{ty:5} {row}");
     }
