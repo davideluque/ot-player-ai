@@ -1,0 +1,273 @@
+//! What each bot wears. A bot that has never chosen opens the outfit window, as
+//! a player does, and picks a style and four colours from what the server says
+//! its character may wear. The choice is written to a small file beside the
+//! program's other running state, so it is the same bot after a restart; once
+//! in many days it changes its look, as people do.
+
+use crate::rng::Rng;
+use crate::world::{Event, World};
+use ot_protocol::game::ClientMsg;
+use ot_protocol::Outfit;
+use std::cell::RefCell;
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+
+/// The colours of the client's palette are numbered 0 to this.
+const LAST_COLOUR: i64 = 132;
+/// A bot that has just come into the game looks at itself after this long.
+const SETTLE_SECONDS: f64 = 12.0;
+/// How long the outfit window is waited for, and when it is asked for again.
+const ANSWER_SECONDS: f64 = 10.0;
+const AGAIN_SECONDS: f64 = 600.0;
+const DAY: f64 = 86_400.0;
+
+/// How often bots change their look: `[looks.outfit]` in the behavior files.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct OutfitDefs {
+    /// A look is kept for a number of days between these two.
+    pub keep_days: (f64, f64),
+    /// How likely a change of style comes with new colours.
+    pub new_colours: f64,
+}
+
+impl Default for OutfitDefs {
+    fn default() -> Self {
+        Self { keep_days: (10.0, 45.0), new_colours: 0.4 }
+    }
+}
+
+/// One bot's look, and when it will want another (seconds since 1970).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Look {
+    pub outfit: Outfit,
+    pub until: u64,
+}
+
+/// The looks of all bots, by lower-case name, and the file they are kept in.
+#[derive(Debug, Default)]
+pub struct Wardrobe {
+    path: Option<PathBuf>,
+    looks: BTreeMap<String, Look>,
+}
+
+impl Wardrobe {
+    /// Reads the file; one that is not there yet is an empty wardrobe.
+    pub fn load(path: &Path) -> Self {
+        let text = std::fs::read_to_string(path).unwrap_or_default();
+        Self { path: Some(path.to_path_buf()), looks: text.lines().filter_map(parse).collect() }
+    }
+
+    pub fn look(&self, name: &str) -> Option<Look> {
+        self.looks.get(&name.to_lowercase()).copied()
+    }
+
+    /// Remembers the look and writes the file. A file that cannot be written
+    /// costs the bot its memory of the look, nothing else.
+    pub fn keep(&mut self, name: &str, look: Look) {
+        self.looks.insert(name.to_lowercase(), look);
+        if let Some(path) = &self.path {
+            let lines: Vec<String> = self.looks.iter().map(|(name, look)| line(name, look)).collect();
+            let fresh = path.with_extension("new");
+            let written = std::fs::write(&fresh, lines.join("\n") + "\n").and_then(|()| std::fs::rename(&fresh, path));
+            if let Err(error) = written {
+                crate::log::line("otbot", format!("could not write {}: {error}", path.display()));
+            }
+        }
+    }
+}
+
+fn line(name: &str, look: &Look) -> String {
+    let o = &look.outfit;
+    format!("{name}\t{}\t{}\t{}\t{}\t{}\t{}\t{}", o.look_type, o.head, o.body, o.legs, o.feet, o.addons, look.until)
+}
+
+fn parse(line: &str) -> Option<(String, Look)> {
+    let mut parts = line.split('\t');
+    let name = parts.next().filter(|name| !name.is_empty())?.to_string();
+    let mut number = || parts.next()?.trim().parse::<u64>().ok();
+    let (look_type, head, body, legs, feet, addons, until) =
+        (number()?, number()?, number()?, number()?, number()?, number()?, number()?);
+    let byte = |n: u64| u8::try_from(n).ok();
+    let outfit = Outfit {
+        look_type: u16::try_from(look_type).ok()?,
+        head: byte(head)?,
+        body: byte(body)?,
+        legs: byte(legs)?,
+        feet: byte(feet)?,
+        addons: byte(addons)?,
+        ..Outfit::default()
+    };
+    Some((name, Look { outfit, until }))
+}
+
+/// Seconds since 1970, by the machine's clock.
+pub fn today() -> u64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |since| since.as_secs())
+}
+
+/// Whether two outfits look the same to somebody standing next to them.
+fn same(a: &Outfit, b: &Outfit) -> bool {
+    (a.look_type, a.head, a.body, a.legs, a.feet, a.addons) == (b.look_type, b.head, b.body, b.legs, b.feet, b.addons)
+}
+
+/// The look to take from what the server offers: `(style, name, addons)` each.
+/// A bot with a look keeps its colours unless the dice say otherwise, and
+/// takes another style when there is one.
+pub fn choose(offered: &[(u16, String, u8)], old: Option<Outfit>, defs: &OutfitDefs, rng: &mut Rng) -> Option<Outfit> {
+    let other: Vec<&(u16, String, u8)> =
+        offered.iter().filter(|(style, _, _)| old.is_none_or(|old| old.look_type != *style)).collect();
+    let styles: Vec<&(u16, String, u8)> = if other.is_empty() { offered.iter().collect() } else { other };
+    let (look_type, _, addons) = *styles.get(rng.int(0, styles.len() as i64 - 1).max(0) as usize)?;
+    let mut colour = || rng.int(0, LAST_COLOUR) as u8;
+    let fresh = Outfit {
+        look_type: *look_type,
+        head: colour(),
+        body: colour(),
+        legs: colour(),
+        feet: colour(),
+        addons: *addons,
+        ..Outfit::default()
+    };
+    Some(match old {
+        Some(old) if !rng.chance(defs.new_colours) => {
+            Outfit { head: old.head, body: old.body, legs: old.legs, feet: old.feet, ..fresh }
+        }
+        _ => fresh,
+    })
+}
+
+/// Sees to one bot's look for one session.
+#[derive(Debug, Default)]
+pub struct Dresser {
+    since: Option<f64>,
+    asked: Option<f64>,
+    next_look: f64,
+    done: bool,
+}
+
+impl Dresser {
+    /// Looks at what the bot wears, once it has settled in and nothing is at
+    /// it: puts on again what it chose before, or asks for the outfit window
+    /// when it has never chosen or the time for a change has come. Says so
+    /// when it had to put its look on again.
+    pub fn tick(
+        &mut self,
+        world: &World,
+        name: &str,
+        wardrobe: &RefCell<Wardrobe>,
+        calm: bool,
+        now: f64,
+        out: &mut Vec<ClientMsg>,
+    ) -> Option<String> {
+        let since = *self.since.get_or_insert(now);
+        if self.done || !calm || now - since < SETTLE_SECONDS || now < self.next_look {
+            return None;
+        }
+        if let Some(asked) = self.asked {
+            if now - asked > ANSWER_SECONDS {
+                (self.asked, self.next_look) = (None, now + AGAIN_SECONDS);
+            }
+            return None;
+        }
+        let wears = world.me().map(|me| me.outfit)?;
+        match wardrobe.borrow().look(name) {
+            Some(look) if today() < look.until => {
+                self.done = true;
+                if !same(&wears, &look.outfit) {
+                    out.push(ClientMsg::SetOutfit(look.outfit));
+                    return Some("puts its own outfit on again".into());
+                }
+            }
+            _ => {
+                out.push(ClientMsg::RequestOutfit);
+                self.asked = Some(now);
+            }
+        }
+        None
+    }
+
+    /// The outfit window, if the bot asked for it: the choice is made, sent and
+    /// remembered. Says what was chosen, for the log.
+    pub fn on_events(
+        &mut self,
+        events: &[Event],
+        name: &str,
+        wardrobe: &RefCell<Wardrobe>,
+        defs: &OutfitDefs,
+        rng: &mut Rng,
+        out: &mut Vec<ClientMsg>,
+    ) -> Option<String> {
+        self.asked?;
+        let offered = events.iter().find_map(|event| match event {
+            Event::OutfitsOffered { outfits, .. } => Some(outfits),
+            _ => None,
+        })?;
+        (self.asked, self.done) = (None, true);
+        let old = wardrobe.borrow().look(name).map(|look| look.outfit);
+        let outfit = choose(offered, old, defs, rng)?;
+        let days = rng.range(defs.keep_days.0, defs.keep_days.1.max(defs.keep_days.0));
+        out.push(ClientMsg::SetOutfit(outfit));
+        wardrobe.borrow_mut().keep(name, Look { outfit, until: today() + (days * DAY) as u64 });
+        let style = offered.iter().find(|(style, _, _)| *style == outfit.look_type).map_or("?", |(_, name, _)| name);
+        Some(format!("{} outfit: {style}", if old.is_some() { "changes its" } else { "chooses an" }))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn offered() -> Vec<(u16, String, u8)> {
+        vec![(128, "Citizen".into(), 0), (129, "Hunter".into(), 3), (131, "Knight".into(), 1)]
+    }
+
+    #[test]
+    fn a_new_bot_takes_a_style_it_is_offered_and_colours_of_the_palette() {
+        let mut rng = Rng::seeded(7);
+        let mut styles = std::collections::HashSet::new();
+        for _ in 0..200 {
+            let outfit = choose(&offered(), None, &OutfitDefs::default(), &mut rng).unwrap();
+            let (_, _, addons) =
+                offered().into_iter().find(|(style, _, _)| *style == outfit.look_type).expect("offered");
+            assert_eq!(outfit.addons, addons);
+            assert!([outfit.head, outfit.body, outfit.legs, outfit.feet].iter().all(|c| i64::from(*c) <= LAST_COLOUR));
+            styles.insert((outfit.look_type, outfit.head));
+        }
+        assert!(styles.len() > 100, "the same few looks again and again");
+        assert_eq!(choose(&[], None, &OutfitDefs::default(), &mut rng), None);
+    }
+
+    #[test]
+    fn a_change_is_another_style_and_often_the_old_colours() {
+        let mut rng = Rng::seeded(7);
+        let old = Outfit { look_type: 129, head: 10, body: 20, legs: 30, feet: 40, addons: 3, ..Outfit::default() };
+        let defs = OutfitDefs { new_colours: 0.0, ..OutfitDefs::default() };
+        for _ in 0..50 {
+            let new = choose(&offered(), Some(old), &defs, &mut rng).unwrap();
+            assert_ne!(new.look_type, old.look_type);
+            assert_eq!((new.head, new.body, new.legs, new.feet), (10, 20, 30, 40));
+        }
+        // With one style to its name, the bot keeps it.
+        let only = [(129, "Hunter".to_string(), 3)];
+        assert_eq!(choose(&only, Some(old), &defs, &mut rng), Some(old));
+    }
+
+    #[test]
+    fn the_wardrobe_is_the_same_after_a_restart() {
+        let dir = std::env::temp_dir().join(format!("otbot-wardrobe-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("wardrobe.txt");
+        let look = Look {
+            outfit: Outfit { look_type: 131, head: 1, body: 2, legs: 3, feet: 132, addons: 1, ..Outfit::default() },
+            until: 2_000_000_000,
+        };
+        let mut wardrobe = Wardrobe::load(&path);
+        assert_eq!(wardrobe.look("Ana Rook"), None);
+        wardrobe.keep("Ana Rook", look);
+        wardrobe.keep("Bo", Look { until: 5, ..look });
+        let again = Wardrobe::load(&path);
+        assert_eq!(again.look("ana rook"), Some(look));
+        assert_eq!(again.look("Bo").map(|look| look.until), Some(5));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+}

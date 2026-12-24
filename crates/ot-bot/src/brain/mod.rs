@@ -83,6 +83,8 @@ pub struct Shared {
     pub people: Rc<RefCell<temperament::People>>,
     /// What this bot has in the bank, as far as it knows. Likewise.
     pub savings: Rc<std::cell::Cell<Option<u32>>>,
+    /// What each bot wears, from one run of the program to the next.
+    pub wardrobe: Rc<RefCell<crate::wardrobe::Wardrobe>>,
     /// This bot's number among them.
     pub owner: u32,
     /// As the bots file says: "knight", "druid", ...
@@ -129,6 +131,9 @@ pub struct Brain {
     can_hunt: bool,
     /// When this session's first tick was.
     in_the_game_since: Option<f64>,
+    dresser: crate::wardrobe::Dresser,
+    /// What a reaction to an event wants sent: it goes out with the next tick.
+    outbox: Vec<ClientMsg>,
     /// With nothing but its fists, on ground it would not hunt on that way.
     out_of_its_depth: bool,
     /// It lacks something vital that a shop it can pay would sell it.
@@ -207,6 +212,8 @@ impl Brain {
             fleeing: false,
             can_hunt: false,
             in_the_game_since: None,
+            dresser: Default::default(),
+            outbox: Vec::new(),
             out_of_its_depth: false,
             needy: false,
             wont_mend: false,
@@ -296,6 +303,12 @@ impl Brain {
         self.reactions.on_events(&self.behavior.reactions, events, &scene, &mut self.rng);
         self.reflexes.on_events(events, now);
         self.pack.on_events(events, now);
+        let (wardrobe, looks) = (&self.shared.wardrobe, &self.behavior.outfit);
+        let dressed =
+            self.dresser.on_events(events, &self.shared.name, wardrobe, looks, &mut self.rng, &mut self.outbox);
+        if let Some(dressed) = dressed {
+            self.shared.people.borrow_mut().tell(dressed, now);
+        }
         for event in events {
             if let Event::Message { text, .. } = event {
                 self.on_blow(world, text, now);
@@ -355,6 +368,12 @@ impl Brain {
             return;
         }
         self.keep_the_peace(world, out);
+        out.append(&mut self.outbox);
+        // What it wears is seen to in town, not on a hunt.
+        let in_town = self.trip.is_none();
+        if let Some(dressed) = self.dresser.tick(world, &self.shared.name, &self.shared.wardrobe, in_town, now, out) {
+            self.shared.people.borrow_mut().tell(dressed, now);
+        }
         let elapsed = self.last_tick.map_or(0.0, |t| (now - t).clamp(0.0, 5.0));
         self.last_tick = Some(now);
         let on_the_move = now - self.last_step < ON_THE_MOVE_SECONDS;

@@ -176,3 +176,11 @@ cooldown_seconds = 20
 again_after_minutes = 30
 delay = [0.8, 5]
 say = ["hi", "hey", "hello", "hi {name}", "hey {name}", "hello :)", "hey there"]
+
+# What a bot wears. One that has never chosen opens the outfit window and takes
+# a style and four colours at random from what its character may wear; the
+# choice is kept in the program's running folder, so it is the same bot after
+# a restart. Now and then it changes its style, and sometimes its colours too.
+[looks.outfit]
+keep_days = [10, 45]        # how long a look is kept before the next change
+new_colours_chance = 0.4    # how likely a change of style comes with new colours

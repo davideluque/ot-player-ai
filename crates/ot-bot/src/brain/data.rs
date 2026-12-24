@@ -112,6 +112,7 @@ pub struct Behavior {
     pub reactions: Vec<ReactionDef>,
     pub reflexes: ReflexDefs,
     pub pack: PackDefs,
+    pub outfit: crate::wardrobe::OutfitDefs,
 }
 
 /// Reads one table and complains about keys nobody asked for.
@@ -470,6 +471,7 @@ impl Behavior {
         let mut reactions: Vec<ReactionDef> = Vec::new();
         let mut reflexes = ReflexDefs::default();
         let mut pack = PackDefs::default();
+        let mut outfit = crate::wardrobe::OutfitDefs::default();
         let mut temperaments = Temperaments::default();
         let mut switch_set = false;
         let mut rise = [None; Need::ALL.len()];
@@ -596,6 +598,29 @@ impl Behavior {
                             };
                             f.finish()?;
                         }
+                        "looks" => {
+                            if name != "outfit" {
+                                bail!("{at}: unknown (known: outfit)");
+                            }
+                            let mut f = Fields::new(entry, at.clone())?;
+                            let wrong = || anyhow!("{at}: `keep_days` is [shortest, longest], 1 to 3650");
+                            if let Some(days) = f.get("keep_days") {
+                                outfit.keep_days =
+                                    match days.as_array().map(|a| a.iter().map(as_number).collect::<Vec<_>>()) {
+                                        Some(a) => match a.as_slice() {
+                                            [Some(min), Some(max)] if *min >= 1.0 && max >= min && *max <= 3650.0 => {
+                                                (*min, *max)
+                                            }
+                                            _ => return Err(wrong()),
+                                        },
+                                        None => return Err(wrong()),
+                                    };
+                            }
+                            if let Some(chance) = f.number_in("new_colours_chance", 0.0, 1.0)? {
+                                outfit.new_colours = chance;
+                            }
+                            f.finish()?;
+                        }
                         "pack" => {
                             let mut f = Fields::new(entry, at.clone())?;
                             match name.as_str() {
@@ -708,7 +733,7 @@ impl Behavior {
             }
         }
         reactions.sort_by(|a, b| a.name.cmp(&b.name));
-        let behavior = Behavior { temperaments, goals, plans, needs, reactions, reflexes, pack };
+        let behavior = Behavior { temperaments, goals, plans, needs, reactions, reflexes, pack, outfit };
         behavior.check_references()?;
         Ok(behavior)
     }
