@@ -30,7 +30,16 @@ jobs:
       - run: cargo test --workspace
       - name: No game files or secrets in the repository
         run: |
-          if git ls-files | grep -E '\.(otbm|otb|dat|spr|pic)$|^(config|bots)\.toml$|(^|/)\.env$'; then
-            echo "Game files or local config are tracked by git." >&2
+          if git ls-files | grep -E '\.(otbm|otb|dat|spr|pic|pem|key|sqlite|sqlite3|db|sql|pcap|rec)$|^(config|bots)\.toml$|(^|/)\.env$'; then
+            echo "Game files, keys, databases, recordings or local config are tracked by git." >&2
+            exit 1
+          fi
+          # The repository is public: no private paths, keys, tokens or real addresses.
+          if git grep -nIE '/home/[a-z0-9_-]+/|BEGIN [A-Z ]*PRIVATE KEY|gh[pous]_[A-Za-z0-9]{20,}' -- . ':!.github'; then
+            echo "A private path, key or token is in a tracked file." >&2
+            exit 1
+          fi
+          if git grep -nIE '\b([0-9]{1,3}\.){3}[0-9]{1,3}\b' -- . ':!Cargo.lock' | grep -vE '127\.0\.0\.1|0\.0\.0\.0|203\.0\.113\.'; then
+            echo "An address other than localhost is in a tracked file." >&2
             exit 1
           fi
