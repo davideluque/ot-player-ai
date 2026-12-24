@@ -24,6 +24,8 @@ use tokio::sync::{mpsc, watch};
 /// minute; logging in again sooner fails.
 const MIN_RETRY_SECONDS: f64 = 70.0;
 const MAX_RETRY_SECONDS: f64 = 900.0;
+/// How often the time bots spend out of the game is added up.
+const OUT_OF_THE_GAME_TICK: Duration = Duration::from_secs(2);
 /// How long to wait for every bot to log out before giving up on a clean stop.
 const STOP_PATIENCE: Duration = Duration::from_secs(90);
 
@@ -110,8 +112,8 @@ impl LoginGate {
     }
 }
 
-/// Stays out of the game for `seconds`, counting them as time offline and
-/// showing how long is left. Returns true when stopping.
+/// Stays out of the game for `seconds`, showing how long is left. Returns true
+/// when stopping.
 async fn away(seconds: f64, why: &str, status: &Rc<RefCell<BotStatus>>, stop: &mut watch::Receiver<bool>) -> bool {
     let mut left = seconds.max(0.0);
     while left > 0.0 {
@@ -121,7 +123,6 @@ async fn away(seconds: f64, why: &str, status: &Rc<RefCell<BotStatus>>, stop: &m
         if sleep_or_stop(Duration::from_secs_f64(slice), stop).await {
             return true;
         }
-        status.borrow_mut().day.add("offline", slice);
         left -= slice;
     }
     false
@@ -181,7 +182,9 @@ async fn supervise(
                 Ok(SessionEnd::LoggedOut | SessionEnd::Died | SessionEnd::Kicked(_) | SessionEnd::Break(_)) => {
                     Farewell::Out
                 }
-                Ok(SessionEnd::Unconfirmed) => Farewell::Unconfirmed("the server kept refusing the logout".into()),
+                Ok(SessionEnd::Unconfirmed | SessionEnd::BreakUnconfirmed(_)) => {
+                    Farewell::Unconfirmed("the server kept refusing the logout".into())
+                }
                 Ok(SessionEnd::ConnectionLost) => {
                     Farewell::Unconfirmed("lost the connection before logging out".into())
                 }
@@ -196,6 +199,20 @@ async fn supervise(
                 failures = 0;
                 log::line(&name, "logged out");
                 if away(seconds, "taking a break", &status, &mut stop).await {
+                    break;
+                }
+                continue;
+            }
+            Ok(SessionEnd::BreakUnconfirmed(seconds)) => {
+                failures = 0;
+                // The server takes a character whose connection is gone out of the
+                // game itself, but not at once: until then nobody can say it is out.
+                let hung_up = Instant::now();
+                let seconds = seconds.max(MIN_RETRY_SECONDS);
+                if away(seconds, "taking a break", &status, &mut stop).await {
+                    if hung_up.elapsed() < Duration::from_secs_f64(MIN_RETRY_SECONDS) {
+                        farewell = Farewell::Unconfirmed("the server kept refusing the logout".into());
+                    }
                     break;
                 }
                 continue;
@@ -308,6 +325,10 @@ pub async fn run(config: Config, shutdown: impl Future<Output = ()>) -> Result<(
     drop(done_tx);
     drop(behavior_rx);
 
+    // Time out of the game is counted here, by the clock, whatever the reason
+    // for it: a break, a wait for its turn, a server that is away.
+    let mut clock = tokio::time::interval(OUT_OF_THE_GAME_TICK);
+    clock.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     tokio::pin!(shutdown);
     let mut stopping_since: Option<Instant> = None;
     let mut result = Ok(());
@@ -335,6 +356,14 @@ pub async fn run(config: Config, shutdown: impl Future<Output = ()>) -> Result<(
             _ = tokio::time::sleep(patience), if stopping_since.is_some() => {
                 // Leaving this function drops the connections of whoever is left.
                 break;
+            }
+            _ = clock.tick() => {
+                for status in &statuses {
+                    let mut status = status.borrow_mut();
+                    if !matches!(status.state.as_str(), "online" | "leaving") {
+                        status.day.add("offline", OUT_OF_THE_GAME_TICK.as_secs_f64());
+                    }
+                }
             }
             Some(request) = control.next() => match request.command {
                 Command::Status => {

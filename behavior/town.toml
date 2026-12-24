@@ -86,6 +86,14 @@ steps = [
   { bank = "deposit" },
 ]
 
+# Somewhere to stand, or failing that, where it is.
+[plan.find_a_place]
+kind = "first_of"
+steps = [
+  { walk_to = "hangout" },
+  { wait = 1 },
+]
+
 # --- A break from the game ----------------------------------------------------
 # After some hours a bot has had enough: it goes to stand somewhere in town,
 # and after a moment logs off. It comes back by itself, in its turn with the
@@ -100,7 +108,7 @@ score = [
 
 [plan.take_a_break]
 steps = [
-  { walk_to = "hangout" },
+  { plan = "find_a_place" },
   { idle = [20, 90] },
   { offline = [15, 75], longer_for = "personality.lazy" },   # minutes
 ]

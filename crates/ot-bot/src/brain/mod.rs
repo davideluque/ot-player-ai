@@ -148,6 +148,8 @@ pub struct Brain {
     dresser: crate::wardrobe::Dresser,
     /// A plan wants the bot out of the game for this many seconds.
     break_for: Option<f64>,
+    /// At a shop's or the bank's counter, in the middle of a visit.
+    at_a_counter: bool,
     /// What the bot turned to, and why, since the log last asked.
     notes: Vec<String>,
     errand: bool,
@@ -234,6 +236,7 @@ impl Brain {
             in_the_game_since: None,
             dresser: Default::default(),
             break_for: None,
+            at_a_counter: false,
             notes: Vec::new(),
             errand: false,
             savings: false,
@@ -463,16 +466,23 @@ impl Brain {
             let (knowledge, savings) = (&self.shared.knowledge, self.behavior.pack.savings.is_some());
             let bank = world.pos.is_some_and(|here| !knowledge.places_of(PlaceKind::Bank, here).is_empty());
             let ask_the_bank = !stuck.is_empty() && savings && bank && self.pack.shops.balance().is_none();
+            let needy_before = self.needy;
             self.needy = !settled.is_empty() || ask_the_bank;
             self.shared.savings.set(self.pack.shops.balance());
             // Reasons for a walk to the shops or the bank, if there are any.
             let settled_in = now - arrived >= SETTLE_IN_SECONDS;
             let (knowledge, defs) = (&self.shared.knowledge, &self.behavior);
-            self.errand =
-                settled_in && shopping::worth_a_visit(world, knowledge, &self.pack, &defs.pack, &defs.reflexes, now);
-            self.savings = settled_in
-                && banking::surplus(&self.pack, world, defs.pack.savings) > 0
-                && world.pos.is_some_and(|here| !knowledge.places_of(PlaceKind::Bank, here).is_empty());
+            // A visit under way is finished, deal and goodbye, though the reason
+            // for it went with the deal: nobody walks off in the middle of one.
+            let at_a_counter = self.at_a_counter;
+            self.needy |= at_a_counter && needy_before;
+            self.errand = (at_a_counter && self.errand)
+                || (settled_in
+                    && shopping::worth_a_visit(world, knowledge, &self.pack, &defs.pack, &defs.reflexes, now));
+            self.savings = (at_a_counter && self.savings)
+                || (settled_in
+                    && banking::surplus(&self.pack, world, defs.pack.savings) > 0
+                    && world.pos.is_some_and(|here| !knowledge.places_of(PlaceKind::Bank, here).is_empty()));
             self.wont_mend = stuck.contains(&shopping::Errand::Food);
             self.status.kit = match (kit.missing(), stuck.is_empty()) {
                 (missing, _) if missing.is_empty() => missing,
@@ -594,6 +604,8 @@ impl Brain {
         // Whatever the bot was about when it had to run is over, not put off.
         let fleeing = matches!(urge, Some(reflexes::Urge::Flee { .. }));
         if fleeing && !std::mem::replace(&mut self.fleeing, fleeing) {
+            // Wherever it was going, it is not going there now.
+            self.mover.stop();
             self.status.flights += u32::from(self.chooser.current.is_some());
             self.chooser.finished(goals, true, now);
             self.pack.leave_the_bodies(out);
@@ -667,10 +679,11 @@ impl Brain {
                         }
                     }
                     self.chooser.finished(goals, done == Status::Failure, now);
-                    self.status.plans_done += 1;
+                    self.status.plans_done += u32::from(done == Status::Success);
                 }
             }
         }
+        self.at_a_counter = at_a_shop || at_the_bank;
         // What kind of thing this moment was spent on, for the day's tally.
         let on_the_ground = self.plan_fights
             || self.trip.is_some_and(|i| {
@@ -819,6 +832,33 @@ mod tests {
         // The stand over, it is time to log off: for half an hour, as written.
         live(&mut brain, 591.0, 20.0);
         assert_eq!(brain.wants_a_break(), Some(1800.0));
+    }
+
+    #[test]
+    fn nobody_logs_off_in_a_fight_and_the_files_say_so_when_a_break_is_misplaced() {
+        let mut brain = brain("[plan.main]\nsteps = [{ offline = [30, 30] }]\n");
+        let mut world = world();
+        world.icons = tree::IN_A_FIGHT;
+        let mut out = Vec::new();
+        for tick in 0..50 {
+            brain.tick(&world, 1.0 + f64::from(tick) * 0.1, &mut out);
+        }
+        assert_eq!(brain.wants_a_break(), None, "the crossed swords are still up");
+        world.icons = 0;
+        brain.tick(&world, 7.0, &mut out);
+        assert_eq!(brain.wants_a_break(), Some(1800.0));
+        // Steps after a break would never be done; a turn takes no time to stretch.
+        let goal = "[goal.go]\nplan = \"main\"\nscore = [{ input = \"always\" }]\n";
+        for (plan, complaint) in [
+            ("steps = [{ offline = [5, 5] }, { turn = \"north\" }]", "last step"),
+            ("steps = [{ turn = \"north\", longer_for = \"personality.lazy\" }]", "takes its time"),
+            ("steps = [{ idle = [5, 5], longer_for = \"need.hunt\" }]", "side of the personality"),
+            ("steps = [{ offline = [0, 5] }]", "in minutes"),
+        ] {
+            let text = format!("{goal}[plan.main]\n{plan}\n");
+            let error = Behavior::from_sources(&[("test.toml".to_string(), text)], &[]).unwrap_err();
+            assert!(format!("{error:#}").contains(complaint), "{plan}: {error:#}");
+        }
     }
 
     #[test]

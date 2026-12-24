@@ -213,7 +213,7 @@ impl Place {
                 // Nobody gets well in a protection zone: the hurt and the spent
                 // stand where food and rest do them good.
                 let stats = &around.world.stats;
-                let spent = stats.max_mana > 0 && stats.mana * 2 < stats.max_mana;
+                let spent = stats.max_mana > 0 && u64::from(stats.mana) * 2 < u64::from(stats.max_mana);
                 let unwell = super::reflexes::health_share(around.world) < WELL_SHARE || spent;
                 for (kind, liked) in HANGOUTS {
                     for place in around.knowledge.places_of(kind, here) {

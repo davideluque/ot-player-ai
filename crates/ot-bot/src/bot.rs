@@ -67,6 +67,9 @@ pub enum SessionEnd {
     ConnectionLost,
     /// The bot logged out of its own accord, to be away for this many seconds.
     Break(f64),
+    /// The same, but the server never confirmed the logout: the connection is
+    /// closed, and the character may stand in the game a while longer.
+    BreakUnconfirmed(f64),
 }
 
 /// Runs one session, from login to the end of the connection.
@@ -191,7 +194,7 @@ pub async fn run_session(
                             log::line(name, "the server never confirmed the logout; closing the connection");
                             // A break is a break, however the bot got out.
                             if let Some(seconds) = away.filter(|_| !*stop.borrow()) {
-                                return Ok(SessionEnd::Break(seconds));
+                                return Ok(SessionEnd::BreakUnconfirmed(seconds));
                             }
                             return Ok(SessionEnd::Unconfirmed);
                         }
@@ -233,6 +236,8 @@ pub async fn run_session(
             let now = started.elapsed().as_secs_f64();
             leaving = Some((now, now));
             away = brain.wants_a_break().filter(|_| !stopping);
+            // The plan that ends in a break is carried through when the break begins.
+            status.borrow_mut().day.plans_done += u32::from(away.is_some());
             brain.leave(&mut out);
             out.push(ClientMsg::Logout);
             match away {

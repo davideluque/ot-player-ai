@@ -457,6 +457,11 @@ fn parse_step(value: &Value, at: String, check_line: &dyn Fn(&str) -> Result<()>
             _ => bail!("{at}: `longer_for` is a side of the personality, such as \"personality.lazy\""),
         },
     };
+    let timed =
+        matches!(action, Action::Wait { .. } | Action::Idle { .. } | Action::Offline { .. } | Action::Hunt { .. });
+    if longer_for.is_some() && !timed {
+        bail!("{at}: `longer_for` goes with a step that takes its time: wait, idle, hunt or offline");
+    }
     f.finish()?;
     Ok(StepDef { action, chance, cooldown, longer_for })
 }
@@ -475,6 +480,11 @@ fn parse_plan(value: &Value, at: String, check_line: &dyn Fn(&str) -> Result<()>
     }
     if steps.is_empty() {
         bail!("{at}: a plan needs at least one step");
+    }
+    // A bot that comes back from a break starts afresh: nothing after it is done.
+    let early = steps.iter().rev().skip(1).any(|step| matches!(step.action, Action::Offline { .. }));
+    if early && kind == PlanKind::Sequence {
+        bail!("{at}: `offline` is the last step of its plan: the bot comes back with a fresh mind");
     }
     f.finish()?;
     Ok(PlanDef { kind, steps })

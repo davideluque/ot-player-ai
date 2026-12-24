@@ -186,6 +186,9 @@ pub struct MovingOn {
     walks: Option<u32>,
 }
 
+/// The server's sign for "was in a fight a moment ago": the crossed swords.
+pub const IN_A_FIGHT: u16 = 1 << 7;
+
 /// How often someone standing idle may turn to look another way: seconds.
 const FIDGET_SECONDS: (f64, f64) = (40.0, 170.0);
 
@@ -345,6 +348,11 @@ impl Node {
                 Status::Running
             }
             Kind::Offline { min, max } => {
+                // Nobody logs off in the middle of a fight, whoever started it:
+                // the server would refuse, and it is no way to leave.
+                if ctx.world.icons & IN_A_FIGHT != 0 {
+                    return Status::Running;
+                }
                 if ctx.break_for.is_none() {
                     *ctx.break_for = Some(ctx.rng.range(*min, *max) * 60.0 * ctx.stretch);
                 }
@@ -463,7 +471,7 @@ impl Node {
                 let ground = ctx.trip.and_then(|i| ctx.knowledge.grounds.get(i));
                 let beyond_it = armed == Armed::Not && ground.is_some_and(|g| !hunting::suits(g, &ctx.hunter));
                 if armed == Armed::Empty || beyond_it {
-                    (*until, *quiet_since) = (None, None);
+                    (*until, *quiet_since, *moving_on) = (None, None, MovingOn::default());
                     ctx.fights = false;
                     *ctx.trip_over = true;
                     return Status::Success;
