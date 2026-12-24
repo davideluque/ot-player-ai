@@ -84,7 +84,7 @@ const OVERTIME_SECONDS: f64 = 90.0;
 /// A fight picked with a player is broken off after this long, and the next
 /// one is not picked before the second time has passed.
 const PICKED_FIGHT_SECONDS: f64 = 90.0;
-const PICK_A_FIGHT_AGAIN_SECONDS: f64 = 3.0 * 3600.0;
+const PICK_A_FIGHT_AGAIN_SECONDS: f64 = 8.0 * 3600.0;
 /// Below this share of its health a hunter picks no new fight and heads home.
 const HURT_SHARE: f64 = 0.5;
 
@@ -377,8 +377,8 @@ impl Node {
                 };
                 ctx.fights = true;
                 ctx.pack.watch(ctx.world, ctx.knowledge, ctx.reflexes.target(), ctx.now);
-                if ctx.temper.steals {
-                    ctx.pack.spy(ctx.world, ctx.knowledge, ctx.reflexes.target(), ctx.now);
+                if ctx.temper.steals && ctx.pack.spy(ctx.world, ctx.knowledge, ctx.reflexes.target(), ctx.now) > 0 {
+                    ctx.people.tell("has its eye on a body that is not its own".into(), ctx.now);
                 }
                 let end = *until.get_or_insert_with(|| ctx.now + ctx.rng.range(*min, *max) * 60.0);
                 let around =
@@ -442,6 +442,9 @@ impl Node {
                         if ctx.people.chooses(&name, "help", ctx.temper.helps, ctx.rng, ctx.now) {
                             let monster = ctx.reflexes.engage(id, &around, ctx.mover, ctx.now, ctx.out);
                             busy_with = monster.map(|monster| format!("helping {name}: {monster}"));
+                            if busy_with.is_some() {
+                                ctx.people.tell(format!("helps {name}"), ctx.now);
+                            }
                         }
                     }
                 }
@@ -458,12 +461,21 @@ impl Node {
                     busy_with = prey.and_then(|id| ctx.reflexes.engage(id, &around, ctx.mover, ctx.now, ctx.out));
                 }
                 // The rare one that picks fights: somebody alone, now and then.
-                let rested = ctx.people.attacked_at.is_none_or(|at| ctx.now - at > PICK_A_FIGHT_AGAIN_SECONDS);
+                // Not while the server has it marked for the last one: that way lies
+                // the red skull.
+                let marked = ctx.world.creatures.get(&ctx.world.player_id).is_some_and(|me| me.skull != 0);
+                let rested =
+                    !marked && ctx.people.attacked_at.is_none_or(|at| ctx.now - at > PICK_A_FIGHT_AGAIN_SECONDS);
                 if let (None, true, false, true, true) = (&busy_with, looking, hurt, ctx.temper.attacks, rested) {
                     if let Some(id) = hunting::victim(ctx.world, ctx.knowledge, here, ctx.fair_game) {
-                        ctx.people.attacked_at = Some(ctx.now);
                         let name = ctx.reflexes.engage(id, &around, ctx.mover, ctx.now, ctx.out);
+                        if let Some(victim) = ctx.world.creatures.get(&id).filter(|_| name.is_some()) {
+                            ctx.people.picks_on(&victim.name, ctx.now);
+                        }
                         busy_with = name.map(|name| format!("attacking {name}"));
+                        if let Some(doing) = &busy_with {
+                            ctx.people.tell(format!("picks a fight: {doing}"), ctx.now);
+                        }
                     }
                 }
                 // What was just gone for may be dead before the next look.

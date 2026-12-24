@@ -122,6 +122,13 @@ pub struct Brain {
     pub status: MindStatus,
 }
 
+/// Who struck, from the server's "You lose 12 hitpoints due to an attack by Ana."
+/// (also said of mana).
+fn struck_by(text: &str) -> Option<&str> {
+    let (lost, by) = text.split_once(" due to an attack by ")?;
+    lost.starts_with("You lose ").then(|| by.trim_end_matches('.').trim())
+}
+
 /// A shop window nobody is at any more is closed, as a player would close it.
 fn close_a_stray_shop(world: &World, closed_at: &mut f64, now: f64, out: &mut Vec<ClientMsg>) {
     if world.shop.is_some() && now >= *closed_at + 2.0 {
@@ -253,6 +260,17 @@ impl Brain {
         self.reflexes.on_events(events, now);
         self.pack.on_events(events, now);
         for event in events {
+            // The server draws its black square only around monsters. A player
+            // who strikes is named in "You lose 12 hitpoints due to an attack by Ana."
+            if let Event::Message { text, .. } = event {
+                let by = struck_by(text).map(str::to_lowercase);
+                let players = || world.visible_creatures().filter(|c| c.kind == CreatureKind::Player);
+                let attacker =
+                    by.and_then(|by| players().find(|c| c.id != world.player_id && c.name.to_lowercase() == by));
+                if let Some(attacker) = attacker {
+                    self.reflexes.struck_by(attacker.id, now);
+                }
+            }
             if matches!(event, Event::SelfMoved { .. }) {
                 self.last_step = now;
             }
@@ -262,6 +280,12 @@ impl Brain {
 
     /// One thinking step: update needs, choose a goal if it is time, advance its plan,
     /// then move and speak.
+    /// What happened between the bot and others since this was last asked, in
+    /// plain words: for the log.
+    pub fn news(&mut self) -> Vec<String> {
+        self.people.news()
+    }
+
     pub fn tick(&mut self, world: &World, now: f64, out: &mut Vec<ClientMsg>) {
         if world.pos.is_none() {
             return;
@@ -347,6 +371,7 @@ impl Brain {
             let fair = attack_real || self.shared.bots.contains(&name.to_lowercase());
             if fair && self.people.chooses(&name, "fight back", self.temper.fights_back, &mut self.rng, now) {
                 fights = fights.or(Some(id));
+                self.people.tell(format!("fights back against {name}"), now);
             }
         }
         // And whoever stands at the monster that has the bot in trouble came to help.
@@ -502,6 +527,14 @@ impl Drop for Brain {
 mod tests {
     use super::*;
     use crate::world::tests::world;
+
+    #[test]
+    fn a_players_blow_is_known_by_the_servers_own_words() {
+        assert_eq!(struck_by("You lose 12 hitpoints due to an attack by Ana Bell."), Some("Ana Bell"));
+        assert_eq!(struck_by("You lose 3 mana due to an attack by Ana."), Some("Ana"));
+        assert_eq!(struck_by("Ana loses 12 hitpoints due to an attack by Bruno."), None, "somebody else's trouble");
+        assert_eq!(struck_by("You lose 12 hitpoints due to your own attack."), None);
+    }
 
     fn brain(plans: &str) -> Brain {
         let text = format!("[need.restless]\nrise_per_minute = 1\nfall_per_minute = 1\n[goal.go]\nplan = \"main\"\nscore = [{{ input = \"always\" }}]\n{plans}");

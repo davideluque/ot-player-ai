@@ -39,6 +39,7 @@ Small independent systems. They talk only through the bot's memory and events, s
 | Reflexes | Heal, flee, fight back. Fast, separate, and able to interrupt any plan. | Rust; thresholds in `behavior/*.toml` |
 | Personality | A few numbers per bot (brave, greedy, social, lazy, patient) that shift the scores, plus its own routine and human delays. | `bots.toml` |
 | Reactions | Short lines and actions triggered by events (greeting, level up, near death), with cooldowns. | Rust; lines and cooldowns in `behavior/*.toml` |
+| Temperament | The good and the bad sides of players. Each bot has one, drawn from its name: most are friendly or mind their own business, some push in on others' hunting, a few steal from others' kills, and a rare one picks fights. A bot remembers who helped it and who hurt it. | Rust; the chances and the switch in `behavior/temperament.toml` |
 
 `otbot status` shows, for each bot, its current goal, every goal's score with each factor, the reason it won and the plan step it is on. `otbot status --watch` keeps it on screen.
 
@@ -85,6 +86,7 @@ cp bots.example.toml bots.toml         # one entry per bot: account, password, c
 - It connects only to the `host` in `config.toml`, default `127.0.0.1`.
 - It logs bots in slowly, one at a time, and never more than `max_bots` (default 5).
 - It never writes to the server's files or database. It only reads the data folder you point it at.
+- Bots never attack a real player, not even one who attacked them, unless you turn on the one switch for it: `on_real_players` in `behavior/temperament.toml`. Among themselves they do fight now and then. The server's own PvP rules apply to them as to anybody.
 - Game files, maps, account names and passwords stay out of git.
 
 ## Development

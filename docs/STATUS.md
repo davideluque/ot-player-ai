@@ -57,21 +57,30 @@ Milestones 1 and 2 are done; 3 is under way; 4 to 8 have not started.
    `[pack.supplies]`, the `ammo` errand). Known gaps: no stepping back from a
    monster that comes close; spears are not picked up again; a bot never buys a
    weapon (milestone 5).
-3. **Good and bad sides of players**: next. One file, `behavior/temperament.toml`,
-   with the chances of each temperament (most bots friendly or neutral, thieves
-   uncommon, killers rare) and the one switch that turns off attacks on real
-   players. Planned slice for this milestone, all without chat spam:
-   - each bot draws its temperament once, from its name, so it is the same bot
-     every day;
-   - helpful: joins in against a monster that is hurting another player nearby;
-   - pushy: hunts where others already hunt and goes for monsters others fight;
-   - thief: opens bodies of monsters that others killed;
-   - vengeful: fights back when a player attacks it (real players only when the
-     switch allows it; the server's own PvP rules, protection level and skulls,
-     are respected);
-   - killer: rare, and never against real players unless the switch allows it;
-   - a memory, in RAM for now, of who helped and who hurt the bot (it moves into
-     the database of milestone 5 and grows into relationships in milestone 6).
+3. **Good and bad sides of players**: built. One file, `behavior/temperament.toml`,
+   holds the chances of each temperament (friendly, neutral, pushy, thief, killer)
+   and the one switch, `on_real_players`, that keeps real players from ever being
+   attacked (off by default; bots count as "real" unless the program runs them).
+   - A bot draws its temperament once, from its name, so it is the same bot every
+     day; `temperament = "thief"` under a bot in the bots file names one outright.
+   - friendly: joins in against a monster that is at a badly hurt player nearby,
+     if it could bear that monster itself;
+   - pushy: hunts on ground another bot holds and goes for monsters others are at;
+   - thief: watches monsters others fight, and opens the body once the server no
+     longer keeps it for its killer;
+   - fighting back: a player's blow is known by the server's own words ("You lose
+     12 hitpoints due to an attack by Ana."; the black square is drawn only
+     around monsters). The bot remembers it, and by its temperament's chance
+     fights back, with the client's safety catch off for that fight only;
+   - killer: when it finds nothing to hunt and sees one player alone outside
+     town, it attacks, breaks off after a minute and a half, and leaves it at
+     that for eight hours, and for as long as the server shows a skull on it
+     (the count is in RAM: a restart forgets it, until milestone 5);
+   - a memory, in RAM for now, of who helped and who hurt the bot, shown in
+     `otbot status` ("knows:") and told in the log in plain words. It moves into
+     the database of milestone 5 and grows into relationships in milestone 6.
+   Not there yet: no revenge later on (milestone 6), nothing said about any of it
+   (milestone 7), thieves do not run from the owner.
 4. A run of an hour or more on the development copy with all of it, then the bots on
    the shared server get hunting (they run town life only there until then), and the
    milestone is reported.

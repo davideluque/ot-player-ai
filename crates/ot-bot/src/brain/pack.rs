@@ -301,16 +301,20 @@ impl Pack {
     /// For thieves: keeps an eye on monsters that others are fighting, and
     /// remembers where they fall. The server keeps a fresh body for its killer
     /// for a moment, so the thief gives it that long.
-    pub fn spy(&mut self, world: &World, knowledge: &Knowledge, own_target: Option<u32>, now: f64) {
-        let Some(here) = world.pos else { return };
+    ///
+    /// Returns how many bodies it marked just now.
+    pub fn spy(&mut self, world: &World, knowledge: &Knowledge, own_target: Option<u32>, now: f64) -> usize {
+        let Some(here) = world.pos else { return 0 };
         let alive = |id: u32| world.creatures.get(&id).is_some_and(|c| c.health_percent > 0);
         let near = |at: Position| here.z == at.z && here.distance(at) <= BODY_TILES;
         let (fallen, standing): (Vec<_>, Vec<_>) = self.spied.drain(..).partition(|(id, _)| !alive(*id));
         self.spied = standing;
+        let mut marked = 0;
         for (_, at) in fallen {
             // Only what fell where the bot can see: gone from sight is not dead.
             if near(at) && world.sees(at) {
                 self.bodies.push((at, now + OWNERS_SECONDS));
+                marked += 1;
             }
         }
         let players: Vec<Position> = world
@@ -333,6 +337,7 @@ impl Pack {
                 None => {}
             }
         }
+        marked
     }
 
     /// Sees to the bodies, one at a time: walks up, opens, takes what is wanted.

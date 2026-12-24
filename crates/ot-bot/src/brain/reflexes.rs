@@ -384,6 +384,11 @@ impl Reflexes {
         Some(foe.name.clone())
     }
 
+    /// A player's blow landed on the bot.
+    pub fn struck_by(&mut self, id: u32, now: f64) {
+        self.attackers.insert(id, now);
+    }
+
     /// The players who struck at the bot lately and are still in sight.
     pub fn players_attacking(&self, world: &World, now: f64) -> Vec<u32> {
         let lately = |id: &u32| self.attackers.get(id).is_some_and(|at| now - at < CALM_AFTER_SECONDS);

@@ -103,26 +103,59 @@ const CHOICE_HOLDS_SECONDS: f64 = 600.0;
 pub struct People {
     known: HashMap<String, Standing>,
     choices: HashMap<(String, &'static str), (bool, f64)>,
-    /// When the bot last attacked somebody of its own accord.
+    /// When the bot last attacked somebody of its own accord, and whom.
     pub attacked_at: Option<f64>,
+    picked_on: Vec<String>,
+    /// What happened between the bot and others, in plain words, for the log;
+    /// and when each thing was last told, so nothing is told over and over.
+    news: Vec<String>,
+    told: HashMap<String, f64>,
 }
 
 impl People {
     /// Somebody came to the bot's help.
     pub fn helped(&mut self, name: &str, now: f64) {
-        self.note(name, 1.0, now);
+        if self.note(name, 1.0, now) {
+            self.tell(format!("{name} came to its help"), now);
+        }
     }
 
-    /// Somebody attacked the bot.
+    /// The bot goes for somebody of its own accord.
+    pub fn picks_on(&mut self, name: &str, now: f64) {
+        self.attacked_at = Some(now);
+        self.picked_on.push(name.to_lowercase());
+    }
+
+    /// Somebody attacked the bot. Not held against those it went for first.
     pub fn hurt(&mut self, name: &str, now: f64) {
-        self.note(name, -3.0, now);
+        if self.picked_on.contains(&name.to_lowercase()) {
+            return;
+        }
+        if self.note(name, -3.0, now) {
+            self.tell(format!("{name} attacked it"), now);
+        }
     }
 
-    fn note(&mut self, name: &str, weight: f64, now: f64) {
+    /// Something for the log, once in a while at most.
+    pub fn tell(&mut self, what: String, now: f64) {
+        self.told.retain(|_, at| now - *at < NOTE_AGAIN_SECONDS);
+        if !self.told.contains_key(&what) {
+            self.told.insert(what.clone(), now);
+            self.news.push(what);
+        }
+    }
+
+    /// What there is to tell since the last time this was asked.
+    pub fn news(&mut self) -> Vec<String> {
+        std::mem::take(&mut self.news)
+    }
+
+    /// Whether this was new, and counted.
+    fn note(&mut self, name: &str, weight: f64, now: f64) -> bool {
         let standing = self.known.entry(name.to_lowercase()).or_default();
         let counted = if weight > 0.0 { standing.helped } else { standing.hurt };
         if counted > 0 && now - standing.last_noted < NOTE_AGAIN_SECONDS {
-            return;
+            return false;
         }
         standing.score += weight;
         standing.last_noted = now;
@@ -131,6 +164,7 @@ impl People {
         } else {
             standing.hurt += 1;
         }
+        true
     }
 
     pub fn standing(&self, name: &str) -> Standing {
@@ -202,7 +236,13 @@ mod tests {
         people.hurt("Bruno", 30.0);
         assert_eq!((people.standing("Ana").score, people.standing("Bruno").score), (2.0, -3.0));
         assert_eq!(people.standing("Nobody"), Standing::default());
+        // Whoever it went for first did it no wrong by hitting back.
+        people.picks_on("Carla", 40.0);
+        people.hurt("carla", 45.0);
+        assert_eq!((people.standing("Carla"), people.attacked_at), (Standing::default(), Some(40.0)));
         assert_eq!(people.summary()[0], "ana +2 (helped it 2, hurt it 0)");
+        assert_eq!(people.news(), ["Ana came to its help", "Ana came to its help", "Bruno attacked it"]);
+        assert!(people.news().is_empty(), "told once");
         let mut rng = Rng::seeded(3);
         let first = people.chooses("Ana", "help", 0.5, &mut rng, 0.0);
         assert!((0..50).all(|i| people.chooses("Ana", "help", 0.5, &mut rng, f64::from(i)) == first));

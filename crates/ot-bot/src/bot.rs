@@ -190,6 +190,9 @@ pub async fn run_session(
             out.push(ClientMsg::Logout);
             status.borrow_mut().set("leaving", "");
         }
+        for what in brain.news() {
+            log::line(name, what);
+        }
         for msg in out.drain(..) {
             match &msg {
                 // A spell's words are not talk.
