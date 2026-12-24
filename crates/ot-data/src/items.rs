@@ -55,6 +55,31 @@ pub mod flag {
     pub const FORCE_USE: u32 = 1 << 26;
 }
 
+/// Which way a floor-changing item takes whoever steps on it, as `items.xml`
+/// says it: down a floor, or up a floor and one step (two for the `ALT`s) that way.
+pub mod floor {
+    pub const DOWN: u8 = 1;
+    pub const NORTH: u8 = 2;
+    pub const SOUTH: u8 = 4;
+    pub const EAST: u8 = 8;
+    pub const WEST: u8 = 16;
+    pub const SOUTH_ALT: u8 = 32;
+    pub const EAST_ALT: u8 = 64;
+
+    pub fn parse(word: &str) -> u8 {
+        match word.trim().to_ascii_lowercase().as_str() {
+            "down" => DOWN,
+            "north" => NORTH,
+            "south" => SOUTH,
+            "east" => EAST,
+            "west" => WEST,
+            "southalt" => SOUTH_ALT,
+            "eastalt" => EAST_ALT,
+            _ => 0,
+        }
+    }
+}
+
 const ATTR_SERVER_ID: u8 = 0x10;
 const ATTR_CLIENT_ID: u8 = 0x11;
 const ATTR_SPEED: u8 = 0x14;
@@ -74,6 +99,9 @@ pub struct ItemType {
     pub kind: ItemKind,
     /// Stepping on it takes a creature to another floor: a hole, a ramp, stairs.
     pub floor_change: bool,
+    /// Which way it takes one: bits of [`floor`]. Zero for an item that changes
+    /// floors in a way only a script knows (a ladder).
+    pub floor: u8,
     /// Ground on which a player cannot walk through another player, even where the
     /// server otherwise allows that.
     pub no_walk_stack: bool,
@@ -213,13 +241,17 @@ impl ItemTypes {
                 _ => continue,
             };
             let (mut kind, mut floor_change, mut no_walk_stack) = (None, false, false);
+            let mut floor_way = 0;
             let (mut weapon, mut range, mut ammo, mut two_handed) = (None, 0, None, false);
             for attribute in node.children().filter(|n| n.has_tag_name("attribute")) {
                 let value = attribute.attribute("value").unwrap_or("");
                 // The server reads these keys without regard to case.
                 match attribute.attribute("key").unwrap_or("").to_ascii_lowercase().as_str() {
                     "type" => kind = Some(ItemKind::parse(value)),
-                    "floorchange" => floor_change = true,
+                    "floorchange" => {
+                        floor_change = true;
+                        floor_way |= floor::parse(value);
+                    }
                     "walkstack" => no_walk_stack = value.trim() == "0",
                     "weapontype" => {
                         weapon = match value.trim().to_ascii_lowercase().as_str() {
@@ -242,6 +274,7 @@ impl ItemTypes {
                 let Some(Some(item)) = self.types.get_mut(usize::from(id)) else { continue };
                 item.kind = kind.unwrap_or(item.kind);
                 item.floor_change |= floor_change;
+                item.floor |= floor_way;
                 item.no_walk_stack |= no_walk_stack;
                 if !name.is_empty() {
                     self.names.insert(id, name.to_string());
@@ -499,6 +532,7 @@ mod tests {
         assert_eq!(types.arms(517).map(|arms| arms.kind), Some(WeaponKind::Ammunition));
         assert_eq!(types.arms(293), None);
         assert!(types.get(293).unwrap().floor_change);
+        assert_eq!(types.get(293).unwrap().floor, floor::DOWN);
         assert!(types.get(419).unwrap().no_walk_stack);
         assert_eq!(types.get(516).unwrap().kind, ItemKind::Teleport);
         assert_eq!(types.get(517).unwrap().kind, ItemKind::Teleport);

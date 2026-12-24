@@ -8,6 +8,7 @@ pub mod lua_table;
 pub mod map;
 pub mod monsters;
 pub mod npcs;
+pub mod passages;
 pub mod spawns;
 pub mod spells;
 pub mod tree;

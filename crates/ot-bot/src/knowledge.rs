@@ -10,12 +10,14 @@
 use crate::pathfind::find_path_with;
 use crate::rng::Rng;
 use anyhow::{anyhow, bail, Context, Result};
-use ot_data::items::flag;
+use ot_data::items::{flag, floor};
 use ot_data::npcs::Ware;
+use ot_data::passages::Passages;
 use ot_data::spawns::{self, Spawn};
 use ot_data::{ItemGroup, ItemKind, ItemTypes, Map, Monsters, Spell, Spells};
 use ot_protocol::{Direction, Position};
-use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
+use std::cmp::Reverse;
+use std::collections::{BTreeMap, BinaryHeap, HashMap, HashSet, VecDeque};
 use std::path::Path;
 use std::time::{Duration, Instant};
 
@@ -46,12 +48,52 @@ mod bit {
     pub const NO_STAND: u8 = 4;
     /// Close enough to where a monster lives for it to notice whoever passes.
     pub const WILD: u8 = 8;
+    /// A door stands here that anyone can open, and that may be found closed.
+    pub const DOOR: u8 = 16;
 }
 
 struct Chunk {
     flags: Box<[u8]>,
+    /// Which stretch of its floor a tile is part of: what one can walk to from it
+    /// without stairs.
+    patch: Box<[u16]>,
+    /// Which land: the patches that stairs and ladders join, there and back.
     region: Box<[u16]>,
 }
+
+/// How one gets from one floor to another.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Passage {
+    /// By stepping on it: stairs, a ramp, an open hole.
+    Step,
+    /// By using this item from next to it: a ladder, a sewer grate.
+    Use(u16),
+}
+
+/// A way to another floor: what stands at `at` takes one to `to`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Link {
+    pub at: Position,
+    pub to: Position,
+    pub how: Passage,
+}
+
+/// What lies between a walker and where it wants to be.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Way {
+    /// Nothing but a walk on this floor.
+    Here,
+    /// Other floors: this is the first passage to take.
+    Through(Link),
+    None,
+}
+
+/// What a change of floor counts for when choosing between ways, in tiles.
+const FLOOR_COST: u32 = 4;
+/// No route climbs more often than this.
+const MAX_FLOORS_ON_A_ROUTE: usize = 12;
+/// How far around a destination its patch is looked for.
+const GOAL_REACH: u32 = 4;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum PlaceKind {
@@ -155,6 +197,12 @@ pub struct Knowledge {
     pub places: Vec<Place>,
     pub grounds: Vec<Ground>,
     region_sizes: Vec<u32>,
+    /// The stairs, ramps, holes and ladders that lead back as well as there.
+    links: Vec<Link>,
+    /// Which links can be taken from each patch.
+    links_from: HashMap<u16, Vec<u32>>,
+    /// The closed doors that open for whoever uses them.
+    doors: HashSet<u16>,
     /// The spells a player can heal itself with.
     pub healing: Vec<Spell>,
     /// What players say to cast a spell, in lower case: not talk.
@@ -234,7 +282,10 @@ impl Knowledge {
         } else {
             Monsters::default()
         };
-        let mut know = Knowledge::build(&map, items, &spawns, &monsters, |name| spawns::npc_kind(&npc_dir, name));
+        let passages = ot_data::passages::load(data_dir)
+            .map_err(|e| anyhow!("cannot read the scripts for ladders and doors: {e}"))?;
+        let mut know =
+            Knowledge::build(&map, items, &spawns, &monsters, &passages, |name| spawns::npc_kind(&npc_dir, name));
         // A server without spell scripts has no spells that the bots know of.
         let spell_dir = data_dir.join("scripts").join("spells");
         if spell_dir.is_dir() {
@@ -257,20 +308,43 @@ impl Knowledge {
         items: &ItemTypes,
         spawns: &[Spawn],
         monsters: &Monsters,
+        passages: &Passages,
         npc_kind: impl Fn(&str) -> Option<String>,
     ) -> Knowledge {
-        let mut know = Knowledge::default();
+        let mut know = Knowledge { doors: passages.doors.iter().copied().collect(), ..Knowledge::default() };
         // Tiles that must stay clear around them: doors, stairs, holes, teleports.
         let mut keep_clear: Vec<Position> = Vec::new();
+        // Which way each tile with stairs takes whoever steps on it.
+        let mut stairs: HashMap<Position, u8> = HashMap::new();
+        // Ladders and grates: where, which item, and whether it leads up.
+        let mut climbs: Vec<(Position, u16, bool)> = Vec::new();
         for (xyz, tile) in &map.tiles {
             let pos = to_position(*xyz);
-            let (mut ground, mut blocked, mut clear) = (false, false, false);
+            // Nobody walks into a house without being asked in.
+            let (mut ground, mut blocked, mut clear) = (false, tile.house_id != 0, false);
+            let mut door_here = false;
             for item in &tile.items {
+                let (up, down) = (passages.up.contains(&item.id), passages.down.contains(&item.id));
+                if up || down {
+                    climbs.push((pos, item.id, up));
+                    clear = true;
+                }
+                // Closed on the map, but a hand opens it.
+                if know.doors.contains(&item.id) && item.house_door_id.is_none() {
+                    ground |= items.get(item.id).is_some_and(|t| t.is_ground());
+                    door_here = true;
+                    clear = true;
+                    continue;
+                }
                 let Some(t) = items.get(item.id) else {
                     blocked = true;
                     continue;
                 };
                 ground |= t.is_ground();
+                // As on the server, the first such thing on a tile decides.
+                if t.floor != 0 {
+                    stairs.entry(pos).or_insert(t.floor);
+                }
                 let door = t.kind == ItemKind::Door || t.group == ItemGroup::Door;
                 let moves_you = t.kind == ItemKind::Teleport
                     || t.group == ItemGroup::Teleport
@@ -297,12 +371,17 @@ impl Knowledge {
             if clear {
                 flags |= bit::NO_STAND;
             }
+            if door_here && flags & bit::WALK != 0 {
+                flags |= bit::DOOR;
+            }
             if flags != 0 {
                 know.set_flags(pos, flags);
             }
         }
         know.mark_bad_places_to_stand(&keep_clear);
-        know.find_regions();
+        let patch_sizes = know.find_patches();
+        know.find_links(&stairs, climbs);
+        know.find_lands(&patch_sizes);
         know.find_places(map, spawns, npc_kind);
         know.find_grounds(spawns, monsters);
         know
@@ -321,6 +400,7 @@ impl Knowledge {
         let (key, index) = Self::chunk_key(pos);
         let chunk = self.chunks.entry(key).or_insert_with(|| Chunk {
             flags: vec![0; CHUNK * CHUNK].into_boxed_slice(),
+            patch: vec![0; CHUNK * CHUNK].into_boxed_slice(),
             region: vec![0; CHUNK * CHUNK].into_boxed_slice(),
         });
         chunk.flags[index] |= flags;
@@ -335,6 +415,16 @@ impl Knowledge {
     /// there right now.
     pub fn walkable(&self, pos: Position) -> bool {
         self.flags(pos) & bit::WALK != 0
+    }
+
+    /// Whether a door stands here that may be closed and that anyone can open.
+    pub fn is_door(&self, pos: Position) -> bool {
+        self.flags(pos) & bit::DOOR != 0
+    }
+
+    /// Whether this item is a closed door that opens for whoever uses it.
+    pub fn opens(&self, item: u16) -> bool {
+        self.doors.contains(&item)
     }
 
     /// Whether this is a fair place to stop: walkable and in nobody's way.
@@ -406,9 +496,17 @@ impl Knowledge {
     }
 
     /// The connected part of the map `pos` belongs to; 0 for a tile nobody can walk on.
+    /// Which land a tile is part of: all that can be walked to from it, stairs and
+    /// ladders included, and walked back from. 0 for where nobody can walk.
     pub fn region(&self, pos: Position) -> u16 {
         let (key, index) = Self::chunk_key(pos);
         self.chunks.get(&key).map_or(0, |c| c.region[index])
+    }
+
+    /// Which stretch of its own floor a tile is part of.
+    fn patch(&self, pos: Position) -> u16 {
+        let (key, index) = Self::chunk_key(pos);
+        self.chunks.get(&key).map_or(0, |c| c.patch[index])
     }
 
     fn walk_positions(&self) -> Vec<Position> {
@@ -451,38 +549,244 @@ impl Knowledge {
         }
     }
 
-    fn find_regions(&mut self) {
-        self.region_sizes = vec![0];
+    /// Numbers the stretches of each floor that can be walked without stairs, and
+    /// says how many tiles each has.
+    fn find_patches(&mut self) -> Vec<u32> {
+        let mut sizes = vec![0];
         for start in self.walk_positions() {
-            if self.region(start) != 0 {
+            if self.patch(start) != 0 {
                 continue;
             }
-            // Region numbers run out long after any real map does; what is left
-            // over then shares the last one and is simply "somewhere else".
-            let id = u16::try_from(self.region_sizes.len()).unwrap_or(u16::MAX);
+            // The numbers run out long after any real map does; what is left over
+            // then shares the last one and is simply "somewhere else".
+            let id = u16::try_from(sizes.len()).unwrap_or(u16::MAX);
             let mut size = 0u32;
             let mut queue = VecDeque::from([start]);
-            self.set_region(start, id);
+            self.set_patch(start, id);
             while let Some(pos) = queue.pop_front() {
                 size += 1;
                 for next in Direction::ALL.into_iter().filter_map(|dir| pos.step(dir)) {
-                    if self.walkable(next) && self.region(next) == 0 {
-                        self.set_region(next, id);
+                    if self.walkable(next) && self.patch(next) == 0 {
+                        self.set_patch(next, id);
                         queue.push_back(next);
                     }
                 }
             }
-            if usize::from(id) == self.region_sizes.len() {
-                self.region_sizes.push(size);
+            if usize::from(id) == sizes.len() {
+                sizes.push(size);
             }
+        }
+        sizes
+    }
+
+    fn set_patch(&mut self, pos: Position, id: u16) {
+        let (key, index) = Self::chunk_key(pos);
+        if let Some(chunk) = self.chunks.get_mut(&key) {
+            chunk.patch[index] = id;
         }
     }
 
-    fn set_region(&mut self, pos: Position, id: u16) {
-        let (key, index) = Self::chunk_key(pos);
-        if let Some(chunk) = self.chunks.get_mut(&key) {
-            chunk.region[index] = id;
+    /// Works out where every staircase, ramp, hole and ladder of the map leads, by
+    /// the server's own rules, and keeps those that come out where one can walk.
+    fn find_links(&mut self, stairs: &HashMap<Position, u8>, mut climbs: Vec<(Position, u16, bool)>) {
+        let way = |pos: Option<Position>| pos.and_then(|p| stairs.get(&p)).copied().unwrap_or(0);
+        let level = |pos: Position, z: Option<u8>| z.filter(|z| *z <= 15).map(|z| Position::new(pos.x, pos.y, z));
+        let mut links = Vec::new();
+        let mut steps: Vec<(Position, u8)> = stairs.iter().map(|(pos, bits)| (*pos, *bits)).collect();
+        steps.sort();
+        for (at, bits) in steps {
+            let has = |bits: u8, bit: u8| bits & bit != 0;
+            let to = if has(bits, floor::DOWN) {
+                let Some(below) = level(at, at.z.checked_add(1)) else { continue };
+                if has(way(below.offset(0, -1)), floor::SOUTH_ALT) {
+                    below.offset(0, -2)
+                } else if has(way(below.offset(-1, 0)), floor::EAST_ALT) {
+                    below.offset(-2, 0)
+                } else {
+                    // What stands below says where one comes out: at the foot of it.
+                    let under = way(Some(below));
+                    let dx = i32::from(has(under, floor::WEST))
+                        - i32::from(has(under, floor::EAST))
+                        - 2 * i32::from(has(under, floor::EAST_ALT));
+                    let dy = i32::from(has(under, floor::NORTH))
+                        - i32::from(has(under, floor::SOUTH))
+                        - 2 * i32::from(has(under, floor::SOUTH_ALT));
+                    below.offset(dx, dy)
+                }
+            } else {
+                let Some(above) = level(at, at.z.checked_sub(1)) else { continue };
+                let dx = i32::from(has(bits, floor::EAST)) - i32::from(has(bits, floor::WEST))
+                    + 2 * i32::from(has(bits, floor::EAST_ALT));
+                let dy = i32::from(has(bits, floor::SOUTH)) - i32::from(has(bits, floor::NORTH))
+                    + 2 * i32::from(has(bits, floor::SOUTH_ALT));
+                above.offset(dx, dy)
+            };
+            if let Some(to) = to.filter(|to| self.walkable(*to)) {
+                links.push(Link { at, to, how: Passage::Step });
+            }
         }
+        climbs.sort();
+        for (at, item, up) in climbs {
+            let to = if up {
+                let Some(above) = level(at, at.z.checked_sub(1)) else { continue };
+                // South of the ladder's top if one can stand there, else the first
+                // free tile around it, in the order the server tries them.
+                let around = [(0, 1), (0, -1), (1, 0), (-1, 0), (-1, 1), (1, 1), (-1, -1), (1, -1)];
+                around.into_iter().filter_map(|(dx, dy)| above.offset(dx, dy)).find(|p| self.walkable(*p))
+            } else {
+                level(at, at.z.checked_add(1)).filter(|p| self.walkable(*p))
+            };
+            if let Some(to) = to {
+                links.push(Link { at, to, how: Passage::Use(item) });
+            }
+        }
+        self.links = links;
+    }
+
+    /// The patches a passage can be taken from: those of the tiles around it, and
+    /// its own where one can stand on it.
+    fn patches_at(&self, at: Position) -> Vec<u16> {
+        let tiles = std::iter::once(at).chain(Direction::ALL.into_iter().filter_map(|dir| at.step(dir)));
+        let mut patches: Vec<u16> = tiles.map(|p| self.patch(p)).filter(|patch| *patch != 0).collect();
+        patches.sort_unstable();
+        patches.dedup();
+        patches
+    }
+
+    /// Joins the patches that passages lead between, there and back, into lands. A
+    /// hole one cannot climb out of joins nothing: nobody is sent down it.
+    fn find_lands(&mut self, patch_sizes: &[u32]) {
+        let n = patch_sizes.len();
+        let (mut out, mut back) = (vec![Vec::new(); n], vec![Vec::new(); n]);
+        let mut all: Vec<(u16, u16, usize)> = Vec::new();
+        for (index, link) in self.links.iter().enumerate() {
+            let to = self.patch(link.to);
+            for from in self.patches_at(link.at) {
+                out[usize::from(from)].push(to);
+                back[usize::from(to)].push(from);
+                all.push((from, to, index));
+            }
+        }
+        // Patches that can be reached from one another: first the order in which a
+        // walk through the passages is done with each patch, then, latest first,
+        // everything that leads back to it.
+        let (mut seen, mut order) = (vec![false; n], Vec::with_capacity(n));
+        for start in 1..n {
+            if seen[start] {
+                continue;
+            }
+            seen[start] = true;
+            let mut stack = vec![(start, 0usize)];
+            while let Some((node, next)) = stack.last_mut() {
+                match out[*node].get(*next) {
+                    Some(to) => {
+                        *next += 1;
+                        let to = usize::from(*to);
+                        if !seen[to] {
+                            seen[to] = true;
+                            stack.push((to, 0));
+                        }
+                    }
+                    None => {
+                        order.push(*node);
+                        stack.pop();
+                    }
+                }
+            }
+        }
+        let mut land = vec![0u16; n];
+        self.region_sizes = vec![0];
+        for start in order.into_iter().rev() {
+            if land[start] != 0 {
+                continue;
+            }
+            let id = u16::try_from(self.region_sizes.len()).unwrap_or(u16::MAX);
+            let (mut size, mut stack) = (0u32, vec![start]);
+            land[start] = id;
+            while let Some(node) = stack.pop() {
+                size += patch_sizes[node];
+                for from in back[node].iter().map(|from| usize::from(*from)) {
+                    if land[from] == 0 {
+                        land[from] = id;
+                        stack.push(from);
+                    }
+                }
+            }
+            match self.region_sizes.get_mut(usize::from(id)) {
+                Some(shared) => *shared += size,
+                None => self.region_sizes.push(size),
+            }
+        }
+        for chunk in self.chunks.values_mut() {
+            for (region, patch) in chunk.region.iter_mut().zip(chunk.patch.iter()) {
+                *region = land[usize::from(*patch)];
+            }
+        }
+        // Only what stays within a land is ever taken.
+        let mut kept = vec![false; self.links.len()];
+        for (from, to, index) in all {
+            if land[usize::from(from)] == land[usize::from(to)] {
+                self.links_from.entry(from).or_default().push(index as u32);
+                kept[index] = true;
+            }
+        }
+        // Nobody waits where others come up the stairs.
+        let tops: Vec<Position> =
+            self.links.iter().zip(&kept).filter(|(_, kept)| **kept).map(|(link, _)| link.to).collect();
+        for top in tops {
+            self.set_flags(top, bit::NO_STAND);
+        }
+    }
+
+    /// Whether getting from `from` to within `near` of `to` takes a change of floor,
+    /// and if so which passage to make for first.
+    pub fn way(&self, from: Position, to: Position, near: u32) -> Way {
+        if self.links_from.is_empty() {
+            return Way::Here;
+        }
+        let reach = near.min(GOAL_REACH) as i32;
+        let around = (-reach..=reach).flat_map(|dy| (-reach..=reach).map(move |dx| (dx, dy)));
+        let mut goals: Vec<u16> =
+            around.filter_map(|(dx, dy)| to.offset(dx, dy)).map(|p| self.patch(p)).filter(|p| *p != 0).collect();
+        goals.sort_unstable();
+        goals.dedup();
+        // Standing where the map knows of no floor, as right on a ladder: what is
+        // around counts.
+        let starts = if self.patch(from) != 0 { vec![self.patch(from)] } else { self.patches_at(from) };
+        if goals.is_empty() || starts.is_empty() || starts.iter().any(|patch| goals.contains(patch)) {
+            return Way::Here;
+        }
+        // The shortest way by what the walks between passages come to, roughly.
+        let mut done: HashSet<u16> = HashSet::new();
+        let mut open = BinaryHeap::new();
+        for patch in starts {
+            open.push(Reverse((0u32, from, patch, u32::MAX)));
+        }
+        while let Some(Reverse((cost, at, patch, first))) = open.pop() {
+            if !done.insert(patch) {
+                continue;
+            }
+            if goals.contains(&patch) {
+                return self.links.get(first as usize).map_or(Way::Here, |link| Way::Through(*link));
+            }
+            for index in self.links_from.get(&patch).into_iter().flatten() {
+                let link = self.links[*index as usize];
+                let next = self.patch(link.to);
+                if done.contains(&next) {
+                    continue;
+                }
+                let last = if goals.contains(&next) { link.to.distance(to) } else { 0 };
+                let cost = cost + at.distance(link.at) + FLOOR_COST + last;
+                open.push(Reverse((cost, link.to, next, if first == u32::MAX { *index } else { first })));
+            }
+        }
+        Way::None
+    }
+
+    /// The passages that lead somewhere and back.
+    pub fn links(&self) -> impl Iterator<Item = &Link> {
+        let used: HashSet<u32> = self.links_from.values().flatten().copied().collect();
+        self.links.iter().enumerate().filter(move |(i, _)| used.contains(&(*i as u32))).map(|(_, link)| link)
     }
 
     fn region_size(&self, region: u16) -> u32 {
@@ -687,7 +991,8 @@ impl Knowledge {
     }
 
     /// The tiles to walk over from `from` to within `near` of `to`, `from` not
-    /// included. `None` when the map has no way. Different values of `whim` give
+    /// included. Where the way changes floors, the tile next to the passage is
+    /// followed by the one where it comes out. `None` when the map has no way. Different values of `whim` give
     /// slightly different ways of about the same length: which side of the street,
     /// which of two alleys.
     pub fn route(&self, from: Position, to: Position, near: u32, whim: u64) -> Option<Vec<Position>> {
@@ -707,6 +1012,35 @@ impl Knowledge {
         if near == 0 && (self.region(from) == 0 || self.region(from) != self.region(to)) {
             return None;
         }
+        let mut points = Vec::new();
+        let mut at = from;
+        for _ in 0..MAX_FLOORS_ON_A_ROUTE {
+            match self.way(at, to, near) {
+                Way::Here => {
+                    points.extend(self.stretch(at, to, near, whim, fears)?);
+                    return Some(points);
+                }
+                // Up to the passage, and on from where it comes out.
+                Way::Through(link) => {
+                    points.extend(self.stretch(at, link.at, 1, whim, fears)?);
+                    points.push(link.to);
+                    at = link.to;
+                }
+                Way::None => return None,
+            }
+        }
+        None
+    }
+
+    /// A route that stays on one floor.
+    fn stretch(
+        &self,
+        from: Position,
+        to: Position,
+        near: u32,
+        whim: u64,
+        fears: &[(Position, u32)],
+    ) -> Option<Vec<Position>> {
         // Less than half a step per tile, so a whim never makes a real detour. Wild
         // land is passed through only when the way round is much longer, or when
         // the walk starts or ends there.
@@ -765,9 +1099,11 @@ impl Knowledge {
         let walkable = positions.len();
         let wild = positions.iter().filter(|p| self.is_wild(**p)).count();
         let mut out = format!(
-            "{walkable} walkable tiles in {} connected areas ({wild} of them near monsters), {} places\n",
+            "{walkable} walkable tiles in {} connected areas ({wild} of them near monsters), {} places, \
+             {} ways between floors\n",
             self.region_sizes.len().saturating_sub(1),
-            self.places.len()
+            self.places.len(),
+            self.links().count()
         );
         for place in &self.places {
             let c = place.center;
@@ -912,6 +1248,17 @@ pub(crate) mod tests {
     const LOCKER: u16 = 300;
     const DOOR: u16 = 400;
     const STAIRS: u16 = 500;
+    const STAIRS_UP: u16 = 501;
+    const HOLE: u16 = 502;
+    pub(crate) const LADDER: u16 = 503;
+    const GRATE: u16 = 504;
+
+    pub(crate) const SHUT_DOOR: u16 = 505;
+    const LOCKED_DOOR: u16 = 506;
+
+    pub(crate) fn passages() -> Passages {
+        Passages { up: vec![LADDER], down: vec![GRATE], doors: vec![SHUT_DOOR] }
+    }
 
     pub(crate) fn item_types() -> ItemTypes {
         let solid = flag::BLOCK_SOLID | flag::BLOCK_PATHFIND;
@@ -921,24 +1268,66 @@ pub(crate) mod tests {
             ItemType { id: LOCKER, flags: solid, kind: ItemKind::Depot, ..ItemType::default() },
             ItemType { id: DOOR, kind: ItemKind::Door, ..ItemType::default() },
             ItemType { id: STAIRS, group: ItemGroup::Ground, floor_change: true, ..ItemType::default() },
+            ItemType {
+                id: STAIRS_UP,
+                group: ItemGroup::Ground,
+                floor_change: true,
+                floor: floor::NORTH,
+                ..ItemType::default()
+            },
+            ItemType {
+                id: HOLE,
+                group: ItemGroup::Ground,
+                floor_change: true,
+                floor: floor::DOWN,
+                ..ItemType::default()
+            },
+            ItemType { id: LADDER, ..ItemType::default() },
+            ItemType { id: GRATE, ..ItemType::default() },
+            ItemType { id: SHUT_DOOR, flags: solid, kind: ItemKind::Door, ..ItemType::default() },
+            ItemType { id: LOCKED_DOOR, flags: solid, kind: ItemKind::Door, ..ItemType::default() },
         ])
     }
 
     /// Draws a map: `#` wall, `.` street, `:` protection zone, `T` temple, `L` depot
-    /// locker, `d` open door, `>` stairs, `N` an NPC standing on its own tile.
-    /// The top left corner is 100,100 on floor 7.
+    /// locker, `d` open door, `>` stairs that lead nowhere, `N` an NPC standing on its
+    /// own tile, `^` stairs up to the north, `v` a hole or the top of stairs, `H` a
+    /// ladder, `G` a grate, `D` a closed door that anyone can open, `K` a locked one,
+    /// `h` the floor of somebody's house. The top left corner is 100,100 on floor 7.
     pub(crate) fn town(rows: &[&str]) -> (Map, Vec<Spawn>) {
         let mut map = Map::default();
         let mut spawns = Vec::new();
+        draw(&mut map, &mut spawns, 7, rows);
+        (map, spawns)
+    }
+
+    /// The same for a house of several floors.
+    pub(crate) fn storeys(floors: &[(u8, &[&str])]) -> Knowledge {
+        let mut map = Map::default();
+        let mut spawns = Vec::new();
+        for (z, rows) in floors {
+            draw(&mut map, &mut spawns, *z, rows);
+        }
+        Knowledge::build(&map, &item_types(), &spawns, &Monsters::default(), &passages(), |_| Some("sell".into()))
+    }
+
+    fn draw(map: &mut Map, spawns: &mut Vec<Spawn>, z: u8, rows: &[&str]) {
         for (y, row) in rows.iter().enumerate() {
             for (x, c) in row.chars().enumerate() {
-                let xyz = (100 + x as u16, 100 + y as u16, 7);
+                let xyz = (100 + x as u16, 100 + y as u16, z);
                 let mut tile = MapTile { items: vec![MapItem::new(GROUND)], ..MapTile::default() };
                 match c {
                     '#' => tile.items.push(MapItem::new(WALL)),
                     'L' => tile.items.push(MapItem { id: LOCKER, depot_id: Some(1), ..MapItem::default() }),
                     'd' => tile.items.push(MapItem::new(DOOR)),
                     '>' => tile.items = vec![MapItem::new(STAIRS)],
+                    '^' => tile.items = vec![MapItem::new(STAIRS_UP)],
+                    'v' => tile.items = vec![MapItem::new(HOLE)],
+                    'H' => tile.items.push(MapItem::new(LADDER)),
+                    'G' => tile.items.push(MapItem::new(GRATE)),
+                    'D' => tile.items.push(MapItem::new(SHUT_DOOR)),
+                    'K' => tile.items.push(MapItem::new(LOCKED_DOOR)),
+                    'h' => tile.house_id = 5,
                     ':' => tile.flags = tile_flag::PROTECTION_ZONE,
                     'T' => {
                         tile.flags = tile_flag::PROTECTION_ZONE;
@@ -958,7 +1347,6 @@ pub(crate) mod tests {
                 map.tiles.insert(xyz, tile);
             }
         }
-        (map, spawns)
     }
 
     pub(crate) fn knowledge(rows: &[&str]) -> Knowledge {
@@ -968,11 +1356,87 @@ pub(crate) mod tests {
     /// `s` in a row is a snake, `r` a rat, `x` something the files do not describe.
     pub(crate) fn knowledge_with(rows: &[&str], monsters: &Monsters) -> Knowledge {
         let (map, spawns) = town(rows);
-        Knowledge::build(&map, &item_types(), &spawns, monsters, |_| Some("sell".into()))
+        Knowledge::build(&map, &item_types(), &spawns, monsters, &passages(), |_| Some("sell".into()))
     }
 
     fn at(x: u16, y: u16) -> Position {
         Position::new(100 + x, 100 + y, 7)
+    }
+
+    /// A house: stairs from the ground floor to the north room upstairs, a ladder to
+    /// the south room with a grate back down, and a pit nobody climbs out of.
+    pub(crate) const HOUSE: [(u8, &[&str]); 3] = [
+        (7, &["#########", "#.......#", "#...^...#", "#.......#", "#.H...v.#", "#.......#", "#########"]),
+        (6, &["#########", "#.......#", "#...v...#", "#########", "#.G.....#", "#.......#", "#########"]),
+        (8, &["#########", "#########", "#########", "#####...#", "#####...#", "#####...#", "#########"]),
+    ];
+
+    pub(crate) fn on(x: u16, y: u16, z: u8) -> Position {
+        Position::new(100 + x, 100 + y, z)
+    }
+
+    #[test]
+    fn stairs_and_ladders_join_floors_into_one_land_and_a_pit_does_not() {
+        let k = storeys(&HOUSE);
+        let ground = k.region(on(1, 1, 7));
+        assert!(ground != 0);
+        assert_eq!(k.region(on(1, 1, 6)), ground, "the stairs lead up and the hole next to them back down");
+        assert_eq!(k.region(on(1, 5, 6)), ground, "the ladder leads up and the grate back down");
+        assert!(k.region(on(6, 4, 8)) != 0 && k.region(on(6, 4, 8)) != ground, "nobody is sent down a pit");
+        let mut links: Vec<Link> = k.links().copied().collect();
+        links.sort_by_key(|link| link.at);
+        assert_eq!(
+            links,
+            vec![
+                Link { at: on(2, 4, 6), to: on(2, 4, 7), how: Passage::Use(GRATE) },
+                Link { at: on(2, 4, 7), to: on(2, 5, 6), how: Passage::Use(LADDER) },
+                Link { at: on(4, 2, 6), to: on(4, 3, 7), how: Passage::Step },
+                Link { at: on(4, 2, 7), to: on(4, 1, 6), how: Passage::Step },
+            ]
+        );
+        assert!(
+            !k.walkable(on(4, 2, 7)) && !k.walkable(on(6, 4, 7)),
+            "stairs and pits are not walked over by accident"
+        );
+        assert!(!k.standable(on(4, 1, 6)) && !k.standable(on(2, 5, 6)), "nobody waits where others come up");
+        assert!(k.walkable(on(2, 4, 7)) && !k.standable(on(2, 4, 7)), "nor on a ladder");
+    }
+
+    #[test]
+    fn the_way_to_another_floor_starts_with_the_right_passage() {
+        let k = storeys(&HOUSE);
+        let passage = |from, to| match k.way(from, to, 0) {
+            Way::Through(link) => Some(link.at),
+            _ => None,
+        };
+        assert_eq!(k.way(on(1, 1, 7), on(7, 5, 7), 0), Way::Here);
+        assert_eq!(passage(on(1, 1, 7), on(6, 1, 6)), Some(on(4, 2, 7)), "the stairs to the north room");
+        assert_eq!(passage(on(1, 1, 7), on(6, 5, 6)), Some(on(2, 4, 7)), "the ladder to the south room");
+        assert_eq!(passage(on(1, 1, 6), on(6, 5, 6)), Some(on(4, 2, 6)), "down first to get next door");
+        assert_eq!(k.way(on(1, 1, 7), on(6, 4, 8), 0), Way::None);
+        assert_eq!(k.route(on(1, 1, 7), on(6, 4, 8), 0, 1), None);
+
+        let route = k.route(on(1, 1, 6), on(6, 5, 6), 0, 1).expect("a way down, across and up again");
+        assert_eq!(route.last(), Some(&on(6, 5, 6)));
+        let floors: Vec<u8> = route.iter().map(|p| p.z).collect::<Vec<u8>>();
+        let mut changes = floors.clone();
+        changes.dedup();
+        assert_eq!(changes, vec![6, 7, 6]);
+        assert!(route.contains(&on(4, 3, 7)) && route.contains(&on(2, 5, 6)), "it comes out where the passages do");
+        assert!(route.iter().all(|p| k.walkable(*p)));
+    }
+
+    #[test]
+    fn a_closed_door_is_a_way_through_unless_locked_or_somebody_elses() {
+        let rows = ["#########", "#...#...#", "#...D...#", "#...#...#", "##K###D##", "#...#hhh#", "#########"];
+        let k = knowledge(&rows);
+        assert!(k.walkable(at(4, 2)) && k.is_door(at(4, 2)) && !k.standable(at(4, 2)));
+        assert_eq!(k.region(at(1, 1)), k.region(at(6, 1)), "through the door");
+        assert!(!k.walkable(at(2, 4)) && k.region(at(1, 5)) != k.region(at(1, 1)), "a locked door stays a wall");
+        assert!(k.is_door(at(6, 4)) && !k.walkable(at(6, 5)), "the door opens, but the house behind is not ours");
+        assert!(k.opens(SHUT_DOOR) && !k.opens(LOCKED_DOOR));
+        let route = k.route(at(1, 1), at(7, 3), 0, 1).expect("a way through the door");
+        assert!(route.contains(&at(4, 2)));
     }
 
     const TOWN: [&str; 9] = [
@@ -1081,7 +1545,7 @@ pub(crate) mod tests {
             attacks: vec![bite(8, 0)],
             ..Monster::default()
         });
-        let k = Knowledge::build(&map, &item_types(), &spawns, &monsters, |_| None);
+        let k = Knowledge::build(&map, &item_types(), &spawns, &monsters, &passages(), |_| None);
         assert_eq!(k.grounds.len(), 2, "{:?}", k.grounds);
         let temple = at(3, 2);
         let grounds = k.grounds_from(temple);
