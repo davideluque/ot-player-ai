@@ -1,28 +1,10 @@
 //! What a player does: walk, say, attack, use, buy.
 
-use crate::things::{Direction, Outfit, Position};
+use crate::things::{Direction, Outfit, Place};
+use serde::{Deserialize, Serialize};
 
-/// Speak classes (server `SpeakClasses`).
-pub mod speak {
-    pub const SAY: u8 = 1;
-    pub const WHISPER: u8 = 2;
-    pub const YELL: u8 = 3;
-    pub const PRIVATE_TO_NPC: u8 = 4;
-    pub const PRIVATE_FROM_NPC: u8 = 5;
-    pub const PRIVATE: u8 = 6;
-    pub const CHANNEL_YELLOW: u8 = 7;
-    pub const CHANNEL_WHITE: u8 = 8;
-    pub const RVR_CHANNEL: u8 = 9;
-    pub const BROADCAST: u8 = 12;
-    pub const CHANNEL_RED: u8 = 13;
-    pub const PRIVATE_RED: u8 = 14;
-    pub const CHANNEL_ORANGE: u8 = 15;
-    pub const CHANNEL_RED_ANONYMOUS: u8 = 17;
-    pub const MONSTER_SAY: u8 = 19;
-    pub const MONSTER_YELL: u8 = 20;
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum Speech {
     Say(String),
     Whisper(String),
@@ -49,7 +31,18 @@ impl Speech {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+/// How a character fights: how much of its skill goes into striking and how
+/// much into not being struck.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Stance {
+    Offensive,
+    Balanced,
+    Defensive,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum Deed {
     Logout,
     /// Also the answer to the server's ping: it expects the same byte back.
@@ -60,36 +53,33 @@ pub enum Deed {
     StopWalk,
     /// Cardinal directions only.
     Turn(Direction),
+    /// When `to` is on the ground only the tile counts: the thing lands on
+    /// top of what lies there.
     MoveThing {
-        from: Position,
+        from: Place,
         item_id: u16,
-        stack_pos: u8,
-        to: Position,
+        to: Place,
         count: u8,
     },
     LookAt {
-        pos: Position,
+        at: Place,
         item_id: u16,
-        stack_pos: u8,
     },
+    /// `index` is the number a container opens under, when the thing is one.
     UseItem {
-        pos: Position,
+        at: Place,
         item_id: u16,
-        stack_pos: u8,
         index: u8,
     },
     UseItemWith {
-        from: Position,
+        from: Place,
         from_item_id: u16,
-        from_stack_pos: u8,
-        to: Position,
+        to: Place,
         to_item_id: u16,
-        to_stack_pos: u8,
     },
     UseOnCreature {
-        from: Position,
+        from: Place,
         item_id: u16,
-        stack_pos: u8,
         creature_id: u32,
     },
     CloseContainer(u8),
@@ -98,9 +88,8 @@ pub enum Deed {
     RequestChannels,
     OpenChannel(u16),
     CloseChannel(u16),
-    /// `fight`: 1 offensive, 2 balanced, 3 defensive.
     FightModes {
-        fight: u8,
+        fight: Stance,
         chase: bool,
         secure: bool,
     },

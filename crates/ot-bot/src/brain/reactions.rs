@@ -9,7 +9,7 @@ use crate::config::Personality;
 use crate::rng::Rng;
 use crate::voice::Voice;
 use crate::world::{Event, World};
-use ot_game::deed::{speak, Speech};
+use ot_game::deed::Speech;
 use ot_game::Deed;
 use ot_game::{CreatureKind, Direction, Position};
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -152,7 +152,7 @@ impl Reactions {
         let now = scene.now;
         for event in events {
             let Event::Heard { speaker, class, text, pos: Some(pos), .. } = event else { continue };
-            if *class != speak::SAY || speaker.eq_ignore_ascii_case(&me.name) {
+            if *class != ot_game::Voice::Say || speaker.eq_ignore_ascii_case(&me.name) {
                 continue;
             }
             let Some(other) = scene
@@ -402,8 +402,13 @@ say = ["hey"]
 
         fn hears(&mut self, speaker: &str, text: &str, now: f64) {
             let pos = self.world.visible_creatures().find(|c| c.name == speaker).map(|c| c.pos);
-            let event =
-                Event::Heard { speaker: speaker.into(), class: speak::SAY, text: text.into(), pos, channel: None };
+            let event = Event::Heard {
+                speaker: speaker.into(),
+                class: ot_game::Voice::Say,
+                text: text.into(),
+                pos,
+                channel: None,
+            };
             let scene = Scene { world: &self.world, personality: &self.personality, bots: &self.bots, now };
             self.reactions.on_events(&self.defs, &[event], &scene, &mut self.rng);
         }

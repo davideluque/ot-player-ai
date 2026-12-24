@@ -28,8 +28,8 @@ use crate::world::{Event, World};
 use data::Behavior;
 use goals::{Chooser, ScoreLine};
 use needs::Needs;
-use ot_game::Deed;
 use ot_game::{CreatureKind, Position};
+use ot_game::{Deed, Stance};
 use pieces::Mind;
 use serde::{Deserialize, Serialize};
 use std::cell::RefCell;
@@ -611,7 +611,7 @@ impl Brain {
         }
         // Balanced, and standing its ground: the bot does its own walking in a fight.
         if !std::mem::replace(&mut self.fight_modes_sent, true) {
-            out.push(Deed::FightModes { fight: 2, chase: false, secure: true });
+            out.push(Deed::FightModes { fight: Stance::Balanced, chase: false, secure: true });
         }
         // A reflex takes the body away from whatever plan is running. The plan
         // starts over when the alarm has passed.
@@ -835,6 +835,7 @@ impl Drop for Brain {
 mod tests {
     use super::*;
     use crate::world::tests::world;
+    use ot_game::{Conditions, Notice};
 
     #[test]
     fn a_mage_goes_home_with_its_last_mana_and_stays_until_half_of_it_is_back() {
@@ -886,7 +887,7 @@ mod tests {
             for tick in 0..30 {
                 if tick % 5 == 0 {
                     let text = "You lose 12 hitpoints due to an attack by Ana.".to_string();
-                    brain.on_events(&world, &[Event::Message { class: 0, text }], clock);
+                    brain.on_events(&world, &[Event::Message { class: Notice::Event, text }], clock);
                 }
                 brain.tick(&world, clock, &mut out);
                 clock += 0.1;
@@ -894,7 +895,7 @@ mod tests {
             out
         };
         let at_ana = |out: &[Deed]| out.iter().filter(|m| **m == Deed::Attack(ana)).count();
-        let catch = |secure| Deed::FightModes { fight: 2, chase: false, secure };
+        let catch = |secure| Deed::FightModes { fight: Stance::Balanced, chase: false, secure };
         // A real player: remembered, and left alone.
         let out = fight(&mut brain);
         assert_eq!(at_ana(&out), 0, "{out:?}");
@@ -953,13 +954,13 @@ mod tests {
     fn nobody_logs_off_in_a_fight_and_the_files_say_so_when_a_break_is_misplaced() {
         let mut brain = brain("[plan.main]\nsteps = [{ offline = [30, 30] }]\n");
         let mut world = world();
-        world.icons = tree::IN_A_FIGHT;
+        world.conditions = Conditions::NONE.with(tree::IN_A_FIGHT);
         let mut out = Vec::new();
         for tick in 0..50 {
             brain.tick(&world, 1.0 + f64::from(tick) * 0.1, &mut out);
         }
         assert_eq!(brain.wants_a_break(), None, "the crossed swords are still up");
-        world.icons = 0;
+        world.conditions = Conditions::NONE;
         brain.tick(&world, 7.0, &mut out);
         assert_eq!(brain.wants_a_break(), Some(1800.0));
         // Steps after a break would never be done; a turn takes no time to stretch.

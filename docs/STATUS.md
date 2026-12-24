@@ -82,6 +82,70 @@ in a cave died on the walk home. Hence the rule of the last spear.
 Known limit: a mage with no mana at all, no food and no money still stands
 off with a wand that does nothing. Fists would be the answer.
 
+### Not tied to one game version or server (in progress, branch `neutral-game`)
+
+The owner's rule: brain, world and memory speak of creatures, items, saying,
+attacking and trading, and know no message numbers and no 8.60 details; each
+version of the wire is a module behind one interface, each server's data
+files have a reader behind one interface, rules that differ from server to
+server belong to a profile, and one `profile` in `config.toml` chooses all
+three. The bots must behave exactly as before.
+
+The steps, each a small change with all tests green:
+
+1. **Done (first commit on the branch).** A new crate `ot-game` holds what
+   every version has in common: the things in the game, `Report` (what a
+   server reports), `Deed` (what a player does) and the interface `Wire`
+   (bytes in, bytes out, no socket). The 8.60 code stays in `ot-protocol` and
+   implements it (`v860`). The bot's connection (`net.rs`) knows only `Wire`.
+   `profile.rs` is the one file that names versions; `profile` under
+   `[server]` chooses (default `tfs-860`). The test `tests/neutral.rs` fails
+   when anything else in the bot names a version.
+2. **Under way.** The neutral types still carried 8.60's numbers. They get
+   words instead: `Slot` and `Place` for where a thing is (no more position
+   `0xFFFF`), a creature's kind, facing, skull and party mark, the kinds of
+   speech and of lines on the screen, conditions instead of icon bits, the
+   fighting stance, skills by name. The translation to numbers lives in the
+   8.60 module only. The types can be written as JSON.
+3. **Next.** The server's data files behind an interface: `ot-data` keeps the
+   neutral picture (items, map, monsters, spawns, spells, wares, food) and
+   gets one reader for today's server's folder; the bot asks the profile for
+   the reader and never opens a file of the server itself.
+4. **Next.** Rules that differ from server to server, and the server's own
+   words (what one says to an NPC, the lines the server writes that a bot
+   reads), into a `Rules` value that the profile supplies.
+5. **Next.** A folder of example messages as JSON (version, bytes in hex,
+   meaning), tested against the 8.60 module, with invented names only;
+   `docs/adding-a-version.md`; a run on the private copy to see that the bots
+   do what they did; then the HTTP API (issue #37) in the same neutral words.
+
+### NPCs that do not answer: what is known before the work starts
+
+Found while the type change ran, on the private copy with the test player;
+the fix comes after the version work.
+
+- The server lets an NPC hear only players within 3 tiles (both ways, same
+  floor). Farther away it hears nothing and says nothing, not even to
+  somebody it is already talking with. It keeps that conversation open until
+  5 tiles or 60 seconds, so at 4 tiles a player is neither heard nor sent
+  away. Seen: "hi" from 4 tiles got no welcome, and every line after it was
+  ignored too, although the banker had walked back to 3 tiles by then.
+- An NPC that talks to nobody strolls about, a step every second or two. The
+  bot decides to greet when it is within 3 tiles and then waits 0.6 to 1.6
+  seconds before it speaks: time enough for the NPC to step out of hearing.
+- Nothing is lost by speed: a line that follows an answer at once is answered
+  (eight quick bank visits in the bots' rhythm, every line answered).
+- An NPC talks with several players at once and keeps no queue.
+- Not explained yet: one logged case where a banker answered "balance" and
+  then not "deposit 255" a moment later. The scripts answer every line of
+  somebody they attend to; the server's log of that hour is gone.
+
+So the bot is at least part of it (too far, too blind), and the plan is: look
+at the distance at the moment of speaking, step closer than the limit so a
+stroll does not matter, greet again when the NPC has come back instead of
+giving up, and wait when somebody else is being served. Whether the gap
+between 3 and 5 tiles is meant so is a question for the server's issue list.
+
 ## Handover, 2026-12-24
 
 A new session takes over here, before milestone 4. Everything is merged; `main`

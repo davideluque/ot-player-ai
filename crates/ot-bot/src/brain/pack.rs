@@ -9,17 +9,17 @@ use super::reflexes::{BELT, HANDS};
 use crate::knowledge::Knowledge;
 use crate::mover::{MoveState, Mover};
 use crate::rng::Rng;
-use crate::world::{Entry, Event, World};
+use crate::world::{Entry, Event, Inventory, World};
 use ot_data::items::{flag, ItemGroup};
 use ot_data::{Arms, ItemTypes, WeaponKind};
-use ot_game::report::message_class;
+use ot_game::report::{Notice, Voice};
 use ot_game::Deed;
-use ot_game::{CreatureKind, Item, Position};
+use ot_game::{CreatureKind, Item, Place, Position, Slot};
 
 /// Something carried is addressed like this, whichever bag it is in.
-const CARRIED: Position = Position { x: 0xFFFF, y: 0, z: 0 };
+const CARRIED: Place = Place::Anywhere;
 /// The inventory slot of the backpack.
-pub(crate) const BACK: u16 = 3;
+pub(crate) const BACK: Slot = Slot::Back;
 /// The server answers a request about a container within this long, or not at all.
 const ANSWER_SECONDS: f64 = 2.0;
 /// A body nobody got round to is forgotten after this long.
@@ -39,7 +39,7 @@ const WALKS_TO_A_BODY: u8 = 2;
 /// The server keeps a body for its killer this long; a thief waits a little longer.
 const OWNERS_SECONDS: f64 = 12.0;
 /// The hand a weapon is held in.
-const WEAPON_HAND: usize = 6;
+const WEAPON_HAND: Slot = Slot::LeftHand;
 /// When putting on a weapon came to nothing, it is not tried again for this long.
 const ARM_AGAIN_SECONDS: f64 = 600.0;
 
@@ -176,7 +176,7 @@ pub struct Pack {
     hands_free_at: f64,
     /// A weapon or its ammunition is being moved: what the bot wore when it
     /// asked, when, and the item if it was being put on.
-    arming: Option<([Option<Item>; 11], f64, Option<u16>)>,
+    arming: Option<(Inventory, f64, Option<u16>)>,
     no_arming_until: f64,
     /// What the server would not let the bot put on: not for its level or vocation.
     unwearable: Vec<u16>,
@@ -195,7 +195,7 @@ impl Pack {
     pub fn on_events(&mut self, events: &[Event], now: f64) {
         for event in events {
             match event {
-                Event::Message { class, text } if *class == message_class::STATUS_SMALL && text == "You are full." => {
+                Event::Message { class: Notice::Small, text } if text == "You are full." => {
                     self.next_meal = now + FULL_SECONDS;
                 }
                 // What is in the bank outlives the bot; the rest it must look at anew.
@@ -206,7 +206,7 @@ impl Pack {
                         self.shops.learn_balance(balance, f64::NEG_INFINITY);
                     }
                 }
-                Event::Heard { class, text, speaker, .. } if *class == ot_game::deed::speak::PRIVATE_FROM_NPC => {
+                Event::Heard { class: Voice::FromNpc, text, speaker, .. } => {
                     self.shops.npc_spoke(speaker, now);
                     if let Some(balance) = super::banking::account(text, self.shops.balance()) {
                         self.shops.learn_balance(balance, now);
@@ -253,7 +253,7 @@ impl Pack {
         if let Some(i) = self.late.iter().position(opened) {
             out.push(Deed::CloseContainer(self.late.remove(i).0));
         }
-        let Some(bag) = world.inventory.get(usize::from(BACK)).copied().flatten() else { return };
+        let Some(bag) = world.inventory[BACK] else { return };
         if self.bag.is_some_and(|number| !world.containers.contains_key(&number)) {
             self.bag = None;
         }
@@ -278,8 +278,7 @@ impl Pack {
         }
         let for_a_body = self.job.as_ref().and_then(|job| job.asked).map(|(number, _, _)| number);
         let Some(number) = free_number(world, for_a_body) else { return };
-        let pos = Position { x: 0xFFFF, y: BACK, z: 0 };
-        out.push(Deed::UseItem { pos, item_id: bag.id, stack_pos: 0, index: number });
+        out.push(Deed::UseItem { at: Place::Worn(BACK), item_id: bag.id, index: number });
         self.asked = Some((number, now));
         self.last_request = now;
     }
@@ -350,8 +349,7 @@ impl Pack {
         let own: Vec<Item> = self.carried(world).iter().copied().filter(|i| self.shops.for_sale(i.id) == 0).collect();
         let choice = weapon(items, &world.inventory, &own, &self.unwearable, prefers(&self.vocation))?;
         let thrown = |arms: &ot_data::items::Arms| arms.kind == WeaponKind::Distance && arms.ammo.is_none();
-        let left =
-            || world.inventory.iter().flatten().chain(&own).filter(|item| items.arms(item.id).is_some_and(thrown));
+        let left = || world.inventory.items().chain(&own).filter(|item| items.arms(item.id).is_some_and(thrown));
         (choice.loaded && thrown(choice.arms)).then(|| left().map(Item::count).sum())
     }
 
@@ -373,7 +371,7 @@ impl Pack {
         };
         let food = self.at_hand(world).filter(|item| knowledge.food(item.id).is_some()).map(|item| item.count()).sum();
         let archer = self.shoots(world, |item| self.shops.for_sale(item) > 0).is_some();
-        Kit { bag: world.inventory[usize::from(BACK)].is_some(), armed, food, archer }
+        Kit { bag: world.inventory[BACK].is_some(), armed, food, archer }
     }
 
     /// What is in the backpack, as far as the bot has seen.
@@ -390,7 +388,7 @@ impl Pack {
     /// backpack. A shop puts what was bought into a free hand or the belt before
     /// it uses the backpack, so food and potions are counted here.
     pub fn at_hand<'a>(&self, world: &'a World) -> impl Iterator<Item = &'a ot_game::Item> {
-        world.inventory.iter().flatten().chain(self.carried(world))
+        world.inventory.items().chain(self.carried(world))
     }
 
     /// When the server was last asked something it may answer with a line like
@@ -419,7 +417,7 @@ impl Pack {
             self.next_meal = now + NO_FOOD_SECONDS;
             return None;
         };
-        out.push(Deed::UseItem { pos: CARRIED, item_id: food.id, stack_pos: 0, index: 0 });
+        out.push(Deed::UseItem { at: CARRIED, item_id: food.id, index: 0 });
         self.last_request = now;
         self.next_meal = now + rng.range(def.every.0, def.every.1);
         Some(format!("eats: {}", world.items().name(food.id)))
@@ -545,8 +543,8 @@ impl Pack {
         let Some(number) = job.open else {
             match job.asked {
                 None => match body_on(world, job.at).zip(free_number(world, self.asked.map(|(number, _)| number))) {
-                    Some(((stack_pos, item_id), index)) => {
-                        out.push(Deed::UseItem { pos: job.at, item_id, stack_pos, index });
+                    Some(((stack, item_id), index)) => {
+                        out.push(Deed::UseItem { at: Place::Ground { pos: job.at, stack }, item_id, index });
                         job.asked = Some((index, item_id, now));
                         self.last_request = now;
                     }
@@ -596,10 +594,9 @@ impl Pack {
             Some(slot) => {
                 let item = body.items[slot];
                 let for_a_shop = if to_sell(&item) { item.count().min(100) } else { 0 };
-                let from = Position { x: 0xFFFF, y: 0x40 | u16::from(number), z: slot as u8 };
-                let to = Position { x: 0xFFFF, y: BACK, z: 0 };
+                let from = Place::Held { container: number, index: slot as u8 };
                 let count = item.count().min(100) as u8;
-                out.push(Deed::MoveThing { from, item_id: item.id, stack_pos: slot as u8, to, count });
+                out.push(Deed::MoveThing { from, item_id: item.id, to: Place::Worn(BACK), count });
                 job.moving = Some((body.items.len(), item.id, now, for_a_shop));
                 self.last_request = now;
             }
@@ -680,7 +677,7 @@ pub struct Weapon<'a> {
 /// what is in its hands first, then the backpack in its order.
 fn weapons<'a>(
     items: &'a ItemTypes,
-    inventory: &[Option<Item>; 11],
+    inventory: &Inventory,
     bag: &[Item],
     refused: &[u16],
     prefers: Option<WeaponKind>,
@@ -710,7 +707,7 @@ fn weapons<'a>(
 
 pub fn weapon<'a>(
     items: &'a ItemTypes,
-    inventory: &[Option<Item>; 11],
+    inventory: &Inventory,
     bag: &[Item],
     refused: &[u16],
     prefers: Option<WeaponKind>,
@@ -741,25 +738,24 @@ fn is_ammo(arms: &Arms, kind: &str) -> bool {
 /// is being put on.
 fn arming(
     items: &ItemTypes,
-    inventory: &[Option<Item>; 11],
+    inventory: &Inventory,
     number: u8,
     bag: &[Item],
     room: bool,
     refused: &[u16],
     prefers: Option<WeaponKind>,
 ) -> Option<(Deed, Option<u16>)> {
-    let body = |slot: usize| Position { x: 0xFFFF, y: slot as u16, z: 0 };
-    let stow = |slot: usize, item: Item| {
-        let (from, to, count) = (body(slot), body(BACK.into()), item.count().min(100) as u8);
-        room.then_some((Deed::MoveThing { from, item_id: item.id, stack_pos: 0, to, count }, None))
+    let stow = |slot: Slot, item: Item| {
+        let (from, to, count) = (Place::Worn(slot), Place::Worn(BACK), item.count().min(100) as u8);
+        room.then_some((Deed::MoveThing { from, item_id: item.id, to, count }, None))
     };
-    let wear = |index: usize, slot: usize| {
-        let (item, from) = (bag[index], Position { x: 0xFFFF, y: 0x40 | u16::from(number), z: index as u8 });
+    let wear = |index: usize, slot: Slot| {
+        let (item, from) = (bag[index], Place::Held { container: number, index: index as u8 });
         let count = item.count().min(100) as u8;
-        let request = Deed::MoveThing { from, item_id: item.id, stack_pos: index as u8, to: body(slot), count };
+        let request = Deed::MoveThing { from, item_id: item.id, to: Place::Worn(slot), count };
         (request, Some(item.id))
     };
-    let held = |slot: &usize| Some((*slot, inventory[*slot]?));
+    let held = |slot: &Slot| Some((*slot, inventory[*slot]?));
     let arms = |item: &Item| items.arms(item.id);
     // A weapon the shop put into the belt is of no use there.
     if let Some(item) = inventory[BELT].filter(|item| room && arms(item).is_some_and(|a| fights(a.kind))) {
@@ -767,14 +763,14 @@ fn arming(
     }
     let Some(choice) = weapon(items, inventory, bag, refused, prefers).filter(|choice| choice.loaded) else {
         // Nothing to fight with: a bow without arrows is not held like a club.
-        let empty = |(_, item): &(usize, Item)| arms(item).is_some_and(|a| fights(a.kind) && a.ammo.is_some());
+        let empty = |(_, item): &(Slot, Item)| arms(item).is_some_and(|a| fights(a.kind) && a.ammo.is_some());
         let (slot, item) = HANDS.iter().filter_map(held).find(empty)?;
         return stow(slot, item);
     };
     if let Some(index) = choice.carried {
         // Hands in the way go first: another weapon, a shield where a bow needs
         // both hands, arrows the shop put there.
-        let in_the_way = |(slot, item): &(usize, Item)| {
+        let in_the_way = |(slot, item): &(Slot, Item)| {
             choice.arms.two_handed || *slot == WEAPON_HAND || arms(item).is_some_and(|a| a.two_handed || fights(a.kind))
         };
         return match HANDS.iter().filter_map(held).find(in_the_way) {
@@ -846,17 +842,17 @@ pub(crate) mod tests {
     }
 
     /// Does what the server would do with the move, so the next can be asked for.
-    fn carry_out(step: &Deed, inventory: &mut [Option<Item>; 11], bag: &mut Vec<Item>) {
+    fn carry_out(step: &Deed, inventory: &mut Inventory, bag: &mut Vec<Item>) {
         let Deed::MoveThing { from, to, .. } = step else { panic!("{step:?}") };
-        let item = if from.y >= 0x40 {
-            bag.remove(usize::from(from.z))
-        } else {
-            inventory[usize::from(from.y)].take().expect("something worn there")
+        let item = match *from {
+            Place::Held { index, .. } => bag.remove(usize::from(index)),
+            Place::Worn(slot) => inventory[slot].take().expect("something worn there"),
+            _ => panic!("{step:?}"),
         };
-        if to.y == BACK {
-            bag.insert(0, item);
-        } else {
-            assert!(inventory[usize::from(to.y)].replace(item).is_none(), "the slot was taken");
+        match *to {
+            Place::Worn(BACK) => bag.insert(0, item),
+            Place::Worn(slot) => assert!(inventory[slot].replace(item).is_none(), "the slot was taken"),
+            _ => panic!("{step:?}"),
         }
     }
 
@@ -864,8 +860,8 @@ pub(crate) mod tests {
     fn a_paladin_puts_on_the_bow_and_arrows_it_carries() {
         let items = items();
         let arrows = Item { id: ARROW, subtype: Some(50) };
-        let mut inventory = [None; 11];
-        inventory[5] = Some(Item::new(SHIELD));
+        let mut inventory = Inventory::default();
+        inventory[Slot::RightHand] = Some(Item::new(SHIELD));
         inventory[BELT] = Some(Item::new(HAM));
         let mut bag = vec![Item::new(HAM), Item::new(BOW), arrows];
         let mut moves = 0;
@@ -876,7 +872,10 @@ pub(crate) mod tests {
         }
         // The shield off, the bow on, the ham out of the belt, the arrows in.
         assert_eq!(moves, 4);
-        assert_eq!((inventory[5], inventory[6], inventory[BELT]), (None, Some(Item::new(BOW)), Some(arrows)));
+        assert_eq!(
+            (inventory[Slot::RightHand], inventory[Slot::LeftHand], inventory[BELT]),
+            (None, Some(Item::new(BOW)), Some(arrows))
+        );
         assert_eq!(bag.iter().map(|item| item.id).collect::<Vec<_>>(), [HAM, SHIELD, HAM]);
     }
 
@@ -884,7 +883,7 @@ pub(crate) mod tests {
     fn a_bot_that_throws_spears_knows_how_many_it_has_left() {
         let with = |hand: Option<Item>, bag: Vec<Item>| {
             let mut world = World::new(std::rc::Rc::new(items()));
-            world.inventory[6] = hand;
+            world.inventory[Slot::LeftHand] = hand;
             world.containers.insert(0, crate::world::Container { capacity: 20, items: bag, ..Default::default() });
             Pack::of("paladin").with_open_bag(0).throws_left(&world)
         };
@@ -903,27 +902,26 @@ pub(crate) mod tests {
     fn nobody_swaps_a_blade_for_a_bow_or_takes_up_a_bow_without_arrows() {
         let items = items();
         let quiver = [Item::new(BOW), Item { id: ARROW, subtype: Some(50) }];
-        let mut knight = [None; 11];
-        knight[6] = Some(Item::new(SWORD));
-        knight[5] = Some(Item::new(SHIELD));
+        let mut knight = Inventory::default();
+        knight[Slot::LeftHand] = Some(Item::new(SWORD));
+        knight[Slot::RightHand] = Some(Item::new(SHIELD));
         assert!(arming(&items, &knight, 0, &quiver, true, &[], None).is_none());
-        let mut hands_full = [None; 11];
-        hands_full[5] = Some(Item::new(SHIELD));
+        let mut hands_full = Inventory::default();
+        hands_full[Slot::RightHand] = Some(Item::new(SHIELD));
         assert!(arming(&items, &hands_full, 0, &[Item::new(BOW)], true, &[], None).is_none(), "no arrows");
         assert!(arming(&items, &hands_full, 0, &quiver, false, &[], None).is_none(), "no room for the shield");
         assert!(arming(&items, &hands_full, 0, &quiver, true, &[ARROW], None).is_none(), "arrows it may not use");
         // With the bow in hand, the arrows that are left in the backpack go in the belt.
-        let mut archer = [None; 11];
-        archer[6] = Some(Item::new(BOW));
+        let mut archer = Inventory::default();
+        archer[Slot::LeftHand] = Some(Item::new(BOW));
         let refill =
             arming(&items, &archer, 3, &[Item::new(HAM), Item { id: ARROW, subtype: Some(7) }], true, &[], None);
-        let from = Position { x: 0xFFFF, y: 0x43, z: 1 };
-        let to = Position { x: 0xFFFF, y: BELT as u16, z: 0 };
-        let wanted = Deed::MoveThing { from, item_id: ARROW, stack_pos: 1, to, count: 7 };
+        let (from, to) = (Place::Held { container: 3, index: 1 }, Place::Worn(BELT));
+        let wanted = Deed::MoveThing { from, item_id: ARROW, to, count: 7 };
         assert_eq!(refill, Some((wanted, Some(ARROW))));
         // Arrows the shop put into the free hand go into the backpack, then into the belt.
-        let mut inventory = [None; 11];
-        inventory[5] = Some(Item { id: ARROW, subtype: Some(20) });
+        let mut inventory = Inventory::default();
+        inventory[Slot::RightHand] = Some(Item { id: ARROW, subtype: Some(20) });
         let mut bag = vec![Item::new(BOW)];
         let mut moves = 0;
         while let Some((step, _)) = arming(&items, &inventory, 0, &bag, true, &[], None) {
@@ -932,13 +930,13 @@ pub(crate) mod tests {
             assert!(moves <= 3, "it never ends: {inventory:?} {bag:?}");
         }
         assert_eq!(
-            (inventory[5], inventory[6].map(|i| i.id), inventory[BELT].map(|i| i.id)),
+            (inventory[Slot::RightHand], inventory[Slot::LeftHand].map(|i| i.id), inventory[BELT].map(|i| i.id)),
             (None, Some(BOW), Some(ARROW))
         );
     }
 
     /// Moves things until the hands are content, and says how many moves it took.
-    fn settle(inventory: &mut [Option<Item>; 11], bag: &mut Vec<Item>, prefers: Option<WeaponKind>) -> usize {
+    fn settle(inventory: &mut Inventory, bag: &mut Vec<Item>, prefers: Option<WeaponKind>) -> usize {
         let (items, mut moves) = (items(), 0);
         while let Some((step, _)) = arming(&items, inventory, 0, bag, true, &[], prefers) {
             carry_out(&step, inventory, bag);
@@ -953,26 +951,26 @@ pub(crate) mod tests {
         let archer = Some(WeaponKind::Distance);
         let arrows = Item { id: ARROW, subtype: Some(30) };
         // The last arrow is shot: the bow goes into the backpack, and the hands stay empty.
-        let mut inventory = [None; 11];
-        inventory[6] = Some(Item::new(BOW));
+        let mut inventory = Inventory::default();
+        inventory[Slot::LeftHand] = Some(Item::new(BOW));
         let mut bag = vec![Item::new(HAM)];
         assert_eq!(settle(&mut inventory, &mut bag, archer), 1);
-        assert_eq!((inventory[5], inventory[6]), (None, None));
+        assert_eq!((inventory[Slot::RightHand], inventory[Slot::LeftHand]), (None, None));
         let types = items();
         let none = weapon(&types, &inventory, &bag, &[], archer);
         assert!(none.is_some_and(|bow| !bow.loaded && bow.carried.is_some()), "all it has is the empty bow");
         // A sword it finds is better than fists.
         bag.push(Item::new(SWORD));
         assert_eq!(settle(&mut inventory, &mut bag, archer), 1);
-        assert_eq!(inventory[6], Some(Item::new(SWORD)));
+        assert_eq!(inventory[Slot::LeftHand], Some(Item::new(SWORD)));
         // Spears from the shop land in the belt: an archer would rather throw than strike.
         inventory[BELT] = Some(Item::new(SPEAR));
         assert_eq!(settle(&mut inventory, &mut bag, archer), 3, "spear out of the belt, sword off, spear on");
-        assert_eq!(inventory[6], Some(Item::new(SPEAR)));
+        assert_eq!(inventory[Slot::LeftHand], Some(Item::new(SPEAR)));
         // With arrows again, back to the bow, and the arrows into the belt.
         bag.push(arrows);
         assert_eq!(settle(&mut inventory, &mut bag, archer), 3);
-        assert_eq!((inventory[6], inventory[BELT]), (Some(Item::new(BOW)), Some(arrows)));
+        assert_eq!((inventory[Slot::LeftHand], inventory[BELT]), (Some(Item::new(BOW)), Some(arrows)));
         assert_eq!(bag.iter().map(|item| item.id).collect::<Vec<_>>(), [SPEAR, SWORD, HAM]);
     }
 
@@ -980,8 +978,8 @@ pub(crate) mod tests {
     fn a_sword_in_a_backpack_too_full_for_the_bow_is_no_weapon_yet() {
         use crate::world::Container;
         let mut world = World::new(std::rc::Rc::new(items()));
-        world.inventory[6] = Some(Item::new(BOW));
-        world.inventory[usize::from(BACK)] = Some(Item::new(BACKPACK));
+        world.inventory[Slot::LeftHand] = Some(Item::new(BOW));
+        world.inventory[BACK] = Some(Item::new(BACKPACK));
         let full = Container { capacity: 2, items: vec![Item::new(SWORD), Item::new(HAM)], ..Container::default() };
         world.containers.insert(0, full);
         let pack = Pack { bag: Some(0), ..Pack::of("paladin") };
@@ -994,7 +992,7 @@ pub(crate) mod tests {
         assert_eq!(pack.kit(&world, &knowledge).armed, Armed::Ready);
         // A spear stuck in the belt of a bot with a full backpack does not stop the hands.
         world.containers.get_mut(&0).unwrap().capacity = 2;
-        world.inventory[6] = None;
+        world.inventory[Slot::LeftHand] = None;
         world.inventory[BELT] = Some(Item::new(SPEAR));
         let step = arming(world.item_types(), &world.inventory, 0, &bag, false, &[], Some(WeaponKind::Melee));
         assert!(matches!(step, Some((_, Some(SWORD)))), "{step:?}");
@@ -1007,16 +1005,19 @@ pub(crate) mod tests {
     #[test]
     fn a_knight_keeps_the_blade_in_its_hand_and_takes_one_up_when_it_has_none() {
         let knight = Some(WeaponKind::Melee);
-        let mut inventory = [None; 11];
-        inventory[5] = Some(Item::new(SHIELD));
-        inventory[6] = Some(Item::new(SWORD));
+        let mut inventory = Inventory::default();
+        inventory[Slot::RightHand] = Some(Item::new(SHIELD));
+        inventory[Slot::LeftHand] = Some(Item::new(SWORD));
         let mut bag = vec![Item::new(SWORD), Item::new(SPEAR), Item::new(BOW), Item { id: ARROW, subtype: Some(9) }];
         assert_eq!(settle(&mut inventory, &mut bag, knight), 0, "nothing in the backpack is better than what it holds");
         // After a death the hand is empty: the sword, not the spear, and the shield stays.
-        inventory[6] = None;
+        inventory[Slot::LeftHand] = None;
         bag.swap(0, 1);
         assert_eq!(settle(&mut inventory, &mut bag, knight), 1);
-        assert_eq!((inventory[5], inventory[6]), (Some(Item::new(SHIELD)), Some(Item::new(SWORD))));
+        assert_eq!(
+            (inventory[Slot::RightHand], inventory[Slot::LeftHand]),
+            (Some(Item::new(SHIELD)), Some(Item::new(SWORD)))
+        );
         // Someone whose calling is not known keeps to what is in the hand, too.
         assert_eq!(settle(&mut inventory, &mut bag, None), 0);
     }

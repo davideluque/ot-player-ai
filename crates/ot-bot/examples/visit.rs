@@ -17,8 +17,8 @@ use ot_bot::profile::Profile;
 use ot_bot::rng::Rng;
 use ot_bot::world::{Entry, Event, World};
 use ot_data::ItemTypes;
-use ot_game::deed::Speech;
-use ot_game::{CreatureKind, Direction, Position};
+use ot_game::deed::{Speech, Stance};
+use ot_game::{CreatureKind, Direction, Place, Position, Slot};
 use ot_game::{Deed, Report};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
@@ -117,6 +117,13 @@ fn worth_printing(msg: &Report) -> bool {
     )
 }
 
+/// A slot of the body by the number this tool has always taken and printed:
+/// 1 is the head, and so on down to 10, the belt (3 backpack, 5 right hand,
+/// 6 left hand).
+fn body_slot(number: u8) -> Option<Slot> {
+    Slot::ALL.get(usize::from(number).checked_sub(1)?).copied()
+}
+
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> Result<()> {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -203,7 +210,10 @@ async fn main() -> Result<()> {
                 match seen {
                     Some((id, at)) => {
                         println!("{:7.1}  going for {who} (id {id:#x}) at {},{}", player.now(), at.x, at.y);
-                        player.conn.send(&Deed::FightModes { fight: 2, chase: true, secure: false }).await?;
+                        player
+                            .conn
+                            .send(&Deed::FightModes { fight: Stance::Balanced, chase: true, secure: false })
+                            .await?;
                         player.conn.send(&Deed::Attack(id)).await?;
                     }
                     None => println!("{:7.1}  {who} never came", player.now()),
@@ -214,7 +224,7 @@ async fn main() -> Result<()> {
             "hunt" => {
                 let until = player.now() + rest.parse::<f64>()?;
                 let mut target: Option<u32> = None;
-                player.conn.send(&Deed::FightModes { fight: 2, chase: true, secure: true }).await?;
+                player.conn.send(&Deed::FightModes { fight: Stance::Balanced, chase: true, secure: true }).await?;
                 while player.now() < until {
                     let here = player.world.pos.ok_or_else(|| anyhow!("not in the game"))?;
                     let alive = target.is_some_and(|id| {
@@ -254,7 +264,10 @@ async fn main() -> Result<()> {
                 match target {
                     Some((id, at)) => {
                         println!("{:7.1}  attacking {rest} (id {id:#x}) at {},{}", player.now(), at.x, at.y);
-                        player.conn.send(&Deed::FightModes { fight: 2, chase: true, secure: true }).await?;
+                        player
+                            .conn
+                            .send(&Deed::FightModes { fight: Stance::Balanced, chase: true, secure: true })
+                            .await?;
                         player.conn.send(&Deed::Attack(id)).await?;
                     }
                     None => println!("{:7.1}  no {rest} in view", player.now()),
@@ -263,10 +276,9 @@ async fn main() -> Result<()> {
             // Uses an item the character carries on itself, as a hotkey would.
             "use" => {
                 let item_id: u16 = rest.parse().map_err(|_| anyhow!("use:ITEM_ID"))?;
-                let from = Position::new(0xFFFF, 0, 0);
                 let creature_id = player.world.player_id;
                 println!("{:7.1}  using item {item_id} on itself", player.now());
-                player.conn.send(&Deed::UseOnCreature { from, item_id, stack_pos: 0, creature_id }).await?;
+                player.conn.send(&Deed::UseOnCreature { from: Place::Anywhere, item_id, creature_id }).await?;
             }
             // What lies on a tile, bottom first, with the place of each thing in the stack.
             "tile" | "open" => {
@@ -323,13 +335,14 @@ async fn main() -> Result<()> {
                     };
                     let index = (0..16).find(|i| !player.world.containers.contains_key(i)).unwrap_or(0);
                     println!("{:7.1}  opening item {item_id} at stack {stack_pos} as container {index}", player.now());
-                    player.conn.send(&Deed::UseItem { pos, item_id, stack_pos: stack_pos as u8, index }).await?;
+                    let at = Place::Ground { pos, stack: stack_pos as u8 };
+                    player.conn.send(&Deed::UseItem { at, item_id, index }).await?;
                     player.live(Duration::from_millis(600), false).await?;
                 }
             }
             // What the character wears and what is in its open containers.
             "bag" => {
-                for (slot, item) in player.world.inventory.iter().enumerate() {
+                for (slot, (_, item)) in (1..).zip(player.world.inventory.slots()) {
                     if let Some(item) = item {
                         let name = player.world.items().name(item.id).to_string();
                         println!("{:7.1}  slot {slot}: {} \"{name}\" x{}", player.now(), item.id, item.count());
@@ -351,13 +364,12 @@ async fn main() -> Result<()> {
             }
             // Opens the backpack the character wears.
             "openbag" => {
-                let Some(bag) = player.world.inventory[3] else {
+                let Some(bag) = player.world.inventory[Slot::Back] else {
                     println!("{:7.1}  no backpack", player.now());
                     continue;
                 };
                 let index = (0..16).find(|i| !player.world.containers.contains_key(i)).unwrap_or(0);
-                let pos = Position::new(0xFFFF, 3, 0);
-                player.conn.send(&Deed::UseItem { pos, item_id: bag.id, stack_pos: 0, index }).await?;
+                player.conn.send(&Deed::UseItem { at: Place::Worn(Slot::Back), item_id: bag.id, index }).await?;
                 player.live(Duration::from_millis(600), false).await?;
             }
             // Moves what lies in a slot of an open container into the backpack worn.
@@ -370,11 +382,11 @@ async fn main() -> Result<()> {
                     println!("{:7.1}  nothing in container {container} slot {slot}", player.now());
                     continue;
                 };
-                let from = Position::new(0xFFFF, 0x40 | u16::from(container), slot);
-                let to = Position::new(0xFFFF, 3, 0);
+                let from = Place::Held { container, index: slot };
+                let to = Place::Worn(Slot::Back);
                 let count = item.count().min(255) as u8;
                 println!("{:7.1}  taking {} x{count}", player.now(), item.id);
-                player.conn.send(&Deed::MoveThing { from, item_id: item.id, stack_pos: slot, to, count }).await?;
+                player.conn.send(&Deed::MoveThing { from, item_id: item.id, to, count }).await?;
                 player.live(Duration::from_millis(600), false).await?;
             }
             // Puts what lies in a slot of an open container into a slot of the body
@@ -384,52 +396,51 @@ async fn main() -> Result<()> {
                 let &[container, slot, onto] = parts.as_slice() else {
                     return Err(anyhow!("wear:CONTAINER,SLOT,BODY_SLOT"));
                 };
+                let to = Place::Worn(body_slot(onto).ok_or_else(|| anyhow!("wear: BODY_SLOT is 1 to 10"))?);
                 let item =
                     player.world.containers.get(&container).and_then(|c| c.items.get(usize::from(slot))).copied();
                 let Some(item) = item else {
                     println!("{:7.1}  nothing in container {container} slot {slot}", player.now());
                     continue;
                 };
-                let from = Position::new(0xFFFF, 0x40 | u16::from(container), slot);
-                let to = Position::new(0xFFFF, u16::from(onto), 0);
+                let from = Place::Held { container, index: slot };
                 let count = item.count().min(100) as u8;
                 println!("{:7.1}  wearing {} x{count} in slot {onto}", player.now(), item.id);
-                player.conn.send(&Deed::MoveThing { from, item_id: item.id, stack_pos: slot, to, count }).await?;
+                player.conn.send(&Deed::MoveThing { from, item_id: item.id, to, count }).await?;
                 player.live(Duration::from_millis(800), false).await?;
             }
             // Puts what is worn in a slot of the body into the backpack.
             "stow" => {
                 let slot: u8 = rest.parse().map_err(|_| anyhow!("stow:BODY_SLOT"))?;
-                let Some(item) = player.world.inventory.get(usize::from(slot)).copied().flatten() else {
+                let worn = body_slot(slot).and_then(|slot| Some((slot, player.world.inventory[slot]?)));
+                let Some((from, item)) = worn else {
                     println!("{:7.1}  nothing worn in slot {slot}", player.now());
                     continue;
                 };
-                let from = Position::new(0xFFFF, u16::from(slot), 0);
-                let to = Position::new(0xFFFF, 3, 0);
+                let (from, to) = (Place::Worn(from), Place::Worn(Slot::Back));
                 let count = item.count().min(100) as u8;
                 println!("{:7.1}  stowing {} x{count}", player.now(), item.id);
-                player.conn.send(&Deed::MoveThing { from, item_id: item.id, stack_pos: 0, to, count }).await?;
+                player.conn.send(&Deed::MoveThing { from, item_id: item.id, to, count }).await?;
                 player.live(Duration::from_millis(800), false).await?;
             }
             // Lays what is worn in a slot on the ground at the character's feet.
             "drop" => {
                 let slot: u8 = rest.parse().map_err(|_| anyhow!("drop:BODY_SLOT"))?;
-                let worn = player.world.inventory.get(usize::from(slot)).copied().flatten();
-                let (Some(item), Some(to)) = (worn, player.world.pos) else {
+                let worn = body_slot(slot).and_then(|slot| Some((slot, player.world.inventory[slot]?)));
+                let (Some((from, item)), Some(to)) = (worn, player.world.pos) else {
                     println!("{:7.1}  nothing worn in slot {slot}", player.now());
                     continue;
                 };
-                let from = Position::new(0xFFFF, u16::from(slot), 0);
+                let (from, to) = (Place::Worn(from), Place::tile(to));
                 let count = item.count().min(100) as u8;
                 println!("{:7.1}  dropping {} x{count}", player.now(), item.id);
-                player.conn.send(&Deed::MoveThing { from, item_id: item.id, stack_pos: 0, to, count }).await?;
+                player.conn.send(&Deed::MoveThing { from, item_id: item.id, to, count }).await?;
                 player.live(Duration::from_millis(800), false).await?;
             }
             // Eats (or otherwise uses) an item the character carries, as a hotkey would.
             "eat" => {
                 let item_id: u16 = rest.parse().map_err(|_| anyhow!("eat:ITEM_ID"))?;
-                let pos = Position::new(0xFFFF, 0, 0);
-                player.conn.send(&Deed::UseItem { pos, item_id, stack_pos: 0, index: 0 }).await?;
+                player.conn.send(&Deed::UseItem { at: Place::Anywhere, item_id, index: 0 }).await?;
                 player.live(Duration::from_millis(600), false).await?;
             }
             // Says something in the NPC channel, as a client does once an NPC has answered.

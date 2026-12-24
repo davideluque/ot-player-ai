@@ -1,9 +1,10 @@
 //! Client → server game packets: what a player can do.
 
+use super::numbers::{address, lookup, place, reverse, speak, stance_byte, stance_of};
 use crate::wire::{Reader, WireError, WireResult, Writer};
-pub use ot_game::deed::{speak, Speech};
+pub use ot_game::deed::{Speech, Stance};
 pub use ot_game::Deed as ClientMsg;
-use ot_game::{Direction, Outfit};
+use ot_game::{Direction, Outfit, Place};
 
 const WALK_OPS: [(Direction, u8); 8] = [
     (Direction::North, 0x65),
@@ -30,12 +31,16 @@ const AUTOWALK_BYTES: [(Direction, u8); 8] = [
 const TURN_OPS: [(Direction, u8); 4] =
     [(Direction::North, 0x6F), (Direction::East, 0x70), (Direction::South, 0x71), (Direction::West, 0x72)];
 
-fn lookup<A: Copy + PartialEq, B: Copy>(table: &[(A, B)], key: A) -> Option<B> {
-    table.iter().find(|(a, _)| *a == key).map(|(_, b)| *b)
+/// Writes where a thing is, with its place in the stack: the thing a player
+/// points at.
+fn write_thing_at(w: &mut Writer, place: Place, item_id: u16) {
+    let (pos, stack) = address(place);
+    w.position(pos).u16(item_id).u8(stack);
 }
 
-fn reverse<A: Copy, B: Copy + PartialEq>(table: &[(A, B)], key: B) -> Option<A> {
-    table.iter().find(|(_, b)| *b == key).map(|(a, _)| *a)
+fn read_thing_at(r: &mut Reader) -> WireResult<(Place, u16)> {
+    let (pos, item_id, stack) = (r.position()?, r.u16()?, r.u8()?);
+    Ok((place(pos, stack)?, item_id))
 }
 
 /// A player's action on the 8.60 wire, both ways.
@@ -77,21 +82,30 @@ impl ClientWire for ClientMsg {
                 };
                 w.u8(lookup(&TURN_OPS, cardinal).unwrap());
             }
-            ClientMsg::MoveThing { from, item_id, stack_pos, to, count } => {
-                w.u8(0x78).position(*from).u16(*item_id).u8(*stack_pos).position(*to).u8(*count);
+            ClientMsg::MoveThing { from, item_id, to, count } => {
+                w.u8(0x78);
+                write_thing_at(&mut w, *from, *item_id);
+                // Where it goes has no place in a stack: on the ground it lands on top.
+                w.position(address(*to).0).u8(*count);
             }
-            ClientMsg::LookAt { pos, item_id, stack_pos } => {
-                w.u8(0x8C).position(*pos).u16(*item_id).u8(*stack_pos);
+            ClientMsg::LookAt { at, item_id } => {
+                w.u8(0x8C);
+                write_thing_at(&mut w, *at, *item_id);
             }
-            ClientMsg::UseItem { pos, item_id, stack_pos, index } => {
-                w.u8(0x82).position(*pos).u16(*item_id).u8(*stack_pos).u8(*index);
+            ClientMsg::UseItem { at, item_id, index } => {
+                w.u8(0x82);
+                write_thing_at(&mut w, *at, *item_id);
+                w.u8(*index);
             }
-            ClientMsg::UseItemWith { from, from_item_id, from_stack_pos, to, to_item_id, to_stack_pos } => {
-                w.u8(0x83).position(*from).u16(*from_item_id).u8(*from_stack_pos);
-                w.position(*to).u16(*to_item_id).u8(*to_stack_pos);
+            ClientMsg::UseItemWith { from, from_item_id, to, to_item_id } => {
+                w.u8(0x83);
+                write_thing_at(&mut w, *from, *from_item_id);
+                write_thing_at(&mut w, *to, *to_item_id);
             }
-            ClientMsg::UseOnCreature { from, item_id, stack_pos, creature_id } => {
-                w.u8(0x84).position(*from).u16(*item_id).u8(*stack_pos).u32(*creature_id);
+            ClientMsg::UseOnCreature { from, item_id, creature_id } => {
+                w.u8(0x84);
+                write_thing_at(&mut w, *from, *item_id);
+                w.u32(*creature_id);
             }
             ClientMsg::CloseContainer(id) => {
                 w.u8(0x87).u8(*id);
@@ -120,7 +134,7 @@ impl ClientWire for ClientMsg {
                 w.u8(0x99).u16(*id);
             }
             ClientMsg::FightModes { fight, chase, secure } => {
-                w.u8(0xA0).u8(*fight).u8(u8::from(*chase)).u8(u8::from(*secure));
+                w.u8(0xA0).u8(stance_byte(*fight)).u8(u8::from(*chase)).u8(u8::from(*secure));
             }
             ClientMsg::Attack(id) => {
                 w.u8(0xA1).u32(*id);
@@ -193,13 +207,10 @@ impl ClientWire for ClientMsg {
             0x65..=0x68 | 0x6A..=0x6D => ClientMsg::Walk(reverse(&WALK_OPS, opcode).unwrap()),
             0x69 => ClientMsg::StopWalk,
             0x6F..=0x72 => ClientMsg::Turn(reverse(&TURN_OPS, opcode).unwrap()),
-            0x78 => ClientMsg::MoveThing {
-                from: r.position()?,
-                item_id: r.u16()?,
-                stack_pos: r.u8()?,
-                to: r.position()?,
-                count: r.u8()?,
-            },
+            0x78 => {
+                let (from, item_id) = read_thing_at(&mut r)?;
+                ClientMsg::MoveThing { from, item_id, to: place(r.position()?, 0)?, count: r.u8()? }
+            }
             0x7A => ClientMsg::ShopBuy {
                 item_id: r.u16()?,
                 subtype: r.u8()?,
@@ -214,24 +225,25 @@ impl ClientWire for ClientMsg {
                 ignore_equipped: r.u8()? != 0,
             },
             0x7C => ClientMsg::ShopClose,
-            0x82 => ClientMsg::UseItem { pos: r.position()?, item_id: r.u16()?, stack_pos: r.u8()?, index: r.u8()? },
-            0x83 => ClientMsg::UseItemWith {
-                from: r.position()?,
-                from_item_id: r.u16()?,
-                from_stack_pos: r.u8()?,
-                to: r.position()?,
-                to_item_id: r.u16()?,
-                to_stack_pos: r.u8()?,
-            },
-            0x84 => ClientMsg::UseOnCreature {
-                from: r.position()?,
-                item_id: r.u16()?,
-                stack_pos: r.u8()?,
-                creature_id: r.u32()?,
-            },
+            0x82 => {
+                let (at, item_id) = read_thing_at(&mut r)?;
+                ClientMsg::UseItem { at, item_id, index: r.u8()? }
+            }
+            0x83 => {
+                let (from, from_item_id) = read_thing_at(&mut r)?;
+                let (to, to_item_id) = read_thing_at(&mut r)?;
+                ClientMsg::UseItemWith { from, from_item_id, to, to_item_id }
+            }
+            0x84 => {
+                let (from, item_id) = read_thing_at(&mut r)?;
+                ClientMsg::UseOnCreature { from, item_id, creature_id: r.u32()? }
+            }
             0x87 => ClientMsg::CloseContainer(r.u8()?),
             0x88 => ClientMsg::ContainerUp(r.u8()?),
-            0x8C => ClientMsg::LookAt { pos: r.position()?, item_id: r.u16()?, stack_pos: r.u8()? },
+            0x8C => {
+                let (at, item_id) = read_thing_at(&mut r)?;
+                ClientMsg::LookAt { at, item_id }
+            }
             0x96 => ClientMsg::Say(match r.u8()? {
                 speak::SAY => Speech::Say(r.string()?),
                 speak::WHISPER => Speech::Whisper(r.string()?),
@@ -244,7 +256,7 @@ impl ClientWire for ClientMsg {
             0x97 => ClientMsg::RequestChannels,
             0x98 => ClientMsg::OpenChannel(r.u16()?),
             0x99 => ClientMsg::CloseChannel(r.u16()?),
-            0xA0 => ClientMsg::FightModes { fight: r.u8()?, chase: r.u8()? != 0, secure: r.u8()? != 0 },
+            0xA0 => ClientMsg::FightModes { fight: stance_of(r.u8()?), chase: r.u8()? != 0, secure: r.u8()? != 0 },
             0xA1 => ClientMsg::Attack(r.u32()?),
             0xA2 => ClientMsg::Follow(r.u32()?),
             0xA3 => ClientMsg::PartyInvite(r.u32()?),
@@ -271,29 +283,28 @@ impl ClientWire for ClientMsg {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ot_game::Position;
+    use ot_game::{Position, Slot};
 
     #[test]
     fn every_message_round_trips() {
-        let p = Position::new(1000, 1001, 7);
-        let q = Position::new(0xFFFF, 0x40, 3);
+        let p_pos = Position::new(1000, 1001, 7);
+        let p = Place::Ground { pos: p_pos, stack: 1 };
+        let q = Place::Held { container: 0, index: 3 };
         let mut msgs = vec![
             ClientMsg::Logout,
             ClientMsg::Ping,
             ClientMsg::AutoWalk(Direction::ALL.to_vec()),
             ClientMsg::StopWalk,
-            ClientMsg::MoveThing { from: p, item_id: 3031, stack_pos: 2, to: q, count: 50 },
-            ClientMsg::LookAt { pos: p, item_id: 100, stack_pos: 1 },
-            ClientMsg::UseItem { pos: p, item_id: 100, stack_pos: 1, index: 3 },
-            ClientMsg::UseItemWith {
-                from: q,
-                from_item_id: 2120,
-                from_stack_pos: 0,
-                to: p,
-                to_item_id: 384,
-                to_stack_pos: 0,
-            },
-            ClientMsg::UseOnCreature { from: q, item_id: 2268, stack_pos: 0, creature_id: 0x4000_0001 },
+            ClientMsg::MoveThing { from: p, item_id: 3031, to: q, count: 50 },
+            ClientMsg::MoveThing { from: q, item_id: 3031, to: Place::Worn(Slot::Belt), count: 50 },
+            ClientMsg::MoveThing { from: Place::Worn(Slot::LeftHand), item_id: 3031, to: Place::tile(p_pos), count: 1 },
+            ClientMsg::LookAt { at: p, item_id: 100 },
+            ClientMsg::UseItem { at: p, item_id: 100, index: 3 },
+            ClientMsg::UseItem { at: Place::Worn(Slot::Back), item_id: 1988, index: 0 },
+            ClientMsg::UseItem { at: Place::Anywhere, item_id: 2666, index: 0 },
+            ClientMsg::UseItemWith { from: q, from_item_id: 2120, to: p, to_item_id: 384 },
+            ClientMsg::UseOnCreature { from: q, item_id: 2268, creature_id: 0x4000_0001 },
+            ClientMsg::UseOnCreature { from: Place::Anywhere, item_id: 2268, creature_id: 0x4000_0001 },
             ClientMsg::CloseContainer(1),
             ClientMsg::ContainerUp(2),
             ClientMsg::Say(Speech::Say("hi".into())),
@@ -305,7 +316,7 @@ mod tests {
             ClientMsg::RequestChannels,
             ClientMsg::OpenChannel(3),
             ClientMsg::CloseChannel(3),
-            ClientMsg::FightModes { fight: 2, chase: true, secure: true },
+            ClientMsg::FightModes { fight: Stance::Balanced, chase: true, secure: true },
             ClientMsg::Attack(7),
             ClientMsg::Follow(8),
             ClientMsg::CancelMove,
@@ -338,5 +349,61 @@ mod tests {
         let outfit = Outfit { look_type: 131, head: 1, body: 2, legs: 3, feet: 4, addons: 3, look_item: 0, mount: 0 };
         assert_eq!(ClientMsg::SetOutfit(outfit).encode(), [0xD3, 131, 0, 1, 2, 3, 4, 3, 0, 0]);
         assert!(matches!(ClientMsg::decode(&[0x02]), Err(WireError::UnknownOpcode { opcode: 2, .. })));
+        let modes = ClientMsg::FightModes { fight: Stance::Balanced, chase: false, secure: true };
+        assert_eq!(modes.encode(), [0xA0, 2, 0, 1]);
+    }
+
+    #[test]
+    fn things_are_pointed_at_with_the_bytes_the_client_sends() {
+        let tile = Position::new(1000, 1001, 7);
+        let (lo, hi) = (0xE8, 0x03);
+        // Off the floor into the backpack worn.
+        let pick_up = ClientMsg::MoveThing {
+            from: Place::Ground { pos: tile, stack: 2 },
+            item_id: 3031,
+            to: Place::Worn(Slot::Back),
+            count: 50,
+        };
+        assert_eq!(pick_up.encode(), [0x78, lo, hi, 0xE9, 0x03, 7, 0xD7, 0x0B, 2, 0xFF, 0xFF, 3, 0, 0, 50]);
+        // Out of the second place in container 3 into the belt.
+        let refill = ClientMsg::MoveThing {
+            from: Place::Held { container: 3, index: 1 },
+            item_id: 3031,
+            to: Place::Worn(Slot::Belt),
+            count: 7,
+        };
+        assert_eq!(refill.encode(), [0x78, 0xFF, 0xFF, 0x43, 0, 1, 0xD7, 0x0B, 1, 0xFF, 0xFF, 10, 0, 0, 7]);
+        // Out of a hand into a place of an open container, and onto the ground.
+        let stow = |to| ClientMsg::MoveThing { from: Place::Worn(Slot::LeftHand), item_id: 3031, to, count: 1 };
+        assert_eq!(
+            stow(Place::Held { container: 2, index: 5 }).encode(),
+            [0x78, 0xFF, 0xFF, 6, 0, 0, 0xD7, 0x0B, 0, 0xFF, 0xFF, 0x42, 0, 5, 1]
+        );
+        let on_the_ground = [0x78, 0xFF, 0xFF, 6, 0, 0, 0xD7, 0x0B, 0, lo, hi, 0xE9, 0x03, 7, 1];
+        assert_eq!(stow(Place::tile(tile)).encode(), on_the_ground);
+        assert_eq!(stow(Place::Ground { pos: tile, stack: 4 }).encode(), on_the_ground, "no stack where it lands");
+        // The backpack worn, opened as container 1; a meal by hotkey; a potion on oneself.
+        let open = ClientMsg::UseItem { at: Place::Worn(Slot::Back), item_id: 1988, index: 1 };
+        assert_eq!(open.encode(), [0x82, 0xFF, 0xFF, 3, 0, 0, 0xC4, 0x07, 0, 1]);
+        let eat = ClientMsg::UseItem { at: Place::Anywhere, item_id: 2666, index: 0 };
+        assert_eq!(eat.encode(), [0x82, 0xFF, 0xFF, 0, 0, 0, 0x6A, 0x0A, 0, 0]);
+        let drink = ClientMsg::UseOnCreature { from: Place::Anywhere, item_id: 2666, creature_id: 0x1000_0001 };
+        assert_eq!(drink.encode(), [0x84, 0xFF, 0xFF, 0, 0, 0, 0x6A, 0x0A, 0, 1, 0, 0, 0x10]);
+        let look = ClientMsg::LookAt { at: Place::Ground { pos: tile, stack: 1 }, item_id: 100 };
+        assert_eq!(look.encode(), [0x8C, lo, hi, 0xE9, 0x03, 7, 100, 0, 1]);
+        let rope = ClientMsg::UseItemWith {
+            from: Place::Held { container: 0, index: 3 },
+            from_item_id: 2120,
+            to: Place::Ground { pos: tile, stack: 0 },
+            to_item_id: 384,
+        };
+        assert_eq!(rope.encode(), [0x83, 0xFF, 0xFF, 0x40, 0, 3, 0x48, 0x08, 3, lo, hi, 0xE9, 0x03, 7, 0x80, 0x01, 0]);
+    }
+
+    #[test]
+    fn a_slot_nobody_has_is_no_place() {
+        let worn_in = |slot: u8| [0x82, 0xFF, 0xFF, slot, 0, 0, 0xC4, 0x07, 0, 1];
+        assert!(ClientMsg::decode(&worn_in(10)).is_ok());
+        assert!(matches!(ClientMsg::decode(&worn_in(11)), Err(WireError::Invalid(_))));
     }
 }

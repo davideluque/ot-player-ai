@@ -18,7 +18,7 @@ use crate::voice::Voice;
 use crate::world::World;
 use ot_game::deed::Speech;
 use ot_game::Deed;
-use ot_game::Direction;
+use ot_game::{Condition, Direction, Skull};
 use std::cell::RefCell;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -208,7 +208,7 @@ impl MovingOn {
 }
 
 /// The server's sign for "was in a fight a moment ago": the crossed swords.
-pub const IN_A_FIGHT: u16 = 1 << 7;
+pub const IN_A_FIGHT: Condition = Condition::InAFight;
 
 /// How far a bot goes for something on the floor: out hunting, and standing about.
 const FIND_TILES_HUNTING: u32 = 6;
@@ -389,7 +389,7 @@ impl Node {
             Kind::Offline { min, max } => {
                 // Nobody logs off in the middle of a fight, whoever started it:
                 // the server would refuse, and it is no way to leave.
-                if ctx.world.icons & IN_A_FIGHT != 0 {
+                if ctx.world.conditions.has(IN_A_FIGHT) {
                     return Status::Running;
                 }
                 if ctx.break_for.is_none() {
@@ -631,7 +631,7 @@ impl Node {
                 // The rare one that picks fights: somebody alone, now and then.
                 // Not while the server has it marked for the last one: that way lies
                 // the red skull.
-                let marked = ctx.world.creatures.get(&ctx.world.player_id).is_some_and(|me| me.skull != 0);
+                let marked = ctx.world.creatures.get(&ctx.world.player_id).is_some_and(|me| me.skull != Skull::None);
                 let since = ctx.people.seconds_since_pick(ctx.now);
                 let rested = !marked && since.is_none_or(|since| since > PICK_A_FIGHT_AGAIN_SECONDS);
                 if let (None, true, false, true, true) = (&busy_with, looking, hurt, ctx.temper.attacks, rested) {

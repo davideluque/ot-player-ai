@@ -13,12 +13,12 @@
 use super::pieces::Surroundings;
 use crate::mover::{MoveState, Mover};
 use crate::rng::Rng;
-use crate::world::{Event, World};
+use crate::world::{Event, Inventory, World};
 use ot_data::{Arms, ItemTypes, WeaponKind};
 use ot_game::deed::Speech;
-use ot_game::report::message_class;
-use ot_game::Deed;
-use ot_game::{CreatureKind, Item, Position};
+use ot_game::report::Notice;
+use ot_game::{CreatureKind, Place, Position, Slot};
+use ot_game::{Deed, Stance};
 use std::collections::HashMap;
 
 /// Asking the server again for a target it did not take is not done faster than this.
@@ -46,7 +46,7 @@ const REFUSALS: [&str; 8] =
 /// tried more often than this.
 const SET_OUT_AGAIN_SECONDS: f64 = 1.0;
 /// Using something the character carries, as with a hotkey: the server looks for it.
-const CARRIED: Position = Position { x: 0xFFFF, y: 0, z: 0 };
+const CARRIED: Place = Place::Anywhere;
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct ReflexDefs {
@@ -153,24 +153,22 @@ impl Reflexes {
     }
 
     /// What the server says about a spell or a potion just tried.
-    fn on_message(&mut self, class: u8, text: &str, now: f64) {
+    fn on_message(&mut self, class: Notice, text: &str, now: f64) {
         let tried = self.tried.as_ref().filter(|(_, at)| now - at <= ANSWER_SECONDS).map(|(what, _)| what.clone());
         let Some(what) = tried else { return };
         let said = text.to_lowercase();
         // Only what is about this remedy: the bot also eats, and that reads alike.
-        if class == message_class::INFO_DESCR && said.starts_with("using ") && said.contains(&what.to_lowercase()) {
+        if class == Notice::Look && said.starts_with("using ") && said.contains(&what.to_lowercase()) {
             // "Using one of 10 health potions...", "Using the last health potion..."
             let before = said.split_whitespace().find_map(|word| word.parse::<u32>().ok()).unwrap_or(1);
             self.potions_left = Some(before - 1);
             if before <= 1 {
                 self.refused.insert(what, now + REFUSED_SECONDS);
             }
-        } else if class == message_class::STATUS_DEFAULT
-            && (said.starts_with("you healed") || said.starts_with("you gained"))
-        {
+        } else if class == Notice::Status && (said.starts_with("you healed") || said.starts_with("you gained")) {
             // It worked; whatever the server says next is about something else.
             self.tried = None;
-        } else if class == message_class::STATUS_SMALL {
+        } else if class == Notice::Small {
             // Other small notices turn up at any time ("Target lost."): only what
             // reads like a refusal of the remedy counts. Too soon passes by itself;
             // the wrong vocation, a missing potion or an unlearnt spell do not.
@@ -229,7 +227,7 @@ impl Reflexes {
         for name in heal.potions.iter().filter(|name| !self.refused.contains_key(*name)) {
             let Some(item_id) = world.item_types().id_of(name) else { continue };
             let creature_id = world.player_id;
-            out.push(Deed::UseOnCreature { from: CARRIED, item_id, stack_pos: 0, creature_id });
+            out.push(Deed::UseOnCreature { from: CARRIED, item_id, creature_id });
             self.tried = Some((name.clone(), now));
             self.next_remedy = now + 1.0 + rng.range(0.15, 0.7);
             return Some(format!("healing: {name}"));
@@ -358,7 +356,7 @@ impl Reflexes {
             // The client's safety catch is on against hitting players by accident:
             // off for the one fight that is meant, and only as that fight begins.
             if foe.kind == CreatureKind::Player && !std::mem::replace(&mut self.catch_off, true) {
-                out.push(Deed::FightModes { fight: 2, chase: false, secure: false });
+                out.push(Deed::FightModes { fight: Stance::Balanced, chase: false, secure: false });
             }
             out.push(Deed::Attack(id));
             self.target = Some(id);
@@ -410,7 +408,7 @@ impl Reflexes {
                 out.push(Deed::Attack(0));
             }
             if std::mem::take(&mut self.catch_off) {
-                out.push(Deed::FightModes { fight: 2, chase: false, secure: true });
+                out.push(Deed::FightModes { fight: Stance::Balanced, chase: false, secure: true });
             }
         }
     }
@@ -463,7 +461,7 @@ impl Reflexes {
         // then the attack is called off whatever the bot believes.
         let catch_was_off = std::mem::take(&mut self.catch_off);
         if catch_was_off {
-            out.push(Deed::FightModes { fight: 2, chase: false, secure: true });
+            out.push(Deed::FightModes { fight: Stance::Balanced, chase: false, secure: true });
         }
         if self.target.take().is_some() || catch_was_off {
             out.push(Deed::Attack(0));
@@ -497,8 +495,8 @@ struct Aim {
 
 /// How far the weapon in the bot's hands reaches: 1 for a blade or bare hands,
 /// more for a wand, or for a bow with the right arrows in the belt.
-pub fn reach(items: &ItemTypes, inventory: &[Option<Item>; 11]) -> u32 {
-    let in_slot = |slot: usize| inventory[slot].and_then(|item| items.arms(item.id));
+pub fn reach(items: &ItemTypes, inventory: &Inventory) -> u32 {
+    let in_slot = |slot: Slot| inventory[slot].and_then(|item| items.arms(item.id));
     let loaded = |wanted: &str| {
         in_slot(BELT).is_some_and(|arms| arms.kind == WeaponKind::Ammunition && arms.ammo.as_deref() == Some(wanted))
     };
@@ -511,8 +509,8 @@ pub fn reach(items: &ItemTypes, inventory: &[Option<Item>; 11]) -> u32 {
 }
 
 /// The body's slots for what is held in the hands, and the belt for ammunition.
-pub const HANDS: [usize; 2] = [5, 6];
-pub const BELT: usize = 10;
+pub const HANDS: [Slot; 2] = [Slot::RightHand, Slot::LeftHand];
+pub const BELT: Slot = Slot::Belt;
 
 #[cfg(test)]
 mod tests {
@@ -520,6 +518,7 @@ mod tests {
     use crate::knowledge::{Beast, Claims, Knowledge};
     use crate::world::tests::{creature, world, ME};
     use ot_game::report::{PlayerStats, Report};
+    use ot_game::Item;
     use std::cell::RefCell;
 
     const RAT: u32 = 0x4000_0001;
@@ -577,7 +576,7 @@ mod tests {
             self.server_says(Report::Stats(stats), now);
         }
 
-        fn text(&mut self, class: u8, text: &str, now: f64) {
+        fn text(&mut self, class: Notice, text: &str, now: f64) {
             self.server_says(Report::TextMessage { class, text: text.into() }, now);
         }
 
@@ -713,13 +712,13 @@ mod tests {
         s.health(90, 5, 0.0);
         let sent = s.heal(KNIGHT, 0.0, 1.0);
         let potion = s.world.item_types().id_of("health potion").expect("the test items have one");
-        let drink = Deed::UseOnCreature { from: CARRIED, item_id: potion, stack_pos: 0, creature_id: ME };
+        let drink = Deed::UseOnCreature { from: CARRIED, item_id: potion, creature_id: ME };
         assert_eq!(sent.into_iter().map(|(_, m)| m).collect::<Vec<_>>(), [drink]);
-        s.text(message_class::INFO_DESCR, "Using one of 2 health potions...", 1.0);
+        s.text(Notice::Look, "Using one of 2 health potions...", 1.0);
         assert_eq!(s.reflexes.potions_left, Some(1));
         let sent = s.heal(KNIGHT, 1.0, 3.0);
         assert_eq!(sent.len(), 1, "{sent:?}");
-        s.text(message_class::INFO_DESCR, "Using the last health potion...", sent[0].0 + 0.1);
+        s.text(Notice::Look, "Using the last health potion...", sent[0].0 + 0.1);
         assert_eq!(s.reflexes.potions_left, Some(0));
         assert!(s.heal(KNIGHT, 3.0, 9.0).is_empty(), "none left, and it knows");
 
@@ -730,14 +729,14 @@ mod tests {
         s.health(90, 100, 0.0);
         let sent = s.heal(KNIGHT, 0.0, 1.0);
         assert_eq!(sent.len(), 1);
-        s.text(message_class::STATUS_SMALL, "You have the wrong vocation to cast this spell.", sent[0].0 + 0.1);
+        s.text(Notice::Small, "You have the wrong vocation to cast this spell.", sent[0].0 + 0.1);
         assert!(s.heal(KNIGHT, 1.0, 20.0).is_empty());
         // Other notices that happen to arrive just then are not about the spell.
         let mut s = Setup::new();
         s.knowledge.healing = vec![spell("exura ico", 8, 40, "knight")];
         s.health(90, 100, 0.0);
         let first = s.heal(KNIGHT, 0.0, 1.0)[0].0;
-        s.text(message_class::STATUS_SMALL, "Target lost.", first + 0.1);
+        s.text(Notice::Small, "Target lost.", first + 0.1);
         assert_eq!(s.heal(KNIGHT, 1.0, 5.0).len(), 2, "it goes on healing");
         // A spell with a long pause of its own does not hold up the others.
         let mut s = Setup::new();
@@ -753,7 +752,7 @@ mod tests {
         s.knowledge.healing = vec![spell("exura ico", 8, 40, "knight")];
         s.health(90, 100, 0.0);
         let first = s.heal(KNIGHT, 0.0, 1.0)[0].0;
-        s.text(message_class::STATUS_SMALL, "You are exhausted.", first + 0.1);
+        s.text(Notice::Small, "You are exhausted.", first + 0.1);
         assert_eq!(s.heal(KNIGHT, 1.0, 5.0).len(), 2, "it goes on healing");
     }
 
@@ -834,7 +833,7 @@ mod tests {
         let around = Surroundings { world: &s.world, knowledge: &s.knowledge, claims: &s.claims, owner: ME };
         let mut sent = Vec::new();
         s.reflexes.act(&Urge::Fight { id: 0x1000_0077 }, &around, &mut s.mover, 2.1, &mut sent);
-        let catch = |secure| Deed::FightModes { fight: 2, chase: false, secure };
+        let catch = |secure| Deed::FightModes { fight: Stance::Balanced, chase: false, secure };
         assert_eq!(sent[..2], [catch(false), Deed::Attack(0x1000_0077)], "{sent:?}");
         let mut out = Vec::new();
         s.reflexes.disengage(&mut out);
@@ -879,12 +878,12 @@ mod tests {
 </items>"#;
         items.apply_xml(xml).unwrap();
         let holding = |hand: u16, belt: Option<u16>| {
-            let mut inventory = [None; 11];
-            inventory[6] = Some(Item::new(hand));
+            let mut inventory = Inventory::default();
+            inventory[Slot::LeftHand] = Some(Item::new(hand));
             inventory[BELT] = belt.map(Item::new);
             reach(&items, &inventory)
         };
-        assert_eq!(reach(&items, &[None; 11]), 1, "bare hands");
+        assert_eq!(reach(&items, &Inventory::default()), 1, "bare hands");
         assert_eq!(holding(1, None), 1);
         assert_eq!(holding(2, None), 3);
         assert_eq!(holding(3, Some(4)), 6);

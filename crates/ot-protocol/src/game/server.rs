@@ -6,8 +6,15 @@
 //! relative to where the server believes the player stands, so the parser keeps that
 //! position (`center`).
 
+use super::numbers::{
+    conditions_mask, conditions_of, facing_byte, facing_of, kind_of, notice_byte, notice_of, party_mark_byte,
+    party_mark_of, skull_byte, skull_of, slot_byte, slot_of, speak, voice_byte, voice_of, SKILLS,
+};
 use crate::wire::{Reader, WireError, WireResult, Writer};
-pub use ot_game::report::{message_class, PlayerSkills, PlayerStats, ShopOffer, Speak, TileChange, TileData};
+pub use ot_game::report::{
+    Condition, Conditions, Notice, PlayerSkills, PlayerStats, ShopOffer, Skill, SkillLevel, Speak, TileChange,
+    TileData, Voice,
+};
 pub use ot_game::sight::*;
 pub use ot_game::Report as ServerMsg;
 use ot_game::{CreatureBlock, CreatureIntro, Item, ItemLayout, Outfit, Position, Thing};
@@ -44,7 +51,8 @@ impl GameParser {
         let mut out = Parsed::default();
         while !r.is_empty() {
             match self.message(&mut r, items) {
-                Ok(msg) => out.msgs.push(msg),
+                Ok(Some(msg)) => out.msgs.push(msg),
+                Ok(None) => {}
                 Err(err) => {
                     out.error = Some(err);
                     break;
@@ -58,10 +66,12 @@ impl GameParser {
         self.center.ok_or(WireError::Invalid("map update before the first map description"))
     }
 
-    fn message(&mut self, r: &mut Reader, items: &dyn ItemLayout) -> WireResult<ServerMsg> {
+    /// Reads one message. `None` for one that says nothing the game has words
+    /// for: it is read to its end, so what follows is still good.
+    fn message(&mut self, r: &mut Reader, items: &dyn ItemLayout) -> WireResult<Option<ServerMsg>> {
         let offset = r.offset();
         let opcode = r.u8()?;
-        Ok(match opcode {
+        Ok(Some(match opcode {
             0x0A => {
                 let player_id = r.u32()?;
                 r.u16()?; // beat duration, always 50
@@ -147,7 +157,7 @@ impl GameParser {
                 let stack_pos = r.u8()?;
                 let change = if r.peek_u16()? == MARK_CREATURE_TURN {
                     r.u16()?;
-                    TileChange::Turn { creature_id: r.u32()?, facing: r.u8()? }
+                    TileChange::Turn { creature_id: r.u32()?, facing: facing_of(r.u8()?) }
                 } else {
                     TileChange::Thing(read_thing(r, items)?)
                 };
@@ -168,8 +178,16 @@ impl GameParser {
             0x70 => ServerMsg::ContainerAdd { id: r.u8()?, item: read_item(r, items)? },
             0x71 => ServerMsg::ContainerUpdate { id: r.u8()?, slot: r.u8()?, item: read_item(r, items)? },
             0x72 => ServerMsg::ContainerRemove { id: r.u8()?, slot: r.u8()? },
-            0x78 => ServerMsg::InventorySet { slot: r.u8()?, item: read_item(r, items)? },
-            0x79 => ServerMsg::InventoryClear(r.u8()?),
+            // A slot no player has here: nothing could be done with what is in it.
+            0x78 => {
+                let (slot, item) = (slot_of(r.u8()?), read_item(r, items)?);
+                let Some(slot) = slot else { return Ok(None) };
+                ServerMsg::InventorySet { slot, item }
+            }
+            0x79 => {
+                let Some(slot) = slot_of(r.u8()?) else { return Ok(None) };
+                ServerMsg::InventoryClear(slot)
+            }
             0x7A => {
                 let count = r.u8()?;
                 let mut offers = Vec::with_capacity(count.into());
@@ -208,8 +226,8 @@ impl GameParser {
             0x8D => ServerMsg::CreatureLight { id: r.u32()?, level: r.u8()?, color: r.u8()? },
             0x8E => ServerMsg::CreatureOutfit { id: r.u32()?, outfit: read_outfit(r)? },
             0x8F => ServerMsg::CreatureSpeed { id: r.u32()?, speed: r.u16()? },
-            0x90 => ServerMsg::CreatureSkull { id: r.u32()?, skull: r.u8()? },
-            0x91 => ServerMsg::CreatureShield { id: r.u32()?, shield: r.u8()? },
+            0x90 => ServerMsg::CreatureSkull { id: r.u32()?, skull: skull_of(r.u8()?) },
+            0x91 => ServerMsg::CreatureShield { id: r.u32()?, shield: party_mark_of(r.u8()?) },
             0x92 => ServerMsg::CreaturePassable { id: r.u32()?, blocks_path: r.u8()? != 0 },
             0x96 => ServerMsg::TextWindow {
                 window_id: r.u32()?,
@@ -235,13 +253,13 @@ impl GameParser {
                 stamina_minutes: r.u16()?,
             }),
             0xA1 => {
-                let mut skills = [(0, 0); 7];
-                for skill in &mut skills {
-                    *skill = (r.u8()?, r.u8()?);
+                let mut skills = Vec::with_capacity(SKILLS.len());
+                for skill in SKILLS {
+                    skills.push(SkillLevel { skill, level: r.u8()?, percent: r.u8()? });
                 }
                 ServerMsg::Skills(skills)
             }
-            0xA2 => ServerMsg::Icons(r.u16()?),
+            0xA2 => ServerMsg::Conditions(conditions_of(r.u16()?)),
             0xA3 => {
                 r.u32()?;
                 ServerMsg::CancelTarget
@@ -259,8 +277,8 @@ impl GameParser {
             0xAD => ServerMsg::PrivateChannelOpen(r.string()?),
             0xB2 => ServerMsg::OwnChannelCreated { id: r.u16()?, name: r.string()? },
             0xB3 => ServerMsg::ChannelClose(r.u16()?),
-            0xB4 => ServerMsg::TextMessage { class: r.u8()?, text: r.string()? },
-            0xB5 => ServerMsg::CancelWalk { facing: r.u8()? },
+            0xB4 => ServerMsg::TextMessage { class: notice_of(r.u8()?), text: r.string()? },
+            0xB5 => ServerMsg::CancelWalk { facing: facing_of(r.u8()?) },
             0xC8 => {
                 let current = read_outfit(r)?;
                 let count = r.u16()?;
@@ -282,12 +300,12 @@ impl GameParser {
             0xDD => ServerMsg::MinimapMark { pos: r.position()?, icon: r.u8()?, text: r.string()? },
             0xE7 => ServerMsg::PreyTimeLeft { slot: r.u8()?, seconds: r.u16()? },
             opcode => return Err(WireError::UnknownOpcode { opcode, offset }),
-        })
+        }))
     }
 }
 
 fn read_speak(r: &mut Reader) -> WireResult<Speak> {
-    use super::client::speak::*;
+    use speak::*;
     let statement_id = r.u32()?;
     let speaker = r.string()?;
     // Anonymous red channel text has no level field: `"" , u8 13, u16 channel, text`
@@ -306,7 +324,7 @@ fn read_speak(r: &mut Reader) -> WireResult<Speak> {
                 statement_id,
                 speaker,
                 level: 0,
-                class: CHANNEL_RED_ANONYMOUS,
+                class: Voice::ChannelAnonymous,
                 pos: None,
                 channel,
                 text: r.string()?,
@@ -324,7 +342,7 @@ fn read_speak(r: &mut Reader) -> WireResult<Speak> {
         RVR_CHANNEL => r.skip(4)?,
         _ => {}
     }
-    Ok(Speak { statement_id, speaker, level, class, pos, channel, text: r.string()? })
+    Ok(Speak { statement_id, speaker, level, class: voice_of(class), pos, channel, text: r.string()? })
 }
 
 fn read_outfit(r: &mut Reader) -> WireResult<Outfit> {
@@ -356,13 +374,13 @@ fn read_items(r: &mut Reader, items: &dyn ItemLayout) -> WireResult<Vec<Item>> {
 fn read_creature(r: &mut Reader, known: bool) -> WireResult<CreatureBlock> {
     let (forget_id, id, name) = if known { (0, r.u32()?, None) } else { (r.u32()?, r.u32()?, Some(r.string()?)) };
     let health_percent = r.u8()?;
-    let facing = r.u8()?;
+    let facing = facing_of(r.u8()?);
     let outfit = read_outfit(r)?;
     let light_level = r.u8()?;
     let light_color = r.u8()?;
     let speed = r.u16()?;
-    let skull = r.u8()?;
-    let party_shield = r.u8()?;
+    let skull = skull_of(r.u8()?);
+    let party_shield = party_mark_of(r.u8()?);
     let intro = match name {
         Some(name) => Some(CreatureIntro { forget_id, name, guild_emblem: r.u8()? }),
         None => None,
@@ -370,6 +388,7 @@ fn read_creature(r: &mut Reader, known: bool) -> WireResult<CreatureBlock> {
     let blocks_path = r.u8()? != 0;
     Ok(CreatureBlock {
         id,
+        kind: kind_of(id),
         intro,
         health_percent,
         facing,
@@ -490,9 +509,11 @@ pub fn write_thing(w: &mut Writer, thing: &Thing) {
                 Some(intro) => w.u16(MARK_UNKNOWN_CREATURE).u32(intro.forget_id).u32(c.id).string(&intro.name),
                 None => w.u16(MARK_KNOWN_CREATURE).u32(c.id),
             };
-            w.u8(c.health_percent).u8(c.facing);
+            // What kind it is goes unsaid: the id tells.
+            w.u8(c.health_percent).u8(facing_byte(c.facing));
             write_outfit(w, &c.outfit);
-            w.u8(c.light_level).u8(c.light_color).u16(c.speed).u8(c.skull).u8(c.party_shield);
+            w.u8(c.light_level).u8(c.light_color).u16(c.speed);
+            w.u8(skull_byte(c.skull)).u8(party_mark_byte(c.party_shield));
             if let Some(intro) = &c.intro {
                 w.u8(intro.guild_emblem);
             }
@@ -672,7 +693,7 @@ impl ServerWire for ServerMsg {
                 match change {
                     TileChange::Thing(thing) => write_thing(w, thing),
                     TileChange::Turn { creature_id, facing } => {
-                        w.u16(MARK_CREATURE_TURN).u32(*creature_id).u8(*facing);
+                        w.u16(MARK_CREATURE_TURN).u32(*creature_id).u8(facing_byte(*facing));
                     }
                 }
             }
@@ -703,11 +724,11 @@ impl ServerWire for ServerMsg {
                 w.u8(0x72).u8(*id).u8(*slot);
             }
             ServerMsg::InventorySet { slot, item } => {
-                w.u8(0x78).u8(*slot);
+                w.u8(0x78).u8(slot_byte(*slot));
                 write_item(w, item);
             }
             ServerMsg::InventoryClear(slot) => {
-                w.u8(0x79).u8(*slot);
+                w.u8(0x79).u8(slot_byte(*slot));
             }
             ServerMsg::ShopOpen(offers) => {
                 w.u8(0x7A).u8(offers.len().min(255) as u8);
@@ -760,10 +781,10 @@ impl ServerWire for ServerMsg {
                 w.u8(0x8F).u32(*id).u16(*speed);
             }
             ServerMsg::CreatureSkull { id, skull } => {
-                w.u8(0x90).u32(*id).u8(*skull);
+                w.u8(0x90).u32(*id).u8(skull_byte(*skull));
             }
             ServerMsg::CreatureShield { id, shield } => {
-                w.u8(0x91).u32(*id).u8(*shield);
+                w.u8(0x91).u32(*id).u8(party_mark_byte(*shield));
             }
             ServerMsg::CreaturePassable { id, blocks_path } => {
                 w.u8(0x92).u32(*id).u8(u8::from(*blocks_path));
@@ -781,23 +802,27 @@ impl ServerWire for ServerMsg {
             }
             ServerMsg::Skills(skills) => {
                 w.u8(0xA1);
-                for (level, percent) in skills {
-                    w.u8(*level).u8(*percent);
+                // Every skill has its place; one the list leaves out is at nothing.
+                for skill in SKILLS {
+                    let known = skills.iter().find(|known| known.skill == skill);
+                    let (level, percent) = known.map_or((0, 0), |known| (known.level, known.percent));
+                    w.u8(level).u8(percent);
                 }
             }
-            ServerMsg::Icons(mask) => {
-                w.u8(0xA2).u16(*mask);
+            ServerMsg::Conditions(conditions) => {
+                w.u8(0xA2).u16(conditions_mask(*conditions));
             }
             ServerMsg::CancelTarget => {
                 w.u8(0xA3).u32(0);
             }
             ServerMsg::Speak(s) => {
-                if s.class == super::client::speak::CHANNEL_RED_ANONYMOUS {
-                    w.u8(0xAA).u32(s.statement_id).string("").u8(super::client::speak::CHANNEL_RED);
+                let class = voice_byte(s.class);
+                if class == speak::CHANNEL_RED_ANONYMOUS {
+                    w.u8(0xAA).u32(s.statement_id).string("").u8(speak::CHANNEL_RED);
                     w.u16(s.channel.unwrap_or(0)).string(&s.text);
                     return;
                 }
-                w.u8(0xAA).u32(s.statement_id).string(&s.speaker).u16(s.level).u8(s.class);
+                w.u8(0xAA).u32(s.statement_id).string(&s.speaker).u16(s.level).u8(class);
                 if let Some(pos) = s.pos {
                     w.position(pos);
                 }
@@ -825,10 +850,10 @@ impl ServerWire for ServerMsg {
                 w.u8(0xB3).u16(*id);
             }
             ServerMsg::TextMessage { class, text } => {
-                w.u8(0xB4).u8(*class).string(text);
+                w.u8(0xB4).u8(notice_byte(*class)).string(text);
             }
             ServerMsg::CancelWalk { facing } => {
-                w.u8(0xB5).u8(*facing);
+                w.u8(0xB5).u8(facing_byte(*facing));
             }
             ServerMsg::OutfitWindow { current, outfits, mounts } => {
                 w.u8(0xC8);

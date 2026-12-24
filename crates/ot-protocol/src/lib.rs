@@ -10,4 +10,7 @@ pub mod v860;
 pub mod wire;
 pub mod xtea;
 
-pub use ot_game::{CreatureBlock, CreatureIntro, CreatureKind, Direction, Item, ItemLayout, Outfit, Position, Thing};
+pub use ot_game::{
+    CreatureBlock, CreatureIntro, CreatureKind, Direction, Item, ItemLayout, Outfit, PartyMark, Place, Position, Skull,
+    Slot, Thing,
+};

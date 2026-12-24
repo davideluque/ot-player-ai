@@ -3,10 +3,11 @@
 
 use ot_data::items::{flag, ItemGroup, StackClass};
 use ot_data::{ItemKind, ItemTypes};
-use ot_game::report::{PlayerSkills, PlayerStats, Report, ShopOffer, TileChange};
+use ot_game::report::{Conditions, Notice, PlayerSkills, PlayerStats, Report, ShopOffer, TileChange, Voice};
 use ot_game::sight::can_see;
-use ot_game::{CreatureBlock, CreatureKind, Direction, Item, Outfit, Position, Thing};
+use ot_game::{CreatureBlock, CreatureKind, Direction, Item, Outfit, PartyMark, Position, Skull, Slot, Thing};
 use std::collections::{BTreeMap, HashMap, HashSet};
+use std::ops::{Index, IndexMut};
 use std::rc::Rc;
 
 #[derive(Clone, Debug, PartialEq)]
@@ -22,8 +23,8 @@ pub struct Creature {
     pub facing: Option<Direction>,
     pub outfit: Outfit,
     pub speed: u16,
-    pub skull: u8,
-    pub party_shield: u8,
+    pub skull: Skull,
+    pub party_shield: PartyMark,
     pub blocks_path: bool,
     /// When the bot last saw it take a step.
     pub last_moved: f64,
@@ -33,6 +34,40 @@ pub struct Creature {
 pub enum Entry {
     Item(Item),
     Creature(u32),
+}
+
+/// What the character wears and holds: one thing or nothing in every slot of
+/// its body.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Inventory {
+    worn: [Option<Item>; Slot::ALL.len()],
+}
+
+impl Inventory {
+    /// Every slot with what is in it, from the head down.
+    pub fn slots(&self) -> impl Iterator<Item = (Slot, Option<Item>)> + '_ {
+        Slot::ALL.into_iter().map(|slot| (slot, self[slot]))
+    }
+
+    /// Everything worn or held, from the head down.
+    pub fn items(&self) -> impl Iterator<Item = &Item> {
+        self.worn.iter().flatten()
+    }
+}
+
+impl Index<Slot> for Inventory {
+    type Output = Option<Item>;
+
+    fn index(&self, slot: Slot) -> &Option<Item> {
+        // The slots are kept in the order `Slot` names them.
+        &self.worn[slot as usize]
+    }
+}
+
+impl IndexMut<Slot> for Inventory {
+    fn index_mut(&mut self, slot: Slot) -> &mut Option<Item> {
+        &mut self.worn[slot as usize]
+    }
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -82,13 +117,13 @@ pub enum Event {
     },
     Heard {
         speaker: String,
-        class: u8,
+        class: Voice,
         text: String,
         pos: Option<Position>,
         channel: Option<u16>,
     },
     Message {
-        class: u8,
+        class: Notice,
         text: String,
     },
     HealthChanged {
@@ -128,11 +163,12 @@ pub struct World {
     pub pos: Option<Position>,
     pub stats: PlayerStats,
     pub skills: PlayerSkills,
-    pub icons: u16,
+    /// What has hold of the bot right now: poison, a fight just fought, a
+    /// protection zone.
+    pub conditions: Conditions,
     pub tiles: HashMap<Position, Vec<Entry>>,
     pub creatures: HashMap<u32, Creature>,
-    /// Slots 1 to 10 (head, necklace, backpack, armor, right, left, legs, feet, ring, ammo).
-    pub inventory: [Option<Item>; 11],
+    pub inventory: Inventory,
     pub containers: BTreeMap<u8, Container>,
     /// The shop window, while an NPC has one open for the bot.
     pub shop: Option<Shop>,
@@ -151,10 +187,10 @@ impl World {
             pos: None,
             stats: PlayerStats::default(),
             skills: PlayerSkills::default(),
-            icons: 0,
+            conditions: Conditions::NONE,
             tiles: HashMap::new(),
             creatures: HashMap::new(),
-            inventory: [None; 11],
+            inventory: Inventory::default(),
             containers: BTreeMap::new(),
             shop: None,
             dead: false,
@@ -305,7 +341,7 @@ impl World {
             Report::TileChange { pos, stack_pos, change } => match change {
                 TileChange::Turn { creature_id, facing } => {
                     if let Some(c) = self.creatures.get_mut(&creature_id) {
-                        c.facing = Direction::from_facing(facing);
+                        c.facing = facing;
                     }
                 }
                 TileChange::Thing(thing) => {
@@ -384,7 +420,7 @@ impl World {
                 }
             }
             Report::Skills(skills) => self.skills = skills,
-            Report::Icons(icons) => self.icons = icons,
+            Report::Conditions(conditions) => self.conditions = conditions,
             Report::Speak(s) => events.push(Event::Heard {
                 speaker: s.speaker,
                 class: s.class,
@@ -396,7 +432,7 @@ impl World {
             Report::CancelWalk { facing } => {
                 let id = self.player_id;
                 if let Some(c) = self.creatures.get_mut(&id) {
-                    c.facing = Direction::from_facing(facing);
+                    c.facing = facing;
                 }
                 events.push(Event::WalkRefused);
             }
@@ -408,16 +444,8 @@ impl World {
             Report::CreatureSquare { id, color: 0 } => events.push(Event::AttackedBy { id }),
             Report::CancelTarget => events.push(Event::TargetLost),
             Report::Disconnect(reason) => events.push(Event::Kicked { reason }),
-            Report::InventorySet { slot, item } => {
-                if let Some(s) = self.inventory.get_mut(usize::from(slot)) {
-                    *s = Some(item);
-                }
-            }
-            Report::InventoryClear(slot) => {
-                if let Some(s) = self.inventory.get_mut(usize::from(slot)) {
-                    *s = None;
-                }
-            }
+            Report::InventorySet { slot, item } => self.inventory[slot] = Some(item),
+            Report::InventoryClear(slot) => self.inventory[slot] = None,
             Report::ContainerOpen { id, item, name, capacity, has_parent, items } => {
                 self.containers.insert(id, Container { item: Some(item), name, capacity, has_parent, items });
             }
@@ -565,11 +593,11 @@ impl World {
         let creature = Creature {
             id: block.id,
             name: block.intro.map(|i| i.name).or_else(|| known.map(|c| c.name.clone())).unwrap_or_default(),
-            kind: CreatureKind::of(block.id),
+            kind: block.kind,
             pos,
             visible: true,
             health_percent: block.health_percent,
-            facing: Direction::from_facing(block.facing),
+            facing: block.facing,
             outfit: block.outfit,
             speed: block.speed,
             skull: block.skull,
@@ -638,6 +666,17 @@ pub(crate) mod tests {
     use ot_game::report::TileData;
     use ot_game::{CreatureBlock, CreatureIntro, Item, Outfit};
 
+    /// The tests give their creatures ids the way the server the bots grew up
+    /// on does, so an id is enough to say what a creature is: monsters from
+    /// 0x40000000, NPCs from 0x80000000, players below.
+    fn kind_by_id(id: u32) -> CreatureKind {
+        match id {
+            0x8000_0000.. => CreatureKind::Npc,
+            0x4000_0000.. => CreatureKind::Monster,
+            _ => CreatureKind::Player,
+        }
+    }
+
     pub(crate) const ME: u32 = 0x1000_0001;
     const GROUND: u16 = 100;
     const HOLE: u16 = 293;
@@ -685,15 +724,16 @@ pub(crate) mod tests {
     pub(crate) fn creature(id: u32, name: &str, blocks_path: bool, forget_id: u32) -> Thing {
         Thing::Creature(CreatureBlock {
             id,
+            kind: kind_by_id(id),
             intro: Some(CreatureIntro { forget_id, name: name.into(), guild_emblem: 0 }),
             health_percent: 100,
-            facing: 2,
+            facing: Some(Direction::South),
             outfit: Outfit::default(),
             light_level: 0,
             light_color: 0,
             speed: 220,
-            skull: 0,
-            party_shield: 0,
+            skull: Skull::None,
+            party_shield: PartyMark::None,
             blocks_path,
         })
     }

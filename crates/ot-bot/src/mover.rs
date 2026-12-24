@@ -8,7 +8,7 @@ use crate::pathfind::find_path;
 use crate::rng::Rng;
 use crate::world::{Entry, Event, World};
 use ot_game::Deed;
-use ot_game::{Direction, Position};
+use ot_game::{Direction, Place, Position};
 use std::collections::HashMap;
 use std::rc::Rc;
 
@@ -249,10 +249,10 @@ impl Mover {
             Passage::Use(item) => {
                 let pile = world.tiles.get(&link.at);
                 let found = pile.and_then(|pile| pile.iter().position(|e| matches!(e, Entry::Item(i) if i.id == item)));
-                let Some(stack_pos) = found.and_then(|i| u8::try_from(i).ok()) else {
+                let Some(stack) = found.and_then(|i| u8::try_from(i).ok()) else {
                     return self.fail("what led there is gone");
                 };
-                out.push(Deed::UseItem { pos: link.at, item_id: item, stack_pos, index: 0 });
+                out.push(Deed::UseItem { at: Place::Ground { pos: link.at, stack }, item_id: item, index: 0 });
                 // Counted as a step that failed until the bot finds itself elsewhere.
                 self.failed_steps += 1;
                 self.climbs += 1;
@@ -367,13 +367,13 @@ impl Mover {
             Some([first, ..]) => {
                 self.stuck_since = None;
                 let Some(target) = pos.step(*first) else { return };
-                if let Some((stack_pos, item_id)) = shut_door(&self.knowledge, world, target) {
+                if let Some((stack, item_id)) = shut_door(&self.knowledge, world, target) {
                     // A hand on the handle first; the step follows when it is open.
                     // A door already asked takes its time: no second push.
                     if self.door_asked.is_some_and(|(at, when)| at == target && now - when < DOOR_SECONDS) {
                         return;
                     }
-                    out.push(Deed::UseItem { pos: target, item_id, stack_pos, index: 0 });
+                    out.push(Deed::UseItem { at: Place::Ground { pos: target, stack }, item_id, index: 0 });
                     self.door_asked = Some((target, now));
                     self.failed_steps += 1;
                     self.next_step_at = now + rng.range(0.4, 0.9);
@@ -476,8 +476,10 @@ mod tests {
                             me = stairs.map_or(target, |l| l.to);
                         }
                     }
-                    Deed::UseItem { pos, item_id, .. } if *item_id == SHUT_DOOR => opened.push(*pos),
-                    Deed::UseItem { pos, item_id, .. } => {
+                    Deed::UseItem { at: Place::Ground { pos, .. }, item_id, .. } if *item_id == SHUT_DOOR => {
+                        opened.push(*pos)
+                    }
+                    Deed::UseItem { at: Place::Ground { pos, .. }, item_id, .. } => {
                         let ladder = knowledge.links().find(|l| l.at == *pos && l.how == Passage::Use(*item_id));
                         me = ladder.map_or(me, |l| l.to);
                     }

@@ -886,7 +886,7 @@ pub fn gold(world: &World, carried: &[ot_game::Item]) -> u32 {
         };
         each * item.count()
     };
-    let worn: u32 = world.inventory.iter().flatten().map(value).sum();
+    let worn: u32 = world.inventory.items().map(value).sum();
     worn + carried.iter().map(value).sum::<u32>()
 }
 
@@ -895,7 +895,7 @@ mod tests {
     use super::*;
     use crate::brain::pack::tests::{items, ARROW, BACKPACK, BOW, COIN, HAM, SPEAR, SWORD};
     use crate::brain::pack::Supplies;
-    use ot_game::Item;
+    use ot_game::{Item, Slot};
     use std::rc::Rc;
 
     /// A town with one shop that sells arrows at 3, spears at 5, ham at 8 and backpacks at 20.
@@ -919,9 +919,9 @@ mod tests {
     fn bot(hand: Option<u16>, belt: Option<(u16, u8)>, back: bool, health: u32) -> World {
         let mut world = World::new(Rc::new(items()));
         world.pos = Some(Position::new(102, 102, 7));
-        world.inventory[6] = hand.map(Item::new);
-        world.inventory[10] = belt.map(|(id, count)| Item { id, subtype: Some(count) });
-        world.inventory[3] = back.then(|| Item::new(BACKPACK));
+        world.inventory[Slot::LeftHand] = hand.map(Item::new);
+        world.inventory[Slot::Belt] = belt.map(|(id, count)| Item { id, subtype: Some(count) });
+        world.inventory[Slot::Back] = back.then(|| Item::new(BACKPACK));
         (world.stats.health, world.stats.max_health, world.stats.free_capacity) = (health, 100, 100_000);
         world
     }
@@ -1054,24 +1054,24 @@ mod tests {
         // Spears in hand, the bow in the backpack, 60 gold: no walk for arrows
         // (a quiver of forty costs 120, and six tenths of its money are 36).
         let (mut world, pack) = paladin(SPEAR, 60, &[(BOW, 1), (HAM, 8)]);
-        world.inventory[6] = Some(Item { id: SPEAR, subtype: Some(12) });
+        world.inventory[Slot::LeftHand] = Some(Item { id: SPEAR, subtype: Some(12) });
         assert_eq!(pack.kit(&world, &town()).armed, Armed::Ready);
         assert!(!wishes_for(&world, &pack, Errand::Ammo, arrows));
         assert!(!wishes_for(&world, &pack, Errand::Weapon, spears), "it has its dozen");
         assert_eq!(buys(&mut world, &pack, 60, &rounds), [], "nothing: it saves");
         // Down to five spears: a few more of those, and still no arrows.
-        world.inventory[6] = Some(Item { id: SPEAR, subtype: Some(5) });
+        world.inventory[Slot::LeftHand] = Some(Item { id: SPEAR, subtype: Some(5) });
         assert!(wishes_for(&world, &pack, Errand::Weapon, spears));
         assert_eq!(buys(&mut world, &pack, 60, &rounds), [(SPEAR, 7)]);
         // With 200 gold it can pay for a quiver: forty arrows for 120, no more
         // than its budget allows, and it goes for them.
         let (mut world, pack) = paladin(SPEAR, 200, &[(BOW, 1), (HAM, 8)]);
-        world.inventory[6] = Some(Item { id: SPEAR, subtype: Some(12) });
+        world.inventory[Slot::LeftHand] = Some(Item { id: SPEAR, subtype: Some(12) });
         assert!(wishes_for(&world, &pack, Errand::Ammo, arrows));
         assert_eq!(buys(&mut world, &pack, 200, &rounds), [(ARROW, 40)]);
         // Rich, it fills the quiver: a hundred, which is what it likes to have here.
         let (mut world, pack) = paladin(SPEAR, 200, &[(BOW, 1), (HAM, 8)]);
-        world.inventory[6] = Some(Item { id: SPEAR, subtype: Some(12) });
+        world.inventory[Slot::LeftHand] = Some(Item { id: SPEAR, subtype: Some(12) });
         assert_eq!(buys(&mut world, &pack, 5000, &rounds), [(ARROW, 100)]);
         // The bow in hand and a few arrows left: it shoots those, and wants
         // spears to go on with when they are gone.
@@ -1091,7 +1091,7 @@ mod tests {
         // Ten gold, healthy, nothing to eat, nothing to fight with: three
         // spears cost fifteen. No ham: the ten are kept.
         let (mut world, mut pack) = paladin(BOW, 10, &[]);
-        world.inventory[6] = None;
+        world.inventory[Slot::LeftHand] = None;
         let town = town();
         let ham = Ware { item: HAM, charges: 8, pays: 0 };
         let defs = defs();
@@ -1106,20 +1106,20 @@ mod tests {
         world.stats.health = 60;
         assert!(wishes(&world, &pack));
         let (mut hungry, _) = paladin(BOW, 40, &[]);
-        (hungry.inventory[6], hungry.stats.health) = (None, 60);
+        (hungry.inventory[Slot::LeftHand], hungry.stats.health) = (None, 60);
         assert_eq!(buys(&mut hungry, &pack, 40, &[Errand::Food]), [(HAM, 2)]);
         // Twenty-two gold: three spears, and seven left for the next ham.
         let (mut world, _) = paladin(BOW, 22, &[]);
-        world.inventory[6] = None;
+        world.inventory[Slot::LeftHand] = None;
         assert_eq!(buys(&mut world, &pack, 22, &rounds), [(SPEAR, 3)]);
         // With money to spare it takes the dozen, and food from what is left.
         let (mut world, _) = paladin(BOW, 200, &[]);
-        world.inventory[6] = None;
+        world.inventory[Slot::LeftHand] = None;
         assert_eq!(buys(&mut world, &pack, 200, &rounds), [(SPEAR, 12), (HAM, 6)], "111 gold may go on this visit");
         // Having bought what its money allowed, it does not walk back at once
         // for more of the same; in need it does.
         let (mut world, _) = paladin(SPEAR, 30, &[(HAM, 1)]);
-        world.inventory[6] = Some(Item { id: SPEAR, subtype: Some(12) });
+        world.inventory[Slot::LeftHand] = Some(Item { id: SPEAR, subtype: Some(12) });
         assert!(wishes(&world, &pack));
         pack.shops.bought.push((Errand::Food, 100.0));
         assert!(!wishes(&world, &pack));
@@ -1142,9 +1142,9 @@ mod tests {
         let mage = |coins: u8, hand: Option<(u16, u8)>| {
             let mut world = World::new(Rc::new(items.clone()));
             world.pos = Some(Position::new(102, 102, 7));
-            world.inventory[6] = hand.map(|(id, count)| Item { id, subtype: Some(count) });
-            world.inventory[10] = Some(Item { id: COIN, subtype: Some(coins) });
-            world.inventory[3] = Some(Item::new(BACKPACK));
+            world.inventory[Slot::LeftHand] = hand.map(|(id, count)| Item { id, subtype: Some(count) });
+            world.inventory[Slot::Belt] = Some(Item { id: COIN, subtype: Some(coins) });
+            world.inventory[Slot::Back] = Some(Item::new(BACKPACK));
             (world.stats.health, world.stats.max_health, world.stats.free_capacity) = (100, 100, 100_000);
             world.containers.insert(0, crate::world::Container { capacity: 20, ..Default::default() });
             world

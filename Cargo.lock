@@ -135,6 +135,9 @@ dependencies = [
 [[package]]
 name = "ot-game"
 version = "0.1.0"
+dependencies = [
+ "serde",
+]
 
 [[package]]
 name = "ot-protocol"

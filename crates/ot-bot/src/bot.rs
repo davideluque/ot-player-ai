@@ -12,8 +12,8 @@ use crate::status::BotStatus;
 use crate::world::{Event, World};
 use anyhow::Result;
 use ot_data::ItemTypes;
-use ot_game::report::{message_class, Report};
-use ot_game::Deed;
+use ot_game::report::{Notice, Report, Voice};
+use ot_game::{Deed, Place, Slot};
 use std::cell::RefCell;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
@@ -184,12 +184,10 @@ pub async fn run_session(
                             out.push(Deed::Logout);
                         }
                         // What an NPC says to the bot alone: the other half of its deals.
-                        Event::Heard { class, text, speaker, .. }
-                            if *class == ot_game::deed::speak::PRIVATE_FROM_NPC =>
-                        {
+                        Event::Heard { class: Voice::FromNpc, text, speaker, .. } => {
                             log::line(name, format!("hears {speaker}: {text}"));
                         }
-                        Event::Message { class, text } if *class == message_class::STATUS_SMALL && leaving.is_some() => {
+                        Event::Message { class: Notice::Small, text } if leaving.is_some() => {
                             status.borrow_mut().detail = format!("waiting to log out: {text}");
                         }
                         _ => {}
@@ -248,7 +246,7 @@ pub async fn run_session(
         let stopping = *stop.borrow();
         // Fewer may be online, and this bot is the one asked to go.
         if setup.roster.asked_to_leave(name) && !died {
-            let in_a_fight = world.icons & crate::brain::tree::IN_A_FIGHT != 0;
+            let in_a_fight = world.conditions.has(crate::brain::tree::IN_A_FIGHT);
             brain.make_room(in_a_fight, started.elapsed().as_secs_f64());
         }
         if (stopping || brain.wants_a_break().is_some()) && leaving.is_none() && !died {
@@ -291,7 +289,7 @@ pub async fn run_session(
                     status.borrow_mut().remedies += 1;
                 }
                 // Something carried, used as with a hotkey: here that is a meal.
-                Deed::UseItem { pos, item_id, .. } if pos.x == 0xFFFF && pos.y == 0 => {
+                Deed::UseItem { at: Place::Anywhere, item_id, .. } => {
                     log::line(name, format!("eats: {}", setup.items.name(*item_id)));
                     status.borrow_mut().meals += 1;
                 }
@@ -304,14 +302,14 @@ pub async fn run_session(
                     status.borrow_mut().deals += 1;
                 }
                 // Off the floor.
-                Deed::MoveThing { from, to, item_id, count, .. } if from.x != 0xFFFF && to.x == 0xFFFF => {
+                Deed::MoveThing { from, to, item_id, count } if from.on_the_ground() && !to.on_the_ground() => {
                     log::line(name, format!("picks up: {count} {}", setup.items.name(*item_id)));
                     status.borrow_mut().taken += 1;
                 }
                 // Onto the body: a weapon or its ammunition. Off it: out of the way.
-                Deed::MoveThing { from, to, item_id, count, .. } if from.x == 0xFFFF && to.x == 0xFFFF => {
+                Deed::MoveThing { from, to, item_id, count } if !from.on_the_ground() && !to.on_the_ground() => {
                     let what = format!("{count} {}", setup.items.name(*item_id));
-                    match (from.y >= 0x40, to.y == 3) {
+                    match (matches!(from, Place::Held { .. }), *to == Place::Worn(Slot::Back)) {
                         (true, true) => {
                             log::line(name, format!("takes: {what}"));
                             status.borrow_mut().taken += 1;
@@ -336,7 +334,7 @@ fn update_status(status: &Rc<RefCell<BotStatus>>, world: &World, brain: &Brain, 
     s.level = world.stats.level;
     (s.mana, s.max_mana) = (world.stats.mana, world.stats.max_mana);
     // Hands first, then the belt, where the arrows are.
-    let held = [6, 5, 10].into_iter().filter_map(|slot| world.inventory[slot]);
+    let held = [Slot::LeftHand, Slot::RightHand, Slot::Belt].into_iter().filter_map(|slot| world.inventory[slot]);
     let in_words = |item: ot_game::Item| match item.count() {
         1 => world.items().name(item.id).to_string(),
         count => format!("{count} {}", world.items().name(item.id)),

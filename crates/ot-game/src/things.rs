@@ -1,6 +1,8 @@
 //! Value types shared by both directions of the protocol.
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, PartialOrd, Ord)]
+use serde::{Deserialize, Serialize};
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 pub struct Position {
     pub x: u16,
     pub y: u16,
@@ -49,7 +51,9 @@ impl std::fmt::Display for Position {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+// Written the way `name` says them: "northeast", as the behavior files do.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
 pub enum Direction {
     North,
     East,
@@ -108,21 +112,6 @@ impl Direction {
         }
     }
 
-    /// The facing byte in creature blocks and turn packets (server `Direction` enum).
-    pub fn from_facing(byte: u8) -> Option<Self> {
-        Some(match byte {
-            0 => Direction::North,
-            1 => Direction::East,
-            2 => Direction::South,
-            3 => Direction::West,
-            4 => Direction::SouthWest,
-            5 => Direction::SouthEast,
-            6 => Direction::NorthWest,
-            7 => Direction::NorthEast,
-            _ => return None,
-        })
-    }
-
     pub const fn name(self) -> &'static str {
         match self {
             Direction::North => "north",
@@ -141,7 +130,7 @@ impl Direction {
     }
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Outfit {
     pub look_type: u16,
     pub head: u8,
@@ -155,7 +144,7 @@ pub struct Outfit {
 }
 
 /// An item as it travels: client id plus the count/fluid byte some item types carry.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Item {
     pub id: u16,
     pub subtype: Option<u8>,
@@ -184,8 +173,119 @@ impl<F: Fn(u16) -> bool> ItemLayout for F {
     }
 }
 
+/// A place on a character's body where one thing can be worn or held.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Slot {
+    Head,
+    Necklace,
+    /// Where the backpack hangs.
+    Back,
+    Armor,
+    RightHand,
+    LeftHand,
+    Legs,
+    Feet,
+    Ring,
+    /// Where arrows and bolts go.
+    Belt,
+}
+
+impl Slot {
+    /// Every slot, from the head down.
+    pub const ALL: [Slot; 10] = [
+        Slot::Head,
+        Slot::Necklace,
+        Slot::Back,
+        Slot::Armor,
+        Slot::RightHand,
+        Slot::LeftHand,
+        Slot::Legs,
+        Slot::Feet,
+        Slot::Ring,
+        Slot::Belt,
+    ];
+}
+
+/// Where a thing is, when a player points at it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Place {
+    /// On a tile of the map. `stack` counts the things on the tile from the
+    /// bottom, the ground being 0.
+    Ground { pos: Position, stack: u8 },
+    /// Worn or held, in this slot of the body.
+    Worn(Slot),
+    /// In a container the player has open: `container` is the number the
+    /// container was opened under, `index` counts its things from the front.
+    Held { container: u8, index: u8 },
+    /// Wherever the player has one, as a hotkey does: the server looks for it.
+    Anywhere,
+}
+
+impl Place {
+    /// A tile as a whole, for where the stack does not matter: the tile
+    /// something is put down on.
+    pub const fn tile(pos: Position) -> Self {
+        Place::Ground { pos, stack: 0 }
+    }
+
+    /// Whether this is a place on the map, not one on the player.
+    pub const fn on_the_ground(self) -> bool {
+        matches!(self, Place::Ground { .. })
+    }
+}
+
+/// The mark over a player's head that says what it did to other players.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Skull {
+    #[default]
+    None,
+    /// It attacked the one who sees it; striking back is not punished.
+    Yellow,
+    /// A member of the viewer's party.
+    Green,
+    /// It attacked or killed someone who had done nothing.
+    White,
+    /// It killed too many.
+    Red,
+    /// It went on killing with a red skull.
+    Black,
+    /// A mark this crate has no word for; the number is the wire's own.
+    Other(u8),
+}
+
+/// The mark next to a player's name that says how it stands to a party.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PartyMark {
+    #[default]
+    None,
+    /// The leader of a party that invited the one who sees it.
+    Inviting,
+    /// Someone the viewer invited into its party.
+    Invited,
+    Member,
+    Leader,
+    /// A member, in a party that shares its experience.
+    MemberSharing,
+    /// The leader of a party that shares its experience.
+    LeaderSharing,
+    /// A member; sharing is switched on but does not work right now.
+    MemberSharingBlocked,
+    /// The leader; sharing is switched on but does not work right now.
+    LeaderSharingBlocked,
+    /// A member, in a party that cannot share its experience.
+    MemberNotSharing,
+    /// The leader of a party that cannot share its experience.
+    LeaderNotSharing,
+    /// A mark this crate has no word for; the number is the wire's own.
+    Other(u8),
+}
+
 /// Sent only the first time a client learns about a creature.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CreatureIntro {
     /// A creature id the client should forget to make room; 0 for none.
     pub forget_id: u32,
@@ -193,45 +293,39 @@ pub struct CreatureIntro {
     pub guild_emblem: u8,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CreatureBlock {
     pub id: u32,
+    /// What the wire says it is. Sending it, a wire may have no place for
+    /// this and leave it to the id.
+    pub kind: CreatureKind,
     pub intro: Option<CreatureIntro>,
     pub health_percent: u8,
-    pub facing: u8,
+    /// `None` when the server named no direction the game has.
+    pub facing: Option<Direction>,
     pub outfit: Outfit,
     pub light_level: u8,
     pub light_color: u8,
     pub speed: u16,
-    pub skull: u8,
-    pub party_shield: u8,
+    pub skull: Skull,
+    pub party_shield: PartyMark,
     /// False when the viewer may walk through this creature.
     pub blocks_path: bool,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum Thing {
     Item(Item),
     Creature(CreatureBlock),
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum CreatureKind {
     Player,
     Monster,
     Npc,
-}
-
-impl CreatureKind {
-    /// The server hands out ids by kind: players from 0x10000000, monsters from
-    /// 0x40000000, NPCs from 0x80000000.
-    pub fn of(id: u32) -> Self {
-        match id >> 28 {
-            0..=3 => CreatureKind::Player,
-            4..=7 => CreatureKind::Monster,
-            _ => CreatureKind::Npc,
-        }
-    }
 }
 
 #[cfg(test)]
@@ -254,9 +348,21 @@ mod tests {
     }
 
     #[test]
-    fn creature_kinds() {
-        assert_eq!(CreatureKind::of(0x1000_0001), CreatureKind::Player);
-        assert_eq!(CreatureKind::of(0x4000_0001), CreatureKind::Monster);
-        assert_eq!(CreatureKind::of(0x8000_0001), CreatureKind::Npc);
+    fn every_slot_is_listed_once_in_the_order_it_is_named() {
+        // Whoever keeps one thing per slot counts on this.
+        for (place, slot) in Slot::ALL.into_iter().enumerate() {
+            assert_eq!(slot as usize, place, "{slot:?}");
+        }
+        assert_eq!((Slot::ALL[0], Slot::ALL[9]), (Slot::Head, Slot::Belt));
+    }
+
+    #[test]
+    fn a_tile_is_a_place_on_the_ground_and_nothing_on_the_player_is() {
+        let tile = Place::tile(Position::new(100, 100, 7));
+        assert_eq!(tile, Place::Ground { pos: Position::new(100, 100, 7), stack: 0 });
+        assert!(tile.on_the_ground());
+        for place in [Place::Worn(Slot::Back), Place::Held { container: 0, index: 0 }, Place::Anywhere] {
+            assert!(!place.on_the_ground(), "{place:?}");
+        }
     }
 }
