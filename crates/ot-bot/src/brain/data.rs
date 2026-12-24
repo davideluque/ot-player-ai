@@ -546,8 +546,9 @@ impl Behavior {
                                 "supplies" => {
                                     let food = f.tiles_in("food", 0, 100)?.unwrap_or(0);
                                     let potions = f.tiles_in("potions", 0, 100)?.unwrap_or(0);
+                                    let ammo = f.tiles_in("ammo", 0, 1000)?.unwrap_or(0);
                                     let spend = f.number_in("spend", 0.0, 1.0)?.unwrap_or(0.5);
-                                    pack.supplies = Some(Supplies { food, potions, spend });
+                                    pack.supplies = Some(Supplies { food, potions, ammo, spend });
                                 }
                                 "loot" => {
                                     let mut take = Vec::new();

@@ -35,6 +35,7 @@ keep = ["rope", "shovel", "light shovel", "pick", "machete", "scythe", "fishing 
 [pack.supplies]
 food = 8
 potions = 5    # of the first kind under [reflex.heal] `potions` that the shop has
+ammo = 100     # arrows or bolts, for those who have a bow or crossbow
 spend = 0.6    # of the money at hand, at most, on one visit
 
 [pack.eat]
@@ -62,11 +63,11 @@ score = [
 
 [plan.go_hunting]
 steps = [
-  { shop = ["food", "potions"] },   # only when it is short of them and can pay
+  { shop = ["food", "potions", "ammo"] },   # only when it is short of them and can pay
   { walk_to = "hunting_ground" },
   { hunt = [6, 14] },          # minutes; less when nothing is left to fight
   { wait = [1, 4] },
   { walk_to = "temple" },
   { wait = [5, 20] },
-  { shop = ["sell", "food", "potions"] },
+  { shop = ["sell", "food", "potions", "ammo"] },
 ]

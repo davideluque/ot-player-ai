@@ -309,6 +309,40 @@ async fn main() -> Result<()> {
                 player.conn.send(&ClientMsg::MoveThing { from, item_id: item.id, stack_pos: slot, to, count }).await?;
                 player.live(Duration::from_millis(600), false).await?;
             }
+            // Puts what lies in a slot of an open container into a slot of the body
+            // (5 right hand, 6 left hand, 10 belt).
+            "wear" => {
+                let parts: Vec<u8> = rest.split(',').map(str::parse).collect::<Result<_, _>>()?;
+                let &[container, slot, onto] = parts.as_slice() else {
+                    return Err(anyhow!("wear:CONTAINER,SLOT,BODY_SLOT"));
+                };
+                let item =
+                    player.world.containers.get(&container).and_then(|c| c.items.get(usize::from(slot))).copied();
+                let Some(item) = item else {
+                    println!("{:7.1}  nothing in container {container} slot {slot}", player.now());
+                    continue;
+                };
+                let from = Position::new(0xFFFF, 0x40 | u16::from(container), slot);
+                let to = Position::new(0xFFFF, u16::from(onto), 0);
+                let count = item.count().min(100) as u8;
+                println!("{:7.1}  wearing {} x{count} in slot {onto}", player.now(), item.id);
+                player.conn.send(&ClientMsg::MoveThing { from, item_id: item.id, stack_pos: slot, to, count }).await?;
+                player.live(Duration::from_millis(800), false).await?;
+            }
+            // Puts what is worn in a slot of the body into the backpack.
+            "stow" => {
+                let slot: u8 = rest.parse().map_err(|_| anyhow!("stow:BODY_SLOT"))?;
+                let Some(item) = player.world.inventory.get(usize::from(slot)).copied().flatten() else {
+                    println!("{:7.1}  nothing worn in slot {slot}", player.now());
+                    continue;
+                };
+                let from = Position::new(0xFFFF, u16::from(slot), 0);
+                let to = Position::new(0xFFFF, 3, 0);
+                let count = item.count().min(100) as u8;
+                println!("{:7.1}  stowing {} x{count}", player.now(), item.id);
+                player.conn.send(&ClientMsg::MoveThing { from, item_id: item.id, stack_pos: 0, to, count }).await?;
+                player.live(Duration::from_millis(800), false).await?;
+            }
             // Eats (or otherwise uses) an item the character carries, as a hotkey would.
             "eat" => {
                 let item_id: u16 = rest.parse().map_err(|_| anyhow!("eat:ITEM_ID"))?;

@@ -48,14 +48,41 @@ Milestones 1 and 2 are done; 3 is under way; 4 to 8 have not started.
 1. **Shops**: done (see above). Known gaps: a bot with no food and no money that
    cannot hunt either has no way out yet (fishing, or begging, would be one); money
    is never brought to the bank.
-2. **Ranged fighting** for mages and paladins (they fight with fists and blades now).
-3. **Stairs and ladders**, for hunting grounds on other floors.
-4. **Good and bad sides of players**: one config file with the chances (thief, bully,
-   killer, helper, vengeful) and the one switch that turns off attacks on real
-   players; memory of who helped and who hurt; the server's own PvP rules respected.
-5. A run of an hour or more on the development copy with all of it, then the bots on
+2. **Fighting from a distance**: done. What `items.xml` says about weapons is read
+   (kind, range, what a bow shoots). A bot with a wand, or with a bow and the right
+   arrows in its belt, stands up to four tiles off its target instead of walking up
+   to it, and comes a step closer when its shots do nothing for a while. A bot with
+   no blade or wand in hand that carries a bow and arrows puts them on (shield off
+   first, one thing at a time); arrows are bought like food (`ammo` under
+   `[pack.supplies]`, the `ammo` errand). Known gaps: no stepping back from a
+   monster that comes close; spears are not picked up again; a bot never buys a
+   weapon (milestone 5).
+3. **Good and bad sides of players**: next. One file, `behavior/temperament.toml`,
+   with the chances of each temperament (most bots friendly or neutral, thieves
+   uncommon, killers rare) and the one switch that turns off attacks on real
+   players. Planned slice for this milestone, all without chat spam:
+   - each bot draws its temperament once, from its name, so it is the same bot
+     every day;
+   - helpful: joins in against a monster that is hurting another player nearby;
+   - pushy: hunts where others already hunt and goes for monsters others fight;
+   - thief: opens bodies of monsters that others killed;
+   - vengeful: fights back when a player attacks it (real players only when the
+     switch allows it; the server's own PvP rules, protection level and skulls,
+     are respected);
+   - killer: rare, and never against real players unless the switch allows it;
+   - a memory, in RAM for now, of who helped and who hurt the bot (it moves into
+     the database of milestone 5 and grows into relationships in milestone 6).
+4. A run of an hour or more on the development copy with all of it, then the bots on
    the shared server get hunting (they run town life only there until then), and the
    milestone is reported.
+
+Moved out of this milestone: **stairs and ladders** (hunting grounds on other
+floors). Beginners now find something to hunt on the surface, so it is not needed
+here; it belongs with "move to harder places" in milestone 5.
+
+Small things seen and not yet seen to: a mage without mana keeps its distance though
+its wand does nothing (it gives the fight up after a while); a bot with no food and
+no money that cannot hunt has no way out; money is never taken to the bank.
 
 ### How the work is done
 

@@ -456,6 +456,26 @@ impl World {
         }
     }
 
+    /// Whether nothing the bot sees stands in the way of a shot from `from` to
+    /// `to`: no tile on the straight line between them holds a wall, a tree or
+    /// the like. A tile the bot does not see counts as in the way.
+    pub fn clear_shot(&self, from: Position, to: Position) -> bool {
+        let (dx, dy) = (i32::from(to.x) - i32::from(from.x), i32::from(to.y) - i32::from(from.y));
+        let steps = dx.abs().max(dy.abs());
+        (1..steps).all(|step| {
+            let along = |start: u16, delta: i32| {
+                (f64::from(start) + f64::from(delta) * f64::from(step) / f64::from(steps)).round() as u16
+            };
+            let pos = Position::new(along(from.x, dx), along(from.y, dy), from.z);
+            self.tiles.get(&pos).is_some_and(|stack| {
+                !stack.iter().any(|entry| match entry {
+                    Entry::Item(item) => self.items.get(item.id).is_some_and(|t| t.flags & flag::BLOCK_PROJECTILE != 0),
+                    Entry::Creature(_) => false,
+                })
+            })
+        })
+    }
+
     /// Whether `pos` is on the bot's screen right now.
     pub fn sees(&self, pos: Position) -> bool {
         self.tiles.contains_key(&pos)
@@ -616,6 +636,7 @@ pub(crate) mod tests {
     const FIRE: u16 = 2120;
     const COIN: u16 = 3031;
     const POTION: u16 = 266;
+    const WALL: u16 = 1000;
 
     pub(crate) fn item_types() -> Rc<ItemTypes> {
         let ground = |id| ItemType { id, group: ItemGroup::Ground, speed: 150, ..ItemType::default() };
@@ -624,6 +645,7 @@ pub(crate) mod tests {
             ground(HOLE),
             ground(NO_STACK_GROUND),
             ground(XML_TELEPORT),
+            ItemType { id: WALL, flags: flag::BLOCK_SOLID | flag::BLOCK_PROJECTILE, ..ItemType::default() },
             ItemType { id: FIRE, ..ItemType::default() },
             ItemType { id: COIN, ..ItemType::default() },
             ItemType { id: POTION, ..ItemType::default() },
@@ -686,6 +708,21 @@ pub(crate) mod tests {
 
     fn put(world: &mut World, pos: Position, things: Vec<Thing>) {
         world.apply(ServerMsg::TileReplace { pos, things: Some(things) }, 0.0, &mut Vec::new());
+    }
+
+    #[test]
+    fn a_wall_between_stops_a_shot() {
+        let mut world = world();
+        let me = Position::new(100, 100, 7);
+        put(&mut world, Position::new(102, 100, 7), vec![item(GROUND), item(WALL)]);
+        put(&mut world, Position::new(100, 98, 7), vec![item(GROUND), item(COIN)]);
+        assert!(!world.clear_shot(me, Position::new(104, 100, 7)), "straight through the wall");
+        assert!(world.clear_shot(me, Position::new(104, 102, 7)), "the line passes beside it");
+        assert!(world.clear_shot(me, Position::new(101, 100, 7)), "next to the bot, before the wall");
+        assert!(world.clear_shot(me, Position::new(102, 100, 7)), "what stands in the wall's place is the target");
+        assert!(world.clear_shot(me, Position::new(100, 96, 7)), "a coin on the ground stops nothing");
+        assert!(world.clear_shot(me, Position::new(103, 104, 7)));
+        assert!(!world.clear_shot(me, Position::new(100, 110, 7)), "past what the bot sees");
     }
 
     #[test]

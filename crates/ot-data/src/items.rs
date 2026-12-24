@@ -154,10 +154,36 @@ pub enum StackClass {
     Down,
 }
 
+/// What kind of weapon an item is, in the words of `items.xml`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WeaponKind {
+    /// Sword, axe, club or fist: for fighting next to the foe.
+    Melee,
+    /// Bows, crossbows, and what is thrown.
+    Distance,
+    /// Wands and rods.
+    Wand,
+    Shield,
+    /// Arrows, bolts: what a distance weapon shoots.
+    Ammunition,
+}
+
+/// An item to fight with.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Arms {
+    pub kind: WeaponKind,
+    /// How many tiles it reaches; 0 when the file does not say.
+    pub range: u8,
+    /// What it shoots ("arrow", "bolt"), or for ammunition, what it is.
+    pub ammo: Option<String>,
+    pub two_handed: bool,
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct ItemTypes {
     types: Vec<Option<ItemType>>,
     names: HashMap<u16, String>,
+    arms: HashMap<u16, Arms>,
     pub otb_major: u32,
     pub otb_minor: u32,
 }
@@ -187,6 +213,7 @@ impl ItemTypes {
                 _ => continue,
             };
             let (mut kind, mut floor_change, mut no_walk_stack) = (None, false, false);
+            let (mut weapon, mut range, mut ammo, mut two_handed) = (None, 0, None, false);
             for attribute in node.children().filter(|n| n.has_tag_name("attribute")) {
                 let value = attribute.attribute("value").unwrap_or("");
                 // The server reads these keys without regard to case.
@@ -194,6 +221,19 @@ impl ItemTypes {
                     "type" => kind = Some(ItemKind::parse(value)),
                     "floorchange" => floor_change = true,
                     "walkstack" => no_walk_stack = value.trim() == "0",
+                    "weapontype" => {
+                        weapon = match value.trim().to_ascii_lowercase().as_str() {
+                            "sword" | "axe" | "club" | "fist" => Some(WeaponKind::Melee),
+                            "distance" => Some(WeaponKind::Distance),
+                            "wand" => Some(WeaponKind::Wand),
+                            "shield" => Some(WeaponKind::Shield),
+                            "ammunition" | "ammo" => Some(WeaponKind::Ammunition),
+                            _ => None,
+                        }
+                    }
+                    "range" => range = value.trim().parse().unwrap_or(0),
+                    "ammotype" => ammo = Some(value.trim().to_ascii_lowercase()),
+                    "slottype" => two_handed = value.trim().eq_ignore_ascii_case("two-handed"),
                     _ => {}
                 }
             }
@@ -206,6 +246,9 @@ impl ItemTypes {
                 if !name.is_empty() {
                     self.names.insert(id, name.to_string());
                 }
+                if let Some(kind) = weapon {
+                    self.arms.insert(id, Arms { kind, range, ammo: ammo.clone(), two_handed });
+                }
                 described += 1;
             }
         }
@@ -216,6 +259,12 @@ impl ItemTypes {
     /// when several share it.
     pub fn id_of(&self, name: &str) -> Option<u16> {
         self.names.iter().filter(|(_, n)| n.eq_ignore_ascii_case(name)).map(|(id, _)| *id).min()
+    }
+
+    /// What `items.xml` says about fighting with this item; `None` for what is
+    /// no weapon, shield or ammunition.
+    pub fn arms(&self, id: u16) -> Option<&Arms> {
+        self.arms.get(&id)
     }
 
     /// The item's name from `items.xml`, or "" when it has none.
@@ -428,16 +477,33 @@ mod tests {
 	<item id="2120" article="a" name="fire field"><attribute key="type" value="magicfield" /></item>
 	<item id="9999" name="not in the binary file" />
 	<item name="no id at all" />
+	<item id="516" name="bow">
+		<attribute key="weaponType" value="distance" />
+		<attribute key="slotType" value="two-handed" />
+		<attribute key="ammotype" value="arrow" />
+		<attribute key="range" value="6" />
+		<attribute key="script" value="moveevent;weapon">
+			<attribute key="weaponType" value="sword" />
+		</attribute>
+	</item>
+	<item id="517" name="arrow">
+		<attribute key="weaponType" value="ammunition" />
+		<attribute key="ammotype" value="arrow" />
+	</item>
 </items>"#,
             )
             .unwrap();
-        assert_eq!(described, 5);
+        assert_eq!(described, 7);
+        let bow = Arms { kind: WeaponKind::Distance, range: 6, ammo: Some("arrow".into()), two_handed: true };
+        assert_eq!(types.arms(516), Some(&bow), "what a script says inside does not count");
+        assert_eq!(types.arms(517).map(|arms| arms.kind), Some(WeaponKind::Ammunition));
+        assert_eq!(types.arms(293), None);
         assert!(types.get(293).unwrap().floor_change);
         assert!(types.get(419).unwrap().no_walk_stack);
         assert_eq!(types.get(516).unwrap().kind, ItemKind::Teleport);
         assert_eq!(types.get(517).unwrap().kind, ItemKind::Teleport);
         assert_eq!(types.get(2120).unwrap().kind, ItemKind::MagicField);
-        assert_eq!(types.name(517), "carved stone tile");
+        assert_eq!(types.name(517), "arrow");
         assert_eq!(types.name(9999), "");
         assert!(types.apply_xml("<items><item").is_err());
     }
