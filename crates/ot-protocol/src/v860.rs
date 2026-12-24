@@ -5,10 +5,14 @@ use crate::game::{ClientWire, GameParser, ServerMsg};
 use crate::login;
 use crate::rsa::RsaPublicKey;
 use crate::xtea::XteaKey;
-use ot_game::{Deed, Entry, Fault, ItemLayout, Login, Reports, Wire};
+use ot_game::{Deed, Entry, Fault, ItemLayout, Login, Reports, Sight, Wire};
 
 /// The name a profile knows this version by.
 pub const VERSION: &str = "8.60";
+
+/// How far a player sees in 8.60. Map descriptions are read by it, so a server
+/// that speaks this wire shows its players exactly this much.
+pub const SIGHT: Sight = Sight { view_x: 8, view_y: 6, surface_floor: 7, deepest_floor: 15, tile_things: 10 };
 
 /// Opcodes of the two answers a server gives instead of letting a character in.
 const OP_DISCONNECT: u8 = 0x14;

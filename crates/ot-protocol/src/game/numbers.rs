@@ -4,8 +4,8 @@
 
 use crate::wire::{WireError, WireResult};
 use ot_game::{
-    Condition, Conditions, CreatureKind, Direction, Notice, PartyMark, Place, Position, Skill, Skull, Slot, Stance,
-    Voice,
+    Condition, Conditions, CreatureKind, Direction, Notice, PartyMark, Place, Position, Skill, Skull, Slot, Square,
+    Stance, Voice,
 };
 
 pub(crate) fn lookup<A: Copy + PartialEq, B: Copy>(table: &[(A, B)], key: A) -> Option<B> {
@@ -145,6 +145,24 @@ pub(crate) fn party_mark_byte(mark: PartyMark) -> u8 {
     match mark {
         PartyMark::Other(byte) => byte,
         named => lookup(&PARTY_MARKS, named).expect("every party mark has its number"),
+    }
+}
+
+/// The colour of the square the server draws around whoever attacks the player:
+/// black. Any other colour is a square of some other meaning.
+const SQUARE_OF_AN_ATTACKER: u8 = 0;
+
+pub(crate) fn square_of(byte: u8) -> Square {
+    match byte {
+        SQUARE_OF_AN_ATTACKER => Square::Attacking,
+        other => Square::Other(other),
+    }
+}
+
+pub(crate) fn square_byte(square: Square) -> u8 {
+    match square {
+        Square::Attacking => SQUARE_OF_AN_ATTACKER,
+        Square::Other(byte) => byte,
     }
 }
 
@@ -363,6 +381,16 @@ mod tests {
             assert_eq!(party_mark_byte(party_mark_of(byte)), byte);
             assert_eq!(matches!(skull_of(byte), Skull::Other(_)), byte > 5);
             assert_eq!(matches!(party_mark_of(byte), PartyMark::Other(_)), byte > 10);
+        }
+    }
+
+    #[test]
+    fn the_square_around_an_attacker_is_the_black_one_and_any_other_keeps_its_colour() {
+        assert_eq!((square_of(0), square_byte(Square::Attacking)), (Square::Attacking, 0));
+        assert_eq!(square_of(180), Square::Other(180));
+        for byte in 0..=255 {
+            assert_eq!(square_byte(square_of(byte)), byte);
+            assert_eq!(square_of(byte) == Square::Attacking, byte == 0);
         }
     }
 

@@ -17,7 +17,7 @@ use crate::world::{Event, Inventory, World};
 use ot_data::{Arms, ItemTypes, WeaponKind};
 use ot_game::deed::Speech;
 use ot_game::report::Notice;
-use ot_game::{CreatureKind, Place, Position, Slot};
+use ot_game::{CreatureKind, Place, Position, Rules, Slot};
 use ot_game::{Deed, Stance};
 use std::collections::HashMap;
 
@@ -39,9 +39,6 @@ pub(crate) const ANSWER_SECONDS: f64 = 1.0;
 const TURN_ROUND_MARGIN: f64 = 0.25;
 /// After a death, a bot runs this much sooner.
 const CAREFUL_FACTOR: f64 = 1.5;
-/// How the server words a refusal that will not pass by waiting a moment.
-const REFUSALS: [&str; 8] =
-    ["vocation", "not possible", "level", "learn", "premium", "cannot use", "can not use", "soul"];
 /// Setting out for safety again (the way was blocked, or led nowhere safe) is not
 /// tried more often than this.
 const SET_OUT_AGAIN_SECONDS: f64 = 1.0;
@@ -128,7 +125,7 @@ pub struct Reflexes {
 }
 
 impl Reflexes {
-    pub fn on_events(&mut self, events: &[Event], now: f64) {
+    pub fn on_events(&mut self, events: &[Event], rules: &Rules, now: f64) {
         for event in events {
             match event {
                 Event::AttackedBy { id } => {
@@ -146,37 +143,39 @@ impl Reflexes {
                     (self.target, self.aim) = (None, None);
                     self.fleeing = false;
                 }
-                Event::Message { class, text } => self.on_message(*class, text, now),
+                Event::Message { class, text } => self.on_message(*class, text, rules, now),
                 _ => {}
             }
         }
     }
 
-    /// What the server says about a spell or a potion just tried.
-    fn on_message(&mut self, class: Notice, text: &str, now: f64) {
+    /// What the server says about a spell or a potion just tried, in the words
+    /// the rules give for it.
+    fn on_message(&mut self, class: Notice, text: &str, rules: &Rules, now: f64) {
+        let lines = &rules.lines;
         let tried = self.tried.as_ref().filter(|(_, at)| now - at <= ANSWER_SECONDS).map(|(what, _)| what.clone());
         let Some(what) = tried else { return };
         let said = text.to_lowercase();
         // Only what is about this remedy: the bot also eats, and that reads alike.
-        if class == Notice::Look && said.starts_with("using ") && said.contains(&what.to_lowercase()) {
+        if class == Notice::Look && said.starts_with(lines.using) && said.contains(&what.to_lowercase()) {
             // "Using one of 10 health potions...", "Using the last health potion..."
             let before = said.split_whitespace().find_map(|word| word.parse::<u32>().ok()).unwrap_or(1);
             self.potions_left = Some(before - 1);
             if before <= 1 {
                 self.refused.insert(what, now + REFUSED_SECONDS);
             }
-        } else if class == Notice::Status && (said.starts_with("you healed") || said.starts_with("you gained")) {
+        } else if class == Notice::Status && lines.remedy_worked.iter().any(|start| said.starts_with(start)) {
             // It worked; whatever the server says next is about something else.
             self.tried = None;
         } else if class == Notice::Small {
             // Other small notices turn up at any time ("Target lost."): only what
             // reads like a refusal of the remedy counts. Too soon passes by itself;
             // the wrong vocation, a missing potion or an unlearnt spell do not.
-            if said.contains("exhausted") {
-                self.next_remedy = self.next_remedy.max(now + 1.0);
+            if said.contains(lines.too_soon) {
+                self.next_remedy = self.next_remedy.max(now + rules.fights.exhausted_seconds);
                 self.ready_at.remove(&what);
                 self.tried = None;
-            } else if REFUSALS.iter().any(|phrase| said.contains(phrase)) {
+            } else if lines.lasting_refusals.iter().any(|phrase| said.contains(phrase)) {
                 self.refused.insert(what.clone(), now + REFUSED_SECONDS);
                 self.ready_at.remove(&what);
                 self.tried = None;
@@ -220,7 +219,7 @@ impl Reflexes {
             self.tried = Some((spell.words.clone(), now));
             // The spell's own pause holds back that spell; its group's, all healing.
             self.ready_at.insert(spell.words.clone(), now + f64::from(spell.cooldown_ms) / 1000.0);
-            let pause = f64::from(spell.group_cooldown_ms.max(1000)) / 1000.0;
+            let pause = f64::from(spell.group_cooldown_ms.max(world.rules.fights.least_spell_pause_ms)) / 1000.0;
             self.next_remedy = now + pause + rng.range(0.15, 0.7);
             return Some(format!("healing: {}", spell.words));
         }
@@ -229,7 +228,7 @@ impl Reflexes {
             let creature_id = world.player_id;
             out.push(Deed::UseOnCreature { from: CARRIED, item_id, creature_id });
             self.tried = Some((name.clone(), now));
-            self.next_remedy = now + 1.0 + rng.range(0.15, 0.7);
+            self.next_remedy = now + world.rules.fights.potion_seconds + rng.range(0.15, 0.7);
             return Some(format!("healing: {name}"));
         }
         None
@@ -517,7 +516,7 @@ mod tests {
     use super::*;
     use crate::knowledge::{Beast, Claims, Knowledge};
     use crate::world::tests::{creature, world, ME};
-    use ot_game::report::{PlayerStats, Report};
+    use ot_game::report::{PlayerStats, Report, Square};
     use ot_game::Item;
     use std::cell::RefCell;
 
@@ -567,7 +566,7 @@ mod tests {
         fn server_says(&mut self, msg: Report, now: f64) {
             let mut events = Vec::new();
             self.world.apply(msg, now, &mut events);
-            self.reflexes.on_events(&events, now);
+            self.reflexes.on_events(&events, self.world.rules, now);
         }
 
         fn health(&mut self, health: u32, mana: u32, now: f64) {
@@ -633,14 +632,14 @@ mod tests {
         s.appears(RAT, "Rat", 101, 100);
         s.appears(BEAR, "Bear", 103, 100);
         assert_eq!(s.urge(KNIGHT, 1.0), None, "a monster that only stands there is left alone");
-        s.server_says(Report::CreatureSquare { id: BEAR, color: 0 }, 1.0);
+        s.server_says(Report::CreatureSquare { id: BEAR, mark: Square::Attacking }, 1.0);
         assert_eq!(s.urge(KNIGHT, 1.0), Some(Urge::Fight { id: BEAR }));
         let (doing, out) = s.act(1.1);
         assert_eq!(doing.as_deref(), Some("fighting back: Bear"));
         assert_eq!(out, [Deed::Attack(BEAR)]);
         assert_eq!(s.mover.goal(), Some(Position::new(103, 100, 7)), "it closes in");
         // The rat joins in, and is nearer: the bear is finished first all the same.
-        s.server_says(Report::CreatureSquare { id: RAT, color: 0 }, 2.0);
+        s.server_says(Report::CreatureSquare { id: RAT, mark: Square::Attacking }, 2.0);
         let (doing, out) = s.act(2.1);
         assert_eq!((doing.as_deref(), out.len()), (Some("fighting back: Bear"), 0), "asked once");
         // The bear dies: on to the rat, which is right here, so no more walking.
@@ -656,10 +655,10 @@ mod tests {
     fn the_alarm_ends_when_the_attacker_is_gone_or_gives_up() {
         let mut s = Setup::new();
         s.appears(RAT, "Rat", 101, 100);
-        s.server_says(Report::CreatureSquare { id: RAT, color: 0 }, 1.0);
+        s.server_says(Report::CreatureSquare { id: RAT, mark: Square::Attacking }, 1.0);
         assert!(s.urge(KNIGHT, 5.0).is_some());
         assert_eq!(s.urge(KNIGHT, 9.5), None, "it has not struck for a while");
-        s.server_says(Report::CreatureSquare { id: RAT, color: 0 }, 10.0);
+        s.server_says(Report::CreatureSquare { id: RAT, mark: Square::Attacking }, 10.0);
         let (_, out) = s.act(10.1);
         assert_eq!(out, [Deed::Attack(RAT)]);
         s.server_says(Report::TileRemove { pos: Position::new(101, 100, 7), stack_pos: 1 }, 11.0);
@@ -673,7 +672,7 @@ mod tests {
         // A bot told not to fight back does not.
         s.defs.fight_back = None;
         s.appears(BEAR, "Bear", 101, 101);
-        s.server_says(Report::CreatureSquare { id: BEAR, color: 0 }, 12.0);
+        s.server_says(Report::CreatureSquare { id: BEAR, mark: Square::Attacking }, 12.0);
         assert_eq!(s.urge(KNIGHT, 12.1), None);
     }
 
@@ -681,7 +680,7 @@ mod tests {
     fn a_player_who_attacks_is_not_fought_by_reflex() {
         let mut s = Setup::new();
         s.appears(0x1000_0077, "Ana", 101, 100);
-        s.server_says(Report::CreatureSquare { id: 0x1000_0077, color: 0 }, 1.0);
+        s.server_says(Report::CreatureSquare { id: 0x1000_0077, mark: Square::Attacking }, 1.0);
         assert_eq!(s.urge(KNIGHT, 1.1), None);
     }
 
@@ -770,7 +769,7 @@ mod tests {
         s.appears(RAT, "Rat", 101, 100);
         s.health(200, 0, 0.0);
         assert_eq!(s.urge(Me { harmless: true, ..KNIGHT }, 0.5), None, "nothing is at it");
-        s.server_says(Report::CreatureSquare { id: RAT, color: 0 }, 1.0);
+        s.server_says(Report::CreatureSquare { id: RAT, mark: Square::Attacking }, 1.0);
         assert_eq!(s.urge(Me { harmless: true, ..KNIGHT }, 1.0), Some(Urge::Flee { to: temple }), "in full health");
         assert_eq!(s.urge(KNIGHT, 1.5), Some(Urge::Fight { id: RAT }), "with arrows it would stand");
     }
@@ -781,7 +780,7 @@ mod tests {
         let temple = s.knowledge.home(s.world.pos.unwrap()).expect("a temple");
         s.appears(RAT, "Rat", 101, 100);
         s.health(200, 0, 0.0);
-        s.server_says(Report::CreatureSquare { id: RAT, color: 0 }, 1.0);
+        s.server_says(Report::CreatureSquare { id: RAT, mark: Square::Attacking }, 1.0);
         assert_eq!(s.urge(KNIGHT, 1.0), Some(Urge::Fight { id: RAT }));
         // Below three tenths: run.
         s.health(50, 0, 2.0);
@@ -822,13 +821,13 @@ mod tests {
         );
         s.health(200, 0, 0.0);
         s.appears(BEAR, "Bear", 101, 100);
-        s.server_says(Report::CreatureSquare { id: BEAR, color: 0 }, 1.0);
+        s.server_says(Report::CreatureSquare { id: BEAR, mark: Square::Attacking }, 1.0);
         assert_eq!(s.urge(KNIGHT, 1.0), Some(Urge::Flee { to: temple }), "in full health");
         // A player who attacks is not fought by reflex, but run from when it hurts.
         let mut s = Setup::with_a_temple();
         s.appears(0x1000_0077, "Ana", 101, 100);
         s.health(40, 0, 0.0);
-        s.server_says(Report::CreatureSquare { id: 0x1000_0077, color: 0 }, 1.0);
+        s.server_says(Report::CreatureSquare { id: 0x1000_0077, mark: Square::Attacking }, 1.0);
         assert_eq!(s.urge(KNIGHT, 1.0), Some(Urge::Flee { to: temple }));
         // In good health it stands there, unless it has made up its mind to fight
         // that player; and then with the safety catch off, and on again after.
@@ -857,7 +856,7 @@ mod tests {
         // The server's answer to something else made it forget its target while
         // the catch is off: the attack is called off all the same.
         s.reflexes.act(&Urge::Fight { id: 0x1000_0077 }, &around, &mut s.mover, 8.0, &mut Vec::new());
-        s.reflexes.on_events(&[Event::TargetLost], 8.1);
+        s.reflexes.on_events(&[Event::TargetLost], s.world.rules, 8.1);
         let mut out = Vec::new();
         s.reflexes.keep_the_peace(&s.world, |_| true, &mut out);
         assert_eq!(out, [Deed::Attack(0), catch(true)]);

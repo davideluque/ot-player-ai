@@ -3,7 +3,8 @@
 //! to the nearest NPC that serves the first one, does there everything on the
 //! list that NPC can do, and goes on to the next.
 //!
-//! The talk is what a player types: "hi" aloud, "trade" and "bye" to the NPC.
+//! The talk is what a player types: "hi" aloud, "trade" and "bye" to the NPC,
+//! or whatever the rules of the game have for these words.
 //! Which NPC deals in what comes from the server's own NPC scripts; what it
 //! really offers and pays is read from the shop window once it is open. After
 //! each deal the bot waits for the server to say what it has now.
@@ -19,7 +20,6 @@ use crate::mover::MoveState;
 use crate::world::{Shop, World};
 use ot_data::npcs::Ware;
 use ot_data::{ItemTypes, WeaponKind};
-use ot_game::deed::Speech;
 use ot_game::report::ShopOffer;
 use ot_game::Deed;
 use ot_game::{CreatureKind, Position};
@@ -33,8 +33,6 @@ const WALK_SECONDS: f64 = 240.0;
 const ANSWER_SECONDS: f64 = 6.0;
 /// The server answers a deal within this long, or nothing came of it.
 const DEAL_SECONDS: f64 = 3.0;
-/// NPCs hear a player this far off.
-const EARSHOT: u32 = 3;
 /// How long to wait for an NPC that has strolled out of earshot behind its
 /// counter to come back.
 const STROLL_SECONDS: f64 = 20.0;
@@ -330,6 +328,8 @@ impl Shopping {
     pub fn tick(&mut self, errands: &[Errand], ctx: &mut Ctx) -> Status {
         let (world, knowledge, now) = (ctx.world, ctx.knowledge, ctx.now);
         let Some(here) = world.pos else { return Status::Failure };
+        // How far off an NPC hears a player, and what one says to it.
+        let (earshot, words) = (world.rules.talk.npc_hears, &world.rules.words);
         if !self.started {
             // Nobody who is on the way out to hunt turns back for bread: a plan
             // that starts over after a fight on the road goes on from where it was.
@@ -363,7 +363,7 @@ impl Shopping {
                         let choice = ctx.rng.int(0, place.spots.len().clamp(1, 3) as i64 - 1) as usize;
                         match place.spots.get(choice) {
                             Some(spot) => ctx.mover.go(spot.pos, 1, now),
-                            None => ctx.mover.go(place.center, EARSHOT, now),
+                            None => ctx.mover.go(place.center, earshot, now),
                         }
                         self.visited.push(place.center);
                         self.visit = Some(Visit {
@@ -403,7 +403,7 @@ impl Shopping {
             _ if over => {}
             Stage::Walking { walks } => match (ctx.mover.state(), npc_at) {
                 (MoveState::Moving, _) => {}
-                (MoveState::Arrived(_) | MoveState::Failed(_), Some(at)) if at.distance(here) <= EARSHOT => {
+                (MoveState::Arrived(_) | MoveState::Failed(_), Some(at)) if at.distance(here) <= earshot => {
                     if visit.greetings == 0 {
                         visit.since = now;
                     }
@@ -432,7 +432,7 @@ impl Shopping {
                         *closed_at = now;
                     }
                 } else if now >= visit.next_at {
-                    ctx.out.push(Deed::Say(Speech::Say("hi".into())));
+                    ctx.out.push(Deed::Say(words.greet()));
                     visit.greetings += 1;
                     visit.stage = Stage::Ask { since: now, asked: false };
                     visit.next_at = now + ctx.rng.range(1.3, 2.4);
@@ -444,7 +444,7 @@ impl Shopping {
                     visit.stage = Stage::Deal;
                     visit.next_at = now + ctx.rng.range(1.0, 2.2);
                 } else if !*asked && now >= visit.next_at {
-                    ctx.out.push(Deed::Say(Speech::ToNpc("trade".into())));
+                    ctx.out.push(Deed::Say(words.to_npc(words.trade)));
                     *asked = true;
                 } else if now - *since > ANSWER_SECONDS {
                     // It did not hear, or walked off: once more from closer, then never mind.
@@ -524,7 +524,7 @@ impl Shopping {
             },
             Stage::Leave { since, said } => {
                 if !*said && now >= visit.next_at {
-                    ctx.out.push(Deed::Say(Speech::ToNpc("bye".into())));
+                    ctx.out.push(Deed::Say(words.to_npc(words.farewell)));
                     *said = true;
                 }
                 over = (*said && world.shop.is_none()) || now - *since > ANSWER_SECONDS;
@@ -588,7 +588,7 @@ impl<'a> Wishes<'a> {
         let listed = defs.weapons.get(pack.vocation()).map_or(&[][..], Vec::as_slice);
         let weapon =
             listed.iter().find_map(|name| sold(name, money)).or_else(|| listed.iter().find_map(|n| sold(n, u32::MAX)));
-        let calling = super::pack::prefers(pack.vocation());
+        let calling = super::pack::prefers(world.rules, pack.vocation());
         let proper = |item: u16| calling.is_some() && items.arms(item).map(|arms| arms.kind) == calling;
         let fights_with = pack.fights_with(world);
         let makeshift = weapon.is_some_and(proper) && fights_with.is_some_and(|kind| Some(kind) != calling);
@@ -612,7 +612,10 @@ impl<'a> Wishes<'a> {
             memory: pack.shops.clone(),
             defs,
             kit: pack.kit(world, knowledge),
-            hurt: f64::from(stats.health) < f64::from(stats.max_health) * HURT_SHARE || drained,
+            // Where health and mana come back to the hungry too, being hurt is
+            // no reason to need food.
+            hurt: !world.rules.mending.without_food
+                && (f64::from(stats.health) < f64::from(stats.max_health) * HURT_SHARE || drained),
             carried: pack.carried(world).iter().map(|item| item.id).collect(),
         };
         wishes.saving = wishes.vital_cost();
@@ -646,7 +649,7 @@ impl<'a> Wishes<'a> {
                     && self.likes(Errand::Ammo) > 0
             }
             Errand::Weapon => self.kit.armed != Armed::Ready && self.weapon.is_some(),
-            // Nothing heals on an empty stomach.
+            // Nothing heals on an empty stomach (where the rules have it so).
             Errand::Food => self.hurt && self.food == 0 && self.likes(Errand::Food) > 0,
             Errand::Sell | Errand::Potions => false,
         }
@@ -749,7 +752,7 @@ impl<'a> Wishes<'a> {
         if errand == Errand::Weapon && self.pressing(errand) {
             return all.min((self.budget(allowance) / offer.buy_price).max(WEAPONS_AT_LEAST));
         }
-        all.min(100)
+        all.min(self.world.rules.things.deal)
     }
 
     /// Whether the bot would give its last coin for this: what it cannot do
@@ -806,7 +809,7 @@ impl<'a> Wishes<'a> {
                 Errand::Sell => {
                     let pays = |item: u16| shop.offers.iter().find(|o| o.item_id == item && o.sell_price > 0);
                     let next = shop.sellable.iter().find_map(|(item, there)| {
-                        let amount = self.sells(*item).min(u32::from(*there)).min(100);
+                        let amount = self.sells(*item).min(u32::from(*there)).min(self.world.rules.things.deal);
                         let offer = pays(*item).filter(|_| amount > 0 && !visit.sold.contains(item))?;
                         Some((offer, amount))
                     });
@@ -848,7 +851,7 @@ impl<'a> Wishes<'a> {
                             self.potion_kinds.iter().find_map(|(id, _)| had(*id))
                         }
                     };
-                    // One deal moves a hundred at most: a quiver takes several.
+                    // One deal moves only so many: a quiver takes several.
                     let more_to_come = |bought: u32| *errand == Errand::Ammo && bought < self.short_of(Errand::Ammo);
                     if !offer.is_some_and(|offer| more_to_come(amount(offer))) {
                         visit.tried.push(*errand);
@@ -878,12 +881,7 @@ fn is_ammo(items: &ItemTypes, item: u16, kind: Option<&str>) -> bool {
 /// The coins the bot has on it, in gold: in the backpack and in its slots.
 pub fn gold(world: &World, carried: &[ot_game::Item]) -> u32 {
     let value = |item: &ot_game::Item| {
-        let each = match world.items().name(item.id).to_lowercase().as_str() {
-            "gold coin" => 1,
-            "platinum coin" => 100,
-            "crystal coin" => 10_000,
-            _ => 0,
-        };
+        let each = world.rules.things.coin(&world.items().name(item.id).to_lowercase());
         each * item.count()
     };
     let worn: u32 = world.inventory.items().map(value).sum();
@@ -917,7 +915,7 @@ mod tests {
     /// A bot in the town with these things in its hand, belt and on its back, and
     /// this share of its health.
     fn bot(hand: Option<u16>, belt: Option<(u16, u8)>, back: bool, health: u32) -> World {
-        let mut world = World::new(Rc::new(items()));
+        let mut world = World::new(Rc::new(items()), crate::profile::rules());
         world.pos = Some(Position::new(102, 102, 7));
         world.inventory[Slot::LeftHand] = hand.map(Item::new);
         world.inventory[Slot::Belt] = belt.map(|(id, count)| Item { id, subtype: Some(count) });
@@ -1140,7 +1138,7 @@ mod tests {
         let mut defs = defs();
         defs.weapons.insert("sorcerer".into(), vec!["wand".into(), "spear".into()]);
         let mage = |coins: u8, hand: Option<(u16, u8)>| {
-            let mut world = World::new(Rc::new(items.clone()));
+            let mut world = World::new(Rc::new(items.clone()), crate::profile::rules());
             world.pos = Some(Position::new(102, 102, 7));
             world.inventory[Slot::LeftHand] = hand.map(|(id, count)| Item { id, subtype: Some(count) });
             world.inventory[Slot::Belt] = Some(Item { id: COIN, subtype: Some(coins) });
@@ -1223,5 +1221,15 @@ mod tests {
         assert_eq!(wants(&bot(Some(SWORD), Some((COIN, 7)), true, 60)), (vec![], vec![Errand::Food]));
         assert_eq!(wants(&bot(Some(SWORD), Some((COIN, 9)), true, 95)), (vec![], vec![]), "a scratch");
         assert_eq!(wants(&bot(Some(SWORD), Some((HAM, 1)), true, 60)), (vec![], vec![]), "it has something to eat");
+    }
+
+    #[test]
+    fn where_health_comes_back_to_the_hungry_a_hurt_bot_does_not_need_food() {
+        use ot_game::rules::{Mending, Rules};
+        let mut world = bot(Some(SWORD), Some((COIN, 9)), true, 60);
+        assert_eq!(wants(&world), (vec![Errand::Food], vec![]));
+        let mending = Mending { without_food: true, ..world.rules.mending };
+        world.rules = Box::leak(Box::new(Rules { mending, ..*world.rules }));
+        assert_eq!(wants(&world), (vec![], vec![]));
     }
 }

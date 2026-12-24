@@ -20,10 +20,13 @@ Crates:
 
 | Crate | What it is |
 |---|---|
-| `crates/ot-protocol` | The 8.60 wire protocol: framing, XTEA, RSA, login and game packets. No I/O, no game logic, so a Rust server can reuse it. |
-| `crates/ot-data` | Readers for the server's own files (items, map, spawns, monsters, NPCs, spells). |
-| `crates/ot-bot` | The `otbot` program: the bot engine and the command line. |
+| `crates/ot-game` | The game in neutral words, the same for every version: positions, items, creatures, `Report` (what a server reports), `Deed` (what a player does), and the interfaces a version fills in (`Wire`, `Rules`). No number of any wire. |
+| `crates/ot-protocol` | The 8.60 wire behind that interface: framing, XTEA, RSA, login and game packets. No I/O, no game logic, so a Rust server can reuse it. |
+| `crates/ot-data` | The picture of a server's data (items, map, spawns, monsters, NPCs, spells) and, behind one interface, the reader of The Forgotten Server's files. |
+| `crates/ot-bot` | The `otbot` program: the bot engine and the command line. Only its `profile.rs` knows versions and servers by name. |
 | `crates/ot-sim` | A tiny 8.60 game server for tests: enough to log in, walk, talk, be teleported and log out. |
+
+The bots are not tied to one version of the game or to one server: `profile` in `config.toml` chooses the wire, the reader of the data files and the rules. [docs/adding-a-version.md](docs/adding-a-version.md) says how to add one; `messages/` holds example messages as plain JSON that any program speaking the same version can test against.
 
 ### How a bot thinks
 

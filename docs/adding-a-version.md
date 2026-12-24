@@ -1,0 +1,170 @@
+# Adding a version of the game, or another server
+
+The bots are not tied to one version of the game or to one server. This page
+says how the program is cut for that, and what to write to make the bots play
+somewhere new.
+
+## The cut
+
+Three things differ from game to game, and each sits behind its own interface:
+
+| what differs | the interface | today's only implementation |
+| --- | --- | --- |
+| the wire: how bytes say what happens | `ot_game::Wire` | `ot_protocol::v860` (version 8.60) |
+| the server's data files: items, map, monsters, NPCs, spawns, spells | `ot_data::Reader` | `ot_data::tfs` (The Forgotten Server's files) |
+| the rules: speeds, how far one sees, fights, what one says to an NPC, the lines the server writes | `ot_game::Rules` | the constant of the profile `tfs-860` |
+
+A **profile** names one of each. `profile` under `[server]` in `config.toml`
+chooses the profile, and with it all three:
+
+```toml
+[server]
+profile = "tfs-860"
+```
+
+Everything else, the bot's senses, its knowledge of the map, its brain, its
+memory, speaks in neutral words only:
+
+- `ot-game` holds the words: `Position`, `Item`, `Outfit`, creatures and what
+  kind they are, `Slot` and `Place` for where a thing is, `Report` for what a
+  server reports (a creature stepped, somebody said something, a shop opened)
+  and `Deed` for what a player does (walk, say, attack, move a thing, buy). It
+  depends on no version and holds no number of any wire.
+- `ot-data` holds the picture of a server's data: `ItemTypes`, `Map`,
+  `Monsters`, `Spells`, `Npcs`, `Spawn`, `Passages`, `Food`. A reader fills it;
+  the picture itself names no file format.
+- `ot-bot` uses only these. The file `crates/ot-bot/src/profile.rs` is the one
+  place that knows versions, readers and servers by name.
+
+The HTTP API uses the same neutral words, so that whoever reads it never
+depends on a version either.
+
+## What keeps it so
+
+`crates/ot-bot/tests/neutral.rs` fails when
+
+- anything in the bot but `profile.rs` names a version module (`ot_protocol`)
+  or a reader of data files (`ot_data::tfs`),
+- the neutral crate `ot-game` depends on a version,
+- the neutral picture in `ot-data` names a reader,
+- one of the server's own lines or words comes back into the bot's code as a
+  text.
+
+The tests run with every pull request.
+
+## A new version of the wire
+
+1. Make a module for it next to `v860` (or a crate of its own, if it shares
+   nothing) and implement `ot_game::Wire`:
+
+   ```rust
+   pub trait Wire: Send {
+       fn version(&self) -> &'static str;
+       fn received(&mut self, bytes: &[u8]);
+       fn enter(&mut self, login: &Login) -> Result<Entry, Fault>;
+       fn reports(&mut self, items: &dyn ItemLayout) -> Result<Option<Reports>, Fault>;
+       fn deed(&mut self, deed: &Deed) -> Result<Vec<u8>, Fault>;
+   }
+   ```
+
+   A `Wire` never touches a socket: it is fed the bytes that came and hands
+   back the bytes to send. `enter` is called until it says `Entry::In`;
+   whatever the version does to get in (a challenge, keys, a queue) happens
+   inside. After that `reports` turns the bytes into `Report`s and `deed`
+   turns a `Deed` into bytes.
+2. Keep every number of the version inside the module. 8.60 has them in
+   `crates/ot-protocol/src/game/numbers.rs`: slots, the addresses of carried
+   things, ways of talking, kinds of line on the screen, condition bits,
+   skulls, how an id tells a monster from a player. What the version knows
+   and the neutral words do not have yet goes into an `Other(number)` or gets
+   a new word in `ot-game`; a number never travels into the bot.
+3. If the version has something no version before it had (a new kind of
+   report, say), add it to `Report` or `Deed` as a new case in plain words.
+   Existing cases keep their meaning: the bot, the example messages and the
+   HTTP API all read them.
+4. Write example messages for it (below) and test the module against them.
+
+## Example messages
+
+`messages/<version>/` holds one small JSON file per message: the version, the
+bytes as hex, and the meaning in the neutral words. `messages/README.md`
+describes the fields. For 8.60 the test `crates/ot-protocol/tests/examples.rs`
+reads every file in both directions: the bytes must mean what the file says,
+and the meaning must be written as those bytes.
+
+A new version gets its own folder and the same kind of test. Where two
+versions say the same thing, the `meaning` in their files is the same and only
+the `bytes` differ; that is a good first test of a new module. Other programs
+that speak the same version can test against the same files.
+
+Only invented names, ids and numbers go into these files: never a real
+account, a key, a capture from a real server, or anything from a game file.
+
+## Another server's data files
+
+Implement `ot_data::Reader`:
+
+```rust
+pub trait Reader: Send + Sync {
+    fn name(&self) -> &'static str;
+    fn read(&self, source: &Source) -> Result<GameData, DataError>;
+}
+```
+
+`Source` is the server's data folder and, if the folder does not say which,
+the map. `GameData` is everything a bot learns from the files before it logs
+in: the item types, the map, the spawns, the NPCs with what kind each is and
+what it trades in, the monsters, the ladders and doors, the spells, the food,
+and the words the chat refuses. The reader for The Forgotten Server is
+`crates/ot-data/src/tfs/`; a server that keeps the same things in other files
+(Canary, for one) gets a module of its own next to it and fills the same
+picture.
+
+What a reader must get right, because the bots lean on it:
+
+- an item's flags (does it block, can it be picked up, is it a pile), its
+  name as players see it, and for weapons what kind and how far they reach;
+- for every tile what lies on it, whether it is a protection zone and whether
+  it belongs to a house;
+- which items are stairs, ladders, holes and doors, and which way they lead;
+- for monsters their health, their attacks with the worst hit and whether
+  they reach from afar; for spells who can cast them and what they cost;
+- for NPCs what kind they are (a shop, a bank) and what they buy and sell.
+
+The game files themselves never go into this repository; tests build small
+pictures by hand or write tiny files of their own.
+
+## Another server's rules
+
+The rules are a plain value, `ot_game::Rules`: how long a step takes and what
+a diagonal one costs, how far a player sees, how long a fight lasts and blocks
+logging out, how much a pile holds, what the coins are worth, from how far an
+NPC hears, what one says to an NPC (`hi`, `trade`, `bye`, `balance`), the
+lines the server writes that a bot reads ("You are full.", "Your account
+balance is …"), which weapon each vocation fights with. Every field says in
+its comment which rule of the game it is.
+
+A server with other rules gets its own constant; nothing else changes. One
+test pins every value of today's profile, so changing a rule is always a
+visible decision.
+
+Not everything a server does is in `Rules` yet. Still written into the bot's
+knowledge of the map, and to be looked at when a server differs there: where
+stairs and ladders come out, how doors open, and that houses are closed to
+strangers.
+
+## A new profile
+
+In `crates/ot-bot/src/profile.rs`, add an entry to `PROFILES` that names the
+wire, the reader and the rules. Then:
+
+1. `otbot check` with the new profile in `config.toml` reads the data and
+   says what it found.
+2. `otbot knowledge` prints what the bots know of the map: places, spots to
+   stand on, ways between floors. Look it over; a reader that gets flags
+   wrong shows here first.
+3. Log one bot in on a server of your own and watch it: walk, eat, shop,
+   bank, hunt. Something is only done when it has been seen in the game.
+
+The first profile is `tfs-860`: a server built on The Forgotten Server that
+speaks 8.60. It is the default when `config.toml` names none.

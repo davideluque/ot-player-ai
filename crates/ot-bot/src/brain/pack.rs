@@ -13,8 +13,9 @@ use crate::world::{Entry, Event, Inventory, World};
 use ot_data::items::{flag, ItemGroup};
 use ot_data::{Arms, ItemTypes, WeaponKind};
 use ot_game::report::{Notice, Voice};
+use ot_game::rules::FightsWith;
 use ot_game::Deed;
-use ot_game::{CreatureKind, Item, Place, Position, Slot};
+use ot_game::{CreatureKind, Item, Place, Position, Rules, Slot};
 
 /// Something carried is addressed like this, whichever bag it is in.
 const CARRIED: Place = Place::Anywhere;
@@ -36,8 +37,6 @@ const NO_FOOD_SECONDS: f64 = 5.0;
 const JOB_SECONDS: f64 = 30.0;
 /// The walk to a body is tried this often.
 const WALKS_TO_A_BODY: u8 = 2;
-/// The server keeps a body for its killer this long; a thief waits a little longer.
-const OWNERS_SECONDS: f64 = 12.0;
 /// The hand a weapon is held in.
 const WEAPON_HAND: Slot = Slot::LeftHand;
 /// When putting on a weapon came to nothing, it is not tried again for this long.
@@ -192,10 +191,10 @@ pub struct Pack {
 }
 
 impl Pack {
-    pub fn on_events(&mut self, events: &[Event], now: f64) {
+    pub fn on_events(&mut self, events: &[Event], rules: &Rules, now: f64) {
         for event in events {
             match event {
-                Event::Message { class: Notice::Small, text } if text == "You are full." => {
+                Event::Message { class: Notice::Small, text } if text == rules.lines.full => {
                     self.next_meal = now + FULL_SECONDS;
                 }
                 // What is in the bank outlives the bot; the rest it must look at anew.
@@ -208,7 +207,7 @@ impl Pack {
                 }
                 Event::Heard { class: Voice::FromNpc, text, speaker, .. } => {
                     self.shops.npc_spoke(speaker, now);
-                    if let Some(balance) = super::banking::account(text, self.shops.balance()) {
+                    if let Some(balance) = super::banking::account(&rules.lines, text, self.shops.balance()) {
                         self.shops.learn_balance(balance, now);
                     }
                 }
@@ -308,8 +307,10 @@ impl Pack {
             return;
         };
         let room = bag.items.len() < usize::from(bag.capacity);
-        let prefers = prefers(&self.vocation);
-        let step = arming(world.item_types(), &world.inventory, number, &bag.items, room, &self.unwearable, prefers);
+        let prefers = prefers(world.rules, &self.vocation);
+        let pile = world.rules.things.pile;
+        let step =
+            arming(world.item_types(), &world.inventory, number, &bag.items, room, &self.unwearable, prefers, pile);
         if let Some((request, putting_on)) = step {
             out.push(request);
             self.arming = Some((world.inventory, now, putting_on));
@@ -322,7 +323,7 @@ impl Pack {
     /// left out of the reckoning (what is only carried to be sold).
     pub fn shoots(&self, world: &World, for_sale: impl Fn(u16) -> bool) -> Option<String> {
         let own: Vec<Item> = self.carried(world).iter().copied().filter(|item| !for_sale(item.id)).collect();
-        let (items, prefers) = (world.item_types(), prefers(&self.vocation));
+        let (items, prefers) = (world.item_types(), prefers(world.rules, &self.vocation));
         let choice = weapon(items, &world.inventory, &own, &self.unwearable, prefers);
         if let Some(kind) = choice.and_then(|choice| choice.arms.ammo.clone()) {
             return Some(kind);
@@ -338,7 +339,8 @@ impl Pack {
     /// that is of use: a blade, a wand, something thrown or shot.
     pub fn fights_with(&self, world: &World) -> Option<WeaponKind> {
         let own: Vec<Item> = self.carried(world).iter().copied().filter(|i| self.shops.for_sale(i.id) == 0).collect();
-        let choice = weapon(world.item_types(), &world.inventory, &own, &self.unwearable, prefers(&self.vocation))?;
+        let prefers = prefers(world.rules, &self.vocation);
+        let choice = weapon(world.item_types(), &world.inventory, &own, &self.unwearable, prefers)?;
         choice.loaded.then_some(choice.arms.kind)
     }
 
@@ -347,7 +349,7 @@ impl Pack {
     pub fn throws_left(&self, world: &World) -> Option<u32> {
         let items = world.item_types();
         let own: Vec<Item> = self.carried(world).iter().copied().filter(|i| self.shops.for_sale(i.id) == 0).collect();
-        let choice = weapon(items, &world.inventory, &own, &self.unwearable, prefers(&self.vocation))?;
+        let choice = weapon(items, &world.inventory, &own, &self.unwearable, prefers(world.rules, &self.vocation))?;
         let thrown = |arms: &ot_data::items::Arms| arms.kind == WeaponKind::Distance && arms.ammo.is_none();
         let left = || world.inventory.items().chain(&own).filter(|item| items.arms(item.id).is_some_and(thrown));
         (choice.loaded && thrown(choice.arms)).then(|| left().map(Item::count).sum())
@@ -360,7 +362,7 @@ impl Pack {
         let own: Vec<Item> = self.carried(world).iter().copied().filter(|i| self.shops.for_sale(i.id) == 0).collect();
         let bag = self.bag.and_then(|number| world.containers.get(&number));
         let room = bag.is_some_and(|bag| bag.items.len() < usize::from(bag.capacity));
-        let all = weapons(items, &world.inventory, &own, &self.unwearable, prefers(&self.vocation));
+        let all = weapons(items, &world.inventory, &own, &self.unwearable, prefers(world.rules, &self.vocation));
         let held = |loaded: bool| all.iter().any(|(_, w)| w.carried.is_none() && w.loaded == loaded);
         let armed = match all.iter().max_by_key(|(worth, _)| *worth).map(|(_, choice)| choice) {
             Some(choice) if choice.loaded && (choice.carried.is_none() || room || held(true)) => Armed::Ready,
@@ -397,8 +399,9 @@ impl Pack {
         self.last_request
     }
 
-    /// Eats when health or mana are not full and there is something to eat.
-    /// Returns what it did, for the debug view.
+    /// Eats when health or mana are not full and there is something to eat:
+    /// where nothing mends without food, that is. Returns what it did, for the
+    /// debug view.
     pub fn eat(
         &mut self,
         def: &Eat,
@@ -411,6 +414,10 @@ impl Pack {
         let stats = &world.stats;
         let at_its_best = stats.health >= stats.max_health && stats.mana >= stats.max_mana;
         if world.dead || stats.max_health == 0 || at_its_best || now < self.next_meal {
+            return None;
+        }
+        // Where health and mana come back to the hungry too, nobody eats to mend.
+        if world.rules.mending.without_food {
             return None;
         }
         let Some(food) = self.at_hand(world).find(|item| knowledge.food(item.id).is_some()) else {
@@ -446,7 +453,7 @@ impl Pack {
 
     /// For thieves: keeps an eye on monsters that others are fighting, and
     /// remembers where they fall. The server keeps a fresh body for its killer
-    /// for a moment, so the thief gives it that long.
+    /// for a moment, so the thief gives it as long as the rules say.
     ///
     /// Returns how many bodies it marked just now.
     pub fn spy(&mut self, world: &World, knowledge: &Knowledge, own_target: Option<u32>, now: f64) -> usize {
@@ -461,7 +468,7 @@ impl Pack {
         for (_, at) in fallen {
             // Only what fell where the bot can see: gone from sight is not dead.
             if near(at) && world.sees(at) {
-                self.bodies.push((at, now + OWNERS_SECONDS));
+                self.bodies.push((at, now + world.rules.things.body_owner_seconds));
                 marked += 1;
             }
         }
@@ -523,7 +530,8 @@ impl Pack {
             return false;
         }
         let Some(job) = self.job.as_mut() else { return false };
-        if here.z != job.at.z || here.distance(job.at) > 1 {
+        let things = &world.rules.things;
+        if here.z != job.at.z || here.distance(job.at) > things.reach {
             let under_way = mover.goal() == Some(job.at) && *mover.state() == MoveState::Moving;
             if !under_way && job.walks >= WALKS_TO_A_BODY {
                 // No way to it: leave it.
@@ -531,7 +539,7 @@ impl Pack {
                 return false;
             }
             if !under_way {
-                mover.go(job.at, 1, now);
+                mover.go(job.at, things.reach, now);
                 job.walks += 1;
             }
             return true;
@@ -593,9 +601,9 @@ impl Pack {
         match body.items.iter().position(wanted) {
             Some(slot) => {
                 let item = body.items[slot];
-                let for_a_shop = if to_sell(&item) { item.count().min(100) } else { 0 };
+                let for_a_shop = if to_sell(&item) { item.count().min(things.pile) } else { 0 };
                 let from = Place::Held { container: number, index: slot as u8 };
-                let count = item.count().min(100) as u8;
+                let count = item.count().min(things.pile) as u8;
                 out.push(Deed::MoveThing { from, item_id: item.id, to: Place::Worn(BACK), count });
                 job.moving = Some((body.items.len(), item.id, now, for_a_shop));
                 self.last_request = now;
@@ -631,15 +639,14 @@ impl Pack {
 
 /// A container number nobody uses: the lowest, as a client would pick.
 fn free_number(world: &World, taken: Option<u8>) -> Option<u8> {
-    (0..16).find(|number| !world.containers.contains_key(number) && Some(*number) != taken)
+    (0..world.rules.things.containers).find(|number| !world.containers.contains_key(number) && Some(*number) != taken)
 }
 
 /// The newest body on a tile: its place in the stack and its item. A body is
 /// something that holds things and cannot be picked up, or is called dead.
 fn body_on(world: &World, at: Position) -> Option<(u8, u16)> {
     let looks_dead = |id: u16| {
-        let name = world.items().name(id).to_lowercase();
-        let by_name = name.starts_with("dead ") || name.starts_with("slain ") || name.starts_with("remains of ");
+        let by_name = world.rules.things.names_a_body(&world.items().name(id).to_lowercase());
         let Some(kind) = world.items().get(id) else { return by_name };
         let lies_there = kind.top_order == 0 && !kind.is_ground();
         let holds_things = kind.group == ItemGroup::Container && !kind.has(flag::PICKUPABLE);
@@ -650,14 +657,13 @@ fn body_on(world: &World, at: Position) -> Option<(u8, u16)> {
         _ => None,
     })
 }
-/// What a bot of this vocation fights with by choice.
-pub fn prefers(vocation: &str) -> Option<WeaponKind> {
-    match vocation.to_lowercase().as_str() {
-        "knight" => Some(WeaponKind::Melee),
-        "paladin" => Some(WeaponKind::Distance),
-        "sorcerer" | "druid" => Some(WeaponKind::Wand),
-        _ => None,
-    }
+/// What a bot of this vocation fights with by choice, as the rules have it.
+pub fn prefers(rules: &Rules, vocation: &str) -> Option<WeaponKind> {
+    Some(match rules.characters.fights_with(&vocation.to_lowercase())? {
+        FightsWith::Melee => WeaponKind::Melee,
+        FightsWith::Distance => WeaponKind::Distance,
+        FightsWith::Wand => WeaponKind::Wand,
+    })
 }
 
 /// The weapon a bot would fight with, of all it holds and carries: one it can
@@ -735,7 +741,8 @@ fn is_ammo(arms: &Arms, kind: &str) -> bool {
 /// with: what is in the way goes into the backpack, the weapon into the hand,
 /// the ammunition into the belt. A bow with nothing left to shoot is put away.
 /// `None` when there is nothing to do. With the move comes the item, when it
-/// is being put on.
+/// is being put on. `pile` is the most one pile holds.
+#[allow(clippy::too_many_arguments)]
 fn arming(
     items: &ItemTypes,
     inventory: &Inventory,
@@ -744,14 +751,15 @@ fn arming(
     room: bool,
     refused: &[u16],
     prefers: Option<WeaponKind>,
+    pile: u32,
 ) -> Option<(Deed, Option<u16>)> {
     let stow = |slot: Slot, item: Item| {
-        let (from, to, count) = (Place::Worn(slot), Place::Worn(BACK), item.count().min(100) as u8);
+        let (from, to, count) = (Place::Worn(slot), Place::Worn(BACK), item.count().min(pile) as u8);
         room.then_some((Deed::MoveThing { from, item_id: item.id, to, count }, None))
     };
     let wear = |index: usize, slot: Slot| {
         let (item, from) = (bag[index], Place::Held { container: number, index: index as u8 });
-        let count = item.count().min(100) as u8;
+        let count = item.count().min(pile) as u8;
         let request = Deed::MoveThing { from, item_id: item.id, to: Place::Worn(slot), count };
         (request, Some(item.id))
     };
@@ -833,6 +841,20 @@ pub(crate) mod tests {
         items
     }
 
+    /// The next thing to move, where a pile holds what the default profile's rules say.
+    fn arming(
+        items: &ItemTypes,
+        inventory: &Inventory,
+        number: u8,
+        bag: &[Item],
+        room: bool,
+        refused: &[u16],
+        prefers: Option<WeaponKind>,
+    ) -> Option<(Deed, Option<u16>)> {
+        let pile = crate::profile::rules().things.pile;
+        super::arming(items, inventory, number, bag, room, refused, prefers, pile)
+    }
+
     /// Does what the server would do with the move, so the next can be asked for.
     fn carry_out(step: &Deed, inventory: &mut Inventory, bag: &mut Vec<Item>) {
         let Deed::MoveThing { from, to, .. } = step else { panic!("{step:?}") };
@@ -874,7 +896,7 @@ pub(crate) mod tests {
     #[test]
     fn a_bot_that_throws_spears_knows_how_many_it_has_left() {
         let with = |hand: Option<Item>, bag: Vec<Item>| {
-            let mut world = World::new(std::rc::Rc::new(items()));
+            let mut world = World::new(std::rc::Rc::new(items()), crate::profile::rules());
             world.inventory[Slot::LeftHand] = hand;
             world.containers.insert(0, crate::world::Container { capacity: 20, items: bag, ..Default::default() });
             Pack::of("paladin").with_open_bag(0).throws_left(&world)
@@ -969,7 +991,7 @@ pub(crate) mod tests {
     #[test]
     fn a_sword_in_a_backpack_too_full_for_the_bow_is_no_weapon_yet() {
         use crate::world::Container;
-        let mut world = World::new(std::rc::Rc::new(items()));
+        let mut world = World::new(std::rc::Rc::new(items()), crate::profile::rules());
         world.inventory[Slot::LeftHand] = Some(Item::new(BOW));
         world.inventory[BACK] = Some(Item::new(BACKPACK));
         let full = Container { capacity: 2, items: vec![Item::new(SWORD), Item::new(HAM)], ..Container::default() };
@@ -991,7 +1013,7 @@ pub(crate) mod tests {
     }
 
     fn pack_prefers(pack: &Pack) -> Option<WeaponKind> {
-        prefers(pack.vocation())
+        prefers(crate::profile::rules(), pack.vocation())
     }
 
     #[test]
@@ -1042,7 +1064,8 @@ pub(crate) mod tests {
         // One blow, and it is dead.
         world.apply(Report::CreatureHealth { id: rat, percent: 0 }, 3.0, &mut Vec::new());
         pack.spy(&world, &knowledge, None, 3.0);
-        assert_eq!(pack.bodies, [(at, 3.0 + OWNERS_SECONDS)], "not before the killer had its turn");
+        let owners = world.rules.things.body_owner_seconds;
+        assert_eq!(pack.bodies, [(at, 3.0 + owners)], "not before the killer had its turn");
         assert!(pack.spied.is_empty());
     }
 }

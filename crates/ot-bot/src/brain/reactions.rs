@@ -380,12 +380,14 @@ say = ["hey"]
 
     impl Setup {
         fn new() -> Setup {
-            let behavior = Behavior::from_sources(&[("test.toml".into(), DATA.into())], &["tyr".into()]).unwrap();
+            let rules = crate::profile::rules();
+            let behavior =
+                Behavior::from_sources(&[("test.toml".into(), DATA.into())], &["tyr".into()], rules).unwrap();
             Setup {
                 world: world(),
                 defs: behavior.reactions,
                 reactions: Reactions::default(),
-                voice: Voice::new(vec!["tyr".into()]),
+                voice: Voice::new(vec!["tyr".into()], &rules.talk),
                 rng: Rng::seeded(11),
                 bots: HashSet::from(["botty mcbot".to_string()]),
                 personality: Personality { social: 0.5, ..Personality::default() },

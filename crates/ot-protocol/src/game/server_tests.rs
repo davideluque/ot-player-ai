@@ -1,5 +1,5 @@
 use super::*;
-use ot_game::{Direction, PartyMark, Skull, Slot};
+use ot_game::{Direction, PartyMark, Skull, Slot, Square};
 use std::collections::HashMap;
 
 /// Item ids below 100 carry a count byte in these tests.
@@ -258,7 +258,7 @@ fn every_simple_message_round_trips_in_one_frame() {
         ServerMsg::MagicEffect { pos: p, effect: 300 },
         ServerMsg::AnimatedText { pos: p, color: 180, text: "12".into() },
         ServerMsg::DistanceShot { from: p, to: q, missile: 4 },
-        ServerMsg::CreatureSquare { id: 9, color: 0 },
+        ServerMsg::CreatureSquare { id: 9, mark: Square::Attacking },
         ServerMsg::CreatureHealth { id: 9, percent: 50 },
         ServerMsg::CreatureLight { id: 9, level: 7, color: 215 },
         ServerMsg::CreatureOutfit { id: 9, outfit },

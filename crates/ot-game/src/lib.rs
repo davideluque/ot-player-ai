@@ -4,12 +4,15 @@
 
 pub mod deed;
 pub mod report;
+pub mod rules;
 pub mod sight;
 pub mod things;
 pub mod wire;
 
 pub use deed::{Deed, Speech, Stance};
-pub use report::{Condition, Conditions, Notice, Report, Skill, SkillLevel, Voice};
+pub use report::{Condition, Conditions, Notice, Report, Skill, SkillLevel, Square, Voice};
+pub use rules::Rules;
+pub use sight::Sight;
 pub use things::{
     CreatureBlock, CreatureIntro, CreatureKind, Direction, Item, ItemLayout, Outfit, PartyMark, Place, Position, Skull,
     Slot, Thing,

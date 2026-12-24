@@ -12,8 +12,6 @@ use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-/// The colours of the client's palette are numbered 0 to this.
-const LAST_COLOUR: i64 = 132;
 /// A bot that has just come into the game looks at itself after this long.
 const SETTLE_SECONDS: f64 = 12.0;
 /// How long the outfit window is waited for, and when it is asked for again.
@@ -112,13 +110,20 @@ fn same(a: &Outfit, b: &Outfit) -> bool {
 
 /// The look to take from what the server offers: `(style, name, addons)` each.
 /// A bot with a look keeps its colours unless the dice say otherwise, and
-/// takes another style when there is one.
-pub fn choose(offered: &[(u16, String, u8)], old: Option<Outfit>, defs: &OutfitDefs, rng: &mut Rng) -> Option<Outfit> {
+/// takes another style when there is one. The colours of the game's palette
+/// are numbered 0 to `last_colour`.
+pub fn choose(
+    offered: &[(u16, String, u8)],
+    old: Option<Outfit>,
+    defs: &OutfitDefs,
+    last_colour: u8,
+    rng: &mut Rng,
+) -> Option<Outfit> {
     let other: Vec<&(u16, String, u8)> =
         offered.iter().filter(|(style, _, _)| old.is_none_or(|old| old.look_type != *style)).collect();
     let styles: Vec<&(u16, String, u8)> = if other.is_empty() { offered.iter().collect() } else { other };
     let (look_type, _, addons) = *styles.get(rng.int(0, styles.len() as i64 - 1).max(0) as usize)?;
-    let mut colour = || rng.int(0, LAST_COLOUR) as u8;
+    let mut colour = || rng.int(0, i64::from(last_colour)) as u8;
     let fresh = Outfit {
         look_type: *look_type,
         head: colour(),
@@ -188,12 +193,14 @@ impl Dresser {
 
     /// The outfit window, if the bot asked for it: the choice is made, sent and
     /// remembered. Says what was chosen, for the log.
+    #[allow(clippy::too_many_arguments)]
     pub fn on_events(
         &mut self,
         events: &[Event],
         name: &str,
         wardrobe: &RefCell<Wardrobe>,
         defs: &OutfitDefs,
+        last_colour: u8,
         rng: &mut Rng,
         out: &mut Vec<Deed>,
     ) -> Option<String> {
@@ -204,7 +211,7 @@ impl Dresser {
         })?;
         (self.asked, self.done) = (None, true);
         let old = wardrobe.borrow().look(name).map(|look| look.outfit);
-        let outfit = choose(offered, old, defs, rng)?;
+        let outfit = choose(offered, old, defs, last_colour, rng)?;
         let days = rng.range(defs.keep_days.0, defs.keep_days.1.max(defs.keep_days.0));
         out.push(Deed::SetOutfit(outfit));
         wardrobe.borrow_mut().keep(name, Look { outfit, until: today() + (days * DAY) as u64 });
@@ -217,6 +224,11 @@ impl Dresser {
 mod tests {
     use super::*;
 
+    /// The last colour of the palette, under the rules of the default profile.
+    fn last_colour() -> u8 {
+        crate::profile::rules().characters.last_colour
+    }
+
     fn offered() -> Vec<(u16, String, u8)> {
         vec![(128, "Citizen".into(), 0), (129, "Hunter".into(), 3), (131, "Knight".into(), 1)]
     }
@@ -226,15 +238,15 @@ mod tests {
         let mut rng = Rng::seeded(7);
         let mut styles = std::collections::HashSet::new();
         for _ in 0..200 {
-            let outfit = choose(&offered(), None, &OutfitDefs::default(), &mut rng).unwrap();
+            let outfit = choose(&offered(), None, &OutfitDefs::default(), last_colour(), &mut rng).unwrap();
             let (_, _, addons) =
                 offered().into_iter().find(|(style, _, _)| *style == outfit.look_type).expect("offered");
             assert_eq!(outfit.addons, addons);
-            assert!([outfit.head, outfit.body, outfit.legs, outfit.feet].iter().all(|c| i64::from(*c) <= LAST_COLOUR));
+            assert!([outfit.head, outfit.body, outfit.legs, outfit.feet].iter().all(|c| *c <= last_colour()));
             styles.insert((outfit.look_type, outfit.head));
         }
         assert!(styles.len() > 100, "the same few looks again and again");
-        assert_eq!(choose(&[], None, &OutfitDefs::default(), &mut rng), None);
+        assert_eq!(choose(&[], None, &OutfitDefs::default(), last_colour(), &mut rng), None);
     }
 
     #[test]
@@ -243,13 +255,13 @@ mod tests {
         let old = Outfit { look_type: 129, head: 10, body: 20, legs: 30, feet: 40, addons: 3, ..Outfit::default() };
         let defs = OutfitDefs { new_colours: 0.0, ..OutfitDefs::default() };
         for _ in 0..50 {
-            let new = choose(&offered(), Some(old), &defs, &mut rng).unwrap();
+            let new = choose(&offered(), Some(old), &defs, last_colour(), &mut rng).unwrap();
             assert_ne!(new.look_type, old.look_type);
             assert_eq!((new.head, new.body, new.legs, new.feet), (10, 20, 30, 40));
         }
         // With one style to its name, the bot keeps it.
         let only = [(129, "Hunter".to_string(), 3)];
-        assert_eq!(choose(&only, Some(old), &defs, &mut rng), Some(old));
+        assert_eq!(choose(&only, Some(old), &defs, last_colour(), &mut rng), Some(old));
     }
 
     #[test]

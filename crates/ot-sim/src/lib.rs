@@ -1284,7 +1284,7 @@ impl State {
         self.players[who].next_blow = Some(now + config.fight_turn);
         let Some(victim) = self.index(prey_id) else { return };
         let monster_id = self.players[who].id;
-        self.send_msg(victim, &ServerMsg::CreatureSquare { id: monster_id, color: 0 });
+        self.send_msg(victim, &ServerMsg::CreatureSquare { id: monster_id, mark: ot_game::Square::Attacking });
         let damage = self.roll(0, beast.max_hit).min(self.players[victim].health);
         if damage == 0 {
             return;

@@ -8,16 +8,36 @@
 
 use super::numbers::{
     conditions_mask, conditions_of, facing_byte, facing_of, kind_of, notice_byte, notice_of, party_mark_byte,
-    party_mark_of, skull_byte, skull_of, slot_byte, slot_of, speak, voice_byte, voice_of, SKILLS,
+    party_mark_of, skull_byte, skull_of, slot_byte, slot_of, speak, square_byte, square_of, voice_byte, voice_of,
+    SKILLS,
 };
+use crate::v860::SIGHT;
 use crate::wire::{Reader, WireError, WireResult, Writer};
 pub use ot_game::report::{
     Condition, Conditions, Notice, PlayerSkills, PlayerStats, ShopOffer, Skill, SkillLevel, Speak, TileChange,
     TileData, Voice,
 };
-pub use ot_game::sight::*;
 pub use ot_game::Report as ServerMsg;
 use ot_game::{CreatureBlock, CreatureIntro, Item, ItemLayout, Outfit, Position, Thing};
+
+/// How far this wire describes the map around a player: see `v860::SIGHT`.
+pub const VIEW_X: i32 = SIGHT.view_x;
+pub const VIEW_Y: i32 = SIGHT.view_y;
+pub const VIEW_WIDTH: i32 = SIGHT.view_width();
+pub const VIEW_HEIGHT: i32 = SIGHT.view_height();
+pub const SURFACE_FLOOR: u8 = SIGHT.surface_floor;
+pub const MAX_FLOOR: u8 = SIGHT.deepest_floor;
+pub const MAX_TILE_THINGS: usize = SIGHT.tile_things;
+
+/// Floors a client standing on `z` is told about, in the order the server sends them.
+pub fn visible_floors(z: u8) -> Vec<u8> {
+    SIGHT.visible_floors(z)
+}
+
+/// Whether the server keeps a client at `center` informed about `pos`.
+pub fn can_see(center: Position, pos: Position) -> bool {
+    SIGHT.can_see(center, pos)
+}
 
 const MARK_UNKNOWN_CREATURE: u16 = 0x61;
 const MARK_KNOWN_CREATURE: u16 = 0x62;
@@ -221,7 +241,7 @@ impl GameParser {
             0x83 => ServerMsg::MagicEffect { pos: r.position()?, effect: r.u16()? },
             0x84 => ServerMsg::AnimatedText { pos: r.position()?, color: r.u8()?, text: r.string()? },
             0x85 => ServerMsg::DistanceShot { from: r.position()?, to: r.position()?, missile: r.u16()? },
-            0x86 => ServerMsg::CreatureSquare { id: r.u32()?, color: r.u8()? },
+            0x86 => ServerMsg::CreatureSquare { id: r.u32()?, mark: square_of(r.u8()?) },
             0x8C => ServerMsg::CreatureHealth { id: r.u32()?, percent: r.u8()? },
             0x8D => ServerMsg::CreatureLight { id: r.u32()?, level: r.u8()?, color: r.u8()? },
             0x8E => ServerMsg::CreatureOutfit { id: r.u32()?, outfit: read_outfit(r)? },
@@ -764,8 +784,8 @@ impl ServerWire for ServerMsg {
             ServerMsg::DistanceShot { from, to, missile } => {
                 w.u8(0x85).position(*from).position(*to).u16(*missile);
             }
-            ServerMsg::CreatureSquare { id, color } => {
-                w.u8(0x86).u32(*id).u8(*color);
+            ServerMsg::CreatureSquare { id, mark } => {
+                w.u8(0x86).u32(*id).u8(square_byte(*mark));
             }
             ServerMsg::CreatureHealth { id, percent } => {
                 w.u8(0x8C).u32(*id).u8(*percent);

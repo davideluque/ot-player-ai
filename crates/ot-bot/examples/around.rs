@@ -84,7 +84,9 @@ fn main() -> Result<()> {
         println!("{ty:5} {row}");
     }
     println!("{}", notes.join("\n"));
-    let know = ot_bot::knowledge::Knowledge::from_data(&data);
+    // The files were read as the default profile's server keeps them: by its rules, then.
+    let rules = ot_bot::profile::Profile::default().rules();
+    let know = ot_bot::knowledge::Knowledge::from_data(&data, rules);
     let here = ot_game::Position::new(x, y, z);
     println!("land {} at {x},{y},{z}", know.region(here));
     for link in know.links().filter(|link| link.at.z.abs_diff(z) <= 1 && link.at.distance(here) <= u32::from(radius)) {

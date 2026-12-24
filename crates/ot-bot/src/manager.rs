@@ -14,20 +14,34 @@ use crate::status::BotStatus;
 use crate::wardrobe::Wardrobe;
 use anyhow::{anyhow, bail, Context, Result};
 use ot_data::{GameData, Source};
+use ot_game::Rules;
 use std::cell::{Cell, RefCell};
 use std::future::Future;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 use tokio::sync::{mpsc, watch};
 
-/// Closing a connection without a logout keeps the character in the game for about a
-/// minute; logging in again sooner fails.
-const MIN_RETRY_SECONDS: f64 = 70.0;
+/// Closing a connection without a logout keeps the character in the game for a
+/// while (the rules say how long); logging in again sooner fails. A bot waits
+/// this much longer than that before it tries.
+const RETRY_MARGIN_SECONDS: f64 = 10.0;
 const MAX_RETRY_SECONDS: f64 = 900.0;
 /// How often the time bots spend out of the game is added up.
 const OUT_OF_THE_GAME_TICK: Duration = Duration::from_secs(2);
-/// How long to wait for every bot to log out before giving up on a clean stop.
-const STOP_PATIENCE: Duration = Duration::from_secs(90);
+/// How long to wait for every bot to log out before giving up on a clean stop:
+/// as long as a fight lasts by the rules, since nobody can leave one, and this
+/// much longer.
+const STOP_MARGIN_SECONDS: f64 = 30.0;
+
+/// The shortest wait before a bot that may still stand in the game logs in again.
+fn min_retry_seconds(rules: &Rules) -> f64 {
+    rules.fights.dropped_seconds + RETRY_MARGIN_SECONDS
+}
+
+/// How long a clean stop is waited for.
+fn stop_patience(rules: &Rules) -> Duration {
+    Duration::from_secs_f64(rules.fights.lasts_seconds + STOP_MARGIN_SECONDS)
+}
 
 fn load_setup(config: &Config) -> Result<Setup> {
     let dir = &config.server.data_dir;
@@ -39,7 +53,7 @@ fn load_setup(config: &Config) -> Result<Setup> {
         bail!("server.rsa_modulus is not a 1024-bit hex number");
     }
     let data = profile.reader().read(&Source { dir, map_file: &config.server.map_file })?;
-    let knowledge = Knowledge::from_data(&data);
+    let knowledge = Knowledge::from_data(&data, profile.rules());
     // The map is big, and all the bots need of it is in what they now know: only
     // the items and the chat filter are kept.
     let GameData { items, blocked_words, .. } = data;
@@ -84,7 +98,7 @@ pub fn knowledge(config: &Config) -> Result<String> {
 /// Checks everything `run` would load, without connecting anywhere.
 pub fn check(config: &Config) -> Result<String> {
     let setup = load_setup(config)?;
-    let behavior = Behavior::load(&config.paths.behavior, &setup.blocked_words)?;
+    let behavior = Behavior::load(&config.paths.behavior, &setup.blocked_words, setup.profile.rules())?;
     let bots = load_entries(config)?;
     Ok(format!(
         "ok: {} item types, {} places on the map, {} blocked chat fragments, {} goals, {} plans, {} bot(s) for {}",
@@ -153,6 +167,8 @@ async fn supervise(
     mut stop: watch::Receiver<bool>,
 ) -> Farewell {
     let name = entry.name.clone();
+    let rules = setup.profile.rules();
+    let min_retry = min_retry_seconds(rules);
     let mut rng = Rng::from_entropy();
     let mut failures = 0u32;
     let mut farewell = Farewell::Out;
@@ -236,16 +252,16 @@ async fn supervise(
                 // The server takes a character whose connection is gone out of the
                 // game itself, but not at once: until then nobody can say it is out.
                 let hung_up = Instant::now();
-                let seconds = seconds.max(MIN_RETRY_SECONDS);
+                let seconds = seconds.max(min_retry);
                 if away(seconds, "taking a break", &status, &mut stop).await {
-                    if hung_up.elapsed() < Duration::from_secs_f64(MIN_RETRY_SECONDS) {
+                    if hung_up.elapsed() < Duration::from_secs_f64(min_retry) {
                         farewell = Farewell::Unconfirmed("the server kept refusing the logout".into());
                     }
                     break;
                 }
                 continue;
             }
-            Ok(SessionEnd::Unconfirmed) => ("hung up without a confirmed logout".to_string(), MIN_RETRY_SECONDS),
+            Ok(SessionEnd::Unconfirmed) => ("hung up without a confirmed logout".to_string(), min_retry),
             Err(error) if error.downcast_ref::<WaitList>().is_some() => {
                 let seconds = error.downcast_ref::<WaitList>().map_or(5, |w| w.retry_seconds).clamp(1, 60);
                 status.borrow_mut().set("waiting", format!("{error:#}; asking again in {seconds} s"));
@@ -257,16 +273,16 @@ async fn supervise(
             }
             Ok(SessionEnd::Died) => ("died; back in a while".to_string(), rng.range(60.0, 180.0)),
             Ok(SessionEnd::Kicked(reason)) => {
-                (format!("the server ended the session: {}", reason.replace('\n', " ")), MIN_RETRY_SECONDS)
+                (format!("the server ended the session: {}", reason.replace('\n', " ")), min_retry)
             }
-            Ok(SessionEnd::ConnectionLost) => ("lost the connection".to_string(), MIN_RETRY_SECONDS),
-            Err(error) if bot::is_permanent_refusal(&error) => {
+            Ok(SessionEnd::ConnectionLost) => ("lost the connection".to_string(), min_retry),
+            Err(error) if bot::is_permanent_refusal(&error, rules) => {
                 log::line(&name, format!("{error:#}; not trying again"));
                 status.borrow_mut().set("failed", format!("{error:#}"));
                 // Keep the reason on show; the program goes on with the other bots.
                 return Farewell::Out;
             }
-            Err(error) => (format!("{error:#}"), MIN_RETRY_SECONDS),
+            Err(error) => (format!("{error:#}"), min_retry),
         };
         if *stop.borrow() {
             break;
@@ -298,7 +314,8 @@ async fn supervise(
 /// out. Must be called inside a `tokio::task::LocalSet`.
 pub async fn run(config: Config, shutdown: impl Future<Output = ()>) -> Result<()> {
     let setup = Rc::new(load_setup(&config)?);
-    let behavior = Rc::new(Behavior::load(&config.paths.behavior, &setup.blocked_words)?);
+    let rules = setup.profile.rules();
+    let behavior = Rc::new(Behavior::load(&config.paths.behavior, &setup.blocked_words, rules)?);
     let entries = load_entries(&config)?;
     let mut control = control::Server::bind(&config.paths.runtime).await?;
     let roster = Rc::clone(&setup.roster);
@@ -358,9 +375,10 @@ pub async fn run(config: Config, shutdown: impl Future<Output = ()>) -> Result<(
     clock.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     tokio::pin!(shutdown);
     let mut stopping_since: Option<Instant> = None;
+    let stop_patience = stop_patience(rules);
     let mut result = Ok(());
     loop {
-        let patience = stopping_since.map_or(Duration::MAX, |since| STOP_PATIENCE.saturating_sub(since.elapsed()));
+        let patience = stopping_since.map_or(Duration::MAX, |since| stop_patience.saturating_sub(since.elapsed()));
         tokio::select! {
             _ = &mut shutdown, if stopping_since.is_none() => {
                 log::line("otbot", "stopping: logging every bot out");
@@ -408,7 +426,7 @@ pub async fn run(config: Config, shutdown: impl Future<Output = ()>) -> Result<(
                     let all: Vec<BotStatus> = statuses.iter().map(|s| s.borrow().clone()).collect();
                     request.reply(serde_json::to_string(&all).context("status")?);
                 }
-                Command::Reload => match Behavior::load(&config.paths.behavior, &setup.blocked_words) {
+                Command::Reload => match Behavior::load(&config.paths.behavior, &setup.blocked_words, rules) {
                     Ok(new) => {
                         behavior_tx.send_replace(Rc::new(new));
                         log::line("otbot", "behavior files reloaded");
@@ -561,4 +579,16 @@ fn online_changed(
         ));
     }
     answer
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_waits_that_follow_from_the_rules_are_what_they_always_were() {
+        let rules = crate::profile::rules();
+        assert_eq!(min_retry_seconds(rules), 70.0);
+        assert_eq!(stop_patience(rules), Duration::from_secs(90));
+    }
 }

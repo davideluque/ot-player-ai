@@ -3,6 +3,9 @@
 //!
 //! Nor are they tied to one server's files: what they learn from them comes in the
 //! words of `ot-data`. Only the profile names the reader that understands them.
+//!
+//! Nor to one server's rules and words: those come as a `Rules` value. Only the
+//! profile writes one out.
 
 use std::path::{Path, PathBuf};
 
@@ -12,6 +15,17 @@ const VERSIONS: &[&str] = &["ot_protocol"];
 const READERS: &[&str] = &["ot_data::tfs", "tfs::"];
 /// The one file of the program that may name them.
 const PROFILE: &str = "profile.rs";
+/// A handful of the lines a server writes and the words it understands, which
+/// the bots once had written into their code: enough to notice one coming back.
+const SERVER_WORDS: &[&str] = &[
+    "due to an attack by",
+    "account balance is",
+    "You have deposited",
+    "You are full.",
+    "platinum coin",
+    "remains of ",
+    "only clients with protocol",
+];
 
 fn sources(dir: &Path, found: &mut Vec<PathBuf>) {
     for entry in std::fs::read_dir(dir).unwrap() {
@@ -88,4 +102,37 @@ fn the_neutral_crate_depends_on_no_version() {
     let text = std::fs::read_to_string(manifest).unwrap();
     let dependencies = text.split("[dependencies]").nth(1).unwrap_or("");
     assert!(!dependencies.contains("ot-protocol"), "ot-game must not depend on a version of the wire");
+}
+
+/// The part of a source file that is the program itself: what comes before its
+/// tests, which in this crate stand at the end of a file.
+fn before_the_tests(text: &str) -> &str {
+    let tests = ["#[cfg(test)]\nmod tests", "#[cfg(test)]\npub(crate) mod tests"];
+    let end = tests.iter().filter_map(|start| text.find(start)).min().unwrap_or(text.len());
+    &text[..end]
+}
+
+#[test]
+fn only_the_profile_writes_out_a_servers_own_lines_and_words() {
+    let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    let profile = std::fs::read_to_string(src.join(PROFILE)).unwrap();
+    let mut files = Vec::new();
+    sources(&src, &mut files);
+    let mut offenders = Vec::new();
+    for file in files.iter().filter(|file| !file.ends_with(PROFILE)) {
+        let text = std::fs::read_to_string(file).unwrap();
+        // What a comment quotes to explain itself is no text the program acts on.
+        let code = before_the_tests(&text).lines().enumerate().filter(|(_, line)| !line.trim_start().starts_with("//"));
+        for (number, line) in code {
+            if SERVER_WORDS.iter().any(|words| line.contains(words)) {
+                let name = file.strip_prefix(&src).unwrap().display();
+                offenders.push(format!("{name}:{}: {}", number + 1, line.trim()));
+            }
+        }
+    }
+    assert!(offenders.is_empty(), "a server's own words are written outside the profile:\n{}", offenders.join("\n"));
+    // And the scan looks for what is really there to be found.
+    for words in SERVER_WORDS {
+        assert!(before_the_tests(&profile).contains(words), "the profile no longer has {words}: the scan is stale");
+    }
 }

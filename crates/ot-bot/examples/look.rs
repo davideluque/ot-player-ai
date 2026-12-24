@@ -144,7 +144,7 @@ async fn main() -> Result<()> {
         &config.server.rsa_modulus,
     )
     .await?;
-    let mut world = World::new(Rc::clone(&items));
+    let mut world = World::new(Rc::clone(&items), profile.rules());
     listen(&mut conn, &mut world, &items, start, true, Duration::from_secs(2)).await?;
     println!(
         "in the game at {:?}, {} creatures in view, desyncs {}",

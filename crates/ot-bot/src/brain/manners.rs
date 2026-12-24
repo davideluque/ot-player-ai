@@ -178,6 +178,7 @@ mod tests {
             &[],
             &ot_data::Monsters::default(),
             &crate::knowledge::tests::passages(),
+            crate::profile::rules(),
             |_| None,
         );
         let world = world();

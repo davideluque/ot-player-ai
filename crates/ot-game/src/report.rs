@@ -257,6 +257,16 @@ pub enum Notice {
     Other(u8),
 }
 
+/// What a square drawn around a creature tells the player who sees it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Square {
+    /// This creature attacks the player.
+    Attacking,
+    /// A square this crate has no word for; the number is the wire's own.
+    Other(u8),
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Report {
@@ -373,9 +383,10 @@ pub enum Report {
         to: Position,
         missile: u16,
     },
+    /// A square drawn around a creature for a moment.
     CreatureSquare {
         id: u32,
-        color: u8,
+        mark: Square,
     },
     CreatureHealth {
         id: u32,

@@ -3,29 +3,32 @@
 
 use crate::rng::Rng;
 use ot_game::deed::Speech;
+use ot_game::rules::Talk;
 use ot_game::Deed;
 use std::collections::VecDeque;
 
-/// The server mutes a player who sends more than 4 messages faster than one per 1.5 s.
-/// Staying at one line per this many seconds never comes near that.
+/// The server mutes a player who says too many lines too quickly (the rules say
+/// how many and how quickly). Staying at one line per this many seconds never
+/// comes near that.
 const MIN_GAP_SECONDS: f64 = 3.0;
 const MAX_QUEUED: usize = 2;
-/// The server drops text longer than this.
-pub const MAX_TEXT_LENGTH: usize = 255;
 
 pub struct Voice {
     queue: VecDeque<(Speech, f64)>,
     last_sent: f64,
     /// Lower-case fragments the server's word filter blocks.
     banned: Vec<String>,
+    /// The server drops text longer than this.
+    longest_line: usize,
 }
 
 impl Voice {
-    pub fn new(banned_fragments: Vec<String>) -> Self {
+    pub fn new(banned_fragments: Vec<String>, talk: &Talk) -> Self {
         Self {
             queue: VecDeque::new(),
             last_sent: f64::NEG_INFINITY,
             banned: banned_fragments.into_iter().map(|w| w.to_lowercase()).collect(),
+            longest_line: talk.longest_line,
         }
     }
 
@@ -33,7 +36,7 @@ impl Voice {
     pub fn allowed(&self, text: &str) -> bool {
         let lower = ot_data::chat_filter::normalize(text);
         !text.trim().is_empty()
-            && text.chars().count() <= MAX_TEXT_LENGTH
+            && text.chars().count() <= self.longest_line
             && !self.banned.iter().any(|w| lower.contains(w.as_str()))
     }
 
@@ -95,10 +98,20 @@ mod tests {
         Speech::Say(text.into())
     }
 
+    /// A voice under the rules of the default profile.
+    fn voice(banned: &[&str]) -> Voice {
+        Voice::new(banned.iter().map(|word| word.to_string()).collect(), &crate::profile::rules().talk)
+    }
+
+    #[test]
+    fn the_pause_between_lines_is_longer_than_what_the_server_calls_quick() {
+        assert!(MIN_GAP_SECONDS > crate::profile::rules().talk.quick_seconds);
+    }
+
     #[test]
     fn lines_take_time_to_type_and_keep_their_distance() {
         let mut rng = Rng::seeded(1);
-        let mut voice = Voice::new(vec![]);
+        let mut voice = voice(&[]);
         let mut out = Vec::new();
         assert!(voice.say(say("hi"), 0.0, &mut rng));
         assert!(voice.say(say("how are you?"), 0.0, &mut rng));
@@ -123,7 +136,7 @@ mod tests {
     #[test]
     fn the_servers_word_filter_is_respected() {
         let mut rng = Rng::seeded(1);
-        let mut voice = Voice::new(vec!["com".into(), "BR".into()]);
+        let mut voice = voice(&["com", "BR"]);
         assert!(!voice.say(say("Welcome!"), 0.0, &mut rng));
         assert!(!voice.say(say("fresh bread"), 0.0, &mut rng));
         assert!(!voice.say(say("   "), 0.0, &mut rng));

@@ -141,14 +141,14 @@ async fn main() -> Result<()> {
     let (knowledge, items) = {
         let source = Source { dir: &config.server.data_dir, map_file: &config.server.map_file };
         let data = profile.reader().read(&source)?;
-        (Rc::new(Knowledge::from_data(&data)), Rc::new(data.items))
+        (Rc::new(Knowledge::from_data(&data, profile.rules())), Rc::new(data.items))
     };
     let credentials = Credentials { account: &entry.account, character: &entry.name, password: &entry.password };
     let conn =
         Connection::login(&config.game_address(), &credentials, profile.wire(), &config.server.rsa_modulus).await?;
     let mut player = Player {
         conn,
-        world: World::new(Rc::clone(&items)),
+        world: World::new(Rc::clone(&items), profile.rules()),
         mover: Mover::new(knowledge),
         rng: Rng::from_entropy(),
         items,

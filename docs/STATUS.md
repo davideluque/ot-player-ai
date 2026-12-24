@@ -7,7 +7,7 @@
 | 3. Hunting | done: on the simulated server, on a private copy of the real server (an hour with five bots) and, since 2026-12-24, on the shared test server. Bots go out to a ground that suits them, fight (blade, wand or bow), heal, run when they must, take gold, food and what a shop near them pays for, eat, come home, sell and buy food, potions and arrows. Each has a temperament and remembers who helped and who hurt it. Since then the gaps of that milestone were closed on the private copy: stairs, ladders and doors, getting back on its feet after a death, and savings at the bank (see "Milestone 3, the gaps" below). |
 | Between 3 and 4: what playing with the bots showed (outfits, a calmer day, things on the floor, `otbot online`) | done and merged; each seen on a private copy of the real server; on the shared test server since 2026-12-24 (see the handover) |
 | After the handover: the poor archer, and the others who run out of what they fight with | done: arrows by the quiver or not at all, spears for the trip, a mage's mana; seen on a private copy of the real server but for the two things named under "Since the handover" |
-| Not tied to one game version or server | next: before the HTTP API and milestone 4 |
+| Not tied to one game version or server | done |
 | 4. Join and help a player | not started; the facts about parties on this server are collected below |
 | Hunting together (issue #33) | not started; comes right after 4 |
 | 5 to 8 | not started |
@@ -82,42 +82,35 @@ in a cave died on the walk home. Hence the rule of the last spear.
 Known limit: a mage with no mana at all, no food and no money still stands
 off with a wand that does nothing. Fists would be the answer.
 
-### Not tied to one game version or server (in progress, branch `neutral-game`)
+### Not tied to one game version or server
 
 The owner's rule: brain, world and memory speak of creatures, items, saying,
-attacking and trading, and know no message numbers and no 8.60 details; each
-version of the wire is a module behind one interface, each server's data
-files have a reader behind one interface, rules that differ from server to
-server belong to a profile, and one `profile` in `config.toml` chooses all
-three. The bots must behave exactly as before.
+attacking and trading, and know no message numbers and no 8.60 details. How
+the program is cut for that, and what to write for another version or server,
+is in [adding-a-version.md](adding-a-version.md). In short:
 
-The steps, each a small change with all tests green:
+- `ot-game` holds the neutral words (`Report`, `Deed`, `Slot`, `Place`, ...)
+  and the interfaces `Wire` and `Rules`. `ot-protocol` is the 8.60 wire.
+- `ot-data` holds the picture of a server's data and the interface `Reader`;
+  `ot_data::tfs` reads The Forgotten Server's files.
+- `profile.rs` in the bot is the one file that names versions, readers and a
+  server's own rules and words. `profile` under `[server]` in `config.toml`
+  chooses all three (default `tfs-860`).
+- `messages/8.60` holds 53 example messages as plain JSON; the 8.60 module is
+  tested against them in both directions.
+- `crates/ot-bot/tests/neutral.rs` fails when any of this is broken.
 
-1. **Done (first commit on the branch).** A new crate `ot-game` holds what
-   every version has in common: the things in the game, `Report` (what a
-   server reports), `Deed` (what a player does) and the interface `Wire`
-   (bytes in, bytes out, no socket). The 8.60 code stays in `ot-protocol` and
-   implements it (`v860`). The bot's connection (`net.rs`) knows only `Wire`.
-   `profile.rs` is the one file that names versions; `profile` under
-   `[server]` chooses (default `tfs-860`). The test `tests/neutral.rs` fails
-   when anything else in the bot names a version.
-2. **Under way.** The neutral types still carried 8.60's numbers. They get
-   words instead: `Slot` and `Place` for where a thing is (no more position
-   `0xFFFF`), a creature's kind, facing, skull and party mark, the kinds of
-   speech and of lines on the screen, conditions instead of icon bits, the
-   fighting stance, skills by name. The translation to numbers lives in the
-   8.60 module only. The types can be written as JSON.
-3. **Next.** The server's data files behind an interface: `ot-data` keeps the
-   neutral picture (items, map, monsters, spawns, spells, wares, food) and
-   gets one reader for today's server's folder; the bot asks the profile for
-   the reader and never opens a file of the server itself.
-4. **Next.** Rules that differ from server to server, and the server's own
-   words (what one says to an NPC, the lines the server writes that a bot
-   reads), into a `Rules` value that the profile supplies.
-5. **Next.** A folder of example messages as JSON (version, bytes in hex,
-   meaning), tested against the 8.60 module, with invented names only;
-   `docs/adding-a-version.md`; a run on the private copy to see that the bots
-   do what they did; then the HTTP API (issue #37) in the same neutral words.
+Nothing was meant to change for the bots, and this is how that was checked:
+old and new wire code give the same bytes for every form of deed the bots
+send and for about 34,000 reports; `otbot knowledge` prints the same 290
+lines as before; one test pins every value of the rules. The build with the
+new wire and words (part 1) ran for 50 minutes on the private copy without a
+fault: hunting, looting, eating, spells, potions, shopping, the bank, a bow
+put on in place of spears.
+
+Not in the rules yet: where stairs and ladders come out, how doors open, and
+that houses are closed to strangers. These are still written into the bot's
+knowledge of the map.
 
 ### NPCs that do not answer: what is known before the work starts
 

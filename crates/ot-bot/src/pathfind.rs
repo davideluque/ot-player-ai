@@ -4,20 +4,22 @@ use ot_game::{Direction, Position};
 use std::cmp::Reverse;
 use std::collections::{BinaryHeap, HashMap};
 
-const STRAIGHT_COST: u32 = 10;
-/// Diagonal steps take much longer in the game, so they are a last resort.
-const DIAGONAL_COST: u32 = 30;
+/// What a straight step costs. Whoever adds a cost of its own counts in these.
+pub const STRAIGHT_COST: u32 = 10;
 
 /// The steps from `start` to within `near` tiles of `goal`, or `None` when there is no
-/// way that visits at most `max_nodes` tiles. Empty when already there.
+/// way that visits at most `max_nodes` tiles. Empty when already there. A diagonal
+/// step takes as long as `diagonal_steps` straight ones by the rules of the game:
+/// much longer, so they are a last resort.
 pub fn find_path(
     start: Position,
     goal: Position,
     near: u32,
     max_nodes: usize,
+    diagonal_steps: u32,
     walkable: impl Fn(Position) -> bool,
 ) -> Option<Vec<Direction>> {
-    find_path_with(start, goal, near, max_nodes, walkable, |_| 0)
+    find_path_with(start, goal, near, max_nodes, diagonal_steps, walkable, |_| 0)
 }
 
 /// Like `find_path`, with a small extra cost per tile: `liking` says how much the
@@ -28,12 +30,14 @@ pub fn find_path_with(
     goal: Position,
     near: u32,
     max_nodes: usize,
+    diagonal_steps: u32,
     walkable: impl Fn(Position) -> bool,
     dislike: impl Fn(Position) -> u32,
 ) -> Option<Vec<Direction>> {
     if start.z != goal.z {
         return None;
     }
+    let diagonal_cost = STRAIGHT_COST * diagonal_steps;
     let done = |p: Position| p.distance(goal) <= near;
     if done(start) {
         return Some(Vec::new());
@@ -67,7 +71,7 @@ pub fn find_path_with(
             if !walkable(next) {
                 continue;
             }
-            let next_cost = cost + if dir.is_diagonal() { DIAGONAL_COST } else { STRAIGHT_COST } + dislike(next);
+            let next_cost = cost + if dir.is_diagonal() { diagonal_cost } else { STRAIGHT_COST } + dislike(next);
             if best.get(&next).is_none_or(|(c, _)| next_cost < *c) {
                 best.insert(next, (next_cost, Some((pos, dir))));
                 open.push(Reverse((next_cost + heuristic(next), next_cost, next)));
@@ -80,6 +84,11 @@ pub fn find_path_with(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// What a diagonal step costs under the rules of the default profile.
+    fn diagonal() -> u32 {
+        crate::profile::rules().walking.diagonal_steps
+    }
 
     /// `#` is a wall, anything else is floor. Returns the walkable test for the picture.
     fn grid<'a>(rows: &'a [&'a str]) -> impl Fn(Position) -> bool + 'a {
@@ -100,11 +109,11 @@ mod tests {
     #[test]
     fn straight_line_avoids_diagonals() {
         let rows = [".....", ".....", "....."];
-        let path = find_path(at(0, 1), at(4, 1), 0, 1000, grid(&rows)).unwrap();
+        let path = find_path(at(0, 1), at(4, 1), 0, 1000, diagonal(), grid(&rows)).unwrap();
         assert_eq!(path, vec![Direction::East; 4]);
         // Two tiles over and one down: two straight steps beat one diagonal plus one straight? No:
         // a diagonal costs three straight steps, so the path uses none here either.
-        let path = find_path(at(0, 0), at(2, 1), 0, 1000, grid(&rows)).unwrap();
+        let path = find_path(at(0, 0), at(2, 1), 0, 1000, diagonal(), grid(&rows)).unwrap();
         assert_eq!(path.len(), 3);
         assert!(path.iter().all(|d| !d.is_diagonal()));
     }
@@ -112,7 +121,7 @@ mod tests {
     #[test]
     fn goes_around_walls_and_through_the_only_gap() {
         let rows = ["..#..", "..#..", ".....", "..#.."];
-        let path = find_path(at(0, 0), at(4, 0), 0, 1000, grid(&rows)).unwrap();
+        let path = find_path(at(0, 0), at(4, 0), 0, 1000, diagonal(), grid(&rows)).unwrap();
         assert_eq!(walk(at(0, 0), &path), at(4, 0));
         assert!(path.len() >= 8);
         let mut p = at(0, 0);
@@ -125,25 +134,31 @@ mod tests {
     #[test]
     fn uses_a_diagonal_when_it_is_the_only_way() {
         let rows = [".#", "#."];
-        assert_eq!(find_path(at(0, 0), at(1, 1), 0, 1000, grid(&rows)).unwrap(), vec![Direction::SouthEast]);
+        assert_eq!(
+            find_path(at(0, 0), at(1, 1), 0, 1000, diagonal(), grid(&rows)).unwrap(),
+            vec![Direction::SouthEast]
+        );
     }
 
     #[test]
     fn near_stops_next_to_a_blocked_goal() {
         let rows = ["....#"];
-        let path = find_path(at(0, 0), at(4, 0), 1, 1000, grid(&rows)).unwrap();
+        let path = find_path(at(0, 0), at(4, 0), 1, 1000, diagonal(), grid(&rows)).unwrap();
         assert_eq!(walk(at(0, 0), &path), at(3, 0));
-        assert_eq!(find_path(at(0, 0), at(4, 0), 0, 1000, grid(&rows)), None);
-        assert_eq!(find_path(at(3, 0), at(4, 0), 1, 1000, grid(&rows)).unwrap(), vec![]);
+        assert_eq!(find_path(at(0, 0), at(4, 0), 0, 1000, diagonal(), grid(&rows)), None);
+        assert_eq!(find_path(at(3, 0), at(4, 0), 1, 1000, diagonal(), grid(&rows)).unwrap(), vec![]);
     }
 
     #[test]
     fn no_way_and_other_floors() {
         let rows = [".#.", ".#.", ".#."];
-        assert_eq!(find_path(at(0, 0), at(2, 0), 0, 1000, grid(&rows)), None);
-        assert_eq!(find_path(at(0, 0), Position::new(102, 100, 8), 0, 1000, grid(&rows)), None);
+        assert_eq!(find_path(at(0, 0), at(2, 0), 0, 1000, diagonal(), grid(&rows)), None);
+        assert_eq!(find_path(at(0, 0), Position::new(102, 100, 8), 0, 1000, diagonal(), grid(&rows)), None);
         // The node budget bounds the search on open ground.
         let open = |_: Position| true;
-        assert_eq!(find_path(Position::new(1000, 1000, 7), Position::new(1200, 1000, 7), 0, 50, open), None);
+        assert_eq!(
+            find_path(Position::new(1000, 1000, 7), Position::new(1200, 1000, 7), 0, 50, diagonal(), open),
+            None
+        );
     }
 }

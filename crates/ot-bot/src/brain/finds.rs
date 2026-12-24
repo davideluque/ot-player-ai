@@ -197,7 +197,8 @@ impl Finds {
             self.job = None;
             return self.go_home(here, mover, now);
         }
-        if here.z != job.at.z || here.distance(job.at) > 1 {
+        let things = &eyes.world.rules.things;
+        if here.z != job.at.z || here.distance(job.at) > things.reach {
             let under_way = mover.goal() == Some(job.at) && *mover.state() == MoveState::Moving;
             if !under_way && job.walked {
                 // No way to it.
@@ -206,7 +207,7 @@ impl Finds {
                 return self.go_home(here, mover, now);
             }
             if !under_way {
-                mover.go(job.at, 1, now);
+                mover.go(job.at, things.reach, now);
                 job.walked = true;
             }
             return true;
@@ -216,7 +217,7 @@ impl Finds {
         }
         let (stack, item) = top.expect("it lies there");
         let (from, to) = (Place::Ground { pos: job.at, stack }, Place::Worn(BACK));
-        let count = item.count().min(100) as u8;
+        let count = item.count().min(things.pile) as u8;
         out.push(Deed::MoveThing { from, item_id: item.id, to, count });
         job.asked = Some(now);
         true
