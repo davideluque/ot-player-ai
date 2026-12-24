@@ -439,7 +439,7 @@ impl Pack {
             def.take.contains(&name) || (def.food && knowledge.food(item.id).is_some())
         };
         let to_sell = |item: &ot_protocol::Item| {
-            !kept(item) && def.worth.is_some_and(|worth| knowledge.worth(item.id) >= worth.max(1))
+            !kept(item) && def.worth.is_some_and(|worth| knowledge.worth(item.id, here) >= worth.max(1))
         };
         let wanted = |item: &ot_protocol::Item| !job.stuck.contains(&item.id) && (kept(item) || to_sell(item));
         match body.items.iter().position(wanted) {

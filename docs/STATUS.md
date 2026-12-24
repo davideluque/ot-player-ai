@@ -88,9 +88,30 @@ Milestones 1 and 2 are done; 3 is under way; 4 to 8 have not started.
      grows into relationships in milestone 6.
    Not there yet: no revenge later on (milestone 6), nothing said about any of it
    (milestone 7), thieves do not run from the owner.
-4. A run of an hour or more on the development copy with all of it, then the bots on
-   the shared server get hunting (they run town life only there until then), and the
-   milestone is reported.
+   Seen on the development copy: a killer bot went for another bot, which
+   noticed, healed, fought back and died within twenty seconds (fights between
+   players are quick on this server: a level 49 knight landed twelve blows in
+   three seconds); a test player who attacked bots with the switch off was
+   remembered and run from, never hit; with the switch on a bot hit back; a
+   thief marked a body that was not its own. Not seen live: a helper helping,
+   and the switch being turned off in the middle of a fight (both only in the
+   tests).
+4. **The hour on the development copy** (five bots, hunting made four times as
+   frequent as shipped): nobody died of monsters, nobody got stuck (longest stand
+   100 s, in a rest), each hunted about 40% of the time. Together they took 245
+   gold and a dozen other things from bodies and spent 120 gold on fifteen hams;
+   nothing was sold. Then the bots on the shared server got hunting.
+
+What that hour showed, and milestone 5 has to see to first:
+- **Stairs.** The only arrow seller (Perac) and one of the two buyers of loot
+  (Mad) stand on an upper floor. Bots stay on one floor, so a paladin cannot buy
+  arrows, and loot only Mad buys is now left lying (a bot values loot by the
+  buyers it can walk to).
+- **After a death** a bot has lost its backpack and often its weapon and has no
+  plan to get them back: the paladin of the development copy ended the night
+  boxing boars with an empty bow. It lives, but it looks poor.
+- A paladin who took up a blade does not go back to the bow when it has arrows
+  again.
 
 Moved out of this milestone: **stairs and ladders** (hunting grounds on other
 floors). Beginners now find something to hunt on the surface, so it is not needed
