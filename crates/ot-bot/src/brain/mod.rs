@@ -9,6 +9,7 @@ pub mod goals;
 pub mod hunting;
 pub mod manners;
 pub mod needs;
+pub mod pack;
 pub mod pieces;
 pub mod reactions;
 pub mod reflexes;
@@ -87,6 +88,7 @@ pub struct Brain {
     reactions: reactions::Reactions,
     manners: manners::Manners,
     reflexes: reflexes::Reflexes,
+    pack: pack::Pack,
     /// A reflex has the body; the plan waits.
     alarmed: bool,
     /// The server has been told how this bot fights.
@@ -133,6 +135,7 @@ impl Brain {
             reactions: reactions::Reactions::default(),
             manners: manners::Manners::default(),
             reflexes: reflexes::Reflexes::default(),
+            pack: pack::Pack::default(),
             alarmed: false,
             fight_modes_sent: false,
             reflex_shown_until: 0.0,
@@ -174,6 +177,7 @@ impl Brain {
     /// is dropped. Only what attacks it is still seen to, in `survive`.
     pub fn leave(&mut self, out: &mut Vec<ClientMsg>) {
         self.reflexes.stand_down(&mut self.mover, out);
+        self.pack.leave_the_bodies(out);
         self.end_trip();
         self.plan_fights = false;
     }
@@ -218,6 +222,7 @@ impl Brain {
         let scene = reactions::Scene { world, personality: &self.personality, bots: &self.shared.bots, now };
         self.reactions.on_events(&self.behavior.reactions, events, &scene, &mut self.rng);
         self.reflexes.on_events(events, now);
+        self.pack.on_events(events, now);
         for event in events {
             if matches!(event, Event::SelfMoved { .. }) {
                 self.last_step = now;
@@ -268,6 +273,7 @@ impl Brain {
                     (self.trip, self.trip_over) = (None, false);
                     if std::mem::take(&mut self.plan_fights) {
                         self.reflexes.stand_down(&mut self.mover, out);
+                        self.pack.leave_the_bodies(out);
                     }
                 }
             }
@@ -309,6 +315,14 @@ impl Brain {
         } else if now >= self.reflex_shown_until {
             self.status.reflex.clear();
         }
+        // Nor does what the bot carries: the backpack stays open, and it eats.
+        self.pack.tick(world, now, &mut self.rng, out);
+        if let Some(eat) = &self.behavior.pack.eat {
+            if let Some(meal) = self.pack.eat(eat, world, &self.shared.knowledge, &mut self.rng, now, out) {
+                self.status.reflex = meal;
+                self.reflex_shown_until = now + 3.0;
+            }
+        }
         // A plan that fights of its own accord sees to its attackers itself.
         let urge = match self.reflexes.urge(defs, &around, me, now) {
             Some(reflexes::Urge::Fight { .. }) if self.plan_fights => None,
@@ -327,6 +341,7 @@ impl Brain {
         let fleeing = matches!(urge, Some(reflexes::Urge::Flee { .. }));
         if fleeing && !std::mem::replace(&mut self.fleeing, fleeing) {
             self.chooser.finished(goals, true, now);
+            self.pack.leave_the_bodies(out);
             (self.trip, self.trip_over) = (None, false);
             self.plan_fights = false;
         }
@@ -354,6 +369,8 @@ impl Brain {
                 acted: false,
                 reflexes: &mut self.reflexes,
                 reflex_defs: &self.behavior.reflexes,
+                pack: &mut self.pack,
+                pack_defs: &self.behavior.pack,
                 hunter,
                 trip: &mut self.trip,
                 trip_over: &mut self.trip_over,
@@ -365,6 +382,7 @@ impl Brain {
             // The fighting step is over: let go of whatever it was fighting.
             if std::mem::replace(&mut self.plan_fights, fights) && !fights {
                 self.reflexes.disengage(out);
+                self.pack.leave_the_bodies(out);
             }
             match status {
                 Status::Running => self.status.activity = activity,

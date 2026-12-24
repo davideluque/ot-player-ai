@@ -3,6 +3,7 @@
 
 use super::data::{Action, Behavior, PlanKind, StepDef};
 use super::hunting::{self, Hunter};
+use super::pack::{Pack, PackDefs};
 use super::pieces::{Place, Surroundings, CLAIM_HOLD};
 use super::reflexes::{self, ReflexDefs, Reflexes};
 use crate::knowledge::{Claims, Knowledge};
@@ -46,6 +47,8 @@ pub struct Ctx<'a> {
     /// The body's own fighting, which a hunting step borrows.
     pub reflexes: &'a mut Reflexes,
     pub reflex_defs: &'a ReflexDefs,
+    pub pack: &'a mut Pack,
+    pub pack_defs: &'a PackDefs,
     pub hunter: Hunter,
     /// The hunting ground of this trip: its place in `knowledge.grounds`.
     pub trip: &'a mut Option<usize>,
@@ -351,6 +354,7 @@ impl Node {
                     return Status::Failure;
                 };
                 ctx.fights = true;
+                ctx.pack.watch(ctx.world, ctx.knowledge, ctx.reflexes.target(), ctx.now);
                 let end = *until.get_or_insert_with(|| ctx.now + ctx.rng.range(*min, *max) * 60.0);
                 let around =
                     Surroundings { world: ctx.world, knowledge: ctx.knowledge, claims: ctx.claims, owner: ctx.owner };
@@ -389,17 +393,27 @@ impl Node {
                 let attacking = ctx.reflexes.monsters_attacking(ctx.reflex_defs, ctx.world, ctx.now);
                 let looking = ctx.now < end && !hurt;
                 let fears = ctx.mover.fears().to_vec();
-                let candidates = [
-                    ctx.reflexes.target(),
-                    attacking.iter().copied().find(|id| !skip.contains(id)),
-                    looking.then(|| hunting::prey(ctx.world, ground, here, &skip, &fears)).flatten(),
-                ];
-                for id in candidates.into_iter().flatten().filter(|_| !overtime) {
-                    if let Some(name) = ctx.reflexes.engage(id, &around, ctx.mover, ctx.now, ctx.out) {
-                        *quiet_since = None;
-                        ctx.activity = format!("{} > {}", ctx.trail.join(" > "), name);
-                        return Status::Running;
+                // What it is fighting and what is at it come first; then the bodies;
+                // then, while there is time, the next one.
+                let mut busy_with = None;
+                let at_it = [ctx.reflexes.target(), attacking.iter().copied().find(|id| !skip.contains(id))];
+                for id in at_it.into_iter().flatten().filter(|_| !overtime) {
+                    busy_with = busy_with.or_else(|| ctx.reflexes.engage(id, &around, ctx.mover, ctx.now, ctx.out));
+                }
+                if let (None, Some(loot), false) = (&busy_with, &ctx.pack_defs.loot, overtime) {
+                    let (world, knowledge) = (ctx.world, ctx.knowledge);
+                    if ctx.pack.loot(loot, world, knowledge, ctx.mover, ctx.rng, ctx.now, ctx.out) {
+                        busy_with = Some("looting".to_string());
                     }
+                }
+                if let (None, true) = (&busy_with, looking) {
+                    let prey = hunting::prey(ctx.world, ground, here, &skip, &fears);
+                    busy_with = prey.and_then(|id| ctx.reflexes.engage(id, &around, ctx.mover, ctx.now, ctx.out));
+                }
+                if let Some(what) = busy_with {
+                    *quiet_since = None;
+                    ctx.activity = format!("{} > {}", ctx.trail.join(" > "), what);
+                    return Status::Running;
                 }
                 let quiet = *quiet_since.get_or_insert(ctx.now);
                 if ctx.now >= end || hurt || ctx.now - quiet > QUIET_SECONDS {

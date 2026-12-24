@@ -203,6 +203,15 @@ pub async fn run_session(
                     log::line(name, format!("uses: {}", setup.items.name(*item_id)));
                     status.borrow_mut().remedies += 1;
                 }
+                // Something carried, used as with a hotkey: here that is a meal.
+                ClientMsg::UseItem { pos, item_id, .. } if pos.x == 0xFFFF && pos.y == 0 => {
+                    log::line(name, format!("eats: {}", setup.items.name(*item_id)));
+                    status.borrow_mut().meals += 1;
+                }
+                ClientMsg::MoveThing { item_id, count, .. } => {
+                    log::line(name, format!("takes: {count} {}", setup.items.name(*item_id)));
+                    status.borrow_mut().taken += 1;
+                }
                 _ => {}
             }
             conn.send(&msg).await?;

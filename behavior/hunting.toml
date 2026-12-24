@@ -19,6 +19,18 @@ potions = ["health potion", "small health potion"]
 below = 0.35         # of full health, for a bot of middling courage
 careful_minutes = 30 # after a death it runs sooner for this long
 
+# --- What a bot carries -----------------------------------------------------------
+# The backpack is kept open, as players keep it. From the bodies of what it killed
+# itself a bot takes what is listed here, and food if `food` says so. What can be
+# eaten comes from the server's own food script.
+
+[pack.loot]
+take = ["gold coin", "platinum coin"]
+food = true
+
+[pack.eat]
+every_seconds = [40, 90]   # between two bites, while health or mana are not full
+
 # --- The hunt -----------------------------------------------------------------
 # A bot picks a ground whose monsters cannot do much to it (judged from the
 # server's own monster files and the bot's health and courage), walks there round

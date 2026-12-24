@@ -4,6 +4,7 @@
 
 use super::goals::Band;
 use super::needs::{Need, NeedRates};
+use super::pack::{Eat, Loot, PackDefs};
 use super::pieces::{Curve, Input, Place};
 use super::reactions::{ReactionDef, Trigger};
 use super::reflexes::{FightBack, Flee, Heal, ReflexDefs};
@@ -99,6 +100,7 @@ pub struct Behavior {
     pub needs: NeedRates,
     pub reactions: Vec<ReactionDef>,
     pub reflexes: ReflexDefs,
+    pub pack: PackDefs,
 }
 
 /// Reads one table and complains about keys nobody asked for.
@@ -439,6 +441,7 @@ impl Behavior {
         let mut plans: BTreeMap<String, PlanDef> = BTreeMap::new();
         let mut reactions: Vec<ReactionDef> = Vec::new();
         let mut reflexes = ReflexDefs::default();
+        let mut pack = PackDefs::default();
         let mut rise = [None; Need::ALL.len()];
         let mut fall = [None; Need::ALL.len()];
         for (file, text) in sources {
@@ -519,7 +522,48 @@ impl Behavior {
                             }
                             reactions.push(parse_reaction(name, entry, at, &check_line)?);
                         }
-                        other => bail!("{file}: unknown section `{other}` (goal, plan, need or reaction)"),
+                        "pack" => {
+                            let mut f = Fields::new(entry, at.clone())?;
+                            match name.as_str() {
+                                "loot" if pack.loot.is_some() => bail!("{at}: this is already set"),
+                                "eat" if pack.eat.is_some() => bail!("{at}: this is already set"),
+                                "loot" => {
+                                    let mut take = Vec::new();
+                                    if f.has("take") {
+                                        for item in f.list("take")? {
+                                            let name = item.as_str().map(str::trim).filter(|name| !name.is_empty());
+                                            let wrong = || anyhow!("{at}: `take` must be a list of item names");
+                                            take.push(name.ok_or_else(wrong)?.to_lowercase());
+                                        }
+                                    }
+                                    let food = match f.get("food") {
+                                        None => false,
+                                        Some(Value::Boolean(food)) => *food,
+                                        Some(_) => bail!("{at}: `food` is true or false"),
+                                    };
+                                    pack.loot = Some(Loot { take, food });
+                                }
+                                "eat" => {
+                                    let wrong =
+                                        || anyhow!("{at}: needs `every_seconds = [shortest, longest]`, 5 to 3600");
+                                    let every = match f.get("every_seconds") {
+                                        Some(Value::Array(a)) if a.len() == 2 => (as_number(&a[0]), as_number(&a[1])),
+                                        _ => return Err(wrong()),
+                                    };
+                                    match every {
+                                        (Some(min), Some(max)) if min >= 5.0 && max >= min && max <= 3600.0 => {
+                                            pack.eat = Some(Eat { every: (min, max) });
+                                        }
+                                        _ => return Err(wrong()),
+                                    }
+                                }
+                                _ => bail!("{at}: unknown (known: loot, eat)"),
+                            }
+                            f.finish()?;
+                        }
+                        other => {
+                            bail!("{file}: unknown section `{other}` (goal, plan, need, reflex, pack or reaction)")
+                        }
                     }
                 }
             }
@@ -542,7 +586,7 @@ impl Behavior {
             }
         }
         reactions.sort_by(|a, b| a.name.cmp(&b.name));
-        let behavior = Behavior { goals, plans, needs, reactions, reflexes };
+        let behavior = Behavior { goals, plans, needs, reactions, reflexes, pack };
         behavior.check_references()?;
         Ok(behavior)
     }

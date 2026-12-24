@@ -2,6 +2,7 @@
 //! The files themselves are never part of this repository.
 
 pub mod chat_filter;
+pub mod foods;
 pub mod items;
 pub mod lua_table;
 pub mod map;

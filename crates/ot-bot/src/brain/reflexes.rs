@@ -665,7 +665,10 @@ mod tests {
     fn runs_at_once_from_what_could_kill_it_in_two_blows_and_from_players_too() {
         let mut s = Setup::with_a_temple();
         let temple = s.knowledge.home(s.world.pos.unwrap()).expect("a temple");
-        s.knowledge.add_beast("Bear", Beast { health: 800, worst_hit: 110, damage_per_second: 40.0, experience: 500 });
+        s.knowledge.add_beast(
+            "Bear",
+            Beast { health: 800, worst_hit: 110, damage_per_second: 40.0, experience: 500, drops: true },
+        );
         s.health(200, 0, 0.0);
         s.appears(BEAR, "Bear", 101, 100);
         s.server_says(ServerMsg::CreatureSquare { id: BEAR, color: 0 }, 1.0);

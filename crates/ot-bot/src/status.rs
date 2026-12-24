@@ -42,6 +42,12 @@ pub struct BotStatus {
     /// Spells cast and potions drunk.
     #[serde(default)]
     pub remedies: u64,
+    /// Meals eaten.
+    #[serde(default)]
+    pub meals: u64,
+    /// Things taken out of bodies: stacks, not single coins.
+    #[serde(default)]
+    pub taken: u64,
 }
 
 impl BotStatus {
