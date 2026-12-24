@@ -39,4 +39,46 @@
 
 ## Next
 
-- Milestone 3, hunting (plan in issue #4). Done so far: the monster files are read, and the bots know the hunting grounds around a town and how dangerous each is.
+The order of work is in [ROADMAP.md](ROADMAP.md) and in the issues (one per milestone).
+Milestones 1 and 2 are done; 3 is under way; 4 to 8 have not started.
+
+### Milestone 3, what is left (issue #4)
+
+1. **Shops**: sell loot, buy food and potions. Next to be built. What the real server
+   does was recorded with the test player (`cargo run --release -p ot-bot --example
+   visit -- CONFIG "Name" goto:X,Y say:hi npc:trade buy:ITEM,N sell:ITEM,N npc:bye`):
+   - `hi` said aloud; the NPC answers about a second later (speech class 5).
+   - `trade` said to the NPC (the NPC channel) opens the shop: `ShopOpen` with every
+     offer (item, name, weight, the price it charges, the price it pays), then
+     `ShopGoods` with the money at hand and what of the backpack it would buy.
+   - `ShopSell` / `ShopBuy` are answered with fresh `ShopGoods` and a line such as
+     "You sold 1 ...(s) for 110 gold." Money appears as coins in the character's slots.
+   - `bye`, or closing, ends it with `ShopClose`.
+   - The server's NPC scripts list wares as `shop:addItem(item, price charged, price
+     paid)`; the spawn file says where each NPC stands. In a town there is typically
+     one NPC for food, one for potions, and one or two that buy equipment.
+   Plan: read the NPC scripts into the knowledge (who sells and buys what, where);
+   track the open shop in the world state; a plan step `shop = "sell" | "food" |
+   "potions"` that walks to the right NPC, greets, trades and says goodbye with human
+   pauses; `[pack.supplies]` in `behavior/hunting.toml` for how much food and how many
+   potions to leave town with; loot worth selling taken from bodies and only that
+   sold, never tools or equipment. The simulated world needs a shop NPC that answers.
+2. **Ranged fighting** for mages and paladins (they fight with fists and blades now).
+3. **Stairs and ladders**, for hunting grounds on other floors.
+4. **Good and bad sides of players**: one config file with the chances (thief, bully,
+   killer, helper, vengeful) and the one switch that turns off attacks on real
+   players; memory of who helped and who hurt; the server's own PvP rules respected.
+5. A run of an hour or more on the development copy with all of it, then the bots on
+   the shared server get hunting (they run town life only there until then), and the
+   milestone is reported.
+
+### How the work is done
+
+- A private copy of the game server for development runs beside the shared one, on
+  other local ports, with its own database; it is not part of this repository. A
+  feature goes to the shared server only when it works there.
+- Each step: record what the real server does with the test player, build it against
+  the simulated world with a test, try it on the development copy, open a small pull
+  request, have bigger ones reviewed, merge when the tests are green.
+- This file, the README and the issues are public: no account names, passwords,
+  addresses or private paths in them.

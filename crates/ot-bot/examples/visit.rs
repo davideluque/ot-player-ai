@@ -316,6 +316,28 @@ async fn main() -> Result<()> {
                 player.conn.send(&ClientMsg::UseItem { pos, item_id, stack_pos: 0, index: 0 }).await?;
                 player.live(Duration::from_millis(600), false).await?;
             }
+            // Says something in the NPC channel, as a client does once an NPC has answered.
+            "npc" => {
+                player.conn.send(&ClientMsg::Say(Speech::ToNpc(rest.to_string()))).await?;
+                player.live(Duration::from_millis(1200), false).await?;
+            }
+            // In an open shop window: buy:ITEM_ID,AMOUNT and sell:ITEM_ID,AMOUNT.
+            "buy" | "sell" => {
+                let parts: Vec<u16> = rest.split(',').map(str::parse).collect::<Result<_, _>>()?;
+                let &[item_id, amount] = parts.as_slice() else { return Err(anyhow!("{verb}:ITEM_ID,AMOUNT")) };
+                let amount = amount.min(100) as u8;
+                let msg = if verb == "buy" {
+                    ClientMsg::ShopBuy { item_id, subtype: 0, amount, ignore_capacity: false, with_backpack: false }
+                } else {
+                    ClientMsg::ShopSell { item_id, subtype: 0, amount, ignore_equipped: true }
+                };
+                player.conn.send(&msg).await?;
+                player.live(Duration::from_millis(1200), false).await?;
+            }
+            "shopclose" => {
+                player.conn.send(&ClientMsg::ShopClose).await?;
+                player.live(Duration::from_millis(500), false).await?;
+            }
             "stats" => {
                 let s = &player.world.stats;
                 println!(
