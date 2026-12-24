@@ -1,0 +1,11 @@
+{
+  "version": "8.60",
+  "from": "server",
+  "about": "The step the player asked for did not happen; the player still faces north.",
+  "bytes": "b5 00",
+  "meaning": {
+    "cancel_walk": {
+      "facing": "north"
+    }
+  }
+}

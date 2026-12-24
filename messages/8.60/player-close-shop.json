@@ -1,0 +1,7 @@
+{
+  "version": "8.60",
+  "from": "player",
+  "about": "The player closes the shop window.",
+  "bytes": "7c",
+  "meaning": "shop_close"
+}

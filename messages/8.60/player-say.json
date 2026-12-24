@@ -1,0 +1,11 @@
+{
+  "version": "8.60",
+  "from": "player",
+  "about": "Said aloud.",
+  "bytes": "96 01 02 00 68 69",
+  "meaning": {
+    "say": {
+      "say": "hi"
+    }
+  }
+}

@@ -1,0 +1,21 @@
+{
+  "version": "8.60",
+  "from": "server",
+  "about": "A player has changed clothes.",
+  "bytes": "8e 07 00 00 10 82 00 4e 45 3a 4c 01 00 00",
+  "meaning": {
+    "creature_outfit": {
+      "id": 268435463,
+      "outfit": {
+        "addons": 1,
+        "body": 69,
+        "feet": 76,
+        "head": 78,
+        "legs": 58,
+        "look_item": 0,
+        "look_type": 130,
+        "mount": 0
+      }
+    }
+  }
+}

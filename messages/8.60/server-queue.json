@@ -1,0 +1,12 @@
+{
+  "version": "8.60",
+  "from": "server",
+  "about": "The world is full: the player waits in a queue and may ask again in a while.",
+  "bytes": "16 2c 00 54 6f 6f 20 6d 61 6e 79 20 70 6c 61 79 65 72 73 20 6f 6e 6c 69 6e 65 2e 20 59 6f 75 20 61 72 65 20 61 74 20 70 6c 61 63 65 20 33 2e 05",
+  "meaning": {
+    "wait_list": {
+      "message": "Too many players online. You are at place 3.",
+      "retry_seconds": 5
+    }
+  }
+}

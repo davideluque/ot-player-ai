@@ -1,0 +1,12 @@
+{
+  "version": "8.60",
+  "from": "server",
+  "about": "A player has attacked somebody and wears a white skull for it.",
+  "bytes": "90 07 00 00 10 03",
+  "meaning": {
+    "creature_skull": {
+      "id": 268435463,
+      "skull": "white"
+    }
+  }
+}

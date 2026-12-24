@@ -1,0 +1,45 @@
+{
+  "version": "8.60",
+  "from": "server",
+  "about": "The player's skills, each with how far it is towards the next level.",
+  "bytes": "a1 0a 32 0c 32 1f 32 0a 32 0e 32 1c 32 0b 32",
+  "meaning": {
+    "skills": [
+      {
+        "level": 10,
+        "percent": 50,
+        "skill": "fist"
+      },
+      {
+        "level": 12,
+        "percent": 50,
+        "skill": "club"
+      },
+      {
+        "level": 31,
+        "percent": 50,
+        "skill": "sword"
+      },
+      {
+        "level": 10,
+        "percent": 50,
+        "skill": "axe"
+      },
+      {
+        "level": 14,
+        "percent": 50,
+        "skill": "distance"
+      },
+      {
+        "level": 28,
+        "percent": 50,
+        "skill": "shielding"
+      },
+      {
+        "level": 11,
+        "percent": 50,
+        "skill": "fishing"
+      }
+    ]
+  }
+}

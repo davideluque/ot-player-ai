@@ -1,0 +1,21 @@
+{
+  "version": "8.60",
+  "from": "server",
+  "about": "A player near by says something aloud.",
+  "bytes": "aa 00 00 00 00 08 00 41 6e 61 20 4c 69 6e 64 17 00 01 65 00 64 00 07 06 00 68 69 20 61 6c 6c",
+  "meaning": {
+    "speak": {
+      "channel": null,
+      "class": "say",
+      "level": 23,
+      "pos": {
+        "x": 101,
+        "y": 100,
+        "z": 7
+      },
+      "speaker": "Ana Lind",
+      "statement_id": 0,
+      "text": "hi all"
+    }
+  }
+}

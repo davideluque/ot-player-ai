@@ -1,0 +1,21 @@
+{
+  "version": "8.60",
+  "from": "player",
+  "about": "A sword from the bag into the left hand.",
+  "bytes": "78 ff ff 40 00 01 b9 0b 01 ff ff 06 00 00 01",
+  "meaning": {
+    "move_thing": {
+      "count": 1,
+      "from": {
+        "held": {
+          "container": 0,
+          "index": 1
+        }
+      },
+      "item_id": 3001,
+      "to": {
+        "worn": "left_hand"
+      }
+    }
+  }
+}

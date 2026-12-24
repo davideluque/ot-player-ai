@@ -1,0 +1,12 @@
+{
+  "version": "8.60",
+  "from": "server",
+  "about": "A player is the leader of the party the viewer is in.",
+  "bytes": "91 07 00 00 10 04",
+  "meaning": {
+    "creature_shield": {
+      "id": 268435463,
+      "shield": "leader"
+    }
+  }
+}

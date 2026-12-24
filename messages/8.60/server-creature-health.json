@@ -1,0 +1,12 @@
+{
+  "version": "8.60",
+  "from": "server",
+  "about": "A creature is down to two fifths of its health.",
+  "bytes": "8c 21 00 00 40 28",
+  "meaning": {
+    "creature_health": {
+      "id": 1073741857,
+      "percent": 40
+    }
+  }
+}

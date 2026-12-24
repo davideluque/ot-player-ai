@@ -1,0 +1,9 @@
+{
+  "version": "8.60",
+  "from": "player",
+  "about": "One step to the north.",
+  "bytes": "65",
+  "meaning": {
+    "walk": "north"
+  }
+}

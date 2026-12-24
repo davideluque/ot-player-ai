@@ -1,0 +1,7 @@
+{
+  "version": "8.60",
+  "from": "player",
+  "about": "The player leaves the party.",
+  "bytes": "a7",
+  "meaning": "party_leave"
+}

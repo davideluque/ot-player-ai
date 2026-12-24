@@ -1,0 +1,22 @@
+{
+  "version": "8.60",
+  "from": "server",
+  "about": "The player's health, mana, level and the rest.",
+  "bytes": "a0 b9 00 00 00 f0 00 00 00 28 a0 00 00 c4 3b 00 00 0c 00 28 3c 00 00 00 5a 00 00 00 03 0f 64 d8 09",
+  "meaning": {
+    "stats": {
+      "experience": 15300,
+      "free_capacity": 41000,
+      "health": 185,
+      "level": 12,
+      "level_percent": 40,
+      "magic_level": 3,
+      "magic_level_percent": 15,
+      "mana": 60,
+      "max_health": 240,
+      "max_mana": 90,
+      "soul": 100,
+      "stamina_minutes": 2520
+    }
+  }
+}

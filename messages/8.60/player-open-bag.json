@@ -1,0 +1,15 @@
+{
+  "version": "8.60",
+  "from": "player",
+  "about": "The player opens the bag on its back as its first open container.",
+  "bytes": "82 ff ff 03 00 00 ba 0b 00 00",
+  "meaning": {
+    "use_item": {
+      "at": {
+        "worn": "back"
+      },
+      "index": 0,
+      "item_id": 3002
+    }
+  }
+}

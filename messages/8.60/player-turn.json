@@ -1,0 +1,9 @@
+{
+  "version": "8.60",
+  "from": "player",
+  "about": "The player turns to face west without stepping.",
+  "bytes": "72",
+  "meaning": {
+    "turn": "west"
+  }
+}

@@ -1,0 +1,7 @@
+{
+  "version": "8.60",
+  "from": "server",
+  "about": "What the player attacked is gone or out of reach.",
+  "bytes": "a3 00 00 00 00",
+  "meaning": "cancel_target"
+}

@@ -1,0 +1,9 @@
+{
+  "version": "8.60",
+  "from": "player",
+  "about": "The player invites somebody to a party.",
+  "bytes": "a3 07 00 00 10",
+  "meaning": {
+    "party_invite": 268435463
+  }
+}

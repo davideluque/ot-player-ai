@@ -1,0 +1,15 @@
+{
+  "version": "8.60",
+  "from": "player",
+  "about": "In an open shop: five hams, not more than the player can carry.",
+  "bytes": "7a bb 0b 00 05 00 00",
+  "meaning": {
+    "shop_buy": {
+      "amount": 5,
+      "ignore_capacity": false,
+      "item_id": 3003,
+      "subtype": 0,
+      "with_backpack": false
+    }
+  }
+}

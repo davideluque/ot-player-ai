@@ -1,0 +1,13 @@
+{
+  "version": "8.60",
+  "from": "player",
+  "about": "Balanced, standing still, and unable to attack players by mistake.",
+  "bytes": "a0 02 00 01",
+  "meaning": {
+    "fight_modes": {
+      "chase": false,
+      "fight": "balanced",
+      "secure": true
+    }
+  }
+}

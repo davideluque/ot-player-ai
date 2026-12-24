@@ -1,0 +1,21 @@
+{
+  "version": "8.60",
+  "from": "server",
+  "about": "A creature takes a step to the east.",
+  "bytes": "6d 69 00 62 00 07 01 6a 00 62 00 07",
+  "meaning": {
+    "creature_move": {
+      "from": {
+        "x": 105,
+        "y": 98,
+        "z": 7
+      },
+      "stack_pos": 1,
+      "to": {
+        "x": 106,
+        "y": 98,
+        "z": 7
+      }
+    }
+  }
+}

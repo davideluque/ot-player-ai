@@ -1,0 +1,21 @@
+{
+  "version": "8.60",
+  "from": "player",
+  "about": "The player looks at what lies on a tile.",
+  "bytes": "8c 64 00 64 00 07 b9 0b 01",
+  "meaning": {
+    "look_at": {
+      "at": {
+        "ground": {
+          "pos": {
+            "x": 100,
+            "y": 100,
+            "z": 7
+          },
+          "stack": 1
+        }
+      },
+      "item_id": 3001
+    }
+  }
+}
