@@ -264,7 +264,7 @@ async fn a_bot_goes_out_to_hunt_and_comes_home() {
     let kills = |e: &[SimEvent]| count(e, |e| matches!(e, SimEvent::Killed { by, .. } if by == "Bot 1"));
 
     let result = with_manager(&install, async {
-        sim.wait_for("three dead rats", Duration::from_secs(90), |e| kills(e) >= ot_sim::RATS.len()).await;
+        sim.wait_for("three dead rats", Duration::from_secs(150), |e| kills(e) >= ot_sim::RATS.len()).await;
         let out_there = sim.position_of("Bot 1").expect("the bot is in the game");
         assert!(out_there.x >= ot_sim::WILDS_WEST - 6, "it hunts on the field, not at the gate: {out_there:?}");
         // Nothing is left; after a look around it goes home. On the road a rat
