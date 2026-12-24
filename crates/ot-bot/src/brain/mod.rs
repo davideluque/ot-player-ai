@@ -864,7 +864,8 @@ impl Brain {
                     // For the log: what it was at when the plan came to nothing.
                     if done == Status::Failure {
                         let (goal, step) = (&goals[cur].name, &self.was_at);
-                        self.notes.push(format!("gives up on {goal} (at: {step})"));
+                        let walk = self.mover.trouble().map(|why| format!("; the walk: {why}")).unwrap_or_default();
+                        self.notes.push(format!("gives up on {goal} (at: {step}{walk})"));
                     }
                     // A plan whose steps were all skipped has seen to nothing.
                     if done == Status::Success {
