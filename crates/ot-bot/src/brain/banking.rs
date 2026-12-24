@@ -62,6 +62,7 @@ pub struct Banking {
     asked_at: f64,
     waited: bool,
     went_closer: bool,
+    greeted_again: bool,
 }
 
 /// The nearest banker that the bot has not found to be none for it: not every
@@ -121,6 +122,13 @@ impl Banking {
         // The banker has answered what was last said to it; or it never will.
         let spoke = ctx.pack.shops.npc_spoke_at(&self.npc) >= self.asked_at;
         let silent = !spoke && now - self.asked_at > ANSWER_SECONDS;
+        // No welcome: it was busy, or did not hear. Once more, as anybody would.
+        if silent && matches!(self.stage, Stage::Balance) && !std::mem::replace(&mut self.greeted_again, true) {
+            ctx.out.push(ClientMsg::Say(Speech::Say("hi".into())));
+            self.asked_at = now;
+            self.next_at = now + ctx.rng.range(1.3, 2.4);
+            return Status::Running;
+        }
         if silent && !matches!(self.stage, Stage::Walking | Stage::Greet) {
             // Nothing is asked of, and nothing confirmed to, somebody who does not answer.
             ctx.people.tell(format!("gets nowhere with {}", self.npc), now);

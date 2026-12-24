@@ -631,6 +631,9 @@ impl Node {
                         *quiet_since = Some(ctx.now);
                     } else if *ctx.mover.state() == MoveState::Moving {
                         ctx.activity = format!("{} > moving on to another ground", ctx.trail.join(" > "));
+                    } else if !matches!(ctx.mover.state(), MoveState::Failed(_)) {
+                        // Something on the way had to be fought or picked up: on with the walk.
+                        ctx.mover.go(ground.center, ground.radius.min(3) + 1, ctx.now);
                     } else if walks < WALKS_TO_GIVE_UP {
                         ctx.mover.go(ground.center, ground.radius.min(3) + 1, ctx.now);
                         moving_on.walks = Some(walks + 1);
