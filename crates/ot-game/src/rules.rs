@@ -30,6 +30,8 @@ pub struct Walking {
     pub usual_ground: u16,
     /// The speed of a creature nobody knows the speed of: a new character's.
     pub usual_speed: u16,
+    /// How much faster every level makes a character.
+    pub speed_per_level: u16,
 }
 
 impl Walking {

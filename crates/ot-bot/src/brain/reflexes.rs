@@ -88,6 +88,8 @@ pub struct Me<'a> {
     pub fights: Option<u32>,
     /// It holds a bow and has nothing to shoot: whatever comes at it, it runs.
     pub harmless: bool,
+    /// It has made up its mind to get away from a player, blows or no blows.
+    pub runs: bool,
 }
 
 /// What a reflex wants the body for.
@@ -280,7 +282,8 @@ impl Reflexes {
         let outgunned = me.harmless
             && !attackers.is_empty()
             && around.world.pos.is_some_and(|here| !around.knowledge.is_safe(here));
-        self.fleeing = (outgunned || self.wants_to_flee(defs, around, me, &attackers)) && home.is_some();
+        let leaves = me.runs && around.world.pos.is_some_and(|here| !around.knowledge.is_safe(here));
+        self.fleeing = (leaves || outgunned || self.wants_to_flee(defs, around, me, &attackers)) && home.is_some();
         if let (true, Some(to)) = (self.fleeing, home) {
             return Some(Urge::Flee { to });
         }
@@ -419,6 +422,15 @@ impl Reflexes {
         world.visible_creatures().filter(|c| c.kind == CreatureKind::Player && lately(&c.id)).map(|c| c.id).collect()
     }
 
+    /// The same, each with when their last blow landed, the latest first.
+    pub fn blows_of_players(&self, world: &World, now: f64) -> Vec<(u32, f64)> {
+        let at = |id: u32| self.attackers.get(&id).map_or(0.0, |at| at - PLAYER_BLOW_LINGERS_SECONDS);
+        let mut blows: Vec<(u32, f64)> =
+            self.players_attacking(world, now).into_iter().map(|id| (id, at(id))).collect();
+        blows.sort_by(|a, b| b.1.total_cmp(&a.1));
+        blows
+    }
+
     /// How near the bot keeps to what it fights just now.
     pub fn keeps(&self) -> u32 {
         self.aim.map_or(1, |aim| aim.keep)
@@ -522,7 +534,8 @@ mod tests {
 
     const RAT: u32 = 0x4000_0001;
     const BEAR: u32 = 0x4000_0002;
-    const KNIGHT: Me = Me { vocation: "knight", brave: 0.5, careful: false, fights: None, harmless: false };
+    const KNIGHT: Me =
+        Me { vocation: "knight", brave: 0.5, careful: false, fights: None, harmless: false, runs: false };
 
     struct Setup {
         world: World,

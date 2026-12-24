@@ -43,11 +43,36 @@ impl Temperament {
     }
 }
 
+/// What bots may do to real players.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum RealPlayers {
+    /// Never strike at one, not even at one who attacks.
+    #[default]
+    Off,
+    /// Strike back at one who attacks, for as long as they do; never begin.
+    Defend,
+    /// Treat them as bots treat each other.
+    Full,
+}
+
+impl RealPlayers {
+    pub const NAMES: &'static str = "\"off\", \"defend\" or \"full\"";
+
+    pub fn parse(name: &str) -> Option<Self> {
+        match name {
+            "off" => Some(Self::Off),
+            "defend" => Some(Self::Defend),
+            "full" => Some(Self::Full),
+            _ => None,
+        }
+    }
+}
+
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Temperaments {
-    /// The one switch: while this is off, no bot ever attacks a real player,
-    /// not even one who attacked it. Bots still fight each other.
-    pub attack_real_players: bool,
+    /// The one switch for real players. Bots still fight each other.
+    pub real_players: RealPlayers,
+    pub lines: super::duel::Lines,
     pub kinds: Vec<Temperament>,
 }
 
@@ -244,7 +269,8 @@ mod tests {
     fn kinds() -> Temperaments {
         let kind = |name: &str, chance: f64| Temperament { name: name.into(), chance, ..Temperament::neutral() };
         Temperaments {
-            attack_real_players: false,
+            real_players: RealPlayers::Off,
+            lines: Default::default(),
             kinds: vec![kind("friendly", 0.4), kind("neutral", 0.4), kind("thief", 0.15), kind("killer", 0.05)],
         }
     }

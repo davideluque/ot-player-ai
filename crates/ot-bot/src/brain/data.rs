@@ -9,7 +9,7 @@ use super::pieces::{Curve, Input, Place};
 use super::reactions::{ReactionDef, Trigger};
 use super::reflexes::{FightBack, Flee, Heal, ReflexDefs};
 use super::shopping::Errand;
-use super::temperament::{Temperament, Temperaments};
+use super::temperament::{RealPlayers, Temperament, Temperaments};
 use crate::knowledge::PlaceKind;
 use anyhow::{anyhow, bail, Context, Result};
 use ot_game::{Direction, Rules};
@@ -640,8 +640,24 @@ impl Behavior {
                             });
                         }
                         "players" => {
+                            if name == "says" {
+                                let mut f = Fields::new(entry, at.clone())?;
+                                let mut lines = |key: &'static str| -> Result<Vec<String>> {
+                                    let line = |v: &Value| v.as_str().map(str::to_string);
+                                    let lines: Option<Vec<String>> = f.list(key)?.iter().map(line).collect();
+                                    let lines = lines.ok_or_else(|| anyhow!("{at}: `{key}` is a list of lines"))?;
+                                    for line in &lines {
+                                        check_line(&line.replace("{name}", "x")).with_context(|| at.clone())?;
+                                    }
+                                    Ok(lines)
+                                };
+                                let (warn, help, why) = (lines("warn")?, lines("help")?, lines("why")?);
+                                temperaments.lines = super::duel::Lines { warn, help, why };
+                                f.finish()?;
+                                continue;
+                            }
                             if name != "attacks" {
-                                bail!("{at}: unknown (known: attacks)");
+                                bail!("{at}: unknown (known: attacks, says)");
                             }
                             // One switch, in one place: a second file must not
                             // quietly turn it the other way.
@@ -649,10 +665,10 @@ impl Behavior {
                                 bail!("{at}: the switch is already set in another place");
                             }
                             let mut f = Fields::new(entry, at.clone())?;
-                            temperaments.attack_real_players = match f.get("on_real_players") {
-                                Some(Value::Boolean(yes)) => *yes,
-                                _ => bail!("{at}: needs `on_real_players`, true or false"),
-                            };
+                            let wanted = f.get("on_real_players").and_then(Value::as_str);
+                            temperaments.real_players = wanted
+                                .and_then(RealPlayers::parse)
+                                .ok_or_else(|| anyhow!("{at}: needs `on_real_players`: {}", RealPlayers::NAMES))?;
                             f.finish()?;
                         }
                         "looks" => {
@@ -934,11 +950,11 @@ steps = [{ wait = [1, 3] }, { turn = "random" }, { turn = "north" }, { wait = 2 
 
     #[test]
     fn the_switch_for_real_players_is_set_in_one_place_only() {
-        let off = ("a.toml".to_string(), "[players.attacks]\non_real_players = false\n".to_string());
-        let on = ("b.toml".to_string(), "[players.attacks]\non_real_players = true\n".to_string());
+        let off = ("a.toml".to_string(), "[players.attacks]\non_real_players = \"off\"\n".to_string());
+        let on = ("b.toml".to_string(), "[players.attacks]\non_real_players = \"full\"\n".to_string());
         let error = Behavior::from_sources(&[off.clone(), on], &[], crate::profile::rules()).unwrap_err().to_string();
         assert!(error.contains("already set"), "{error}");
-        let typo = ("a.toml".to_string(), "[players.attacks]\non_real_player = true\n".to_string());
+        let typo = ("a.toml".to_string(), "[players.attacks]\non_real_player = \"full\"\n".to_string());
         let error = Behavior::from_sources(&[typo], &[], crate::profile::rules()).unwrap_err().to_string();
         assert!(error.contains("on_real_players"), "a misspelt switch is not a switch left off: {error}");
         let kinds = "[temperament.thief]\nchance = 0.1\nsteals = true\n[temperament.kind]\nchance = 0.9\nhelps = 0.5\n";
@@ -948,7 +964,7 @@ steps = [{ wait = [1, 3] }, { turn = "random" }, { turn = "north" }, { wait = 2 
             crate::profile::rules(),
         )
         .unwrap();
-        assert!(!behavior.temperaments.attack_real_players);
+        assert_eq!(behavior.temperaments.real_players, RealPlayers::Off);
         let names: Vec<_> = behavior.temperaments.kinds.iter().map(|k| (k.name.as_str(), k.steals, k.helps)).collect();
         assert_eq!(names, [("kind", false, 0.5), ("thief", true, 0.0)]);
     }
