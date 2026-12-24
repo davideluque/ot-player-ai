@@ -129,7 +129,13 @@ pub struct Threat {
     pub ranged: bool,
     /// Something there poisons, burns or the like.
     pub lingering: bool,
+    /// The monsters that would come at once, the most harmful of the ground:
+    /// the health and the damage a second of each. Unused places hold zeros.
+    pub pack: [(u32, f64); AT_ONCE],
 }
+
+/// How many monsters of a ground a hunter must reckon with at one time.
+pub const AT_ONCE: usize = 3;
 
 impl Ground {
     pub fn count(&self) -> u32 {
@@ -237,8 +243,9 @@ impl Knowledge {
         }
         let shops: Vec<String> =
             know.places.iter().filter(|p| p.kind == PlaceKind::Shop).map(|p| p.name.clone()).collect();
+        let scripts = ot_data::npcs::Scripts::index(&npc_dir);
         for name in shops {
-            know.learn_wares(&name, ot_data::npcs::wares_of(&npc_dir, &name));
+            know.learn_wares(&name, scripts.wares_of(&name));
         }
         let foods = ot_data::foods::load(data_dir).map_err(|e| anyhow!("cannot read the food script: {e}"))?;
         know.learn_foods(&foods);
@@ -633,9 +640,12 @@ impl Knowledge {
             }
             let mut threat = Some(Threat::default());
             let mut experience = 0;
+            let mut fiercest: Vec<(u32, f64)> = Vec::new();
             for (name, count) in &counts {
                 match (monsters.get(name), &mut threat) {
                     (Some(m), Some(t)) => {
+                        let of_this_kind = (*count as usize).min(AT_ONCE);
+                        fiercest.extend(std::iter::repeat_n((m.health, m.damage_per_second()), of_this_kind));
                         t.health = t.health.max(m.health);
                         t.worst_hit = t.worst_hit.max(m.worst_hit());
                         t.damage_per_second = t.damage_per_second.max(m.damage_per_second());
@@ -644,6 +654,12 @@ impl Knowledge {
                         experience += m.experience * count;
                     }
                     _ => threat = None,
+                }
+            }
+            fiercest.sort_by(|a, b| b.1.total_cmp(&a.1).then(b.0.cmp(&a.0)));
+            if let Some(threat) = &mut threat {
+                for (place, monster) in threat.pack.iter_mut().zip(fiercest) {
+                    *place = monster;
                 }
             }
             let mut kinds: Vec<(String, u32)> = counts.into_iter().map(|(name, n)| (name.to_string(), n)).collect();

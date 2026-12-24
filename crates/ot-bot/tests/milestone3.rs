@@ -293,11 +293,13 @@ async fn a_bot_goes_out_to_hunt_and_comes_home() {
         // Bitten on the road, it eats some of the cheese it found.
         sim.wait_for("a meal", Duration::from_secs(30), |e| count(e, |e| matches!(e, SimEvent::Ate(_))) > 0).await;
         // From the temple it goes to the shopkeeper, sells the pelts and buys cheese
-        // with the money, in one visit.
+        // with the money, in one visit, and closes the window behind it.
         let sold = |e: &[SimEvent]| count(e, |e| matches!(e, SimEvent::Sold { item: ot_sim::PELT, count: 3, .. }));
         let bought = |e: &[SimEvent]| count(e, |e| matches!(e, SimEvent::Bought { item: ot_sim::CHEESE, .. }));
+        let closed = |e: &[SimEvent]| count(e, |e| matches!(e, SimEvent::ShopClosed(who) if who == "Bot 1"));
         sim.wait_for("the pelts sold", Duration::from_secs(60), |e| sold(e) == 1).await;
         sim.wait_for("cheese bought", Duration::from_secs(20), |e| bought(e) == 1).await;
+        sim.wait_for("the shop closed", Duration::from_secs(20), |e| closed(e) == 1).await;
         tokio::time::sleep(Duration::from_secs(4)).await;
         let answer = control::send(&runtime, Command::Status).await.unwrap().expect("the manager answers");
         let bots: Vec<BotStatus> = serde_json::from_str(&answer).unwrap();
@@ -321,6 +323,16 @@ async fn a_bot_goes_out_to_hunt_and_comes_home() {
     let greetings = count(&events, |e| matches!(e, SimEvent::Said { who, text } if who == "Bot 1" && text == "hi"));
     assert_eq!(greetings, 1, "{events:#?}");
     assert_eq!(count(&events, |e| matches!(e, SimEvent::Sold { .. } | SimEvent::Bought { .. })), 2, "{events:#?}");
+    // The sale came first and paid for the cheese: the nine coins from the rats
+    // buy one piece, the twenty-one after the sale as many as it was short of.
+    let place = |wanted: fn(&SimEvent) -> bool| events.iter().position(wanted).expect("it happened");
+    let sale = place(|e| matches!(e, SimEvent::Sold { .. }));
+    let purchase = place(|e| matches!(e, SimEvent::Bought { .. }));
+    let closing = place(|e| matches!(e, SimEvent::ShopClosed(_)));
+    assert!(sale < purchase && purchase < closing, "{events:#?}");
+    let SimEvent::Bought { count: pieces, .. } = &events[purchase] else { unreachable!() };
+    assert!((3..=4).contains(pieces), "{pieces} pieces of cheese: {events:#?}");
+    assert_eq!(count(&events, |e| matches!(e, SimEvent::ShopClosed(_))), 1, "{events:#?}");
     // One request per rat: the server does the rest.
     let asked = count(&events, |e| matches!(e, SimEvent::Attack { .. }));
     assert_eq!(asked, ot_sim::RATS.len() + 1, "{events:#?}");

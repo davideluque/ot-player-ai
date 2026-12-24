@@ -50,6 +50,8 @@ pub struct Shop {
     pub offers: Vec<ShopOffer>,
     pub money: u32,
     pub sellable: Vec<(u16, u8)>,
+    /// How often the server has said what the bot has: it does after every deal.
+    pub updates: u32,
 }
 
 /// Something the bot noticed. Systems react to these instead of to packets.
@@ -429,10 +431,10 @@ impl World {
                     }
                 }
             }
-            ServerMsg::ShopOpen(offers) => self.shop = Some(Shop { offers, money: 0, sellable: Vec::new() }),
+            ServerMsg::ShopOpen(offers) => self.shop = Some(Shop { offers, ..Shop::default() }),
             ServerMsg::ShopGoods { money, sellable } => {
                 if let Some(shop) = &mut self.shop {
-                    (shop.money, shop.sellable) = (money, sellable);
+                    (shop.money, shop.sellable, shop.updates) = (money, sellable, shop.updates + 1);
                 }
             }
             ServerMsg::ShopClose => self.shop = None,

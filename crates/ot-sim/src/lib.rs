@@ -403,6 +403,8 @@ pub enum SimEvent {
         item: u16,
         count: u32,
     },
+    /// The shop window the player had open was closed.
+    ShopClosed(String),
     /// The player's health ran out.
     Died(String),
     /// The connection closed without a logout.
@@ -478,7 +480,7 @@ pub const CHEESE: u16 = 720;
 /// Something a monster leaves that the shopkeeper pays for.
 pub const PELT: u16 = 730;
 /// What the shopkeeper charges for a piece of cheese, and pays for a pelt.
-pub const CHEESE_COSTS: u32 = 2;
+pub const CHEESE_COSTS: u32 = 5;
 pub const PELT_PAYS: u32 = 4;
 /// The shopkeeper hears a player this far off.
 const EARSHOT: u32 = 3;
@@ -1130,6 +1132,7 @@ impl State {
         let Some(who) = self.index(id) else { return };
         if std::mem::take(&mut self.players[who].shop_open) {
             self.send_msg(who, &ServerMsg::ShopClose);
+            self.events.push(SimEvent::ShopClosed(self.players[who].name.clone()));
         }
         self.players[who].greeted = false;
     }
@@ -1139,11 +1142,18 @@ impl State {
         if !self.players[who].shop_open || item != PELT {
             return self.refuse(who, "Sorry, not possible.");
         }
-        let sold = self.take_from_bag(who, PELT, u32::from(amount));
-        if sold == 0 {
+        // All that was offered, or nothing: as the real server has it.
+        let sold = u32::from(amount);
+        if sold == 0 || self.carries(who, PELT) < sold {
             return self.refuse(who, "Sorry, not possible.");
         }
-        self.put_in_bag(who, Item { id: COINS, subtype: Some((sold * PELT_PAYS).min(100) as u8) });
+        self.take_from_bag(who, PELT, sold);
+        let mut owed = sold * PELT_PAYS;
+        while owed > 0 {
+            let pile = owed.min(100);
+            self.put_in_bag(who, Item { id: COINS, subtype: Some(pile as u8) });
+            owed -= pile;
+        }
         self.shop_goods(who);
         self.npc_says(who, format!("You sold {sold} rat pelt(s) for {} gold.", sold * PELT_PAYS));
         let who = self.players[who].name.clone();

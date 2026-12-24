@@ -111,6 +111,14 @@ pub struct Brain {
     pub status: MindStatus,
 }
 
+/// A shop window nobody is at any more is closed, as a player would close it.
+fn close_a_stray_shop(world: &World, closed_at: &mut f64, now: f64, out: &mut Vec<ClientMsg>) {
+    if world.shop.is_some() && now >= *closed_at + 2.0 {
+        out.push(ClientMsg::ShopClose);
+        *closed_at = now;
+    }
+}
+
 impl Brain {
     pub fn new(
         behavior: Rc<Behavior>,
@@ -356,6 +364,7 @@ impl Brain {
         }
         self.fleeing = fleeing;
         if let Some(urge) = urge {
+            close_a_stray_shop(world, &mut self.shop_closed_at, now, out);
             let doing = self.reflexes.act(&urge, &around, &mut self.mover, now, out);
             self.status.activity = doing.unwrap_or_default();
             self.mover.tick(world, now, &mut self.rng, out);
@@ -410,10 +419,8 @@ impl Brain {
                 }
             }
         }
-        // A shop window nobody is at any more is closed, as a player would close it.
-        if world.shop.is_some() && !at_a_shop && now >= self.shop_closed_at + 2.0 {
-            out.push(ClientMsg::ShopClose);
-            self.shop_closed_at = now;
+        if !at_a_shop {
+            close_a_stray_shop(world, &mut self.shop_closed_at, now, out);
         }
         let scene = reactions::Scene { world, personality: &self.personality, bots: &self.shared.bots, now };
         let stand_until = self.reactions.tick(&self.behavior.reactions, &scene, &mut self.voice, &mut self.rng, out);

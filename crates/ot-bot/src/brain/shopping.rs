@@ -5,17 +5,23 @@
 //!
 //! The talk is what a player types: "hi" aloud, "trade" and "bye" to the NPC.
 //! Which NPC deals in what comes from the server's own NPC scripts; what it
-//! really offers and pays is read from the shop window once it is open.
+//! really offers and pays is read from the shop window once it is open. After
+//! each deal the bot waits for the server to say what it has now.
+//!
+//! Only what the bot took from a body in order to sell it is sold: never what
+//! it came with.
 
 use super::pack::PackDefs;
 use super::tree::{Ctx, Status};
+use crate::knowledge::Knowledge;
 use crate::mover::MoveState;
 use crate::world::{Shop, World};
 use ot_data::npcs::Ware;
 use ot_protocol::game::client::Speech;
 use ot_protocol::game::server::ShopOffer;
 use ot_protocol::game::ClientMsg;
-use ot_protocol::CreatureKind;
+use ot_protocol::{CreatureKind, Position};
+use std::collections::HashMap;
 
 /// A visit that takes longer than this, from the greeting on, is broken off.
 const VISIT_SECONDS: f64 = 60.0;
@@ -23,13 +29,21 @@ const VISIT_SECONDS: f64 = 60.0;
 const WALK_SECONDS: f64 = 240.0;
 /// The NPC answers a greeting within this long, or did not hear it.
 const ANSWER_SECONDS: f64 = 6.0;
+/// The server answers a deal within this long, or nothing came of it.
+const DEAL_SECONDS: f64 = 3.0;
 /// NPCs hear a player this far off.
 const EARSHOT: u32 = 3;
 /// Nobody strikes more deals than this in one visit.
 const DEALS_A_VISIT: u8 = 12;
 /// After paying for nothing (too heavy, not enough money after all, or whatever
-/// the NPC's reason), the bot does not try to buy again for this long.
+/// the NPC's reason), the bot does not try to buy that kind of thing again for
+/// this long.
 const FUTILE_SECONDS: f64 = 1800.0;
+/// A shop where nobody answered is left alone for this long.
+const SHUN_SECONDS: f64 = 600.0;
+/// What the bot carries is not known before its backpack is open: the errands
+/// wait this long for that, at most.
+const BAG_SECONDS: f64 = 12.0;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Errand {
@@ -51,47 +65,115 @@ impl Errand {
     }
 }
 
+/// What a bot remembers about its errands from one plan to the next.
+#[derive(Clone, Debug, Default)]
+pub struct Memory {
+    /// What it took from bodies in order to sell it, and how many.
+    for_sale: HashMap<u16, u32>,
+    /// Kinds of purchase that came to nothing, and until when they are left alone.
+    futile: Vec<(Errand, f64)>,
+    /// Shops where nobody answered, and until when they are left alone.
+    shunned: Vec<(Position, f64)>,
+}
+
+impl Memory {
+    pub fn took_to_sell(&mut self, item: u16, count: u32) {
+        if count > 0 {
+            *self.for_sale.entry(item).or_default() += count;
+        }
+    }
+
+    fn sold(&mut self, item: u16, count: u32) {
+        if let Some(left) = self.for_sale.get_mut(&item) {
+            *left = left.saturating_sub(count);
+        }
+        self.for_sale.retain(|_, left| *left > 0);
+    }
+
+    fn for_sale(&self, item: u16) -> u32 {
+        self.for_sale.get(&item).copied().unwrap_or(0)
+    }
+
+    fn is_futile(&self, errand: Errand, now: f64) -> bool {
+        self.futile.iter().any(|(what, until)| *what == errand && now < *until)
+    }
+
+    fn is_shunned(&self, shop: Position, now: f64) -> bool {
+        self.shunned.iter().any(|(at, until)| *at == shop && now < *until)
+    }
+
+    fn forget_the_old(&mut self, now: f64) {
+        self.futile.retain(|(_, until)| now < *until);
+        self.shunned.retain(|(_, until)| now < *until);
+    }
+}
+
 #[derive(Debug)]
 enum Stage {
     Walking { walks: u8 },
-    Greet,
+    Greet { closed_at: f64 },
     Ask { since: f64, asked: bool },
     Deal,
     Leave { since: f64, said: bool },
 }
 
+/// A deal the server has been asked for.
+#[derive(Clone, Copy, Debug)]
+enum Asked {
+    Sale { item: u16, amount: u32 },
+    Purchase { errand: Errand, item: u16, cost: u32 },
+}
+
+#[derive(Debug)]
+struct Pending {
+    asked: Asked,
+    at: f64,
+    /// The shop window's count of updates and the bot's money when it asked.
+    updates: u32,
+    money: u32,
+}
+
 #[derive(Debug)]
 struct Visit {
     npc: String,
+    /// The shop's place in the knowledge.
+    shop: Position,
     stage: Stage,
     since: f64,
     next_at: f64,
     greetings: u8,
     deals: u8,
-    /// Items already offered for sale here, and errands already bought for, with
-    /// how much of the kind the bot had before.
+    /// Items already offered for sale here, and errands already bought for.
     sold: Vec<u16>,
-    bought: Vec<(Errand, u32)>,
+    tried: Vec<Errand>,
+    /// What may still be spent here; settled when the first purchase is thought of.
+    allowance: Option<u32>,
+    pending: Option<Pending>,
+    /// The deals were gone through to the end.
+    done: bool,
 }
 
 #[derive(Debug, Default)]
 pub struct Shopping {
     started: bool,
+    waiting_since: Option<f64>,
     todo: Vec<Errand>,
-    /// NPCs already seen on this round: nobody goes back to argue.
-    visited: Vec<String>,
+    /// Shops already seen on this round: nobody goes back to argue.
+    visited: Vec<Position>,
     visit: Option<Visit>,
 }
 
 /// What the bot would do at a shop, given what it carries and the settings.
 struct Wishes<'a> {
     world: &'a World,
-    ctx_food: u32,
-    potion_ids: Vec<u16>,
+    knowledge: &'a Knowledge,
+    food: u32,
+    /// The potions of the heal reflex, best first: item and the name it goes by there.
+    potion_kinds: Vec<(u16, String)>,
     potions: u32,
     gold: u32,
-    /// Buying led nowhere lately.
-    no_buying: bool,
+    now: f64,
+    memory: Memory,
     defs: &'a PackDefs,
 }
 
@@ -101,7 +183,7 @@ impl Shopping {
     }
 
     pub fn tick(&mut self, errands: &[Errand], ctx: &mut Ctx) -> Status {
-        let (world, knowledge) = (ctx.world, ctx.knowledge);
+        let (world, knowledge, now) = (ctx.world, ctx.knowledge, ctx.now);
         let Some(here) = world.pos else { return Status::Failure };
         if !self.started {
             // Nobody who is on the way out to hunt turns back for bread: a plan
@@ -109,31 +191,42 @@ impl Shopping {
             if ctx.trip.is_some() && !*ctx.trip_over {
                 return Status::Success;
             }
-            (self.started, self.todo, self.visited, self.visit) = (true, errands.to_vec(), Vec::new(), None);
+            // Nothing to buy and nothing to sell, ever.
+            let defs = ctx.pack_defs;
+            if defs.supplies.is_none() && defs.loot.as_ref().is_none_or(|loot| loot.worth.is_none()) {
+                return Status::Success;
+            }
+            // Empty and not yet looked into are not the same.
+            if !ctx.pack.knows_its_bag(world) && now - *self.waiting_since.get_or_insert(now) < BAG_SECONDS {
+                return Status::Running;
+            }
+            ctx.pack.shops.forget_the_old(now);
+            *self = Self { started: true, todo: errands.to_vec(), ..Self::default() };
         }
         ctx.shopping = true;
-        let now = ctx.now;
         if self.visit.is_none() {
             // The next errand that is worth a walk, and who to see about it.
             while let Some(errand) = self.todo.first().copied() {
                 let wishes = Wishes::of(ctx);
-                let shop = knowledge
-                    .shops_with(here, |ware| wishes.served_by(errand, ware, ctx))
-                    .into_iter()
-                    .find(|place| !self.visited.iter().any(|seen| seen.eq_ignore_ascii_case(&place.name)));
-                match shop {
+                let shops = knowledge.shops_with(here, |ware| wishes.served_by(errand, ware, ctx));
+                let unseen = |at: Position| !self.visited.contains(&at) && !wishes.memory.is_shunned(at, now);
+                match shops.into_iter().find(|place| unseen(place.center)) {
                     Some(place) => {
                         ctx.mover.go(place.center, EARSHOT, now);
-                        self.visited.push(place.name.clone());
+                        self.visited.push(place.center);
                         self.visit = Some(Visit {
                             npc: place.name.clone(),
+                            shop: place.center,
                             stage: Stage::Walking { walks: 1 },
                             since: now,
                             next_at: now,
                             greetings: 0,
                             deals: 0,
                             sold: Vec::new(),
-                            bought: Vec::new(),
+                            tried: Vec::new(),
+                            allowance: None,
+                            pending: None,
+                            done: false,
                         });
                         break;
                     }
@@ -167,14 +260,20 @@ impl Shopping {
                     if visit.greetings == 0 {
                         visit.since = now;
                     }
-                    visit.stage = Stage::Greet;
+                    visit.stage = Stage::Greet { closed_at: f64::NEG_INFINITY };
                     visit.next_at = now + ctx.rng.range(0.6, 1.6);
                 }
                 // Not at its post, or no way there.
                 _ => over = true,
             },
-            Stage::Greet => {
-                if now >= visit.next_at {
+            Stage::Greet { closed_at } => {
+                if world.shop.is_some() {
+                    // A window left open by an earlier talk: that one first.
+                    if now - *closed_at > 2.0 {
+                        ctx.out.push(ClientMsg::ShopClose);
+                        *closed_at = now;
+                    }
+                } else if now >= visit.next_at {
                     ctx.out.push(ClientMsg::Say(Speech::Say("hi".into())));
                     visit.greetings += 1;
                     visit.stage = Stage::Ask { since: now, asked: false };
@@ -182,7 +281,7 @@ impl Shopping {
                 }
             }
             Stage::Ask { since, asked } => {
-                if world.shop.is_some() {
+                if *asked && world.shop.as_ref().is_some_and(|shop| shop.updates > 0) {
                     // A look down the list.
                     visit.stage = Stage::Deal;
                     visit.next_at = now + ctx.rng.range(1.0, 2.2);
@@ -200,21 +299,48 @@ impl Shopping {
                     }
                 }
             }
-            Stage::Deal => match &world.shop {
-                None => over = true,
-                Some(_) if now < visit.next_at => {}
-                Some(shop) => {
+            Stage::Deal => match (&world.shop, visit.pending.take()) {
+                (None, _) => over = true,
+                // The server has not said yet what came of the last deal.
+                (Some(shop), Some(pending)) if shop.updates == pending.updates && now - pending.at <= DEAL_SECONDS => {
+                    visit.pending = Some(pending);
+                }
+                (Some(shop), Some(pending)) => {
+                    let answered = shop.updates != pending.updates;
+                    match pending.asked {
+                        Asked::Sale { item, amount } => {
+                            if answered && shop.money > pending.money {
+                                ctx.pack.shops.sold(item, amount);
+                            }
+                        }
+                        Asked::Purchase { errand, item, cost } => {
+                            if answered && shop.money < pending.money {
+                                visit.allowance = visit.allowance.map(|left| left.saturating_sub(cost));
+                                // A bot that ran out of a potion drinks it again.
+                                let wishes = Wishes::of(ctx);
+                                if let Some((_, name)) = wishes.potion_kinds.iter().find(|(id, _)| *id == item) {
+                                    ctx.reflexes.restocked(name);
+                                }
+                            } else {
+                                ctx.pack.shops.futile.push((errand, now + FUTILE_SECONDS));
+                            }
+                        }
+                    }
+                    visit.next_at = now + ctx.rng.range(0.8, 1.8);
+                }
+                (Some(_), None) if now < visit.next_at => {}
+                (Some(shop), None) => {
                     let wishes = Wishes::of(ctx);
-                    let deal = (visit.deals < DEALS_A_VISIT)
-                        .then(|| wishes.next_deal(shop, &self.todo, &mut visit.sold, &mut visit.bought, ctx))
-                        .flatten();
+                    let deal =
+                        (visit.deals < DEALS_A_VISIT).then(|| wishes.next_deal(shop, &self.todo, visit)).flatten();
                     match deal {
-                        Some(deal) => {
-                            ctx.out.push(deal);
+                        Some((request, asked)) => {
+                            ctx.out.push(request);
                             visit.deals += 1;
-                            visit.next_at = now + ctx.rng.range(0.8, 1.8);
+                            visit.pending = Some(Pending { asked, at: now, updates: shop.updates, money: shop.money });
                         }
                         None => {
+                            visit.done = true;
                             visit.stage = Stage::Leave { since: now, said: false };
                             visit.next_at = now + ctx.rng.range(0.7, 1.6);
                         }
@@ -233,16 +359,15 @@ impl Shopping {
             if world.shop.is_some() {
                 ctx.out.push(ClientMsg::ShopClose);
             }
-            // What this NPC could do for the bot is done, or cannot be done here.
-            let wares = knowledge.wares(&visit.npc);
-            let wishes = Wishes::of(ctx);
-            // A deal was asked for and nothing came of it.
-            if visit.bought.iter().any(|(errand, before)| wishes.has(*errand) <= *before) {
-                ctx.pack.no_buying_until = now + FUTILE_SECONDS;
-            }
-            self.todo.retain(|errand| *errand == Errand::Sell || !wares.iter().any(|w| wishes.kind(*errand, w, ctx)));
-            if !wishes.has_something_to_sell(ctx) {
-                self.todo.retain(|errand| *errand != Errand::Sell);
+            if visit.done {
+                // What this NPC could do for the bot is done. Selling goes on
+                // elsewhere while something is left that another shop takes.
+                let wares = knowledge.wares(&visit.npc);
+                let wishes = Wishes::of(ctx);
+                self.todo.retain(|errand| *errand == Errand::Sell || !wares.iter().any(|w| wishes.kind(*errand, w)));
+            } else {
+                // Nobody there, or no answer: another shop may do, this one not for a while.
+                ctx.pack.shops.shunned.push((visit.shop, now + SHUN_SECONDS));
             }
             self.visit = None;
         }
@@ -253,145 +378,154 @@ impl Shopping {
 impl<'a> Wishes<'a> {
     fn of(ctx: &Ctx<'a>) -> Self {
         let (world, defs) = (ctx.world, ctx.pack_defs);
-        let carried = ctx.pack.carried(world);
         let potion_names = ctx.reflex_defs.heal.as_ref().map_or(&[][..], |heal| heal.potions.as_slice());
-        let potion_ids: Vec<u16> = potion_names.iter().filter_map(|name| world.item_types().id_of(name)).collect();
-        let count = |wanted: &dyn Fn(u16) -> bool| carried.iter().filter(|i| wanted(i.id)).map(|i| i.count()).sum();
+        let kind = |name: &String| Some((world.item_types().id_of(name)?, name.clone()));
+        let potion_kinds: Vec<(u16, String)> = potion_names.iter().filter_map(kind).collect();
+        let count =
+            |wanted: &dyn Fn(u16) -> bool| ctx.pack.at_hand(world).filter(|i| wanted(i.id)).map(|i| i.count()).sum();
         Self {
             world,
-            ctx_food: count(&|id| ctx.knowledge.food(id).is_some()),
-            potions: count(&|id| potion_ids.contains(&id)),
-            potion_ids,
-            gold: gold(world, carried),
-            no_buying: ctx.now < ctx.pack.no_buying_until,
+            knowledge: ctx.knowledge,
+            food: count(&|id| ctx.knowledge.food(id).is_some()),
+            potions: count(&|id| potion_kinds.iter().any(|(kind, _)| *kind == id)),
+            potion_kinds,
+            gold: gold(world, ctx.pack.carried(world)),
+            now: ctx.now,
+            memory: ctx.pack.shops.clone(),
             defs,
         }
     }
 
-    /// Whether this is something the bot brought home to sell.
-    fn sells(&self, item: u16, ctx: &Ctx) -> bool {
-        let Some(loot) = &self.defs.loot else { return false };
+    fn is_potion(&self, item: u16) -> bool {
+        self.potion_kinds.iter().any(|(kind, _)| *kind == item)
+    }
+
+    /// How many of this item the bot would sell: what it took from bodies for
+    /// that, and nothing it is told to keep.
+    fn sells(&self, item: u16) -> u32 {
+        let Some(loot) = &self.defs.loot else { return 0 };
         let name = self.world.items().name(item).to_lowercase();
-        let enough = loot.worth.is_some_and(|worth| ctx.knowledge.worth(item) >= worth.max(1));
-        enough && !loot.keep.contains(&name) && ctx.knowledge.food(item).is_none() && !self.potion_ids.contains(&item)
+        if loot.worth.is_none() || loot.keep.contains(&name) || self.is_potion(item) {
+            return 0;
+        }
+        self.memory.for_sale(item)
     }
 
-    fn has_something_to_sell(&self, ctx: &Ctx) -> bool {
-        ctx.pack.carried(self.world).iter().any(|item| self.sells(item.id, ctx))
-    }
-
-    /// The most to spend in one go.
+    /// The most to spend in one visit.
     fn budget(&self, money: u32) -> u32 {
         let share = self.defs.supplies.as_ref().map_or(0.0, |s| s.spend);
         (f64::from(money) * share) as u32
     }
 
-    /// How much the bot has of what the errand buys.
-    fn has(&self, errand: Errand) -> u32 {
-        match errand {
-            Errand::Food => self.ctx_food,
-            Errand::Potions => self.potions,
-            Errand::Sell => 0,
+    /// How many pieces of food, or potions, the bot likes to have.
+    fn likes(&self, errand: Errand) -> u32 {
+        match (&self.defs.supplies, errand) {
+            (Some(supplies), Errand::Food) => supplies.food,
+            (Some(supplies), Errand::Potions) => supplies.potions,
+            _ => 0,
         }
     }
 
-    /// How many of this offer the bot could take: what it is short of, what the
+    /// How many more of them it wants.
+    fn short_of(&self, errand: Errand) -> u32 {
+        let has = if errand == Errand::Food { self.food } else { self.potions };
+        self.likes(errand).saturating_sub(has)
+    }
+
+    /// How many of this offer the bot would take: what it is short of, what the
     /// money allows, and what it can still carry.
-    fn affordable(&self, errand: Errand, offer: &ShopOffer, money: u32) -> u32 {
+    fn affordable(&self, errand: Errand, offer: &ShopOffer, allowance: u32) -> u32 {
         if offer.buy_price == 0 {
             return 0;
         }
         let carries = self.world.stats.free_capacity / offer.weight.max(1);
-        self.short_of(errand).min(self.budget(money) / offer.buy_price).min(carries).min(100)
-    }
-
-    /// How many more pieces of food, or potions, the bot wants.
-    fn short_of(&self, errand: Errand) -> u32 {
-        let Some(supplies) = &self.defs.supplies else { return 0 };
-        match errand {
-            Errand::Food => supplies.food.saturating_sub(self.ctx_food),
-            Errand::Potions => supplies.potions.saturating_sub(self.potions),
-            Errand::Sell => 0,
-        }
+        self.short_of(errand).min(allowance / offer.buy_price).min(carries).min(100)
     }
 
     /// Whether this ware is of the kind the errand is about, whatever the need.
-    fn kind(&self, errand: Errand, ware: &Ware, ctx: &Ctx) -> bool {
+    fn kind(&self, errand: Errand, ware: &Ware) -> bool {
         match errand {
             Errand::Sell => ware.pays > 0,
-            Errand::Food => ware.charges > 0 && ctx.knowledge.food(ware.item).is_some(),
-            Errand::Potions => ware.charges > 0 && self.potion_ids.contains(&ware.item),
+            Errand::Food => ware.charges > 0 && self.knowledge.food(ware.item).is_some(),
+            Errand::Potions => ware.charges > 0 && self.is_potion(ware.item),
         }
     }
 
     /// Whether going to an NPC with this ware would get the errand anywhere. For
-    /// buying: only when the bot is down to half of what it wants, and can pay.
+    /// buying: only when the bot is down to half of what it likes to have, can
+    /// pay, and was not turned away lately.
     fn served_by(&self, errand: Errand, ware: &Ware, ctx: &Ctx) -> bool {
-        if !self.kind(errand, ware, ctx) {
-            return false;
-        }
         match errand {
             Errand::Sell => {
                 let carried = ctx.pack.carried(self.world).iter().any(|item| item.id == ware.item);
-                carried && self.sells(ware.item, ctx)
+                ware.pays > 0 && carried && self.sells(ware.item) > 0
             }
             Errand::Food | Errand::Potions => {
-                let wanted = match (&self.defs.supplies, errand) {
-                    (Some(s), Errand::Food) => s.food,
-                    (Some(s), _) => s.potions,
-                    (None, _) => 0,
-                };
                 let short = self.short_of(errand);
-                !self.no_buying && short > 0 && short * 2 >= wanted && ware.charges <= self.budget(self.gold)
+                self.kind(errand, ware)
+                    && !self.memory.is_futile(errand, self.now)
+                    && short > 0
+                    && short * 2 >= self.likes(errand)
+                    && ware.charges <= self.budget(self.gold)
             }
         }
     }
 
     /// The next thing to do in the open shop: one sale or one purchase.
-    fn next_deal(
-        &self,
-        shop: &Shop,
-        todo: &[Errand],
-        sold: &mut Vec<u16>,
-        bought: &mut Vec<(Errand, u32)>,
-        ctx: &Ctx,
-    ) -> Option<ClientMsg> {
+    fn next_deal(&self, shop: &Shop, todo: &[Errand], visit: &mut Visit) -> Option<(ClientMsg, Asked)> {
         for errand in todo {
             match errand {
                 Errand::Sell => {
                     let pays = |item: u16| shop.offers.iter().find(|o| o.item_id == item && o.sell_price > 0);
-                    let next = shop.sellable.iter().find_map(|(item, amount)| {
-                        let offer = pays(*item).filter(|_| !sold.contains(item) && self.sells(*item, ctx))?;
-                        Some((offer, (*amount).min(100)))
+                    let next = shop.sellable.iter().find_map(|(item, there)| {
+                        let amount = self.sells(*item).min(u32::from(*there)).min(100);
+                        let offer = pays(*item).filter(|_| amount > 0 && !visit.sold.contains(item))?;
+                        Some((offer, amount))
                     });
                     if let Some((offer, amount)) = next {
-                        sold.push(offer.item_id);
+                        visit.sold.push(offer.item_id);
                         let (item_id, subtype) = (offer.item_id, offer.subtype);
-                        return Some(ClientMsg::ShopSell { item_id, subtype, amount, ignore_equipped: true });
+                        let request =
+                            ClientMsg::ShopSell { item_id, subtype, amount: amount as u8, ignore_equipped: true };
+                        return Some((request, Asked::Sale { item: item_id, amount }));
                     }
                 }
-                Errand::Food | Errand::Potions if !self.no_buying && !bought.iter().any(|(done, _)| done == errand) => {
-                    let amount = |o: &ShopOffer| self.affordable(*errand, o, shop.money);
+                Errand::Food | Errand::Potions
+                    if !visit.tried.contains(errand) && !self.memory.is_futile(*errand, self.now) =>
+                {
+                    visit.tried.push(*errand);
+                    let allowance = *visit.allowance.get_or_insert(self.budget(shop.money));
+                    let amount = |o: &ShopOffer| self.affordable(*errand, o, allowance);
                     let offers = shop.offers.iter().filter(|o| amount(o) > 0);
                     let offer = match errand {
                         // What feeds longest, for what the bot can pay and carry;
                         // the cheaper way of two that feed alike.
                         Errand::Food => offers
-                            .filter_map(|o| Some((o, ctx.knowledge.food(o.item_id)? * amount(o))))
+                            .filter_map(|o| {
+                                Some((o, u64::from(self.knowledge.food(o.item_id)?) * u64::from(amount(o))))
+                            })
                             .max_by_key(|(o, feeds)| (*feeds, std::cmp::Reverse(o.buy_price * amount(o)), o.item_id))
                             .map(|(o, _)| o),
                         // The first of the bot's potions that is to be had.
                         _ => {
                             let offers: Vec<&ShopOffer> = offers.collect();
-                            self.potion_ids.iter().find_map(|id| offers.iter().copied().find(|o| o.item_id == *id))
+                            let had = |id: u16| offers.iter().copied().find(|o| o.item_id == id);
+                            self.potion_kinds.iter().find_map(|(id, _)| had(*id))
                         }
                     };
-                    bought.push((*errand, self.has(*errand)));
                     if let Some(offer) = offer {
-                        let amount = amount(offer) as u8;
+                        let amount = amount(offer);
                         let (item_id, subtype) = (offer.item_id, offer.subtype);
                         let (ignore_capacity, with_backpack) = (false, false);
-                        return Some(ClientMsg::ShopBuy { item_id, subtype, amount, ignore_capacity, with_backpack });
+                        let request = ClientMsg::ShopBuy {
+                            item_id,
+                            subtype,
+                            amount: amount as u8,
+                            ignore_capacity,
+                            with_backpack,
+                        };
+                        let cost = amount * offer.buy_price;
+                        return Some((request, Asked::Purchase { errand: *errand, item: item_id, cost }));
                     }
                 }
                 _ => {}
