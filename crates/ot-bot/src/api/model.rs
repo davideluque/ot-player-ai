@@ -215,6 +215,8 @@ impl Model {
                 None => {
                     self.creatures.remove(&id);
                     self.changed.remove(&id);
+                    // Nobody can draw the last step of somebody who is not there.
+                    self.steps.retain(|step| step.id != id);
                     self.gone.push(id);
                 }
             }
