@@ -13,8 +13,8 @@ use crate::mover::{MoveState, Mover};
 use crate::rng::Rng;
 use crate::world::{Entry, World};
 use ot_data::items::flag;
-use ot_protocol::game::ClientMsg;
-use ot_protocol::{CreatureKind, Item, Position};
+use ot_game::Deed;
+use ot_game::{CreatureKind, Item, Place, Position};
 use std::collections::HashMap;
 
 /// Seen with a real player in view: theirs, for this long.
@@ -150,7 +150,7 @@ impl Finds {
         mover: &mut Mover,
         rng: &mut Rng,
         now: f64,
-        out: &mut Vec<ClientMsg>,
+        out: &mut Vec<Deed>,
     ) -> bool {
         let Some(here) = eyes.world.pos else { return false };
         self.watch(eyes, rng, now);
@@ -158,7 +158,7 @@ impl Finds {
             self.home = None;
         }
         // Nowhere to put it.
-        if eyes.world.inventory[usize::from(BACK)].is_none() {
+        if eyes.world.inventory[BACK].is_none() {
             self.job = None;
         } else if self.job.is_none() {
             self.job = self.choose(eyes, here, reach, now);
@@ -214,10 +214,10 @@ impl Finds {
         if now < self.hands_free_at || hold || job.asked.is_some() {
             return true;
         }
-        let (stack_pos, item) = top.expect("it lies there");
-        let to = Position { x: 0xFFFF, y: BACK, z: 0 };
+        let (stack, item) = top.expect("it lies there");
+        let (from, to) = (Place::Ground { pos: job.at, stack }, Place::Worn(BACK));
         let count = item.count().min(100) as u8;
-        out.push(ClientMsg::MoveThing { from: job.at, item_id: item.id, stack_pos, to, count });
+        out.push(Deed::MoveThing { from, item_id: item.id, to, count });
         job.asked = Some(now);
         true
     }
@@ -313,31 +313,27 @@ mod tests {
     use super::*;
     use crate::knowledge::tests::knowledge;
     use crate::world::tests::{creature, world, NUGGET, OLD_SHOE};
-    use ot_protocol::game::server::ServerMsg;
-    use ot_protocol::Thing;
+    use ot_game::Report;
+    use ot_game::Thing;
 
     const ROW: [&str; 1] = ["......."];
 
     /// A bot at 100,100 with a backpack on, and a nugget lying three steps east.
     fn scene() -> (World, Position) {
         let mut world = world();
-        world.inventory[usize::from(BACK)] = Some(Item::new(1));
+        world.inventory[BACK] = Some(Item::new(1));
         let at = Position::new(103, 100, 7);
         let nugget = Thing::Item(Item::new(NUGGET));
-        world.apply(ServerMsg::TileAdd { pos: at, stack_pos: 1, thing: nugget }, 0.0, &mut Vec::new());
+        world.apply(Report::TileAdd { pos: at, stack_pos: 1, thing: nugget }, 0.0, &mut Vec::new());
         (world, at)
     }
 
     fn arrives(world: &mut World, id: u32, name: &str, x: u16) {
         let pos = Position::new(x, 100, 7);
-        world.apply(
-            ServerMsg::TileAdd { pos, stack_pos: 1, thing: creature(id, name, false, 0) },
-            0.0,
-            &mut Vec::new(),
-        );
+        world.apply(Report::TileAdd { pos, stack_pos: 1, thing: creature(id, name, false, 0) }, 0.0, &mut Vec::new());
     }
 
-    fn run(finds: &mut Finds, world: &World, knowledge: &Knowledge, from: f64, seconds: f64) -> Vec<ClientMsg> {
+    fn run(finds: &mut Finds, world: &World, knowledge: &Knowledge, from: f64, seconds: f64) -> Vec<Deed> {
         run_wanting(&["gold nugget"], finds, world, knowledge, from, seconds)
     }
 
@@ -348,7 +344,7 @@ mod tests {
         knowledge: &Knowledge,
         from: f64,
         seconds: f64,
-    ) -> Vec<ClientMsg> {
+    ) -> Vec<Deed> {
         let take = take.iter().map(|name| name.to_string()).collect();
         let loot = Loot { take, food: false, worth: None, keep: Vec::new() };
         let is_bot = |name: &str| name.starts_with("Bot");
@@ -369,8 +365,8 @@ mod tests {
         // Beside it (the walk there is the mover's business), it takes it: once.
         world.pos = Some(Position::new(102, 100, 7));
         let out = run(&mut finds, &world, &knowledge, 3.0, 23.0);
-        let to = Position { x: 0xFFFF, y: BACK, z: 0 };
-        assert_eq!(out, [ClientMsg::MoveThing { from: at, item_id: NUGGET, stack_pos: 1, to, count: 1 }]);
+        let (from, to) = (Place::Ground { pos: at, stack: 1 }, Place::Worn(BACK));
+        assert_eq!(out, [Deed::MoveThing { from, item_id: NUGGET, to, count: 1 }]);
         // The server never moved it (too heavy, say): it is left where it lies.
         assert!(run(&mut finds, &world, &knowledge, 26.0, 120.0).is_empty());
     }
@@ -408,7 +404,7 @@ mod tests {
             &mut Rng::seeded(1),
             0.0,
         );
-        let gone = ServerMsg::TileRemove { pos: Position::new(104, 100, 7), stack_pos: 1 };
+        let gone = Report::TileRemove { pos: Position::new(104, 100, 7), stack_pos: 1 };
         world.apply(gone, 1.0, &mut Vec::new());
         assert!(run(&mut finds, &world, &knowledge, 1.0, 300.0).is_empty(), "she was there when it was first seen");
         // Ten minutes on it is anybody's; but she walks up just as the bot reaches for it.
@@ -430,7 +426,7 @@ mod tests {
         let mut knowledge = knowledge(&ROW);
         knowledge.place(at, NUGGET);
         let shoe = Thing::Item(Item::new(OLD_SHOE));
-        world.apply(ServerMsg::TileAdd { pos: at, stack_pos: 1, thing: shoe }, 0.0, &mut Vec::new());
+        world.apply(Report::TileAdd { pos: at, stack_pos: 1, thing: shoe }, 0.0, &mut Vec::new());
         let both = ["gold nugget", "old shoe"];
         let mut finds = Finds::default();
         let (mut out, mut now) = (Vec::new(), 0.0);
@@ -438,10 +434,10 @@ mod tests {
             out = run_wanting(&both, &mut finds, &world, &knowledge, now, 0.1);
             now += 0.1;
         }
-        let to = Position { x: 0xFFFF, y: BACK, z: 0 };
-        assert_eq!(out, [ClientMsg::MoveThing { from: at, item_id: OLD_SHOE, stack_pos: 1, to, count: 1 }]);
+        let (from, to) = (Place::Ground { pos: at, stack: 1 }, Place::Worn(BACK));
+        assert_eq!(out, [Deed::MoveThing { from, item_id: OLD_SHOE, to, count: 1 }]);
         // The server gives it the shoe; the nugget under it stays where the map put it.
-        world.apply(ServerMsg::TileRemove { pos: at, stack_pos: 1 }, now, &mut Vec::new());
+        world.apply(Report::TileRemove { pos: at, stack_pos: 1 }, now, &mut Vec::new());
         assert!(run_wanting(&both, &mut finds, &world, &knowledge, now, 60.0).is_empty());
         assert_eq!(finds.taken(), [(OLD_SHOE, 0)], "kept, not for a shop");
     }
@@ -457,13 +453,13 @@ mod tests {
         // An old shoe lies on top of the nugget: neither is taken.
         let knowledge = knowledge(&ROW);
         let shoe = Thing::Item(Item::new(OLD_SHOE));
-        world.apply(ServerMsg::TileAdd { pos: at, stack_pos: 1, thing: shoe }, 0.0, &mut Vec::new());
+        world.apply(Report::TileAdd { pos: at, stack_pos: 1, thing: shoe }, 0.0, &mut Vec::new());
         let mut finds = Finds::default();
         assert!(run(&mut finds, &world, &knowledge, 0.0, 60.0).is_empty());
         // And without a backpack there is nowhere to put anything.
         let (mut world, _) = scene();
         world.pos = Some(Position::new(102, 100, 7));
-        world.inventory[usize::from(BACK)] = None;
+        world.inventory[BACK] = None;
         assert!(run(&mut Finds::default(), &world, &knowledge, 0.0, 60.0).is_empty());
     }
 }

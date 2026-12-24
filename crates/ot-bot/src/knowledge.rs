@@ -15,7 +15,7 @@ use ot_data::npcs::Ware;
 use ot_data::passages::Passages;
 use ot_data::spawns::{self, Spawn};
 use ot_data::{ItemGroup, ItemKind, ItemTypes, Map, Monsters, Spell, Spells};
-use ot_protocol::{Direction, Position};
+use ot_game::{Direction, Position};
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, BinaryHeap, HashMap, HashSet, VecDeque};
 use std::path::Path;

@@ -8,14 +8,17 @@
 
 use ot_data::items::{flag, ItemGroup, ItemType, ItemTypes};
 use ot_protocol::frame::{self, FrameBuffer};
-use ot_protocol::game::client::{speak, Speech};
-use ot_protocol::game::server::{self, can_see, message_class, PlayerStats, ServerMsg, Speak, TileChange};
-use ot_protocol::game::ClientMsg;
+use ot_protocol::game::client::Speech;
+use ot_protocol::game::numbers::kind_of;
+use ot_protocol::game::server::{self, can_see, Notice, PlayerStats, ServerMsg, Speak, TileChange, Voice};
+use ot_protocol::game::{ClientMsg, ClientWire, ServerWire};
 use ot_protocol::login::{self, Challenge};
 use ot_protocol::rsa::{test_key, RsaPrivateKey};
 use ot_protocol::wire::Writer;
 use ot_protocol::xtea::XteaKey;
-use ot_protocol::{CreatureBlock, CreatureIntro, Direction, Item, Outfit, Position, Thing};
+use ot_protocol::{
+    CreatureBlock, CreatureIntro, Direction, Item, Outfit, PartyMark, Place, Position, Skull, Slot, Thing,
+};
 use std::collections::HashSet;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -561,15 +564,16 @@ impl State {
         });
         CreatureBlock {
             id: subject.id,
+            kind: kind_of(subject.id),
             intro,
             health_percent: (subject.health * 100).div_ceil(subject.max_health.max(1)).min(100) as u8,
-            facing: subject.facing as u8,
+            facing: Some(subject.facing),
             outfit: Outfit { look_type: 128, head: 78, body: 69, legs: 58, feet: 76, addons: 0, ..Outfit::default() },
             light_level: 0,
             light_color: 0,
             speed: 220,
-            skull: 0,
-            party_shield: 0,
+            skull: Skull::None,
+            party_shield: PartyMark::None,
             blocks_path: true,
         }
     }
@@ -680,12 +684,9 @@ impl State {
                 let cell = std::cell::RefCell::new(known);
                 server::write_map_description(&mut w, &|p: Position| state.tile_for(p, &mut cell.borrow_mut()), pos);
                 stats(PLAYER_HEALTH, state.purse.0).encode(&mut w);
-                ServerMsg::InventorySet { slot: 3, item: Item::new(BACKPACK) }.encode(&mut w);
-                ServerMsg::TextMessage {
-                    class: message_class::STATUS_DEFAULT,
-                    text: "Welcome to the test arena.".into(),
-                }
-                .encode(&mut w);
+                ServerMsg::InventorySet { slot: Slot::Back, item: Item::new(BACKPACK) }.encode(&mut w);
+                ServerMsg::TextMessage { class: Notice::Status, text: "Welcome to the test arena.".into() }
+                    .encode(&mut w);
                 w.into_bytes()
             });
             self.send(me, payload);
@@ -728,7 +729,7 @@ impl State {
                 return;
             }
             self.events.push(SimEvent::StepRefused { who: name, to });
-            self.send_msg(who, &ServerMsg::CancelWalk { facing: self.players[who].facing as u8 });
+            self.send_msg(who, &ServerMsg::CancelWalk { facing: Some(self.players[who].facing) });
             return;
         };
         let old_stack = self.stack_pos(id);
@@ -793,7 +794,7 @@ impl State {
                     &ServerMsg::TileChange {
                         pos,
                         stack_pos,
-                        change: TileChange::Turn { creature_id: id, facing: dir as u8 },
+                        change: TileChange::Turn { creature_id: id, facing: Some(dir) },
                     },
                 );
             }
@@ -808,7 +809,7 @@ impl State {
             statement_id: 0,
             speaker: name,
             level: 8,
-            class: speak::SAY,
+            class: Voice::Say,
             pos: Some(pos),
             channel: None,
             text: text.into(),
@@ -896,7 +897,7 @@ impl State {
             None
         };
         if let Some(text) = refusal {
-            self.send_msg(who, &ServerMsg::TextMessage { class: message_class::STATUS_SMALL, text: text.into() });
+            self.send_msg(who, &ServerMsg::TextMessage { class: Notice::Small, text: text.into() });
             return true;
         }
         self.players[who].mana -= SPELL_MANA;
@@ -904,7 +905,7 @@ impl State {
         self.events.push(SimEvent::Cast { who: self.players[who].name.clone(), words: SPELL_WORDS.into() });
         self.heal(who, SPELL_HEALS, "You healed yourself for");
         let (pos, speaker) = (self.players[who].pos, self.players[who].name.clone());
-        let class = speak::SAY;
+        let class = Voice::Say;
         let said =
             Speak { statement_id: 0, speaker, level: 8, class, pos: Some(pos), channel: None, text: text.into() };
         for viewer in 0..self.players.len() {
@@ -920,7 +921,7 @@ impl State {
         let Some(who) = self.index(id) else { return };
         if item_id != POTION || target != id || self.players[who].potions == 0 {
             let text = "Sorry, not possible.".to_string();
-            self.send_msg(who, &ServerMsg::TextMessage { class: message_class::STATUS_SMALL, text });
+            self.send_msg(who, &ServerMsg::TextMessage { class: Notice::Small, text });
             return;
         }
         let text = match self.players[who].potions {
@@ -928,13 +929,13 @@ impl State {
             n => format!("Using one of {n} health potions..."),
         };
         self.players[who].potions -= 1;
-        self.send_msg(who, &ServerMsg::TextMessage { class: message_class::INFO_DESCR, text });
+        self.send_msg(who, &ServerMsg::TextMessage { class: Notice::Look, text });
         self.events.push(SimEvent::Drank(self.players[who].name.clone()));
         self.heal(who, POTION_HEALS, "You gained");
     }
 
     fn refuse(&self, who: usize, text: &str) {
-        self.send_msg(who, &ServerMsg::TextMessage { class: message_class::STATUS_SMALL, text: text.into() });
+        self.send_msg(who, &ServerMsg::TextMessage { class: Notice::Small, text: text.into() });
     }
 
     /// The client's number for the backpack, when it has it open.
@@ -942,10 +943,10 @@ impl State {
         self.players[who].open.iter().find(|(_, open)| *open == Open::Bag).map(|(cid, _)| *cid)
     }
 
-    fn use_item(&mut self, id: u32, pos: Position, item_id: u16, index: u8, now: tokio::time::Instant) {
+    fn use_item(&mut self, id: u32, at: Place, item_id: u16, index: u8, now: tokio::time::Instant) {
         let Some(who) = self.index(id) else { return };
-        if pos.x == 0xFFFF {
-            if pos.y == 3 && item_id == BACKPACK {
+        let Place::Ground { pos, .. } = at else {
+            if at == Place::Worn(Slot::Back) && item_id == BACKPACK {
                 // Using an open container closes it.
                 if let Some(cid) = self.bag_open(who) {
                     self.close_container(id, cid);
@@ -956,13 +957,13 @@ impl State {
                 let (item, name, items) = (Item::new(BACKPACK), "backpack".to_string(), self.players[who].bag.clone());
                 let open = ServerMsg::ContainerOpen { id: index, item, name, capacity: 20, has_parent: false, items };
                 self.send_msg(who, &open);
-            } else if pos.y == 0 && item_id == CHEESE {
+            } else if at == Place::Anywhere && item_id == CHEESE {
                 self.eat(who, now);
             } else {
                 self.refuse(who, "Sorry, not possible.");
             }
             return;
-        }
+        };
         // The newest body on the tile, and only from next to it.
         let at = self.players[who].pos;
         let body = self.corpses.iter().rposition(|c| c.at == pos);
@@ -991,16 +992,18 @@ impl State {
     }
 
     /// Out of an open body into the backpack: the only move there is here.
-    fn move_thing(&mut self, id: u32, from: Position, item_id: u16, to: Position) {
+    fn move_thing(&mut self, id: u32, from: Place, item_id: u16, to: Place) {
         let Some(who) = self.index(id) else { return };
-        let cid = (from.y & 0x0F) as u8;
-        let body = self.players[who].open.iter().find(|(open, _)| *open == cid).map(|(_, what)| *what);
-        let (Some(Open::Body(body)), true) = (body, from.x == 0xFFFF && from.y & 0x40 != 0) else {
+        let Place::Held { container: cid, index } = from else {
             return self.refuse(who, "Sorry, not possible.");
         };
-        let slot = usize::from(from.z);
+        let body = self.players[who].open.iter().find(|(open, _)| *open == cid).map(|(_, what)| *what);
+        let Some(Open::Body(body)) = body else {
+            return self.refuse(who, "Sorry, not possible.");
+        };
+        let slot = usize::from(index);
         let item = self.corpses[body].loot.get(slot).copied().filter(|item| item.id == item_id);
-        let (Some(item), true) = (item, to.x == 0xFFFF && to.y == 3) else {
+        let (Some(item), true) = (item, to == Place::Worn(Slot::Back)) else {
             return self.refuse(who, "Sorry, not possible.");
         };
         self.corpses[body].loot.remove(slot);
@@ -1076,7 +1079,7 @@ impl State {
             statement_id: 0,
             speaker: NPC_NAME.into(),
             level: 0,
-            class: speak::PRIVATE_FROM_NPC,
+            class: Voice::FromNpc,
             pos: Some(NPC_AT),
             channel: None,
             text,
@@ -1185,7 +1188,7 @@ impl State {
             1 => "Using the last cheese...".to_string(),
             n => format!("Using one of {n} cheese..."),
         };
-        self.send_msg(who, &ServerMsg::TextMessage { class: message_class::INFO_DESCR, text });
+        self.send_msg(who, &ServerMsg::TextMessage { class: Notice::Look, text });
         let bag = self.bag_open(who);
         let left = self.players[who].bag[slot].count() - 1;
         if left == 0 {
@@ -1227,7 +1230,7 @@ impl State {
         self.send_msg(who, &stats(health, mana));
         self.show_health(who);
         let text = format!("{words} {gained} hitpoints.");
-        self.send_msg(who, &ServerMsg::TextMessage { class: message_class::STATUS_DEFAULT, text });
+        self.send_msg(who, &ServerMsg::TextMessage { class: Notice::Status, text });
     }
 
     fn tick(&mut self, now: tokio::time::Instant, config: &SimConfig) {
@@ -1291,7 +1294,7 @@ impl State {
         let health = self.players[victim].health;
         self.events.push(SimEvent::Hurt { who: self.players[victim].name.clone(), by: by.clone(), damage });
         let text = format!("You lose {} due to an attack by a {by}.", points(damage));
-        self.send_msg(victim, &ServerMsg::TextMessage { class: message_class::STATUS_DEFAULT, text });
+        self.send_msg(victim, &ServerMsg::TextMessage { class: Notice::Status, text });
         self.send_msg(victim, &stats(health, self.players[victim].mana));
         self.show_health(victim);
         if health == 0 {
@@ -1316,7 +1319,7 @@ impl State {
         self.players[prey].health -= damage;
         let name = self.players[prey].name.clone();
         let text = format!("A {} loses {} due to your attack.", name.to_lowercase(), points(damage));
-        self.send_msg(who, &ServerMsg::TextMessage { class: message_class::STATUS_DEFAULT, text });
+        self.send_msg(who, &ServerMsg::TextMessage { class: Notice::Status, text });
         self.show_health(prey);
         if self.players[prey].health > 0 {
             return;
@@ -1339,7 +1342,7 @@ impl State {
         }
         if let Some(killer) = self.players.iter().position(|p| p.name == by) {
             let text = format!("You gained {experience} experience points for killing {name}.");
-            self.send_msg(killer, &ServerMsg::TextMessage { class: message_class::STATUS_DEFAULT, text });
+            self.send_msg(killer, &ServerMsg::TextMessage { class: Notice::Status, text });
         }
         self.events.push(SimEvent::Killed { monster: name, by });
     }
@@ -1615,8 +1618,8 @@ async fn serve(mut stream: TcpStream, state: Arc<Mutex<State>>, config: Arc<SimC
                     ClientMsg::UseOnCreature { item_id, creature_id, .. } => {
                         state.lock().unwrap().use_on(id, item_id, creature_id)
                     }
-                    ClientMsg::UseItem { pos, item_id, index, .. } => {
-                        state.lock().unwrap().use_item(id, pos, item_id, index, tokio::time::Instant::now())
+                    ClientMsg::UseItem { at, item_id, index } => {
+                        state.lock().unwrap().use_item(id, at, item_id, index, tokio::time::Instant::now())
                     }
                     ClientMsg::MoveThing { from, item_id, to, .. } => state.lock().unwrap().move_thing(id, from, item_id, to),
                     ClientMsg::CloseContainer(cid) => state.lock().unwrap().close_container(id, cid),
@@ -1627,7 +1630,7 @@ async fn serve(mut stream: TcpStream, state: Arc<Mutex<State>>, config: Arc<SimC
                         if state.players[who].logout_refusals_left > 0 {
                             state.players[who].logout_refusals_left -= 1;
                             state.events.push(SimEvent::LogoutRefused(name.clone()));
-                            state.send_msg(who, &ServerMsg::TextMessage { class: message_class::STATUS_SMALL, text: LOGOUT_REFUSED.into() });
+                            state.send_msg(who, &ServerMsg::TextMessage { class: Notice::Small, text: LOGOUT_REFUSED.into() });
                         } else {
                             break Some(true);
                         }

@@ -9,9 +9,9 @@ use crate::config::Personality;
 use crate::rng::Rng;
 use crate::voice::Voice;
 use crate::world::{Event, World};
-use ot_protocol::game::client::{speak, Speech};
-use ot_protocol::game::ClientMsg;
-use ot_protocol::{CreatureKind, Direction, Position};
+use ot_game::deed::Speech;
+use ot_game::Deed;
+use ot_game::{CreatureKind, Direction, Position};
 use std::collections::{HashMap, HashSet, VecDeque};
 
 /// A hello to someone the bot itself just greeted is their answer, not a new hello.
@@ -152,7 +152,7 @@ impl Reactions {
         let now = scene.now;
         for event in events {
             let Event::Heard { speaker, class, text, pos: Some(pos), .. } = event else { continue };
-            if *class != speak::SAY || speaker.eq_ignore_ascii_case(&me.name) {
+            if *class != ot_game::Voice::Say || speaker.eq_ignore_ascii_case(&me.name) {
                 continue;
             }
             let Some(other) = scene
@@ -218,7 +218,7 @@ impl Reactions {
         scene: &Scene,
         voice: &mut Voice,
         rng: &mut Rng,
-        out: &mut Vec<ClientMsg>,
+        out: &mut Vec<Deed>,
     ) -> Option<f64> {
         let (Some(me), Some(here)) = (scene.world.me(), scene.world.pos) else { return None };
         let now = scene.now;
@@ -309,7 +309,7 @@ impl Reactions {
             self.greeted.insert(person, now);
             // One looks at whom one talks to.
             if let Some(dir) = toward(here, other.pos).filter(|dir| me.facing != Some(*dir)) {
-                out.push(ClientMsg::Turn(dir));
+                out.push(Deed::Turn(dir));
             }
             self.linger_until = now + rng.range(0.6, 1.6);
         }
@@ -334,7 +334,7 @@ mod tests {
     use super::*;
     use crate::brain::data::Behavior;
     use crate::world::tests::{creature, world};
-    use ot_protocol::game::server::ServerMsg;
+    use ot_game::Report;
 
     const DATA: &str = r#"
 [goal.idle]
@@ -396,14 +396,19 @@ say = ["hey"]
 
         fn arrives(&mut self, id: u32, name: &str, x: u16, y: u16) {
             let pos = Position::new(x, y, 7);
-            let add = ServerMsg::TileAdd { pos, stack_pos: 1, thing: creature(id, name, true, 0) };
+            let add = Report::TileAdd { pos, stack_pos: 1, thing: creature(id, name, true, 0) };
             self.world.apply(add, 0.0, &mut Vec::new());
         }
 
         fn hears(&mut self, speaker: &str, text: &str, now: f64) {
             let pos = self.world.visible_creatures().find(|c| c.name == speaker).map(|c| c.pos);
-            let event =
-                Event::Heard { speaker: speaker.into(), class: speak::SAY, text: text.into(), pos, channel: None };
+            let event = Event::Heard {
+                speaker: speaker.into(),
+                class: ot_game::Voice::Say,
+                text: text.into(),
+                pos,
+                channel: None,
+            };
             let scene = Scene { world: &self.world, personality: &self.personality, bots: &self.bots, now };
             self.reactions.on_events(&self.defs, &[event], &scene, &mut self.rng);
         }
@@ -417,7 +422,7 @@ say = ["hey"]
                 self.standing = self.reactions.tick(&self.defs, &scene, &mut self.voice, &mut self.rng, &mut out);
                 self.voice.tick(now, &mut out);
                 for msg in out {
-                    if let ClientMsg::Say(Speech::Say(text)) = msg {
+                    if let Deed::Say(Speech::Say(text)) = msg {
                         self.said.push(text);
                     }
                 }
@@ -550,7 +555,7 @@ say = ["hey"]
         for n in 0..50u32 {
             s.arrives(100 + n, &format!("Walker {n}"), 102, 100);
             s.run(f64::from(n), f64::from(n) + 0.6);
-            let leave = ServerMsg::TileRemove { pos: Position::new(102, 100, 7), stack_pos: 1 };
+            let leave = Report::TileRemove { pos: Position::new(102, 100, 7), stack_pos: 1 };
             s.world.apply(leave, 0.0, &mut Vec::new());
         }
         assert!(s.reactions.met.len() >= 50);

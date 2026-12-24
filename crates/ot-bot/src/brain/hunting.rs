@@ -7,7 +7,7 @@
 use crate::knowledge::{Claims, Ground, Knowledge, WILD_MARGIN};
 use crate::rng::Rng;
 use crate::world::World;
-use ot_protocol::{CreatureKind, Position};
+use ot_game::{CreatureKind, Position};
 
 /// A ground is safe when its hardest blow takes at most this share of the bot's
 /// full health, for a bot of middling courage.
@@ -396,13 +396,13 @@ mod tests {
     fn scene(who: &[(u32, &str, u16, u16, u8)]) -> (World, Knowledge) {
         use crate::knowledge::Beast;
         use crate::world::tests::{creature, world};
-        use ot_protocol::game::server::ServerMsg;
+        use ot_game::Report;
         let mut world = world();
         for (id, name, x, y, percent) in who {
             let pos = Position::new(*x, *y, 7);
-            let add = ServerMsg::TileAdd { pos, stack_pos: 1, thing: creature(*id, name, true, 0) };
+            let add = Report::TileAdd { pos, stack_pos: 1, thing: creature(*id, name, true, 0) };
             world.apply(add, 0.0, &mut Vec::new());
-            world.apply(ServerMsg::CreatureHealth { id: *id, percent: *percent }, 0.0, &mut Vec::new());
+            world.apply(Report::CreatureHealth { id: *id, percent: *percent }, 0.0, &mut Vec::new());
         }
         let mut knowledge = Knowledge::default();
         let beast = |worst_hit| Beast { health: 20, worst_hit, damage_per_second: 2.0, experience: 5, drops: true };

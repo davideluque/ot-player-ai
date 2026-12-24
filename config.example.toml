@@ -1,6 +1,9 @@
 # Copy to config.toml (git ignores it) and adjust.
 
 [server]
+# Which game the bots play: the version of the wire the server speaks. Leave
+# out for "tfs-860", the only one there is so far (docs/adding-a-version.md).
+# profile = "tfs-860"
 # The only address bots ever connect to. Anything that is not this machine also
 # needs i_have_the_owners_permission = true: bots are only for servers whose
 # owner wants them.

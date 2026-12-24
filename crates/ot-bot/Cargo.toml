@@ -2,7 +2,6 @@
 name = "ot-bot"
 version = "0.1.0"
 edition.workspace = true
-license.workspace = true
 repository.workspace = true
 
 [[bin]]
@@ -10,6 +9,7 @@ name = "otbot"
 path = "src/main.rs"
 
 [dependencies]
+ot-game = { path = "../ot-game" }
 anyhow = "1"
 ot-data = { path = "../ot-data" }
 ot-protocol = { path = "../ot-protocol" }

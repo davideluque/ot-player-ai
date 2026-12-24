@@ -4,7 +4,7 @@
 use super::pieces::{self, Surroundings};
 use crate::mover::{MoveState, Mover};
 use crate::rng::Rng;
-use ot_protocol::{CreatureKind, Direction, Position};
+use ot_game::{CreatureKind, Direction, Position};
 
 const CHECK_EVERY_SECONDS: f64 = 0.3;
 /// Someone who stepped this recently is still walking.
@@ -100,7 +100,7 @@ mod tests {
     use crate::knowledge::{Claims, Knowledge};
     use crate::world::tests::{creature, world, ME};
     use crate::world::World;
-    use ot_protocol::game::server::ServerMsg;
+    use ot_game::Report;
     use std::cell::RefCell;
     use std::rc::Rc;
     use std::time::Duration;
@@ -124,13 +124,9 @@ mod tests {
         let (knowledge, claims) = (Knowledge::default(), RefCell::new(Claims::default()));
         // Ana comes from the west, two steps away, walking east.
         let from = Position::new(97, 100, 7);
-        let add = ServerMsg::TileAdd { pos: from, stack_pos: 1, thing: creature(7, "Ana", true, 0) };
+        let add = Report::TileAdd { pos: from, stack_pos: 1, thing: creature(7, "Ana", true, 0) };
         world.apply(add, 9.0, &mut Vec::new());
-        world.apply(
-            ServerMsg::CreatureMove { from, stack_pos: 1, to: Position::new(98, 100, 7) },
-            10.0,
-            &mut Vec::new(),
-        );
+        world.apply(Report::CreatureMove { from, stack_pos: 1, to: Position::new(98, 100, 7) }, 10.0, &mut Vec::new());
         let mut mover = Mover::default();
         tick(&world, &knowledge, &claims, &mut mover, 0.0, 10.2);
         let aside = mover.goal().expect("the bot moves");

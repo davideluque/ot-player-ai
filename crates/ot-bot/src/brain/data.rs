@@ -12,7 +12,7 @@ use super::shopping::Errand;
 use super::temperament::{Temperament, Temperaments};
 use crate::knowledge::PlaceKind;
 use anyhow::{anyhow, bail, Context, Result};
-use ot_protocol::Direction;
+use ot_game::Direction;
 use std::collections::{BTreeMap, HashSet};
 use std::path::Path;
 use toml::{Table, Value};

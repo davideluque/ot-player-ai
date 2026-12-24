@@ -2,11 +2,11 @@
 name = "ot-sim"
 version = "0.1.0"
 edition.workspace = true
-license.workspace = true
 repository.workspace = true
 description = "A tiny 8.60 game server for tests: enough of the protocol to log in, walk, talk and log out."
 
 [dependencies]
+ot-game = { path = "../ot-game" }
 ot-data = { path = "../ot-data" }
 ot-protocol = { path = "../ot-protocol" }
 tokio = { version = "1", features = ["rt", "net", "io-util", "time", "macros", "sync"] }

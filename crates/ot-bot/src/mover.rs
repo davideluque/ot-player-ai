@@ -7,8 +7,8 @@ use crate::knowledge::{Knowledge, Link, Passage, Way};
 use crate::pathfind::find_path;
 use crate::rng::Rng;
 use crate::world::{Entry, Event, World};
-use ot_protocol::game::ClientMsg;
-use ot_protocol::{Direction, Position};
+use ot_game::Deed;
+use ot_game::{Direction, Place, Position};
 use std::collections::HashMap;
 use std::rc::Rc;
 
@@ -232,7 +232,7 @@ impl Mover {
 
     /// Goes through the passage the bot stands next to: a step onto the stairs,
     /// which no walk takes by accident, or a hand on the ladder.
-    fn take(&mut self, link: Link, pos: Position, world: &World, now: f64, rng: &mut Rng, out: &mut Vec<ClientMsg>) {
+    fn take(&mut self, link: Link, pos: Position, world: &World, now: f64, rng: &mut Rng, out: &mut Vec<Deed>) {
         // It would not let the bot through a moment ago: another way, if there is one.
         if self.blocked.contains_key(&link.at) || self.climbs >= LADDER_TRIES {
             self.shunned.push(link.at);
@@ -242,17 +242,17 @@ impl Mover {
         match link.how {
             Passage::Step => {
                 let Some(dir) = pos.direction_to(link.at) else { return };
-                out.push(ClientMsg::Walk(dir));
+                out.push(Deed::Walk(dir));
                 let give_up_at = now + step_patience(world, link.at, dir);
                 self.pending = Some(Pending { from: pos, target: link.at, give_up_at });
             }
             Passage::Use(item) => {
                 let pile = world.tiles.get(&link.at);
                 let found = pile.and_then(|pile| pile.iter().position(|e| matches!(e, Entry::Item(i) if i.id == item)));
-                let Some(stack_pos) = found.and_then(|i| u8::try_from(i).ok()) else {
+                let Some(stack) = found.and_then(|i| u8::try_from(i).ok()) else {
                     return self.fail("what led there is gone");
                 };
-                out.push(ClientMsg::UseItem { pos: link.at, item_id: item, stack_pos, index: 0 });
+                out.push(Deed::UseItem { at: Place::Ground { pos: link.at, stack }, item_id: item, index: 0 });
                 // Counted as a step that failed until the bot finds itself elsewhere.
                 self.failed_steps += 1;
                 self.climbs += 1;
@@ -288,7 +288,7 @@ impl Mover {
         }
     }
 
-    pub fn tick(&mut self, world: &World, now: f64, rng: &mut Rng, out: &mut Vec<ClientMsg>) {
+    pub fn tick(&mut self, world: &World, now: f64, rng: &mut Rng, out: &mut Vec<Deed>) {
         let (Some((dest, near)), Some(pos)) = (self.goal, world.pos) else { return };
         if let Some(pending) = &self.pending {
             if pos != pending.from {
@@ -367,19 +367,19 @@ impl Mover {
             Some([first, ..]) => {
                 self.stuck_since = None;
                 let Some(target) = pos.step(*first) else { return };
-                if let Some((stack_pos, item_id)) = shut_door(&self.knowledge, world, target) {
+                if let Some((stack, item_id)) = shut_door(&self.knowledge, world, target) {
                     // A hand on the handle first; the step follows when it is open.
                     // A door already asked takes its time: no second push.
                     if self.door_asked.is_some_and(|(at, when)| at == target && now - when < DOOR_SECONDS) {
                         return;
                     }
-                    out.push(ClientMsg::UseItem { pos: target, item_id, stack_pos, index: 0 });
+                    out.push(Deed::UseItem { at: Place::Ground { pos: target, stack }, item_id, index: 0 });
                     self.door_asked = Some((target, now));
                     self.failed_steps += 1;
                     self.next_step_at = now + rng.range(0.4, 0.9);
                     return;
                 }
-                out.push(ClientMsg::Walk(*first));
+                out.push(Deed::Walk(*first));
                 self.pending =
                     Some(Pending { from: pos, target, give_up_at: now + step_patience(world, target, *first) });
             }
@@ -415,9 +415,9 @@ mod tests {
     /// door is a thing the world's own files do not describe: not to be walked on.
     fn sight(floors: &[(u8, &[&str])], me: Position, opened: &[Position]) -> World {
         use crate::knowledge::tests::{LADDER, SHUT_DOOR};
-        use ot_protocol::game::server::TileData;
-        use ot_protocol::game::ServerMsg;
-        use ot_protocol::{Item, Thing};
+        use ot_game::report::TileData;
+        use ot_game::Report;
+        use ot_game::{Item, Thing};
         let item = |id| Thing::Item(Item { id, subtype: None });
         let mut world = World::new(crate::world::tests::item_types());
         let rows = floors.iter().find(|(z, _)| *z == me.z).expect("a floor that was drawn").1;
@@ -439,16 +439,16 @@ mod tests {
             }
         }
         let mut events = Vec::new();
-        let me_appears = ServerMsg::SelfAppear { player_id: crate::world::tests::ME, can_report_bugs: false };
+        let me_appears = Report::SelfAppear { player_id: crate::world::tests::ME, can_report_bugs: false };
         world.apply(me_appears, 0.0, &mut events);
-        world.apply(ServerMsg::MapDescription { center: me, tiles }, 0.0, &mut events);
+        world.apply(Report::MapDescription { center: me, tiles }, 0.0, &mut events);
         world
     }
 
     /// Plays the server for a walk through a drawn map: steps are taken, stairs and
     /// ladders lead where they lead, walls and closed doors refuse, a door that is
     /// used opens. Says how the walk ended, where it went and what the bot did.
-    fn walk(floors: &[(u8, &[&str])], from: Position, to: Position) -> (MoveState, Vec<Position>, Vec<ClientMsg>) {
+    fn walk(floors: &[(u8, &[&str])], from: Position, to: Position) -> (MoveState, Vec<Position>, Vec<Deed>) {
         use crate::knowledge::tests::{storeys, SHUT_DOOR};
         let knowledge = Rc::new(storeys(floors));
         let mut mover = Mover::new(knowledge.clone());
@@ -466,7 +466,7 @@ mod tests {
             for msg in out {
                 let before = me;
                 match &msg {
-                    ClientMsg::Walk(dir) => {
+                    Deed::Walk(dir) => {
                         let target = me.step(*dir).expect("a step on the map");
                         let shut = matches!(drawn(target), Some('D' | 'o')) && !opened.contains(&target);
                         if drawn(target).is_none_or(|c| c == '#') || shut {
@@ -476,8 +476,10 @@ mod tests {
                             me = stairs.map_or(target, |l| l.to);
                         }
                     }
-                    ClientMsg::UseItem { pos, item_id, .. } if *item_id == SHUT_DOOR => opened.push(*pos),
-                    ClientMsg::UseItem { pos, item_id, .. } => {
+                    Deed::UseItem { at: Place::Ground { pos, .. }, item_id, .. } if *item_id == SHUT_DOOR => {
+                        opened.push(*pos)
+                    }
+                    Deed::UseItem { at: Place::Ground { pos, .. }, item_id, .. } => {
                         let ladder = knowledge.links().find(|l| l.at == *pos && l.how == Passage::Use(*item_id));
                         me = ladder.map_or(me, |l| l.to);
                     }
@@ -511,7 +513,7 @@ mod tests {
         let mut floors: Vec<u8> = trail.iter().map(|p| p.z).collect();
         floors.dedup();
         assert_eq!(floors, vec![6, 7, 6], "{trail:?}");
-        let climbs = asked.iter().filter(|m| matches!(m, ClientMsg::UseItem { item_id: LADDER, .. })).count();
+        let climbs = asked.iter().filter(|m| matches!(m, Deed::UseItem { item_id: LADDER, .. })).count();
         assert_eq!(climbs, 1, "one hand on the ladder: {asked:?}");
     }
 
@@ -530,8 +532,8 @@ mod tests {
         let (state, trail, asked) = walk(&[(7, rows)], on(1, 1, 7), on(7, 3, 7));
         assert_eq!(state, MoveState::Arrived(on(7, 3, 7)));
         assert!(trail.contains(&on(4, 2, 7)), "{trail:?}");
-        let opened: Vec<&ClientMsg> =
-            asked.iter().filter(|m| matches!(m, ClientMsg::UseItem { item_id: SHUT_DOOR, .. })).collect();
+        let opened: Vec<&Deed> =
+            asked.iter().filter(|m| matches!(m, Deed::UseItem { item_id: SHUT_DOOR, .. })).collect();
         assert_eq!(opened.len(), 1, "the door is opened once, and not walked into: {asked:?}");
     }
 
@@ -541,7 +543,7 @@ mod tests {
         let rows: &[&str] = &["#########", "#...#...#", "#...o...#", "#...#...#", "#########"];
         let (state, _, asked) = walk(&[(7, rows)], on(1, 1, 7), on(7, 3, 7));
         assert_eq!(state, MoveState::Arrived(on(7, 3, 7)));
-        assert!(asked.iter().any(|m| matches!(m, ClientMsg::UseItem { item_id: SHUT_DOOR, .. })));
+        assert!(asked.iter().any(|m| matches!(m, Deed::UseItem { item_id: SHUT_DOOR, .. })));
     }
 
     #[test]
@@ -556,7 +558,7 @@ mod tests {
         while now < DOOR_SECONDS - 0.2 {
             let mut out = Vec::new();
             mover.tick(&world, now, &mut rng, &mut out);
-            hands += out.iter().filter(|m| matches!(m, ClientMsg::UseItem { item_id: SHUT_DOOR, .. })).count();
+            hands += out.iter().filter(|m| matches!(m, Deed::UseItem { item_id: SHUT_DOOR, .. })).count();
             now += 0.1;
         }
         assert_eq!(hands, 1);
@@ -604,7 +606,7 @@ mod tests {
             let mut out = Vec::new();
             mover.tick(&world, now, &mut rng, &mut out);
             for msg in out {
-                let ClientMsg::Walk(dir) = msg else { continue };
+                let Deed::Walk(dir) = msg else { continue };
                 let target = me.step(dir).expect("a step on the map");
                 if target == on(1, 1, 7) {
                     // The nearer stairs do not work today.

@@ -12,9 +12,8 @@ use crate::status::BotStatus;
 use crate::world::{Event, World};
 use anyhow::Result;
 use ot_data::ItemTypes;
-use ot_protocol::game::server::{message_class, ServerMsg};
-use ot_protocol::game::{ClientMsg, GameParser};
-use ot_protocol::rsa::RsaPublicKey;
+use ot_game::report::{Notice, Report, Voice};
+use ot_game::{Deed, Place, Slot};
 use std::cell::RefCell;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
@@ -29,7 +28,10 @@ const LOGOUT_RETRY: f64 = 4.0;
 /// Everything a bot needs that it shares with the other bots.
 pub struct Setup {
     pub address: String,
-    pub rsa: RsaPublicKey,
+    /// Which game the bots play: the version of the wire, for one.
+    pub profile: crate::profile::Profile,
+    /// The server's public key from the config; empty for the usual one.
+    pub server_key: String,
     pub items: Rc<ItemTypes>,
     /// Fragments the server's chat filter rejects.
     pub blocked_words: Vec<String>,
@@ -89,7 +91,7 @@ pub async fn run_session(
     let name = entry.name.as_str();
     status.borrow_mut().set("connecting", "");
     let credentials = Credentials { account: &entry.account, character: name, password: &entry.password };
-    let mut conn = Connection::login(&setup.address, &credentials, &setup.rsa).await?;
+    let mut conn = Connection::login(&setup.address, &credentials, setup.profile.wire(), &setup.server_key).await?;
     log::line(name, "logged in");
     setup.online.borrow_mut().insert(name.to_lowercase());
     let _in_the_game = InTheGame(&setup.online, name.to_lowercase());
@@ -111,14 +113,13 @@ pub async fn run_session(
         name: entry.name.clone(),
         temperament: entry.temperament.clone(),
         seconds_since_death: status.borrow().died_at.map(|at| at.elapsed().as_secs_f64()),
-        death_place: status.borrow().died_where.map(|(x, y, z)| ot_protocol::Position::new(x, y, z)),
+        death_place: status.borrow().died_where.map(|(x, y, z)| ot_game::Position::new(x, y, z)),
     };
     let mut brain = Brain::new(current, entry.personality, setup.blocked_words.clone(), Rng::from_entropy(), shared);
-    let mut parser = GameParser::new();
     let started = Instant::now();
     let mut tick = tokio::time::interval(TICK);
     tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-    let mut out: Vec<ClientMsg> = Vec::new();
+    let mut out: Vec<Deed> = Vec::new();
     let mut events: Vec<Event> = Vec::new();
     // When the bot started leaving, and when it last asked to log out.
     let mut leaving: Option<(f64, f64)> = None;
@@ -133,12 +134,13 @@ pub async fn run_session(
         s.logins += 1;
     }
 
+    let layout = Layout(&setup.items);
     loop {
         let stopping = *stop.borrow();
         tokio::select! {
-            payload = conn.recv() => {
+            reports = conn.recv(&layout) => {
                 let now = started.elapsed().as_secs_f64();
-                let Some(payload) = payload? else {
+                let Some(heard) = reports? else {
                     let made_room = setup.roster.asked_to_leave(name);
                     return Ok(match (died, leaving.is_some(), away) {
                         (true, _, _) => SessionEnd::Died,
@@ -148,17 +150,16 @@ pub async fn run_session(
                         _ => SessionEnd::ConnectionLost,
                     });
                 };
-                let parsed = parser.parse(&payload, &Layout(&setup.items));
                 world.begin_frame();
-                for msg in parsed.msgs {
+                for msg in heard.reports {
                     // The server expects its ping byte back.
-                    if msg == ServerMsg::Ping {
-                        out.push(ClientMsg::Ping);
+                    if msg == Report::Ping {
+                        out.push(Deed::Ping);
                     }
                     world.apply(msg, now, &mut events);
                 }
                 world.end_frame(&mut events);
-                if let Some(error) = parsed.error {
+                if let Some(error) = heard.fault {
                     let mut s = status.borrow_mut();
                     s.unread_frames += 1;
                     s.last_unread = error.to_string();
@@ -180,15 +181,13 @@ pub async fn run_session(
                             s.died_at = Some(Instant::now());
                             s.died_where = world.pos.map(|p| (p.x, p.y, p.z));
                             drop(s);
-                            out.push(ClientMsg::Logout);
+                            out.push(Deed::Logout);
                         }
                         // What an NPC says to the bot alone: the other half of its deals.
-                        Event::Heard { class, text, speaker, .. }
-                            if *class == ot_protocol::game::client::speak::PRIVATE_FROM_NPC =>
-                        {
+                        Event::Heard { class: Voice::FromNpc, text, speaker, .. } => {
                             log::line(name, format!("hears {speaker}: {text}"));
                         }
-                        Event::Message { class, text } if *class == message_class::STATUS_SMALL && leaving.is_some() => {
+                        Event::Message { class: Notice::Small, text } if leaving.is_some() => {
                             status.borrow_mut().detail = format!("waiting to log out: {text}");
                         }
                         _ => {}
@@ -213,7 +212,7 @@ pub async fn run_session(
                         }
                         if now - *asked >= LOGOUT_RETRY {
                             *asked = now;
-                            out.push(ClientMsg::Logout);
+                            out.push(Deed::Logout);
                         }
                         // The server lets nobody leave in a fight: stay alive meanwhile.
                         if !died {
@@ -247,7 +246,7 @@ pub async fn run_session(
         let stopping = *stop.borrow();
         // Fewer may be online, and this bot is the one asked to go.
         if setup.roster.asked_to_leave(name) && !died {
-            let in_a_fight = world.icons & crate::brain::tree::IN_A_FIGHT != 0;
+            let in_a_fight = world.conditions.has(crate::brain::tree::IN_A_FIGHT);
             brain.make_room(in_a_fight, started.elapsed().as_secs_f64());
         }
         if (stopping || brain.wants_a_break().is_some()) && leaving.is_none() && !died {
@@ -258,7 +257,7 @@ pub async fn run_session(
             let made_room = setup.roster.asked_to_leave(name);
             status.borrow_mut().day.plans_done += u32::from(away.is_some() && !made_room);
             brain.leave(&mut out);
-            out.push(ClientMsg::Logout);
+            out.push(Deed::Logout);
             match away {
                 Some(_) if setup.roster.asked_to_leave(name) => {
                     log::line(name, "logs off to make room");
@@ -277,40 +276,40 @@ pub async fn run_session(
         for msg in out.drain(..) {
             match &msg {
                 // A spell's words are not talk.
-                ClientMsg::Say(speech) if setup.knowledge.is_spell(speech.text()) => {
+                Deed::Say(speech) if setup.knowledge.is_spell(speech.text()) => {
                     log::line(name, format!("casts: {}", speech.text()));
                     status.borrow_mut().remedies += 1;
                 }
-                ClientMsg::Say(speech) => {
+                Deed::Say(speech) => {
                     log::line(name, format!("says: {}", speech.text()));
                     status.borrow_mut().lines_said += 1;
                 }
-                ClientMsg::UseOnCreature { item_id, .. } => {
+                Deed::UseOnCreature { item_id, .. } => {
                     log::line(name, format!("uses: {}", setup.items.name(*item_id)));
                     status.borrow_mut().remedies += 1;
                 }
                 // Something carried, used as with a hotkey: here that is a meal.
-                ClientMsg::UseItem { pos, item_id, .. } if pos.x == 0xFFFF && pos.y == 0 => {
+                Deed::UseItem { at: Place::Anywhere, item_id, .. } => {
                     log::line(name, format!("eats: {}", setup.items.name(*item_id)));
                     status.borrow_mut().meals += 1;
                 }
-                ClientMsg::ShopSell { item_id, amount, .. } => {
+                Deed::ShopSell { item_id, amount, .. } => {
                     log::line(name, format!("sells: {amount} {}", setup.items.name(*item_id)));
                     status.borrow_mut().deals += 1;
                 }
-                ClientMsg::ShopBuy { item_id, amount, .. } => {
+                Deed::ShopBuy { item_id, amount, .. } => {
                     log::line(name, format!("buys: {amount} {}", setup.items.name(*item_id)));
                     status.borrow_mut().deals += 1;
                 }
                 // Off the floor.
-                ClientMsg::MoveThing { from, to, item_id, count, .. } if from.x != 0xFFFF && to.x == 0xFFFF => {
+                Deed::MoveThing { from, to, item_id, count } if from.on_the_ground() && !to.on_the_ground() => {
                     log::line(name, format!("picks up: {count} {}", setup.items.name(*item_id)));
                     status.borrow_mut().taken += 1;
                 }
                 // Onto the body: a weapon or its ammunition. Off it: out of the way.
-                ClientMsg::MoveThing { from, to, item_id, count, .. } if from.x == 0xFFFF && to.x == 0xFFFF => {
+                Deed::MoveThing { from, to, item_id, count } if !from.on_the_ground() && !to.on_the_ground() => {
                     let what = format!("{count} {}", setup.items.name(*item_id));
-                    match (from.y >= 0x40, to.y == 3) {
+                    match (matches!(from, Place::Held { .. }), *to == Place::Worn(Slot::Back)) {
                         (true, true) => {
                             log::line(name, format!("takes: {what}"));
                             status.borrow_mut().taken += 1;
@@ -335,8 +334,8 @@ fn update_status(status: &Rc<RefCell<BotStatus>>, world: &World, brain: &Brain, 
     s.level = world.stats.level;
     (s.mana, s.max_mana) = (world.stats.mana, world.stats.max_mana);
     // Hands first, then the belt, where the arrows are.
-    let held = [6, 5, 10].into_iter().filter_map(|slot| world.inventory[slot]);
-    let in_words = |item: ot_protocol::Item| match item.count() {
+    let held = [Slot::LeftHand, Slot::RightHand, Slot::Belt].into_iter().filter_map(|slot| world.inventory[slot]);
+    let in_words = |item: ot_game::Item| match item.count() {
         1 => world.items().name(item.id).to_string(),
         count => format!("{count} {}", world.items().name(item.id)),
     };

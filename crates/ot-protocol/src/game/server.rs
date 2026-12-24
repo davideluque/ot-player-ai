@@ -6,326 +6,22 @@
 //! relative to where the server believes the player stands, so the parser keeps that
 //! position (`center`).
 
-use crate::types::{CreatureBlock, CreatureIntro, Item, ItemLayout, Outfit, Position, Thing};
+use super::numbers::{
+    conditions_mask, conditions_of, facing_byte, facing_of, kind_of, notice_byte, notice_of, party_mark_byte,
+    party_mark_of, skull_byte, skull_of, slot_byte, slot_of, speak, voice_byte, voice_of, SKILLS,
+};
 use crate::wire::{Reader, WireError, WireResult, Writer};
-
-/// The server describes this many tiles west/north of the player, and one more east/south.
-pub const VIEW_X: i32 = 8;
-pub const VIEW_Y: i32 = 6;
-pub const VIEW_WIDTH: i32 = VIEW_X * 2 + 2;
-pub const VIEW_HEIGHT: i32 = VIEW_Y * 2 + 2;
-pub const SURFACE_FLOOR: u8 = 7;
-pub const MAX_FLOOR: u8 = 15;
-/// A tile description never holds more things than this.
-pub const MAX_TILE_THINGS: usize = 10;
+pub use ot_game::report::{
+    Condition, Conditions, Notice, PlayerSkills, PlayerStats, ShopOffer, Skill, SkillLevel, Speak, TileChange,
+    TileData, Voice,
+};
+pub use ot_game::sight::*;
+pub use ot_game::Report as ServerMsg;
+use ot_game::{CreatureBlock, CreatureIntro, Item, ItemLayout, Outfit, Position, Thing};
 
 const MARK_UNKNOWN_CREATURE: u16 = 0x61;
 const MARK_KNOWN_CREATURE: u16 = 0x62;
 const MARK_CREATURE_TURN: u16 = 0x63;
-
-/// Floors a client standing on `z` is told about, in the order the server sends them.
-pub fn visible_floors(z: u8) -> Vec<u8> {
-    if z > SURFACE_FLOOR {
-        (z - 2..=z.saturating_add(2).min(MAX_FLOOR)).collect()
-    } else {
-        (0..=SURFACE_FLOOR).rev().collect()
-    }
-}
-
-/// Whether the server keeps a client at `center` informed about `pos`.
-pub fn can_see(center: Position, pos: Position) -> bool {
-    if center.z > SURFACE_FLOOR {
-        if (i32::from(center.z) - i32::from(pos.z)).abs() > 2 {
-            return false;
-        }
-    } else if pos.z > SURFACE_FLOOR {
-        return false;
-    }
-    let offset = i32::from(center.z) - i32::from(pos.z);
-    let dx = i32::from(pos.x) - i32::from(center.x) - offset;
-    let dy = i32::from(pos.y) - i32::from(center.y) - offset;
-    (-VIEW_X..=VIEW_X + 1).contains(&dx) && (-VIEW_Y..=VIEW_Y + 1).contains(&dy)
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct TileData {
-    pub pos: Position,
-    pub things: Vec<Thing>,
-}
-
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct PlayerStats {
-    pub health: u32,
-    pub max_health: u32,
-    /// Hundredths of an ounce.
-    pub free_capacity: u32,
-    pub experience: u32,
-    pub level: u16,
-    pub level_percent: u8,
-    pub mana: u32,
-    pub max_mana: u32,
-    pub magic_level: u8,
-    pub magic_level_percent: u8,
-    pub soul: u8,
-    pub stamina_minutes: u16,
-}
-
-/// Level and progress for fist, club, sword, axe, distance, shielding, fishing.
-pub type PlayerSkills = [(u8, u8); 7];
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Speak {
-    pub statement_id: u32,
-    pub speaker: String,
-    pub level: u16,
-    pub class: u8,
-    /// Where it was said, for speech heard on the map.
-    pub pos: Option<Position>,
-    pub channel: Option<u16>,
-    pub text: String,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct ShopOffer {
-    pub item_id: u16,
-    pub subtype: u8,
-    pub name: String,
-    pub weight: u32,
-    /// What the NPC charges; 0 when it does not sell this.
-    pub buy_price: u32,
-    /// What the NPC pays; 0 when it does not buy this.
-    pub sell_price: u32,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum TileChange {
-    Thing(Thing),
-    Turn { creature_id: u32, facing: u8 },
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum ServerMsg {
-    SelfAppear {
-        player_id: u32,
-        can_report_bugs: bool,
-    },
-    /// The server ends the session and says why.
-    Disconnect(String),
-    InfoBox(String),
-    WaitList {
-        message: String,
-        retry_seconds: u8,
-    },
-    Ping,
-    /// The character died; only a logout is accepted from here on.
-    Death,
-    /// Everything in view. Whatever the client knew about the map before is stale.
-    MapDescription {
-        center: Position,
-        tiles: Vec<TileData>,
-    },
-    /// The player moved one step; `tiles` is the row or column that came into view.
-    MapStrip {
-        center: Position,
-        tiles: Vec<TileData>,
-    },
-    /// The player changed floor; `tiles` are the floors that came into view.
-    FloorChange {
-        center: Position,
-        tiles: Vec<TileData>,
-    },
-    /// One tile resent whole; `None` when no tile exists there.
-    TileReplace {
-        pos: Position,
-        things: Option<Vec<Thing>>,
-    },
-    TileAdd {
-        pos: Position,
-        stack_pos: u8,
-        thing: Thing,
-    },
-    TileChange {
-        pos: Position,
-        stack_pos: u8,
-        change: TileChange,
-    },
-    TileRemove {
-        pos: Position,
-        stack_pos: u8,
-    },
-    /// The creature at `stack_pos` of `from` stepped to `to`.
-    CreatureMove {
-        from: Position,
-        stack_pos: u8,
-        to: Position,
-    },
-    ContainerOpen {
-        id: u8,
-        item: Item,
-        name: String,
-        capacity: u8,
-        has_parent: bool,
-        items: Vec<Item>,
-    },
-    ContainerClose(u8),
-    /// The item goes in at the front (slot 0).
-    ContainerAdd {
-        id: u8,
-        item: Item,
-    },
-    ContainerUpdate {
-        id: u8,
-        slot: u8,
-        item: Item,
-    },
-    ContainerRemove {
-        id: u8,
-        slot: u8,
-    },
-    InventorySet {
-        slot: u8,
-        item: Item,
-    },
-    InventoryClear(u8),
-    ShopOpen(Vec<ShopOffer>),
-    /// Money at hand (bank included) and what the player could sell: (item id, amount).
-    ShopGoods {
-        money: u32,
-        sellable: Vec<(u16, u8)>,
-    },
-    ShopClose,
-    TradeOffer {
-        counter_offer: bool,
-        name: String,
-        items: Vec<Item>,
-    },
-    TradeClose,
-    WorldLight {
-        level: u8,
-        color: u8,
-    },
-    MagicEffect {
-        pos: Position,
-        effect: u16,
-    },
-    AnimatedText {
-        pos: Position,
-        color: u8,
-        text: String,
-    },
-    DistanceShot {
-        from: Position,
-        to: Position,
-        missile: u16,
-    },
-    CreatureSquare {
-        id: u32,
-        color: u8,
-    },
-    CreatureHealth {
-        id: u32,
-        percent: u8,
-    },
-    CreatureLight {
-        id: u32,
-        level: u8,
-        color: u8,
-    },
-    CreatureOutfit {
-        id: u32,
-        outfit: Outfit,
-    },
-    CreatureSpeed {
-        id: u32,
-        speed: u16,
-    },
-    CreatureSkull {
-        id: u32,
-        skull: u8,
-    },
-    CreatureShield {
-        id: u32,
-        shield: u8,
-    },
-    CreaturePassable {
-        id: u32,
-        blocks_path: bool,
-    },
-    TextWindow {
-        window_id: u32,
-        item_id: u16,
-        max_length: u16,
-        text: String,
-        writer: String,
-        date: String,
-    },
-    HouseWindow {
-        door: u8,
-        window_id: u32,
-        text: String,
-    },
-    Stats(PlayerStats),
-    Skills(PlayerSkills),
-    /// Condition bit mask (poisoned, in fight, in protection zone, ...).
-    Icons(u16),
-    CancelTarget,
-    Speak(Speak),
-    ChannelList(Vec<(u16, String)>),
-    ChannelOpen {
-        id: u16,
-        name: String,
-    },
-    PrivateChannelOpen(String),
-    OwnChannelCreated {
-        id: u16,
-        name: String,
-    },
-    ChannelClose(u16),
-    TextMessage {
-        class: u8,
-        text: String,
-    },
-    /// A step was refused; the byte is the direction the character now faces.
-    CancelWalk {
-        facing: u8,
-    },
-    OutfitWindow {
-        current: Outfit,
-        outfits: Vec<(u16, String, u8)>,
-        mounts: Vec<(u16, String)>,
-    },
-    VipState {
-        guid: u32,
-        name: String,
-        online: bool,
-    },
-    VipLogin(u32),
-    VipLogout(u32),
-    Tutorial(u8),
-    MinimapMark {
-        pos: Position,
-        icon: u8,
-        text: String,
-    },
-    PreyTimeLeft {
-        slot: u8,
-        seconds: u16,
-    },
-}
-
-/// Text message classes (server `MessageClasses`).
-pub mod message_class {
-    pub const STATUS_CONSOLE_RED: u8 = 18;
-    pub const EVENT_ORANGE: u8 = 19;
-    pub const STATUS_CONSOLE_ORANGE: u8 = 20;
-    pub const STATUS_WARNING: u8 = 21;
-    pub const EVENT_ADVANCE: u8 = 22;
-    pub const EVENT_DEFAULT: u8 = 23;
-    pub const STATUS_DEFAULT: u8 = 24;
-    pub const INFO_DESCR: u8 = 25;
-    pub const STATUS_SMALL: u8 = 26;
-    pub const STATUS_CONSOLE_BLUE: u8 = 27;
-}
 
 /// What a frame held. Messages before a parse error are still valid.
 #[derive(Debug, Default)]
@@ -355,7 +51,8 @@ impl GameParser {
         let mut out = Parsed::default();
         while !r.is_empty() {
             match self.message(&mut r, items) {
-                Ok(msg) => out.msgs.push(msg),
+                Ok(Some(msg)) => out.msgs.push(msg),
+                Ok(None) => {}
                 Err(err) => {
                     out.error = Some(err);
                     break;
@@ -369,10 +66,12 @@ impl GameParser {
         self.center.ok_or(WireError::Invalid("map update before the first map description"))
     }
 
-    fn message(&mut self, r: &mut Reader, items: &dyn ItemLayout) -> WireResult<ServerMsg> {
+    /// Reads one message. `None` for one that says nothing the game has words
+    /// for: it is read to its end, so what follows is still good.
+    fn message(&mut self, r: &mut Reader, items: &dyn ItemLayout) -> WireResult<Option<ServerMsg>> {
         let offset = r.offset();
         let opcode = r.u8()?;
-        Ok(match opcode {
+        Ok(Some(match opcode {
             0x0A => {
                 let player_id = r.u32()?;
                 r.u16()?; // beat duration, always 50
@@ -458,7 +157,7 @@ impl GameParser {
                 let stack_pos = r.u8()?;
                 let change = if r.peek_u16()? == MARK_CREATURE_TURN {
                     r.u16()?;
-                    TileChange::Turn { creature_id: r.u32()?, facing: r.u8()? }
+                    TileChange::Turn { creature_id: r.u32()?, facing: facing_of(r.u8()?) }
                 } else {
                     TileChange::Thing(read_thing(r, items)?)
                 };
@@ -479,8 +178,16 @@ impl GameParser {
             0x70 => ServerMsg::ContainerAdd { id: r.u8()?, item: read_item(r, items)? },
             0x71 => ServerMsg::ContainerUpdate { id: r.u8()?, slot: r.u8()?, item: read_item(r, items)? },
             0x72 => ServerMsg::ContainerRemove { id: r.u8()?, slot: r.u8()? },
-            0x78 => ServerMsg::InventorySet { slot: r.u8()?, item: read_item(r, items)? },
-            0x79 => ServerMsg::InventoryClear(r.u8()?),
+            // A slot no player has here: nothing could be done with what is in it.
+            0x78 => {
+                let (slot, item) = (slot_of(r.u8()?), read_item(r, items)?);
+                let Some(slot) = slot else { return Ok(None) };
+                ServerMsg::InventorySet { slot, item }
+            }
+            0x79 => {
+                let Some(slot) = slot_of(r.u8()?) else { return Ok(None) };
+                ServerMsg::InventoryClear(slot)
+            }
             0x7A => {
                 let count = r.u8()?;
                 let mut offers = Vec::with_capacity(count.into());
@@ -519,8 +226,8 @@ impl GameParser {
             0x8D => ServerMsg::CreatureLight { id: r.u32()?, level: r.u8()?, color: r.u8()? },
             0x8E => ServerMsg::CreatureOutfit { id: r.u32()?, outfit: read_outfit(r)? },
             0x8F => ServerMsg::CreatureSpeed { id: r.u32()?, speed: r.u16()? },
-            0x90 => ServerMsg::CreatureSkull { id: r.u32()?, skull: r.u8()? },
-            0x91 => ServerMsg::CreatureShield { id: r.u32()?, shield: r.u8()? },
+            0x90 => ServerMsg::CreatureSkull { id: r.u32()?, skull: skull_of(r.u8()?) },
+            0x91 => ServerMsg::CreatureShield { id: r.u32()?, shield: party_mark_of(r.u8()?) },
             0x92 => ServerMsg::CreaturePassable { id: r.u32()?, blocks_path: r.u8()? != 0 },
             0x96 => ServerMsg::TextWindow {
                 window_id: r.u32()?,
@@ -546,13 +253,13 @@ impl GameParser {
                 stamina_minutes: r.u16()?,
             }),
             0xA1 => {
-                let mut skills = [(0, 0); 7];
-                for skill in &mut skills {
-                    *skill = (r.u8()?, r.u8()?);
+                let mut skills = Vec::with_capacity(SKILLS.len());
+                for skill in SKILLS {
+                    skills.push(SkillLevel { skill, level: r.u8()?, percent: r.u8()? });
                 }
                 ServerMsg::Skills(skills)
             }
-            0xA2 => ServerMsg::Icons(r.u16()?),
+            0xA2 => ServerMsg::Conditions(conditions_of(r.u16()?)),
             0xA3 => {
                 r.u32()?;
                 ServerMsg::CancelTarget
@@ -570,8 +277,8 @@ impl GameParser {
             0xAD => ServerMsg::PrivateChannelOpen(r.string()?),
             0xB2 => ServerMsg::OwnChannelCreated { id: r.u16()?, name: r.string()? },
             0xB3 => ServerMsg::ChannelClose(r.u16()?),
-            0xB4 => ServerMsg::TextMessage { class: r.u8()?, text: r.string()? },
-            0xB5 => ServerMsg::CancelWalk { facing: r.u8()? },
+            0xB4 => ServerMsg::TextMessage { class: notice_of(r.u8()?), text: r.string()? },
+            0xB5 => ServerMsg::CancelWalk { facing: facing_of(r.u8()?) },
             0xC8 => {
                 let current = read_outfit(r)?;
                 let count = r.u16()?;
@@ -593,12 +300,12 @@ impl GameParser {
             0xDD => ServerMsg::MinimapMark { pos: r.position()?, icon: r.u8()?, text: r.string()? },
             0xE7 => ServerMsg::PreyTimeLeft { slot: r.u8()?, seconds: r.u16()? },
             opcode => return Err(WireError::UnknownOpcode { opcode, offset }),
-        })
+        }))
     }
 }
 
 fn read_speak(r: &mut Reader) -> WireResult<Speak> {
-    use super::client::speak::*;
+    use speak::*;
     let statement_id = r.u32()?;
     let speaker = r.string()?;
     // Anonymous red channel text has no level field: `"" , u8 13, u16 channel, text`
@@ -617,7 +324,7 @@ fn read_speak(r: &mut Reader) -> WireResult<Speak> {
                 statement_id,
                 speaker,
                 level: 0,
-                class: CHANNEL_RED_ANONYMOUS,
+                class: Voice::ChannelAnonymous,
                 pos: None,
                 channel,
                 text: r.string()?,
@@ -635,7 +342,7 @@ fn read_speak(r: &mut Reader) -> WireResult<Speak> {
         RVR_CHANNEL => r.skip(4)?,
         _ => {}
     }
-    Ok(Speak { statement_id, speaker, level, class, pos, channel, text: r.string()? })
+    Ok(Speak { statement_id, speaker, level, class: voice_of(class), pos, channel, text: r.string()? })
 }
 
 fn read_outfit(r: &mut Reader) -> WireResult<Outfit> {
@@ -667,13 +374,13 @@ fn read_items(r: &mut Reader, items: &dyn ItemLayout) -> WireResult<Vec<Item>> {
 fn read_creature(r: &mut Reader, known: bool) -> WireResult<CreatureBlock> {
     let (forget_id, id, name) = if known { (0, r.u32()?, None) } else { (r.u32()?, r.u32()?, Some(r.string()?)) };
     let health_percent = r.u8()?;
-    let facing = r.u8()?;
+    let facing = facing_of(r.u8()?);
     let outfit = read_outfit(r)?;
     let light_level = r.u8()?;
     let light_color = r.u8()?;
     let speed = r.u16()?;
-    let skull = r.u8()?;
-    let party_shield = r.u8()?;
+    let skull = skull_of(r.u8()?);
+    let party_shield = party_mark_of(r.u8()?);
     let intro = match name {
         Some(name) => Some(CreatureIntro { forget_id, name, guild_emblem: r.u8()? }),
         None => None,
@@ -681,6 +388,7 @@ fn read_creature(r: &mut Reader, known: bool) -> WireResult<CreatureBlock> {
     let blocks_path = r.u8()? != 0;
     Ok(CreatureBlock {
         id,
+        kind: kind_of(id),
         intro,
         health_percent,
         facing,
@@ -801,9 +509,11 @@ pub fn write_thing(w: &mut Writer, thing: &Thing) {
                 Some(intro) => w.u16(MARK_UNKNOWN_CREATURE).u32(intro.forget_id).u32(c.id).string(&intro.name),
                 None => w.u16(MARK_KNOWN_CREATURE).u32(c.id),
             };
-            w.u8(c.health_percent).u8(c.facing);
+            // What kind it is goes unsaid: the id tells.
+            w.u8(c.health_percent).u8(facing_byte(c.facing));
             write_outfit(w, &c.outfit);
-            w.u8(c.light_level).u8(c.light_color).u16(c.speed).u8(c.skull).u8(c.party_shield);
+            w.u8(c.light_level).u8(c.light_color).u16(c.speed);
+            w.u8(skull_byte(c.skull)).u8(party_mark_byte(c.party_shield));
             if let Some(intro) = &c.intro {
                 w.u8(intro.guild_emblem);
             }
@@ -931,10 +641,15 @@ pub fn write_floor_change(w: &mut Writer, world: &dyn TileSource, old: Position,
     }
 }
 
-impl ServerMsg {
+/// A server's report on the 8.60 wire, as a server writes it.
+pub trait ServerWire {
     /// Writes every message except the map ones, which need the world
     /// (`write_map_description`, `write_step_strips`, `write_floor_change`).
-    pub fn encode(&self, w: &mut Writer) {
+    fn encode(&self, w: &mut Writer);
+}
+
+impl ServerWire for ServerMsg {
+    fn encode(&self, w: &mut Writer) {
         match self {
             ServerMsg::MapDescription { .. } | ServerMsg::MapStrip { .. } | ServerMsg::FloorChange { .. } => {
                 panic!("map messages are written from the world, not from a parsed message")
@@ -978,7 +693,7 @@ impl ServerMsg {
                 match change {
                     TileChange::Thing(thing) => write_thing(w, thing),
                     TileChange::Turn { creature_id, facing } => {
-                        w.u16(MARK_CREATURE_TURN).u32(*creature_id).u8(*facing);
+                        w.u16(MARK_CREATURE_TURN).u32(*creature_id).u8(facing_byte(*facing));
                     }
                 }
             }
@@ -1009,11 +724,11 @@ impl ServerMsg {
                 w.u8(0x72).u8(*id).u8(*slot);
             }
             ServerMsg::InventorySet { slot, item } => {
-                w.u8(0x78).u8(*slot);
+                w.u8(0x78).u8(slot_byte(*slot));
                 write_item(w, item);
             }
             ServerMsg::InventoryClear(slot) => {
-                w.u8(0x79).u8(*slot);
+                w.u8(0x79).u8(slot_byte(*slot));
             }
             ServerMsg::ShopOpen(offers) => {
                 w.u8(0x7A).u8(offers.len().min(255) as u8);
@@ -1066,10 +781,10 @@ impl ServerMsg {
                 w.u8(0x8F).u32(*id).u16(*speed);
             }
             ServerMsg::CreatureSkull { id, skull } => {
-                w.u8(0x90).u32(*id).u8(*skull);
+                w.u8(0x90).u32(*id).u8(skull_byte(*skull));
             }
             ServerMsg::CreatureShield { id, shield } => {
-                w.u8(0x91).u32(*id).u8(*shield);
+                w.u8(0x91).u32(*id).u8(party_mark_byte(*shield));
             }
             ServerMsg::CreaturePassable { id, blocks_path } => {
                 w.u8(0x92).u32(*id).u8(u8::from(*blocks_path));
@@ -1087,23 +802,27 @@ impl ServerMsg {
             }
             ServerMsg::Skills(skills) => {
                 w.u8(0xA1);
-                for (level, percent) in skills {
-                    w.u8(*level).u8(*percent);
+                // Every skill has its place; one the list leaves out is at nothing.
+                for skill in SKILLS {
+                    let known = skills.iter().find(|known| known.skill == skill);
+                    let (level, percent) = known.map_or((0, 0), |known| (known.level, known.percent));
+                    w.u8(level).u8(percent);
                 }
             }
-            ServerMsg::Icons(mask) => {
-                w.u8(0xA2).u16(*mask);
+            ServerMsg::Conditions(conditions) => {
+                w.u8(0xA2).u16(conditions_mask(*conditions));
             }
             ServerMsg::CancelTarget => {
                 w.u8(0xA3).u32(0);
             }
             ServerMsg::Speak(s) => {
-                if s.class == super::client::speak::CHANNEL_RED_ANONYMOUS {
-                    w.u8(0xAA).u32(s.statement_id).string("").u8(super::client::speak::CHANNEL_RED);
+                let class = voice_byte(s.class);
+                if class == speak::CHANNEL_RED_ANONYMOUS {
+                    w.u8(0xAA).u32(s.statement_id).string("").u8(speak::CHANNEL_RED);
                     w.u16(s.channel.unwrap_or(0)).string(&s.text);
                     return;
                 }
-                w.u8(0xAA).u32(s.statement_id).string(&s.speaker).u16(s.level).u8(s.class);
+                w.u8(0xAA).u32(s.statement_id).string(&s.speaker).u16(s.level).u8(class);
                 if let Some(pos) = s.pos {
                     w.position(pos);
                 }
@@ -1131,10 +850,10 @@ impl ServerMsg {
                 w.u8(0xB3).u16(*id);
             }
             ServerMsg::TextMessage { class, text } => {
-                w.u8(0xB4).u8(*class).string(text);
+                w.u8(0xB4).u8(notice_byte(*class)).string(text);
             }
             ServerMsg::CancelWalk { facing } => {
-                w.u8(0xB5).u8(*facing);
+                w.u8(0xB5).u8(facing_byte(*facing));
             }
             ServerMsg::OutfitWindow { current, outfits, mounts } => {
                 w.u8(0xC8);
