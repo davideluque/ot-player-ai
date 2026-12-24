@@ -78,6 +78,8 @@ cp bots.example.toml bots.toml         # one entry per bot: account, password, c
 ```sh
 ./target/release/otbot start     # log every bot in, one at a time, and keep running
 ./target/release/otbot status    # what each bot is doing and why
+./target/release/otbot online    # how many bots may be online, and how many are
+./target/release/otbot online 8  # change that number: no restart needed
 ./target/release/otbot stop      # log every bot out and exit
 ./target/release/otbot reload    # re-read behavior/*.toml without stopping
 ./target/release/otbot check     # check config and behavior files without connecting
@@ -88,10 +90,20 @@ cp bots.example.toml bots.toml         # one entry per bot: account, password, c
 
 `start` stays in the foreground; add `--detach` to run it in the background. Ctrl-C, `otbot stop` or a `kill` all log every bot out before the program ends. `otbot stop` names any bot whose logout the server did not confirm.
 
+### How many bots are online
+
+`otbot online` shows how many bots may be in the game at once and how many are. `otbot online 8` changes the number:
+
+- It works while the bots are running, and it is remembered for the next start (in `online.txt` in the runtime folder). It also works while the program is stopped.
+- Bots come and go one at a time, the way players do. A bot that has to leave finishes what it is doing first: a hunter walks home and sells its loot, a bot in town logs off after a moment. Nobody logs off in the middle of a fight. Lowering the number therefore takes a few minutes.
+- With more bots in `bots.toml` than may be online, they take turns: when one logs off for a break, another that was waiting comes in.
+- `max_online` in `config.toml` is the ceiling. A higher number is refused; to allow more, raise `max_online` and restart.
+- If you ask for more than there are bots in `bots.toml`, the command says so. For each new bot, create an account with a character on your server, add a `[[bot]]` entry to `bots.toml`, and run `otbot online N` again. New entries are picked up without a restart.
+
 ## Rules the program keeps
 
 - It connects only to the `host` in `config.toml`, default `127.0.0.1`.
-- It logs bots in slowly, one at a time, and never more than `max_bots` (default 5).
+- It logs bots in slowly, one at a time, and never more than `max_online` in `config.toml` (default 5).
 - It never writes to the server's files or database. It only reads the data folder you point it at.
 - Bots never attack a real player, not even one who attacked them, unless you turn on the one switch for it: `on_real_players` in `behavior/temperament.toml`. Among themselves they do fight now and then. The server's own PvP rules apply to them as to anybody.
 - Game files, maps, account names and passwords stay out of git.

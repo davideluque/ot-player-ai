@@ -44,6 +44,10 @@ const ON_THE_MOVE_SECONDS: f64 = 8.0;
 const EVALUATE_EVERY: f64 = 1.0;
 /// How long a bot that has just come into the game takes to see what it has on it.
 const SETTLE_IN_SECONDS: f64 = 15.0;
+/// Asked to make room in town, a bot logs off after this long.
+const MAKE_ROOM_SECONDS: (f64, f64) = (5.0, 40.0);
+/// However far from home, it is gone this long after being asked.
+const MAKE_ROOM_PATIENCE: f64 = 480.0;
 /// A step this long ago still counts as being on the way somewhere.
 const WALKING_SECONDS: f64 = 3.0;
 /// Whether there is somewhere to hunt is looked into this often.
@@ -90,7 +94,7 @@ pub struct Shared {
     pub knowledge: Rc<Knowledge>,
     pub claims: Rc<RefCell<Claims>>,
     /// Lower-case names of all the bots this program runs.
-    pub bots: Rc<HashSet<String>>,
+    pub bots: Rc<RefCell<HashSet<String>>>,
     /// Those of them that are in the game right now, by this program's hand:
     /// the only players a bot may fight while real players are off limits.
     pub online: Rc<RefCell<HashSet<String>>>,
@@ -153,6 +157,8 @@ pub struct Brain {
     at_a_counter: bool,
     /// The step the plan was on when it last ran.
     was_at: String,
+    /// Asked to make room: since when, and when it means to log off.
+    making_room: Option<(f64, Option<f64>)>,
     /// What the bot turned to, and why, since the log last asked.
     notes: Vec<String>,
     finds: finds::Finds,
@@ -242,6 +248,7 @@ impl Brain {
             break_for: None,
             at_a_counter: false,
             was_at: String::new(),
+            making_room: None,
             notes: Vec::new(),
             finds: Default::default(),
             errand: false,
@@ -288,6 +295,22 @@ impl Brain {
     /// A plan wants the bot out of the game for a while: for how many seconds.
     pub fn wants_a_break(&self) -> Option<f64> {
         self.break_for
+    }
+
+    /// Fewer bots may be online, and this one is to go. It does so as a player
+    /// would: out hunting it turns for home and finishes its round of the
+    /// shops first; in town it logs off after a moment. It does not take for ever.
+    pub fn make_room(&mut self, in_a_fight: bool, now: f64) {
+        let (asked, leave_at) = self.making_room.get_or_insert((now, None));
+        if self.trip.is_some() && now - *asked < MAKE_ROOM_PATIENCE {
+            self.trip_over = true;
+            return;
+        }
+        let at = *leave_at.get_or_insert_with(|| now + self.rng.range(MAKE_ROOM_SECONDS.0, MAKE_ROOM_SECONDS.1));
+        // Not in the middle of a fight: the server would refuse, and it is no way to leave.
+        if now >= at && self.break_for.is_none() && !in_a_fight {
+            self.break_for = Some(0.0);
+        }
     }
 
     pub fn leave(&mut self, out: &mut Vec<ClientMsg>) {
@@ -337,7 +360,9 @@ impl Brain {
     }
 
     pub fn on_events(&mut self, world: &World, events: &[Event], now: f64) {
-        let scene = reactions::Scene { world, personality: &self.personality, bots: &self.shared.bots, now };
+        let bots = Rc::clone(&self.shared.bots);
+        let bots = bots.borrow();
+        let scene = reactions::Scene { world, personality: &self.personality, bots: &bots, now };
         self.reactions.on_events(&self.behavior.reactions, events, &scene, &mut self.rng);
         self.reflexes.on_events(events, now);
         self.pack.on_events(events, now);
@@ -545,7 +570,7 @@ impl Brain {
         // while it fought is still known to have been dropped by somebody.
         if let Some(loot) = &self.behavior.pack.loot {
             let bots = Rc::clone(&self.shared.bots);
-            let is_bot = move |name: &str| bots.contains(&name.to_lowercase());
+            let is_bot = move |name: &str| bots.borrow().contains(&name.to_lowercase());
             let eyes = finds::Eyes { world, knowledge: &self.shared.knowledge, loot, is_bot: &is_bot };
             self.finds.watch(&eyes, &mut self.rng, now);
         }
@@ -647,7 +672,7 @@ impl Brain {
         let online = Rc::clone(&self.shared.online);
         let fair_game = move |name: &str| attack_real || online.borrow().contains(&name.to_lowercase());
         let bots = Rc::clone(&self.shared.bots);
-        let is_bot = move |name: &str| bots.contains(&name.to_lowercase());
+        let is_bot = move |name: &str| bots.borrow().contains(&name.to_lowercase());
         if let Some(cur) = self.chooser.current {
             let mut ctx = Ctx {
                 now,
@@ -737,7 +762,9 @@ impl Brain {
         if !at_a_shop {
             close_a_stray_shop(world, &mut self.shop_closed_at, now, out);
         }
-        let scene = reactions::Scene { world, personality: &self.personality, bots: &self.shared.bots, now };
+        let bots = Rc::clone(&self.shared.bots);
+        let bots = bots.borrow();
+        let scene = reactions::Scene { world, personality: &self.personality, bots: &bots, now };
         let stand_until = self.reactions.tick(&self.behavior.reactions, &scene, &mut self.voice, &mut self.rng, out);
         if let Some(until) = stand_until {
             self.mover.pause(until);

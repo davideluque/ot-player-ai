@@ -14,19 +14,33 @@ pub enum Command {
     Status,
     Stop,
     Reload,
+    /// How many may be online: asks, or with a number, sets it.
+    Online(Option<usize>),
 }
 
 impl Command {
-    pub fn word(self) -> &'static str {
+    /// The line that asks for it.
+    pub fn line(self) -> String {
         match self {
-            Command::Status => "status",
-            Command::Stop => "stop",
-            Command::Reload => "reload",
+            Command::Status => "status".into(),
+            Command::Stop => "stop".into(),
+            Command::Reload => "reload".into(),
+            Command::Online(None) => "online".into(),
+            Command::Online(Some(wanted)) => format!("online {wanted}"),
         }
     }
 
-    fn parse(word: &str) -> Option<Command> {
-        [Command::Status, Command::Stop, Command::Reload].into_iter().find(|c| c.word() == word)
+    fn parse(line: &str) -> Option<Command> {
+        let mut words = line.split_whitespace();
+        let command = match (words.next()?, words.next()) {
+            ("status", None) => Command::Status,
+            ("stop", None) => Command::Stop,
+            ("reload", None) => Command::Reload,
+            ("online", None) => Command::Online(None),
+            ("online", Some(wanted)) => Command::Online(Some(wanted.parse().ok()?)),
+            _ => return None,
+        };
+        words.next().is_none().then_some(command)
     }
 }
 
@@ -148,7 +162,7 @@ pub async fn send(runtime: &Path, command: Command) -> Result<Option<String>> {
         Err(e) if matches!(e.kind(), ErrorKind::NotFound | ErrorKind::ConnectionRefused) => return Ok(None),
         Err(e) => bail!("cannot reach otbot through {}: {e}", path.display()),
     };
-    stream.write_all(format!("{}\n", command.word()).as_bytes()).await?;
+    stream.write_all(format!("{}\n", command.line()).as_bytes()).await?;
     // A stop is answered when every bot is out, which can take a fight's length.
     let patience = std::time::Duration::from_secs(if command == Command::Stop { 150 } else { 5 });
     let mut answer = String::new();
