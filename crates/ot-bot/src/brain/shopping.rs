@@ -46,10 +46,6 @@ const DEALS_A_VISIT: u8 = 12;
 const FUTILE_SECONDS: f64 = 1800.0;
 /// A shop where nobody answered is left alone for this long.
 const SHUN_SECONDS: f64 = 600.0;
-/// Nobody walks to a shop for fewer arrows than this, unless that is all it lacks.
-const AMMO_AT_LEAST: u32 = 20;
-/// With an empty quiver, fewer will do for a start.
-const AMMO_IN_NEED: u32 = 10;
 /// Below this share of its health a bot with nothing to eat needs food now.
 const HURT_SHARE: f64 = 0.8;
 /// How many a bot likes to have of a weapon that comes in a bundle and breaks,
@@ -58,6 +54,12 @@ const SPARE_WEAPONS: u32 = 12;
 /// Nobody goes out with fewer of them than this: the last one would break among
 /// the monsters. A bot that cannot pay for so many makes do with its fists first.
 const WEAPONS_AT_LEAST: u32 = 3;
+/// What a bot that is saving for something it cannot do without buys to eat
+/// when it must: this many pieces, not a larder.
+const FOOD_IN_NEED: u32 = 2;
+/// Having bought what its money allowed of something, a bot does not walk back
+/// for more of the same for this long, unless it cannot do without.
+const BOUGHT_SECONDS: f64 = 1200.0;
 /// How long something a bot needed and could not get at a shop is left alone.
 const NEED_FUTILE_SECONDS: f64 = 600.0;
 /// What the bot carries is not known before its backpack is open: the errands
@@ -78,7 +80,7 @@ pub enum Errand {
 }
 
 impl Errand {
-    pub const NAMES: &'static str = "sell, food, potions, ammo, bag";
+    pub const NAMES: &'static str = "sell, food, potions, ammo, bag, weapon";
 
     pub fn parse(name: &str) -> Option<Self> {
         match name {
@@ -100,6 +102,9 @@ pub struct Memory {
     for_sale: HashMap<u16, u32>,
     /// Kinds of purchase that came to nothing, and until when they are left alone.
     futile: Vec<(Errand, f64)>,
+    /// Kinds of purchase it has just made, and until when it does not walk to
+    /// a shop for more of the same.
+    bought: Vec<(Errand, f64)>,
     /// Shops where nobody answered, and until when they are left alone.
     shunned: Vec<(Position, f64)>,
     /// What the bot has in the bank, once it has heard or seen it, and when it
@@ -171,12 +176,17 @@ impl Memory {
         self.futile.iter().any(|(what, until)| *what == errand && now < *until)
     }
 
+    fn has_bought(&self, errand: Errand, now: f64) -> bool {
+        self.bought.iter().any(|(what, until)| *what == errand && now < *until)
+    }
+
     fn is_shunned(&self, shop: Position, now: f64) -> bool {
         self.shunned.iter().any(|(at, until)| *at == shop && now < *until)
     }
 
     fn forget_the_old(&mut self, now: f64) {
         self.futile.retain(|(_, until)| now < *until);
+        self.bought.retain(|(_, until)| now < *until);
         self.shunned.retain(|(_, until)| now < *until);
     }
 }
@@ -244,6 +254,9 @@ struct Wishes<'a> {
     weapon: Option<u16>,
     /// How many of those it has, in its hands and its backpack.
     weapons: u32,
+    /// It makes do with something that is not its calling's weapon (a mage
+    /// with spears), and what it would buy is.
+    makeshift: bool,
     food: u32,
     /// The potions of the heal reflex, best first: item and the name it goes by there.
     potion_kinds: Vec<(u16, String)>,
@@ -260,6 +273,9 @@ struct Wishes<'a> {
     hurt: bool,
     /// What is in the backpack.
     carried: Vec<u16>,
+    /// What it keeps back for the things it cannot do without and cannot pay
+    /// for yet: a backpack, something to fight with.
+    saving: u32,
 }
 
 /// What a bot cannot well do without any longer: the errands a shop it can pay
@@ -297,7 +313,7 @@ pub fn worth_a_visit(
     }
     let wishes = Wishes::new(world, knowledge, pack, defs, reflex_defs, now);
     let open = |place: &&crate::knowledge::Place| !wishes.memory.is_shunned(place.center, now);
-    [Errand::Sell, Errand::Food, Errand::Potions, Errand::Ammo]
+    [Errand::Sell, Errand::Food, Errand::Potions, Errand::Weapon, Errand::Ammo]
         .into_iter()
         .any(|errand| knowledge.shops_with(here, |ware| wishes.served_by(errand, ware)).iter().any(open))
 }
@@ -455,6 +471,8 @@ impl Shopping {
                         Asked::Purchase { errand, item, cost } => {
                             if answered && shop.money < pending.money {
                                 visit.allowance = visit.allowance.map(|left| left.saturating_sub(cost));
+                                ctx.pack.shops.bought.retain(|(what, _)| *what != errand);
+                                ctx.pack.shops.bought.push((errand, now + BOUGHT_SECONDS));
                                 // A bot that ran out of a potion drinks it again.
                                 let wishes = Wishes::of(ctx);
                                 if let Some((_, name)) = wishes.potion_kinds.iter().find(|(id, _)| *id == item) {
@@ -566,7 +584,12 @@ impl<'a> Wishes<'a> {
         let listed = defs.weapons.get(pack.vocation()).map_or(&[][..], Vec::as_slice);
         let weapon =
             listed.iter().find_map(|name| sold(name, money)).or_else(|| listed.iter().find_map(|n| sold(n, u32::MAX)));
-        Self {
+        let calling = super::pack::prefers(pack.vocation());
+        let proper = |item: u16| calling.is_some() && items.arms(item).map(|arms| arms.kind) == calling;
+        let makeshift = weapon.is_some_and(proper) && pack.fights_with(world).is_some_and(|kind| Some(kind) != calling);
+        let mut wishes = Self {
+            saving: 0,
+            makeshift,
             weapon,
             weapons: count(&|id| Some(id) == weapon),
             world,
@@ -584,7 +607,22 @@ impl<'a> Wishes<'a> {
             kit: pack.kit(world, knowledge),
             hurt: f64::from(stats.health) < f64::from(stats.max_health) * HURT_SHARE,
             carried: pack.carried(world).iter().map(|item| item.id).collect(),
-        }
+        };
+        wishes.saving = wishes.vital_cost();
+        wishes
+    }
+
+    /// What the vital things the bot lacks cost at the cheapest shop near it.
+    fn vital_cost(&self) -> u32 {
+        let Some(here) = self.world.pos else { return 0 };
+        let cost = |errand: Errand| {
+            let least = self.likes(errand).min(WEAPONS_AT_LEAST).max(1);
+            let shops = self.knowledge.shops_with(here, |ware| self.kind(errand, ware));
+            let price = |ware: &Ware| self.kind(errand, ware).then_some(ware.charges);
+            let cheapest = shops.iter().flat_map(|place| self.knowledge.wares(&place.name)).filter_map(price).min();
+            cheapest.map_or(0, |price| price * least)
+        };
+        [Errand::Bag, Errand::Weapon].into_iter().filter(|errand| self.pressing(*errand)).map(cost).sum()
     }
 
     /// Whether the bot cannot well do without this any longer: such a thing may
@@ -592,7 +630,8 @@ impl<'a> Wishes<'a> {
     fn pressing(&self, errand: Errand) -> bool {
         match errand {
             Errand::Bag => !self.kit.bag && self.likes(Errand::Bag) > 0,
-            // An archer out of arrows, whether it still holds the bow or has put it away.
+            // An archer out of arrows, whether it still holds the bow or has put it
+            // away. Pressing or not, arrows are bought by the quiver or not at all.
             Errand::Ammo => {
                 self.kit.armed != Armed::Ready
                     && self.ammo_kind.is_some()
@@ -626,10 +665,11 @@ impl<'a> Wishes<'a> {
         self.memory.for_sale(item)
     }
 
-    /// The most to spend in one visit.
+    /// The most to spend in one visit on what can wait: a share of the money
+    /// that is not being saved for something that cannot.
     fn budget(&self, money: u32) -> u32 {
         let share = self.defs.supplies.as_ref().map_or(0.0, |s| s.spend);
-        (f64::from(money) * share) as u32
+        (f64::from(money.saturating_sub(self.saving)) * share) as u32
     }
 
     /// How many pieces of food, or potions, the bot likes to have.
@@ -649,6 +689,18 @@ impl<'a> Wishes<'a> {
         }
     }
 
+    /// The fewest arrows worth leaving town with: a quiver that lasts a good
+    /// part of a hunt. A handful is shot away within a minute.
+    fn quiver(&self) -> u32 {
+        self.defs.supplies.as_ref().map_or(0, |supplies| supplies.ammo_least.min(supplies.ammo))
+    }
+
+    /// An archer whose arrows will not last the trip: it needs something else
+    /// to go on with when they are gone.
+    fn thin_quiver(&self) -> bool {
+        self.ammo_kind.is_some() && self.ammo < self.quiver()
+    }
+
     /// How many more of them it wants.
     fn short_of(&self, errand: Errand) -> u32 {
         let has = match errand {
@@ -656,6 +708,9 @@ impl<'a> Wishes<'a> {
             Errand::Potions => self.potions,
             Errand::Ammo => self.ammo,
             Errand::Bag => u32::from(self.kit.bag),
+            // The few arrows it has left do not make an archer rich in weapons,
+            // nor do spears make a mage one who has no wand.
+            Errand::Weapon if self.thin_quiver() || self.makeshift => self.weapons,
             // Armed with spears, it counts them; armed with anything else, it is not short.
             Errand::Weapon if self.kit.armed == Armed::Ready && self.weapons > 0 => self.weapons,
             Errand::Weapon if self.kit.armed == Armed::Ready => self.likes(Errand::Weapon),
@@ -672,7 +727,29 @@ impl<'a> Wishes<'a> {
             return 0;
         }
         let carries = self.world.stats.free_capacity / offer.weight.max(1);
-        self.short_of(errand).min(allowance / offer.buy_price).min(carries).min(100)
+        let all = self.short_of(errand).min(allowance / offer.buy_price).min(carries);
+        // Arrows by the quiver, or none: what would be gone in a minute is
+        // money thrown after the monsters.
+        if errand == Errand::Ammo && self.ammo + all < self.quiver() {
+            return 0;
+        }
+        // Hungry and saving for a weapon: a bite, and the rest stays in the purse.
+        if errand == Errand::Food && self.saving > 0 {
+            return all.min(FOOD_IN_NEED);
+        }
+        // With its last coins it buys the few spears it needs, not a dozen:
+        // there is food to pay for too.
+        if errand == Errand::Weapon && self.pressing(errand) {
+            return all.min((self.budget(allowance) / offer.buy_price).max(WEAPONS_AT_LEAST));
+        }
+        all.min(100)
+    }
+
+    /// Whether the bot would give its last coin for this: what it cannot do
+    /// without. Never for arrows: they are gone with the hunt, and a spear
+    /// does until there is money to spare.
+    fn spends_all_on(&self, errand: Errand) -> bool {
+        errand != Errand::Ammo && self.pressing(errand)
     }
 
     /// Whether this ware is of the kind the errand is about, whatever the need.
@@ -696,16 +773,18 @@ impl<'a> Wishes<'a> {
             Errand::Sell => ware.pays > 0 && self.carried.contains(&ware.item) && self.sells(ware.item) > 0,
             Errand::Food | Errand::Potions | Errand::Ammo | Errand::Bag | Errand::Weapon => {
                 let (short, pressing) = (self.short_of(errand), self.pressing(errand));
-                // A handful of arrows is not worth the walk.
+                // A handful of arrows is not worth the walk: enough to make a
+                // quiver of what it has, or it saves up and fights with
+                // something that lasts meanwhile.
                 let least = match errand {
-                    Errand::Ammo if pressing => short.min(AMMO_IN_NEED),
-                    Errand::Ammo => short.min(AMMO_AT_LEAST),
+                    Errand::Ammo => short.min(self.quiver().saturating_sub(self.ammo).max(1)),
                     Errand::Weapon => short.min(WEAPONS_AT_LEAST),
                     _ => 1,
                 };
-                let money = if pressing { self.gold } else { self.budget(self.gold) };
+                let money = if self.spends_all_on(errand) { self.gold } else { self.budget(self.gold) };
                 self.kind(errand, ware)
                     && !self.memory.is_futile(errand, self.now)
+                    && (pressing || !self.memory.has_bought(errand, self.now))
                     && short > 0
                     && (pressing || short * 2 >= self.likes(errand))
                     && ware.charges * least <= money
@@ -735,9 +814,8 @@ impl<'a> Wishes<'a> {
                 Errand::Food | Errand::Potions | Errand::Ammo | Errand::Bag | Errand::Weapon
                     if !visit.tried.contains(errand) && !self.memory.is_futile(*errand, self.now) =>
                 {
-                    visit.tried.push(*errand);
                     let allowance = *visit.allowance.get_or_insert(self.budget(shop.money));
-                    let allowance = if self.pressing(*errand) { shop.money } else { allowance };
+                    let allowance = if self.spends_all_on(*errand) { shop.money } else { allowance };
                     let amount = |o: &ShopOffer| self.affordable(*errand, o, allowance);
                     let offers = shop.offers.iter().filter(|o| amount(o) > 0);
                     let offer = match errand {
@@ -764,6 +842,11 @@ impl<'a> Wishes<'a> {
                             self.potion_kinds.iter().find_map(|(id, _)| had(*id))
                         }
                     };
+                    // One deal moves a hundred at most: a quiver takes several.
+                    let more_to_come = |bought: u32| *errand == Errand::Ammo && bought < self.short_of(Errand::Ammo);
+                    if !offer.is_some_and(|offer| more_to_come(amount(offer))) {
+                        visit.tried.push(*errand);
+                    }
                     if let Some(offer) = offer {
                         let amount = amount(offer);
                         let (item_id, subtype) = (offer.item_id, offer.subtype);
@@ -824,7 +907,8 @@ mod tests {
     }
 
     fn defs() -> PackDefs {
-        let supplies = Supplies { food: 8, potions: 0, ammo: 100, spend: 0.6, bag: vec!["backpack".into()] };
+        let bag = vec!["backpack".into()];
+        let supplies = Supplies { food: 8, potions: 0, ammo: 100, ammo_least: 40, spend: 0.6, bag };
         let weapons = [("paladin".to_string(), vec!["spear".to_string()])].into();
         PackDefs { supplies: Some(supplies), weapons, ..PackDefs::default() }
     }
@@ -886,15 +970,232 @@ mod tests {
             Kit { bag: false, armed: Armed::Empty, food: 0, archer: true }
         );
         assert_eq!(wants(&broke), (vec![], vec![Errand::Bag, Errand::Ammo]), "no money: nothing a shop can do");
-        // Thirty gold buy ten arrows, or a backpack: each is worth the walk.
-        assert_eq!(wants(&bot(Some(BOW), Some((COIN, 30)), false, 100)), (vec![Errand::Bag, Errand::Ammo], vec![]));
-        assert_eq!(wants(&bot(Some(BOW), Some((COIN, 25)), false, 100)), (vec![Errand::Bag], vec![Errand::Ammo]));
+        // Thirty gold buy a backpack. They would buy ten arrows too, and those
+        // would be gone within a minute: arrows wait until there is money for a quiver.
+        assert_eq!(wants(&bot(Some(BOW), Some((COIN, 30)), false, 100)), (vec![Errand::Bag], vec![Errand::Ammo]));
+        // (A quiver of forty costs 120: six tenths of what is left after the backpack.)
+        assert_eq!(wants(&bot(Some(BOW), Some((COIN, 219)), false, 100)), (vec![Errand::Bag], vec![Errand::Ammo]));
+        assert_eq!(wants(&bot(Some(BOW), Some((COIN, 220)), false, 100)), (vec![Errand::Bag, Errand::Ammo], vec![]));
         // With arrows in the belt and a backpack, there is nothing to run for.
         let fine = bot(Some(BOW), Some((ARROW, 40)), true, 100);
         assert_eq!(Pack::default().kit(&fine, &town()).armed, Armed::Ready);
         assert_eq!(wants(&fine), (vec![], vec![]));
         assert_eq!(Pack::default().kit(&bot(Some(SWORD), None, true, 100), &town()).armed, Armed::Ready);
         assert_eq!(Pack::default().kit(&bot(None, None, true, 100), &town()).armed, Armed::Not);
+    }
+
+    /// A paladin with this in its hand, this many coins in its belt and these
+    /// things in its open backpack; and what it wishes for at a shop.
+    fn paladin(hand: u16, coins: u8, carried: &[(u16, u8)]) -> (World, Pack) {
+        let mut world = bot(Some(hand), Some((COIN, coins)), true, 100);
+        let items = carried.iter().map(|(id, count)| Item { id: *id, subtype: Some(*count) }).collect();
+        world.containers.insert(0, crate::world::Container { capacity: 20, items, ..Default::default() });
+        (world, Pack::of("paladin").with_open_bag(0))
+    }
+
+    /// The window of the town's shop, as the server shows it to a bot with this much money.
+    fn window(money: u32) -> Shop {
+        let offer = |item_id, buy_price| ShopOffer {
+            item_id,
+            subtype: 1,
+            name: String::new(),
+            weight: 1,
+            buy_price,
+            sell_price: 0,
+        };
+        Shop { offers: vec![offer(ARROW, 3), offer(HAM, 8), offer(SPEAR, 5)], money, sellable: Vec::new(), updates: 1 }
+    }
+
+    fn a_visit() -> Visit {
+        Visit {
+            npc: "Rashid".into(),
+            shop: Position::new(103, 103, 7),
+            stage: Stage::Deal,
+            since: 0.0,
+            next_at: 0.0,
+            greetings: 1,
+            deals: 0,
+            sold: Vec::new(),
+            tried: Vec::new(),
+            allowance: None,
+            pending: None,
+            done: false,
+        }
+    }
+
+    /// What the bot buys in one visit with this list of errands: (item, how many), deal by deal.
+    fn buys(world: &mut World, pack: &Pack, money: u32, todo: &[Errand]) -> Vec<(u16, u32)> {
+        let (town, defs, reflexes) = (town(), defs(), ReflexDefs::default());
+        let (mut visit, mut shop, mut bought) = (a_visit(), window(money), Vec::new());
+        for _ in 0..DEALS_A_VISIT {
+            let wishes = Wishes::new(world, &town, pack, &defs, &reflexes, 0.0);
+            let Some((ClientMsg::ShopBuy { item_id, amount, .. }, Asked::Purchase { cost, .. })) =
+                wishes.next_deal(&shop, todo, &mut visit)
+            else {
+                break;
+            };
+            // The server takes the money and puts the things into the backpack.
+            shop.money -= cost;
+            visit.allowance = visit.allowance.map(|left| left.saturating_sub(cost));
+            world.containers.get_mut(&0).unwrap().items.push(Item { id: item_id, subtype: Some(amount) });
+            bought.push((item_id, u32::from(amount)));
+        }
+        bought
+    }
+
+    #[test]
+    fn a_poor_archer_fights_with_spears_and_saves_for_a_quiver_worth_a_trip() {
+        let rounds = [Errand::Food, Errand::Weapon, Errand::Ammo];
+        let wishes_for = |world: &World, pack: &Pack, errand: Errand, ware: Ware| {
+            Wishes::new(world, &town(), pack, &defs(), &ReflexDefs::default(), 0.0).served_by(errand, &ware)
+        };
+        let (arrows, spears) = (Ware { item: ARROW, charges: 3, pays: 0 }, Ware { item: SPEAR, charges: 5, pays: 0 });
+        // Spears in hand, the bow in the backpack, 60 gold: no walk for arrows
+        // (a quiver of forty costs 120, and six tenths of its money are 36).
+        let (mut world, pack) = paladin(SPEAR, 60, &[(BOW, 1), (HAM, 8)]);
+        world.inventory[6] = Some(Item { id: SPEAR, subtype: Some(12) });
+        assert_eq!(pack.kit(&world, &town()).armed, Armed::Ready);
+        assert!(!wishes_for(&world, &pack, Errand::Ammo, arrows));
+        assert!(!wishes_for(&world, &pack, Errand::Weapon, spears), "it has its dozen");
+        assert_eq!(buys(&mut world, &pack, 60, &rounds), [], "nothing: it saves");
+        // Down to five spears: a few more of those, and still no arrows.
+        world.inventory[6] = Some(Item { id: SPEAR, subtype: Some(5) });
+        assert!(wishes_for(&world, &pack, Errand::Weapon, spears));
+        assert_eq!(buys(&mut world, &pack, 60, &rounds), [(SPEAR, 7)]);
+        // With 200 gold it can pay for a quiver: forty arrows for 120, no more
+        // than its budget allows, and it goes for them.
+        let (mut world, pack) = paladin(SPEAR, 200, &[(BOW, 1), (HAM, 8)]);
+        world.inventory[6] = Some(Item { id: SPEAR, subtype: Some(12) });
+        assert!(wishes_for(&world, &pack, Errand::Ammo, arrows));
+        assert_eq!(buys(&mut world, &pack, 200, &rounds), [(ARROW, 40)]);
+        // Rich, it fills the quiver: a hundred, which is what it likes to have here.
+        let (mut world, pack) = paladin(SPEAR, 200, &[(BOW, 1), (HAM, 8)]);
+        world.inventory[6] = Some(Item { id: SPEAR, subtype: Some(12) });
+        assert_eq!(buys(&mut world, &pack, 5000, &rounds), [(ARROW, 100)]);
+        // The bow in hand and a few arrows left: it shoots those, and wants
+        // spears to go on with when they are gone.
+        let (mut world, pack) = paladin(BOW, 60, &[(ARROW, 9), (HAM, 8)]);
+        assert_eq!(pack.kit(&world, &town()).armed, Armed::Ready);
+        assert!(wishes_for(&world, &pack, Errand::Weapon, spears));
+        assert_eq!(buys(&mut world, &pack, 60, &rounds), [(SPEAR, 7)], "36 gold of its 60 may go");
+        // With a full quiver it has no use for spears.
+        let (world, pack) = paladin(BOW, 60, &[(ARROW, 80), (HAM, 8)]);
+        assert!(!wishes_for(&world, &pack, Errand::Weapon, spears));
+        assert!(!wishes_for(&world, &pack, Errand::Ammo, arrows), "nor for arrows yet: it is not down to half");
+    }
+
+    #[test]
+    fn a_bot_with_empty_hands_saves_for_its_weapon_before_it_fills_the_larder() {
+        let rounds = [Errand::Weapon, Errand::Food];
+        // Ten gold, healthy, nothing to eat, nothing to fight with: three
+        // spears cost fifteen. No ham: the ten are kept.
+        let (mut world, mut pack) = paladin(BOW, 10, &[]);
+        world.inventory[6] = None;
+        let town = town();
+        let ham = Ware { item: HAM, charges: 8, pays: 0 };
+        let defs = defs();
+        fn wishes_of<'a>(world: &'a World, town: &'a Knowledge, pack: &Pack, defs: &'a PackDefs) -> Wishes<'a> {
+            Wishes::new(world, town, pack, defs, &ReflexDefs::default(), 0.0)
+        }
+        let wishes = |world: &World, pack: &Pack| wishes_of(world, &town, pack, &defs).served_by(Errand::Food, &ham);
+        assert_eq!(wishes_of(&world, &town, &pack, &defs).saving, 15);
+        assert!(!wishes(&world, &pack));
+        assert_eq!(buys(&mut world, &pack, 10, &[Errand::Food]), []);
+        // Hurt, it must eat to mend: a bite or two, not eight hams.
+        world.stats.health = 60;
+        assert!(wishes(&world, &pack));
+        let (mut hungry, _) = paladin(BOW, 40, &[]);
+        (hungry.inventory[6], hungry.stats.health) = (None, 60);
+        assert_eq!(buys(&mut hungry, &pack, 40, &[Errand::Food]), [(HAM, 2)]);
+        // Twenty-two gold: three spears, and seven left for the next ham.
+        let (mut world, _) = paladin(BOW, 22, &[]);
+        world.inventory[6] = None;
+        assert_eq!(buys(&mut world, &pack, 22, &rounds), [(SPEAR, 3)]);
+        // With money to spare it takes the dozen, and food from what is left.
+        let (mut world, _) = paladin(BOW, 200, &[]);
+        world.inventory[6] = None;
+        assert_eq!(buys(&mut world, &pack, 200, &rounds), [(SPEAR, 12), (HAM, 6)], "111 gold may go on this visit");
+        // Having bought what its money allowed, it does not walk back at once
+        // for more of the same; in need it does.
+        let (mut world, _) = paladin(SPEAR, 30, &[(HAM, 1)]);
+        world.inventory[6] = Some(Item { id: SPEAR, subtype: Some(12) });
+        assert!(wishes(&world, &pack));
+        pack.shops.bought.push((Errand::Food, 100.0));
+        assert!(!wishes(&world, &pack));
+        world.containers.get_mut(&0).unwrap().items.clear();
+        world.stats.health = 60;
+        assert!(wishes(&world, &pack), "hurt and nothing to eat");
+    }
+
+    #[test]
+    fn a_mage_who_makes_do_with_spears_buys_a_wand_when_it_can_pay_for_one() {
+        use crate::brain::pack::tests::WAND;
+        let items = items();
+        let mut town = town();
+        town.learn_wares(
+            "Rashid",
+            vec![Ware { item: SPEAR, charges: 5, pays: 0 }, Ware { item: WAND, charges: 100, pays: 0 }],
+        );
+        let mut defs = defs();
+        defs.weapons.insert("sorcerer".into(), vec!["wand".into(), "spear".into()]);
+        let mage = |coins: u8, hand: Option<(u16, u8)>| {
+            let mut world = World::new(Rc::new(items.clone()));
+            world.pos = Some(Position::new(102, 102, 7));
+            world.inventory[6] = hand.map(|(id, count)| Item { id, subtype: Some(count) });
+            world.inventory[10] = Some(Item { id: COIN, subtype: Some(coins) });
+            world.inventory[3] = Some(Item::new(BACKPACK));
+            (world.stats.health, world.stats.max_health, world.stats.free_capacity) = (100, 100, 100_000);
+            world.containers.insert(0, crate::world::Container { capacity: 20, ..Default::default() });
+            world
+        };
+        let pack = Pack::of("sorcerer").with_open_bag(0);
+        let wants = |world: &World| {
+            let wishes = Wishes::new(world, &town, &pack, &defs, &ReflexDefs::default(), 0.0);
+            (wishes.weapon, wishes.pressing(Errand::Weapon), wishes.short_of(Errand::Weapon))
+        };
+        // Nothing in its hands and 40 gold: no wand for that, so spears.
+        assert_eq!(wants(&mage(40, None)), (Some(SPEAR), true, 12));
+        // Spears in hand and 60 gold: it goes on with them.
+        assert_eq!(wants(&mage(60, Some((SPEAR, 12)))), (Some(SPEAR), false, 0));
+        // With 200 gold a wand is within reach: one, bought from what it may spend.
+        assert_eq!(wants(&mage(200, Some((SPEAR, 12)))), (Some(WAND), false, 1));
+        let saved_up = mage(200, Some((SPEAR, 12)));
+        let wishes = Wishes::new(&saved_up, &town, &pack, &defs, &ReflexDefs::default(), 0.0);
+        assert!(wishes.served_by(Errand::Weapon, &Ware { item: WAND, charges: 100, pays: 0 }));
+        // The wand in hand, it wants nothing more.
+        assert_eq!(wants(&mage(200, Some((WAND, 1)))), (Some(WAND), false, 0));
+    }
+
+    #[test]
+    fn a_quiver_is_bought_a_hundred_at_a_time_and_never_with_the_last_coin() {
+        let mut defs = defs();
+        defs.supplies.as_mut().unwrap().ammo = 300;
+        defs.supplies.as_mut().unwrap().ammo_least = 150;
+        let town = town();
+        let (mut world, pack) = paladin(BOW, 0, &[(HAM, 8), (SPEAR, 12)]);
+        let (mut visit, mut shop, mut bought) = (a_visit(), window(2000), Vec::new());
+        for _ in 0..DEALS_A_VISIT {
+            let wishes = Wishes::new(&world, &town, &pack, &defs, &ReflexDefs::default(), 0.0);
+            assert!(!wishes.spends_all_on(Errand::Ammo));
+            let Some((ClientMsg::ShopBuy { item_id, amount, .. }, Asked::Purchase { cost, .. })) =
+                wishes.next_deal(&shop, &[Errand::Ammo], &mut visit)
+            else {
+                break;
+            };
+            shop.money -= cost;
+            visit.allowance = visit.allowance.map(|left| left.saturating_sub(cost));
+            world.containers.get_mut(&0).unwrap().items.push(Item { id: item_id, subtype: Some(amount) });
+            bought.push((item_id, u32::from(amount)));
+        }
+        assert_eq!(bought, [(ARROW, 100), (ARROW, 100), (ARROW, 100)]);
+        // An empty bow and 400 gold: 240 may go, which is 80 arrows and no
+        // quiver of 150. It keeps its money; a spear does meanwhile.
+        let (world, pack) = paladin(BOW, 0, &[(HAM, 8)]);
+        let wishes = Wishes::new(&world, &town, &pack, &defs, &ReflexDefs::default(), 0.0);
+        assert!(wishes.pressing(Errand::Ammo) && wishes.pressing(Errand::Weapon));
+        assert_eq!(wishes.next_deal(&window(400), &[Errand::Ammo], &mut a_visit()).map(|deal| deal.0), None);
+        let spears = wishes.next_deal(&window(400), &[Errand::Weapon, Errand::Ammo], &mut a_visit());
+        assert!(matches!(spears, Some((ClientMsg::ShopBuy { item_id: SPEAR, amount: 12, .. }, _))), "{spears:?}");
     }
 
     #[test]
