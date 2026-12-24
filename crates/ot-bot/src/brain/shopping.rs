@@ -13,6 +13,7 @@ use crate::mover::MoveState;
 use crate::world::{Shop, World};
 use ot_data::npcs::Ware;
 use ot_protocol::game::client::Speech;
+use ot_protocol::game::server::ShopOffer;
 use ot_protocol::game::ClientMsg;
 use ot_protocol::CreatureKind;
 
@@ -26,6 +27,9 @@ const ANSWER_SECONDS: f64 = 6.0;
 const EARSHOT: u32 = 3;
 /// Nobody strikes more deals than this in one visit.
 const DEALS_A_VISIT: u8 = 12;
+/// After paying for nothing (too heavy, not enough money after all, or whatever
+/// the NPC's reason), the bot does not try to buy again for this long.
+const FUTILE_SECONDS: f64 = 1800.0;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Errand {
@@ -64,9 +68,10 @@ struct Visit {
     next_at: f64,
     greetings: u8,
     deals: u8,
-    /// Items already offered for sale here, and errands already bought for.
+    /// Items already offered for sale here, and errands already bought for, with
+    /// how much of the kind the bot had before.
     sold: Vec<u16>,
-    bought: Vec<Errand>,
+    bought: Vec<(Errand, u32)>,
 }
 
 #[derive(Debug, Default)]
@@ -85,6 +90,8 @@ struct Wishes<'a> {
     potion_ids: Vec<u16>,
     potions: u32,
     gold: u32,
+    /// Buying led nowhere lately.
+    no_buying: bool,
     defs: &'a PackDefs,
 }
 
@@ -229,6 +236,10 @@ impl Shopping {
             // What this NPC could do for the bot is done, or cannot be done here.
             let wares = knowledge.wares(&visit.npc);
             let wishes = Wishes::of(ctx);
+            // A deal was asked for and nothing came of it.
+            if visit.bought.iter().any(|(errand, before)| wishes.has(*errand) <= *before) {
+                ctx.pack.no_buying_until = now + FUTILE_SECONDS;
+            }
             self.todo.retain(|errand| *errand == Errand::Sell || !wares.iter().any(|w| wishes.kind(*errand, w, ctx)));
             if !wishes.has_something_to_sell(ctx) {
                 self.todo.retain(|errand| *errand != Errand::Sell);
@@ -252,6 +263,7 @@ impl<'a> Wishes<'a> {
             potions: count(&|id| potion_ids.contains(&id)),
             potion_ids,
             gold: gold(world, carried),
+            no_buying: ctx.now < ctx.pack.no_buying_until,
             defs,
         }
     }
@@ -272,6 +284,25 @@ impl<'a> Wishes<'a> {
     fn budget(&self, money: u32) -> u32 {
         let share = self.defs.supplies.as_ref().map_or(0.0, |s| s.spend);
         (f64::from(money) * share) as u32
+    }
+
+    /// How much the bot has of what the errand buys.
+    fn has(&self, errand: Errand) -> u32 {
+        match errand {
+            Errand::Food => self.ctx_food,
+            Errand::Potions => self.potions,
+            Errand::Sell => 0,
+        }
+    }
+
+    /// How many of this offer the bot could take: what it is short of, what the
+    /// money allows, and what it can still carry.
+    fn affordable(&self, errand: Errand, offer: &ShopOffer, money: u32) -> u32 {
+        if offer.buy_price == 0 {
+            return 0;
+        }
+        let carries = self.world.stats.free_capacity / offer.weight.max(1);
+        self.short_of(errand).min(self.budget(money) / offer.buy_price).min(carries).min(100)
     }
 
     /// How many more pieces of food, or potions, the bot wants.
@@ -311,7 +342,7 @@ impl<'a> Wishes<'a> {
                     (None, _) => 0,
                 };
                 let short = self.short_of(errand);
-                short > 0 && short * 2 >= wanted && ware.charges <= self.budget(self.gold)
+                !self.no_buying && short > 0 && short * 2 >= wanted && ware.charges <= self.budget(self.gold)
             }
         }
     }
@@ -322,7 +353,7 @@ impl<'a> Wishes<'a> {
         shop: &Shop,
         todo: &[Errand],
         sold: &mut Vec<u16>,
-        bought: &mut Vec<Errand>,
+        bought: &mut Vec<(Errand, u32)>,
         ctx: &Ctx,
     ) -> Option<ClientMsg> {
         for errand in todo {
@@ -339,28 +370,25 @@ impl<'a> Wishes<'a> {
                         return Some(ClientMsg::ShopSell { item_id, subtype, amount, ignore_equipped: true });
                     }
                 }
-                Errand::Food | Errand::Potions if !bought.contains(errand) => {
-                    let short = self.short_of(*errand);
-                    let budget = self.budget(shop.money);
-                    let fits = |o: &&ot_protocol::game::server::ShopOffer| o.buy_price > 0 && o.buy_price <= budget;
+                Errand::Food | Errand::Potions if !self.no_buying && !bought.iter().any(|(done, _)| done == errand) => {
+                    let amount = |o: &ShopOffer| self.affordable(*errand, o, shop.money);
+                    let offers = shop.offers.iter().filter(|o| amount(o) > 0);
                     let offer = match errand {
-                        // The most filling for the money.
-                        Errand::Food => shop
-                            .offers
-                            .iter()
-                            .filter(fits)
-                            .filter_map(|o| Some((o, ctx.knowledge.food(o.item_id)?)))
-                            .max_by_key(|(o, filling)| (filling * 1000 / o.buy_price, o.item_id))
+                        // What feeds longest, for what the bot can pay and carry;
+                        // the cheaper way of two that feed alike.
+                        Errand::Food => offers
+                            .filter_map(|o| Some((o, ctx.knowledge.food(o.item_id)? * amount(o))))
+                            .max_by_key(|(o, feeds)| (*feeds, std::cmp::Reverse(o.buy_price * amount(o)), o.item_id))
                             .map(|(o, _)| o),
                         // The first of the bot's potions that is to be had.
-                        _ => self
-                            .potion_ids
-                            .iter()
-                            .find_map(|id| shop.offers.iter().filter(fits).find(|o| o.item_id == *id)),
+                        _ => {
+                            let offers: Vec<&ShopOffer> = offers.collect();
+                            self.potion_ids.iter().find_map(|id| offers.iter().copied().find(|o| o.item_id == *id))
+                        }
                     };
-                    bought.push(*errand);
-                    if let Some(offer) = offer.filter(|_| short > 0) {
-                        let amount = short.min(budget / offer.buy_price).min(100) as u8;
+                    bought.push((*errand, self.has(*errand)));
+                    if let Some(offer) = offer {
+                        let amount = amount(offer) as u8;
                         let (item_id, subtype) = (offer.item_id, offer.subtype);
                         let (ignore_capacity, with_backpack) = (false, false);
                         return Some(ClientMsg::ShopBuy { item_id, subtype, amount, ignore_capacity, with_backpack });

@@ -108,6 +108,8 @@ pub struct Pack {
     /// When the server was last asked something it may answer in words.
     last_request: f64,
     /// Bodies asked for and then left: should one still open, it is closed.
+    /// Buying is not tried again before this (see the shopping errands).
+    pub no_buying_until: f64,
     late: Vec<(u8, u16, f64)>,
 }
 
