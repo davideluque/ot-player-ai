@@ -512,6 +512,29 @@ impl Pack {
         marked
     }
 
+    /// Sees to a body that lies within reach, without taking a step: a hand is free
+    /// for that between two blows. Returns whether it is busy with one.
+    #[allow(clippy::too_many_arguments)]
+    pub fn loot_in_reach(
+        &mut self,
+        def: &Loot,
+        world: &World,
+        knowledge: &Knowledge,
+        mover: &mut Mover,
+        rng: &mut Rng,
+        hold: bool,
+        now: f64,
+        out: &mut Vec<Deed>,
+    ) -> bool {
+        let Some(here) = world.pos else { return false };
+        let near = |at: Position| at.z == here.z && at.distance(here) <= world.rules.things.reach;
+        let one = match &self.job {
+            Some(job) => near(job.at),
+            None => self.bodies.iter().any(|(at, since)| *since <= now && now - since < BODY_SECONDS && near(*at)),
+        };
+        one && self.loot(def, world, knowledge, mover, rng, hold, now, out)
+    }
+
     /// Sees to the bodies, one at a time: walks up, opens, takes what is wanted.
     /// Returns whether it is busy with one. With `hold` it keeps its hands still:
     /// something else is waiting for the server's answer.

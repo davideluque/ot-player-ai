@@ -34,6 +34,9 @@ const STAND_OFF: u32 = 4;
 /// A foe that takes no harm for this long is closed in on by a step: something
 /// may be in the way of the shot.
 const NO_EFFECT_SECONDS: f64 = 6.0;
+/// The target stands within reach and is none the worse for it for this long: a
+/// server may have dropped the attack without a word. The bot attacks a monster again.
+const ATTACK_AGAIN_SECONDS: f64 = 10.0;
 /// The server's answer to a spell or a potion comes within this time.
 pub(crate) const ANSWER_SECONDS: f64 = 1.0;
 /// A bot on the run turns round again when it is this much above the health at
@@ -336,6 +339,11 @@ impl Reflexes {
         let here = around.world.pos?;
         match urge {
             Urge::Flee { to } => {
+                // No way out: whoever stands in it has to fall first.
+                if let Some(id) = self.in_the_way(around.world, here) {
+                    let name = self.engage(id, around, mover, now, out)?;
+                    return Some(format!("cornered, fighting back: {name}"));
+                }
                 // Running is not fighting: let go of the monster and of the walk to it.
                 if self.target.is_some() {
                     self.stand_down(mover, out);
@@ -361,6 +369,20 @@ impl Reflexes {
                 Some(format!("fighting back: {name}"))
             }
         }
+    }
+
+    /// The monster to cut down when there is no tile left to step on: the one it is
+    /// at already, or the weakest.
+    fn in_the_way(&self, world: &World, here: Position) -> Option<u32> {
+        let around = |p: Position| (0..9).filter_map(move |i| p.offset(i % 3 - 1, i / 3 - 1)).filter(move |q| *q != p);
+        if around(here).any(|p| world.standable(p)) {
+            return None;
+        }
+        let beside = |c: &&crate::world::Creature| {
+            c.kind == CreatureKind::Monster && c.health_percent > 0 && c.pos.z == here.z && c.pos.distance(here) == 1
+        };
+        let foes = world.visible_creatures().filter(beside);
+        foes.min_by_key(|c| (self.target != Some(c.id), c.health_percent, c.id)).map(|c| c.id)
     }
 
     /// Fights this creature: asks the server to attack it and keeps next to it,
@@ -405,6 +427,12 @@ impl Reflexes {
             (aim.unchanged_since, aim.keep) = (now, aim.keep - 1);
         }
         self.aim = Some(aim);
+        let nothing_since = aim.unchanged_since.max(self.asked_at);
+        let beast = foe.kind == CreatureKind::Monster && self.target == Some(id);
+        if beast && distance <= aim.keep && now - nothing_since > ATTACK_AGAIN_SECONDS {
+            out.push(Deed::Attack(id));
+            self.asked_at = now;
+        }
         // With something in the way of the shot: up to it, round whatever it is.
         let keep = if clear { aim.keep } else { 1 };
         if distance > keep {
@@ -858,6 +886,48 @@ mod tests {
         // Nobody attacking: nothing to run from.
         s.health(20, 0, 30.0);
         assert_eq!(s.urge(KNIGHT, 30.0), None);
+    }
+
+    #[test]
+    fn attacks_again_when_nothing_comes_of_it() {
+        let mut s = Setup::with_a_temple();
+        s.health(200, 0, 0.0);
+        s.appears(RAT, "Rat", 101, 100);
+        let attacks = |s: &mut Setup, at: f64| {
+            let around = Surroundings { world: &s.world, knowledge: &s.knowledge, claims: &s.claims, owner: ME };
+            let mut out = Vec::new();
+            s.reflexes.act(&Urge::Fight { id: RAT }, &around, &mut s.mover, at, &mut out);
+            out.contains(&Deed::Attack(RAT))
+        };
+        assert!(attacks(&mut s, 1.0));
+        assert!(!attacks(&mut s, 10.0));
+        // A blow that landed counts from there.
+        s.server_says(Report::CreatureHealth { id: RAT, percent: 60 }, 10.5);
+        assert!(!attacks(&mut s, 10.6) && !attacks(&mut s, 20.0));
+        assert!(attacks(&mut s, 21.0), "ten seconds of nothing");
+        assert!(!attacks(&mut s, 22.0), "once, not on every look");
+    }
+
+    #[test]
+    fn cornered_it_fights_its_way_out() {
+        let mut s = Setup::with_a_temple();
+        let temple = s.knowledge.home(s.world.pos.unwrap()).expect("a temple");
+        let here = s.world.pos.unwrap();
+        s.health(50, 0, 0.0);
+        let ring: Vec<Position> =
+            (0..9).filter(|i| *i != 4).filter_map(|i| here.offset(i % 3 - 1, i / 3 - 1)).collect();
+        let free: Vec<Position> = ring.into_iter().filter(|p| s.world.standable(*p)).collect();
+        for (i, p) in free.iter().enumerate().skip(1) {
+            s.appears(RAT + i as u32, "Rat", p.x, p.y);
+        }
+        s.server_says(Report::CreatureSquare { id: RAT + 2, mark: Square::Attacking }, 1.0);
+        s.server_says(Report::CreatureHealth { id: RAT + 1, percent: 40 }, 1.0);
+        assert_eq!(s.urge(KNIGHT, 1.0), Some(Urge::Flee { to: temple }));
+        assert_eq!(s.act(1.1).0.as_deref(), Some("fleeing to the temple: health 25%"), "there is a gap");
+        s.appears(RAT, "Rat", free[0].x, free[0].y);
+        assert_eq!(s.urge(KNIGHT, 1.5), Some(Urge::Flee { to: temple }));
+        assert_eq!(s.act(1.6).0.as_deref(), Some("cornered, fighting back: Rat"));
+        assert_eq!(s.reflexes.target(), Some(RAT + 1), "the weakest of them");
     }
 
     #[test]

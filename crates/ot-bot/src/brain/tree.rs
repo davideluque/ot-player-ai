@@ -581,6 +581,12 @@ impl Node {
                 for id in at_it.into_iter().flatten().filter(|_| !overtime) {
                     busy_with = busy_with.or_else(|| ctx.reflexes.engage(id, &around, ctx.mover, ctx.now, ctx.out));
                 }
+                // Between two blows a hand is free for a body that lies right there.
+                if let (Some(_), Some(loot), false) = (&busy_with, &ctx.pack_defs.loot, hurt || overtime) {
+                    let (world, knowledge) = (ctx.world, ctx.knowledge);
+                    let hold = ctx.reflexes.remedy_pending(ctx.now);
+                    ctx.pack.loot_in_reach(loot, world, knowledge, ctx.mover, ctx.rng, hold, ctx.now, ctx.out);
+                }
                 // A fight it picked with a player does not go on for ever.
                 let picked = ctx.people.seconds_since_pick(ctx.now).filter(|_| {
                     let target = ctx.reflexes.target().and_then(|id| ctx.world.creatures.get(&id));
