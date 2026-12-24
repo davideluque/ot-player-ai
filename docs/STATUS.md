@@ -9,8 +9,8 @@
 | After the handover: the poor archer, and the others who run out of what they fight with | done: arrows by the quiver or not at all, spears for the trip, a mage's mana; seen on a private copy of the real server but for the two things named under "Since the handover" |
 | Not tied to one game version or server | done |
 | The read-only HTTP API (issue #37) | done: seen on a private copy of the real server |
-| The real Tibia world: bots on a Canary server | under way: the profile `canary-860` reads its files and the whole map and speaks its 8.60; one bot is trying out Thais |
-| 4. Join and help a player | not started; the facts about parties on this server are collected below |
+| The real Tibia world: bots on a Canary server | under way: the profile `canary-860` reads its files and the whole map and speaks its 8.60; one bot has lived in Thais for an hour; the run with five is under way |
+| 4. Join and help a player | done: on the simulated server and seen on a private copy of the real server; on the shared test server since 2026-12-24 (see "Milestone 4: going along with a player") |
 | Hunting together (issue #33) | not started; comes right after 4 |
 | 5 to 8 | not started |
 
@@ -220,12 +220,48 @@ default; what it knows of today's map is the same as before, byte for byte.
 - **Crowded caves** showed three weak spots, all closed: a bot under attack all
   the time never looted; one surrounded on all sides ran on the spot without
   hitting back; an attack the server dropped without a word was never repeated.
+- **One hour, one bot** (2026-12-24, 20:47 to 21:47 UTC). A knight went out
+  from level 8 to the trolls north of Thais, held his ground for 45 minutes,
+  took gold, meat and cheese from the bodies, ate, came home on foot at level
+  16 with 769 gold, paid 669 into the bank and stood about in town. No
+  unreadable packet, never stuck.
+- **What a shop does not deal in is learned.** One shopkeeper buys a tome only
+  after a quest. The server's file says "buys", his window did not; the bot
+  went to him again and again. Now the window counts for more than the file.
+- **Bows** take their arrows only from a quiver in the shield hand on this
+  server, not from the belt. New paladins have no quiver and cannot shoot.
+  Whether that stays is the owner's decision; until then they use spears.
+- After a bot is killed hard and comes back, its first attack goes on
+  (davideluque/otserver-canary#14, fixed and checked live).
 - Characters begin with skills of 10, so fights with trolls are long at first.
 - The profile and the bots for it have a config and runtime folder of their own,
   outside the repo, so today's bots are not touched.
 
-Problem reported: davideluque/otserver-canary#14 (after a reconnect the first
-attack stops after one blow, and the client is not told).
+### Milestone 4: going along with a player
+
+- **Asking.** In chat, with the bot's name or when it is the only one close by,
+  or in private: "Mira, follow me", "lets hunt", "sigueme", "vamos a cazar". An
+  invitation to a party is a question too. The words and lines are data
+  (`behavior/company.toml`), English and Spanish; the bot answers in the
+  language it was asked in.
+- **Yes or no** is personality: the shyest say yes to half of the strangers,
+  the most outgoing to all. Whoever helped the bot always hears yes, whoever
+  hurt it no. The answer holds for a while, so asking twice changes nothing.
+- **Along.** It keeps two tiles off, follows by stairs and ladders, fights what
+  the other strikes at or what is at them, first of all what bites them when
+  they are badly hurt, gives a potion from its own when it has more than three,
+  and in a tunnel walks back ahead of them. "Wait here" and "follow me" work;
+  "you can go" and "bye" end it. After one or two hours it has to go and says so.
+- **Choices.** It leaves the bodies to the one it is with: taking loot in
+  company looks like stealing. Bots do not take orders from bots. It walks only
+  ways the map knows, and those all lead back, so nobody can lead it into a
+  place it cannot leave on foot. Lost for two minutes, it goes its own way.
+- **Seen live** with the test player: yes in both languages, no from one that
+  remembered an attack, down the stairs, party joined, wait, follow again, a
+  tortoise killed at their side, goodbye by name. Not seen live yet: the potion
+  for a hurt friend, and leaving a party that refuses because of a fight.
+- **The word "come" does not pass** this server's advertising filter (it blocks
+  every line with "com" in it, davideluque/otserver-860#28). "Follow me" does.
 
 ## Handover, 2026-12-24
 
@@ -355,10 +391,10 @@ The owner's order of 2026-12-24:
    fixed gender for every bot, in the bots file; the three fields the dashboard
    asked for (an id of the map file, the band of each goal, the monsters of the
    hunting ground): done, and on the shared server.
-3. Under way. The real Tibia world: bots on the Canary server. First one bot that lives in
-   Thais for an hour (walks, eats, shops, hunts, comes home), then five. The
+3. Under way. The real Tibia world: bots on the Canary server. One bot for an
+   hour: done. Five for three hours: running. The
    bots on the current server go on until the owner decides to switch.
-4. Milestone 4 (issue #5): joining the owner; see "Parties on this server".
+4. Milestone 4 (issue #5): joining the owner: done, on the shared server.
 5. Bots that hunt together (issue #33).
 6. Milestone 5 (issue #16): a long life, to be proven with a run of several
    hours that shows the breaks offline.
@@ -433,15 +469,15 @@ protection zone; a character in a fight cannot log out, nor leave a party; a
 thrown spear stays in the hand and breaks now and then; the guilds' banker
 keeps no personal accounts; the server stops after its daily save.
 
-### Parties on this server (for milestone 4)
+### Parties on this server
 
-Read from the server's source, not yet tried in the game:
+Read from the server's source; joining and leaving are tried in the game:
 
 - The packets exist in `ot-protocol` already: `ClientMsg::PartyInvite`,
   `PartyJoin(leader id)`, `PartyRevoke`, `PartyPassLeadership`, `PartyLeave`,
   `PartySharedExperience`; `ServerMsg::CreatureShield`; the shield byte in a
-  creature's description. `world.rs` keeps `party_shield` per creature, but
-  no event is raised when it changes and nothing in the bot reads it yet.
+  creature's description. `world.rs` keeps `party_shield` per creature;
+  `brain/company.rs` reads it.
 - Shield values as the receiving player sees them: 0 none, 1 a leader who is
   inviting me, 2 somebody I (as leader) invited, 3 a member of my party, 4
   the leader of my party, 5 to 10 the same two with shared experience on,
@@ -461,10 +497,7 @@ Read from the server's source, not yet tried in the game:
 - Shared experience, the leader's switch: every member within 30 tiles and one
   floor of the leader, at a level of at least two thirds of the highest, and
   active in the last minute (hurt a monster, or healed another member).
-- The simulated server in `ot-sim` knows nothing of parties yet: it needs
-  invitations, the viewer-dependent shield in creature descriptions, and the
-  texts above, before the tests of milestone 4 can be written. Its "puppets"
-  stand in for real players.
+- The simulated server in `ot-sim` has parties: inviting, joining, leaving.
 
 ## Done
 
@@ -593,18 +626,7 @@ ground together, share roles (the knight in front), wait for each other, heal
 and help, share the loot fairly and go home together. Not always: many still
 hunt alone, and a thief may be a bad partner. Issue #33.
 
-### Milestone 4, next (issue #5)
-
-A bot joins a player: it accepts his party, follows him, also on stairs, hunts
-with him and helps him. Nothing is built yet. What is there to build on: reactions already hear what is said near a
-bot and know when its name is in it; the mover follows routes; the hunt step
-already helps a badly hurt player (`hunting::in_trouble`) and engages what it is
-told to; the server tells onlookers who strikes whom ("A rat loses 9 hitpoints
-due to an attack by Ana."), which is how a follower can know what its leader
-fights. Open questions for that milestone: the words that ask a bot along and
-send it away (English and Spanish, kept few until milestone 7), how long it
-stays, and that it must never follow anybody into a place it cannot leave on
-foot.
+### On the shared server
 
 On the shared server the five bots run today's version (`main` at "otbot online
 N", #35) since 2026-12-24 11:12 UTC, with the shipped `behavior/` files. They
