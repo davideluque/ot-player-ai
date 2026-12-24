@@ -22,6 +22,7 @@
   - Reflexes: a bot that a monster attacks fights back, whatever it was doing, and takes up its plan again afterwards. Hurt, it says the best healing spell it knows and has the mana for (the spells come from the server's own spell files) or drinks a potion, and learns from the server's refusals. Attacked and badly hurt, or attacked by something that could kill it in two blows, it runs for the temple; brave bots later, timid ones and those that died lately sooner.
   - The hunt: when the wish to hunt has grown (faster in the brave) and the bot is healthy, it picks a ground whose monsters cannot do much to it (judged from the server's monster files, its own health and courage), preferring better pay, a shorter walk and a ground no other bot is on. It walks there round anything more dangerous, fights what lives there one at a time (leaving alone what another player is fighting and what it cannot reach), looks around when nothing is in sight, and walks home after a while or when nothing is left. Running away ends the trip; after a death it keeps away from that place for a while. A hunter below half its health starts no new fight and goes home; a monster that loses no health for 45 seconds is left alone; a bite on the way home is answered, but the hunt is not started again. Grounds further than 120 tiles are not considered. Two bots can end up on the same ground now and then (a taken ground is only less likely to be chosen), but neither goes for a monster the other is standing next to. As a bot grows, stronger grounds come within its means.
   - What a bot carries: it keeps its backpack open, as players do, and so knows what it has. From the bodies of what it killed on a hunt it takes what `[pack.loot]` in `behavior/hunting.toml` lists (gold) and anything edible; it does not open bodies of monsters that never carry anything, and it leaves everything else where it is. When its health or mana are not full and it has food, it eats every minute or so until the server says it is full. What can be eaten is read from the server's food script.
+  - Shops: which NPC sells and buys what, and at what price, is read from the server's NPC scripts. A bot greets the NPC aloud, asks for a trade, sells and buys with small pauses and says goodbye, as a player does. Before a hunt it stocks up on food and on the potions its heal reflex drinks, when it is down to half of what `[pack.supplies]` says and can pay; it spends at most a share of its money, and buys no more than it can carry. From bodies it also takes what a shop it knows pays at least `worth` gold for, and sells exactly those pieces when it is back: it keeps count of what it took for that, so nothing it came with is ever sold, nor food, potions, anything on the `keep` list or anything it wears. (The count is lost when the program restarts; such loot then stays in the backpack. Milestone 5's memory will keep it.) After each deal it waits for the server's answer. The town's shop visit does the same errands. After a purchase that brought nothing it does not try that kind of purchase again for half an hour, and a shop where nobody answered is left alone for ten minutes. Food and potions are counted wherever the bot holds them, since a shop puts purchases into a free hand or belt first.
   - Town life stays in town: the land around where monsters live is known as wild. Strolls and street walks do not end there, routes go round it when that is not much longer, and a bot that finds itself there with nothing to do walks back towards the temple.
   - Manners: steps aside for someone walking straight at it, leaves doorways and narrow passages, and bots of one program never take the same spot.
   - Program: `otbot start | stop | status | reload | check | knowledge`, slow one-at-a-time logins, at most `max_online` bots, reconnect with backoff, a wrong password is never retried, every bot logs out when the program stops, and `otbot stop` says so only when the server confirmed each logout.
@@ -39,4 +40,30 @@
 
 ## Next
 
-- Milestone 3, hunting (plan in issue #4). Done so far: the monster files are read, and the bots know the hunting grounds around a town and how dangerous each is.
+The order of work is in [ROADMAP.md](ROADMAP.md) and in the issues (one per milestone).
+Milestones 1 and 2 are done; 3 is under way; 4 to 8 have not started.
+
+### Milestone 3, what is left (issue #4)
+
+1. **Shops**: done (see above). Known gaps: a bot with no food and no money that
+   cannot hunt either has no way out yet (fishing, or begging, would be one); money
+   is never brought to the bank.
+2. **Ranged fighting** for mages and paladins (they fight with fists and blades now).
+3. **Stairs and ladders**, for hunting grounds on other floors.
+4. **Good and bad sides of players**: one config file with the chances (thief, bully,
+   killer, helper, vengeful) and the one switch that turns off attacks on real
+   players; memory of who helped and who hurt; the server's own PvP rules respected.
+5. A run of an hour or more on the development copy with all of it, then the bots on
+   the shared server get hunting (they run town life only there until then), and the
+   milestone is reported.
+
+### How the work is done
+
+- A private copy of the game server for development runs beside the shared one, on
+  other local ports, with its own database; it is not part of this repository. A
+  feature goes to the shared server only when it works there.
+- Each step: record what the real server does with the test player, build it against
+  the simulated world with a test, try it on the development copy, open a small pull
+  request, have bigger ones reviewed, merge when the tests are green.
+- This file, the README and the issues are public: no account names, passwords,
+  addresses or private paths in them.

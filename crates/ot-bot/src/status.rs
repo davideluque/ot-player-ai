@@ -48,6 +48,9 @@ pub struct BotStatus {
     /// Things taken out of bodies: stacks, not single coins.
     #[serde(default)]
     pub taken: u64,
+    /// Sales and purchases at shops.
+    #[serde(default)]
+    pub deals: u64,
 }
 
 impl BotStatus {

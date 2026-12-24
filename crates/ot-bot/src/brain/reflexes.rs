@@ -349,6 +349,11 @@ impl Reflexes {
         Some(foe.name.clone())
     }
 
+    /// The bot has this remedy again: running out of it no longer counts.
+    pub fn restocked(&mut self, remedy: &str) {
+        self.refused.remove(remedy);
+    }
+
     /// Whether a remedy was tried so lately that the server's next small line
     /// is taken for its answer.
     pub fn remedy_pending(&self, now: f64) -> bool {

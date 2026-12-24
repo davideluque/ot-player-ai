@@ -11,6 +11,7 @@ use crate::pathfind::find_path_with;
 use crate::rng::Rng;
 use anyhow::{anyhow, bail, Context, Result};
 use ot_data::items::flag;
+use ot_data::npcs::Ware;
 use ot_data::spawns::{self, Spawn};
 use ot_data::{ItemGroup, ItemKind, ItemTypes, Map, Monsters, Spell, Spells};
 use ot_protocol::{Direction, Position};
@@ -128,7 +129,13 @@ pub struct Threat {
     pub ranged: bool,
     /// Something there poisons, burns or the like.
     pub lingering: bool,
+    /// The monsters that would come at once, the most harmful of the ground:
+    /// the health and the damage a second of each. Unused places hold zeros.
+    pub pack: [(u32, f64); AT_ONCE],
 }
+
+/// How many monsters of a ground a hunter must reckon with at one time.
+pub const AT_ONCE: usize = 3;
 
 impl Ground {
     pub fn count(&self) -> u32 {
@@ -156,6 +163,8 @@ pub struct Knowledge {
     beasts: HashMap<String, Beast>,
     /// What can be eaten, and how filling each thing is.
     foods: HashMap<u16, u32>,
+    /// What each shop NPC deals in, by lower-case name.
+    wares: HashMap<String, Vec<Ware>>,
 }
 
 /// What a player knows about a kind of monster.
@@ -231,6 +240,12 @@ impl Knowledge {
         if spell_dir.is_dir() {
             let spells = Spells::load(&spell_dir).map_err(|e| anyhow!("cannot read the spell files: {e}"))?;
             know.learn_spells(&spells);
+        }
+        let shops: Vec<String> =
+            know.places.iter().filter(|p| p.kind == PlaceKind::Shop).map(|p| p.name.clone()).collect();
+        let scripts = ot_data::npcs::Scripts::index(&npc_dir);
+        for name in shops {
+            know.learn_wares(&name, scripts.wares_of(&name));
         }
         let foods = ot_data::foods::load(data_dir).map_err(|e| anyhow!("cannot read the food script: {e}"))?;
         know.learn_foods(&foods);
@@ -335,6 +350,29 @@ impl Knowledge {
 
     pub fn learn_foods(&mut self, foods: &[ot_data::foods::Food]) {
         self.foods = foods.iter().map(|food| (food.item, food.filling)).collect();
+    }
+
+    pub fn learn_wares(&mut self, npc: &str, wares: Vec<Ware>) {
+        if !wares.is_empty() {
+            self.wares.insert(npc.to_lowercase(), wares);
+        }
+    }
+
+    /// What the NPC of this name sells and buys, as far as its script says.
+    pub fn wares(&self, npc: &str) -> &[Ware] {
+        self.wares.get(&npc.to_lowercase()).map_or(&[], Vec::as_slice)
+    }
+
+    /// The most any shop the bots know of pays for this item; 0 when none buys it.
+    pub fn worth(&self, item: u16) -> u32 {
+        let pays = self.wares.values().flatten().filter(|ware| ware.item == item).map(|ware| ware.pays);
+        pays.max().unwrap_or(0)
+    }
+
+    /// The shops on foot from here whose wares answer to `wanted`, nearest first.
+    pub fn shops_with(&self, from: Position, wanted: impl Fn(&Ware) -> bool) -> Vec<&Place> {
+        let shops = self.places_of(PlaceKind::Shop, from).into_iter();
+        shops.filter(|place| self.wares(&place.name).iter().any(&wanted)).collect()
     }
 
     /// How filling this item is; `None` for what nobody eats.
@@ -602,9 +640,12 @@ impl Knowledge {
             }
             let mut threat = Some(Threat::default());
             let mut experience = 0;
+            let mut fiercest: Vec<(u32, f64)> = Vec::new();
             for (name, count) in &counts {
                 match (monsters.get(name), &mut threat) {
                     (Some(m), Some(t)) => {
+                        let of_this_kind = (*count as usize).min(AT_ONCE);
+                        fiercest.extend(std::iter::repeat_n((m.health, m.damage_per_second()), of_this_kind));
                         t.health = t.health.max(m.health);
                         t.worst_hit = t.worst_hit.max(m.worst_hit());
                         t.damage_per_second = t.damage_per_second.max(m.damage_per_second());
@@ -613,6 +654,12 @@ impl Knowledge {
                         experience += m.experience * count;
                     }
                     _ => threat = None,
+                }
+            }
+            fiercest.sort_by(|a, b| b.1.total_cmp(&a.1).then(b.0.cmp(&a.0)));
+            if let Some(threat) = &mut threat {
+                for (place, monster) in threat.pack.iter_mut().zip(fiercest) {
+                    *place = monster;
                 }
             }
             let mut kinds: Vec<(String, u32)> = counts.into_iter().map(|(name, n)| (name.to_string(), n)).collect();
@@ -748,6 +795,13 @@ impl Knowledge {
             out += &format!("  {:22} level {:<4} {:>4} mana  {who}\n", spell.words, spell.level, spell.mana);
         }
         out += &format!("{} things to eat\n", self.foods.len());
+        let mut shops: Vec<(&String, &Vec<Ware>)> = self.wares.iter().collect();
+        shops.sort_by_key(|(npc, _)| npc.as_str());
+        for (npc, wares) in shops {
+            let (sells, buys) =
+                (wares.iter().filter(|w| w.charges > 0).count(), wares.iter().filter(|w| w.pays > 0).count());
+            out += &format!("  shop {npc}: sells {sells} things, buys {buys}\n");
+        }
         out += &format!(
             "{} hunting grounds ({unknown} with monsters the server's files do not describe)\n",
             self.grounds.len()

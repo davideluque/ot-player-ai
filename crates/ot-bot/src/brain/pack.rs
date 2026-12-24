@@ -39,6 +39,19 @@ pub struct PackDefs {
     pub loot: Option<Loot>,
     /// `None`: the bot does not eat.
     pub eat: Option<Eat>,
+    /// `None`: the bot buys nothing.
+    pub supplies: Option<Supplies>,
+}
+
+/// What a bot likes to leave town with.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Supplies {
+    /// Pieces of food.
+    pub food: u32,
+    /// Potions, of the kinds the heal reflex drinks.
+    pub potions: u32,
+    /// The share of the money at hand that one visit to a shop may cost.
+    pub spend: f64,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -47,6 +60,11 @@ pub struct Loot {
     pub take: Vec<String>,
     /// Whether anything edible is taken too.
     pub food: bool,
+    /// Anything a shop the bot knows pays at least this much for is taken, and
+    /// sold in town. `None`: nothing is taken to be sold.
+    pub worth: Option<u32>,
+    /// Item names, in lower case, that are never sold.
+    pub keep: Vec<String>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -66,8 +84,9 @@ struct Job {
     asked: Option<(u8, u16, f64)>,
     /// The body is open under this number.
     open: Option<u8>,
-    /// What is on its way into the backpack: how full the body was, and since when.
-    moving: Option<(usize, u16, f64)>,
+    /// What is on its way into the backpack: how full the body was, the item,
+    /// since when, and how many of it are meant for a shop.
+    moving: Option<(usize, u16, f64, u32)>,
     /// Things that would not come out.
     stuck: Vec<u16>,
 }
@@ -90,6 +109,8 @@ pub struct Pack {
     /// When the server was last asked something it may answer in words.
     last_request: f64,
     /// Bodies asked for and then left: should one still open, it is closed.
+    /// What the bot remembers about its errands at shops.
+    pub shops: super::shopping::Memory,
     late: Vec<(u8, u16, f64)>,
 }
 
@@ -151,6 +172,18 @@ impl Pack {
         self.bag.and_then(|number| world.containers.get(&number)).map_or(&[], |c| c.items.as_slice())
     }
 
+    /// Whether the backpack is open, so that what is in it is known.
+    pub fn knows_its_bag(&self, world: &World) -> bool {
+        self.bag.is_some_and(|number| world.containers.contains_key(&number))
+    }
+
+    /// Everything the bot has on it: what it wears or holds, and what is in the
+    /// backpack. A shop puts what was bought into a free hand or the belt before
+    /// it uses the backpack, so food and potions are counted here.
+    pub fn at_hand<'a>(&self, world: &'a World) -> impl Iterator<Item = &'a ot_protocol::Item> {
+        world.inventory.iter().flatten().chain(self.carried(world))
+    }
+
     /// When the server was last asked something it may answer with a line like
     /// "Sorry, not possible.": whoever else waits for such an answer should know.
     pub fn last_request(&self) -> f64 {
@@ -173,7 +206,7 @@ impl Pack {
         if world.dead || stats.max_health == 0 || at_its_best || now < self.next_meal {
             return None;
         }
-        let Some(food) = self.carried(world).iter().find(|item| knowledge.food(item.id).is_some()) else {
+        let Some(food) = self.at_hand(world).find(|item| knowledge.food(item.id).is_some()) else {
             self.next_meal = now + NO_FOOD_SECONDS;
             return None;
         };
@@ -281,8 +314,9 @@ impl Pack {
             self.job = None;
             return false;
         };
-        if let Some((before, item, since)) = job.moving {
+        if let Some((before, item, since, to_sell)) = job.moving {
             if body.items.len() < before {
+                self.shops.took_to_sell(item, to_sell);
                 job.moving = None;
                 self.hands_free_at = pause(rng);
             } else if now - since > ANSWER_SECONDS {
@@ -292,19 +326,24 @@ impl Pack {
             }
             return true;
         }
-        let wanted = |item: &ot_protocol::Item| {
+        // What is taken to be kept, and what only because a shop pays for it.
+        let kept = |item: &ot_protocol::Item| {
             let name = world.items().name(item.id).to_lowercase();
-            !job.stuck.contains(&item.id)
-                && (def.take.contains(&name) || (def.food && knowledge.food(item.id).is_some()))
+            def.take.contains(&name) || (def.food && knowledge.food(item.id).is_some())
         };
+        let to_sell = |item: &ot_protocol::Item| {
+            !kept(item) && def.worth.is_some_and(|worth| knowledge.worth(item.id) >= worth.max(1))
+        };
+        let wanted = |item: &ot_protocol::Item| !job.stuck.contains(&item.id) && (kept(item) || to_sell(item));
         match body.items.iter().position(wanted) {
             Some(slot) => {
                 let item = body.items[slot];
+                let for_a_shop = if to_sell(&item) { item.count().min(100) } else { 0 };
                 let from = Position { x: 0xFFFF, y: 0x40 | u16::from(number), z: slot as u8 };
                 let to = Position { x: 0xFFFF, y: BACK, z: 0 };
                 let count = item.count().min(100) as u8;
                 out.push(ClientMsg::MoveThing { from, item_id: item.id, stack_pos: slot as u8, to, count });
-                job.moving = Some((body.items.len(), item.id, now));
+                job.moving = Some((body.items.len(), item.id, now, for_a_shop));
                 self.last_request = now;
             }
             None => {

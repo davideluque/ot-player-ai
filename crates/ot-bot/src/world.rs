@@ -3,7 +3,7 @@
 
 use ot_data::items::{flag, ItemGroup, StackClass};
 use ot_data::{ItemKind, ItemTypes};
-use ot_protocol::game::server::{can_see, PlayerSkills, PlayerStats, ServerMsg, TileChange};
+use ot_protocol::game::server::{can_see, PlayerSkills, PlayerStats, ServerMsg, ShopOffer, TileChange};
 use ot_protocol::{CreatureBlock, CreatureKind, Direction, Item, Outfit, Position, Thing};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::rc::Rc;
@@ -41,6 +41,17 @@ pub struct Container {
     pub capacity: u8,
     pub has_parent: bool,
     pub items: Vec<Item>,
+}
+
+/// An NPC's shop window: what it deals in, the money the bot has at hand, and
+/// what of the bot's things it would buy (item, how many).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Shop {
+    pub offers: Vec<ShopOffer>,
+    pub money: u32,
+    pub sellable: Vec<(u16, u8)>,
+    /// How often the server has said what the bot has: it does after every deal.
+    pub updates: u32,
 }
 
 /// Something the bot noticed. Systems react to these instead of to packets.
@@ -116,6 +127,8 @@ pub struct World {
     /// Slots 1 to 10 (head, necklace, backpack, armor, right, left, legs, feet, ring, ammo).
     pub inventory: [Option<Item>; 11],
     pub containers: BTreeMap<u8, Container>,
+    /// The shop window, while an NPC has one open for the bot.
+    pub shop: Option<Shop>,
     pub dead: bool,
     /// Times a packet referred to something the bot did not have; a health signal for the senses.
     pub desyncs: u64,
@@ -136,6 +149,7 @@ impl World {
             creatures: HashMap::new(),
             inventory: [None; 11],
             containers: BTreeMap::new(),
+            shop: None,
             dead: false,
             desyncs: 0,
             frame_visible: HashSet::new(),
@@ -417,6 +431,13 @@ impl World {
                     }
                 }
             }
+            ServerMsg::ShopOpen(offers) => self.shop = Some(Shop { offers, ..Shop::default() }),
+            ServerMsg::ShopGoods { money, sellable } => {
+                if let Some(shop) = &mut self.shop {
+                    (shop.money, shop.sellable, shop.updates) = (money, sellable, shop.updates + 1);
+                }
+            }
+            ServerMsg::ShopClose => self.shop = None,
             // Nothing the bot uses yet; they were parsed so the frame stays aligned.
             _ => {}
         }

@@ -12,9 +12,14 @@ use ot_protocol::{CreatureKind, Position};
 /// A ground is safe when its hardest blow takes at most this share of the bot's
 /// full health, for a bot of middling courage.
 const BLOW_SHARE: f64 = 0.2;
-/// ... and when a few of its monsters together need this long to wear it down.
-const STAND_SECONDS: f64 = 15.0;
-const AT_ONCE: f64 = 3.0;
+/// ... and when the few of its monsters that come at once, cut down one after
+/// the other while the rest keep biting, take less than its health. What a
+/// fighter takes off a monster each second is guessed from its own health: a
+/// beginner little, and never less than `LEAST_CUT`.
+const HEALTH_PER_CUT: f64 = 20.0;
+const LEAST_CUT: f64 = 5.0;
+/// No monster falls faster than in one exchange of blows.
+const TURN_SECONDS: f64 = 2.0;
 /// A bot that died lately keeps this far from where it happened.
 const BAD_MEMORY_TILES: u32 = 25;
 /// A ground further from where the bot stands than this is out of the question:
@@ -40,8 +45,19 @@ pub fn suits(ground: &Ground, hunter: &Hunter) -> bool {
     // The brave take on more, those who died lately less.
     let nerve = (0.6 + 0.8 * hunter.brave.clamp(0.0, 1.0)) * if hunter.died_at.is_some() { 0.6 } else { 1.0 };
     let health = f64::from(hunter.max_health) * nerve;
-    let together = f64::from(ground.count()).min(AT_ONCE);
-    f64::from(threat.worst_hit) <= health * BLOW_SHARE && threat.damage_per_second * together * STAND_SECONDS <= health
+    if f64::from(threat.worst_hit) > health * BLOW_SHARE {
+        return false;
+    }
+    // The ones that hurt most for what it takes to kill them go first.
+    let cut = (f64::from(hunter.max_health) / HEALTH_PER_CUT).max(LEAST_CUT);
+    let mut pack: Vec<(f64, f64)> = threat.pack.iter().filter(|m| m.0 > 0).map(|m| (f64::from(m.0), m.1)).collect();
+    pack.sort_by(|a, b| (b.1 / b.0).total_cmp(&(a.1 / a.0)));
+    let (mut seconds, mut taken) = (0.0, 0.0);
+    for (monster_health, damage_per_second) in pack {
+        seconds += (monster_health / cut).max(TURN_SECONDS);
+        taken += damage_per_second * seconds;
+    }
+    taken <= health
 }
 
 /// The land to keep out of on any walk: around every ground that does not suit.
@@ -149,7 +165,14 @@ mod tests {
             region: 1,
             radius: 3,
             monsters: vec![("Thing".into(), 3)],
-            threat: Some(Threat { health: 50, worst_hit, damage_per_second: dps, ranged: false, lingering: false }),
+            threat: Some(Threat {
+                health: 50,
+                worst_hit,
+                damage_per_second: dps,
+                ranged: false,
+                lingering: false,
+                pack: [(50, dps); 3],
+            }),
             experience,
         }
     }
@@ -169,6 +192,13 @@ mod tests {
         assert!(suits(&wasps, &Hunter { brave: 1.0, ..novice }));
         let trolls = ground(0, 30, 3.0, 20);
         assert!(!suits(&trolls, &Hunter { died_at: Some(Position::new(500, 500, 7)), ..novice }));
+        // What dies quickly bites for a short while only: even the timid go for
+        // snakes with a troll among them, but not for something as biting that lasts.
+        let timid = Hunter { brave: 0.2, ..novice };
+        let snakes = ground(0, 15, 3.9, 12);
+        assert!(suits(&snakes, &timid));
+        let tough = Threat { health: 200, pack: [(200, 3.9); 3], ..snakes.threat.unwrap() };
+        assert!(!suits(&Ground { threat: Some(tough), ..snakes }, &timid));
         // Nobody goes where the monsters are not known.
         assert!(!suits(&Ground { threat: None, ..trolls }, &Hunter { max_health: 100_000, ..novice }));
     }
