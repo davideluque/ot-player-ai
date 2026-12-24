@@ -596,7 +596,15 @@ impl Behavior {
                                     let potions = f.tiles_in("potions", 0, 100)?.unwrap_or(0);
                                     let ammo = f.tiles_in("ammo", 0, 1000)?.unwrap_or(0);
                                     let spend = f.number_in("spend", 0.0, 1.0)?.unwrap_or(0.5);
-                                    pack.supplies = Some(Supplies { food, potions, ammo, spend });
+                                    let mut bag = Vec::new();
+                                    if f.has("bag") {
+                                        for item in f.list("bag")? {
+                                            let name = item.as_str().map(str::trim).filter(|name| !name.is_empty());
+                                            let wrong = || anyhow!("{at}: `bag` must be a list of item names");
+                                            bag.push(name.ok_or_else(wrong)?.to_lowercase());
+                                        }
+                                    }
+                                    pack.supplies = Some(Supplies { food, potions, ammo, spend, bag });
                                 }
                                 "loot" => {
                                     let mut take = Vec::new();

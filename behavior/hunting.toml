@@ -37,6 +37,26 @@ food = 8
 potions = 5    # of the first kind under [reflex.heal] `potions` that the shop has
 ammo = 100     # arrows or bolts, for those who have a bow or crossbow
 spend = 0.6    # of the money at hand, at most, on one visit
+bag = ["backpack", "bag"]   # what a bot that lost its backpack buys, the cheapest the shop has
+
+# A bot does not put off what it cannot do without: a backpack when it has none,
+# arrows when the quiver is empty, food when it is hurt and has nothing to eat.
+# For these it goes at once and may spend all the money it has on it. With an
+# empty bow it does not hunt, and runs from what attacks it. Without money it
+# makes do: see docs/STATUS.md for what is still missing there.
+[goal.restock]
+plan = "get_what_is_missing"
+band = "important"
+min_seconds = 60
+cooldown_seconds = 90
+score = [
+  { input = "needy" },
+]
+
+[plan.get_what_is_missing]
+steps = [
+  { shop = ["bag", "ammo", "food", "potions"] },
+]
 
 [pack.eat]
 every_seconds = [40, 90]   # between two bites, while health or mana are not full

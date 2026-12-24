@@ -3,7 +3,7 @@
 
 use super::data::{Action, Behavior, PlanKind, StepDef};
 use super::hunting::{self, Hunter};
-use super::pack::{Pack, PackDefs};
+use super::pack::{Armed, Pack, PackDefs};
 use super::pieces::{Place, Surroundings, CLAIM_HOLD};
 use super::reflexes::{self, ReflexDefs, Reflexes};
 use super::shopping::{Errand, Shopping};
@@ -369,6 +369,11 @@ impl Node {
             }
             Kind::Hunt { min, max, until, next_look, quiet_since, given_up, failed, progress } => {
                 if *ctx.trip_over {
+                    return Status::Success;
+                }
+                // The last arrow is shot: the hunt is over, whatever the clock says.
+                if ctx.pack.kit(ctx.world, ctx.knowledge).armed == Armed::Empty {
+                    *ctx.trip_over = true;
                     return Status::Success;
                 }
                 let (Some(here), Some(ground)) = (ctx.world.pos, ctx.trip.and_then(|i| ctx.knowledge.grounds.get(i)))

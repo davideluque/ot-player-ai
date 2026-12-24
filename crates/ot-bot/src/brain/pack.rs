@@ -62,6 +62,47 @@ pub struct Supplies {
     pub ammo: u32,
     /// The share of the money at hand that one visit to a shop may cost.
     pub spend: f64,
+    /// What a bot without a backpack buys to carry its things in: names, the
+    /// first the shop has.
+    pub bag: Vec<String>,
+}
+
+/// Whether a bot can fight with what it holds.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Armed {
+    Ready,
+    /// A bow or crossbow, and nothing to shoot with it.
+    Empty,
+    /// Bare hands.
+    Not,
+}
+
+/// What a bot should have on it before it goes anywhere, and what it has of it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Kit {
+    pub bag: bool,
+    pub armed: Armed,
+    /// Pieces of food.
+    pub food: u32,
+}
+
+impl Kit {
+    /// What is missing, in words; empty when nothing is.
+    pub fn missing(&self) -> String {
+        let mut missing = Vec::new();
+        if !self.bag {
+            missing.push("no backpack");
+        }
+        match self.armed {
+            Armed::Ready => {}
+            Armed::Empty => missing.push("nothing to shoot with"),
+            Armed::Not => missing.push("no weapon"),
+        }
+        if self.food == 0 {
+            missing.push("no food");
+        }
+        missing.join(", ")
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -226,6 +267,30 @@ impl Pack {
     pub fn shoots(&self, world: &World, for_sale: impl Fn(u16) -> bool) -> Option<String> {
         let own: Vec<Item> = self.carried(world).iter().copied().filter(|item| !for_sale(item.id)).collect();
         bow(world.item_types(), &world.inventory, &own, &self.unwearable)?.arms.ammo.clone()
+    }
+
+    /// What the bot has of the things it should not be without.
+    pub fn kit(&self, world: &World, knowledge: &Knowledge) -> Kit {
+        let items = world.item_types();
+        // A bow it only carries to sell is not its weapon.
+        let own: Vec<Item> = self.carried(world).iter().copied().filter(|i| self.shops.for_sale(i.id) == 0).collect();
+        let armed = match bow(items, &world.inventory, &own, &self.unwearable) {
+            Some(bow) if bow.loaded => Armed::Ready,
+            Some(_) => Armed::Empty,
+            None => {
+                let mut held = HANDS.iter().filter_map(|slot| world.inventory[*slot].as_ref());
+                let fights = |item: &Item| {
+                    items.arms(item.id).is_some_and(|a| matches!(a.kind, WeaponKind::Melee | WeaponKind::Wand))
+                };
+                if held.any(fights) {
+                    Armed::Ready
+                } else {
+                    Armed::Not
+                }
+            }
+        };
+        let food = self.at_hand(world).filter(|item| knowledge.food(item.id).is_some()).map(|item| item.count()).sum();
+        Kit { bag: world.inventory[usize::from(BACK)].is_some(), armed, food }
     }
 
     /// What is in the backpack, as far as the bot has seen.
@@ -593,17 +658,19 @@ fn arming(
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
-    const SWORD: u16 = 1;
-    const BOW: u16 = 2;
-    const ARROW: u16 = 3;
+    pub(crate) const SWORD: u16 = 1;
+    pub(crate) const BOW: u16 = 2;
+    pub(crate) const ARROW: u16 = 3;
     const SHIELD: u16 = 4;
-    const HAM: u16 = 5;
+    pub(crate) const HAM: u16 = 5;
+    pub(crate) const COIN: u16 = 6;
+    pub(crate) const BACKPACK: u16 = 7;
 
-    fn items() -> ItemTypes {
-        let mut items = ItemTypes::from_types((1..=5).map(|id| ot_data::ItemType { id, ..Default::default() }));
+    pub(crate) fn items() -> ItemTypes {
+        let mut items = ItemTypes::from_types((1..=7).map(|id| ot_data::ItemType { id, ..Default::default() }));
         let xml = r#"<items>
 	<item id="1" name="sword"><attribute key="weaponType" value="sword" /></item>
 	<item id="2" name="bow">
@@ -618,6 +685,8 @@ mod tests {
 	</item>
 	<item id="4" name="shield"><attribute key="weaponType" value="shield" /></item>
 	<item id="5" name="ham" />
+	<item id="6" name="gold coin" />
+	<item id="7" name="backpack" />
 </items>"#;
         items.apply_xml(xml).unwrap();
         items
