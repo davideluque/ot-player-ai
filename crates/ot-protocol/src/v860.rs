@@ -1,7 +1,7 @@
 //! The 8.60 wire behind the interface every version has.
 
 use crate::frame::{self, FrameBuffer};
-use crate::game::{ClientWire, GameParser, ServerMsg};
+use crate::game::{ClientWire, Dialect, GameParser, ServerMsg};
 use crate::login;
 use crate::rsa::RsaPublicKey;
 use crate::xtea::XteaKey;
@@ -9,6 +9,8 @@ use ot_game::{Deed, Entry, Fault, ItemLayout, Login, Reports, Sight, Wire};
 
 /// The name a profile knows this version by.
 pub const VERSION: &str = "8.60";
+/// And the same version as Canary writes it.
+pub const VERSION_CANARY: &str = "8.60-canary";
 
 /// How far a player sees in 8.60. Map descriptions are read by it, so a server
 /// that speaks this wire shows its players exactly this much.
@@ -32,17 +34,24 @@ pub struct V860 {
     key: XteaKey,
     frames: FrameBuffer,
     parser: GameParser,
+    dialect: Dialect,
     /// The first game message, read while getting in.
     first: Option<Vec<u8>>,
 }
 
 impl V860 {
     pub fn new() -> Self {
+        Self::of(Dialect::Tfs)
+    }
+
+    /// 8.60 as this server writes it.
+    pub fn of(dialect: Dialect) -> Self {
         V860 {
             stage: Stage::Challenge,
             key: [0; 4],
             frames: FrameBuffer::new(),
-            parser: GameParser::new(),
+            parser: GameParser::of(dialect),
+            dialect,
             first: None,
         }
     }
@@ -65,7 +74,10 @@ fn fault(err: impl std::fmt::Display) -> Fault {
 
 impl Wire for V860 {
     fn version(&self) -> &'static str {
-        VERSION
+        match self.dialect {
+            Dialect::Tfs => VERSION,
+            Dialect::Canary => VERSION_CANARY,
+        }
     }
 
     fn received(&mut self, bytes: &[u8]) {
@@ -127,7 +139,8 @@ impl Wire for V860 {
         let parsed = self.parser.parse(&payload, items);
         // Whoever looks into it wants to know which message it was.
         let starts = &payload[..payload.len().min(24)];
-        let fault = parsed.error.map(|err| Fault(format!("{err}; the message starts {starts:02x?}")));
+        let before = parsed.before.map_or(String::new(), |op| format!(" after 0x{op:02X}"));
+        let fault = parsed.error.map(|err| Fault(format!("{err}{before}; the message starts {starts:02x?}")));
         Ok(Some(Reports { reports: parsed.msgs, fault }))
     }
 

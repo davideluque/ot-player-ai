@@ -201,6 +201,22 @@ pub struct Speak {
     pub text: String,
 }
 
+/// A question of the server with buttons, and a list to choose from.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ChoiceWindow {
+    pub window_id: u32,
+    pub title: String,
+    pub text: String,
+    /// What is written on each button, and its number.
+    pub buttons: Vec<(String, u8)>,
+    /// The lines of the list, and their numbers.
+    pub choices: Vec<(String, u8)>,
+    /// The buttons that the keys Escape and Enter press.
+    pub escape_button: u8,
+    pub enter_button: u8,
+    pub priority: u8,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ShopOffer {
     pub item_id: u16,
@@ -355,7 +371,7 @@ pub enum Report {
     ShopOpen(Vec<ShopOffer>),
     /// Money at hand (bank included) and what the player could sell: (item id, amount).
     ShopGoods {
-        money: u32,
+        money: u64,
         sellable: Vec<(u16, u8)>,
     },
     ShopClose,
@@ -419,12 +435,15 @@ pub enum Report {
     },
     TextWindow {
         window_id: u32,
-        item_id: u16,
+        /// What the text stands on.
+        item: Item,
         max_length: u16,
         text: String,
         writer: String,
         date: String,
     },
+    /// The server asks something and waits for one of the buttons.
+    ChoiceWindow(ChoiceWindow),
     HouseWindow {
         door: u8,
         window_id: u32,

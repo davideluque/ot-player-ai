@@ -54,6 +54,10 @@ The tests run with every pull request.
 
 ## A new version of the wire
 
+0. If it is a version there is, and a server only writes a few messages in
+   another way, it needs no module: `crates/ot-protocol/src/game/dialect.rs`
+   holds everything two servers of 8.60 disagree on. `v860` is made for one of
+   them, and `messages/8.60-canary` holds only the messages that differ.
 1. Make a module for it next to `v860` (or a crate of its own, if it shares
    nothing) and implement `ot_game::Wire`:
 

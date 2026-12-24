@@ -1104,7 +1104,7 @@ impl State {
     fn shop_goods(&self, who: usize) {
         let pelts = self.carries(who, PELT).min(100) as u8;
         let sellable = if pelts > 0 { vec![(PELT, pelts)] } else { Vec::new() };
-        self.send_msg(who, &ServerMsg::ShopGoods { money: self.carries(who, COINS), sellable });
+        self.send_msg(who, &ServerMsg::ShopGoods { money: self.carries(who, COINS).into(), sellable });
     }
 
     /// A greeting said aloud near the shopkeeper makes it listen.

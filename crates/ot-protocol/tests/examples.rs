@@ -1,4 +1,5 @@
-//! The example messages in `messages/8.60`: each a small JSON file with the
+//! The example messages in `messages/8.60` and, for what Canary writes
+//! differently, `messages/8.60-canary`: each a small JSON file with the
 //! version, the bytes as hex and what they mean in the words of `ot-game`.
 //! Read here in both directions: the bytes must mean what the file says, and
 //! what the file says must be written as those bytes.
@@ -11,18 +12,25 @@
 //!     cargo test -p ot-protocol --test examples -- --ignored
 
 use ot_game::report::{
-    Condition, Conditions, Notice, PlayerStats, ShopOffer, Skill, SkillLevel, Speak, TileChange, Voice,
+    ChoiceWindow, Condition, Conditions, Notice, PlayerStats, ShopOffer, Skill, SkillLevel, Speak, TileChange, Voice,
 };
 use ot_game::{
     CreatureBlock, CreatureIntro, CreatureKind, Deed, Direction, Item, Outfit, PartyMark, Place, Position, Report,
     Skull, Slot, Speech, Stance, Thing,
 };
-use ot_protocol::game::{ClientMsg, ClientWire, GameParser, ServerWire};
+use ot_protocol::game::{ClientMsg, ClientWire, Dialect, GameParser, ServerWire};
+use ot_protocol::v860::{VERSION, VERSION_CANARY};
 use ot_protocol::wire::Writer;
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 
-const VERSION: &str = "8.60";
+/// Every folder: its version, how that version writes, and what is in it.
+fn folders() -> Vec<(&'static str, Dialect, Vec<Listed>)> {
+    vec![(VERSION, Dialect::Tfs, examples()), (VERSION_CANARY, Dialect::Canary, canary_examples())]
+}
+
+/// The file's name, a line about it, and what it means.
+type Listed = (&'static str, &'static str, Meaning);
 
 /// One file of the folder.
 #[derive(Serialize, Deserialize)]
@@ -41,8 +49,8 @@ struct Example {
     items_with_a_count: Vec<u16>,
 }
 
-fn folder() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../messages").join(VERSION)
+fn folder(version: &str) -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../messages").join(version)
 }
 
 fn hex(bytes: &[u8]) -> String {
@@ -53,8 +61,8 @@ fn unhex(text: &str) -> Vec<u8> {
     text.split_whitespace().map(|b| u8::from_str_radix(b, 16).expect("two hex digits")).collect()
 }
 
-fn written(report: &Report) -> Vec<u8> {
-    let mut w = Writer::new();
+fn written(report: &Report, dialect: Dialect) -> Vec<u8> {
+    let mut w = Writer::new().of(dialect);
     report.encode(&mut w);
     w.into_bytes()
 }
@@ -113,7 +121,7 @@ enum Meaning {
 }
 
 /// Every example: the file's name, a line about it, and what it means.
-fn examples() -> Vec<(&'static str, &'static str, Meaning)> {
+fn examples() -> Vec<Listed> {
     use Meaning::{Player, Server};
     let coins = |count| Item { id: COIN, subtype: Some(count) };
     let plain = |id| Item { id, subtype: None };
@@ -374,16 +382,97 @@ fn examples() -> Vec<(&'static str, &'static str, Meaning)> {
     ]
 }
 
-fn example(about: &str, meaning: &Meaning) -> Example {
+/// What Canary writes in another way. Everything else is as in `examples`.
+fn canary_examples() -> Vec<Listed> {
+    use Meaning::Server;
+    let clothes = || Outfit { mount: 0, ..clothes() };
+    vec![
+        (
+            "server-stats",
+            "Health and mana have 2 bytes each.",
+            Server(Report::Stats(PlayerStats {
+                health: 185,
+                max_health: 210,
+                free_capacity: 41_300,
+                experience: 4_200,
+                level: 9,
+                level_percent: 0,
+                mana: 35,
+                max_mana: 60,
+                magic_level: 2,
+                magic_level_percent: 40,
+                soul: 100,
+                stamina_minutes: 2520,
+            })),
+        ),
+        (
+            "server-creature-appears",
+            "The outfit of a creature ends with the addons: no mount.",
+            Server(Report::TileAdd { pos: at(101, 100), stack_pos: 1, thing: Thing::Creature(wolf()) }),
+        ),
+        (
+            "server-creature-outfit",
+            "The same when somebody changes clothes.",
+            Server(Report::CreatureOutfit { id: ANA, outfit: clothes() }),
+        ),
+        (
+            "server-outfit-window",
+            "The count of outfits has 1 byte; mounts follow.",
+            Server(Report::OutfitWindow {
+                current: clothes(),
+                outfits: vec![(128, "Citizen".into(), 0), (129, "Hunter".into(), 1)],
+                mounts: vec![(368, "Grey Mare".into())],
+            }),
+        ),
+        (
+            "server-shop-money",
+            "The money has 8 bytes and counts what is in the bank.",
+            Server(Report::ShopGoods { money: 5_000_000_000, sellable: vec![(SWORD, 1)] }),
+        ),
+        (
+            "server-text-window",
+            "What the text stands on is written like any other item, with its count if it has one.",
+            Server(Report::TextWindow {
+                window_id: 1,
+                item: Item { id: COIN, subtype: Some(1) },
+                max_length: 40,
+                text: "Mind the wolf".into(),
+                writer: "Ana".into(),
+                date: String::new(),
+            }),
+        ),
+        (
+            "server-choice-window",
+            "A question with buttons and a list: each has a text and a number.",
+            Server(Report::ChoiceWindow(ChoiceWindow {
+                window_id: 7,
+                title: "The ferry".into(),
+                text: "Where to?".into(),
+                buttons: vec![("Go".into(), 1), ("Stay".into(), 2)],
+                choices: vec![("North shore".into(), 1), ("South shore".into(), 2)],
+                escape_button: 2,
+                enter_button: 1,
+                priority: 0,
+            })),
+        ),
+        (
+            "player-answer-choice",
+            "The answer to such a question: the window, the button and the line of the list.",
+            Meaning::Player(Deed::AnswerChoice { window_id: 7, button: 1, choice: 2 }),
+        ),
+    ]
+}
+
+fn example(version: &str, dialect: Dialect, about: &str, meaning: &Meaning) -> Example {
     let (from, bytes, meaning) = match meaning {
-        Meaning::Server(report) => ("server", written(report), serde_json::to_value(report)),
+        Meaning::Server(report) => ("server", written(report, dialect), serde_json::to_value(report)),
         Meaning::Player(deed) => ("player", ClientWire::encode(deed), serde_json::to_value(deed)),
     };
     let text = serde_json::to_string(&meaning.as_ref().expect("a meaning that can be written as JSON")).unwrap();
     // Only the examples that hold such an item need to say so.
     let items_with_a_count = COUNTED.iter().copied().filter(|id| text.contains(&id.to_string())).collect();
     Example {
-        version: VERSION.into(),
+        version: version.into(),
         from: from.into(),
         about: about.into(),
         bytes: hex(&bytes),
@@ -395,16 +484,18 @@ fn example(about: &str, meaning: &Meaning) -> Example {
 #[test]
 #[ignore = "writes the example files; run it after adding an example"]
 fn write_the_example_messages() {
-    let folder = folder();
-    std::fs::create_dir_all(&folder).unwrap();
-    for (name, about, meaning) in examples() {
-        let text = serde_json::to_string_pretty(&example(about, &meaning)).unwrap();
-        std::fs::write(folder.join(format!("{name}.json")), text + "\n").unwrap();
+    for (version, dialect, listed) in folders() {
+        let folder = folder(version);
+        std::fs::create_dir_all(&folder).unwrap();
+        for (name, about, meaning) in listed {
+            let text = serde_json::to_string_pretty(&example(version, dialect, about, &meaning)).unwrap();
+            std::fs::write(folder.join(format!("{name}.json")), text + "\n").unwrap();
+        }
     }
 }
 
-fn files() -> Vec<(String, Example)> {
-    let mut files: Vec<_> = std::fs::read_dir(folder())
+fn files(version: &str) -> Vec<(String, Example)> {
+    let mut files: Vec<_> = std::fs::read_dir(folder(version))
         .expect("the folder of example messages")
         .flatten()
         .map(|entry| entry.path())
@@ -424,48 +515,91 @@ fn files() -> Vec<(String, Example)> {
 
 #[test]
 fn every_example_message_means_what_it_says_and_is_written_as_it_reads() {
-    let files = files();
-    assert!(files.len() >= 40, "only {} example messages found", files.len());
-    for (name, example) in files {
-        assert_eq!(example.version, VERSION, "{name}");
-        let bytes = unhex(&example.bytes);
-        match example.from.as_str() {
-            "server" => {
-                let report: Report = serde_json::from_value(example.meaning).unwrap_or_else(|e| panic!("{name}: {e}"));
-                let counted = example.items_with_a_count;
-                let read = GameParser::new().parse(&bytes, &|id: u16| counted.contains(&id));
-                assert!(read.error.is_none(), "{name}: {:?}", read.error);
-                assert_eq!(read.msgs, vec![report.clone()], "{name}: the bytes mean something else");
-                assert_eq!(hex(&written(&report)), example.bytes, "{name}: the meaning is written otherwise");
+    for (version, dialect, _) in folders() {
+        for (name, example) in files(version) {
+            assert_eq!(example.version, version, "{name}");
+            let bytes = unhex(&example.bytes);
+            match example.from.as_str() {
+                "server" => {
+                    let report: Report =
+                        serde_json::from_value(example.meaning).unwrap_or_else(|e| panic!("{name}: {e}"));
+                    let counted = example.items_with_a_count;
+                    let read = GameParser::of(dialect).parse(&bytes, &|id: u16| counted.contains(&id));
+                    assert!(read.error.is_none(), "{name}: {:?}", read.error);
+                    assert_eq!(read.msgs, vec![report.clone()], "{name}: the bytes mean something else");
+                    assert_eq!(hex(&written(&report, dialect)), example.bytes, "{name}: written otherwise");
+                }
+                "player" => {
+                    let deed: Deed = serde_json::from_value(example.meaning).unwrap_or_else(|e| panic!("{name}: {e}"));
+                    assert_eq!(hex(&ClientWire::encode(&deed)), example.bytes, "{name}: the deed is written otherwise");
+                    let read = <ClientMsg as ClientWire>::decode(&bytes).unwrap_or_else(|e| panic!("{name}: {e:?}"));
+                    assert_eq!(read, deed, "{name}: the bytes mean something else");
+                }
+                other => panic!("{name}: from {other:?}, which is neither server nor player"),
             }
-            "player" => {
-                let deed: Deed = serde_json::from_value(example.meaning).unwrap_or_else(|e| panic!("{name}: {e}"));
-                assert_eq!(hex(&ClientWire::encode(&deed)), example.bytes, "{name}: the deed is written otherwise");
-                let read = <ClientMsg as ClientWire>::decode(&bytes).unwrap_or_else(|e| panic!("{name}: {e:?}"));
-                assert_eq!(read, deed, "{name}: the bytes mean something else");
-            }
-            other => panic!("{name}: from {other:?}, which is neither server nor player"),
         }
     }
 }
 
 #[test]
-fn the_folder_holds_exactly_the_examples_listed_here() {
-    let listed: Vec<String> = {
-        let mut names: Vec<_> = examples().iter().map(|(name, _, _)| format!("{name}.json")).collect();
-        names.sort();
-        names
-    };
-    let found: Vec<String> = files().into_iter().map(|(name, _)| name).collect();
-    assert_eq!(found, listed, "run the ignored test that writes the examples");
-    for ((name, about, meaning), (_, file)) in sorted(examples()).iter().zip(files()) {
-        let fresh = example(about, meaning);
-        assert_eq!(file.bytes, fresh.bytes, "{name}: the file is out of date");
-        assert_eq!(file.meaning, fresh.meaning, "{name}: the file is out of date");
+fn the_folders_hold_exactly_the_examples_listed_here() {
+    for (version, dialect, mut listed) in folders() {
+        listed.sort_by_key(|(name, _, _)| *name);
+        let names: Vec<String> = listed.iter().map(|(name, _, _)| format!("{name}.json")).collect();
+        let files = files(version);
+        let found: Vec<String> = files.iter().map(|(name, _)| name.clone()).collect();
+        assert_eq!(found, names, "{version}: run the ignored test that writes the examples");
+        for ((name, about, meaning), (_, file)) in listed.iter().zip(files) {
+            let fresh = example(version, dialect, about, meaning);
+            assert_eq!(file.bytes, fresh.bytes, "{version}/{name}: the file is out of date");
+            assert_eq!(file.meaning, fresh.meaning, "{version}/{name}: the file is out of date");
+        }
     }
 }
 
-fn sorted(mut examples: Vec<(&'static str, &'static str, Meaning)>) -> Vec<(&'static str, &'static str, Meaning)> {
-    examples.sort_by_key(|(name, _, _)| *name);
-    examples
+/// Whether these bytes read to their end and are written the same. They are the
+/// recorded examples from the documentation of the Canary server's branch.
+fn canary_sent(bytes: &str) -> Report {
+    let read = GameParser::of(Dialect::Canary).parse(&unhex(bytes), &|_| false);
+    assert!(read.error.is_none(), "{:?} in {bytes}", read.error);
+    let [report] = &read.msgs[..] else { panic!("not one message: {:?}", read.msgs) };
+    assert_eq!(hex(&written(report, Dialect::Canary)), bytes);
+    report.clone()
+}
+
+#[test]
+fn what_a_canary_server_sent_is_read_to_the_last_byte() {
+    let Report::Stats(stats) =
+        canary_sent("a0 4f 03 c5 03 84 ca 01 00 80 b8 31 00 3c 00 01 5e 01 5e 01 06 00 64 d8 09")
+    else {
+        panic!("no stats")
+    };
+    assert_eq!((stats.health, stats.max_health, stats.mana, stats.max_mana), (847, 965, 350, 350));
+    assert_eq!((stats.level, stats.free_capacity, stats.stamina_minutes), (60, 117_380, 2520));
+    let Report::ShopGoods { money: 38_100, .. } = canary_sent("7b d4 94 00 00 00 00 00 00 00") else {
+        panic!("other money")
+    };
+    let Report::TextWindow { item, text, .. } =
+        canary_sent("96 01 00 00 00 ff 0a 0b 00 0b 00 48 65 6c 6c 6f 20 74 68 65 72 65 00 00 00 00")
+    else {
+        panic!("no text")
+    };
+    assert_eq!((item.id, text.as_str()), (2815, "Hello there"));
+    canary_sent("8e 0b 00 00 10 82 00 01 02 03 04 03");
+    canary_sent("8e 0b 00 00 10 00 00 26 0b");
+    canary_sent(concat!(
+        "fa 07 00 00 00 05 00 54 69 74 6c 65 04 00 54 65 78 74 02 02 00 4f 6b 01 02 00 4e 6f 02 ",
+        "02 03 00 4f 6e 65 01 03 00 54 77 6f 02 02 01 00"
+    ));
+}
+
+#[test]
+fn an_unknown_message_costs_its_own_frame_only_and_is_named_with_the_one_before() {
+    let mut parser = GameParser::of(Dialect::Canary);
+    // A quest log nobody asked for is skipped; 0xEE nobody knows.
+    let read = parser.parse(&unhex("1e f0 01 00 07 00 02 00 48 69 00 b5 02 ee 01 02"), &|_| false);
+    assert_eq!(read.msgs, vec![Report::Ping, Report::CancelWalk { facing: Some(Direction::South) }]);
+    assert!(read.error.unwrap().to_string().contains("0xEE"));
+    assert_eq!(read.before, Some(0xB5));
+    assert_eq!(parser.parse(&[0x1E], &|_| false).msgs, vec![Report::Ping]);
 }

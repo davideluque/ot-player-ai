@@ -473,6 +473,8 @@ impl World {
             Report::ShopOpen(offers) => self.shop = Some(Shop { offers, ..Shop::default() }),
             Report::ShopGoods { money, sellable } => {
                 if let Some(shop) = &mut self.shop {
+                    // Nobody spends more than this in a shop.
+                    let money = u32::try_from(money).unwrap_or(u32::MAX);
                     (shop.money, shop.sellable, shop.updates) = (money, sellable, shop.updates + 1);
                 }
             }

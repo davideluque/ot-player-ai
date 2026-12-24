@@ -1,0 +1,22 @@
+{
+  "version": "8.60-canary",
+  "from": "server",
+  "about": "Health and mana have 2 bytes each.",
+  "bytes": "a0 b9 00 d2 00 54 a1 00 00 68 10 00 00 09 00 00 23 00 3c 00 02 28 64 d8 09",
+  "meaning": {
+    "stats": {
+      "experience": 4200,
+      "free_capacity": 41300,
+      "health": 185,
+      "level": 9,
+      "level_percent": 0,
+      "magic_level": 2,
+      "magic_level_percent": 40,
+      "mana": 35,
+      "max_health": 210,
+      "max_mana": 60,
+      "soul": 100,
+      "stamina_minutes": 2520
+    }
+  }
+}

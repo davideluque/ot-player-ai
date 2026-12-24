@@ -1,0 +1,13 @@
+{
+  "version": "8.60-canary",
+  "from": "player",
+  "about": "The answer to such a question: the window, the button and the line of the list.",
+  "bytes": "f9 07 00 00 00 01 02",
+  "meaning": {
+    "answer_choice": {
+      "button": 1,
+      "choice": 2,
+      "window_id": 7
+    }
+  }
+}

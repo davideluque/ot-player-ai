@@ -1,5 +1,6 @@
 //! Little-endian readers and writers for packet bodies.
 
+use crate::game::Dialect;
 use ot_game::Position;
 
 #[derive(Debug, thiserror::Error, PartialEq, Eq, Clone)]
@@ -18,11 +19,22 @@ pub type WireResult<T> = Result<T, WireError>;
 pub struct Reader<'a> {
     data: &'a [u8],
     pos: usize,
+    dialect: Dialect,
 }
 
 impl<'a> Reader<'a> {
     pub fn new(data: &'a [u8]) -> Self {
-        Self { data, pos: 0 }
+        Self { data, pos: 0, dialect: Dialect::default() }
+    }
+
+    /// The same bytes, from a server that writes this way.
+    #[must_use]
+    pub fn of(self, dialect: Dialect) -> Self {
+        Self { dialect, ..self }
+    }
+
+    pub fn dialect(&self) -> Dialect {
+        self.dialect
     }
 
     pub fn offset(&self) -> usize {
@@ -68,6 +80,10 @@ impl<'a> Reader<'a> {
         Ok(u32::from_le_bytes(self.bytes(4)?.try_into().unwrap()))
     }
 
+    pub fn u64(&mut self) -> WireResult<u64> {
+        Ok(u64::from_le_bytes(self.bytes(8)?.try_into().unwrap()))
+    }
+
     pub fn peek_u16(&self) -> WireResult<u16> {
         if self.remaining() < 2 {
             return Err(WireError::UnexpectedEnd { offset: self.pos, needed: 2 - self.remaining() });
@@ -89,11 +105,22 @@ impl<'a> Reader<'a> {
 #[derive(Default, Clone, Debug)]
 pub struct Writer {
     buf: Vec<u8>,
+    dialect: Dialect,
 }
 
 impl Writer {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// For a server that reads this way, or a test that plays one.
+    #[must_use]
+    pub fn of(self, dialect: Dialect) -> Self {
+        Self { dialect, ..self }
+    }
+
+    pub fn dialect(&self) -> Dialect {
+        self.dialect
     }
 
     pub fn len(&self) -> usize {
@@ -123,6 +150,11 @@ impl Writer {
     }
 
     pub fn u32(&mut self, v: u32) -> &mut Self {
+        self.buf.extend_from_slice(&v.to_le_bytes());
+        self
+    }
+
+    pub fn u64(&mut self, v: u64) -> &mut Self {
         self.buf.extend_from_slice(&v.to_le_bytes());
         self
     }

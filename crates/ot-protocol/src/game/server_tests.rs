@@ -268,7 +268,7 @@ fn every_simple_message_round_trips_in_one_frame() {
         ServerMsg::CreaturePassable { id: 9, blocks_path: false },
         ServerMsg::TextWindow {
             window_id: 1,
-            item_id: 1950,
+            item: Item { id: 1950, subtype: None },
             max_length: 100,
             text: "hello".into(),
             writer: "Bob".into(),

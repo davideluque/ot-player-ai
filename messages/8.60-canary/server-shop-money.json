@@ -1,0 +1,17 @@
+{
+  "version": "8.60-canary",
+  "from": "server",
+  "about": "The money has 8 bytes and counts what is in the bank.",
+  "bytes": "7b 00 f2 05 2a 01 00 00 00 01 b9 0b 01",
+  "meaning": {
+    "shop_goods": {
+      "money": 5000000000,
+      "sellable": [
+        [
+          3001,
+          1
+        ]
+      ]
+    }
+  }
+}
