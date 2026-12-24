@@ -50,6 +50,82 @@ fn parse_node(bytes: &[u8], pos: &mut usize, depth: usize) -> Result<Node, DataE
     }
 }
 
+/// Walks through a node tree file without building the tree: a large map has millions
+/// of nodes, and nobody needs more than one at a time.
+///
+/// ```ignore
+/// let (kind, mut inside) = walk.enter(&mut data)?;
+/// while inside {
+///     let (kind, deeper) = walk.enter(&mut data)?; // a node inside the first
+///     walk.leave(deeper)?;                         // past whatever that one holds
+///     inside = walk.another()?;
+/// }
+/// ```
+pub struct Walk<'a> {
+    bytes: &'a [u8],
+    pos: usize,
+}
+
+impl<'a> Walk<'a> {
+    /// Stands before the root node.
+    pub fn new(bytes: &'a [u8]) -> Result<Self, DataError> {
+        if bytes.len() < 5 || bytes[4] != NODE_START {
+            return Err(DataError::format("not a node tree file"));
+        }
+        Ok(Self { bytes, pos: 5 })
+    }
+
+    fn byte(&mut self) -> Result<u8, DataError> {
+        let byte = self.bytes.get(self.pos).ok_or_else(|| DataError::format("node tree ends in the middle of a node"));
+        self.pos += 1;
+        byte.copied()
+    }
+
+    /// Goes into the node that starts here and puts its own data into `data`, with
+    /// escapes removed. Returns its kind, and whether a node starts inside it; if not,
+    /// it has ended.
+    pub fn enter(&mut self, data: &mut Vec<u8>) -> Result<(u8, bool), DataError> {
+        data.clear();
+        let kind = self.byte()?;
+        loop {
+            match self.byte()? {
+                NODE_START => return Ok((kind, true)),
+                NODE_END => return Ok((kind, false)),
+                ESCAPE => data.push(self.byte()?),
+                other => data.push(other),
+            }
+        }
+    }
+
+    /// After a node has ended: whether another one starts next to it. If not, the node
+    /// around them has ended.
+    pub fn another(&mut self) -> Result<bool, DataError> {
+        match self.byte()? {
+            NODE_START => Ok(true),
+            NODE_END => Ok(false),
+            _ => Err(DataError::format("node data after a child node")),
+        }
+    }
+
+    /// Goes past the rest of the node last entered; `inside` is what `enter` or
+    /// `another` said last.
+    pub fn leave(&mut self, inside: bool) -> Result<(), DataError> {
+        // The node inside, and the one around it.
+        let mut open = if inside { 2 } else { 0 };
+        while open > 0 {
+            match self.byte()? {
+                NODE_START => open += 1,
+                NODE_END => open -= 1,
+                ESCAPE => {
+                    self.byte()?;
+                }
+                _ => {}
+            }
+        }
+        Ok(())
+    }
+}
+
 /// Writes a node tree file. Used by tests and tools; servers ship their own files.
 pub fn write(identifier: [u8; 4], root: &Node) -> Vec<u8> {
     let mut out = identifier.to_vec();

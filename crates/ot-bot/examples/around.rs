@@ -2,27 +2,30 @@
 //! do not find a way somewhere. Reads only.
 //!
 //! ```text
-//! around DATA_DIR MAP_FILE X Y Z [RADIUS]
+//! around PROFILE DATA_DIR MAP_FILE X Y Z [RADIUS]
 //! ```
+//!
+//! `MAP_FILE` may be "" where the folder holds one map only.
 //!
 //! `.` can be walked on, `#` cannot, `D` a closed door anyone can open, `d` any
 //! other door or window, `T` a teleport, `H` a ladder or a grate, and `n s e w v`
 //! stairs by the way they lead. Below the drawing, what those tiles hold.
 
 use anyhow::{bail, Result};
+use ot_bot::profile::Profile;
 use ot_data::items::{flag, floor};
-use ot_data::tfs::Tfs;
-use ot_data::{ItemGroup, ItemKind, Reader, Source};
+use ot_data::{ItemGroup, ItemKind, Source};
 use std::path::Path;
 
 fn main() -> Result<()> {
     let args: Vec<String> = std::env::args().skip(1).collect();
-    let [data, map_file, x, y, z, rest @ ..] = args.as_slice() else {
-        bail!("usage: around DATA_DIR MAP_FILE X Y Z [RADIUS]");
+    let [profile, data, map_file, x, y, z, rest @ ..] = args.as_slice() else {
+        bail!("usage: around PROFILE DATA_DIR MAP_FILE X Y Z [RADIUS]");
     };
     let (x, y, z): (u16, u16, u8) = (x.parse()?, y.parse()?, z.parse()?);
     let radius: u16 = rest.first().map_or(Ok(10), |r| r.parse())?;
-    let data = Tfs.read(&Source { dir: Path::new(data), map_file: Path::new(map_file) })?;
+    let profile = Profile::named(profile)?;
+    let data = profile.reader().read(&Source { dir: Path::new(data), map_file: Path::new(map_file) })?;
     let (items, ladders, map) = (&data.items, &data.passages, &data.map);
     let mut notes = Vec::new();
     for ty in y.saturating_sub(radius)..=y.saturating_add(radius) {
@@ -84,10 +87,13 @@ fn main() -> Result<()> {
         println!("{ty:5} {row}");
     }
     println!("{}", notes.join("\n"));
-    // The files were read as the default profile's server keeps them: by its rules, then.
-    let rules = ot_bot::profile::Profile::default().rules();
-    let know = ot_bot::knowledge::Knowledge::from_data(&data, rules);
+    let know = ot_bot::knowledge::Knowledge::from_data(&data, profile.rules());
     let here = ot_game::Position::new(x, y, z);
+    let (patches, lands) = know.sizes();
+    println!(
+        "{patches} patches in {lands} lands on the whole map; the last patch number there is room for: {}",
+        u16::MAX
+    );
     println!("land {} at {x},{y},{z}", know.region(here));
     for link in know.links().filter(|link| link.at.z.abs_diff(z) <= 1 && link.at.distance(here) <= u32::from(radius)) {
         let (at, to) = (link.at, link.to);

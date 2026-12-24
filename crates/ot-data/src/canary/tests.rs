@@ -1,4 +1,5 @@
 use super::*;
+use crate::map::MapTile;
 use std::collections::HashSet;
 
 /// A small server, as its folders look.
@@ -47,7 +48,16 @@ fn server(test: &str) -> PathBuf {
         );
         write(&format!("data-town/npc/{file}.lua"), script.as_bytes());
     }
-    write("data-town/world/town.otbm", b"");
+    let mut map = Map::default();
+    map.towns.push(crate::map::Town { id: 8, name: "Town".into(), temple: (100, 100, 7) });
+    for x in 100..104 {
+        map.tiles.insert((x, 100, 7), MapTile { items: vec![MapItem::new(410)], ..MapTile::default() });
+    }
+    write("data-town/world/town.otbm", &tfs::map::to_otbm(&map));
+    write("data-town/world/town.world.json", br#"{"layers": [{"file": "layers/doors.json", "enabled": true}, {"file": "not/there.json", "enabled": false}]}"#);
+    write("data-town/world/layers/doors.json", br#"{"objects": [
+{"attributes": {"aid": 5}, "source": {"mode": "map", "selector": {"itemId": 410, "part": "ground", "position": {"x": 101, "y": 100, "z": 7}}}},
+{"source": {"mode": "create", "itemId": 1948, "placement": {"position": {"x": 102, "y": 100, "z": 7}}}}]}"#);
     write(
         "data-town/world/town-monster.xml",
         br#"<monsters><monster centerx="100" centery="100" centerz="7" radius="2"><monster name="Rat" x="1" y="0" z="7"/><monster name="Old Rat" x="2" y="0" z="7"/></monster></monsters>"#,
@@ -61,7 +71,7 @@ fn server(test: &str) -> PathBuf {
 }
 
 fn read(dir: &Path) -> Result<GameData, DataError> {
-    read_files(&Folders::find(&Source { dir, map_file: Path::new("") })?)
+    Canary.read(&Source { dir, map_file: Path::new("") })
 }
 
 #[test]
@@ -74,6 +84,10 @@ fn reads_both_folders_of_a_server() {
     assert_eq!((data.passages.up.as_slice(), data.passages.down.as_slice()), (&[1948][..], &[435][..]));
     assert_eq!((data.passages.doors.as_slice(), data.passages.open_doors.as_slice()), (&[2][..], &[3][..]));
     assert_eq!((data.foods.len(), data.spells.iter().count(), data.looks.len()), (1, 1, 1));
+    assert_eq!((data.map.tiles.len(), data.map.towns[0].id, data.map_id.len()), (4, 8, 16));
+    let tile = |x| data.map.tiles.get(&(x, 100, 7)).unwrap();
+    assert_eq!([100, 101, 102].map(|x| tile(x).flags), [0, tile_flag::SCRIPTED, 0]);
+    assert_eq!(tile(102).items, [MapItem::new(410), MapItem::new(1948)], "a ladder put there by a layer");
     let names: Vec<_> = data.spawns.iter().map(|s| (s.name.as_str(), s.is_npc, s.pos)).collect();
     assert_eq!(
         names,
@@ -100,6 +114,9 @@ fn whatever_is_missing_or_empty_is_an_error_that_names_it() {
         ("data/scripts/spells/healing/light_healing.lua", ""),
         ("data-town/world/town-monster.xml", "<monsters/>"),
         ("data-town/world/town-npc.xml", "<npcs/>"),
+        ("data-town/world/town.world.json", "{\"layers\": []}"),
+        ("data-town/world/layers/doors.json", "{\"objects\": []}"),
+        ("data-town/world/town.otbm", ""),
     ] {
         let dir = server("empty");
         std::fs::write(dir.join(file), empty).unwrap();
@@ -121,7 +138,30 @@ fn whatever_is_missing_or_empty_is_an_error_that_names_it() {
 fn a_real_server_is_read_whole() {
     let dir = PathBuf::from(std::env::var("OT_CANARY").expect("OT_CANARY names the folder"));
     let folders = Folders::find(&Source { dir: &dir, map_file: Path::new("") }).unwrap();
-    let data = read_files(&folders).unwrap();
+    let mut data = read_files(&folders).unwrap();
+    let start = std::time::Instant::now();
+    (data.map, data.map_id) = read_map(&folders, &data.items).unwrap();
+    let (mut houses, mut scripted, mut safe) = (0, 0, 0);
+    data.map.tiles.each(|_, tile| {
+        houses += usize::from(tile.house_id != 0);
+        scripted += usize::from(tile.flags & tile_flag::SCRIPTED != 0);
+        safe += usize::from(tile.is_protection_zone());
+    });
+    println!(
+        "map read in {:?}: {} tiles, {houses} in houses, {scripted} scripted, {safe} safe; {} towns",
+        start.elapsed(),
+        data.map.tiles.len(),
+        data.map.towns.len()
+    );
+    assert_eq!((data.map.tiles.len(), houses, data.map.towns.len()), (17_863_222 + 109_539, 109_539, 30));
+    let thais = data.map.towns.iter().find(|town| town.name == "Thais").unwrap();
+    assert_eq!((thais.id, thais.temple), (8, (32369, 32241, 7)));
+    let depots = data
+        .map
+        .tiles
+        .special()
+        .filter(|((x, y, _), item)| item.depot_id.is_some() && x.abs_diff(32349) < 60 && y.abs_diff(32225) < 60);
+    println!("depots near Thais: {:?}", depots.map(|(at, item)| (at, item.id, item.depot_id)).collect::<Vec<_>>());
     let (people, beasts): (Vec<_>, Vec<_>) = data.spawns.iter().partition(|spawn| spawn.is_npc);
     let kinds: HashSet<String> = beasts.iter().map(|spawn| spawn.name.to_lowercase()).collect();
     let unknown: Vec<_> = kinds.iter().filter(|kind| data.monsters.get(kind).is_none()).collect();

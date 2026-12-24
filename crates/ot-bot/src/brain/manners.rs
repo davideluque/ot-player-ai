@@ -169,7 +169,7 @@ mod tests {
         let (map, _) = crate::knowledge::tests::town(&rows);
         // Shift the drawing so that its door lies under the bot.
         let mut shifted = ot_data::Map::default();
-        for ((x, y, z), tile) in map.tiles {
+        for ((x, y, z), tile) in map.tiles.iter() {
             shifted.tiles.insert((x - 5, y - 5, z), tile);
         }
         let knowledge = Knowledge::build(

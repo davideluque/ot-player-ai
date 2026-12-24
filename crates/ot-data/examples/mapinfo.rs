@@ -28,7 +28,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
     let mut floors: BTreeMap<u8, usize> = BTreeMap::new();
     let (mut teleports, mut depots, mut scripted, mut unknown) = (0, 0, 0, 0);
-    for (pos, tile) in &map.tiles {
+    for (pos, tile) in map.tiles.iter() {
         *floors.entry(pos.2).or_default() += 1;
         for item in &tile.items {
             teleports += usize::from(item.teleport_to.is_some());
@@ -41,7 +41,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut lockers: Vec<_> = map
         .tiles
         .iter()
-        .flat_map(|(pos, tile)| tile.items.iter().filter_map(move |i| i.depot_id.map(|d| (d, *pos, i.id))))
+        .flat_map(|(pos, tile)| tile.items.into_iter().filter_map(move |i| i.depot_id.map(|d| (d, pos, i.id))))
         .collect();
     lockers.sort();
     println!("depot lockers (town, position, item): {lockers:?}");

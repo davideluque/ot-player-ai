@@ -221,7 +221,7 @@ const IN_TROUBLE_SHARE: f64 = 0.5;
 /// attack by Ana." (also said of mana, and sometimes with a note after it).
 /// `lines` has the words the server of this game puts it in.
 fn blow<'a>(lines: &Lines, text: &'a str) -> Option<(&'a str, &'a str)> {
-    let (lost, by) = text.split_once(lines.blow_by)?;
+    let (lost, by) = lines.blow_by.iter().find_map(|by| text.split_once(by))?;
     let (who, _) = lost.split_once(lines.blow_lost)?;
     Some((who, by.split('.').next()?.trim()))
 }

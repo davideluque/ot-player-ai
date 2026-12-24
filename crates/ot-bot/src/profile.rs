@@ -7,7 +7,7 @@
 
 use anyhow::{bail, Result};
 use ot_data::Reader;
-use ot_game::rules::{Characters, Fights, FightsWith, Lines, Mending, Talk, Things, Walking, Words};
+use ot_game::rules::{Characters, Fights, FightsWith, Lines, Mending, Speeds, Talk, Things, Walking, Words};
 use ot_game::{Rules, Wire};
 
 /// The profile of a config.toml that names none: the server the bots grew up on.
@@ -27,15 +27,26 @@ pub struct Profile {
 }
 
 /// Every profile there is.
-pub const PROFILES: &[Profile] = &[Profile {
-    name: "tfs-860",
-    wire: ot_protocol::v860::VERSION,
-    data: ot_data::tfs::NAME,
-    new_wire: || Box::new(ot_protocol::v860::V860::new()),
-    new_reader: || Box::new(ot_data::tfs::Tfs),
-    knows_key: ot_protocol::v860::V860::knows_key,
-    rules: &TFS_860,
-}];
+pub const PROFILES: &[Profile] = &[
+    Profile {
+        name: "tfs-860",
+        wire: ot_protocol::v860::VERSION,
+        data: ot_data::tfs::NAME,
+        new_wire: || Box::new(ot_protocol::v860::V860::new()),
+        new_reader: || Box::new(ot_data::tfs::Tfs),
+        knows_key: ot_protocol::v860::V860::knows_key,
+        rules: &TFS_860,
+    },
+    Profile {
+        name: "canary-860",
+        wire: ot_protocol::v860::VERSION_CANARY,
+        data: ot_data::canary::NAME,
+        new_wire: || Box::new(ot_protocol::v860::V860::of(ot_protocol::game::Dialect::Canary)),
+        new_reader: || Box::new(ot_data::canary::Canary),
+        knows_key: ot_protocol::v860::V860::knows_key,
+        rules: &CANARY_860,
+    },
+];
 
 /// The rules of the server the bots grew up on. Every number and every text is
 /// what the bots have taken that server to go by from the start; to change one
@@ -43,7 +54,13 @@ pub const PROFILES: &[Profile] = &[Profile {
 const TFS_860: Rules = Rules {
     // The wire reads map descriptions by the same numbers: the two cannot disagree.
     sight: ot_protocol::v860::SIGHT,
-    walking: Walking { diagonal_steps: 3, usual_ground: 150, usual_speed: 220, speed_per_level: 2 },
+    walking: Walking {
+        diagonal_steps: 3,
+        usual_ground: 150,
+        usual_speed: 220,
+        speeds: Speeds::Steady(2),
+        step_beat_ms: 1,
+    },
     fights: Fights {
         lasts_seconds: 60.0,
         dropped_seconds: 60.0,
@@ -74,7 +91,7 @@ const TFS_860: Rules = Rules {
         yes: "yes",
     },
     lines: Lines {
-        blow_by: " due to an attack by ",
+        blow_by: &[" due to an attack by "],
         blow_lost: " lose",
         you: "You",
         full: "You are full.",
@@ -106,6 +123,32 @@ const TFS_860: Rules = Rules {
         ],
         last_colour: 132,
     },
+};
+
+/// The rules of Canary with the 8.60 port that Ardora's branch has. What it shares
+/// with the first server is said there; what differs was read in its files.
+const CANARY_860: Rules = Rules {
+    walking: Walking {
+        // Level 1 walks at 481.
+        usual_speed: 481,
+        speeds: Speeds::Slowing { stretch: 857.36, shift: 261.29, less: 4795.01 },
+        step_beat_ms: 50,
+        ..TFS_860.walking
+    },
+    // Without food a little comes back too, too little to wait for.
+    mending: Mending { without_food: false, in_safe_places: false },
+    talk: Talk { npc_hears: 4, ..TFS_860.talk },
+    lines: Lines {
+        blow_by: &[" due to an attack by ", " due to a critical attack by "],
+        remedy_worked: &["you heal yourself", "you were healed"],
+        // "Alright, we have added the amount of 100 gold to your balance."
+        deposited: "we have added the amount of",
+        // "Here you are, 100 gold."
+        withdrawn: "Here you are,",
+        final_refusals: &["not correct", "has been banned", "permanently banned", "namelock"],
+        ..TFS_860.lines
+    },
+    ..TFS_860
 };
 
 impl Profile {
@@ -163,7 +206,13 @@ mod tests {
         // server changes it here too, and so says that it was meant.
         let expected = Rules {
             sight: Sight { view_x: 8, view_y: 6, surface_floor: 7, deepest_floor: 15, tile_things: 10 },
-            walking: Walking { diagonal_steps: 3, usual_ground: 150, usual_speed: 220, speed_per_level: 2 },
+            walking: Walking {
+                diagonal_steps: 3,
+                usual_ground: 150,
+                usual_speed: 220,
+                speeds: Speeds::Steady(2),
+                step_beat_ms: 1,
+            },
             fights: Fights {
                 lasts_seconds: 60.0,
                 dropped_seconds: 60.0,
@@ -194,7 +243,7 @@ mod tests {
                 yes: "yes",
             },
             lines: Lines {
-                blow_by: " due to an attack by ",
+                blow_by: &[" due to an attack by "],
                 blow_lost: " lose",
                 you: "You",
                 full: "You are full.",
@@ -239,5 +288,16 @@ mod tests {
         assert_eq!(words.to_npc(words.trade), Speech::ToNpc("trade".into()));
         assert_eq!(words.to_npc(words.deposit_of(230)), Speech::ToNpc("deposit 230".into()));
         assert_eq!(words.to_npc(words.farewell), Speech::ToNpc("bye".into()));
+    }
+
+    #[test]
+    fn canary_differs_from_the_first_server_only_where_it_was_seen_to() {
+        let (canary, first) = (Profile::named("canary-860").unwrap(), Profile::default());
+        assert_eq!((canary.wire, canary.data), ("8.60-canary", "canary"));
+        assert_eq!((canary.wire().version(), canary.reader().name()), (canary.wire, canary.data));
+        let (its, ours) = (canary.rules(), first.rules());
+        assert_eq!((its.sight, its.fights, its.things, its.words), (ours.sight, ours.fights, ours.things, ours.words));
+        assert_eq!((its.talk.npc_hears, its.walking.step_beat_ms), (4, 50));
+        assert_eq!(its.characters, ours.characters);
     }
 }

@@ -2,8 +2,9 @@
 
 [server]
 # Which game the bots play: the profile chooses the version of the wire the
-# server speaks and the reader of the server's data files. Leave out for
-# "tfs-860", the only one there is so far (docs/adding-a-version.md).
+# server speaks, the reader of the server's data files and the rules. Leave out
+# for "tfs-860", The Forgotten Server; "canary-860" is Canary with an 8.60 port:
+# there data_dir is the folder that holds "data" and the datapack "data-...".
 # profile = "tfs-860"
 # The only address bots ever connect to. Anything that is not this machine also
 # needs i_have_the_owners_permission = true: bots are only for servers whose

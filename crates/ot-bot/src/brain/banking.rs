@@ -253,6 +253,12 @@ mod tests {
         );
         assert_eq!(account("You have deposited 230 gold coins into your bank account.", Some(94)), Some(324));
         assert_eq!(account("You have deposited 230 gold coins into your bank account.", None), None, "of how much?");
+        let canary = &crate::profile::Profile::named("canary-860").unwrap().rules().lines;
+        let paid_in = "Alright, we have added the amount of 230 gold to your {balance}.";
+        assert_eq!(super::account(canary, paid_in, Some(94)), Some(324));
+        assert_eq!(super::account(canary, "Here you are, 10 gold. Please let me know.", Some(94)), Some(84));
+        assert_eq!(super::account(canary, "Your account balance is 94 gold.", None), Some(94));
+        assert_eq!(super::account(canary, "Would you really like to deposit 10 gold?", Some(94)), None);
         assert_eq!(account("You have withdrawn 10 gold coins from your bank account.", Some(94)), Some(84));
         assert_eq!(account("You want to deposit 230 gold coins into your bank account?", Some(94)), None);
         assert_eq!(account("Hello! Welcome to the bank.", Some(94)), None);

@@ -6,15 +6,18 @@ use crate::monsters::{Attack, Loot, LootItem, Monster, Monsters};
 use crate::DataError;
 use std::path::Path;
 
-/// Reads one monster file. `None` when the text describes no monster.
-///
-/// The name stands in the file as `monster.name = "Rat"`, or in the call that makes
-/// the monster: `Game.createMonsterType("Rat")`.
+/// Reads one monster file. `None` when the text describes no monster, or gives it no
+/// name with `monster.name = "Rat"`.
 pub fn parse(source: &str) -> Option<Monster> {
+    parse_named(source, None)
+}
+
+/// The same for a monster that is called `name` when its file has no `monster.name`.
+pub fn parse_named(source: &str, name: Option<&str>) -> Option<Monster> {
     let fields = lua_table::assignments(source, "monster");
     let get = |key: &str| fields.iter().find(|(k, _)| k == key).map(|(_, v)| v);
     let number = |key: &str| get(key).and_then(Value::as_number).map(to_u32);
-    let name = get("name").and_then(Value::as_text).or_else(|| made_as(source))?.trim().to_string();
+    let name = get("name").and_then(Value::as_text).or(name)?.trim().to_string();
     let health = number("maxHealth").or_else(|| number("health"))?;
     if name.is_empty() {
         return None;
