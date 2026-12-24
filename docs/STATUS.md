@@ -54,15 +54,26 @@ and a bot goes home before the last of it is gone:
 
 Seen on the private copy: the penniless paladin boxing for ten minutes
 without buying a handful of arrows; three spears bought with his first 30
-gold; with 300 gold in the bank twelve spears, eight hams and a potion, and
-still no arrows; home from a hunt with eight spears left; a mage woken with 1
-mana among monsters running at 73% of her health; a mage with 8% of her mana,
-no food and no money asking the bank and then hunting on with what she had.
+gold; with 300 gold twelve spears, eight hams and a potion, and still no
+arrows; home from a hunt with eight spears left. Then, given a bow and 370
+gold by hand (he had lost his bow dying): potions, 59 arrows in one deal (the
+dev copy's quiver is 60, at least 30), spears and ham put away, bow and
+arrows on, out hunting; five and a half minutes later the arrows were shot,
+in the middle of a fight he put the bow away and the spears on, and hunted
+on. For the mage: woken with 1 mana among monsters she ran at 73% of her
+health; with 8% of her mana, no food and no money she asked the bank and then
+hunted on with what she had; given 30 gold she bought four hams at once and
+stayed in town, the hunt off her list, while she ate.
 
-Not seen live: a quiver being bought (nobody earned the 250 gold and more it
-takes on the dev copy's short hunts; the unit tests cover the sums); a hunt
-ended by "out of mana" (mana regenerates faster than a cheap wand drinks it,
-so it takes a long fight with much healing; the unit tests cover the rule).
+Not seen live: a hunt ended by "out of mana" (mana regenerates faster than a
+cheap wand drinks it, so it takes a long fight with much healing; the unit
+tests cover the rule), and the walk home with the last spear ("little left
+to throw").
+
+An archer shot about 15 arrows for each minute at the hunting ground, so the
+shipped quiver (300, at least 150) is ten to twenty minutes of shooting and
+costs 300 to 600 gold at 2 gold an arrow: a poor paladin lives on spears and
+shoots a quiver now and then, when it has saved for one.
 
 What went wrong on the way, for whoever tunes this: three spears are gone in
 three to four minutes of fighting, and a paladin who threw his last one deep
