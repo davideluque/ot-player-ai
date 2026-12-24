@@ -1,0 +1,31 @@
+{
+  "version": "8.60",
+  "from": "server",
+  "about": "A bag opens: room for eight things, two inside.",
+  "bytes": "6e 00 ba 0b 03 00 62 61 67 08 00 02 d1 07 28 bb 0b",
+  "meaning": {
+    "container_open": {
+      "capacity": 8,
+      "has_parent": false,
+      "id": 0,
+      "item": {
+        "id": 3002,
+        "subtype": null
+      },
+      "items": [
+        {
+          "id": 2001,
+          "subtype": 40
+        },
+        {
+          "id": 3003,
+          "subtype": null
+        }
+      ],
+      "name": "bag"
+    }
+  },
+  "items_with_a_count": [
+    2001
+  ]
+}

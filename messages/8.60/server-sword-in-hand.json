@@ -1,0 +1,15 @@
+{
+  "version": "8.60",
+  "from": "server",
+  "about": "The player now holds a sword in the left hand.",
+  "bytes": "78 06 b9 0b",
+  "meaning": {
+    "inventory_set": {
+      "item": {
+        "id": 3001,
+        "subtype": null
+      },
+      "slot": "left_hand"
+    }
+  }
+}

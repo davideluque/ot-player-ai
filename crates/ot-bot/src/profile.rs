@@ -1,10 +1,14 @@
 //! A profile says which game the bots play: which version of the wire the
-//! server speaks. `profile` under `[server]` in config.toml names one. This is
-//! the only part of the program that knows the versions by name; everything
-//! else speaks of creatures, items and what happens to them.
+//! server speaks, which reader understands the server's data files, and by
+//! which rules the game goes there. `profile` under `[server]` in config.toml
+//! names one. This is the only part of the program that knows the versions and
+//! the servers by name; everything else speaks of creatures, items and what
+//! happens to them.
 
 use anyhow::{bail, Result};
-use ot_game::Wire;
+use ot_data::Reader;
+use ot_game::rules::{Characters, Fights, FightsWith, Lines, Mending, Talk, Things, Walking, Words};
+use ot_game::{Rules, Wire};
 
 /// The profile of a config.toml that names none: the server the bots grew up on.
 pub const DEFAULT: &str = "tfs-860";
@@ -14,17 +18,95 @@ pub struct Profile {
     pub name: &'static str,
     /// The version of the wire, as its module names it.
     pub wire: &'static str,
+    /// The reader of the server's data files, as its module names it.
+    pub data: &'static str,
     new_wire: fn() -> Box<dyn Wire>,
+    new_reader: fn() -> Box<dyn Reader>,
     knows_key: fn(&str) -> bool,
+    rules: &'static Rules,
 }
 
 /// Every profile there is.
 pub const PROFILES: &[Profile] = &[Profile {
     name: "tfs-860",
     wire: ot_protocol::v860::VERSION,
+    data: ot_data::tfs::NAME,
     new_wire: || Box::new(ot_protocol::v860::V860::new()),
+    new_reader: || Box::new(ot_data::tfs::Tfs),
     knows_key: ot_protocol::v860::V860::knows_key,
+    rules: &TFS_860,
 }];
+
+/// The rules of the server the bots grew up on. Every number and every text is
+/// what the bots have taken that server to go by from the start; to change one
+/// is to say the server works differently.
+const TFS_860: Rules = Rules {
+    // The wire reads map descriptions by the same numbers: the two cannot disagree.
+    sight: ot_protocol::v860::SIGHT,
+    walking: Walking { diagonal_steps: 3, usual_ground: 150, usual_speed: 220 },
+    fights: Fights {
+        lasts_seconds: 60.0,
+        dropped_seconds: 60.0,
+        turn_seconds: 2.0,
+        potion_seconds: 1.0,
+        exhausted_seconds: 1.0,
+        least_spell_pause_ms: 1000,
+    },
+    mending: Mending { without_food: false, in_safe_places: false },
+    things: Things {
+        pile: 100,
+        deal: 100,
+        coins: &[("gold coin", 1), ("platinum coin", 100), ("crystal coin", 10_000)],
+        body_names: &["dead ", "slain ", "remains of "],
+        containers: 16,
+        reach: 1,
+        body_owner_seconds: 12.0,
+    },
+    talk: Talk { npc_hears: 3, longest_line: 255, quick_lines: 4, quick_seconds: 1.5 },
+    words: Words {
+        greeting: "hi",
+        greeting_aloud: true,
+        rest_in_private: true,
+        trade: "trade",
+        farewell: "bye",
+        balance: "balance",
+        deposit: "deposit",
+        yes: "yes",
+    },
+    lines: Lines {
+        blow_by: " due to an attack by ",
+        blow_lost: " lose",
+        you: "You",
+        full: "You are full.",
+        using: "using ",
+        remedy_worked: &["you healed", "you gained"],
+        too_soon: "exhausted",
+        lasting_refusals: &[
+            "vocation",
+            "not possible",
+            "level",
+            "learn",
+            "premium",
+            "cannot use",
+            "can not use",
+            "soul",
+        ],
+        balance_is: "account balance is",
+        balance_now: "now ",
+        deposited: "You have deposited",
+        withdrawn: "You have withdrawn",
+        final_refusals: &["not correct", "banished", "banned", "namelock", "only clients with protocol"],
+    },
+    characters: Characters {
+        vocations: &[
+            ("knight", FightsWith::Melee),
+            ("paladin", FightsWith::Distance),
+            ("sorcerer", FightsWith::Wand),
+            ("druid", FightsWith::Wand),
+        ],
+        last_colour: 132,
+    },
+};
 
 impl Profile {
     pub fn named(name: &str) -> Result<Profile> {
@@ -42,14 +124,120 @@ impl Profile {
         (self.new_wire)()
     }
 
+    /// The reader for the server's data files.
+    pub fn reader(&self) -> Box<dyn Reader> {
+        (self.new_reader)()
+    }
+
     /// Whether the server's public key from the config is one this version can use.
     pub fn knows_key(&self, server_key: &str) -> bool {
         (self.knows_key)(server_key)
+    }
+
+    /// The rules the game goes by there.
+    pub fn rules(&self) -> &'static Rules {
+        self.rules
     }
 }
 
 impl Default for Profile {
     fn default() -> Self {
         PROFILES[0]
+    }
+}
+
+/// The rules the tests play by: those of the default profile.
+#[cfg(test)]
+pub(crate) fn rules() -> &'static Rules {
+    Profile::default().rules()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ot_game::Sight;
+
+    #[test]
+    fn the_rules_of_the_default_profile_are_the_ones_the_bots_have_always_played_by() {
+        // Written out a second time on purpose: whoever changes a rule of this
+        // server changes it here too, and so says that it was meant.
+        let expected = Rules {
+            sight: Sight { view_x: 8, view_y: 6, surface_floor: 7, deepest_floor: 15, tile_things: 10 },
+            walking: Walking { diagonal_steps: 3, usual_ground: 150, usual_speed: 220 },
+            fights: Fights {
+                lasts_seconds: 60.0,
+                dropped_seconds: 60.0,
+                turn_seconds: 2.0,
+                potion_seconds: 1.0,
+                exhausted_seconds: 1.0,
+                least_spell_pause_ms: 1000,
+            },
+            mending: Mending { without_food: false, in_safe_places: false },
+            things: Things {
+                pile: 100,
+                deal: 100,
+                coins: &[("gold coin", 1), ("platinum coin", 100), ("crystal coin", 10_000)],
+                body_names: &["dead ", "slain ", "remains of "],
+                containers: 16,
+                reach: 1,
+                body_owner_seconds: 12.0,
+            },
+            talk: Talk { npc_hears: 3, longest_line: 255, quick_lines: 4, quick_seconds: 1.5 },
+            words: Words {
+                greeting: "hi",
+                greeting_aloud: true,
+                rest_in_private: true,
+                trade: "trade",
+                farewell: "bye",
+                balance: "balance",
+                deposit: "deposit",
+                yes: "yes",
+            },
+            lines: Lines {
+                blow_by: " due to an attack by ",
+                blow_lost: " lose",
+                you: "You",
+                full: "You are full.",
+                using: "using ",
+                remedy_worked: &["you healed", "you gained"],
+                too_soon: "exhausted",
+                lasting_refusals: &[
+                    "vocation",
+                    "not possible",
+                    "level",
+                    "learn",
+                    "premium",
+                    "cannot use",
+                    "can not use",
+                    "soul",
+                ],
+                balance_is: "account balance is",
+                balance_now: "now ",
+                deposited: "You have deposited",
+                withdrawn: "You have withdrawn",
+                final_refusals: &["not correct", "banished", "banned", "namelock", "only clients with protocol"],
+            },
+            characters: Characters {
+                vocations: &[
+                    ("knight", FightsWith::Melee),
+                    ("paladin", FightsWith::Distance),
+                    ("sorcerer", FightsWith::Wand),
+                    ("druid", FightsWith::Wand),
+                ],
+                last_colour: 132,
+            },
+        };
+        assert_eq!(*Profile::default().rules(), expected);
+        assert_eq!(Profile::default().name, DEFAULT);
+    }
+
+    #[test]
+    fn what_is_said_to_an_npc_goes_the_way_it_always_went() {
+        use ot_game::deed::Speech;
+        let words = rules().words;
+        assert_eq!(words.greet(), Speech::Say("hi".into()));
+        assert_eq!(words.to_npc(words.trade), Speech::ToNpc("trade".into()));
+        assert_eq!(words.to_npc(words.deposit_of(230)), Speech::ToNpc("deposit 230".into()));
+        assert_eq!(words.to_npc(words.farewell), Speech::ToNpc("bye".into()));
     }
 }

@@ -1,7 +1,8 @@
 //! A visit to the bank, the way a player makes it: "hi", "balance", and when
 //! there is more gold in the backpack than a bot needs on it, "deposit 230" and
-//! "yes". What dies with a bot is what it carries; what is in the bank is still
-//! there afterwards, and the shops of this kind of server take it as payment.
+//! "yes" (or whatever the rules of the game have for these words). What dies
+//! with a bot is what it carries; what is in the bank is still there afterwards,
+//! and the shops of this kind of server take it as payment.
 //!
 //! The bot knows what it has in the bank from what the banker tells it, and
 //! from the money a shop window shows.
@@ -12,13 +13,11 @@ use super::shopping::Memory;
 use super::tree::{Ctx, Status};
 use crate::knowledge::{Knowledge, Place, PlaceKind};
 use crate::mover::MoveState;
-use ot_game::deed::Speech;
+use ot_game::rules::Lines;
 use ot_game::CreatureKind;
 use ot_game::Deed;
 use ot_game::Position;
 
-/// A bot talks to a banker from this close.
-const EARSHOT: u32 = 3;
 /// The whole visit, from setting out, takes no longer than this.
 const VISIT_SECONDS: f64 = 240.0;
 /// How long an answer is waited for.
@@ -93,6 +92,8 @@ impl Banking {
         ctx.banking = true;
         let (world, now) = (ctx.world, ctx.now);
         let Some(here) = world.pos else { return Status::Failure };
+        // A bot talks to a banker from where the banker hears it, in the game's words.
+        let (earshot, words) = (world.rules.talk.npc_hears, &world.rules.words);
         let savings = ctx.pack_defs.savings;
         if !self.started {
             let unknown = ask && ctx.pack.shops.balance().is_none();
@@ -104,7 +105,7 @@ impl Banking {
             };
             match bank.spots.first() {
                 Some(spot) => ctx.mover.go(spot.pos, 1, now),
-                None => ctx.mover.go(bank.center, EARSHOT, now),
+                None => ctx.mover.go(bank.center, earshot, now),
             }
             *self =
                 Self { started: true, npc: bank.name.clone(), at: Some(bank.center), since: now, ..Self::default() };
@@ -118,13 +119,13 @@ impl Banking {
             .visible_creatures()
             .find(|c| c.kind == CreatureKind::Npc && c.name.eq_ignore_ascii_case(&self.npc) && c.pos.z == here.z)
             .map(|c| c.pos);
-        let say = |ctx: &mut Ctx, words: String| ctx.out.push(Deed::Say(Speech::ToNpc(words)));
+        let say = |ctx: &mut Ctx, text: String| ctx.out.push(Deed::Say(words.to_npc(text)));
         // The banker has answered what was last said to it; or it never will.
         let spoke = ctx.pack.shops.npc_spoke_at(&self.npc) >= self.asked_at;
         let silent = !spoke && now - self.asked_at > ANSWER_SECONDS;
         // No welcome: it was busy, or did not hear. Once more, as anybody would.
         if silent && matches!(self.stage, Stage::Balance) && !std::mem::replace(&mut self.greeted_again, true) {
-            ctx.out.push(Deed::Say(Speech::Say("hi".into())));
+            ctx.out.push(Deed::Say(words.greet()));
             self.asked_at = now;
             self.next_at = now + ctx.rng.range(1.3, 2.4);
             return Status::Running;
@@ -138,7 +139,7 @@ impl Banking {
         match self.stage {
             Stage::Walking => match (ctx.mover.state(), banker) {
                 (MoveState::Moving, _) => {}
-                (_, Some(at)) if at.distance(here) <= EARSHOT => {
+                (_, Some(at)) if at.distance(here) <= earshot => {
                     self.stage = Stage::Greet;
                     self.next_at = now + ctx.rng.range(0.6, 1.6);
                 }
@@ -160,14 +161,14 @@ impl Banking {
                 }
             },
             Stage::Greet if now >= self.next_at => {
-                ctx.out.push(Deed::Say(Speech::Say("hi".into())));
+                ctx.out.push(Deed::Say(words.greet()));
                 self.stage = Stage::Balance;
                 self.asked_at = now;
                 self.next_at = now + ctx.rng.range(1.3, 2.4);
             }
             // Not before the banker has said its welcome: it hears nobody it has not greeted.
             Stage::Balance if now >= self.next_at && spoke => {
-                say(ctx, "balance".into());
+                say(ctx, words.balance.into());
                 self.asked_at = now;
                 self.stage = Stage::Deposit;
             }
@@ -185,7 +186,7 @@ impl Banking {
                     }
                     0 => self.stage = Stage::Leave,
                     amount => {
-                        say(ctx, format!("deposit {amount}"));
+                        say(ctx, words.deposit_of(amount));
                         self.asked_at = now;
                         self.stage = Stage::Confirm;
                     }
@@ -193,13 +194,13 @@ impl Banking {
                 self.next_at = now + ctx.rng.range(1.5, 2.6);
             }
             Stage::Confirm if now >= self.next_at && spoke => {
-                say(ctx, "yes".into());
+                say(ctx, words.yes.into());
                 self.asked_at = now;
                 self.stage = Stage::Leave;
                 self.next_at = now + ctx.rng.range(1.5, 2.6);
             }
             Stage::Leave if now >= self.next_at && spoke => {
-                say(ctx, "bye".into());
+                say(ctx, words.farewell.into());
                 *self = Self::default();
                 return Status::Success;
             }
@@ -211,20 +212,21 @@ impl Banking {
 
 /// What a banker's line says about the account: the balance it names, or the
 /// change a deposit or a withdrawal made to an account whose balance is known.
-pub fn account(line: &str, known: Option<u32>) -> Option<u32> {
+/// `lines` are the words bankers use for it in this game.
+pub fn account(lines: &Lines, line: &str, known: Option<u32>) -> Option<u32> {
     let number_after = |marker: &str| {
         let (_, rest) = line.split_once(marker)?;
         let rest = rest.trim_start();
-        let rest = rest.strip_prefix("now ").unwrap_or(rest);
+        let rest = rest.strip_prefix(lines.balance_now).unwrap_or(rest);
         rest.chars().take_while(char::is_ascii_digit).collect::<String>().parse::<u32>().ok()
     };
-    if let Some(balance) = number_after("account balance is") {
+    if let Some(balance) = number_after(lines.balance_is) {
         return Some(balance);
     }
-    if let Some(amount) = number_after("You have deposited") {
+    if let Some(amount) = number_after(lines.deposited) {
         return Some(known?.saturating_add(amount));
     }
-    Some(known?.saturating_sub(number_after("You have withdrawn")?))
+    Some(known?.saturating_sub(number_after(lines.withdrawn)?))
 }
 
 #[cfg(test)]
@@ -249,6 +251,7 @@ mod tests {
 
     #[test]
     fn a_bankers_lines_say_what_the_account_holds() {
+        let account = |line: &str, known: Option<u32>| account(&crate::profile::rules().lines, line, known);
         assert_eq!(account("Your account balance is 94 gold.", None), Some(94));
         assert_eq!(account("Your account balance is now 12 gold.", Some(94)), Some(12));
         let guilds = "I'm busy serving guilds. My colleague the {Banker} can assist with personal accounts.";

@@ -26,7 +26,8 @@ impl Client {
         let conn = Connection::login(sim.address(), &credentials, Profile::default().wire(), Sim::rsa_modulus())
             .await
             .unwrap();
-        let mut client = Client { conn, world: World::new(Rc::new(Sim::item_types())), events: Vec::new(), unread: 0 };
+        let world = World::new(Rc::new(Sim::item_types()), Profile::default().rules());
+        let mut client = Client { conn, world, events: Vec::new(), unread: 0 };
         client.settle().await;
         client
     }
@@ -140,8 +141,10 @@ async fn the_bot_sees_what_the_server_knows() {
 
     // Ben follows through the gap in the wall and they meet again; she is recognised, not re-learned.
     ben.events.clear();
-    let path = ot_bot::pathfind::find_path(ben.world.pos.unwrap(), ot_sim::GAP, 0, 4000, |p| ben.world.walkable(p))
-        .expect("a way to the gap");
+    let diagonal = ben.world.rules.walking.diagonal_steps;
+    let path =
+        ot_bot::pathfind::find_path(ben.world.pos.unwrap(), ot_sim::GAP, 0, 4000, diagonal, |p| ben.world.walkable(p))
+            .expect("a way to the gap");
     for dir in path {
         ben.act(Deed::Walk(dir)).await;
         assert_eq!(ben.world.pos, sim.position_of("Ben"));

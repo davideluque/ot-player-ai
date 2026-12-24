@@ -1,0 +1,11 @@
+{
+  "version": "8.60",
+  "from": "player",
+  "about": "Said to the NPCs near by, where only they hear it.",
+  "bytes": "96 04 05 00 74 72 61 64 65",
+  "meaning": {
+    "say": {
+      "to_npc": "trade"
+    }
+  }
+}

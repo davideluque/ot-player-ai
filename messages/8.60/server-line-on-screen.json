@@ -1,0 +1,12 @@
+{
+  "version": "8.60",
+  "from": "server",
+  "about": "A line in the middle of the screen: the answer to looking at something.",
+  "bytes": "b4 19 17 00 59 6f 75 20 73 65 65 20 61 20 77 6f 6f 64 65 6e 20 73 77 6f 72 64 2e",
+  "meaning": {
+    "text_message": {
+      "class": "look",
+      "text": "You see a wooden sword."
+    }
+  }
+}

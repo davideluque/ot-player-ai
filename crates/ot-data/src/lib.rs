@@ -1,22 +1,68 @@
-//! Readers for an Open Tibia server's own data files (items, map, spawns, monsters, NPCs).
-//! The files themselves are never part of this repository.
+//! What a bot learns from a server's own data files before it logs in: items, map,
+//! spawns, monsters, NPCs, spells.
+//!
+//! The top of this crate is the picture itself, in words that belong to no one
+//! server, and the interface through which a reader of one server's files hands it
+//! over. Each reader is a module of its own, and the only place that knows its
+//! file formats and folders. The files themselves are never part of this repository.
 
 pub mod chat_filter;
 pub mod foods;
 pub mod items;
-pub mod lua_table;
 pub mod map;
 pub mod monsters;
 pub mod npcs;
 pub mod passages;
 pub mod spawns;
 pub mod spells;
-pub mod tree;
+pub mod tfs;
 
+pub use foods::Food;
 pub use items::{Arms, ItemGroup, ItemKind, ItemType, ItemTypes, WeaponKind};
 pub use map::Map;
 pub use monsters::{Monster, Monsters};
+pub use npcs::{Npc, Npcs, Ware};
+pub use passages::Passages;
+pub use spawns::Spawn;
 pub use spells::{Spell, Spells};
+
+use std::path::Path;
+
+/// Everything a bot learns from a server's own files before it logs in.
+#[derive(Clone, Debug, Default)]
+pub struct GameData {
+    pub items: ItemTypes,
+    pub map: Map,
+    /// Where monsters and NPCs appear on the map.
+    pub spawns: Vec<Spawn>,
+    /// What the files say of the NPCs that `spawns` names.
+    pub npcs: Npcs,
+    pub monsters: Monsters,
+    /// The ladders, grates and doors one gets through by using them.
+    pub passages: Passages,
+    pub spells: Spells,
+    pub foods: Vec<Food>,
+    /// Fragments the server's chat filter rejects, in lower case.
+    pub blocked_words: Vec<String>,
+}
+
+/// Where a server keeps its files: the data folder, and the map if the folder
+/// does not say which.
+#[derive(Clone, Copy, Debug)]
+pub struct Source<'a> {
+    pub dir: &'a Path,
+    /// The map file, absolute or inside `dir`. Empty when the folder holds one map only.
+    pub map_file: &'a Path,
+}
+
+/// Reads the data files of one kind of server. Reads only: nothing in the
+/// server's folder is ever written.
+pub trait Reader: Send + Sync {
+    /// What this reader is called, for people.
+    fn name(&self) -> &'static str;
+
+    fn read(&self, source: &Source) -> Result<GameData, DataError>;
+}
 
 #[derive(Debug, thiserror::Error)]
 pub enum DataError {

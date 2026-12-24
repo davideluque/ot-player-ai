@@ -210,11 +210,12 @@ impl Place {
                 .map(|pos| Found { pos, face: None }),
             Place::Hangout => {
                 let mut places: Vec<(f64, &crate::knowledge::Place)> = Vec::new();
-                // Nobody gets well in a protection zone: the hurt and the spent
-                // stand where food and rest do them good.
+                // Nobody gets well in a protection zone (where the rules have it
+                // so): the hurt and the spent stand where food and rest do them good.
                 let stats = &around.world.stats;
                 let spent = stats.max_mana > 0 && u64::from(stats.mana) * 2 < u64::from(stats.max_mana);
-                let unwell = super::reflexes::health_share(around.world) < WELL_SHARE || spent;
+                let hurt = super::reflexes::health_share(around.world) < WELL_SHARE || spent;
+                let unwell = hurt && !around.world.rules.mending.in_safe_places;
                 for (kind, liked) in HANGOUTS {
                     for place in around.knowledge.places_of(kind, here) {
                         if place.center.distance(here) > FAR || place.spots.is_empty() {
@@ -374,6 +375,17 @@ mod tests {
     /// The same, with the bot at this many hundredths of its health: at the
     /// lockers, in the temple (a protection zone), in front of the shop.
     fn stands_at(owner: u32, from: (u16, u16), crowd: &[u32], health: u32) -> (u32, u32, u32) {
+        stands_under(crate::profile::rules(), owner, from, crowd, health)
+    }
+
+    /// The same, in a game that goes by these rules.
+    fn stands_under(
+        rules: &'static ot_game::Rules,
+        owner: u32,
+        from: (u16, u16),
+        crowd: &[u32],
+        health: u32,
+    ) -> (u32, u32, u32) {
         let town = knowledge(&[
             "#################",
             "#L.L.L.L........#",
@@ -393,7 +405,7 @@ mod tests {
             "#....::T::....N.#",
             "#################",
         ]);
-        let mut world = World::new(Rc::new(ot_data::ItemTypes::default()));
+        let mut world = World::new(Rc::new(ot_data::ItemTypes::default()), rules);
         world.pos = Some(Position::new(100 + from.0, 100 + from.1, 7));
         (world.stats.health, world.stats.max_health) = (health, 100);
         let depot = town.places_of(PlaceKind::Depot, world.pos.unwrap())[0].clone();
@@ -437,5 +449,16 @@ mod tests {
         // One who has just stood at the depot goes somewhere else next.
         let again: u32 = (1..=8).map(|owner| stands(owner, (3, 2), &[]).0).sum();
         assert!(again * 3 < depot, "{again} of {depot} stay at the depot they are at");
+    }
+
+    #[test]
+    fn where_one_gets_well_in_a_protection_zone_the_hurt_stand_where_the_well_do() {
+        use ot_game::rules::{Mending, Rules};
+        let usual = crate::profile::rules();
+        let mending = Mending { in_safe_places: true, ..usual.mending };
+        let kind: &'static Rules = Box::leak(Box::new(Rules { mending, ..*usual }));
+        for owner in 1..=8 {
+            assert_eq!(stands_under(kind, owner, (8, 8), &[], 60), stands_at(owner, (8, 8), &[], 100));
+        }
     }
 }

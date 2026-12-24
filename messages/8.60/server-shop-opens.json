@@ -1,0 +1,26 @@
+{
+  "version": "8.60",
+  "from": "server",
+  "about": "An NPC shows what it trades in: it sells ham and buys swords.",
+  "bytes": "7a 02 bb 0b 00 03 00 68 61 6d b8 0b 00 00 08 00 00 00 00 00 00 00 b9 0b 00 0c 00 77 6f 6f 64 65 6e 20 73 77 6f 72 64 ac 0d 00 00 00 00 00 00 19 00 00 00",
+  "meaning": {
+    "shop_open": [
+      {
+        "buy_price": 8,
+        "item_id": 3003,
+        "name": "ham",
+        "sell_price": 0,
+        "subtype": 0,
+        "weight": 3000
+      },
+      {
+        "buy_price": 0,
+        "item_id": 3001,
+        "name": "wooden sword",
+        "sell_price": 25,
+        "subtype": 0,
+        "weight": 3500
+      }
+    ]
+  }
+}

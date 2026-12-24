@@ -1,0 +1,12 @@
+{
+  "version": "8.60",
+  "from": "server",
+  "about": "The first thing after logging in: the player's own id.",
+  "bytes": "0a 07 00 00 10 32 00 00",
+  "meaning": {
+    "self_appear": {
+      "can_report_bugs": false,
+      "player_id": 268435463
+    }
+  }
+}

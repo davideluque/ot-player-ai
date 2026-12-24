@@ -20,8 +20,6 @@ const HEALTH_PER_CUT: f64 = 20.0;
 const LEAST_CUT: f64 = 5.0;
 /// What fists take off a monster each second.
 const BARE_CUT: f64 = 2.0;
-/// No monster falls faster than in one exchange of blows.
-const TURN_SECONDS: f64 = 2.0;
 /// Those who help see a player in trouble this far off, and count as badly hurt
 /// whoever is at this share of their health or below.
 const HELP_TILES: u32 = 6;
@@ -47,6 +45,9 @@ pub struct Hunter {
     pub bare_handed: bool,
     /// It fights with a wand and has next to no mana left.
     pub spent: bool,
+    /// How long one exchange of blows takes in the game it plays: no monster
+    /// falls faster.
+    pub turn_seconds: f64,
 }
 
 /// Whether the bot can hunt on this ground without much risk.
@@ -68,7 +69,7 @@ pub fn suits(ground: &Ground, hunter: &Hunter) -> bool {
     pack.sort_by(|a, b| (b.1 / b.0).total_cmp(&(a.1 / a.0)));
     let (mut seconds, mut taken) = (0.0, 0.0);
     for (monster_health, damage_per_second) in pack {
-        seconds += (monster_health / cut).max(TURN_SECONDS);
+        seconds += (monster_health / cut).max(hunter.turn_seconds);
         taken += damage_per_second * seconds;
     }
     taken <= health
@@ -222,6 +223,20 @@ mod tests {
     use super::*;
     use crate::knowledge::Threat;
 
+    /// A beginner of middling courage, in a game that goes by the default profile's rules.
+    fn novice() -> Hunter {
+        let turn_seconds = crate::profile::rules().fights.turn_seconds;
+        Hunter {
+            max_health: 185,
+            brave: 0.5,
+            died_at: None,
+            pushy: false,
+            bare_handed: false,
+            spent: false,
+            turn_seconds,
+        }
+    }
+
     fn ground(x: u16, worst_hit: u32, dps: f64, experience: u32) -> Ground {
         Ground {
             center: Position::new(x, 100, 7),
@@ -242,8 +257,7 @@ mod tests {
 
     #[test]
     fn a_ground_suits_when_its_monsters_cannot_do_much() {
-        let novice =
-            Hunter { max_health: 185, brave: 0.5, died_at: None, pushy: false, bare_handed: false, spent: false };
+        let novice = novice();
         assert!(suits(&ground(0, 8, 1.5, 10), &novice), "snakes");
         assert!(suits(&ground(0, 30, 3.0, 20), &novice), "trolls");
         assert!(!suits(&ground(0, 105, 26.0, 150), &novice), "cyclopes");
@@ -336,8 +350,7 @@ mod tests {
         ];
         let k = crate::knowledge::tests::knowledge_with(&rows, &bestiary());
         let temple = Position::new(103, 102, 7);
-        let novice =
-            Hunter { max_health: 185, brave: 0.5, died_at: None, pushy: false, bare_handed: false, spent: false };
+        let novice = novice();
         let mut rng = Rng::seeded(1);
         let (near, far) = (Position::new(110, 102, 7), Position::new(151, 102, 7));
         let center = |i: usize| k.grounds[i].center;
@@ -384,8 +397,7 @@ mod tests {
         ];
         let k = crate::knowledge::tests::knowledge_with(&rows, &bestiary());
         let temple = Position::new(103, 102, 7);
-        let novice =
-            Hunter { max_health: 185, brave: 0.5, died_at: None, pushy: false, bare_handed: false, spent: false };
+        let novice = novice();
         assert!(!any(&k, temple, &novice));
         assert_eq!(pick(&k, &Claims::default(), 1, temple, &novice, &mut Rng::seeded(1), &[]), None);
         let veteran = Hunter { max_health: 4000, ..novice };
@@ -419,8 +431,7 @@ mod tests {
     #[test]
     fn those_who_help_see_a_badly_hurt_player_with_a_monster_at_them() {
         let here = Position::new(100, 100, 7);
-        let novice =
-            Hunter { max_health: 185, brave: 0.5, died_at: None, pushy: false, bare_handed: false, spent: false };
+        let novice = novice();
         let trouble = |who: &[(u32, &str, u16, u16, u8)]| {
             let (world, knowledge) = scene(who);
             in_trouble(&world, &knowledge, here, &novice, &[], &[])

@@ -1,0 +1,14 @@
+{
+  "version": "8.60",
+  "from": "player",
+  "about": "In an open shop: one sword, but never the one in the hand.",
+  "bytes": "7b b9 0b 00 01 01",
+  "meaning": {
+    "shop_sell": {
+      "amount": 1,
+      "ignore_equipped": true,
+      "item_id": 3001,
+      "subtype": 0
+    }
+  }
+}

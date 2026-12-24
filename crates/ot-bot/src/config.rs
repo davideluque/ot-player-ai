@@ -20,8 +20,8 @@ pub struct Config {
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields, default)]
 pub struct Server {
-    /// Which game the bots play: the version of the wire the server speaks.
-    /// See `profile.rs` for the ones there are.
+    /// Which game the bots play: the version of the wire the server speaks and
+    /// the reader of its data files. See `profile.rs` for the ones there are.
     pub profile: String,
     /// The only address bots ever connect to.
     pub host: String,

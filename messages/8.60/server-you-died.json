@@ -1,0 +1,7 @@
+{
+  "version": "8.60",
+  "from": "server",
+  "about": "The player has died.",
+  "bytes": "28",
+  "meaning": "death"
+}

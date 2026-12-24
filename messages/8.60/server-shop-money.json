@@ -1,0 +1,17 @@
+{
+  "version": "8.60",
+  "from": "server",
+  "about": "With the shop open: the money the player can spend, and what it could sell.",
+  "bytes": "7b 38 01 00 00 01 b9 0b 01",
+  "meaning": {
+    "shop_goods": {
+      "money": 312,
+      "sellable": [
+        [
+          3001,
+          1
+        ]
+      ]
+    }
+  }
+}

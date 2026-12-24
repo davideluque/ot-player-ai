@@ -1,0 +1,9 @@
+{
+  "version": "8.60",
+  "from": "player",
+  "about": "The player attacks a creature.",
+  "bytes": "a1 21 00 00 40",
+  "meaning": {
+    "attack": 1073741857
+  }
+}

@@ -1,0 +1,9 @@
+{
+  "version": "8.60",
+  "from": "server",
+  "about": "The player's belt is empty now.",
+  "bytes": "79 0a",
+  "meaning": {
+    "inventory_clear": "belt"
+  }
+}

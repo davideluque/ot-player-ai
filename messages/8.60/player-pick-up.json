@@ -1,0 +1,31 @@
+{
+  "version": "8.60",
+  "from": "player",
+  "about": "Twelve coins from the ground into the fourth place of the first open bag.",
+  "bytes": "78 64 00 64 00 07 d1 07 01 ff ff 40 00 03 0c",
+  "meaning": {
+    "move_thing": {
+      "count": 12,
+      "from": {
+        "ground": {
+          "pos": {
+            "x": 100,
+            "y": 100,
+            "z": 7
+          },
+          "stack": 1
+        }
+      },
+      "item_id": 2001,
+      "to": {
+        "held": {
+          "container": 0,
+          "index": 3
+        }
+      }
+    }
+  },
+  "items_with_a_count": [
+    2001
+  ]
+}

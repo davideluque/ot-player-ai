@@ -1,0 +1,25 @@
+{
+  "version": "8.60",
+  "from": "server",
+  "about": "Twelve coins land on a tile.",
+  "bytes": "6a 64 00 64 00 07 01 d1 07 0c",
+  "meaning": {
+    "tile_add": {
+      "pos": {
+        "x": 100,
+        "y": 100,
+        "z": 7
+      },
+      "stack_pos": 1,
+      "thing": {
+        "item": {
+          "id": 2001,
+          "subtype": 12
+        }
+      }
+    }
+  },
+  "items_with_a_count": [
+    2001
+  ]
+}

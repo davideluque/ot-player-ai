@@ -1,0 +1,28 @@
+{
+  "version": "8.60",
+  "from": "player",
+  "about": "Twenty arrows from the belt onto the ground.",
+  "bytes": "78 ff ff 0a 00 00 d2 07 00 65 00 64 00 07 14",
+  "meaning": {
+    "move_thing": {
+      "count": 20,
+      "from": {
+        "worn": "belt"
+      },
+      "item_id": 2002,
+      "to": {
+        "ground": {
+          "pos": {
+            "x": 101,
+            "y": 100,
+            "z": 7
+          },
+          "stack": 0
+        }
+      }
+    }
+  },
+  "items_with_a_count": [
+    2002
+  ]
+}

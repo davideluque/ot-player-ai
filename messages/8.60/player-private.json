@@ -1,0 +1,14 @@
+{
+  "version": "8.60",
+  "from": "player",
+  "about": "A private message to another player.",
+  "bytes": "96 06 08 00 42 6f 20 4d 61 72 73 68 0e 00 61 72 65 20 79 6f 75 20 74 68 65 72 65 3f",
+  "meaning": {
+    "say": {
+      "private": {
+        "text": "are you there?",
+        "to": "Bo Marsh"
+      }
+    }
+  }
+}

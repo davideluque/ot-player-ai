@@ -1,0 +1,9 @@
+{
+  "version": "8.60",
+  "from": "player",
+  "about": "The player follows a creature.",
+  "bytes": "a2 07 00 00 10",
+  "meaning": {
+    "follow": 268435463
+  }
+}

@@ -16,7 +16,7 @@ use ot_bot::net::{Connection, Credentials, Layout};
 use ot_bot::profile::Profile;
 use ot_bot::rng::Rng;
 use ot_bot::world::{Entry, Event, World};
-use ot_data::ItemTypes;
+use ot_data::{ItemTypes, Source};
 use ot_game::deed::{Speech, Stance};
 use ot_game::{CreatureKind, Direction, Place, Position, Slot};
 use ot_game::{Deed, Report};
@@ -136,16 +136,19 @@ async fn main() -> Result<()> {
         .into_iter()
         .find(|b| &b.name == name)
         .ok_or_else(|| anyhow!("no enabled bot named {name}"))?;
-    let data = &config.server.data_dir;
-    let items = Rc::new(ItemTypes::load(&data.join("items/items.otb")).map_err(|e| anyhow!("{e}"))?);
-    let knowledge = Rc::new(Knowledge::load(data, &config.server.map_file, &items)?);
     let profile = Profile::named(&config.server.profile)?;
+    // The map itself is let go of once the knowledge is drawn from it.
+    let (knowledge, items) = {
+        let source = Source { dir: &config.server.data_dir, map_file: &config.server.map_file };
+        let data = profile.reader().read(&source)?;
+        (Rc::new(Knowledge::from_data(&data, profile.rules())), Rc::new(data.items))
+    };
     let credentials = Credentials { account: &entry.account, character: &entry.name, password: &entry.password };
     let conn =
         Connection::login(&config.game_address(), &credentials, profile.wire(), &config.server.rsa_modulus).await?;
     let mut player = Player {
         conn,
-        world: World::new(Rc::clone(&items)),
+        world: World::new(Rc::clone(&items), profile.rules()),
         mover: Mover::new(knowledge),
         rng: Rng::from_entropy(),
         items,

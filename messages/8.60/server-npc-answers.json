@@ -1,0 +1,21 @@
+{
+  "version": "8.60",
+  "from": "server",
+  "about": "An NPC answers the player; only the player hears it.",
+  "bytes": "aa 00 00 00 00 07 00 4f 6c 64 20 54 6f 6d 00 00 05 62 00 61 00 07 1f 00 57 65 6c 63 6f 6d 65 2c 20 41 6e 61 20 4c 69 6e 64 21 20 53 61 79 20 7b 74 72 61 64 65 7d 2e",
+  "meaning": {
+    "speak": {
+      "channel": null,
+      "class": "from_npc",
+      "level": 0,
+      "pos": {
+        "x": 98,
+        "y": 97,
+        "z": 7
+      },
+      "speaker": "Old Tom",
+      "statement_id": 0,
+      "text": "Welcome, Ana Lind! Say {trade}."
+    }
+  }
+}

@@ -3,15 +3,15 @@
 //!     cargo run --release -p ot-data --example mapinfo -- /path/to/data [x y z [radius]]
 
 use ot_data::items::flag;
-use ot_data::{ItemTypes, Map};
+use ot_data::tfs;
 use std::collections::BTreeMap;
 use std::path::Path;
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let data = Path::new(args.first().ok_or("usage: mapinfo DATA_DIR [x y z [radius]]")?);
-    let items = ItemTypes::load(&data.join("items/items.otb"))?;
-    let map = Map::load(&data.join("world/world.otbm"), &items)?;
+    let items = tfs::items::load(&data.join("items/items.otb"))?;
+    let map = tfs::map::load(&data.join("world/world.otbm"), &items)?;
     println!(
         "{}x{}, {} tiles, spawns in {:?}, houses in {:?}",
         map.width,

@@ -28,6 +28,7 @@ use crate::world::{Event, World};
 use data::Behavior;
 use goals::{Chooser, ScoreLine};
 use needs::Needs;
+use ot_game::rules::Lines;
 use ot_game::{CreatureKind, Position};
 use ot_game::{Deed, Stance};
 use pieces::Mind;
@@ -106,7 +107,8 @@ pub struct MindStatus {
 }
 
 /// What a bot shares with the other bots of the program.
-#[derive(Clone, Default)]
+#[derive(Clone)]
+#[cfg_attr(test, derive(Default))]
 pub struct Shared {
     pub knowledge: Rc<Knowledge>,
     pub claims: Rc<RefCell<Claims>>,
@@ -204,9 +206,10 @@ const IN_TROUBLE_SHARE: f64 = 0.5;
 /// Who lost health and who struck, from the server's "You lose 12 hitpoints due
 /// to an attack by Ana." or, to onlookers, "A rat loses 9 hitpoints due to an
 /// attack by Ana." (also said of mana, and sometimes with a note after it).
-fn blow(text: &str) -> Option<(&str, &str)> {
-    let (lost, by) = text.split_once(" due to an attack by ")?;
-    let (who, _) = lost.split_once(" lose")?;
+/// `lines` has the words the server of this game puts it in.
+fn blow<'a>(lines: &Lines, text: &'a str) -> Option<(&'a str, &'a str)> {
+    let (lost, by) = text.split_once(lines.blow_by)?;
+    let (who, _) = lost.split_once(lines.blow_lost)?;
     Some((who, by.split('.').next()?.trim()))
 }
 
@@ -226,6 +229,7 @@ impl Brain {
         mut rng: Rng,
         shared: Shared,
     ) -> Brain {
+        let rules = shared.knowledge.rules;
         let plans = behavior.goals.iter().map(|g| Node::build(&behavior, &g.plan)).collect();
         let chooser = Chooser::new(behavior.goals.len());
         let needs = Needs::new(&mut rng);
@@ -279,7 +283,7 @@ impl Brain {
             wont_mend: false,
             can_hunt_known_until: 0.0,
             can_hunt_at_health: (0, false),
-            voice: Voice::new(blocked_words),
+            voice: Voice::new(blocked_words, &rules.talk),
             status,
         }
     }
@@ -384,11 +388,12 @@ impl Brain {
         let bots = bots.borrow();
         let scene = reactions::Scene { world, personality: &self.personality, bots: &bots, now };
         self.reactions.on_events(&self.behavior.reactions, events, &scene, &mut self.rng);
-        self.reflexes.on_events(events, now);
-        self.pack.on_events(events, now);
+        self.reflexes.on_events(events, world.rules, now);
+        self.pack.on_events(events, world.rules, now);
         let (wardrobe, looks) = (&self.shared.wardrobe, &self.behavior.outfit);
+        let (name, last_colour) = (&self.shared.name, world.rules.characters.last_colour);
         let dressed =
-            self.dresser.on_events(events, &self.shared.name, wardrobe, looks, &mut self.rng, &mut self.outbox);
+            self.dresser.on_events(events, name, wardrobe, looks, last_colour, &mut self.rng, &mut self.outbox);
         if let Some(dressed) = dressed {
             self.shared.people.borrow_mut().tell(dressed, now);
         }
@@ -433,13 +438,13 @@ impl Brain {
     /// only around monsters); "A rat loses 9 hitpoints due to an attack by
     /// Ana." names one who strikes at the monster that has the bot in trouble.
     fn on_blow(&mut self, world: &World, text: &str, now: f64) {
-        let Some((who, by)) = blow(text) else { return };
+        let Some((who, by)) = blow(&world.rules.lines, text) else { return };
         let by = by.to_lowercase();
         let mut players = world.visible_creatures().filter(|c| c.kind == CreatureKind::Player);
         let Some(player) = players.find(|c| c.id != world.player_id && c.name.to_lowercase() == by) else { return };
         let mine = self.reflexes.target().and_then(|id| world.creatures.get(&id));
         let mine = mine.filter(|c| c.kind == CreatureKind::Monster).map(|c| c.name.to_lowercase());
-        if who == "You" {
+        if who == world.rules.lines.you {
             self.reflexes.struck_by(player.id, now);
         } else if reflexes::health_share(world) < IN_TROUBLE_SHARE
             && mine.is_some_and(|mine| who.to_lowercase().ends_with(&mine))
@@ -499,6 +504,7 @@ impl Brain {
             bare_handed: kit.armed == pack::Armed::Not
                 || self.pack.throws_left(world).is_some_and(|left| left <= LAST_THROWS),
             spent: self.spent,
+            turn_seconds: world.rules.fights.turn_seconds,
         };
         if now >= self.next_evaluation || self.chooser.current.is_none() {
             self.next_evaluation = now + EVALUATE_EVERY;
@@ -546,6 +552,7 @@ impl Brain {
                     && shopping::worth_a_visit(world, knowledge, &self.pack, &defs.pack, &defs.reflexes, now));
             self.savings = (at_a_counter && self.savings)
                 || (settled_in && banking::surplus(&self.pack, world, defs.pack.savings) > 0 && bank);
+            // Food presses only where nothing mends without it: the rules say.
             self.wont_mend = stuck.contains(&shopping::Errand::Food);
             self.status.kit = match (kit.missing(), stuck.is_empty()) {
                 (missing, _) if missing.is_empty() => missing,
@@ -854,6 +861,7 @@ mod tests {
 
     #[test]
     fn a_players_blow_is_known_by_the_servers_own_words() {
+        let blow = |text| blow(&crate::profile::rules().lines, text);
         assert_eq!(blow("You lose 12 hitpoints due to an attack by Ana Bell."), Some(("You", "Ana Bell")));
         assert_eq!(blow("You lose 3 mana due to an attack by Ana. (Prey Damage Reduction -5%)"), Some(("You", "Ana")));
         assert_eq!(blow("A rat loses 9 hitpoints due to an attack by Bruno."), Some(("A rat", "Bruno")));
@@ -863,7 +871,8 @@ mod tests {
 
     fn brain(plans: &str) -> Brain {
         let text = format!("[need.restless]\nrise_per_minute = 1\nfall_per_minute = 1\n[goal.go]\nplan = \"main\"\nscore = [{{ input = \"always\" }}]\n{plans}");
-        let behavior = Behavior::from_sources(&[("test.toml".to_string(), text)], &[]).unwrap();
+        let behavior =
+            Behavior::from_sources(&[("test.toml".to_string(), text)], &[], crate::profile::rules()).unwrap();
         Brain::new(Rc::new(behavior), Personality::default(), Vec::new(), Rng::seeded(7), Shared::default())
     }
 
@@ -972,7 +981,8 @@ mod tests {
             ("steps = [{ offline = [0, 5] }]", "in minutes"),
         ] {
             let text = format!("{goal}[plan.main]\n{plan}\n");
-            let error = Behavior::from_sources(&[("test.toml".to_string(), text)], &[]).unwrap_err();
+            let error =
+                Behavior::from_sources(&[("test.toml".to_string(), text)], &[], crate::profile::rules()).unwrap_err();
             assert!(format!("{error:#}").contains(complaint), "{plan}: {error:#}");
         }
     }
@@ -981,7 +991,8 @@ mod tests {
     fn times_are_longer_for_those_it_is_in_their_nature() {
         let plans = "[plan.main]\nsteps = [{ offline = [100, 100], longer_for = \"personality.lazy\" }]\n";
         let text = format!("[goal.go]\nplan = \"main\"\nscore = [{{ input = \"always\" }}]\n{plans}");
-        let behavior = Rc::new(Behavior::from_sources(&[("test.toml".to_string(), text)], &[]).unwrap());
+        let behavior =
+            Rc::new(Behavior::from_sources(&[("test.toml".to_string(), text)], &[], crate::profile::rules()).unwrap());
         let away = |lazy: f64| {
             let personality = Personality { lazy, ..Personality::default() };
             let mut brain =
@@ -1017,7 +1028,8 @@ mod tests {
         assert!(!brain.voice.is_idle(), "the line is being typed");
         // A reload while typing: the old plan is dropped, and its line with it.
         let text = "[need.restless]\nrise_per_minute = 1\nfall_per_minute = 1\n[goal.go]\nplan = \"main\"\ncooldown_seconds = 600\nscore = [{ input = \"always\" }]\n[plan.main]\nsteps = [{ turn = \"north\" }]\n".to_string();
-        let reloaded = Rc::new(Behavior::from_sources(&[("test.toml".to_string(), text)], &[]).unwrap());
+        let reloaded =
+            Rc::new(Behavior::from_sources(&[("test.toml".to_string(), text)], &[], crate::profile::rules()).unwrap());
         brain.set_behavior(Rc::clone(&reloaded));
         assert!(brain.voice.is_idle());
         for tick in 0..100 {

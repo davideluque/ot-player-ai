@@ -1,0 +1,16 @@
+{
+  "version": "8.60",
+  "from": "server",
+  "about": "The thing second from the top of a tile is gone.",
+  "bytes": "6c 64 00 64 00 07 01",
+  "meaning": {
+    "tile_remove": {
+      "pos": {
+        "x": 100,
+        "y": 100,
+        "z": 7
+      },
+      "stack_pos": 1
+    }
+  }
+}

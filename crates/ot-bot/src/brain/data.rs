@@ -12,7 +12,7 @@ use super::shopping::Errand;
 use super::temperament::{Temperament, Temperaments};
 use crate::knowledge::PlaceKind;
 use anyhow::{anyhow, bail, Context, Result};
-use ot_game::Direction;
+use ot_game::{Direction, Rules};
 use std::collections::{BTreeMap, HashSet};
 use std::path::Path;
 use toml::{Table, Value};
@@ -493,8 +493,9 @@ fn parse_plan(value: &Value, at: String, check_line: &dyn Fn(&str) -> Result<()>
 impl Behavior {
     /// Reads every `.toml` file in `dir`. `blocked_words` are the fragments the server's
     /// chat filter rejects: a line containing one is an error here, not a public
-    /// "message blocked" notice in the game.
-    pub fn load(dir: &Path, blocked_words: &[String]) -> Result<Behavior> {
+    /// "message blocked" notice in the game. `rules` say how long a line may be and
+    /// which vocations there are.
+    pub fn load(dir: &Path, blocked_words: &[String], rules: &Rules) -> Result<Behavior> {
         let mut files: Vec<_> = std::fs::read_dir(dir)
             .with_context(|| format!("cannot read the behavior folder {}", dir.display()))?
             .filter_map(|e| e.ok().map(|e| e.path()))
@@ -506,15 +507,16 @@ impl Behavior {
             let text = std::fs::read_to_string(&file).with_context(|| format!("cannot read {}", file.display()))?;
             sources.push((file.display().to_string(), text));
         }
-        Behavior::from_sources(&sources, blocked_words)
+        Behavior::from_sources(&sources, blocked_words, rules)
     }
 
     /// `sources` are (file name, contents) pairs.
-    pub fn from_sources(sources: &[(String, String)], blocked_words: &[String]) -> Result<Behavior> {
+    pub fn from_sources(sources: &[(String, String)], blocked_words: &[String], rules: &Rules) -> Result<Behavior> {
+        let longest = rules.talk.longest_line;
         let check_line = |line: &str| -> Result<()> {
             let seen = ot_data::chat_filter::normalize(line);
-            if line.trim().is_empty() || line.chars().count() > crate::voice::MAX_TEXT_LENGTH {
-                bail!("a line must have between 1 and {} characters", crate::voice::MAX_TEXT_LENGTH);
+            if line.trim().is_empty() || line.chars().count() > longest {
+                bail!("a line must have between 1 and {longest} characters");
             }
             match blocked_words.iter().find(|w| seen.contains(w.as_str())) {
                 Some(word) => bail!("the line \"{line}\" contains \"{word}\", which the server's chat filter blocks"),
@@ -683,7 +685,7 @@ impl Behavior {
                                 "eat" if pack.eat.is_some() => bail!("{at}: this is already set"),
                                 "supplies" if pack.supplies.is_some() => bail!("{at}: this is already set"),
                                 "weapons" => {
-                                    for vocation in ["knight", "paladin", "sorcerer", "druid"] {
+                                    for (vocation, _) in rules.characters.vocations.iter().copied() {
                                         if !f.has(vocation) {
                                             continue;
                                         }
@@ -882,7 +884,8 @@ steps = [{ wait = [1, 3] }, { turn = "random" }, { turn = "north" }, { wait = 2 
 "#;
 
     fn load(text: &str) -> Result<Behavior> {
-        Behavior::from_sources(&[("test.toml".to_string(), text.to_string())], &["com".to_string()])
+        let rules = crate::profile::rules();
+        Behavior::from_sources(&[("test.toml".to_string(), text.to_string())], &["com".to_string()], rules)
     }
 
     fn error(text: &str) -> String {
@@ -933,13 +936,18 @@ steps = [{ wait = [1, 3] }, { turn = "random" }, { turn = "north" }, { wait = 2 
     fn the_switch_for_real_players_is_set_in_one_place_only() {
         let off = ("a.toml".to_string(), "[players.attacks]\non_real_players = false\n".to_string());
         let on = ("b.toml".to_string(), "[players.attacks]\non_real_players = true\n".to_string());
-        let error = Behavior::from_sources(&[off.clone(), on], &[]).unwrap_err().to_string();
+        let error = Behavior::from_sources(&[off.clone(), on], &[], crate::profile::rules()).unwrap_err().to_string();
         assert!(error.contains("already set"), "{error}");
         let typo = ("a.toml".to_string(), "[players.attacks]\non_real_player = true\n".to_string());
-        let error = Behavior::from_sources(&[typo], &[]).unwrap_err().to_string();
+        let error = Behavior::from_sources(&[typo], &[], crate::profile::rules()).unwrap_err().to_string();
         assert!(error.contains("on_real_players"), "a misspelt switch is not a switch left off: {error}");
         let kinds = "[temperament.thief]\nchance = 0.1\nsteals = true\n[temperament.kind]\nchance = 0.9\nhelps = 0.5\n";
-        let behavior = Behavior::from_sources(&[off, ("c.toml".to_string(), format!("{GOOD}{kinds}"))], &[]).unwrap();
+        let behavior = Behavior::from_sources(
+            &[off, ("c.toml".to_string(), format!("{GOOD}{kinds}"))],
+            &[],
+            crate::profile::rules(),
+        )
+        .unwrap();
         assert!(!behavior.temperaments.attack_real_players);
         let names: Vec<_> = behavior.temperaments.kinds.iter().map(|k| (k.name.as_str(), k.steals, k.helps)).collect();
         assert_eq!(names, [("kind", false, 0.5), ("thief", true, 0.0)]);

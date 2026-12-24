@@ -3,9 +3,8 @@
 
 use ot_data::items::{flag, ItemGroup, StackClass};
 use ot_data::{ItemKind, ItemTypes};
-use ot_game::report::{Conditions, Notice, PlayerSkills, PlayerStats, Report, ShopOffer, TileChange, Voice};
-use ot_game::sight::can_see;
-use ot_game::{CreatureBlock, CreatureKind, Direction, Item, Outfit, PartyMark, Position, Skull, Slot, Thing};
+use ot_game::report::{Conditions, Notice, PlayerSkills, PlayerStats, Report, ShopOffer, Square, TileChange, Voice};
+use ot_game::{CreatureBlock, CreatureKind, Direction, Item, Outfit, PartyMark, Position, Rules, Skull, Slot, Thing};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::ops::{Index, IndexMut};
 use std::rc::Rc;
@@ -153,11 +152,10 @@ pub enum Event {
     },
 }
 
-/// A tile shows at most this many things; the server and the client both drop the rest.
-pub const MAX_STACK: usize = 10;
-
 pub struct World {
     items: Rc<ItemTypes>,
+    /// The rules the game goes by in this world.
+    pub rules: &'static Rules,
     pub player_id: u32,
     /// Where the server places the bot. `None` until the first map description.
     pub pos: Option<Position>,
@@ -180,9 +178,10 @@ pub struct World {
 }
 
 impl World {
-    pub fn new(items: Rc<ItemTypes>) -> Self {
+    pub fn new(items: Rc<ItemTypes>, rules: &'static Rules) -> Self {
         Self {
             items,
+            rules,
             player_id: 0,
             pos: None,
             stats: PlayerStats::default(),
@@ -322,7 +321,9 @@ impl World {
             }
             Report::MapStrip { center, tiles } | Report::FloorChange { center, tiles } => {
                 self.pos = Some(center);
-                let out_of_view: Vec<Position> = self.tiles.keys().filter(|p| !can_see(center, **p)).copied().collect();
+                let sight = self.rules.sight;
+                let out_of_view: Vec<Position> =
+                    self.tiles.keys().filter(|p| !sight.can_see(center, **p)).copied().collect();
                 for pos in out_of_view {
                     self.drop_tile(pos);
                 }
@@ -440,8 +441,8 @@ impl World {
                 self.dead = true;
                 events.push(Event::Died);
             }
-            // A black square is drawn around whoever attacks the player.
-            Report::CreatureSquare { id, color: 0 } => events.push(Event::AttackedBy { id }),
+            // A square is drawn around whoever attacks the player.
+            Report::CreatureSquare { id, mark: Square::Attacking } => events.push(Event::AttackedBy { id }),
             Report::CancelTarget => events.push(Event::TargetLost),
             Report::Disconnect(reason) => events.push(Event::Kicked { reason }),
             Report::InventorySet { slot, item } => self.inventory[slot] = Some(item),
@@ -481,12 +482,14 @@ impl World {
         }
     }
 
-    /// Puts `entry` into the stack at `index`. A full tile drops its last thing, as the
-    /// server's view of it does; a creature dropped that way is no longer seen.
+    /// Puts `entry` into the stack at `index`. A tile shows only so many things; the
+    /// server and the client both drop the rest. A full tile drops its last thing, as
+    /// the server's view of it does; a creature dropped that way is no longer seen.
     fn insert_bounded(&mut self, pos: Position, index: usize, entry: Entry) {
+        let most = self.rules.sight.tile_things;
         let tile = self.tiles.entry(pos).or_default();
         tile.insert(index.min(tile.len()), entry);
-        let dropped: Vec<Entry> = if tile.len() > MAX_STACK { tile.drain(MAX_STACK..).collect() } else { Vec::new() };
+        let dropped: Vec<Entry> = if tile.len() > most { tile.drain(most..).collect() } else { Vec::new() };
         for entry in dropped {
             if let Entry::Creature(id) = entry {
                 self.hide(id, pos);
@@ -662,6 +665,7 @@ impl World {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+    use ot_data::items::floor;
     use ot_data::ItemType;
     use ot_game::report::TileData;
     use ot_game::{CreatureBlock, CreatureIntro, Item, Outfit};
@@ -694,30 +698,29 @@ pub(crate) mod tests {
         let ground = |id| ItemType { id, group: ItemGroup::Ground, speed: 150, ..ItemType::default() };
         let mut types = ItemTypes::from_types([
             ground(GROUND),
-            ground(HOLE),
-            ground(NO_STACK_GROUND),
-            ground(XML_TELEPORT),
+            ItemType { floor_change: true, floor: floor::DOWN, ..ground(HOLE) },
+            ItemType { no_walk_stack: true, ..ground(NO_STACK_GROUND) },
+            // A teleport by what it is, though its group says ground.
+            ItemType { kind: ItemKind::Teleport, ..ground(XML_TELEPORT) },
             ItemType { id: WALL, flags: flag::BLOCK_SOLID | flag::BLOCK_PROJECTILE, ..ItemType::default() },
-            ItemType { id: FIRE, ..ItemType::default() },
+            ItemType { id: FIRE, kind: ItemKind::MagicField, ..ItemType::default() },
             ItemType { id: COIN, ..ItemType::default() },
             ItemType { id: POTION, ..ItemType::default() },
             ItemType { id: NUGGET, flags: flag::PICKUPABLE | flag::MOVEABLE, ..ItemType::default() },
             ItemType { id: OLD_SHOE, flags: flag::PICKUPABLE | flag::MOVEABLE, ..ItemType::default() },
         ]);
-        // What only the server's items.xml knows about them.
-        types
-            .apply_xml(
-                r#"<items>
-<item id="293" name="grass"><attribute key="floorchange" value="down" /></item>
-<item id="419" name="floor"><attribute key="walkstack" value="0" /></item>
-<item id="516" name="carved stone tile"><attribute key="type" value="teleport" /></item>
-<item id="2120" name="fire field"><attribute key="type" value="magicfield" /></item>
-<item id="266" name="health potion" />
-<item id="3040" name="gold nugget" />
-<item id="3041" name="old shoe" />
-</items>"#,
-            )
-            .unwrap();
+        let names = [
+            (HOLE, "grass"),
+            (NO_STACK_GROUND, "floor"),
+            (XML_TELEPORT, "carved stone tile"),
+            (FIRE, "fire field"),
+            (POTION, "health potion"),
+            (NUGGET, "gold nugget"),
+            (OLD_SHOE, "old shoe"),
+        ];
+        for (id, name) in names {
+            types.set_name(id, name);
+        }
         Rc::new(types)
     }
 
@@ -744,7 +747,7 @@ pub(crate) mod tests {
 
     /// A world of plain ground around the bot at 100,100,7.
     pub(crate) fn world() -> World {
-        let mut world = World::new(item_types());
+        let mut world = World::new(item_types(), crate::profile::rules());
         let center = Position::new(100, 100, 7);
         let mut tiles = Vec::new();
         for x in 95..=105 {
@@ -818,14 +821,14 @@ pub(crate) mod tests {
         assert_eq!(world.visible_creatures().filter(|c| c.pos == pos).count(), 9);
         let add = Report::TileAdd { pos, stack_pos: 1, thing: creature(40, "Cat", true, 0) };
         world.apply(add, 0.0, &mut Vec::new());
-        assert_eq!(world.tiles[&pos].len(), MAX_STACK);
+        assert_eq!(world.tiles[&pos].len(), world.rules.sight.tile_things);
         let seen: Vec<u32> = world.visible_creatures().filter(|c| c.pos == pos).map(|c| c.id).collect();
         assert!(seen.contains(&40) && !seen.contains(&28), "the last one fell off the stack: {seen:?}");
         // The same when a creature walks onto a full tile.
         let from = Position::new(102, 103, 7);
         put(&mut world, from, vec![item(GROUND), creature(50, "Dog", true, 0)]);
         world.apply(Report::CreatureMove { from, stack_pos: 1, to: pos }, 1.0, &mut Vec::new());
-        assert_eq!(world.tiles[&pos].len(), MAX_STACK);
+        assert_eq!(world.tiles[&pos].len(), world.rules.sight.tile_things);
         assert_eq!(world.creature_at(from).map(|c| c.id), None);
     }
 

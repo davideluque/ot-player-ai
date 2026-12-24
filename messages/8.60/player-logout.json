@@ -1,0 +1,7 @@
+{
+  "version": "8.60",
+  "from": "player",
+  "about": "The player asks to leave the game.",
+  "bytes": "14",
+  "meaning": "logout"
+}

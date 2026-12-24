@@ -1,0 +1,14 @@
+{
+  "version": "8.60",
+  "from": "player",
+  "about": "A walk of several steps, as a click on the map makes it.",
+  "bytes": "64 04 01 01 08 07",
+  "meaning": {
+    "auto_walk": [
+      "east",
+      "east",
+      "southeast",
+      "south"
+    ]
+  }
+}

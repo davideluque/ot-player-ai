@@ -1,0 +1,7 @@
+{
+  "version": "8.60",
+  "from": "player",
+  "about": "The answer to the server's ping.",
+  "bytes": "1e",
+  "meaning": "ping"
+}

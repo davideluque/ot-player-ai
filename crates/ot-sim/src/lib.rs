@@ -124,11 +124,11 @@ pub fn write_data_dir(dir: &std::path::Path) -> std::io::Result<()> {
     std::fs::create_dir_all(dir.join("items"))?;
     std::fs::create_dir_all(dir.join("world"))?;
     std::fs::create_dir_all(dir.join("npc/shops"))?;
-    std::fs::write(dir.join("items/items.otb"), ot_data::items::write_otb(&item_types()))?;
+    std::fs::write(dir.join("items/items.otb"), ot_data::tfs::items::write_otb(&item_types()))?;
     std::fs::write(dir.join("items/items.xml"), ITEMS_XML)?;
     std::fs::create_dir_all(dir.join("scripts/actions/others"))?;
     std::fs::write(dir.join("scripts/actions/others/food.lua"), FOOD_LUA)?;
-    std::fs::write(dir.join("world/world.otbm"), map().to_otbm())?;
+    std::fs::write(dir.join("world/world.otbm"), ot_data::tfs::map::to_otbm(&map()))?;
     let rats: String = RATS
         .iter()
         .map(|rat| {
@@ -1284,7 +1284,7 @@ impl State {
         self.players[who].next_blow = Some(now + config.fight_turn);
         let Some(victim) = self.index(prey_id) else { return };
         let monster_id = self.players[who].id;
-        self.send_msg(victim, &ServerMsg::CreatureSquare { id: monster_id, color: 0 });
+        self.send_msg(victim, &ServerMsg::CreatureSquare { id: monster_id, mark: ot_game::Square::Attacking });
         let damage = self.roll(0, beast.max_hit).min(self.players[victim].health);
         if damage == 0 {
             return;
@@ -1421,7 +1421,7 @@ impl Sim {
 
     pub fn item_types() -> ItemTypes {
         let mut types = ItemTypes::from_types(item_types());
-        types.apply_xml(ITEMS_XML).expect("the sim's own items.xml");
+        ot_data::tfs::items::apply_xml(&mut types, ITEMS_XML).expect("the sim's own items.xml");
         types
     }
 

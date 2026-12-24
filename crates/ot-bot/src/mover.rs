@@ -8,7 +8,7 @@ use crate::pathfind::find_path;
 use crate::rng::Rng;
 use crate::world::{Entry, Event, World};
 use ot_game::Deed;
-use ot_game::{Direction, Place, Position};
+use ot_game::{Direction, Place, Position, Sight};
 use std::collections::HashMap;
 use std::rc::Rc;
 
@@ -48,9 +48,11 @@ struct Route {
     cursor: usize,
 }
 
-/// Whether `p` is well inside the screen of a bot standing at `pos`.
-fn within(pos: Position, p: Position, dx: u16, dy: u16) -> bool {
-    pos.z == p.z && pos.x.abs_diff(p.x) <= dx && pos.y.abs_diff(p.y) <= dy
+/// Whether `p` is well inside the screen of a bot standing at `pos`: `margin`
+/// tiles or more from its edge.
+fn within(sight: &Sight, pos: Position, p: Position, margin: i32) -> bool {
+    let (dx, dy) = (sight.view_x - margin, sight.view_y - margin);
+    pos.z == p.z && i32::from(pos.x.abs_diff(p.x)) <= dx && i32::from(pos.y.abs_diff(p.y)) <= dy
 }
 
 struct Pending {
@@ -90,6 +92,8 @@ pub struct Mover {
     door_asked: Option<(Position, f64)>,
 }
 
+/// For tests: a mover that knows nothing of any map.
+#[cfg(test)]
 impl Default for Mover {
     fn default() -> Self {
         Self::new(Rc::default())
@@ -112,9 +116,10 @@ fn shut_door(knowledge: &Knowledge, world: &World, at: Position) -> Option<(u8, 
 }
 
 fn step_patience(world: &World, target: Position, dir: Direction) -> f64 {
-    let ground = world.ground_speed(target).unwrap_or(150).max(1);
-    let speed = world.me().map_or(220, |c| c.speed).max(1);
-    let seconds = f64::from(ground) / f64::from(speed) * if dir.is_diagonal() { 3.0 } else { 1.0 };
+    let walking = &world.rules.walking;
+    let ground = world.ground_speed(target).unwrap_or(walking.usual_ground).max(1);
+    let speed = world.me().map_or(walking.usual_speed, |c| c.speed).max(1);
+    let seconds = walking.step_seconds(ground, speed, dir.is_diagonal());
     2.0 + 2.5 * seconds
 }
 
@@ -199,9 +204,10 @@ impl Mover {
         pos: Position,
         dest: Position,
         near: u32,
+        sight: &Sight,
         rng: &mut Rng,
     ) -> Result<(Position, u32), &'static str> {
-        if within(pos, dest, 7, 5) && !self.direct_failed {
+        if within(sight, pos, dest, 1) && !self.direct_failed {
             self.route = None;
             return Ok((dest, near));
         }
@@ -210,7 +216,7 @@ impl Mover {
         // other side of a wall.
         let ahead = |route: &Route| {
             let points = route.points.iter().enumerate().skip(route.cursor);
-            points.take_while(|(_, p)| within(pos, **p, 6, 4)).map(|(i, _)| i).last()
+            points.take_while(|(_, p)| within(sight, pos, **p, 2)).map(|(i, _)| i).last()
         };
         // No route yet, a route to somewhere else, or the bot was moved off it.
         if !self.route.as_ref().is_some_and(|r| r.dest == dest && ahead(r).is_some()) {
@@ -333,18 +339,23 @@ impl Mover {
                 Way::Here => None,
                 Way::Through(link) => Some(link),
                 // In plain sight the eyes may know better than the map.
-                Way::None if within(pos, dest, 7, 5) => None,
+                Way::None if within(&world.rules.sight, pos, dest, 1) => None,
                 Way::None => return self.fail("no way there that the bot knows of"),
             },
         };
         if via != self.via {
             (self.via, self.climbs) = (via, 0);
         }
-        if let Some(link) = via.filter(|link| pos.z == link.at.z && pos.distance(link.at) <= 1) {
+        // A step is taken from the next tile; a hand reaches as far as the rules say.
+        let reach = |link: &Link| match link.how {
+            Passage::Step => 1,
+            Passage::Use(_) => world.rules.things.reach,
+        };
+        if let Some(link) = via.filter(|link| pos.z == link.at.z && pos.distance(link.at) <= reach(link)) {
             return self.take(link, pos, world, now, rng, out);
         }
         let (dest, near) = via.map_or((dest, near), |link| (link.at, 1));
-        let (target, target_near) = match self.target(pos, dest, near, rng) {
+        let (target, target_near) = match self.target(pos, dest, near, &world.rules.sight, rng) {
             Ok(target) => target,
             Err(why) => return self.fail(why),
         };
@@ -361,8 +372,10 @@ impl Mover {
         // stretches too. Already in it, or bound for it, there is nothing to go round.
         let feared = |p: Position| self.fears.iter().any(|(c, reach)| c.z == p.z && c.distance(p) <= *reach);
         let careful = !self.fears.is_empty() && !feared(pos) && !feared(target);
-        let round = careful.then(|| find_path(pos, target, target_near, MAX_SEARCH_NODES, |p| open(p) && !feared(p)));
-        let path = round.flatten().or_else(|| find_path(pos, target, target_near, MAX_SEARCH_NODES, open));
+        let diagonal = world.rules.walking.diagonal_steps;
+        let round =
+            careful.then(|| find_path(pos, target, target_near, MAX_SEARCH_NODES, diagonal, |p| open(p) && !feared(p)));
+        let path = round.flatten().or_else(|| find_path(pos, target, target_near, MAX_SEARCH_NODES, diagonal, open));
         match path.as_deref() {
             Some([first, ..]) => {
                 self.stuck_since = None;
@@ -419,7 +432,7 @@ mod tests {
         use ot_game::Report;
         use ot_game::{Item, Thing};
         let item = |id| Thing::Item(Item { id, subtype: None });
-        let mut world = World::new(crate::world::tests::item_types());
+        let mut world = World::new(crate::world::tests::item_types(), crate::profile::rules());
         let rows = floors.iter().find(|(z, _)| *z == me.z).expect("a floor that was drawn").1;
         let mut tiles = Vec::new();
         for (y, row) in rows.iter().enumerate() {

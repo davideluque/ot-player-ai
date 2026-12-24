@@ -1,0 +1,13 @@
+{
+  "version": "8.60",
+  "from": "player",
+  "about": "The player uses something it carries on a creature: a potion on itself, say.",
+  "bytes": "84 ff ff 00 00 00 bb 0b 00 07 00 00 10",
+  "meaning": {
+    "use_on_creature": {
+      "creature_id": 268435463,
+      "from": "anywhere",
+      "item_id": 3003
+    }
+  }
+}

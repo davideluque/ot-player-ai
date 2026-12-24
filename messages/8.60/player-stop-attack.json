@@ -1,0 +1,9 @@
+{
+  "version": "8.60",
+  "from": "player",
+  "about": "The player stops attacking.",
+  "bytes": "a1 00 00 00 00",
+  "meaning": {
+    "attack": 0
+  }
+}

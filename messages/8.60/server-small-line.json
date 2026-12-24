@@ -1,0 +1,12 @@
+{
+  "version": "8.60",
+  "from": "server",
+  "about": "The small white line at the bottom of the screen.",
+  "bytes": "b4 1a 14 00 53 6f 72 72 79 2c 20 6e 6f 74 20 70 6f 73 73 69 62 6c 65 2e",
+  "meaning": {
+    "text_message": {
+      "class": "small",
+      "text": "Sorry, not possible."
+    }
+  }
+}

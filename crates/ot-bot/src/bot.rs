@@ -13,7 +13,7 @@ use crate::world::{Event, World};
 use anyhow::Result;
 use ot_data::ItemTypes;
 use ot_game::report::{Notice, Report, Voice};
-use ot_game::{Deed, Place, Slot};
+use ot_game::{Deed, Place, Rules, Slot};
 use std::cell::RefCell;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
@@ -21,9 +21,15 @@ use tokio::sync::watch;
 
 /// How often a bot thinks.
 pub const TICK: Duration = Duration::from_millis(100);
-/// The server refuses a logout during or right after a fight; keep asking for this long.
-const LOGOUT_PATIENCE: f64 = 75.0;
+/// The server refuses a logout during or right after a fight; keep asking for as
+/// long as a fight lasts by the rules, and this much longer.
+const LOGOUT_MARGIN: f64 = 15.0;
 const LOGOUT_RETRY: f64 = 4.0;
+
+/// How long a bot keeps asking to be let out of the game.
+fn logout_patience(rules: &Rules) -> f64 {
+    rules.fights.lasts_seconds + LOGOUT_MARGIN
+}
 
 /// Everything a bot needs that it shares with the other bots.
 pub struct Setup {
@@ -96,7 +102,9 @@ pub async fn run_session(
     setup.online.borrow_mut().insert(name.to_lowercase());
     let _in_the_game = InTheGame(&setup.online, name.to_lowercase());
 
-    let mut world = World::new(Rc::clone(&setup.items));
+    let rules = setup.profile.rules();
+    let logout_patience = logout_patience(rules);
+    let mut world = World::new(Rc::clone(&setup.items), rules);
     let current = Rc::clone(&behavior.borrow_and_update());
     // A number for this bot that the others do not have: its name, hashed.
     let owner = name.bytes().fold(2166136261u32, |h, b| (h ^ u32::from(b)).wrapping_mul(16777619));
@@ -201,7 +209,7 @@ pub async fn run_session(
                 match &mut leaving {
                     None if !died => brain.tick(&world, now, &mut out),
                     Some((since, asked)) => {
-                        if now - *since > LOGOUT_PATIENCE {
+                        if now - *since > logout_patience {
                             log::line(name, "the server never confirmed the logout; closing the connection");
                             // A break is a break, however the bot got out.
                             if let Some(seconds) = away.filter(|_| !*stop.borrow()) {
@@ -345,15 +353,22 @@ fn update_status(status: &Rc<RefCell<BotStatus>>, world: &World, brain: &Brain, 
     s.mind = brain.status.clone();
 }
 
-/// Whether a refused login can never succeed by trying again. Retrying a wrong
-/// password would get the account blocked by the server's own limit.
-pub fn is_permanent_refusal(error: &anyhow::Error) -> bool {
+/// Whether a refused login can never succeed by trying again, going by the
+/// words the rules have for such refusals. Retrying a wrong password would get
+/// the account blocked by the server's own limit.
+pub fn is_permanent_refusal(error: &anyhow::Error, rules: &Rules) -> bool {
     error.downcast_ref::<Refused>().is_some_and(|r| {
         let text = r.0.to_lowercase();
-        text.contains("not correct")
-            || text.contains("banished")
-            || text.contains("banned")
-            || text.contains("namelock")
-            || text.contains("only clients with protocol")
+        rules.lines.final_refusals.iter().any(|phrase| text.contains(phrase))
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_bot_asks_to_be_let_out_for_a_quarter_of_a_minute_longer_than_a_fight_lasts() {
+        assert_eq!(logout_patience(crate::profile::rules()), 75.0);
+    }
 }

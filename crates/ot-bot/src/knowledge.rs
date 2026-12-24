@@ -7,25 +7,21 @@
 //! It is the same for every bot and never changes while the program runs. What a bot
 //! sees on its screen (`World`) always wins over what it knows from here.
 
-use crate::pathfind::find_path_with;
+use crate::pathfind::{find_path_with, STRAIGHT_COST};
 use crate::rng::Rng;
-use anyhow::{anyhow, bail, Context, Result};
 use ot_data::items::{flag, floor};
 use ot_data::npcs::Ware;
 use ot_data::passages::Passages;
-use ot_data::spawns::{self, Spawn};
-use ot_data::{ItemGroup, ItemKind, ItemTypes, Map, Monsters, Spell, Spells};
-use ot_game::{Direction, Position};
+use ot_data::spawns::Spawn;
+use ot_data::{GameData, ItemGroup, ItemKind, ItemTypes, Map, Monsters, Spell, Spells};
+use ot_game::{Direction, Position, Rules, Sight};
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, BinaryHeap, HashMap, HashSet, VecDeque};
-use std::path::Path;
 use std::time::{Duration, Instant};
 
 const CHUNK: usize = 256;
 /// A route may look at this many tiles before giving up.
 const ROUTE_SEARCH_NODES: usize = 300_000;
-/// A shop or bank is talked to from at most this far.
-const NPC_REACH: u32 = 3;
 const NPC_SPOTS: usize = 5;
 const TEMPLE_RADIUS: i32 = 5;
 /// Monsters that start out at most this far from one another share a hunting ground.
@@ -196,8 +192,9 @@ impl Ground {
     }
 }
 
-#[derive(Default)]
 pub struct Knowledge {
+    /// The rules the game goes by on this map.
+    pub rules: &'static Rules,
     chunks: HashMap<(u8, u8, u8), Chunk>,
     pub places: Vec<Place>,
     pub grounds: Vec<Ground>,
@@ -250,64 +247,48 @@ fn facing(from: Position, to: Position) -> Option<Direction> {
     }
 }
 
+/// For tests: nothing known of any map, under the rules of the default profile.
+#[cfg(test)]
+impl Default for Knowledge {
+    fn default() -> Self {
+        Knowledge::new(crate::profile::rules())
+    }
+}
+
 impl Knowledge {
-    /// Reads the map named in `map_file`, or the only map in the data folder's
-    /// `world` folder, and the spawn and NPC files that go with it. Reads only.
-    pub fn load(data_dir: &Path, map_file: &Path, items: &ItemTypes) -> Result<Knowledge> {
-        let map_path = if map_file.as_os_str().is_empty() {
-            let world = data_dir.join("world");
-            let mut maps: Vec<_> = std::fs::read_dir(&world)
-                .with_context(|| format!("cannot read {}", world.display()))?
-                .flatten()
-                .map(|e| e.path())
-                .filter(|p| p.extension().is_some_and(|e| e == "otbm"))
-                .collect();
-            maps.sort();
-            match maps.len() {
-                1 => maps.remove(0),
-                0 => bail!("no .otbm map in {}: set server.map_file", world.display()),
-                _ => bail!("several maps in {}: say which one with server.map_file", world.display()),
-            }
-        } else if map_file.is_absolute() {
-            map_file.to_path_buf()
-        } else {
-            data_dir.join(map_file)
-        };
-        let map = Map::load(&map_path, items).map_err(|e| anyhow!("cannot load {}: {e}", map_path.display()))?;
-        let spawn_path = map_path.with_file_name(&map.spawn_file);
-        // A map without a spawn file has no NPCs to visit; it still has its streets.
-        let spawns = if map.spawn_file.is_empty() || !spawn_path.exists() {
-            Vec::new()
-        } else {
-            spawns::load(&spawn_path).map_err(|e| anyhow!("cannot load {}: {e}", spawn_path.display()))?
-        };
-        let npc_dir = data_dir.join("npc");
-        // Without monster files every hunting ground counts as unknown, so as off limits.
-        let monster_dir = data_dir.join("monsters");
-        let monsters = if monster_dir.is_dir() {
-            Monsters::load(&monster_dir).map_err(|e| anyhow!("cannot read the monster files: {e}"))?
-        } else {
-            Monsters::default()
-        };
-        let passages = ot_data::passages::load(data_dir)
-            .map_err(|e| anyhow!("cannot read the scripts for ladders and doors: {e}"))?;
-        let mut know =
-            Knowledge::build(&map, items, &spawns, &monsters, &passages, |name| spawns::npc_kind(&npc_dir, name));
-        // A server without spell scripts has no spells that the bots know of.
-        let spell_dir = data_dir.join("scripts").join("spells");
-        if spell_dir.is_dir() {
-            let spells = Spells::load(&spell_dir).map_err(|e| anyhow!("cannot read the spell files: {e}"))?;
-            know.learn_spells(&spells);
+    /// The rules of the game, and nothing of its map yet.
+    pub fn new(rules: &'static Rules) -> Knowledge {
+        Knowledge {
+            rules,
+            chunks: HashMap::new(),
+            places: Vec::new(),
+            grounds: Vec::new(),
+            region_sizes: Vec::new(),
+            links: Vec::new(),
+            links_from: HashMap::new(),
+            doors: HashSet::new(),
+            healing: Vec::new(),
+            spell_words: HashSet::new(),
+            beasts: HashMap::new(),
+            foods: HashMap::new(),
+            wares: HashMap::new(),
+            placed: HashSet::new(),
         }
+    }
+
+    /// Works out what the bots know from what a reader found in the server's files.
+    pub fn from_data(data: &GameData, rules: &'static Rules) -> Knowledge {
+        let npc_kind = |name: &str| data.npcs.kind(name).map(str::to_string);
+        let (map, items, spawns) = (&data.map, &data.items, &data.spawns);
+        let mut know = Knowledge::build(map, items, spawns, &data.monsters, &data.passages, rules, npc_kind);
+        know.learn_spells(&data.spells);
         let shops: Vec<String> =
             know.places.iter().filter(|p| p.kind == PlaceKind::Shop).map(|p| p.name.clone()).collect();
-        let scripts = ot_data::npcs::Scripts::index(&npc_dir);
         for name in shops {
-            know.learn_wares(&name, scripts.wares_of(&name));
+            know.learn_wares(&name, data.npcs.wares(&name).to_vec());
         }
-        let foods = ot_data::foods::load(data_dir).map_err(|e| anyhow!("cannot read the food script: {e}"))?;
-        know.learn_foods(&foods);
-        Ok(know)
+        know.learn_foods(&data.foods);
+        know
     }
 
     pub fn build(
@@ -316,9 +297,10 @@ impl Knowledge {
         spawns: &[Spawn],
         monsters: &Monsters,
         passages: &Passages,
+        rules: &'static Rules,
         npc_kind: impl Fn(&str) -> Option<String>,
     ) -> Knowledge {
-        let mut know = Knowledge { doors: passages.doors.iter().copied().collect(), ..Knowledge::default() };
+        let mut know = Knowledge { doors: passages.doors.iter().copied().collect(), ..Knowledge::new(rules) };
         // Tiles that must stay clear around them: doors, stairs, holes, teleports.
         let mut keep_clear: Vec<Position> = Vec::new();
         // Which way each tile with stairs takes whoever steps on it, and which of
@@ -628,7 +610,8 @@ impl Knowledge {
         mut climbs: Vec<(Position, u16, bool)>,
     ) {
         let way = |pos: Option<Position>| pos.and_then(|p| stairs.get(&p)).copied().unwrap_or(0);
-        let level = |pos: Position, z: Option<u8>| z.filter(|z| *z <= 15).map(|z| Position::new(pos.x, pos.y, z));
+        let deepest = self.rules.sight.deepest_floor;
+        let level = |pos: Position, z: Option<u8>| z.filter(|z| *z <= deepest).map(|z| Position::new(pos.x, pos.y, z));
         let mut links = Vec::new();
         let mut steps: Vec<(Position, u8)> =
             stairs.iter().filter(|(pos, _)| enterable.contains(pos)).map(|(pos, bits)| (*pos, *bits)).collect();
@@ -885,12 +868,14 @@ impl Knowledge {
                 .iter()
                 .find(|t| t.id == u32::from(depot_id))
                 .map_or_else(|| format!("depot {depot_id}"), |t| t.name.clone());
-            places.push(Place { kind: PlaceKind::Depot, name, center: middle(&spots), region, spots });
+            let center = middle(&spots, &self.rules.sight);
+            places.push(Place { kind: PlaceKind::Depot, name, center, region, spots });
         }
 
         for spawn in spawns.iter().filter(|s| s.is_npc) {
             let npc = to_position(spawn.pos);
-            let reach = NPC_REACH as i32;
+            // A shop or bank is talked to from where its NPC hears.
+            let reach = self.rules.talk.npc_hears as i32;
             let mut near: Vec<Position> = Vec::new();
             for dy in -reach..=reach {
                 for dx in -reach..=reach {
@@ -1095,9 +1080,10 @@ impl Knowledge {
             let whim = (mixed.wrapping_mul(0x9E37_79B9_7F4A_7C15) >> 61) as u32 % 5;
             let feared = fears.iter().any(|(center, reach)| center.z == p.z && center.distance(p) <= *reach);
             let wild = !through_the_wild && self.is_wild(p);
-            whim + if wild { WILD_COST * 10 } else { 0 } + if feared { FEAR_COST * 10 } else { 0 }
+            whim + if wild { WILD_COST * STRAIGHT_COST } else { 0 } + if feared { FEAR_COST * STRAIGHT_COST } else { 0 }
         };
-        let steps = find_path_with(from, to, near, ROUTE_SEARCH_NODES, |p| self.walkable(p), dislike)?;
+        let diagonal = self.rules.walking.diagonal_steps;
+        let steps = find_path_with(from, to, near, ROUTE_SEARCH_NODES, diagonal, |p| self.walkable(p), dislike)?;
         let mut at = from;
         Some(steps.into_iter().filter_map(|dir| at.step(dir).inspect(|next| at = *next)).collect())
     }
@@ -1231,10 +1217,10 @@ fn around(center: Position, radius: u32) -> impl Iterator<Item = Position> {
     })
 }
 
-fn middle(spots: &[Spot]) -> Position {
+fn middle(spots: &[Spot], sight: &Sight) -> Position {
     let n = spots.len().max(1) as u32;
     let (x, y) = spots.iter().fold((0u32, 0u32), |(x, y), s| (x + u32::from(s.pos.x), y + u32::from(s.pos.y)));
-    Position::new((x / n) as u16, (y / n) as u16, spots.first().map_or(7, |s| s.pos.z))
+    Position::new((x / n) as u16, (y / n) as u16, spots.first().map_or(sight.surface_floor, |s| s.pos.z))
 }
 
 /// How long a spot stays taken after its holder chose another one.
@@ -1371,7 +1357,10 @@ pub(crate) mod tests {
         for (z, rows) in floors {
             draw(&mut map, &mut spawns, *z, rows);
         }
-        Knowledge::build(&map, &item_types(), &spawns, &Monsters::default(), &passages(), |_| Some("sell".into()))
+        let rules = crate::profile::rules();
+        Knowledge::build(&map, &item_types(), &spawns, &Monsters::default(), &passages(), rules, |_| {
+            Some("sell".into())
+        })
     }
 
     fn draw(map: &mut Map, spawns: &mut Vec<Spawn>, z: u8, rows: &[&str]) {
@@ -1425,7 +1414,7 @@ pub(crate) mod tests {
         let (map, spawns) = town(rows);
         // Both bankers come from the folder of bank NPCs, as on a real server.
         let kind = |name: &str| Some(if name.ends_with("Banker") { "bank" } else { "sell" }.to_string());
-        Knowledge::build(&map, &item_types(), &spawns, monsters, &passages(), kind)
+        Knowledge::build(&map, &item_types(), &spawns, monsters, &passages(), crate::profile::rules(), kind)
     }
 
     fn at(x: u16, y: u16) -> Position {
@@ -1627,7 +1616,8 @@ pub(crate) mod tests {
             attacks: vec![bite(8, 0)],
             ..Monster::default()
         });
-        let k = Knowledge::build(&map, &item_types(), &spawns, &monsters, &passages(), |_| None);
+        let k =
+            Knowledge::build(&map, &item_types(), &spawns, &monsters, &passages(), crate::profile::rules(), |_| None);
         assert_eq!(k.grounds.len(), 2, "{:?}", k.grounds);
         let temple = at(3, 2);
         let grounds = k.grounds_from(temple);
@@ -1657,6 +1647,30 @@ pub(crate) mod tests {
         assert_eq!(k.home(at(20, 2)), Some(temple));
         // From behind the walls there is no way to any of them.
         assert!(k.grounds_from(at(0, 0)).is_empty());
+    }
+
+    #[test]
+    fn learns_from_what_a_reader_found_and_takes_only_shops_for_shops() {
+        use ot_data::{Food, Npc};
+        let (map, spawns) = town(&["#########", "#:::::..#", "#::T::.N#", "#:::::.B#", "#########"]);
+        let mut data = GameData { items: item_types(), map, spawns, passages: passages(), ..GameData::default() };
+        let wares = vec![Ware { item: 7, charges: 20, pays: 0 }];
+        data.npcs.add("Rashid", Npc { kind: Some("shops".into()), wares: wares.clone() });
+        // A banker's script may list wares too; nobody goes shopping at a bank.
+        data.npcs.add("Banker", Npc { kind: Some("bank".into()), wares: wares.clone() });
+        data.spells.add(Spell { words: "Exura".into(), ..Spell::default() });
+        data.foods.push(Food { item: 7, filling: 30 });
+        let k = Knowledge::from_data(&data, crate::profile::rules());
+        let kinds: Vec<(PlaceKind, &str)> = k.places.iter().map(|place| (place.kind, place.name.as_str())).collect();
+        assert_eq!(kinds, [(PlaceKind::Temple, "Testville"), (PlaceKind::Shop, "Rashid"), (PlaceKind::Bank, "Banker")]);
+        assert_eq!((k.wares("rashid"), k.wares("Banker").len()), (&wares[..], 0));
+        assert_eq!((k.food(7), k.food(8)), (Some(30), None));
+        assert!(k.is_spell("exura") && !k.is_spell("hello"));
+        // An NPC the files say nothing about is still a place to go to.
+        data.npcs = ot_data::Npcs::default();
+        let k = Knowledge::from_data(&data, crate::profile::rules());
+        assert!(k.places.iter().all(|place| place.kind == PlaceKind::Temple || place.kind == PlaceKind::Npc));
+        assert_eq!(k.places.len(), 3);
     }
 
     #[test]

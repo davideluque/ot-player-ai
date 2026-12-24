@@ -1,0 +1,13 @@
+{
+  "version": "8.60",
+  "from": "player",
+  "about": "The player uses a ham, wherever it carries one: as a hotkey does.",
+  "bytes": "82 ff ff 00 00 00 bb 0b 00 00",
+  "meaning": {
+    "use_item": {
+      "at": "anywhere",
+      "index": 0,
+      "item_id": 3003
+    }
+  }
+}
