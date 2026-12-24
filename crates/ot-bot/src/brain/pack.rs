@@ -19,7 +19,7 @@ use ot_protocol::{CreatureKind, Item, Position};
 /// Something carried is addressed like this, whichever bag it is in.
 const CARRIED: Position = Position { x: 0xFFFF, y: 0, z: 0 };
 /// The inventory slot of the backpack.
-const BACK: u16 = 3;
+pub(crate) const BACK: u16 = 3;
 /// The server answers a request about a container within this long, or not at all.
 const ANSWER_SECONDS: f64 = 2.0;
 /// A body nobody got round to is forgotten after this long.

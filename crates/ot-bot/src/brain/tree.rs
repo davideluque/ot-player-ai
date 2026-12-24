@@ -3,6 +3,7 @@
 
 use super::banking::Banking;
 use super::data::{Action, Behavior, PlanKind, StepDef};
+use super::finds::{Eyes, Finds};
 use super::hunting::{self, Hunter};
 use super::pack::{Armed, Pack, PackDefs};
 use super::pieces::{Input, Place, Surroundings, CLAIM_HOLD};
@@ -72,6 +73,10 @@ pub struct Ctx<'a> {
     pub fair_game: &'a dyn Fn(&str) -> bool,
     /// Set by the bank step while it runs.
     pub banking: bool,
+    /// What it has seen lying on the floor.
+    pub finds: &'a mut Finds,
+    /// Whether a player of this name is one of the program's own bots.
+    pub is_bot: &'a dyn Fn(&str) -> bool,
     pub personality: &'a Personality,
     /// How much longer than written the step being run takes for this bot.
     pub stretch: f64,
@@ -204,6 +209,10 @@ impl MovingOn {
 
 /// The server's sign for "was in a fight a moment ago": the crossed swords.
 pub const IN_A_FIGHT: u16 = 1 << 7;
+
+/// How far a bot goes for something on the floor: out hunting, and standing about.
+const FIND_TILES_HUNTING: u32 = 6;
+const FIND_TILES_IDLE: u32 = 3;
 
 /// How often someone standing idle may turn to look another way: seconds.
 const FIDGET_SECONDS: (f64, f64) = (40.0, 170.0);
@@ -352,7 +361,21 @@ impl Node {
                 });
                 if ctx.now >= end {
                     *until = None;
+                    ctx.finds.forget_the_job();
                     return Status::Success;
+                }
+                // Something worth having lies a few steps away: fetch it, and back.
+                if let Some(loot) = &ctx.pack_defs.loot {
+                    let eyes = Eyes { world: ctx.world, knowledge: ctx.knowledge, loot, is_bot: ctx.is_bot };
+                    let hold = ctx.reflexes.remedy_pending(ctx.now);
+                    let busy = ctx.finds.tick(&eyes, FIND_TILES_IDLE, true, hold, ctx.mover, ctx.rng, ctx.now, ctx.out);
+                    for (item, for_a_shop) in ctx.finds.taken() {
+                        ctx.pack.shops.took_to_sell(item, for_a_shop);
+                    }
+                    if busy {
+                        ctx.activity = format!("{} > picking something up", ctx.trail.join(" > "));
+                        return Status::Running;
+                    }
                 }
                 // Somebody at the keyboard after all: a look in another direction.
                 if ctx.now >= *next_turn {
@@ -546,7 +569,7 @@ impl Node {
                 let fears = ctx.mover.fears().to_vec();
                 // What it is fighting and what is at it come first; then the bodies;
                 // then, while there is time, the next one.
-                let mut busy_with = None;
+                let (mut busy_with, mut picking) = (None, false);
                 let at_it = [ctx.reflexes.target(), attacking.iter().copied().find(|id| !skip.contains(id))];
                 for id in at_it.into_iter().flatten().filter(|_| !overtime) {
                     busy_with = busy_with.or_else(|| ctx.reflexes.engage(id, &around, ctx.mover, ctx.now, ctx.out));
@@ -581,6 +604,19 @@ impl Node {
                         busy_with = Some("looting".to_string());
                     }
                 }
+                // Something worth having lies about, and nothing is at the bot.
+                if let (None, Some(loot), false) = (&busy_with, &ctx.pack_defs.loot, overtime) {
+                    let eyes = Eyes { world: ctx.world, knowledge: ctx.knowledge, loot, is_bot: ctx.is_bot };
+                    let hold = ctx.reflexes.remedy_pending(ctx.now);
+                    let (reach, back) = (FIND_TILES_HUNTING, false);
+                    if ctx.finds.tick(&eyes, reach, back, hold, ctx.mover, ctx.rng, ctx.now, ctx.out) {
+                        busy_with = Some("picking something up".to_string());
+                        picking = true;
+                    }
+                    for (item, for_a_shop) in ctx.finds.taken() {
+                        ctx.pack.shops.took_to_sell(item, for_a_shop);
+                    }
+                }
                 if let (None, true) = (&busy_with, looking) {
                     let prey = hunting::prey(ctx.world, ground, here, &skip, &fears, ctx.hunter.pushy);
                     busy_with = prey.and_then(|id| ctx.reflexes.engage(id, &around, ctx.mover, ctx.now, ctx.out));
@@ -607,8 +643,11 @@ impl Node {
                 ctx.pack.watch(ctx.world, ctx.knowledge, ctx.reflexes.target(), ctx.now);
                 let fought_at = *moving_on.fought_at.get_or_insert(ctx.now);
                 if let Some(what) = busy_with {
-                    *quiet_since = None;
-                    moving_on.fought_at = Some(ctx.now);
+                    // Something picked up is no sign of life on the ground.
+                    if !picking {
+                        *quiet_since = None;
+                        moving_on.fought_at = Some(ctx.now);
+                    }
                     ctx.activity = format!("{} > {}", ctx.trail.join(" > "), what);
                     return Status::Running;
                 }

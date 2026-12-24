@@ -285,6 +285,11 @@ pub async fn run_session(
                     log::line(name, format!("buys: {amount} {}", setup.items.name(*item_id)));
                     status.borrow_mut().deals += 1;
                 }
+                // Off the floor.
+                ClientMsg::MoveThing { from, to, item_id, count, .. } if from.x != 0xFFFF && to.x == 0xFFFF => {
+                    log::line(name, format!("picks up: {count} {}", setup.items.name(*item_id)));
+                    status.borrow_mut().taken += 1;
+                }
                 // Onto the body: a weapon or its ammunition. Off it: out of the way.
                 ClientMsg::MoveThing { from, to, item_id, count, .. } if from.x == 0xFFFF && to.x == 0xFFFF => {
                     let what = format!("{count} {}", setup.items.name(*item_id));

@@ -93,9 +93,21 @@ From the owner, after meeting the bots in the game. In this order:
    stood nearer to the guilds' banker asked it for their balance, "deposited"
    into thin air and came back to try again. A bot now learns from the answer
    which banker keeps its account.
-3. **Things on the floor** (low priority). A bot picks up something valuable it
-   sees lying about when that fits what it is doing, and leaves alone what a
-   real player just dropped or killed. Built on its own branch; next.
+3. **Things on the floor** (low priority). Built: a bot picks up what it would
+   take from a body (gold, food, anything a shop pays 20 gold or more for)
+   when it lies a few steps away: up to six tiles while hunting, three while
+   standing about, after which it goes back to its place. It leaves alone
+   what the map put there, what lies under somebody's feet, and, for ten
+   minutes, anything it first saw while a real player was in view, or that a
+   real player stands near: that may be theirs. What another bot may have
+   dropped waits a minute. What it took to sell goes on its list of things to
+   sell.
+
+   Seen on the private copy: the test player walked up to a knight standing
+   idle, dropped a brass armor two steps from him and logged out. The knight
+   left it alone for ten minutes, then took it and went back to where he
+   stood. (He now waits up to four minutes longer than the ten, not to the
+   second.)
 4. **How many bots are online.** `otbot online 8`: one command to see and change
    the number, without a restart, remembered after one, bots coming and going
    one at a time. Built on its own branch; after the pickups.
