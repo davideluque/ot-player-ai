@@ -8,7 +8,10 @@
 //! A bot also remembers who helped it and who hurt it. For now that memory
 //! lives as long as the program runs.
 
+use crate::memory::{Bond, Moment, Pen, Remembered, What};
 use crate::rng::Rng;
+use crate::wardrobe::today;
+use ot_game::Position;
 use std::collections::HashMap;
 
 #[derive(Clone, Debug, PartialEq)]
@@ -108,14 +111,22 @@ impl Temperaments {
     }
 }
 
-/// How the bot stands with somebody.
+/// How the bot stands with somebody at this moment.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Standing {
     /// Above zero: a friend. Below: somebody to be wary of.
     pub score: f64,
     pub helped: u32,
     pub hurt: u32,
-    last_noted: f64,
+    pub stole: u32,
+    pub killed: u32,
+}
+
+impl From<&Bond> for Standing {
+    fn from(bond: &Bond) -> Self {
+        let Bond { helped, hurt, stole, killed, .. } = *bond;
+        Self { score: bond.score(today()), helped, hurt, stole, killed }
+    }
 }
 
 /// The same thing is not noted twice within this time.
@@ -125,13 +136,27 @@ const CHOICE_HOLDS_SECONDS: f64 = 600.0;
 /// That the bot went for somebody first is held in mind this long: what they
 /// do to it in that time is not held against them.
 const PICKED_ON_SECONDS: f64 = 3600.0;
+/// Whoever was still at the bot this shortly before it died has killed it.
+const KILLED_WITHIN_SECONDS: f64 = 3.0;
+/// So many of the things somebody did are kept in mind, the latest ones.
+const MOMENTS: usize = 200;
 
 /// Who the bot has met, by lower-case name, and what it decided about them
 /// lately. It outlives a session: a bot that died and came back is the same
 /// bot. Every time given to it is the session's; it keeps its own clock.
 #[derive(Clone, Debug, Default)]
 pub struct People {
-    known: HashMap<String, Standing>,
+    known: HashMap<String, Bond>,
+    /// What they did, oldest first.
+    moments: Vec<Moment>,
+    /// When each thing was last noted, by name and what it was.
+    noted: HashMap<(String, &'static str), f64>,
+    /// Who was at the bot last, and when.
+    at_it: HashMap<String, f64>,
+    /// Where the bot is, for the memory of what happens there.
+    pub here: Option<Position>,
+    /// Writes down what is to outlive the program.
+    pen: Option<Pen>,
     /// The same names as they are written.
     names: HashMap<String, String>,
     choices: HashMap<(String, &'static str), (bool, f64)>,
@@ -148,6 +173,24 @@ pub struct People {
 }
 
 impl People {
+    /// Whom the bot knew when the program last ended, and the pen for what is to come.
+    pub fn remember(remembered: Remembered, pen: Option<Pen>) -> Self {
+        let mut people = Self { pen, ..Self::default() };
+        for (name, bond) in remembered.bonds {
+            people.names.insert(name.to_lowercase(), name.clone());
+            people.known.insert(name.to_lowercase(), bond);
+        }
+        // Its clock starts at zero now: what was before lies below that.
+        let now = today();
+        for moment in remembered.moments.iter().filter(|moment| moment.what == What::PickedOn) {
+            let at = -(now.saturating_sub(moment.at) as f64);
+            people.picked_at = Some(at);
+            people.picked_on.push((moment.name.to_lowercase(), at));
+        }
+        people.moments = remembered.moments;
+        people
+    }
+
     /// A new session begins: its clock starts at zero, this one goes on.
     pub fn begin_session(&mut self) {
         let born = *self.born.get_or_insert_with(std::time::Instant::now);
@@ -156,7 +199,7 @@ impl People {
 
     /// Somebody came to the bot's help.
     pub fn helped(&mut self, name: &str, now: f64) {
-        if self.note(name, 1.0, now) {
+        if self.note(name, What::Helped, now) {
             self.tell(format!("{name} came to their help"), now);
         }
     }
@@ -167,6 +210,7 @@ impl People {
         self.picked_at = Some(at);
         self.picked_on.retain(|(_, since)| at - since < PICKED_ON_SECONDS);
         self.picked_on.push((name.to_lowercase(), at));
+        self.keep(name, What::PickedOn, None);
     }
 
     /// How long ago the bot last went for somebody of its own accord.
@@ -180,8 +224,32 @@ impl People {
         if self.picked_on.iter().any(|(who, since)| *who == name_lower && at - since < PICKED_ON_SECONDS) {
             return;
         }
-        if self.note(name, -3.0, now) {
+        self.at_it.insert(name.to_string(), at);
+        if self.note(name, What::Attacked, now) {
             self.tell(format!("{name} attacked them"), now);
+        }
+    }
+
+    /// Somebody took something out of the body of what the bot had killed.
+    pub fn stole(&mut self, name: &str, now: f64) {
+        if self.note(name, What::Stole, now) {
+            self.tell(format!("{name} stole from what they killed"), now);
+        }
+    }
+
+    /// The bot died. Whoever was at it just then did it.
+    pub fn died(&mut self, now: f64) {
+        let at = now + self.session_began;
+        let mut killers: Vec<String> = std::mem::take(&mut self.at_it)
+            .into_iter()
+            .filter(|(_, last)| at - last < KILLED_WITHIN_SECONDS)
+            .map(|(name, _)| name)
+            .collect();
+        killers.sort();
+        for name in killers {
+            if self.note(&name, What::Killed, now) {
+                self.tell(format!("{name} killed them"), now);
+            }
         }
     }
 
@@ -201,26 +269,39 @@ impl People {
     }
 
     /// Whether this was new, and counted.
-    fn note(&mut self, name: &str, weight: f64, now: f64) -> bool {
+    fn note(&mut self, name: &str, what: What, now: f64) -> bool {
         let at = now + self.session_began;
-        self.names.insert(name.to_lowercase(), name.to_string());
-        let standing = self.known.entry(name.to_lowercase()).or_default();
-        let counted = if weight > 0.0 { standing.helped } else { standing.hurt };
-        if counted > 0 && (at - standing.last_noted).abs() < NOTE_AGAIN_SECONDS {
+        let key = (name.to_lowercase(), what.name());
+        if self.noted.get(&key).is_some_and(|last| at - last < NOTE_AGAIN_SECONDS) {
             return false;
         }
-        standing.score += weight;
-        standing.last_noted = at;
-        if weight > 0.0 {
-            standing.helped += 1;
-        } else {
-            standing.hurt += 1;
-        }
+        self.noted.insert(key, at);
+        self.names.insert(name.to_lowercase(), name.to_string());
+        let bond = self.known.entry(name.to_lowercase()).or_default();
+        bond.note(what, today());
+        let bond = *bond;
+        self.keep(name, what, Some(bond));
         true
     }
 
+    /// Into the memory, and onto paper.
+    fn keep(&mut self, name: &str, what: What, bond: Option<Bond>) {
+        let moment = Moment { what, name: name.to_string(), at: today(), place: self.here };
+        if let Some(pen) = &self.pen {
+            pen.write(&moment, bond);
+        }
+        self.moments.push(moment);
+        let spare = self.moments.len().saturating_sub(MOMENTS);
+        self.moments.drain(..spare);
+    }
+
     pub fn standing(&self, name: &str) -> Standing {
-        self.known.get(&name.to_lowercase()).copied().unwrap_or_default()
+        self.known.get(&name.to_lowercase()).map(Standing::from).unwrap_or_default()
+    }
+
+    /// The last things there were with somebody, the latest first.
+    pub fn moments_with<'a>(&'a self, name: &'a str) -> impl Iterator<Item = &'a Moment> {
+        self.moments.iter().rev().filter(move |moment| moment.name.eq_ignore_ascii_case(name))
     }
 
     /// Decides once, by chance, whether to do `what` about this person, and
@@ -247,18 +328,19 @@ impl People {
     /// Everybody the bot remembers, friends first, by the name as it is written.
     pub fn known(&self) -> Vec<(&str, Standing)> {
         let mut all: Vec<(&str, Standing)> =
-            self.known.iter().map(|(key, s)| (self.names.get(key).unwrap_or(key).as_str(), *s)).collect();
+            self.known.iter().map(|(key, s)| (self.names.get(key).unwrap_or(key).as_str(), s.into())).collect();
         all.sort_by(|a, b| b.1.score.total_cmp(&a.1.score).then(a.0.cmp(b.0)));
         all
     }
 
     /// For the debug view: "ana +2 (helped 2, hurt 0)", friends first.
     pub fn summary(&self) -> Vec<String> {
-        let mut all: Vec<(&String, &Standing)> = self.known.iter().collect();
-        all.sort_by(|a, b| b.1.score.total_cmp(&a.1.score).then(a.0.cmp(b.0)));
-        let line =
-            |(name, s): (&String, &Standing)| format!("{name} {:+.0} (helped {}, hurt {})", s.score, s.helped, s.hurt);
-        all.into_iter().map(line).collect()
+        let line = |(name, s): (&str, Standing)| {
+            let more = |count: u32, what: &str| if count > 0 { format!(", {what} {count}") } else { String::new() };
+            let (stole, killed) = (more(s.stole, "stole"), more(s.killed, "killed"));
+            format!("{} {:+.0} (helped {}, hurt {}{stole}{killed})", name.to_lowercase(), s.score, s.helped, s.hurt)
+        };
+        self.known().into_iter().map(line).collect()
     }
 }
 
@@ -302,6 +384,7 @@ mod tests {
         people.helped("Ana", 500.0);
         people.hurt("Bruno", 30.0);
         assert_eq!((people.standing("Ana").score, people.standing("Bruno").score), (2.0, -3.0));
+        assert_eq!(people.moments_with("ana").count(), 2);
         assert_eq!(people.standing("Nobody"), Standing::default());
         // Whoever it went for first did it no wrong by hitting back.
         people.picks_on("Carla", 40.0);
@@ -328,5 +411,35 @@ mod tests {
         // When the chances change, yesterday's choice does not stand.
         people.forget_choices();
         assert!(!people.chooses("Ana", "greet", 0.0, &mut rng, 1.0));
+    }
+
+    #[test]
+    fn whoever_was_at_it_when_it_died_killed_it() {
+        let mut people = People { here: Some(Position::new(5, 6, 7)), ..People::default() };
+        people.hurt("Ana", 10.0);
+        people.hurt("Bruno", 20.0);
+        people.died(21.0);
+        assert_eq!((people.standing("Ana").killed, people.standing("Bruno").killed), (0, 1));
+        assert_eq!(people.standing("Bruno").score, -9.0);
+        let last = people.moments_with("bruno").next().unwrap();
+        assert_eq!((last.what, last.place), (What::Killed, Some(Position::new(5, 6, 7))));
+        // The same death counts once, and the next life begins without them.
+        people.died(22.0);
+        assert_eq!(people.standing("Bruno").killed, 1);
+    }
+
+    #[test]
+    fn it_takes_up_where_it_left_off() {
+        let mut before = People::default();
+        before.helped("Ana Rook", 0.0);
+        before.stole("Bo", 0.0);
+        before.picks_on("Carla", 0.0);
+        let bonds = before.known.iter().map(|(key, bond)| (before.names[key].clone(), *bond)).collect();
+        let after = People::remember(Remembered { bonds, moments: before.moments.clone() }, None);
+        assert_eq!(after.known(), before.known());
+        assert_eq!(after.moments, before.moments);
+        // It rests as long as before, and Carla may still strike back.
+        assert!(after.seconds_since_pick(1.0).is_some_and(|since| since < 5.0));
+        assert_eq!(after.picked_on.len(), 1);
     }
 }

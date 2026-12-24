@@ -431,6 +431,9 @@ impl Brain {
             if let Event::Message { text, .. } = event {
                 self.on_blow(world, text, now);
             }
+            if matches!(event, Event::Died) {
+                self.shared.people.borrow_mut().died(now);
+            }
             if matches!(event, Event::SelfMoved { .. }) {
                 self.last_step = now;
             }
@@ -502,6 +505,10 @@ impl Brain {
         }
         self.keep_the_peace(world, now, out);
         out.append(&mut self.outbox);
+        self.shared.people.borrow_mut().here = world.pos;
+        if let Some(thief) = self.pack.robbed_by.take() {
+            self.shared.people.borrow_mut().stole(&thief, now);
+        }
         // What it wears is seen to in town, not on a hunt.
         let in_town = self.trip.is_none();
         if let Some(dressed) = self.dresser.tick(world, &self.shared.name, &self.shared.wardrobe, in_town, now, out) {

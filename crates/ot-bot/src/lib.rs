@@ -8,6 +8,7 @@ pub mod control;
 pub mod knowledge;
 pub mod log;
 pub mod manager;
+pub mod memory;
 pub mod mover;
 pub mod net;
 pub mod pathfind;

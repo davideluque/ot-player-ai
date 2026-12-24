@@ -54,6 +54,8 @@ pub struct Setup {
     pub wardrobe: Rc<RefCell<crate::wardrobe::Wardrobe>>,
     /// How many may be online, and whose turn it is.
     pub roster: Rc<crate::roster::Roster>,
+    /// What the bots remember of others from the last run of the program.
+    pub memory: crate::memory::Memory,
     /// Whose looks are whose.
     pub looks: std::collections::HashMap<u16, ot_data::Sex>,
     /// Where what the bots do and see is told, for the API.

@@ -136,7 +136,8 @@ the game or not.
     "lacks": [],
     "skills": [{ "name": "sword", "level": 38, "percent": 12 }],
     "people": [
-      { "name": "Bruno Falk", "kind": "bot", "score": 2.0, "helped": 2, "hurt": 0 }
+      { "name": "Bruno Falk", "kind": "bot", "score": 2.0, "helped": 2, "hurt": 0, "stole": 0, "killed": 0,
+        "memories": [{ "what": "helped", "at": 1798120000000, "place": { "x": 1012, "y": 998, "z": 7 } }] }
     ],
     "counts": {
       "logins": 1, "deaths": 0, "steps": 1, "meals": 0,
@@ -170,7 +171,7 @@ the game or not.
 | `carries` | what is in its backpack |
 | `lacks` | what it should not be without and is, in words |
 | `skills` | `fist`, `club`, `sword`, `axe`, `distance`, `shielding`, `fishing`; `percent` is the way to the next level |
-| `people` | whom it remembers, friends first; `kind` is `bot` or `player`; `score` above 0 is a friend, below 0 somebody to be wary of; `helped` and `hurt` count what they did |
+| `people` | whom it remembers, friends first; `kind` is `bot` or `player`; `score` above 0 is a friend, below 0 somebody to be wary of, and fades slowly; `helped`, `hurt`, `stole` and `killed` count what they did; `memories` are the last five things there were between the two, the latest first: `what` is `helped`, `attacked`, `stole`, `killed` or `picked_on` (the bot went for them), with `at` and, if known, `place`. All of it survives a restart |
 | `counts` | since the program started; `deals` are sales and purchases, `taken` is loot, `remedies` are potions and healing spells |
 | `minutes` | how its time was spent since the program started |
 | `sees` | the ids of the creatures it sees right now, without itself; look them up in `/v1/creatures` |

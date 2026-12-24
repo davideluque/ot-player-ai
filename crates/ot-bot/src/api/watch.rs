@@ -3,7 +3,7 @@
 //! hands over; it never waits.
 
 use super::view::{Acquaintance, Bot, Counts, Day, Doing, Floor, Happening, Look, Named, Need, PlaceView, Score};
-use super::view::{Seen, SkillView, Step, Thing, WorldView};
+use super::view::{Recollection, Seen, SkillView, Step, Thing, WorldView};
 use super::{model::Note, now_ms, Feed};
 use crate::brain::Brain;
 use crate::knowledge::Knowledge;
@@ -19,6 +19,8 @@ use std::time::{Duration, Instant};
 const BOT_EVERY: Duration = Duration::from_millis(500);
 /// A creature faster than this is not to be believed; a step takes at least so long.
 const SHORTEST_STEP_MS: u32 = 50;
+/// So many of the things there were with somebody are told.
+const MEMORIES: usize = 5;
 
 /// One [`Watch`] for each bot, for as long as the program runs.
 #[derive(Default)]
@@ -315,6 +317,13 @@ pub fn acquaintances(people: &crate::brain::temperament::People, bots: &HashSet<
         score: hundredths(s.score),
         helped: s.helped,
         hurt: s.hurt,
+        stole: s.stole,
+        killed: s.killed,
+        memories: people
+            .moments_with(name)
+            .take(MEMORIES)
+            .map(|m| Recollection { what: m.what.name(), at: m.at * 1000, place: m.place })
+            .collect(),
     };
     known.into_iter().map(one).collect()
 }

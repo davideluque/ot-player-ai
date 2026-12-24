@@ -1,0 +1,475 @@
+//! What the bots remember of others, from one run of the program to the next:
+//! how they stand with somebody, and what that somebody did, when and where.
+//!
+//! The bots think with what is in RAM ([`People`]); every change is handed to a
+//! thread of its own, which writes it to one SQLite file beside the program's
+//! other running state. No bot ever waits for the disk. Every row belongs to a
+//! world: the same names on another server are other people.
+//!
+//! It is the bots' own file. It has nothing to do with the game server's
+//! database, and holds no passwords and nothing anybody said.
+//!
+//! [`People`]: crate::brain::temperament::People
+
+use crate::log;
+use anyhow::{bail, Context, Result};
+use ot_game::Position;
+use rusqlite::{params, Connection, OptionalExtension};
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::sync::mpsc::{channel, Receiver, RecvTimeoutError, Sender};
+use std::thread::JoinHandle;
+use std::time::Duration;
+
+const HOUR: u64 = 3600;
+const DAY: u64 = 24 * HOUR;
+/// Feelings fade: after this many days half is left.
+const HALF_LIFE_DAYS: f64 = 60.0;
+/// Weaker than this, nothing is left of it.
+const FORGOTTEN: f64 = 0.05;
+/// What somebody did is remembered in detail this long; how one stands with
+/// them, until it has faded.
+const DETAILS_DAYS: u64 = 180;
+/// A copy of the file is made every day, and this many are kept.
+const BACKUPS: usize = 7;
+
+/// How the tables have changed over time, oldest first. Never change one that
+/// is there: add the next.
+const MIGRATIONS: [&str; 1] = ["
+    CREATE TABLE bonds (
+        world TEXT NOT NULL, bot TEXT NOT NULL, who TEXT NOT NULL, name TEXT NOT NULL,
+        score REAL NOT NULL, scored_at INTEGER NOT NULL,
+        helped INTEGER NOT NULL, hurt INTEGER NOT NULL, stole INTEGER NOT NULL, killed INTEGER NOT NULL,
+        PRIMARY KEY (world, bot, who)
+    ) WITHOUT ROWID;
+    CREATE TABLE moments (
+        id INTEGER PRIMARY KEY,
+        world TEXT NOT NULL, bot TEXT NOT NULL, who TEXT NOT NULL, name TEXT NOT NULL,
+        what TEXT NOT NULL, at INTEGER NOT NULL, x INTEGER, y INTEGER, z INTEGER
+    );
+    CREATE INDEX moments_of ON moments (world, bot, at);
+"];
+
+/// Something somebody did to the bot, or the bot to them.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum What {
+    Helped,
+    Attacked,
+    /// Took something out of the body of what the bot had killed.
+    Stole,
+    /// Was at the bot when it died.
+    Killed,
+    /// The other way round: the bot went for them of its own accord.
+    PickedOn,
+}
+
+impl What {
+    const ALL: [What; 5] = [What::Helped, What::Attacked, What::Stole, What::Killed, What::PickedOn];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            What::Helped => "helped",
+            What::Attacked => "attacked",
+            What::Stole => "stole",
+            What::Killed => "killed",
+            What::PickedOn => "picked_on",
+        }
+    }
+
+    fn parse(name: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|what| what.name() == name)
+    }
+
+    /// What it does to how the bot stands with them.
+    pub fn weight(self) -> f64 {
+        match self {
+            What::Helped => 1.0,
+            What::Attacked => -3.0,
+            What::Stole => -2.0,
+            What::Killed => -6.0,
+            What::PickedOn => 0.0,
+        }
+    }
+}
+
+/// One thing that happened, and with whom. `at` is in seconds since 1970.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Moment {
+    pub what: What,
+    pub name: String,
+    pub at: u64,
+    pub place: Option<Position>,
+}
+
+/// How the bot stands with somebody.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Bond {
+    /// Above zero: a friend. Below: somebody to be wary of. As it was at
+    /// `scored_at`; see [`Bond::score`] for what is left of it.
+    raw: f64,
+    scored_at: u64,
+    pub helped: u32,
+    pub hurt: u32,
+    pub stole: u32,
+    pub killed: u32,
+}
+
+impl Bond {
+    /// What is left of it at this moment. It fades by the hour, not by the
+    /// second, so that two looks at it one after the other say the same.
+    pub fn score(&self, now: u64) -> f64 {
+        let days = (now.saturating_sub(self.scored_at) / HOUR) as f64 / 24.0;
+        self.raw * 0.5_f64.powf(days / HALF_LIFE_DAYS)
+    }
+
+    pub fn note(&mut self, what: What, now: u64) {
+        (self.raw, self.scored_at) = (self.score(now) + what.weight(), now);
+        match what {
+            What::Helped => self.helped += 1,
+            What::Attacked => self.hurt += 1,
+            What::Stole => self.stole += 1,
+            What::Killed => self.killed += 1,
+            What::PickedOn => {}
+        }
+    }
+
+    pub fn faded(&self, now: u64) -> bool {
+        self.score(now).abs() < FORGOTTEN
+    }
+}
+
+/// What one bot takes along from the last run of the program.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Remembered {
+    /// Names as they are written, and how the bot stands with them.
+    pub bonds: Vec<(String, Bond)>,
+    /// Oldest first.
+    pub moments: Vec<Moment>,
+}
+
+enum Note {
+    Bond {
+        bot: String,
+        name: String,
+        bond: Bond,
+    },
+    Moment {
+        bot: String,
+        moment: Moment,
+    },
+    /// Everything before this is written; then the thread ends.
+    Close,
+}
+
+/// One bot's way of having something written down.
+#[derive(Clone, Debug)]
+pub struct Pen {
+    bot: String,
+    notes: Sender<Note>,
+}
+
+impl Pen {
+    pub fn write(&self, moment: &Moment, bond: Option<Bond>) {
+        // A writer that is gone has said why in the log.
+        if let Some(bond) = bond {
+            let _ = self.notes.send(Note::Bond { bot: self.bot.clone(), name: moment.name.clone(), bond });
+        }
+        let _ = self.notes.send(Note::Moment { bot: self.bot.clone(), moment: moment.clone() });
+    }
+}
+
+/// The memory of all bots in one world. Without a file nothing is kept.
+#[derive(Default)]
+pub struct Memory {
+    all: HashMap<String, Remembered>,
+    writer: Option<(Sender<Note>, JoinHandle<()>)>,
+}
+
+impl Memory {
+    /// Opens the file, makes it if there is none, and reads what the bots know
+    /// of this world.
+    pub fn open(path: &Path, world: &str) -> Result<Self> {
+        let now = crate::wardrobe::today();
+        let mut db = Connection::open(path).with_context(|| format!("cannot open {}", path.display()))?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))?;
+        }
+        migrate(&mut db).with_context(|| format!("cannot use {}", path.display()))?;
+        tidy(&db, now)?;
+        let all = read(&db, world, now).with_context(|| format!("cannot read {}", path.display()))?;
+        let (notes, inbox) = channel();
+        let (path, world) = (path.to_path_buf(), world.to_string());
+        let thread =
+            std::thread::Builder::new().name("memory".into()).spawn(move || write_down(&db, &path, &world, &inbox))?;
+        Ok(Self { all, writer: Some((notes, thread)) })
+    }
+
+    /// What this bot remembers, and the pen it writes with.
+    pub fn of(&self, bot: &str) -> (Remembered, Option<Pen>) {
+        let bot = bot.to_lowercase();
+        let remembered = self.all.get(&bot).cloned().unwrap_or_default();
+        (remembered, self.writer.as_ref().map(|(notes, _)| Pen { bot, notes: notes.clone() }))
+    }
+
+    /// How many bots remember somebody.
+    pub fn len(&self) -> usize {
+        self.all.values().filter(|r| !r.bonds.is_empty()).count()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+}
+
+impl Drop for Memory {
+    /// The program ends when everything is written down.
+    fn drop(&mut self) {
+        if let Some((notes, thread)) = self.writer.take() {
+            let _ = notes.send(Note::Close);
+            let _ = thread.join();
+        }
+    }
+}
+
+fn migrate(db: &mut Connection) -> Result<()> {
+    let version: usize = db.query_row("PRAGMA user_version", [], |row| row.get(0))?;
+    if version > MIGRATIONS.len() {
+        bail!("it was written by a newer version of this program");
+    }
+    for (i, step) in MIGRATIONS.iter().enumerate().skip(version) {
+        let change = db.transaction()?;
+        change.execute_batch(step)?;
+        change.execute_batch(&format!("PRAGMA user_version = {}", i + 1))?;
+        change.commit()?;
+    }
+    Ok(())
+}
+
+/// Lets go of what is long past.
+fn tidy(db: &Connection, now: u64) -> rusqlite::Result<()> {
+    let old = now.saturating_sub(DETAILS_DAYS * DAY) as i64;
+    db.execute("DELETE FROM moments WHERE at < ?1", [old]).map(|_| ())
+}
+
+fn read(db: &Connection, world: &str, now: u64) -> rusqlite::Result<HashMap<String, Remembered>> {
+    let mut all: HashMap<String, Remembered> = HashMap::new();
+    let mut bonds =
+        db.prepare("SELECT bot, name, score, scored_at, helped, hurt, stole, killed FROM bonds WHERE world = ?1")?;
+    let rows = bonds.query_map([world], |row| {
+        let bond = Bond {
+            raw: row.get(2)?,
+            scored_at: row.get::<_, i64>(3)? as u64,
+            helped: row.get(4)?,
+            hurt: row.get(5)?,
+            stole: row.get(6)?,
+            killed: row.get(7)?,
+        };
+        Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?, bond))
+    })?;
+    for row in rows {
+        let (bot, name, bond) = row?;
+        if !bond.faded(now) {
+            all.entry(bot).or_default().bonds.push((name, bond));
+        }
+    }
+    let mut moments =
+        db.prepare("SELECT bot, name, what, at, x, y, z FROM moments WHERE world = ?1 ORDER BY at, id")?;
+    let rows = moments.query_map([world], |row| {
+        let place = match (row.get(4)?, row.get(5)?, row.get(6)?) {
+            (Some(x), Some(y), Some(z)) => Some(Position::new(x, y, z)),
+            _ => None,
+        };
+        let (what, at): (String, i64) = (row.get(2)?, row.get(3)?);
+        Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?, What::parse(&what), at as u64, place))
+    })?;
+    for row in rows {
+        let (bot, name, what, at, place) = row?;
+        if let Some(what) = what {
+            all.entry(bot).or_default().moments.push(Moment { what, name, at, place });
+        }
+    }
+    Ok(all)
+}
+
+/// The thread's whole life: writes what it is handed, and once a day makes a
+/// copy of the file.
+fn write_down(db: &Connection, path: &Path, world: &str, inbox: &Receiver<Note>) {
+    let mut trouble = false;
+    let mut backed_up = None;
+    loop {
+        let now = crate::wardrobe::today();
+        if backed_up != Some(now / DAY) {
+            backed_up = Some(now / DAY);
+            if let Err(error) = tidy(db, now).map_err(anyhow::Error::from).and_then(|()| back_up(db, path, now)) {
+                log::line("otbot", format!("no copy of the bots' memory was made: {error:#}"));
+            }
+        }
+        let note = match inbox.recv_timeout(Duration::from_secs(HOUR)) {
+            Ok(Note::Close) | Err(RecvTimeoutError::Disconnected) => return,
+            Err(RecvTimeoutError::Timeout) => continue,
+            Ok(note) => note,
+        };
+        let written = write(db, world, note);
+        // Once is enough: a full disk would say it with every note.
+        if let (Err(error), false) = (&written, trouble) {
+            log::line("otbot", format!("the bots' memory cannot be written: {error}"));
+        }
+        trouble = written.is_err();
+    }
+}
+
+fn write(db: &Connection, world: &str, note: Note) -> rusqlite::Result<()> {
+    match note {
+        Note::Bond { bot, name, bond } => db.execute(
+            "INSERT OR REPLACE INTO bonds (world, bot, who, name, score, scored_at, helped, hurt, stole, killed)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+            params![
+                world,
+                bot,
+                name.to_lowercase(),
+                name,
+                bond.raw,
+                bond.scored_at as i64,
+                bond.helped,
+                bond.hurt,
+                bond.stole,
+                bond.killed
+            ],
+        ),
+        Note::Moment { bot, moment: Moment { what, name, at, place } } => db.execute(
+            "INSERT INTO moments (world, bot, who, name, what, at, x, y, z)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+            params![
+                world,
+                bot,
+                name.to_lowercase(),
+                name,
+                what.name(),
+                at as i64,
+                place.map(|p| p.x),
+                place.map(|p| p.y),
+                place.map(|p| p.z)
+            ],
+        ),
+        Note::Close => Ok(0),
+    }
+    .map(|_| ())
+}
+
+/// `memory-20812.sqlite` in the folder `backups` beside the file: the number is
+/// the day, counted from 1970, so that the names sort by age.
+fn back_up(db: &Connection, path: &Path, now: u64) -> Result<()> {
+    let empty = db.query_row("SELECT 1 FROM moments LIMIT 1", [], |_| Ok(())).optional()?.is_none();
+    if empty {
+        return Ok(());
+    }
+    let folder = path.with_file_name("backups");
+    std::fs::create_dir_all(&folder)?;
+    let copy = folder.join(format!("memory-{:06}.sqlite", now / DAY));
+    if !copy.exists() {
+        db.execute("VACUUM INTO ?1", [copy.to_string_lossy()])?;
+    }
+    let mut copies: Vec<PathBuf> = std::fs::read_dir(&folder)?
+        .flatten()
+        .map(|entry| entry.path())
+        .filter(|p| {
+            let name = p.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
+            name.starts_with("memory-") && name.ends_with(".sqlite")
+        })
+        .collect();
+    copies.sort();
+    for old in copies.iter().rev().skip(BACKUPS) {
+        std::fs::remove_file(old)?;
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct Folder(PathBuf);
+
+    impl Folder {
+        fn new(name: &str) -> Self {
+            let dir = std::env::temp_dir().join(format!("otbot-memory-{name}-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(&dir).unwrap();
+            Self(dir)
+        }
+
+        fn file(&self) -> PathBuf {
+            self.0.join("memory.sqlite")
+        }
+    }
+
+    impl Drop for Folder {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn moment(what: What, name: &str, at: u64) -> Moment {
+        Moment { what, name: name.into(), at, place: Some(Position::new(100, 200, 7)) }
+    }
+
+    #[test]
+    fn what_was_written_is_there_after_a_restart_and_only_in_its_own_world() {
+        let folder = Folder::new("restart");
+        let now = crate::wardrobe::today();
+        let mut bond = Bond::default();
+        bond.note(What::Attacked, now);
+        {
+            let memory = Memory::open(&folder.file(), "here").unwrap();
+            let (nothing, pen) = memory.of("Mira");
+            assert_eq!(nothing, Remembered::default());
+            pen.unwrap().write(&moment(What::Attacked, "Bruno", now), Some(bond));
+        }
+        let expected =
+            Remembered { bonds: vec![("Bruno".into(), bond)], moments: vec![moment(What::Attacked, "Bruno", now)] };
+        assert_eq!(Memory::open(&folder.file(), "here").unwrap().of("mira").0, expected);
+        assert_eq!(Memory::open(&folder.file(), "there").unwrap().of("mira").0, Remembered::default());
+    }
+
+    #[test]
+    fn it_fades_slowly_and_is_forgotten_in_the_end() {
+        let mut bond = Bond::default();
+        bond.note(What::Attacked, 0);
+        assert_eq!(bond.score(HOUR - 1), -3.0);
+        assert!((bond.score(60 * DAY) + 1.5).abs() < 1e-9);
+        assert!(!bond.faded(300 * DAY) && bond.faded(400 * DAY));
+        // Something new adds to what is left.
+        bond.note(What::Attacked, 60 * DAY);
+        assert!((bond.score(60 * DAY) + 4.5).abs() < 1e-9);
+        assert_eq!(bond.hurt, 2);
+    }
+
+    #[test]
+    fn details_go_after_half_a_year_and_a_copy_is_made_every_day() {
+        let folder = Folder::new("tidy");
+        let now = crate::wardrobe::today();
+        let write = |at| {
+            Memory::open(&folder.file(), "w").unwrap().of("Bo").1.unwrap().write(&moment(What::Stole, "Ana", at), None)
+        };
+        write(now - 200 * DAY);
+        write(now);
+        let memory = Memory::open(&folder.file(), "w").unwrap();
+        assert_eq!(memory.of("bo").0.moments, [moment(What::Stole, "Ana", now)]);
+        drop(memory);
+        let db = Connection::open(folder.file()).unwrap();
+        for day in 1..=9 {
+            back_up(&db, &folder.file(), now + day * DAY).unwrap();
+        }
+        assert_eq!(std::fs::read_dir(folder.0.join("backups")).unwrap().count(), BACKUPS);
+    }
+
+    #[test]
+    fn a_file_from_the_future_is_left_alone() {
+        let folder = Folder::new("future");
+        Connection::open(folder.file()).unwrap().execute_batch("PRAGMA user_version = 99").unwrap();
+        let error = Memory::open(&folder.file(), "w").err().expect("refused");
+        assert!(format!("{error:#}").contains("newer version"), "{error:#}");
+    }
+}

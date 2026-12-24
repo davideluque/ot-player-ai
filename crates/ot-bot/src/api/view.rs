@@ -89,6 +89,22 @@ pub struct Acquaintance {
     pub score: f64,
     pub helped: u32,
     pub hurt: u32,
+    pub stole: u32,
+    pub killed: u32,
+    /// The last things there were between the two, the latest first.
+    pub memories: Vec<Recollection>,
+}
+
+/// Something the bot remembers of somebody.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct Recollection {
+    /// "helped", "attacked", "stole" or "killed": what they did to the bot; or
+    /// "picked_on": the bot went for them.
+    pub what: &'static str,
+    /// In milliseconds since 1970.
+    pub at: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub place: Option<Position>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize)]

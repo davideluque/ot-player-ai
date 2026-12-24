@@ -36,6 +36,10 @@ pub struct Server {
     pub profile: String,
     /// The only address bots ever connect to.
     pub host: String,
+    /// What the bots call this world. They remember its people under this name:
+    /// keep it when the server moves to another address, and choose a new one
+    /// when the world starts afresh. Empty for the address.
+    pub world: String,
     pub game_port: u16,
     pub login_port: u16,
     /// The server's `data` folder, read only: items, map, monsters, NPCs.
@@ -54,6 +58,7 @@ impl Default for Server {
     fn default() -> Self {
         Self {
             host: "127.0.0.1".into(),
+            world: String::new(),
             game_port: 7172,
             login_port: 7171,
             data_dir: PathBuf::new(),
@@ -194,6 +199,16 @@ impl Config {
         // lookup can ever point it somewhere else.
         let host = if self.server.host == "localhost" { "127.0.0.1" } else { self.server.host.as_str() };
         format!("{host}:{}", self.server.game_port)
+    }
+
+    /// The name the bots know this world by.
+    pub fn world(&self) -> String {
+        let name = self.server.world.trim();
+        if name.is_empty() {
+            self.game_address()
+        } else {
+            name.to_string()
+        }
     }
 
     pub fn load_bots(&self) -> Result<Vec<BotEntry>> {
