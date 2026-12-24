@@ -100,9 +100,8 @@ pub enum Urge {
 pub struct Reflexes {
     /// Who struck at the bot, and when last.
     attackers: HashMap<u32, f64>,
-    /// How the foe being fought from afar is doing: who, its health when last
-    /// looked at, since when that has not changed, and how near to keep to it.
-    aim: Option<(u32, u8, f64, u32)>,
+    /// How the fight from afar is going.
+    aim: Option<Aim>,
     /// The creature the server was last asked to attack, and when.
     target: Option<u32>,
     asked_at: f64,
@@ -132,13 +131,13 @@ impl Reflexes {
                 Event::CreatureGone { id } => {
                     self.attackers.remove(id);
                     if self.target == Some(*id) {
-                        self.target = None;
+                        (self.target, self.aim) = (None, None);
                     }
                 }
-                Event::TargetLost => self.target = None,
+                Event::TargetLost => (self.target, self.aim) = (None, None),
                 Event::Died => {
                     self.attackers.clear();
-                    self.target = None;
+                    (self.target, self.aim) = (None, None);
                     self.fleeing = false;
                 }
                 Event::Message { class, text } => self.on_message(*class, text, now),
@@ -338,7 +337,7 @@ impl Reflexes {
         let here = around.world.pos?;
         let Some(foe) = around.world.creatures.get(&id).filter(|c| c.pos.z == here.z && c.health_percent > 0) else {
             if self.target == Some(id) {
-                self.target = None;
+                (self.target, self.aim) = (None, None);
             }
             return None;
         };
@@ -350,16 +349,19 @@ impl Reflexes {
         }
         let reach = reach(around.world.item_types(), &around.world.inventory).min(STAND_OFF);
         let distance = foe.pos.distance(here);
-        let (_, health, unchanged_since, keep) =
-            self.aim.filter(|(target, ..)| *target == id).unwrap_or((id, foe.health_percent, now, reach));
-        let mut aim = (id, foe.health_percent, unchanged_since, keep.clamp(1, reach));
-        if health != foe.health_percent || distance > aim.3 {
-            aim.2 = now;
-        } else if now - unchanged_since > NO_EFFECT_SECONDS && aim.3 > 1 {
-            (aim.2, aim.3) = (now, aim.3 - 1);
+        // A new foe, or another weapon in hand (the arrows ran out, or are back):
+        // the distance is judged afresh.
+        let fresh = Aim { target: id, health: foe.health_percent, unchanged_since: now, keep: reach, reach };
+        let mut aim = self.aim.filter(|aim| aim.target == id && aim.reach == reach).unwrap_or(fresh);
+        let clear = reach == 1 || around.world.clear_shot(here, foe.pos);
+        if aim.health != foe.health_percent || distance > aim.keep || !clear {
+            (aim.health, aim.unchanged_since) = (foe.health_percent, now);
+        } else if now - aim.unchanged_since > NO_EFFECT_SECONDS && aim.keep > 1 {
+            (aim.unchanged_since, aim.keep) = (now, aim.keep - 1);
         }
         self.aim = Some(aim);
-        let keep = aim.3;
+        // With something in the way of the shot: up to it, round whatever it is.
+        let keep = if clear { aim.keep } else { 1 };
         if distance > keep {
             // Close in. The monster moves, so the walk is aimed anew when it has.
             if mover.goal() != Some(foe.pos) || *mover.state() != MoveState::Moving {
@@ -373,7 +375,7 @@ impl Reflexes {
 
     /// How near the bot keeps to what it fights just now.
     pub fn keeps(&self) -> u32 {
-        self.aim.map_or(1, |(.., keep)| keep)
+        self.aim.map_or(1, |aim| aim.keep)
     }
 
     /// The bot has this remedy again: running out of it no longer counts.
@@ -406,6 +408,7 @@ impl Reflexes {
 
     /// Stops attacking, and leaves the walking to whoever has the body next.
     pub fn disengage(&mut self, out: &mut Vec<ClientMsg>) {
+        self.aim = None;
         if self.target.take().is_some() {
             out.push(ClientMsg::Attack(0));
         }
@@ -418,6 +421,18 @@ pub(crate) fn health_share(world: &World) -> f64 {
         0 => 1.0,
         max => f64::from(world.stats.health) / f64::from(max),
     }
+}
+
+/// A foe fought from afar: who, its health when last looked at, since when that
+/// has not changed, how near the bot keeps to it, and how far its weapon reached
+/// when that was settled.
+#[derive(Clone, Copy, Debug)]
+struct Aim {
+    target: u32,
+    health: u8,
+    unchanged_since: f64,
+    keep: u32,
+    reach: u32,
 }
 
 /// How far the weapon in the bot's hands reaches: 1 for a blade or bare hands,

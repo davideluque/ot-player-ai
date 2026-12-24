@@ -393,10 +393,8 @@ impl<'a> Wishes<'a> {
         let count =
             |wanted: &dyn Fn(u16) -> bool| ctx.pack.at_hand(world).filter(|i| wanted(i.id)).map(|i| i.count()).sum();
         let items = world.item_types();
-        let shoots = |item: &ot_protocol::Item| {
-            items.arms(item.id).filter(|arms| arms.kind == WeaponKind::Distance).and_then(|arms| arms.ammo.clone())
-        };
-        let ammo_kind = ctx.pack.at_hand(world).find_map(shoots);
+        // For the weapon the bot would fight with, not for one it means to sell.
+        let ammo_kind = ctx.pack.shoots(world, |item| ctx.pack.shops.for_sale(item) > 0);
         let is_ammo = |id: u16| is_ammo(items, id, ammo_kind.as_deref());
         Self {
             world,
