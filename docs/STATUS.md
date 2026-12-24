@@ -9,6 +9,7 @@
 | After the handover: the poor archer, and the others who run out of what they fight with | done: arrows by the quiver or not at all, spears for the trip, a mage's mana; seen on a private copy of the real server but for the two things named under "Since the handover" |
 | Not tied to one game version or server | done |
 | The read-only HTTP API (issue #37) | done: seen on a private copy of the real server |
+| The real Tibia world: bots on a Canary server | under way: the profile `canary-860` reads its files and the whole map and speaks its 8.60; one bot is trying out Thais |
 | 4. Join and help a player | not started; the facts about parties on this server are collected below |
 | Hunting together (issue #33) | not started; comes right after 4 |
 | 5 to 8 | not started |
@@ -203,6 +204,29 @@ reacting to skulls; those belong to milestone 6.
   offers outfits by the character's own sex, and no character can change that:
   a wrong one is corrected in the server's database, by whoever looks after it.
 
+### The real Tibia world (under way)
+
+The profile `canary-860` (docs/adding-a-version.md) is a second wire dialect,
+a second reader of data files and a second set of rules. `tfs-860` stays the
+default; what it knows of today's map is the same as before, byte for byte.
+
+- **The map.** 17,863,222 tiles and 109,539 house tiles, 30 towns, 83,286
+  monsters. A start takes 13 seconds and 623 MB of memory at most. 21,270
+  stretches of floor (there is room for 65,535).
+- **A home.** `[home.town]` in a behavior file keeps the bots in one town and
+  its surroundings. `otbot knowledge` shows the ways from its temple to the
+  depots, shops and banks, and which grounds suit whom: around Thais 48 for a
+  character of level 8, 63 for a mage and 66 for a knight of level 20.
+- **Crowded caves** showed three weak spots, all closed: a bot under attack all
+  the time never looted; one surrounded on all sides ran on the spot without
+  hitting back; an attack the server dropped without a word was never repeated.
+- Characters begin with skills of 10, so fights with trolls are long at first.
+- The profile and the bots for it have a config and runtime folder of their own,
+  outside the repo, so today's bots are not touched.
+
+Problem reported: davideluque/otserver-canary#14 (after a reconnect the first
+attack stops after one blow, and the client is not told).
+
 ## Handover, 2026-12-24
 
 A new session takes over here, before milestone 4. Everything is merged; `main`
@@ -330,8 +354,8 @@ The owner's order of 2026-12-24:
 2. Relationships that survive a restart, kept for each server by itself; a
    fixed gender for every bot, in the bots file; the three fields the dashboard
    asked for (an id of the map file, the band of each goal, the monsters of the
-   hunting ground).
-3. The real Tibia world: bots on the Canary server. First one bot that lives in
+   hunting ground): done, and on the shared server.
+3. Under way. The real Tibia world: bots on the Canary server. First one bot that lives in
    Thais for an hour (walks, eats, shops, hunts, comes home), then five. The
    bots on the current server go on until the owner decides to switch.
 4. Milestone 4 (issue #5): joining the owner; see "Parties on this server".
