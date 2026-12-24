@@ -63,6 +63,10 @@ impl Player {
                         self.world.apply(msg, now, &mut events);
                     }
                     self.world.end_frame(&mut events);
+                    // After a death the server sends nothing more.
+                    if events.iter().any(|event| matches!(event, Event::Died)) {
+                        return Err(anyhow!("{now:.1}: the character died"));
+                    }
                     for event in &events {
                         if let Event::Heard { speaker, text, .. } = event {
                             println!("{now:7.1}  {speaker}: {text}");
