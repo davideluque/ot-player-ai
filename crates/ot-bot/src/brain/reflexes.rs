@@ -25,6 +25,8 @@ use std::collections::HashMap;
 const ASK_AGAIN_SECONDS: f64 = 1.0;
 /// An attacker counts for this long after its last blow when no reflex says otherwise.
 const CALM_AFTER_SECONDS: f64 = 8.0;
+/// One who got away from a player mends itself up to this share of its health.
+const MENDING_BELOW: f64 = 0.9;
 /// A remedy the server refused is not tried again for this long.
 const REFUSED_SECONDS: f64 = 600.0;
 /// Those who fight from afar stand this far off at most, whatever the weapon reaches.
@@ -90,13 +92,23 @@ pub struct Me<'a> {
     pub harmless: bool,
     /// It has made up its mind to get away from a player, blows or no blows.
     pub runs: bool,
+    /// Where to, when it may not enter a safe place.
+    pub away: Option<Position>,
+    /// It stays in the safe place it is in, and mends.
+    pub stays: bool,
 }
 
 /// What a reflex wants the body for.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Urge {
-    Flee { to: Position },
-    Fight { id: u32 },
+    /// To stay where it is, for that is a safe place.
+    Stay,
+    Flee {
+        to: Position,
+    },
+    Fight {
+        id: u32,
+    },
 }
 
 #[derive(Default)]
@@ -197,7 +209,10 @@ impl Reflexes {
     ) -> Option<String> {
         let heal = defs.heal.as_ref()?;
         let (world, stats) = (around.world, &around.world.stats);
-        if world.dead || stats.max_health == 0 || health_share(world) >= heal.below {
+        // One who has just got away, or is about to, casts for smaller wounds too.
+        let mending = me.runs || me.stays;
+        let limit = if mending { heal.below.max(MENDING_BELOW) } else { heal.below };
+        if world.dead || stats.max_health == 0 || health_share(world) >= limit {
             self.notices_at = None;
             return None;
         }
@@ -224,6 +239,10 @@ impl Reflexes {
             let pause = f64::from(spell.group_cooldown_ms.max(world.rules.fights.least_spell_pause_ms)) / 1000.0;
             self.next_remedy = now + pause + rng.range(0.15, 0.7);
             return Some(format!("healing: {}", spell.words));
+        }
+        // Potions cost money: those are for when it matters.
+        if health_share(world) >= heal.below {
+            return None;
         }
         for name in heal.potions.iter().filter(|name| !self.refused.contains_key(*name)) {
             let Some(item_id) = world.item_types().id_of(name) else { continue };
@@ -284,8 +303,11 @@ impl Reflexes {
             && around.world.pos.is_some_and(|here| !around.knowledge.is_safe(here));
         let leaves = me.runs && around.world.pos.is_some_and(|here| !around.knowledge.is_safe(here));
         self.fleeing = (leaves || outgunned || self.wants_to_flee(defs, around, me, &attackers)) && home.is_some();
-        if let (true, Some(to)) = (self.fleeing, home) {
+        if let (true, Some(to)) = (self.fleeing, me.away.or(home)) {
             return Some(Urge::Flee { to });
+        }
+        if me.stays {
+            return Some(Urge::Stay);
         }
         defs.fight_back.as_ref()?;
         // Nothing can hurt it where it stands: no reason to walk out to them.
@@ -319,15 +341,21 @@ impl Reflexes {
                     self.stand_down(mover, out);
                 }
                 mover.hurry();
-                if *mover.state() != MoveState::Moving && now - self.set_out_at >= SET_OUT_AGAIN_SECONDS {
+                let elsewhere = mover.goal().is_some_and(|goal| goal != *to);
+                if (*mover.state() != MoveState::Moving || elsewhere) && now - self.set_out_at >= SET_OUT_AGAIN_SECONDS
+                {
                     // Close to the temple and still not safe: right onto it.
                     let near = u32::from(here.distance(*to) > 2);
                     mover.go(*to, near, now);
                     self.set_out_at = now;
                 }
                 let percent = (health_share(around.world) * 100.0).round();
-                Some(format!("fleeing to the temple: health {percent}%"))
+                let safe = around.knowledge.is_safe(*to);
+                let what = if safe { "fleeing to the temple" } else { "keeping away from them" };
+                Some(format!("{what}: health {percent}%"))
             }
+            // The walk to the temple goes on to its end: off the doorstep.
+            Urge::Stay => Some("catching its breath in safety".into()),
             Urge::Fight { id } => {
                 let name = self.engage(*id, around, mover, now, out)?;
                 Some(format!("fighting back: {name}"))
@@ -534,8 +562,16 @@ mod tests {
 
     const RAT: u32 = 0x4000_0001;
     const BEAR: u32 = 0x4000_0002;
-    const KNIGHT: Me =
-        Me { vocation: "knight", brave: 0.5, careful: false, fights: None, harmless: false, runs: false };
+    const KNIGHT: Me = Me {
+        vocation: "knight",
+        brave: 0.5,
+        careful: false,
+        fights: None,
+        harmless: false,
+        runs: false,
+        away: None,
+        stays: false,
+    };
 
     struct Setup {
         world: World,

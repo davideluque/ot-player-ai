@@ -366,7 +366,16 @@ impl Brain {
         };
         let (vocation, brave) = (self.shared.vocation.as_str(), self.personality.brave);
         let harmless = self.pack.kit(world, &self.shared.knowledge).armed == pack::Armed::Empty;
-        let me = reflexes::Me { vocation, brave, careful: false, fights: None, harmless, runs: false };
+        let me = reflexes::Me {
+            vocation,
+            brave,
+            careful: false,
+            fights: None,
+            harmless,
+            runs: false,
+            away: None,
+            stays: false,
+        };
         let defs = &self.behavior.reflexes;
         // No plans, but it still heals, still runs, and still sees off what is at
         // it: the server lets nobody go while a monster keeps biting.
@@ -685,6 +694,7 @@ impl Brain {
             armed: !harmless,
             heals: self.reflexes.potions_left != Some(0) || mana > MANA_OUT,
             brave,
+            fleeing: self.fleeing,
             temper: &self.temper,
             lines: &self.behavior.temperaments.lines,
         };
@@ -693,7 +703,8 @@ impl Brain {
         let online = Rc::clone(&self.shared.online);
         let may_fight = |name: &str| may_defend || online.borrow().contains(&name.to_lowercase());
         let advice = self.duels.tick(&eye, may_fight, &mut people, &mut self.voice, &mut self.rng, now);
-        let me = reflexes::Me { vocation, brave, careful, fights: advice.fights, harmless, runs: advice.runs };
+        let duel::Advice { fights, runs, away, stays } = advice;
+        let me = reflexes::Me { vocation, brave, careful, fights, harmless, runs, away, stays };
         // Healing needs no hands: it goes on beside whatever else is done. Only
         // one thing at a time waits for the server's answer, though: "Sorry, not
         // possible." must not be taken for the answer to something else.

@@ -12,19 +12,31 @@ use crate::rng::Rng;
 use crate::voice::Voice;
 use crate::world::{Creature, World};
 use ot_game::deed::Speech;
-use ot_game::CreatureKind;
+use ot_game::{Condition, CreatureKind, Position};
+use std::collections::HashMap;
 
 /// Below this share of the attacker's strength there is no point in fighting.
 const HOPELESS: f64 = 0.65;
 /// A fight that has come to this is lost: time to run after all.
 const GOING_BADLY: f64 = 0.45;
 /// How long a warning is given to work, in seconds.
-const WARNING_SECONDS: f64 = 4.0;
+const WARNING_SECONDS: f64 = 6.0;
 /// Who has not struck for this long and is out of reach has let go.
 const LET_GO_SECONDS: f64 = 5.0;
 const OUT_OF_REACH: u32 = 5;
 /// A bot on the run whose attacker is out of sight goes on for this long.
 const RUN_ON_SECONDS: f64 = 12.0;
+/// Whom it has dealt with, a bot knows for this long: no second warning.
+const KNOWN_SECONDS: f64 = 600.0;
+/// In safety a bot catches its breath for at least the first many seconds, and
+/// until it is well and they are gone, but no longer than the second.
+const BREATHER_SECONDS: (f64, f64) = (15.0, 120.0);
+/// Well enough to go out again: this share of its health.
+const WELL: f64 = 0.8;
+/// How far off a bot looks for a way out that may not enter a safe place.
+const WAY_OUT_TILES: u32 = 14;
+/// It thinks the way out over after this long.
+const WAY_OUT_SECONDS: f64 = 4.0;
 /// Somebody who thinks well of the bot counts for so much of its own strength.
 const FRIEND_COUNTS: f64 = 0.6;
 
@@ -59,6 +71,8 @@ pub struct Odds {
     pub heals: bool,
     /// Steps to where nobody can be attacked.
     pub to_safety: Option<u32>,
+    /// It struck a player, and no safe place lets it in for now.
+    pub shut_out: bool,
 }
 
 impl Odds {
@@ -92,6 +106,9 @@ impl Odds {
         }
         if !self.heals {
             words += ", nothing to heal with";
+        }
+        if self.shut_out {
+            words += ", not let into a safe place yet";
         }
         match self.to_safety {
             Some(steps) => words + &format!(", {steps} steps to safety"),
@@ -141,6 +158,24 @@ struct Duel {
     warned_at: Option<f64>,
     misjudged: f64,
     seen_at: f64,
+    /// Where it runs while no safe place lets it in, and since when.
+    way_out: Option<(Position, f64)>,
+}
+
+/// What there has been with somebody before.
+#[derive(Clone, Copy, Debug, Default)]
+struct Past {
+    at: f64,
+    warned: bool,
+    called_for_help: bool,
+    asked_why: bool,
+}
+
+/// It got away to where nobody can be attacked.
+#[derive(Clone, Copy, Debug)]
+struct Refuge {
+    from: u32,
+    since: f64,
 }
 
 /// Everything the bot looks at to judge.
@@ -154,6 +189,8 @@ pub struct Eye<'a> {
     pub armed: bool,
     pub heals: bool,
     pub brave: f64,
+    /// Its health has it running already.
+    pub fleeing: bool,
     pub temper: &'a Temperament,
     pub lines: &'a Lines,
 }
@@ -163,11 +200,17 @@ pub struct Eye<'a> {
 pub struct Advice {
     pub fights: Option<u32>,
     pub runs: bool,
+    /// Where to, when it is not to safety.
+    pub away: Option<Position>,
+    /// It stays in the safe place it is in.
+    pub stays: bool,
 }
 
 #[derive(Debug, Default)]
 pub struct Duels {
     current: Option<Duel>,
+    refuge: Option<Refuge>,
+    past: HashMap<String, Past>,
 }
 
 impl Duels {
@@ -183,6 +226,17 @@ impl Duels {
         let world = eye.world;
         let Some(here) = world.pos else { return Advice::default() };
         let safe = eye.knowledge.is_safe(here);
+        self.past.retain(|_, past| now - past.at < KNOWN_SECONDS);
+        if let Some(refuge) = self.refuge.filter(|_| self.current.is_none() && safe) {
+            let gone = world.creatures.get(&refuge.from).is_none_or(|c| !c.visible || c.pos.z != here.z);
+            let well = super::reflexes::health_share(world) >= WELL;
+            let (least, most) = BREATHER_SECONDS;
+            let been = now - refuge.since;
+            if been < least || (been < most && !(well && gone)) {
+                return Advice { stays: true, ..Advice::default() };
+            }
+        }
+        self.refuge = None;
         if self.current.is_none() {
             let Some((id, _)) = eye.attackers.first().filter(|_| !safe) else { return Advice::default() };
             let Some(foe) = world.creatures.get(id) else { return Advice::default() };
@@ -190,9 +244,11 @@ impl Duels {
                 id: *id,
                 name: foe.name.clone(),
                 choice: Choice::Warn,
+                way_out: None,
                 acts_at: now + rng.range(0.4, 1.3),
                 decided: false,
-                warned_at: None,
+                // Asked to stop once already: that was the warning.
+                warned_at: self.past.get(&foe.name).filter(|past| past.warned).map(|past| past.at),
                 misjudged: rng.range(0.8, 1.25),
                 seen_at: now,
             });
@@ -203,7 +259,11 @@ impl Duels {
         if foe.is_some() {
             duel.seen_at = now;
         }
+        let past = self.past.entry(duel.name.clone()).or_default();
+        past.at = now;
+        // What was still to be said is out of date by now.
         let mut say = |lines: &[String], name: &str, rng: &mut Rng| {
+            voice.cancel_queued();
             if let Some(line) = rng.pick(lines) {
                 voice.say(Speech::Say(line.replace("{name}", name)), now, rng);
             }
@@ -229,12 +289,14 @@ impl Duels {
         if let Some(how) = over {
             if duel.decided {
                 people.tell(format!("is done with {}: {how}", duel.name), now);
-                if safe && foe.is_some() {
-                    say(&eye.lines.why, &duel.name, rng);
+                let asks = safe && foe.is_some() && !std::mem::replace(&mut past.asked_why, true);
+                say(if asks { &eye.lines.why } else { &[] }, &duel.name, rng);
+                if safe {
+                    self.refuge = Some(Refuge { from: duel.id, since: now });
                 }
             }
             self.current = None;
-            return Advice::default();
+            return Advice { stays: self.refuge.is_some(), ..Advice::default() };
         }
         if now < duel.acts_at {
             return Advice::default();
@@ -252,7 +314,10 @@ impl Duels {
             let allowed = may_fight(&duel.name);
             let decision = if duel.decided && duel.choice == Choice::FightBack && !allowed {
                 Some((Choice::WalkAway, "does not fight real players"))
-            } else if duel.decided && duel.choice != Choice::Run && odds.ratio() * duel.misjudged < GOING_BADLY {
+            } else if duel.decided
+                && duel.choice != Choice::Run
+                && (eye.fleeing || odds.ratio() * duel.misjudged < GOING_BADLY)
+            {
                 Some((Choice::Run, "it goes badly"))
             } else if fresh {
                 let nature = Nature { brave: eye.brave, fights_back: eye.temper.fights_back, may_fight: allowed };
@@ -271,21 +336,49 @@ impl Duels {
                 people.tell(format!("{does} {}: {why} ({})", duel.name, odds.in_words()), now);
                 match choice {
                     Choice::Warn => {
-                        duel.warned_at = Some(now);
+                        (duel.warned_at, past.warned) = (Some(now), true);
                         say(&eye.lines.warn, &duel.name, rng);
                     }
-                    Choice::Run => say(&eye.lines.help, &duel.name, rng),
-                    _ => {}
+                    Choice::Run if !std::mem::replace(&mut past.called_for_help, true) => {
+                        say(&eye.lines.help, &duel.name, rng);
+                    }
+                    _ => say(&[], &duel.name, rng),
                 }
             }
         }
         match duel.choice {
             _ if !duel.decided => Advice::default(),
             Choice::Warn => Advice::default(),
-            Choice::FightBack => Advice { fights: Some(duel.id), runs: false },
-            Choice::Run | Choice::WalkAway => Advice { fights: None, runs: true },
+            Choice::FightBack => Advice { fights: Some(duel.id), ..Advice::default() },
+            Choice::Run | Choice::WalkAway => {
+                if !shut_out(world) {
+                    duel.way_out = None;
+                } else if let Some(foe) = foe {
+                    let stale = duel.way_out.is_none_or(|(to, since)| {
+                        to.distance(here) <= 1 || now - since > WAY_OUT_SECONDS || to.z != here.z
+                    });
+                    if stale {
+                        duel.way_out = way_out(eye.knowledge, here, foe.pos, rng).map(|to| (to, now));
+                    }
+                }
+                Advice { runs: true, away: duel.way_out.map(|(to, _)| to), ..Advice::default() }
+            }
         }
     }
+}
+
+/// Whether it struck a player a moment ago, and is let into no safe place.
+fn shut_out(world: &World) -> bool {
+    world.conditions.has(Condition::ProtectionZoneBlock)
+}
+
+/// Somewhere away from `foe`, and not past them.
+fn way_out(knowledge: &Knowledge, here: Position, foe: Position, rng: &mut Rng) -> Option<Position> {
+    let spots: Vec<Position> = (0..12).filter_map(|_| knowledge.roam_point(here, WAY_OUT_TILES, rng)).collect();
+    let good = |p: &&Position| p.distance(foe) > p.distance(here) && !knowledge.is_wild(**p);
+    let farthest = |p: &&Position| p.distance(foe);
+    let calm = spots.iter().filter(good).max_by_key(farthest);
+    calm.or_else(|| spots.iter().max_by_key(farthest)).copied()
 }
 
 /// How high somebody is, going by how much faster or slower than the bot they
@@ -317,6 +410,7 @@ fn odds(eye: &Eye, foe: &Creature, people: &People) -> Odds {
         armed: eye.armed,
         heals: eye.heals,
         to_safety: eye.knowledge.home(here).map(|home| home.distance(here)),
+        shut_out: shut_out(world),
     }
 }
 
@@ -334,6 +428,7 @@ mod tests {
         armed: true,
         heals: true,
         to_safety: Some(20),
+        shut_out: false,
     };
     const CALM: Nature = Nature { brave: 0.5, fights_back: 0.3, may_fight: true };
 
@@ -381,5 +476,119 @@ mod tests {
         assert!(Odds { friends: 1, ..EVEN }.ratio() > even * 1.4);
         assert!(Odds { others: 1, ..EVEN }.ratio() < even * 0.7);
         assert!(Odds { my_health: 0.3, ..EVEN }.ratio() < HOPELESS);
+    }
+
+    const ANA: u32 = 0x1000_0010;
+
+    /// The bot stands at (100, 100) with Ana next to it; the temple is east.
+    struct Scene {
+        world: World,
+        knowledge: Knowledge,
+        temper: Temperament,
+        duels: Duels,
+        people: People,
+        voice: Voice,
+        rng: Rng,
+        struck_at: Option<f64>,
+        now: f64,
+        said: Vec<String>,
+    }
+
+    impl Scene {
+        fn new(fights_back: f64) -> Scene {
+            use crate::world::tests::{creature, world};
+            use ot_game::report::PlayerStats;
+            use ot_game::Report;
+            let mut world = world();
+            let thing = creature(ANA, "Ana", true, 0);
+            world.apply(Report::TileAdd { pos: Position::new(101, 100, 7), stack_pos: 1, thing }, 0.0, &mut Vec::new());
+            let stats = PlayerStats { health: 100, max_health: 100, level: 20, ..PlayerStats::default() };
+            world.apply(Report::Stats(stats), 0.0, &mut Vec::new());
+            let rows = ["................:::::", "................::T::", "................:::::"];
+            Scene {
+                world,
+                knowledge: crate::knowledge::tests::knowledge(&rows),
+                temper: Temperament { fights_back, ..Temperament::neutral() },
+                duels: Duels::default(),
+                people: People::default(),
+                voice: Voice::new(Vec::new(), &crate::profile::rules().talk),
+                rng: Rng::seeded(4),
+                struck_at: None,
+                now: 0.0,
+                said: Vec::new(),
+            }
+        }
+
+        /// Lets the time pass, with or without blows; the last advice.
+        fn pass(&mut self, seconds: f64, blows: bool) -> Advice {
+            let lines =
+                Lines { warn: vec!["stop {name}".into()], help: vec!["help".into()], why: vec!["why {name}".into()] };
+            let mut advice = Advice::default();
+            for _ in 0..(seconds * 10.0) as u32 {
+                self.now += 0.1;
+                if blows {
+                    self.struck_at = Some(self.now);
+                }
+                let attackers: Vec<_> =
+                    self.struck_at.filter(|at| self.now - at < 16.0).map(|at| (ANA, at)).into_iter().collect();
+                let eye = Eye {
+                    world: &self.world,
+                    knowledge: &self.knowledge,
+                    attackers: &attackers,
+                    monsters: 0,
+                    armed: true,
+                    heals: true,
+                    brave: 1.0,
+                    fleeing: false,
+                    temper: &self.temper,
+                    lines: &lines,
+                };
+                advice = self.duels.tick(&eye, |_| true, &mut self.people, &mut self.voice, &mut self.rng, self.now);
+                let mut out = Vec::new();
+                self.voice.tick(self.now, &mut out);
+                self.said.extend(out.into_iter().filter_map(|deed| match deed {
+                    ot_game::Deed::Say(speech) => Some(speech.text().to_string()),
+                    _ => None,
+                }));
+            }
+            advice
+        }
+    }
+
+    #[test]
+    fn it_warns_once_leaves_and_catches_its_breath_in_safety() {
+        let mut s = Scene::new(0.0);
+        assert_eq!(s.pass(5.0, true), Advice::default(), "a warning first");
+        assert_eq!(s.said, ["stop Ana"]);
+        assert_eq!(s.pass(10.0, true), Advice { runs: true, ..Advice::default() });
+        // In the temple, with Ana still about: it asks why, and stays.
+        s.world.pos = Some(Position::new(117, 100, 7));
+        assert!(s.pass(10.0, false).stays);
+        assert_eq!(s.said, ["stop Ana", "why Ana"]);
+        assert!(s.pass(60.0, false).stays, "she waits outside");
+        assert!(!s.pass(60.0, false).stays, "but not for ever");
+        // At it again: she knows already, and hears no second warning.
+        s.world.pos = Some(Position::new(100, 100, 7));
+        assert!(s.pass(3.0, true).runs);
+        assert_eq!(s.said.len(), 2, "{:?}", s.said);
+    }
+
+    #[test]
+    fn it_strikes_back_only_while_the_other_goes_on() {
+        let mut s = Scene::new(1.0);
+        assert_eq!(s.pass(20.0, true).fights, Some(ANA));
+        assert_eq!(s.pass(17.0, false), Advice::default());
+    }
+
+    #[test]
+    fn whom_no_safe_place_lets_in_keeps_away_until_one_does() {
+        let mut s = Scene::new(0.0);
+        s.pass(12.0, true);
+        s.world.conditions = s.world.conditions.with(Condition::ProtectionZoneBlock);
+        let advice = s.pass(0.2, true);
+        let to = advice.away.expect("somewhere to run");
+        assert!(advice.runs && !s.knowledge.is_safe(to), "{to:?}");
+        s.world.conditions = ot_game::Conditions::NONE;
+        assert_eq!(s.pass(0.2, true), Advice { runs: true, ..Advice::default() }, "home after all");
     }
 }
