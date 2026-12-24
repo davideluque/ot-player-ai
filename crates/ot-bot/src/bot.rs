@@ -176,6 +176,12 @@ pub async fn run_session(
                             drop(s);
                             out.push(ClientMsg::Logout);
                         }
+                        // What an NPC says to the bot alone: the other half of its deals.
+                        Event::Heard { class, text, speaker, .. }
+                            if *class == ot_protocol::game::client::speak::PRIVATE_FROM_NPC =>
+                        {
+                            log::line(name, format!("hears {speaker}: {text}"));
+                        }
                         Event::Message { class, text } if *class == message_class::STATUS_SMALL && leaving.is_some() => {
                             status.borrow_mut().detail = format!("waiting to log out: {text}");
                         }

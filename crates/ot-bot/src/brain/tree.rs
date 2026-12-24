@@ -81,6 +81,9 @@ pub struct Ctx<'a> {
 
 /// A hunter who has seen nothing to fight for this long has had enough.
 const QUIET_SECONDS: f64 = 100.0;
+/// A hunter that has found nothing to fight for this long, wherever it looked,
+/// goes home.
+const BARREN_SECONDS: f64 = 600.0;
 /// With less of the hunt left than this, an empty ground means going home.
 const MOVE_ON_SECONDS: f64 = 300.0;
 /// A monster the hunter found no way to is left alone for this long.
@@ -184,6 +187,8 @@ pub struct Node {
 pub struct MovingOn {
     left: Vec<usize>,
     walks: Option<u32>,
+    /// When it last had something to fight or to take, on this trip.
+    fought_at: Option<f64>,
 }
 
 /// The server's sign for "was in a fight a moment ago": the crossed swords.
@@ -585,13 +590,17 @@ impl Node {
                 }
                 // What was just gone for may be dead before the next look.
                 ctx.pack.watch(ctx.world, ctx.knowledge, ctx.reflexes.target(), ctx.now);
+                let fought_at = *moving_on.fought_at.get_or_insert(ctx.now);
                 if let Some(what) = busy_with {
                     *quiet_since = None;
+                    moving_on.fought_at = Some(ctx.now);
                     ctx.activity = format!("{} > {}", ctx.trail.join(" > "), what);
                     return Status::Running;
                 }
                 let quiet = *quiet_since.get_or_insert(ctx.now);
-                let mut home = ctx.now >= end || hurt;
+                // Time is up, or it is hurt, or there has been nothing to fight
+                // anywhere for so long that the day is better spent in town.
+                let mut home = ctx.now >= end || hurt || ctx.now - fought_at > BARREN_SECONDS;
                 // On the way to another ground: there, or still walking, or no way.
                 if let (Some(walks), false) = (moving_on.walks, home) {
                     if here.z == ground.center.z && here.distance(ground.center) <= ground.radius + 2 {
@@ -613,20 +622,22 @@ impl Node {
                 // time for one, and home when there is none.
                 if !home && ctx.now - quiet > QUIET_SECONDS {
                     moving_on.left.extend(*ctx.trip);
-                    let next = (end - ctx.now > MOVE_ON_SECONDS)
-                        .then(|| {
-                            let claims = ctx.claims.borrow();
-                            hunting::pick(
-                                ctx.knowledge,
-                                &claims,
-                                ctx.owner,
-                                here,
-                                &ctx.hunter,
-                                ctx.rng,
-                                &moving_on.left,
-                            )
-                        })
-                        .flatten();
+                    let time_left = end - ctx.now > MOVE_ON_SECONDS;
+                    let mut choose = |left: &[usize]| {
+                        let claims = ctx.claims.borrow();
+                        hunting::pick(ctx.knowledge, &claims, ctx.owner, here, &ctx.hunter, ctx.rng, left)
+                    };
+                    let mut next = time_left.then(|| choose(&moving_on.left)).flatten();
+                    // Been everywhere: back to where it began, for what has grown
+                    // back there meanwhile. With one ground only, it waits on it.
+                    if let (None, true, Some(current)) = (next, time_left, *ctx.trip) {
+                        moving_on.left = vec![current];
+                        next = choose(&moving_on.left);
+                        if next.is_none() {
+                            *quiet_since = Some(ctx.now);
+                            return Status::Running;
+                        }
+                    }
                     match next.and_then(|i| Some((i, ctx.knowledge.grounds.get(i)?))) {
                         Some((i, next)) => {
                             *ctx.trip = Some(i);
