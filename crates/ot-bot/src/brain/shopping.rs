@@ -117,6 +117,16 @@ pub struct Memory {
     /// Bankers that turned out to keep no account for the bot: a guild's banker,
     /// say. Learned once, by asking.
     no_bank: Vec<Position>,
+    /// What a shop did not have on its list after all (some deal in a thing only
+    /// with those who did them a service): the shop, the item, and whether the
+    /// bot could not sell it there or not buy it.
+    not_dealt: Vec<(Position, u16, Side)>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Side {
+    Sells,
+    Buys,
 }
 
 impl Memory {
@@ -191,6 +201,26 @@ impl Memory {
 
     fn has_bought(&self, errand: Errand, now: f64) -> bool {
         self.bought.iter().any(|(what, until)| *what == errand && now < *until)
+    }
+
+    /// Whether this shop is known not to deal in that ware for this errand.
+    fn is_not_dealt(&self, shop: Position, errand: Errand, item: u16) -> bool {
+        let side = if errand == Errand::Sell { Side::Sells } else { Side::Buys };
+        self.not_dealt.contains(&(shop, item, side))
+    }
+
+    /// The window is open: what the bot thought it could do here, and cannot.
+    fn learn_the_list(&mut self, at: Position, wares: &[Ware], shop: &Shop) {
+        self.not_dealt.retain(|(known, ..)| *known != at);
+        for ware in wares {
+            let offers = || shop.offers.iter().filter(|offer| offer.item_id == ware.item);
+            if ware.pays > 0 && !offers().any(|offer| offer.sell_price > 0) {
+                self.not_dealt.push((at, ware.item, Side::Sells));
+            }
+            if ware.charges > 0 && !offers().any(|offer| offer.buy_price > 0) {
+                self.not_dealt.push((at, ware.item, Side::Buys));
+            }
+        }
     }
 
     fn is_shunned(&self, shop: Position, now: f64) -> bool {
@@ -307,9 +337,7 @@ pub fn pressing(
     let wishes = Wishes::new(world, knowledge, pack, defs, reflex_defs, now);
     let wanted = [Errand::Bag, Errand::Ammo, Errand::Weapon, Errand::Food];
     let wanted = wanted.into_iter().filter(|errand| wishes.pressing(*errand));
-    // A shop where nobody answered a moment ago is no help for now.
-    let open = |place: &&crate::knowledge::Place| !wishes.memory.is_shunned(place.center, now);
-    wanted.partition(|errand| knowledge.shops_with(here, |ware| wishes.served_by(*errand, ware)).iter().any(open))
+    wanted.partition(|errand| !wishes.shops_for(*errand, here).is_empty())
 }
 
 /// Whether a walk to a shop would do something for the bot right now: one buys
@@ -327,10 +355,9 @@ pub fn worth_a_visit(
         return false;
     }
     let wishes = Wishes::new(world, knowledge, pack, defs, reflex_defs, now);
-    let open = |place: &&crate::knowledge::Place| !wishes.memory.is_shunned(place.center, now);
     [Errand::Sell, Errand::Food, Errand::Potions, Errand::Weapon, Errand::Ammo]
         .into_iter()
-        .any(|errand| knowledge.shops_with(here, |ware| wishes.served_by(errand, ware)).iter().any(open))
+        .any(|errand| !wishes.shops_for(errand, here).is_empty())
 }
 
 impl Shopping {
@@ -367,9 +394,8 @@ impl Shopping {
             // The next errand that is worth a walk, and who to see about it.
             while let Some(errand) = self.todo.first().copied() {
                 let wishes = Wishes::of(ctx);
-                let shops = knowledge.shops_with(here, |ware| wishes.served_by(errand, ware));
-                let unseen = |at: Position| !self.visited.contains(&at) && !wishes.memory.is_shunned(at, now);
-                match shops.into_iter().find(|place| unseen(place.center)) {
+                let shops = wishes.shops_for(errand, here);
+                match shops.into_iter().find(|place| !self.visited.contains(&place.center)) {
                     Some(place) => {
                         // Where customers stand: an NPC behind a counter cannot
                         // be walked up to. One of the nearest few, not always the same.
@@ -507,6 +533,9 @@ impl Shopping {
                     let in_the_bank = shop.money.saturating_sub(gold(world, ctx.pack.carried(world)));
                     if ctx.pack.shops.balance() != Some(in_the_bank) {
                         ctx.pack.shops.learn_balance(in_the_bank, now);
+                    }
+                    if visit.deals == 0 {
+                        ctx.pack.shops.learn_the_list(visit.shop, knowledge.wares(&visit.npc), shop);
                     }
                     let wishes = Wishes::of(ctx);
                     let deal =
@@ -784,6 +813,18 @@ impl<'a> Wishes<'a> {
         }
     }
 
+    /// The shops that would get the errand anywhere, nearest first: not one where
+    /// nobody answered a moment ago, nor one that did not have the thing on its list.
+    fn shops_for(&self, errand: Errand, here: Position) -> Vec<&'a crate::knowledge::Place> {
+        let deals = |place: &crate::knowledge::Place| {
+            let mut wares = self.knowledge.wares(&place.name).iter();
+            wares.any(|w| self.served_by(errand, w) && !self.memory.is_not_dealt(place.center, errand, w.item))
+        };
+        let mut shops = self.knowledge.shops_with(here, |ware| self.served_by(errand, ware));
+        shops.retain(|place| !self.memory.is_shunned(place.center, self.now) && deals(place));
+        shops
+    }
+
     /// Whether going to an NPC with this ware would get the errand anywhere. For
     /// buying: only when the bot is down to half of what it likes to have, can
     /// pay, and was not turned away lately. What it cannot do without it goes
@@ -1051,6 +1092,27 @@ mod tests {
             bought.push((item_id, u32::from(amount)));
         }
         bought
+    }
+
+    #[test]
+    fn a_thing_that_is_not_on_the_shops_list_is_no_reason_to_go_back() {
+        let (town, defs, reflexes) = (town(), defs(), ReflexDefs::default());
+        let (world, mut pack) = paladin(BOW, 50, &[]);
+        let here = world.pos.unwrap();
+        let shops = |pack: &Pack, errand| {
+            let shops = Wishes::new(&world, &town, pack, &defs, &reflexes, 0.0).shops_for(errand, here);
+            shops.into_iter().map(|place| place.center).collect::<Vec<_>>()
+        };
+        let there = shops(&pack, Errand::Food);
+        assert_eq!((there.len(), shops(&pack, Errand::Weapon).len()), (1, 1));
+        // Its window has no ham today, whatever the bot had heard.
+        let mut shop = window(50);
+        shop.offers.retain(|offer| offer.item_id != HAM);
+        pack.shops.learn_the_list(there[0], town.wares("Rashid"), &shop);
+        assert_eq!((shops(&pack, Errand::Food).len(), shops(&pack, Errand::Weapon).len()), (0, 1));
+        // And once it has some again, that is learned too.
+        pack.shops.learn_the_list(there[0], town.wares("Rashid"), &window(50));
+        assert_eq!(shops(&pack, Errand::Food).len(), 1);
     }
 
     #[test]

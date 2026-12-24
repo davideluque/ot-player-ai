@@ -14,6 +14,17 @@ const ASIDE_PAUSE_SECONDS: f64 = 2.5;
 /// A bot notices it is in the way after standing there this long.
 const IN_THE_WAY_SECONDS: f64 = 4.0;
 
+/// What the bot is about, as far as manners go.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum About {
+    /// No business out in the wild right now.
+    Town,
+    /// Out hunting: the wild is where it means to be.
+    Hunt,
+    /// With somebody, standing where they want it: it only makes way.
+    Company,
+}
+
 #[derive(Default)]
 pub struct Manners {
     next_check: f64,
@@ -21,14 +32,13 @@ pub struct Manners {
 }
 
 impl Manners {
-    /// `still_since` is when the bot last took a step. `at_home`: the bot has no
-    /// business out in the wild right now.
+    /// `still_since` is when the bot last took a step.
     pub fn tick(
         &mut self,
         around: &Surroundings,
         mover: &mut Mover,
         still_since: f64,
-        at_home: bool,
+        about: About,
         now: f64,
         rng: &mut Rng,
     ) {
@@ -56,17 +66,26 @@ impl Manners {
                 free.retain(|p| around.knowledge.standable(*p));
             }
             free.sort();
-            if let Some(aside) = rng.pick(&free) {
-                mover.go(*aside, 0, now);
+            // No room at the side, as in a tunnel: back, ahead of them.
+            let back = line.iter().position(|p| *p == here).and_then(|at| line.get(at + 1)).copied();
+            let back =
+                back.filter(|p| about == About::Company && around.world.standable(*p) && around.knowledge.allows(*p));
+            if let Some(aside) = rng.pick(&free).copied() {
+                mover.go(aside, 0, now);
                 self.quiet_until = now + ASIDE_PAUSE_SECONDS;
+            } else if let Some(back) = back {
+                mover.go(back, 0, now);
             }
+            return;
+        }
+        if about == About::Company {
             return;
         }
 
         // Out where the monsters live with nothing to do there: back towards town.
         // (A stroll never picks such a place, but a bot can be chased, pushed, or
         // logged in there.)
-        if at_home && around.knowledge.is_wild(here) && now - still_since > IN_THE_WAY_SECONDS {
+        if about == About::Town && around.knowledge.is_wild(here) && now - still_since > IN_THE_WAY_SECONDS {
             if let Some(home) = around.knowledge.home(here) {
                 mover.go(home, 4, now);
                 self.quiet_until = now + ASIDE_PAUSE_SECONDS;
@@ -114,7 +133,7 @@ mod tests {
         now: f64,
     ) {
         let around = Surroundings { world, knowledge, claims, owner: ME };
-        Manners::default().tick(&around, mover, still_since, true, now, &mut Rng::seeded(4));
+        Manners::default().tick(&around, mover, still_since, About::Town, now, &mut Rng::seeded(4));
     }
 
     #[test]
@@ -138,6 +157,24 @@ mod tests {
     }
 
     #[test]
+    fn in_a_tunnel_it_walks_back_ahead_of_the_one_it_is_with() {
+        let mut world = world();
+        let here = world.pos.unwrap();
+        for tile in Direction::ALL.into_iter().filter_map(|dir| here.step(dir)).filter(|p| p.y != here.y) {
+            world.tiles.remove(&tile);
+        }
+        let (knowledge, claims) = (Knowledge::default(), RefCell::new(Claims::default()));
+        let from = Position::new(97, 100, 7);
+        let add = Report::TileAdd { pos: from, stack_pos: 1, thing: creature(7, "Ana", true, 0) };
+        world.apply(add, 9.0, &mut Vec::new());
+        world.apply(Report::CreatureMove { from, stack_pos: 1, to: Position::new(98, 100, 7) }, 10.0, &mut Vec::new());
+        let around = Surroundings { world: &world, knowledge: &knowledge, claims: &claims, owner: ME };
+        let mut mover = Mover::default();
+        Manners::default().tick(&around, &mut mover, 0.0, About::Company, 10.2, &mut Rng::seeded(4));
+        assert!(mover.goal().is_some_and(|back| back.y == here.y && back.x == here.x + 1), "{:?}", mover.goal());
+    }
+
+    #[test]
     fn heads_back_to_town_when_it_finds_itself_among_monsters() {
         // The bot stands at the west end, next to where a snake lives; the temple
         // lies out of the snake's sight.
@@ -156,7 +193,7 @@ mod tests {
         // With business out there, it stays.
         let mut mover = Mover::default();
         let around = Surroundings { world: &world, knowledge: &knowledge, claims: &claims, owner: ME };
-        Manners::default().tick(&around, &mut mover, 0.0, false, 10.0, &mut Rng::seeded(4));
+        Manners::default().tick(&around, &mut mover, 0.0, About::Hunt, 10.0, &mut Rng::seeded(4));
         assert_eq!(mover.goal(), None);
     }
 

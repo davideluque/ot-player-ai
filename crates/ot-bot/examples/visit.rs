@@ -7,7 +7,7 @@
 //! Actions: `goto:X,Y[,NEAR]` (same floor), `to:X,Y,Z[,NEAR]` (any floor), `say:TEXT`, `wait:SECONDS`, `who` (players in view),
 //! `approach:NAME` (walk straight at a player in view), `attack:NAME` (the nearest
 //! creature of that name; `attack:nobody` stops), `strike:NAME,SECONDS`
-//! (wait for a player, attack for so long, then stop), `log:on` / `log:off` (print what the server sends, map aside).
+//! (wait for a player, attack for so long, then stop), `invite:NAME` (into a party), `disband` (leave it), `log:on` / `log:off` (print what the server sends, map aside).
 
 use anyhow::{anyhow, Result};
 use ot_bot::config::Config;
@@ -255,6 +255,19 @@ async fn main() -> Result<()> {
                     }
                     player.live(Duration::from_millis(500), false).await?;
                 }
+            }
+            // invite:NAME asks a player into the test player's party; disband: leaves it.
+            "invite" => {
+                let guest = player.world.visible_creatures().find(|c| c.name.eq_ignore_ascii_case(rest)).map(|c| c.id);
+                match guest {
+                    Some(id) => player.conn.send(&Deed::PartyInvite(id)).await?,
+                    None => println!("{:7.1}  {rest} is not in view", player.now()),
+                }
+                player.live(Duration::from_millis(300), false).await?;
+            }
+            "disband" => {
+                player.conn.send(&Deed::PartyLeave).await?;
+                player.live(Duration::from_millis(300), false).await?;
             }
             "attack" => {
                 let here = player.world.pos.ok_or_else(|| anyhow!("not in the game"))?;

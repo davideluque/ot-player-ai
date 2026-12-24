@@ -1,0 +1,757 @@
+//! Going along with a player: somebody asks, the bot says yes or no, and then it
+//! follows, fights what they fight, helps when they are hurt, waits when told to,
+//! and leaves politely. The words are data (`behavior/company.toml`).
+//!
+//! It walks only ways the map knows, and the map's ways all lead back as well: it
+//! never follows anybody into a place it could not leave on foot.
+
+use super::pieces::Surroundings;
+use super::reflexes::Reflexes;
+use super::temperament::People;
+use crate::knowledge::Knowledge;
+use crate::mover::{MoveState, Mover};
+use crate::rng::Rng;
+use crate::voice::Voice;
+use crate::world::{Creature, Event, World};
+use ot_game::deed::Speech;
+use ot_game::{CreatureKind, Deed, PartyMark, Place, Position};
+use std::collections::HashSet;
+
+/// It keeps this close: near enough to help, not in the way.
+const KEEP_TILES: u32 = 2;
+/// Somebody who asks without a name means the only one this close to them.
+const MEANT_TILES: u32 = 4;
+/// It does not chase monsters further than this from the one it goes along with.
+const FIGHT_TILES: u32 = 6;
+/// A blow of theirs says for this long what they are fighting.
+const THEIR_FIGHT_SECONDS: f64 = 5.0;
+/// Out of sight for this long, it asks where they are.
+const ASK_WHERE_SECONDS: f64 = 15.0;
+/// How long somebody it asked to wait a moment is kept waiting at most.
+const LATER_SECONDS: f64 = 90.0;
+/// Badly hurt: what bites them comes first.
+const HURT_PERCENT: u8 = 50;
+/// Potions it keeps for itself.
+const OWN_POTIONS: u32 = 3;
+const POTION_PAUSE_SECONDS: f64 = 2.5;
+/// A server may refuse to let somebody out of a party in a fight: asked again
+/// this often, for this long.
+const LEAVE_PARTY_EVERY: f64 = 5.0;
+const LEAVE_PARTY_FOR: f64 = 150.0;
+/// A line may hold this many words more than the phrase that is looked for.
+const SPARE_WORDS: usize = 6;
+/// And only this many when the phrase is a single word: "where do you come from"
+/// asks nobody along.
+const SPARE_WORDS_BESIDE_ONE: usize = 2;
+/// Told to help, it goes for whatever is near them for this long.
+const HELP_SECONDS: f64 = 10.0;
+/// After a walk to them that came to nothing it thinks again this much later.
+const WALK_AGAIN_SECONDS: f64 = 2.0;
+
+/// One language: what to listen for, and what to say.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Tongue {
+    pub come: Vec<String>,
+    pub wait: Vec<String>,
+    pub follow: Vec<String>,
+    pub help: Vec<String>,
+    pub leave: Vec<String>,
+    /// Turns "leave me" and "come with me" into their opposite.
+    pub not: Vec<String>,
+    pub yes: Vec<String>,
+    pub no: Vec<String>,
+    pub later: Vec<String>,
+    pub taken: Vec<String>,
+    pub ok: Vec<String>,
+    pub lost: Vec<String>,
+    pub no_way: Vec<String>,
+    pub bye: Vec<String>,
+    pub must_go: Vec<String>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct CompanyDefs {
+    /// How likely the shyest and the most outgoing go along with a stranger.
+    pub sociable: (f64, f64),
+    pub stay_minutes: (f64, f64),
+    pub wait_for_seconds: f64,
+    pub heal_below: f64,
+    /// None: the bots go along with nobody.
+    pub tongues: Vec<Tongue>,
+}
+
+impl Default for CompanyDefs {
+    fn default() -> Self {
+        CompanyDefs {
+            sociable: (0.5, 1.0),
+            stay_minutes: (60.0, 120.0),
+            wait_for_seconds: 120.0,
+            heal_below: 0.4,
+            tongues: Vec::new(),
+        }
+    }
+}
+
+/// What the bot may know when it makes up its mind about company.
+pub struct Scene<'a> {
+    pub around: Surroundings<'a>,
+    pub defs: &'a CompanyDefs,
+    /// Lower-case names of this program's own bots.
+    pub bots: &'a HashSet<String>,
+    /// 0 to 1 each.
+    pub social: f64,
+    pub patient: f64,
+    /// In the middle of a deal, or running for its life: not this moment.
+    pub busy: bool,
+    /// It has nothing left to go on with.
+    pub spent: bool,
+    /// It is about to log off.
+    pub must_leave: bool,
+    /// The monsters that are at the bot itself.
+    pub at_me: &'a [u32],
+    /// The healing potions it knows how to use, by name.
+    pub potions: &'a [String],
+    pub now: f64,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Order {
+    Come,
+    Wait,
+    Follow,
+    Help,
+    Leave,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Verdict {
+    Yes,
+    No,
+    Taken,
+}
+
+#[derive(Clone, Debug)]
+struct Asked {
+    name: String,
+    /// The one whose party to join, if that is how they asked.
+    party: Option<u32>,
+    tongue: usize,
+    privately: bool,
+    verdict: Verdict,
+    answer_at: f64,
+    asked_at: f64,
+    said_later: bool,
+}
+
+#[derive(Clone, Debug)]
+struct Friend {
+    name: String,
+    tongue: usize,
+    until: f64,
+    /// Told to wait: where.
+    waits_at: Option<Position>,
+    /// Where they were seen last, and where last on the floor the bot is on.
+    seen: Position,
+    seen_at: f64,
+    last_here: Position,
+    asked_where: bool,
+    said_no_way: bool,
+    /// The spot they left the floor from, and where the passage there comes out.
+    went: Option<(Position, Option<Position>)>,
+    walk_again_at: f64,
+    /// The walk under way is one to them, not a step aside.
+    walks: bool,
+    help_until: f64,
+    /// What they struck last, and when.
+    strikes: Option<(String, f64)>,
+    next_potion: f64,
+}
+
+#[derive(Default)]
+pub struct Company {
+    asked: Option<Asked>,
+    friend: Option<Friend>,
+    /// Getting out of the party: when to give up on it, when to ask next.
+    leaving_party: Option<(f64, f64)>,
+    /// It just parted from somebody: the walk and the fight that were theirs end.
+    parted: bool,
+    /// Invitations already thought about, by who sent them.
+    considered: HashSet<u32>,
+}
+
+/// Lower case without accents, letters and digits only, as words.
+fn words_of(text: &str) -> Vec<String> {
+    let plain = |c: char| match c {
+        'á' | 'à' | 'â' => 'a',
+        'é' | 'è' | 'ê' => 'e',
+        'í' | 'ì' => 'i',
+        'ó' | 'ò' | 'ô' => 'o',
+        'ú' | 'ù' | 'ü' => 'u',
+        'ñ' => 'n',
+        other => other,
+    };
+    let text: String = text.to_lowercase().chars().map(plain).collect();
+    text.split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).map(str::to_string).collect()
+}
+
+/// The words without the bot's name, and whether the name was among them. A first
+/// name will do, unless somebody else in sight has the same.
+fn without_name(said: &[String], me: &str, others: &[String]) -> (Vec<String>, bool) {
+    let mine = words_of(me);
+    let find = |part: &[String]| {
+        (!part.is_empty())
+            .then(|| said.windows(part.len()).position(|w| w == part))
+            .flatten()
+            .map(|at| (at, part.len()))
+    };
+    let shared = others.iter().any(|other| words_of(other).first() == mine.first());
+    let found = find(&mine).or_else(|| if shared { None } else { find(&mine[..mine.len().min(1)]) });
+    match found {
+        Some((at, n)) => (said[..at].iter().chain(&said[at + n..]).cloned().collect(), true),
+        None => (said.to_vec(), false),
+    }
+}
+
+/// Whether one of the phrases is in what was said, and little else.
+fn means(said: &[String], phrases: &[String]) -> bool {
+    phrases.iter().any(|phrase| {
+        let phrase = words_of(phrase);
+        let spare = if phrase.len() == 1 { SPARE_WORDS_BESIDE_ONE } else { SPARE_WORDS };
+        !phrase.is_empty()
+            && said.len() <= phrase.len() + spare
+            && said.windows(phrase.len()).any(|w| w == phrase.as_slice())
+    })
+}
+
+fn in_a_party(mark: PartyMark) -> bool {
+    !matches!(mark, PartyMark::None | PartyMark::Inviting | PartyMark::Invited | PartyMark::Other(_))
+}
+
+fn by_name<'a>(world: &'a World, name: &str) -> Option<&'a Creature> {
+    world.visible_creatures().find(|c| c.kind == CreatureKind::Player && c.name.eq_ignore_ascii_case(name))
+}
+
+fn first_name(name: &str) -> &str {
+    name.split_whitespace().next().unwrap_or(name)
+}
+
+impl Company {
+    /// Whom the bot goes along with right now.
+    pub fn with(&self) -> Option<&str> {
+        self.friend.as_ref().map(|friend| friend.name.as_str())
+    }
+
+    /// Whether the bot is about to say yes to somebody.
+    pub fn begins(&self, now: f64) -> bool {
+        self.asked.as_ref().is_some_and(|asked| asked.verdict == Verdict::Yes && now >= asked.answer_at)
+    }
+
+    /// Somebody struck a monster: worth knowing when it is the one the bot is with.
+    pub fn struck(&mut self, by: &str, whom: &str, now: f64) {
+        if let Some(friend) = self.friend.as_mut().filter(|friend| friend.name.eq_ignore_ascii_case(by)) {
+            friend.strikes = Some((whom.to_lowercase(), now));
+        }
+    }
+
+    pub fn on_events(
+        &mut self,
+        events: &[Event],
+        scene: &Scene,
+        people: &mut People,
+        voice: &mut Voice,
+        rng: &mut Rng,
+    ) {
+        for event in events {
+            if let Event::Heard { speaker, class, text, .. } = event {
+                self.hear(speaker, *class, text, scene, people, voice, rng);
+            }
+            if matches!(event, Event::Died) {
+                if let Some(friend) = self.friend.take() {
+                    people.tell(format!("died in the company of {}", friend.name), scene.now);
+                }
+                self.asked = None;
+            }
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn hear(
+        &mut self,
+        speaker: &str,
+        class: ot_game::Voice,
+        text: &str,
+        scene: &Scene,
+        people: &mut People,
+        voice: &mut Voice,
+        rng: &mut Rng,
+    ) {
+        use ot_game::Voice as Way;
+        let world = scene.around.world;
+        let Some(me) = world.me() else { return };
+        // Bots do not send each other about.
+        if speaker.eq_ignore_ascii_case(&me.name) || scene.bots.contains(&speaker.to_lowercase()) {
+            return;
+        }
+        let friend = self.friend.as_ref().is_some_and(|friend| friend.name.eq_ignore_ascii_case(speaker));
+        let privately = class == Way::Private;
+        if !(privately || matches!(class, Way::Say | Way::Yell) || (friend && class == Way::Channel)) {
+            return;
+        }
+        let players = || world.visible_creatures().filter(|c| c.kind == CreatureKind::Player && c.id != me.id);
+        let others: Vec<String> = players().map(|c| c.name.clone()).collect();
+        let (said, named) = without_name(&words_of(text), &me.name, &others);
+        // Meant for somebody else by name.
+        let others_name = |other: &String| !other.eq_ignore_ascii_case(speaker) && without_name(&said, other, &[]).1;
+        if !named && !privately && others.iter().any(others_name) {
+            return;
+        }
+        let order = |tongue: &Tongue| {
+            let orders = [
+                (Order::Leave, &tongue.leave, friend),
+                (Order::Wait, &tongue.wait, friend),
+                (Order::Follow, &tongue.follow, friend),
+                (Order::Help, &tongue.help, friend),
+                (Order::Come, &tongue.come, !friend),
+                // "Follow me" asks a stranger along as well. (One server's filter
+                // blocks every line with "come" in it.)
+                (Order::Come, &tongue.follow, !friend),
+            ];
+            let order =
+                orders.into_iter().find(|(_, phrases, open)| *open && means(&said, phrases)).map(|(o, ..)| o)?;
+            // "Don't leave me" is no order to leave.
+            let denied =
+                tongue.not.iter().map(|not| words_of(not)).any(|not| said.windows(not.len().max(1)).any(|w| w == not));
+            (!(denied && matches!(order, Order::Leave | Order::Come))).then_some(order)
+        };
+        // The language they used before goes first: some words mean something in both.
+        let before = self.friend.as_ref().filter(|_| friend).map_or(0, |friend| friend.tongue);
+        let tongues = &scene.defs.tongues;
+        let first = tongues.get(before).and_then(|tongue| Some((before, order(tongue)?)));
+        let any = || tongues.iter().enumerate().find_map(|(i, tongue)| Some((i, order(tongue)?)));
+        let Some((tongue, order)) = first.or_else(any) else { return };
+        if order == Order::Come {
+            let there = by_name(world, speaker);
+            // Without a name it must be clear who is meant.
+            let alone = there.is_some_and(|them| {
+                let near = |at: Position| at.z == them.pos.z && at.distance(them.pos) <= MEANT_TILES;
+                near(me.pos) && players().filter(|c| c.id != them.id && near(c.pos)).count() == 0
+            });
+            if named || privately || alone {
+                self.consider(speaker, None, tongue, privately, scene, people, rng);
+            }
+            return;
+        }
+        let Some(friend) = self.friend.as_mut() else { return };
+        friend.tongue = tongue;
+        let lines = &tongues[tongue];
+        match order {
+            Order::Leave => self.part(&lines.bye, "was told they can go", scene, people, voice, rng),
+            Order::Wait => {
+                friend.waits_at = world.pos;
+                people.tell(format!("waits for {speaker}"), scene.now);
+                say(&lines.ok, speaker, privately, voice, rng, scene.now);
+            }
+            Order::Follow => {
+                if friend.waits_at.take().is_some() {
+                    people.tell(format!("follows {speaker} again"), scene.now);
+                    say(&lines.ok, speaker, privately, voice, rng, scene.now);
+                }
+            }
+            Order::Help => (friend.waits_at, friend.help_until) = (None, scene.now + HELP_SECONDS),
+            Order::Come => {}
+        }
+    }
+
+    /// Somebody asked the bot along: yes or no, decided once, said after a moment.
+    #[allow(clippy::too_many_arguments)]
+    fn consider(
+        &mut self,
+        name: &str,
+        party: Option<u32>,
+        tongue: usize,
+        privately: bool,
+        scene: &Scene,
+        people: &mut People,
+        rng: &mut Rng,
+    ) {
+        if let Some(asked) = self.asked.as_mut() {
+            // They ask twice, or say it and invite as well.
+            if asked.name.eq_ignore_ascii_case(name) {
+                asked.party = asked.party.or(party);
+            }
+            return;
+        }
+        let standing = people.standing(name);
+        let (shy, outgoing) = scene.defs.sociable;
+        let chance = if standing.hurt > standing.helped {
+            0.0
+        } else if standing.helped > 0 {
+            1.0
+        } else {
+            shy + (outgoing - shy) * scene.social.clamp(0.0, 1.0)
+        };
+        let verdict = if self.friend.is_some() {
+            Verdict::Taken
+        } else if !scene.spent && people.chooses(name, "go along", chance, rng, scene.now) {
+            Verdict::Yes
+        } else {
+            Verdict::No
+        };
+        self.asked = Some(Asked {
+            name: name.to_string(),
+            party,
+            tongue,
+            privately,
+            verdict,
+            answer_at: scene.now + rng.range(0.8, 2.5),
+            asked_at: scene.now,
+            said_later: false,
+        });
+    }
+
+    fn part(
+        &mut self,
+        lines: &[String],
+        why: &str,
+        scene: &Scene,
+        people: &mut People,
+        voice: &mut Voice,
+        rng: &mut Rng,
+    ) {
+        let Some(friend) = self.friend.take() else { return };
+        // Out of earshot it is said in private.
+        let here = scene.around.world.pos;
+        let near = by_name(scene.around.world, &friend.name)
+            .is_some_and(|c| here.is_some_and(|here| here.z == c.pos.z && here.distance(c.pos) <= 7));
+        say(lines, &friend.name, !near, voice, rng, scene.now);
+        people.tell(format!("leaves {}: {why}", friend.name), scene.now);
+        self.leaving_party = Some((scene.now + LEAVE_PARTY_FOR, scene.now + 2.0));
+        self.parted = true;
+    }
+
+    /// Answers, follows, fights and leaves. Returns what the bot is doing when it
+    /// goes along with somebody; `None` leaves the body to its own plans.
+    #[allow(clippy::too_many_arguments)]
+    pub fn tick(
+        &mut self,
+        scene: &Scene,
+        people: &mut People,
+        voice: &mut Voice,
+        reflexes: &mut Reflexes,
+        mover: &mut Mover,
+        carried: &[ot_game::Item],
+        rng: &mut Rng,
+        out: &mut Vec<Deed>,
+    ) -> Option<String> {
+        let world = scene.around.world;
+        let (now, here, me) = (scene.now, world.pos?, world.me()?);
+        if std::mem::take(&mut self.parted) {
+            reflexes.stand_down(mover, out);
+        }
+        self.see_invitations(scene, people, rng, out);
+        self.leave_the_party(me.party_shield, now, out);
+        self.answer(scene, people, voice, rng, out);
+        self.friend.as_ref()?;
+        let friend = self.friend.as_mut()?;
+        let lines = scene.defs.tongues.get(friend.tongue).cloned().unwrap_or_default();
+        let them = by_name(world, &friend.name);
+        if let Some(them) = them {
+            (friend.seen, friend.seen_at) = (them.pos, now);
+            friend.asked_where = false;
+            if them.pos.z == here.z {
+                friend.last_here = them.pos;
+            }
+            if reflexes.players_attacking(world, now).contains(&them.id) {
+                self.part(&[], "they attacked", scene, people, voice, rng);
+                return None;
+            }
+        }
+        let gone_for = now - friend.seen_at;
+        let quiet = scene.at_me.is_empty();
+        if gone_for > scene.defs.wait_for_seconds {
+            self.part(&lines.bye, "lost sight of them", scene, people, voice, rng);
+            return None;
+        }
+        if (quiet && (now > friend.until || scene.spent)) || scene.must_leave {
+            let why = if scene.spent { "has nothing left to go on with" } else { "has to go" };
+            self.part(&lines.must_go, why, scene, people, voice, rng);
+            return None;
+        }
+        let name = friend.name.clone();
+        let them = them.filter(|c| c.pos.z == here.z);
+        if let Some(them) = them {
+            // Theirs may be the health that matters more.
+            let hurt = f64::from(them.health_percent) < scene.defs.heal_below * 100.0;
+            if hurt && them.health_percent > 0 && now >= friend.next_potion && them.pos.distance(here) <= 1 {
+                if let Some(potion) = spare_potion(world, scene.potions, carried) {
+                    out.push(Deed::UseOnCreature { from: Place::Anywhere, item_id: potion, creature_id: them.id });
+                    friend.next_potion = now + POTION_PAUSE_SECONDS;
+                    people.tell(format!("gives {name} a potion"), now);
+                }
+            }
+        }
+        let foe = foe(scene, friend, them, here, reflexes.target());
+        if let Some(what) = foe.and_then(|id| reflexes.engage(id, &scene.around, mover, now, out)) {
+            return Some(format!("with {name}: {what}"));
+        }
+        if reflexes.target().is_some() {
+            reflexes.stand_down(mover, out);
+        }
+        if friend.waits_at.is_some() {
+            // Waiting for somebody means that they may be gone for a while.
+            friend.seen_at = friend.seen_at.max(now - scene.defs.wait_for_seconds / 2.0);
+            if std::mem::take(&mut friend.walks) {
+                mover.stop();
+            }
+            return Some(format!("with {name}: waiting where they said"));
+        }
+        // Where to: up to them; or, when they are gone, to where they were last
+        // seen, or through the passage by which they left.
+        let (to, near) = match them {
+            Some(them) if them.pos.distance(here) <= KEEP_TILES => {
+                friend.said_no_way = false;
+                if std::mem::take(&mut friend.walks) {
+                    mover.stop();
+                }
+                return Some(format!("with {name}: at their side"));
+            }
+            Some(them) => (them.pos, KEEP_TILES),
+            None if friend.seen.z != here.z => (friend.seen, KEEP_TILES),
+            None => {
+                let left_from = friend.last_here;
+                if friend.went.is_none_or(|(from, _)| from != left_from) {
+                    friend.went = Some((left_from, passage(scene.around.knowledge, left_from)));
+                }
+                (friend.went.and_then(|(_, out)| out).unwrap_or(left_from), 0)
+            }
+        };
+        if gone_for > ASK_WHERE_SECONDS && !std::mem::replace(&mut friend.asked_where, true) {
+            say(&lines.lost, &name, true, voice, rng, now);
+        }
+        if matches!(mover.state(), MoveState::Failed(_)) {
+            friend.walk_again_at = now + WALK_AGAIN_SECONDS;
+            mover.stop();
+            if !std::mem::replace(&mut friend.said_no_way, true) {
+                say(&lines.no_way, &name, true, voice, rng, now);
+                people.tell(format!("finds no way to where {name} went"), now);
+            }
+        }
+        let there = here.z == to.z && here.distance(to) <= near;
+        let bound = mover.goal().is_some_and(|goal| goal.z == to.z && goal.distance(to) <= u32::from(near > 0));
+        if !there && !bound && now >= friend.walk_again_at {
+            mover.go(to, near, now);
+            friend.walks = true;
+        }
+        Some(format!("with {name}: {}", if them.is_some() { "following" } else { "looking for them" }))
+    }
+
+    /// An invitation to a party is a question too, or its answer to a yes.
+    fn see_invitations(&mut self, scene: &Scene, people: &mut People, rng: &mut Rng, out: &mut Vec<Deed>) {
+        let world = scene.around.world;
+        if scene.defs.tongues.is_empty() {
+            return;
+        }
+        let inviting: Vec<(u32, String)> = world
+            .visible_creatures()
+            .filter(|c| c.kind == CreatureKind::Player && c.party_shield == PartyMark::Inviting)
+            .map(|c| (c.id, c.name.clone()))
+            .collect();
+        self.considered.retain(|id| inviting.iter().any(|(inviting, _)| inviting == id));
+        for (id, name) in inviting {
+            if !self.considered.insert(id) || scene.bots.contains(&name.to_lowercase()) {
+                continue;
+            }
+            if self.with().is_some_and(|with| with.eq_ignore_ascii_case(&name)) {
+                out.push(Deed::PartyJoin(id));
+                people.tell(format!("joins the party of {name}"), scene.now);
+            } else {
+                self.consider(&name, Some(id), 0, false, scene, people, rng);
+            }
+        }
+    }
+
+    fn leave_the_party(&mut self, mark: PartyMark, now: f64, out: &mut Vec<Deed>) {
+        let Some((give_up_at, next)) = self.leaving_party else { return };
+        if self.friend.is_some() || now > give_up_at {
+            self.leaving_party = None;
+        } else if now >= next {
+            if in_a_party(mark) {
+                out.push(Deed::PartyLeave);
+                self.leaving_party = Some((give_up_at, now + LEAVE_PARTY_EVERY));
+            } else {
+                self.leaving_party = None;
+            }
+        }
+    }
+
+    fn answer(&mut self, scene: &Scene, people: &mut People, voice: &mut Voice, rng: &mut Rng, out: &mut Vec<Deed>) {
+        let now = scene.now;
+        let Some(asked) = self.asked.as_mut().filter(|asked| now >= asked.answer_at) else { return };
+        let lines = scene.defs.tongues.get(asked.tongue).cloned().unwrap_or_default();
+        let (name, privately) = (asked.name.clone(), asked.privately);
+        if asked.verdict == Verdict::Yes && scene.busy {
+            // What it is in the middle of comes first, but not for ever.
+            if !std::mem::replace(&mut asked.said_later, true) {
+                say(&lines.later, &name, privately, voice, rng, now);
+            }
+            if now - asked.asked_at > LATER_SECONDS {
+                self.asked = None;
+            }
+            return;
+        }
+        let Some(asked) = self.asked.take() else { return };
+        match asked.verdict {
+            Verdict::Taken => {
+                let with = self.with().map(first_name).unwrap_or("somebody").to_string();
+                let lines: Vec<String> = lines.taken.iter().map(|line| line.replace("{name}", &with)).collect();
+                say(&lines, &name, privately, voice, rng, now);
+            }
+            Verdict::No => {
+                say(&lines.no, &name, privately, voice, rng, now);
+                people.tell(format!("does not go along with {name}"), now);
+            }
+            Verdict::Yes => {
+                let Some(them) = by_name(scene.around.world, &name) else {
+                    // Asked from afar: it cannot know where they are.
+                    say(&lines.lost, &name, true, voice, rng, now);
+                    return;
+                };
+                say(&lines.yes, &name, privately, voice, rng, now);
+                if let Some(id) = asked.party {
+                    out.push(Deed::PartyJoin(id));
+                }
+                let (short, long) = scene.defs.stay_minutes;
+                let stays = (short + (long - short) * scene.patient.clamp(0.0, 1.0)) * rng.range(0.9, 1.1);
+                people.tell(format!("goes along with {name}"), now);
+                self.leaving_party = None;
+                self.friend = Some(Friend {
+                    name,
+                    tongue: asked.tongue,
+                    until: now + stays * 60.0,
+                    waits_at: None,
+                    seen: them.pos,
+                    seen_at: now,
+                    last_here: them.pos,
+                    asked_where: false,
+                    said_no_way: false,
+                    went: None,
+                    walk_again_at: 0.0,
+                    walks: false,
+                    help_until: 0.0,
+                    strikes: None,
+                    next_potion: 0.0,
+                });
+            }
+        }
+    }
+}
+
+/// Picks one of the lines and says it, to everybody around or to one alone.
+fn say(lines: &[String], to: &str, privately: bool, voice: &mut Voice, rng: &mut Rng, now: f64) {
+    let lines: Vec<String> = lines.iter().map(|line| line.replace("{name}", first_name(to))).collect();
+    let lines: Vec<String> = lines.into_iter().filter(|line| voice.allowed(line)).collect();
+    if let Some(text) = rng.pick(&lines).cloned() {
+        let speech = if privately { Speech::Private { to: to.to_string(), text } } else { Speech::Say(text) };
+        voice.say(speech, now, rng);
+    }
+}
+
+/// The passage somebody seen last at `at` must have taken: where it comes out.
+fn passage(knowledge: &Knowledge, at: Position) -> Option<Position> {
+    let near = knowledge.links().filter(|link| link.at.z == at.z && link.at.distance(at) <= 1);
+    near.min_by_key(|link| link.at.distance(at)).map(|link| link.to)
+}
+
+/// What to fight: what bites them first when they are badly hurt; else what they
+/// fight, what is at them, and what is at the bot itself.
+fn foe(scene: &Scene, friend: &Friend, them: Option<&Creature>, here: Position, target: Option<u32>) -> Option<u32> {
+    let (world, knowledge, now) = (scene.around.world, scene.around.knowledge, scene.now);
+    let monsters = || {
+        world.visible_creatures().filter(|c| {
+            c.kind == CreatureKind::Monster && c.health_percent > 0 && c.pos.z == here.z && !knowledge.is_safe(c.pos)
+        })
+    };
+    let at_me = || monsters().filter(|c| scene.at_me.contains(&c.id)).min_by_key(|c| (Some(c.id) != target, c.id));
+    let Some(them) = them.filter(|them| them.pos.distance(here) <= FIGHT_TILES) else {
+        return at_me().map(|c| c.id);
+    };
+    let near_them = || monsters().filter(|c| c.pos.distance(them.pos) <= FIGHT_TILES);
+    let bites = |c: &&Creature| knowledge.beast(&c.name).is_none_or(|beast| beast.worst_hit > 0);
+    let at_them = || {
+        let biting = monsters().filter(|c| c.pos.distance(them.pos) <= 1).filter(bites);
+        biting.min_by_key(|c| (Some(c.id) != target, c.health_percent, c.id))
+    };
+    let badly_hurt = || at_them().filter(|_| them.health_percent <= HURT_PERCENT);
+    // One thing at a time, as long as it stays about.
+    let current = || near_them().find(|c| Some(c.id) == target);
+    let lately = friend.strikes.as_ref().filter(|(_, at)| now - at <= THEIR_FIGHT_SECONDS);
+    let theirs = || {
+        let (what, _) = lately?;
+        let struck = near_them().filter(|c| c.health_percent < 100 && what.ends_with(&c.name.to_lowercase()));
+        struck.min_by_key(|c| (c.pos.distance(them.pos), c.id))
+    };
+    let told = || {
+        near_them().filter(|_| now < friend.help_until).filter(bites).min_by_key(|c| (c.pos.distance(them.pos), c.id))
+    };
+    badly_hurt().or_else(current).or_else(theirs).or_else(at_them).or_else(at_me).or_else(told).map(|c| c.id)
+}
+
+/// A potion to give away, when there are more than the bot wants for itself.
+fn spare_potion(world: &World, names: &[String], carried: &[ot_game::Item]) -> Option<u16> {
+    names.iter().find_map(|name| {
+        let id = world.item_types().id_of(name)?;
+        let count: u32 =
+            carried.iter().filter(|item| item.id == id).map(|item| u32::from(item.subtype.unwrap_or(1))).sum();
+        (count > OWN_POTIONS).then_some(id)
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn phrases(list: &[&str]) -> Vec<String> {
+        list.iter().map(|line| line.to_string()).collect()
+    }
+
+    #[test]
+    fn a_phrase_counts_with_a_few_words_around_it_and_not_in_a_long_sentence() {
+        let come = phrases(&["come", "come with me", "acompañame"]);
+        let means = |text| means(&words_of(text), &come);
+        assert!(means("come!") && means("Come here please") && means("hey, will you come with me to the cave"));
+        assert!(means("acompáñame") && means("ACOMPANAME"), "accents or not");
+        assert!(!means("where do you come from"));
+        assert!(!means("welcome"), "whole words only");
+    }
+
+    #[test]
+    fn a_first_name_will_do_unless_two_have_it() {
+        let said = words_of("Aldric, come");
+        assert_eq!(without_name(&said, "Aldric Vane", &[]), (words_of("come"), true));
+        assert_eq!(without_name(&said, "Aldric Vane", &phrases(&["Aldric Poe"])), (said.clone(), false));
+        let full = words_of("aldric vane come");
+        assert_eq!(without_name(&full, "Aldric Vane", &phrases(&["Aldric Poe"])), (words_of("come"), true));
+        assert!(!without_name(&said, "Mira Tallow", &[]).1);
+    }
+
+    #[test]
+    fn the_shipped_words_are_told_apart_and_none_of_the_lines_is_filtered() {
+        let text = include_str!("../../../../behavior/company.toml").to_string();
+        let small = "[goal.rest]\nplan = \"rest\"\nscore = [{ input = \"always\" }]\n[plan.rest]\nsteps = [{ wait = [1, 2] }]\n";
+        let blocked = phrases(&["com", "www"]);
+        let behavior = crate::brain::data::Behavior::from_sources(
+            &[("company.toml".into(), text), ("rest.toml".into(), small.into())],
+            &blocked,
+            crate::profile::rules(),
+        )
+        .unwrap();
+        assert_eq!(behavior.company.tongues.len(), 2);
+        for tongue in &behavior.company.tongues {
+            for line in &tongue.leave {
+                let said = words_of(line);
+                assert!(!means(&said, &tongue.wait) && !means(&said, &tongue.follow), "{line}");
+            }
+            assert!(tongue.wait.iter().all(|line| !means(&words_of(line), &tongue.leave)));
+        }
+    }
+}
