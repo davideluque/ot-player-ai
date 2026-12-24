@@ -21,6 +21,8 @@ usage: otbot [--config FILE] COMMAND
   reload             re-read the behavior files without stopping
   check              check the config and behavior files without connecting
   knowledge          what the bots know about the map: places and spots to stand on
+  fake [PORT]        the HTTP API with invented bots, for building a dashboard: needs
+                     no config, no server and no accounts (port 7373 unless given)
 
 FILE defaults to config.toml in the current folder.";
 
@@ -49,6 +51,13 @@ fn run(mut args: Vec<String>) -> Result<()> {
     };
     args.remove(0);
     let (detach, watch, json) = (flag(&mut args, "--detach"), flag(&mut args, "--watch"), flag(&mut args, "--json"));
+    if command == "fake" {
+        let port = match args.first() {
+            Some(port) => port.parse().map_err(|_| anyhow!("`otbot fake` takes a port, such as `otbot fake 7373`"))?,
+            None => 7373,
+        };
+        return ot_bot::api::fake::run(port);
+    }
     // `online` takes a number, or nothing.
     let wanted = match (command.as_str(), args.first()) {
         ("online", Some(number)) => {

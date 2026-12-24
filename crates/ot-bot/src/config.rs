@@ -15,6 +15,17 @@ pub struct Config {
     pub bots: Bots,
     #[serde(default)]
     pub paths: Paths,
+    #[serde(default)]
+    pub api: Api,
+}
+
+/// The read-only HTTP API for a dashboard on this machine.
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct Api {
+    pub enabled: bool,
+    /// Always on 127.0.0.1: there is no setting for another address.
+    pub port: u16,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -262,6 +273,7 @@ mod tests {
             server: Server::default(),
             bots: Bots { file: dir.join("bots.toml"), ..Bots::default() },
             paths: Paths::default(),
+            api: Api::default(),
         };
 
         write("[[bot]]\nname = \"Ana\"\naccount = \"a1\"\npassword = \"hunter2\"\n[bot.personality]\nbrave = 0.9\n\n[[bot]]\nname = \"Off\"\naccount = \"a2\"\npassword = \"x\"\nenabled = false\n");

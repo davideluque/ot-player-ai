@@ -384,6 +384,21 @@ impl Brain {
         &self.shared.knowledge
     }
 
+    /// What is in the backpack, as far as the bot has looked.
+    pub fn carried<'a>(&self, world: &'a World) -> &'a [ot_game::Item] {
+        self.pack.carried(world)
+    }
+
+    /// What is in the bank, as far as the bot knows.
+    pub fn savings(&self) -> Option<u32> {
+        self.shared.savings.get()
+    }
+
+    /// Everybody the bot remembers, for the API.
+    pub fn acquaintances(&self) -> Vec<crate::api::view::Acquaintance> {
+        crate::api::watch::acquaintances(&self.shared.people.borrow(), &self.shared.bots.borrow())
+    }
+
     pub fn on_events(&mut self, world: &World, events: &[Event], now: f64) {
         let bots = Rc::clone(&self.shared.bots);
         let bots = bots.borrow();
@@ -699,7 +714,7 @@ impl Brain {
                 (true, _) => ", with nothing to fight with",
                 (false, _) => "",
             };
-            self.notes.push(format!("runs for it at {health:.0}% of its health{unarmed}"));
+            self.notes.push(format!("runs for it at {health:.0}% of their health{unarmed}"));
             self.chooser.finished(goals, true, now);
             self.pack.leave_the_bodies(out);
             (self.trip, self.trip_over) = (None, false);

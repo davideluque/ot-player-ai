@@ -12,6 +12,7 @@ pub mod lua_table;
 pub mod map;
 pub mod monsters;
 pub mod npcs;
+pub mod outfits;
 pub mod passages;
 pub mod spawns;
 pub mod spells;
@@ -73,7 +74,11 @@ impl Reader for Tfs {
         };
         let npcs = npcs_of(&dir.join("npc"), &spawns);
         let foods = foods::load(dir).map_err(|e| DataError::format(format!("cannot read the food script: {e}")))?;
-        Ok(GameData { items, map, spawns, npcs, monsters, passages, spells, foods, blocked_words })
+        // Without the file nobody can say whose looks are whose.
+        let looks = std::fs::read(dir.join("XML").join("outfits.xml"))
+            .map(|b| outfits::looks(&String::from_utf8_lossy(&b)))
+            .unwrap_or_default();
+        Ok(GameData { items, map, spawns, npcs, monsters, passages, spells, foods, looks, blocked_words })
     }
 }
 

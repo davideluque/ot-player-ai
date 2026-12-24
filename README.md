@@ -26,6 +26,8 @@ Crates:
 | `crates/ot-bot` | The `otbot` program: the bot engine and the command line. Only its `profile.rs` knows versions and servers by name. |
 | `crates/ot-sim` | A tiny 8.60 game server for tests: enough to log in, walk, talk, be teleported and log out. |
 
+A read-only HTTP API tells a dashboard on the same machine what the bots do and see: [docs/api.md](docs/api.md). `otbot fake` serves it with invented bots, without a game.
+
 The bots are not tied to one version of the game or to one server: `profile` in `config.toml` chooses the wire, the reader of the data files and the rules. [docs/adding-a-version.md](docs/adding-a-version.md) says how to add one; `messages/` holds example messages as plain JSON that any program speaking the same version can test against.
 
 ### How a bot thinks

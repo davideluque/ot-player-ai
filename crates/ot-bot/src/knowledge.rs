@@ -1124,6 +1124,26 @@ impl Knowledge {
         self.places_of(PlaceKind::Temple, from).first().map(|temple| temple.center)
     }
 
+    /// The floors one can walk on somewhere, from the highest to the deepest.
+    pub fn floors(&self) -> std::collections::BTreeSet<u8> {
+        self.chunks.keys().map(|(_, _, z)| *z).collect()
+    }
+
+    /// The same for the same map, and another one when its places, its land or
+    /// its hunting grounds change.
+    pub fn fingerprint(&self) -> String {
+        use std::hash::{DefaultHasher, Hash, Hasher};
+        let mut hasher = DefaultHasher::new();
+        self.region_sizes.hash(&mut hasher);
+        for place in &self.places {
+            (&place.name, place.kind, place.center).hash(&mut hasher);
+        }
+        for ground in &self.grounds {
+            ground.center.hash(&mut hasher);
+        }
+        format!("{:016x}", hasher.finish())
+    }
+
     /// What `otbot knowledge` prints.
     pub fn summary(&self) -> String {
         let positions = self.walk_positions();

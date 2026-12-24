@@ -1,5 +1,6 @@
 //! One bot's life: log in, sense, think, act, and log out when asked.
 
+use crate::api::view::Happening;
 use crate::brain::data::Behavior;
 use crate::brain::temperament::People;
 use crate::brain::{Brain, Shared};
@@ -53,6 +54,10 @@ pub struct Setup {
     pub wardrobe: Rc<RefCell<crate::wardrobe::Wardrobe>>,
     /// How many may be online, and whose turn it is.
     pub roster: Rc<crate::roster::Roster>,
+    /// Whose looks are whose.
+    pub looks: std::collections::HashMap<u16, ot_data::Sex>,
+    /// Where what the bots do and see is told, for the API.
+    pub watches: crate::api::watch::Watches,
 }
 
 /// Marks a bot as in the game for as long as its session lasts, however it ends.
@@ -142,6 +147,9 @@ pub async fn run_session(
         s.logins += 1;
     }
 
+    let tell = |what: Happening| setup.watches.of(name, |watch| watch.happened(what));
+    tell(Happening::new("login", "logged in", None));
+
     let layout = Layout(&setup.items);
     loop {
         let stopping = *stop.borrow();
@@ -184,6 +192,7 @@ pub async fn run_session(
                             // Nothing but a logout is accepted after death.
                             died = true;
                             log::line(name, "died");
+                            tell(Happening::new("death", "died", world.pos));
                             let mut s = status.borrow_mut();
                             s.deaths += 1;
                             s.died_at = Some(Instant::now());
@@ -195,12 +204,17 @@ pub async fn run_session(
                         Event::Heard { class: Voice::FromNpc, text, speaker, .. } => {
                             log::line(name, format!("hears {speaker}: {text}"));
                         }
+                        Event::LevelChanged { old, new } => {
+                            let how = if new > old { "reached" } else { "fell back to" };
+                            tell(Happening::new("level", format!("{how} level {new}"), world.pos));
+                        }
                         Event::Message { class: Notice::Small, text } if leaving.is_some() => {
                             status.borrow_mut().detail = format!("waiting to log out: {text}");
                         }
                         _ => {}
                     }
                 }
+                setup.watches.of(name, |watch| watch.saw(&world, &events));
                 brain.on_events(&world, &events, now);
                 events.clear();
             }
@@ -240,6 +254,7 @@ pub async fn run_session(
                 s.day.plans_done += seen.1 - counted.1;
                 s.day.flights += seen.2 - counted.2;
                 counted = seen;
+                setup.watches.of(name, |watch| watch.looks(&world, &brain, &s, &entry.vocation, &setup.looks));
             }
             _ = stop.changed(), if !stopping => {}
             changed = behavior.changed(), if reloadable => {
@@ -279,6 +294,8 @@ pub async fn run_session(
             }
         }
         for what in brain.news() {
+            let kind = if what.starts_with("turns to: ") { "plan" } else { "story" };
+            tell(Happening::new(kind, what.as_str(), world.pos));
             log::line(name, what);
         }
         for msg in out.drain(..) {
@@ -286,6 +303,7 @@ pub async fn run_session(
                 // A spell's words are not talk.
                 Deed::Say(speech) if setup.knowledge.is_spell(speech.text()) => {
                     log::line(name, format!("casts: {}", speech.text()));
+                    tell(Happening::new("remedy", format!("casts {}", speech.text()), world.pos));
                     status.borrow_mut().remedies += 1;
                 }
                 Deed::Say(speech) => {
@@ -294,37 +312,67 @@ pub async fn run_session(
                 }
                 Deed::ShopClose => log::line(name, "closes the shop's window"),
                 Deed::UseOnCreature { item_id, .. } => {
-                    log::line(name, format!("uses: {}", setup.items.name(*item_id)));
+                    let item = setup.items.name(*item_id);
+                    log::line(name, format!("uses: {item}"));
+                    tell(Happening::new("remedy", format!("uses {item}"), world.pos).with(item, 1));
                     status.borrow_mut().remedies += 1;
                 }
                 // Something carried, used as with a hotkey: here that is a meal.
                 Deed::UseItem { at: Place::Anywhere, item_id, .. } => {
-                    log::line(name, format!("eats: {}", setup.items.name(*item_id)));
+                    let item = setup.items.name(*item_id);
+                    log::line(name, format!("eats: {item}"));
+                    tell(Happening::new("meal", format!("eats {item}"), world.pos).with(item, 1));
                     status.borrow_mut().meals += 1;
                 }
                 Deed::ShopSell { item_id, amount, .. } => {
-                    log::line(name, format!("sells: {amount} {}", setup.items.name(*item_id)));
+                    let item = setup.items.name(*item_id);
+                    log::line(name, format!("sells: {amount} {item}"));
+                    tell(
+                        Happening::new("trade", format!("sells {amount} {item}"), world.pos)
+                            .with(item, u32::from(*amount)),
+                    );
                     status.borrow_mut().deals += 1;
                 }
                 Deed::ShopBuy { item_id, amount, .. } => {
-                    log::line(name, format!("buys: {amount} {}", setup.items.name(*item_id)));
+                    let item = setup.items.name(*item_id);
+                    log::line(name, format!("buys: {amount} {item}"));
+                    tell(
+                        Happening::new("trade", format!("buys {amount} {item}"), world.pos)
+                            .with(item, u32::from(*amount)),
+                    );
                     status.borrow_mut().deals += 1;
                 }
                 // Off the floor.
                 Deed::MoveThing { from, to, item_id, count } if from.on_the_ground() && !to.on_the_ground() => {
-                    log::line(name, format!("picks up: {count} {}", setup.items.name(*item_id)));
+                    let item = setup.items.name(*item_id);
+                    log::line(name, format!("picks up: {count} {item}"));
+                    tell(
+                        Happening::new("loot", format!("picks up {count} {item}"), world.pos)
+                            .with(item, u32::from(*count)),
+                    );
                     status.borrow_mut().taken += 1;
                 }
                 // Onto the body: a weapon or its ammunition. Off it: out of the way.
                 Deed::MoveThing { from, to, item_id, count } if !from.on_the_ground() && !to.on_the_ground() => {
-                    let what = format!("{count} {}", setup.items.name(*item_id));
+                    let item = setup.items.name(*item_id);
+                    let what = format!("{count} {item}");
+                    let told = |kind, verb: &str| {
+                        tell(Happening::new(kind, format!("{verb} {what}"), world.pos).with(item, u32::from(*count)));
+                    };
                     match (matches!(from, Place::Held { .. }), *to == Place::Worn(Slot::Back)) {
                         (true, true) => {
                             log::line(name, format!("takes: {what}"));
+                            told("loot", "takes");
                             status.borrow_mut().taken += 1;
                         }
-                        (true, false) => log::line(name, format!("puts on: {what}")),
-                        (false, _) => log::line(name, format!("puts away: {what}")),
+                        (true, false) => {
+                            log::line(name, format!("puts on: {what}"));
+                            told("gear", "puts on");
+                        }
+                        (false, _) => {
+                            log::line(name, format!("puts away: {what}"));
+                            told("gear", "puts away");
+                        }
                     }
                 }
                 _ => {}

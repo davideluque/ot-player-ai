@@ -8,6 +8,7 @@
 | Between 3 and 4: what playing with the bots showed (outfits, a calmer day, things on the floor, `otbot online`) | done and merged; each seen on a private copy of the real server; on the shared test server since 2026-12-24 (see the handover) |
 | After the handover: the poor archer, and the others who run out of what they fight with | done: arrows by the quiver or not at all, spears for the trip, a mage's mana; seen on a private copy of the real server but for the two things named under "Since the handover" |
 | Not tied to one game version or server | done |
+| The read-only HTTP API (issue #37) | done: seen on a private copy of the real server |
 | 4. Join and help a player | not started; the facts about parties on this server are collected below |
 | Hunting together (issue #33) | not started; comes right after 4 |
 | 5 to 8 | not started |
@@ -140,6 +141,23 @@ when it was the bot itself: the two lines together will tell the cause.
 
 One thing on the server's side may be meant so: between 3 and 5 tiles an NPC
 ignores a player it is still in conversation with, without saying goodbye.
+
+### The read-only HTTP API (issue #37, done)
+
+[docs/api.md](api.md) describes it; `crates/ot-bot/src/api/` is all of it.
+`[api]` in `config.toml` switches it on; it is off by default and has no setting
+for any address but 127.0.0.1.
+
+- The bots' side (`watch.rs`) compares and drops notes into a queue that never
+  makes it wait. A lost note only means that everything is told afresh.
+- The model (`model.rs`), the event file (`events.jsonl` in the runtime folder,
+  the last 1000) and the readers (`http.rs`) live in a thread of their own.
+- `otbot fake` (`fake.rs`) serves the same with invented bots.
+
+Seen live on the private copy with five hunting bots: a picture put together from
+the stream alone was the same as a fresh answer; no step told twice or missing in
+between; about 50 ms from a step to its message; under 4 kB a second for a
+reader. In the tests, 40 readers that never read a byte cost the bots nothing.
 
 ## Handover, 2026-12-24
 
