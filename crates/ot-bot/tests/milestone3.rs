@@ -228,7 +228,8 @@ calm_after_seconds = 4
 
 #[tokio::test(flavor = "current_thread")]
 async fn a_bot_goes_out_to_hunt_and_comes_home() {
-    let config = SimConfig { wildlife: true, ..quick_fights(0, 0) };
+    // The rats mind their own business: every fight is one the bot went looking for.
+    let config = SimConfig { wildlife: true, tame: true, ..quick_fights(0, 0) };
     let sim = Sim::start(config).await;
     let install = Install::new("m3-hunt", &sim, &[account(1, 1004, 1004)], "");
     install.use_behavior(HUNTER);
@@ -239,15 +240,29 @@ async fn a_bot_goes_out_to_hunt_and_comes_home() {
         sim.wait_for("three dead rats", Duration::from_secs(90), |e| kills(e) >= ot_sim::RATS.len()).await;
         let out_there = sim.position_of("Bot 1").expect("the bot is in the game");
         assert!(out_there.x >= ot_sim::WILDS_WEST - 6, "it hunts on the field, not at the gate: {out_there:?}");
-        // Nothing is left; after a look around it goes home.
-        let mut home = false;
-        for _ in 0..900 {
-            home = sim.position_of("Bot 1").is_some_and(ot_sim::is_safe);
+        // Nothing is left; after a look around it goes home. On the road a rat
+        // that does bite comes at it: it sees that one off and goes on home. It
+        // does not take the bite for a reason to go hunting all over again.
+        let on_the_road = |p: Position| p.x > ot_sim::GATE.x + 4 && p.x < ot_sim::WILDS_WEST - 8;
+        let (mut home, mut met, mut furthest_out) = (false, false, None);
+        for _ in 0..1200 {
+            let at = sim.position_of("Bot 1").expect("the bot is in the game");
+            if !met && on_the_road(at) {
+                sim.add_monster("Rat", Position::new(at.x - 2, at.y, at.z), 30, 3);
+                met = true;
+            }
+            if met && kills(&sim.events()) > ot_sim::RATS.len() {
+                let turned_back = furthest_out.get_or_insert(at.x + 3);
+                assert!(at.x <= *turned_back, "it went back out after the fight on the road: {at:?}");
+            }
+            home = ot_sim::is_safe(at);
             if home {
                 break;
             }
             tokio::time::sleep(Duration::from_millis(100)).await;
         }
+        assert!(met, "it came home by the road");
+        assert_eq!(kills(&sim.events()), ot_sim::RATS.len() + 1, "the rat on the road");
         let answer = control::send(&runtime, Command::Status).await.unwrap().expect("the manager answers");
         let bots: Vec<BotStatus> = serde_json::from_str(&answer).unwrap();
         assert!(home, "back at the temple: {:?} {:?}", sim.position_of("Bot 1"), bots[0].mind);
@@ -260,6 +275,6 @@ async fn a_bot_goes_out_to_hunt_and_comes_home() {
     assert_eq!(count(&events, |e| matches!(e, SimEvent::Died(_))), 0, "{events:#?}");
     // One request per rat: the server does the rest.
     let asked = count(&events, |e| matches!(e, SimEvent::Attack { .. }));
-    assert_eq!(asked, ot_sim::RATS.len(), "{events:#?}");
+    assert_eq!(asked, ot_sim::RATS.len() + 1, "{events:#?}");
     assert!(sim.online().is_empty(), "logged out: {:?}", sim.online());
 }

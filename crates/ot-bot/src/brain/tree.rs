@@ -4,7 +4,7 @@
 use super::data::{Action, Behavior, PlanKind, StepDef};
 use super::hunting::{self, Hunter};
 use super::pieces::{Place, Surroundings, CLAIM_HOLD};
-use super::reflexes::{ReflexDefs, Reflexes};
+use super::reflexes::{self, ReflexDefs, Reflexes};
 use crate::knowledge::{Claims, Knowledge};
 use crate::mover::{MoveState, Mover};
 use crate::rng::Rng;
@@ -49,6 +49,9 @@ pub struct Ctx<'a> {
     pub hunter: Hunter,
     /// The hunting ground of this trip: its place in `knowledge.grounds`.
     pub trip: &'a mut Option<usize>,
+    /// The hunting of this trip is done: what is left is the way home. A plan that
+    /// starts over (a bite on the road does that) does not go hunting again.
+    pub trip_over: &'a mut bool,
     /// Set by a step that fights of its own accord: being attacked is then its
     /// business, not an interruption.
     pub fights: bool,
@@ -60,6 +63,13 @@ const QUIET_SECONDS: f64 = 100.0;
 const GIVEN_UP_SECONDS: f64 = 60.0;
 /// ... after this many walks towards it failed in a row.
 const WALKS_TO_GIVE_UP: u32 = 4;
+/// A monster that has lost no health for this long is not worth going on with:
+/// it cannot be hurt, or it cannot be caught.
+const STALE_FIGHT_SECONDS: f64 = 45.0;
+/// However the fight stands, this long after its time the hunter turns for home.
+const OVERTIME_SECONDS: f64 = 90.0;
+/// Below this share of its health a hunter picks no new fight and heads home.
+const HURT_SHARE: f64 = 0.5;
 
 enum Kind {
     Sequence {
@@ -105,6 +115,8 @@ enum Kind {
         given_up: Vec<(u32, f64)>,
         /// The monster the walk to which last failed, and how often in a row.
         failed: (u32, u32),
+        /// The monster being fought, the least health it was seen with, and since when.
+        progress: (u32, u8, f64),
     },
 }
 
@@ -144,8 +156,9 @@ impl Node {
             Action::WalkToGround => Node::leaf("walk to the hunting ground", Kind::WalkToGround { started: false }),
             Action::Hunt { min, max } => {
                 let (until, quiet_since, given_up) = (None, None, Vec::new());
-                let failed = (0, 0);
-                let kind = Kind::Hunt { min: *min, max: *max, until, next_look: 0.0, quiet_since, given_up, failed };
+                let (failed, progress) = ((0, 0), (0, 0, 0.0));
+                let (min, max, next_look) = (*min, *max, 0.0);
+                let kind = Kind::Hunt { min, max, until, next_look, quiet_since, given_up, failed, progress };
                 Node::leaf("hunt", kind)
             }
         };
@@ -299,6 +312,9 @@ impl Node {
             }
             Kind::WalkToGround { started } => {
                 let Some(here) = ctx.world.pos else { return Status::Failure };
+                if *ctx.trip_over {
+                    return Status::Success;
+                }
                 if !*started {
                     // The ground is chosen once for the trip: an interruption on the
                     // way does not change the bot's mind.
@@ -326,7 +342,10 @@ impl Node {
                     }
                 }
             }
-            Kind::Hunt { min, max, until, next_look, quiet_since, given_up, failed } => {
+            Kind::Hunt { min, max, until, next_look, quiet_since, given_up, failed, progress } => {
+                if *ctx.trip_over {
+                    return Status::Success;
+                }
                 let (Some(here), Some(ground)) = (ctx.world.pos, ctx.trip.and_then(|i| ctx.knowledge.grounds.get(i)))
                 else {
                     return Status::Failure;
@@ -352,13 +371,30 @@ impl Node {
                         return Status::Running;
                     }
                 }
+                // A fight that gets nowhere: the monster cannot be hurt, or keeps away.
+                if let Some(id) = ctx.reflexes.target() {
+                    let health = ctx.world.creatures.get(&id).map_or(0, |c| c.health_percent);
+                    if progress.0 != id || health < progress.1 {
+                        *progress = (id, health, ctx.now);
+                    } else if ctx.now - progress.2 > STALE_FIGHT_SECONDS && !skip.contains(&id) {
+                        given_up.push((id, ctx.now + GIVEN_UP_SECONDS));
+                        ctx.reflexes.disengage(ctx.out);
+                        ctx.mover.stop();
+                        return Status::Running;
+                    }
+                }
+                // Hurt, it finishes what it is in and starts nothing new.
+                let hurt = reflexes::health_share(ctx.world) < HURT_SHARE;
+                let overtime = ctx.now >= end + OVERTIME_SECONDS;
                 let attacking = ctx.reflexes.monsters_attacking(ctx.reflex_defs, ctx.world, ctx.now);
+                let looking = ctx.now < end && !hurt;
+                let fears = ctx.mover.fears().to_vec();
                 let candidates = [
                     ctx.reflexes.target(),
                     attacking.iter().copied().find(|id| !skip.contains(id)),
-                    (ctx.now < end).then(|| hunting::prey(ctx.world, ground, here, &skip)).flatten(),
+                    looking.then(|| hunting::prey(ctx.world, ground, here, &skip, &fears)).flatten(),
                 ];
-                for id in candidates.into_iter().flatten() {
+                for id in candidates.into_iter().flatten().filter(|_| !overtime) {
                     if let Some(name) = ctx.reflexes.engage(id, &around, ctx.mover, ctx.now, ctx.out) {
                         *quiet_since = None;
                         ctx.activity = format!("{} > {}", ctx.trail.join(" > "), name);
@@ -366,9 +402,10 @@ impl Node {
                     }
                 }
                 let quiet = *quiet_since.get_or_insert(ctx.now);
-                if ctx.now >= end || ctx.now - quiet > QUIET_SECONDS {
+                if ctx.now >= end || hurt || ctx.now - quiet > QUIET_SECONDS {
                     (*until, *quiet_since) = (None, None);
                     ctx.fights = false;
+                    *ctx.trip_over = true;
                     return Status::Success;
                 }
                 // Nothing in sight: have a look elsewhere on the ground.
@@ -377,8 +414,12 @@ impl Node {
                     // other bank of a river is no place to have a look at.
                     let spot = (0..5).find_map(|_| {
                         let spot = ctx.knowledge.roam_point(ground.center, ground.radius + 3, ctx.rng)?;
-                        let way = ctx.knowledge.route(here, spot, 1, 0)?;
-                        (way.len() <= 2 * here.distance(spot) as usize + 10).then_some(spot)
+                        if hunting::feared(&fears, spot) {
+                            return None;
+                        }
+                        let way = ctx.knowledge.route_fearing(here, spot, 1, 0, &fears)?;
+                        let short = way.len() <= 2 * here.distance(spot) as usize + 10;
+                        (short && !way.iter().any(|p| hunting::feared(&fears, *p))).then_some(spot)
                     });
                     if let Some(spot) = spot {
                         ctx.mover.go(spot, 1, ctx.now);
@@ -424,11 +465,11 @@ impl Node {
                 }
                 *started = false;
             }
-            Kind::Hunt { until, quiet_since, given_up, failed, .. } => {
+            Kind::Hunt { until, quiet_since, given_up, failed, progress, .. } => {
                 if until.is_some() {
                     mover.stop();
                 }
-                (*until, *quiet_since, *failed) = (None, None, (0, 0));
+                (*until, *quiet_since, *failed, *progress) = (None, None, (0, 0), (0, 0, 0.0));
                 given_up.clear();
             }
         }

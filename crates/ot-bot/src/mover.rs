@@ -141,6 +141,10 @@ impl Mover {
         self.fears = fears;
     }
 
+    pub fn fears(&self) -> &[(Position, u32)] {
+        &self.fears
+    }
+
     /// No time for manners: whatever pause was asked for is over.
     pub fn hurry(&mut self) {
         self.paused_until = 0.0;
@@ -260,9 +264,13 @@ impl Mover {
         };
         // What the bot sees decides, but never against what the map says: a tile the
         // map marks as a teleport or a hole stays one, whatever it looks like.
-        let path = find_path(pos, target, target_near, MAX_SEARCH_NODES, |p| {
-            world.walkable(p) && !self.blocked.contains_key(&p) && self.knowledge.allows(p)
-        });
+        let open = |p: Position| world.walkable(p) && !self.blocked.contains_key(&p) && self.knowledge.allows(p);
+        // Round what the bot fears where there is a way round, on the short
+        // stretches too. Already in it, or bound for it, there is nothing to go round.
+        let feared = |p: Position| self.fears.iter().any(|(c, reach)| c.z == p.z && c.distance(p) <= *reach);
+        let careful = !self.fears.is_empty() && !feared(pos) && !feared(target);
+        let round = careful.then(|| find_path(pos, target, target_near, MAX_SEARCH_NODES, |p| open(p) && !feared(p)));
+        let path = round.flatten().or_else(|| find_path(pos, target, target_near, MAX_SEARCH_NODES, open));
         match path.as_deref() {
             Some([first, ..]) => {
                 self.stuck_since = None;

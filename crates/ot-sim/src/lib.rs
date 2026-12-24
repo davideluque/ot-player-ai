@@ -285,6 +285,8 @@ pub struct SimConfig {
     pub potions: u32,
     /// Whether the rats of the field outside town are there.
     pub wildlife: bool,
+    /// The wildlife keeps to itself: it neither comes for anybody nor bites.
+    pub tame: bool,
 }
 
 impl Default for SimConfig {
@@ -299,6 +301,7 @@ impl Default for SimConfig {
             mana: 35,
             potions: 0,
             wildlife: false,
+            tame: false,
         }
     }
 }
@@ -861,6 +864,10 @@ impl State {
     }
 
     fn monster_turn(&mut self, who: usize, now: tokio::time::Instant, config: &SimConfig) {
+        // One that cannot hurt anybody does not try.
+        if self.players[who].beast.is_some_and(|b| b.max_hit == 0) {
+            return;
+        }
         let (at, beast) = (self.players[who].pos, self.players[who].beast.expect("a monster"));
         let prey = self
             .players
@@ -985,7 +992,7 @@ impl Sim {
             }
             if config.wildlife {
                 for rat in RATS {
-                    state.add_monster("Rat", rat, RAT_HEALTH, 3);
+                    state.add_monster("Rat", rat, RAT_HEALTH, if config.tame { 0 } else { 3 });
                 }
             }
         }

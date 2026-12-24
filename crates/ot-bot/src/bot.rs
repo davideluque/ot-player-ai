@@ -184,7 +184,7 @@ pub async fn run_session(
         if *stop.borrow() && leaving.is_none() && !died {
             let now = started.elapsed().as_secs_f64();
             leaving = Some((now, now));
-            brain.mover.stop();
+            brain.leave(&mut out);
             out.push(ClientMsg::Logout);
             status.borrow_mut().set("leaving", "");
         }

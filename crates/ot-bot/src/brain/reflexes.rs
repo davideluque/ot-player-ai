@@ -293,7 +293,10 @@ impl Reflexes {
         let here = around.world.pos?;
         match urge {
             Urge::Flee { to } => {
-                let _ = here;
+                // Running is not fighting: let go of the monster and of the walk to it.
+                if self.target.is_some() {
+                    self.stand_down(mover, out);
+                }
                 mover.hurry();
                 if *mover.state() != MoveState::Moving && now - self.set_out_at >= SET_OUT_AGAIN_SECONDS {
                     // Close to the temple and still not safe: right onto it.
@@ -371,7 +374,7 @@ impl Reflexes {
 }
 
 /// Health as a share of full health; 1 when the server has not said yet.
-fn health_share(world: &World) -> f64 {
+pub(crate) fn health_share(world: &World) -> f64 {
     match world.stats.max_health {
         0 => 1.0,
         max => f64::from(world.stats.health) / f64::from(max),

@@ -94,6 +94,8 @@ pub struct Brain {
     reflex_shown_until: f64,
     /// The hunting ground of the trip under way: its place in the knowledge.
     trip: Option<usize>,
+    /// The hunting of this trip is done; the bot is on its way home.
+    trip_over: bool,
     /// The plan under way does its own fighting.
     plan_fights: bool,
     fleeing: bool,
@@ -135,6 +137,7 @@ impl Brain {
             fight_modes_sent: false,
             reflex_shown_until: 0.0,
             trip: None,
+            trip_over: false,
             plan_fights: false,
             fleeing: false,
             can_hunt: false,
@@ -157,6 +160,22 @@ impl Brain {
         self.behavior = behavior;
         self.reactions.forget_pending();
         self.next_evaluation = 0.0;
+        // A trip belongs to the plan that was dropped. The fight it may have been
+        // in is let go of at the next step, when no fighting plan answers for it.
+        self.end_trip();
+    }
+
+    /// The hunting trip, if there was one, is off.
+    fn end_trip(&mut self) {
+        (self.trip, self.trip_over) = (None, false);
+    }
+
+    /// The bot is about to leave the game: whatever it was fighting or walking to
+    /// is dropped. Only what attacks it is still seen to, in `survive`.
+    pub fn leave(&mut self, out: &mut Vec<ClientMsg>) {
+        self.reflexes.stand_down(&mut self.mover, out);
+        self.end_trip();
+        self.plan_fights = false;
     }
 
     pub fn needs_mut(&mut self) -> &mut Needs {
@@ -179,7 +198,13 @@ impl Brain {
         let healing = self.reflexes.heal(defs, &around, me, &mut self.rng, now, out);
         let doing = match self.reflexes.urge(defs, &around, me, now) {
             Some(urge) => self.reflexes.act(&urge, &around, &mut self.mover, now, out),
-            None => healing,
+            None => {
+                // Nothing is at it any more: no reason to keep hitting anything.
+                if self.reflexes.target().is_some() {
+                    self.reflexes.stand_down(&mut self.mover, out);
+                }
+                healing
+            }
         };
         self.status.activity = doing.unwrap_or_default();
         self.mover.tick(world, now, &mut self.rng, out);
@@ -240,7 +265,7 @@ impl Brain {
                 if let Some(old) = before {
                     self.plans[old].reset(&mut self.mover, &mut self.voice);
                     // The hunting trip, if there was one, is off.
-                    self.trip = None;
+                    (self.trip, self.trip_over) = (None, false);
                     if std::mem::take(&mut self.plan_fights) {
                         self.reflexes.stand_down(&mut self.mover, out);
                     }
@@ -302,7 +327,7 @@ impl Brain {
         let fleeing = matches!(urge, Some(reflexes::Urge::Flee { .. }));
         if fleeing && !std::mem::replace(&mut self.fleeing, fleeing) {
             self.chooser.finished(goals, true, now);
-            self.trip = None;
+            (self.trip, self.trip_over) = (None, false);
             self.plan_fights = false;
         }
         self.fleeing = fleeing;
@@ -331,6 +356,7 @@ impl Brain {
                 reflex_defs: &self.behavior.reflexes,
                 hunter,
                 trip: &mut self.trip,
+                trip_over: &mut self.trip_over,
                 fights: false,
             };
             let status = self.plans[cur].tick(&mut ctx);
@@ -343,7 +369,7 @@ impl Brain {
             match status {
                 Status::Running => self.status.activity = activity,
                 done => {
-                    self.trip = None;
+                    (self.trip, self.trip_over) = (None, false);
                     // A plan whose steps were all skipped has seen to nothing.
                     if done == Status::Success {
                         for (need, amount) in &goals[cur].satisfies {

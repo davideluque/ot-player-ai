@@ -17,6 +17,9 @@ const STAND_SECONDS: f64 = 15.0;
 const AT_ONCE: f64 = 3.0;
 /// A bot that died lately keeps this far from where it happened.
 const BAD_MEMORY_TILES: u32 = 25;
+/// A ground further from where the bot stands than this is out of the question:
+/// the walks about town reach this far, and so does the way home.
+const MAX_TRIP_TILES: u32 = 120;
 
 /// The bot as far as hunting goes.
 #[derive(Clone, Copy, Debug)]
@@ -47,21 +50,26 @@ pub fn fears(knowledge: &Knowledge, from: Position, hunter: &Hunter) -> Vec<(Pos
     grounds.filter(|g| !suits(g, hunter)).map(|g| (g.center, g.radius + WILD_MARGIN)).collect()
 }
 
+/// Whether this place is within reach of something feared.
+pub fn feared(fears: &[(Position, u32)], at: Position) -> bool {
+    fears.iter().any(|(center, reach)| center.z == at.z && center.distance(at) <= *reach)
+}
+
 /// Whether the way from `from` to the ground keeps clear of everything feared.
 fn reachable(knowledge: &Knowledge, from: Position, ground: &Ground, fears: &[(Position, u32)]) -> bool {
     let Some(route) = knowledge.route_fearing(from, ground.center, ground.radius.min(3), 0, fears) else {
         return false;
     };
-    let frightening =
-        |p: &Position| fears.iter().any(|(center, reach)| center.z == p.z && center.distance(*p) <= *reach);
-    !route.iter().any(frightening)
+    !route.iter().any(|p| feared(fears, *p))
 }
 
 fn candidates<'a>(knowledge: &'a Knowledge, from: Position, hunter: &'a Hunter) -> impl Iterator<Item = &'a Ground> {
     let bad_memory = move |g: &Ground| {
         hunter.died_at.is_some_and(|at| at.z == g.center.z && at.distance(g.center) <= g.radius + BAD_MEMORY_TILES)
     };
-    knowledge.grounds_from(from).into_iter().filter(move |g| g.center.z == from.z && suits(g, hunter) && !bad_memory(g))
+    // Not further than a bot finds its way home from.
+    let near = move |g: &Ground| g.center.z == from.z && g.center.distance(from) <= MAX_TRIP_TILES;
+    knowledge.grounds_from(from).into_iter().filter(move |g| near(g) && suits(g, hunter) && !bad_memory(g))
 }
 
 /// Whether there is anywhere to hunt from here at all. This walks the ways there
@@ -104,8 +112,14 @@ pub fn pick(
 }
 
 /// The next monster of this ground to go for: the nearest in sight that nobody
-/// else is fighting and that is not one of `given_up`.
-pub fn prey(world: &World, ground: &Ground, here: Position, given_up: &[u32]) -> Option<u32> {
+/// else is at, that is not one of `given_up` and does not stand on feared land.
+pub fn prey(
+    world: &World,
+    ground: &Ground,
+    here: Position,
+    given_up: &[u32],
+    fears: &[(Position, u32)],
+) -> Option<u32> {
     let players: Vec<Position> = world
         .visible_creatures()
         .filter(|c| c.kind == CreatureKind::Player && c.id != world.player_id)
@@ -117,8 +131,9 @@ pub fn prey(world: &World, ground: &Ground, here: Position, given_up: &[u32]) ->
         .filter(|c| !given_up.contains(&c.id))
         .filter(|c| ground.monsters.iter().any(|(name, _)| name.eq_ignore_ascii_case(&c.name)))
         .filter(|c| c.pos.distance(ground.center) <= ground.radius + WILD_MARGIN)
-        // Hurt, with somebody standing next to it: that one is taken.
-        .filter(|c| c.health_percent == 100 || !players.iter().any(|p| p.z == c.pos.z && p.distance(c.pos) <= 1))
+        .filter(|c| !feared(fears, c.pos))
+        // Somebody is standing next to it: that one is taken.
+        .filter(|c| !players.iter().any(|p| p.z == c.pos.z && p.distance(c.pos) <= 1))
         .min_by_key(|c| (c.pos.distance(here), c.id))
         .map(|c| c.id)
 }
