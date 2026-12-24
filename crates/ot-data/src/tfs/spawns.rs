@@ -1,4 +1,5 @@
-//! The spawn file next to the map: where monsters and NPCs appear.
+//! The spawn file next to the map: where monsters and NPCs appear. An area is a
+//! `<spawn>` that holds both, or a `<monster>` or `<npc>` in a file for each kind.
 
 use crate::spawns::Spawn;
 use crate::DataError;
@@ -11,7 +12,7 @@ pub fn load(path: &Path) -> Result<Vec<Spawn>, DataError> {
 pub fn parse(xml: &str) -> Result<Vec<Spawn>, DataError> {
     let doc = roxmltree::Document::parse(xml).map_err(|e| DataError::format(format!("spawn file: {e}")))?;
     let mut spawns = Vec::new();
-    for area in doc.root_element().children().filter(|n| n.has_tag_name("spawn")) {
+    for area in doc.root_element().children().filter(roxmltree::Node::is_element) {
         let number =
             |node: roxmltree::Node, name: &str| node.attribute(name).and_then(|v| v.trim().parse::<i32>().ok());
         let (Some(cx), Some(cy), Some(cz)) =

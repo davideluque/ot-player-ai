@@ -7,11 +7,14 @@ use crate::DataError;
 use std::path::Path;
 
 /// Reads one monster file. `None` when the text describes no monster.
+///
+/// The name stands in the file as `monster.name = "Rat"`, or in the call that makes
+/// the monster: `Game.createMonsterType("Rat")`.
 pub fn parse(source: &str) -> Option<Monster> {
     let fields = lua_table::assignments(source, "monster");
     let get = |key: &str| fields.iter().find(|(k, _)| k == key).map(|(_, v)| v);
     let number = |key: &str| get(key).and_then(Value::as_number).map(to_u32);
-    let name = get("name")?.as_text()?.trim().to_string();
+    let name = get("name").and_then(Value::as_text).or_else(|| made_as(source))?.trim().to_string();
     let health = number("maxHealth").or_else(|| number("health"))?;
     if name.is_empty() {
         return None;
@@ -39,6 +42,12 @@ pub fn parse(source: &str) -> Option<Monster> {
             .unwrap_or_default(),
         loot: get("loot").and_then(Value::as_table).map(|t| t.rows().filter_map(loot).collect()).unwrap_or_default(),
     })
+}
+
+/// The name in `Game.createMonsterType("Rat")`.
+pub fn made_as(source: &str) -> Option<&str> {
+    let (_, rest) = source.split_once("Game.createMonsterType(\"")?;
+    rest.split_once('"').map(|(name, _)| name)
 }
 
 /// Damage is written as a negative number; a positive one would be healing.
@@ -92,6 +101,16 @@ fn loot(row: &Table) -> Option<Loot> {
 /// Reads every `.lua` file under `dir`, folders included.
 pub fn load(dir: &Path) -> Result<Monsters, DataError> {
     let mut monsters = Monsters::default();
+    each_script(dir, |text| match text.and_then(parse) {
+        Some(monster) => monsters.add(monster),
+        None => monsters.skipped += 1,
+    })?;
+    Ok(monsters)
+}
+
+/// Shows `see` the text of every `.lua` file under `dir`, folders included; `None`
+/// for one that cannot be read.
+pub fn each_script(dir: &Path, mut see: impl FnMut(Option<&str>)) -> Result<(), DataError> {
     let mut folders = vec![dir.to_path_buf()];
     let mut first = true;
     while let Some(folder) = folders.pop() {
@@ -109,14 +128,11 @@ pub fn load(dir: &Path) -> Result<Monsters, DataError> {
                 folders.push(path);
             } else if path.extension().is_some_and(|x| x == "lua") {
                 let text = std::fs::read(&path).map(|bytes| String::from_utf8_lossy(&bytes).into_owned());
-                match text.ok().as_deref().and_then(parse) {
-                    Some(monster) => monsters.add(monster),
-                    None => monsters.skipped += 1,
-                }
+                see(text.ok().as_deref());
             }
         }
     }
-    Ok(monsters)
+    Ok(())
 }
 
 #[cfg(test)]

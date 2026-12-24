@@ -1,0 +1,155 @@
+use super::*;
+use std::collections::HashSet;
+
+/// A small server, as its folders look.
+fn server(test: &str) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!("ot-data-canary-{test}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let write = |file: &str, bytes: &[u8]| {
+        let path = dir.join(file);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, bytes).unwrap();
+    };
+    let items = appearances::write(&[
+        (410, &[(1, Some(100)), (14, None)]),
+        (1948, &[(13, None), (14, None)]),
+        (3582, &[(6, None), (18, None)]),
+    ]);
+    write("data/items/appearances.dat", &items);
+    write(
+        "data/items/items.xml",
+        br#"<items><item id="1948" name="ladder"><attribute key="type" value="ladder"/></item>
+<item id="3582" name="ham"/></items>"#,
+    );
+    write("data/scripts/actions/items/ladder_up.lua", b"ladder:id(435, unpack(ladderTable))\n");
+    write("data/libs/tables/doors.lua", b"KeyDoorTable = {\n\t{ lockedDoor = 1, closedDoor = 2, openDoor = 3 },\n}\n");
+    write("data/scripts/actions/items/foods.lua", b"local foods = {\n\t[3582] = { 30, \"Chomp.\" }, -- ham\n}\n");
+    write("data/XML/outfits.xml", br#"<outfits><outfit type="0" looktype="136" name="Citizen"/></outfits>"#);
+    write(
+        "data/scripts/spells/healing/light_healing.lua",
+        b"local spell = Spell(\"instant\")\nspell:words(\"exura\")\nspell:register()\n",
+    );
+    write(
+        "data-town/monster/mammals/rat.lua",
+        b"local mType = Game.createMonsterType(\"Rat\")\nlocal monster = {}\nmonster.maxHealth = 20\n",
+    );
+    write(
+        "data-town/monster/nostalgia/old_rat.lua",
+        b"local mType = Game.createMonsterType(\"Old Rat\")\nmonster.name = \"Rat\"\nmonster.maxHealth = 15\n",
+    );
+    for (file, name, shown, wares) in [
+        ("mirabel", "Mirabel", "Mirabel", "{ itemName = \"ham\", clientId = 3582, buy = 8 }"),
+        ("junk_town", "Junk (Town)", "Junk", "{ itemName = \"ham\", clientId = 3582, sell = 1 }"),
+        ("junk_mines", "Junk (Mines)", "Junk", "{ itemName = \"ham\", clientId = 3582, sell = 2 }"),
+    ] {
+        let script = format!(
+            "local npcType = Game.createNpcType(\"{name}\")\nnpcConfig.name = \"{shown}\"\nnpcConfig.shop = {{\n\t{wares},\n}}\n"
+        );
+        write(&format!("data-town/npc/{file}.lua"), script.as_bytes());
+    }
+    write("data-town/world/town.otbm", b"");
+    write(
+        "data-town/world/town-monster.xml",
+        br#"<monsters><monster centerx="100" centery="100" centerz="7" radius="2"><monster name="Rat" x="1" y="0" z="7"/><monster name="Old Rat" x="2" y="0" z="7"/></monster></monsters>"#,
+    );
+    write(
+        "data-town/world/town-npc.xml",
+        br#"<npcs><npc centerx="50" centery="60" centerz="7" radius="1"><npc name="Mirabel" x="0" y="0" z="7"/></npc>
+<npc centerx="70" centery="60" centerz="7" radius="1"><npc name="Junk (Town)" x="0" y="0" z="7"/><npc name="Junk (Mines)" x="5" y="0" z="7"/></npc></npcs>"#,
+    );
+    dir
+}
+
+fn read(dir: &Path) -> Result<GameData, DataError> {
+    read_files(&Folders::find(&Source { dir, map_file: Path::new("") })?)
+}
+
+#[test]
+fn reads_both_folders_of_a_server() {
+    let dir = server("whole");
+    let data = read(&dir).unwrap();
+    std::fs::remove_dir_all(&dir).unwrap();
+    assert_eq!((data.items.len(), data.items.name(3582)), (3, "ham"));
+    assert_eq!(data.monsters.get("rat").map(|rat| rat.health), Some(20));
+    assert_eq!((data.passages.up.as_slice(), data.passages.down.as_slice()), (&[1948][..], &[435][..]));
+    assert_eq!((data.passages.doors.as_slice(), data.passages.open_doors.as_slice()), (&[2][..], &[3][..]));
+    assert_eq!((data.foods.len(), data.spells.iter().count(), data.looks.len()), (1, 1, 1));
+    let names: Vec<_> = data.spawns.iter().map(|s| (s.name.as_str(), s.is_npc, s.pos)).collect();
+    assert_eq!(
+        names,
+        [
+            ("Rat", false, (101, 100, 7)),
+            ("Rat", false, (102, 100, 7)),
+            ("Mirabel", true, (50, 60, 7)),
+            ("Junk", true, (70, 60, 7)),
+            ("Junk (Mines)", true, (75, 60, 7)),
+        ]
+    );
+    assert_eq!((data.npcs.wares("Junk")[0].pays, data.npcs.wares("Junk (Mines)")[0].pays), (1, 2));
+}
+
+#[test]
+fn whatever_is_missing_or_empty_is_an_error_that_names_it() {
+    for (file, empty) in [
+        ("data/items/appearances.dat", ""),
+        ("data/items/items.xml", "<items/>"),
+        ("data/scripts/actions/items/ladder_up.lua", ""),
+        ("data/libs/tables/doors.lua", ""),
+        ("data/scripts/actions/items/foods.lua", ""),
+        ("data/XML/outfits.xml", "<outfits/>"),
+        ("data/scripts/spells/healing/light_healing.lua", ""),
+        ("data-town/world/town-monster.xml", "<monsters/>"),
+        ("data-town/world/town-npc.xml", "<npcs/>"),
+    ] {
+        let dir = server("empty");
+        std::fs::write(dir.join(file), empty).unwrap();
+        assert!(read(&dir).is_err(), "{file} is empty, and nobody minds");
+        std::fs::remove_file(dir.join(file)).unwrap();
+        assert!(read(&dir).is_err(), "{file} is not there, and nobody minds");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+    let dir = server("none");
+    std::fs::remove_dir_all(dir.join("data")).unwrap();
+    assert!(read(&dir).unwrap_err().to_string().contains("no folder \"data\""));
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// With `OT_CANARY` naming the folder of a real server:
+/// `cargo test -p ot-data canary -- --ignored --nocapture`.
+#[test]
+#[ignore = "needs a Canary server's files, which are no part of this repository"]
+fn a_real_server_is_read_whole() {
+    let dir = PathBuf::from(std::env::var("OT_CANARY").expect("OT_CANARY names the folder"));
+    let folders = Folders::find(&Source { dir: &dir, map_file: Path::new("") }).unwrap();
+    let data = read_files(&folders).unwrap();
+    let (people, beasts): (Vec<_>, Vec<_>) = data.spawns.iter().partition(|spawn| spawn.is_npc);
+    let kinds: HashSet<String> = beasts.iter().map(|spawn| spawn.name.to_lowercase()).collect();
+    let unknown: Vec<_> = kinds.iter().filter(|kind| data.monsters.get(kind).is_none()).collect();
+    let of_kind = |kind: &str| data.npcs.iter().filter(|(_, npc)| npc.kind.as_deref() == Some(kind)).count();
+    let strangers: Vec<_> = people.iter().filter(|s| data.npcs.get(&s.name).is_none()).map(|s| &s.name).collect();
+    println!(
+        "{} items; {} monsters of {} kinds, unknown {unknown:?}; {} NPCs, without a script {strangers:?}; \
+         {} shops, {} banks, {} sailors; {} spells; {} foods; {} looks; {} ladders, {} doors",
+        data.items.len(),
+        beasts.len(),
+        kinds.len(),
+        people.len(),
+        of_kind("shop"),
+        of_kind("bank"),
+        of_kind("travel"),
+        data.spells.iter().count(),
+        data.foods.len(),
+        data.looks.len(),
+        data.passages.up.len(),
+        data.passages.doors.len(),
+    );
+    let layers = world::load(&folders.beside_map(".world.json")).unwrap();
+    println!("{} tiles with a script, {} items added", layers.scripted.len(), layers.added.len());
+    assert_eq!(data.items.len(), 42_107);
+    assert_eq!((beasts.len(), people.len()), (83_286, 1_008));
+    // As the spawn file names them; to players some are one more of another kind.
+    let named = tfs::spawns::load(&folders.beside_map("-monster.xml")).unwrap();
+    assert_eq!(named.iter().map(|spawn| spawn.name.to_lowercase()).collect::<HashSet<_>>().len(), 897);
+    assert!(unknown.is_empty() && strangers.is_empty());
+    assert!(of_kind("bank") >= 20 && of_kind("shop") >= 250);
+}

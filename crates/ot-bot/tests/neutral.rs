@@ -83,15 +83,19 @@ fn only_the_profile_knows_a_reader_of_data_files_by_name() {
 #[test]
 fn the_neutral_picture_of_the_data_names_no_reader() {
     let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("../ot-data/src");
-    let reader = src.join("tfs");
-    assert!(reader.join("mod.rs").is_file(), "the reader is where it was looked for");
+    let readers = ["tfs", "canary"];
+    for reader in readers {
+        assert!(src.join(reader).join("mod.rs").is_file(), "the reader {reader} is where it was looked for");
+    }
     assert!(src.join("items.rs").is_file(), "the picture is where it was looked for");
-    // The one line that may: where the crate says the reader's module is there.
-    let declared = |file: &Path, line: &str| file.ends_with("src/lib.rs") && line.trim() == "pub mod tfs;";
+    // The only lines that may: where the crate says the readers' modules are there.
+    let declared = |file: &Path, line: &str| {
+        file.ends_with("src/lib.rs") && readers.iter().any(|reader| line.trim() == format!("pub mod {reader};"))
+    };
     let offenders = offenders(
         &src,
-        |file| !file.starts_with(&reader),
-        |file, line| line.to_lowercase().contains("tfs") && !declared(file, line),
+        |file| !readers.iter().any(|reader| file.starts_with(src.join(reader))),
+        |file, line| readers.iter().any(|reader| line.to_lowercase().contains(reader)) && !declared(file, line),
     );
     assert!(offenders.is_empty(), "the neutral part of ot-data speaks of a reader:\n{}", offenders.join("\n"));
 }

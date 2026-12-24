@@ -6,6 +6,7 @@
 //! over. Each reader is a module of its own, and the only place that knows its
 //! file formats and folders. The files themselves are never part of this repository.
 
+pub mod canary;
 pub mod chat_filter;
 pub mod foods;
 pub mod items;
