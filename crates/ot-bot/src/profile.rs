@@ -80,6 +80,8 @@ const TFS_860: Rules = Rules {
         containers: 16,
         reach: 1,
         body_owner_seconds: 12.0,
+        // Nobody has tried.
+        coins_change: false,
     },
     talk: Talk { npc_hears: 3, longest_line: 255, quick_lines: 4, quick_seconds: 1.5 },
     words: Words {
@@ -166,6 +168,8 @@ const CANARY_860: Rules = Rules {
     // takes at least five times as much off a monster at level 20 as in the plain
     // game, and nearly four times at level 100; the bots count on less.
     fights: Fights { turn_seconds: 0.8, spells_sooner: 2.0, hits_harder: 2.5, ..TFS_860.fights },
+    // A plain use is refused there.
+    things: Things { coins_change: true, ..TFS_860.things },
     // Without food a little comes back too, too little to wait for.
     mending: Mending { without_food: false, in_safe_places: false },
     talk: Talk { npc_hears: 4, ..TFS_860.talk },
@@ -265,6 +269,7 @@ mod tests {
                 containers: 16,
                 reach: 1,
                 body_owner_seconds: 12.0,
+                coins_change: false,
             },
             talk: Talk { npc_hears: 3, longest_line: 255, quick_lines: 4, quick_seconds: 1.5 },
             words: Words {
@@ -336,7 +341,8 @@ mod tests {
         assert_eq!((canary.wire, canary.data), ("8.60-canary", "canary"));
         assert_eq!((canary.wire().version(), canary.reader().name()), (canary.wire, canary.data));
         let (its, ours) = (canary.rules(), first.rules());
-        assert_eq!((its.sight, its.things, its.words), (ours.sight, ours.things, ours.words));
+        assert_eq!((its.sight, its.words), (ours.sight, ours.words));
+        assert_eq!(its.things, Things { coins_change: true, ..ours.things });
         let faster = Fights { turn_seconds: 0.8, spells_sooner: 2.0, hits_harder: 2.5, ..ours.fights };
         assert_eq!(its.fights, faster);
         assert_eq!((its.fights.spell_seconds(4000), its.fights.group_seconds(1000)), (2.0, 1.0));

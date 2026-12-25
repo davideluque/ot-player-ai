@@ -40,6 +40,8 @@ const FULL_SECONDS: f64 = 300.0;
 const NO_FOOD_SECONDS: f64 = 5.0;
 /// A body that takes longer than this is not worth it.
 const JOB_SECONDS: f64 = 30.0;
+/// Full piles of coins that would not change are let be for this long.
+const CHANGE_AGAIN_SECONDS: f64 = 300.0;
 /// The walk to a body is tried this often.
 const WALKS_TO_A_BODY: u8 = 2;
 /// The hand a weapon is held in.
@@ -211,6 +213,9 @@ pub struct Pack {
     quiver_is_empty: bool,
     empty_quiver: Container,
     next_quiver_try: f64,
+    /// Coins are being changed: how many full piles there were, and when.
+    changing: Option<(usize, f64)>,
+    next_change: f64,
     /// What the server would not let the bot put on: not for its level or vocation.
     unwearable: Vec<u16>,
     /// The bot's vocation, in small letters, and so the kind of weapon it
@@ -306,6 +311,7 @@ impl Pack {
         if self.bag.is_some() {
             self.look_into_the_quiver(world, now, rng, out);
             self.arm(world, now, rng, out);
+            self.change_coins(world, now, rng, out);
             return;
         }
         if let Some((number, at)) = self.asked {
@@ -327,6 +333,39 @@ impl Pack {
         let Some(number) = free_number(world, for_a_body) else { return };
         out.push(Deed::UseItem { at: Place::Worn(BACK), item_id: bag.id, index: number });
         self.asked = Some((number, now));
+        self.last_request = now;
+    }
+
+    /// Makes one coin of the next kind out of a full pile, as players do: a bag full
+    /// of gold holds nothing else.
+    fn change_coins(&mut self, world: &World, now: f64, rng: &mut Rng, out: &mut Vec<Deed>) {
+        let things = &world.rules.things;
+        let worth = |item: &Item| {
+            let name = world.items().name(item.id).to_lowercase();
+            things.coins.iter().find(|(coin, _)| *coin == name).map(|(_, worth)| *worth)
+        };
+        let changes = |item: &Item| {
+            let next = worth(item).filter(|_| item.count() == things.pile).map(|worth| worth * things.pile);
+            next.is_some_and(|next| things.coins.iter().any(|(_, worth)| *worth == next))
+        };
+        if !things.coins_change || now < self.next_change {
+            return;
+        }
+        let piles = self.carried(world).iter().filter(|item| changes(item)).count();
+        if let Some((before, since)) = self.changing {
+            if piles >= before && now - since <= ANSWER_SECONDS {
+                return;
+            }
+            self.changing = None;
+            self.next_change = now + if piles < before { rng.range(0.5, 1.5) } else { CHANGE_AGAIN_SECONDS };
+            return;
+        }
+        if self.job.is_some() || self.arming.is_some() || now < self.hands_free_at {
+            return;
+        }
+        let Some((at, item)) = self.pile_of(world, changes) else { return };
+        out.push(Deed::UseItemWith { from: at, from_item_id: item.id, to: at, to_item_id: item.id });
+        self.changing = Some((piles, now));
         self.last_request = now;
     }
 
@@ -1319,6 +1358,37 @@ pub(crate) mod tests {
         assert_eq!(pack.fights_with(&world), Some(WeaponKind::Distance));
         world.containers.insert(1, open(QUIVER, vec![]));
         assert_eq!(pack.fights_with(&world), None);
+    }
+
+    #[test]
+    fn a_full_pile_of_gold_is_changed_where_that_can_be_done() {
+        let changed = |coins_change: bool, gold: u8, works: bool| {
+            let rules = crate::profile::rules();
+            let things = ot_game::rules::Things { coins_change, ..rules.things };
+            let rules = Box::leak(Box::new(Rules { things, ..*rules }));
+            let mut world = World::new(std::rc::Rc::new(items()), rules);
+            world.inventory[BACK] = Some(Item::new(BACKPACK));
+            let pile = |count| Item { id: COIN, subtype: Some(count) };
+            let items = vec![pile(gold), pile(40)];
+            let (item, name) = (Some(Item::new(BACKPACK)), String::new());
+            world.containers.insert(0, Container { item, name, capacity: 20, has_parent: false, items });
+            let (mut pack, mut rng, mut all) = (Pack::of("knight").with_open_bag(0), Rng::seeded(1), Vec::new());
+            for t in 10..600 {
+                let mut out = Vec::new();
+                pack.tick(&world, f64::from(t) / 10.0, &mut rng, &mut out);
+                if works && !out.is_empty() {
+                    world.containers.get_mut(&0).unwrap().items.remove(0);
+                }
+                all.extend(out);
+            }
+            all
+        };
+        let at = Place::Held { container: 0, index: 0 };
+        let change = Deed::UseItemWith { from: at, from_item_id: COIN, to: at, to_item_id: COIN };
+        assert_eq!(changed(true, 100, true), std::slice::from_ref(&change));
+        assert_eq!(changed(true, 100, false), [change], "refused, it is not tried for ever");
+        // The same use would turn a smaller pile of platinum back into gold.
+        assert!(changed(true, 99, true).is_empty() && changed(false, 100, true).is_empty());
     }
 
     #[test]
