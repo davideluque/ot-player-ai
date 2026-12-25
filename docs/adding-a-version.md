@@ -189,5 +189,22 @@ reach = 170        # tiles from its temple
 hunt_floors = 1    # how many floors above or below the temple's they hunt
 ```
 
-`otbot knowledge` then also shows how far it is from the temple to every depot,
-shop and bank there, and which hunting grounds suit characters of some levels.
+Or in several cities, with boats between them:
+
+```toml
+[home.cities]
+reach = 170
+hunt_floors = 1
+# names = ["Thais", "Carlin"]   # without it: the cities of the profile
+```
+
+Which towns of a map are fit to live in is a rule of that server (`Rules::cities`
+in the profile). Where the boats go and what they cost the reader finds in the
+server's own files, as `Npc::sails`: only passages anybody can buy, without a
+quest or a condition. A boat no other boat leads back from is not used. Each bot
+has a home among the cities: `home = "Carlin"` in the bots file, or one drawn
+from its name. Why and when it travels is in `behavior/travel.toml`.
+
+`otbot knowledge` then also shows how far it is from each temple to every depot,
+shop and bank there, what the boats cost, and which hunting grounds suit
+characters of some levels.
