@@ -5,7 +5,7 @@
 # with needs no name. An invitation to a party counts as asking.
 
 [company.manners]
-sociable = [0.5, 1.0]        # how likely the shyest and the most outgoing say yes; friends always hear one
+sociable = [0.5, 1.0]        # how likely the shyest and the most outgoing say yes; friends and regular partners always hear one
 stay_minutes = [60, 120]     # then it has to go; longer for the patient
 wait_for_seconds = 120       # out of sight for this long, and it goes its own way
 hunt_together = 4            # so many bots at most go on one hunt
@@ -27,6 +27,7 @@ taken = ["sorry, i am with {name}", "i am with {name} right now"]
 ok = ["ok", "ok!", "sure"]
 lost = ["where are you?", "i lost you"]
 no_way = ["i dont know the way there", "i cant go there"]
+never = ["no", "not with you", "no, i remember you {name}"]   # to one it holds a grudge against (relations.toml)
 bye = ["bye", "bye {name}", "thanks, bye", "was fun, bye", "see you {name}"]
 ask = ["want to hunt together? i am at the depot", "lets hunt? meet me at the depot", "hunt with me? i wait at the depot"]
 must_go = ["i have to go now, bye", "need to go now, was fun", "i go home now, bye {name}"]
@@ -45,6 +46,7 @@ taken = ["perdon, estoy con {name}", "ahora estoy con {name}"]
 ok = ["ok", "dale", "vale"]
 lost = ["donde estas?", "te perdi"]
 no_way = ["no conozco el camino", "no puedo ir ahi"]
+never = ["no", "contigo no", "no, me acuerdo de ti {name}"]
 bye = ["chao", "chao {name}", "gracias, adios", "nos vemos {name}"]
 ask = ["cazamos juntos? estoy en el depot", "vamos a cazar? te espero en el depot"]
 must_go = ["me tengo que ir, chao", "ya me voy a casa, chao {name}"]

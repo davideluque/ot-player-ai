@@ -8,7 +8,9 @@
 //! they see of each other they see in the game.
 
 use super::company::{self, CompanyDefs};
+use super::gifts::{Gifts, Short};
 use super::hunting::{self, Hunter};
+use super::relations::Tie;
 use super::tree::{Ctx, Status};
 use crate::knowledge::PlaceKind;
 use crate::mover::MoveState;
@@ -45,6 +47,10 @@ pub struct Mate {
     pub fit: bool,
     /// Idle in town.
     pub idle: bool,
+    /// And standing still there, with nothing under way.
+    pub still: bool,
+    /// What it would be glad to be given.
+    pub short: Short,
 }
 
 #[derive(Debug)]
@@ -66,6 +72,8 @@ struct Band {
 pub struct Bands {
     mates: HashMap<u32, (Mate, Instant)>,
     bands: Vec<Band>,
+    /// What they have thrown each other to pick up.
+    pub gifts: Gifts,
 }
 
 impl Bands {
@@ -76,6 +84,7 @@ impl Bands {
     /// The bot left the game, one way or the other.
     pub fn gone(&mut self, owner: u32) {
         self.mates.remove(&owner);
+        self.gifts.gone(owner);
         self.dissolve(owner);
         self.leave(owner);
     }
@@ -88,6 +97,21 @@ impl Bands {
     pub fn others(&self, owner: u32) -> Vec<(String, Position)> {
         let others = self.mates.keys().filter(|id| **id != owner).filter_map(|id| self.mate(*id));
         others.map(|mate| (mate.name.clone(), mate.at)).collect()
+    }
+
+    /// The others who stand about in town with nothing under way.
+    pub fn idle_mates(&self, owner: u32) -> Vec<(u32, Mate)> {
+        let others = self.mates.keys().filter(|id| **id != owner);
+        let mut idle: Vec<(u32, Mate)> =
+            others.filter_map(|id| Some((*id, self.mate(*id).filter(|mate| mate.still)?.clone()))).collect();
+        idle.sort_by_key(|(id, _)| *id);
+        idle
+    }
+
+    /// The numbers of those others whose name `named` says yes to.
+    pub fn called(&self, owner: u32, named: impl Fn(&str) -> bool) -> Vec<u32> {
+        let others = self.mates.keys().filter(|id| **id != owner);
+        others.filter(|id| self.mate(**id).is_some_and(|mate| named(&mate.name))).copied().collect()
     }
 
     fn led_by(&self, leader: u32) -> Option<&Band> {
@@ -226,6 +250,22 @@ impl Bands {
     }
 }
 
+/// Whom to ask along, out of those who could: nobody asks those they do not like,
+/// and regular partners are asked before friends, friends before the others.
+fn in_order_of_asking(mut willing: Vec<(u32, Mate)>, stands: impl Fn(&str) -> (f64, Tie)) -> Vec<(u32, Mate)> {
+    willing.retain(|(_, mate)| {
+        let (score, tie) = stands(&mate.name);
+        score >= 0.0 && !tie.grudge()
+    });
+    // Among equals the nearest stays first.
+    willing.sort_by_key(|(_, mate)| match stands(&mate.name).1 {
+        Tie::Partner => 0,
+        Tie::Friend => 1,
+        _ => 2,
+    });
+    willing
+}
+
 /// Where a leader is with getting its band together.
 #[derive(Debug, Default)]
 pub struct Gathering {
@@ -255,9 +295,11 @@ pub fn gather(state: &mut Gathering, minutes: f64, ctx: &mut Ctx) -> Status {
         }
         let meet = ctx.knowledge.places_of(PlaceKind::Depot, here).into_iter().map(|place| place.center);
         let Some(meet) = meet.min_by_key(|at| at.distance(here)) else { return Status::Success };
-        let mut willing = ctx.bands.borrow().willing(ctx.owner);
-        // Nobody asks those they do not like.
-        willing.retain(|(_, mate)| ctx.people.standing(&mate.name).score >= 0.0);
+        let willing = ctx.bands.borrow().willing(ctx.owner);
+        let mut willing = in_order_of_asking(willing, |name| {
+            let standing = ctx.people.standing(name);
+            (standing.score, standing.tie)
+        });
         willing.truncate(ctx.company.band_most.saturating_sub(1));
         if willing.is_empty() {
             return Status::Success;
@@ -265,7 +307,11 @@ pub fn gather(state: &mut Gathering, minutes: f64, ctx: &mut Ctx) -> Status {
         for (_, mate) in &willing {
             company::say(&ctx.company.first().ask, &mate.name, true, ctx.voice, ctx.rng, ctx.now);
         }
-        let names: Vec<&str> = willing.iter().map(|(_, mate)| mate.name.as_str()).collect();
+        let called = |mate: &Mate| match ctx.people.tie(&mate.name) {
+            tie if tie.good() => format!("{} ({})", mate.name, tie.in_words()),
+            _ => mate.name.clone(),
+        };
+        let names: Vec<String> = willing.iter().map(|(_, mate)| called(mate)).collect();
         ctx.people.tell(format!("asks along: {}", names.join(", ")), ctx.now);
         ctx.bands.borrow_mut().begin(ctx.owner, meet, willing.iter().map(|(id, _)| *id).collect());
         ctx.mover.go(meet, 2, ctx.now);
@@ -398,7 +444,18 @@ mod tests {
 
     fn mate(name: &str, level: u32, in_front: bool, free: bool) -> Mate {
         let at = Position::new(100, 100, 7);
-        Mate { name: name.into(), in_front, level, max_health: level * 10, brave: 0.5, at, fit: free, idle: true }
+        Mate {
+            name: name.into(),
+            in_front,
+            level,
+            max_health: level * 10,
+            brave: 0.5,
+            at,
+            fit: free,
+            idle: true,
+            still: true,
+            short: Short::default(),
+        }
     }
 
     fn names(bands: &Bands, owner: u32) -> Vec<String> {
@@ -415,6 +472,20 @@ mod tests {
         assert_eq!(names(&bands, 1), ["Druid"]);
         assert_eq!(names(&bands, 3), Vec::<String>::new(), "one that lacks something asks nobody");
         assert_eq!(names(&bands, 2), ["Beginner"], "a druid does not lead a knight");
+    }
+
+    #[test]
+    fn partners_are_asked_first_and_rivals_not_at_all() {
+        let mates = ["Stranger", "Rival", "Friend", "Partner", "Sore"];
+        let willing: Vec<(u32, Mate)> = (1..).zip(mates.map(|name| mate(name, 50, true, true))).collect();
+        let asked = in_order_of_asking(willing, |name| match name {
+            "Rival" => (-3.0, Tie::Rival),
+            "Friend" => (4.0, Tie::Friend),
+            "Partner" => (2.0, Tie::Partner),
+            "Sore" => (-1.0, Tie::Stranger),
+            _ => (0.0, Tie::Stranger),
+        });
+        assert_eq!(asked.iter().map(|(_, m)| m.name.as_str()).collect::<Vec<_>>(), ["Partner", "Friend", "Stranger"]);
     }
 
     #[test]

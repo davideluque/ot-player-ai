@@ -312,10 +312,12 @@ pub fn acquaintances(people: &crate::brain::temperament::People, bots: &HashSet<
         kind: if bots.contains(&name.to_lowercase()) { "bot" } else { "player" },
         name: name.to_string(),
         score: hundredths(s.score),
+        standing: s.tie.known(),
         helped: s.helped,
         hurt: s.hurt,
         stole: s.stole,
         killed: s.killed,
+        hunted: s.hunted,
         memories: people
             .moments_with(name)
             .take(MEMORIES)

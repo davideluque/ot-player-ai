@@ -98,7 +98,8 @@ fn run(mut args: Vec<String>) -> Result<()> {
         },
         "story" => {
             let file = config.paths.runtime.join("memory.sqlite");
-            say(ot_bot::story::tell(&file, &config.world(), of_whom.as_deref())?.trim_end())
+            let lines = ot_bot::brain::data::Behavior::relations(&config.paths.behavior)?;
+            say(ot_bot::story::tell(&file, &config.world(), of_whom.as_deref(), &lines)?.trim_end())
         }
         "check" => say(&manager::check(&config)?),
         "knowledge" => say(manager::knowledge(&config)?.trim_end()),

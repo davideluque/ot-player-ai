@@ -12,6 +12,7 @@ pub mod data;
 pub mod duel;
 pub mod finds;
 pub mod gear;
+pub mod gifts;
 pub mod goals;
 pub mod hours;
 pub mod hunting;
@@ -22,6 +23,8 @@ pub mod pieces;
 pub mod quiver;
 pub mod reactions;
 pub mod reflexes;
+pub mod relations;
+pub mod rescue;
 pub mod shopping;
 pub mod temperament;
 pub mod travel;
@@ -86,6 +89,8 @@ const MAKE_ROOM_SECONDS: (f64, f64) = (5.0, 40.0);
 const MAKE_ROOM_PATIENCE: f64 = 480.0;
 /// A step this long ago still counts as being on the way somewhere.
 const WALKING_SECONDS: f64 = 3.0;
+/// One who has not taken a step for this long stands about.
+const STANDING_SECONDS: f64 = 4.0;
 /// Whether there is somewhere to hunt is looked into this often.
 const CAN_HUNT_HOLDS_SECONDS: f64 = 60.0;
 
@@ -189,6 +194,9 @@ pub struct Brain {
     band_goal: Option<usize>,
     looking_back: band::LookingBack,
     reflexes: reflexes::Reflexes,
+    /// Whose help it has come to.
+    rescuer: rescue::Rescuer,
+    giving: gifts::Giving,
     pack: pack::Pack,
     shop_closed_at: f64,
     temper: temperament::Temperament,
@@ -263,6 +271,13 @@ fn blow<'a>(lines: &Lines, text: &'a str) -> Option<(&'a str, &'a str)> {
     Some((who, by.split('.').next()?.trim()))
 }
 
+/// Who healed the bot, from the server's "You were healed by Ana for 50 hitpoints."
+/// `None` for anything else, also when it did so itself.
+fn healer<'a>(lines: &Lines, text: &'a str) -> Option<&'a str> {
+    let (who, _) = text.strip_prefix(lines.healed_by)?.split_once(lines.healed_for)?;
+    Some(who.trim())
+}
+
 /// A shop window nobody is at any more is closed, as a player would close it.
 fn close_a_stray_shop(world: &World, closed_at: &mut f64, now: f64, out: &mut Vec<Deed>) {
     if world.shop.is_some() && now >= *closed_at + 2.0 {
@@ -285,6 +300,7 @@ impl Brain {
         let needs = Needs::new(&mut rng);
         let temper = behavior.temperaments.of(&shared.born, shared.temperament.as_deref());
         shared.people.borrow_mut().begin_session();
+        shared.people.borrow_mut().draw_the_lines(&behavior.relations);
         let status = MindStatus { temperament: temper.name.clone(), ..MindStatus::default() };
         let mut pack = pack::Pack::of(&shared.vocation);
         pack.band = Some((Rc::clone(&shared.bands), shared.owner));
@@ -311,6 +327,8 @@ impl Brain {
             band_goal: None,
             looking_back: band::LookingBack::default(),
             reflexes: reflexes::Reflexes::default(),
+            rescuer: Default::default(),
+            giving: Default::default(),
             pack,
             shop_closed_at: 0.0,
             alarmed: false,
@@ -362,6 +380,7 @@ impl Brain {
         self.status.temperament = self.temper.name.clone();
         // The chances may have changed: yesterday's choices do not stand.
         self.shared.people.borrow_mut().forget_choices();
+        self.shared.people.borrow_mut().draw_the_lines(&behavior.relations);
         self.behavior = behavior;
         self.reactions.forget_pending();
         self.next_evaluation = 0.0;
@@ -404,6 +423,7 @@ impl Brain {
         self.end_trip();
         self.plan_fights = false;
         self.company = company::Company::default();
+        self.rescuer.forget();
     }
 
     pub fn needs_mut(&mut self) -> &mut Needs {
@@ -593,8 +613,12 @@ impl Brain {
     pub fn on_events(&mut self, world: &World, events: &[Event], now: f64) {
         let bots = Rc::clone(&self.shared.bots);
         let bots = bots.borrow();
-        let scene = reactions::Scene { world, personality: &self.personality, bots: &bots, now };
-        self.reactions.on_events(&self.behavior.reactions, events, &scene, &mut self.rng);
+        {
+            let people = self.shared.people.borrow();
+            let tie = |name: &str| people.tie(name);
+            let scene = reactions::Scene { world, personality: &self.personality, bots: &bots, tie: &tie, now };
+            self.reactions.on_events(&self.behavior.reactions, events, &scene, &mut self.rng);
+        }
         let scene = company::Scene {
             around: pieces::Surroundings {
                 world,
@@ -694,17 +718,29 @@ impl Brain {
     /// only around monsters); "A rat loses 9 hitpoints due to an attack by
     /// Ana." names one who strikes at the monster that has the bot in trouble.
     fn on_blow(&mut self, world: &World, text: &str, now: f64) {
+        let other = |name: &str| company::by_name(world, name).filter(|c| c.id != world.player_id);
+        if let Some(friend) = healer(&world.rules.lines, text).and_then(other) {
+            self.shared.people.borrow_mut().healed(&friend.name, now);
+            return;
+        }
         let Some((who, by)) = blow(&world.rules.lines, text) else { return };
         self.company.struck(by, who, now);
-        let by = by.to_lowercase();
-        let mut players = world.visible_creatures().filter(|c| c.kind == CreatureKind::Player);
-        let Some(player) = players.find(|c| c.id != world.player_id && c.name.to_lowercase() == by) else { return };
-        let mine = self.reflexes.target().and_then(|id| world.creatures.get(&id));
-        let mine = mine.filter(|c| c.kind == CreatureKind::Monster).map(|c| c.name.to_lowercase());
+        let Some(player) = other(by) else { return };
+        // A real player strikes somebody: whoever that is, the bot stays out of it.
+        let real = !self.shared.bots.borrow().contains(&player.name.to_lowercase());
+        if real && self.behavior.temperaments.real_players != RealPlayers::Full {
+            if let Some(victim) = other(who) {
+                self.shared.people.borrow_mut().saw_a_feud(&victim.name, now);
+            }
+        }
+        // What it fights, and what is at it: one that runs fights nothing.
+        let at_me = self.reflexes.monsters_attacking(&self.behavior.reflexes, world, now);
+        let mut mine = self.reflexes.target().into_iter().chain(at_me).filter_map(|id| world.creatures.get(&id));
+        let mut mine = mine.by_ref().filter(|c| c.kind == CreatureKind::Monster).map(|c| c.name.to_lowercase());
         if who == world.rules.lines.you {
             self.reflexes.struck_by(player.id, now);
         } else if reflexes::health_share(world) < IN_TROUBLE_SHARE
-            && mine.is_some_and(|mine| who.to_lowercase().ends_with(&mine))
+            && mine.any(|mine| who.to_lowercase().ends_with(&mine))
         {
             self.shared.people.borrow_mut().helped(&player.name, now);
         }
@@ -1038,6 +1074,27 @@ impl Brain {
             self.voice.tick(now, out);
             return;
         }
+        if self.help_a_friend(
+            &hunter,
+            harmless || kit.armed != pack::Armed::Ready,
+            own_plans,
+            &mut people,
+            world,
+            now,
+            out,
+        ) || self.give_and_take(own_plans, asked_lately, &mut people, world, now, out)
+        {
+            self.mover.tick(world, now, &mut self.rng, out);
+            self.voice.tick(now, out);
+            return;
+        }
+        let around = pieces::Surroundings {
+            world,
+            knowledge: &self.shared.knowledge,
+            claims: &self.shared.claims,
+            owner: self.shared.owner,
+        };
+        let defs = &self.behavior.reflexes;
         // The fight is over: what fell right here is seen to before going on. A plan
         // that hunts does so by itself, and goes further for it.
         if let (Some(loot), false) = (&self.behavior.pack.loot, self.plan_fights || !own_plans) {
@@ -1129,6 +1186,7 @@ impl Brain {
                 activity: String::new(),
                 acted: false,
                 reflexes: &mut self.reflexes,
+                rescuer: &mut self.rescuer,
                 reflex_defs: &self.behavior.reflexes,
                 pack: &mut self.pack,
                 pack_defs: &self.behavior.pack,
@@ -1212,8 +1270,12 @@ impl Brain {
         }
         let bots = Rc::clone(&self.shared.bots);
         let bots = bots.borrow();
-        let scene = reactions::Scene { world, personality: &self.personality, bots: &bots, now };
-        let stand_until = self.reactions.tick(&self.behavior.reactions, &scene, &mut self.voice, &mut self.rng, out);
+        let stand_until = {
+            let people = self.shared.people.borrow();
+            let tie = |name: &str| people.tie(name);
+            let scene = reactions::Scene { world, personality: &self.personality, bots: &bots, tie: &tie, now };
+            self.reactions.tick(&self.behavior.reactions, &scene, &mut self.voice, &mut self.rng, out)
+        };
         if let Some(until) = stand_until {
             self.mover.pause(until);
         }
@@ -1236,6 +1298,137 @@ impl Brain {
 }
 
 impl Brain {
+    /// The plan under way starts over later: something else needs the legs, which
+    /// were on their way to `before` until now.
+    fn put_the_plan_off(&mut self, before: Option<(Position, u32)>, now: f64) {
+        let errand = self.mover.errand().filter(|errand| Some(*errand) != before);
+        if let Some(cur) = self.chooser.current {
+            self.plans[cur].reset(&mut self.mover, &mut self.voice);
+        }
+        self.finds.forget_the_job();
+        // The plan has let go of its own walk; the new one goes on.
+        if let Some((to, near)) = errand {
+            self.mover.go(to, near, now);
+        }
+    }
+
+    /// A friend in trouble nearby goes before whatever the bot was about, in town
+    /// or on the way somewhere. (On a hunt the hunting step sees to that.)
+    /// Returns whether it is helping one.
+    #[allow(clippy::too_many_arguments)]
+    fn help_a_friend(
+        &mut self,
+        hunter: &hunting::Hunter,
+        harmless: bool,
+        own_plans: bool,
+        people: &mut temperament::People,
+        world: &World,
+        now: f64,
+        out: &mut Vec<Deed>,
+    ) -> bool {
+        if self.plan_fights {
+            return false;
+        }
+        let helping = self.rescuer.whom().is_some();
+        let health = if helping { HEALTH_TO_LOOT } else { HEALTH_TO_GO_ALONG };
+        let able = own_plans
+            && !harmless
+            && !self.spent
+            && !self.at_a_counter
+            && self.making_room.is_none()
+            && reflexes::health_share(world) >= health;
+        let before = self.mover.errand();
+        let doing = if able && (helping || hunting::somebody_is_hurt(world)) {
+            let behavior = Rc::clone(&self.behavior);
+            let fears = self.mover.fears().to_vec();
+            let eye = rescue::Eye {
+                around: pieces::Surroundings {
+                    world,
+                    knowledge: &self.shared.knowledge,
+                    claims: &self.shared.claims,
+                    owner: self.shared.owner,
+                },
+                hunter,
+                fears: &fears,
+                given_up: &[],
+                strangers: None,
+                potions: behavior.reflexes.heal.as_ref().map_or(&[], |heal| heal.potions.as_slice()),
+                carried: self.pack.carried(world),
+                heal_below: behavior.company.heal_below,
+                now,
+            };
+            self.rescuer.heal(&eye, people, out);
+            self.rescuer.tick(&eye, people, &mut self.reflexes, &mut self.mover, &mut self.rng, out)
+        } else {
+            None
+        };
+        let Some(doing) = doing else {
+            if helping {
+                self.rescuer.forget();
+                self.reflexes.stand_down(&mut self.mover, out);
+            }
+            return false;
+        };
+        if !helping {
+            self.put_the_plan_off(before, now);
+        }
+        (self.status.activity, self.status.doing) = (doing, "hunting".into());
+        true
+    }
+
+    /// In town with nothing under way: neither a trip nor a deal nor somebody to
+    /// go along with.
+    fn at_leisure(&self, own_plans: bool) -> bool {
+        own_plans && self.trip.is_none() && !self.trip_over && !self.at_a_counter && self.making_room.is_none()
+    }
+
+    /// The same, and standing still.
+    fn stands_about(&self, world: &World, now: f64) -> bool {
+        let still = now - self.last_step > STANDING_SECONDS && *self.mover.state() != crate::mover::MoveState::Moving;
+        let calm = !self.plan_fights && !self.alarmed && self.rescuer.whom().is_none();
+        let wild = world.pos.is_none_or(|here| self.shared.knowledge.is_wild(here));
+        self.at_leisure(self.company.with().is_none()) && still && calm && !wild
+    }
+
+    /// Presents among friends. Returns whether the bot is on its way to pick one up.
+    fn give_and_take(
+        &mut self,
+        own_plans: bool,
+        hands_full: bool,
+        people: &mut temperament::People,
+        world: &World,
+        now: f64,
+        out: &mut Vec<Deed>,
+    ) -> bool {
+        let behavior = Rc::clone(&self.behavior);
+        let Some(defs) = &behavior.relations.gifts else { return false };
+        if hands_full || !self.at_leisure(own_plans) || self.reflexes.remedy_pending(now) {
+            return false;
+        }
+        let (still, before) = (self.stands_about(world, now), self.mover.errand());
+        let bots = self.shared.bots.borrow().clone();
+        let scene = gifts::Scene {
+            world,
+            knowledge: &self.shared.knowledge,
+            bands: &self.shared.bands,
+            owner: self.shared.owner,
+            defs,
+            potions: behavior.reflexes.heal.as_ref().map_or(&[], |heal| heal.potions.as_slice()),
+            bots: &bots,
+            still,
+            now,
+        };
+        let (mover, voice, rng) = (&mut self.mover, &mut self.voice, &mut self.rng);
+        if !self.giving.tick(&scene, &mut self.pack, people, mover, voice, rng, out) {
+            return false;
+        }
+        if self.mover.errand() != before {
+            self.put_the_plan_off(before, now);
+        }
+        (self.status.activity, self.status.doing) = ("picking up a present".into(), "walking".into());
+        true
+    }
+
     /// Lets the other bots know how things stand, so that they can ask it along.
     fn tell_the_others(&self, world: &World, kit: &pack::Kit, now: f64) {
         let Some(at) = world.pos else { return };
@@ -1267,6 +1460,15 @@ impl Brain {
             at,
             fit,
             idle: !busy,
+            still: settled && self.stands_about(world, now),
+            short: match &self.behavior.reflexes.heal {
+                _ if !settled || busy || self.behavior.relations.gifts.is_none() => gifts::Short::default(),
+                heal => {
+                    let potions = heal.as_ref().map_or(&[][..], |heal| heal.potions.as_slice());
+                    let (knowledge, defs) = (&self.shared.knowledge, &self.behavior.pack);
+                    gifts::Short::of(world, knowledge, &self.pack, defs, potions)
+                }
+            },
         };
         self.shared.bands.borrow_mut().report(owner, mate);
     }

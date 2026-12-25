@@ -21,6 +21,7 @@ const SERVER_WORDS: &[&str] = &[
     "due to an attack by",
     "account balance is",
     "You have deposited",
+    "You were healed by",
     "You are full.",
     "platinum coin",
     "remains of ",

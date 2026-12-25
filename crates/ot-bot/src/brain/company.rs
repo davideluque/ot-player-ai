@@ -73,6 +73,8 @@ pub struct Tongue {
     pub no_way: Vec<String>,
     pub bye: Vec<String>,
     pub must_go: Vec<String>,
+    /// To one it holds a grudge against, instead of `no`. May be empty.
+    pub never: Vec<String>,
     /// To another bot: whether it wants to hunt together.
     pub ask: Vec<String>,
 }
@@ -153,6 +155,8 @@ struct Asked {
     tongue: usize,
     privately: bool,
     verdict: Verdict,
+    /// It would not go along with them whatever they said.
+    grudge: bool,
     answer_at: f64,
     asked_at: f64,
     said_later: bool,
@@ -173,6 +177,8 @@ struct Friend {
     last_here: Position,
     asked_where: bool,
     said_no_way: bool,
+    /// They have fought something together: this is a hunt.
+    hunted: bool,
     /// Walks to them that came to nothing, one after the other.
     failed: u32,
     /// The spot they left the floor from, and where the passage there comes out.
@@ -409,16 +415,19 @@ impl Company {
         }
         let standing = people.standing(name);
         let (shy, outgoing) = scene.defs.sociable;
-        let chance = if standing.hurt > standing.helped {
+        // Yesterday counts: whoever wronged the bot goes alone, and a friend or a
+        // regular partner always hears a yes.
+        let grudge = standing.tie.grudge();
+        let chance = if grudge || standing.hurt > standing.helped {
             0.0
-        } else if standing.helped > 0 {
+        } else if standing.tie.good() || standing.helped > 0 {
             1.0
         } else {
             shy + (outgoing - shy) * scene.social.clamp(0.0, 1.0)
         };
         let verdict = if self.friend.is_some() {
             Verdict::Taken
-        } else if !scene.spent && people.chooses(name, "go along", chance, rng, scene.now) {
+        } else if !scene.spent && chance > 0.0 && people.chooses(name, "go along", chance, rng, scene.now) {
             Verdict::Yes
         } else {
             Verdict::No
@@ -430,6 +439,7 @@ impl Company {
             tongue,
             privately,
             verdict,
+            grudge,
             answer_at: scene.now + rng.range(0.8, 2.5),
             asked_at: scene.now,
             said_later: false,
@@ -528,6 +538,9 @@ impl Company {
         }
         let foe = foe(scene, friend, them, here, reflexes.target());
         if let Some(what) = foe.and_then(|id| reflexes.engage(id, &scene.around, mover, now, out)) {
+            if them.is_some() && !std::mem::replace(&mut friend.hunted, true) {
+                people.hunts_with(&name, now);
+            }
             return Some(format!("with {name}: {what}"));
         }
         if reflexes.target().is_some() {
@@ -659,8 +672,10 @@ impl Company {
                 say(&lines, &name, privately, voice, rng, now);
             }
             Verdict::No => {
-                say(&lines.no, &name, privately, voice, rng, now);
-                people.tell(format!("does not go along with {name}"), now);
+                let cold = asked.grudge && !lines.never.is_empty();
+                say(if cold { &lines.never } else { &lines.no }, &name, privately, voice, rng, now);
+                let why = if asked.grudge { ": there is a grudge between them" } else { "" };
+                people.tell(format!("does not go along with {name}{why}"), now);
             }
             Verdict::Yes => {
                 let there = by_name(scene.around.world, &name).map(|them| them.pos).or(asked.meet);
@@ -690,6 +705,7 @@ impl Company {
                     last_here: there,
                     asked_where: false,
                     said_no_way: false,
+                    hunted: false,
                     failed: 0,
                     went: None,
                     walk_again_at: 0.0,
@@ -754,7 +770,7 @@ fn foe(scene: &Scene, friend: &Friend, them: Option<&Creature>, here: Position, 
 }
 
 /// A potion to give away, when there are more than the bot wants for itself.
-fn spare_potion(world: &World, names: &[String], carried: &[ot_game::Item]) -> Option<u16> {
+pub fn spare_potion(world: &World, names: &[String], carried: &[ot_game::Item]) -> Option<u16> {
     names.iter().find_map(|name| {
         let id = world.item_types().id_of(name)?;
         let count: u32 =

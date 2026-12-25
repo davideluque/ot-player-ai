@@ -222,6 +222,10 @@ pub struct Lines {
     pub using: &'static str,
     /// How the lines begin that say a spell or potion did its work, in small letters.
     pub remedy_worked: &'static [&'static str],
+    /// How the line begins that says somebody else healed the player, up to their
+    /// name, and what follows the name: "You were healed by Ana for 50 hitpoints."
+    pub healed_by: &'static str,
+    pub healed_for: &'static str,
     /// Found in the line that says it is too soon for another, in small letters.
     pub too_soon: &'static str,
     /// Found in the lines that refuse a spell or potion for a reason that

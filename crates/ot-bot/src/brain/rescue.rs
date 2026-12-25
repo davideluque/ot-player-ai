@@ -1,0 +1,154 @@
+//! Coming to somebody's help: a player near the bot is badly hurt, with a monster
+//! at them. Out hunting, those whose temperament it is help anybody; a friend is
+//! helped by nearly everybody, and also by a bot that was only standing about in
+//! town or on its way somewhere. Somebody the bot holds a grudge against is not.
+//!
+//! It goes for the monster, never for a player: a fight that a real player has a
+//! hand in is left alone altogether, unless the switch for real players is on.
+
+use super::company::spare_potion;
+use super::hunting::{self, Hunter};
+use super::pieces::Surroundings;
+use super::reflexes::Reflexes;
+use super::temperament::People;
+use crate::mover::{MoveState, Mover};
+use crate::rng::Rng;
+use ot_game::{CreatureKind, Deed, Item, Place, Position};
+
+/// A rescue that takes longer than this has come to nothing.
+const RESCUE_SECONDS: f64 = 60.0;
+/// And that monster is left alone for this long.
+const LEFT_ALONE_SECONDS: f64 = 60.0;
+/// It does not chase what was at them further than this from where it stands.
+const CHASE_TILES: u32 = 9;
+const POTION_PAUSE_SECONDS: f64 = 2.5;
+
+/// What the bot goes by.
+pub struct Eye<'a> {
+    pub around: Surroundings<'a>,
+    pub hunter: &'a Hunter,
+    /// Land it keeps out of.
+    pub fears: &'a [(Position, u32)],
+    /// Monsters it found no way to.
+    pub given_up: &'a [u32],
+    /// How often it helps somebody who is nothing to it; `None`: friends only.
+    pub strangers: Option<f64>,
+    /// The healing potions it knows how to use, by name, and what it carries.
+    pub potions: &'a [String],
+    pub carried: &'a [Item],
+    /// Below this share of their health a friend is given a potion.
+    pub heal_below: f64,
+    pub now: f64,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+struct Rescue {
+    monster: u32,
+    name: String,
+    since: f64,
+}
+
+#[derive(Debug, Default)]
+pub struct Rescuer {
+    current: Option<Rescue>,
+    left_alone: Vec<(u32, f64)>,
+    next_potion: f64,
+}
+
+impl Rescuer {
+    /// Whom it is helping.
+    pub fn whom(&self) -> Option<&str> {
+        self.current.as_ref().map(|rescue| rescue.name.as_str())
+    }
+
+    pub fn forget(&mut self) {
+        self.current = None;
+    }
+
+    /// Somebody to help right now: the monster at them, and their name. Friends
+    /// go before the others, and among those the nearest.
+    fn find(&self, eye: &Eye, people: &mut People, rng: &mut Rng) -> Option<(u32, String)> {
+        let (world, here) = (eye.around.world, eye.around.world.pos?);
+        let mut skip = eye.given_up.to_vec();
+        skip.extend(self.left_alone.iter().map(|(id, _)| *id));
+        let mut hurt = hunting::in_trouble(world, eye.around.knowledge, here, eye.hunter, &skip, eye.fears);
+        hurt.retain(|(_, name)| !people.in_a_feud(name, eye.now));
+        hurt.sort_by_key(|(_, name)| !people.tie(name).good());
+        hurt.into_iter().find(|(_, name)| {
+            let chance = match eye.strangers {
+                None if !people.tie(name).good() => 0.0,
+                strangers => people.helps(name, strangers.unwrap_or(0.0)),
+            };
+            chance > 0.0 && people.chooses(name, "help", chance, rng, eye.now)
+        })
+    }
+
+    /// Helps, if there is somebody to help. Returns what it is doing.
+    pub fn tick(
+        &mut self,
+        eye: &Eye,
+        people: &mut People,
+        reflexes: &mut Reflexes,
+        mover: &mut Mover,
+        rng: &mut Rng,
+        out: &mut Vec<Deed>,
+    ) -> Option<String> {
+        let (world, knowledge, now) = (eye.around.world, eye.around.knowledge, eye.now);
+        let here = world.pos?;
+        self.left_alone.retain(|(_, until)| *until > now);
+        if self.current.as_ref().is_some_and(|rescue| now - rescue.since > RESCUE_SECONDS) {
+            let rescue = self.current.take()?;
+            self.left_alone.push((rescue.monster, now + LEFT_ALONE_SECONDS));
+        }
+        let worth_it = |rescue: &Rescue| {
+            let foe = world.creatures.get(&rescue.monster).filter(|c| c.visible && c.health_percent > 0);
+            foe.is_some_and(|c| {
+                let near = c.pos.z == here.z && c.pos.distance(here) <= CHASE_TILES;
+                near && !hunting::feared(eye.fears, c.pos) && !people.in_a_feud(&rescue.name, now)
+            })
+        };
+        if !self.current.as_ref().is_some_and(worth_it) {
+            let found = self.find(eye, people, rng);
+            self.current = found.map(|(monster, name)| Rescue { monster, name, since: now });
+            if let Some(name) = self.whom() {
+                people.tell_for_good(format!("helps {name}"), now);
+            }
+        }
+        let Rescue { monster, name, .. } = self.current.clone()?;
+        let at = world.creatures.get(&monster)?.pos;
+        if knowledge.is_safe(here) {
+            // From where nobody can be attacked nobody can attack: out of there first.
+            if mover.goal().is_none_or(|goal| goal.distance(at) > 1) || *mover.state() != MoveState::Moving {
+                mover.hurry();
+                mover.go(at, 1, now);
+            }
+            return Some(format!("running to help {name}"));
+        }
+        let what = reflexes.engage(monster, &eye.around, mover, now, out)?;
+        Some(format!("helping {name}: {what}"))
+    }
+
+    /// A potion for a friend right beside the bot who needs it more: that takes a
+    /// free hand and no steps.
+    pub fn heal(&mut self, eye: &Eye, people: &mut People, out: &mut Vec<Deed>) {
+        let (world, now) = (eye.around.world, eye.now);
+        let Some(here) = world.pos.filter(|_| now >= self.next_potion) else { return };
+        let monsters = || world.visible_creatures().filter(|c| c.kind == CreatureKind::Monster && c.health_percent > 0);
+        let friend = world.visible_creatures().find(|c| {
+            let near = |at: Position| at.z == c.pos.z && at.distance(c.pos) <= 1;
+            let hurt = c.health_percent > 0 && f64::from(c.health_percent) < eye.heal_below * 100.0;
+            c.kind == CreatureKind::Player
+                && c.id != world.player_id
+                && hurt
+                && near(here)
+                && monsters().any(|monster| near(monster.pos))
+                && people.tie(&c.name).good()
+                && !people.in_a_feud(&c.name, now)
+        });
+        let Some(friend) = friend else { return };
+        let Some(item_id) = spare_potion(world, eye.potions, eye.carried) else { return };
+        out.push(Deed::UseOnCreature { from: Place::Anywhere, item_id, creature_id: friend.id });
+        self.next_potion = now + POTION_PAUSE_SECONDS;
+        people.tell_for_good(format!("gives {} a potion", friend.name), now);
+    }
+}
