@@ -86,6 +86,9 @@ const HEALTH_TO_GO_ALONG: f64 = 0.7;
 const SETTLE_IN_SECONDS: f64 = 15.0;
 /// Asked to make room in town, a bot logs off after this long.
 const MAKE_ROOM_SECONDS: (f64, f64) = (5.0, 40.0);
+/// A place where monsters keep coming is gone round for this long, by this many tiles.
+const CROWDED_SECONDS: f64 = 1800.0;
+const CROWDED_REACH: u32 = 8;
 /// How long it stays out of the game when monsters wait for it outside.
 const BESIEGED_SECONDS: (f64, f64) = (480.0, 900.0);
 /// However far from home, it is gone this long after being asked.
@@ -239,6 +242,8 @@ pub struct Brain {
     was_at: String,
     /// Asked to make room: since when, and when it means to log off.
     making_room: Option<(f64, Option<f64>)>,
+    /// Where monsters came without end, and until when it goes round there.
+    crowded: Vec<(Position, f64)>,
     /// Nobody could take its place: it does not go to bed.
     stays_up: bool,
     /// What the bot turned to, and why, since the log last asked.
@@ -360,6 +365,7 @@ impl Brain {
             at_a_counter: false,
             was_at: String::new(),
             making_room: None,
+            crowded: Vec::new(),
             stays_up: false,
             notes: Vec::new(),
             finds: Default::default(),
@@ -474,6 +480,7 @@ impl Brain {
             harmless,
             runs: false,
             away: None,
+            leaving: true,
             stays: false,
         };
         let defs = &self.behavior.reflexes;
@@ -877,7 +884,10 @@ impl Brain {
                 // something odd, or just arrived), there is no telling: ask again soon.
                 let home = self.shared.knowledge.home(here);
                 self.can_hunt = home.is_some_and(|home| hunting::any(&self.shared.knowledge, home, &hunter));
-                self.mover.fear(hunting::fears(&self.shared.knowledge, here, &hunter));
+                let mut fears = hunting::fears(&self.shared.knowledge, here, &hunter);
+                self.crowded.retain(|(_, until)| now < *until);
+                fears.extend(self.crowded.iter().map(|(place, _)| (*place, CROWDED_REACH)));
+                self.mover.fear(fears);
                 self.can_hunt_known_until = now + if home.is_some() { CAN_HUNT_HOLDS_SECONDS } else { 3.0 };
             }
             // With bare hands a bot holds its own only where it would go hunting
@@ -1034,7 +1044,8 @@ impl Brain {
         let may_fight = |name: &str| may_defend || online.borrow().contains(&name.to_lowercase());
         let advice = self.duels.tick(&eye, may_fight, &mut people, &mut self.voice, &mut self.rng, now);
         let duel::Advice { fights, runs, away, stays } = advice;
-        let me = reflexes::Me { vocation, brave, careful, fights, harmless, runs, away, stays };
+        let leaving = self.making_room.is_some();
+        let me = reflexes::Me { vocation, brave, careful, fights, harmless, runs, away, leaving, stays };
         // Healing needs no hands: it goes on beside whatever else is done. Only
         // one thing at a time waits for the server's answer, though: "Sorry, not
         // possible." must not be taken for the answer to something else.
@@ -1093,7 +1104,14 @@ impl Brain {
                 (true, _) => ", with nothing to fight with",
                 (false, _) => "",
             };
-            self.notes.push(format!("runs for it at {health:.0}% of their health{unarmed}"));
+            if self.reflexes.has_had_enough() {
+                // Neither back there soon, nor through it on the way elsewhere.
+                self.crowded.extend(world.pos.map(|here| (here, now + CROWDED_SECONDS)));
+                self.can_hunt_known_until = now;
+                self.notes.push(format!("walks away at {health:.0}% of their health: the monsters keep coming"));
+            } else {
+                self.notes.push(format!("runs for it at {health:.0}% of their health{unarmed}"));
+            }
             self.chooser.finished(goals, true, now);
             self.pack.leave_the_bodies(out);
             (self.trip, self.trip_over) = (None, false);
