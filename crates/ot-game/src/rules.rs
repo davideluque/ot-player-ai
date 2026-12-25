@@ -19,6 +19,10 @@ pub struct Rules {
     pub words: Words,
     pub lines: Lines,
     pub characters: Characters,
+    /// The towns of this server's map that a bot can live in: those with a
+    /// depot, a bank, shops, something to hunt and a boat that leads back.
+    /// Empty where the bots keep to one town.
+    pub cities: &'static [&'static str],
 }
 
 /// How long a step takes.

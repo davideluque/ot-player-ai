@@ -9,52 +9,68 @@
 | After the handover: the poor archer, and the others who run out of what they fight with | done: arrows by the quiver or not at all, spears for the trip, a mage's mana; seen on a private copy of the real server but for the two things named under "Since the handover" |
 | Not tied to one game version or server | done |
 | The read-only HTTP API (issue #37) | done: seen on a private copy of the real server |
-| The real Tibia world: bots on a Canary server | under way: the profile `canary-860` reads its files and the whole map and speaks its 8.60; one bot has lived in Thais for an hour and five for three hours; still to be seen there: the quiver, and that a bot fighting back gets no skull |
+| The real Tibia world: bots on a Canary server | the bots' home since 2026-12-25: real names, nine cities and the boats between them; still to be seen there: the quiver, and that a bot fighting back gets no skull |
 | 4. Join and help a player | done: on the simulated server and seen on a private copy of the real server; on the shared test server since 2026-12-24 (see "Milestone 4: going along with a player") |
 | Hunting together (issue #33) | done, on the shared server since 2026-12-25 00:09 UTC |
-| 5. A long life (issue #16) | under way: better equipment, attack spells, a diary and own hours are built; the long run on the private copy is on |
+| 5. A long life (issue #16) | under way: better equipment, attack spells, a diary and own hours are built; the long run is still owed |
 | 6 to 8 | not started |
 
-## Where the work stopped (2026-12-25, 01:30 UTC)
+## Where the work stands (2026-12-25, afternoon)
 
-A break at the owner's wish, in the middle of milestone 5 (issue #16).
+**All work is for the Canary server now**, by the owner's decision; milestones and
+next steps count there. The old shared 8.60 server is parked:
 
-**Running.** Five bots on the Canary server. On the private copy nothing runs:
-bots, server and database are stopped, its data is kept.
+- Its five bots logged out at 12:18 UTC and stay off. Their memory, log, events,
+  the exact build, its behavior files and configs are kept outside the
+  repository, with a page on how to start them again.
+- The profile `tfs-860` and its tests stay as they are: the program is tied to
+  neither server (`crates/ot-bot/tests/neutral.rs` watches that).
 
-- The shared 8.60 server is parked since 2026-12-25, by the owner's decision. Its
-  five bots logged out at 12:18 UTC and stay off; their memory, log and events
-  are kept outside the repository. See "What the shared bots taught us" below.
-- The Canary bots run a build of #58 with the behavior files of that time.
-  With `start --detach` a build from `main` gives up after 10 seconds, too soon for
-  that map; #59 makes it 90. Until then: start it without `--detach`, in the background.
+**On Canary:**
 
-**Seen live on Canary since 01:14 UTC:** a bot going to bed by its own hours
-(offline for 132 minutes), one healing itself from 21 health, and the archer
-putting on bow and quiver by itself. It hunted for three minutes, went from
-level 8 to 9 and came back short of something to shoot with. That fits shooting out of
-the quiver; the count of arrows was not checked.
+- **Real names.** The characters were renamed on the server while they were
+  offline. `was = "Old Name"` in the bots file moves a bot's memories, diary,
+  friendships, voyages and looks along at the next start (a copy of the memory
+  file is made first), and what was drawn from the old name stays the same.
+- **The whole world.** Bots live in nine cities and take boats between them, for
+  a reason: hunting, shopping, a friend, curiosity, or to go home. See "Boats
+  between the cities" below.
+- **More bots:** in steps up to 20, measured after each (machine and the server's
+  answer times).
 
-**The long run on the private copy** was to last four hours and was stopped
-after 54 minutes, so its proof is still owed. Until then: no deaths, no
-unreadable packets, nobody stuck. Its first finding: the two spear throwers stay
-poor (54 and 1 gold after 54 minutes), because a kill where they hunt brings 1 gold.
-#59 is the answer to that.
+Stopping bots in the middle of a fight leaves their characters in the game for
+minutes. Before a stop: `otbot online 1`, wait until they have gone home, then
+`otbot stop`.
 
 **Next, in this order:**
 
-1. Pull request #59 (gold counts in the choice of a hunting ground): see it live
-   on the private copy, then merge. Small.
-2. The long run again, at least four hours with that build; count stuck,
-   standing still, deaths, repetition, money and items; fix the biggest causes;
-   run again. Medium.
-3. Canary: does the archer refill its quiver, and does a bot that fights back get
-   no skull. Small.
-4. The mage's broken-off hunts (see below): find the cause and fix it. Small. (The
-   shared bots on the new build, once at this place, fell away with that server.)
-5. Still to be seen live: spells of knights and mages, buying better
-   equipment, a potion for a hurt friend, making way in a tunnel. Small.
-6. Milestones 6, 7 and 8 (issues #17, #18, #19). Large.
+1. The bots up to 20, in steps.
+2. The long run, now on Canary: at least four hours with the newest build; count
+   stuck, standing still, deaths, repetition, money and items; fix the biggest
+   causes; run again. Medium.
+3. Does the archer refill its quiver, and does a bot that fights back get no
+   skull. Small.
+4. Still to be seen live: buying better equipment, a potion for a hurt friend,
+   making way in a tunnel. Small.
+5. Milestones 6, 7 and 8 (issues #17, #18, #19). Large.
+
+### Boats between the cities
+
+- **Which cities.** A town is fit to live in when it has a depot, a bank, shops,
+  something to hunt and a boat that leads back: a list in the profile. Thais,
+  Carlin, Venore, Ab'Dendriel, Edron, Port Hope, Liberty Bay, Ankrahmun and
+  Svargrond on this server. Left out: Darashia, Yalahar, Roshamuul, Krailos and
+  Rathleton (nothing to hunt within reach, or no boat without a quest), Issavi
+  (three grounds), Kazordoon (no boat).
+- **What is local follows the bot.** Bank, depot, shops, hunting grounds, and what
+  loot is worth, are those of the city it is in.
+- **Never stranded.** Only passages anybody can buy count, and only those from
+  which boats lead back. A bot sails only to a city where it could hunt, and with
+  the fares there and back and some gold to spare. Abroad it keeps the fare home
+  out of what it spends on things that can wait. A death takes it to its home
+  temple, which on the server is its home city.
+- **When.** At home for 3 to 12 hours, then away for 2 to 7, drawn anew each
+  time; `behavior/travel.toml`.
 
 ## What the shared bots taught us (2026-12-25)
 
@@ -129,7 +145,8 @@ and a bot goes home before the last of it is gone:
   back to a shop at once for more of what it has just bought.
 - **A mage's mana is its quiver.** A bot that fights with a wand ends its
   hunt with 15% of its mana left ("out of mana") and does not set out again
-  before half is back. Below 3% it runs from what attacks it instead of
+  before 90% is back, nor after coming into the game (it was half until
+  2026-12-25: on Canary such hunts were over after 4 to 10 minutes). Below 3% it runs from what attacks it instead of
   standing off with a wand that does nothing. Nothing comes back without
   food on this server, so a mage short of mana with nothing to eat goes for
   food as the hurt do, and one with no money for it hunts on with the mana it

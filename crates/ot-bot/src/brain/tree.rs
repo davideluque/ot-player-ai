@@ -10,6 +10,7 @@ use super::pieces::{Input, Place, Surroundings, CLAIM_HOLD};
 use super::reflexes::{self, ReflexDefs, Reflexes};
 use super::shopping::{Errand, Shopping};
 use super::temperament::{People, Temperament};
+use super::travel::{Journey, Sailing};
 use crate::config::Personality;
 use crate::knowledge::{Claims, Knowledge};
 use crate::mover::{MoveState, Mover};
@@ -63,6 +64,8 @@ pub struct Ctx<'a> {
     /// The hunting of this trip is done: what is left is the way home. A plan that
     /// starts over (a bite on the road does that) does not go hunting again.
     pub trip_over: &'a mut bool,
+    /// The boat trip it has made up its mind to.
+    pub journey: &'a mut Option<Journey>,
     /// Set by a step that fights of its own accord: being attacked is then its
     /// business, not an interruption.
     pub fights: bool,
@@ -162,6 +165,9 @@ enum Kind {
     Bank {
         ask: bool,
         state: Banking,
+    },
+    Sail {
+        state: Sailing,
     },
     Idle {
         min: f64,
@@ -272,6 +278,7 @@ impl Node {
                 Node::leaf("shop", Kind::Shop { errands: errands.clone(), state: Shopping::default() })
             }
             Action::Bank { ask } => Node::leaf("bank", Kind::Bank { ask: *ask, state: Banking::default() }),
+            Action::Sail => Node::leaf("sail", Kind::Sail { state: Sailing::default() }),
             Action::Idle { min, max } => {
                 Node::leaf("idle", Kind::Idle { min: *min, max: *max, until: None, next_turn: 0.0 })
             }
@@ -499,6 +506,7 @@ impl Node {
             }
             Kind::Shop { errands, state } => state.tick(errands, ctx),
             Kind::Bank { ask, state } => state.tick(*ask, ctx),
+            Kind::Sail { state } => state.tick(ctx),
             Kind::Gather { minutes, state } => super::band::gather(state, *minutes, ctx),
             Kind::Part { started } => super::band::part(started, ctx),
             Kind::WalkToGround { started } => {
@@ -554,7 +562,9 @@ impl Node {
                         (false, true) => "out of mana",
                         (false, false) => "nothing left to shoot",
                     };
-                    moving_on.over(why, ctx);
+                    let stats = &ctx.world.stats;
+                    let mana = format!(" ({} of {})", stats.mana, stats.max_mana);
+                    moving_on.over(&format!("{why}{}", if ctx.hunter.spent { &mana } else { "" }), ctx);
                     (*until, *quiet_since) = (None, None);
                     ctx.fights = false;
                     *ctx.trip_over = true;
@@ -847,6 +857,12 @@ impl Node {
                     mover.stop();
                 }
                 *state = Banking::default();
+            }
+            Kind::Sail { state } => {
+                if state.started() {
+                    mover.stop();
+                }
+                *state = Sailing::default();
             }
             Kind::Hunt { until, quiet_since, given_up, failed, progress, moving_on, .. } => {
                 *moving_on = MovingOn::default();

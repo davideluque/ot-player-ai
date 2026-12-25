@@ -38,6 +38,8 @@ pub struct Mind<'a> {
     pub errand: bool,
     /// It has more gold on it than it likes to carry.
     pub savings: bool,
+    /// It has a reason to take a boat to another city, and the money for it.
+    pub journey: bool,
     /// By this bot's own hours it is time to sleep.
     pub night: bool,
 }
@@ -63,13 +65,15 @@ pub enum Input {
     Errand,
     /// 1 when the bot has more gold on it than it likes to carry.
     Savings,
+    /// 1 when it has a reason to take a boat to another city, else 0.
+    Journey,
     /// 1 when it is night by the bot's own hours, else 0.
     Night,
 }
 
 impl Input {
     pub const NAMES: &'static str =
-        "always, health, can_hunt, needy, errand, savings, night, personality.brave, personality.greedy, personality.social, personality.lazy, personality.patient, need.restless, need.errands, need.hunt, need.tired";
+        "always, health, can_hunt, needy, errand, savings, journey, night, personality.brave, personality.greedy, personality.social, personality.lazy, personality.patient, need.restless, need.errands, need.hunt, need.tired";
 
     pub fn parse(name: &str) -> Option<Input> {
         Some(match name {
@@ -79,6 +83,7 @@ impl Input {
             "needy" => Input::Needy,
             "errand" => Input::Errand,
             "savings" => Input::Savings,
+            "journey" => Input::Journey,
             "night" => Input::Night,
             "personality.brave" => Input::Brave,
             "personality.greedy" => Input::Greedy,
@@ -102,6 +107,7 @@ impl Input {
             Input::Needy => f64::from(u8::from(mind.needy)),
             Input::Errand => f64::from(u8::from(mind.errand)),
             Input::Savings => f64::from(u8::from(mind.savings)),
+            Input::Journey => f64::from(u8::from(mind.journey)),
             Input::Night => f64::from(u8::from(mind.night)),
             Input::Health => {
                 let stats = &mind.world.stats;
@@ -219,7 +225,7 @@ impl Place {
                 // Nobody gets well in a protection zone (where the rules have it
                 // so): the hurt and the spent stand where food and rest do them good.
                 let stats = &around.world.stats;
-                let spent = stats.max_mana > 0 && u64::from(stats.mana) * 2 < u64::from(stats.max_mana);
+                let spent = stats.max_mana > 0 && f64::from(stats.mana) < f64::from(stats.max_mana) * super::MANA_BACK;
                 let hurt = super::reflexes::health_share(around.world) < WELL_SHARE || spent;
                 let unwell = hurt && !around.world.rules.mending.in_safe_places;
                 for (kind, liked) in HANGOUTS {

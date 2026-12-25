@@ -84,6 +84,12 @@ impl Bands {
         self.mates.get(&owner).filter(|(_, at)| at.elapsed() < NEWS_HOLDS).map(|(mate, _)| mate)
     }
 
+    /// All the others in the game, and where they are.
+    pub fn others(&self, owner: u32) -> Vec<(String, Position)> {
+        let others = self.mates.keys().filter(|id| **id != owner).filter_map(|id| self.mate(*id));
+        others.map(|mate| (mate.name.clone(), mate.at)).collect()
+    }
+
     fn led_by(&self, leader: u32) -> Option<&Band> {
         self.bands.iter().find(|band| band.leader == leader)
     }

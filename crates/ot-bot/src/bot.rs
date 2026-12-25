@@ -136,6 +136,7 @@ pub async fn run_session(
         name: entry.name.clone(),
         born: entry.born().to_string(),
         temperament: entry.temperament.clone(),
+        home: entry.home.clone(),
         seconds_since_death: status.borrow().died_at.map(|at| at.elapsed().as_secs_f64()),
         death_place: status.borrow().died_where.map(|(x, y, z)| ot_game::Position::new(x, y, z)),
     };

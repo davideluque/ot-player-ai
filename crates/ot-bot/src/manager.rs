@@ -62,7 +62,7 @@ fn load_setup(config: &Config) -> Result<(Setup, Behavior)> {
     let behavior = Behavior::load(&config.paths.behavior, &data.blocked_words, profile.rules())?;
     let mut knowledge = Knowledge::from_data(&data, profile.rules());
     if let Some(home) = &behavior.home {
-        knowledge.live_in(&home.town, home.reach, home.hunt_floors).map_err(|e| anyhow!("home.town: {e}"))?;
+        knowledge.live_in(&home.towns, home.reach, home.hunt_floors).map_err(|e| anyhow!("home: {e}"))?;
     }
     let least = behavior.pack.loot.as_ref().and_then(|loot| loot.worth);
     knowledge.price_grounds(&data.monsters, &data.items, least);
@@ -337,6 +337,12 @@ pub async fn run(config: Config, shutdown: impl Future<Output = ()>) -> Result<(
     let (rules, home) = (setup.profile.rules(), behavior.home.clone());
     let behavior = Rc::new(behavior);
     let entries = load_entries(&config)?;
+    let cities = setup.knowledge.cities();
+    for (entry, home) in entries.iter().filter_map(|entry| Some((entry, entry.home.as_ref()?))) {
+        if !cities.is_empty() && !cities.iter().any(|city| city.name.eq_ignore_ascii_case(home)) {
+            bail!("the home of {}, \"{home}\", is not one of the cities under [home.cities]", entry.name);
+        }
+    }
     let mut control = control::Server::bind(&config.paths.runtime).await?;
     let renamed: Vec<(String, String)> =
         entries.iter().filter_map(|e| Some((e.was.clone()?, e.name.clone()))).collect();
@@ -474,7 +480,7 @@ pub async fn run(config: Config, shutdown: impl Future<Output = ()>) -> Result<(
                         let moved = new.home != home;
                         behavior_tx.send_replace(Rc::new(new));
                         log::line("otbot", "behavior files reloaded");
-                        let answer = if moved { "ok: reloaded, but [home.town] only counts after a restart" } else { "ok: reloaded" };
+                        let answer = if moved { "ok: reloaded, but [home] only counts after a restart" } else { "ok: reloaded" };
                         request.reply(answer.into());
                     }
                     // The bots keep the files they had.

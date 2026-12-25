@@ -161,6 +161,29 @@ pub struct Day {
     pub offline: u64,
 }
 
+/// Where a bot lives, where it is and where it is going. Empty where the bots
+/// do not live in cities.
+#[derive(Clone, Debug, Default, PartialEq, Serialize)]
+pub struct Whereabouts {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub home: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub city: Option<String>,
+    /// The boat trip it has made up its mind to.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub journey: Option<JourneyView>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize)]
+pub struct JourneyView {
+    pub from: String,
+    pub to: String,
+    /// "home", "hunting", "shopping", "friend" or "curiosity".
+    pub why: &'static str,
+    /// The same in words: "to see Ana Lind".
+    pub text: String,
+}
+
 /// One bot.
 #[derive(Clone, Debug, Default, PartialEq, Serialize)]
 pub struct Bot {
@@ -179,6 +202,8 @@ pub struct Bot {
     /// The town whose surroundings it is in.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub area: Option<String>,
+    #[serde(flatten)]
+    pub whereabouts: Whereabouts,
     pub temperament: Named,
     pub level: u16,
     /// Towards the next level, 0 to 100.

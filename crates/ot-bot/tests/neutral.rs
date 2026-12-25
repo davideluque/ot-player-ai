@@ -140,3 +140,38 @@ fn only_the_profile_writes_out_a_servers_own_lines_and_words() {
         assert!(before_the_tests(&profile).contains(words), "the profile no longer has {words}: the scan is stale");
     }
 }
+
+/// What nobody but the profile may ask about: which server this is, or which of
+/// its cities.
+#[test]
+fn neither_the_mind_nor_the_shipped_behavior_names_a_server_or_a_city() {
+    let bot = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let src = bot.join("src");
+    let rules = ot_bot::profile::Profile::named("canary-860").unwrap().rules();
+    assert!(rules.cities.len() > 5, "the profile has the cities");
+    let mut names: Vec<String> = rules.cities.iter().map(|city| city.to_lowercase()).collect();
+    names.extend(["canary".into(), "tfs".into()]);
+    let mut files = Vec::new();
+    sources(&src, &mut files);
+    sources(&bot.join("../ot-game/src"), &mut files);
+    let mut texts: Vec<(PathBuf, String)> = Vec::new();
+    for file in files.into_iter().filter(|file| !file.ends_with(PROFILE)) {
+        let text = std::fs::read_to_string(&file).unwrap();
+        texts.push((file, before_the_tests(&text).to_string()));
+    }
+    let shipped = std::fs::read_dir(bot.join("../../behavior")).unwrap().map(|file| file.unwrap().path());
+    let before = texts.len();
+    texts.extend(shipped.map(|file| (file.clone(), std::fs::read_to_string(&file).unwrap())));
+    assert!(before > 20 && texts.len() > before + 3, "the files are where they were looked for");
+    let mut offenders = Vec::new();
+    for (file, text) in &texts {
+        let comment = |line: &str| line.trim_start().starts_with("//") || line.trim_start().starts_with('#');
+        for (number, line) in text.lines().enumerate().filter(|(_, line)| !comment(line)) {
+            let line = line.to_lowercase();
+            if names.iter().any(|name| line.contains(name.as_str())) {
+                offenders.push(format!("{}:{}: {}", file.display(), number + 1, line.trim()));
+            }
+        }
+    }
+    assert!(offenders.is_empty(), "a server or a city is named outside the profile:\n{}", offenders.join("\n"));
+}

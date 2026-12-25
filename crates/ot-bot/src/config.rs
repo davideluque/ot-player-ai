@@ -131,6 +131,10 @@ pub struct BotEntry {
     /// have that one whatever its name would draw.
     #[serde(default)]
     pub temperament: Option<String>,
+    /// The city it lives in, one of those under [home.cities]; without it, one
+    /// is drawn from its name.
+    #[serde(default)]
+    pub home: Option<String>,
     #[serde(default)]
     pub personality: Personality,
 }

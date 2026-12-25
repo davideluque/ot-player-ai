@@ -85,6 +85,8 @@ pub enum Action {
     Bank {
         ask: bool,
     },
+    /// By boat to the city it has a reason to go to.
+    Sail,
     /// Stands where it is for this long, in seconds, as someone sorting a
     /// backpack or away from the keyboard does: a turn now and then.
     Idle {
@@ -140,14 +142,16 @@ pub struct Behavior {
     /// How long the bots sleep. `None`: they have no hours of their own.
     pub sleep: Option<super::hours::HoursDef>,
     pub company: super::company::CompanyDefs,
+    /// `None`: they take no boats.
+    pub travel: Option<super::travel::TravelDefs>,
 }
 
-/// The part of the world the bots live in, where the map has more than that.
+/// The parts of the world the bots live in, where the map has more than that.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct HomeDef {
-    /// The name of its town, as the map has it.
-    pub town: String,
-    /// How many tiles from the town's temple the bots have business.
+    /// The names of its towns, as the map has them.
+    pub towns: Vec<String>,
+    /// How many tiles from a town's temple the bots there have business.
     pub reach: u32,
     /// How many floors above or below the temple's they go hunting.
     pub hunt_floors: u8,
@@ -186,6 +190,16 @@ impl<'a> Fields<'a> {
         match self.number(key)? {
             Some(n) if n < low || n > high => bail!("{}: `{key}` must be between {low} and {high}", self.at),
             other => Ok(other),
+        }
+    }
+
+    /// A range `[least, most]`.
+    fn range_in(&mut self, key: &'static str, low: f64, high: f64) -> Result<Option<(f64, f64)>> {
+        let Some(value) = self.get(key) else { return Ok(None) };
+        let ends = value.as_array().filter(|a| a.len() == 2).and_then(|a| as_number(&a[0]).zip(as_number(&a[1])));
+        match ends {
+            Some((least, most)) if least >= low && most >= least && most <= high => Ok(Some((least, most))),
+            _ => bail!("{}: `{key}` is [least, most], between {low} and {high}", self.at),
         }
     }
 
@@ -348,8 +362,8 @@ pub const MAX_PLAN_STEPS: usize = 500;
 /// bot remembers whom it just greeted, or two bots could answer each other for ever.
 const MAX_REACTION_DELAY: f64 = 30.0;
 
-const ACTIONS: [&str; 12] =
-    ["wait", "idle", "offline", "say", "walk_to", "gather", "hunt", "part", "shop", "bank", "turn", "plan"];
+const ACTIONS: [&str; 13] =
+    ["wait", "idle", "offline", "say", "walk_to", "gather", "hunt", "part", "shop", "bank", "sail", "turn", "plan"];
 
 fn parse_step(value: &Value, at: String, check_line: &dyn Fn(&str) -> Result<()>) -> Result<StepDef> {
     let mut f = Fields::new(value, at.clone())?;
@@ -424,6 +438,10 @@ fn parse_step(value: &Value, at: String, check_line: &dyn Fn(&str) -> Result<()>
             _ => bail!(
                 "{at}: `bank` is \"deposit\" (go when there is gold to put away) or \"ask\" (also to hear the balance)"
             ),
+        },
+        "sail" => match f.required_text("sail")? {
+            "where_it_wants" => Action::Sail,
+            _ => bail!("{at}: `sail` is \"where_it_wants\""),
         },
         "hunt" => match f.get("hunt") {
             Some(Value::Array(a)) if a.len() == 2 => match (as_number(&a[0]), as_number(&a[1])) {
@@ -566,6 +584,7 @@ impl Behavior {
         let mut pack = PackDefs::default();
         let mut outfit = crate::wardrobe::OutfitDefs::default();
         let mut home: Option<HomeDef> = None;
+        let mut travel = None;
         let mut sleep = None;
         let mut temperaments = Temperaments::default();
         let mut company = super::company::CompanyDefs::default();
@@ -796,20 +815,46 @@ impl Behavior {
                             }
                             f.finish()?;
                         }
+                        "travel" => {
+                            if name != "boats" || travel.is_some() {
+                                bail!("{at}: there is one section [travel.boats]");
+                            }
+                            let mut f = Fields::new(entry, at.clone())?;
+                            travel = Some(super::travel::TravelDefs {
+                                keep_gold: f.number_in("keep_gold", 0.0, 1e6)?.unwrap_or(100.0) as u32,
+                                stay_hours: f.range_in("stay_hours", 0.01, 1000.0)?.unwrap_or((3.0, 8.0)),
+                                home_hours: f.range_in("home_hours", 0.01, 1000.0)?.unwrap_or((4.0, 12.0)),
+                                think_minutes: f.range_in("think_minutes", 0.01, 1440.0)?.unwrap_or((5.0, 20.0)),
+                                friend_score: f.number_in("friend_score", 0.05, 1000.0)?.unwrap_or(1.0),
+                            });
+                            f.finish()?;
+                        }
                         "home" => {
-                            if name != "town" {
-                                bail!("{at}: unknown (known: town)");
+                            if name != "town" && name != "cities" {
+                                bail!("{at}: unknown (known: town, or cities for more than one)");
                             }
                             if home.is_some() {
                                 bail!("{at}: this is already set");
                             }
                             let mut f = Fields::new(entry, at.clone())?;
-                            let town = f.get("name").and_then(Value::as_str).map(str::trim).unwrap_or_default();
-                            if town.is_empty() {
-                                bail!("{at}: needs `name`, the name of a town on the map");
-                            }
+                            let towns: Option<Vec<String>> = if name == "town" {
+                                f.text("name")?.map(|town| vec![town.trim().to_string()])
+                            } else if f.has("names") {
+                                let names = f.list("names")?.iter();
+                                names.map(|name| name.as_str().map(|name| name.trim().to_string())).collect()
+                            } else {
+                                // Those the profile knows to be fit to live in.
+                                Some(rules.cities.iter().map(|city| city.to_string()).collect())
+                            };
+                            let fine = |towns: &Vec<String>| !towns.is_empty() && !towns.iter().any(String::is_empty);
+                            let Some(towns) = towns.filter(fine) else {
+                                bail!(
+                                    "{at}: needs `name`, the name of a town on the map (or `names`, a list of them, \
+                                     where the profile knows of no cities)"
+                                );
+                            };
                             home = Some(HomeDef {
-                                town: town.to_string(),
+                                towns,
                                 reach: f.tiles_in("reach", 20, 5000)?.unwrap_or(150),
                                 hunt_floors: f.tiles_in("hunt_floors", 0, 15)?.unwrap_or(0) as u8,
                             });
@@ -930,7 +975,7 @@ impl Behavior {
                         }
                         other => {
                             bail!(
-                                "{file}: unknown section `{other}` (goal, plan, need, reflex, pack, home, sleep or reaction)"
+                                "{file}: unknown section `{other}` (goal, plan, need, reflex, pack, home, travel, sleep or reaction)"
                             )
                         }
                     }
@@ -955,8 +1000,20 @@ impl Behavior {
             }
         }
         reactions.sort_by(|a, b| a.name.cmp(&b.name));
-        let behavior =
-            Behavior { temperaments, goals, plans, needs, reactions, reflexes, pack, outfit, home, sleep, company };
+        let behavior = Behavior {
+            temperaments,
+            goals,
+            plans,
+            needs,
+            reactions,
+            reflexes,
+            pack,
+            outfit,
+            home,
+            sleep,
+            company,
+            travel,
+        };
         behavior.check_references()?;
         Ok(behavior)
     }
@@ -1058,7 +1115,10 @@ steps = [{ wait = [1, 3] }, { turn = "random" }, { turn = "north" }, { wait = 2 
     fn a_home_is_a_town_and_its_surroundings() {
         assert_eq!(load(GOOD).unwrap().home, None);
         let home = load(&format!("{GOOD}\n[home.town]\nname = \"Thais\"")).unwrap().home.unwrap();
-        assert_eq!((home.town.as_str(), home.reach, home.hunt_floors), ("Thais", 150, 0));
+        assert_eq!((home.towns, home.reach, home.hunt_floors), (vec!["Thais".to_string()], 150, 0));
+        let home = load(&format!("{GOOD}\n[home.cities]\nnames = [\"Thais\", \"Carlin\"]")).unwrap().home.unwrap();
+        assert_eq!(home.towns, ["Thais", "Carlin"]);
+        assert!(load(&format!("{GOOD}\n[home.cities]\nnames = []")).is_err());
         assert!(error("[home.town]\nreach = 100").contains("needs `name`"));
         assert!(load("[home.village]\nname = \"Thais\"").is_err());
     }

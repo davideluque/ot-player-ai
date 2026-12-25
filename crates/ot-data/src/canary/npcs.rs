@@ -11,8 +11,12 @@
 //!
 //! `buy` is what a player pays, `sell` what a player gets. Some scripts keep the
 //! rows in tables of their own and put them into the shop one by one.
+//!
+//! A captain has a line for each passage: `addTravelKeyword("carlin", 110,
+//! Position(32387, 31820, 6))`. Some have a condition behind it, a quest or the
+//! like: those passages are nothing to count on, and left out.
 
-use crate::npcs::{Npc, Ware};
+use crate::npcs::{Npc, Sail, Ware};
 use crate::tfs::lua_table::{self, Table, Value};
 use crate::DataError;
 use std::collections::HashMap;
@@ -75,6 +79,41 @@ fn wares(source: &str) -> Vec<Ware> {
     wares
 }
 
+/// The passages anybody can buy.
+fn sails(source: &str) -> Vec<Sail> {
+    const CALL: &str = "addTravelKeyword(";
+    let defined = source.lines().find_map(|line| line.trim().strip_prefix("local function ")?.strip_prefix(CALL));
+    let Some((takes, _)) = defined.and_then(|rest| rest.split_once(')')) else { return Vec::new() };
+    let takes: Vec<&str> = takes.split(',').map(str::trim).collect();
+    if !takes.starts_with(&["keyword", "cost", "destination"]) || source.contains("premium = true") {
+        return Vec::new();
+    }
+    let calls: Vec<&str> = source.split(CALL).collect();
+    let passage = |before: &str, call: &str| {
+        if before.rsplit('\n').next().is_some_and(|line| line.contains("--")) {
+            return None;
+        }
+        let word = quoted(call)?;
+        let rest = call.trim_start().get(word.len() + 2..)?.trim_start().strip_prefix(',')?;
+        let (price, rest) = rest.split_once(',')?;
+        let (spot, rest) = rest.trim_start().strip_prefix("Position(")?.split_once(')')?;
+        let spot: Vec<u16> = spot.split(',').filter_map(|n| n.trim().parse().ok()).collect();
+        let [x, y, z] = spot[..] else { return None };
+        // What follows is something that happens on the way, or what has to be
+        // done first. Only a passage that surely has no condition counts.
+        let free = rest.trim_start().starts_with(')')
+            || (takes.get(3) == Some(&"action")
+                && rest.trim_start().strip_prefix(',').is_some_and(|more| more.trim_start().starts_with("function"))
+                && !call.contains("end, "));
+        free.then_some(Sail {
+            word: word.to_string(),
+            price: price.trim().parse().ok()?,
+            to: (x, y, u8::try_from(z).ok()?),
+        })
+    };
+    calls.windows(2).filter_map(|pair| passage(pair[0], pair[1])).collect()
+}
+
 /// Reads one script. `None` when it makes no NPC with a name of its own.
 pub fn parse(source: &str) -> Option<Script> {
     let (_, made) = source.split_once("Game.createNpcType(")?;
@@ -96,7 +135,7 @@ pub fn parse(source: &str) -> Option<Script> {
     Some(Script {
         shown: shown.unwrap_or_else(|| name.clone()),
         name,
-        npc: Npc { kind: kind.map(str::to_string), wares },
+        npc: Npc { kind: kind.map(str::to_string), wares, sails: sails(source) },
     })
 }
 
@@ -160,6 +199,25 @@ mod tests {
         // Many a script calls its NPC a banker that has no bank.
         assert_eq!(kind("npcConfig.flags = {\n\tprofession = \"banker\",\n}\n"), None);
         assert_eq!(parse("local x = 1\n"), None);
+    }
+
+    #[test]
+    fn a_captain_sells_passages_and_those_with_a_condition_are_left_out() {
+        let sails = |takes: &str, body: &str| {
+            let script = format!("{HEAD}local function addTravelKeyword({takes})\nend\n{body}");
+            let sails = parse(&script).unwrap().npc.sails;
+            sails.into_iter().map(|sail| (sail.word, sail.price, sail.to)).collect::<Vec<_>>()
+        };
+        let lines = "addTravelKeyword(\"port ann\", 110, Position(100, 200, 6), function(player)\n\tif quest then\n\t\tdo_it()\n\tend\nend)\n\
+                     addTravelKeyword(\"the 'dell\", 130, Position(300, 200, 7))\n\
+                     addTravelKeyword(\"far\", 200, Position(500, 200, 6), nil, function(player)\n\treturn false\nend)\n\
+                     --addTravelKeyword(\"gone\", 5, Position(600, 200, 6))\n";
+        let ann = ("port ann".to_string(), 110, (100, 200, 6));
+        let dell = ("the 'dell".to_string(), 130, (300, 200, 7));
+        assert_eq!(sails("keyword, cost, destination, action, condition", lines), [ann, dell.clone()]);
+        // The same words, but what follows the place is a condition.
+        assert_eq!(sails("keyword, cost, destination, condition", lines), [dell]);
+        assert_eq!(sails("keyword, text, cost, destination", lines), []);
     }
 
     #[test]

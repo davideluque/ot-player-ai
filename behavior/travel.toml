@@ -1,0 +1,30 @@
+# Travelling between cities, for bots that live in several (see [home.cities] in
+# a server's own behavior file). See town.toml for how these files work.
+
+# A bot has a home city: `home` in the bots file, or one drawn from its name. Now
+# and then it has a reason to take a boat to another: hunting that pays better,
+# something no shop here sells, a friend who is there, or that it has never seen
+# the place. It goes only where it could make its living, and with the money for
+# the way back as well; and after a while it goes home.
+[travel.boats]
+keep_gold = 100            # left over when the way there and back is paid
+stay_hours = [2, 7]        # in another city, before it wants to go home
+home_hours = [3, 12]       # at home, before it wants to see something else
+think_minutes = [5, 20]    # how often it asks itself
+friend_score = 1.0         # somebody it stands this well with is worth a trip
+
+[goal.travel]
+plan = "take_a_boat"
+min_seconds = 1800
+cooldown_seconds = 600
+weight = 0.95
+score = [
+  { input = "journey" },
+  { input = "health", curve = "root" },
+]
+
+[plan.take_a_boat]
+steps = [
+  { bank = "deposit" },    # captains take their fare from the bank as well
+  { sail = "where_it_wants" },
+]
