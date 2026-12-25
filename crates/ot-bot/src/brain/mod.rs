@@ -13,6 +13,7 @@ pub mod duel;
 pub mod finds;
 pub mod gear;
 pub mod goals;
+pub mod hours;
 pub mod hunting;
 pub mod manners;
 pub mod needs;
@@ -204,6 +205,8 @@ pub struct Brain {
     dresser: crate::wardrobe::Dresser,
     /// A plan wants the bot out of the game for this many seconds.
     break_for: Option<f64>,
+    /// The time of day, in seconds since 1970: the bots' own hours go by it.
+    clock: fn() -> f64,
     /// At a shop's or the bank's counter, in the middle of a visit.
     at_a_counter: bool,
     /// The step the plan was on when it last ran.
@@ -307,6 +310,7 @@ impl Brain {
             in_the_game_since: None,
             dresser: Default::default(),
             break_for: None,
+            clock: || crate::wardrobe::today() as f64,
             at_a_counter: false,
             was_at: String::new(),
             making_room: None,
@@ -434,6 +438,14 @@ impl Brain {
     /// What is in the backpack, as far as the bot has looked.
     pub fn carried<'a>(&self, world: &'a World) -> &'a [ot_game::Item] {
         self.pack.carried(world)
+    }
+
+    /// When this bot sleeps, if the bots have hours of their own.
+    fn night(&self) -> Option<hours::Night> {
+        let def = self.behavior.sleep?;
+        let name = self.shared.name.to_lowercase();
+        let rank = self.shared.bots.borrow().iter().filter(|other| **other < name).count();
+        Some(hours::Night::of(rank, def))
     }
 
     /// How the bot is doing: a line of its life.
@@ -720,6 +732,7 @@ impl Brain {
                 wont_mend: self.wont_mend,
                 errand: self.errand,
                 savings: self.savings,
+                night: self.night().is_some_and(|night| night.left((self.clock)()).is_some()),
             };
             let chosen = if own_plans { self.chooser.evaluate(goals, &mind, &mut self.rng) } else { None };
             if let Some(chosen) = chosen {
@@ -970,6 +983,7 @@ impl Brain {
             self.status.reason.clear();
             self.status.activity = doing;
         } else if let Some(cur) = self.chooser.current {
+            let night = self.night();
             let mut ctx = Ctx {
                 now,
                 world,
@@ -1003,6 +1017,8 @@ impl Brain {
                 personality: &self.personality,
                 stretch: 1.0,
                 break_for: &mut self.break_for,
+                night,
+                clock: (self.clock)(),
             };
             let status = self.plans[cur].tick(&mut ctx);
             let activity = std::mem::take(&mut ctx.activity);
@@ -1323,6 +1339,28 @@ mod tests {
                 Behavior::from_sources(&[("test.toml".to_string(), text)], &[], crate::profile::rules()).unwrap_err();
             assert!(format!("{error:#}").contains(complaint), "{plan}: {error:#}");
         }
+    }
+
+    #[test]
+    fn a_bot_goes_to_bed_by_its_own_hours_and_no_break_ends_in_its_night() {
+        // The first of the bots goes to bed at midnight or a little later.
+        let hours = "[sleep.night]\nhours = [7, 7]\n";
+        let goals = "[goal.bed]\nplan = \"bed\"\nweight = 2\nscore = [{ input = \"night\" }]\n\
+                     [plan.bed]\nsteps = [{ offline = \"night\" }]\n";
+        let day = |brain: &mut Brain, clock| {
+            brain.clock = clock;
+            live(brain, 1.0, 5.0);
+            brain.wants_a_break()
+        };
+        let plans = format!("{hours}{goals}[plan.main]\nsteps = [{{ wait = 60 }}]\n");
+        let (mut awake, mut sleepy) = (brain(&plans), brain(&plans));
+        assert_eq!(day(&mut awake, || 1000.0 * 86400.0 + 12.0 * 3600.0), None);
+        let left = day(&mut sleepy, || 1000.0 * 86400.0 + 3.0 * 3600.0).unwrap();
+        assert!((4.0 * 3600.0..5.0 * 3600.0).contains(&left), "{left}");
+        // Off for an hour just before midnight: back in the morning.
+        let mut tired = brain(&format!("{hours}[plan.main]\nsteps = [{{ offline = [90, 90] }}]\n"));
+        let left = day(&mut tired, || 1000.0 * 86400.0 - 1800.0).unwrap();
+        assert!((7.0 * 3600.0..9.0 * 3600.0).contains(&left), "{left}");
     }
 
     #[test]

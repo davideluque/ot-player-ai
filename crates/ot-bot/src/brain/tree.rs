@@ -85,6 +85,10 @@ pub struct Ctx<'a> {
     pub stretch: f64,
     /// Set by a step that wants the bot out of the game for a while: seconds.
     pub break_for: &'a mut Option<f64>,
+    /// This bot's night, if it has hours of its own, and what time it is
+    /// (seconds since 1970).
+    pub night: Option<super::hours::Night>,
+    pub clock: f64,
 }
 
 /// A hunter who has seen nothing to fight for this long has had enough.
@@ -169,6 +173,7 @@ enum Kind {
         min: f64,
         max: f64,
     },
+    Sleep,
     Hunt {
         min: f64,
         max: f64,
@@ -270,6 +275,7 @@ impl Node {
             Action::Idle { min, max } => {
                 Node::leaf("idle", Kind::Idle { min: *min, max: *max, until: None, next_turn: 0.0 })
             }
+            Action::Sleep => Node::leaf("sleep", Kind::Sleep),
             Action::Offline { min, max } => Node::leaf("log off", Kind::Offline { min: *min, max: *max }),
             Action::Gather { minutes } => {
                 Node::leaf("gather", Kind::Gather { minutes: *minutes, state: Default::default() })
@@ -407,8 +413,20 @@ impl Node {
                     return Status::Running;
                 }
                 if ctx.break_for.is_none() {
-                    *ctx.break_for = Some(ctx.rng.range(*min, *max) * 60.0 * ctx.stretch);
+                    let away = ctx.rng.range(*min, *max) * 60.0 * ctx.stretch;
+                    // Nobody comes back in the middle of the night only to go to bed.
+                    let night = ctx.night.and_then(|night| night.left(ctx.clock + away));
+                    *ctx.break_for = Some(away + night.unwrap_or(0.0));
                 }
+                Status::Running
+            }
+            Kind::Sleep => {
+                if ctx.world.conditions.has(IN_A_FIGHT) || ctx.break_for.is_some() {
+                    return Status::Running;
+                }
+                // The night may have ended on the way to bed.
+                let Some(left) = ctx.night.and_then(|night| night.left(ctx.clock)) else { return Status::Success };
+                *ctx.break_for = Some(left);
                 Status::Running
             }
             Kind::Wait { min, max, until } => {
@@ -790,7 +808,7 @@ impl Node {
                 children.iter_mut().for_each(|c| c.reset(mover, voice));
             }
             Kind::Wait { until, .. } | Kind::Idle { until, .. } => *until = None,
-            Kind::Offline { .. } => {}
+            Kind::Offline { .. } | Kind::Sleep => {}
             Kind::Say { queued, .. } => {
                 if *queued {
                     voice.cancel_queued();

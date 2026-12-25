@@ -113,6 +113,29 @@ steps = [
   { offline = [15, 75], longer_for = "personality.lazy" },   # minutes
 ]
 
+# --- The night ----------------------------------------------------------------
+# Every bot has hours of its own: a time it goes to bed, the same every day give
+# or take, and a night of so many hours. They are spread around the clock, so
+# that some sleep while others play. What a bot is at it finishes first.
+
+[sleep.night]
+hours = [6, 8]
+
+[goal.sleep]
+plan = "go_to_bed"
+min_seconds = 7200
+weight = 1.5             # over anything it might feel like, not over what is important
+score = [
+  { input = "night" },
+]
+
+[plan.go_to_bed]
+steps = [
+  { plan = "find_a_place" },
+  { idle = [20, 90] },
+  { offline = "night" },
+]
+
 # --- Reactions ----------------------------------------------------------------
 # A line said because something happened. `chance` is for a bot of average
 # sociability; shy bots react less, outgoing ones more. Each person is greeted
