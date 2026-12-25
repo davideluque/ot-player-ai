@@ -158,11 +158,38 @@ pub struct Arms {
     pub two_handed: bool,
 }
 
+/// Where a piece of equipment is worn.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WornOn {
+    Head,
+    Body,
+    Legs,
+    Feet,
+    /// Beside a weapon that leaves a hand free.
+    Shield,
+    WeaponHand,
+}
+
+/// How good a piece of equipment is, and who may wear it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Gear {
+    pub on: WornOn,
+    /// Armour, defence, or how hard it strikes: to be held only against another
+    /// piece of the same `line` for the same place.
+    pub worth: u32,
+    /// For weapons, the skill they go by ("sword", "wand"); "" for the rest.
+    pub line: String,
+    pub level: u32,
+    /// Lower-case vocation names. Empty: anyone.
+    pub vocations: Vec<String>,
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct ItemTypes {
     types: Vec<Option<ItemType>>,
     names: HashMap<u16, String>,
     arms: HashMap<u16, Arms>,
+    gear: HashMap<u16, Gear>,
     has_quivers: bool,
 }
 
@@ -216,6 +243,16 @@ impl ItemTypes {
     /// Gives an item its name.
     pub fn set_name(&mut self, id: u16, name: &str) {
         self.names.insert(id, name.to_string());
+    }
+
+    /// What the item is worth as equipment; `None` for anything else.
+    pub fn gear(&self, id: u16) -> Option<&Gear> {
+        self.gear.get(&id)
+    }
+
+    /// Says what an item is worth as equipment.
+    pub fn set_gear(&mut self, id: u16, gear: Gear) {
+        self.gear.insert(id, gear);
     }
 
     /// Says how one fights with an item.
