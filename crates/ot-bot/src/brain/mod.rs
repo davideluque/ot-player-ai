@@ -57,9 +57,10 @@ const EVALUATE_EVERY: f64 = 1.0;
 /// A bot that fights with a wand ends its hunt when its mana is down to this
 /// share: what is left is for the way home.
 const MANA_SPENT: f64 = 0.15;
-/// And it does not set out again with less than this: the half below which
-/// the spent stand where rest does them good.
-const MANA_BACK: f64 = 0.5;
+/// And it does not set out again, nor after coming into the game, with less than
+/// this: with half of it a hunt is over after minutes, and somebody watching sees
+/// a mage running to and fro.
+pub(crate) const MANA_BACK: f64 = 0.9;
 /// With this many spears left, or fewer, a bot is as good as bare-handed.
 const LAST_THROWS: u32 = 1;
 /// Whoever throws what it fights with asks others along only with this many left:
@@ -69,7 +70,7 @@ const THROWS_TO_LEAD: u32 = 3;
 const MANA_OUT: f64 = 0.03;
 
 /// Whether a bot is spent: it fights with a wand (`by_wand`) and its mana, as a
-/// share of all it can have, is down to its last, or was and is not half back.
+/// share of all it can have, is down to its last, or was and is not as good as back.
 fn spent(was: bool, by_wand: bool, mana: f64) -> bool {
     by_wand && mana < if was { MANA_BACK } else { MANA_SPENT }
 }
@@ -235,6 +236,9 @@ pub struct Brain {
     out_of_its_depth: bool,
     /// It fights with a wand and its mana is as good as gone: see `MANA_SPENT`.
     spent: bool,
+    /// The same, whether or not waiting would help. A bot that comes into the game
+    /// counts as drained until a look at its mana says otherwise.
+    drained: bool,
     /// It lacks something vital that a shop it can pay would sell it.
     needy: bool,
     /// Hurt, nothing to eat and no money for food.
@@ -335,6 +339,7 @@ impl Brain {
             outbox: Vec::new(),
             out_of_its_depth: false,
             spent: false,
+            drained: true,
             needy: false,
             wont_mend: false,
             can_hunt_known_until: 0.0,
@@ -749,14 +754,17 @@ impl Brain {
         };
         // Mana is to a wand what arrows are to a bow, and what a mage heals itself
         // with besides. One that is down to its last goes home, and stays there
-        // until half of it is back: not out again for every drop that returns.
+        // until it is as good as back: not out again for every drop that returns.
         let mana = f64::from(world.stats.mana) / f64::from(world.stats.max_mana.max(1));
         let by_wand = now - arrived >= SETTLE_IN_SECONDS
             && world.stats.max_mana > 0
             && self.pack.fights_with(world) == Some(ot_data::items::WeaponKind::Wand);
         // Waiting brings nothing back to one with nothing to eat and no money for
         // food: such a bot hunts on with the mana it has, for the gold that feeds it.
-        self.spent = spent(self.spent, by_wand && !self.wont_mend, mana);
+        if now - arrived >= SETTLE_IN_SECONDS {
+            self.drained = spent(self.drained, by_wand, mana);
+        }
+        self.spent = self.drained && by_wand && !self.wont_mend;
         // Health that is not coming back is all the health there is: in tenths, so
         // that every scratch does not mean thinking the hunting grounds over.
         let tenth = (world.stats.max_health / 10).max(1);
@@ -1307,15 +1315,15 @@ mod tests {
     use ot_game::{Conditions, Notice};
 
     #[test]
-    fn a_mage_goes_home_with_its_last_mana_and_stays_until_half_of_it_is_back() {
+    fn a_mage_goes_home_with_its_last_mana_and_stays_until_it_is_as_good_as_back() {
         // Plenty left, and a little less than plenty: it hunts on.
         assert!(!spent(false, true, 1.0));
         assert!(!spent(false, true, 0.2));
         // Down to its last: the hunt is over.
         assert!(spent(false, true, 0.1));
-        // A third back is no reason to go out again; half is.
-        assert!(spent(true, true, 0.3));
-        assert!(!spent(true, true, 0.5));
+        // Half of it back is no reason to go out again: that hunt is over in minutes.
+        assert!(spent(true, true, 0.5));
+        assert!(!spent(true, true, 0.9));
         // Whoever fights with a blade or a bow does not live by its mana.
         assert!(!spent(false, false, 0.0));
         assert!(!spent(true, false, 0.0));

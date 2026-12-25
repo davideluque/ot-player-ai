@@ -129,7 +129,8 @@ and a bot goes home before the last of it is gone:
   back to a shop at once for more of what it has just bought.
 - **A mage's mana is its quiver.** A bot that fights with a wand ends its
   hunt with 15% of its mana left ("out of mana") and does not set out again
-  before half is back. Below 3% it runs from what attacks it instead of
+  before 90% is back, nor after coming into the game (it was half until
+  2026-12-25: on Canary such hunts were over after 4 to 10 minutes). Below 3% it runs from what attacks it instead of
   standing off with a wand that does nothing. Nothing comes back without
   food on this server, so a mage short of mana with nothing to eat goes for
   food as the hurt do, and one with no money for it hunts on with the mana it

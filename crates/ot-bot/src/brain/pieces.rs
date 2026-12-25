@@ -225,7 +225,7 @@ impl Place {
                 // Nobody gets well in a protection zone (where the rules have it
                 // so): the hurt and the spent stand where food and rest do them good.
                 let stats = &around.world.stats;
-                let spent = stats.max_mana > 0 && u64::from(stats.mana) * 2 < u64::from(stats.max_mana);
+                let spent = stats.max_mana > 0 && f64::from(stats.mana) < f64::from(stats.max_mana) * super::MANA_BACK;
                 let hurt = super::reflexes::health_share(around.world) < WELL_SHARE || spent;
                 let unwell = hurt && !around.world.rules.mending.in_safe_places;
                 for (kind, liked) in HANGOUTS {

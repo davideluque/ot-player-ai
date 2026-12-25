@@ -562,7 +562,9 @@ impl Node {
                         (false, true) => "out of mana",
                         (false, false) => "nothing left to shoot",
                     };
-                    moving_on.over(why, ctx);
+                    let stats = &ctx.world.stats;
+                    let mana = format!(" ({} of {})", stats.mana, stats.max_mana);
+                    moving_on.over(&format!("{why}{}", if ctx.hunter.spent { &mana } else { "" }), ctx);
                     (*until, *quiet_since) = (None, None);
                     ctx.fights = false;
                     *ctx.trip_over = true;
