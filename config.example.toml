@@ -94,7 +94,7 @@ name = "Thorvik Grim"
 gender = "male"
 vocation = "knight"
 home = "Thais"
-plays = "16:00-00:30"
+# plays = "16:00-00:30"
 
 [[bot]]
 name = "Kelvar Swift"
@@ -207,7 +207,7 @@ gender = "female"
 vocation = "druid"
 home = "Thais"
 level = 17
-plays = "08:00-23:00"
+# plays = "08:00-23:00"
 personality = { brave = 0.57, greedy = 0.31, social = 0.23, lazy = 0.15, patient = 0.87 }
 
 [[bot]]
