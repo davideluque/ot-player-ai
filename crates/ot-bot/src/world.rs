@@ -689,7 +689,7 @@ pub(crate) mod tests {
     }
 
     pub(crate) const ME: u32 = 0x1000_0001;
-    const GROUND: u16 = 100;
+    pub(crate) const GROUND: u16 = 100;
     const HOLE: u16 = 293;
     const NO_STACK_GROUND: u16 = 419;
     const XML_TELEPORT: u16 = 516;

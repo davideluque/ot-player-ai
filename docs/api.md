@@ -108,6 +108,9 @@ the game or not.
     "vocation": "druid",
     "sex": "female",
     "area": "Greendale",
+    "home": "Greendale",
+    "city": "Greendale",
+    "journey": { "from": "Greendale", "to": "Port Amber", "why": "curiosity", "text": "to see a city new to them" },
     "temperament": { "id": "helper", "label": "helper" },
     "level": 24,
     "level_percent": 40,
@@ -165,6 +168,8 @@ the game or not.
 | `level`, `level_percent`, `experience` | `level_percent` is how far it is to the next level, 0 to 100 |
 | `health`, `max_health`, `mana`, `max_mana` | points |
 | `area` | the town whose surroundings it is in, on whatever floor; left out when no town is near or nothing is known yet |
+| `home`, `city` | the city it lives in, and the one it is in or nearest to; left out where the bots do not live in cities |
+| `journey` | the boat trip it has made up its mind to, also while it waits for a good moment; left out when there is none. `from` and `to` are cities, `why` is `home`, `hunting`, `shopping`, `friend` or `curiosity`, `text` the same in words. Coming ashore is told as an event of the kind `story`: "sailed from Greendale to Port Amber to see a city new to them" |
 | `place`, `direction`, `outfit` | where it is, which way it looks, what it looks like; the last known ones while it is offline |
 | `online_since` | when it came into the game; left out while it is not in it |
 | `doing` | `goal`: what it is after (left out if nothing); `kind`: `hunting`, `idle`, `shopping` or `walking`; `steps`: its plan down to the step it is at; `text`: the same as a short line; `monsters`: what the hunting ground it is out for is known for, most numerous first, empty when it is not on a hunting trip |

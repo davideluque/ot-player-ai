@@ -130,11 +130,25 @@ const TFS_860: Rules = Rules {
             ("a knight of level 50", 815),
         ],
     },
+    cities: &[],
 };
 
 /// The rules of Canary with the 8.60 port that Ardora's branch has. What it shares
 /// with the first server is said there; what differs was read in its files.
 const CANARY_860: Rules = Rules {
+    // Left out: towns no boat leads back from without a quest done first, and
+    // those with nothing around them a bot could hunt.
+    cities: &[
+        "Thais",
+        "Carlin",
+        "Venore",
+        "Ab'Dendriel",
+        "Edron",
+        "Port Hope",
+        "Liberty Bay",
+        "Ankrahmun",
+        "Svargrond",
+    ],
     walking: Walking {
         // Level 1 walks at 481.
         usual_speed: 481,
@@ -212,6 +226,7 @@ mod tests {
         // Written out a second time on purpose: whoever changes a rule of this
         // server changes it here too, and so says that it was meant.
         let expected = Rules {
+            cities: &[],
             sight: Sight { view_x: 8, view_y: 6, surface_floor: 7, deepest_floor: 15, tile_things: 10 },
             walking: Walking {
                 diagonal_steps: 3,

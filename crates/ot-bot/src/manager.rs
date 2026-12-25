@@ -337,6 +337,12 @@ pub async fn run(config: Config, shutdown: impl Future<Output = ()>) -> Result<(
     let (rules, home) = (setup.profile.rules(), behavior.home.clone());
     let behavior = Rc::new(behavior);
     let entries = load_entries(&config)?;
+    let cities = setup.knowledge.cities();
+    for (entry, home) in entries.iter().filter_map(|entry| Some((entry, entry.home.as_ref()?))) {
+        if !cities.is_empty() && !cities.iter().any(|city| city.name.eq_ignore_ascii_case(home)) {
+            bail!("the home of {}, \"{home}\", is not one of the cities under [home.cities]", entry.name);
+        }
+    }
     let mut control = control::Server::bind(&config.paths.runtime).await?;
     let renamed: Vec<(String, String)> =
         entries.iter().filter_map(|e| Some((e.was.clone()?, e.name.clone()))).collect();

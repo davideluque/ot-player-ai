@@ -3,7 +3,7 @@
 //! do a little of everything the API can tell of. Everybody here is made up.
 
 use super::view::{Acquaintance, Bot, Counts, Day, Doing, Happening, Look, Named, Need, PlaceView, Score};
-use super::view::{Recollection, Seen, SkillView, Step, Thing, WorldView};
+use super::view::{JourneyView, Recollection, Seen, SkillView, Step, Thing, Whereabouts, WorldView};
 use super::{model::Note, now_ms, watch::floors, Feed};
 use crate::rng::Rng;
 use anyhow::Result;
@@ -75,6 +75,16 @@ fn new_bot(
         vocation: vocation.into(),
         sex: Some(sex),
         area: Some("Greendale".into()),
+        whereabouts: Whereabouts {
+            home: Some("Greendale".into()),
+            city: Some("Greendale".into()),
+            journey: (id == 1001).then(|| JourneyView {
+                from: "Greendale".into(),
+                to: "Port Amber".into(),
+                why: "curiosity",
+                text: "to see a city new to them".into(),
+            }),
+        },
         temperament: Named::of(temperament),
         level,
         level_percent: 40,

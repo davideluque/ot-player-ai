@@ -2012,6 +2012,53 @@ pub(crate) mod tests {
         assert_eq!(k.places.len(), 3);
     }
 
+    /// Three islands, each a town with snakes to hunt: Westhaven and Eastport,
+    /// with a boat both ways, and Farholm, where a boat goes and none leaves.
+    pub(crate) fn islands() -> Knowledge {
+        use ot_data::monsters::{Attack, Monster};
+        let coast = "#".repeat(26 * 3);
+        let shore = "#......................s.#".repeat(3);
+        let middle = "#:T:::.................s.#".repeat(3);
+        let (mut map, mut spawns) = town(&[&coast, &shore, &middle, &shore, &coast]);
+        for (town, name) in map.towns.iter_mut().zip(["Westhaven", "Eastport", "Farholm"]) {
+            town.name = name.into();
+        }
+        for (name, x) in [("Captain West", 6), ("Captain East", 32)] {
+            spawns.push(Spawn { name: name.into(), is_npc: true, pos: (100 + x, 101, 7), radius: 0 });
+        }
+        let mut data = GameData { items: item_types(), map, spawns, passages: passages(), ..GameData::default() };
+        let sail = |word: &str, price, x: u16| Sail { word: word.into(), price, to: (100 + x, 103, 7) };
+        let mut captain = |name: &str, sails| data.npcs.add(name, ot_data::Npc { sails, ..Default::default() });
+        captain("Captain West", vec![sail("eastport", 30, 33), sail("farholm", 5, 60), sail("the moon", 1, 900)]);
+        captain("Captain East", vec![sail("westhaven", 40, 7)]);
+        let bite = Attack { name: "melee".into(), interval_ms: 2000, chance: 100, max_damage: 8, ..Attack::default() };
+        data.monsters.add(Monster {
+            name: "Snake".into(),
+            health: 15,
+            experience: 10,
+            attacks: vec![bite],
+            ..Monster::default()
+        });
+        let mut k = Knowledge::from_data(&data, crate::profile::rules());
+        k.live_in(&["Westhaven".into(), "Eastport".into(), "Farholm".into()], 30, 0).unwrap();
+        k
+    }
+
+    #[test]
+    fn boats_are_known_only_where_others_lead_back() {
+        let k = islands();
+        let boats: Vec<(usize, usize, &str, u32)> =
+            k.crossings().iter().map(|c| (c.from, c.to, c.word.as_str(), c.price)).collect();
+        assert_eq!(boats, [(0, 1, "eastport", 30), (1, 0, "westhaven", 40)], "nobody comes back from Farholm");
+        assert_eq!(k.boat(0, 1).map(|(boat, fare)| (boat.captain.as_str(), fare)), Some(("Captain West", 30)));
+        assert!(k.boat(0, 2).is_none());
+        // Whose land it is goes by what one can walk to, and what there is to
+        // do goes by where one is.
+        assert_eq!((k.city_index(at(23, 2)), k.city_index(at(28, 2))), (Some(0), Some(1)));
+        assert_eq!(k.grounds_at_home(at(5, 2)).len(), 1);
+        assert!(k.grounds_at_home(at(5, 2))[0].center.x < 126 && k.grounds_at_home(at(30, 2))[0].center.x > 126);
+    }
+
     #[test]
     fn a_spot_is_claimed_by_one_bot_at_a_time() {
         let mut claims = Claims::default();

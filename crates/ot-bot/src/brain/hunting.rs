@@ -140,6 +140,12 @@ pub fn any(knowledge: &Knowledge, from: Position, hunter: &Hunter) -> bool {
     candidates(knowledge, from, hunter).any(|ground| reachable(knowledge, from, ground, &fears))
 }
 
+/// What the best kill around here is worth to this hunter; 0 with nothing to
+/// hunt. Whether there is a way to it is not looked into.
+pub fn promise(knowledge: &Knowledge, from: Position, hunter: &Hunter) -> f64 {
+    candidates(knowledge, from, hunter).map(|ground| gain(ground, hunter)).fold(0.0, f64::max)
+}
+
 /// Which grounds around each city suit whom, the way to the places of the town
 /// and the boats: what `otbot knowledge` prints for bots that live in cities.
 pub fn prospects(knowledge: &Knowledge) -> String {

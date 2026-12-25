@@ -24,6 +24,7 @@ pub mod reactions;
 pub mod reflexes;
 pub mod shopping;
 pub mod temperament;
+pub mod travel;
 pub mod tree;
 
 use crate::config::Personality;
@@ -157,6 +158,8 @@ pub struct Shared {
     /// character is renamed.
     pub born: String,
     pub temperament: Option<String>,
+    /// The city the bots file says it lives in.
+    pub home: Option<String>,
     /// How long before this session began the bot last died, if it has.
     pub seconds_since_death: Option<f64>,
     /// And where.
@@ -195,6 +198,11 @@ pub struct Brain {
     reflex_shown_until: f64,
     /// The hunting ground of the trip under way: its place in the knowledge.
     trip: Option<usize>,
+    /// The boat trip it has made up its mind to, and when it next thinks about one.
+    journey: Option<travel::Journey>,
+    next_travel_thought: f64,
+    /// The city it was in when it last looked.
+    in_city: Option<usize>,
     /// The one whose monsters the status tells.
     ground_shown: Option<usize>,
     /// The hunting of this trip is done; the bot is on its way home.
@@ -305,6 +313,9 @@ impl Brain {
             fight_modes_sent: false,
             reflex_shown_until: 0.0,
             trip: None,
+            journey: None,
+            next_travel_thought: 0.0,
+            in_city: None,
             ground_shown: None,
             trip_over: false,
             plan_fights: false,
@@ -464,6 +475,104 @@ impl Brain {
     /// What is in the bank, as far as the bot knows.
     pub fn savings(&self) -> Option<u32> {
         self.shared.savings.get()
+    }
+
+    /// The city it lives in, when the bots live in cities.
+    fn home_city(&self) -> Option<usize> {
+        travel::home_of(&self.shared.knowledge, self.shared.home.as_deref(), self.shared.owner)
+    }
+
+    /// Now and then, with nothing under way: is there a reason to go elsewhere?
+    fn think_of_travelling(&mut self, world: &World, hunter: &hunting::Hunter, now: f64) {
+        let knowledge = Rc::clone(&self.shared.knowledge);
+        let (Some(here), Some(home)) = (world.pos, self.home_city()) else { return };
+        let Some(city) = knowledge.city_index(here) else { return };
+        if self.in_city.replace(city) != Some(city) {
+            // What there is to do is another matter here; and a trip that ended
+            // in some other way than by boat is over.
+            self.can_hunt_known_until = 0.0;
+            if self.journey.as_ref().is_some_and(|journey| journey.to == city) {
+                self.journey = None;
+            }
+        }
+        self.pack.shops.fare_home =
+            if city == home { 0 } else { knowledge.boat(city, home).map_or(0, |(_, fare)| fare) };
+        let Some(defs) = &self.behavior.travel else {
+            self.journey = None;
+            return;
+        };
+        let busy = self.trip.is_some()
+            || self.at_a_counter
+            || self.company.with().is_some()
+            || self.making_room.is_some()
+            || self.shared.bands.borrow().leads(self.shared.owner);
+        if self.journey.is_some() || busy || now < self.next_travel_thought {
+            return;
+        }
+        // The first thought is had soon after coming into the game.
+        let first = self.next_travel_thought == 0.0;
+        self.next_travel_thought = now + 60.0 * self.rng.range(defs.think_minutes.0, defs.think_minutes.1);
+        if first {
+            self.next_travel_thought = now + 60.0 * self.rng.range(0.5, defs.think_minutes.0.max(1.0));
+            return;
+        }
+        let money = shopping::gold(world, self.pack.carried(world)).saturating_add(self.savings().unwrap_or(0));
+        let people = Rc::clone(&self.shared.people);
+        let people = people.borrow();
+        let friends: Vec<(String, f64, usize)> = self
+            .shared
+            .bands
+            .borrow()
+            .others(self.shared.owner)
+            .into_iter()
+            .filter_map(|(name, at)| Some((people.standing(&name).score, knowledge.city_index(at)?, name)))
+            .filter(|(score, ..)| *score >= defs.friend_score)
+            .map(|(score, at, name)| (name, score, at))
+            .collect();
+        let (pack, behavior) = (&self.pack, &self.behavior);
+        let wares = |to: usize| {
+            let fares = [knowledge.boat(city, to), knowledge.boat(to, home)];
+            let fares = fares.iter().flatten().map(|(_, fare)| fare).sum::<u32>();
+            let there = knowledge.cities()[to].temple;
+            let defs = (&behavior.pack, &behavior.reflexes);
+            let item = shopping::worth_a_voyage(world, &knowledge, pack, defs, now, there, fares)?;
+            Some(world.items().name(item).to_string())
+        };
+        let eye = travel::Eye {
+            knowledge: &knowledge,
+            defs,
+            owner: self.shared.owner,
+            city,
+            home,
+            money,
+            hunter,
+            personality: &self.personality,
+            voyages: people.voyages(),
+            friends: &friends,
+            can_hunt: self.can_hunt || self.spent,
+            wares: &wares,
+            today: (self.clock)() as u64,
+        };
+        self.journey = travel::think(&eye, &mut self.rng);
+        if let Some(journey) = &self.journey {
+            self.notes.push(format!("wants to go to {} {}", knowledge.cities()[journey.to].name, journey.reason));
+        }
+    }
+
+    /// Where it lives, where it is and where it is going, for the API.
+    pub fn whereabouts(&self, at: Option<Position>) -> crate::api::view::Whereabouts {
+        let cities = self.shared.knowledge.cities();
+        let name = |city: usize| cities[city].name.clone();
+        crate::api::view::Whereabouts {
+            home: self.home_city().map(name),
+            city: at.and_then(|at| self.shared.knowledge.city_index(at)).map(name),
+            journey: self.journey.as_ref().map(|journey| crate::api::view::JourneyView {
+                from: name(journey.from),
+                to: name(journey.to),
+                why: journey.why.name(),
+                text: journey.reason.clone(),
+            }),
+        }
     }
 
     /// The town whose surroundings this is, for the API.
@@ -626,7 +735,8 @@ impl Brain {
         let on_the_move = now - self.last_step < ON_THE_MOVE_SECONDS;
         self.needs.update(elapsed, on_the_move, &self.behavior.needs, &self.personality);
 
-        let goals = &self.behavior.goals;
+        let behavior = Rc::clone(&self.behavior);
+        let goals = &behavior.goals;
         let careful_for = self.behavior.reflexes.flee.as_ref().map_or(0.0, |flee| flee.careful_minutes * 60.0);
         let careful = self.shared.seconds_since_death.is_some_and(|s| s + now < careful_for);
         // Just arrived, the bot has not yet seen all it has on it: nothing is
@@ -726,6 +836,9 @@ impl Brain {
                 (missing, true) => missing,
                 (missing, false) => format!("{missing} (and no money to put it right)"),
             };
+            if settled_in {
+                self.think_of_travelling(world, &hunter, now);
+            }
             let before = self.chooser.current;
             let mind = Mind {
                 world,
@@ -739,6 +852,7 @@ impl Brain {
                 wont_mend: self.wont_mend,
                 errand: self.errand,
                 savings: self.savings,
+                journey: self.journey.is_some(),
                 night: self.night().is_some_and(|night| night.left((self.clock)()).is_some()),
             };
             let chosen = if own_plans { self.chooser.evaluate(goals, &mind, &mut self.rng) } else { None };
@@ -1013,6 +1127,7 @@ impl Brain {
                 hunter,
                 trip: &mut self.trip,
                 trip_over: &mut self.trip_over,
+                journey: &mut self.journey,
                 fights: false,
                 shopping: false,
                 temper: &self.temper,

@@ -37,7 +37,7 @@ const BACKUPS: usize = 7;
 
 /// How the tables have changed over time, oldest first. Never change one that
 /// is there: add the next.
-const MIGRATIONS: [&str; 2] = [
+const MIGRATIONS: [&str; 3] = [
     "
     CREATE TABLE bonds (
         world TEXT NOT NULL, bot TEXT NOT NULL, who TEXT NOT NULL, name TEXT NOT NULL,
@@ -65,6 +65,14 @@ const MIGRATIONS: [&str; 2] = [
         gold INTEGER NOT NULL, bank INTEGER,
         PRIMARY KEY (world, bot, hour)
     ) WITHOUT ROWID;
+",
+    "
+    CREATE TABLE voyages (
+        id INTEGER PRIMARY KEY,
+        world TEXT NOT NULL, bot TEXT NOT NULL, at INTEGER NOT NULL,
+        from_city TEXT NOT NULL, to_city TEXT NOT NULL, why TEXT NOT NULL
+    );
+    CREATE INDEX voyages_of ON voyages (world, bot, at);
 ",
 ];
 
@@ -119,6 +127,15 @@ pub struct Moment {
     pub place: Option<Position>,
 }
 
+/// A crossing the bot made by boat. `at` is in seconds since 1970; `why` is one word.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Voyage {
+    pub from: String,
+    pub to: String,
+    pub why: String,
+    pub at: u64,
+}
+
 /// How the bot stands with somebody.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Bond {
@@ -163,6 +180,8 @@ pub struct Remembered {
     pub bonds: Vec<(String, Bond)>,
     /// Oldest first.
     pub moments: Vec<Moment>,
+    /// Where it has sailed, oldest first.
+    pub voyages: Vec<Voyage>,
 }
 
 /// How a bot is doing: one line of its life for every hour it plays.
@@ -197,6 +216,10 @@ enum Note {
         bot: String,
         moment: Moment,
     },
+    Voyage {
+        bot: String,
+        voyage: Voyage,
+    },
     /// Everything before this is written; then the thread ends.
     Close,
 }
@@ -209,6 +232,10 @@ pub struct Pen {
 }
 
 impl Pen {
+    pub fn sailed(&self, voyage: &Voyage) {
+        let _ = self.notes.send(Note::Voyage { bot: self.bot.clone(), voyage: voyage.clone() });
+    }
+
     pub fn write(&self, moment: &Moment, bond: Option<Bond>) {
         // A writer that is gone has said why in the log.
         if let Some(bond) = bond {
@@ -335,6 +362,7 @@ pub fn rename(path: &Path, world: &str, names: &[(String, String)]) -> Result<Ve
             let others = format!("UPDATE OR REPLACE {table} SET who = ?3, name = ?4 WHERE world = ?1 AND who = ?2");
             change.execute(&others, params![world, was, is, new])?;
         }
+        change.execute("UPDATE voyages SET bot = ?3 WHERE world = ?1 AND bot = ?2", params![world, was, is])?;
         for table in ["diary", "lives"] {
             let own = format!("UPDATE OR REPLACE {table} SET bot = ?3, name = ?4 WHERE world = ?1 AND bot = ?2");
             change.execute(&own, params![world, was, is, new])?;
@@ -451,6 +479,16 @@ fn read(db: &Connection, world: &str, now: u64) -> rusqlite::Result<HashMap<Stri
             all.entry(bot).or_default().moments.push(Moment { what, name, at, place });
         }
     }
+    let mut voyages =
+        db.prepare("SELECT bot, from_city, to_city, why, at FROM voyages WHERE world = ?1 ORDER BY at, id")?;
+    let rows = voyages.query_map([world], |row| {
+        let voyage = Voyage { from: row.get(1)?, to: row.get(2)?, why: row.get(3)?, at: row.get::<_, i64>(4)? as u64 };
+        Ok((row.get::<_, String>(0)?, voyage))
+    })?;
+    for row in rows {
+        let (bot, voyage) = row?;
+        all.entry(bot).or_default().voyages.push(voyage);
+    }
     Ok(all)
 }
 
@@ -522,6 +560,10 @@ fn write(db: &Connection, world: &str, note: Note) -> rusqlite::Result<()> {
             "INSERT OR REPLACE INTO lives (world, bot, name, hour, level, experience, gold, bank)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
             params![world, name.to_lowercase(), name, (at / HOUR) as i64, level, experience as i64, gold, bank],
+        ),
+        Note::Voyage { bot, voyage: Voyage { from, to, why, at } } => db.execute(
+            "INSERT INTO voyages (world, bot, at, from_city, to_city, why) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            params![world, bot, at as i64, from, to, why],
         ),
         Note::Close => Ok(0),
     }
@@ -599,8 +641,11 @@ mod tests {
             assert_eq!(nothing, Remembered::default());
             pen.unwrap().write(&moment(What::Attacked, "Bruno", now), Some(bond));
         }
-        let expected =
-            Remembered { bonds: vec![("Bruno".into(), bond)], moments: vec![moment(What::Attacked, "Bruno", now)] };
+        let expected = Remembered {
+            bonds: vec![("Bruno".into(), bond)],
+            moments: vec![moment(What::Attacked, "Bruno", now)],
+            voyages: Vec::new(),
+        };
         assert_eq!(Memory::open(&folder.file(), "here").unwrap().of("mira").0, expected);
         assert_eq!(Memory::open(&folder.file(), "there").unwrap().of("mira").0, Remembered::default());
     }
@@ -612,6 +657,7 @@ mod tests {
         let mut bond = Bond::default();
         bond.note(What::Helped, now);
         let standing = Standing { level: 9, experience: 5000, gold: 12, bank: Some(3) };
+        let voyage = Voyage { from: "Thais".into(), to: "Carlin".into(), why: "friend".into(), at: now };
         {
             let memory = Memory::open(&folder.file(), "w").unwrap();
             for (bot, friend) in [("Bot One", "Bot Two"), ("Bot Two", "Bot One"), ("Bot Two", "Ana")] {
@@ -619,6 +665,7 @@ mod tests {
             }
             memory.diary("Bot One").note("hunted with Bot Two and Bot Twofold", Some("Thais"));
             memory.diary("Bot One").standing(standing);
+            memory.of("Bot One").1.unwrap().sailed(&voyage);
         }
         let names = [("Bot One".to_string(), "Edda Rook".to_string()), ("Bot Two".into(), "Tam Hollis".into())];
         assert_eq!(rename(&folder.file(), "elsewhere", &names).unwrap(), Vec::<String>::new());
@@ -630,6 +677,7 @@ mod tests {
         assert_eq!(friends("Edda Rook"), ["Tam Hollis"]);
         assert_eq!(friends("Tam Hollis"), ["Ana", "Edda Rook"]);
         assert_eq!(memory.of("Edda Rook").0.moments, [moment(What::Helped, "Tam Hollis", now)]);
+        assert_eq!(memory.of("Edda Rook").0.voyages, [voyage]);
         assert_eq!(memory.of("Bot One").0, Remembered::default());
         let db = Connection::open(folder.file()).unwrap();
         let text = |sql: &str| db.query_row(sql, [], |row| row.get::<_, String>(0)).unwrap();

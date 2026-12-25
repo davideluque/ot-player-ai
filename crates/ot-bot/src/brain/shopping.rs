@@ -127,6 +127,9 @@ pub struct Memory {
     /// with those who did them a service): the shop, the item, and whether the
     /// bot could not sell it there or not buy it.
     not_dealt: Vec<(Position, u16, Side)>,
+    /// What the boat home costs, for a bot in another city: not to be spent on
+    /// what can wait.
+    pub fare_home: u32,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -356,6 +359,24 @@ pub fn pressing(
     let wanted = [Errand::Bag, Errand::Quiver, Errand::Ammo, Errand::Weapon, Errand::Food];
     let wanted = wanted.into_iter().filter(|errand| wishes.pressing(*errand));
     wanted.partition(|errand| !wishes.shops_for(*errand, here).is_empty())
+}
+
+/// A better piece of equipment that a shop around `there` has for the bot when no
+/// shop here has any, with this much of its money gone on the way.
+pub fn worth_a_voyage(
+    world: &World,
+    knowledge: &Knowledge,
+    pack: &Pack,
+    (defs, reflex_defs): (&PackDefs, &ReflexDefs),
+    now: f64,
+    there: Position,
+    fares: u32,
+) -> Option<u16> {
+    let wishes = Wishes::new(world, knowledge, pack, defs, reflex_defs, now);
+    if !pack.knows_its_bag(world) || wishes.better.is_some() {
+        return None;
+    }
+    wishes.better_gear(pack, there, wishes.budget(wishes.gold.saturating_sub(fares)))
 }
 
 /// Whether a walk to a shop would do something for the bot right now: one buys
@@ -679,8 +700,8 @@ impl<'a> Wishes<'a> {
                 && (f64::from(stats.health) < f64::from(stats.max_health) * HURT_SHARE || drained),
             carried: pack.carried(world).iter().map(|item| item.id).collect(),
         };
-        wishes.saving = wishes.vital_cost();
-        wishes.better = wishes.better_gear(pack);
+        wishes.saving = wishes.vital_cost() + wishes.memory.fare_home;
+        wishes.better = world.pos.and_then(|here| wishes.better_gear(pack, here, wishes.budget(wishes.gold)));
         wishes
     }
 
@@ -688,13 +709,11 @@ impl<'a> Wishes<'a> {
     /// can spare: what improves it most, and of two alike the cheaper. Nothing
     /// for one that lacks what it needs, or has something better in the backpack
     /// it only has to put on.
-    fn better_gear(&self, pack: &Pack) -> Option<u16> {
-        let here = self.world.pos?;
+    fn better_gear(&self, pack: &Pack, here: Position, money: u32) -> Option<u16> {
         let (carried, vocation) = (pack.carried(self.world), pack.vocation());
         if self.kit.armed != Armed::Ready || super::gear::best(self.world, vocation, &self.refused, carried).is_some() {
             return None;
         }
-        let money = self.budget(self.gold);
         let gain = |ware: &Ware| {
             let fits = ware.charges > 0 && ware.charges <= money && !self.refused.contains(&ware.item);
             fits.then(|| super::gear::improves(self.world, vocation, ware.item)).flatten().map(|(_, by)| by)

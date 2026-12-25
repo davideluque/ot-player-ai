@@ -8,7 +8,7 @@
 //! A bot also remembers who helped it and who hurt it. For now that memory
 //! lives as long as the program runs.
 
-use crate::memory::{Bond, Moment, Pen, Remembered, What};
+use crate::memory::{Bond, Moment, Pen, Remembered, Voyage, What};
 use crate::rng::Rng;
 use crate::wardrobe::today;
 use ot_game::Position;
@@ -149,6 +149,8 @@ pub struct People {
     known: HashMap<String, Bond>,
     /// What they did, oldest first.
     moments: Vec<Moment>,
+    /// Where it has sailed, oldest first.
+    voyages: Vec<Voyage>,
     /// When each thing was last noted, by name and what it was.
     noted: HashMap<(String, &'static str), f64>,
     /// Who was at the bot last, and when.
@@ -190,7 +192,20 @@ impl People {
             people.picked_on.push((moment.name.to_lowercase(), at));
         }
         people.moments = remembered.moments;
+        people.voyages = remembered.voyages;
         people
+    }
+
+    /// The bot came ashore in another city.
+    pub fn sailed(&mut self, voyage: Voyage) {
+        if let Some(pen) = &self.pen {
+            pen.sailed(&voyage);
+        }
+        self.voyages.push(voyage);
+    }
+
+    pub fn voyages(&self) -> &[Voyage] {
+        &self.voyages
     }
 
     /// A new session begins: its clock starts at zero, this one goes on.
@@ -449,7 +464,7 @@ mod tests {
         before.stole("Bo", 0.0);
         before.picks_on("Carla", 0.0);
         let bonds = before.known.iter().map(|(key, bond)| (before.names[key].clone(), *bond)).collect();
-        let after = People::remember(Remembered { bonds, moments: before.moments.clone() }, None);
+        let after = People::remember(Remembered { bonds, moments: before.moments.clone(), voyages: Vec::new() }, None);
         assert_eq!(after.known(), before.known());
         assert_eq!(after.moments, before.moments);
         // It rests as long as before, and Carla may still strike back.
