@@ -205,7 +205,7 @@ pub struct Company {
 }
 
 /// Lower case without accents, letters and digits only, as words.
-fn words_of(text: &str) -> Vec<String> {
+pub(super) fn words_of(text: &str) -> Vec<String> {
     let plain = |c: char| match c {
         'á' | 'à' | 'â' => 'a',
         'é' | 'è' | 'ê' => 'e',
@@ -221,7 +221,7 @@ fn words_of(text: &str) -> Vec<String> {
 
 /// The words without the bot's name, and whether the name was among them. A first
 /// name will do, unless somebody else in sight has the same.
-fn without_name(said: &[String], me: &str, others: &[String]) -> (Vec<String>, bool) {
+pub(super) fn without_name(said: &[String], me: &str, others: &[String]) -> (Vec<String>, bool) {
     let mine = words_of(me);
     let find = |part: &[String]| {
         (!part.is_empty())
@@ -238,7 +238,7 @@ fn without_name(said: &[String], me: &str, others: &[String]) -> (Vec<String>, b
 }
 
 /// Whether one of the phrases is in what was said, and little else.
-fn means(said: &[String], phrases: &[String]) -> bool {
+pub(super) fn means(said: &[String], phrases: &[String]) -> bool {
     phrases.iter().any(|phrase| {
         let phrase = words_of(phrase);
         let spare = if phrase.len() == 1 { SPARE_WORDS_BESIDE_ONE } else { SPARE_WORDS };
@@ -256,7 +256,7 @@ pub fn by_name<'a>(world: &'a World, name: &str) -> Option<&'a Creature> {
     world.visible_creatures().find(|c| c.kind == CreatureKind::Player && c.name.eq_ignore_ascii_case(name))
 }
 
-fn first_name(name: &str) -> &str {
+pub(super) fn first_name(name: &str) -> &str {
     name.split_whitespace().next().unwrap_or(name)
 }
 
@@ -264,6 +264,16 @@ impl Company {
     /// Whom the bot goes along with right now.
     pub fn with(&self) -> Option<&str> {
         self.friend.as_ref().map(|friend| friend.name.as_str())
+    }
+
+    /// Whether this is an order or an invitation, which `on_events` sees to.
+    pub fn is_order(&self, speaker: &str, said: &[String], defs: &CompanyDefs) -> bool {
+        let friend = self.with().is_some_and(|name| name.eq_ignore_ascii_case(speaker));
+        defs.tongues.iter().any(|tongue| {
+            let always = [&tongue.come, &tongue.follow, &tongue.help];
+            let to_a_friend = [&tongue.wait, &tongue.leave];
+            always.into_iter().chain(to_a_friend.into_iter().filter(|_| friend)).any(|phrases| means(said, phrases))
+        })
     }
 
     /// Whether the bot is about to say yes to somebody.

@@ -123,7 +123,7 @@ impl What {
         }
     }
 
-    fn parse(name: &str) -> Option<Self> {
+    pub fn parse(name: &str) -> Option<Self> {
         // One that a later version wrote is left out, not stumbled over.
         Self::ALL.into_iter().find(|what| what.name() == name)
     }

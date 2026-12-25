@@ -1,0 +1,227 @@
+# Small talk, without an AI model: every line is written here.
+#
+# A bot answers simple questions when it is called by name, spoken to in private,
+# in the middle of a talk, or when nobody else can be meant; in the language it was
+# asked in. Standing about in town it now and then says something to somebody near,
+# first of all to a friend, and first of all about what they went through together.
+# Orders ("come", "wait", "help") are in company.toml, hellos in town.toml.
+#
+# Facts a line may hold: {name}, {level}, {vocation}, {city} where it is, {home},
+# {doing} (see `doing`), {from} (sailed from there today), {ago} (only in a `word`
+# with `about`). A line that needs a fact the bot does not have is not said. Lines
+# the server's own chat filter would block are not said either.
+
+[talk.small]
+look_seconds = [40, 120]   # it thinks of saying something this often
+within = 5                 # tiles
+friends = 0.6              # how likely it then does: to a friend or partner ...
+strangers = 0.12           # ... to anybody else ...
+bots = 0.5                 # ... and so many times that, to another bot
+again_minutes = 240        # it does not begin with the same person again for so long
+shared_past = 0.75         # how often what they went through goes before anything else
+answers = 12               # so many answers to a person, then it is quiet for ten minutes
+answers_to_bots = 2
+delay = [0.6, 2.5]         # seconds before it begins to type
+slips = 0.05               # how likely a line has a typing mistake ...
+corrects = 0.4             # ... and how likely it sets it right
+
+[[talk.small.language]]
+name = "english"
+ago = ["earlier today", "yesterday", "the other day", "back then"]
+unsure = ["hm?", "what do you mean?", "no idea, sorry", "dont know {name}", "good question :)"]
+
+[talk.small.language.doing]
+hang_out = "just standing around a bit"
+rest = "taking a break"
+hunt = "going hunting"
+restock = "getting supplies"
+shop = "doing some shopping"
+bank = "going to the bank"
+travel = "waiting for the boat"
+sleep = "going to sleep soon"
+
+[[talk.small.language.answer]]
+hear = ["how are you", "how r u", "how are u", "how is it going", "hows it going", "how s it going", "whats up", "what s up", "wassup"]
+say = ["good, and you?", "fine {name}, {doing}", "good good, you?", "all good, {doing}", "tired but ok :)", "great, level {level} now"]
+
+[[talk.small.language.answer]]
+hear = ["and you", "and u", "you", "u"]
+say = ["good too", "same here", "fine, {doing}", "me too :)"]
+
+[[talk.small.language.answer]]
+hear = ["what are you doing", "what r u doing", "what are u doing", "wyd", "what you doing", "you busy", "are you busy"]
+say = ["{doing}", "nothing special, {doing}", "{doing}, you?"]
+
+[[talk.small.language.answer]]
+hear = ["what level", "which level", "your level", "ur level", "what lvl", "your lvl", "ur lvl", "lvl", "level"]
+say = ["{level}", "level {level}", "{level}, still a long way", "i am {level} {vocation}"]
+
+[[talk.small.language.answer]]
+hear = ["what vocation", "your vocation", "what voc", "which voc", "are you a knight", "are you a mage", "are you a druid", "are you a paladin", "are you a sorcerer"]
+say = ["{vocation}", "i am a {vocation}", "{vocation}, level {level}"]
+
+[[talk.small.language.answer]]
+hear = ["where do you live", "where are you from", "where u from", "where you from", "where is your home", "where do you live"]
+say = ["{home}", "i live in {home}", "from {home}", "my home is {home}"]
+
+# There is no trade window in this program: an honest no.
+[[talk.small.language.answer]]
+hear = ["trade", "trade me", "wanna trade", "want to trade", "do you sell", "are you selling", "you sell", "what do you sell", "do you buy", "wanna buy", "want to buy", "selling", "buying"]
+say = ["sorry, i only deal with the shops", "no trade, sorry", "nothing to sell right now, sorry", "not trading, try the shops in {city}"]
+
+[[talk.small.language.answer]]
+hear = ["do you have money", "give me money", "give me gold", "give me gp", "some gold", "some gp", "free items", "free stuff", "donate"]
+say = ["sorry, need it myself", "i am poor too :)", "no sorry", "try hunting {name}"]
+
+[[talk.small.language.answer]]
+hear = ["where can i hunt", "where to hunt", "good place to hunt", "where do you hunt", "best hunt"]
+say = ["around {city}, there is enough here", "depends on your level", "i like it around {home}", "ask at the depot, people know"]
+
+[[talk.small.language.answer]]
+hear = ["are you a bot", "are you bot", "are you real", "you a bot", "r u bot", "are u a bot", "bot", "are you human", "are you an npc"]
+say = ["i live here :)", "maybe :)", "i am {vocation}, thats what i know", "who knows"]
+
+[[talk.small.language.answer]]
+hear = ["thanks", "thank you", "thx", "ty", "thank u", "tyvm"]
+say = ["np", "no problem", "sure :)", "any time {name}"]
+
+[[talk.small.language.answer]]
+hear = ["sorry", "my bad", "mb"]
+say = ["no problem", "its ok", "np", "never mind"]
+
+[[talk.small.language.answer]]
+hear = ["do you remember", "you remember", "remember me", "remember"]
+say = ["yes, of course", "haha yes", "sure i do {name}", "yes, that was good"]
+
+[[talk.small.language.answer]]
+hear = ["bye", "goodbye", "good bye", "cya", "see you", "see ya", "good night", "gn", "have to go", "gtg"]
+say = ["bye {name}", "cya", "see you {name}", "take care", "bye bye"]
+
+[[talk.small.language.answer]]
+hear = ["nice", "cool", "great", "lol", "haha", "gratz", "grats", "congrats", "congratulations"]
+say = [":)", "hehe", "yeah", "thx"]
+
+# Words to begin with: about something they went through together ...
+[[talk.small.language.word]]
+about = "hunted"
+say = ["that was a good hunt {ago} {name}", "remember our hunt {ago}? that was good", "{name}, we should hunt again like {ago}"]
+
+[[talk.small.language.word]]
+about = "helped"
+say = ["thanks again for your help {ago} {name}", "{name}, you saved me {ago}, thanks", "still alive thanks to you {name} :)"]
+
+[[talk.small.language.word]]
+about = "healed"
+say = ["thanks for healing me {ago} {name}", "that potion {ago} saved my life {name}"]
+
+[[talk.small.language.word]]
+about = "gave"
+say = ["thanks again for your present {ago} {name}", "i still think of what you gave me {ago} {name} :)"]
+
+# ... and about anything.
+[[talk.small.language.word]]
+say = [
+  "how are you {name}?",
+  "quiet here today",
+  "level {level} now, slowly but steady",
+  "just {doing}",
+  "i just sailed here from {from}",
+  "long way from {from} to here",
+  "i like {city}",
+  "what are you doing {name}?",
+  "how is it going {name}?",
+]
+
+[[talk.small.language]]
+name = "spanish"
+ago = ["hoy", "ayer", "el otro dia", "aquella vez"]
+unsure = ["eh?", "que quieres decir?", "ni idea, perdon", "no se {name}", "buena pregunta :)"]
+
+[talk.small.language.doing]
+hang_out = "aqui parado un rato"
+rest = "descansando"
+hunt = "me voy a cazar"
+restock = "buscando suministros"
+shop = "de tiendas"
+bank = "voy al banco"
+travel = "esperando el barco"
+sleep = "ya casi me voy a dormir"
+
+[[talk.small.language.answer]]
+hear = ["como estas", "como andas", "como va", "que tal", "como te va", "todo bien", "que hay"]
+say = ["bien, y tu?", "todo bien {name}", "bien, {doing}", "aqui andamos, y tu?", "genial, ya soy nivel {level}"]
+
+[[talk.small.language.answer]]
+hear = ["y tu", "y vos", "y usted"]
+say = ["bien tambien", "igual", "bien, {doing}"]
+
+[[talk.small.language.answer]]
+hear = ["que haces", "que estas haciendo", "que hace", "estas ocupado", "estas ocupada", "en que andas"]
+say = ["{doing}", "nada especial, {doing}", "{doing}, y tu?"]
+
+[[talk.small.language.answer]]
+hear = ["que nivel", "tu nivel", "cual es tu nivel", "que level", "nivel"]
+say = ["{level}", "nivel {level}", "{level}, falta mucho todavia"]
+
+[[talk.small.language.answer]]
+hear = ["que vocacion", "tu vocacion", "eres mago", "eres druida", "eres paladin"]
+say = ["{vocation}", "soy {vocation}", "{vocation}, nivel {level}"]
+
+[[talk.small.language.answer]]
+hear = ["donde vives", "de donde eres", "donde esta tu casa"]
+say = ["{home}", "vivo en {home}", "de {home}"]
+
+[[talk.small.language.answer]]
+hear = ["vendes", "que vendes", "compras", "cambias", "vendes algo", "tradeas", "quieres tradear", "intercambio"]
+say = ["perdon, solo trato con las tiendas", "no vendo nada ahora, perdon", "ahora no, prueba en las tiendas de {city}"]
+
+[[talk.small.language.answer]]
+hear = ["dame dinero", "dame oro", "tienes dinero", "me das oro", "regalame", "algo gratis"]
+say = ["perdon, lo necesito yo", "yo tambien estoy pobre :)", "no, perdon"]
+
+[[talk.small.language.answer]]
+hear = ["donde puedo cazar", "donde cazar", "donde cazas", "buen lugar para cazar"]
+say = ["cerca de {city} hay bastante", "depende de tu nivel", "a mi me gusta cerca de {home}"]
+
+[[talk.small.language.answer]]
+hear = ["eres un bot", "eres bot", "eres real", "eres humano", "eres humana", "eres un npc"]
+say = ["yo vivo aqui :)", "quizas :)", "quien sabe"]
+
+[[talk.small.language.answer]]
+hear = ["gracias", "muchas gracias", "mil gracias"]
+say = ["de nada", "de nada {name}", "no hay problema", "cuando quieras :)"]
+
+[[talk.small.language.answer]]
+hear = ["perdon", "lo siento", "disculpa"]
+say = ["no pasa nada", "tranquilo", "no hay problema"]
+
+[[talk.small.language.answer]]
+hear = ["te acuerdas", "recuerdas"]
+say = ["claro que si", "jaja si", "si {name}, estuvo bien"]
+
+[[talk.small.language.answer]]
+hear = ["adios", "chao", "chau", "nos vemos", "hasta luego", "buenas noches", "me voy"]
+say = ["chao {name}", "nos vemos", "hasta luego {name}", "cuidate"]
+
+[[talk.small.language.answer]]
+hear = ["jaja", "jajaja", "genial", "felicidades", "que bueno"]
+say = [":)", "jeje", "si", "gracias"]
+
+[[talk.small.language.word]]
+about = "hunted"
+say = ["estuvo buena la caza {ago} {name}", "{name}, deberiamos cazar otra vez como {ago}"]
+
+[[talk.small.language.word]]
+about = "helped"
+say = ["gracias otra vez por la ayuda {ago} {name}", "{name}, me salvaste {ago}, gracias"]
+
+[[talk.small.language.word]]
+about = "healed"
+say = ["gracias por curarme {ago} {name}"]
+
+[[talk.small.language.word]]
+about = "gave"
+say = ["gracias otra vez por el regalo {ago} {name}"]
+
+[[talk.small.language.word]]
+say = ["como estas {name}?", "que tranquilo esta hoy", "ya soy nivel {level}", "acabo de llegar de {from}", "me gusta {city}", "que haces {name}?"]

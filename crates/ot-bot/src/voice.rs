@@ -20,6 +20,9 @@ pub struct Voice {
     banned: Vec<String>,
     /// The server drops text longer than this.
     longest_line: usize,
+    /// How likely a line has a slip of the finger in it, and how likely that is
+    /// then set right.
+    slips: (f64, f64),
 }
 
 impl Voice {
@@ -29,7 +32,17 @@ impl Voice {
             last_sent: f64::NEG_INFINITY,
             banned: banned_fragments.into_iter().map(|w| w.to_lowercase()).collect(),
             longest_line: talk.longest_line,
+            slips: (0.0, 0.0),
         }
+    }
+
+    pub fn slipping(mut self, slips: (f64, f64)) -> Self {
+        self.slips(slips);
+        self
+    }
+
+    pub fn slips(&mut self, slips: (f64, f64)) {
+        self.slips = slips;
     }
 
     /// Whether the server would let `text` through unchanged.
@@ -50,8 +63,21 @@ impl Voice {
             return false;
         }
         let typing = Self::typing_seconds(text, rng);
-        let after = self.queue.back().map_or(now, |(_, due)| *due);
-        self.queue.push_back((speech, after.max(now) + typing));
+        let due = self.queue.back().map_or(now, |(_, due)| *due).max(now) + typing;
+        let slip = match &speech {
+            // An NPC would not make it out.
+            Speech::Say(text) if rng.chance(self.slips.0) => slip(text, rng).filter(|(line, _)| self.allowed(line)),
+            _ => None,
+        };
+        let Some((line, word)) = slip else {
+            self.queue.push_back((speech, due));
+            return true;
+        };
+        self.queue.push_back((Speech::Say(line), due));
+        let right = format!("*{word}");
+        if rng.chance(self.slips.1) && self.allowed(&right) {
+            self.queue.push_back((Speech::Say(right), due + rng.range(1.0, 2.5)));
+        }
         true
     }
 
@@ -88,6 +114,20 @@ impl Voice {
             }
         }
     }
+}
+
+/// The line with two letters of a longer word the wrong way round, and that word
+/// as it should be. `None` when no word is long enough. Names stay as they are.
+fn slip(line: &str, rng: &mut Rng) -> Option<(String, String)> {
+    let plain = |word: &&str| word.chars().count() >= 4 && word.chars().all(|c| c.is_ascii_lowercase());
+    let word = *rng.pick(&line.split(' ').filter(plain).collect::<Vec<_>>())?;
+    // The first letter is nearly always right.
+    let at = rng.index(word.len() - 2) + 1;
+    let mut letters: Vec<char> = word.chars().collect();
+    letters.swap(at, at + 1);
+    let wrong: String = letters.into_iter().collect();
+    let slipped = line.split(' ').map(|w| if w == word { wrong.as_str() } else { w }).collect::<Vec<_>>().join(" ");
+    (wrong != word).then(|| (slipped, word.to_string()))
 }
 
 #[cfg(test)]
@@ -131,6 +171,24 @@ mod tests {
         assert_eq!(out, vec![Deed::Say(say("hi")), Deed::Say(say("how are you?"))]);
         assert!(sent_at[0] >= 0.5 && sent_at[1] - sent_at[0] >= MIN_GAP_SECONDS - 1e-9);
         assert!(voice.is_idle());
+    }
+
+    #[test]
+    fn fingers_slip_now_and_then_but_never_before_an_npc() {
+        let mut rng = Rng::seeded(4);
+        let mut voice = voice(&[]).slipping((1.0, 1.0));
+        let mut out = Vec::new();
+        assert!(voice.say(say("Ana, that was good"), 0.0, &mut rng));
+        voice.tick(20.0, &mut out);
+        voice.tick(40.0, &mut out);
+        let said: Vec<&str> =
+            out.iter().map(|deed| if let Deed::Say(speech) = deed { speech.text() } else { "" }).collect();
+        assert!(["Ana, taht was good", "Ana, thta was good", "Ana, that was godo"].contains(&said[0]), "{said:?}");
+        assert!(["*that", "*good"].contains(&said[1]));
+        assert!(voice.say(Speech::ToNpc("deposit all".into()), 50.0, &mut rng));
+        voice.tick(80.0, &mut out);
+        assert_eq!(out.last(), Some(&Deed::Say(Speech::ToNpc("deposit all".into()))));
+        assert_eq!(slip("hi Ana :)", &mut rng), None);
     }
 
     #[test]
