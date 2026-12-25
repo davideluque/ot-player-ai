@@ -696,6 +696,7 @@ pub(crate) mod tests {
     const FIRE: u16 = 2120;
     const COIN: u16 = 3031;
     const POTION: u16 = 266;
+    const MANA_POTION: u16 = 791;
     const WALL: u16 = 1000;
     /// Two things one can pick up: one worth having, one not.
     pub(crate) const NUGGET: u16 = 3040;
@@ -713,6 +714,7 @@ pub(crate) mod tests {
             ItemType { id: FIRE, kind: ItemKind::MagicField, ..ItemType::default() },
             ItemType { id: COIN, ..ItemType::default() },
             ItemType { id: POTION, ..ItemType::default() },
+            ItemType { id: MANA_POTION, ..ItemType::default() },
             ItemType { id: NUGGET, flags: flag::PICKUPABLE | flag::MOVEABLE, ..ItemType::default() },
             ItemType { id: OLD_SHOE, flags: flag::PICKUPABLE | flag::MOVEABLE, ..ItemType::default() },
         ]);
@@ -722,6 +724,7 @@ pub(crate) mod tests {
             (XML_TELEPORT, "carved stone tile"),
             (FIRE, "fire field"),
             (POTION, "health potion"),
+            (MANA_POTION, "mana potion"),
             (NUGGET, "gold nugget"),
             (OLD_SHOE, "old shoe"),
         ];

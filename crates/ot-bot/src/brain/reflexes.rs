@@ -79,6 +79,8 @@ pub struct Heal {
     pub below: f64,
     /// Names of potions to drink when no spell can be cast, best first.
     pub potions: Vec<String>,
+    /// Names of potions that give mana, to pay for a healing spell with.
+    pub mana_potions: Vec<String>,
 }
 
 /// Attack spells.
@@ -117,6 +119,9 @@ pub struct Me<'a> {
     pub leaving: bool,
     /// It stays in the safe place it is in, and mends.
     pub stays: bool,
+    /// A mage out of mana that waiting does not bring back: nothing to eat, and no
+    /// money for food.
+    pub parched: bool,
 }
 
 /// What a reflex wants the body for.
@@ -163,6 +168,8 @@ pub struct Reflexes {
     cutting: Option<u32>,
     /// The remedy last tried, and when.
     tried: Option<(String, f64)>,
+    /// Whether that was a potion for its mana.
+    for_mana: bool,
     /// Remedies the server refused, and until when they are left alone.
     refused: HashMap<String, f64>,
     /// The attack spell last said, and when; and when the next may be.
@@ -354,7 +361,10 @@ impl Reflexes {
         if class == Notice::Look && said.starts_with(lines.using) && said.contains(&what.to_lowercase()) {
             // "Using one of 10 health potions...", "Using the last health potion..."
             let before = said.split_whitespace().find_map(|word| word.parse::<u32>().ok()).unwrap_or(1);
-            self.potions_left = Some(before - 1);
+            // What gives mana heals nobody by itself: it is not counted with the others.
+            if !self.for_mana {
+                self.potions_left = Some(before.saturating_sub(1));
+            }
             if before <= 1 {
                 self.refused.insert(what, now + REFUSED_SECONDS);
             }
@@ -392,7 +402,8 @@ impl Reflexes {
         // One who has just got away, or is about to, casts for smaller wounds too.
         let mending = me.runs || me.stays;
         let limit = if mending { heal.below.max(MENDING_BELOW) } else { heal.below };
-        if world.dead || stats.max_health == 0 || health_share(world) >= limit {
+        let unhurt = health_share(world) >= limit;
+        if world.dead || stats.max_health == 0 || (unhurt && !me.parched) {
             self.notices_at = None;
             return None;
         }
@@ -402,18 +413,19 @@ impl Reflexes {
             return None;
         }
         self.refused.retain(|_, until| *until > now);
+        let known = || {
+            let healing = around.knowledge.healing.iter();
+            healing
+                .filter(|s| s.castable_by(me.vocation, u32::from(stats.level)) && !self.refused.contains_key(&s.words))
+        };
         // The best spell it can cast: the one that asks most of its caster.
-        let spell = around
-            .knowledge
-            .healing
-            .iter()
-            .filter(|s| s.castable_by(me.vocation, u32::from(stats.level)) && s.mana <= stats.mana)
-            .filter(|s| !self.refused.contains_key(&s.words))
+        let spell = known()
+            .filter(|s| !unhurt && s.mana <= stats.mana)
             .filter(|s| self.ready_at.get(&s.words).is_none_or(|at| now >= *at))
             .max_by_key(|s| (s.level, s.mana));
         if let Some(spell) = spell {
             out.push(Deed::Say(Speech::Say(spell.words.clone())));
-            self.tried = Some((spell.words.clone(), now));
+            (self.tried, self.for_mana) = (Some((spell.words.clone(), now)), false);
             // The spell's own pause holds back that spell; its group's, all healing.
             self.ready_at.insert(spell.words.clone(), now + world.rules.fights.spell_seconds(spell.cooldown_ms));
             let pause = world.rules.fights.group_seconds(spell.group_cooldown_ms);
@@ -421,14 +433,19 @@ impl Reflexes {
             return Some(format!("healing: {}", spell.words));
         }
         // Potions cost money: those are for when it matters.
-        if health_share(world) >= heal.below {
-            return None;
-        }
-        for name in heal.potions.iter().filter(|name| !self.refused.contains_key(*name)) {
+        let bad = health_share(world) < heal.below;
+        // One for its mana helps where a spell fails for want of nothing else.
+        let short_of_mana = !known().any(|s| s.mana <= stats.mana) && known().any(|s| s.mana <= stats.max_mana);
+        let potions = heal.potions.iter().filter(|_| bad).map(|name| (name, false));
+        let for_mana = heal.mana_potions.iter().filter(|_| me.parched || (bad && short_of_mana));
+        for (name, for_mana) in potions.chain(for_mana.map(|name| (name, true))) {
+            if self.refused.contains_key(name) {
+                continue;
+            }
             let Some(item_id) = world.item_types().id_of(name) else { continue };
             let creature_id = world.player_id;
             out.push(Deed::UseOnCreature { from: CARRIED, item_id, creature_id });
-            self.tried = Some((name.clone(), now));
+            (self.tried, self.for_mana) = (Some((name.clone(), now)), for_mana);
             self.next_remedy = now + world.rules.fights.potion_seconds + rng.range(0.15, 0.7);
             return Some(format!("healing: {name}"));
         }
@@ -896,6 +913,7 @@ mod tests {
         away: None,
         leaving: false,
         stays: false,
+        parched: false,
     };
 
     struct Setup {
@@ -916,7 +934,7 @@ mod tests {
                 mover: Mover::default(),
                 defs: ReflexDefs {
                     fight_back: Some(FightBack { calm_after_seconds: 8.0 }),
-                    heal: Some(Heal { below: 0.6, potions: vec!["health potion".into()] }),
+                    heal: Some(Heal { below: 0.6, potions: vec!["health potion".into()], mana_potions: Vec::new() }),
                     flee: Some(Flee { below: 0.3, careful_minutes: 30.0 }),
                     strike: Some(Strike { keep_mana: 0.5 }),
                 },
@@ -1086,6 +1104,47 @@ mod tests {
     }
 
     #[test]
+    fn drinks_what_gives_mana_to_pay_for_a_spell_and_when_waiting_brings_none_back() {
+        let druid = Me { vocation: "druid", ..KNIGHT };
+        let new = || {
+            let mut s = Setup::new();
+            s.defs.heal.as_mut().unwrap().mana_potions = vec!["mana potion".into()];
+            s.knowledge.healing = vec![spell("exura", 8, 20, "druid")];
+            s
+        };
+        let id = |s: &Setup, name: &str| s.world.item_types().id_of(name).expect("a test item");
+        let drink = |item_id| Deed::UseOnCreature { from: CARRIED, item_id, creature_id: ME };
+        // Badly hurt, no mana, and only what gives mana in the backpack: a druid's
+        // first day in the game.
+        let mut s = new();
+        s.health(52, 0, 0.0);
+        let sent = s.heal(druid, 0.0, 1.0);
+        assert_eq!(sent.last().map(|(_, deed)| deed.clone()), Some(drink(id(&s, "health potion"))), "what heals first");
+        s.text(Notice::Small, "Sorry, not possible.", sent[0].0 + 0.1);
+        s.reflexes.refused.insert("health potion".into(), 600.0);
+        let sent = s.heal(druid, 3.0, 4.5);
+        assert_eq!(sent.first().map(|(_, deed)| deed.clone()), Some(drink(id(&s, "mana potion"))));
+        s.text(Notice::Look, "Using one of 10 mana potions...", sent[0].0 + 0.1);
+        assert_eq!(s.reflexes.potions_left, None, "nine more of those heal nobody");
+        s.health(52, 90, 5.0);
+        let sent = s.heal(druid, 6.5, 7.5);
+        assert_eq!(sent.first().map(|(_, deed)| deed.clone()), Some(Deed::Say(Speech::Say("exura".into()))));
+
+        // It pays for a spell, so a knight who knows none leaves it alone.
+        let mut s = new();
+        s.reflexes.refused.insert("health potion".into(), 600.0);
+        s.health(52, 0, 0.0);
+        assert!(s.heal(KNIGHT, 0.0, 5.0).is_empty());
+
+        // Unhurt, only a mage that has run dry for good drinks one.
+        let mut s = new();
+        s.health(200, 5, 0.0);
+        assert!(s.heal(druid, 0.0, 5.0).is_empty());
+        let sent = s.heal(Me { parched: true, ..druid }, 5.0, 6.5);
+        assert_eq!(sent.first().map(|(_, deed)| deed.clone()), Some(drink(id(&s, "mana potion"))));
+    }
+
+    #[test]
     fn drinks_a_potion_when_no_spell_will_do_and_learns_from_refusals() {
         let mut s = Setup::new();
         s.knowledge.healing = vec![spell("exura ico", 8, 40, "knight")];
@@ -1105,7 +1164,7 @@ mod tests {
 
         // A spell the server refuses for good is not said again and again.
         let mut s = Setup::new();
-        s.defs.heal = Some(Heal { below: 0.6, potions: Vec::new() });
+        s.defs.heal = Some(Heal { below: 0.6, potions: Vec::new(), mana_potions: Vec::new() });
         s.knowledge.healing = vec![spell("exura ico", 8, 40, "knight")];
         s.health(90, 100, 0.0);
         let sent = s.heal(KNIGHT, 0.0, 1.0);
