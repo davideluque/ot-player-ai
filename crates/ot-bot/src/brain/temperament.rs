@@ -554,7 +554,8 @@ mod tests {
         before.stole("Bo", 0.0);
         before.picks_on("Carla", 0.0);
         let bonds = before.known.iter().map(|(key, bond)| (before.names[key].clone(), *bond)).collect();
-        let after = People::remember(Remembered { bonds, moments: before.moments.clone(), voyages: Vec::new() }, None);
+        let after =
+            People::remember(Remembered { bonds, moments: before.moments.clone(), ..Remembered::default() }, None);
         assert_eq!(after.known(), before.known());
         assert_eq!(after.moments, before.moments);
         // It rests as long as before, and Carla may still strike back.
@@ -577,7 +578,7 @@ mod tests {
         let mut moments = people.moments.clone();
         let again = |moments: &[Moment]| {
             let (bonds, moments) = (bonds.clone(), moments.to_vec());
-            People::remember(Remembered { bonds, moments, voyages: Vec::new() }, None)
+            People::remember(Remembered { bonds, moments, ..Remembered::default() }, None)
         };
         assert_eq!(again(&moments).tie("Ana"), Tie::Partner);
         moments.iter_mut().for_each(|moment| moment.at -= 20 * 86_400);
