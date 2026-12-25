@@ -166,6 +166,8 @@ pub struct People {
     /// What happened between the bot and others, in plain words, for the log;
     /// and when each thing was last told, so nothing is told over and over.
     news: Vec<String>,
+    /// Those of them that belong in the bot's diary.
+    lasting: Vec<String>,
     told: HashMap<String, f64>,
     /// When this memory began, and how long after that the session did.
     born: Option<std::time::Instant>,
@@ -200,7 +202,7 @@ impl People {
     /// Somebody came to the bot's help.
     pub fn helped(&mut self, name: &str, now: f64) {
         if self.note(name, What::Helped, now) {
-            self.tell(format!("{name} came to their help"), now);
+            self.tell_for_good(format!("{name} came to their help"), now);
         }
     }
 
@@ -226,14 +228,14 @@ impl People {
         }
         self.at_it.insert(name.to_string(), at);
         if self.note(name, What::Attacked, now) {
-            self.tell(format!("{name} attacked them"), now);
+            self.tell_for_good(format!("{name} attacked them"), now);
         }
     }
 
     /// Somebody took something out of the body of what the bot had killed.
     pub fn stole(&mut self, name: &str, now: f64) {
         if self.note(name, What::Stole, now) {
-            self.tell(format!("{name} stole from what they killed"), now);
+            self.tell_for_good(format!("{name} stole from what they killed"), now);
         }
     }
 
@@ -248,7 +250,7 @@ impl People {
         killers.sort();
         for name in killers {
             if self.note(&name, What::Killed, now) {
-                self.tell(format!("{name} killed them"), now);
+                self.tell_for_good(format!("{name} killed them"), now);
             }
         }
     }
@@ -261,6 +263,18 @@ impl People {
             self.told.insert(what.clone(), at);
             self.news.push(what);
         }
+    }
+
+    /// The same, for what the bot will still know in a month: it goes into its diary.
+    pub fn tell_for_good(&mut self, what: String, now: f64) {
+        let before = self.news.len();
+        self.tell(what, now);
+        self.lasting.extend(self.news[before..].iter().cloned());
+    }
+
+    /// What there is for the diary since the last time this was asked.
+    pub fn lasting(&mut self) -> Vec<String> {
+        std::mem::take(&mut self.lasting)
     }
 
     /// What there is to tell since the last time this was asked.

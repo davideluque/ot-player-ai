@@ -16,6 +16,7 @@ pub mod profile;
 pub mod rng;
 pub mod roster;
 pub mod status;
+pub mod story;
 pub mod voice;
 pub mod wardrobe;
 pub mod world;

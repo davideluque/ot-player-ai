@@ -21,6 +21,7 @@ usage: otbot [--config FILE] COMMAND
   reload             re-read the behavior files without stopping
   check              check the config and behavior files without connecting
   knowledge          what the bots know about the map: places and spots to stand on
+  story [BOT]        what the bots have lived through lately; with a name, that one's life
   fake [PORT]        the HTTP API with invented bots, for building a dashboard: needs
                      no config, no server and no accounts (port 7373 unless given)
 
@@ -68,6 +69,7 @@ fn run(mut args: Vec<String>) -> Result<()> {
         }
         _ => None,
     };
+    let of_whom = (command == "story" && !args.is_empty()).then(|| std::mem::take(&mut args).join(" "));
     if let Some(extra) = args.first() {
         bail!("unexpected \"{extra}\"\n\n{USAGE}");
     }
@@ -94,6 +96,10 @@ fn run(mut args: Vec<String>) -> Result<()> {
             Some(answer) => Err(anyhow!("{}", answer.trim_start_matches("error: "))),
             None => online_while_stopped(&config, wanted),
         },
+        "story" => {
+            let file = config.paths.runtime.join("memory.sqlite");
+            say(ot_bot::story::tell(&file, &config.world(), of_whom.as_deref())?.trim_end())
+        }
         "check" => say(&manager::check(&config)?),
         "knowledge" => say(manager::knowledge(&config)?.trim_end()),
         other => bail!("unknown command \"{other}\"\n\n{USAGE}"),

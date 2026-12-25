@@ -286,7 +286,7 @@ impl Company {
             }
             if matches!(event, Event::Died) {
                 if let Some(friend) = self.friend.take() {
-                    people.tell(format!("died in the company of {}", friend.name), scene.now);
+                    people.tell_for_good(format!("died in the company of {}", friend.name), scene.now);
                 }
                 self.asked = None;
             }
@@ -451,7 +451,7 @@ impl Company {
         let near = by_name(scene.around.world, &friend.name)
             .is_some_and(|c| here.is_some_and(|here| here.z == c.pos.z && here.distance(c.pos) <= 7));
         say(lines, &friend.name, !near, voice, rng, scene.now);
-        people.tell(format!("leaves {}: {why}", friend.name), scene.now);
+        people.tell_for_good(format!("leaves {}: {why}", friend.name), scene.now);
         self.leave_party_soon(scene.now);
         scene.bands.borrow_mut().leave(scene.around.owner);
         self.parted = true;
@@ -522,7 +522,7 @@ impl Company {
                 if let Some(potion) = spare_potion(world, scene.potions, carried) {
                     out.push(Deed::UseOnCreature { from: Place::Anywhere, item_id: potion, creature_id: them.id });
                     friend.next_potion = now + POTION_PAUSE_SECONDS;
-                    people.tell(format!("gives {name} a potion"), now);
+                    people.tell_for_good(format!("gives {name} a potion"), now);
                 }
             }
         }
@@ -675,7 +675,7 @@ impl Company {
                 }
                 let (short, long) = scene.defs.stay_minutes;
                 let stays = (short + (long - short) * scene.patient.clamp(0.0, 1.0)) * rng.range(0.9, 1.1);
-                people.tell(format!("goes along with {name}"), now);
+                people.tell_for_good(format!("goes along with {name}"), now);
                 self.leaving_party = None;
                 self.friend = Some(Friend {
                     name,

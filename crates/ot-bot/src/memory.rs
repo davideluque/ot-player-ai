@@ -30,12 +30,15 @@ const FORGOTTEN: f64 = 0.05;
 /// What somebody did is remembered in detail this long; how one stands with
 /// them, until it has faded.
 const DETAILS_DAYS: u64 = 180;
+/// How a bot was doing is kept by the hour this long, and after that by the day.
+const HOURS_DAYS: u64 = 14;
 /// A copy of the file is made every day, and this many are kept.
 const BACKUPS: usize = 7;
 
 /// How the tables have changed over time, oldest first. Never change one that
 /// is there: add the next.
-const MIGRATIONS: [&str; 1] = ["
+const MIGRATIONS: [&str; 2] = [
+    "
     CREATE TABLE bonds (
         world TEXT NOT NULL, bot TEXT NOT NULL, who TEXT NOT NULL, name TEXT NOT NULL,
         score REAL NOT NULL, scored_at INTEGER NOT NULL,
@@ -48,7 +51,22 @@ const MIGRATIONS: [&str; 1] = ["
         what TEXT NOT NULL, at INTEGER NOT NULL, x INTEGER, y INTEGER, z INTEGER
     );
     CREATE INDEX moments_of ON moments (world, bot, at);
-"];
+",
+    "
+    CREATE TABLE diary (
+        id INTEGER PRIMARY KEY,
+        world TEXT NOT NULL, bot TEXT NOT NULL, name TEXT NOT NULL,
+        at INTEGER NOT NULL, what TEXT NOT NULL, area TEXT
+    );
+    CREATE INDEX diary_of ON diary (world, at);
+    CREATE TABLE lives (
+        world TEXT NOT NULL, bot TEXT NOT NULL, name TEXT NOT NULL,
+        hour INTEGER NOT NULL, level INTEGER NOT NULL, experience INTEGER NOT NULL,
+        gold INTEGER NOT NULL, bank INTEGER,
+        PRIMARY KEY (world, bot, hour)
+    ) WITHOUT ROWID;
+",
+];
 
 /// Something somebody did to the bot, or the bot to them.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -147,7 +165,29 @@ pub struct Remembered {
     pub moments: Vec<Moment>,
 }
 
+/// How a bot is doing: one line of its life for every hour it plays.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Standing {
+    pub level: u16,
+    pub experience: u64,
+    pub gold: u32,
+    /// `None`: it has not asked at the bank yet.
+    pub bank: Option<u32>,
+}
+
 enum Note {
+    /// Something worth telling later, and in which part of the world it was.
+    Diary {
+        name: String,
+        at: u64,
+        what: String,
+        area: Option<String>,
+    },
+    Life {
+        name: String,
+        at: u64,
+        standing: Standing,
+    },
     Bond {
         bot: String,
         name: String,
@@ -175,6 +215,30 @@ impl Pen {
             let _ = self.notes.send(Note::Bond { bot: self.bot.clone(), name: moment.name.clone(), bond });
         }
         let _ = self.notes.send(Note::Moment { bot: self.bot.clone(), moment: moment.clone() });
+    }
+}
+
+/// How a bot's diary and life are written down.
+#[derive(Clone, Debug)]
+pub struct Diary {
+    name: String,
+    notes: Option<Sender<Note>>,
+}
+
+impl Diary {
+    pub fn note(&self, what: &str, area: Option<&str>) {
+        let (name, what, area) = (self.name.clone(), what.to_string(), area.map(str::to_string));
+        self.send(Note::Diary { name, at: crate::wardrobe::today(), what, area });
+    }
+
+    pub fn standing(&self, standing: Standing) {
+        self.send(Note::Life { name: self.name.clone(), at: crate::wardrobe::today(), standing });
+    }
+
+    fn send(&self, note: Note) {
+        if let Some(notes) = &self.notes {
+            let _ = notes.send(note);
+        }
     }
 }
 
@@ -207,6 +271,11 @@ impl Memory {
         let bot = bot.to_lowercase();
         let remembered = self.all.get(&bot).cloned().unwrap_or_default();
         (remembered, self.writer.as_ref().map(|(notes, _)| Pen { bot, notes: notes.clone() }))
+    }
+
+    /// What this bot writes its own life down with.
+    pub fn diary(&self, bot: &str) -> Diary {
+        Diary { name: bot.to_string(), notes: self.writer.as_ref().map(|(notes, _)| notes.clone()) }
     }
 
     /// How many bots remember somebody.
@@ -256,7 +325,17 @@ fn migrate(db: &mut Connection) -> Result<()> {
 /// Lets go of what is long past.
 fn tidy(db: &Connection, now: u64) -> rusqlite::Result<()> {
     let old = now.saturating_sub(DETAILS_DAYS * DAY) as i64;
-    db.execute("DELETE FROM moments WHERE at < ?1", [old]).map(|_| ())
+    db.execute("DELETE FROM moments WHERE at < ?1", [old])?;
+    db.execute("DELETE FROM diary WHERE at < ?1", [old])?;
+    // Of an older day only its last hour stays: that is how the day ended.
+    let by_the_hour = now.saturating_sub(HOURS_DAYS * DAY) / HOUR;
+    db.execute(
+        "DELETE FROM lives WHERE hour < ?1 AND EXISTS (
+             SELECT 1 FROM lives AS later WHERE later.world = lives.world AND later.bot = lives.bot
+             AND later.hour > lives.hour AND later.hour / 24 = lives.hour / 24)",
+        [by_the_hour as i64],
+    )
+    .map(|_| ())
 }
 
 fn read(db: &Connection, world: &str, now: u64) -> rusqlite::Result<HashMap<String, Remembered>> {
@@ -359,6 +438,15 @@ fn write(db: &Connection, world: &str, note: Note) -> rusqlite::Result<()> {
                 place.map(|p| p.z)
             ],
         ),
+        Note::Diary { name, at, what, area } => db.execute(
+            "INSERT INTO diary (world, bot, name, at, what, area) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            params![world, name.to_lowercase(), name, at as i64, what, area],
+        ),
+        Note::Life { name, at, standing: Standing { level, experience, gold, bank } } => db.execute(
+            "INSERT OR REPLACE INTO lives (world, bot, name, hour, level, experience, gold, bank)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+            params![world, name.to_lowercase(), name, (at / HOUR) as i64, level, experience as i64, gold, bank],
+        ),
         Note::Close => Ok(0),
     }
     .map(|_| ())
@@ -367,7 +455,8 @@ fn write(db: &Connection, world: &str, note: Note) -> rusqlite::Result<()> {
 /// `memory-20812.sqlite` in the folder `backups` beside the file: the number is
 /// the day, counted from 1970, so that the names sort by age.
 fn back_up(db: &Connection, path: &Path, now: u64) -> Result<()> {
-    let empty = db.query_row("SELECT 1 FROM moments LIMIT 1", [], |_| Ok(())).optional()?.is_none();
+    let anything = "SELECT 1 FROM moments UNION ALL SELECT 1 FROM diary UNION ALL SELECT 1 FROM lives LIMIT 1";
+    let empty = db.query_row(anything, [], |_| Ok(())).optional()?.is_none();
     if empty {
         return Ok(());
     }

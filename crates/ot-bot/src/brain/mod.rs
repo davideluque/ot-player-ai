@@ -436,6 +436,16 @@ impl Brain {
         self.pack.carried(world)
     }
 
+    /// How the bot is doing: a line of its life.
+    pub fn standing(&self, world: &World) -> crate::memory::Standing {
+        crate::memory::Standing {
+            level: world.stats.level,
+            experience: u64::from(world.stats.experience),
+            gold: shopping::gold(world, self.pack.carried(world)),
+            bank: self.savings(),
+        }
+    }
+
     /// What is in the bank, as far as the bot knows.
     pub fn savings(&self) -> Option<u32> {
         self.shared.savings.get()
@@ -511,6 +521,11 @@ impl Brain {
     /// then move and speak.
     /// What happened between the bot and others since this was last asked, in
     /// plain words: for the log.
+    /// What belongs in the bot's diary, since the last time this was asked.
+    pub fn lasting(&mut self) -> Vec<String> {
+        self.shared.people.borrow_mut().lasting()
+    }
+
     pub fn news(&mut self) -> Vec<String> {
         let mut news = std::mem::take(&mut self.notes);
         news.extend(self.shared.people.borrow_mut().news());
@@ -579,7 +594,10 @@ impl Brain {
         if let Some((new, old)) = self.pack.dressed.take() {
             let name = |item: u16| world.items().name(item).to_string();
             let instead = old.map_or(String::new(), |old| format!(" instead of its {}", name(old)));
-            self.shared.people.borrow_mut().tell(format!("puts on better equipment: {}{instead}", name(new)), now);
+            self.shared
+                .people
+                .borrow_mut()
+                .tell_for_good(format!("puts on better equipment: {}{instead}", name(new)), now);
         }
         // What it wears is seen to in town, not on a hunt.
         let in_town = self.trip.is_none();

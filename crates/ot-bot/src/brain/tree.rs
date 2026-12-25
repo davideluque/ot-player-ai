@@ -620,7 +620,7 @@ impl Node {
                             let monster = ctx.reflexes.engage(id, &around, ctx.mover, ctx.now, ctx.out);
                             busy_with = monster.map(|monster| format!("helping {name}: {monster}"));
                             if busy_with.is_some() {
-                                ctx.people.tell(format!("helps {name}"), ctx.now);
+                                ctx.people.tell_for_good(format!("helps {name}"), ctx.now);
                             }
                         }
                     }
@@ -664,7 +664,7 @@ impl Node {
                         let asked = ctx.reflexes.target() == Some(id);
                         if let (Some(doing), Some(victim), true) = (&busy_with, ctx.world.creatures.get(&id), asked) {
                             ctx.people.picks_on(&victim.name, ctx.now);
-                            ctx.people.tell(format!("picks a fight: {doing}"), ctx.now);
+                            ctx.people.tell_for_good(format!("picks a fight: {doing}"), ctx.now);
                         }
                     }
                 }

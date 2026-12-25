@@ -280,6 +280,12 @@ default; what it knows of today's map is the same as before, byte for byte.
   its level and vocation allow, half its mana kept for healing. What strikes all
   around the bot it says only among two monsters or more and with no other
   player in sight. Seen live: "exori con" and "exori san", by the mana they cost.
+- **A diary.** Levels, deaths, fights, thefts, help, trips together and better
+  equipment go into `memory.sqlite`, with the part of the world. Beside it one
+  line an hour of how a bot is doing (level, gold, bank); after two weeks one a
+  day. `otbot story` tells the latest of all bots, `otbot story NAME` one bot's
+  life: its days, whom it likes and why. It only reads, and works while the bots
+  play. Nothing anybody said is in it.
 - Still to do: the run of several hours, and what it shows.
 
 ### At the counter

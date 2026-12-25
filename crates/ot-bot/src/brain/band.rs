@@ -299,8 +299,11 @@ pub fn gather(state: &mut Gathering, minutes: f64, ctx: &mut Ctx) -> Status {
     state.since = None;
     state.invited.clear();
     // Whoever is not there by now is not waited for.
+    let mut with = Vec::new();
     for (id, name) in &members {
-        if !company::by_name(ctx.world, name).is_some_and(|c| company::in_a_party(c.party_shield)) {
+        if company::by_name(ctx.world, name).is_some_and(|c| company::in_a_party(c.party_shield)) {
+            with.push(name.as_str());
+        } else {
             ctx.bands.borrow_mut().leave(*id);
         }
     }
@@ -312,7 +315,7 @@ pub fn gather(state: &mut Gathering, minutes: f64, ctx: &mut Ctx) -> Status {
     }
     ctx.out.push(Deed::PartySharedExperience(true));
     ctx.acted = true;
-    ctx.people.tell(format!("sets out with {joined} other(s)"), ctx.now);
+    ctx.people.tell_for_good(format!("sets out with {}", with.join(", ")), ctx.now);
     Status::Success
 }
 
