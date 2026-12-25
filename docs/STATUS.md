@@ -19,13 +19,12 @@
 
 A break at the owner's wish, in the middle of milestone 5 (issue #16).
 
-**Running.** Five bots on the shared server and five on the Canary server. On
-the private copy nothing runs: bots, server and database are stopped, its data is kept.
+**Running.** Five bots on the Canary server. On the private copy nothing runs:
+bots, server and database are stopped, its data is kept.
 
-- The shared bots run a build of `main` from #54, without quivers, better
-  equipment, attack spells, diary and own hours. That build does not know the new
-  keys in `behavior/`: **do not reload or restart it as it is.** Start a new build
-  together with the new files, after a copy of its `memory.sqlite`.
+- The shared 8.60 server is parked since 2026-12-25, by the owner's decision. Its
+  five bots logged out at 12:18 UTC and stay off; their memory, log and events
+  are kept outside the repository. See "What the shared bots taught us" below.
 - The Canary bots run a build of #58 with the behavior files of that time.
   With `start --detach` a build from `main` gives up after 10 seconds, too soon for
   that map; #59 makes it 90. Until then: start it without `--detach`, in the background.
@@ -51,10 +50,52 @@ poor (54 and 1 gold after 54 minutes), because a kill where they hunt brings 1 g
    run again. Medium.
 3. Canary: does the archer refill its quiver, and does a bot that fights back get
    no skull. Small.
-4. The shared bots on the new build. Small.
+4. The mage's broken-off hunts (see below): find the cause and fix it. Small. (The
+   shared bots on the new build, once at this place, fell away with that server.)
 5. Still to be seen live: spells of knights and mages, buying better
    equipment, a potion for a hurt friend, making way in a tunnel. Small.
 6. Milestones 6, 7 and 8 (issues #17, #18, #19). Large.
+
+## What the shared bots taught us (2026-12-25)
+
+The last run on the shared server, 00:08 to 12:19 UTC, five bots, a build of `main`
+from #54. Counted from its log and events.
+
+| Bot | Level | Hunting | Gold picked up | Ran for it | Deaths |
+|---|---|---|---|---|---|
+| Aldric Vane | 81 to 90 | 8.0 h | 5279 | 0 | 0 |
+| Joren Pike | 62 to 79 | 7.0 h | 3871 | 7 | 0 |
+| Tobin Oakes | 73 to 84 | 6.9 h | 4428 | 0 | 0 |
+| Sela Ashdown | 63 to 75 | 5.2 h | 2517 | 0 | 0 |
+| Mira Tallow | 58 to 63 | 2.7 h | 785 | 18 | 0 |
+
+What held: no deaths, no unreadable packets, and everybody came back by themselves
+after the server's daily save. In the day before there were three deaths, all Mira's.
+
+What to use in the work ahead:
+
+1. **The mage's hunts break off.** Eleven times Mira's hunt "no longer applied",
+   often within five minutes of setting out, and eight of those times it then ran from
+   something at 69 to 98% health. No other bot had this. Once, at 09:58, the hunt
+   broke off 16 seconds after a login. A guess, not checked: the bot forgets that
+   its mana is spent (`spent` in `brain/mod.rs` is cleared while it settles in after
+   a login, and while food will not mend it), sets out, and remembers on the way.
+   Log the mana when a hunt breaks off, then fix it.
+2. **Healing empties the mage.** In one hunt it said `exura vita` every 20
+   seconds, ten times, and was out of mana after four minutes. Look at
+   whether a cheaper spell or another ground would do.
+3. **Spears end hunts early.** Four of Joren's twelve hunts ended with "little left
+   to throw", after 9 to 39 minutes. #59 lets throwers keep more spears; compare.
+4. **Hunting together falls apart easily.** Of eight invitations five were
+   accepted; in three of those five hunts the leader went on without the other. Hunting
+   together also left no bond in the memory file: food for milestone 6 (#17).
+5. **Things about the world are learned again and again.** Bots asked the
+   Guild Banker, who keeps no accounts for them, seven times. What a shop or bank
+   does not do could be kept in the memory file.
+6. **Logging out can be refused** for more than a minute after a fight (one of five at the
+   end). Anything that stops bots has to allow for it.
+
+These numbers are also the yardstick for the long run on the private copy.
 
 ## Since the handover
 
@@ -506,7 +547,7 @@ The owner's order of 2026-12-24:
    hunting ground): done, and on the shared server.
 3. The real Tibia world: bots on the Canary server. One bot for an hour: done.
    Five for three hours: done. Left to see: quivers, and skulls. The
-   bots on the current server go on until the owner decides to switch.
+   bots on the shared server went on until the owner parked it on 2026-12-25.
 4. Milestone 4 (issue #5): joining the owner: done, on the shared server.
 5. Bots that hunt together (issue #33): done, on the shared server.
 6. Under way: milestone 5 (issue #16): a long life, to be proven with a run of several
@@ -740,6 +781,8 @@ and help, share the loot fairly and go home together. Not always: many still
 hunt alone, and a thief may be a bad partner. Issue #33.
 
 ### On the shared server
+
+(Parked since 2026-12-25; this is how it was.)
 
 On the shared server the five bots run today's version (`main` at "otbot online
 N", #35) since 2026-12-24 11:12 UTC, with the shipped `behavior/` files. They
