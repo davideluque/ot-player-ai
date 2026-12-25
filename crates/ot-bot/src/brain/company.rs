@@ -64,6 +64,9 @@ pub struct Tongue {
     pub leave: Vec<String>,
     /// Turns "leave me" and "come with me" into their opposite.
     pub not: Vec<String>,
+    /// Said in friendship, whatever order the words would be alone: "see you" in
+    /// "good to see you" sends nobody away.
+    pub friendly: Vec<String>,
     pub yes: Vec<String>,
     pub no: Vec<String>,
     pub later: Vec<String>,
@@ -238,6 +241,18 @@ pub(super) fn without_name(said: &[String], me: &str, others: &[String]) -> (Vec
     }
 }
 
+/// What was said without the friendly phrases in it: an order may still follow.
+fn without_kindness(said: &[String], defs: &CompanyDefs) -> Vec<String> {
+    let mut left = said.to_vec();
+    for phrase in defs.tongues.iter().flat_map(|tongue| &tongue.friendly) {
+        let phrase = words_of(phrase);
+        while let Some(at) = left.windows(phrase.len().max(1)).position(|w| w == phrase.as_slice()) {
+            left.drain(at..at + phrase.len());
+        }
+    }
+    left
+}
+
 /// Whether one of the phrases is in what was said, and little else.
 fn means(said: &[String], phrases: &[String]) -> bool {
     meant(said, phrases).is_some()
@@ -282,6 +297,7 @@ impl Company {
     /// Whether this is an order or an invitation, which `on_events` sees to.
     pub fn is_order(&self, speaker: &str, said: &[String], defs: &CompanyDefs) -> bool {
         let friend = self.with().is_some_and(|name| name.eq_ignore_ascii_case(speaker));
+        let said = &without_kindness(said, defs);
         defs.tongues.iter().any(|tongue| {
             let always = [&tongue.come, &tongue.follow, &tongue.help];
             let to_a_friend = [&tongue.wait, &tongue.leave];
@@ -354,6 +370,7 @@ impl Company {
         let players = || world.visible_creatures().filter(|c| c.kind == CreatureKind::Player && c.id != me.id);
         let others: Vec<String> = players().map(|c| c.name.clone()).collect();
         let (said, named) = without_name(&words_of(text), &me.name, &others);
+        let said = without_kindness(&said, scene.defs);
         // Meant for somebody else by name.
         let others_name = |other: &String| !other.eq_ignore_ascii_case(speaker) && without_name(&said, other, &[]).1;
         if !named && !privately && others.iter().any(others_name) {
@@ -849,6 +866,10 @@ mod tests {
         )
         .unwrap();
         assert_eq!(behavior.company.tongues.len(), 2);
+        let left = |text: &str| without_kindness(&words_of(text), &behavior.company);
+        assert_eq!(left("good to see you"), Vec::<String>::new(), "no order to leave");
+        assert_eq!(left("nice to see you, come with me"), words_of("come with me"));
+        assert_eq!(left("see you"), words_of("see you"));
         for tongue in &behavior.company.tongues {
             for line in &tongue.leave {
                 let said = words_of(line);

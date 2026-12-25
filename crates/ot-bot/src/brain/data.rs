@@ -873,6 +873,7 @@ impl Behavior {
                                 help: phrases("help", false)?,
                                 leave: phrases("leave", false)?,
                                 not: phrases("not", false)?,
+                                friendly: phrases("friendly", false)?,
                                 yes: phrases("yes", true)?,
                                 no: phrases("no", true)?,
                                 later: phrases("later", true)?,

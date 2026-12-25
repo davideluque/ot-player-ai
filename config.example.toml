@@ -79,8 +79,8 @@ port = 7393
 # are needed.
 #   vocation     knight, paladin, sorcerer or druid
 #   home         the city it lives in; left out, one is drawn from its name
-#   plays        when it is awake, such as "15:00-01:30"; left out, its hours
-#                are drawn so that somebody always is
+#   plays        when it is awake, such as "15:00-01:30", and never else; left
+#                out, it sleeps when another bot can take its place
 #   temperament  friendly, neutral, pushy, thief or killer; left out, drawn
 #   personality  from 0 to 1 each; 0.5 when left out
 #   level        the level its character is made with on a new server
@@ -94,7 +94,7 @@ name = "Thorvik Grim"
 gender = "male"
 vocation = "knight"
 home = "Thais"
-plays = "16:00-00:30"
+# plays = "16:00-00:30"
 
 [[bot]]
 name = "Kelvar Swift"
@@ -207,7 +207,7 @@ gender = "female"
 vocation = "druid"
 home = "Thais"
 level = 17
-plays = "08:00-23:00"
+# plays = "08:00-23:00"
 personality = { brave = 0.57, greedy = 0.31, social = 0.23, lazy = 0.15, patient = 0.87 }
 
 [[bot]]

@@ -110,7 +110,7 @@ Accounts and passwords are in `accounts.toml`, a private file beside it: `[accou
 
 - It works while the bots are running, and it is remembered for the next start (in `online.txt` in the runtime folder). It also works while the program is stopped.
 - Bots come and go one at a time, the way players do. A bot that has to leave finishes what it is doing first: a hunter walks home and sells its loot, a bot in town logs off after a moment. Nobody logs off in the middle of a fight. Lowering the number therefore takes a few minutes.
-- With more bots in the settings than may be online, they take turns: when one logs off for a break, another that was waiting comes in.
+- With more bots in the settings than may be online, they take turns: when one logs off for a break or goes to bed, another that was waiting comes in. With nobody waiting they stay up, and those who are away come back, so that you get the number you asked for. Only the hours you give a bot yourself (`plays`) are always kept.
 - `max_online` in `config.toml` is the ceiling. A higher number is refused; to allow more, raise `max_online` and restart.
 - If you ask for more than there are bots, the command says so. For each new bot, create an account with a character on your server, add a `[[bot]]` entry to `config.toml` and its account to `accounts.toml`, and run `otbot online N` again. New entries are picked up without a restart.
 

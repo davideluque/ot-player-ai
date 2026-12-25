@@ -31,6 +31,9 @@ use tokio::sync::{mpsc, watch};
 /// this much longer than that before it tries.
 const RETRY_MARGIN_SECONDS: f64 = 10.0;
 const MAX_RETRY_SECONDS: f64 = 900.0;
+/// Nobody is called back from a break before so many seconds, however many bots
+/// are asked for.
+const SHORTEST_BREAK: f64 = 300.0;
 /// A bot that has played before is refused for good: more likely the server has
 /// trouble than the bot has a wrong password. So seldom, trying again harms nobody.
 const REFUSED_RETRY_SECONDS: f64 = 3600.0;
@@ -196,8 +199,20 @@ impl LoginGate {
 /// Stays out of the game for `seconds`, showing how long is left. Returns true
 /// when stopping.
 async fn away(seconds: f64, why: &str, status: &Rc<RefCell<BotStatus>>, stop: &mut watch::Receiver<bool>) -> bool {
+    away_unless(seconds, why, status, stop, |_| false).await
+}
+
+/// The same, but it comes back sooner when `called` says so, which is told how
+/// long it has been away.
+async fn away_unless(
+    seconds: f64,
+    why: &str,
+    status: &Rc<RefCell<BotStatus>>,
+    stop: &mut watch::Receiver<bool>,
+    called: impl Fn(f64) -> bool,
+) -> bool {
     let mut left = seconds.max(0.0);
-    while left > 0.0 {
+    while left > 0.0 && !called(seconds - left) {
         let back = if left >= 90.0 { format!("{:.0} min", left / 60.0) } else { format!("{left:.0} s") };
         status.borrow_mut().set("offline", format!("{why}; back in {back}"));
         let slice = left.min(5.0);
@@ -241,11 +256,16 @@ async fn supervise(
     let mut hung_up: Option<Instant> = None;
     // Whom the bot remembers: kept from one session to the next.
     let (remembered, pen) = setup.memory.of(&name);
+    // What it has in the bank, as far as it knows: likewise. Without it a bot far
+    // from home would think it cannot pay the way back.
+    let savings = Rc::new(std::cell::Cell::new(remembered.bank));
     let people = Rc::new(RefCell::new(People::remember(remembered, pen)));
-    // What it has in the bank, as far as it knows: likewise.
-    let savings = Rc::default();
     // After the server's waiting list the bot asks again when told to, not in turn.
     let mut in_queue = false;
+    // Whoever asks for a number of bots gets that number: with a place free and
+    // nobody waiting for it, a break ends early. Hours that the settings give a bot
+    // are kept whatever happens.
+    let called = |away: f64| away >= SHORTEST_BREAK && entry.plays.is_none() && setup.roster.is_short();
     // Whether the bot holds one of the places for bots in the game.
     let mut has_place = false;
     loop {
@@ -329,7 +349,7 @@ async fn supervise(
             Ok(SessionEnd::Break(seconds)) => {
                 failures = 0;
                 log::line(&name, "logged out");
-                if away(seconds, "taking a break", &status, &mut stop).await {
+                if away_unless(seconds, "taking a break", &status, &mut stop, called).await {
                     break;
                 }
                 continue;
@@ -338,7 +358,8 @@ async fn supervise(
                 failures = 0;
                 // The server takes a character whose connection is gone out of the
                 // game itself, but not at once: until then nobody can say it is out.
-                if away(seconds.max(min_retry), "taking a break", &status, &mut stop).await {
+                let seconds = seconds.max(min_retry);
+                if away_unless(seconds, "taking a break", &status, &mut stop, called).await {
                     break;
                 }
                 continue;

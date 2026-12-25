@@ -175,6 +175,16 @@ pub struct Surroundings<'a> {
     pub owner: u32,
 }
 
+impl Surroundings<'_> {
+    /// Whether the bot has to get well, and does not where it is safe.
+    fn unwell(&self) -> bool {
+        let stats = &self.world.stats;
+        let spent = stats.max_mana > 0 && f64::from(stats.mana) < f64::from(stats.max_mana) * super::MANA_BACK;
+        let hurt = super::reflexes::health_share(self.world) < WELL_SHARE || spent;
+        hurt && !self.world.rules.mending.in_safe_places
+    }
+}
+
 /// Where to go, and which way to look once there.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Found {
@@ -225,10 +235,7 @@ impl Place {
                 let mut places: Vec<(f64, &crate::knowledge::Place)> = Vec::new();
                 // Nobody gets well in a protection zone (where the rules have it
                 // so): the hurt and the spent stand where food and rest do them good.
-                let stats = &around.world.stats;
-                let spent = stats.max_mana > 0 && f64::from(stats.mana) < f64::from(stats.max_mana) * super::MANA_BACK;
-                let hurt = super::reflexes::health_share(around.world) < WELL_SHARE || spent;
-                let unwell = hurt && !around.world.rules.mending.in_safe_places;
+                let unwell = around.unwell();
                 for (kind, liked) in HANGOUTS {
                     for place in around.knowledge.places_of(kind, here) {
                         if place.center.distance(here) > FAR || place.spots.is_empty() {
@@ -319,8 +326,13 @@ const TOGETHER_TILES: (u32, u32) = (1, 3);
 pub fn beside(around: &Surroundings, them: Position, rng: &mut Rng) -> Option<Found> {
     let here = around.world.pos.filter(|here| them.distance(*here) <= FAR)?;
     let (least, most) = TOGETHER_TILES;
+    let unwell = around.unwell();
     let pos = (0..OUTSIDE_TRIES).find_map(|_| {
         let pos = around.knowledge.random_standable(them, least, most, rng)?;
+        // The hurt do not rest where nobody gets well, friend or no friend.
+        if unwell && around.knowledge.is_safe(pos) {
+            return None;
+        }
         let free = !around.world.sees(pos) || pos == here || around.world.standable(pos);
         (free && around.claims.borrow_mut().claim(pos, around.owner, CLAIM_HOLD)).then_some(pos)
     })?;
@@ -427,6 +439,16 @@ mod tests {
             assert!(gap(nearer) < gap(found.pos), "{found:?}");
         }
         assert_eq!(beside(&around, Position::new(900, 100, 7), &mut rng), None, "too far for that");
+        // One with no mana left gets none back in the temple.
+        let in_the_temple = Position::new(104, 104, 7);
+        assert!(town.is_safe(in_the_temple));
+        let mut tired = World::new(Rc::new(ot_data::ItemTypes::default()), crate::profile::rules());
+        tired.pos = world.pos;
+        (tired.stats.health, tired.stats.max_health, tired.stats.max_mana) = (100, 100, 100);
+        let around = Surroundings { world: &tired, ..around };
+        for _ in 0..20 {
+            assert!(beside(&around, in_the_temple, &mut rng).is_none_or(|found| !town.is_safe(found.pos)));
+        }
     }
 
     fn stands_under(

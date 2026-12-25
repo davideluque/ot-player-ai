@@ -94,8 +94,14 @@ hear = ["sorry", "my bad", "mb"]
 say = ["no problem", "its ok", "np", "never mind"]
 
 [[talk.small.language.answer]]
+remembered = true   # somebody it remembers something of
 hear = ["do you remember", "you remember", "remember me", "remember"]
-say = ["yes, of course", "haha yes", "sure i do {name}", "yes, that was good"]
+say = ["yes, of course", "haha yes", "sure i do {name}"]
+
+[[talk.small.language.answer]]
+remembered = false
+hear = ["do you remember", "you remember", "remember me", "remember"]
+say = ["hm, not sure {name}", "sorry, i forget faces", "did we meet before?"]
 
 [[talk.small.language.answer]]
 hear = ["bye", "goodbye", "good bye", "cya", "see you", "see ya", "good night", "gn", "have to go", "gtg"]
@@ -116,7 +122,7 @@ say = ["thanks again for your help {ago} {name}", "{name}, you saved me {ago}, t
 
 [[talk.small.language.word]]
 about = "healed"
-say = ["thanks for healing me {ago} {name}", "that potion {ago} saved my life {name}"]
+say = ["thanks for healing me {ago} {name}", "you healed me {ago} {name}, i dont forget that"]
 
 [[talk.small.language.word]]
 about = "gave"
@@ -129,7 +135,7 @@ say = [
   "quiet here today",
   "level {level} now, slowly but steady",
   "just {doing}",
-  "i just sailed here from {from}",
+  "i came here by boat from {from}",
   "long way from {from} to here",
   "i like {city}",
   "what are you doing {name}?",
@@ -204,11 +210,17 @@ hear = ["perdon", "lo siento", "disculpa"]
 say = ["no pasa nada", "tranquilo", "no hay problema"]
 
 [[talk.small.language.answer]]
+remembered = true
 hear = ["te acuerdas", "recuerdas"]
-say = ["claro que si", "jaja si", "si {name}, estuvo bien"]
+say = ["claro que si", "jaja si", "si {name}, me acuerdo"]
 
 [[talk.small.language.answer]]
-hear = ["adios", "chao", "chau", "nos vemos", "hasta luego", "buenas noches", "me voy"]
+remembered = false
+hear = ["te acuerdas", "recuerdas"]
+say = ["mmm, no estoy seguro {name}", "perdon, no me acuerdo", "nos conocemos?"]
+
+[[talk.small.language.answer]]
+hear = ["adios", "chao", "chau", "nos vemos", "hasta luego", "me voy"]
 say = ["chao {name}", "nos vemos", "hasta luego {name}", "cuidate"]
 
 [[talk.small.language.answer]]
@@ -232,4 +244,4 @@ about = "gave"
 say = ["gracias otra vez por el regalo {ago} {name}"]
 
 [[talk.small.language.word]]
-say = ["como estas {name}?", "que tranquilo esta hoy", "ya soy nivel {level}", "acabo de llegar de {from}", "me gusta {city}", "que haces {name}?"]
+say = ["como estas {name}?", "que tranquilo esta hoy", "ya soy nivel {level}", "vine en barco de {from}", "me gusta {city}", "que haces {name}?"]

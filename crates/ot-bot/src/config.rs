@@ -263,7 +263,7 @@ pub struct BotEntry {
     #[serde(default)]
     pub home: Option<String>,
     /// The hours it plays, such as "15:00-01:30"; it sleeps the rest of the day.
-    /// Without it, its hours are drawn, so that somebody is always awake.
+    /// Without it, its hours are drawn, and it stays up when nobody can take its place.
     #[serde(default)]
     pub plays: Option<String>,
     /// The level its character begins with, for the list a new server's

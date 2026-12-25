@@ -23,6 +23,8 @@ use std::collections::{HashMap, HashSet};
 const STILL_TALKING_SECONDS: f64 = 45.0;
 /// After this long, a talk that went on for too many lines may begin again.
 const FORGET_TALK_SECONDS: f64 = 600.0;
+/// An answer that is so much overdue is not given any more.
+const TOO_LATE_SECONDS: f64 = 5.0;
 /// Somebody else's name in a line, or a crowd, makes it theirs.
 const ALONE_TILES: u32 = 7;
 const DAY_SECONDS: u64 = 86_400;
@@ -79,6 +81,10 @@ pub struct Tongue {
 #[serde(deny_unknown_fields)]
 pub struct Answer {
     pub hear: Vec<String>,
+    /// Only to somebody the bot remembers something of (`true`), or nothing
+    /// (`false`). Without it to anybody.
+    #[serde(default)]
+    pub remembered: Option<bool>,
     pub say: Vec<String>,
 }
 
@@ -181,8 +187,9 @@ struct Pending {
 
 #[derive(Default)]
 pub struct Talker {
-    /// By lower-case name: how the talk with them stands.
-    talks: HashMap<String, Talk>,
+    /// By lower-case name, and whether in private: how the talk with them stands.
+    /// Who whispers with a bot does not yet talk to it before everybody.
+    talks: HashMap<(String, bool), Talk>,
     /// When it last began with whom.
     began: HashMap<String, f64>,
     pending: Option<Pending>,
@@ -242,6 +249,7 @@ impl Talker {
         if !named && !privately && others.iter().any(for_another) {
             return;
         }
+        let key = (key, privately);
         let talking = self.talks.get(&key).is_some_and(|talk| now - talk.last < STILL_TALKING_SECONDS);
         let alone = || {
             let close = |c: &&crate::world::Creature| c.pos.z == here.z && c.pos.distance(here) <= ALONE_TILES;
@@ -253,9 +261,12 @@ impl Talker {
         // The language they used before goes first: some words mean something in both.
         let before = self.talks.get(&key).map_or(0, |talk| talk.tongue);
         let order = std::iter::once(before).chain((0..defs.tongues.len()).filter(|i| *i != before));
-        let heard = order
-            .filter_map(|i| Some((i, defs.tongues.get(i)?)))
-            .find_map(|(i, tongue)| Some((i, closest(&tongue.answers, &said)?)));
+        let known = scene.people.moments_with(speaker).next().is_some();
+        let fits = order.filter_map(|i| {
+            let (words, answer) = closest(&defs.tongues.get(i)?.answers, &said, known)?;
+            Some((words, i, answer))
+        });
+        let heard = longest(fits, |fit| fit.0).map(|(_, i, answer)| (i, answer));
         let (tongue, lines) = match heard {
             Some((tongue, answer)) => (tongue, &answer.say),
             // Only a person is told that the bot did not get it.
@@ -285,9 +296,16 @@ impl Talker {
     pub fn tick(&mut self, scene: &Scene, voice: &mut Voice, rng: &mut Rng) -> Option<f64> {
         let (now, defs) = (scene.now, scene.defs);
         if let Some(pending) = self.pending.take_if(|pending| pending.due <= now) {
+            let there = |c: &crate::world::Creature| c.name.eq_ignore_ascii_case(&pending.to);
+            // A fight came between, or they walked off: too late for an answer.
+            let too_late = now - pending.due > TOO_LATE_SECONDS
+                || !pending.privately && !scene.world.visible_creatures().any(there);
             let text = pending.text;
-            let speech = if pending.privately { Speech::Private { to: pending.to, text } } else { Speech::Say(text) };
-            voice.say(speech, now, rng);
+            if !too_late && pending.privately {
+                voice.say(Speech::Private { to: pending.to, text }, now, rng);
+            } else if !too_late && voice.say(Speech::Say(text), now, rng) {
+                return voice.done_at();
+            }
         }
         if let Some(pending) = &self.pending {
             return (!pending.privately).then_some(pending.due + 0.5);
@@ -321,7 +339,8 @@ impl Talker {
         if !rng.chance((chance * (0.4 + 1.2 * scene.social)).clamp(0.0, 1.0)) {
             return;
         }
-        let tongue = self.talks.get(&key).map_or(0, |talk| talk.tongue);
+        let talk = [false, true].iter().find_map(|private| self.talks.get(&(key.clone(), *private)));
+        let tongue = talk.map_or(0, |talk| talk.tongue);
         let Some(lines) = defs.tongues.get(tongue) else { return };
         // What they went through together, the latest first.
         let shared = scene.people.moments_with(&them.name).find_map(|moment| {
@@ -343,17 +362,21 @@ impl Talker {
         let Some(text) = text else { return };
         if voice.say(Speech::Say(text), now, rng) {
             self.began.insert(key.clone(), now);
-            self.talks.entry(key).or_insert(Talk { tongue, answers: 0, last: now }).last = now;
+            self.talks.entry((key, false)).or_insert(Talk { tongue, answers: 0, last: now }).last = now;
         }
     }
 }
 
 /// The answer to what was said: "good to see you" is no goodbye, whatever "see you"
 /// alone would be, so the longest phrase counts.
-fn closest<'a>(answers: &'a [Answer], said: &[String]) -> Option<&'a Answer> {
-    let fits = answers.iter().filter_map(|answer| Some((meant(said, &answer.hear)?, answer)));
-    // Of equals the first in the file.
-    fits.reduce(|best, next| if next.0 > best.0 { next } else { best }).map(|(_, answer)| answer)
+fn closest<'a>(answers: &'a [Answer], said: &[String], known: bool) -> Option<(usize, &'a Answer)> {
+    let for_them = answers.iter().filter(|answer| answer.remembered.is_none_or(|remembered| remembered == known));
+    longest(for_them.filter_map(|answer| Some((meant(said, &answer.hear)?, answer))), |fit| fit.0)
+}
+
+/// The one with the most words; of equals the first.
+fn longest<T>(fits: impl Iterator<Item = T>, words: impl Fn(&T) -> usize) -> Option<T> {
+    fits.reduce(|best, next| if words(&next) > words(&best) { next } else { best })
 }
 
 /// One of the lines for which the bot has all the facts, with them filled in.
@@ -509,12 +532,39 @@ mod tests {
         s.hears("good to see you Me");
         let said = s.says(12.0);
         assert!(said.len() == 1 && !said[0].contains("bye") && !said[0].contains("cya"), "{said:?}");
+        // More words count for more in any language: "bot" is an English word as well.
+        s.hears("eres un bot Me?");
+        let said = s.says(12.0);
+        assert!(said.len() == 1 && s.defs.tongues[1].answers.iter().any(|a| a.say.contains(&said[0])), "{said:?}");
         for _ in 0..5 {
             s.people.hurt("Ana Lind", s.now);
             s.now += 700.0;
         }
         s.hears("how are you Me?");
         assert!(s.says(12.0).is_empty(), "not with one it holds a grudge against");
+    }
+
+    #[test]
+    fn an_answer_that_comes_too_late_is_not_given() {
+        let mut s = Setup::new();
+        s.hears("how are you?");
+        s.now += 60.0; // a fight
+        assert!(s.says(12.0).is_empty());
+        s.hears("how are you?");
+        s.world.apply(Report::TileRemove { pos: Position::new(101, 100, 7), stack_pos: 1 }, s.now, &mut Vec::new());
+        assert!(s.says(12.0).is_empty(), "they walked off");
+    }
+
+    #[test]
+    fn it_remembers_only_whom_it_knows() {
+        let mut s = Setup::new();
+        let answers = |s: &Setup, known: bool| {
+            let said = words_of("do you remember me");
+            closest(&s.defs.tongues[0].answers, &said, known).unwrap().1.say.clone()
+        };
+        s.hears("do you remember me?");
+        let said = s.says(12.0)[0].replace("Ana", "{name}");
+        assert!(answers(&s, false).contains(&said) && !answers(&s, true).contains(&said), "{said}");
     }
 
     #[test]

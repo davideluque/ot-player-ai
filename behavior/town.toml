@@ -196,7 +196,7 @@ say = ["hi", "hey", "hello", "hi {name}", "hey {name}", "hello :)", "hey there"]
 on = "greeted"
 whom = ["friend", "partner"]
 within = 6
-words = ["hola", "ola", "holaa", "buenas", "buenos dias", "buenas tardes", "buenas noches", "que tal"]
+words = ["hola", "ola", "holaa", "buenas", "buenos dias", "buenas tardes", "buenas noches"]
 chance = 0.95
 chance_for_bots = 0.5
 cooldown_seconds = 15
@@ -207,7 +207,7 @@ say = ["hola {name}!", "hola {name} :)", "{name}! que bueno verte", "hey {name},
 [reaction.greet_back_spanish]
 on = "greeted"
 within = 5
-words = ["hola", "ola", "holaa", "buenas", "buenos dias", "buenas tardes", "buenas noches", "que tal"]
+words = ["hola", "ola", "holaa", "buenas", "buenos dias", "buenas tardes", "buenas noches"]
 chance = 0.65
 chance_for_bots = 0.3
 cooldown_seconds = 20
