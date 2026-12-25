@@ -114,6 +114,10 @@ pub struct BotsFile {
 pub struct BotEntry {
     /// The character's name.
     pub name: String,
+    /// The name it had before, for a character that was renamed on the server:
+    /// it stays who it was, with its memories, its friends and its looks.
+    #[serde(default)]
+    pub was: Option<String>,
     pub account: String,
     pub password: String,
     /// "female" or "male": who the bot is, and so which outfits it wears.
@@ -129,6 +133,13 @@ pub struct BotEntry {
     pub temperament: Option<String>,
     #[serde(default)]
     pub personality: Personality,
+}
+
+impl BotEntry {
+    /// The name its character is drawn from: the one it began with.
+    pub fn born(&self) -> &str {
+        self.was.as_deref().unwrap_or(&self.name)
+    }
 }
 
 // Hand-written so a password can never end up in a log line.
@@ -228,7 +239,7 @@ impl Config {
         let file: BotsFile = toml::from_str(&text).map_err(|e| {
             let line = e.span().map_or(0, |span| text[..span.start.min(text.len())].matches('\n').count() + 1);
             anyhow::anyhow!(
-                "{} is not valid near line {line}: each [[bot]] takes name, account, password and gender (\"female\" or \"male\"), all in quotes, and optionally enabled, vocation, temperament and [bot.personality]",
+                "{} is not valid near line {line}: each [[bot]] takes name, account, password and gender (\"female\" or \"male\"), all in quotes, and optionally was, enabled, vocation, temperament and [bot.personality]",
                 path.display()
             )
         })?;
@@ -243,6 +254,15 @@ impl Config {
             let p = bot.personality;
             if [p.brave, p.greedy, p.social, p.lazy, p.patient].iter().any(|v| !(0.0..=1.0).contains(v)) {
                 bail!("{}: personality values of \"{}\" must be between 0 and 1", path.display(), bot.name);
+            }
+        }
+        for bot in &file.bots {
+            let Some(was) = bot.was.as_deref() else { continue };
+            // Two bots must not end up with one memory. `was` with other capitals
+            // is still the bot itself.
+            let taken = !was.eq_ignore_ascii_case(&bot.name) && !seen.insert(was.to_lowercase());
+            if was.trim().is_empty() || taken {
+                bail!("{}: `was` of \"{}\" must be a name no other bot has or had", path.display(), bot.name);
             }
         }
         Ok(file.bots.into_iter().filter(|b| b.enabled).collect())
@@ -309,6 +329,16 @@ mod tests {
 
         write("[[bot]]\nname = \"Ana\"\naccount = \"a\"\npassword = \"p\"\ngender = \"female\"\n[[bot]]\nname = \"ana\"\naccount = \"b\"\npassword = \"p\"\ngender = \"female\"\n");
         assert!(config.load_bots().unwrap_err().to_string().contains("twice"));
+        let two = |was: &str| {
+            write(&format!(
+                "[[bot]]\nname = \"Ana\"\nwas = \"{was}\"\naccount = \"a\"\npassword = \"p\"\ngender = \"female\"\n\
+                 [[bot]]\nname = \"Bo\"\naccount = \"b\"\npassword = \"p\"\ngender = \"male\"\n"
+            ));
+            config.load_bots()
+        };
+        let bots = two("Bot One").unwrap();
+        assert_eq!((bots[0].born(), bots[1].born()), ("Bot One", "Bo"));
+        assert!(two("bo").is_err() && two(" ").is_err());
         write("[[bot]]\nname = \"Ana\"\naccount = \"a\"\npassword = \"p\"\ngender = \"female\"\n[bot.personality]\nlazy = 3\n");
         assert!(config.load_bots().is_err());
         write("[[bot]]\nname = \"Ana\"\naccount = \"a\"\npassword = \"topsecret\"\ngender = \"female\"\noops = 1\n");

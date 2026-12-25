@@ -153,6 +153,9 @@ pub struct Shared {
     pub vocation: String,
     /// The bot's own name, and the temperament the bots file gives it, if any.
     pub name: String,
+    /// The name it began with: what is drawn from a name stays the same when the
+    /// character is renamed.
+    pub born: String,
     pub temperament: Option<String>,
     /// How long before this session began the bot last died, if it has.
     pub seconds_since_death: Option<f64>,
@@ -268,7 +271,7 @@ impl Brain {
         let plans = behavior.goals.iter().map(|g| Node::build(&behavior, &g.plan)).collect();
         let chooser = Chooser::new(behavior.goals.len());
         let needs = Needs::new(&mut rng);
-        let temper = behavior.temperaments.of(&shared.name, shared.temperament.as_deref());
+        let temper = behavior.temperaments.of(&shared.born, shared.temperament.as_deref());
         shared.people.borrow_mut().begin_session();
         let status = MindStatus { temperament: temper.name.clone(), ..MindStatus::default() };
         let mut pack = pack::Pack::of(&shared.vocation);
@@ -339,7 +342,7 @@ impl Brain {
         self.plans = behavior.goals.iter().map(|g| Node::build(&behavior, &g.plan)).collect();
         // A goal that is resting keeps resting: a reload must not make every bot greet again.
         self.chooser = self.chooser.carried_over(&self.behavior.goals, &behavior.goals);
-        self.temper = behavior.temperaments.of(&self.shared.name, self.shared.temperament.as_deref());
+        self.temper = behavior.temperaments.of(&self.shared.born, self.shared.temperament.as_deref());
         self.status.temperament = self.temper.name.clone();
         // The chances may have changed: yesterday's choices do not stand.
         self.shared.people.borrow_mut().forget_choices();

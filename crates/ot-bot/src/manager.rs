@@ -338,6 +338,12 @@ pub async fn run(config: Config, shutdown: impl Future<Output = ()>) -> Result<(
     let behavior = Rc::new(behavior);
     let entries = load_entries(&config)?;
     let mut control = control::Server::bind(&config.paths.runtime).await?;
+    let renamed: Vec<(String, String)> =
+        entries.iter().filter_map(|e| Some((e.was.clone()?, e.name.clone()))).collect();
+    for name in crate::memory::rename(&config.paths.runtime.join("memory.sqlite"), &config.world(), &renamed)? {
+        log::line("otbot", format!("what {} remembers is now under its new name", name));
+    }
+    setup.wardrobe.borrow_mut().rename(&renamed);
     setup.memory = Memory::open(&config.paths.runtime.join("memory.sqlite"), &config.world())?;
     log::line("otbot", format!("{} bot(s) remember somebody in this world", setup.memory.len()));
     let mut opened = None;
