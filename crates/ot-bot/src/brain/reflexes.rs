@@ -113,6 +113,8 @@ pub struct Me<'a> {
     pub runs: bool,
     /// Where to, when it may not enter a safe place.
     pub away: Option<Position>,
+    /// It was asked to leave the game: no time to see off one monster after another.
+    pub leaving: bool,
     /// It stays in the safe place it is in, and mends.
     pub stays: bool,
 }
@@ -168,6 +170,129 @@ pub struct Reflexes {
     next_strike: f64,
     /// How many potions are left, once the server has said.
     pub potions_left: Option<u32>,
+    siege: Siege,
+    brawl: Brawl,
+}
+
+/// Fighting back against so many monsters in a row, and for so long, is no longer
+/// seeing off the odd one on the way: they come back as fast as they fall.
+const BRAWL_FOES: usize = 4;
+const BRAWL_SECONDS: f64 = 60.0;
+/// The same for a bot that was asked to leave the game.
+const BRAWL_FOES_LEAVING: usize = 2;
+const BRAWL_SECONDS_LEAVING: f64 = 10.0;
+/// With so long between two blows, the next fight is another one.
+const BRAWL_PAUSE_SECONDS: f64 = 15.0;
+
+/// The monsters a bot has been fighting back against without a pause.
+#[derive(Debug, Default)]
+struct Brawl {
+    foes: Vec<u32>,
+    since: f64,
+    last: f64,
+    /// It has had enough, and is on its way out.
+    over: bool,
+}
+
+impl Brawl {
+    fn goes_on(&mut self, foe: u32, now: f64) {
+        self.calms_down(now);
+        if self.foes.is_empty() {
+            self.since = now;
+        }
+        self.last = now;
+        if !self.foes.contains(&foe) {
+            self.foes.push(foe);
+        }
+    }
+
+    fn calms_down(&mut self, now: f64) {
+        if now - self.last > BRAWL_PAUSE_SECONDS {
+            *self = Brawl::default();
+        }
+    }
+
+    /// Whether to walk out of it.
+    fn enough(&mut self, leaving: bool, attacked: bool, now: f64) -> bool {
+        if self.over && attacked {
+            self.last = now;
+        }
+        self.calms_down(now);
+        let (foes, seconds) =
+            if leaving { (BRAWL_FOES_LEAVING, BRAWL_SECONDS_LEAVING) } else { (BRAWL_FOES, BRAWL_SECONDS) };
+        self.over |= self.foes.len() >= foes && now - self.since >= seconds;
+        self.over
+    }
+}
+
+/// Whoever reaches safety so long after it last ran has not run there.
+const CHASE_SECONDS: f64 = 90.0;
+/// Out of sight for so long, the monsters have gone.
+const UNSEEN_SECONDS: f64 = 15.0;
+/// So many flights within this time, or one of them outside for so long, and
+/// waiting is no use.
+const FLIGHTS: usize = 3;
+const FLIGHTS_SECONDS: f64 = 600.0;
+const SIEGE_SECONDS: f64 = 240.0;
+
+/// What a bot that ran from monsters into a safe place knows of those outside.
+/// Without it, it would forget them the moment nothing can hurt it, and walk out
+/// to them again and again.
+#[derive(Debug, Default)]
+struct Siege {
+    /// The monsters it ran from, and when it last did.
+    chasers: Vec<u32>,
+    ran_at: f64,
+    /// Since when it has been in safety, and when it last saw one of them.
+    sheltered: Option<f64>,
+    seen_at: f64,
+    /// When it had to run into safety lately.
+    flights: Vec<f64>,
+}
+
+impl Siege {
+    fn runs_from(&mut self, monsters: impl Iterator<Item = u32>, now: f64) {
+        let before = self.chasers.len();
+        self.chasers.extend(monsters);
+        if self.chasers.len() > before {
+            self.chasers.sort_unstable();
+            self.chasers.dedup();
+        }
+        if !self.chasers.is_empty() {
+            (self.ran_at, self.sheltered) = (now, None);
+        }
+    }
+
+    /// In a safe place: whether to stay in it.
+    fn stays(&mut self, world: &World, here: Position, now: f64) -> bool {
+        if self.chasers.is_empty() {
+            return false;
+        }
+        if self.sheltered.is_none() {
+            if now - self.ran_at > CHASE_SECONDS {
+                self.chasers.clear();
+                return false;
+            }
+            (self.sheltered, self.seen_at) = (Some(now), now);
+            self.flights.retain(|at| now - at < FLIGHTS_SECONDS);
+            self.flights.push(now);
+        }
+        // The world remembers creatures that are out of sight.
+        let waits = |c: &crate::world::Creature| c.visible && c.pos.z == here.z && c.health_percent > 0;
+        if self.chasers.iter().any(|id| world.creatures.get(id).is_some_and(waits)) {
+            self.seen_at = now;
+        }
+        if now - self.seen_at < UNSEEN_SECONDS || self.gives_up(now) {
+            return true;
+        }
+        (self.chasers, self.sheltered) = (Vec::new(), None);
+        false
+    }
+
+    /// They will not go away while it is here.
+    fn gives_up(&self, now: f64) -> bool {
+        self.sheltered.is_some_and(|since| self.flights.len() >= FLIGHTS || now - since > SIEGE_SECONDS)
+    }
 }
 
 impl Reflexes {
@@ -191,6 +316,7 @@ impl Reflexes {
                     (self.blows_from, self.hardest) = Default::default();
                     (self.target, self.aim) = (None, None);
                     self.fleeing = false;
+                    (self.siege, self.brawl) = Default::default();
                 }
                 Event::Message { class, text } => self.on_message(*class, text, rules, now),
                 _ => {}
@@ -411,6 +537,17 @@ impl Reflexes {
         health_share(around.world) < limit || deadly
     }
 
+    /// Whether the bot walks out of a fight because there is no end to it.
+    pub fn has_had_enough(&self) -> bool {
+        self.brawl.over
+    }
+
+    /// Whether the bot sits in safety from monsters that will not go away as long
+    /// as it is there.
+    pub fn besieged(&self, now: f64) -> bool {
+        self.siege.gives_up(now)
+    }
+
     /// Whether a reflex wants the body now, and what for.
     pub fn urge(&mut self, defs: &ReflexDefs, around: &Surroundings, me: Me, now: f64) -> Option<Urge> {
         let attackers = self.attackers_now(defs, around.world, now);
@@ -420,11 +557,27 @@ impl Reflexes {
             && !attackers.is_empty()
             && around.world.pos.is_some_and(|here| !around.knowledge.is_safe(here));
         let leaves = me.runs && around.world.pos.is_some_and(|here| !around.knowledge.is_safe(here));
-        self.fleeing = (leaves || outgunned || self.wants_to_flee(defs, around, me, &attackers)) && home.is_some();
+        // In safety there is no fight to walk out of.
+        if around.world.pos.is_some_and(|here| around.knowledge.is_safe(here)) {
+            self.brawl = Brawl::default();
+        }
+        let enough = self.brawl.enough(me.leaving, attackers.iter().any(|(_, monster)| *monster), now);
+        self.fleeing =
+            (leaves || outgunned || self.wants_to_flee(defs, around, me, &attackers) || enough) && home.is_some();
         if let (true, Some(to)) = (self.fleeing, me.away.or(home)) {
+            self.siege.runs_from(attackers.iter().filter(|(_, monster)| *monster).map(|(id, _)| *id), now);
             return Some(Urge::Flee { to });
         }
-        if me.stays {
+        let refuge = around.world.pos.filter(|here| around.knowledge.is_safe(*here));
+        let besieged = match refuge {
+            Some(here) => self.siege.stays(around.world, here, now),
+            // Out of the refuge, by a teleport for one: nothing to sit out.
+            None => {
+                self.siege.sheltered = None;
+                false
+            }
+        };
+        if me.stays || besieged {
             return Some(Urge::Stay);
         }
         defs.fight_back.as_ref()?;
@@ -482,6 +635,9 @@ impl Reflexes {
             // The walk to the temple goes on to its end: off the doorstep.
             Urge::Stay => Some("catching its breath in safety".into()),
             Urge::Fight { id } => {
+                if around.world.creatures.get(id).is_some_and(|c| c.kind == CreatureKind::Monster) {
+                    self.brawl.goes_on(*id, now);
+                }
                 let name = self.engage(*id, around, mover, now, out)?;
                 Some(format!("fighting back: {name}"))
             }
@@ -734,6 +890,7 @@ mod tests {
         harmless: false,
         runs: false,
         away: None,
+        leaving: false,
         stays: false,
     };
 
@@ -1018,11 +1175,119 @@ mod tests {
         assert_eq!(s.urge(Me { careful: true, ..KNIGHT }, 7.0), Some(Urge::Flee { to: temple }));
         // Once inside the temple, it does not walk back out to the one that chased it.
         let outside = s.world.pos.replace(temple);
-        assert_eq!(s.urge(KNIGHT, 7.5), None, "safe: neither running nor fighting");
+        assert_eq!(s.urge(KNIGHT, 7.5), Some(Urge::Stay), "safe: neither running nor fighting");
         s.world.pos = outside;
         // Nobody attacking: nothing to run from.
         s.health(20, 0, 30.0);
         assert_eq!(s.urge(KNIGHT, 30.0), None);
+    }
+
+    #[test]
+    fn does_not_walk_out_to_what_waits_outside() {
+        let mut s = Setup::with_a_temple();
+        let temple = s.knowledge.home(s.world.pos.unwrap()).expect("a temple");
+        let outside = s.world.pos;
+        s.appears(RAT, "Rat", 101, 100);
+        let flight = |s: &mut Setup, at: f64| {
+            s.world.pos = outside;
+            s.health(50, 0, at);
+            s.server_says(Report::CreatureSquare { id: RAT, mark: Square::Attacking }, at);
+            assert_eq!(s.urge(KNIGHT, at), Some(Urge::Flee { to: temple }));
+            s.world.pos = Some(temple);
+            assert_eq!(s.urge(KNIGHT, at + 5.0), Some(Urge::Stay));
+        };
+        flight(&mut s, 10.0);
+        // The rat waits in sight: the bot stays, and in the end sees no use in it.
+        for at in 16..250 {
+            assert_eq!(s.urge(KNIGHT, f64::from(at)), Some(Urge::Stay));
+            assert!(!s.reflexes.besieged(f64::from(at)));
+        }
+        assert!(s.reflexes.besieged(256.0));
+        // Another day it is gone from sight, and after a moment so is the bot.
+        s.reflexes.siege = Siege::default();
+        flight(&mut s, 1000.0);
+        let rat = s.world.creatures.remove(&RAT).unwrap();
+        assert_eq!(s.urge(KNIGHT, 1010.0), Some(Urge::Stay));
+        assert_eq!(s.urge(KNIGHT, 1021.0), None);
+        // But it was only round the corner. The third time the bot has had enough.
+        for at in [1100.0, 1200.0] {
+            assert!(!s.reflexes.besieged(at));
+            s.world.creatures.insert(RAT, rat.clone());
+            flight(&mut s, at);
+            s.world.creatures.remove(&RAT);
+        }
+        assert!(s.reflexes.besieged(1206.0));
+        assert_eq!(s.urge(KNIGHT, 1300.0), Some(Urge::Stay), "until it is out of the game");
+    }
+
+    #[test]
+    fn a_siege_ends_out_of_sight_and_out_of_the_refuge() {
+        let mut s = Setup::with_a_temple();
+        let temple = s.knowledge.home(s.world.pos.unwrap()).expect("a temple");
+        let outside = s.world.pos;
+        s.appears(RAT, "Rat", 101, 100);
+        let flight = |s: &mut Setup, me: Me, at: f64| {
+            s.world.pos = outside;
+            s.health(50, 0, at);
+            s.server_says(Report::CreatureSquare { id: RAT, mark: Square::Attacking }, at);
+            assert_eq!(s.urge(me, at), Some(Urge::Flee { to: temple }));
+            s.world.pos = Some(temple);
+            assert_eq!(s.urge(me, at + 5.0), Some(Urge::Stay));
+        };
+        // Remembered where it was last seen, but no longer in view.
+        flight(&mut s, KNIGHT, 10.0);
+        s.world.creatures.get_mut(&RAT).unwrap().visible = false;
+        assert_eq!(s.urge(KNIGHT, 40.0), None);
+        s.world.creatures.get_mut(&RAT).unwrap().visible = true;
+        // Taken out of the temple by something else: nobody logs off out there.
+        flight(&mut s, KNIGHT, 1000.0);
+        s.world.pos = outside;
+        s.health(200, 0, 1100.0);
+        assert_eq!(s.urge(KNIGHT, 1100.0), None);
+        assert!(!s.reflexes.besieged(1300.0));
+        // In there because of a player as well: the monster is not forgotten.
+        let hiding = Me { stays: true, ..KNIGHT };
+        flight(&mut s, hiding, 2000.0);
+        assert_eq!(s.urge(hiding, 2110.0), Some(Urge::Stay));
+        assert_eq!(s.urge(KNIGHT, 2125.0), Some(Urge::Stay));
+    }
+
+    #[test]
+    fn walks_out_of_a_fight_that_has_no_end() {
+        let fight = |me: Me, foes: u32, each: f64| {
+            let mut s = Setup::with_a_temple();
+            let temple = s.knowledge.home(s.world.pos.unwrap()).expect("a temple");
+            s.health(200, 0, 0.0);
+            let mut now = 0.0;
+            for id in RAT..RAT + foes {
+                s.appears(id, "Rat", 101, 100);
+                let falls = now + each;
+                while now < falls {
+                    now += 1.0;
+                    s.server_says(Report::CreatureSquare { id, mark: Square::Attacking }, now);
+                    match s.urge(me, now) {
+                        Some(Urge::Flee { to }) if to == temple => return Some((s, now)),
+                        urge => assert_eq!(urge, Some(Urge::Fight { id })),
+                    }
+                    s.act(now);
+                }
+                s.server_says(Report::CreatureHealth { id, percent: 0 }, now);
+                s.world.creatures.remove(&id);
+            }
+            None
+        };
+        // One that takes long, or a few that fall fast, are seen off.
+        assert!(fight(KNIGHT, 1, 200.0).is_none());
+        assert!(fight(KNIGHT, 6, 5.0).is_none());
+        // One after another without end: away, and not back at the next blow.
+        let (mut s, at) = fight(KNIGHT, 20, 20.0).expect("enough of it");
+        assert!((60.0..90.0).contains(&at) && s.reflexes.has_had_enough());
+        s.world.creatures.clear();
+        assert!(matches!(s.urge(KNIGHT, at + 5.0), Some(Urge::Flee { .. })), "on, not only out of reach");
+        assert_eq!(s.urge(KNIGHT, at + 30.0), None);
+        // Asked to go, it does not wait for that.
+        let (_, sooner) = fight(Me { leaving: true, ..KNIGHT }, 20, 8.0).expect("on its way");
+        assert!(sooner < 15.0);
     }
 
     #[test]

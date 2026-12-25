@@ -152,6 +152,9 @@ pub struct Things {
     /// else's body counts, a little more than the server's own time, which
     /// nobody has written down.
     pub body_owner_seconds: f64,
+    /// Whether a full pile of coins, used with itself, becomes one coin of the
+    /// next kind.
+    pub coins_change: bool,
 }
 
 impl Things {
