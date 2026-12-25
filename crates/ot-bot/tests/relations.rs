@@ -207,7 +207,9 @@ async fn a_bot_does_not_hunt_beside_a_rival() {
     };
     let sim = Sim::start(config).await;
     let install = Install::new("rel-beside", &sim, &accounts, "");
-    install.use_behavior(&format!("{STANDS_ABOUT}\n{GOES_HUNTING}"));
+    // It rests only as long as it does not feel like hunting at all.
+    let rests_little = STANDS_ABOUT.replace("plan = \"rest\"", "plan = \"rest\"\nweight = 0.1");
+    install.use_behavior(&format!("{rests_little}\n{GOES_HUNTING}"));
     remembers(&install, "Bot 1", "Bruno", What::Attacked, 3);
     // Bruno was there first, in the middle of the only ground there is.
     sim.add_puppet("Bruno", Position::new(1051, 1001, FLOOR));

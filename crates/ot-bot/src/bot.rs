@@ -305,6 +305,7 @@ pub async fn run_session(
             }
         }
         let stopping = *stop.borrow();
+        brain.stay_up(setup.roster.needs_everybody());
         // Fewer may be online, and this bot is the one asked to go.
         if setup.roster.asked_to_leave(name) && !died {
             let in_a_fight = world.conditions.has(crate::brain::tree::IN_A_FIGHT);

@@ -237,6 +237,8 @@ pub struct Brain {
     was_at: String,
     /// Asked to make room: since when, and when it means to log off.
     making_room: Option<(f64, Option<f64>)>,
+    /// Nobody could take its place: it does not go to bed.
+    stays_up: bool,
     /// What the bot turned to, and why, since the log last asked.
     notes: Vec<String>,
     finds: finds::Finds,
@@ -356,6 +358,7 @@ impl Brain {
             at_a_counter: false,
             was_at: String::new(),
             making_room: None,
+            stays_up: false,
             notes: Vec::new(),
             finds: Default::default(),
             errand: false,
@@ -407,6 +410,12 @@ impl Brain {
     /// A plan wants the bot out of the game for a while: for how many seconds.
     pub fn wants_a_break(&self) -> Option<f64> {
         self.break_for
+    }
+
+    /// Whether as many bots are asked for as there are awake, so that this one is
+    /// needed. Hours that the settings give it are kept all the same.
+    pub fn stay_up(&mut self, needed: bool) {
+        self.stays_up = needed;
     }
 
     /// Fewer bots may be online, and this one is to go. It does so as a player
@@ -497,7 +506,7 @@ impl Brain {
         if self.shared.night.is_some() {
             return self.shared.night;
         }
-        let def = self.behavior.sleep?;
+        let def = self.behavior.sleep.filter(|_| !self.stays_up)?;
         let name = self.shared.name.to_lowercase();
         let rank = self.shared.bots.borrow().iter().filter(|other| **other < name).count();
         Some(hours::Night::of(rank, def))
@@ -1741,6 +1750,9 @@ mod tests {
         assert_eq!(day(&mut awake, || 1000.0 * 86400.0 + 12.0 * 3600.0), None);
         let left = day(&mut sleepy, || 1000.0 * 86400.0 + 3.0 * 3600.0).unwrap();
         assert!((4.0 * 3600.0..5.0 * 3600.0).contains(&left), "{left}");
+        let mut needed = brain(&plans);
+        needed.stay_up(true);
+        assert_eq!(day(&mut needed, || 1000.0 * 86400.0 + 3.0 * 3600.0), None, "nobody could take its place");
         // Off for an hour just before midnight: back in the morning.
         let mut tired = brain(&format!("{hours}[plan.main]\nsteps = [{{ offline = [90, 90] }}]\n"));
         let left = day(&mut tired, || 1000.0 * 86400.0 - 1800.0).unwrap();

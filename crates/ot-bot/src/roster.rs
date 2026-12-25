@@ -115,6 +115,19 @@ impl Roster {
         self.queue.borrow().len()
     }
 
+    /// Whether nobody could take over from a bot that leaves of its own accord:
+    /// nobody waits for a place, and there is not one bot too many. Then nobody
+    /// goes to bed.
+    pub fn needs_everybody(&self) -> bool {
+        self.waiting() == 0 && self.holders.borrow().len() <= self.room()
+    }
+
+    /// Whether there is a place that nobody is about to take: somebody on a break
+    /// may as well come back.
+    pub fn is_short(&self) -> bool {
+        self.holders.borrow().len() + self.waiting() < self.room()
+    }
+
     /// Waits until it is this bot's turn and there is a place for it, and takes
     /// it. Returns false when `stop` came first.
     pub async fn take_place(&self, name: &str, stop: &mut watch::Receiver<bool>) -> bool {
@@ -218,6 +231,7 @@ mod tests {
                     settle().await;
                 }
                 assert_eq!((roster.holders(), roster.waiting()), (vec!["Ana".to_string(), "Ben".into()], 2));
+                assert!(!roster.needs_everybody() && !roster.is_short(), "somebody waits to take over");
                 // One takes a break: the one who waited longest comes in, and no other.
                 roster.give_up_place("Ana");
                 settle().await;
@@ -226,6 +240,11 @@ mod tests {
                 roster.set_wanted(3);
                 settle().await;
                 assert_eq!(roster.holders().len(), 3);
+                // Ana is on her break, and nobody else is there: with one more
+                // asked for, she is called.
+                assert!(roster.needs_everybody() && !roster.is_short());
+                roster.set_wanted(4);
+                assert!(roster.is_short());
                 // Fewer may: nobody is thrown out, but two are too many until asked to go.
                 roster.set_wanted(1);
                 assert_eq!(roster.too_many(), 2);

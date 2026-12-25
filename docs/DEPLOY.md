@@ -36,7 +36,7 @@ has good defaults: twenty bots with names, homes and characters, ten of them
 playing at once, who only defend themselves against real players.
 
 `play` is how many play at once. Each `[[bot]]` can have its own hours
-(`plays = "15:00-01:30"`), `temperament` and `personality`; the file says how.
+(`plays = "15:00-01:30"`; then it never plays outside them, however many you ask for), `temperament` and `personality`; the file says how.
 
 ## Accounts, on a new server
 
