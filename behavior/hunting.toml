@@ -13,6 +13,12 @@ calm_after_seconds = 8 # an attacker that has not struck for this long is forgot
 below = 0.6 # of full health
 potions = ["health potion", "small health potion"]
 
+# In a fight it says the strongest attack spell its level and vocation allow. Those
+# that strike everybody around it only among two monsters or more, and only with
+# no other player in sight.
+[reflex.strike]
+keep_mana = 0.5 # of full mana is left for healing
+
 # Attacked and badly hurt, or attacked by something that could kill it in two
 # blows, a bot runs for the temple. Brave bots run later, timid ones sooner.
 [reflex.flee]

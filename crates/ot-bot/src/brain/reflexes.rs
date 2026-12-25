@@ -14,6 +14,7 @@ use super::pieces::Surroundings;
 use crate::mover::{MoveState, Mover};
 use crate::rng::Rng;
 use crate::world::{Container, Event, Inventory, World};
+use ot_data::spells::Spell;
 use ot_data::{Arms, ItemTypes, WeaponKind};
 use ot_game::deed::Speech;
 use ot_game::report::Notice;
@@ -62,6 +63,8 @@ pub struct ReflexDefs {
     pub fight_back: Option<FightBack>,
     pub heal: Option<Heal>,
     pub flee: Option<Flee>,
+    /// `None`: it fights with its weapon alone.
+    pub strike: Option<Strike>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -76,6 +79,13 @@ pub struct Heal {
     pub below: f64,
     /// Names of potions to drink when no spell can be cast, best first.
     pub potions: Vec<String>,
+}
+
+/// Attack spells.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Strike {
+    /// This share of its mana the bot does not spend on them: it heals with that.
+    pub keep_mana: f64,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -153,6 +163,9 @@ pub struct Reflexes {
     tried: Option<(String, f64)>,
     /// Remedies the server refused, and until when they are left alone.
     refused: HashMap<String, f64>,
+    /// The attack spell last said, and when; and when the next may be.
+    struck_with: Option<(String, f64)>,
+    next_strike: f64,
     /// How many potions are left, once the server has said.
     pub potions_left: Option<u32>,
 }
@@ -195,7 +208,17 @@ impl Reflexes {
             *hardest = lost.max(*hardest);
         }
         let tried = self.tried.as_ref().filter(|(_, at)| now - at <= ANSWER_SECONDS).map(|(what, _)| what.clone());
-        let Some(what) = tried else { return };
+        let Some(what) = tried else {
+            let struck = self.struck_with.as_ref().filter(|(_, at)| now - at <= ANSWER_SECONDS);
+            let Some(what) = struck.map(|(what, _)| what.clone()).filter(|_| class == Notice::Small) else { return };
+            let said = text.to_lowercase();
+            if said.contains(lines.too_soon) {
+                self.next_strike = self.next_strike.max(now + rules.fights.exhausted_seconds);
+            } else if lines.lasting_refusals.iter().any(|phrase| said.contains(phrase)) {
+                self.refused.insert(what, now + REFUSED_SECONDS);
+            }
+            return;
+        };
         let said = text.to_lowercase();
         // Only what is about this remedy: the bot also eats, and that reads alike.
         if class == Notice::Look && said.starts_with(lines.using) && said.contains(&what.to_lowercase()) {
@@ -280,6 +303,58 @@ impl Reflexes {
             return Some(format!("healing: {name}"));
         }
         None
+    }
+
+    /// Says an attack spell at the monster it is fighting, when it has mana to
+    /// spare. Returns the words.
+    ///
+    /// What strikes all around the bot it says only among two monsters or more,
+    /// and never with another player in sight: it would strike them too.
+    pub fn strike(
+        &mut self,
+        defs: &ReflexDefs,
+        around: &Surroundings,
+        me: Me,
+        rng: &mut Rng,
+        now: f64,
+        out: &mut Vec<Deed>,
+    ) -> Option<String> {
+        let strike = defs.strike.as_ref()?;
+        let (world, stats) = (around.world, &around.world.stats);
+        let here = world.pos?;
+        let foe = world.creatures.get(&self.target?)?;
+        let fights = foe.kind == CreatureKind::Monster && foe.health_percent > 0 && foe.pos.z == here.z;
+        let hurt = defs.heal.as_ref().is_some_and(|heal| health_share(world) < heal.below);
+        if world.dead || !fights || hurt || now < self.next_strike || around.knowledge.is_safe(here) {
+            return None;
+        }
+        self.refused.retain(|_, until| *until > now);
+        let reserve = (f64::from(stats.max_mana) * strike.keep_mana) as u32;
+        let distance = foe.pos.distance(here);
+        let on_this_floor = || world.visible_creatures().filter(|c| c.pos.z == here.z && c.id != world.player_id);
+        let beside = |c: &&crate::world::Creature| {
+            c.kind == CreatureKind::Monster && c.health_percent > 0 && c.pos.distance(here) == 1
+        };
+        let among_them =
+            on_this_floor().filter(beside).count() >= 2 && !on_this_floor().any(|c| c.kind == CreatureKind::Player);
+        let clear = distance <= 1 || world.clear_shot(here, foe.pos);
+        let reaches = |s: &Spell| match s.strikes_around() {
+            true => among_them,
+            false => distance <= s.range.max(1) && clear,
+        };
+        let spells = around.knowledge.strikes.iter();
+        let spell = spells
+            .filter(|s| s.castable_by(me.vocation, u32::from(stats.level)) && s.mana + reserve <= stats.mana)
+            .filter(|s| !self.refused.contains_key(&s.words) && reaches(s))
+            .filter(|s| self.ready_at.get(&s.words).is_none_or(|at| now >= *at))
+            .max_by_key(|s| (s.level, s.mana))?;
+        out.push(Deed::Say(Speech::Say(spell.words.clone())));
+        self.struck_with = Some((spell.words.clone(), now));
+        self.ready_at.insert(spell.words.clone(), now + f64::from(spell.cooldown_ms) / 1000.0);
+        let pause = f64::from(spell.group_cooldown_ms.max(world.rules.fights.least_spell_pause_ms)) / 1000.0;
+        // People press the key when they think of it, not when the clock says so.
+        self.next_strike = now + pause + rng.range(0.2, 2.5);
+        Some(spell.words.clone())
     }
 
     /// Everyone who struck at the bot lately and is still in sight: (id, monster?).
@@ -682,6 +757,7 @@ mod tests {
                     fight_back: Some(FightBack { calm_after_seconds: 8.0 }),
                     heal: Some(Heal { below: 0.6, potions: vec!["health potion".into()] }),
                     flee: Some(Flee { below: 0.3, careful_minutes: 30.0 }),
+                    strike: Some(Strike { keep_mana: 0.5 }),
                 },
                 knowledge: Knowledge::default(),
                 claims: RefCell::new(Claims::default()),
@@ -997,6 +1073,51 @@ mod tests {
         // Dead, and without its armour: by the book again.
         s.reflexes.on_events(&[Event::Died], s.world.rules, 2.0);
         assert_eq!(s.reflexes.worst_blow("Bear", 110), 110);
+    }
+
+    #[test]
+    fn says_attack_spells_with_mana_to_spare_and_none_that_could_hit_a_bystander() {
+        let mut s = Setup::with_a_temple();
+        let spell = |words: &str, level, mana| Spell {
+            words: words.into(),
+            group: "attack".into(),
+            level,
+            mana,
+            vocations: vec!["knight".into()],
+            aggressive: true,
+            cooldown_ms: 4000,
+            group_cooldown_ms: 2000,
+            ..Spell::default()
+        };
+        s.knowledge.strikes = vec![
+            Spell { at_the_target: true, range: 1, ..spell("exori ico", 16, 30) },
+            Spell { around_the_caster: true, ..spell("exori", 35, 115) },
+        ];
+        let here = s.world.pos.unwrap();
+        s.health(200, 0, 0.0);
+        (s.world.stats.level, s.world.stats.max_mana, s.world.stats.mana) = (40, 400, 400);
+        let says = |s: &mut Setup, now: f64| {
+            let around = Surroundings { world: &s.world, knowledge: &s.knowledge, claims: &s.claims, owner: ME };
+            let mut out = Vec::new();
+            s.reflexes.strike(&s.defs, &around, KNIGHT, &mut s.rng, now, &mut out)
+        };
+        s.appears(RAT, "Rat", here.x + 1, here.y);
+        assert_eq!(says(&mut s, 1.0), None, "it is not fighting anybody");
+        s.reflexes.target = Some(RAT);
+        assert_eq!(says(&mut s, 1.0).as_deref(), Some("exori ico"), "one monster: the one that strikes one");
+        assert_eq!(says(&mut s, 1.5), None, "not in one breath");
+        s.appears(RAT + 1, "Rat", here.x + 1, here.y + 1);
+        assert_eq!(says(&mut s, 10.0).as_deref(), Some("exori"), "among two of them");
+        s.appears(ME + 1, "Somebody", here.x + 5, here.y);
+        assert_eq!(s.world.creatures.get(&(ME + 1)).map(|c| c.kind), Some(CreatureKind::Player));
+        assert_eq!(says(&mut s, 20.0).as_deref(), Some("exori ico"), "somebody is near");
+        s.world.stats.mana = 220;
+        assert_eq!(says(&mut s, 30.0), None, "the rest is for healing");
+        s.world.stats.mana = 400;
+        s.reflexes.on_message(Notice::Small, "You are exhausted.", s.world.rules, 30.5);
+        assert_eq!(says(&mut s, 40.0).as_deref(), Some("exori ico"));
+        s.world.stats.health = 90;
+        assert_eq!(says(&mut s, 50.0), None, "healing comes first");
     }
 
     #[test]

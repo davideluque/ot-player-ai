@@ -28,11 +28,15 @@ pub fn parse_all(source: &str) -> Vec<Spell> {
     let mut done: Vec<Spell> = Vec::new();
     // What the script's effect is made of, said once for the whole file.
     let mut restores_health = false;
+    let (mut areas, mut directed) = (Vec::new(), false);
     let mut cures: Vec<String> = Vec::new();
     for line in source.lines() {
         let line = line.trim();
         if line.contains("COMBAT_PARAM_TYPE") && line.contains("COMBAT_HEALING") {
             restores_health = true;
+        }
+        if let Some(area) = line.split("createCombatArea(").nth(1) {
+            areas.push(area.split([')', ',']).next().unwrap_or("").trim().to_string());
         }
         if let Some(condition) =
             line.split("COMBAT_PARAM_DISPEL").nth(1).and_then(|rest| rest.split("CONDITION_").nth(1))
@@ -80,7 +84,10 @@ pub fn parse_all(source: &str) -> Vec<Spell> {
             ("needLearn", _, _, Some(b)) => spell.need_learn = b,
             ("isPremium", _, _, Some(b)) => spell.premium = b,
             ("isSelfTarget", _, _, Some(b)) => spell.self_target = b,
-            ("needTarget", _, _, Some(b)) => spell.need_target = b,
+            ("needTarget", _, _, Some(b)) => (spell.need_target, spell.at_the_target) = (b, spell.at_the_target || b),
+            ("needCasterTargetOrDirection", _, _, Some(b)) => spell.at_the_target |= b,
+            ("range", _, Some(n), _) => spell.range = n,
+            ("needDirection", _, _, Some(true)) => directed = true,
             ("hasParams" | "hasPlayerNameParam", _, _, Some(b)) => spell.has_params |= b,
             ("isAggressive", _, _, Some(b)) => spell.aggressive = b,
             ("vocation", _, _, _) => {
@@ -93,6 +100,7 @@ pub fn parse_all(source: &str) -> Vec<Spell> {
     }
     for spell in &mut done {
         spell.restores_health = restores_health;
+        spell.around_the_caster = areas == ["AREA_SQUARE1X1"] && !directed;
         spell.cures = cures.clone();
     }
     done

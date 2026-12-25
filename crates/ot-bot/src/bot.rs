@@ -309,6 +309,8 @@ pub async fn run_session(
         for msg in out.drain(..) {
             match &msg {
                 // A spell's words are not talk.
+                // One attack spell every few seconds is not worth a line each.
+                Deed::Say(speech) if setup.knowledge.is_strike(speech.text()) => {}
                 Deed::Say(speech) if setup.knowledge.is_spell(speech.text()) => {
                     log::line(name, format!("casts: {}", speech.text()));
                     tell(Happening::new("remedy", format!("casts {}", speech.text()), world.pos));

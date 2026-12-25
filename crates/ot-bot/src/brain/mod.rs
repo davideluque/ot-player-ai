@@ -805,6 +805,9 @@ impl Brain {
         // possible." must not be taken for the answer to something else.
         let asked_lately = now - self.pack.last_request() <= reflexes::ANSWER_SECONDS;
         let remedy = if asked_lately { None } else { self.reflexes.heal(defs, &around, me, &mut self.rng, now, out) };
+        if remedy.is_none() && !asked_lately && !self.reflexes.remedy_pending(now) {
+            self.reflexes.strike(defs, &around, me, &mut self.rng, now, out);
+        }
         if let Some(remedy) = remedy {
             self.status.reflex = remedy;
             self.reflex_shown_until = now + 3.0;
