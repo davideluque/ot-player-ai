@@ -837,6 +837,13 @@ impl Behavior {
                                 bail!("{at}: this is already set");
                             }
                             let mut f = Fields::new(entry, at.clone())?;
+                            let wide = f.tiles_in("reach", 20, 5000)?.unwrap_or(150);
+                            let deep = f.tiles_in("hunt_floors", 0, 15)?.unwrap_or(0) as u8;
+                            if name == "cities" && !f.has("names") && rules.cities.is_empty() {
+                                // A world of one town: they live wherever that is.
+                                f.finish()?;
+                                continue;
+                            }
                             let towns: Option<Vec<String>> = if name == "town" {
                                 f.text("name")?.map(|town| vec![town.trim().to_string()])
                             } else if f.has("names") {
@@ -848,16 +855,9 @@ impl Behavior {
                             };
                             let fine = |towns: &Vec<String>| !towns.is_empty() && !towns.iter().any(String::is_empty);
                             let Some(towns) = towns.filter(fine) else {
-                                bail!(
-                                    "{at}: needs `name`, the name of a town on the map (or `names`, a list of them, \
-                                     where the profile knows of no cities)"
-                                );
+                                bail!("{at}: needs `name`, the name of a town on the map (or `names`, a list of them)");
                             };
-                            home = Some(HomeDef {
-                                towns,
-                                reach: f.tiles_in("reach", 20, 5000)?.unwrap_or(150),
-                                hunt_floors: f.tiles_in("hunt_floors", 0, 15)?.unwrap_or(0) as u8,
-                            });
+                            home = Some(HomeDef { towns, reach: wide, hunt_floors: deep });
                             f.finish()?;
                         }
                         "sleep" => {

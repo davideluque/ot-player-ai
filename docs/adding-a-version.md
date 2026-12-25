@@ -202,7 +202,7 @@ Which towns of a map are fit to live in is a rule of that server (`Rules::cities
 in the profile). Where the boats go and what they cost the reader finds in the
 server's own files, as `Npc::sails`: only passages anybody can buy, without a
 quest or a condition. A boat no other boat leads back from is not used. Each bot
-has a home among the cities: `home = "Carlin"` in the bots file, or one drawn
+has a home among the cities: `home = "Carlin"` in config.toml, or one drawn
 from its name. Why and when it travels is in `behavior/travel.toml`.
 
 `otbot knowledge` then also shows how far it is from each temple to every depot,

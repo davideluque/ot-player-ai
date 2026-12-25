@@ -1,0 +1,8 @@
+# Where in the world the bots live: in all the cities the profile knows to be fit
+# for it, each with its surroundings. A profile that knows of none leaves them in
+# the one town the map has; for one town of a bigger map write, in place of this,
+#   [home.town]
+#   name = "The name of the town"
+[home.cities]
+reach = 170        # tiles from a city's temple
+hunt_floors = 1    # how many floors above or below the temple's they hunt

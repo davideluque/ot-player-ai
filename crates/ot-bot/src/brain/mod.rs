@@ -161,6 +161,8 @@ pub struct Shared {
     pub temperament: Option<String>,
     /// The city the bots file says it lives in.
     pub home: Option<String>,
+    /// When it sleeps, if the bots file says; otherwise its hours are drawn.
+    pub night: Option<hours::Night>,
     /// How long before this session began the bot last died, if it has.
     pub seconds_since_death: Option<f64>,
     /// And where.
@@ -398,6 +400,11 @@ impl Brain {
         }
     }
 
+    /// There is room after all: whoever was asked to go and has not gone yet stays.
+    pub fn may_stay(&mut self) {
+        self.making_room = None;
+    }
+
     pub fn leave(&mut self, out: &mut Vec<Deed>) {
         self.reflexes.stand_down(&mut self.mover, out);
         self.pack.leave_the_bodies(out);
@@ -461,6 +468,9 @@ impl Brain {
 
     /// When this bot sleeps, if the bots have hours of their own.
     fn night(&self) -> Option<hours::Night> {
+        if self.shared.night.is_some() {
+            return self.shared.night;
+        }
         let def = self.behavior.sleep?;
         let name = self.shared.name.to_lowercase();
         let rank = self.shared.bots.borrow().iter().filter(|other| **other < name).count();

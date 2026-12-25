@@ -1,6 +1,7 @@
 //! `otbot online N` against the simulated server: the number of bots in the
 //! game follows the number asked for, one bot at a time, without a restart,
-//! and the number is still there for the next start.
+//! and the number is still there for the next start. Before the server restarts
+//! everybody leaves by themselves.
 
 mod common;
 
@@ -62,4 +63,32 @@ async fn the_number_online_follows_what_is_asked_for_one_bot_at_a_time() {
     assert!(sim.online().is_empty());
     assert_eq!(count(&events, |e| matches!(e, SimEvent::Dropped(_))), 0, "nobody was cut off");
     assert_eq!(logins(&events), logouts(&events));
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn everybody_leaves_when_the_server_says_that_it_restarts() {
+    let accounts = [account(1, 1000, 1001), account(2, 1001, 1005), account(3, 1005, 1003)];
+    let sim = sim_with(&accounts, 0).await;
+    let install = Install::new("restart", &sim, &accounts, "");
+    let runtime = install.config().paths.runtime.clone();
+    let logins = |e: &[SimEvent]| count(e, |e| matches!(e, SimEvent::Login(_)));
+    let logouts = |e: &[SimEvent]| count(e, |e| matches!(e, SimEvent::Logout(_)));
+
+    let result = with_manager(&install, async {
+        sim.wait_for("three logins", Duration::from_secs(30), |e| logins(e) >= 3).await;
+        tokio::time::sleep(Duration::from_secs(2)).await;
+        sim.announce("Server is saving game in 5 minute(s). Please logout.");
+        // All of them at once, not one after another as for a smaller number.
+        sim.wait_for("all are out", Duration::from_secs(75), |e| logouts(e) >= 3).await;
+        tokio::time::sleep(Duration::from_secs(5)).await;
+        assert!(sim.online().is_empty(), "nobody comes back before the restart is over");
+        let answer = control::send(&runtime, Command::Status).await.unwrap().unwrap();
+        assert!(answer.contains("waiting until everybody may come back"), "{answer}");
+        // A stop has nobody to wait for.
+        let stopped = tokio::time::timeout(Duration::from_secs(10), control::send(&runtime, Command::Stop)).await;
+        assert_eq!(stopped.unwrap().unwrap().as_deref(), Some("ok: every bot is logged out"));
+    })
+    .await;
+    result.unwrap();
+    assert_eq!(logins(&sim.events()), 3);
 }
