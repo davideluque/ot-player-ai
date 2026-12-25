@@ -70,7 +70,7 @@ from #54. Counted from its log and events.
 | Mira Tallow | 58 to 63 | 2.7 h | 785 | 18 | 0 |
 
 What held: no deaths, no unreadable packets, and everybody came back by themselves
-after the server's daily save. In the day before there were three deaths, all Mira's.
+after the server's daily save. In the day before there were three deaths: Mira, Sela and Joren, once each.
 
 What to use in the work ahead:
 
