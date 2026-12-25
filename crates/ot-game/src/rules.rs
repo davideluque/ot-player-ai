@@ -46,9 +46,9 @@ pub struct Walking {
 pub enum Speeds {
     /// Every level adds this much.
     Steady(u16),
-    /// Every level adds one to a number n, and the speed is
+    /// Every level adds `each` to a number n, and the speed is
     /// `stretch * ln(n + shift) - less`: the higher the level, the less it adds.
-    Slowing { stretch: f64, shift: f64, less: f64 },
+    Slowing { each: f64, stretch: f64, shift: f64, less: f64 },
 }
 
 impl Speeds {
@@ -57,7 +57,9 @@ impl Speeds {
     pub fn levels_between(&self, slow: u16, fast: u16) -> f64 {
         let levels = |speed: u16| match self {
             Speeds::Steady(each) => f64::from(speed) / f64::from((*each).max(1)),
-            Speeds::Slowing { stretch, shift, less } => ((f64::from(speed) + less) / stretch).exp() - shift,
+            Speeds::Slowing { each, stretch, shift, less } => {
+                (((f64::from(speed) + less) / stretch).exp() - shift) / each
+            }
         };
         levels(fast) - levels(slow)
     }
@@ -98,6 +100,26 @@ pub struct Fights {
     /// After one spell, the others of its kind cannot be cast for at least
     /// this many thousandths of a second, whatever the spell itself says.
     pub least_spell_pause_ms: u32,
+    /// Spells are ready again this many times sooner than the server's data
+    /// files say.
+    pub spells_sooner: f64,
+    /// A fighter takes this many times as much off a monster each second as in
+    /// the plain game. Better too little than too much: by this a bot judges which
+    /// monsters are not too hard for it.
+    pub hits_harder: f64,
+}
+
+impl Fights {
+    /// How many seconds a spell needs to be ready again that says so many
+    /// thousandths of a second.
+    pub fn spell_seconds(&self, ms: u32) -> f64 {
+        f64::from(ms) / 1000.0 / self.spells_sooner
+    }
+
+    /// The same for the others of its kind.
+    pub fn group_seconds(&self, ms: u32) -> f64 {
+        self.spell_seconds(ms).max(f64::from(self.least_spell_pause_ms) / 1000.0)
+    }
 }
 
 /// What brings health and mana back, and what does not.
@@ -304,10 +326,13 @@ mod tests {
     #[test]
     fn a_speed_tells_the_level() {
         assert_eq!(Speeds::Steady(2).levels_between(220, 230), 5.0);
-        let slowing = Speeds::Slowing { stretch: 857.36, shift: 261.29, less: 4795.01 };
+        let slowing = Speeds::Slowing { each: 1.0, stretch: 857.36, shift: 261.29, less: 4795.01 };
         let speed = |level: f64| (857.36 * (209.0 + level + 261.29).ln() - 4795.01).round() as u16;
         assert_eq!((speed(1.0), speed(60.0)), (482, 584));
         let between = slowing.levels_between(speed(8.0), speed(60.0));
         assert!((between - 52.0).abs() < 1.0, "{between}");
+        // Where a level adds only half as much, the same speeds are twice as many levels apart.
+        let slower = Speeds::Slowing { each: 0.5, stretch: 857.36, shift: 261.29, less: 4795.01 };
+        assert!((slower.levels_between(speed(8.0), speed(60.0)) - 2.0 * between).abs() < 1e-6);
     }
 }

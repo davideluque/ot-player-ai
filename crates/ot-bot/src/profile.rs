@@ -68,6 +68,8 @@ const TFS_860: Rules = Rules {
         potion_seconds: 1.0,
         exhausted_seconds: 1.0,
         least_spell_pause_ms: 1000,
+        spells_sooner: 1.0,
+        hits_harder: 1.0,
     },
     mending: Mending { without_food: false, in_safe_places: false },
     things: Things {
@@ -153,12 +155,17 @@ const CANARY_860: Rules = Rules {
         "Svargrond",
     ],
     walking: Walking {
-        // Level 1 walks at 481.
-        usual_speed: 481,
-        speeds: Speeds::Slowing { stretch: 857.36, shift: 261.29, less: 4795.01 },
+        // Level 1 walks at 773, and it takes two levels to add what one used to.
+        usual_speed: 773,
+        speeds: Speeds::Slowing { each: 0.5, stretch: 857.36, shift: 261.29, less: 4795.01 },
         step_beat_ms: 50,
         ..TFS_860.walking
     },
+    // The owner made the game faster (`pace.lua` on the server): a blow every 0.8 s,
+    // and harder ones, but only against monsters. Going by that file a fighter
+    // takes at least five times as much off a monster at level 20 as in the plain
+    // game, and nearly four times at level 100; the bots count on less.
+    fights: Fights { turn_seconds: 0.8, spells_sooner: 2.0, hits_harder: 2.5, ..TFS_860.fights },
     // Without food a little comes back too, too little to wait for.
     mending: Mending { without_food: false, in_safe_places: false },
     talk: Talk { npc_hears: 4, ..TFS_860.talk },
@@ -246,6 +253,8 @@ mod tests {
                 potion_seconds: 1.0,
                 exhausted_seconds: 1.0,
                 least_spell_pause_ms: 1000,
+                spells_sooner: 1.0,
+                hits_harder: 1.0,
             },
             mending: Mending { without_food: false, in_safe_places: false },
             things: Things {
@@ -327,7 +336,10 @@ mod tests {
         assert_eq!((canary.wire, canary.data), ("8.60-canary", "canary"));
         assert_eq!((canary.wire().version(), canary.reader().name()), (canary.wire, canary.data));
         let (its, ours) = (canary.rules(), first.rules());
-        assert_eq!((its.sight, its.fights, its.things, its.words), (ours.sight, ours.fights, ours.things, ours.words));
+        assert_eq!((its.sight, its.things, its.words), (ours.sight, ours.things, ours.words));
+        let faster = Fights { turn_seconds: 0.8, spells_sooner: 2.0, hits_harder: 2.5, ..ours.fights };
+        assert_eq!(its.fights, faster);
+        assert_eq!((its.fights.spell_seconds(4000), its.fights.group_seconds(1000)), (2.0, 1.0));
         assert_eq!((its.talk.npc_hears, its.walking.step_beat_ms), (4, 50));
         assert_eq!(its.characters, ours.characters);
     }

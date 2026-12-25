@@ -285,8 +285,8 @@ impl Reflexes {
             out.push(Deed::Say(Speech::Say(spell.words.clone())));
             self.tried = Some((spell.words.clone(), now));
             // The spell's own pause holds back that spell; its group's, all healing.
-            self.ready_at.insert(spell.words.clone(), now + f64::from(spell.cooldown_ms) / 1000.0);
-            let pause = f64::from(spell.group_cooldown_ms.max(world.rules.fights.least_spell_pause_ms)) / 1000.0;
+            self.ready_at.insert(spell.words.clone(), now + world.rules.fights.spell_seconds(spell.cooldown_ms));
+            let pause = world.rules.fights.group_seconds(spell.group_cooldown_ms);
             self.next_remedy = now + pause + rng.range(0.15, 0.7);
             return Some(format!("healing: {}", spell.words));
         }
@@ -350,8 +350,8 @@ impl Reflexes {
             .max_by_key(|s| (s.level, s.mana))?;
         out.push(Deed::Say(Speech::Say(spell.words.clone())));
         self.struck_with = Some((spell.words.clone(), now));
-        self.ready_at.insert(spell.words.clone(), now + f64::from(spell.cooldown_ms) / 1000.0);
-        let pause = f64::from(spell.group_cooldown_ms.max(world.rules.fights.least_spell_pause_ms)) / 1000.0;
+        self.ready_at.insert(spell.words.clone(), now + world.rules.fights.spell_seconds(spell.cooldown_ms));
+        let pause = world.rules.fights.group_seconds(spell.group_cooldown_ms);
         // People press the key when they think of it, not when the clock says so.
         self.next_strike = now + pause + rng.range(0.2, 2.5);
         Some(spell.words.clone())

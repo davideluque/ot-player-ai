@@ -27,6 +27,9 @@ list again. Ideas for later are in #74.
 - Everything special about one server or version is in its profile
   (`crates/ot-bot/src/profile.rs`); `crates/ot-bot/tests/neutral.rs` watches that and is
   never weakened. [adding-a-version.md](adding-a-version.md) says how to add one.
+- The owner's server plays faster than Tibia (attacks, walking, damage to monsters; its own
+  `pace.lua`). What the bots must know of that is under `CANARY_860` in the profile: when the
+  pace changes much, change it there too.
 - What bots do and when is in `behavior/*.toml`; the pieces they name are Rust.
 - `memory.sqlite` changes only by adding a migration at the end of the list.
 - Stopping bots in the middle of a fight leaves their characters in the game for
