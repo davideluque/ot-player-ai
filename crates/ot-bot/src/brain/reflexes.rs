@@ -184,10 +184,14 @@ const BRAWL_SECONDS_LEAVING: f64 = 10.0;
 /// With so long between two blows, the next fight is another one.
 const BRAWL_PAUSE_SECONDS: f64 = 15.0;
 
-/// The monsters a bot has been fighting back against without a pause.
+/// Whoever has come this many tiles further meanwhile is getting on.
+const BRAWL_REACH: u32 = 5;
+
+/// The monsters a bot has been fighting back against in one place, without a pause.
 #[derive(Debug, Default)]
 struct Brawl {
     foes: Vec<u32>,
+    at: Position,
     since: f64,
     last: f64,
     /// It has had enough, and is on its way out.
@@ -195,10 +199,10 @@ struct Brawl {
 }
 
 impl Brawl {
-    fn goes_on(&mut self, foe: u32, now: f64) {
+    fn goes_on(&mut self, foe: u32, here: Position, now: f64) {
         self.calms_down(now);
-        if self.foes.is_empty() {
-            self.since = now;
+        if self.foes.is_empty() || self.at.z != here.z || self.at.distance(here) > BRAWL_REACH {
+            *self = Brawl { at: here, since: now, ..Brawl::default() };
         }
         self.last = now;
         if !self.foes.contains(&foe) {
@@ -636,7 +640,7 @@ impl Reflexes {
             Urge::Stay => Some("catching its breath in safety".into()),
             Urge::Fight { id } => {
                 if around.world.creatures.get(id).is_some_and(|c| c.kind == CreatureKind::Monster) {
-                    self.brawl.goes_on(*id, now);
+                    self.brawl.goes_on(*id, here, now);
                 }
                 let name = self.engage(*id, around, mover, now, out)?;
                 Some(format!("fighting back: {name}"))
@@ -1285,6 +1289,12 @@ mod tests {
         s.world.creatures.clear();
         assert!(matches!(s.urge(KNIGHT, at + 5.0), Some(Urge::Flee { .. })), "on, not only out of reach");
         assert_eq!(s.urge(KNIGHT, at + 30.0), None);
+        // The same fights one after the other on its way: it is getting on.
+        let mut brawl = Brawl::default();
+        for (foe, now) in (0..20).map(|foe| (foe, f64::from(foe) * 10.0)) {
+            brawl.goes_on(foe, Position::new(100 + 3 * foe as u16, 100, 7), now);
+            assert!(!brawl.enough(false, true, now));
+        }
         // Asked to go, it does not wait for that.
         let (_, sooner) = fight(Me { leaving: true, ..KNIGHT }, 20, 8.0).expect("on its way");
         assert!(sooner < 15.0);
