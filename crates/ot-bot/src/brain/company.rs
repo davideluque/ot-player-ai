@@ -229,8 +229,9 @@ pub(super) fn without_name(said: &[String], me: &str, others: &[String]) -> (Vec
             .flatten()
             .map(|at| (at, part.len()))
     };
-    let shared = others.iter().any(|other| words_of(other).first() == mine.first());
-    let found = find(&mine).or_else(|| if shared { None } else { find(&mine[..mine.len().min(1)]) });
+    let called = words_of(first_name(me));
+    let shared = others.iter().any(|other| words_of(first_name(other)) == called);
+    let found = find(&mine).or_else(|| if shared { None } else { find(&called) });
     match found {
         Some((at, n)) => (said[..at].iter().chain(&said[at + n..]).cloned().collect(), true),
         None => (said.to_vec(), false),
@@ -256,8 +257,15 @@ pub fn by_name<'a>(world: &'a World, name: &str) -> Option<&'a Creature> {
     world.visible_creatures().find(|c| c.kind == CreatureKind::Player && c.name.eq_ignore_ascii_case(name))
 }
 
+/// What stands before a name and is none itself.
+const TITLES: [&str; 12] =
+    ["lady", "sir", "old", "lord", "king", "queen", "master", "elder", "young", "the", "don", "dona"];
+
+/// What one calls somebody: the first name, without a title before it.
 pub(super) fn first_name(name: &str) -> &str {
-    name.split_whitespace().next().unwrap_or(name)
+    let mut words = name.split_whitespace();
+    let first = words.next().unwrap_or(name);
+    words.next().filter(|_| TITLES.contains(&first.to_lowercase().as_str())).unwrap_or(first)
 }
 
 impl Company {
@@ -795,6 +803,13 @@ mod tests {
 
     fn phrases(list: &[&str]) -> Vec<String> {
         list.iter().map(|line| line.to_string()).collect()
+    }
+
+    #[test]
+    fn a_title_is_no_name() {
+        assert_eq!([first_name("Lady Orwenna"), first_name("Ana Lind"), first_name("Old")], ["Orwenna", "Ana", "Old"]);
+        let named = |text: &str| without_name(&words_of(text), "Old Brannoc", &["Old Tom".into()]).1;
+        assert!(named("hi Brannoc") && named("old brannoc, come") && !named("an old man"));
     }
 
     #[test]
