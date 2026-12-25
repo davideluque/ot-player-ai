@@ -322,6 +322,8 @@ pub struct SimConfig {
     pub armed: bool,
     /// So many of the first shop windows shut by themselves after a moment.
     pub windows_that_shut: u32,
+    /// What these characters have in the backpack besides, by name.
+    pub bags: Vec<(String, Vec<Item>)>,
 }
 
 impl Default for SimConfig {
@@ -341,6 +343,7 @@ impl Default for SimConfig {
             loot: Vec::new(),
             coins: 0,
             windows_that_shut: 0,
+            bags: Vec::new(),
         }
     }
 }
@@ -405,6 +408,24 @@ pub enum SimEvent {
     LeftParty(String),
     /// The player drank a potion.
     Drank(String),
+    /// The player used a potion on another one.
+    Healed {
+        who: String,
+        whom: String,
+    },
+    /// The player threw something out of its backpack on the ground.
+    Threw {
+        who: String,
+        item: u16,
+        count: u32,
+        at: Position,
+    },
+    /// The player picked something up from the ground.
+    PickedUp {
+        who: String,
+        item: u16,
+        count: u32,
+    },
     /// The player took something out of a body.
     Looted {
         who: String,
@@ -533,6 +554,9 @@ struct State {
     armed: bool,
     coins: u8,
     windows_that_shut: u32,
+    bags: Vec<(String, Vec<Item>)>,
+    /// What was thrown on the ground, the newest last.
+    lying: Vec<(Position, Item)>,
     /// Who invited whom into a party, and who is in whose: (leader, the other).
     invitations: Vec<(u32, u32)>,
     members: Vec<(u32, u32)>,
@@ -681,6 +705,9 @@ impl State {
             things.push(Thing::Creature(self.block(viewer, creature, known)));
         }
         // The newest lies on top.
+        for (_, item) in self.lying.iter().rev().filter(|(at, _)| *at == pos) {
+            things.push(Thing::Item(*item));
+        }
         for _ in self.corpses.iter().filter(|c| c.at == pos) {
             things.push(Thing::Item(Item::new(CORPSE)));
         }
@@ -756,9 +783,10 @@ impl State {
             next_spell: None,
             next_blow: None,
             next_move: None,
-            bag: match self.coins {
-                0 => Vec::new(),
-                coins => vec![Item { id: COINS, subtype: Some(coins) }],
+            bag: {
+                let coins = (self.coins > 0).then_some(Item { id: COINS, subtype: Some(self.coins) });
+                let more = self.bags.iter().find(|(who, _)| who == name).map(|(_, items)| items.clone());
+                coins.into_iter().chain(more.into_iter().flatten()).collect()
             },
             open: Vec::new(),
             fed_until: None,
@@ -1038,19 +1066,31 @@ impl State {
     /// A player uses something it carries on a creature, as with a hotkey.
     fn use_on(&mut self, id: u32, item_id: u16, target: u32) {
         let Some(who) = self.index(id) else { return };
-        if item_id != POTION || target != id || self.players[who].potions == 0 {
+        // Anybody right beside the player can be given one.
+        let at = self.players[who].pos;
+        let patient = self.index(target).filter(|t| {
+            let them = &self.players[*t];
+            them.beast.is_none() && !them.is_npc && them.pos.z == at.z && them.pos.distance(at) <= 1
+        });
+        let (Some(patient), true, true) = (patient, item_id == POTION, self.players[who].potions > 0) else {
             let text = "Sorry, not possible.".to_string();
             self.send_msg(who, &ServerMsg::TextMessage { class: Notice::Small, text });
             return;
-        }
+        };
         let text = match self.players[who].potions {
             1 => "Using the last health potion...".to_string(),
             n => format!("Using one of {n} health potions..."),
         };
         self.players[who].potions -= 1;
         self.send_msg(who, &ServerMsg::TextMessage { class: Notice::Look, text });
-        self.events.push(SimEvent::Drank(self.players[who].name.clone()));
-        self.heal(who, POTION_HEALS, "You gained");
+        let healer = self.players[who].name.clone();
+        if patient == who {
+            self.events.push(SimEvent::Drank(healer));
+            self.heal(who, POTION_HEALS, "You gained");
+        } else {
+            self.heal(patient, POTION_HEALS, &format!("You were healed by {healer} for"));
+            self.events.push(SimEvent::Healed { who: healer, whom: self.players[patient].name.clone() });
+        }
     }
 
     fn refuse(&self, who: usize, text: &str) {
@@ -1110,9 +1150,67 @@ impl State {
         }
     }
 
-    /// Out of an open body into the backpack: the only move there is here.
-    fn move_thing(&mut self, id: u32, from: Place, item_id: u16, to: Place) {
+    /// Shows everybody in sight that something lies on a tile, or no longer does.
+    fn show_lying(&self, pos: Position, thing: Option<Item>) {
+        let stack_pos = 1 + u8::from(pos == TELEPORT_AT) + self.creatures_at(pos).len() as u8;
+        for viewer in (0..self.players.len()).filter(|v| can_see(self.players[*v].pos, pos)) {
+            let msg = match thing {
+                Some(item) => ServerMsg::TileAdd { pos, stack_pos, thing: Thing::Item(item) },
+                None => ServerMsg::TileRemove { pos, stack_pos },
+            };
+            self.send_msg(viewer, &msg);
+        }
+    }
+
+    /// Out of the backpack on the ground.
+    fn throw(&mut self, who: usize, slot: u8, item_id: u16, count: u8, at: Position) {
+        let item = self.players[who].bag.get(usize::from(slot)).copied().filter(|item| item.id == item_id);
+        let here = self.players[who].pos;
+        let (Some(item), true) = (item, in_arena(at) && !is_wall(at) && at.z == here.z && at.distance(here) <= 7)
+        else {
+            return self.refuse(who, "Sorry, not possible.");
+        };
+        let count = u32::from(count).clamp(1, item.count());
+        let cid = self.bag_open(who).expect("it threw out of it");
+        if count == item.count() {
+            self.players[who].bag.remove(usize::from(slot));
+            self.send_msg(who, &ServerMsg::ContainerRemove { id: cid, slot });
+        } else {
+            let rest = Item { id: item.id, subtype: Some((item.count() - count) as u8) };
+            self.players[who].bag[usize::from(slot)] = rest;
+            self.send_msg(who, &ServerMsg::ContainerUpdate { id: cid, slot, item: rest });
+        }
+        let thrown = Item { id: item.id, subtype: item.subtype.map(|_| count as u8) };
+        self.lying.push((at, thrown));
+        self.show_lying(at, Some(thrown));
+        let who = self.players[who].name.clone();
+        self.events.push(SimEvent::Threw { who, item: item_id, count, at });
+    }
+
+    /// What lies on top of a tile into the backpack, the whole pile.
+    fn pick_up(&mut self, who: usize, item_id: u16, at: Position) {
+        let near = self.players[who].pos.z == at.z && self.players[who].pos.distance(at) <= 1;
+        let top = self.lying.iter().rposition(|(pos, _)| *pos == at);
+        let Some(top) = top.filter(|i| near && self.lying[*i].1.id == item_id) else {
+            return self.refuse(who, "Sorry, not possible.");
+        };
+        let (_, item) = self.lying.remove(top);
+        self.show_lying(at, None);
+        self.put_in_bag(who, item);
+        let who = self.players[who].name.clone();
+        self.events.push(SimEvent::PickedUp { who, item: item_id, count: item.count() });
+    }
+
+    /// Out of an open body into the backpack, out of that on the ground, and back.
+    fn move_thing(&mut self, id: u32, from: Place, item_id: u16, to: Place, count: u8) {
         let Some(who) = self.index(id) else { return };
+        match (from, to) {
+            (Place::Held { container, index }, Place::Ground { pos, .. }) if self.bag_open(who) == Some(container) => {
+                return self.throw(who, index, item_id, count, pos);
+            }
+            (Place::Ground { pos, .. }, Place::Worn(Slot::Back)) => return self.pick_up(who, item_id, pos),
+            _ => {}
+        }
         let Place::Held { container: cid, index } = from else {
             return self.refuse(who, "Sorry, not possible.");
         };
@@ -1503,6 +1601,7 @@ impl Sim {
             loot: config.loot.clone(),
             coins: config.coins,
             windows_that_shut: config.windows_that_shut,
+            bags: config.bags.clone(),
             ..State::default()
         }));
         {
@@ -1606,6 +1705,15 @@ impl Sim {
 
     pub fn health_of(&self, name: &str) -> Option<u32> {
         self.state.lock().unwrap().players.iter().find(|p| p.name == name).map(|p| p.health)
+    }
+
+    /// Puts a character's health at this, as if something had happened to it.
+    pub fn set_health(&self, name: &str, health: u32) {
+        let mut state = self.state.lock().unwrap();
+        if let Some(who) = state.players.iter().position(|p| p.name == name) {
+            state.players[who].health = health;
+            state.show_health(who);
+        }
     }
 
     pub fn puppet_step(&self, id: u32, dir: Direction) {
@@ -1766,7 +1874,9 @@ async fn serve(mut stream: TcpStream, state: Arc<Mutex<State>>, config: Arc<SimC
                     ClientMsg::UseItem { at, item_id, index } => {
                         state.lock().unwrap().use_item(id, at, item_id, index, tokio::time::Instant::now())
                     }
-                    ClientMsg::MoveThing { from, item_id, to, .. } => state.lock().unwrap().move_thing(id, from, item_id, to),
+                    ClientMsg::MoveThing { from, item_id, to, count } => {
+                        state.lock().unwrap().move_thing(id, from, item_id, to, count)
+                    }
                     ClientMsg::CloseContainer(cid) => state.lock().unwrap().close_container(id, cid),
                     ClientMsg::Ping => state.lock().unwrap().events.push(SimEvent::Pong(name.clone())),
                     ClientMsg::Logout => {
