@@ -22,6 +22,8 @@ usage: otbot [--config FILE] COMMAND
   check              check the config and behavior files without connecting
   knowledge          what the bots know about the map: places and spots to stand on
   story [BOT]        what the bots have lived through lately; with a name, that one's life
+  learn FILE...      what recordings of how somebody plays come to: habits and routes, as
+                     TOML; needs no config and no server (see [learning] for recording)
   fake [PORT]        the HTTP API with invented bots, for building a dashboard: needs
                      no config, no server and no accounts (port 7373 unless given)
 
@@ -58,6 +60,14 @@ fn run(mut args: Vec<String>) -> Result<()> {
             None => 7373,
         };
         return ot_bot::api::fake::run(port);
+    }
+    if command == "learn" {
+        if args.is_empty() {
+            bail!("`otbot learn` takes the recordings to learn from, such as `otbot learn var/recordings/*.jsonl`");
+        }
+        let (learned, complaints) = ot_bot::learning::read::learn(&args)?;
+        complaints.iter().for_each(|complaint| eprintln!("otbot: passed over: {complaint}"));
+        return say(learned.trim_end());
     }
     // `online` takes a number, or nothing.
     let wanted = match (command.as_str(), args.first()) {
