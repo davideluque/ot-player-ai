@@ -790,6 +790,13 @@ impl<'a> Wishes<'a> {
         (f64::from(money.saturating_sub(self.saving)) * share) as u32
     }
 
+    /// What a visit may spend on this. A thrower down to its last spears does not
+    /// keep the fare home out of it: without them it never earns that fare.
+    fn budget_for(&self, errand: Errand, money: u32) -> u32 {
+        let few = errand == Errand::Weapon && self.weapons < WEAPONS_AT_LEAST;
+        self.budget(if few { money.saturating_add(self.memory.fare_home) } else { money }).min(money)
+    }
+
     /// How many pieces of food, or potions, the bot likes to have.
     fn likes(&self, errand: Errand) -> u32 {
         match (&self.defs.supplies, errand) {
@@ -924,7 +931,7 @@ impl<'a> Wishes<'a> {
                     Errand::Weapon => short.min(WEAPONS_AT_LEAST),
                     _ => 1,
                 };
-                let money = if self.spends_all_on(errand) { self.gold } else { self.budget(self.gold) };
+                let money = if self.spends_all_on(errand) { self.gold } else { self.budget_for(errand, self.gold) };
                 self.kind(errand, ware)
                     && !self.memory.is_futile(errand, self.now)
                     && (pressing || !self.memory.has_bought(errand, self.now))
@@ -963,7 +970,11 @@ impl<'a> Wishes<'a> {
                     if !visit.tried.contains(errand) && !self.memory.is_futile(*errand, self.now) =>
                 {
                     let allowance = *visit.allowance.get_or_insert(self.budget(shop.money));
-                    let allowance = if self.spends_all_on(*errand) { shop.money } else { allowance };
+                    let allowance = match errand {
+                        _ if self.spends_all_on(*errand) => shop.money,
+                        Errand::Weapon => allowance.max(self.budget_for(*errand, shop.money)),
+                        _ => allowance,
+                    };
                     let amount = |o: &ShopOffer| self.affordable(*errand, o, allowance);
                     let offers = shop.offers.iter().filter(|o| amount(o) > 0);
                     let offer = match errand {
@@ -1226,6 +1237,14 @@ mod tests {
         world.inventory[Slot::LeftHand] = Some(Item { id: SPEAR, subtype: Some(5) });
         assert!(wishes_for(&world, &pack, Errand::Weapon, spears));
         assert_eq!(buys(&mut world, &pack, 60, &rounds), [(SPEAR, 7)]);
+        // Far from home it keeps the fare, but not before it has a few spears.
+        let (mut world, mut pack) = paladin(SPEAR, 60, &[(BOW, 1), (HAM, 8)]);
+        pack.shops.fare_home = 170;
+        world.inventory[Slot::LeftHand] = Some(Item { id: SPEAR, subtype: Some(5) });
+        assert!(!wishes_for(&world, &pack, Errand::Weapon, spears));
+        world.inventory[Slot::LeftHand] = Some(Item { id: SPEAR, subtype: Some(1) });
+        assert!(wishes_for(&world, &pack, Errand::Weapon, spears));
+        assert!(!buys(&mut world, &pack, 60, &[Errand::Weapon]).is_empty());
         // With 200 gold it can pay for a quiver: forty arrows for 120, no more
         // than its budget allows, and it goes for them.
         let (mut world, pack) = paladin(SPEAR, 200, &[(BOW, 1), (HAM, 8)]);

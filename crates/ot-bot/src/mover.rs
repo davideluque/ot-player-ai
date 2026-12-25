@@ -443,7 +443,11 @@ impl Mover {
                     self.direct_failed = true;
                     self.stuck_since = None;
                 } else if now - since > NO_WAY_SECONDS {
-                    self.fail("there is no way");
+                    // Nobody can be pushed aside: worth telling from a real dead end.
+                    let someone = world
+                        .visible_creatures()
+                        .any(|c| c.id != world.player_id && c.blocks_path && knowledge.is_door(c.pos));
+                    self.fail(if someone { "somebody stands in a doorway" } else { "there is no way" });
                 } else {
                     self.next_step_at = now + rng.range(0.4, 1.0);
                 }
