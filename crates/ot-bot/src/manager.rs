@@ -64,6 +64,8 @@ fn load_setup(config: &Config) -> Result<(Setup, Behavior)> {
     if let Some(home) = &behavior.home {
         knowledge.live_in(&home.town, home.reach, home.hunt_floors).map_err(|e| anyhow!("home.town: {e}"))?;
     }
+    let least = behavior.pack.loot.as_ref().and_then(|loot| loot.worth);
+    knowledge.price_grounds(&data.monsters, &data.items, least);
     // The map is big, and all the bots need of it is in what they now know: only
     // the items and the chat filter are kept.
     let GameData { items, blocked_words, looks, map_id, .. } = data;

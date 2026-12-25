@@ -660,6 +660,10 @@ impl Brain {
             spent: self.spent,
             turn_seconds: world.rules.fights.turn_seconds,
             helped_by: 0.0,
+            wants_gold: hunting::wants_gold(
+                shopping::gold(world, self.pack.carried(world)).saturating_add(self.savings().unwrap_or(0)),
+                self.personality.greedy,
+            ),
         };
         // With others, it plans for all of them.
         let hunter = self.shared.bands.borrow().together(self.shared.owner, hunter);

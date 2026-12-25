@@ -19,6 +19,9 @@ use ot_game::rules::FightsWith;
 use ot_game::Deed;
 use ot_game::{CreatureKind, Item, Place, Position, Rules, Slot};
 
+/// A thrower takes spears out of bodies while it has fewer than this.
+const THROWS_WANTED: u32 = 12;
+
 /// Something carried is addressed like this, whichever bag it is in.
 const CARRIED: Place = Place::Anywhere;
 /// The inventory slot of the backpack.
@@ -686,6 +689,11 @@ impl Pack {
             self.drop_job(out);
             return false;
         }
+        if self.job.is_none() {
+            return false;
+        }
+        // Whoever throws spears takes those the monsters had, up to a trip's worth.
+        let thrown = self.throws_left(world).is_some_and(|left| left < THROWS_WANTED);
         let Some(job) = self.job.as_mut() else { return false };
         let things = &world.rules.things;
         if here.z != job.at.z || here.distance(job.at) > things.reach {
@@ -760,10 +768,14 @@ impl Pack {
             }
             return true;
         }
+        let throws = |item: &ot_game::Item| {
+            let arms = world.item_types().arms(item.id);
+            thrown && arms.is_some_and(|a| a.kind == WeaponKind::Distance && a.ammo.is_none())
+        };
         // What is taken to be kept, and what only because a shop pays for it.
         let kept = |item: &ot_game::Item| {
             let name = world.items().name(item.id).to_lowercase();
-            def.take.contains(&name) || (def.food && knowledge.food(item.id).is_some())
+            def.take.contains(&name) || (def.food && knowledge.food(item.id).is_some()) || throws(item)
         };
         // Something better than what it wears, unless it has one like it already.
         let bag = self.bag.and_then(|number| world.containers.get(&number)).map_or(&[][..], |bag| &bag.items);
