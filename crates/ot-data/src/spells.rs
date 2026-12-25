@@ -21,6 +21,12 @@ pub struct Spell {
     /// Works on the caster, with nothing to aim.
     pub self_target: bool,
     pub need_target: bool,
+    /// Goes to the one creature its caster is attacking, up to `range` tiles off
+    /// (0: the script does not say).
+    pub at_the_target: bool,
+    pub range: u32,
+    /// Strikes everybody on the tiles right around its caster, and nobody else.
+    pub around_the_caster: bool,
     /// Takes a name or more after the words.
     pub has_params: bool,
     pub aggressive: bool,
@@ -40,6 +46,16 @@ impl Spell {
         let said = !self.rune && !self.words.is_empty() && !self.words.starts_with('#');
         let allowed = self.vocations.is_empty() || self.vocations.contains(&vocation);
         said && !self.need_learn && allowed && level >= self.level
+    }
+
+    /// A spell that strikes the one creature its caster is fighting.
+    pub fn strikes_one(&self) -> bool {
+        self.group == "attack" && self.at_the_target && self.aggressive && !self.has_params
+    }
+
+    /// A spell that strikes whoever stands next to its caster.
+    pub fn strikes_around(&self) -> bool {
+        self.group == "attack" && self.around_the_caster && !self.at_the_target && self.aggressive && !self.has_params
     }
 
     /// A spell a player casts to get its own health back.

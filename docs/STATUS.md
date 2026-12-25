@@ -266,6 +266,22 @@ default; what it knows of today's map is the same as before, byte for byte.
 - What the bots agree on is kept in the program (`brain/band.rs`); where the
   others are, each sees for itself in the game.
 
+### Milestone 5, under way: getting better at it
+
+- **Better equipment.** A bot knows when a thing beats what it wears: more
+  armour, a better shield, a stronger weapon of the kind it has learnt, a wand
+  for its level; always within its level and vocation. It keeps such a thing
+  from a body instead of selling it, puts it on between two fights and sells the
+  old piece. With money to spare it buys the piece that improves it most
+  (`"gear"` in a `shop` step). No shop near the bots on today's server sells
+  armour, so there it comes from bodies; shops in Thais do. Seen live: a paladin
+  who had lost everything put on a helmet it had found.
+- **Attack spells** (`[reflex.strike]` in `behavior/hunting.toml`). The strongest
+  its level and vocation allow, half its mana kept for healing. What strikes all
+  around the bot it says only among two monsters or more and with no other
+  player in sight. Seen live: "exori con" and "exori san", by the mana they cost.
+- Still to do: the run of several hours, and what it shows.
+
 ### At the counter
 
 A bot at a shop in Thais walked off in the middle of a deal, which closed the
@@ -432,7 +448,7 @@ The owner's order of 2026-12-24:
    bots on the current server go on until the owner decides to switch.
 4. Milestone 4 (issue #5): joining the owner: done, on the shared server.
 5. Bots that hunt together (issue #33): done, on the shared server.
-6. Next: milestone 5 (issue #16): a long life, to be proven with a run of several
+6. Under way: milestone 5 (issue #16): a long life, to be proven with a run of several
    hours that shows the breaks offline.
 7. Milestones 6, 7 and 8 (issues #17, #18, #19). Milestone 6 has helping a
    friend who is attacked, logging out to escape and reacting to skulls.

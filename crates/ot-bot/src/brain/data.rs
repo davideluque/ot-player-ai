@@ -7,7 +7,7 @@ use super::needs::{Need, NeedRates};
 use super::pack::{Eat, Loot, PackDefs, Supplies};
 use super::pieces::{Curve, Input, Place};
 use super::reactions::{ReactionDef, Trigger};
-use super::reflexes::{FightBack, Flee, Heal, ReflexDefs};
+use super::reflexes::{FightBack, Flee, Heal, ReflexDefs, Strike};
 use super::shopping::Errand;
 use super::temperament::{RealPlayers, Temperament, Temperaments};
 use crate::knowledge::PlaceKind;
@@ -605,6 +605,9 @@ impl Behavior {
                                 "heal" if reflexes.heal.is_some() => {
                                     bail!("{at}: there is already a reflex with this name")
                                 }
+                                "strike" if reflexes.strike.is_some() => {
+                                    bail!("{at}: there is already a reflex with this name")
+                                }
                                 "flee" if reflexes.flee.is_some() => {
                                     bail!("{at}: there is already a reflex with this name")
                                 }
@@ -625,13 +628,18 @@ impl Behavior {
                                     }
                                     reflexes.heal = Some(Heal { below, potions });
                                 }
+                                "strike" => {
+                                    let missing = || anyhow!("{at}: needs `keep_mana`, a share of full mana");
+                                    let keep_mana = f.number_in("keep_mana", 0.0, 1.0)?.ok_or_else(missing)?;
+                                    reflexes.strike = Some(Strike { keep_mana });
+                                }
                                 "flee" => {
                                     let missing = || anyhow!("{at}: needs `below`, a share of full health");
                                     let below = f.number_in("below", 0.05, 0.9)?.ok_or_else(missing)?;
                                     let careful_minutes = f.number_in("careful_minutes", 0.0, 600.0)?.unwrap_or(30.0);
                                     reflexes.flee = Some(Flee { below, careful_minutes });
                                 }
-                                _ => bail!("{at}: unknown reflex (known: fight_back, heal, flee)"),
+                                _ => bail!("{at}: unknown reflex (known: fight_back, heal, strike, flee)"),
                             }
                             f.finish()?;
                         }

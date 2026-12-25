@@ -213,6 +213,8 @@ pub struct Knowledge {
     doors: HashSet<u16>,
     /// The spells a player can heal itself with.
     pub healing: Vec<Spell>,
+    /// What strikes the creature one is fighting, or whoever stands around one.
+    pub strikes: Vec<Spell>,
     /// What players say to cast a spell, in lower case: not talk.
     spell_words: HashSet<String>,
     /// Monsters by lower-case name.
@@ -286,6 +288,7 @@ impl Knowledge {
             links_from: HashMap::new(),
             doors: HashSet::new(),
             healing: Vec::new(),
+            strikes: Vec::new(),
             spell_words: HashSet::new(),
             beasts: HashMap::new(),
             foods: HashMap::new(),
@@ -473,6 +476,8 @@ impl Knowledge {
         let said = spells.iter().filter(|s| !s.rune && !s.words.is_empty() && !s.words.starts_with('#'));
         self.spell_words = said.map(|s| s.words.to_lowercase()).collect();
         self.healing = spells.iter().filter(|s| s.heals_the_caster() && !s.need_learn).cloned().collect();
+        let strikes = |s: &&Spell| (s.strikes_one() || s.strikes_around()) && !s.rune && !s.need_learn;
+        self.strikes = spells.iter().filter(strikes).cloned().collect();
     }
 
     pub fn learn_foods(&mut self, foods: &[ot_data::foods::Food]) {
@@ -508,6 +513,11 @@ impl Knowledge {
     /// How filling this item is; `None` for what nobody eats.
     pub fn food(&self, item: u16) -> Option<u32> {
         self.foods.get(&item).copied()
+    }
+
+    /// Whether these are the words of an attack spell.
+    pub fn is_strike(&self, text: &str) -> bool {
+        self.strikes.iter().any(|spell| spell.words.eq_ignore_ascii_case(text.trim()))
     }
 
     /// Whether these are a spell's words rather than something said to people.
@@ -1250,17 +1260,30 @@ impl Knowledge {
             );
         }
         let unknown = self.grounds.iter().filter(|g| g.threat.is_none()).count();
-        let mut healing: Vec<&Spell> = self.healing.iter().collect();
-        healing.sort_by_key(|s| (s.level, s.mana));
+        let by_level = |spells: &[Spell]| {
+            let mut spells: Vec<Spell> = spells.to_vec();
+            spells.sort_by_key(|s| (s.level, s.mana));
+            spells
+        };
+        let line = |spell: &Spell| {
+            let who = if spell.vocations.is_empty() { "anyone".to_string() } else { spell.vocations.join(", ") };
+            format!("  {:22} level {:<4} {:>4} mana  {who}", spell.words, spell.level, spell.mana)
+        };
+        let (healing, strikes) = (by_level(&self.healing), by_level(&self.strikes));
         out += &format!(
             "{} kinds of monster, {} spells, {} of them to heal oneself:\n",
             self.beasts.len(),
             self.spell_words.len(),
             healing.len()
         );
-        for spell in healing {
-            let who = if spell.vocations.is_empty() { "anyone".to_string() } else { spell.vocations.join(", ") };
-            out += &format!("  {:22} level {:<4} {:>4} mana  {who}\n", spell.words, spell.level, spell.mana);
+        for spell in &healing {
+            out += &format!("{}\n", line(spell));
+        }
+        out += &format!("{} spells to fight with:\n", strikes.len());
+        for spell in &strikes {
+            let how =
+                if spell.strikes_around() { "all around".into() } else { format!("within {}", spell.range.max(1)) };
+            out += &format!("{}  ({how})\n", line(spell));
         }
         out += &format!("{} things to eat\n", self.foods.len());
         let mut shops: Vec<(&String, &Vec<Ware>)> = self.wares.iter().collect();

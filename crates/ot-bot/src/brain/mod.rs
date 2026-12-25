@@ -11,13 +11,14 @@ pub mod counter;
 pub mod data;
 pub mod duel;
 pub mod finds;
+pub mod gear;
 pub mod goals;
 pub mod hunting;
 pub mod manners;
 pub mod needs;
 pub mod pack;
 pub mod pieces;
-mod quiver;
+pub mod quiver;
 pub mod reactions;
 pub mod reflexes;
 pub mod shopping;
@@ -575,6 +576,11 @@ impl Brain {
         if let Some(thief) = self.pack.robbed_by.take() {
             self.shared.people.borrow_mut().stole(&thief, now);
         }
+        if let Some((new, old)) = self.pack.dressed.take() {
+            let name = |item: u16| world.items().name(item).to_string();
+            let instead = old.map_or(String::new(), |old| format!(" instead of its {}", name(old)));
+            self.shared.people.borrow_mut().tell(format!("puts on better equipment: {}{instead}", name(new)), now);
+        }
         // What it wears is seen to in town, not on a hunt.
         let in_town = self.trip.is_none();
         if let Some(dressed) =
@@ -799,6 +805,9 @@ impl Brain {
         // possible." must not be taken for the answer to something else.
         let asked_lately = now - self.pack.last_request() <= reflexes::ANSWER_SECONDS;
         let remedy = if asked_lately { None } else { self.reflexes.heal(defs, &around, me, &mut self.rng, now, out) };
+        if remedy.is_none() && !asked_lately && !self.reflexes.remedy_pending(now) {
+            self.reflexes.strike(defs, &around, me, &mut self.rng, now, out);
+        }
         if let Some(remedy) = remedy {
             self.status.reflex = remedy;
             self.reflex_shown_until = now + 3.0;

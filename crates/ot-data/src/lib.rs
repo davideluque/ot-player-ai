@@ -19,7 +19,7 @@ pub mod spells;
 pub mod tfs;
 
 pub use foods::Food;
-pub use items::{Arms, ItemGroup, ItemKind, ItemType, ItemTypes, WeaponKind};
+pub use items::{Arms, Gear, ItemGroup, ItemKind, ItemType, ItemTypes, WeaponKind, WornOn};
 pub use map::Map;
 pub use monsters::{Monster, Monsters};
 pub use npcs::{Npc, Npcs, Ware};

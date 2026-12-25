@@ -4,7 +4,7 @@
 //! the only id kept here.
 
 use super::tree::{self, Node, Props};
-use crate::items::{floor, Arms, ItemGroup, ItemKind, ItemType, ItemTypes, WeaponKind};
+use crate::items::{floor, Arms, Gear, ItemGroup, ItemKind, ItemType, ItemTypes, WeaponKind, WornOn};
 use crate::DataError;
 use std::path::Path;
 
@@ -108,6 +108,7 @@ pub fn apply_xml(types: &mut ItemTypes, xml: &str) -> Result<usize, DataError> {
                 _ => {}
             }
         }
+        let gear = gear(&node);
         let name = node.attribute("name").unwrap_or("");
         for id in from..=to {
             let Some(item) = types.get_mut(id) else { continue };
@@ -118,6 +119,9 @@ pub fn apply_xml(types: &mut ItemTypes, xml: &str) -> Result<usize, DataError> {
             if !name.is_empty() {
                 types.set_name(id, name);
             }
+            if let Some(gear) = &gear {
+                types.set_gear(id, gear.clone());
+            }
             if let Some(kind) = weapon {
                 types.set_arms(id, Arms { kind, range, ammo: ammo.clone(), two_handed });
             }
@@ -125,6 +129,50 @@ pub fn apply_xml(types: &mut ItemTypes, xml: &str) -> Result<usize, DataError> {
         }
     }
     Ok(described)
+}
+
+/// What the item is worth as equipment, from its own values and from what its
+/// `script` says about who may wear it.
+fn gear(item: &roxmltree::Node) -> Option<Gear> {
+    let values = |of: &roxmltree::Node| -> Vec<(String, String)> {
+        let attributes = of.children().filter(|n| n.has_tag_name("attribute"));
+        let pair = |n: roxmltree::Node| {
+            Some((n.attribute("key")?.to_ascii_lowercase(), n.attribute("value").unwrap_or("").trim().to_lowercase()))
+        };
+        attributes.filter_map(pair).collect()
+    };
+    let is_script = |n: &roxmltree::Node| n.attribute("key").is_some_and(|key| key.eq_ignore_ascii_case("script"));
+    let own = values(item);
+    let script = item.children().find(is_script).map(|n| values(&n)).unwrap_or_default();
+    let find = |list: &[(String, String)], key: &str| list.iter().find(|(k, _)| k == key).map(|(_, v)| v.clone());
+    let number =
+        |list: &[(String, String)], key: &str| find(list, key).and_then(|v| v.parse::<u32>().ok()).unwrap_or(0);
+    let weapon = find(&own, "weapontype").unwrap_or_default();
+    let (on, worth, line) = match weapon.as_str() {
+        "sword" | "axe" | "club" => {
+            let element = ["elementfire", "elementice", "elementearth", "elementenergy", "elementdeath", "elementholy"];
+            let extra: u32 = element.iter().map(|key| number(&own, key)).sum();
+            (WornOn::WeaponHand, number(&own, "attack") + extra, weapon)
+        }
+        "wand" => (WornOn::WeaponHand, number(&script, "fromdamage") + number(&script, "todamage"), weapon),
+        "shield" => (WornOn::Shield, number(&own, "defense"), String::new()),
+        "" => {
+            let on = match find(&script, "slot")?.as_str() {
+                "head" => WornOn::Head,
+                "armor" | "body" => WornOn::Body,
+                "legs" => WornOn::Legs,
+                "feet" => WornOn::Feet,
+                _ => return None,
+            };
+            (on, number(&own, "armor"), String::new())
+        }
+        _ => return None,
+    };
+    // "Druid;true, Elder Druid": what follows the semicolon is for the description.
+    let vocations = find(&script, "vocation").unwrap_or_default();
+    let vocations = vocations.split(',').filter_map(|v| v.split(';').next()).map(|v| v.trim().to_string());
+    let vocations = vocations.filter(|v| !v.is_empty()).collect();
+    (worth > 0).then(|| Gear { on, worth, line, level: number(&script, "level"), vocations })
 }
 
 pub fn from_otb(bytes: &[u8]) -> Result<ItemTypes, DataError> {
@@ -301,6 +349,20 @@ mod tests {
 		</attribute>
 	</item>
 	<item id="2120" name="quiver"><attribute key="primarytype" value="quivers" /></item>
+	<item id="419" name="wand of ice">
+		<attribute key="weaponType" value="wand" />
+		<attribute key="script" value="moveevent;weapon">
+			<attribute key="level" value="13" />
+			<attribute key="fromDamage" value="13" />
+			<attribute key="toDamage" value="25" />
+			<attribute key="vocation" value="Druid;true, Elder Druid" />
+		</attribute>
+	</item>
+	<item id="293" name="plate armor">
+		<attribute key="armor" value="10" />
+		<attribute key="imbuementslot" value="2"><attribute key="armor" value="99" /></attribute>
+		<attribute key="script" value="moveevent"><attribute key="slot" value="armor" /></attribute>
+	</item>
 	<item id="517" name="arrow">
 		<attribute key="weaponType" value="ammunition" />
 		<attribute key="ammotype" value="arrow" />
@@ -308,7 +370,12 @@ mod tests {
 </items>"#,
         )
         .unwrap();
-        assert_eq!(described, 8);
+        assert_eq!(described, 10);
+        let plate = Gear { on: WornOn::Body, worth: 10, line: String::new(), level: 0, vocations: vec![] };
+        assert_eq!(types.gear(293), Some(&plate));
+        let vocations = vec!["druid".to_string(), "elder druid".to_string()];
+        let wand = Gear { on: WornOn::WeaponHand, worth: 38, line: "wand".into(), level: 13, vocations };
+        assert_eq!((types.gear(419), types.gear(516), types.gear(2120)), (Some(&wand), None, None));
         // That there are quivers does not mean that bows need them.
         assert_eq!(types.arms(2120).map(|arms| arms.kind), Some(WeaponKind::Quiver));
         assert!(!types.has_quivers());
