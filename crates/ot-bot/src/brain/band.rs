@@ -449,6 +449,7 @@ mod tests {
             spent: false,
             turn_seconds: 2.0,
             helped_by: 0.0,
+            wants_gold: 0.0,
         };
         let both = bands.together(1, hunter);
         assert_eq!((both.max_health, both.brave), (450, 0.5));

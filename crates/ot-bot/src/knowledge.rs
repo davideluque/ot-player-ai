@@ -163,6 +163,8 @@ pub struct Ground {
     pub threat: Option<Threat>,
     /// Experience for a kill, on average over the monsters there.
     pub experience: u32,
+    /// What a kill brings in gold, likewise: coins, and what a shop pays for the rest.
+    pub pay: f64,
 }
 
 /// The worst of every measure over the monsters of a ground.
@@ -1045,7 +1047,53 @@ impl Knowledge {
                 monsters: kinds,
                 threat,
                 experience: experience / n,
+                pay: 0.0,
             });
+        }
+    }
+
+    /// Works out what a kill on each ground brings. `least` is what a shop must
+    /// pay for a thing before a bot picks it up to sell; `None`: only coins count.
+    pub fn price_grounds(&mut self, monsters: &Monsters, items: &ItemTypes, least: Option<u32>) {
+        // Shops far from home are no buyers.
+        let home = self.home_temple();
+        let temples = self.places.iter().filter(|p| p.kind == PlaceKind::Temple).map(|p| p.center);
+        let from: Vec<Position> = home.map_or_else(|| temples.collect(), |home| vec![home]);
+        // Several things may share a name: the one with the lowest id is meant.
+        let mut ids: HashMap<String, u16> = HashMap::new();
+        for id in items.iter().map(|kind| kind.id) {
+            let lowest = ids.entry(items.name(id).to_lowercase()).or_insert(id);
+            *lowest = id.min(*lowest);
+        }
+        let mut prices: HashMap<u16, u32> = HashMap::new();
+        let mut pays: HashMap<String, f64> = HashMap::new();
+        for monster in monsters.iter() {
+            let each = monster.loot.iter().filter_map(|loot| {
+                let id = match &loot.item {
+                    ot_data::monsters::LootItem::Id(id) => *id,
+                    ot_data::monsters::LootItem::Name(name) => *ids.get(name)?,
+                };
+                let price =
+                    *prices.entry(id).or_insert_with(|| match self.rules.things.coin(&items.name(id).to_lowercase()) {
+                        0 => {
+                            let best = from.iter().map(|at| self.worth(id, *at)).max().unwrap_or(0);
+                            if least.is_some_and(|least| best >= least.max(1)) {
+                                best
+                            } else {
+                                0
+                            }
+                        }
+                        coin => coin,
+                    });
+                let count = (1.0 + f64::from(loot.max_count.max(1))) / 2.0;
+                Some(f64::from(price) * count * f64::from(loot.chance.min(100_000)) / 100_000.0)
+            });
+            pays.insert(monster.name.to_lowercase(), each.sum());
+        }
+        for ground in &mut self.grounds {
+            let all =
+                ground.monsters.iter().map(|(name, n)| pays.get(&name.to_lowercase()).unwrap_or(&0.0) * f64::from(*n));
+            ground.pay = all.sum::<f64>() / f64::from(ground.monsters.iter().map(|(_, n)| *n).sum::<u32>().max(1));
         }
     }
 
@@ -1314,13 +1362,14 @@ impl Knowledge {
                     None => "unknown monsters".to_string(),
                 };
                 out += &format!(
-                    "    {:4} tiles away at {},{},{}: {} ({threat}; {} exp each)\n",
+                    "    {:4} tiles away at {},{},{}: {} ({threat}; {} exp and {:.0} gold each)\n",
                     c.distance(temple.center),
                     c.x,
                     c.y,
                     c.z,
                     ground.describe(),
-                    ground.experience
+                    ground.experience,
+                    ground.pay
                 );
             }
         }
@@ -1714,7 +1763,7 @@ pub(crate) mod tests {
 
     #[test]
     fn groups_monsters_into_hunting_grounds_and_rates_them() {
-        use ot_data::monsters::{Attack, Monster};
+        use ot_data::monsters::{Attack, Loot, LootItem, Monster};
         let rows = [
             "########################################",
             "#:::::#................................#",
@@ -1747,7 +1796,7 @@ pub(crate) mod tests {
             attacks: vec![bite(8, 0)],
             ..Monster::default()
         });
-        let k =
+        let mut k =
             Knowledge::build(&map, &item_types(), &spawns, &monsters, &passages(), crate::profile::rules(), |_| None);
         assert_eq!(k.grounds.len(), 2, "{:?}", k.grounds);
         let temple = at(3, 2);
@@ -1781,13 +1830,28 @@ pub(crate) mod tests {
 
         // Bots that live in one town have no business further away than it says,
         // but still know what is dangerous there.
-        let mut k = k;
         assert!(k.live_in("Nowhere", 50, 0).unwrap_err().contains("Testville"));
         assert_eq!((k.home_temple(), k.hunt_floors()), (None, 0));
         let far = k.grounds_from(temple).last().unwrap().center;
         k.live_in("testville", far.distance(temple) - 1, 2).unwrap();
         assert_eq!((k.home_temple(), k.hunt_floors()), (Some(temple), 2));
         assert_eq!((k.grounds_from(temple).len(), k.grounds_at_home(temple).len()), (2, 1));
+        // What a kill pays: coins always, other things when a shop gives enough for them.
+        let mut items = item_types();
+        for (id, name) in [(9001, "gold coin"), (9002, "snake skin")] {
+            items.add(ItemType { id, ..ItemType::default() });
+            items.set_name(id, name);
+        }
+        let mut rich = Monsters::default();
+        let loot = |name: &str, chance, max_count| Loot { item: LootItem::Name(name.into()), chance, max_count };
+        rich.add(Monster {
+            name: "Snake".into(),
+            loot: vec![loot("gold coin", 50_000, 9), loot("snake skin", 100_000, 1)],
+            ..Monster::default()
+        });
+        k.price_grounds(&rich, &items, Some(20));
+        assert_eq!(k.grounds_from(temple)[0].pay, 2.5, "half the bodies hold five coins, and nobody buys skins");
+        assert_eq!(k.grounds_from(temple)[1].pay, 0.0);
     }
 
     #[test]

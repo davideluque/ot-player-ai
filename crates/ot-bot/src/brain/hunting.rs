@@ -30,6 +30,9 @@ const BAD_MEMORY_TILES: u32 = 25;
 /// the walks about town reach this far, and so does the way home.
 const MAX_TRIP_TILES: u32 = 120;
 
+/// With this much gold to its name a bot no longer minds its purse on a hunt.
+const COMFORTABLE: f64 = 2000.0;
+
 /// The bot as far as hunting goes.
 #[derive(Clone, Copy, Debug)]
 pub struct Hunter {
@@ -50,6 +53,23 @@ pub struct Hunter {
     pub turn_seconds: f64,
     /// What those it hunts with take off a monster each second.
     pub helped_by: f64,
+    /// How much gold counts for it beside experience: 0 not at all, 1 alone.
+    pub wants_gold: f64,
+}
+
+/// What a kill there is worth to this bot. Experience and gold are measured in
+/// different things, so they are multiplied, each with its weight: twice the gold
+/// counts the same whether a ground pays little or much.
+fn gain(ground: &Ground, hunter: &Hunter) -> f64 {
+    let gold = hunter.wants_gold.clamp(0.0, 1.0);
+    f64::from(ground.experience.max(1)).powf(1.0 - gold) * (1.0 + ground.pay.max(0.0)).powf(gold)
+}
+
+/// How much gold counts for a bot that owns this much, in its pocket and at the
+/// bank. The poor hunt for their next spears and their next meal.
+pub fn wants_gold(owns: u32, greedy: f64) -> f64 {
+    let short = 1.0 - (f64::from(owns) / COMFORTABLE).min(1.0);
+    0.1 + 0.6 * short + 0.2 * greedy.clamp(0.0, 1.0)
 }
 
 /// What an armed fighter of this health is guessed to take off a monster each second.
@@ -143,13 +163,17 @@ pub fn prospects(knowledge: &Knowledge) -> String {
             spent: false,
             turn_seconds: rules.fights.turn_seconds,
             helped_by: 0.0,
+            wants_gold: 0.0,
         };
         let choices = choices(knowledge, temple, &hunter);
         out += &format!("  {who} could hunt on {} grounds:\n", choices.len());
         for (ground, steps) in choices {
             let c = ground.center;
-            let (what, each) = (ground.describe(), ground.experience);
-            out += &format!("    {steps:4} steps away at {},{},{}: {what} ({each} exp each)\n", c.x, c.y, c.z);
+            let (what, each, pay) = (ground.describe(), ground.experience, ground.pay);
+            out += &format!(
+                "    {steps:4} steps away at {},{},{}: {what} ({each} exp and {pay:.0} gold each)\n",
+                c.x, c.y, c.z
+            );
         }
     }
     out
@@ -179,13 +203,11 @@ pub fn pick(
     let mut best: Option<(f64, &Ground)> = None;
     let left = |ground: &Ground| not.iter().any(|i| knowledge.grounds.get(*i).is_some_and(|g| std::ptr::eq(g, ground)));
     for ground in candidates(knowledge, from, hunter).filter(|ground| !left(ground)) {
-        // More experience is better, a long walk and company are worse, and no
+        // More to gain is better, a long walk and company are worse, and no
         // two days are the same.
         let walk = 1.0 + f64::from(ground.center.distance(from)) / 60.0;
         let company = if hunter.pushy || claims.is_free(ground.center, owner) { 1.0 } else { 0.25 };
-        let worth = f64::from(ground.experience.max(1)) * f64::from(ground.count()).sqrt() / walk
-            * company
-            * rng.range(0.6, 1.4);
+        let worth = gain(ground, hunter) * f64::from(ground.count()).sqrt() / walk * company * rng.range(0.6, 1.4);
         if best.as_ref().is_some_and(|(w, _)| *w >= worth) {
             continue;
         }
@@ -287,6 +309,7 @@ mod tests {
             spent: false,
             turn_seconds,
             helped_by: 0.0,
+            wants_gold: 0.0,
         }
     }
 
@@ -305,6 +328,7 @@ mod tests {
                 pack: [(50, dps); 3],
             }),
             experience,
+            pay: 0.0,
         }
     }
 
@@ -437,6 +461,18 @@ mod tests {
         // Someone much stronger has nothing to fear from the rats.
         let veteran = Hunter { max_health: 4000, ..novice };
         assert!(fears(&k, temple, &veteran).is_empty());
+    }
+
+    #[test]
+    fn the_poor_hunt_for_gold_and_the_rich_for_experience() {
+        let trolls = Ground { pay: 12.0, ..ground(0, 15, 4.0, 20) };
+        let snakes = Ground { pay: 0.0, ..ground(0, 15, 4.0, 40) };
+        let better = |owns| {
+            let hunter = Hunter { wants_gold: wants_gold(owns, 0.5), ..novice() };
+            gain(&trolls, &hunter) > gain(&snakes, &hunter)
+        };
+        assert!(better(0) && better(300));
+        assert!(!better(5000));
     }
 
     #[test]

@@ -170,7 +170,8 @@ fn start_detached(config: &Config, config_path: &Path, runtime: &tokio::runtime:
         .process_group(0)
         .spawn()
         .context("cannot start otbot in the background")?;
-    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    // Reading a large world takes a good while before the program answers.
+    let deadline = std::time::Instant::now() + Duration::from_secs(90);
     while std::time::Instant::now() < deadline {
         std::thread::sleep(Duration::from_millis(100));
         if let Some(code) = child.try_wait()? {
