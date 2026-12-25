@@ -171,7 +171,7 @@ say = ["hey {name}! good to see you", "{name}! how are you", "hi {name} my frien
 on = "greeted"
 whom = ["friend", "partner"]
 within = 6
-words = ["hi", "hello", "hey", "hiho", "hallo", "hola", "ola", "oi", "yo", "sup", "greetings", "heya", "hii", "good day"]
+words = ["hi", "hello", "hey", "hiho", "hallo", "oi", "yo", "sup", "greetings", "heya", "hii", "good day"]
 chance = 0.95
 chance_for_bots = 0.5
 cooldown_seconds = 15
@@ -183,13 +183,37 @@ say = ["hey {name}!", "hi {name} :)", "{name}! good to see you", "hey my friend"
 [reaction.greet_back]
 on = "greeted"
 within = 5
-words = ["hi", "hello", "hey", "hiho", "hallo", "hola", "ola", "oi", "yo", "sup", "greetings", "heya", "hii", "good day"]
+words = ["hi", "hello", "hey", "hiho", "hallo", "oi", "yo", "sup", "greetings", "heya", "hii", "good day"]
 chance = 0.65
 chance_for_bots = 0.3
 cooldown_seconds = 20
 again_after_minutes = 30
 delay = [0.8, 5]
 say = ["hi", "hey", "hello", "hi {name}", "hey {name}", "hello :)", "hey there"]
+
+# The same two in Spanish: whoever says hola gets a hola.
+[reaction.greet_friend_back_spanish]
+on = "greeted"
+whom = ["friend", "partner"]
+within = 6
+words = ["hola", "ola", "holaa", "buenas", "buenos dias", "buenas tardes", "buenas noches", "que tal"]
+chance = 0.95
+chance_for_bots = 0.5
+cooldown_seconds = 15
+again_after_minutes = 20
+delay = [0.6, 3]
+say = ["hola {name}!", "hola {name} :)", "{name}! que bueno verte", "hey {name}, que tal"]
+
+[reaction.greet_back_spanish]
+on = "greeted"
+within = 5
+words = ["hola", "ola", "holaa", "buenas", "buenos dias", "buenas tardes", "buenas noches", "que tal"]
+chance = 0.65
+chance_for_bots = 0.3
+cooldown_seconds = 20
+again_after_minutes = 30
+delay = [0.8, 5]
+say = ["hola", "hola {name}", "buenas", "hola :)", "hola, que tal"]
 
 # What a bot wears. One that has never chosen opens the outfit window and takes
 # a style and four colours at random from what its character may wear; the

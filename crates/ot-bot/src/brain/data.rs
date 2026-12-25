@@ -145,6 +145,7 @@ pub struct Behavior {
     pub sleep: Option<super::hours::HoursDef>,
     pub company: super::company::CompanyDefs,
     pub relations: RelationDefs,
+    pub talk: Option<super::talk::TalkDefs>,
     /// `None`: they take no boats.
     pub travel: Option<super::travel::TravelDefs>,
 }
@@ -666,6 +667,7 @@ impl Behavior {
         let mut sleep = None;
         let mut temperaments = Temperaments::default();
         let mut company = super::company::CompanyDefs::default();
+        let mut talk: Option<super::talk::TalkDefs> = None;
         let mut relations = RelationDefs::default();
         let mut switch_set = false;
         let mut rise = [None; Need::ALL.len()];
@@ -817,6 +819,14 @@ impl Behavior {
                             f.finish()?;
                         }
                         "relations" => parse_relations(&mut relations, name, entry, at, &check_line)?,
+                        "talk" => {
+                            if name != "small" || talk.is_some() {
+                                bail!("{at}: there is one section [talk.small]");
+                            }
+                            let defs: super::talk::TalkDefs = entry.clone().try_into().with_context(|| at.clone())?;
+                            defs.check(longest).with_context(|| at.clone())?;
+                            talk = Some(defs);
+                        }
                         "company" if name == "manners" => {
                             let mut f = Fields::new(entry, at.clone())?;
                             let mut pair = |key: &'static str, high: f64| -> Result<(f64, f64)> {
@@ -1056,7 +1066,7 @@ impl Behavior {
                         }
                         other => {
                             bail!(
-                                "{file}: unknown section `{other}` (goal, plan, need, reflex, pack, home, travel, sleep, relations or reaction)"
+                                "{file}: unknown section `{other}` (goal, plan, need, reflex, pack, home, travel, sleep, relations, talk or reaction)"
                             )
                         }
                     }
@@ -1094,6 +1104,7 @@ impl Behavior {
             sleep,
             company,
             relations,
+            talk,
             travel,
         };
         behavior.check_references()?;

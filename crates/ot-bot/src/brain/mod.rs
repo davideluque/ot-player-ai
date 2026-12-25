@@ -26,6 +26,7 @@ pub mod reflexes;
 pub mod relations;
 pub mod rescue;
 pub mod shopping;
+pub mod talk;
 pub mod temperament;
 pub mod travel;
 pub mod tree;
@@ -189,6 +190,7 @@ pub struct Brain {
     last_tick: Option<f64>,
     last_step: f64,
     reactions: reactions::Reactions,
+    talker: talk::Talker,
     manners: manners::Manners,
     /// The player it goes along with, if any.
     company: company::Company,
@@ -298,6 +300,7 @@ impl Brain {
     ) -> Brain {
         let rules = shared.knowledge.rules;
         let plans = behavior.goals.iter().map(|g| Node::build(&behavior, &g.plan)).collect();
+        let voice = Voice::new(blocked_words, &rules.talk).slipping(talk::slips(&behavior));
         let chooser = Chooser::new(behavior.goals.len());
         let needs = Needs::new(&mut rng);
         let temper = behavior.temperaments.of(&shared.born, shared.temperament.as_deref());
@@ -324,6 +327,7 @@ impl Brain {
             last_tick: None,
             last_step: f64::NEG_INFINITY,
             reactions: reactions::Reactions::default(),
+            talker: talk::Talker::default(),
             manners: manners::Manners::default(),
             company: company::Company::default(),
             band_goal: None,
@@ -364,7 +368,7 @@ impl Brain {
             wont_mend: false,
             can_hunt_known_until: 0.0,
             can_hunt_at_health: (0, false),
-            voice: Voice::new(blocked_words, &rules.talk),
+            voice,
             status,
         }
     }
@@ -383,8 +387,10 @@ impl Brain {
         // The chances may have changed: yesterday's choices do not stand.
         self.shared.people.borrow_mut().forget_choices();
         self.shared.people.borrow_mut().draw_the_lines(&behavior.relations);
+        self.voice.slips(talk::slips(&behavior));
         self.behavior = behavior;
         self.reactions.forget_pending();
+        self.talker.forget_pending();
         self.next_evaluation = 0.0;
         // A trip belongs to the plan that was dropped. The fight it may have been
         // in is let go of at the next step, when no fighting plan answers for it.
@@ -628,6 +634,17 @@ impl Brain {
             let tie = |name: &str| people.tie(name);
             let scene = reactions::Scene { world, personality: &self.personality, bots: &bots, tie: &tie, now };
             self.reactions.on_events(&self.behavior.reactions, events, &scene, &mut self.rng);
+            let heard = events.iter().any(|event| matches!(event, Event::Heard { .. }));
+            if let Some(defs) = self.behavior.talk.as_ref().filter(|_| heard) {
+                let facts = self.facts(world);
+                let clock = (self.clock)() as u64;
+                let (social, people) = (self.personality.social, &*people);
+                let scene =
+                    talk::Scene { world, defs, bots: &bots, people, facts: &facts, social, still: false, now, clock };
+                let (company, orders) = (&self.company, &self.behavior.company);
+                let is_order = |speaker: &str, said: &[String]| company.is_order(speaker, said, orders);
+                self.talker.on_events(events, &scene, &is_order, &mut self.rng);
+            }
         }
         let scene = company::Scene {
             around: pieces::Surroundings {
@@ -1280,11 +1297,18 @@ impl Brain {
         }
         let bots = Rc::clone(&self.shared.bots);
         let bots = bots.borrow();
+        let about_me = self.behavior.talk.is_some().then(|| (self.facts(world), self.stands_about(world, now)));
         let stand_until = {
             let people = self.shared.people.borrow();
             let tie = |name: &str| people.tie(name);
             let scene = reactions::Scene { world, personality: &self.personality, bots: &bots, tie: &tie, now };
-            self.reactions.tick(&self.behavior.reactions, &scene, &mut self.voice, &mut self.rng, out)
+            let greets = self.reactions.tick(&self.behavior.reactions, &scene, &mut self.voice, &mut self.rng, out);
+            let talks = self.behavior.talk.as_ref().zip(about_me.as_ref()).and_then(|(defs, (facts, still))| {
+                let (social, people, clock) = (self.personality.social, &*people, (self.clock)() as u64);
+                let scene = talk::Scene { world, defs, bots: &bots, people, facts, social, still: *still, now, clock };
+                self.talker.tick(&scene, &mut self.voice, &mut self.rng)
+            });
+            greets.into_iter().chain(talks).reduce(f64::max)
         };
         if let Some(until) = stand_until {
             self.mover.pause(until);
@@ -1388,6 +1412,24 @@ impl Brain {
 
     /// In town with nothing under way: neither a trip nor a deal nor somebody to
     /// go along with.
+    /// What the bot could tell of itself.
+    fn facts(&self, world: &World) -> talk::Facts {
+        let cities = self.shared.knowledge.cities();
+        let name = |city: usize| cities[city].name.clone();
+        let city = world.pos.and_then(|at| self.shared.knowledge.city_index(at)).map(name);
+        let today = (self.clock)() as u64;
+        let people = self.shared.people.borrow();
+        let sailed = people.voyages().last().filter(|v| today.saturating_sub(v.at) < 86_400 / 2);
+        talk::Facts {
+            level: u32::from(world.stats.level),
+            vocation: Some(self.shared.vocation.clone()).filter(|v| !v.is_empty()),
+            from: sailed.filter(|v| city.as_ref() == Some(&v.to)).map(|v| v.from.clone()),
+            city,
+            home: self.home_city().map(name),
+            goal: self.chooser.current.map(|goal| self.behavior.goals[goal].name.clone()),
+        }
+    }
+
     fn at_leisure(&self, own_plans: bool) -> bool {
         own_plans && self.trip.is_none() && !self.trip_over && !self.at_a_counter && self.making_room.is_none()
     }

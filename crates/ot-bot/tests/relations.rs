@@ -217,9 +217,14 @@ async fn a_bot_does_not_hunt_beside_a_rival() {
         ot_bot::story::tell(&file, &world.world(), Some("Bot 1"), &RelationDefs::default()).unwrap()
     };
     let result = with_manager(&install, async {
-        let out_there = |e: &SimEvent| matches!(e, SimEvent::Step { to, .. } if to.x >= ot_sim::WILDS_WEST);
-        sim.wait_for("the bot at the rats", Duration::from_secs(60), |e| count(e, out_there) > 0).await;
-        tokio::time::sleep(Duration::from_secs(25)).await;
+        // It may see him from afar and turn back before it is out there.
+        for _ in 0..90 {
+            tokio::time::sleep(Duration::from_secs(1)).await;
+            if story().contains("does not hunt beside Bruno") {
+                break;
+            }
+        }
+        tokio::time::sleep(Duration::from_secs(5)).await;
     });
     result.await.unwrap();
     assert!(story().contains("does not hunt beside Bruno"), "{}", story());

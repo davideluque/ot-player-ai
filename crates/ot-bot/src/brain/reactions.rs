@@ -5,6 +5,7 @@
 //!
 //! What can trigger a reaction is decided here; the lines and numbers are data.
 
+use super::company::first_name;
 use super::relations::Tie;
 use crate::config::Personality;
 use crate::rng::Rng;
@@ -115,10 +116,6 @@ fn is_for(def: &ReactionDef, tie: Tie, defs: &[ReactionDef]) -> bool {
 /// Lower case, letters and digits only, as words.
 fn words_of(text: &str) -> Vec<String> {
     text.to_lowercase().split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).map(str::to_string).collect()
-}
-
-fn first_name(name: &str) -> &str {
-    name.split_whitespace().next().unwrap_or(name)
 }
 
 /// "hi", "hi all", "hey Ana", "good day everyone": short, and starting with a hello.

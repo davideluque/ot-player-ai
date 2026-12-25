@@ -1,0 +1,552 @@
+//! Small talk: a short answer to a simple question, and now and then a word to
+//! somebody the bot knows, about what they have been through together or about its
+//! own day. The lines are data (`behavior/talk.toml`); no model writes them.
+//!
+//! A line may hold facts, such as `{level}` or `{city}`. One that needs a fact the
+//! bot does not have at that moment is not said. Nobody talks for ever: after a
+//! few answers to the same person the bot leaves it at that for a while.
+
+use super::company::{first_name, means, without_name, words_of};
+use super::temperament::People;
+use crate::memory::What;
+use crate::rng::Rng;
+use crate::voice::Voice;
+use crate::world::{Event, World};
+use anyhow::{bail, Result};
+use ot_game::deed::Speech;
+use ot_game::CreatureKind;
+use serde::Deserialize;
+use std::collections::{HashMap, HashSet};
+
+/// So long after the last word between them, a line without a name is still meant
+/// for the other one.
+const STILL_TALKING_SECONDS: f64 = 45.0;
+/// After this long, a talk that went on for too many lines may begin again.
+const FORGET_TALK_SECONDS: f64 = 600.0;
+/// Somebody else's name in a line, or a crowd, makes it theirs.
+const ALONE_TILES: u32 = 7;
+const DAY_SECONDS: u64 = 86_400;
+
+/// The numbers: who is talked to, how often, and how well the bot types.
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct TalkDefs {
+    /// It looks round for somebody to talk to this often, in seconds.
+    pub look_seconds: (f64, f64),
+    pub within: u32,
+    /// How likely it then says something, for a bot of average sociability: to a
+    /// friend or partner, to anybody else, and how much less to another bot.
+    pub friends: f64,
+    pub strangers: f64,
+    pub bots: f64,
+    /// It does not begin with the same person again for this long.
+    pub again_minutes: f64,
+    /// So many answers to one person, then it is quiet for a while.
+    pub answers: u32,
+    pub answers_to_bots: u32,
+    /// How likely a line about their shared past goes before any other.
+    pub shared_past: f64,
+    /// Seconds before it begins to type an answer.
+    pub delay: (f64, f64),
+    /// How likely a line has a slip of the finger in it, and how likely the bot
+    /// then sets it right.
+    pub slips: f64,
+    pub corrects: f64,
+    /// The languages, the usual one first.
+    #[serde(default, rename = "language")]
+    pub tongues: Vec<Tongue>,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct Tongue {
+    pub name: String,
+    /// What to call today, yesterday, some days ago, and longer: `{ago}`.
+    pub ago: [String; 4],
+    /// What the bot is at, by its goal: `{doing}`.
+    #[serde(default)]
+    pub doing: HashMap<String, String>,
+    /// To a question, by name or in the middle of a talk, that it cannot make out.
+    #[serde(default)]
+    pub unsure: Vec<String>,
+    #[serde(default, rename = "answer")]
+    pub answers: Vec<Answer>,
+    #[serde(default, rename = "word")]
+    pub openers: Vec<Opener>,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct Answer {
+    pub hear: Vec<String>,
+    pub say: Vec<String>,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct Opener {
+    /// What they went through together, by its name in the memory ("hunted",
+    /// "helped", ...). Without it the line is for anybody.
+    #[serde(default)]
+    pub about: Option<String>,
+    pub say: Vec<String>,
+}
+
+impl TalkDefs {
+    pub fn check(&self, longest: usize) -> Result<()> {
+        let ordered = |(low, high): (f64, f64)| low >= 0.0 && high >= low && high <= 86_400.0;
+        if !ordered(self.look_seconds) || !ordered(self.delay) || self.look_seconds.0 < 1.0 {
+            bail!("`look_seconds` and `delay` are [least, most] in seconds");
+        }
+        let chances = [self.friends, self.strangers, self.bots, self.shared_past, self.slips, self.corrects];
+        if chances.iter().any(|chance| !(0.0..=1.0).contains(chance)) {
+            bail!("chances are between 0 and 1");
+        }
+        if !(1.0..=1e6).contains(&self.again_minutes) {
+            bail!("`again_minutes` is at least 1");
+        }
+        for tongue in &self.tongues {
+            let said = tongue.answers.iter().map(|a| &a.say).chain(tongue.openers.iter().map(|o| &o.say));
+            for line in said.chain([&tongue.unsure]).flatten() {
+                if line.trim().is_empty() || line.chars().count() > longest {
+                    bail!("{}: a line must have between 1 and {longest} characters", tongue.name);
+                }
+                let mut rest = line.as_str();
+                while let Some((_, after)) = rest.split_once('{') {
+                    let Some((fact, more)) = after.split_once('}') else {
+                        bail!("{}: \"{line}\" has a brace too many", tongue.name)
+                    };
+                    if !FACTS.contains(&fact) {
+                        bail!("{}: \"{line}\": no such fact (known: {})", tongue.name, FACTS.join(", "));
+                    }
+                    rest = more;
+                }
+            }
+            for about in tongue.openers.iter().filter_map(|o| o.about.as_deref()) {
+                if What::parse(about).is_none() {
+                    bail!("{}: nothing in the memory is called \"{about}\"", tongue.name);
+                }
+            }
+            if tongue.answers.iter().any(|a| a.hear.iter().any(|phrase| words_of(phrase).is_empty())) {
+                bail!("{}: a phrase to listen for has no letters", tongue.name);
+            }
+        }
+        Ok(())
+    }
+}
+
+const FACTS: [&str; 8] = ["name", "ago", "doing", "level", "vocation", "city", "home", "from"];
+
+/// What the bot can say of itself right now.
+#[derive(Clone, Debug, Default)]
+pub struct Facts {
+    pub level: u32,
+    pub vocation: Option<String>,
+    pub city: Option<String>,
+    pub home: Option<String>,
+    /// Where it came from by boat, today.
+    pub from: Option<String>,
+    /// Its goal, by name.
+    pub goal: Option<String>,
+}
+
+pub struct Scene<'a> {
+    pub world: &'a World,
+    pub defs: &'a TalkDefs,
+    /// Lower-case names of this program's own bots.
+    pub bots: &'a HashSet<String>,
+    pub people: &'a People,
+    pub facts: &'a Facts,
+    /// 0 to 1.
+    pub social: f64,
+    /// It stands about in town, with nothing under way.
+    pub still: bool,
+    pub now: f64,
+    /// Seconds since 1970.
+    pub clock: u64,
+}
+
+struct Talk {
+    tongue: usize,
+    answers: u32,
+    last: f64,
+}
+
+struct Pending {
+    to: String,
+    privately: bool,
+    text: String,
+    due: f64,
+}
+
+#[derive(Default)]
+pub struct Talker {
+    /// By lower-case name: how the talk with them stands.
+    talks: HashMap<String, Talk>,
+    /// When it last began with whom.
+    began: HashMap<String, f64>,
+    pending: Option<Pending>,
+    next_look: Option<f64>,
+}
+
+impl Talker {
+    pub fn forget_pending(&mut self) {
+        self.pending = None;
+    }
+
+    /// Somebody says something. `is_order` tells what others of the bot's senses
+    /// see to: an order or an invitation is no small talk.
+    pub fn on_events(
+        &mut self,
+        events: &[Event],
+        scene: &Scene,
+        is_order: &dyn Fn(&str, &[String]) -> bool,
+        rng: &mut Rng,
+    ) {
+        for event in events {
+            let Event::Heard { speaker, class, text, pos, .. } = event else { continue };
+            let privately = *class == ot_game::Voice::Private;
+            if privately || *class == ot_game::Voice::Say {
+                self.hears(speaker, text, *pos, privately, scene, is_order, rng);
+            }
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn hears(
+        &mut self,
+        speaker: &str,
+        text: &str,
+        pos: Option<ot_game::Position>,
+        privately: bool,
+        scene: &Scene,
+        is_order: &dyn Fn(&str, &[String]) -> bool,
+        rng: &mut Rng,
+    ) {
+        let (world, defs, now) = (scene.world, scene.defs, scene.now);
+        let (Some(me), Some(here)) = (world.me(), world.pos) else { return };
+        if speaker.eq_ignore_ascii_case(&me.name) || self.pending.is_some() || scene.people.tie(speaker).grudge() {
+            return;
+        }
+        let near = pos.is_some_and(|at| at.z == here.z && at.distance(here) <= defs.within);
+        let key = speaker.to_lowercase();
+        let a_bot = scene.bots.contains(&key);
+        // An NPC talks as well, and is no company.
+        let somebody = |c: &&crate::world::Creature| c.kind == CreatureKind::Player && c.id != me.id;
+        let others: Vec<String> = world.visible_creatures().filter(somebody).map(|c| c.name.clone()).collect();
+        if !privately && !(near && others.iter().any(|name| name.eq_ignore_ascii_case(speaker))) {
+            return;
+        }
+        let (said, named) = without_name(&words_of(text), &me.name, &others);
+        let for_another = |name: &String| !name.eq_ignore_ascii_case(speaker) && without_name(&said, name, &[]).1;
+        if !named && !privately && others.iter().any(for_another) {
+            return;
+        }
+        let talking = self.talks.get(&key).is_some_and(|talk| now - talk.last < STILL_TALKING_SECONDS);
+        let alone = || {
+            let close = |c: &&crate::world::Creature| c.pos.z == here.z && c.pos.distance(here) <= ALONE_TILES;
+            world.visible_creatures().filter(somebody).filter(close).count() == 1
+        };
+        if !(named || privately || talking || alone()) || is_order(speaker, &said) {
+            return;
+        }
+        // The language they used before goes first: some words mean something in both.
+        let before = self.talks.get(&key).map_or(0, |talk| talk.tongue);
+        let order = std::iter::once(before).chain((0..defs.tongues.len()).filter(|i| *i != before));
+        let heard = order
+            .filter_map(|i| Some((i, defs.tongues.get(i)?)))
+            .find_map(|(i, tongue)| Some((i, tongue.answers.iter().find(|a| means(&said, &a.hear))?)));
+        let (tongue, lines) = match heard {
+            Some((tongue, answer)) => (tongue, &answer.say),
+            // Only a person is told that the bot did not get it.
+            None if !a_bot && (named || privately || talking) && text.contains('?') => match defs.tongues.get(before) {
+                Some(tongue) => (before, &tongue.unsure),
+                None => return,
+            },
+            None => return,
+        };
+        let talk = self.talks.entry(key).or_insert(Talk { tongue, answers: 0, last: now });
+        if now - talk.last > FORGET_TALK_SECONDS {
+            talk.answers = 0;
+        }
+        (talk.tongue, talk.last) = (tongue, now);
+        if talk.answers >= if a_bot { defs.answers_to_bots } else { defs.answers } {
+            return;
+        }
+        if let Some(text) = pick(lines, &defs.tongues[tongue], speaker, None, scene.facts, rng) {
+            talk.answers += 1;
+            let due = now + rng.range(defs.delay.0, defs.delay.1);
+            self.pending = Some(Pending { to: speaker.to_string(), privately, text, due });
+        }
+    }
+
+    /// Says what is due, and now and then begins a talk. Returns until when the bot
+    /// should stand still: nobody walks off in the middle of an answer.
+    pub fn tick(&mut self, scene: &Scene, voice: &mut Voice, rng: &mut Rng) -> Option<f64> {
+        let (now, defs) = (scene.now, scene.defs);
+        if let Some(pending) = self.pending.take_if(|pending| pending.due <= now) {
+            let text = pending.text;
+            let speech = if pending.privately { Speech::Private { to: pending.to, text } } else { Speech::Say(text) };
+            voice.say(speech, now, rng);
+        }
+        if let Some(pending) = &self.pending {
+            return (!pending.privately).then_some(pending.due + 0.5);
+        }
+        let next = *self.next_look.get_or_insert_with(|| now + rng.range(defs.look_seconds.0, defs.look_seconds.1));
+        if now >= next {
+            self.next_look = None;
+            self.talks.retain(|_, talk| now - talk.last < FORGET_TALK_SECONDS);
+            self.began.retain(|_, at| now - *at < defs.again_minutes * 60.0);
+            if scene.still && voice.is_idle() {
+                self.begin(scene, voice, rng);
+            }
+        }
+        None
+    }
+
+    fn begin(&mut self, scene: &Scene, voice: &mut Voice, rng: &mut Rng) {
+        let (world, defs, now) = (scene.world, scene.defs, scene.now);
+        let Some(here) = world.pos else { return };
+        let mut near: Vec<_> = world
+            .visible_creatures()
+            .filter(|c| c.kind == CreatureKind::Player && c.id != world.player_id)
+            .filter(|c| c.pos.z == here.z && c.pos.distance(here) <= defs.within)
+            .filter(|c| !self.began.contains_key(&c.name.to_lowercase()) && !scene.people.tie(&c.name).grudge())
+            .collect();
+        near.sort_by_key(|c| (!scene.people.tie(&c.name).good(), c.pos.distance(here), c.id));
+        let Some(them) = near.first() else { return };
+        let key = them.name.to_lowercase();
+        let chance = if scene.people.tie(&them.name).good() { defs.friends } else { defs.strangers };
+        let chance = chance * if scene.bots.contains(&key) { defs.bots } else { 1.0 };
+        if !rng.chance((chance * (0.4 + 1.2 * scene.social)).clamp(0.0, 1.0)) {
+            return;
+        }
+        let tongue = self.talks.get(&key).map_or(0, |talk| talk.tongue);
+        let Some(lines) = defs.tongues.get(tongue) else { return };
+        // What they went through together, the latest first.
+        let shared = scene.people.moments_with(&them.name).find_map(|moment| {
+            let of = |opener: &&Opener| opener.about.as_deref() == Some(moment.what.name());
+            Some((lines.openers.iter().find(of)?, moment.at))
+        });
+        let shared = shared.filter(|_| rng.chance(defs.shared_past));
+        let text = match shared {
+            Some((opener, at)) => {
+                let days = (scene.clock / DAY_SECONDS).saturating_sub(at / DAY_SECONDS);
+                let ago = &lines.ago[[1, 2, 14].iter().filter(|least| days >= **least).count()];
+                pick(&opener.say, lines, &them.name, Some(ago), scene.facts, rng)
+            }
+            None => {
+                let any = lines.openers.iter().filter(|o| o.about.is_none()).flat_map(|o| o.say.iter().cloned());
+                pick(&any.collect::<Vec<_>>(), lines, &them.name, None, scene.facts, rng)
+            }
+        };
+        let Some(text) = text else { return };
+        if voice.say(Speech::Say(text), now, rng) {
+            self.began.insert(key.clone(), now);
+            self.talks.entry(key).or_insert(Talk { tongue, answers: 0, last: now }).last = now;
+        }
+    }
+}
+
+/// One of the lines for which the bot has all the facts, with them filled in.
+fn pick(
+    lines: &[String],
+    tongue: &Tongue,
+    to: &str,
+    ago: Option<&str>,
+    facts: &Facts,
+    rng: &mut Rng,
+) -> Option<String> {
+    let fill = |line: &String| {
+        let known = [
+            ("{name}", Some(first_name(to).to_string())),
+            ("{ago}", ago.map(str::to_string)),
+            ("{doing}", facts.goal.as_ref().and_then(|goal| tongue.doing.get(goal)).cloned()),
+            ("{level}", (facts.level > 0).then(|| facts.level.to_string())),
+            ("{vocation}", facts.vocation.clone()),
+            ("{city}", facts.city.clone()),
+            ("{home}", facts.home.clone()),
+            ("{from}", facts.from.clone()),
+        ];
+        known.iter().try_fold(line.clone(), |line, (fact, value)| match value {
+            Some(value) => Some(line.replace(fact, value)),
+            None => (!line.contains(fact)).then_some(line),
+        })
+    };
+    rng.pick(&lines.iter().filter_map(fill).collect::<Vec<_>>()).cloned()
+}
+
+/// How often the bots' fingers slip, as the files say.
+pub fn slips(behavior: &super::data::Behavior) -> (f64, f64) {
+    behavior.talk.as_ref().map_or((0.0, 0.0), |talk| (talk.slips, talk.corrects))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::brain::data::Behavior;
+    use crate::memory::Moment;
+    use ot_game::{Deed, Position, Report};
+
+    const NOW: u64 = 1_800_000_000;
+
+    struct Setup {
+        world: World,
+        defs: TalkDefs,
+        talker: Talker,
+        voice: Voice,
+        rng: Rng,
+        bots: HashSet<String>,
+        people: People,
+        facts: Facts,
+        still: bool,
+        now: f64,
+    }
+
+    impl Setup {
+        /// The bot, called Me, and Ana, with the lines as they are shipped, and sure fingers.
+        fn new() -> Self {
+            let rules = crate::profile::rules();
+            let text = include_str!("../../../../behavior/talk.toml").to_string();
+            let rest = include_str!("../../../../behavior/town.toml").to_string();
+            let home = include_str!("../../../../behavior/home.toml").to_string();
+            let sources = [("talk.toml".into(), text), ("town.toml".into(), rest), ("home.toml".into(), home)];
+            let defs = Behavior::from_sources(&sources, &[], rules).unwrap().talk.unwrap();
+            let mut world = crate::world::tests::world();
+            let pos = Position::new(101, 100, 7);
+            let ana = crate::world::tests::creature(20, "Ana Lind", true, 0);
+            world.apply(Report::TileAdd { pos, stack_pos: 1, thing: ana }, 0.0, &mut Vec::new());
+            Setup {
+                world,
+                defs,
+                talker: Talker::default(),
+                voice: Voice::new(Vec::new(), &rules.talk),
+                rng: Rng::seeded(3),
+                bots: HashSet::new(),
+                people: People::default(),
+                facts: Facts { level: 28, city: Some("Thais".into()), ..Facts::default() },
+                still: false,
+                now: 0.0,
+            }
+        }
+
+        fn hears(&mut self, text: &str) {
+            let pos = Some(Position::new(101, 100, 7));
+            let class = ot_game::Voice::Say;
+            let event = Event::Heard { speaker: "Ana Lind".into(), class, text: text.into(), pos, channel: None };
+            let order = |_: &str, said: &[String]| means(said, &["join us".into()]);
+            let scene = scene(&self.world, &self.defs, &self.bots, &self.people, &self.facts, self.still, self.now);
+            self.talker.on_events(&[event], &scene, &order, &mut self.rng);
+        }
+
+        /// What it says within so many seconds.
+        fn says(&mut self, seconds: f64) -> Vec<String> {
+            let (mut out, until) = (Vec::new(), self.now + seconds);
+            while self.now < until {
+                self.now += 0.1;
+                let scene = scene(&self.world, &self.defs, &self.bots, &self.people, &self.facts, self.still, self.now);
+                self.talker.tick(&scene, &mut self.voice, &mut self.rng);
+                self.voice.tick(self.now, &mut out);
+            }
+            let said = |deed: Deed| if let Deed::Say(speech) = deed { Some(speech.text().to_string()) } else { None };
+            out.into_iter().filter_map(said).collect()
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn scene<'a>(
+        world: &'a World,
+        defs: &'a TalkDefs,
+        bots: &'a HashSet<String>,
+        people: &'a People,
+        facts: &'a Facts,
+        still: bool,
+        now: f64,
+    ) -> Scene<'a> {
+        Scene { world, defs, bots, people, facts, social: 0.5, still, now, clock: NOW }
+    }
+
+    #[test]
+    fn a_question_is_answered_in_its_language_with_what_is_true() {
+        let mut s = Setup::new();
+        s.hears("what level are you?");
+        let said = s.says(12.0);
+        assert!(said.len() == 1 && said[0].contains("28"), "{said:?}");
+        // The vocation is not known here: no line that needs it is ever said.
+        assert!(!said[0].contains('{'));
+        s.hears("que nivel eres?");
+        let said = s.says(12.0);
+        assert!(said.len() == 1 && said[0].contains("28"), "{said:?}");
+        // From here on Spanish it is, also when it did not understand.
+        s.hears("cuantos dragones caben en una casa?");
+        let said = s.says(12.0);
+        assert!(said.len() == 1 && s.defs.tongues[1].unsure.contains(&said[0].replace("Ana", "{name}")), "{said:?}");
+    }
+
+    #[test]
+    fn what_is_not_meant_for_it_and_orders_are_let_be() {
+        let mut s = Setup::new();
+        s.hears("join us, how are you?");
+        assert!(s.says(12.0).is_empty(), "company sees to that");
+        let bruno = crate::world::tests::creature(21, "Bruno", true, 0);
+        let add = Report::TileAdd { pos: Position::new(102, 100, 7), stack_pos: 1, thing: bruno };
+        s.world.apply(add, 0.0, &mut Vec::new());
+        s.hears("how are you Bruno?");
+        s.hears("how are you?");
+        assert!(s.says(12.0).is_empty(), "with others about it takes a name");
+        s.hears("how are you Me?");
+        assert_eq!(s.says(12.0).len(), 1);
+        s.hears("what level?");
+        assert_eq!(s.says(12.0).len(), 1, "in the middle of a talk it does not");
+        for _ in 0..5 {
+            s.people.hurt("Ana Lind", s.now);
+            s.now += 700.0;
+        }
+        s.hears("how are you Me?");
+        assert!(s.says(12.0).is_empty(), "not with one it holds a grudge against");
+    }
+
+    #[test]
+    fn two_bots_do_not_talk_for_ever() {
+        let mut s = Setup::new();
+        s.bots.insert("ana lind".into());
+        let mut said = 0;
+        for _ in 0..20 {
+            s.hears("how are you Me?");
+            said += s.says(12.0).len();
+        }
+        assert_eq!(said, 2);
+        s.hears("how many dragons fit in a house Me?");
+        assert!(s.says(12.0).is_empty());
+    }
+
+    #[test]
+    fn a_friend_hears_about_yesterday() {
+        let mut s = Setup::new();
+        let moment = |what, days: u64| Moment { what, name: "Ana Lind".into(), at: NOW - days * 86_400, place: None };
+        s.people = People::remember(
+            crate::memory::Remembered { moments: vec![moment(What::Hunted, 1)], ..Default::default() },
+            None,
+        );
+        (s.defs.strangers, s.defs.friends, s.defs.shared_past) = (1.0, 1.0, 1.0);
+        assert!(s.says(300.0).is_empty(), "not while it is busy");
+        s.still = true;
+        let said = s.says(600.0);
+        assert!(said.len() == 1 && said[0].contains("yesterday") && said[0].contains("Ana"), "once: {said:?}");
+        s.now += s.defs.again_minutes * 60.0;
+        assert_eq!(s.says(300.0).len(), 1);
+    }
+
+    #[test]
+    fn a_file_with_a_wrong_line_is_refused() {
+        let check = |change: &dyn Fn(&mut TalkDefs)| {
+            let mut defs = Setup::new().defs;
+            change(&mut defs);
+            defs.check(200).is_err()
+        };
+        assert!(!check(&|_| ()));
+        assert!(check(&|defs| defs.tongues[0].unsure.push("i have {gold}".into())));
+        assert!(check(&|defs| defs.tongues[0].openers[0].about = Some("danced".into())));
+        assert!(check(&|defs| defs.slips = 2.0));
+    }
+}
