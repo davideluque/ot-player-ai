@@ -8,6 +8,21 @@ use ot_bot::{log, manager};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+/// Prints like the standard one, but whoever stops reading early (`otbot story | head`)
+/// is no reason to fall over, nor to leave undone what was asked.
+macro_rules! print {
+    ($($text:tt)*) => {{
+        use std::io::Write;
+        let _ = write!(std::io::stdout(), $($text)*);
+    }};
+}
+macro_rules! println {
+    ($($text:tt)*) => {{
+        use std::io::Write;
+        let _ = writeln!(std::io::stdout(), $($text)*);
+    }};
+}
+
 const USAGE: &str = "\
 otbot: simulated players for Open Tibia servers
 
@@ -306,7 +321,9 @@ async fn show_status(runtime: &Path, watch: bool, json: bool) -> Result<()> {
             }
             print!("{}", status::render(&bots));
         }
-        if !watch {
+        // Nobody is watching any more.
+        let gone = std::io::Write::flush(&mut std::io::stdout()).is_err();
+        if !watch || gone {
             return Ok(());
         }
         tokio::time::sleep(Duration::from_secs(1)).await;
