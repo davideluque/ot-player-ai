@@ -5,6 +5,7 @@
 //! It walks only ways the map knows, and the map's ways all lead back as well: it
 //! never follows anybody into a place it could not leave on foot.
 
+use super::band::Bands;
 use super::pieces::Surroundings;
 use super::reflexes::Reflexes;
 use super::temperament::People;
@@ -15,6 +16,7 @@ use crate::voice::Voice;
 use crate::world::{Creature, Event, World};
 use ot_game::deed::Speech;
 use ot_game::{CreatureKind, Deed, PartyMark, Place, Position};
+use std::cell::RefCell;
 use std::collections::HashSet;
 
 /// It keeps this close: near enough to help, not in the way.
@@ -47,6 +49,10 @@ const SPARE_WORDS_BESIDE_ONE: usize = 2;
 const HELP_SECONDS: f64 = 10.0;
 /// After a walk to them that came to nothing it thinks again this much later.
 const WALK_AGAIN_SECONDS: f64 = 2.0;
+/// After so many in a row there is no way, and it says so.
+const WALKS_TO_GIVE_UP: u32 = 3;
+/// The way across town to those it is to hunt with.
+const MEET_SECONDS: f64 = 90.0;
 
 /// One language: what to listen for, and what to say.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -67,6 +73,8 @@ pub struct Tongue {
     pub no_way: Vec<String>,
     pub bye: Vec<String>,
     pub must_go: Vec<String>,
+    /// To another bot: whether it wants to hunt together.
+    pub ask: Vec<String>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -76,6 +84,8 @@ pub struct CompanyDefs {
     pub stay_minutes: (f64, f64),
     pub wait_for_seconds: f64,
     pub heal_below: f64,
+    /// How many bots hunt together at most.
+    pub band_most: usize,
     /// None: the bots go along with nobody.
     pub tongues: Vec<Tongue>,
 }
@@ -87,6 +97,7 @@ impl Default for CompanyDefs {
             stay_minutes: (60.0, 120.0),
             wait_for_seconds: 120.0,
             heal_below: 0.4,
+            band_most: 4,
             tongues: Vec::new(),
         }
     }
@@ -98,6 +109,8 @@ pub struct Scene<'a> {
     pub defs: &'a CompanyDefs,
     /// Lower-case names of this program's own bots.
     pub bots: &'a HashSet<String>,
+    /// Which of them hunt together.
+    pub bands: &'a RefCell<Bands>,
     /// 0 to 1 each.
     pub social: f64,
     pub patient: f64,
@@ -135,6 +148,8 @@ struct Asked {
     name: String,
     /// The one whose party to join, if that is how they asked.
     party: Option<u32>,
+    /// Another bot, that wants to hunt together: where to meet.
+    meet: Option<Position>,
     tongue: usize,
     privately: bool,
     verdict: Verdict,
@@ -146,6 +161,8 @@ struct Asked {
 #[derive(Clone, Debug)]
 struct Friend {
     name: String,
+    /// The leader of a band of bots.
+    band: bool,
     tongue: usize,
     until: f64,
     /// Told to wait: where.
@@ -156,6 +173,8 @@ struct Friend {
     last_here: Position,
     asked_where: bool,
     said_no_way: bool,
+    /// Walks to them that came to nothing, one after the other.
+    failed: u32,
     /// The spot they left the floor from, and where the passage there comes out.
     went: Option<(Position, Option<Position>)>,
     walk_again_at: f64,
@@ -223,11 +242,11 @@ fn means(said: &[String], phrases: &[String]) -> bool {
     })
 }
 
-fn in_a_party(mark: PartyMark) -> bool {
+pub fn in_a_party(mark: PartyMark) -> bool {
     !matches!(mark, PartyMark::None | PartyMark::Inviting | PartyMark::Invited | PartyMark::Other(_))
 }
 
-fn by_name<'a>(world: &'a World, name: &str) -> Option<&'a Creature> {
+pub fn by_name<'a>(world: &'a World, name: &str) -> Option<&'a Creature> {
     world.visible_creatures().find(|c| c.kind == CreatureKind::Player && c.name.eq_ignore_ascii_case(name))
 }
 
@@ -288,6 +307,12 @@ impl Company {
         use ot_game::Voice as Way;
         let world = scene.around.world;
         let Some(me) = world.me() else { return };
+        // Another bot wants to hunt together: this is the question.
+        let question = scene.bands.borrow().question(scene.around.owner);
+        if let Some((_, meet)) = question.filter(|(by, _)| class == Way::Private && by.eq_ignore_ascii_case(speaker)) {
+            self.consider(speaker, None, Some(meet), 0, true, scene, people, rng);
+            return;
+        }
         // Bots do not send each other about.
         if speaker.eq_ignore_ascii_case(&me.name) || scene.bots.contains(&speaker.to_lowercase()) {
             return;
@@ -337,7 +362,7 @@ impl Company {
                 near(me.pos) && players().filter(|c| c.id != them.id && near(c.pos)).count() == 0
             });
             if named || privately || alone {
-                self.consider(speaker, None, tongue, privately, scene, people, rng);
+                self.consider(speaker, None, None, tongue, privately, scene, people, rng);
             }
             return;
         }
@@ -368,6 +393,7 @@ impl Company {
         &mut self,
         name: &str,
         party: Option<u32>,
+        meet: Option<Position>,
         tongue: usize,
         privately: bool,
         scene: &Scene,
@@ -400,6 +426,7 @@ impl Company {
         self.asked = Some(Asked {
             name: name.to_string(),
             party,
+            meet,
             tongue,
             privately,
             verdict,
@@ -425,8 +452,13 @@ impl Company {
             .is_some_and(|c| here.is_some_and(|here| here.z == c.pos.z && here.distance(c.pos) <= 7));
         say(lines, &friend.name, !near, voice, rng, scene.now);
         people.tell(format!("leaves {}: {why}", friend.name), scene.now);
-        self.leaving_party = Some((scene.now + LEAVE_PARTY_FOR, scene.now + 2.0));
+        self.leave_party_soon(scene.now);
+        scene.bands.borrow_mut().leave(scene.around.owner);
         self.parted = true;
+    }
+
+    pub fn leave_party_soon(&mut self, now: f64) {
+        self.leaving_party = Some((now + LEAVE_PARTY_FOR, now + 2.0));
     }
 
     /// Answers, follows, fights and leaves. Returns what the bot is doing when it
@@ -465,6 +497,10 @@ impl Company {
                 self.part(&[], "they attacked", scene, people, voice, rng);
                 return None;
             }
+        }
+        if friend.band && !scene.bands.borrow().follows(scene.around.owner) {
+            self.part(&lines.bye, "the hunt together is over", scene, people, voice, rng);
+            return None;
         }
         let gone_for = now - friend.seen_at;
         let quiet = scene.at_me.is_empty();
@@ -509,7 +545,7 @@ impl Company {
         // seen, or through the passage by which they left.
         let (to, near) = match them {
             Some(them) if them.pos.distance(here) <= KEEP_TILES => {
-                friend.said_no_way = false;
+                (friend.said_no_way, friend.failed) = (false, 0);
                 if std::mem::take(&mut friend.walks) {
                     mover.stop();
                 }
@@ -531,7 +567,9 @@ impl Company {
         if matches!(mover.state(), MoveState::Failed(_)) {
             friend.walk_again_at = now + WALK_AGAIN_SECONDS;
             mover.stop();
-            if !std::mem::replace(&mut friend.said_no_way, true) {
+            friend.failed += 1;
+            // Once or twice, somebody was only in the way.
+            if friend.failed >= WALKS_TO_GIVE_UP && !std::mem::replace(&mut friend.said_no_way, true) {
                 say(&lines.no_way, &name, true, voice, rng, now);
                 people.tell(format!("finds no way to where {name} went"), now);
             }
@@ -558,14 +596,18 @@ impl Company {
             .collect();
         self.considered.retain(|id| inviting.iter().any(|(inviting, _)| inviting == id));
         for (id, name) in inviting {
-            if !self.considered.insert(id) || scene.bots.contains(&name.to_lowercase()) {
+            let with_them = self.with().is_some_and(|with| with.eq_ignore_ascii_case(&name));
+            if !with_them && scene.bots.contains(&name.to_lowercase()) {
                 continue;
             }
-            if self.with().is_some_and(|with| with.eq_ignore_ascii_case(&name)) {
+            if !self.considered.insert(id) {
+                continue;
+            }
+            if with_them {
                 out.push(Deed::PartyJoin(id));
                 people.tell(format!("joins the party of {name}"), scene.now);
             } else {
-                self.consider(&name, Some(id), 0, false, scene, people, rng);
+                self.consider(&name, Some(id), None, 0, false, scene, people, rng);
             }
         }
     }
@@ -595,11 +637,21 @@ impl Company {
                 say(&lines.later, &name, privately, voice, rng, now);
             }
             if now - asked.asked_at > LATER_SECONDS {
+                if asked.meet.is_some() {
+                    scene.bands.borrow_mut().answer(scene.around.owner, false);
+                }
                 self.asked = None;
             }
             return;
         }
         let Some(asked) = self.asked.take() else { return };
+        if asked.meet.is_some() {
+            let yes = asked.verdict == Verdict::Yes;
+            // Too late: they have gone without it.
+            if !scene.bands.borrow_mut().answer(scene.around.owner, yes) && yes {
+                return;
+            }
+        }
         match asked.verdict {
             Verdict::Taken => {
                 let with = self.with().map(first_name).unwrap_or("somebody").to_string();
@@ -611,7 +663,8 @@ impl Company {
                 people.tell(format!("does not go along with {name}"), now);
             }
             Verdict::Yes => {
-                let Some(them) = by_name(scene.around.world, &name) else {
+                let there = by_name(scene.around.world, &name).map(|them| them.pos).or(asked.meet);
+                let Some(there) = there else {
                     // Asked from afar: it cannot know where they are.
                     say(&lines.lost, &name, true, voice, rng, now);
                     return;
@@ -626,14 +679,18 @@ impl Company {
                 self.leaving_party = None;
                 self.friend = Some(Friend {
                     name,
+                    band: asked.meet.is_some(),
                     tongue: asked.tongue,
-                    until: now + stays * 60.0,
+                    // A hunt together ends when its leader says so.
+                    until: if asked.meet.is_some() { f64::INFINITY } else { now + stays * 60.0 },
                     waits_at: None,
-                    seen: them.pos,
-                    seen_at: now,
-                    last_here: them.pos,
+                    seen: there,
+                    // The walk to where they meet takes its time.
+                    seen_at: if asked.meet.is_some() { now + MEET_SECONDS } else { now },
+                    last_here: there,
                     asked_where: false,
                     said_no_way: false,
+                    failed: 0,
                     went: None,
                     walk_again_at: 0.0,
                     walks: false,
@@ -647,7 +704,7 @@ impl Company {
 }
 
 /// Picks one of the lines and says it, to everybody around or to one alone.
-fn say(lines: &[String], to: &str, privately: bool, voice: &mut Voice, rng: &mut Rng, now: f64) {
+pub fn say(lines: &[String], to: &str, privately: bool, voice: &mut Voice, rng: &mut Rng, now: f64) {
     let lines: Vec<String> = lines.iter().map(|line| line.replace("{name}", first_name(to))).collect();
     let lines: Vec<String> = lines.into_iter().filter(|line| voice.allowed(line)).collect();
     if let Some(text) = rng.pick(&lines).cloned() {

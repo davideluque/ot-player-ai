@@ -52,6 +52,12 @@ impl Approach {
         Self { dest: (dest, near), walks: 0, setbacks: 0, strolled_at: None, queued_at: None }
     }
 
+    /// Whether this is where the customers stand.
+    fn is_there(&self, here: Position) -> bool {
+        let (dest, near) = self.dest;
+        here.z == dest.z && here.distance(dest) <= near
+    }
+
     /// Once more up to the same NPC: it did not answer.
     pub fn again(&mut self) {
         (self.walks, self.strolled_at) = (0, None);
@@ -85,6 +91,12 @@ impl Approach {
                     Coming::OnTheWay
                 }
                 MoveState::Failed(why) => Coming::Never(why),
+                // It had to make way for somebody, and is back in a moment.
+                _ if self.setbacks < SETBACKS && !self.is_there(here) => {
+                    self.setbacks += 1;
+                    mover.go(self.dest.0, self.dest.1, now);
+                    Coming::OnTheWay
+                }
                 _ => Coming::Never("it is not at its place"),
             };
         };
@@ -226,6 +238,23 @@ mod tests {
         assert_eq!(approach.tick(None, &world, &Memory::default(), &mut mover, 1.0), Coming::OnTheWay);
         assert_eq!(*mover.state(), MoveState::Moving);
     }
+
+    #[test]
+    fn a_bot_that_ended_up_elsewhere_goes_back_before_it_calls_the_npc_gone() {
+        let (world, _) = square(3);
+        let here = world.pos.unwrap();
+        let mut mover = Mover::default();
+        let mut approach = Approach::set_out(Position::new(here.x + 9, here.y, here.z), 1, &mut mover, 0.0);
+        let memory = Memory::default();
+        mover.arrive_for_tests();
+        assert_eq!(approach.tick(None, &world, &memory, &mut mover, 1.0), Coming::OnTheWay);
+        assert_eq!(*mover.state(), MoveState::Moving);
+        // At the counter, and nobody there: gone it is.
+        let (mut approach, mut mover) = arrived(&world);
+        let gone = Coming::Never("it is not at its place");
+        assert_eq!(approach.tick(None, &world, &memory, &mut mover, 1.0), gone);
+    }
+
     #[test]
     fn a_bot_whose_way_was_blocked_sets_out_again_and_then_says_what_stopped_it() {
         let (world, _) = square(3);

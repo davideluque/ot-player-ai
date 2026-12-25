@@ -75,6 +75,7 @@ fn load_setup(config: &Config) -> Result<(Setup, Behavior)> {
         blocked_words,
         knowledge: Rc::new(knowledge),
         claims: Rc::default(),
+        bands: Rc::default(),
         bots: Rc::new(RefCell::new(config.load_bots()?.iter().map(|b| b.name.to_lowercase()).collect())),
         online: Rc::default(),
         wardrobe: Rc::new(RefCell::new(Wardrobe::load(&config.paths.runtime.join("wardrobe.txt")))),

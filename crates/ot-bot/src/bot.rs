@@ -46,6 +46,8 @@ pub struct Setup {
     pub knowledge: Rc<Knowledge>,
     /// Which bot of this program stands on which spot.
     pub claims: Rc<RefCell<Claims>>,
+    /// Which bots of this program hunt together.
+    pub bands: Rc<RefCell<crate::brain::band::Bands>>,
     /// Lower-case names of all the bots this program runs.
     pub bots: Rc<RefCell<std::collections::HashSet<String>>>,
     /// Those of them that are in the game right now, by this program's hand.
@@ -120,6 +122,7 @@ pub async fn run_session(
     let shared = Shared {
         knowledge: Rc::clone(&setup.knowledge),
         claims: Rc::clone(&setup.claims),
+        bands: Rc::clone(&setup.bands),
         bots: Rc::clone(&setup.bots),
         online: Rc::clone(&setup.online),
         people: Rc::clone(people),

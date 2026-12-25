@@ -176,6 +176,9 @@ pub struct Bot {
     /// "female" or "male", from its profile.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub sex: Option<&'static str>,
+    /// The town whose surroundings it is in.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub area: Option<String>,
     pub temperament: Named,
     pub level: u16,
     /// Towards the next level, 0 to 100.

@@ -74,6 +74,7 @@ fn new_bot(
         state: "online".into(),
         vocation: vocation.into(),
         sex: Some(sex),
+        area: Some("Greendale".into()),
         temperament: Named::of(temperament),
         level,
         level_percent: 40,
