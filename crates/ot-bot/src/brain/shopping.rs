@@ -84,7 +84,11 @@ pub enum Errand {
 }
 
 impl Errand {
+<<<<<<< HEAD
     pub const NAMES: &'static str = "sell, food, potions, quiver, ammo, bag, weapon, gear";
+=======
+    pub const NAMES: &'static str = "sell, food, potions, quiver, ammo, bag, weapon";
+>>>>>>> origin/main
 
     pub fn parse(name: &str) -> Option<Self> {
         match name {
@@ -323,8 +327,11 @@ struct Wishes<'a> {
     has_quiver: bool,
     /// What the server would not let the bot put on.
     refused: Vec<u16>,
+<<<<<<< HEAD
     /// The piece of equipment it would buy next.
     better: Option<u16>,
+=======
+>>>>>>> origin/main
     ammo: u32,
     gold: u32,
     now: f64,
@@ -373,7 +380,11 @@ pub fn worth_a_visit(
         return false;
     }
     let wishes = Wishes::new(world, knowledge, pack, defs, reflex_defs, now);
+<<<<<<< HEAD
     [Errand::Sell, Errand::Food, Errand::Potions, Errand::Weapon, Errand::Quiver, Errand::Ammo, Errand::Gear]
+=======
+    [Errand::Sell, Errand::Food, Errand::Potions, Errand::Weapon, Errand::Quiver, Errand::Ammo]
+>>>>>>> origin/main
         .into_iter()
         .any(|errand| !wishes.shops_for(errand, here).is_empty())
 }
@@ -662,7 +673,10 @@ impl<'a> Wishes<'a> {
             shoots_from_quiver: items.has_quivers() && ammo_kind.is_some() && calling == Some(WeaponKind::Distance),
             has_quiver: pack.has_quiver(world),
             refused: pack.refused_items().to_vec(),
+<<<<<<< HEAD
             better: None,
+=======
+>>>>>>> origin/main
             ammo_kind: ammo_kind.clone(),
             food: count(&|id| knowledge.food(id).is_some()),
             potions: count(&|id| potion_kinds.iter().any(|(kind, _)| *kind == id)),
@@ -780,7 +794,10 @@ impl<'a> Wishes<'a> {
             (_, Errand::Ammo) if self.shoots_from_quiver && !self.has_quiver => 0,
             (Some(supplies), Errand::Ammo) => supplies.ammo,
             (_, Errand::Quiver) => u32::from(self.shoots_from_quiver),
+<<<<<<< HEAD
             (_, Errand::Gear) => u32::from(self.better.is_some()),
+=======
+>>>>>>> origin/main
             (Some(supplies), Errand::Bag) => u32::from(!supplies.bag.is_empty()),
             // Spears break: a few of what comes in a bundle, one of anything else.
             (_, Errand::Weapon) => match self.weapon.and_then(|item| self.world.item_types().get(item)) {
@@ -889,6 +906,7 @@ impl<'a> Wishes<'a> {
     fn served_by(&self, errand: Errand, ware: &Ware) -> bool {
         match errand {
             Errand::Sell => ware.pays > 0 && self.carried.contains(&ware.item) && self.sells(ware.item) > 0,
+<<<<<<< HEAD
             Errand::Food
             | Errand::Potions
             | Errand::Quiver
@@ -896,6 +914,9 @@ impl<'a> Wishes<'a> {
             | Errand::Bag
             | Errand::Weapon
             | Errand::Gear => {
+=======
+            Errand::Food | Errand::Potions | Errand::Quiver | Errand::Ammo | Errand::Bag | Errand::Weapon => {
+>>>>>>> origin/main
                 let (short, pressing) = (self.short_of(errand), self.pressing(errand));
                 // A handful of arrows is not worth the walk: enough to make a
                 // quiver of what it has, or it saves up and fights with
@@ -934,6 +955,7 @@ impl<'a> Wishes<'a> {
                         return Some((request, Asked::Sale { item: item_id, amount }));
                     }
                 }
+<<<<<<< HEAD
                 Errand::Food
                 | Errand::Potions
                 | Errand::Quiver
@@ -941,6 +963,9 @@ impl<'a> Wishes<'a> {
                 | Errand::Bag
                 | Errand::Weapon
                 | Errand::Gear
+=======
+                Errand::Food | Errand::Potions | Errand::Quiver | Errand::Ammo | Errand::Bag | Errand::Weapon
+>>>>>>> origin/main
                     if !visit.tried.contains(errand) && !self.memory.is_futile(*errand, self.now) =>
                 {
                     let allowance = *visit.allowance.get_or_insert(self.budget(shop.money));
@@ -1412,6 +1437,7 @@ mod tests {
         assert_eq!(wants(&world(1000, true), "paladin"), [Errand::Ammo, Errand::Weapon]);
         assert!(!wants(&world(1000, false), "knight").contains(&Errand::Quiver));
     }
+<<<<<<< HEAD
 
     #[test]
     fn with_money_to_spare_it_buys_what_improves_it_most() {
@@ -1443,4 +1469,6 @@ mod tests {
         assert_eq!(better(Some(SWORD), 100, &[]), None);
         assert_eq!(better(None, 3000, &[]), None, "something to fight with comes first");
     }
+=======
+>>>>>>> origin/main
 }

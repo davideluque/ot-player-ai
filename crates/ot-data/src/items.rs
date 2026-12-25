@@ -189,7 +189,10 @@ pub struct ItemTypes {
     types: Vec<Option<ItemType>>,
     names: HashMap<u16, String>,
     arms: HashMap<u16, Arms>,
+<<<<<<< HEAD
     gear: HashMap<u16, Gear>,
+=======
+>>>>>>> origin/main
     has_quivers: bool,
 }
 

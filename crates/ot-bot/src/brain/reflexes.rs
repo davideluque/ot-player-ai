@@ -14,7 +14,10 @@ use super::pieces::Surroundings;
 use crate::mover::{MoveState, Mover};
 use crate::rng::Rng;
 use crate::world::{Container, Event, Inventory, World};
+<<<<<<< HEAD
 use ot_data::spells::Spell;
+=======
+>>>>>>> origin/main
 use ot_data::{Arms, ItemTypes, WeaponKind};
 use ot_game::deed::Speech;
 use ot_game::report::Notice;

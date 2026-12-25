@@ -18,7 +18,11 @@ pub mod manners;
 pub mod needs;
 pub mod pack;
 pub mod pieces;
+<<<<<<< HEAD
 pub mod quiver;
+=======
+mod quiver;
+>>>>>>> origin/main
 pub mod reactions;
 pub mod reflexes;
 pub mod shopping;

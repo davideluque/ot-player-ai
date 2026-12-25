@@ -78,7 +78,11 @@ score = [
 
 [plan.visit_shop]
 steps = [
+<<<<<<< HEAD
   { shop = ["sell", "food", "potions", "weapon", "quiver", "ammo", "gear"] },
+=======
+  { shop = ["sell", "food", "potions", "weapon", "quiver", "ammo"] },
+>>>>>>> origin/main
 ]
 
 [plan.visit_bank]
