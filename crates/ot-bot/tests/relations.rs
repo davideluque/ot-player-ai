@@ -33,6 +33,9 @@ potions = ["health potion"]
 [pack.supplies]
 food = 10
 spend = 1.0
+
+[pack.eat]
+every_seconds = [5, 8]
 "#;
 
 /// What the shipped files say about friends, with nothing left to chance.
@@ -170,6 +173,37 @@ async fn a_bot_shares_its_food_with_a_friend_when_no_player_looks_on() {
     assert!(story("Bot 1").contains("likes Bot 2, a friend, who helped it 3 times"), "{}", story("Bot 1"));
     assert!(story("Bot 2").contains("likes Bot 1, who helped it once"), "{}", story("Bot 2"));
     assert!(story("Bot 2").contains("got 5 cheese from Bot 1"), "{}", story("Bot 2"));
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_stranger_who_is_hurt_hungry_and_penniless_gets_food() {
+    let accounts = [account(1, 1005, 1005), account(2, 1007, 1005)];
+    let config = SimConfig {
+        accounts: accounts.to_vec(),
+        step_time: Duration::from_millis(160),
+        bags: vec![("Bot 1".into(), vec![Item { id: CHEESE, subtype: Some(20) }])],
+        mana: 0,
+        potions: 0,
+        ..SimConfig::default()
+    };
+    let sim = Sim::start(config).await;
+    let install = Install::new("rel-need", &sim, &accounts, "");
+    use_shipped_relations(&install);
+    let secs = Duration::from_secs;
+    let threw = |e: &SimEvent| matches!(e, SimEvent::Threw { .. });
+    let result = with_manager(&install, async {
+        sim.wait_for("both bots", secs(20), |e| count(e, |e| matches!(e, SimEvent::Login(_))) == 2).await;
+        tokio::time::sleep(secs(20)).await;
+        assert_eq!(count(&sim.events(), threw), 0, "they mean nothing to each other");
+        sim.set_health("Bot 2", HURT);
+        sim.wait_for("some food", secs(40), |e| {
+            count(e, |e| matches!(e, SimEvent::PickedUp { who, item: CHEESE, .. } if who == "Bot 2")) == 1
+        })
+        .await;
+        tokio::time::sleep(secs(15)).await;
+        assert!(sim.health_of("Bot 2").unwrap() > HURT, "it eats, and mends: {:#?}", sim.events());
+    });
+    result.await.unwrap();
 }
 
 /// Out to the rats at once, for some minutes, and home.

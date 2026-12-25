@@ -731,15 +731,17 @@ impl Behavior {
                                 "heal" => {
                                     let missing = || anyhow!("{at}: needs `below`, a share of full health");
                                     let below = f.number_in("below", 0.05, 0.95)?.ok_or_else(missing)?;
-                                    let mut potions = Vec::new();
-                                    if f.has("potions") {
-                                        for potion in f.list("potions")? {
+                                    let mut names = |key: &'static str| -> Result<Vec<String>> {
+                                        let mut names = Vec::new();
+                                        for potion in if f.has(key) { f.list(key)? } else { Default::default() } {
                                             let name = potion.as_str().map(str::trim).filter(|name| !name.is_empty());
-                                            let wrong = || anyhow!("{at}: `potions` must be a list of item names");
-                                            potions.push(name.ok_or_else(wrong)?.to_string());
+                                            let wrong = || anyhow!("{at}: `{key}` must be a list of item names");
+                                            names.push(name.ok_or_else(wrong)?.to_string());
                                         }
-                                    }
-                                    reflexes.heal = Some(Heal { below, potions });
+                                        Ok(names)
+                                    };
+                                    let (potions, mana_potions) = (names("potions")?, names("mana_potions")?);
+                                    reflexes.heal = Some(Heal { below, potions, mana_potions });
                                 }
                                 "strike" => {
                                     let missing = || anyhow!("{at}: needs `keep_mana`, a share of full mana");

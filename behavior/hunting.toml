@@ -12,6 +12,9 @@ calm_after_seconds = 8 # an attacker that has not struck for this long is forgot
 [reflex.heal]
 below = 0.6 # of full health
 potions = ["health potion", "small health potion"]
+# Without the mana for a spell it drinks one of these to pay for it, if it has any.
+# So does a mage out of mana that has nothing to eat and no money for food.
+mana_potions = ["mana potion"]
 
 # In a fight it says the strongest attack spell its level and vocation allow. Those
 # that strike everybody around it only among two monsters or more, and only with

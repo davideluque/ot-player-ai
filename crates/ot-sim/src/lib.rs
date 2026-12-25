@@ -1712,6 +1712,8 @@ impl Sim {
         let mut state = self.state.lock().unwrap();
         if let Some(who) = state.players.iter().position(|p| p.name == name) {
             state.players[who].health = health;
+            let mana = state.players[who].mana;
+            state.send_msg(who, &stats(health, mana));
             state.show_health(who);
         }
     }

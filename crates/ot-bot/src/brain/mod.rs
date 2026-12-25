@@ -482,6 +482,7 @@ impl Brain {
             away: None,
             leaving: true,
             stays: false,
+            parched: false,
         };
         let defs = &self.behavior.reflexes;
         // No plans, but it still heals, still runs, and still sees off what is at
@@ -1045,7 +1046,8 @@ impl Brain {
         let advice = self.duels.tick(&eye, may_fight, &mut people, &mut self.voice, &mut self.rng, now);
         let duel::Advice { fights, runs, away, stays } = advice;
         let leaving = self.making_room.is_some();
-        let me = reflexes::Me { vocation, brave, careful, fights, harmless, runs, away, leaving, stays };
+        let parched = self.drained && self.wont_mend;
+        let me = reflexes::Me { vocation, brave, careful, fights, harmless, runs, away, leaving, stays, parched };
         // Healing needs no hands: it goes on beside whatever else is done. Only
         // one thing at a time waits for the server's answer, though: "Sorry, not
         // possible." must not be taken for the answer to something else.
@@ -1554,7 +1556,8 @@ impl Brain {
                 heal => {
                     let potions = heal.as_ref().map_or(&[][..], |heal| heal.potions.as_slice());
                     let (knowledge, defs) = (&self.shared.knowledge, &self.behavior.pack);
-                    gifts::Short::of(world, knowledge, &self.pack, defs, potions)
+                    let short = gifts::Short::of(world, knowledge, &self.pack, defs, potions);
+                    gifts::Short { in_need: self.wont_mend, ..short }
                 }
             },
         };

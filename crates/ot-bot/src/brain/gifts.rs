@@ -66,6 +66,9 @@ pub struct Short {
     pub potions: u32,
     /// "arrow" or "bolt", for one with a bow.
     pub ammo: Option<(String, u32)>,
+    /// It is hurt, or a mage out of mana, with nothing to eat and no money for
+    /// food: without help it stays that way.
+    pub in_need: bool,
 }
 
 impl Short {
@@ -82,6 +85,7 @@ impl Short {
             food: lacks(likes.food, count(&|item| knowledge.food(item.id).is_some())),
             potions: lacks(likes.potions, count(&|item| is_potion(world, item, potions))),
             ammo: ammo.filter(|(_, few)| *few > 0),
+            in_need: false,
         }
     }
 
@@ -119,7 +123,9 @@ fn spare(scene: &Scene, pack: &Pack, short: &Short) -> Option<(Place, Item, u32)
         let own = pack.shoots(world, |item| pack.shops.for_sale(item) > 0);
         (own.as_ref() != Some(kind)).then(|| offer(&|item| shot_as(world, item).as_ref() == Some(kind), 0, *few))?
     };
-    potions().or_else(ammo).or_else(food)
+    // Food first for the hungry: nothing mends without it.
+    let first = food().filter(|_| short.in_need);
+    first.or_else(potions).or_else(ammo).or_else(food)
 }
 
 /// Something thrown at somebody's feet, for them alone.
@@ -242,11 +248,13 @@ impl Giving {
             let Some(at) = company::by_name(world, &mate.name).map(|them| them.pos) else { continue };
             let near = at.z == here.z && at.distance(here) <= THROW_TILES && world.clear_shot(here, at);
             let may = scene.bands.borrow().gifts.may(scene.owner, id, scene.defs.again_seconds);
-            if !near || !may || !people.tie(&mate.name).good() {
+            // Somebody in real need gets help from anybody who has nothing against them.
+            let (tie, in_need) = (people.tie(&mate.name), mate.short.in_need);
+            if !near || !may || !(tie.good() || (in_need && !tie.grudge())) {
                 continue;
             }
             let Some((from, item, count)) = spare(scene, pack, &mate.short) else { continue };
-            if !people.chooses(&mate.name, "give", scene.defs.chance, rng, now) {
+            if !in_need && !people.chooses(&mate.name, "give", scene.defs.chance, rng, now) {
                 continue;
             }
             let to = Place::Ground { pos: at, stack: 0 };
