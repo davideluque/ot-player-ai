@@ -77,6 +77,8 @@ pub struct RelationDefs {
     pub partner_days: f64,
     /// How likely the bot helps a friend it sees in trouble.
     pub help_friends: f64,
+    /// How likely a bot looking for a place to stand in town goes and stands with one.
+    pub stand_with_friends: f64,
     /// `None`: the bots give each other nothing.
     pub gifts: Option<super::gifts::GiftDefs>,
 }
@@ -90,6 +92,7 @@ impl Default for RelationDefs {
             partner_hunts: 3,
             partner_days: 14.0,
             help_friends: 0.95,
+            stand_with_friends: 0.0,
             gifts: None,
         }
     }

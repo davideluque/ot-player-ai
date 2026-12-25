@@ -147,7 +147,8 @@ enum Kind {
     WalkTo {
         place: Place,
         near: u32,
-        started: bool,
+        /// How near is near enough, once it is on its way.
+        started: Option<u32>,
         face: Option<Direction>,
     },
     Turn {
@@ -301,7 +302,7 @@ impl Node {
             Action::Wait { min, max } => Node::leaf("wait", Kind::Wait { min: *min, max: *max, until: None }),
             Action::Say { lines } => Node::leaf("say", Kind::Say { lines: lines.clone(), queued: false }),
             Action::WalkTo { place, near } => {
-                Node::leaf(&place.label(), Kind::WalkTo { place: *place, near: *near, started: false, face: None })
+                Node::leaf(&place.label(), Kind::WalkTo { place: *place, near: *near, started: None, face: None })
             }
             Action::Turn { dir } => Node::leaf("turn", Kind::Turn { dir: *dir }),
             Action::Shop { errands } => {
@@ -491,25 +492,44 @@ impl Node {
                 }
             }
             Kind::WalkTo { place, near, started, face } => {
-                if !*started {
+                if started.is_none() {
                     let around = Surroundings {
                         world: ctx.world,
                         knowledge: ctx.knowledge,
                         claims: ctx.claims,
                         owner: ctx.owner,
                     };
-                    let Some(found) = place.find(&around, ctx.rng) else { return Status::Failure };
-                    ctx.mover.go(found.pos, *near, ctx.now);
+                    // Rather with a friend who stands about than anywhere else.
+                    let chance = ctx.people.stands_with_friends() * (0.4 + 1.2 * ctx.personality.social);
+                    let friend = (*place == Place::Hangout && ctx.rng.chance(chance.min(1.0)))
+                        .then(|| {
+                            let mut idle = ctx.bands.borrow().idle_mates(ctx.owner);
+                            idle.retain(|(_, mate)| ctx.people.tie(&mate.name).good());
+                            let here = ctx.world.pos?;
+                            idle.into_iter().map(|(_, mate)| mate).min_by_key(|mate| mate.at.distance(here))
+                        })
+                        .flatten();
+                    let beside = friend.and_then(|friend| {
+                        let found = super::pieces::beside(&around, friend.at, ctx.rng)?;
+                        ctx.people.tell(format!("goes and stands with {}", friend.name), ctx.now);
+                        Some(found)
+                    });
+                    // Beside a friend any tile will do.
+                    let near = if beside.is_some() { (*near).max(1) } else { *near };
+                    let Some(found) = beside.or_else(|| place.find(&around, ctx.rng)) else {
+                        return Status::Failure;
+                    };
+                    ctx.mover.go(found.pos, near, ctx.now);
                     *face = found.face;
-                    *started = true;
+                    *started = Some(near);
                 }
                 match ctx.mover.state() {
                     MoveState::Moving => Status::Running,
                     MoveState::Arrived(dest) => {
-                        *started = false;
+                        let near = started.take().unwrap_or(*near);
                         // Arriving counts only if the bot is still there: it may have
                         // been pushed or teleported since.
-                        let there = ctx.world.pos.is_some_and(|pos| pos.z == dest.z && pos.distance(*dest) <= *near);
+                        let there = ctx.world.pos.is_some_and(|pos| pos.z == dest.z && pos.distance(*dest) <= near);
                         if !there {
                             return Status::Failure;
                         }
@@ -523,7 +543,7 @@ impl Node {
                         Status::Success
                     }
                     MoveState::Idle | MoveState::Failed(_) => {
-                        *started = false;
+                        *started = None;
                         Status::Failure
                     }
                 }
@@ -888,10 +908,9 @@ impl Node {
                 *queued = false;
             }
             Kind::WalkTo { started, .. } => {
-                if *started {
+                if started.take().is_some() {
                     mover.stop();
                 }
-                *started = false;
             }
             Kind::Turn { .. } => {}
             Kind::Gather { state, .. } => {

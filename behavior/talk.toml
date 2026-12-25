@@ -45,8 +45,12 @@ hear = ["how are you", "how r u", "how are u", "how is it going", "hows it going
 say = ["good, and you?", "fine {name}, {doing}", "good good, you?", "all good, {doing}", "tired but ok :)", "great, level {level} now"]
 
 [[talk.small.language.answer]]
-hear = ["and you", "and u", "you", "u"]
+hear = ["and you", "and u", "you too"]
 say = ["good too", "same here", "fine, {doing}", "me too :)"]
+
+[[talk.small.language.answer]]
+hear = ["good to see you", "nice to see you", "glad to see you", "nice to meet you"]
+say = ["good to see you too {name}", "you too {name}", "likewise :)"]
 
 [[talk.small.language.answer]]
 hear = ["what are you doing", "what r u doing", "what are u doing", "wyd", "what you doing", "you busy", "are you busy"]
@@ -154,6 +158,10 @@ say = ["bien, y tu?", "todo bien {name}", "bien, {doing}", "aqui andamos, y tu?"
 [[talk.small.language.answer]]
 hear = ["y tu", "y vos", "y usted"]
 say = ["bien tambien", "igual", "bien, {doing}"]
+
+[[talk.small.language.answer]]
+hear = ["que bueno verte", "me alegro de verte", "un gusto verte"]
+say = ["igualmente {name}", "lo mismo digo {name}", "igual :)"]
 
 [[talk.small.language.answer]]
 hear = ["que haces", "que estas haciendo", "que hace", "estas ocupado", "estas ocupada", "en que andas"]

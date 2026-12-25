@@ -6,7 +6,7 @@
 //! bot does not have at that moment is not said. Nobody talks for ever: after a
 //! few answers to the same person the bot leaves it at that for a while.
 
-use super::company::{first_name, means, without_name, words_of};
+use super::company::{first_name, meant, without_name, words_of};
 use super::temperament::People;
 use crate::memory::What;
 use crate::rng::Rng;
@@ -255,7 +255,7 @@ impl Talker {
         let order = std::iter::once(before).chain((0..defs.tongues.len()).filter(|i| *i != before));
         let heard = order
             .filter_map(|i| Some((i, defs.tongues.get(i)?)))
-            .find_map(|(i, tongue)| Some((i, tongue.answers.iter().find(|a| means(&said, &a.hear))?)));
+            .find_map(|(i, tongue)| Some((i, closest(&tongue.answers, &said)?)));
         let (tongue, lines) = match heard {
             Some((tongue, answer)) => (tongue, &answer.say),
             // Only a person is told that the bot did not get it.
@@ -348,6 +348,14 @@ impl Talker {
     }
 }
 
+/// The answer to what was said: "good to see you" is no goodbye, whatever "see you"
+/// alone would be, so the longest phrase counts.
+fn closest<'a>(answers: &'a [Answer], said: &[String]) -> Option<&'a Answer> {
+    let fits = answers.iter().filter_map(|answer| Some((meant(said, &answer.hear)?, answer)));
+    // Of equals the first in the file.
+    fits.reduce(|best, next| if next.0 > best.0 { next } else { best }).map(|(_, answer)| answer)
+}
+
 /// One of the lines for which the bot has all the facts, with them filled in.
 fn pick(
     lines: &[String],
@@ -434,7 +442,7 @@ mod tests {
             let pos = Some(Position::new(101, 100, 7));
             let class = ot_game::Voice::Say;
             let event = Event::Heard { speaker: "Ana Lind".into(), class, text: text.into(), pos, channel: None };
-            let order = |_: &str, said: &[String]| means(said, &["join us".into()]);
+            let order = |_: &str, said: &[String]| meant(said, &["join us".into()]).is_some();
             let scene = scene(&self.world, &self.defs, &self.bots, &self.people, &self.facts, self.still, self.now);
             self.talker.on_events(&[event], &scene, &order, &mut self.rng);
         }
@@ -498,6 +506,9 @@ mod tests {
         assert_eq!(s.says(12.0).len(), 1);
         s.hears("what level?");
         assert_eq!(s.says(12.0).len(), 1, "in the middle of a talk it does not");
+        s.hears("good to see you Me");
+        let said = s.says(12.0);
+        assert!(said.len() == 1 && !said[0].contains("bye") && !said[0].contains("cya"), "{said:?}");
         for _ in 0..5 {
             s.people.hurt("Ana Lind", s.now);
             s.now += 700.0;
