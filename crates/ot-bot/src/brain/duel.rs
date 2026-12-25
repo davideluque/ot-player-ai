@@ -289,7 +289,7 @@ impl Duels {
         };
         if let Some(how) = over {
             if duel.decided {
-                people.tell(format!("is done with {}: {how}", duel.name), now);
+                people.tell_for_good(format!("is done with {}: {how}", duel.name), now);
                 let asks = safe && foe.is_some() && !std::mem::replace(&mut past.asked_why, true);
                 say(if asks { &eye.lines.why } else { &[] }, &duel.name, rng);
                 if safe {
@@ -334,7 +334,7 @@ impl Duels {
                     Choice::Run => "runs from",
                     Choice::FightBack => "fights back against",
                 };
-                people.tell(format!("{does} {}: {why} ({})", duel.name, odds.in_words()), now);
+                people.tell_for_good(format!("{does} {}: {why} ({})", duel.name, odds.in_words()), now);
                 match choice {
                     Choice::Warn => {
                         (duel.warned_at, past.warned) = (Some(now), true);

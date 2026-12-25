@@ -24,6 +24,8 @@ use tokio::sync::watch;
 pub const TICK: Duration = Duration::from_millis(100);
 /// The server refuses a logout during or right after a fight; keep asking for as
 /// long as a fight lasts by the rules, and this much longer.
+/// How it is doing is written down this often: an hour's last line stays.
+const STANDING_SECONDS: f64 = 120.0;
 const LOGOUT_MARGIN: f64 = 15.0;
 const LOGOUT_RETRY: f64 = 4.0;
 
@@ -157,6 +159,9 @@ pub async fn run_session(
 
     let tell = |what: Happening| setup.watches.of(name, |watch| watch.happened(what));
     tell(Happening::new("login", "logged in", None));
+    let diary = setup.memory.diary(name);
+    let area = |world: &World| world.pos.and_then(|pos| setup.knowledge.area(pos));
+    let mut standing_at = 0.0f64;
 
     let layout = Layout(&setup.items);
     loop {
@@ -201,6 +206,7 @@ pub async fn run_session(
                             died = true;
                             log::line(name, "died");
                             tell(Happening::new("death", "died", world.pos));
+                            diary.note("died", area(&world));
                             let mut s = status.borrow_mut();
                             s.deaths += 1;
                             s.died_at = Some(Instant::now());
@@ -215,6 +221,7 @@ pub async fn run_session(
                         Event::LevelChanged { old, new } => {
                             let how = if new > old { "reached" } else { "fell back to" };
                             tell(Happening::new("level", format!("{how} level {new}"), world.pos));
+                            diary.note(&format!("{how} level {new}"), area(&world));
                         }
                         Event::Message { class: Notice::Small, text } if leaving.is_some() => {
                             status.borrow_mut().detail = format!("waiting to log out: {text}");
@@ -252,6 +259,11 @@ pub async fn run_session(
                     None => {}
                 }
                 update_status(status, &world, &brain, started);
+                // Not before it has looked into its backpack.
+                if now >= standing_at + STANDING_SECONDS && world.stats.level > 0 {
+                    standing_at = now;
+                    diary.standing(brain.standing(&world));
+                }
                 // The day's tally: what this stretch of time went on.
                 let mut s = status.borrow_mut();
                 let doing = if leaving.is_some() { "idle" } else { brain.status.doing.as_str() };
@@ -300,6 +312,9 @@ pub async fn run_session(
                 }
                 None => status.borrow_mut().set("leaving", ""),
             }
+        }
+        for what in brain.lasting() {
+            diary.note(&what, area(&world));
         }
         for what in brain.news() {
             let kind = if what.starts_with("turns to: ") { "plan" } else { "story" };

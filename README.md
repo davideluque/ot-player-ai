@@ -91,6 +91,7 @@ cp bots.example.toml bots.toml         # one entry per bot: account, password, c
 ./target/release/otbot reload    # re-read behavior/*.toml without stopping
 ./target/release/otbot check     # check config and behavior files without connecting
 ./target/release/otbot knowledge # the places the bots know on this server's map
+./target/release/otbot story     # what the bots have lived through lately; with a name, that one's life
 ```
 
 `otbot status` also shows, for each bot, how its time since the start was divided between hunting, standing idle, shops and bank, walking and being offline, and how many plans it carried through, ran away from, or dropped for something else.
