@@ -96,6 +96,8 @@ pub enum Action {
         min: f64,
         max: f64,
     },
+    /// Logs out and stays away until its own night is over.
+    Sleep,
     /// `None` picks a direction at random.
     Turn {
         dir: Option<Direction>,
@@ -135,6 +137,8 @@ pub struct Behavior {
     pub pack: PackDefs,
     pub outfit: crate::wardrobe::OutfitDefs,
     pub home: Option<HomeDef>,
+    /// How long the bots sleep. `None`: they have no hours of their own.
+    pub sleep: Option<super::hours::HoursDef>,
     pub company: super::company::CompanyDefs,
 }
 
@@ -364,6 +368,10 @@ fn parse_step(value: &Value, at: String, check_line: &dyn Fn(&str) -> Result<()>
                 _ => bail!("{at}: `wait` is a number of seconds, or [shortest, longest]"),
             }
         }
+        "offline" if f.table.get("offline").and_then(Value::as_str) == Some("night") => {
+            f.get("offline");
+            Action::Sleep
+        }
         word @ ("idle" | "offline") => {
             let idle = word == "idle";
             let (min, max) = match f.table.get(word) {
@@ -383,7 +391,7 @@ fn parse_step(value: &Value, at: String, check_line: &dyn Fn(&str) -> Result<()>
                     Action::Offline { min, max }
                 }
                 _ if idle => bail!("{at}: `idle` is [shortest, longest] in seconds"),
-                _ => bail!("{at}: `offline` is [shortest, longest] in minutes, up to a day"),
+                _ => bail!("{at}: `offline` is [shortest, longest] in minutes, up to a day, or \"night\""),
             }
         }
         "say" => {
@@ -510,7 +518,7 @@ fn parse_plan(value: &Value, at: String, check_line: &dyn Fn(&str) -> Result<()>
         bail!("{at}: a plan needs at least one step");
     }
     // A bot that comes back from a break starts afresh: nothing after it is done.
-    let early = steps.iter().rev().skip(1).any(|step| matches!(step.action, Action::Offline { .. }));
+    let early = steps.iter().rev().skip(1).any(|step| matches!(step.action, Action::Offline { .. } | Action::Sleep));
     if early && kind == PlanKind::Sequence {
         bail!("{at}: `offline` is the last step of its plan: the bot comes back with a fresh mind");
     }
@@ -558,6 +566,7 @@ impl Behavior {
         let mut pack = PackDefs::default();
         let mut outfit = crate::wardrobe::OutfitDefs::default();
         let mut home: Option<HomeDef> = None;
+        let mut sleep = None;
         let mut temperaments = Temperaments::default();
         let mut company = super::company::CompanyDefs::default();
         let mut switch_set = false;
@@ -806,6 +815,28 @@ impl Behavior {
                             });
                             f.finish()?;
                         }
+                        "sleep" => {
+                            if name != "night" {
+                                bail!("{at}: unknown (known: night)");
+                            }
+                            if sleep.is_some() {
+                                bail!("{at}: this is already set");
+                            }
+                            let mut f = Fields::new(entry, at.clone())?;
+                            let hours = match f.get("hours") {
+                                Some(Value::Array(a)) if a.len() == 2 => as_number(&a[0]).zip(as_number(&a[1])),
+                                _ => None,
+                            };
+                            sleep = match hours {
+                                Some((shortest, longest))
+                                    if shortest > 0.0 && longest >= shortest && longest <= 16.0 =>
+                                {
+                                    Some(super::hours::HoursDef { shortest, longest })
+                                }
+                                _ => bail!("{at}: `hours` is [shortest, longest], up to 16"),
+                            };
+                            f.finish()?;
+                        }
                         "pack" => {
                             let mut f = Fields::new(entry, at.clone())?;
                             match name.as_str() {
@@ -899,7 +930,7 @@ impl Behavior {
                         }
                         other => {
                             bail!(
-                                "{file}: unknown section `{other}` (goal, plan, need, reflex, pack, home or reaction)"
+                                "{file}: unknown section `{other}` (goal, plan, need, reflex, pack, home, sleep or reaction)"
                             )
                         }
                     }
@@ -924,7 +955,8 @@ impl Behavior {
             }
         }
         reactions.sort_by(|a, b| a.name.cmp(&b.name));
-        let behavior = Behavior { temperaments, goals, plans, needs, reactions, reflexes, pack, outfit, home, company };
+        let behavior =
+            Behavior { temperaments, goals, plans, needs, reactions, reflexes, pack, outfit, home, sleep, company };
         behavior.check_references()?;
         Ok(behavior)
     }

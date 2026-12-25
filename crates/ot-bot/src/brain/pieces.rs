@@ -38,6 +38,8 @@ pub struct Mind<'a> {
     pub errand: bool,
     /// It has more gold on it than it likes to carry.
     pub savings: bool,
+    /// By this bot's own hours it is time to sleep.
+    pub night: bool,
 }
 
 /// A number between 0 and 1 that a goal's score can use.
@@ -61,11 +63,13 @@ pub enum Input {
     Errand,
     /// 1 when the bot has more gold on it than it likes to carry.
     Savings,
+    /// 1 when it is night by the bot's own hours, else 0.
+    Night,
 }
 
 impl Input {
     pub const NAMES: &'static str =
-        "always, health, can_hunt, needy, errand, savings, personality.brave, personality.greedy, personality.social, personality.lazy, personality.patient, need.restless, need.errands, need.hunt, need.tired";
+        "always, health, can_hunt, needy, errand, savings, night, personality.brave, personality.greedy, personality.social, personality.lazy, personality.patient, need.restless, need.errands, need.hunt, need.tired";
 
     pub fn parse(name: &str) -> Option<Input> {
         Some(match name {
@@ -75,6 +79,7 @@ impl Input {
             "needy" => Input::Needy,
             "errand" => Input::Errand,
             "savings" => Input::Savings,
+            "night" => Input::Night,
             "personality.brave" => Input::Brave,
             "personality.greedy" => Input::Greedy,
             "personality.social" => Input::Social,
@@ -97,6 +102,7 @@ impl Input {
             Input::Needy => f64::from(u8::from(mind.needy)),
             Input::Errand => f64::from(u8::from(mind.errand)),
             Input::Savings => f64::from(u8::from(mind.savings)),
+            Input::Night => f64::from(u8::from(mind.night)),
             Input::Health => {
                 let stats = &mind.world.stats;
                 let share = f64::from(stats.health) / f64::from(stats.max_health.max(1));

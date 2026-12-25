@@ -9,10 +9,11 @@
 | After the handover: the poor archer, and the others who run out of what they fight with | done: arrows by the quiver or not at all, spears for the trip, a mage's mana; seen on a private copy of the real server but for the two things named under "Since the handover" |
 | Not tied to one game version or server | done |
 | The read-only HTTP API (issue #37) | done: seen on a private copy of the real server |
-| The real Tibia world: bots on a Canary server | under way: the profile `canary-860` reads its files and the whole map and speaks its 8.60; one bot has lived in Thais for an hour; the run with five is under way |
+| The real Tibia world: bots on a Canary server | under way: the profile `canary-860` reads its files and the whole map and speaks its 8.60; one bot has lived in Thais for an hour and five for three hours; still to be seen there: the quiver, and that a bot fighting back gets no skull |
 | 4. Join and help a player | done: on the simulated server and seen on a private copy of the real server; on the shared test server since 2026-12-24 (see "Milestone 4: going along with a player") |
 | Hunting together (issue #33) | done, on the shared server since 2026-12-25 00:09 UTC |
-| 5 to 8 | not started |
+| 5. A long life (issue #16) | under way: better equipment, attack spells, a diary and own hours are built; the long run on the private copy is on |
+| 6 to 8 | not started |
 
 ## Since the handover
 
@@ -225,6 +226,14 @@ default; what it knows of today's map is the same as before, byte for byte.
   took gold, meat and cheese from the bodies, ate, came home on foot at level
   16 with 769 gold, paid 669 into the bank and stood about in town. No
   unreadable packet, never stuck.
+- **Three hours, five bots** (2026-12-24 22:01 to 2026-12-25 01:05 UTC). No
+  deaths, no unreadable packets, no lost connections. Four bots went from
+  level 8 to 18, 19 and 20, and from 16 to 24. The fifth, an archer without a
+  quiver, stayed at level 8 and mostly stood about. All five took a break
+  offline of 26 to 54 minutes; three were back before the
+  run ended. At the end two were in a fight, so the server refused their logout and
+  the program closed the connections. Three times a bot gave up on a plan, five
+  times it did not find a shopkeeper at his place; each went on with something else.
 - **What a shop does not deal in is learned.** One shopkeeper buys a tome only
   after a quest. The server's file says "buys", his window did not; the bot
   went to him again and again. Now the window counts for more than the file.
@@ -286,6 +295,11 @@ default; what it knows of today's map is the same as before, byte for byte.
   day. `otbot story` tells the latest of all bots, `otbot story NAME` one bot's
   life: its days, whom it likes and why. It only reads, and works while the bots
   play. Nothing anybody said is in it.
+- **Own hours.** Each bot goes to bed at a time of its own and sleeps six to
+  eight hours (`[sleep.night]` and `[goal.sleep]` in `behavior/town.toml`). The
+  times are spread around the clock, so some are always awake, and they are the
+  same after a restart. A bot finishes what it is at first, and no break ends in
+  the middle of its night. Tested; not yet seen live.
 - Still to do: the run of several hours, and what it shows.
 
 ### At the counter
@@ -449,8 +463,8 @@ The owner's order of 2026-12-24:
    fixed gender for every bot, in the bots file; the three fields the dashboard
    asked for (an id of the map file, the band of each goal, the monsters of the
    hunting ground): done, and on the shared server.
-3. Under way. The real Tibia world: bots on the Canary server. One bot for an
-   hour: done. Five for three hours: running. The
+3. The real Tibia world: bots on the Canary server. One bot for an hour: done.
+   Five for three hours: done. Left to see: quivers, and skulls. The
    bots on the current server go on until the owner decides to switch.
 4. Milestone 4 (issue #5): joining the owner: done, on the shared server.
 5. Bots that hunt together (issue #33): done, on the shared server.
