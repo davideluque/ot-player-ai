@@ -85,6 +85,24 @@ impl Wardrobe {
     /// costs the bot its memory of the look, nothing else.
     pub fn keep(&mut self, name: &str, look: Look) {
         self.looks.insert(name.to_lowercase(), look);
+        self.write();
+    }
+
+    /// Hands the looks of renamed characters, `(old, new)`, to their new names.
+    pub fn rename(&mut self, names: &[(String, String)]) {
+        let mut moved = false;
+        for (old, new) in names.iter().filter(|(old, new)| !old.eq_ignore_ascii_case(new)) {
+            if let Some(look) = self.looks.remove(&old.to_lowercase()) {
+                self.looks.insert(new.to_lowercase(), look);
+                moved = true;
+            }
+        }
+        if moved {
+            self.write();
+        }
+    }
+
+    fn write(&self) {
         if let Some(path) = &self.path {
             let lines: Vec<String> = self.looks.iter().map(|(name, look)| line(name, look)).collect();
             let fresh = path.with_extension("new");
@@ -280,6 +298,17 @@ mod tests {
         }
         assert!(styles.len() > 100, "the same few looks again and again");
         assert_eq!(choose(&[], None, &OutfitDefs::default(), last_colour(), &mut rng), None);
+    }
+
+    #[test]
+    fn a_renamed_bot_wears_what_it_wore() {
+        let look = Look { outfit: Outfit { look_type: 129, head: 10, ..Outfit::default() }, until: 5 };
+        let mut wardrobe = Wardrobe::default();
+        wardrobe.keep("Bot One", look);
+        for _ in 0..2 {
+            wardrobe.rename(&[("Bot One".into(), "Edda Rook".into())]);
+            assert_eq!((wardrobe.look("edda rook"), wardrobe.look("Bot One")), (Some(look), None));
+        }
     }
 
     #[test]

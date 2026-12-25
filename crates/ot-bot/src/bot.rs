@@ -119,8 +119,8 @@ pub async fn run_session(
     let logout_patience = logout_patience(rules);
     let mut world = World::new(Rc::clone(&setup.items), rules);
     let current = Rc::clone(&behavior.borrow_and_update());
-    // A number for this bot that the others do not have: its name, hashed.
-    let owner = name.bytes().fold(2166136261u32, |h, b| (h ^ u32::from(b)).wrapping_mul(16777619));
+    // A number for this bot that the others do not have: its first name, hashed.
+    let owner = entry.born().bytes().fold(2166136261u32, |h, b| (h ^ u32::from(b)).wrapping_mul(16777619));
     let shared = Shared {
         knowledge: Rc::clone(&setup.knowledge),
         claims: Rc::clone(&setup.claims),
@@ -134,6 +134,7 @@ pub async fn run_session(
         owner,
         vocation: entry.vocation.clone(),
         name: entry.name.clone(),
+        born: entry.born().to_string(),
         temperament: entry.temperament.clone(),
         seconds_since_death: status.borrow().died_at.map(|at| at.elapsed().as_secs_f64()),
         death_place: status.borrow().died_where.map(|(x, y, z)| ot_game::Position::new(x, y, z)),

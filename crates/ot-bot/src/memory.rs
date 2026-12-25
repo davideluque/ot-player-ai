@@ -298,6 +298,82 @@ impl Drop for Memory {
     }
 }
 
+/// Moves everything known by and of characters that were renamed, `(old, new)`,
+/// to their new names, in one go: what they remember, what others remember of
+/// them, and their diaries. Before the first change a copy of the file is made.
+/// Says who was moved; nothing is left to move the next time.
+pub fn rename(path: &Path, world: &str, names: &[(String, String)]) -> Result<Vec<String>> {
+    if names.is_empty() || !path.exists() {
+        return Ok(Vec::new());
+    }
+    let mut db = Connection::open(path).with_context(|| format!("cannot open {}", path.display()))?;
+    migrate(&mut db).with_context(|| format!("cannot use {}", path.display()))?;
+    let known = "SELECT 1 FROM bonds WHERE world = ?1 AND (bot = ?2 OR name = ?3)
+        UNION ALL SELECT 1 FROM moments WHERE world = ?1 AND (bot = ?2 OR name = ?3)
+        UNION ALL SELECT 1 FROM diary WHERE world = ?1 AND name = ?3
+        UNION ALL SELECT 1 FROM lives WHERE world = ?1 AND name = ?3 LIMIT 1";
+    let mut moving = Vec::new();
+    for (old, new) in names.iter().filter(|(old, new)| old != new) {
+        let itself = db.query_row(known, params![world, old.to_lowercase(), old], |_| Ok(())).optional()?.is_some();
+        if itself || !told_of(&db, world, old, new)?.is_empty() {
+            moving.push((old, new));
+        }
+    }
+    if moving.is_empty() {
+        return Ok(Vec::new());
+    }
+    let copy = path.with_file_name(format!("memory-before-rename-{}.sqlite", crate::wardrobe::today()));
+    db.execute("VACUUM INTO ?1", [copy.to_string_lossy()])?;
+    for_nobody_else(&copy)?;
+    let change = db.transaction()?;
+    for (old, new) in &moving {
+        let (was, is) = (old.to_lowercase(), new.to_lowercase());
+        for table in ["bonds", "moments"] {
+            // As it remembers, and as it is remembered.
+            let own = format!("UPDATE OR REPLACE {table} SET bot = ?3 WHERE world = ?1 AND bot = ?2");
+            change.execute(&own, params![world, was, is])?;
+            let others = format!("UPDATE OR REPLACE {table} SET who = ?3, name = ?4 WHERE world = ?1 AND who = ?2");
+            change.execute(&others, params![world, was, is, new])?;
+        }
+        for table in ["diary", "lives"] {
+            let own = format!("UPDATE OR REPLACE {table} SET bot = ?3, name = ?4 WHERE world = ?1 AND bot = ?2");
+            change.execute(&own, params![world, was, is, new])?;
+        }
+        for (id, what) in told_of(&change, world, old, new)? {
+            change.execute("UPDATE diary SET what = ?2 WHERE id = ?1", params![id, what])?;
+        }
+    }
+    change.commit()?;
+    Ok(moving.into_iter().map(|(_, new)| new.clone()).collect())
+}
+
+/// The lines of all diaries that speak of the old name, as they read with the new one.
+fn told_of(db: &Connection, world: &str, old: &str, new: &str) -> rusqlite::Result<Vec<(i64, String)>> {
+    let mut lines = db.prepare("SELECT id, what FROM diary WHERE world = ?1 AND instr(what, ?2) > 0")?;
+    let lines = lines.query_map(params![world, old], |row| Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?)))?;
+    let mut told = lines.collect::<rusqlite::Result<Vec<_>>>()?;
+    told.retain_mut(|(_, what)| {
+        let now = called(what, old, new);
+        std::mem::replace(what, now) != *what
+    });
+    Ok(told)
+}
+
+/// The text with `new` for `old`, where that is a name and not a piece of a longer one.
+fn called(text: &str, old: &str, new: &str) -> String {
+    let (mut out, mut rest) = (String::new(), text);
+    while let Some(at) = rest.find(old) {
+        let after = &rest[at + old.len()..];
+        let part = |c: Option<char>| c.is_some_and(char::is_alphanumeric);
+        // What was copied so far may have ended in the middle of a word.
+        let before = rest[..at].chars().next_back().or_else(|| out.chars().next_back());
+        out += &rest[..at];
+        out += if part(before) || part(after.chars().next()) { old } else { new };
+        rest = after;
+    }
+    out + rest
+}
+
 /// Names of real players are in it.
 fn for_nobody_else(path: &Path) -> std::io::Result<()> {
     #[cfg(unix)]
@@ -527,6 +603,41 @@ mod tests {
             Remembered { bonds: vec![("Bruno".into(), bond)], moments: vec![moment(What::Attacked, "Bruno", now)] };
         assert_eq!(Memory::open(&folder.file(), "here").unwrap().of("mira").0, expected);
         assert_eq!(Memory::open(&folder.file(), "there").unwrap().of("mira").0, Remembered::default());
+    }
+
+    #[test]
+    fn a_renamed_bot_keeps_its_life_and_its_friends() {
+        let folder = Folder::new("rename");
+        let now = crate::wardrobe::today();
+        let mut bond = Bond::default();
+        bond.note(What::Helped, now);
+        let standing = Standing { level: 9, experience: 5000, gold: 12, bank: Some(3) };
+        {
+            let memory = Memory::open(&folder.file(), "w").unwrap();
+            for (bot, friend) in [("Bot One", "Bot Two"), ("Bot Two", "Bot One"), ("Bot Two", "Ana")] {
+                memory.of(bot).1.unwrap().write(&moment(What::Helped, friend, now), Some(bond));
+            }
+            memory.diary("Bot One").note("hunted with Bot Two and Bot Twofold", Some("Thais"));
+            memory.diary("Bot One").standing(standing);
+        }
+        let names = [("Bot One".to_string(), "Edda Rook".to_string()), ("Bot Two".into(), "Tam Hollis".into())];
+        assert_eq!(rename(&folder.file(), "elsewhere", &names).unwrap(), Vec::<String>::new());
+        assert_eq!(rename(&folder.file(), "w", &names).unwrap(), ["Edda Rook", "Tam Hollis"]);
+        assert_eq!(rename(&folder.file(), "w", &names).unwrap(), Vec::<String>::new(), "only once");
+
+        let memory = Memory::open(&folder.file(), "w").unwrap();
+        let friends = |bot: &str| memory.of(bot).0.bonds.into_iter().map(|(name, _)| name).collect::<Vec<_>>();
+        assert_eq!(friends("Edda Rook"), ["Tam Hollis"]);
+        assert_eq!(friends("Tam Hollis"), ["Ana", "Edda Rook"]);
+        assert_eq!(memory.of("Edda Rook").0.moments, [moment(What::Helped, "Tam Hollis", now)]);
+        assert_eq!(memory.of("Bot One").0, Remembered::default());
+        let db = Connection::open(folder.file()).unwrap();
+        let text = |sql: &str| db.query_row(sql, [], |row| row.get::<_, String>(0)).unwrap();
+        assert_eq!(text("SELECT what FROM diary WHERE bot = 'edda rook'"), "hunted with Tam Hollis and Bot Twofold");
+        assert_eq!(text("SELECT name FROM lives WHERE bot = 'edda rook' AND level = 9"), "Edda Rook");
+        let copies = std::fs::read_dir(&folder.0).unwrap().flatten();
+        let copies = copies.filter(|f| f.file_name().to_string_lossy().starts_with("memory-before-rename-"));
+        assert_eq!(copies.count(), 1, "a copy from before");
     }
 
     #[test]
