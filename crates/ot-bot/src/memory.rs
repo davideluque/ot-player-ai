@@ -570,6 +570,19 @@ fn write(db: &Connection, world: &str, note: Note) -> rusqlite::Result<()> {
     .map(|_| ())
 }
 
+/// Writes a whole and settled copy of the memory file, also while the bots run.
+/// A file that is there already is not written over.
+pub fn copy(path: &Path, to: &Path) -> Result<()> {
+    if to.exists() {
+        bail!("{} is there already", to.display());
+    }
+    let db = Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
+        .with_context(|| format!("cannot open {}", path.display()))?;
+    db.execute("VACUUM INTO ?1", [to.to_string_lossy()]).with_context(|| format!("cannot write {}", to.display()))?;
+    for_nobody_else(to)?;
+    Ok(())
+}
+
 /// `memory-20812.sqlite` in the folder `backups` beside the file: the number is
 /// the day, counted from 1970, so that the names sort by age.
 fn back_up(db: &Connection, path: &Path, now: u64) -> Result<()> {
@@ -718,6 +731,12 @@ mod tests {
             back_up(&db, &folder.file(), now + day * DAY).unwrap();
         }
         assert_eq!(std::fs::read_dir(folder.0.join("backups")).unwrap().count(), BACKUPS);
+        // And one more whenever somebody asks, also while the file is in use.
+        let whole = folder.0.join("copy.sqlite");
+        copy(&folder.file(), &whole).unwrap();
+        assert!(copy(&folder.file(), &whole).is_err(), "never over another");
+        drop(db);
+        assert_eq!(Memory::open(&whole, "w").unwrap().of("bo").0.moments.len(), 1);
     }
 
     #[test]

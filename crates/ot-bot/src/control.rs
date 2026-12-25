@@ -12,7 +12,10 @@ use tokio::sync::mpsc;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Command {
     Status,
+    /// Everybody goes somewhere safe and logs out; then the program ends.
     Stop,
+    /// Everybody logs out where they are.
+    StopNow,
     Reload,
     /// How many may be online: asks, or with a number, sets it.
     Online(Option<usize>),
@@ -24,6 +27,7 @@ impl Command {
         match self {
             Command::Status => "status".into(),
             Command::Stop => "stop".into(),
+            Command::StopNow => "stop now".into(),
             Command::Reload => "reload".into(),
             Command::Online(None) => "online".into(),
             Command::Online(Some(wanted)) => format!("online {wanted}"),
@@ -35,6 +39,7 @@ impl Command {
         let command = match (words.next()?, words.next()) {
             ("status", None) => Command::Status,
             ("stop", None) => Command::Stop,
+            ("stop", Some("now")) => Command::StopNow,
             ("reload", None) => Command::Reload,
             ("online", None) => Command::Online(None),
             ("online", Some(wanted)) => Command::Online(Some(wanted.parse().ok()?)),

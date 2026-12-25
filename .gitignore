@@ -2,6 +2,7 @@
 # Local settings and secrets: server address, account names, passwords.
 /config.toml
 /bots.toml
+/accounts.toml
 *.local
 *.local.*
 .env

@@ -13,8 +13,11 @@ otbot: simulated players for Open Tibia servers
 
 usage: otbot [--config FILE] COMMAND
 
-  start [--detach]   log the bots in, one at a time; --detach runs in the background
-  stop               log every bot out and end the program
+  start [N] [--detach]
+                     log the bots in, one at a time, N of them at once;
+                     --detach runs in the background
+  stop [--now]       every bot goes somewhere safe and logs out, then the program
+                     ends: some minutes; --now logs them out where they are
   status [--watch]   what each bot is doing and why (--json for the raw data)
   online [N]         how many bots may be online at once; with N, change it now
                      (no restart; it is remembered; bots come and go one at a time)
@@ -22,6 +25,11 @@ usage: otbot [--config FILE] COMMAND
   check              check the config and behavior files without connecting
   knowledge          what the bots know about the map: places and spots to stand on
   story [BOT]        what the bots have lived through lately; with a name, that one's life
+  backup FILE        a whole copy of the bots' memories, also while they run
+  accounts list      the bots of the settings file as the list a new server's
+                     characters are made from
+  accounts take FILE put the accounts and passwords made there (JSON) into the
+                     accounts file
   fake [PORT]        the HTTP API with invented bots, for building a dashboard: needs
                      no config, no server and no accounts (port 7373 unless given)
 
@@ -51,6 +59,7 @@ fn run(mut args: Vec<String>) -> Result<()> {
         return Ok(());
     };
     args.remove(0);
+    let now = flag(&mut args, "--now");
     let (detach, watch, json) = (flag(&mut args, "--detach"), flag(&mut args, "--watch"), flag(&mut args, "--json"));
     if command == "fake" {
         let port = match args.first() {
@@ -59,17 +68,19 @@ fn run(mut args: Vec<String>) -> Result<()> {
         };
         return ot_bot::api::fake::run(port);
     }
-    // `online` takes a number, or nothing.
+    // `online` and `start` take a number, or nothing.
     let wanted = match (command.as_str(), args.first()) {
-        ("online", Some(number)) => {
-            let wanted: usize =
-                number.parse().map_err(|_| anyhow!("`otbot online` takes a whole number, such as `otbot online 8`"))?;
+        ("online" | "start", Some(number)) => {
+            let wanted: usize = number
+                .parse()
+                .map_err(|_| anyhow!("`otbot {command}` takes a whole number, such as `otbot {command} 8`"))?;
             args.remove(0);
             Some(wanted)
         }
         _ => None,
     };
     let of_whom = (command == "story" && !args.is_empty()).then(|| std::mem::take(&mut args).join(" "));
+    let rest = matches!(command.as_str(), "accounts" | "backup").then(|| std::mem::take(&mut args));
     if let Some(extra) = args.first() {
         bail!("unexpected \"{extra}\"\n\n{USAGE}");
     }
@@ -81,10 +92,37 @@ fn run(mut args: Vec<String>) -> Result<()> {
     let runtime =
         tokio::runtime::Builder::new_current_thread().enable_all().build().context("cannot start the runtime")?;
     let local = tokio::task::LocalSet::new();
+    if let (Some(wanted), "start") = (wanted, command.as_str()) {
+        if runtime.block_on(control::send(&config.paths.runtime, Command::Status))?.is_some() {
+            bail!("otbot is already running here; to change the number: `otbot online {wanted}`");
+        }
+        keep_the_number(&config, wanted)?;
+    }
     match command.as_str() {
         "start" if detach => start_detached(&config, &config_path, &runtime),
-        "start" => local.block_on(&runtime, manager::run(config, signals())),
-        "stop" => runtime.block_on(stop(&config.paths.runtime)),
+        "start" => {
+            let dir = &config.paths.runtime;
+            std::fs::create_dir_all(dir).with_context(|| format!("cannot create {}", dir.display()))?;
+            let file = dir.join("otbot.log");
+            log::open(&file).with_context(|| format!("cannot open {}", file.display()))?;
+            local.block_on(&runtime, manager::run(config, signals()))
+        }
+        "stop" => runtime.block_on(stop(&config.paths.runtime, now)),
+        "backup" => match rest.unwrap_or_default().as_slice() {
+            [file] => {
+                ot_bot::memory::copy(&config.paths.runtime.join("memory.sqlite"), Path::new(file))?;
+                say(&format!("the bots' memories are copied to {file}"))
+            }
+            _ => bail!("`otbot backup FILE`"),
+        },
+        "accounts" => match rest.unwrap_or_default().as_slice() {
+            [what] if what == "list" => {
+                print!("{}", ot_bot::accounts::list(&config)?);
+                Ok(())
+            }
+            [what, file] if what == "take" => say(&ot_bot::accounts::take(&config, Path::new(file))?),
+            _ => bail!("`otbot accounts list`, or `otbot accounts take FILE`"),
+        },
         "status" => runtime.block_on(show_status(&config.paths.runtime, watch, json)),
         "reload" => match runtime.block_on(control::send(&config.paths.runtime, Command::Reload))? {
             Some(answer) if answer.starts_with("ok") => say("reloaded"),
@@ -111,18 +149,24 @@ fn run(mut args: Vec<String>) -> Result<()> {
 fn online_while_stopped(config: &Config, wanted: Option<usize>) -> Result<()> {
     let most = config.bots.max_online;
     let Some(wanted) = wanted else {
-        let kept = ot_bot::roster::remembered(&config.paths.runtime, most);
+        let kept = ot_bot::roster::remembered(&config.paths.runtime, config.bots.play()).min(most);
         return say(&format!(
             "otbot is not running. When it starts, {kept} may be online at once (the config file allows up to {most})."
         ));
     };
+    keep_the_number(config, wanted)?;
+    say(&format!("otbot is not running. When it starts, {wanted} may be online at once."))
+}
+
+/// Writes down how many are to play, for the program that starts next.
+fn keep_the_number(config: &Config, wanted: usize) -> Result<()> {
+    let most = config.bots.max_online;
     if wanted > most {
         bail!(
             "the config file allows at most {most} online (max_online under [bots]); {wanted} is more than that, so nothing was changed"
         );
     }
-    ot_bot::roster::remember(&config.paths.runtime, wanted).context("cannot remember the number")?;
-    say(&format!("otbot is not running. When it starts, {wanted} may be online at once."))
+    ot_bot::roster::remember(&config.paths.runtime, wanted, config.bots.play()).context("cannot remember the number")
 }
 
 fn say(line: &str) -> Result<()> {
@@ -154,18 +198,17 @@ fn start_detached(config: &Config, config_path: &Path, runtime: &tokio::runtime:
     }
     std::fs::create_dir_all(dir).with_context(|| format!("cannot create {}", dir.display()))?;
     let log_path = dir.join("otbot.log");
-    let log_file = std::fs::OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(&log_path)
-        .with_context(|| format!("cannot open {}", log_path.display()))?;
+    // The program writes its log itself; here goes what it says when it cannot.
+    let last_words = dir.join("last-words.txt");
+    let words_file =
+        std::fs::File::create(&last_words).with_context(|| format!("cannot open {}", last_words.display()))?;
     let mut child = std::process::Command::new(std::env::current_exe().context("cannot find the otbot program")?)
         .arg("--config")
         .arg(config_path)
         .arg("start")
         .stdin(std::process::Stdio::null())
-        .stdout(log_file.try_clone()?)
-        .stderr(log_file)
+        .stdout(words_file.try_clone()?)
+        .stderr(words_file)
         // Its own process group: Ctrl-C in this terminal does not reach it.
         .process_group(0)
         .spawn()
@@ -175,7 +218,8 @@ fn start_detached(config: &Config, config_path: &Path, runtime: &tokio::runtime:
     while std::time::Instant::now() < deadline {
         std::thread::sleep(Duration::from_millis(100));
         if let Some(code) = child.try_wait()? {
-            bail!("otbot stopped right away ({code}); see {}", log_path.display());
+            let words = std::fs::read_to_string(&last_words).unwrap_or_default();
+            bail!("otbot stopped right away ({code}): {}", words.trim());
         }
         if matches!(runtime.block_on(control::send(dir, Command::Status)), Ok(Some(_))) {
             println!("started in the background (pid {}); log: {}", child.id(), log_path.display());
@@ -197,8 +241,11 @@ fn start_detached(config: &Config, config_path: &Path, runtime: &tokio::runtime:
     bail!("otbot did not come up and was stopped again; see {}", log_path.display())
 }
 
-async fn stop(runtime: &Path) -> Result<()> {
-    match control::send(runtime, Command::Stop).await? {
+async fn stop(runtime: &Path, now: bool) -> Result<()> {
+    if !now && control::send(runtime, Command::Status).await?.is_some() {
+        println!("the bots go somewhere safe and log out; that takes some minutes (`otbot stop --now` does not wait)");
+    }
+    match control::send(runtime, if now { Command::StopNow } else { Command::Stop }).await? {
         // The answer arrives when the program is done stopping, and says how it went.
         Some(answer) if answer.starts_with("ok") => say("stopped: every bot is logged out"),
         Some(answer) => Err(anyhow!("stopped, but {}", answer.trim_start_matches("error: "))),

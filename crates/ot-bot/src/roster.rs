@@ -6,14 +6,22 @@
 //! place up, so with more bots than places the names in the game change over
 //! the hours. When fewer may be online than are, the program asks one bot
 //! after another to make room; each finishes what it is doing first.
+//!
+//! Two things keep more bots out than the number asked for: a limit, set when
+//! the machine or the server is slow, and a rest, when the server is about to
+//! restart or the program is stopping.
 
 use std::cell::{Cell, RefCell};
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 use tokio::sync::watch;
 
 pub struct Roster {
     wanted: Cell<usize>,
+    limit: Cell<usize>,
+    /// Nobody plays before this moment.
+    rest: Cell<Option<Instant>>,
     holders: RefCell<Vec<String>>,
     queue: RefCell<VecDeque<String>>,
     leaving: RefCell<Vec<String>>,
@@ -25,6 +33,8 @@ impl Roster {
     pub fn new(wanted: usize) -> Self {
         Self {
             wanted: Cell::new(wanted),
+            limit: Cell::new(usize::MAX),
+            rest: Cell::new(None),
             holders: RefCell::default(),
             queue: RefCell::default(),
             leaving: RefCell::default(),
@@ -37,8 +47,55 @@ impl Roster {
         self.wanted.get()
     }
 
+    /// How many may be in the game at most just now, however many are wanted.
+    pub fn limit(&self) -> usize {
+        self.limit.get()
+    }
+
+    pub fn set_limit(&self, limit: usize) {
+        self.limit.set(limit);
+        self.number_changed();
+    }
+
+    /// Everybody leaves now, all at once, and nobody comes back before this
+    /// much time has gone by.
+    pub fn rest(&self, time: Duration) {
+        self.rest.set(Some(Instant::now() + time));
+        for name in self.holders() {
+            self.ask_to_leave(&name);
+        }
+    }
+
+    pub fn is_resting(&self) -> bool {
+        self.rest.get().is_some()
+    }
+
+    /// Looks whether the rest is over; to be called now and then. True when it
+    /// has just ended.
+    pub fn wake(&self) -> bool {
+        let over = self.rest.get().is_some_and(|until| Instant::now() >= until);
+        if over {
+            self.rest.set(None);
+            self.number_changed();
+        }
+        over
+    }
+
+    /// How many may hold a place right now, all things counted.
+    fn room(&self) -> usize {
+        if self.is_resting() {
+            return 0;
+        }
+        self.wanted.get().min(self.limit.get())
+    }
+
     pub fn set_wanted(&self, wanted: usize) {
         self.wanted.set(wanted);
+        self.number_changed();
+    }
+
+    fn number_changed(&self) {
+        let wanted = self.room();
         // Those asked to leave for a smaller number may stay for a bigger one.
         let room = wanted.saturating_sub(self.holders.borrow().len() - self.leaving.borrow().len());
         let mut leaving = self.leaving.borrow_mut();
@@ -65,7 +122,7 @@ impl Roster {
         let mut changes = self.changes.subscribe();
         loop {
             let next = self.queue.borrow().front().is_some_and(|first| first == name);
-            if next && self.holders.borrow().len() < self.wanted.get() {
+            if next && self.holders.borrow().len() < self.room() {
                 self.queue.borrow_mut().pop_front();
                 self.holders.borrow_mut().push(name.to_string());
                 self.changed();
@@ -94,7 +151,7 @@ impl Roster {
 
     /// How many more hold a place than may, not counting those already asked to go.
     pub fn too_many(&self) -> usize {
-        (self.holders.borrow().len() - self.leaving.borrow().len()).saturating_sub(self.wanted.get())
+        (self.holders.borrow().len() - self.leaving.borrow().len()).saturating_sub(self.room())
     }
 
     pub fn ask_to_leave(&self, name: &str) {
@@ -119,15 +176,21 @@ pub fn file(runtime: &Path) -> PathBuf {
     runtime.join("online.txt")
 }
 
-/// The number last asked for, if any, and never more than `most`.
-pub fn remembered(runtime: &Path, most: usize) -> usize {
-    let kept = std::fs::read_to_string(file(runtime)).ok().and_then(|text| text.trim().parse::<usize>().ok());
-    kept.map_or(most, |wanted| wanted.min(most))
+/// The number last asked for, if any; otherwise `play`, the one in the settings.
+/// Whoever changes the settings after asking for a number means the new one.
+pub fn remembered(runtime: &Path, play: usize) -> usize {
+    let text = std::fs::read_to_string(file(runtime)).unwrap_or_default();
+    let mut numbers = text.split_whitespace().map(|word| word.parse::<usize>().ok());
+    match (numbers.next().flatten(), numbers.next().flatten()) {
+        (Some(wanted), Some(of)) if of == play => wanted,
+        _ => play,
+    }
 }
 
-pub fn remember(runtime: &Path, wanted: usize) -> std::io::Result<()> {
+/// Keeps the number asked for, and beside it what the settings said then.
+pub fn remember(runtime: &Path, wanted: usize, play: usize) -> std::io::Result<()> {
     std::fs::create_dir_all(runtime)?;
-    std::fs::write(file(runtime), format!("{wanted}\n"))
+    std::fs::write(file(runtime), format!("{wanted} {play}\n"))
 }
 
 #[cfg(test)]
@@ -187,14 +250,35 @@ mod tests {
             .await;
     }
 
+    #[tokio::test(flavor = "current_thread")]
+    async fn a_limit_and_a_rest_keep_bots_out_without_forgetting_the_number() {
+        let roster = Roster::new(2);
+        let (_stop, mut stop) = watch::channel(false);
+        assert!(roster.take_place("Ana", &mut stop).await && roster.take_place("Ben", &mut stop).await);
+        roster.set_limit(1);
+        assert_eq!((roster.wanted(), roster.too_many()), (2, 1));
+        roster.ask_to_leave("Ana");
+        roster.set_limit(usize::MAX);
+        assert!(!roster.asked_to_leave("Ana"), "all is well again before she left");
+        roster.rest(Duration::ZERO);
+        assert!(roster.asked_to_leave("Ana") && roster.asked_to_leave("Ben"), "all at once");
+        roster.give_up_place("Ana");
+        let kept_out = tokio::time::timeout(Duration::from_millis(20), roster.take_place("Ana", &mut stop)).await;
+        assert!(kept_out.is_err() && roster.is_resting());
+        assert!(roster.wake() && !roster.wake());
+        assert!(!roster.asked_to_leave("Ben"), "who has not left yet may stay");
+        roster.queue.borrow_mut().clear();
+        assert!(roster.take_place("Ana", &mut stop).await);
+    }
+
     #[test]
-    fn the_number_is_remembered_and_never_above_what_the_config_allows() {
+    fn the_number_is_remembered_until_the_settings_say_another() {
         let dir = std::env::temp_dir().join(format!("otbot-roster-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         assert_eq!(remembered(&dir, 5), 5, "nothing kept: as many as the config allows");
-        remember(&dir, 3).unwrap();
+        remember(&dir, 3, 5).unwrap();
         assert_eq!(remembered(&dir, 5), 3);
-        assert_eq!(remembered(&dir, 2), 2);
+        assert_eq!(remembered(&dir, 8), 8, "somebody changed the settings since");
         std::fs::write(file(&dir), "many").unwrap();
         assert_eq!(remembered(&dir, 5), 5);
         let _ = std::fs::remove_dir_all(&dir);

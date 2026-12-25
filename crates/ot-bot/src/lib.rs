@@ -1,5 +1,6 @@
 //! Simulated players for Open Tibia servers. See the README for the design.
 
+pub mod accounts;
 pub mod api;
 pub mod bot;
 pub mod brain;
@@ -12,6 +13,7 @@ pub mod memory;
 pub mod mover;
 pub mod net;
 pub mod pathfind;
+pub mod pressure;
 pub mod profile;
 pub mod rng;
 pub mod roster;

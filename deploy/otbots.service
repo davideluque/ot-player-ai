@@ -1,0 +1,36 @@
+# The bots, as a service of their own user. Installed by deploy/install.sh.
+[Unit]
+Description=Bots that play on an Open Tibia server
+After=network.target
+
+[Service]
+User=otbots
+Group=otbots
+WorkingDirectory=/srv/otbots
+ExecStart=/opt/otbots/current/otbot --config /srv/otbots/config.toml start
+# Everybody finishes, goes somewhere safe and logs out: some minutes.
+ExecStop=/opt/otbots/current/otbot --config /srv/otbots/config.toml stop
+TimeoutStopSec=8min
+Restart=on-failure
+RestartSec=60
+
+# The game comes first.
+Nice=10
+CPUQuota=100%
+MemoryMax=2G
+
+# It writes its own folder and nothing else, and talks to this machine only. For
+# a game server on another machine take the two IPAddress lines out.
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ReadWritePaths=/srv/otbots
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+IPAddressDeny=any
+IPAddressAllow=localhost
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target

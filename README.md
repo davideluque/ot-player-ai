@@ -42,7 +42,7 @@ Small independent systems. They talk only through the bot's memory and events, s
 | Needs | Score the possible goals (survive, hunt, sell, restock, rest, socialize, explore) and pick the best, without flip-flopping. | Rust; goals and their numbers in `behavior/*.toml` |
 | Plans | Each goal runs as a behavior tree of small, reusable, interruptible steps. | Rust; plans in `behavior/*.toml` |
 | Reflexes | Heal, flee, fight back. Fast, separate, and able to interrupt any plan. | Rust; thresholds in `behavior/*.toml` |
-| Personality | A few numbers per bot (brave, greedy, social, lazy, patient) that shift the scores, plus its own routine and human delays. | `bots.toml` |
+| Personality | A few numbers per bot (brave, greedy, social, lazy, patient) that shift the scores, plus its own routine and human delays. | `config.toml` |
 | Reactions | Short lines and actions triggered by events (greeting, level up, near death), with cooldowns. | Rust; lines and cooldowns in `behavior/*.toml` |
 | Temperament | The good and the bad sides of players. Each bot has one, drawn from its name: most are friendly or mind their own business, some push in on others' hunting, a few steal from others' kills, and a rare one picks fights. A bot remembers who helped it and who hurt it. | Rust; the chances and the switch in `behavior/temperament.toml` |
 | Company | Asked in chat (English or Spanish) or with a party invitation, a bot goes along with a player: follows, also on stairs, fights beside them, waits when told to, leaves politely. It may say no. | Rust; words, lines and chances in `behavior/company.toml` |
@@ -76,18 +76,20 @@ Requirements: Rust (via [rustup](https://rustup.rs)).
 
 ```sh
 cargo build --release
-cp config.example.toml config.toml     # server address, path to the server's data folder
-cp bots.example.toml bots.toml         # one entry per bot: account, password, character, personality
+cp config.example.toml config.toml     # the one settings file: the server, how many play, who they are
 ```
 
-`config.toml` and `bots.toml` are ignored by git. Create the accounts and characters on your server first, with whatever tool your server offers.
+**To run them beside your server for good, as a service of their own user, follow [docs/DEPLOY.md](docs/DEPLOY.md).** What follows is for trying things out.
+
+Accounts and passwords are in `accounts.toml`, a private file beside it: `[account."Name"]` with `login` and `password`. Git ignores both files. Create the accounts and characters on your server first, with whatever tool your server offers: `otbot accounts list` writes the list of them, and `otbot accounts take FILE` reads what such a tool made (JSON).
 
 ```sh
-./target/release/otbot start     # log every bot in, one at a time, and keep running
+./target/release/otbot start     # log the bots in, one at a time, and keep running
+./target/release/otbot start 15  # fifteen of them at once
 ./target/release/otbot status    # what each bot is doing and why
 ./target/release/otbot online    # how many bots may be online, and how many are
 ./target/release/otbot online 8  # change that number: no restart needed
-./target/release/otbot stop      # log every bot out and exit
+./target/release/otbot stop      # everybody goes somewhere safe and logs out, then it exits
 ./target/release/otbot reload    # re-read behavior/*.toml without stopping
 ./target/release/otbot check     # check config and behavior files without connecting
 ./target/release/otbot knowledge # the places the bots know on this server's map
@@ -96,7 +98,7 @@ cp bots.example.toml bots.toml         # one entry per bot: account, password, c
 
 `otbot status` also shows, for each bot, how its time since the start was divided between hunting, standing idle, shops and bank, walking and being offline, and how many plans it carried through, ran away from, or dropped for something else.
 
-`start` stays in the foreground; add `--detach` to run it in the background. Ctrl-C, `otbot stop` or a `kill` all log every bot out before the program ends. `otbot stop` names any bot whose logout the server did not confirm.
+`start` stays in the foreground; add `--detach` to run it in the background. `otbot stop` gives everybody a few minutes to finish (`stop_minutes`); `otbot stop --now`, Ctrl-C and a `kill` log them out where they are. `otbot stop` names any bot whose logout the server did not confirm.
 
 ### How many bots are online
 
@@ -104,16 +106,18 @@ cp bots.example.toml bots.toml         # one entry per bot: account, password, c
 
 - It works while the bots are running, and it is remembered for the next start (in `online.txt` in the runtime folder). It also works while the program is stopped.
 - Bots come and go one at a time, the way players do. A bot that has to leave finishes what it is doing first: a hunter walks home and sells its loot, a bot in town logs off after a moment. Nobody logs off in the middle of a fight. Lowering the number therefore takes a few minutes.
-- With more bots in `bots.toml` than may be online, they take turns: when one logs off for a break, another that was waiting comes in.
+- With more bots in the settings than may be online, they take turns: when one logs off for a break, another that was waiting comes in.
 - `max_online` in `config.toml` is the ceiling. A higher number is refused; to allow more, raise `max_online` and restart.
-- If you ask for more than there are bots in `bots.toml`, the command says so. For each new bot, create an account with a character on your server, add a `[[bot]]` entry to `bots.toml`, and run `otbot online N` again. New entries are picked up without a restart.
+- If you ask for more than there are bots, the command says so. For each new bot, create an account with a character on your server, add a `[[bot]]` entry to `config.toml` and its account to `accounts.toml`, and run `otbot online N` again. New entries are picked up without a restart.
 
 ## Rules the program keeps
 
 - It connects only to the `host` in `config.toml`, default `127.0.0.1`.
-- It logs bots in slowly, one at a time, and never more than `max_online` in `config.toml` (default 5).
+- It logs bots in slowly, one at a time, and never more than `max_online` in `config.toml` (default 20; 10 play unless you say otherwise).
+- People come first: when the machine or the server is slow for some minutes, fewer bots play, until it is quiet again (`[limits]`).
+- When the server announces a restart they log out, and come back one at a time.
 - It never writes to the server's files or database. It only reads the data folder you point it at.
-- Bots do not begin a fight with a real player unless you say so. What they may do is one switch, `on_real_players` in `behavior/temperament.toml`: `"off"` (never strike at one), `"defend"` (strike back at one who attacks, only while they do) or `"full"` (treat them as bots treat each other, which does let them begin). Among themselves they do fight now and then. The server's own PvP rules apply to them as to anybody.
+- Bots do not begin a fight with a real player unless you say so. What they may do is one switch, `on_real_players` in `config.toml`: `"off"` (never strike at one), `"defend"` (strike back at one who attacks, only while they do) or `"full"` (treat them as bots treat each other, which does let them begin). Among themselves they do fight now and then. The server's own PvP rules apply to them as to anybody.
 - Game files, maps, account names and passwords stay out of git.
 
 ## Development

@@ -113,6 +113,7 @@ const TFS_860: Rules = Rules {
         deposited: "You have deposited",
         withdrawn: "You have withdrawn",
         final_refusals: &["not correct", "banished", "banned", "namelock", "only clients with protocol"],
+        going_down: &["Server is saving game in ", "Server is shutting down in "],
     },
     characters: Characters {
         vocations: &[
@@ -167,6 +168,7 @@ const CANARY_860: Rules = Rules {
         // "Here you are, 100 gold."
         withdrawn: "Here you are,",
         final_refusals: &["not correct", "has been banned", "permanently banned", "namelock"],
+        going_down: &["Server is saving the game in "],
         ..TFS_860.lines
     },
     ..TFS_860
@@ -287,6 +289,7 @@ mod tests {
                 deposited: "You have deposited",
                 withdrawn: "You have withdrawn",
                 final_refusals: &["not correct", "banished", "banned", "namelock", "only clients with protocol"],
+                going_down: &["Server is saving game in ", "Server is shutting down in "],
             },
             characters: Characters {
                 // Only shown to people, not played by.
@@ -323,5 +326,14 @@ mod tests {
         assert_eq!((its.sight, its.fights, its.things, its.words), (ours.sight, ours.fights, ours.things, ours.words));
         assert_eq!((its.talk.npc_hears, its.walking.step_beat_ms), (4, 50));
         assert_eq!(its.characters, ours.characters);
+    }
+
+    #[test]
+    fn each_server_says_in_its_own_words_that_it_restarts() {
+        let said = |name: &str, line: &str| Profile::named(name).unwrap().rules().lines.restarts_in(line);
+        assert_eq!(said("tfs-860", "Server is saving game in 5 minute(s). Please logout."), Some(5));
+        assert_eq!(said("canary-860", "Server is saving the game in 3 minute(s). Please logout."), Some(3));
+        assert_eq!(said("canary-860", "Server is saving the game in a while."), None);
+        assert_eq!(said("canary-860", "You see a server."), None);
     }
 }

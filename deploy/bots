@@ -1,0 +1,132 @@
+#!/bin/sh
+# The bots' command, installed by deploy/install.sh as /usr/local/bin/bots.
+set -eu
+otbot=/opt/otbots/current/otbot
+home=/srv/otbots
+keep=5
+
+usage() {
+    cat <<'END'
+usage: sudo bots COMMAND
+
+  start [N]     start them, N at once (without N: as many as last time)
+  number [N]    how many play; with N, change it now, without a restart
+  stop          everybody goes somewhere safe and logs out; some minutes
+  restart       stop, then start again
+  status        what each bot is doing
+  story [NAME]  what they have lived through lately
+  log           the log, as it is written (Ctrl-C ends it)
+  check         look the settings over without starting anything
+  accounts      the steps to accounts for the bots on a new server
+  backup        a copy of settings, accounts and memories in /srv/otbots/backups
+  restore FILE  put such a copy back; the bots must be stopped
+  remove        take the bots off this machine, after a last backup
+END
+}
+
+fail() { echo "bots: $*" >&2; exit 1; }
+as_bots() { runuser -u otbots -- "$@"; }
+program() { (cd "$home" && as_bots "$otbot" --config "$home/config.toml" "$@"); }
+is_running() { systemctl is-active --quiet otbots; }
+
+command=${1:-help}
+[ $# -gt 0 ] && shift
+case "$command" in help | --help | -h) usage; exit 0 ;; esac
+[ "$(id -u)" = 0 ] || fail "this needs root: sudo bots $command"
+
+case "$command" in
+start)
+    is_running && fail "they are running already; for another number: sudo bots number N"
+    program check >/dev/null
+    [ $# -gt 0 ] && program online "$1"
+    # Enabled: after a restart of the machine they come back by themselves.
+    systemctl enable --quiet otbots
+    systemctl start otbots
+    echo "started; the first bots log in within two minutes, one by one"
+    ;;
+number) program online "$@" ;;
+stop)
+    echo "everybody finishes and logs out; that takes some minutes"
+    systemctl stop otbots
+    systemctl disable --quiet otbots
+    echo "stopped"
+    ;;
+restart)
+    systemctl stop otbots
+    systemctl start otbots
+    ;;
+status) program status "$@" ;;
+story) program story "$@" ;;
+log) exec tail -n 50 -F "$home/var/otbot.log" ;;
+check) program check ;;
+accounts)
+    list="$home/new-bots.tsv"
+    made="$home/new-bots.json"
+    if [ -e "$home/accounts.toml" ]; then
+        fail "there is an accounts file already ($home/accounts.toml)"
+    elif [ -e "$made" ]; then
+        chown otbots:otbots "$made"
+        chmod 600 "$made"
+        program accounts take "$made"
+        rm -f "$made" "$list"
+        program check
+    else
+        program accounts list >"$list"
+        echo "$(wc -l <"$list") characters are in $list, without passwords. Now:"
+        echo "  1. make them with the game server's own command, which makes the passwords:"
+        echo "       sudo ardora new-bots $list $made"
+        echo "  2. run this again: sudo bots accounts"
+    fi
+    ;;
+backup)
+    file="$home/backups/bots-$(date -u +%Y%m%d-%H%M%S).tar.gz"
+    work=$(mktemp -d "$home/backups/.work.XXXXXX")
+    trap 'rm -rf "$work"' EXIT
+    chown otbots:otbots "$work"
+    [ -e "$home/var/memory.sqlite" ] && program backup "$work/memory.sqlite" >/dev/null
+    for name in config.toml accounts.toml; do
+        [ -e "$home/$name" ] && cp -p "$home/$name" "$work/"
+    done
+    for name in wardrobe.txt online.txt; do
+        [ -e "$home/var/$name" ] && cp -p "$home/var/$name" "$work/"
+    done
+    (umask 077 && tar -C "$work" -czf "$file" .)
+    chown otbots:otbots "$file"
+    ls -1 "$home/backups/" | grep '^bots-.*\.tar\.gz$' | sort -r | tail -n +$((keep + 1)) | while read -r old; do
+        rm -f "$home/backups/$old"
+    done
+    echo "$file"
+    ;;
+restore)
+    [ $# = 1 ] && [ -f "$1" ] || fail "restore takes a file made by: sudo bots backup"
+    is_running && fail "stop them first: sudo bots stop"
+    tar -tzf "$1" ./config.toml >/dev/null || fail "$1 is no backup of the bots"
+    work=$(mktemp -d "$home/backups/.work.XXXXXX")
+    trap 'rm -rf "$work"' EXIT
+    tar -C "$work" --no-same-owner -xzf "$1"
+    for name in config.toml accounts.toml; do
+        [ -e "$work/$name" ] && install -m 600 -o otbots -g otbots "$work/$name" "$home/$name"
+    done
+    for name in memory.sqlite wardrobe.txt online.txt; do
+        [ -e "$work/$name" ] || continue
+        rm -f "$home/var/$name-wal" "$home/var/$name-shm"
+        install -m 600 -o otbots -g otbots "$work/$name" "$home/var/$name"
+    done
+    echo "restored; start them with: sudo bots start"
+    ;;
+remove)
+    printf 'This takes the bots, their settings and their memories off this machine. Type "remove" to go on: '
+    read -r answer
+    [ "$answer" = remove ] || fail "nothing was changed"
+    systemctl disable --now --quiet otbots
+    last="/root/$(basename "$("$0" backup)")"
+    mv "$home/backups/$(basename "$last")" "$last"
+    chown root:root "$last"
+    rm -f /etc/systemd/system/otbots.service /usr/local/bin/bots
+    systemctl daemon-reload
+    rm -rf /opt/otbots /srv/otbots
+    userdel otbots
+    echo "removed. The last backup, with the passwords in it, is $last"
+    ;;
+*) usage >&2; exit 1 ;;
+esac
