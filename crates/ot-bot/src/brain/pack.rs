@@ -5,10 +5,7 @@
 //! All of it happens beside whatever plan is running; only the walk to a body
 //! needs the legs, and the hunting step lends them.
 
-<<<<<<< HEAD
 use super::gear;
-=======
->>>>>>> origin/main
 use super::quiver::{self, is_quiver, QUIVER_HAND};
 use super::reflexes::{BELT, HANDS};
 use crate::knowledge::Knowledge;
@@ -171,11 +168,8 @@ struct Arming {
     at: f64,
     /// The item, if it was being put on.
     putting_on: Option<u16>,
-<<<<<<< HEAD
     /// What it takes the place of, when it is better equipment.
     instead_of: Option<Option<u16>>,
-=======
->>>>>>> origin/main
 }
 
 #[derive(Debug, Default)]
@@ -361,7 +355,6 @@ impl Pack {
     /// Sees to it that a bot holds the weapon it would fight with, and has its
     /// arrows in the belt: one thing at a time, as hands do it.
     fn arm(&mut self, world: &World, now: f64, rng: &mut Rng, out: &mut Vec<Deed>) {
-<<<<<<< HEAD
         if let Some(Arming { wore, had, at, putting_on, instead_of }) = &self.arming {
             // Arrows that go into the quiver only leave the backpack.
             let moved = world.inventory != *wore || (instead_of.is_none() && self.carried(world) != had.as_slice());
@@ -372,25 +365,16 @@ impl Pack {
                     self.dressed = Some((new, old));
                     self.shops.took_to_sell(old.unwrap_or(0), u32::from(old.is_some()));
                 }
-=======
-        if let Some(Arming { wore, had, at, putting_on }) = &self.arming {
-            // Arrows that go into the quiver only leave the backpack.
-            if world.inventory != *wore || self.carried(world) != had.as_slice() {
->>>>>>> origin/main
                 self.arming = None;
                 self.hands_free_at = now + rng.range(0.8, 2.0);
             } else if now - *at > ANSWER_SECONDS {
                 // Not for its level or vocation: something else may do. What will
                 // not go into the backpack is tried again much later.
                 match *putting_on {
-<<<<<<< HEAD
                     Some(item) => {
                         self.unwearable.push(item);
                         self.shops.took_to_sell(item, u32::from(instead_of.is_some()));
                     }
-=======
-                    Some(item) => self.unwearable.push(item),
->>>>>>> origin/main
                     None => self.no_arming_until = now + ARM_AGAIN_SECONDS,
                 }
                 self.arming = None;
@@ -419,7 +403,6 @@ impl Pack {
         );
         if let Some((request, putting_on)) = step {
             out.push(request);
-<<<<<<< HEAD
             let had = bag.items.clone();
             self.arming = Some(Arming { wore: world.inventory, had, at: now, putting_on, instead_of: None });
             self.last_request = now;
@@ -441,9 +424,6 @@ impl Pack {
                 putting_on: Some(item.id),
                 instead_of: Some(old),
             });
-=======
-            self.arming = Some(Arming { wore: world.inventory, had: bag.items.clone(), at: now, putting_on });
->>>>>>> origin/main
             self.last_request = now;
         }
     }
@@ -1200,7 +1180,6 @@ pub(crate) mod tests {
     }
 
     #[test]
-<<<<<<< HEAD
     fn better_equipment_from_the_backpack_goes_on_and_the_old_piece_is_for_sale() {
         const OLD: u16 = 12;
         const PLATE: u16 = 13;
@@ -1245,8 +1224,6 @@ pub(crate) mod tests {
     }
 
     #[test]
-=======
->>>>>>> origin/main
     fn a_worn_quiver_is_kept_open_and_what_is_in_it_counts() {
         let mut world = World::new(std::rc::Rc::new(items_with_quivers()), crate::profile::rules());
         world.inventory[WEAPON_HAND] = Some(Item::new(BOW));

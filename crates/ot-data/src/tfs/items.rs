@@ -349,7 +349,6 @@ mod tests {
 		</attribute>
 	</item>
 	<item id="2120" name="quiver"><attribute key="primarytype" value="quivers" /></item>
-<<<<<<< HEAD
 	<item id="419" name="wand of ice">
 		<attribute key="weaponType" value="wand" />
 		<attribute key="script" value="moveevent;weapon">
@@ -364,8 +363,6 @@ mod tests {
 		<attribute key="imbuementslot" value="2"><attribute key="armor" value="99" /></attribute>
 		<attribute key="script" value="moveevent"><attribute key="slot" value="armor" /></attribute>
 	</item>
-=======
->>>>>>> origin/main
 	<item id="517" name="arrow">
 		<attribute key="weaponType" value="ammunition" />
 		<attribute key="ammotype" value="arrow" />
@@ -373,16 +370,12 @@ mod tests {
 </items>"#,
         )
         .unwrap();
-<<<<<<< HEAD
         assert_eq!(described, 10);
         let plate = Gear { on: WornOn::Body, worth: 10, line: String::new(), level: 0, vocations: vec![] };
         assert_eq!(types.gear(293), Some(&plate));
         let vocations = vec!["druid".to_string(), "elder druid".to_string()];
         let wand = Gear { on: WornOn::WeaponHand, worth: 38, line: "wand".into(), level: 13, vocations };
         assert_eq!((types.gear(419), types.gear(516), types.gear(2120)), (Some(&wand), None, None));
-=======
-        assert_eq!(described, 8);
->>>>>>> origin/main
         // That there are quivers does not mean that bows need them.
         assert_eq!(types.arms(2120).map(|arms| arms.kind), Some(WeaponKind::Quiver));
         assert!(!types.has_quivers());

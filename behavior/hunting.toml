@@ -122,10 +122,6 @@ steps = [
   { hunt = [25, 60], longer_for = "personality.patient" },   # minutes; less when nothing is left to fight
   { part = "at_the_depot" },      # with others: home together first
   { wait = [1, 4] },
-<<<<<<< HEAD
   { shop = ["sell", "food", "potions", "weapon", "quiver", "ammo", "gear"] },
-=======
-  { shop = ["sell", "food", "potions", "weapon", "quiver", "ammo"] },
->>>>>>> origin/main
   { bank = "deposit" },        # what it does not need on it
 ]
