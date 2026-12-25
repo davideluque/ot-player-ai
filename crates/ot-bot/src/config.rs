@@ -156,6 +156,9 @@ impl Default for Bots {
     }
 }
 
+/// The longest a stop may wait for everybody to finish: the service that runs the
+/// program waits a little longer than that (deploy/otbots.service).
+pub const MOST_STOP_MINUTES: f64 = 5.0;
 /// How many bots play when nothing is said about it.
 const USUALLY_PLAY: usize = 10;
 
@@ -305,7 +308,14 @@ impl Config {
     /// Reads `path`; relative paths inside it are relative to its folder.
     pub fn load(path: &Path) -> Result<Self> {
         let text = std::fs::read_to_string(path).with_context(|| format!("cannot read {}", path.display()))?;
-        let mut config: Config = toml::from_str(&text).with_context(|| format!("{} is not valid", path.display()))?;
+        // The parser's own message shows the line, and somebody may have written a
+        // password there by mistake.
+        let mut config: Config = toml::from_str(&text).map_err(|e| {
+            let telling = ["unknown field", "missing field", "duplicate key"];
+            let what =
+                if telling.iter().any(|start| e.message().starts_with(start)) { e.message() } else { "look there" };
+            anyhow::anyhow!("{} is not valid near line {}: {what}", path.display(), line_of(&text, &e))
+        })?;
         let base = path.parent().unwrap_or(Path::new("."));
         config.source = path.to_path_buf();
         for p in [
@@ -341,8 +351,8 @@ impl Config {
         if !(-12.0..=14.0).contains(&self.bots.hours_ahead_of_utc) {
             bail!("bots.hours_ahead_of_utc must be between -12 and 14");
         }
-        if !(0.0..=60.0).contains(&self.bots.stop_minutes) {
-            bail!("bots.stop_minutes must be between 0 and 60");
+        if !(0.0..=MOST_STOP_MINUTES).contains(&self.bots.stop_minutes) {
+            bail!("bots.stop_minutes must be between 0 and {MOST_STOP_MINUTES}");
         }
         if !(self.limits.max_load_per_processor > 0.0 && self.limits.max_server_pause_ms > 0.0) {
             bail!("limits: the most there may be of something must be more than 0");
@@ -603,6 +613,10 @@ mod tests {
         assert!(error.contains("belong in") && !error.contains("topsecret"), "{error}");
         accounts("[account.\"Ana\"]\nlogin = \"a1\"\npassword = topsecret\n");
         assert!(!format!("{:#}", config.load_bots().unwrap_err()).contains("topsecret"));
+        // Nor when it is not even a word in quotes.
+        let error = settings("[[bot]]\nname = \"Ana\"\ngender = \"female\"\npassword = 12345678\n").unwrap_err();
+        assert!(!format!("{error:#}").contains("12345678") && error.to_string().contains("line 4"), "{error:#}");
+        assert!(settings("[server]\nhots = 1\n").unwrap_err().to_string().contains("hots"));
         // Numbers and words that cannot be.
         assert!(settings("[bots]\nplay = 21\n").is_err());
         assert!(settings("[bots]\non_real_players = \"sometimes\"\n").is_err());

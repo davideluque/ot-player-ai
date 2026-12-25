@@ -305,6 +305,8 @@ pub async fn run_session(
         if setup.roster.asked_to_leave(name) && !died {
             let in_a_fight = world.conditions.has(crate::brain::tree::IN_A_FIGHT);
             brain.make_room(in_a_fight, started.elapsed().as_secs_f64());
+        } else if leaving.is_none() {
+            brain.may_stay();
         }
         if (stopping || brain.wants_a_break().is_some()) && leaving.is_none() && !died {
             let now = started.elapsed().as_secs_f64();

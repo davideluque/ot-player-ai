@@ -45,7 +45,7 @@ machine. Nobody has to see them.
 
 ```sh
 sudo bots accounts     # writes the list of characters, and shows the server's command
-sudo ardora new-bots /srv/otbots/new-bots.tsv /srv/otbots/new-bots.json
+sudo ardora new-bots /opt/otbots/new-accounts/list.tsv /opt/otbots/new-accounts/made.json
 sudo bots accounts     # takes the accounts in, deletes the list, checks everything
 ```
 

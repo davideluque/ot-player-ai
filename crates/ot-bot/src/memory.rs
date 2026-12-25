@@ -583,6 +583,17 @@ pub fn copy(path: &Path, to: &Path) -> Result<()> {
     Ok(())
 }
 
+/// Whether this is a whole memory file; an error says what is wrong with it.
+pub fn check(path: &Path) -> Result<()> {
+    let what = || format!("{} is no memory of the bots", path.display());
+    let db = Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY).with_context(what)?;
+    let answer: String = db.query_row("PRAGMA integrity_check", [], |row| row.get(0)).with_context(what)?;
+    if answer != "ok" {
+        bail!("{} is damaged: {answer}", path.display());
+    }
+    db.query_row("SELECT count(*) FROM diary", [], |_| Ok(())).with_context(what)
+}
+
 /// `memory-20812.sqlite` in the folder `backups` beside the file: the number is
 /// the day, counted from 1970, so that the names sort by age.
 fn back_up(db: &Connection, path: &Path, now: u64) -> Result<()> {

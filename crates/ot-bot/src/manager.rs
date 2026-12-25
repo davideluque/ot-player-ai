@@ -113,6 +113,22 @@ fn load_entries(config: &Config) -> Result<Vec<BotEntry>> {
     Ok(entries)
 }
 
+/// Every bot's home must be a place the bots know.
+fn check_homes(setup: &Setup, entries: &[BotEntry]) -> Result<()> {
+    let cities = setup.knowledge.cities();
+    for (entry, home) in entries.iter().filter_map(|entry| Some((entry, entry.home.as_ref()?))) {
+        if !cities.is_empty() && !cities.iter().any(|city| city.name.eq_ignore_ascii_case(home)) {
+            let known: Vec<&str> = cities.iter().map(|city| city.name.as_str()).collect();
+            bail!(
+                "the home of {}, \"{home}\", is not one of the cities bots live in: {}",
+                entry.name,
+                known.join(", ")
+            );
+        }
+    }
+    Ok(())
+}
+
 /// How a bot's time in the game ended.
 #[derive(Debug, PartialEq)]
 pub enum Farewell {
@@ -133,6 +149,7 @@ pub fn knowledge(config: &Config) -> Result<String> {
 pub fn check(config: &Config) -> Result<String> {
     let (setup, behavior) = load_setup(config)?;
     let bots = load_entries(config)?;
+    check_homes(&setup, &bots)?;
     Ok(format!(
         "ok: {} item types, {} places on the map, {} blocked chat fragments, {} goals, {} plans, {} bot(s) for {}",
         setup.items.len(),
@@ -144,6 +161,19 @@ pub fn check(config: &Config) -> Result<String> {
         setup.address
     ))
 }
+
+/// The server refuses every bot for a reason that trying again will not change.
+/// Whoever runs the program should not start it again by itself.
+#[derive(Debug)]
+pub struct NobodyGetsIn(String);
+
+impl std::fmt::Display for NobodyGetsIn {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "no bot can log in ({})", self.0)
+    }
+}
+
+impl std::error::Error for NobodyGetsIn {}
 
 /// Hands out login times so that bots arrive one at a time.
 struct LoginGate {
@@ -205,6 +235,8 @@ async fn supervise(
     let mut rng = Rng::from_entropy();
     let mut failures = 0u32;
     let mut farewell = Farewell::Out;
+    // When it last left the game without the server saying so.
+    let mut hung_up: Option<Instant> = None;
     // Whom the bot remembers: kept from one session to the next.
     let (remembered, pen) = setup.memory.of(&name);
     let people = Rc::new(RefCell::new(People::remember(remembered, pen)));
@@ -235,10 +267,23 @@ async fn supervise(
                 break;
             }
         }
+        // While it waited for its turn, everybody was told to leave.
+        if setup.roster.asked_to_leave(&name) {
+            setup.roster.give_up_place(&name);
+            has_place = false;
+            continue;
+        }
         let began = Instant::now();
         let logins = status.borrow().logins;
         let outcome = bot::run_session(&setup, &entry, &mut behavior, &status, (&people, &savings), &mut stop).await;
         let was_online = status.borrow().logins > logins;
+        if was_online {
+            let doubtful = matches!(
+                &outcome,
+                Err(_) | Ok(SessionEnd::Unconfirmed | SessionEnd::BreakUnconfirmed(_) | SessionEnd::ConnectionLost)
+            );
+            hung_up = doubtful.then(Instant::now);
+        }
         setup.watches.of(&name, |watch| watch.away(&status.borrow(), &entry.vocation));
         if began.elapsed() > Duration::from_secs(300) {
             failures = 0;
@@ -291,12 +336,7 @@ async fn supervise(
                 failures = 0;
                 // The server takes a character whose connection is gone out of the
                 // game itself, but not at once: until then nobody can say it is out.
-                let hung_up = Instant::now();
-                let seconds = seconds.max(min_retry);
-                if away(seconds, "taking a break", &status, &mut stop).await {
-                    if hung_up.elapsed() < Duration::from_secs_f64(min_retry) {
-                        farewell = Farewell::Unconfirmed("the server kept refusing the logout".into());
-                    }
+                if away(seconds.max(min_retry), "taking a break", &status, &mut stop).await {
                     break;
                 }
                 continue;
@@ -345,6 +385,10 @@ async fn supervise(
     if has_place {
         setup.roster.give_up_place(&name);
     }
+    // It lost the connection a moment ago: its character may stand there still.
+    if farewell == Farewell::Out && hung_up.is_some_and(|at| at.elapsed() < Duration::from_secs_f64(min_retry)) {
+        farewell = Farewell::Unconfirmed("the connection was gone before the server said it was out".into());
+    }
     match &farewell {
         Farewell::Out => {
             status.borrow_mut().set("offline", "");
@@ -365,12 +409,7 @@ pub async fn run(config: Config, shutdown: impl Future<Output = ()>) -> Result<(
     let (rules, home) = (setup.profile.rules(), behavior.home.clone());
     let behavior = Rc::new(behavior);
     let entries = load_entries(&config)?;
-    let cities = setup.knowledge.cities();
-    for (entry, home) in entries.iter().filter_map(|entry| Some((entry, entry.home.as_ref()?))) {
-        if !cities.is_empty() && !cities.iter().any(|city| city.name.eq_ignore_ascii_case(home)) {
-            bail!("the home of {}, \"{home}\", is not one of the cities under [home.cities]", entry.name);
-        }
-    }
+    check_homes(&setup, &entries)?;
     let mut control = control::Server::bind(&config.paths.runtime).await?;
     let renamed: Vec<(String, String)> =
         entries.iter().filter_map(|e| Some((e.was.clone()?, e.name.clone()))).collect();
@@ -473,7 +512,7 @@ pub async fn run(config: Config, shutdown: impl Future<Output = ()>) -> Result<(
                 if stopping_since.is_none() {
                     // Nobody asked to stop: every bot gave up.
                     let why: Vec<String> = statuses.iter().map(|s| format!("{}: {}", s.borrow().name, s.borrow().detail)).collect();
-                    result = Err(anyhow!("no bot can log in ({})", why.join("; ")));
+                    result = Err(NobodyGetsIn(why.join("; ")).into());
                 }
                 break;
             }
@@ -537,7 +576,7 @@ pub async fn run(config: Config, shutdown: impl Future<Output = ()>) -> Result<(
                     }
                     // Bots added to the bots file since the start join the others.
                     let mut joined = Vec::new();
-                    match config.load_bots() {
+                    match config.load_bots().and_then(|entries| check_homes(&setup, &entries).map(|()| entries)) {
                         Ok(entries) => {
                             for entry in entries {
                                 if names.contains(&entry.name) {

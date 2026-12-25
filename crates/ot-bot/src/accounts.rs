@@ -57,7 +57,11 @@ struct Made {
 /// Writes the accounts file from what the server's tool made. An accounts file
 /// that is there already is not touched.
 pub fn take(config: &Config, made: &Path) -> Result<String> {
-    let text = std::fs::read_to_string(made).with_context(|| format!("cannot read {}", made.display()))?;
+    let text = if made == Path::new("-") {
+        std::io::read_to_string(std::io::stdin()).context("cannot read standard input")?
+    } else {
+        std::fs::read_to_string(made).with_context(|| format!("cannot read {}", made.display()))?
+    };
     // A parser's own message could quote a password.
     let made_here: Vec<Made> = serde_json::from_str(&text)
         .map_err(|_| anyhow::anyhow!("{} is not a list of account, password and character", made.display()))?;
@@ -85,7 +89,7 @@ pub fn take(config: &Config, made: &Path) -> Result<String> {
         .open(path)
         .with_context(|| format!("cannot make {} (is there one already? move it away first)", path.display()))?;
     file.write_all(accounts.as_bytes()).with_context(|| format!("cannot write {}", path.display()))?;
-    Ok(format!("{} accounts are in {} now; {} can be deleted", made_here.len(), path.display(), made.display()))
+    Ok(format!("{} accounts are in {} now; the file they came from can be deleted", made_here.len(), path.display()))
 }
 
 #[cfg(test)]

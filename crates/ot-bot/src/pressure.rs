@@ -100,7 +100,9 @@ pub async fn watch(limits: Limits, roster: Rc<Roster>) {
 
 async fn look(limits: &Limits) -> Look {
     let read = |path: &str| std::fs::read_to_string(path).ok();
-    let processors = std::thread::available_parallelism().map_or(1.0, |n| n.get() as f64);
+    // All of the machine's, as the load is the whole machine's: this program may
+    // be allowed fewer.
+    let processors = read("/proc/stat").map_or(1.0, |text| processors(&text));
     Look {
         load_per_processor: read("/proc/loadavg").and_then(|text| first_load(&text)).map(|load| load / processors),
         free_memory_mb: read("/proc/meminfo").and_then(|text| free_memory_mb(&text)),
@@ -114,6 +116,11 @@ async fn look(limits: &Limits) -> Look {
 fn first_load(text: &str) -> Option<f64> {
     // The second number is over five minutes: a build next door is no trouble yet.
     text.split_whitespace().nth(1)?.parse().ok()
+}
+
+fn processors(text: &str) -> f64 {
+    let own = |line: &&str| line.strip_prefix("cpu").is_some_and(|rest| rest.starts_with(|c: char| c.is_ascii_digit()));
+    text.lines().filter(own).count().max(1) as f64
 }
 
 fn free_memory_mb(text: &str) -> Option<u64> {
@@ -187,6 +194,7 @@ mod tests {
         assert!(Look { free_memory_mb: Some(100), ..fine }.trouble(&limits).is_some());
         assert!(Look { load_per_processor: Some(9.0), ..fine }.trouble(&limits).is_some());
         assert_eq!(first_load("8.82 7.26 6.18 3/900 1234\n"), Some(7.26));
+        assert_eq!(processors("cpu  1 2\ncpu0 1 2\ncpu1 1 2\nintr 5\n"), 2.0);
         assert_eq!(free_memory_mb("MemTotal: 9 kB\nMemAvailable:   2048000 kB\n"), Some(2000));
     }
 

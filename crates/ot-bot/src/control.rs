@@ -168,8 +168,13 @@ pub async fn send(runtime: &Path, command: Command) -> Result<Option<String>> {
         Err(e) => bail!("cannot reach otbot through {}: {e}", path.display()),
     };
     stream.write_all(format!("{}\n", command.line()).as_bytes()).await?;
-    // A stop is answered when every bot is out, which can take a fight's length.
-    let patience = std::time::Duration::from_secs(if command == Command::Stop { 150 } else { 5 });
+    // A stop is answered when every bot is out, which can take a fight's length,
+    // and before that as long as the settings may give everybody to finish.
+    let patience = std::time::Duration::from_secs(match command {
+        Command::Stop => 60 * crate::config::MOST_STOP_MINUTES as u64 + 150,
+        Command::StopNow => 150,
+        _ => 5,
+    });
     let mut answer = String::new();
     tokio::time::timeout(patience, BufReader::new(stream).read_line(&mut answer))
         .await

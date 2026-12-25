@@ -11,7 +11,7 @@ use std::time::Duration;
 const USAGE: &str = "\
 otbot: simulated players for Open Tibia servers
 
-usage: otbot [--config FILE] COMMAND
+usage: otbot [--config FILE] [--behavior FOLDER] COMMAND
 
   start [N] [--detach]
                      log the bots in, one at a time, N of them at once;
@@ -25,7 +25,9 @@ usage: otbot [--config FILE] COMMAND
   check              check the config and behavior files without connecting
   knowledge          what the bots know about the map: places and spots to stand on
   story [BOT]        what the bots have lived through lately; with a name, that one's life
-  backup FILE        a whole copy of the bots' memories, also while they run
+  backup FOLDER      a copy of the settings, accounts and memories in a new folder,
+                     also while the bots run; passwords are in it
+  restore FOLDER     put such a copy back, while they do not run
   accounts list      the bots of the settings file as the list a new server's
                      characters are made from
   accounts take FILE put the accounts and passwords made there (JSON) into the
@@ -33,13 +35,15 @@ usage: otbot [--config FILE] COMMAND
   fake [PORT]        the HTTP API with invented bots, for building a dashboard: needs
                      no config, no server and no accounts (port 7373 unless given)
 
-FILE defaults to config.toml in the current folder.";
+FILE defaults to config.toml in the current folder. FOLDER, if given, holds the
+behavior files, whatever the config says.";
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     if let Err(error) = run(args) {
         eprintln!("otbot: {error:#}");
-        std::process::exit(1);
+        // 3: nobody gets in, and trying again will not help (deploy/otbots.service).
+        std::process::exit(if error.is::<manager::NobodyGetsIn>() { 3 } else { 1 });
     }
 }
 
@@ -50,6 +54,14 @@ fn run(mut args: Vec<String>) -> Result<()> {
             bail!("--config needs a file name");
         }
         config_path = PathBuf::from(args.remove(i + 1));
+        args.remove(i);
+    }
+    let mut behavior = None;
+    if let Some(i) = args.iter().position(|a| a == "--behavior") {
+        if i + 1 >= args.len() {
+            bail!("--behavior needs a folder");
+        }
+        behavior = Some(PathBuf::from(args.remove(i + 1)));
         args.remove(i);
     }
     let flag =
@@ -80,7 +92,7 @@ fn run(mut args: Vec<String>) -> Result<()> {
         _ => None,
     };
     let of_whom = (command == "story" && !args.is_empty()).then(|| std::mem::take(&mut args).join(" "));
-    let rest = matches!(command.as_str(), "accounts" | "backup").then(|| std::mem::take(&mut args));
+    let rest = matches!(command.as_str(), "accounts" | "backup" | "restore").then(|| std::mem::take(&mut args));
     if let Some(extra) = args.first() {
         bail!("unexpected \"{extra}\"\n\n{USAGE}");
     }
@@ -88,7 +100,24 @@ fn run(mut args: Vec<String>) -> Result<()> {
         println!("{USAGE}");
         return Ok(());
     }
-    let config = Config::load(&config_path)?;
+    if command == "restore" {
+        // The settings that are there may be broken, or gone.
+        let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build()?;
+        let running = Config::load(&config_path).ok().map(|config| config.paths.runtime);
+        if let Some(dir) = running {
+            if runtime.block_on(control::send(&dir, Command::Status))?.is_some() {
+                bail!("the bots are running: stop them first");
+            }
+        }
+        return match rest.unwrap_or_default().as_slice() {
+            [folder] => say(&ot_bot::backup::restore(&config_path, Path::new(folder))?),
+            _ => bail!("`otbot restore FOLDER`"),
+        };
+    }
+    let mut config = Config::load(&config_path)?;
+    if let Some(folder) = behavior {
+        config.paths.behavior = folder;
+    }
     let runtime =
         tokio::runtime::Builder::new_current_thread().enable_all().build().context("cannot start the runtime")?;
     let local = tokio::task::LocalSet::new();
@@ -109,11 +138,8 @@ fn run(mut args: Vec<String>) -> Result<()> {
         }
         "stop" => runtime.block_on(stop(&config.paths.runtime, now)),
         "backup" => match rest.unwrap_or_default().as_slice() {
-            [file] => {
-                ot_bot::memory::copy(&config.paths.runtime.join("memory.sqlite"), Path::new(file))?;
-                say(&format!("the bots' memories are copied to {file}"))
-            }
-            _ => bail!("`otbot backup FILE`"),
+            [folder] => say(&ot_bot::backup::make(&config, Path::new(folder))?),
+            _ => bail!("`otbot backup FOLDER`"),
         },
         "accounts" => match rest.unwrap_or_default().as_slice() {
             [what] if what == "list" => {
@@ -121,7 +147,7 @@ fn run(mut args: Vec<String>) -> Result<()> {
                 Ok(())
             }
             [what, file] if what == "take" => say(&ot_bot::accounts::take(&config, Path::new(file))?),
-            _ => bail!("`otbot accounts list`, or `otbot accounts take FILE`"),
+            _ => bail!("`otbot accounts list`, or `otbot accounts take FILE` (- for standard input)"),
         },
         "status" => runtime.block_on(show_status(&config.paths.runtime, watch, json)),
         "reload" => match runtime.block_on(control::send(&config.paths.runtime, Command::Reload))? {

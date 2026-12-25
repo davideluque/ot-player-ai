@@ -2,6 +2,7 @@
 
 pub mod accounts;
 pub mod api;
+pub mod backup;
 pub mod bot;
 pub mod brain;
 pub mod config;

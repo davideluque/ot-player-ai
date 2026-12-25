@@ -400,6 +400,11 @@ impl Brain {
         }
     }
 
+    /// There is room after all: whoever was asked to go and has not gone yet stays.
+    pub fn may_stay(&mut self) {
+        self.making_room = None;
+    }
+
     pub fn leave(&mut self, out: &mut Vec<Deed>) {
         self.reflexes.stand_down(&mut self.mover, out);
         self.pack.leave_the_bodies(out);
