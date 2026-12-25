@@ -9,6 +9,7 @@
 //!
 //! Nothing here changes how a bot behaves.
 
+pub mod record;
 
 use ot_game::{CreatureKind, Direction, Position};
 use serde::{Deserialize, Serialize};

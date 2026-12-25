@@ -42,3 +42,12 @@ runtime = "var"
 [api]
 enabled = false
 port = 7373
+
+# Recordings of how the bots play, for `otbot learn` (docs/learning-format.md).
+# They go to "recordings" in the runtime folder.
+[learning]
+record = false
+# A file that is this large is closed and the next one begun; so many files are
+# kept, those of all bots together, and the oldest go first.
+file_mb = 5
+keep_files = 40

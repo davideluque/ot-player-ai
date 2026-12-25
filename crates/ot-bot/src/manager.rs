@@ -9,6 +9,7 @@ use crate::brain::temperament::People;
 use crate::config::{BotEntry, Config};
 use crate::control::{self, Command};
 use crate::knowledge::Knowledge;
+use crate::learning::record::Recorder;
 use crate::log;
 use crate::memory::Memory;
 use crate::net::WaitList;
@@ -86,6 +87,7 @@ fn load_setup(config: &Config) -> Result<(Setup, Behavior)> {
         map_id,
         memory: Memory::default(),
         watches: Watches::default(),
+        recorder: Recorder::default(),
     };
     Ok((setup, behavior))
 }
@@ -352,6 +354,10 @@ pub async fn run(config: Config, shutdown: impl Future<Output = ()>) -> Result<(
     setup.wardrobe.borrow_mut().rename(&renamed);
     setup.memory = Memory::open(&config.paths.runtime.join("memory.sqlite"), &config.world())?;
     log::line("otbot", format!("{} bot(s) remember somebody in this world", setup.memory.len()));
+    setup.recorder = Recorder::open(&config.learning, &config.paths.runtime)?;
+    if config.learning.record {
+        log::line("otbot", "how the bots play is recorded, in \"recordings\" in the runtime folder");
+    }
     let mut opened = None;
     if config.api.enabled {
         let (feed, address) = crate::api::open(config.api.port, Some(config.paths.runtime.join("events.jsonl")))?;

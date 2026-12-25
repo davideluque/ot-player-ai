@@ -66,6 +66,8 @@ pub struct Setup {
     pub looks: Rc<std::collections::HashMap<u16, ot_data::Sex>>,
     /// Where what the bots do and see is told, for the API.
     pub watches: crate::api::watch::Watches,
+    /// Where how the bots play is recorded, if it is at all.
+    pub recorder: crate::learning::record::Recorder,
 }
 
 /// Marks a bot as in the game for as long as its session lasts, however it ends.
@@ -164,6 +166,7 @@ pub async fn run_session(
     let diary = setup.memory.diary(name);
     let area = |world: &World| world.pos.and_then(|pos| setup.knowledge.area(pos));
     let mut standing_at = 0.0f64;
+    let mut recording = setup.recorder.of(name);
 
     let layout = Layout(&setup.items);
     loop {
@@ -232,6 +235,7 @@ pub async fn run_session(
                     }
                 }
                 setup.watches.of(name, |watch| watch.saw(&world, &events));
+                recording.saw(&world, &events);
                 brain.on_events(&world, &events, now);
                 events.clear();
             }
@@ -324,6 +328,7 @@ pub async fn run_session(
             log::line(name, what);
         }
         for msg in out.drain(..) {
+            recording.did(&msg, &world, &setup.knowledge);
             match &msg {
                 // A spell's words are not talk.
                 // One attack spell every few seconds is not worth a line each.
