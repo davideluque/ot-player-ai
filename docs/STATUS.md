@@ -13,7 +13,8 @@
 | 4. Join and help a player | done: on the simulated server and seen on a private copy of the real server; on the shared test server since 2026-12-24 (see "Milestone 4: going along with a player") |
 | Hunting together (issue #33) | done, on the shared server since 2026-12-25 00:09 UTC |
 | 5. A long life (issue #16) | under way: better equipment, attack spells, a diary and own hours are built; the long run is still owed |
-| 6 to 8 | not started |
+| 6. Relationships (issue #17) | first version built and tested on the simulated server; not yet seen on a real one (see "Friends, partners, rivals") |
+| 7 and 8 | not started |
 
 ## Where the work stands (2026-12-25, afternoon)
 
@@ -283,8 +284,25 @@ everything is allowed whatever it says.
 - It remembers for ten minutes whom it has warned, and does not repeat itself.
 
 Every decision is in the log and the API's events with its reasons.
-Not there yet: helping a friend who is attacked, logging out to get away, and
-reacting to skulls; those belong to milestone 6.
+Not there yet: helping a friend whom a player attacks, logging out to get away,
+and reacting to skulls; those belong to milestone 6 (issue #17).
+
+### Friends, partners, rivals (milestone 6, issue #17)
+
+- `behavior/relations.toml` draws the lines; `brain/relations.rs` applies them to
+  the score and the hunts in `memory.sqlite`, so they hold over a restart. Shown
+  by `otbot status`, `otbot story` and the API.
+- Hunting together, healing and presents now move the score as well.
+- Partners and friends are asked first and always say yes. With a rival or an
+  enemy a bot does not go along, hunt, talk or help. It never attacks one for it.
+- `brain/rescue.rs`: a friend badly hurt by a monster is helped from town too. A
+  fight a real player has a hand in is left alone.
+- `brain/gifts.rs`: friends among the bots throw each other a few pieces of food,
+  potions or ammunition. There is no trade window in this program. Never with a
+  real player in sight; what is not taken the giver picks up again.
+- In the log: "now thinks of", "helps", "gives", "got ... from", "hunts side by
+  side with", "asks along", "does not hunt beside", "does not go along with".
+- Not there: guilds, trades for something in return.
 
 ### Relationships that survive a restart, and who the bots are
 
@@ -569,8 +587,8 @@ The owner's order of 2026-12-24:
 5. Bots that hunt together (issue #33): done, on the shared server.
 6. Under way: milestone 5 (issue #16): a long life, to be proven with a run of several
    hours that shows the breaks offline.
-7. Milestones 6, 7 and 8 (issues #17, #18, #19). Milestone 6 has helping a
-   friend who is attacked, logging out to escape and reacting to skulls.
+7. Milestones 6, 7 and 8 (issues #17, #18, #19). Milestone 6 still has
+   helping a friend whom a player attacks, logging out to escape and reacting to skulls.
 
 The owner's standing wishes: quality before speed, no milestone started while
 the last one feels fake; at most 10 bots on the shared server; the switch

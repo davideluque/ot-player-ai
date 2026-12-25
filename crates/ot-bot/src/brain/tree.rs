@@ -738,7 +738,9 @@ impl Node {
                 let since = ctx.people.seconds_since_pick(ctx.now);
                 let rested = !marked && since.is_none_or(|since| since > PICK_A_FIGHT_AGAIN_SECONDS);
                 if let (None, true, false, true, true) = (&busy_with, looking, hurt, ctx.temper.attacks, rested) {
-                    if let Some(id) = hunting::victim(ctx.world, ctx.knowledge, here, ctx.fair_game) {
+                    // Not even one of those goes for a friend.
+                    let fair_game = |name: &str| (ctx.fair_game)(name) && !ctx.people.tie(name).good();
+                    if let Some(id) = hunting::victim(ctx.world, ctx.knowledge, here, fair_game) {
                         let name = ctx.reflexes.engage(id, &around, ctx.mover, ctx.now, ctx.out);
                         busy_with = name.map(|name| format!("attacking {name}"));
                         // Only an attack that was really asked for counts as one.
