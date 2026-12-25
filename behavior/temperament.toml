@@ -3,7 +3,7 @@
 # Every bot has one temperament. It is drawn from the bot's name, so a bot is the
 # same every day; the chances below say how many bots of each kind there are (they
 # are shares, and need not add up to 1). To give a bot a temperament outright,
-# write `temperament = "thief"` under it in the bots file.
+# write `temperament = "thief"` under it in config.toml.
 #
 # Bots keep to the server's own rules: they cannot hurt anybody the server
 # protects, and whoever attacks first is marked by the server, not by them.

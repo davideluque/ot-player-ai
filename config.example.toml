@@ -1,11 +1,13 @@
-# Copy to config.toml (git ignores it) and adjust.
+# The one settings file. Copy to config.toml (git ignores it) and adjust.
+# What is commented out shows the value it has when left out.
 
 [server]
 # Which game the bots play: the profile chooses the version of the wire the
-# server speaks, the reader of the server's data files and the rules. Leave out
-# for "tfs-860", The Forgotten Server; "canary-860" is Canary with an 8.60 port:
-# there data_dir is the folder that holds "data" and the datapack "data-...".
-# profile = "tfs-860"
+# server speaks, the reader of its data files and its rules.
+#   "canary-860"  Canary with an 8.60 port; data_dir is the folder that holds
+#                 "data" and the datapack "data-..."
+#   "tfs-860"     The Forgotten Server; data_dir is its "data" folder
+profile = "canary-860"
 # The only address bots ever connect to. Anything that is not this machine also
 # needs i_have_the_owners_permission = true: bots are only for servers whose
 # owner wants them.
@@ -13,41 +15,229 @@ host = "127.0.0.1"
 game_port = 7172
 # What the bots call this world. They remember friends and enemies under this
 # name: keep it when the server moves, choose a new one when the world starts
-# afresh. Leave out for the address above.
-# world = "my world"
-# The server's `data` folder. It is only read: items, map, spawns and NPCs.
-data_dir = "/path/to/server/data"
-# The map, if the data folder's `world` folder holds more than one.
+# afresh. Left out, it is the address.
+world = "my world"
+# The server's data files, which are only read. After an update of the server,
+# restart the bots.
+data_dir = "/path/to/server"
+# The map, if there is more than one in the data's `world` folder.
 # map_file = "world/world.otbm"
 # Hex modulus of the server's RSA key. Leave out for the stock Open Tibia key.
 # rsa_modulus = ""
 
 [bots]
-# Never more than this many online. `otbot online N` chooses a number up to
-# this one while the bots run, and remembers it; a higher N is refused.
-max_online = 5
+# How many play at once. `otbot online N` changes it while they run, and is
+# remembered until this number here changes.
+play = 10
+# Never more than this many, whatever is asked for.
+max_online = 20
+# What bots may do to real players: "off" (never strike at one), "defend"
+# (strike back at one who attacks, only while they do) or "full".
+on_real_players = "defend"
+# The clock the hours under `plays` are written in: this many hours ahead of UTC.
+hours_ahead_of_utc = 0
+# Told to stop, they finish and go somewhere safe for at most this long.
+# stop_minutes = 3
 # Seconds between two logins: bots arrive one at a time.
-login_interval_seconds = 12
-# Names, accounts and passwords of the bots. Git ignores this file.
-file = "bots.toml"
-
-[paths]
-behavior = "behavior"
-# Control socket, pid file and log.
-runtime = "var"
+# login_interval_seconds = 12
+# Their accounts and passwords, in a private file of its own (git ignores it).
+# accounts = "accounts.toml"
 
 # A read-only HTTP API for a dashboard on this machine: what the bots do and
 # see (docs/api.md). It listens on 127.0.0.1 only and must never be made
 # reachable from the internet: whoever reads it knows where everybody is.
 [api]
-enabled = false
-port = 7373
+enabled = true
+port = 7393
+
+# People come first: when it gets slow for some minutes, fewer bots play, and
+# they come back when it is quiet again.
+[limits]
+# max_load_per_processor = 4.0   # programs that want to run, over five minutes
+# min_free_memory_mb = 500
+# A page of the server on this machine that says how it is doing, as JSON, and
+# the number in it that tells for how long the game stood still.
+# server_health = "http://127.0.0.1:7180/v1/health"
+# server_pause_field = "longest_pause_ms"
+# max_server_pause_ms = 300
 
 # Recordings of how the bots play, for `otbot learn` (docs/learning-format.md).
 # They go to "recordings" in the runtime folder.
 [learning]
-record = false
+# record = false
 # A file that is this large is closed and the next one begun; so many files are
 # kept, those of all bots together, and the oldest go first.
-file_mb = 5
-keep_files = 40
+# file_mb = 5
+# keep_files = 40
+
+# [paths]
+# behavior = "behavior"   # what bots do and when: goals, plans, lines, numbers
+# runtime = "var"         # memories, log, backups, control socket
+
+# --- Who the bots are -------------------------------------------------------
+# One entry each: at most as many as there are accounts. Only name and gender
+# are needed.
+#   vocation     knight, paladin, sorcerer or druid
+#   home         the city it lives in; left out, one is drawn from its name
+#   plays        when it is awake, such as "15:00-01:30"; left out, its hours
+#                are drawn so that somebody always is
+#   temperament  friendly, neutral, pushy, thief or killer; left out, drawn
+#   personality  from 0 to 1 each; 0.5 when left out
+#   level        the level its character is made with on a new server
+#   was          its old name, after its character was renamed on the server:
+#                it keeps its memories, its friends and its looks
+#   enabled      false: it stays away
+# These twenty are an example that works with the cities of "canary-860".
+
+[[bot]]
+name = "Thorvik Grim"
+gender = "male"
+vocation = "knight"
+home = "Thais"
+plays = "16:00-00:30"
+
+[[bot]]
+name = "Kelvar Swift"
+gender = "male"
+vocation = "paladin"
+home = "Venore"
+
+[[bot]]
+name = "Zephiron"
+gender = "male"
+vocation = "sorcerer"
+home = "Carlin"
+
+[[bot]]
+name = "Old Brannoc"
+gender = "male"
+vocation = "druid"
+home = "Ab'Dendriel"
+
+[[bot]]
+name = "Brugmar Ironfist"
+gender = "male"
+vocation = "knight"
+home = "Thais"
+
+[[bot]]
+name = "Lyra Moonbow"
+gender = "female"
+vocation = "paladin"
+home = "Carlin"
+level = 14
+personality = { brave = 0.22, greedy = 0.67, social = 0.18, lazy = 0.4, patient = 0.62 }
+
+[[bot]]
+name = "Morvath"
+gender = "male"
+vocation = "sorcerer"
+home = "Venore"
+level = 19
+personality = { brave = 0.35, greedy = 0.59, social = 0.62, lazy = 0.29, patient = 0.23 }
+
+[[bot]]
+name = "Ysella Fern"
+gender = "female"
+vocation = "druid"
+home = "Ab'Dendriel"
+level = 11
+personality = { brave = 0.6, greedy = 0.32, social = 0.9, lazy = 0.24, patient = 0.43 }
+
+[[bot]]
+name = "Sir Haldrek"
+gender = "male"
+vocation = "knight"
+home = "Thais"
+level = 22
+personality = { brave = 0.73, greedy = 0.78, social = 0.12, lazy = 0.1, patient = 0.19 }
+
+[[bot]]
+name = "Renzik Arrow"
+gender = "male"
+vocation = "paladin"
+home = "Venore"
+level = 9
+personality = { brave = 0.62, greedy = 0.21, social = 0.17, lazy = 0.87, patient = 0.67 }
+
+[[bot]]
+name = "Nyxara"
+gender = "female"
+vocation = "sorcerer"
+home = "Carlin"
+level = 16
+personality = { brave = 0.94, greedy = 0.49, social = 0.4, lazy = 0.27, patient = 0.1 }
+
+[[bot]]
+name = "Tobrin Moss"
+gender = "male"
+vocation = "druid"
+home = "Thais"
+level = 8
+personality = { brave = 0.69, greedy = 0.76, social = 0.48, lazy = 0.83, patient = 0.89 }
+
+[[bot]]
+name = "Freyda Shield"
+gender = "female"
+vocation = "knight"
+home = "Carlin"
+level = 25
+temperament = "friendly"
+personality = { brave = 0.91, greedy = 0.92, social = 0.41, lazy = 0.36, patient = 0.74 }
+
+[[bot]]
+name = "Kaelia Windshot"
+gender = "female"
+vocation = "paladin"
+home = "Edron"
+level = 12
+personality = { brave = 0.21, greedy = 0.63, social = 0.25, lazy = 0.9, patient = 0.13 }
+
+[[bot]]
+name = "Vexmir Flame"
+gender = "male"
+vocation = "sorcerer"
+home = "Edron"
+level = 20
+personality = { brave = 0.89, greedy = 0.35, social = 0.92, lazy = 0.55, patient = 0.53 }
+
+[[bot]]
+name = "Lady Orwenna"
+gender = "female"
+vocation = "druid"
+home = "Thais"
+level = 17
+plays = "08:00-23:00"
+personality = { brave = 0.57, greedy = 0.31, social = 0.23, lazy = 0.15, patient = 0.87 }
+
+[[bot]]
+name = "Astrild Thorn"
+gender = "female"
+vocation = "knight"
+home = "Venore"
+level = 10
+personality = { brave = 0.62, greedy = 0.22, social = 0.63, lazy = 0.61, patient = 0.89 }
+
+[[bot]]
+name = "Dario Kestrel"
+gender = "male"
+vocation = "paladin"
+home = "Thais"
+level = 23
+personality = { brave = 0.16, greedy = 0.7, social = 0.23, lazy = 0.42, patient = 0.88 }
+
+[[bot]]
+name = "Selmira Ash"
+gender = "female"
+vocation = "sorcerer"
+home = "Carlin"
+level = 8
+personality = { brave = 0.26, greedy = 0.23, social = 0.93, lazy = 0.72, patient = 0.36 }
+
+[[bot]]
+name = "Maevis Rain"
+gender = "female"
+vocation = "druid"
+home = "Ab'Dendriel"
+level = 13
+personality = { brave = 0.74, greedy = 0.65, social = 0.18, lazy = 0.81, patient = 0.77 }

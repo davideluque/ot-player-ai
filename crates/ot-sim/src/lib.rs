@@ -1608,6 +1608,14 @@ impl Sim {
         self.state.lock().unwrap().players.iter().find(|p| p.name == name).map(|p| p.health)
     }
 
+    /// The server tells everybody something, as before it restarts.
+    pub fn announce(&self, text: &str) {
+        let state = self.state.lock().unwrap();
+        for who in 0..state.players.len() {
+            state.send_msg(who, &ServerMsg::TextMessage { class: Notice::Status, text: text.into() });
+        }
+    }
+
     pub fn puppet_step(&self, id: u32, dir: Direction) {
         self.state.lock().unwrap().step(id, dir);
     }

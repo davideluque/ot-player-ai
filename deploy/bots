@@ -1,0 +1,127 @@
+#!/bin/sh
+# The bots' command, installed by deploy/install.sh as /usr/local/bin/bots.
+set -eu
+# What this writes is nobody else's to read.
+umask 077
+otbot=/opt/otbots/current/otbot
+home=/srv/otbots
+keep=5
+
+usage() {
+    cat <<'END'
+usage: sudo bots COMMAND
+
+  start [N]     start them, N at once (without N: as many as last time)
+  number [N]    how many play; with N, change it now, without a restart
+  stop          everybody goes somewhere safe and logs out; some minutes
+  restart       stop, then start again
+  status        what each bot is doing
+  story [NAME]  what they have lived through lately
+  log           the log, as it is written (Ctrl-C ends it)
+  check         look the settings over without starting anything
+  accounts      the steps to accounts for the bots on a new server
+  backup        a copy of settings, accounts and memories in /srv/otbots/backups
+  restore FILE  put such a copy back; the bots must be stopped
+  remove        take the bots off this machine, after a last backup
+END
+}
+
+fail() { echo "bots: $*" >&2; exit 1; }
+as_bots() { runuser -u otbots -- "$@"; }
+# From the bots' own folder: they may not look into anybody else's.
+program() { (cd "$home" && as_bots "$otbot" --config "$home/config.toml" "$@"); }
+is_running() { systemctl is-active --quiet otbots; }
+
+command=${1:-help}
+[ $# -gt 0 ] && shift
+case "$command" in help | --help | -h) usage; exit 0 ;; esac
+[ "$(id -u)" = 0 ] || fail "this needs root: sudo bots $command"
+
+case "$command" in
+start)
+    is_running && fail "they are running already; for another number: sudo bots number N"
+    program check >/dev/null
+    [ $# -gt 0 ] && program online "$1"
+    # Enabled: after a restart of the machine they come back by themselves.
+    systemctl enable --quiet otbots
+    systemctl start otbots
+    echo "started; the first bots log in within two minutes, one by one"
+    ;;
+number) program online "$@" ;;
+stop)
+    echo "everybody finishes and logs out; that takes some minutes"
+    systemctl stop otbots
+    systemctl disable --quiet otbots
+    echo "stopped"
+    ;;
+restart)
+    systemctl stop otbots
+    systemctl start otbots
+    ;;
+status) program status "$@" ;;
+story) program story "$@" ;;
+log) exec runuser -u otbots -- tail -n 50 -F "$home/var/otbot.log" ;;
+check) program check ;;
+accounts)
+    # In a folder of root's: a list to give to the server's command, and what that
+    # command makes of it. The bots' user gets the passwords and nothing else.
+    exchange=/opt/otbots/new-accounts
+    list="$exchange/list.tsv"
+    made="$exchange/made.json"
+    if [ -e "$made" ]; then
+        program accounts take - <"$made"
+        rm -rf "$exchange"
+        program check
+    else
+        install -d -m 700 "$exchange"
+        program accounts list >"$list"
+        echo "$(wc -l <"$list") characters are in $list, without passwords. Now:"
+        echo "  1. make them with the game server's own command, which makes the passwords:"
+        echo "       sudo ardora new-bots $list $made"
+        echo "  2. run this again: sudo bots accounts"
+    fi
+    ;;
+backup)
+    # The bots' user makes it: root writes nothing into its folder.
+    stamp="bots-$(date -u +%Y%m%d-%H%M%S)"
+    program backup "$home/backups/$stamp" >/dev/null
+    as_bots sh -c '
+        set -e
+        umask 077
+        cd "$1"
+        tar -czf "$2.tar.gz.half" "$2"
+        mv "$2.tar.gz.half" "$2.tar.gz"
+        rm -rf "$2"
+        ls -1 | grep "^bots-.*\.tar\.gz$" | sort -r | tail -n +$(($3 + 1)) | xargs -r rm -f
+    ' sh "$home/backups" "$stamp" "$keep"
+    echo "$home/backups/$stamp.tar.gz"
+    ;;
+restore)
+    [ $# = 1 ] && [ -f "$1" ] || fail "restore takes a file made by: sudo bots backup"
+    is_running && fail "stop them first: sudo bots stop"
+    folder="$home/backups/restoring"
+    as_bots rm -rf "$folder"
+    as_bots mkdir -m 700 "$folder"
+    as_bots tar -C "$folder" --strip-components=1 -xzf - <"$1"
+    program restore "$folder" >/dev/null
+    as_bots rm -rf "$folder"
+    echo "everything is as it was in $1; start them with: sudo bots start"
+    ;;
+remove)
+    printf 'This takes the bots, their settings and their memories off this machine. Type "remove" to go on: '
+    read -r answer
+    [ "$answer" = remove ] || fail "nothing was changed"
+    systemctl disable --now --quiet otbots
+    made=$("$0" backup)
+    last="/root/$(basename "$made")"
+    (umask 077 && as_bots cat "$made" >"$last")
+    # Nothing goes before the copy is known to be whole.
+    tar -tzf "$last" | grep -q '/config.toml$' || fail "the backup is not whole; nothing was removed"
+    rm -f /etc/systemd/system/otbots.service /usr/local/bin/bots
+    systemctl daemon-reload
+    rm -rf /opt/otbots /srv/otbots
+    userdel otbots
+    echo "removed. The last backup, with the passwords in it, is $last"
+    ;;
+*) usage >&2; exit 1 ;;
+esac

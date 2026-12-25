@@ -1,7 +1,7 @@
 # Travelling between cities, for bots that live in several (see [home.cities] in
 # a server's own behavior file). See town.toml for how these files work.
 
-# A bot has a home city: `home` in the bots file, or one drawn from its name. Now
+# A bot has a home city: `home` in config.toml, or one drawn from its name. Now
 # and then it has a reason to take a boat to another: hunting that pays better,
 # something no shop here sells, a friend who is there, or that it has never seen
 # the place. It goes only where it could make its living, and with the money for
