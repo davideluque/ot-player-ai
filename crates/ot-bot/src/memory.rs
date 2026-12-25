@@ -211,6 +211,8 @@ pub struct Remembered {
     pub moments: Vec<Moment>,
     /// Where it has sailed, oldest first.
     pub voyages: Vec<Voyage>,
+    /// What it had in the bank when it last knew.
+    pub bank: Option<u32>,
 }
 
 /// How a bot is doing: one line of its life for every hour it plays.
@@ -518,6 +520,11 @@ fn read(db: &Connection, world: &str, now: u64) -> rusqlite::Result<HashMap<Stri
         let (bot, voyage) = row?;
         all.entry(bot).or_default().voyages.push(voyage);
     }
+    let mut banks = db.prepare("SELECT bot, bank FROM lives WHERE world = ?1 AND bank IS NOT NULL ORDER BY hour")?;
+    for row in banks.query_map([world], |row| Ok((row.get::<_, String>(0)?, row.get(1)?)))? {
+        let (bot, bank) = row?;
+        all.entry(bot).or_default().bank = Some(bank);
+    }
     Ok(all)
 }
 
@@ -697,7 +704,7 @@ mod tests {
         let expected = Remembered {
             bonds: vec![("Bruno".into(), bond)],
             moments: vec![moment(What::Attacked, "Bruno", now)],
-            voyages: Vec::new(),
+            ..Remembered::default()
         };
         assert_eq!(Memory::open(&folder.file(), "here").unwrap().of("mira").0, expected);
         assert_eq!(Memory::open(&folder.file(), "there").unwrap().of("mira").0, Remembered::default());
@@ -728,6 +735,7 @@ mod tests {
         let memory = Memory::open(&folder.file(), "w").unwrap();
         let friends = |bot: &str| memory.of(bot).0.bonds.into_iter().map(|(name, _)| name).collect::<Vec<_>>();
         assert_eq!(friends("Edda Rook"), ["Tam Hollis"]);
+        assert_eq!(memory.of("Edda Rook").0.bank, Some(3), "it knows what it has in the bank");
         assert_eq!(friends("Tam Hollis"), ["Ana", "Edda Rook"]);
         assert_eq!(memory.of("Edda Rook").0.moments, [moment(What::Helped, "Tam Hollis", now)]);
         assert_eq!(memory.of("Edda Rook").0.voyages, [voyage]);

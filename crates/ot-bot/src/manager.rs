@@ -241,9 +241,10 @@ async fn supervise(
     let mut hung_up: Option<Instant> = None;
     // Whom the bot remembers: kept from one session to the next.
     let (remembered, pen) = setup.memory.of(&name);
+    // What it has in the bank, as far as it knows: likewise. Without it a bot far
+    // from home would think it cannot pay the way back.
+    let savings = Rc::new(std::cell::Cell::new(remembered.bank));
     let people = Rc::new(RefCell::new(People::remember(remembered, pen)));
-    // What it has in the bank, as far as it knows: likewise.
-    let savings = Rc::default();
     // After the server's waiting list the bot asks again when told to, not in turn.
     let mut in_queue = false;
     // Whether the bot holds one of the places for bots in the game.
