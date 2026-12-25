@@ -239,14 +239,19 @@ pub(super) fn without_name(said: &[String], me: &str, others: &[String]) -> (Vec
 }
 
 /// Whether one of the phrases is in what was said, and little else.
-pub(super) fn means(said: &[String], phrases: &[String]) -> bool {
-    phrases.iter().any(|phrase| {
-        let phrase = words_of(phrase);
+fn means(said: &[String], phrases: &[String]) -> bool {
+    meant(said, phrases).is_some()
+}
+
+/// How many words the longest of the phrases has that `means` finds in there.
+pub(super) fn meant(said: &[String], phrases: &[String]) -> Option<usize> {
+    let found = phrases.iter().map(|phrase| words_of(phrase)).filter(|phrase| {
         let spare = if phrase.len() == 1 { SPARE_WORDS_BESIDE_ONE } else { SPARE_WORDS };
         !phrase.is_empty()
             && said.len() <= phrase.len() + spare
             && said.windows(phrase.len()).any(|w| w == phrase.as_slice())
-    })
+    });
+    found.map(|phrase| phrase.len()).max()
 }
 
 pub fn in_a_party(mark: PartyMark) -> bool {

@@ -26,6 +26,11 @@ enemy = -6.0          # and at this one or below, an enemy
 [relations.help]
 friends = 0.95        # how likely
 
+# Looking for a place to stand in town, a bot goes and stands with a friend who is
+# standing there already, if there is one: the more likely, the more outgoing it is.
+[relations.town]
+stand_with_friends = 0.6
+
 # Standing about in town, a bot throws a friend something it can spare and they are
 # short of: food, potions, or arrows it has no bow for. Only to another bot of this
 # program, which picks it up at once; what is not picked up the giver takes back.

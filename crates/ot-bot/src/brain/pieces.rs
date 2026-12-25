@@ -312,6 +312,24 @@ const WELL_SHARE: f64 = 0.9;
 /// Bots standing within this many tiles of a place's middle make it crowded.
 const CROWD_TILES: u32 = 7;
 
+/// People who stand together stand this near each other.
+const TOGETHER_TILES: (u32, u32) = (1, 3);
+
+/// A place to stand beside somebody who stands there, turned towards them.
+pub fn beside(around: &Surroundings, them: Position, rng: &mut Rng) -> Option<Found> {
+    let here = around.world.pos.filter(|here| them.distance(*here) <= FAR)?;
+    let (least, most) = TOGETHER_TILES;
+    let pos = (0..OUTSIDE_TRIES).find_map(|_| {
+        let pos = around.knowledge.random_standable(them, least, most, rng)?;
+        let free = !around.world.sees(pos) || pos == here || around.world.standable(pos);
+        (free && around.claims.borrow_mut().claim(pos, around.owner, CLAIM_HOLD)).then_some(pos)
+    })?;
+    let (dx, dy) = (i32::from(them.x) - i32::from(pos.x), i32::from(them.y) - i32::from(pos.y));
+    let face =
+        if dx.abs() > dy.abs() { Direction::from_delta(dx.signum(), 0) } else { Direction::from_delta(0, dy.signum()) };
+    Some(Found { pos, face })
+}
+
 /// How much this bot likes this place, 0.4 to 1.6: the same every day.
 fn taste(owner: u32, place: Position) -> f64 {
     let mut h = owner ^ 0x9E37_79B9;
@@ -392,6 +410,25 @@ mod tests {
     }
 
     /// The same, in a game that goes by these rules.
+    #[test]
+    fn friends_stand_together_and_face_each_other() {
+        let town = knowledge(&["#########", "#.......#", "#.......#", "#.......#", "#...T...#", "#########"]);
+        let mut world = World::new(Rc::new(ot_data::ItemTypes::default()), crate::profile::rules());
+        world.pos = Some(Position::new(107, 104, 7));
+        let claims = RefCell::new(Claims::default());
+        let around = Surroundings { world: &world, knowledge: &town, claims: &claims, owner: 1 };
+        let friend = Position::new(102, 102, 7);
+        let mut rng = Rng::seeded(5);
+        for _ in 0..20 {
+            let found = beside(&around, friend, &mut rng).unwrap();
+            assert!((1..=3).contains(&found.pos.distance(friend)), "{found:?}");
+            let nearer = found.pos.step(found.face.unwrap()).unwrap();
+            let gap = |at: Position| at.x.abs_diff(friend.x) + at.y.abs_diff(friend.y);
+            assert!(gap(nearer) < gap(found.pos), "{found:?}");
+        }
+        assert_eq!(beside(&around, Position::new(900, 100, 7), &mut rng), None, "too far for that");
+    }
+
     fn stands_under(
         rules: &'static ot_game::Rules,
         owner: u32,

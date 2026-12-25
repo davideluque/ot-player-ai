@@ -385,6 +385,11 @@ impl People {
         self.standing(name).tie
     }
 
+    /// See [`RelationDefs::stand_with_friends`].
+    pub fn stands_with_friends(&self) -> f64 {
+        self.defs.stand_with_friends
+    }
+
     /// How likely the bot comes to somebody's help, being one who helps a stranger
     /// so often: never for one it holds a grudge against, nearly always for a friend.
     pub fn helps(&self, name: &str, a_stranger: f64) -> f64 {

@@ -393,6 +393,10 @@ fn parse_relations(
             let missing = || anyhow!("{at}: needs `friends`, how likely a friend is helped");
             defs.help_friends = f.number_in("friends", 0.0, 1.0)?.ok_or_else(missing)?;
         }
+        "town" => {
+            let missing = || anyhow!("{at}: needs `stand_with_friends`, how likely it goes and stands with one");
+            defs.stand_with_friends = f.number_in("stand_with_friends", 0.0, 1.0)?.ok_or_else(missing)?;
+        }
         "gifts" => {
             let mut lines = |key: &'static str| -> Result<Vec<String>> {
                 let lines: Option<Vec<String>> = f.list(key)?.iter().map(|v| v.as_str().map(str::to_string)).collect();
