@@ -11,7 +11,7 @@
 | The read-only HTTP API (issue #37) | done: seen on a private copy of the real server |
 | The real Tibia world: bots on a Canary server | under way: the profile `canary-860` reads its files and the whole map and speaks its 8.60; one bot has lived in Thais for an hour; the run with five is under way |
 | 4. Join and help a player | done: on the simulated server and seen on a private copy of the real server; on the shared test server since 2026-12-24 (see "Milestone 4: going along with a player") |
-| Hunting together (issue #33) | built and tested on the simulated server; being tried on a private copy of the real server (see "Hunting together") |
+| Hunting together (issue #33) | done, on the shared server since 2026-12-25 00:09 UTC |
 | 5 to 8 | not started |
 
 ## Since the handover
@@ -229,8 +229,11 @@ default; what it knows of today's map is the same as before, byte for byte.
   after a quest. The server's file says "buys", his window did not; the bot
   went to him again and again. Now the window counts for more than the file.
 - **Bows** take their arrows only from a quiver in the shield hand on this
-  server, not from the belt. New paladins have no quiver and cannot shoot.
-  Whether that stays is the owner's decision; until then they use spears.
+  server, not from the belt, and the owner keeps it that way. An archer buys a
+  quiver before arrows, wears it, keeps it open to count what is left, and fills
+  it up from the backpack with one kind at a time. The reader of the server's
+  data says whether bows need one (`shoot_out_of_quivers`): today's server lists
+  quivers among its items too and does not use them. Tested; not yet seen live.
 - After a bot is killed hard and comes back, its first attack goes on
   (davideluque/otserver-canary#14, fixed and checked live).
 - Characters begin with skills of 10, so fights with trolls are long at first.
@@ -254,6 +257,12 @@ default; what it knows of today's map is the same as before, byte for byte.
 - Bodies go round, one each in turn. Both servers let a party open them all.
 - When the leader's hunt ends they walk home together and part there. If the
   leader has to run, dies or changes its plans, the band is over at once.
+- Seen whole on the private copy (the log is in issue #33): two knights, asked,
+  met, 13 minutes on several grounds, home, goodbye; 25 bodies in strict turns.
+- The first pair died. Something stood in their only way out, and as long as one
+  tile beside them was free they went on "running" on the spot until their mana
+  was gone. A bot held up on the run for four seconds now cuts its way out.
+  Covered by a test; it has not come up in the game since.
 - What the bots agree on is kept in the program (`brain/band.rs`); where the
   others are, each sees for itself in the game.
 
@@ -422,8 +431,8 @@ The owner's order of 2026-12-24:
    hour: done. Five for three hours: running. The
    bots on the current server go on until the owner decides to switch.
 4. Milestone 4 (issue #5): joining the owner: done, on the shared server.
-5. Under way: bots that hunt together (issue #33).
-6. Milestone 5 (issue #16): a long life, to be proven with a run of several
+5. Bots that hunt together (issue #33): done, on the shared server.
+6. Next: milestone 5 (issue #16): a long life, to be proven with a run of several
    hours that shows the breaks offline.
 7. Milestones 6, 7 and 8 (issues #17, #18, #19). Milestone 6 has helping a
    friend who is attacked, logging out to escape and reacting to skulls.

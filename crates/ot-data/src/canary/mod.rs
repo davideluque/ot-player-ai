@@ -141,6 +141,7 @@ pub fn read_files(folders: &Folders) -> Result<GameData, DataError> {
     let text = String::from_utf8_lossy(&crate::read_file(&xml)?).into_owned();
     let described = within(&xml, tfs::items::apply_xml(&mut items, &text))?;
     filled("items", &xml, described, |n| *n == 0)?;
+    items.shoot_out_of_quivers();
     let passages = passages::load(data, &text)?;
 
     let scripts = npcs::load(&pack.join("npc"))?;

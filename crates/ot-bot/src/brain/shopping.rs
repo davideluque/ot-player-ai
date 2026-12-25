@@ -73,6 +73,8 @@ pub enum Errand {
     Potions,
     /// Arrows or bolts for the bow or crossbow the bot has.
     Ammo,
+    /// A quiver, for an archer that has none in a world where bows shoot out of one.
+    Quiver,
     /// A backpack, for a bot that has none.
     Bag,
     /// Something to fight with, for a bot that has nothing.
@@ -80,13 +82,14 @@ pub enum Errand {
 }
 
 impl Errand {
-    pub const NAMES: &'static str = "sell, food, potions, ammo, bag, weapon";
+    pub const NAMES: &'static str = "sell, food, potions, quiver, ammo, bag, weapon";
 
     pub fn parse(name: &str) -> Option<Self> {
         match name {
             "sell" => Some(Errand::Sell),
             "food" => Some(Errand::Food),
             "potions" => Some(Errand::Potions),
+            "quiver" => Some(Errand::Quiver),
             "ammo" => Some(Errand::Ammo),
             "bag" => Some(Errand::Bag),
             "weapon" => Some(Errand::Weapon),
@@ -307,6 +310,11 @@ struct Wishes<'a> {
     potions: u32,
     /// What the bot's bow or crossbow shoots, and how much of it the bot has.
     ammo_kind: Option<String>,
+    /// In this world the bot's bow is of no use without a quiver.
+    shoots_from_quiver: bool,
+    has_quiver: bool,
+    /// What the server would not let the bot put on.
+    refused: Vec<u16>,
     ammo: u32,
     gold: u32,
     now: f64,
@@ -335,7 +343,7 @@ pub fn pressing(
 ) -> (Vec<Errand>, Vec<Errand>) {
     let Some(here) = world.pos else { return (Vec::new(), Vec::new()) };
     let wishes = Wishes::new(world, knowledge, pack, defs, reflex_defs, now);
-    let wanted = [Errand::Bag, Errand::Ammo, Errand::Weapon, Errand::Food];
+    let wanted = [Errand::Bag, Errand::Quiver, Errand::Ammo, Errand::Weapon, Errand::Food];
     let wanted = wanted.into_iter().filter(|errand| wishes.pressing(*errand));
     wanted.partition(|errand| !wishes.shops_for(*errand, here).is_empty())
 }
@@ -355,7 +363,7 @@ pub fn worth_a_visit(
         return false;
     }
     let wishes = Wishes::new(world, knowledge, pack, defs, reflex_defs, now);
-    [Errand::Sell, Errand::Food, Errand::Potions, Errand::Weapon, Errand::Ammo]
+    [Errand::Sell, Errand::Food, Errand::Potions, Errand::Weapon, Errand::Quiver, Errand::Ammo]
         .into_iter()
         .any(|errand| !wishes.shops_for(errand, here).is_empty())
 }
@@ -641,6 +649,9 @@ impl<'a> Wishes<'a> {
             world,
             knowledge,
             ammo: count(&is_ammo),
+            shoots_from_quiver: items.has_quivers() && ammo_kind.is_some() && calling == Some(WeaponKind::Distance),
+            has_quiver: pack.has_quiver(world),
+            refused: pack.refused_items().to_vec(),
             ammo_kind: ammo_kind.clone(),
             food: count(&|id| knowledge.food(id).is_some()),
             potions: count(&|id| potion_kinds.iter().any(|(kind, _)| *kind == id)),
@@ -687,6 +698,7 @@ impl<'a> Wishes<'a> {
                     && self.ammo == 0
                     && self.likes(Errand::Ammo) > 0
             }
+            Errand::Quiver => self.kit.armed != Armed::Ready && self.likes(errand) > 0 && !self.has_quiver,
             Errand::Weapon => self.kit.armed != Armed::Ready && self.weapon.is_some(),
             // Nothing heals on an empty stomach (where the rules have it so).
             Errand::Food => self.hurt && self.food == 0 && self.likes(Errand::Food) > 0,
@@ -697,6 +709,10 @@ impl<'a> Wishes<'a> {
     fn is_bag(&self, item: u16) -> bool {
         let name = self.world.items().name(item).to_lowercase();
         self.defs.supplies.as_ref().is_some_and(|supplies| supplies.bag.contains(&name))
+    }
+
+    fn is_quiver(&self, item: u16) -> bool {
+        super::quiver::is_quiver(self.world.item_types(), item) && !self.refused.contains(&item)
     }
 
     fn is_potion(&self, item: u16) -> bool {
@@ -726,7 +742,10 @@ impl<'a> Wishes<'a> {
         match (&self.defs.supplies, errand) {
             (Some(supplies), Errand::Food) => supplies.food,
             (Some(supplies), Errand::Potions) => supplies.potions,
+            // Arrows are of no use before there is a quiver for them.
+            (_, Errand::Ammo) if self.shoots_from_quiver && !self.has_quiver => 0,
             (Some(supplies), Errand::Ammo) => supplies.ammo,
+            (_, Errand::Quiver) => u32::from(self.shoots_from_quiver),
             (Some(supplies), Errand::Bag) => u32::from(!supplies.bag.is_empty()),
             // Spears break: a few of what comes in a bundle, one of anything else.
             (_, Errand::Weapon) => match self.weapon.and_then(|item| self.world.item_types().get(item)) {
@@ -756,6 +775,7 @@ impl<'a> Wishes<'a> {
             Errand::Food => self.food,
             Errand::Potions => self.potions,
             Errand::Ammo => self.ammo,
+            Errand::Quiver => u32::from(self.has_quiver),
             Errand::Bag => u32::from(self.kit.bag),
             // The few arrows it has left do not make an archer rich in weapons,
             // nor do spears make a mage one who has no wand.
@@ -795,10 +815,10 @@ impl<'a> Wishes<'a> {
     }
 
     /// Whether the bot would give its last coin for this: what it cannot do
-    /// without. Never for arrows: they are gone with the hunt, and a spear
+    /// without. Never for arrows, nor for the quiver they go into: they are gone with the hunt, and a spear
     /// does until there is money to spare.
     fn spends_all_on(&self, errand: Errand) -> bool {
-        errand != Errand::Ammo && self.pressing(errand)
+        !matches!(errand, Errand::Ammo | Errand::Quiver) && self.pressing(errand)
     }
 
     /// Whether this ware is of the kind the errand is about, whatever the need.
@@ -808,6 +828,7 @@ impl<'a> Wishes<'a> {
             Errand::Food => ware.charges > 0 && self.knowledge.food(ware.item).is_some(),
             Errand::Potions => ware.charges > 0 && self.is_potion(ware.item),
             Errand::Ammo => ware.charges > 0 && is_ammo(self.world.item_types(), ware.item, self.ammo_kind.as_deref()),
+            Errand::Quiver => ware.charges > 0 && self.is_quiver(ware.item),
             Errand::Bag => ware.charges > 0 && self.is_bag(ware.item),
             Errand::Weapon => ware.charges > 0 && self.weapon == Some(ware.item),
         }
@@ -832,7 +853,7 @@ impl<'a> Wishes<'a> {
     fn served_by(&self, errand: Errand, ware: &Ware) -> bool {
         match errand {
             Errand::Sell => ware.pays > 0 && self.carried.contains(&ware.item) && self.sells(ware.item) > 0,
-            Errand::Food | Errand::Potions | Errand::Ammo | Errand::Bag | Errand::Weapon => {
+            Errand::Food | Errand::Potions | Errand::Quiver | Errand::Ammo | Errand::Bag | Errand::Weapon => {
                 let (short, pressing) = (self.short_of(errand), self.pressing(errand));
                 // A handful of arrows is not worth the walk: enough to make a
                 // quiver of what it has, or it saves up and fights with
@@ -871,7 +892,7 @@ impl<'a> Wishes<'a> {
                         return Some((request, Asked::Sale { item: item_id, amount }));
                     }
                 }
-                Errand::Food | Errand::Potions | Errand::Ammo | Errand::Bag | Errand::Weapon
+                Errand::Food | Errand::Potions | Errand::Quiver | Errand::Ammo | Errand::Bag | Errand::Weapon
                     if !visit.tried.contains(errand) && !self.memory.is_futile(*errand, self.now) =>
                 {
                     let allowance = *visit.allowance.get_or_insert(self.budget(shop.money));
@@ -889,6 +910,9 @@ impl<'a> Wishes<'a> {
                             .map(|(o, _)| o),
                         Errand::Bag => {
                             offers.filter(|o| self.is_bag(o.item_id)).min_by_key(|o| (o.buy_price, o.item_id))
+                        }
+                        Errand::Quiver => {
+                            offers.filter(|o| self.is_quiver(o.item_id)).min_by_key(|o| (o.buy_price, o.item_id))
                         }
                         Errand::Weapon => offers.filter(|o| self.weapon == Some(o.item_id)).min_by_key(|o| o.buy_price),
                         // The cheapest that the bow takes.
@@ -1304,5 +1328,39 @@ mod tests {
         let mending = Mending { without_food: true, ..world.rules.mending };
         world.rules = Box::leak(Box::new(Rules { mending, ..*world.rules }));
         assert_eq!(wants(&world), (vec![], vec![]));
+    }
+
+    #[test]
+    fn an_archer_buys_a_quiver_before_arrows_where_bows_need_one() {
+        const QUIVER: u16 = 10;
+        let mut types = items();
+        types.add(ot_data::ItemType { id: QUIVER, ..Default::default() });
+        types.shoot_out_of_quivers();
+        let kind = WeaponKind::Quiver;
+        types.set_arms(QUIVER, ot_data::items::Arms { kind, range: 0, ammo: None, two_handed: false });
+        let mut town = town();
+        let mut wares = town.wares("Rashid").to_vec();
+        wares.push(Ware { item: QUIVER, charges: 400, pays: 0 });
+        town.learn_wares("Rashid", wares);
+        let world = |coins: u32, quiver: bool| {
+            let mut world = bot(Some(BOW), None, true, 100);
+            world.set_items_for_tests(Rc::new(types.clone()));
+            let coins = (0..coins / 100).map(|_| Item { id: COIN, subtype: Some(100) });
+            let open = |id, items| crate::world::Container { item: Some(Item::new(id)), items, ..Default::default() };
+            world.containers.insert(0, open(BACKPACK, coins.collect()));
+            if quiver {
+                world.inventory[Slot::RightHand] = Some(Item::new(QUIVER));
+                world.containers.insert(1, open(QUIVER, vec![]));
+            }
+            world
+        };
+        let wants = |world: &World, vocation: &str| {
+            let pack = Pack::of(vocation).with_open_bag(0);
+            pressing(world, &town, &pack, &defs(), &ReflexDefs::default(), 0.0).0
+        };
+        assert_eq!(wants(&world(1000, false), "paladin"), [Errand::Quiver, Errand::Weapon], "no arrows before it");
+        assert_eq!(wants(&world(300, false), "paladin"), [Errand::Weapon], "too dear: it throws spears and saves");
+        assert_eq!(wants(&world(1000, true), "paladin"), [Errand::Ammo, Errand::Weapon]);
+        assert!(!wants(&world(1000, false), "knight").contains(&Errand::Quiver));
     }
 }

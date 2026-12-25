@@ -80,7 +80,7 @@ score = [
 [plan.get_what_is_missing]
 steps = [
   { bank = "ask" },
-  { shop = ["bag", "weapon", "ammo", "food", "potions"] },
+  { shop = ["bag", "weapon", "quiver", "ammo", "food", "potions"] },
 ]
 
 [pack.eat]
@@ -110,12 +110,12 @@ score = [
 
 [plan.go_hunting]
 steps = [
-  { shop = ["food", "potions", "weapon", "ammo"] },   # only when it is short of them and can pay
+  { shop = ["food", "potions", "weapon", "quiver", "ammo"] },   # only when it is short of them and can pay
   { gather = 4, chance = 0.4 },   # minutes: asks idle bots it gets on with to hunt together, and waits for them
   { walk_to = "hunting_ground" },
   { hunt = [25, 60], longer_for = "personality.patient" },   # minutes; less when nothing is left to fight
   { part = "at_the_depot" },      # with others: home together first
   { wait = [1, 4] },
-  { shop = ["sell", "food", "potions", "weapon", "ammo"] },
+  { shop = ["sell", "food", "potions", "weapon", "quiver", "ammo"] },
   { bank = "deposit" },        # what it does not need on it
 ]
