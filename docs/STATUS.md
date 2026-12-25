@@ -692,7 +692,8 @@ Read from the server's source; joining and leaving are tried in the game:
   - Temperament: each bot is friendly, neutral, pushy, a thief or (rarely) a killer, drawn from its name; the chances and the one switch that keeps real players from ever being attacked are in `behavior/temperament.toml`. A bot remembers who helped and who hurt it, across a death or a lost connection, until the program stops. `otbot status` shows both.
   - Town life stays in town: the land around where monsters live is known as wild. Strolls and street walks do not end there, routes go round it when that is not much longer, and a bot that finds itself there with nothing to do walks back towards the temple.
   - Manners: steps aside for someone walking straight at it, leaves doorways and narrow passages, and bots of one program never take the same spot.
-  - Program: `otbot start | stop | status | online [N] | reload | check | knowledge`, slow one-at-a-time logins, at most `max_online` bots (and as many as `otbot online N` says), reconnect with backoff, a wrong password is never retried, every bot logs out when the program stops, and `otbot stop` says so only when the server confirmed each logout.
+  - Learning (milestone 8): with `record = true` under `[learning]` in `config.toml` (off by default) the bots' play is recorded in the neutral format of [learning-format.md](learning-format.md), and `otbot learn FILE...` turns recordings into habits and routes as TOML. No bot acts on them yet, and there is no recorder in the client.
+  - Program: `otbot start | stop | status | online [N] | reload | check | knowledge | learn`, slow one-at-a-time logins, at most `max_online` bots (and as many as `otbot online N` says), reconnect with backoff, a wrong password is never retried, every bot logs out when the program stops, and `otbot stop` says so only when the server confirmed each logout.
 
 ## Known limits
 
