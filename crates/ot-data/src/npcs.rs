@@ -12,6 +12,16 @@ pub struct Ware {
     pub pays: u32,
 }
 
+/// A passage a captain sells to anybody who asks.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Sail {
+    /// What one says to ask for it: the name of where it goes.
+    pub word: String,
+    pub price: u32,
+    /// Where one comes ashore: x, y and floor.
+    pub to: (u16, u16, u8),
+}
+
 /// What is known of one NPC before anyone has talked to it.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Npc {
@@ -20,6 +30,8 @@ pub struct Npc {
     pub kind: Option<String>,
     /// What it deals in; nothing for an NPC without a shop.
     pub wares: Vec<Ware>,
+    /// Where it takes people; nothing for one that is no captain.
+    pub sails: Vec<Sail>,
 }
 
 /// The NPCs that stand somewhere on the map, by lower-case name.
@@ -51,6 +63,11 @@ impl Npcs {
         self.get(name).map_or(&[], |npc| npc.wares.as_slice())
     }
 
+    /// Where the NPC of this name takes people; nothing when it takes nobody.
+    pub fn sails(&self, name: &str) -> &[Sail] {
+        self.get(name).map_or(&[], |npc| npc.sails.as_slice())
+    }
+
     pub fn len(&self) -> usize {
         self.by_name.len()
     }
@@ -73,7 +90,7 @@ mod tests {
     fn an_npc_is_found_by_its_name_whatever_the_case() {
         let mut npcs = Npcs::default();
         let wares = vec![Ware { item: 2854, charges: 20, pays: 0 }];
-        npcs.add("Dark Rodo", Npc { kind: Some("shops".into()), wares: wares.clone() });
+        npcs.add("Dark Rodo", Npc { kind: Some("shops".into()), wares: wares.clone(), ..Npc::default() });
         npcs.add("Oldrak", Npc::default());
         assert_eq!(npcs.kind(" dark RODO"), Some("shops"));
         assert_eq!(npcs.wares("Dark Rodo"), wares);

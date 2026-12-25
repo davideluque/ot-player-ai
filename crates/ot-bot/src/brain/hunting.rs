@@ -128,7 +128,7 @@ fn candidates<'a>(knowledge: &'a Knowledge, from: Position, hunter: &'a Hunter) 
     // town, wherever in a house it stands right now, unless it is at home in the
     // caves as well.
     let floor = knowledge.home(from).map_or(from.z, |home| home.z);
-    let floors = knowledge.hunt_floors();
+    let floors = knowledge.hunt_floors(from);
     let near = move |g: &Ground| g.center.z.abs_diff(floor) <= floors && g.center.distance(from) <= MAX_TRIP_TILES;
     knowledge.grounds_at_home(from).into_iter().filter(move |g| near(g) && suits(g, hunter) && !bad_memory(g))
 }
@@ -140,40 +140,50 @@ pub fn any(knowledge: &Knowledge, from: Position, hunter: &Hunter) -> bool {
     candidates(knowledge, from, hunter).any(|ground| reachable(knowledge, from, ground, &fears))
 }
 
-/// Which grounds near home suit whom, and the way to the places of the town: what
-/// `otbot knowledge` prints for bots that live in one town.
+/// Which grounds around each city suit whom, the way to the places of the town
+/// and the boats: what `otbot knowledge` prints for bots that live in cities.
 pub fn prospects(knowledge: &Knowledge) -> String {
-    let Some(temple) = knowledge.home_temple() else { return String::new() };
-    let mut out = format!("at home around the temple at {},{},{}:\n", temple.x, temple.y, temple.z);
-    for kind in [PlaceKind::Depot, PlaceKind::Shop, PlaceKind::Bank] {
-        for place in knowledge.places_of(kind, temple) {
-            let steps = knowledge.route(temple, place.center, 2, 0).map(|route| route.len());
-            let way = steps.map_or("no way".to_string(), |steps| format!("{steps} steps"));
-            out += &format!("  {:6} {:24} {way}\n", kind.name(), place.name);
+    let cities = knowledge.cities();
+    let mut out = String::new();
+    for (index, city) in cities.iter().enumerate() {
+        let temple = city.temple;
+        out += &format!("{}, around the temple at {},{},{}:\n", city.name, temple.x, temple.y, temple.z);
+        for kind in [PlaceKind::Depot, PlaceKind::Shop, PlaceKind::Bank] {
+            for place in knowledge.places_of(kind, temple) {
+                let steps = knowledge.route(temple, place.center, 2, 0).map(|route| route.len());
+                let way = steps.map_or("no way".to_string(), |steps| format!("{steps} steps"));
+                out += &format!("  {:6} {:24} {way}\n", kind.name(), place.name);
+            }
         }
-    }
-    let rules = knowledge.rules;
-    for (who, max_health) in rules.characters.examples {
-        let hunter = Hunter {
-            max_health: *max_health,
-            brave: 0.5,
-            died_at: None,
-            pushy: false,
-            bare_handed: false,
-            spent: false,
-            turn_seconds: rules.fights.turn_seconds,
-            helped_by: 0.0,
-            wants_gold: 0.0,
-        };
-        let choices = choices(knowledge, temple, &hunter);
-        out += &format!("  {who} could hunt on {} grounds:\n", choices.len());
-        for (ground, steps) in choices {
-            let c = ground.center;
-            let (what, each, pay) = (ground.describe(), ground.experience, ground.pay);
-            out += &format!(
-                "    {steps:4} steps away at {},{},{}: {what} ({each} exp and {pay:.0} gold each)\n",
-                c.x, c.y, c.z
-            );
+        for boat in knowledge.crossings().iter().filter(|boat| boat.from == index) {
+            let steps = |from, to| knowledge.route(from, to, 2, 0).map_or(0, |route| route.len());
+            let (there, on) = (steps(temple, boat.stand), steps(boat.ashore, cities[boat.to].temple));
+            let (to, price) = (&cities[boat.to].name, boat.price);
+            out += &format!("  boat   to {to:21} {price} gold, {} ({there} steps, then {on})\n", boat.captain);
+        }
+        let rules = knowledge.rules;
+        for (who, max_health) in rules.characters.examples {
+            let hunter = Hunter {
+                max_health: *max_health,
+                brave: 0.5,
+                died_at: None,
+                pushy: false,
+                bare_handed: false,
+                spent: false,
+                turn_seconds: rules.fights.turn_seconds,
+                helped_by: 0.0,
+                wants_gold: 0.0,
+            };
+            let choices = choices(knowledge, temple, &hunter);
+            out += &format!("  {who} could hunt on {} grounds:\n", choices.len());
+            for (ground, steps) in choices {
+                let c = ground.center;
+                let (what, each, pay) = (ground.describe(), ground.experience, ground.pay);
+                out += &format!(
+                    "    {steps:4} steps away at {},{},{}: {what} ({each} exp and {pay:.0} gold each)\n",
+                    c.x, c.y, c.z
+                );
+            }
         }
     }
     out

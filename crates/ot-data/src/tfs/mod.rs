@@ -128,7 +128,7 @@ fn npcs_of(npc_dir: &Path, spawns: &[Spawn]) -> Npcs {
     for spawn in spawns.iter().filter(|spawn| spawn.is_npc) {
         if known.get(&spawn.name).is_none() {
             let (kind, wares) = (npcs::npc_kind(npc_dir, &spawn.name), scripts.wares_of(&spawn.name));
-            known.add(&spawn.name, Npc { kind, wares });
+            known.add(&spawn.name, Npc { kind, wares, ..Npc::default() });
         }
     }
     known

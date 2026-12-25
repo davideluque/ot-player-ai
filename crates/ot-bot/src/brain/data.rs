@@ -142,12 +142,12 @@ pub struct Behavior {
     pub company: super::company::CompanyDefs,
 }
 
-/// The part of the world the bots live in, where the map has more than that.
+/// The parts of the world the bots live in, where the map has more than that.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct HomeDef {
-    /// The name of its town, as the map has it.
-    pub town: String,
-    /// How many tiles from the town's temple the bots have business.
+    /// The names of its towns, as the map has them.
+    pub towns: Vec<String>,
+    /// How many tiles from a town's temple the bots there have business.
     pub reach: u32,
     /// How many floors above or below the temple's they go hunting.
     pub hunt_floors: u8,
@@ -797,19 +797,25 @@ impl Behavior {
                             f.finish()?;
                         }
                         "home" => {
-                            if name != "town" {
-                                bail!("{at}: unknown (known: town)");
+                            if name != "town" && name != "cities" {
+                                bail!("{at}: unknown (known: town, or cities for more than one)");
                             }
                             if home.is_some() {
                                 bail!("{at}: this is already set");
                             }
                             let mut f = Fields::new(entry, at.clone())?;
-                            let town = f.get("name").and_then(Value::as_str).map(str::trim).unwrap_or_default();
-                            if town.is_empty() {
-                                bail!("{at}: needs `name`, the name of a town on the map");
-                            }
+                            let named = if name == "town" {
+                                f.get("name").map(std::slice::from_ref).unwrap_or_default()
+                            } else {
+                                f.list("names")?
+                            };
+                            let towns = named.iter().map(|v| v.as_str().map(str::trim).filter(|name| !name.is_empty()));
+                            let towns: Option<Vec<String>> = towns.map(|name| name.map(str::to_string)).collect();
+                            let Some(towns) = towns.filter(|towns| !towns.is_empty()) else {
+                                bail!("{at}: needs `name`, the name of a town on the map (or `names`, a list of them)");
+                            };
                             home = Some(HomeDef {
-                                town: town.to_string(),
+                                towns,
                                 reach: f.tiles_in("reach", 20, 5000)?.unwrap_or(150),
                                 hunt_floors: f.tiles_in("hunt_floors", 0, 15)?.unwrap_or(0) as u8,
                             });
@@ -1058,7 +1064,10 @@ steps = [{ wait = [1, 3] }, { turn = "random" }, { turn = "north" }, { wait = 2 
     fn a_home_is_a_town_and_its_surroundings() {
         assert_eq!(load(GOOD).unwrap().home, None);
         let home = load(&format!("{GOOD}\n[home.town]\nname = \"Thais\"")).unwrap().home.unwrap();
-        assert_eq!((home.town.as_str(), home.reach, home.hunt_floors), ("Thais", 150, 0));
+        assert_eq!((home.towns, home.reach, home.hunt_floors), (vec!["Thais".to_string()], 150, 0));
+        let home = load(&format!("{GOOD}\n[home.cities]\nnames = [\"Thais\", \"Carlin\"]")).unwrap().home.unwrap();
+        assert_eq!(home.towns, ["Thais", "Carlin"]);
+        assert!(load(&format!("{GOOD}\n[home.cities]\nnames = []")).is_err());
         assert!(error("[home.town]\nreach = 100").contains("needs `name`"));
         assert!(load("[home.village]\nname = \"Thais\"").is_err());
     }

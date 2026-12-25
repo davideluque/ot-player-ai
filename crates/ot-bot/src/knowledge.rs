@@ -11,7 +11,7 @@ use crate::pathfind::{find_path_with, STRAIGHT_COST};
 use crate::rng::Rng;
 use ot_data::items::{flag, floor};
 use ot_data::map::tile_flag;
-use ot_data::npcs::Ware;
+use ot_data::npcs::{Sail, Ware};
 use ot_data::passages::Passages;
 use ot_data::spawns::Spawn;
 use ot_data::{GameData, ItemGroup, ItemKind, ItemTypes, Map, Monsters, Spell, Spells};
@@ -204,8 +204,12 @@ pub struct Knowledge {
     chunks: HashMap<(u8, u8, u8), Chunk>,
     pub places: Vec<Place>,
     pub grounds: Vec<Ground>,
-    /// The part of the map the bots live in; the whole of it when nobody said.
-    home_land: Option<HomeLand>,
+    /// The towns the bots live in; none when they live wherever they are.
+    cities: Vec<City>,
+    /// The boats between them that also lead back.
+    crossings: Vec<Crossing>,
+    /// Where each captain takes people, by lower-case name.
+    sails: HashMap<String, Vec<Sail>>,
     region_sizes: Vec<u32>,
     /// The stairs, ramps, holes and ladders that lead back as well as there.
     links: Vec<Link>,
@@ -229,12 +233,29 @@ pub struct Knowledge {
     placed: HashSet<(Position, u16)>,
 }
 
-/// The surroundings of a town, for bots that live in one part of a large world.
-#[derive(Clone, Copy, Debug)]
-struct HomeLand {
-    temple: Position,
+/// A town the bots live in, with its surroundings. In a large world a bot has
+/// business only around the one it is in, until it takes a boat to another.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct City {
+    pub name: String,
+    pub temple: Position,
     reach: u32,
     hunt_floors: u8,
+}
+
+/// A boat from one city to another, as places in `Knowledge::cities`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Crossing {
+    pub from: usize,
+    pub to: usize,
+    pub captain: String,
+    /// Where the captain has its place, and where passengers stand.
+    pub at: Position,
+    pub stand: Position,
+    /// What one asks the captain for.
+    pub word: String,
+    pub price: u32,
+    pub ashore: Position,
 }
 
 /// Danger is known this far beyond the land the bots live in.
@@ -284,7 +305,9 @@ impl Knowledge {
             chunks: HashMap::new(),
             places: Vec::new(),
             grounds: Vec::new(),
-            home_land: None,
+            cities: Vec::new(),
+            crossings: Vec::new(),
+            sails: HashMap::new(),
             region_sizes: Vec::new(),
             links: Vec::new(),
             links_from: HashMap::new(),
@@ -311,6 +334,12 @@ impl Knowledge {
             know.learn_wares(&name, data.npcs.wares(&name).to_vec());
         }
         know.learn_foods(&data.foods);
+        for place in know.places.iter().filter(|p| p.kind != PlaceKind::Temple && p.kind != PlaceKind::Depot) {
+            let sails = data.npcs.sails(&place.name);
+            if !sails.is_empty() {
+                know.sails.insert(place.name.to_lowercase(), sails.to_vec());
+            }
+        }
         know
     }
 
@@ -1055,16 +1084,39 @@ impl Knowledge {
     /// Works out what a kill on each ground brings. `least` is what a shop must
     /// pay for a thing before a bot picks it up to sell; `None`: only coins count.
     pub fn price_grounds(&mut self, monsters: &Monsters, items: &ItemTypes, least: Option<u32>) {
-        // Shops far from home are no buyers.
-        let home = self.home_temple();
-        let temples = self.places.iter().filter(|p| p.kind == PlaceKind::Temple).map(|p| p.center);
-        let from: Vec<Position> = home.map_or_else(|| temples.collect(), |home| vec![home]);
         // Several things may share a name: the one with the lowest id is meant.
         let mut ids: HashMap<String, u16> = HashMap::new();
         for id in items.iter().map(|kind| kind.id) {
             let lowest = ids.entry(items.name(id).to_lowercase()).or_insert(id);
             *lowest = id.min(*lowest);
         }
+        // Loot is sold where the bot lives: shops in another city are no buyers.
+        let markets: Vec<Vec<Position>> = if self.cities.is_empty() {
+            vec![self.places.iter().filter(|p| p.kind == PlaceKind::Temple).map(|p| p.center).collect()]
+        } else {
+            self.cities.iter().map(|city| vec![city.temple]).collect()
+        };
+        let pays: Vec<HashMap<String, f64>> =
+            markets.iter().map(|from| self.kills_pay(monsters, items, &ids, least, from)).collect();
+        let near: Vec<usize> = self.grounds.iter().map(|g| self.city_index(g.center).unwrap_or(0)).collect();
+        for (ground, market) in self.grounds.iter_mut().zip(near) {
+            let pays = &pays[market];
+            let all =
+                ground.monsters.iter().map(|(name, n)| pays.get(&name.to_lowercase()).unwrap_or(&0.0) * f64::from(*n));
+            ground.pay = all.sum::<f64>() / f64::from(ground.monsters.iter().map(|(_, n)| *n).sum::<u32>().max(1));
+        }
+    }
+
+    /// What the body of each kind of monster is worth to somebody who sells
+    /// around one of these places.
+    fn kills_pay(
+        &self,
+        monsters: &Monsters,
+        items: &ItemTypes,
+        ids: &HashMap<String, u16>,
+        least: Option<u32>,
+        from: &[Position],
+    ) -> HashMap<String, f64> {
         let mut prices: HashMap<u16, u32> = HashMap::new();
         let mut pays: HashMap<String, f64> = HashMap::new();
         for monster in monsters.iter() {
@@ -1090,48 +1142,128 @@ impl Knowledge {
             });
             pays.insert(monster.name.to_lowercase(), each.sum());
         }
-        for ground in &mut self.grounds {
-            let all =
-                ground.monsters.iter().map(|(name, n)| pays.get(&name.to_lowercase()).unwrap_or(&0.0) * f64::from(*n));
-            ground.pay = all.sum::<f64>() / f64::from(ground.monsters.iter().map(|(_, n)| *n).sum::<u32>().max(1));
-        }
+        pays
     }
 
-    /// From now on the bots live in this town and at most `reach` tiles around it.
-    pub fn live_in(&mut self, town: &str, reach: u32, hunt_floors: u8) -> Result<(), String> {
+    /// From now on the bots live in these towns and at most `reach` tiles around
+    /// each. Boats between them are used only where others lead back.
+    pub fn live_in(&mut self, towns: &[String], reach: u32, hunt_floors: u8) -> Result<(), String> {
         let temples = || self.places.iter().filter(|p| p.kind == PlaceKind::Temple);
-        let Some(temple) = temples().find(|p| p.name.eq_ignore_ascii_case(town)).map(|p| p.center) else {
-            let known: Vec<&str> = temples().map(|p| p.name.as_str()).collect();
-            return Err(format!("the map has no town \"{town}\" with a temple (it has {})", known.join(", ")));
-        };
-        self.home_land = Some(HomeLand { temple, reach, hunt_floors });
+        let mut cities = Vec::new();
+        for town in towns {
+            let Some(temple) = temples().find(|p| p.name.eq_ignore_ascii_case(town)) else {
+                let known: Vec<&str> = temples().map(|p| p.name.as_str()).collect();
+                return Err(format!("the map has no town \"{town}\" with a temple (it has {})", known.join(", ")));
+            };
+            cities.push(City { name: temple.name.clone(), temple: temple.center, reach, hunt_floors });
+        }
+        self.cities = cities;
+        self.crossings = self.find_crossings();
         Ok(())
     }
 
-    /// Whether the bots have business here, or at most `more` tiles outside.
-    fn at_home(&self, pos: Position, more: u32) -> bool {
-        self.home_land.is_none_or(|home| home.temple.distance(pos) <= home.reach + more)
+    /// The boats between the cities, without those one could not come back from.
+    fn find_crossings(&self) -> Vec<Crossing> {
+        // One comes ashore on a deck, and may be put on the tile beside it.
+        let land = |at: Position| around(at, 1).map(|p| self.region(p)).find(|region| *region != 0).unwrap_or(0);
+        let city_of = |at: Position, region: u16| {
+            let index = self.city_index(at)?;
+            let city = &self.cities[index];
+            let near = city.temple.distance(at) <= city.reach && region != 0 && self.region(city.temple) == region;
+            near.then_some(index)
+        };
+        let mut found: Vec<Crossing> = Vec::new();
+        for place in &self.places {
+            let Some(sails) = self.sails.get(&place.name.to_lowercase()) else { continue };
+            let (Some(from), Some(spot)) = (city_of(place.center, place.region), place.spots.first()) else { continue };
+            for sail in sails {
+                let ashore = to_position(sail.to);
+                let Some(to) = city_of(ashore, land(ashore)).filter(|to| *to != from) else { continue };
+                found.push(Crossing {
+                    from,
+                    to,
+                    captain: place.name.clone(),
+                    at: place.center,
+                    stand: spot.pos,
+                    word: sail.word.clone(),
+                    price: sail.price,
+                    ashore,
+                });
+            }
+        }
+        // Leaving one out may cut another off: until nothing more changes.
+        loop {
+            let returns = |c: &Crossing| self.fare(&found, c.to, c.from).is_some();
+            let kept: Vec<Crossing> = found.iter().filter(|c| returns(c)).cloned().collect();
+            if kept.len() == found.len() {
+                return kept;
+            }
+            found = kept;
+        }
     }
 
-    /// The temple of the town the bots live in, when they live in one.
-    pub fn home_temple(&self) -> Option<Position> {
-        self.home_land.map(|home| home.temple)
+    /// What it costs at least to get from one city to another by these boats.
+    fn fare(&self, boats: &[Crossing], from: usize, to: usize) -> Option<u32> {
+        let mut costs: Vec<Option<u32>> = vec![None; self.cities.len()];
+        *costs.get_mut(from)? = Some(0);
+        for _ in 0..self.cities.len() {
+            for boat in boats {
+                let through = costs[boat.from].map(|cost| cost + boat.price);
+                if through.is_some_and(|cost| costs[boat.to].is_none_or(|known| cost < known)) {
+                    costs[boat.to] = through;
+                }
+            }
+        }
+        costs.get(to).copied().flatten()
     }
 
-    /// How many floors from its town's a hunt may lead.
-    pub fn hunt_floors(&self) -> u8 {
-        self.home_land.map_or(0, |home| home.hunt_floors)
+    pub fn cities(&self) -> &[City] {
+        &self.cities
+    }
+
+    pub fn crossings(&self) -> &[Crossing] {
+        &self.crossings
+    }
+
+    /// The cheapest boat to take now to get from one city to another, and what
+    /// the whole way costs: there may be another boat to take after it.
+    pub fn boat(&self, from: usize, to: usize) -> Option<(&Crossing, u32)> {
+        let boats = self.crossings.iter().filter(|boat| boat.from == from);
+        let whole = |boat: &Crossing| Some(boat.price + self.fare(&self.crossings, boat.to, to)?);
+        boats.filter_map(|boat| Some((boat, whole(boat)?))).min_by_key(|(_, cost)| *cost)
+    }
+
+    /// The city whose land this is: of those one can walk to from here the
+    /// nearest, or simply the nearest.
+    pub fn city_index(&self, at: Position) -> Option<usize> {
+        let region = self.region(at);
+        let elsewhere = |city: &City| region != 0 && self.region(city.temple) != region;
+        let cities = self.cities.iter().enumerate();
+        cities.min_by_key(|(_, city)| (elsewhere(city), city.temple.distance(at))).map(|(index, _)| index)
+    }
+
+    /// Says of a place whether a bot at `from` has business there, or at most so
+    /// many tiles outside: whether it lies around the city the bot is in.
+    fn around_here(&self, from: Position) -> impl Fn(Position, u32) -> bool {
+        let city = self.city_index(from).map(|index| (self.cities[index].temple, self.cities[index].reach));
+        move |pos, more| city.is_none_or(|(temple, reach)| temple.distance(pos) <= reach + more)
+    }
+
+    /// How many floors from its town's a hunt from here may lead.
+    pub fn hunt_floors(&self, from: Position) -> u8 {
+        self.city_index(from).map_or(0, |index| self.cities[index].hunt_floors)
     }
 
     /// The hunting grounds one can walk to from `from`, nearest first, and a little
     /// beyond the land the bots live in: what lives there may be a danger.
     pub fn grounds_from(&self, from: Position) -> Vec<&Ground> {
         let region = self.region(from);
+        let around_here = self.around_here(from);
         let mut found: Vec<&Ground> = self
             .grounds
             .iter()
             .filter(|g| region != 0 && g.region == region)
-            .filter(|g| self.at_home(g.center, BEYOND_HOME_TILES))
+            .filter(|g| around_here(g.center, BEYOND_HOME_TILES))
             .collect();
         found.sort_by_key(|g| (g.center.z != from.z, g.center.distance(from)));
         found
@@ -1140,7 +1272,8 @@ impl Knowledge {
     /// The hunting grounds in the land the bots live in, nearest first.
     pub fn grounds_at_home(&self, from: Position) -> Vec<&Ground> {
         let mut grounds = self.grounds_from(from);
-        grounds.retain(|ground| self.at_home(ground.center, 0));
+        let around_here = self.around_here(from);
+        grounds.retain(|ground| around_here(ground.center, 0));
         grounds
     }
 
@@ -1215,11 +1348,12 @@ impl Knowledge {
     /// The places of one kind that can be walked to from `from`, nearest first.
     pub fn places_of(&self, kind: PlaceKind, from: Position) -> Vec<&Place> {
         let region = self.region(from);
+        let around_here = self.around_here(from);
         let mut found: Vec<&Place> = self
             .places
             .iter()
             .filter(|p| p.kind == kind && p.region == region && region != 0)
-            .filter(|p| self.at_home(p.center, 0))
+            .filter(|p| around_here(p.center, 0))
             .collect();
         found.sort_by_key(|p| (p.center.distance(from), p.center));
         found
@@ -1830,11 +1964,11 @@ pub(crate) mod tests {
 
         // Bots that live in one town have no business further away than it says,
         // but still know what is dangerous there.
-        assert!(k.live_in("Nowhere", 50, 0).unwrap_err().contains("Testville"));
-        assert_eq!((k.home_temple(), k.hunt_floors()), (None, 0));
+        assert!(k.live_in(&["Nowhere".into()], 50, 0).unwrap_err().contains("Testville"));
+        assert_eq!((k.cities().len(), k.hunt_floors(temple)), (0, 0));
         let far = k.grounds_from(temple).last().unwrap().center;
-        k.live_in("testville", far.distance(temple) - 1, 2).unwrap();
-        assert_eq!((k.home_temple(), k.hunt_floors()), (Some(temple), 2));
+        k.live_in(&["testville".into()], far.distance(temple) - 1, 2).unwrap();
+        assert_eq!((k.cities()[0].temple, k.hunt_floors(temple)), (temple, 2));
         assert_eq!((k.grounds_from(temple).len(), k.grounds_at_home(temple).len()), (2, 1));
         // What a kill pays: coins always, other things when a shop gives enough for them.
         let mut items = item_types();
@@ -1860,9 +1994,9 @@ pub(crate) mod tests {
         let (map, spawns) = town(&["#########", "#:::::..#", "#::T::.N#", "#:::::.B#", "#########"]);
         let mut data = GameData { items: item_types(), map, spawns, passages: passages(), ..GameData::default() };
         let wares = vec![Ware { item: 7, charges: 20, pays: 0 }];
-        data.npcs.add("Rashid", Npc { kind: Some("shops".into()), wares: wares.clone() });
+        data.npcs.add("Rashid", Npc { kind: Some("shops".into()), wares: wares.clone(), ..Npc::default() });
         // A banker's script may list wares too; nobody goes shopping at a bank.
-        data.npcs.add("Banker", Npc { kind: Some("bank".into()), wares: wares.clone() });
+        data.npcs.add("Banker", Npc { kind: Some("bank".into()), wares: wares.clone(), ..Npc::default() });
         data.spells.add(Spell { words: "Exura".into(), ..Spell::default() });
         data.foods.push(Food { item: 7, filling: 30 });
         let k = Knowledge::from_data(&data, crate::profile::rules());
