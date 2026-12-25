@@ -152,6 +152,33 @@ again_after_minutes = 300
 delay = [1, 6]     # thinking time; typing comes on top
 say = ["hi", "hey", "hello", "hi {name}", "hey {name}", "hello {name}", "hiho", "hi :)"]
 
+# The same, for a friend or a regular hunting partner (see relations.toml): seldom
+# missed, and warmer. `whom` says whom a reaction is for. One without it is for
+# everybody else but those the bot holds a grudge against: they get no hello, and
+# no answer to theirs.
+[reaction.greet_friend]
+on = "player_near"
+whom = ["friend", "partner"]
+within = 5
+chance = 0.9
+chance_for_bots = 0.35
+cooldown_seconds = 30
+again_after_minutes = 180
+delay = [0.8, 4]
+say = ["hey {name}! good to see you", "{name}! how are you", "hi {name} my friend", "hey {name}, back again?", "good to see you {name}", "{name} :)"]
+
+[reaction.greet_friend_back]
+on = "greeted"
+whom = ["friend", "partner"]
+within = 6
+words = ["hi", "hello", "hey", "hiho", "hallo", "hola", "ola", "oi", "yo", "sup", "greetings", "heya", "hii", "good day"]
+chance = 0.95
+chance_for_bots = 0.5
+cooldown_seconds = 15
+again_after_minutes = 20
+delay = [0.6, 3]
+say = ["hey {name}!", "hi {name} :)", "{name}! good to see you", "hey my friend"]
+
 # Someone close by says hello. A hello with the bot's name in it is always answered.
 [reaction.greet_back]
 on = "greeted"

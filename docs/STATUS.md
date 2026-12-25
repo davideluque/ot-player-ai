@@ -18,7 +18,7 @@ list again. Ideas for later are in #74.
 |---|---|
 | 1 to 4: log in, live in town, hunt, go along with a player | done |
 | 5: a long life | memory, diary, own hours, saving, travel are done; #16 |
-| 6: relationships | #17 |
+| 6: relationships | friends, partners, rivals, help and gifts are built; #17 says what is still to be seen live |
 | 7: talking without an AI model | #18 |
 | 8: ready to learn from a player | the format, a recorder for the bots and `otbot learn` are done ([learning-format.md](learning-format.md)); nothing acts on them yet |
 

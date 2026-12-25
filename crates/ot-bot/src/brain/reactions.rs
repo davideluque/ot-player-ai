@@ -5,6 +5,7 @@
 //!
 //! What can trigger a reaction is decided here; the lines and numbers are data.
 
+use super::relations::Tie;
 use crate::config::Personality;
 use crate::rng::Rng;
 use crate::voice::Voice;
@@ -43,6 +44,9 @@ impl Trigger {
 pub struct ReactionDef {
     pub name: String,
     pub on: Trigger,
+    /// Whom it is for. Empty: everybody the bot holds nothing against, but for
+    /// those another reaction to the same thing names.
+    pub whom: Vec<Tie>,
     /// How close the other player must be, in tiles.
     pub within: u32,
     /// The chance to react at all, for a bot of average sociability.
@@ -94,7 +98,18 @@ pub struct Scene<'a> {
     pub personality: &'a Personality,
     /// Lower-case names of this program's own bots.
     pub bots: &'a HashSet<String>,
+    /// What somebody of this name is to the bot.
+    pub tie: &'a dyn Fn(&str) -> Tie,
     pub now: f64,
+}
+
+/// Whether this reaction is meant for somebody who is that to the bot. A rival is
+/// met with silence, unless a reaction names them outright.
+fn is_for(def: &ReactionDef, tie: Tie, defs: &[ReactionDef]) -> bool {
+    if !def.whom.is_empty() {
+        return def.whom.contains(&tie);
+    }
+    !tie.grudge() && !defs.iter().any(|other| other.on == def.on && other.whom.contains(&tie))
 }
 
 /// Lower case, letters and digits only, as words.
@@ -166,7 +181,7 @@ impl Reactions {
             // One hello is one hello, however many reactions listen for it.
             let mut counted = false;
             for (index, def) in defs.iter().enumerate().filter(|(_, d)| d.on == Trigger::Greeted) {
-                if !is_hello(text, &def.words) {
+                if !is_hello(text, &def.words) || !is_for(def, (scene.tie)(speaker), defs) {
                     continue;
                 }
                 if !std::mem::replace(&mut counted, true) {
@@ -234,7 +249,7 @@ impl Reactions {
                     .map(|c| (c.id, c.name.clone(), c.pos))
                     .collect();
                 for (id, name, at) in near {
-                    if self.recently(def, &name, now) {
+                    if self.recently(def, &name, now) || !is_for(def, (scene.tie)(&name), defs) {
                         continue;
                     }
                     // Considered once per meeting, whatever the dice say.
@@ -371,6 +386,8 @@ say = ["hey"]
         voice: Voice,
         rng: Rng,
         bots: HashSet<String>,
+        /// Those who are somebody to it.
+        ties: Vec<(&'static str, Tie)>,
         /// A very sociable bot, so that `chance = 1` means always.
         personality: Personality,
         said: Vec<String>,
@@ -390,6 +407,7 @@ say = ["hey"]
                 voice: Voice::new(vec!["tyr".into()], &rules.talk),
                 rng: Rng::seeded(11),
                 bots: HashSet::from(["botty mcbot".to_string()]),
+                ties: Vec::new(),
                 personality: Personality { social: 0.5, ..Personality::default() },
                 said: Vec::new(),
                 standing: None,
@@ -411,16 +429,22 @@ say = ["hey"]
                 pos,
                 channel: None,
             };
-            let scene = Scene { world: &self.world, personality: &self.personality, bots: &self.bots, now };
+            let tie =
+                |name: &str| self.ties.iter().find(|(who, _)| *who == name).map_or(Tie::Stranger, |(_, tie)| *tie);
+            let (world, personality, bots) = (&self.world, &self.personality, &self.bots);
+            let scene = Scene { world, personality, bots, tie: &tie, now };
             self.reactions.on_events(&self.defs, &[event], &scene, &mut self.rng);
         }
 
         /// Runs from `from` to `to` in tenths of a second and collects what was said.
         fn run(&mut self, from: f64, to: f64) {
             let mut now = from;
+            let tie =
+                |name: &str| self.ties.iter().find(|(who, _)| *who == name).map_or(Tie::Stranger, |(_, tie)| *tie);
+            let (world, personality, bots) = (&self.world, &self.personality, &self.bots);
             while now < to {
                 let mut out = Vec::new();
-                let scene = Scene { world: &self.world, personality: &self.personality, bots: &self.bots, now };
+                let scene = Scene { world, personality, bots, tie: &tie, now };
                 self.standing = self.reactions.tick(&self.defs, &scene, &mut self.voice, &mut self.rng, &mut out);
                 self.voice.tick(now, &mut out);
                 for msg in out {
@@ -496,6 +520,53 @@ say = ["hey"]
             quiet += usize::from(!s.said.iter().any(|line| line.contains("Ana")));
         }
         assert_eq!(quiet, 40, "two hellos are enough");
+    }
+
+    /// The usual two reactions, and a warmer hello for friends.
+    fn with_friends() -> Setup {
+        let friends = r#"
+[reaction.greet_friend]
+on = "player_near"
+whom = ["friend", "partner"]
+within = 4
+chance = 1
+cooldown_seconds = 10
+again_after_minutes = 60
+delay = [1, 2]
+say = ["{name}! my friend"]
+"#;
+        let mut s = Setup::new();
+        s.personality.social = 1.0;
+        let sources = [("test.toml".to_string(), format!("{DATA}{friends}"))];
+        s.defs = Behavior::from_sources(&sources, &[], crate::profile::rules()).unwrap().reactions;
+        s.ties = vec![("Ana Lind", Tie::Friend), ("Bruno", Tie::Rival)];
+        s
+    }
+
+    #[test]
+    fn a_friend_hears_another_hello_than_a_stranger() {
+        let mut s = with_friends();
+        s.arrives(7, "Ana Lind", 102, 100);
+        s.run(0.0, 30.0);
+        assert_eq!(s.said, ["Ana! my friend"]);
+        s.arrives(8, "Carla", 101, 100);
+        s.run(30.0, 60.0);
+        assert_eq!(s.said, ["Ana! my friend", "hi Carla"]);
+    }
+
+    #[test]
+    fn a_rival_hears_nothing_not_even_an_answer() {
+        let mut s = with_friends();
+        s.arrives(8, "Bruno", 102, 100);
+        s.hears("Bruno", "hello me", 1.0);
+        s.run(1.0, 60.0);
+        assert!(s.said.is_empty(), "{:?}", s.said);
+        assert_eq!(s.standing, None);
+        // Unless a reaction is there for just that.
+        s.defs.iter_mut().filter(|def| def.name == "greet_back").for_each(|def| def.whom = vec![Tie::Rival]);
+        s.hears("Bruno", "hello me", 100.0);
+        s.run(100.0, 130.0);
+        assert_eq!(s.said, ["hey"]);
     }
 
     #[test]

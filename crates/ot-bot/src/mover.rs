@@ -160,6 +160,11 @@ impl Mover {
         self.goal.map(|(pos, _)| pos)
     }
 
+    /// Where it is walking, and how close to that it has to come.
+    pub fn errand(&self) -> Option<(Position, u32)> {
+        self.goal
+    }
+
     /// Walk to within `near` tiles of `dest`.
     pub fn go(&mut self, dest: Position, near: u32, now: f64) {
         self.goal = Some((dest, near));

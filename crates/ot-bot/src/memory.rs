@@ -27,6 +27,9 @@ const DAY: u64 = 24 * HOUR;
 const HALF_LIFE_DAYS: f64 = 60.0;
 /// Weaker than this, nothing is left of it.
 const FORGOTTEN: f64 = 0.05;
+/// Nobody is liked better than this: the kindest friend who turns on a bot is a
+/// friend no longer.
+const BEST: f64 = 10.0;
 /// What somebody did is remembered in detail this long; how one stands with
 /// them, until it has faded.
 const DETAILS_DAYS: u64 = 180;
@@ -87,10 +90,25 @@ pub enum What {
     Killed,
     /// The other way round: the bot went for them of its own accord.
     PickedOn,
+    /// They fought side by side on a hunt.
+    Hunted,
+    /// Gave the bot a potion or cast a healing spell on it.
+    Healed,
+    /// Gave it something to keep.
+    Gave,
 }
 
 impl What {
-    const ALL: [What; 5] = [What::Helped, What::Attacked, What::Stole, What::Killed, What::PickedOn];
+    const ALL: [What; 8] = [
+        What::Helped,
+        What::Attacked,
+        What::Stole,
+        What::Killed,
+        What::PickedOn,
+        What::Hunted,
+        What::Healed,
+        What::Gave,
+    ];
 
     pub fn name(self) -> &'static str {
         match self {
@@ -99,17 +117,22 @@ impl What {
             What::Stole => "stole",
             What::Killed => "killed",
             What::PickedOn => "picked_on",
+            What::Hunted => "hunted",
+            What::Healed => "healed",
+            What::Gave => "gave",
         }
     }
 
     fn parse(name: &str) -> Option<Self> {
+        // One that a later version wrote is left out, not stumbled over.
         Self::ALL.into_iter().find(|what| what.name() == name)
     }
 
     /// What it does to how the bot stands with them.
     pub fn weight(self) -> f64 {
         match self {
-            What::Helped => 1.0,
+            What::Helped | What::Healed | What::Gave => 1.0,
+            What::Hunted => 0.5,
             What::Attacked => -3.0,
             What::Stole => -2.0,
             What::Killed => -6.0,
@@ -153,24 +176,30 @@ impl Bond {
     /// What is left of it at this moment. It fades by the hour, not by the
     /// second, so that two looks at it one after the other say the same.
     pub fn score(&self, now: u64) -> f64 {
-        let days = (now.saturating_sub(self.scored_at) / HOUR) as f64 / 24.0;
-        self.raw * 0.5_f64.powf(days / HALF_LIFE_DAYS)
+        left_of(self.raw, self.scored_at, now)
     }
 
     pub fn note(&mut self, what: What, now: u64) {
-        (self.raw, self.scored_at) = (self.score(now) + what.weight(), now);
+        (self.raw, self.scored_at) = ((self.score(now) + what.weight()).min(BEST), now);
         match what {
-            What::Helped => self.helped += 1,
+            // A potion and a present are help as well.
+            What::Helped | What::Healed | What::Gave => self.helped += 1,
             What::Attacked => self.hurt += 1,
             What::Stole => self.stole += 1,
             What::Killed => self.killed += 1,
-            What::PickedOn => {}
+            What::PickedOn | What::Hunted => {}
         }
     }
 
     pub fn faded(&self, now: u64) -> bool {
         self.score(now).abs() < FORGOTTEN
     }
+}
+
+/// What is left at `now` of a score as it was at `scored_at`.
+pub fn left_of(score: f64, scored_at: u64, now: u64) -> f64 {
+    let days = (now.saturating_sub(scored_at) / HOUR) as f64 / 24.0;
+    score * 0.5_f64.powf(days / HALF_LIFE_DAYS)
 }
 
 /// What one bot takes along from the last run of the program.
@@ -723,6 +752,22 @@ mod tests {
         bond.note(What::Attacked, 60 * DAY);
         assert!((bond.score(60 * DAY) + 4.5).abs() < 1e-9);
         assert_eq!(bond.hurt, 2);
+    }
+
+    #[test]
+    fn hunts_and_gifts_count_and_even_the_best_friend_can_lose_it_all() {
+        let mut bond = Bond::default();
+        bond.note(What::Hunted, 0);
+        assert_eq!((bond.score(0), bond.helped), (0.5, 0));
+        bond.note(What::Healed, 0);
+        bond.note(What::Gave, 0);
+        assert_eq!((bond.score(0), bond.helped), (2.5, 2));
+        (0..100).for_each(|_| bond.note(What::Hunted, 0));
+        assert_eq!(bond.score(0), BEST);
+        bond.note(What::Attacked, 0);
+        bond.note(What::Killed, 0);
+        assert_eq!(bond.score(0), 1.0);
+        assert!(What::ALL.iter().all(|what| What::parse(what.name()) == Some(*what)));
     }
 
     #[test]

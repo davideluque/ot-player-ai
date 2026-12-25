@@ -5,9 +5,11 @@
 //! `behavior/temperament.toml`, with the one switch that keeps real players
 //! from ever being attacked.
 //!
-//! A bot also remembers who helped it and who hurt it. For now that memory
-//! lives as long as the program runs.
+//! A bot also remembers who helped it, who hurt it and whom it hunted with, from
+//! one run of the program to the next (see `memory`), and what that makes them to
+//! it (see `relations`).
 
+use super::relations::{RelationDefs, Tie};
 use crate::memory::{Bond, Moment, Pen, Remembered, Voyage, What};
 use crate::rng::Rng;
 use crate::wardrobe::today;
@@ -120,17 +122,18 @@ pub struct Standing {
     pub hurt: u32,
     pub stole: u32,
     pub killed: u32,
-}
-
-impl From<&Bond> for Standing {
-    fn from(bond: &Bond) -> Self {
-        let Bond { helped, hurt, stole, killed, .. } = *bond;
-        Self { score: bond.score(today()), helped, hurt, stole, killed }
-    }
+    /// How often they hunted side by side, as far back as the bot remembers.
+    pub hunted: u32,
+    /// What all that makes them to the bot.
+    pub tie: Tie,
 }
 
 /// The same thing is not noted twice within this time.
 const NOTE_AGAIN_SECONDS: f64 = 120.0;
+/// One long hunt together is one, whatever interrupts it.
+const HUNT_AGAIN_SECONDS: f64 = 1800.0;
+/// Whoever a real player struck this lately is in a fight that is not the bot's.
+const FEUD_SECONDS: f64 = 15.0;
 /// A choice made about somebody holds this long.
 const CHOICE_HOLDS_SECONDS: f64 = 600.0;
 /// That the bot went for somebody first is held in mind this long: what they
@@ -149,6 +152,12 @@ pub struct People {
     known: HashMap<String, Bond>,
     /// What they did, oldest first.
     moments: Vec<Moment>,
+    /// When it hunted with whom, oldest first, in seconds since 1970.
+    hunts: HashMap<String, Vec<u64>>,
+    /// Where the lines between friend, rival and the rest are.
+    defs: RelationDefs,
+    /// Whom a real player struck, and when: nobody to come to the help of.
+    feuds: HashMap<String, f64>,
     /// Where it has sailed, oldest first.
     voyages: Vec<Voyage>,
     /// When each thing was last noted, by name and what it was.
@@ -184,6 +193,9 @@ impl People {
             people.names.insert(name.to_lowercase(), name.clone());
             people.known.insert(name.to_lowercase(), bond);
         }
+        for moment in remembered.moments.iter().filter(|moment| moment.what == What::Hunted) {
+            people.hunts.entry(moment.name.to_lowercase()).or_default().push(moment.at);
+        }
         // Its clock starts at zero now: what was before lies below that.
         let now = today();
         for moment in remembered.moments.iter().filter(|moment| moment.what == What::PickedOn) {
@@ -194,6 +206,11 @@ impl People {
         people.moments = remembered.moments;
         people.voyages = remembered.voyages;
         people
+    }
+
+    /// Where the lines are, from the behavior files.
+    pub fn draw_the_lines(&mut self, defs: &RelationDefs) {
+        self.defs.clone_from(defs);
     }
 
     /// The bot came ashore in another city.
@@ -212,12 +229,39 @@ impl People {
     pub fn begin_session(&mut self) {
         let born = *self.born.get_or_insert_with(std::time::Instant::now);
         self.session_began = born.elapsed().as_secs_f64();
+        self.feuds.clear();
     }
 
     /// Somebody came to the bot's help.
     pub fn helped(&mut self, name: &str, now: f64) {
-        if self.note(name, What::Helped, now) {
-            self.tell_for_good(format!("{name} came to their help"), now);
+        self.befell(name, What::Helped, format!("{name} came to their help"), now);
+    }
+
+    /// Somebody gave the bot a potion, or cast a healing spell on it.
+    pub fn healed(&mut self, name: &str, now: f64) {
+        self.befell(name, What::Healed, format!("was healed by {name}"), now);
+    }
+
+    /// Somebody gave the bot something to keep.
+    pub fn given(&mut self, name: &str, what: &str, now: f64) {
+        self.befell(name, What::Gave, format!("got {what} from {name}"), now);
+    }
+
+    /// They are out hunting side by side.
+    pub fn hunts_with(&mut self, name: &str, now: f64) {
+        self.befell(name, What::Hunted, format!("hunts side by side with {name}"), now);
+    }
+
+    /// Notes it, tells it, and says so when it makes them somebody else to the bot.
+    fn befell(&mut self, name: &str, what: What, told: String, now: f64) {
+        let before = self.standing(name).tie;
+        if !self.note(name, what, now) {
+            return;
+        }
+        self.tell_for_good(told, now);
+        let tie = self.standing(name).tie;
+        if tie != before && tie != Tie::Stranger {
+            self.tell_for_good(format!("now thinks of {name} as {}", tie.in_words()), now);
         }
     }
 
@@ -242,16 +286,12 @@ impl People {
             return;
         }
         self.at_it.insert(name.to_string(), at);
-        if self.note(name, What::Attacked, now) {
-            self.tell_for_good(format!("{name} attacked them"), now);
-        }
+        self.befell(name, What::Attacked, format!("{name} attacked them"), now);
     }
 
     /// Somebody took something out of the body of what the bot had killed.
     pub fn stole(&mut self, name: &str, now: f64) {
-        if self.note(name, What::Stole, now) {
-            self.tell_for_good(format!("{name} stole from what they killed"), now);
-        }
+        self.befell(name, What::Stole, format!("{name} stole from what they killed"), now);
     }
 
     /// The bot died. Whoever was at it just then did it.
@@ -264,9 +304,7 @@ impl People {
             .collect();
         killers.sort();
         for name in killers {
-            if self.note(&name, What::Killed, now) {
-                self.tell_for_good(format!("{name} killed them"), now);
-            }
+            self.befell(&name, What::Killed, format!("{name} killed them"), now);
         }
     }
 
@@ -301,7 +339,8 @@ impl People {
     fn note(&mut self, name: &str, what: What, now: f64) -> bool {
         let at = now + self.session_began;
         let key = (name.to_lowercase(), what.name());
-        if self.noted.get(&key).is_some_and(|last| at - last < NOTE_AGAIN_SECONDS) {
+        let again = if what == What::Hunted { HUNT_AGAIN_SECONDS } else { NOTE_AGAIN_SECONDS };
+        if self.noted.get(&key).is_some_and(|last| at - last < again) {
             return false;
         }
         self.noted.insert(key, at);
@@ -309,6 +348,9 @@ impl People {
         let bond = self.known.entry(name.to_lowercase()).or_default();
         bond.note(what, today());
         let bond = *bond;
+        if what == What::Hunted {
+            self.hunts.entry(name.to_lowercase()).or_default().push(today());
+        }
         self.keep(name, what, Some(bond));
         true
     }
@@ -325,7 +367,43 @@ impl People {
     }
 
     pub fn standing(&self, name: &str) -> Standing {
-        self.known.get(&name.to_lowercase()).map(Standing::from).unwrap_or_default()
+        let name = name.to_lowercase();
+        self.known.get(&name).map(|bond| self.stands(&name, bond)).unwrap_or_default()
+    }
+
+    /// How the bot stands with the one of this lower-case name.
+    fn stands(&self, name: &str, bond: &Bond) -> Standing {
+        let (now, hunts) = (today(), self.hunts.get(name).map_or(&[][..], Vec::as_slice));
+        let (score, since) = (bond.score(now), self.defs.lately(now));
+        let lately = hunts.iter().filter(|at| **at >= since).count() as u32;
+        let Bond { helped, hurt, stole, killed, .. } = *bond;
+        let tie = self.defs.tie(score, lately);
+        Standing { score, helped, hurt, stole, killed, hunted: hunts.len() as u32, tie }
+    }
+
+    pub fn tie(&self, name: &str) -> Tie {
+        self.standing(name).tie
+    }
+
+    /// How likely the bot comes to somebody's help, being one who helps a stranger
+    /// so often: never for one it holds a grudge against, nearly always for a friend.
+    pub fn helps(&self, name: &str, a_stranger: f64) -> f64 {
+        match self.tie(name) {
+            tie if tie.grudge() => 0.0,
+            tie if tie.good() => self.defs.help_friends.max(a_stranger),
+            _ => a_stranger,
+        }
+    }
+
+    /// A real player struck somebody else.
+    pub fn saw_a_feud(&mut self, victim: &str, now: f64) {
+        self.feuds.retain(|_, at| now - *at < FEUD_SECONDS);
+        self.feuds.insert(victim.to_lowercase(), now);
+    }
+
+    /// Whether a real player struck them a moment ago: such a fight is left alone.
+    pub fn in_a_feud(&self, name: &str, now: f64) -> bool {
+        self.feuds.get(&name.to_lowercase()).is_some_and(|at| now - at < FEUD_SECONDS)
     }
 
     /// The last things there were with somebody, the latest first.
@@ -356,18 +434,19 @@ impl People {
 
     /// Everybody the bot remembers, friends first, by the name as it is written.
     pub fn known(&self) -> Vec<(&str, Standing)> {
-        let mut all: Vec<(&str, Standing)> =
-            self.known.iter().map(|(key, s)| (self.names.get(key).unwrap_or(key).as_str(), s.into())).collect();
+        let one = |(key, bond)| (self.names.get(key).unwrap_or(key).as_str(), self.stands(key, bond));
+        let mut all: Vec<(&str, Standing)> = self.known.iter().map(one).collect();
         all.sort_by(|a, b| b.1.score.total_cmp(&a.1.score).then(a.0.cmp(b.0)));
         all
     }
 
-    /// For the debug view: "ana +2 (helped 2, hurt 0)", friends first.
+    /// For the debug view: "ana +2, a friend (helped 2, hurt 0)", friends first.
     pub fn summary(&self) -> Vec<String> {
         let line = |(name, s): (&str, Standing)| {
             let more = |count: u32, what: &str| if count > 0 { format!(", {what} {count}") } else { String::new() };
-            let (stole, killed) = (more(s.stole, "stole"), more(s.killed, "killed"));
-            format!("{} {:+.0} (helped {}, hurt {}{stole}{killed})", name.to_lowercase(), s.score, s.helped, s.hurt)
+            let did = [more(s.stole, "stole"), more(s.killed, "killed"), more(s.hunted, "hunted together")].concat();
+            let tie = s.tie.known().map_or(String::new(), |_| format!(", {}", s.tie.in_words()));
+            format!("{} {:+.0}{tie} (helped {}, hurt {}{did})", name.to_lowercase(), s.score, s.helped, s.hurt)
         };
         self.known().into_iter().map(line).collect()
     }
@@ -426,11 +505,17 @@ mod tests {
         people.session_began = 10_000.0;
         assert_eq!(people.seconds_since_pick(5.0), Some(10_000.0 + 5.0 - 40.0));
         assert_eq!(people.standing("Ana").helped, 2);
-        assert_eq!(people.summary()[0], "ana +2 (helped 2, hurt 0)");
-        assert_eq!(
-            people.news(),
-            ["Ana came to their help", "Ana came to their help", "Bruno attacked them", "Carla attacked them"]
-        );
+        assert_eq!(people.summary()[0], "ana +2, a friend (helped 2, hurt 0)");
+        let news = [
+            "Ana came to their help",
+            "Ana came to their help",
+            "now thinks of Ana as a friend",
+            "Bruno attacked them",
+            "now thinks of Bruno as a rival",
+            "Carla attacked them",
+            "now thinks of Carla as a rival",
+        ];
+        assert_eq!(people.news(), news);
         assert!(people.news().is_empty(), "told once");
         let mut rng = Rng::seeded(3);
         let first = people.chooses("Ana", "help", 0.5, &mut rng, 0.0);
@@ -470,5 +555,50 @@ mod tests {
         // It rests as long as before, and Carla may still strike back.
         assert!(after.seconds_since_pick(1.0).is_some_and(|since| since < 5.0));
         assert_eq!(after.picked_on.len(), 1);
+    }
+
+    #[test]
+    fn what_there_was_between_two_makes_them_friends_partners_and_enemies() {
+        let mut people = People::default();
+        // Three hunts on three days make a partner; one hunt with a pause is one.
+        for day in 0..3 {
+            people.hunts_with("Ana", f64::from(day) * 86_400.0);
+            people.hunts_with("Ana", f64::from(day) * 86_400.0 + 600.0);
+        }
+        assert_eq!((people.standing("ana").hunted, people.tie("Ana")), (3, Tie::Partner));
+        assert_eq!(people.summary()[0], "ana +2, a regular hunting partner (helped 0, hurt 0, hunted together 3)");
+        // It is still so after a restart, and long ago is long ago.
+        let bonds = vec![("Ana".to_string(), people.known["ana"])];
+        let mut moments = people.moments.clone();
+        let again = |moments: &[Moment]| {
+            let (bonds, moments) = (bonds.clone(), moments.to_vec());
+            People::remember(Remembered { bonds, moments, voyages: Vec::new() }, None)
+        };
+        assert_eq!(again(&moments).tie("Ana"), Tie::Partner);
+        moments.iter_mut().for_each(|moment| moment.at -= 20 * 86_400);
+        assert_eq!((again(&moments).tie("Ana"), again(&moments).standing("Ana").hunted), (Tie::Stranger, 3));
+        // She turns on it: a partner no more, and in the end an enemy.
+        people.hurt("Ana", 300_000.0);
+        assert_eq!(people.tie("Ana"), Tie::Stranger);
+        people.hurt("Ana", 300_200.0);
+        assert_eq!(people.tie("Ana"), Tie::Rival);
+        people.stole("Ana", 300_300.0);
+        assert_eq!(people.tie("Ana"), Tie::Enemy);
+        assert_eq!(people.lasting().last().unwrap(), "now thinks of Ana as an enemy");
+    }
+
+    #[test]
+    fn friends_are_helped_by_anybody_and_rivals_by_nobody() {
+        let mut people = People::default();
+        people.healed("Ana", 0.0);
+        people.given("Ana", "4 ham", 0.0);
+        people.hurt("Bruno", 0.0);
+        assert_eq!(
+            (people.helps("Ana", 0.0), people.helps("Bruno", 0.8), people.helps("Carla", 0.8)),
+            (0.95, 0.0, 0.8)
+        );
+        // What a real player began is no business of the bot's, for a while.
+        people.saw_a_feud("Ana", 10.0);
+        assert!(people.in_a_feud("ana", 20.0) && !people.in_a_feud("Ana", 30.0));
     }
 }

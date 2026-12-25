@@ -19,7 +19,7 @@ use crate::voice::Voice;
 use crate::world::World;
 use ot_game::deed::Speech;
 use ot_game::Deed;
-use ot_game::{Condition, Direction, Skull};
+use ot_game::{Condition, CreatureKind, Direction, Position, Skull};
 use std::cell::RefCell;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -55,6 +55,7 @@ pub struct Ctx<'a> {
     pub acted: bool,
     /// The body's own fighting, which a hunting step borrows.
     pub reflexes: &'a mut Reflexes,
+    pub rescuer: &'a mut super::rescue::Rescuer,
     pub reflex_defs: &'a ReflexDefs,
     pub pack: &'a mut Pack,
     pub pack_defs: &'a PackDefs,
@@ -99,6 +100,10 @@ const QUIET_SECONDS: f64 = 100.0;
 /// A hunter that has found nothing to fight for this long, wherever it looked,
 /// goes home.
 const BARREN_SECONDS: f64 = 600.0;
+/// Whom it does not hunt beside: anybody it holds a grudge against this close by,
+/// for this long. Somebody only passing is let pass.
+const BESIDE_TILES: u32 = 8;
+const BESIDE_SECONDS: f64 = 8.0;
 /// With less of the hunt left than this, an empty ground means going home.
 const MOVE_ON_SECONDS: f64 = 300.0;
 /// A monster the hunter found no way to is left alone for this long.
@@ -217,6 +222,8 @@ pub struct MovingOn {
     fought_at: Option<f64>,
     /// When the hunt began.
     began: Option<f64>,
+    /// Since when it has had somebody in sight whom it will not hunt beside.
+    beside: Option<f64>,
 }
 
 impl MovingOn {
@@ -226,6 +233,29 @@ impl MovingOn {
         ctx.people.tell(format!("ends the hunt after {minutes:.0} minutes: {why}"), ctx.now);
         *self = MovingOn::default();
     }
+}
+
+/// Somebody close by whom the bot holds a grudge against. Those who push in on
+/// others do not mind.
+fn no_company_for_it(ctx: &Ctx, here: Position) -> Option<String> {
+    let near = |c: &&crate::world::Creature| {
+        c.kind == CreatureKind::Player && c.pos.z == here.z && c.pos.distance(here) <= BESIDE_TILES
+    };
+    let mut players = ctx.world.visible_creatures().filter(near).filter(|c| c.id != ctx.world.player_id);
+    let rival = players.find(|c| !ctx.hunter.pushy && ctx.people.tie(&c.name).grudge());
+    rival.map(|c| c.name.clone())
+}
+
+/// The grounds that bots it holds a grudge against are on, or on their way to.
+fn grounds_of_rivals(ctx: &Ctx) -> Vec<usize> {
+    if ctx.hunter.pushy {
+        return Vec::new();
+    }
+    let rivals = ctx.bands.borrow().called(ctx.owner, |name| ctx.people.tie(name).grudge());
+    let claims = ctx.claims.borrow();
+    let taken: Vec<Position> = rivals.into_iter().filter_map(|id| claims.held_by(id)).collect();
+    let grounds = ctx.knowledge.grounds.iter().enumerate();
+    grounds.filter(|(_, ground)| taken.contains(&ground.center)).map(|(i, _)| i).collect()
 }
 
 /// The server's sign for "was in a fight a moment ago": the crossed swords.
@@ -518,8 +548,16 @@ impl Node {
                     // The ground is chosen once for the trip: an interruption on the
                     // way does not change the bot's mind.
                     if ctx.trip.is_none() {
+                        let rivals = grounds_of_rivals(ctx);
                         let claims = ctx.claims.borrow();
-                        *ctx.trip = hunting::pick(ctx.knowledge, &claims, ctx.owner, here, &ctx.hunter, ctx.rng, &[]);
+                        let mut pick = |not: &[usize]| {
+                            hunting::pick(ctx.knowledge, &claims, ctx.owner, here, &ctx.hunter, ctx.rng, not)
+                        };
+                        // With nowhere else to go it goes there after all, and
+                        // turns round if it does meet them.
+                        let elsewhere = pick(&rivals);
+                        let there = if elsewhere.is_none() && !rivals.is_empty() { pick(&[]) } else { None };
+                        *ctx.trip = elsewhere.or(there);
                     }
                     let Some(ground) = ctx.trip.and_then(|i| ctx.knowledge.grounds.get(i)) else {
                         return Status::Failure;
@@ -548,7 +586,12 @@ impl Node {
                     }
                     return Status::Success;
                 }
-                moving_on.began.get_or_insert(ctx.now);
+                if moving_on.began.is_none() {
+                    moving_on.began = Some(ctx.now);
+                    for (_, name) in ctx.bands.borrow().members(ctx.owner) {
+                        ctx.people.hunts_with(&name, ctx.now);
+                    }
+                }
                 // The last arrow is shot: the hunt is over, whatever the clock says.
                 // So it is for one left with its fists, or its last spear, where
                 // fists will not do, and for one whose wand has drunk its mana.
@@ -634,25 +677,35 @@ impl Node {
                 // A fight it picked with a player does not go on for ever.
                 let picked = ctx.people.seconds_since_pick(ctx.now).filter(|_| {
                     let target = ctx.reflexes.target().and_then(|id| ctx.world.creatures.get(&id));
-                    target.is_some_and(|c| c.kind == ot_game::CreatureKind::Player)
+                    target.is_some_and(|c| c.kind == CreatureKind::Player)
                 });
                 if picked.is_some_and(|since| since > PICKED_FIGHT_SECONDS) {
                     ctx.reflexes.stand_down(ctx.mover, ctx.out);
                     busy_with = None;
                 }
                 // Somebody nearby is in trouble with a monster: those who help, help.
-                if let (None, true, false) = (&busy_with, looking, hurt) {
-                    let found = hunting::in_trouble(ctx.world, ctx.knowledge, here, &ctx.hunter, &skip, &fears);
-                    if let Some((id, name)) = found {
-                        if ctx.people.chooses(&name, "help", ctx.temper.helps, ctx.rng, ctx.now) {
-                            let monster = ctx.reflexes.engage(id, &around, ctx.mover, ctx.now, ctx.out);
-                            busy_with = monster.map(|monster| format!("helping {name}: {monster}"));
-                            if busy_with.is_some() {
-                                ctx.people.tell_for_good(format!("helps {name}"), ctx.now);
-                            }
-                        }
-                    }
+                let aid = super::rescue::Eye {
+                    around,
+                    hunter: &ctx.hunter,
+                    fears: &fears,
+                    given_up: &skip,
+                    strangers: Some(ctx.temper.helps),
+                    potions: ctx.reflex_defs.heal.as_ref().map_or(&[], |heal| heal.potions.as_slice()),
+                    carried: ctx.pack.carried(ctx.world),
+                    heal_below: ctx.company.heal_below,
+                    now: ctx.now,
+                };
+                if !ctx.reflexes.remedy_pending(ctx.now) {
+                    ctx.rescuer.heal(&aid, ctx.people, ctx.out);
                 }
+                if let (None, true, false) = (&busy_with, looking, hurt) {
+                    let (people, rescuer) = (&mut *ctx.people, &mut *ctx.rescuer);
+                    busy_with = rescuer.tick(&aid, people, ctx.reflexes, ctx.mover, ctx.rng, ctx.out);
+                }
+                // Beside somebody it holds a grudge against it does not hunt.
+                let rival = no_company_for_it(ctx, here);
+                moving_on.beside = rival.as_ref().map(|_| moving_on.beside.unwrap_or(ctx.now));
+                let leaves = rival.filter(|_| moving_on.beside.is_some_and(|since| ctx.now - since > BESIDE_SECONDS));
                 if let (None, Some(loot), false) = (&busy_with, &ctx.pack_defs.loot, overtime) {
                     let (world, knowledge) = (ctx.world, ctx.knowledge);
                     // The hands wait while a remedy waits for the server's answer.
@@ -674,7 +727,7 @@ impl Node {
                         ctx.pack.shops.took_to_sell(item, for_a_shop);
                     }
                 }
-                if let (None, true) = (&busy_with, looking) {
+                if let (None, true, None) = (&busy_with, looking, &leaves) {
                     let prey = hunting::prey(ctx.world, ground, here, &skip, &fears, ctx.hunter.pushy);
                     busy_with = prey.and_then(|id| ctx.reflexes.engage(id, &around, ctx.mover, ctx.now, ctx.out));
                 }
@@ -685,7 +738,9 @@ impl Node {
                 let since = ctx.people.seconds_since_pick(ctx.now);
                 let rested = !marked && since.is_none_or(|since| since > PICK_A_FIGHT_AGAIN_SECONDS);
                 if let (None, true, false, true, true) = (&busy_with, looking, hurt, ctx.temper.attacks, rested) {
-                    if let Some(id) = hunting::victim(ctx.world, ctx.knowledge, here, ctx.fair_game) {
+                    // Not even one of those goes for a friend.
+                    let fair_game = |name: &str| (ctx.fair_game)(name) && !ctx.people.tie(name).good();
+                    if let Some(id) = hunting::victim(ctx.world, ctx.knowledge, here, fair_game) {
                         let name = ctx.reflexes.engage(id, &around, ctx.mover, ctx.now, ctx.out);
                         busy_with = name.map(|name| format!("attacking {name}"));
                         // Only an attack that was really asked for counts as one.
@@ -742,8 +797,13 @@ impl Node {
                 }
                 // Nothing left to fight here: on to another ground while there is
                 // time for one, and home when there is none.
-                if home.is_none() && ctx.now - quiet > QUIET_SECONDS {
+                if home.is_none() && (leaves.is_some() || ctx.now - quiet > QUIET_SECONDS) {
+                    if let Some(rival) = &leaves {
+                        ctx.people.tell_for_good(format!("does not hunt beside {rival}"), ctx.now);
+                        moving_on.beside = None;
+                    }
                     moving_on.left.extend(*ctx.trip);
+                    moving_on.left.extend(grounds_of_rivals(ctx));
                     let time_left = end - ctx.now > MOVE_ON_SECONDS;
                     let mut choose = |left: &[usize]| {
                         let claims = ctx.claims.borrow();
@@ -752,7 +812,8 @@ impl Node {
                     let mut next = time_left.then(|| choose(&moving_on.left)).flatten();
                     // Been everywhere: back to where it began, for what has grown
                     // back there meanwhile. With one ground only, it waits on it.
-                    if let (None, true, Some(current)) = (next, time_left, *ctx.trip) {
+                    // (Unless somebody is on it whom it will not have beside it.)
+                    if let (None, true, Some(current), None) = (next, time_left, *ctx.trip, &leaves) {
                         moving_on.left = vec![current];
                         next = choose(&moving_on.left);
                         if next.is_none() {
@@ -770,6 +831,7 @@ impl Node {
                             *quiet_since = None;
                             return Status::Running;
                         }
+                        None if leaves.is_some() => home = Some("no other ground to go to"),
                         None => home = Some("this ground is empty and there is no time for another"),
                     }
                 }

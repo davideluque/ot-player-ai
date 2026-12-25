@@ -1,6 +1,9 @@
 //! `otbot story`: what the bots have lived through, in plain words, out of the
 //! file they write it down in. It only reads, and may run beside them.
 
+use crate::brain::relations::RelationDefs;
+use crate::memory::left_of;
+use crate::wardrobe::today;
 use anyhow::{bail, Context, Result};
 use rusqlite::{params, Connection, OpenFlags};
 use std::path::Path;
@@ -27,8 +30,9 @@ struct Life {
     deaths: i64,
 }
 
-/// What there is to tell of this world, or of one bot in it.
-pub fn tell(file: &Path, world: &str, bot: Option<&str>) -> Result<String> {
+/// What there is to tell of this world, or of one bot in it. `lines` say who is a
+/// friend and who a rival.
+pub fn tell(file: &Path, world: &str, bot: Option<&str>, lines: &RelationDefs) -> Result<String> {
     if !file.exists() {
         return Ok("nothing has been written down yet".into());
     }
@@ -57,7 +61,7 @@ pub fn tell(file: &Path, world: &str, bot: Option<&str>) -> Result<String> {
         for line in days(&db, world, bot.as_deref())? {
             out += &format!("  {line}\n");
         }
-        for line in company(&db, world, bot.as_deref())? {
+        for line in company(&db, world, bot.as_deref(), lines)? {
             out += &format!("  {line}\n");
         }
     }
@@ -140,17 +144,25 @@ fn days(db: &Connection, world: &str, bot: Option<&str>) -> rusqlite::Result<Vec
 }
 
 /// How it stands with others.
-fn company(db: &Connection, world: &str, bot: Option<&str>) -> rusqlite::Result<Vec<String>> {
+fn company(db: &Connection, world: &str, bot: Option<&str>, lines: &RelationDefs) -> rusqlite::Result<Vec<String>> {
+    let now = today();
     let mut all = db.prepare(
-        "SELECT name, score, helped, hurt, stole, killed FROM bonds WHERE world = ?1 AND bot = ?2
-         ORDER BY score DESC, name",
+        "SELECT name, score, helped, hurt, stole, killed, hunted.times, hunted.lately, scored_at
+         FROM bonds LEFT JOIN (SELECT who AS whom, COUNT(*) AS times, SUM(at >= ?3) AS lately
+                               FROM moments WHERE world = ?1 AND bot = ?2 AND what = 'hunted' GROUP BY who) AS hunted
+         ON hunted.whom = bonds.who
+         WHERE world = ?1 AND bot = ?2 ORDER BY score DESC, name",
     )?;
-    let rows = all.query_map(params![world, bot], |row| {
+    let rows = all.query_map(params![world, bot, lines.lately(now) as i64], |row| {
         let (name, score): (String, f64) = (row.get(0)?, row.get(1)?);
-        let did = ["helped it", "attacked it", "stole from it", "killed it"];
+        let score = left_of(score, row.get::<_, i64>(8)? as u64, now);
+        let lately = row.get::<_, Option<u32>>(7)?.unwrap_or(0);
+        let tie = lines.tie(score, lately);
+        let tie = tie.known().map_or(String::new(), |_| format!(", {}", tie.in_words()));
+        let did = ["helped it", "attacked it", "stole from it", "killed it", "hunted with it"];
         let mut why = Vec::new();
         for (i, what) in did.iter().enumerate() {
-            match row.get::<_, i64>(i + 2)? {
+            match row.get::<_, Option<i64>>(i + 2)?.unwrap_or(0) {
                 0 => {}
                 1 => why.push(format!("{what} once")),
                 n => why.push(format!("{what} {n} times")),
@@ -158,7 +170,7 @@ fn company(db: &Connection, world: &str, bot: Option<&str>) -> rusqlite::Result<
         }
         let how = if score > 0.0 { "likes" } else { "is wary of" };
         let why = if why.is_empty() { String::new() } else { format!(", who {}", why.join(" and ")) };
-        Ok(format!("{how} {name}{why}"))
+        Ok(format!("{how} {name}{tie}{why}"))
     })?;
     rows.collect()
 }
@@ -192,7 +204,8 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let file = dir.join("memory.sqlite");
-        assert_eq!(tell(&file, "here", None).unwrap(), "nothing has been written down yet");
+        let nothing = super::tell(&file, "here", None, &RelationDefs::default()).unwrap();
+        assert_eq!(nothing, "nothing has been written down yet");
         {
             let memory = Memory::open(&file, "here").unwrap();
             let mira = memory.diary("Mira Tallow");
@@ -204,12 +217,22 @@ mod tests {
             bond.note(What::Helped, 0);
             let moment = Moment { what: What::Helped, name: "Bram Oakes".into(), at: 0, place: None };
             memory.of("Mira Tallow").1.unwrap().write(&moment, Some(bond));
+            // Three hunts with Edda within a few days.
+            let (mut bond, pen) = (Bond::default(), memory.of("Mira Tallow").1.unwrap());
+            for day in 0..3 {
+                let at = today() - day * DAY as u64;
+                bond.note(What::Hunted, today());
+                pen.write(&Moment { what: What::Hunted, name: "Edda Stone".into(), at, place: None }, Some(bond));
+            }
         }
+        let lines = RelationDefs::default();
+        let tell = |file: &Path, world: &str, bot: Option<&str>| super::tell(file, world, bot, &lines);
         let all = tell(&file, "here", None).unwrap();
         assert!(all.starts_with("Mira Tallow: level 40, 320 gold to its name, died once; seen playing in 1 hour\n"));
         assert!(all.contains("Mira Tallow sets out with Bram Oakes (Thais)\n") && all.contains("Bram Oakes reached"));
         let one = tell(&file, "here", Some("mira tallow")).unwrap();
         assert!(one.contains("likes Bram Oakes, who helped it once\n"), "{one}");
+        assert!(one.contains("likes Edda Stone, a regular hunting partner, who hunted with it 3 times\n"), "{one}");
         assert!(!one.contains("reached level 9"));
         assert_eq!(tell(&file, "there", None).unwrap(), "nothing has been written down yet");
         std::fs::remove_dir_all(&dir).unwrap();

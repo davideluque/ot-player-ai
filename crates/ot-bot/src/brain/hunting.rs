@@ -236,8 +236,14 @@ pub fn pick(
     knowledge.grounds.iter().position(|g| std::ptr::eq(g, chosen))
 }
 
-/// A monster that is at a badly hurt player nearby, and that player's name: for
-/// those who help. Only what the hunter could take on itself, and never on land
+/// Whether anybody in sight is as badly hurt as that: worth a closer look.
+pub fn somebody_is_hurt(world: &World) -> bool {
+    let hurt = |c: &crate::world::Creature| (1..=HURT_PERCENT).contains(&c.health_percent);
+    world.visible_creatures().any(|c| c.kind == CreatureKind::Player && c.id != world.player_id && hurt(c))
+}
+
+/// The badly hurt players nearby with a monster at them, the nearest first: that
+/// monster, and the player's name. For those who help. Only what the hunter could take on itself, and never on land
 /// it fears.
 pub fn in_trouble(
     world: &World,
@@ -246,7 +252,7 @@ pub fn in_trouble(
     hunter: &Hunter,
     given_up: &[u32],
     fears: &[(Position, u32)],
-) -> Option<(u32, String)> {
+) -> Vec<(u32, String)> {
     let nerve = 0.6 + 0.8 * hunter.brave.clamp(0.0, 1.0);
     let bearable = |name: &str| {
         let most = f64::from(hunter.max_health) * nerve * BLOW_SHARE;
@@ -258,14 +264,15 @@ pub fn in_trouble(
         player && near && (1..=HURT_PERCENT).contains(&c.health_percent)
     });
     let monsters = || world.visible_creatures().filter(|c| c.kind == CreatureKind::Monster && c.health_percent > 0);
-    hurt.filter_map(|player| {
+    let found = hurt.filter_map(|player| {
         let at_them = |m: &&crate::world::Creature| m.pos.z == player.pos.z && m.pos.distance(player.pos) <= 1;
         let open = |m: &&crate::world::Creature| !given_up.contains(&m.id) && !feared(fears, m.pos);
         let monster = monsters().filter(at_them).filter(open).find(|m| bearable(&m.name))?;
         Some((player.pos.distance(here), monster.id, player.name.clone()))
-    })
-    .min_by_key(|(distance, id, _)| (*distance, *id))
-    .map(|(_, id, name)| (id, name))
+    });
+    let mut found: Vec<(u32, u32, String)> = found.collect();
+    found.sort();
+    found.into_iter().map(|(_, id, name)| (id, name)).collect()
 }
 
 /// Somebody for a killer to go for: a player who is alone in sight, outside any
@@ -539,7 +546,7 @@ mod tests {
         let novice = novice();
         let trouble = |who: &[(u32, &str, u16, u16, u8)]| {
             let (world, knowledge) = scene(who);
-            in_trouble(&world, &knowledge, here, &novice, &[], &[])
+            in_trouble(&world, &knowledge, here, &novice, &[], &[]).into_iter().next()
         };
         let hurt_ana = (ANA, "Ana", 103, 100, 30);
         assert_eq!(trouble(&[hurt_ana, (RAT, "Rat", 104, 100, 100)]), Some((RAT, "Ana".to_string())));
@@ -549,9 +556,9 @@ mod tests {
         assert_eq!(trouble(&[hurt_ana]), None);
         // On land the hunter fears, it does not go in either.
         let (world, knowledge) = scene(&[hurt_ana, (RAT, "Rat", 104, 100, 100)]);
-        assert_eq!(in_trouble(&world, &knowledge, here, &novice, &[], &[(Position::new(104, 100, 7), 2)]), None);
+        assert_eq!(in_trouble(&world, &knowledge, here, &novice, &[], &[(Position::new(104, 100, 7), 2)]), []);
         // Nor for a monster it could not get to a moment ago.
-        assert_eq!(in_trouble(&world, &knowledge, here, &novice, &[RAT], &[]), None);
+        assert_eq!(in_trouble(&world, &knowledge, here, &novice, &[RAT], &[]), []);
     }
 
     #[test]
