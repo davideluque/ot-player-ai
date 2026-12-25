@@ -58,6 +58,8 @@ const HEALTH_TO_LOOT: f64 = 0.5;
 const ON_THE_MOVE_SECONDS: f64 = 8.0;
 /// Goals are re-scored this often, and at once when a plan ends.
 const EVALUATE_EVERY: f64 = 1.0;
+/// Nobody at a keyboard does nothing at all for longer than this.
+const STOCK_STILL_SECONDS: f64 = 600.0;
 /// A bot that fights with a wand ends its hunt when its mana is down to this
 /// share: what is left is for the way home.
 const MANA_SPENT: f64 = 0.15;
@@ -194,6 +196,8 @@ pub struct Brain {
     next_evaluation: f64,
     last_tick: Option<f64>,
     last_step: f64,
+    /// When it last did something the server counts as being there.
+    stirred_at: Option<f64>,
     reactions: reactions::Reactions,
     talker: talk::Talker,
     manners: manners::Manners,
@@ -335,6 +339,7 @@ impl Brain {
             next_evaluation: 0.0,
             last_tick: None,
             last_step: f64::NEG_INFINITY,
+            stirred_at: None,
             reactions: reactions::Reactions::default(),
             talker: talk::Talker::default(),
             manners: manners::Manners::default(),
@@ -793,6 +798,27 @@ impl Brain {
     }
 
     pub fn tick(&mut self, world: &World, now: f64, out: &mut Vec<Deed>) {
+        let before = out.len();
+        self.live(world, now, out);
+        self.shows_it_is_there(world, now, before, out);
+    }
+
+    /// Servers throw out whoever does nothing for a quarter of an hour. Whatever a
+    /// bot stands there for, it looks another way before that.
+    fn shows_it_is_there(&mut self, world: &World, now: f64, before: usize, out: &mut Vec<Deed>) {
+        let stirs = |deed: &Deed| matches!(deed, Deed::Walk(_) | Deed::AutoWalk(_) | Deed::Turn(_) | Deed::Say(_));
+        let since = *self.stirred_at.get_or_insert(now);
+        if out[before..].iter().any(stirs) {
+            self.stirred_at = Some(now);
+        } else if now - since > STOCK_STILL_SECONDS && world.pos.is_some() && !world.dead {
+            let facing = world.me().and_then(|me| me.facing);
+            let ways: Vec<_> = ot_game::Direction::CARDINAL.into_iter().filter(|way| Some(*way) != facing).collect();
+            out.extend(self.rng.pick(&ways).map(|way| Deed::Turn(*way)));
+            self.stirred_at = Some(now);
+        }
+    }
+
+    fn live(&mut self, world: &World, now: f64, out: &mut Vec<Deed>) {
         if world.pos.is_none() {
             return;
         }
@@ -1734,6 +1760,26 @@ mod tests {
         // The stand over, it is time to log off: for half an hour, as written.
         live(&mut brain, 591.0, 20.0);
         assert_eq!(brain.wants_a_break(), Some(1800.0));
+    }
+
+    #[test]
+    fn nobody_stands_stock_still_for_a_quarter_of_an_hour() {
+        // Whether it stands about, where a coin decides if it looks another way,
+        // or waits for something, where nothing does.
+        for step in ["{ idle = [7200, 7200] }", "{ wait = [3600, 3600] }"] {
+            let mut brain = brain(&format!("[plan.main]\nsteps = [{step}]\n"));
+            let world = world();
+            let (mut last, mut longest) = (0.0, 0.0_f64);
+            for second in 1..40 * 3600 {
+                let mut out = Vec::new();
+                brain.tick(&world, f64::from(second), &mut out);
+                if turns(&out) > 0 {
+                    longest = longest.max(f64::from(second) - last);
+                    last = f64::from(second);
+                }
+            }
+            assert!(longest > 0.0 && longest < 660.0, "{step}: {longest} seconds without a sign of life");
+        }
     }
 
     #[test]
