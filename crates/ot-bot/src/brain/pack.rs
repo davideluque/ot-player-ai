@@ -207,6 +207,9 @@ pub struct Pack {
     no_arming_until: f64,
     /// The worn quiver was asked to open: under which number, and when.
     quiver_asked: Option<(u8, f64)>,
+    /// There was nothing left in the quiver when it was last seen open.
+    quiver_is_empty: bool,
+    empty_quiver: Container,
     next_quiver_try: f64,
     /// What the server would not let the bot put on: not for its level or vocation.
     unwearable: Vec<u16>,
@@ -330,7 +333,8 @@ impl Pack {
     /// Keeps the worn quiver open: that is how the bot knows how many are left.
     fn look_into_the_quiver(&mut self, world: &World, now: f64, rng: &mut Rng, out: &mut Vec<Deed>) {
         let Some((slot, worn)) = quiver::worn(world.item_types(), &world.inventory) else { return };
-        if quiver::open(world).is_some() {
+        if let Some(open) = quiver::open(world) {
+            self.quiver_is_empty = open.items.is_empty();
             self.quiver_asked = None;
             return;
         }
@@ -348,6 +352,13 @@ impl Pack {
         out.push(Deed::UseItem { at: Place::Worn(slot), item_id: worn.id, index: number });
         self.quiver_asked = Some((number, now));
         self.last_request = now;
+    }
+
+    /// What is in the quiver, as far as the bot knows: one it put away empty is
+    /// still empty. `None` for one it has not looked into yet.
+    fn quiver<'a>(&'a self, world: &'a World) -> Option<&'a Container> {
+        let put_away = || quiver::worn(world.item_types(), &world.inventory).is_none();
+        quiver::open(world).or_else(|| (self.quiver_is_empty && put_away()).then_some(&self.empty_quiver))
     }
 
     /// Whether the bot has a quiver it may use, worn or in the backpack.
@@ -399,7 +410,7 @@ impl Pack {
             number,
             &bag.items,
             room,
-            quiver::open(world),
+            self.quiver(world),
             &self.unwearable,
             prefers,
             pile,
@@ -437,7 +448,7 @@ impl Pack {
     pub fn shoots(&self, world: &World, for_sale: impl Fn(u16) -> bool) -> Option<String> {
         let own: Vec<Item> = self.carried(world).iter().copied().filter(|item| !for_sale(item.id)).collect();
         let (items, prefers) = (world.item_types(), prefers(world.rules, &self.vocation));
-        let choice = weapon(items, &world.inventory, &own, quiver::open(world), &self.unwearable, prefers);
+        let choice = weapon(items, &world.inventory, &own, self.quiver(world), &self.unwearable, prefers);
         if let Some(kind) = choice.and_then(|choice| choice.arms.ammo.clone()) {
             return Some(kind);
         }
@@ -453,8 +464,7 @@ impl Pack {
     pub fn fights_with(&self, world: &World) -> Option<WeaponKind> {
         let own: Vec<Item> = self.carried(world).iter().copied().filter(|i| self.shops.for_sale(i.id) == 0).collect();
         let prefers = prefers(world.rules, &self.vocation);
-        let choice =
-            weapon(world.item_types(), &world.inventory, &own, quiver::open(world), &self.unwearable, prefers)?;
+        let choice = weapon(world.item_types(), &world.inventory, &own, self.quiver(world), &self.unwearable, prefers)?;
         choice.loaded.then_some(choice.arms.kind)
     }
 
@@ -467,7 +477,7 @@ impl Pack {
             items,
             &world.inventory,
             &own,
-            quiver::open(world),
+            self.quiver(world),
             &self.unwearable,
             prefers(world.rules, &self.vocation),
         )?;
@@ -487,7 +497,7 @@ impl Pack {
             items,
             &world.inventory,
             &own,
-            quiver::open(world),
+            self.quiver(world),
             &self.unwearable,
             prefers(world.rules, &self.vocation),
         );
@@ -995,7 +1005,13 @@ fn arming(
             None => Some(wear(index, WEAPON_HAND)),
         };
     }
-    let kind = choice.arms.ammo.as_deref()?;
+    let Some(kind) = choice.arms.ammo.as_deref() else {
+        // Nothing to shoot with a spear: the quiver makes room for a shield.
+        let shield =
+            |item: &Item| !refused.contains(&item.id) && arms(item).is_some_and(|a| a.kind == WeaponKind::Shield);
+        let quiver = inventory[QUIVER_HAND].filter(|item| is_quiver(items, item.id))?;
+        return (!choice.arms.two_handed && bag.iter().any(shield)).then(|| stow(QUIVER_HAND, quiver)).flatten();
+    };
     let ammo = |item: &Item| !refused.contains(&item.id) && items.arms(item.id).is_some_and(|a| is_ammo(a, kind));
     let spare = bag.iter().position(ammo);
     if items.has_quivers() {
@@ -1189,6 +1205,30 @@ pub(crate) mod tests {
         // It takes the bow up again next to the quiver it wears.
         let bag = [Item::new(BOW), of(ARROW, 9)];
         assert_eq!(next(&inventory, &bag, Some(&quiver(vec![]))), Some((from_bag(0, BOW, WEAPON_HAND, 1), Some(BOW))));
+        // With a spear and no arrows the empty quiver only keeps a shield out.
+        inventory[WEAPON_HAND] = Some(of(SPEAR, 5));
+        let bag = [Item::new(BOW)];
+        assert_eq!(next(&inventory, &bag, Some(&quiver(vec![]))), None);
+        let bag = [Item::new(BOW), Item::new(SHIELD)];
+        let (stow, _) = next(&inventory, &bag, Some(&quiver(vec![]))).unwrap();
+        assert!(matches!(stow, Deed::MoveThing { from: Place::Worn(QUIVER_HAND), item_id: QUIVER, .. }));
+    }
+
+    #[test]
+    fn a_quiver_put_away_empty_is_not_taken_for_a_full_one() {
+        let mut world = World::new(std::rc::Rc::new(items_with_quivers()), crate::profile::rules());
+        world.inventory[BACK] = Some(Item::new(BACKPACK));
+        world.inventory[WEAPON_HAND] = Some(Item { id: SPEAR, subtype: Some(5) });
+        let bag = |items| Container { item: Some(Item::new(BACKPACK)), items, ..Default::default() };
+        world.containers.insert(0, bag(vec![Item::new(BOW), Item::new(QUIVER)]));
+        let mut pack = Pack::of("paladin").with_open_bag(0);
+        let throws = |pack: &Pack, world: &World| pack.throws_left(world);
+        assert_eq!(throws(&pack, &world), None, "never looked into: it may be full, and the bow is the better weapon");
+        pack.quiver_is_empty = true;
+        assert_eq!(throws(&pack, &world), Some(5), "it goes on with its spears");
+        let arrows = Item { id: ARROW, subtype: Some(50) };
+        world.containers.insert(0, bag(vec![Item::new(BOW), Item::new(QUIVER), arrows]));
+        assert_eq!(throws(&pack, &world), None, "arrows again: the bow");
     }
 
     #[test]
