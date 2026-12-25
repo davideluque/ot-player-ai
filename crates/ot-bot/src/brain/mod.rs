@@ -735,8 +735,8 @@ impl Brain {
         }
         // What it fights, and what is at it: one that runs fights nothing.
         let at_me = self.reflexes.monsters_attacking(&self.behavior.reflexes, world, now);
-        let mut mine = self.reflexes.target().into_iter().chain(at_me).filter_map(|id| world.creatures.get(&id));
-        let mut mine = mine.by_ref().filter(|c| c.kind == CreatureKind::Monster).map(|c| c.name.to_lowercase());
+        let mine = self.reflexes.target().into_iter().chain(at_me).filter_map(|id| world.creatures.get(&id));
+        let mut mine = mine.filter(|c| c.kind == CreatureKind::Monster).map(|c| c.name.to_lowercase());
         if who == world.rules.lines.you {
             self.reflexes.struck_by(player.id, now);
         } else if reflexes::health_share(world) < IN_TROUBLE_SHARE

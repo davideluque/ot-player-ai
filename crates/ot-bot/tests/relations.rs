@@ -171,3 +171,59 @@ async fn a_bot_shares_its_food_with_a_friend_when_no_player_looks_on() {
     assert!(story("Bot 2").contains("likes Bot 1, who helped it once"), "{}", story("Bot 2"));
     assert!(story("Bot 2").contains("got 5 cheese from Bot 1"), "{}", story("Bot 2"));
 }
+
+/// Out to the rats at once, for some minutes, and home.
+const GOES_HUNTING: &str = r#"
+[need.hunt]
+rise_per_minute = 60
+
+[goal.hunt]
+plan = "go_hunting"
+min_seconds = 300
+cooldown_seconds = 600
+satisfies = { hunt = 1.0 }
+score = [{ input = "need.hunt" }, { input = "can_hunt" }]
+
+[plan.go_hunting]
+steps = [
+  { walk_to = "hunting_ground" },
+  { hunt = [3, 3] },
+  { walk_to = "random_spot", radius = 3 },
+  { wait = [60, 60] },
+]
+"#;
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_bot_does_not_hunt_beside_a_rival() {
+    let accounts = [account(1, 1018, 1000)];
+    let config = SimConfig {
+        accounts: accounts.to_vec(),
+        step_time: Duration::from_millis(160),
+        fight_turn: Duration::from_millis(400),
+        wildlife: true,
+        tame: true,
+        armed: true,
+        ..SimConfig::default()
+    };
+    let sim = Sim::start(config).await;
+    let install = Install::new("rel-beside", &sim, &accounts, "");
+    install.use_behavior(&format!("{STANDS_ABOUT}\n{GOES_HUNTING}"));
+    remembers(&install, "Bot 1", "Bruno", What::Attacked, 3);
+    // Bruno was there first, in the middle of the only ground there is.
+    sim.add_puppet("Bruno", Position::new(1051, 1001, FLOOR));
+    let world = install.config();
+    let story = || {
+        let file = world.paths.runtime.join("memory.sqlite");
+        ot_bot::story::tell(&file, &world.world(), Some("Bot 1"), &RelationDefs::default()).unwrap()
+    };
+    let result = with_manager(&install, async {
+        let out_there = |e: &SimEvent| matches!(e, SimEvent::Step { to, .. } if to.x >= ot_sim::WILDS_WEST);
+        sim.wait_for("the bot at the rats", Duration::from_secs(60), |e| count(e, out_there) > 0).await;
+        tokio::time::sleep(Duration::from_secs(25)).await;
+    });
+    result.await.unwrap();
+    assert!(story().contains("does not hunt beside Bruno"), "{}", story());
+    assert!(story().contains("is wary of Bruno, an enemy"), "{}", story());
+    // Keeping away is all it does.
+    assert!(sim.events().iter().all(|e| !matches!(e, SimEvent::Attack { target, .. } if target == "Bruno")));
+}
