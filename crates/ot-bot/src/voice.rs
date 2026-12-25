@@ -75,7 +75,7 @@ impl Voice {
         };
         self.queue.push_back((Speech::Say(line), due));
         let right = format!("*{word}");
-        if rng.chance(self.slips.1) && self.allowed(&right) {
+        if self.queue.len() < MAX_QUEUED && rng.chance(self.slips.1) && self.allowed(&right) {
             self.queue.push_back((Speech::Say(right), due + rng.range(1.0, 2.5)));
         }
         true
@@ -99,6 +99,11 @@ impl Voice {
     /// Drops lines not said yet: the plan that wanted them was abandoned.
     pub fn cancel_queued(&mut self) {
         self.queue.clear();
+    }
+
+    /// When the last line it is typing will have been said.
+    pub fn done_at(&self) -> Option<f64> {
+        self.queue.back().map(|(_, due)| *due)
     }
 
     pub fn is_idle(&self) -> bool {

@@ -147,8 +147,11 @@ enum Kind {
     WalkTo {
         place: Place,
         near: u32,
-        /// How near is near enough, once it is on its way.
-        started: Option<u32>,
+        started: bool,
+        /// On its way to stand beside a friend. If there is no getting there, it goes
+        /// where it would have gone without one.
+        to_a_friend: bool,
+        no_friend: bool,
         face: Option<Direction>,
     },
     Turn {
@@ -301,9 +304,17 @@ impl Node {
             Action::Plan { name } => Node::build(behavior, name),
             Action::Wait { min, max } => Node::leaf("wait", Kind::Wait { min: *min, max: *max, until: None }),
             Action::Say { lines } => Node::leaf("say", Kind::Say { lines: lines.clone(), queued: false }),
-            Action::WalkTo { place, near } => {
-                Node::leaf(&place.label(), Kind::WalkTo { place: *place, near: *near, started: None, face: None })
-            }
+            Action::WalkTo { place, near } => Node::leaf(
+                &place.label(),
+                Kind::WalkTo {
+                    place: *place,
+                    near: *near,
+                    started: false,
+                    to_a_friend: false,
+                    no_friend: false,
+                    face: None,
+                },
+            ),
             Action::Turn { dir } => Node::leaf("turn", Kind::Turn { dir: *dir }),
             Action::Shop { errands } => {
                 Node::leaf("shop", Kind::Shop { errands: errands.clone(), state: Shopping::default() })
@@ -491,8 +502,8 @@ impl Node {
                     Status::Running
                 }
             }
-            Kind::WalkTo { place, near, started, face } => {
-                if started.is_none() {
+            Kind::WalkTo { place, near, started, to_a_friend, no_friend, face } => {
+                if !*started {
                     let around = Surroundings {
                         world: ctx.world,
                         knowledge: ctx.knowledge,
@@ -501,7 +512,7 @@ impl Node {
                     };
                     // Rather with a friend who stands about than anywhere else.
                     let chance = ctx.people.stands_with_friends() * (0.4 + 1.2 * ctx.personality.social);
-                    let friend = (*place == Place::Hangout && ctx.rng.chance(chance.min(1.0)))
+                    let friend = (*place == Place::Hangout && !*no_friend && ctx.rng.chance(chance.min(1.0)))
                         .then(|| {
                             let mut idle = ctx.bands.borrow().idle_mates(ctx.owner);
                             idle.retain(|(_, mate)| ctx.people.tie(&mate.name).good());
@@ -514,22 +525,21 @@ impl Node {
                         ctx.people.tell(format!("goes and stands with {}", friend.name), ctx.now);
                         Some(found)
                     });
-                    // Beside a friend any tile will do.
-                    let near = if beside.is_some() { (*near).max(1) } else { *near };
+                    *to_a_friend = beside.is_some();
                     let Some(found) = beside.or_else(|| place.find(&around, ctx.rng)) else {
                         return Status::Failure;
                     };
-                    ctx.mover.go(found.pos, near, ctx.now);
+                    ctx.mover.go(found.pos, *near, ctx.now);
                     *face = found.face;
-                    *started = Some(near);
+                    *started = true;
                 }
                 match ctx.mover.state() {
                     MoveState::Moving => Status::Running,
                     MoveState::Arrived(dest) => {
-                        let near = started.take().unwrap_or(*near);
+                        (*started, *no_friend) = (false, false);
                         // Arriving counts only if the bot is still there: it may have
                         // been pushed or teleported since.
-                        let there = ctx.world.pos.is_some_and(|pos| pos.z == dest.z && pos.distance(*dest) <= near);
+                        let there = ctx.world.pos.is_some_and(|pos| pos.z == dest.z && pos.distance(*dest) <= *near);
                         if !there {
                             return Status::Failure;
                         }
@@ -543,7 +553,13 @@ impl Node {
                         Status::Success
                     }
                     MoveState::Idle | MoveState::Failed(_) => {
-                        *started = None;
+                        *started = false;
+                        // Somebody else was quicker, or the friend is out of reach.
+                        if std::mem::take(to_a_friend) {
+                            *no_friend = true;
+                            return Status::Running;
+                        }
+                        *no_friend = false;
                         Status::Failure
                     }
                 }
@@ -907,10 +923,11 @@ impl Node {
                 }
                 *queued = false;
             }
-            Kind::WalkTo { started, .. } => {
-                if started.take().is_some() {
+            Kind::WalkTo { started, no_friend, .. } => {
+                if std::mem::take(started) {
                     mover.stop();
                 }
+                *no_friend = false;
             }
             Kind::Turn { .. } => {}
             Kind::Gather { state, .. } => {
