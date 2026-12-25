@@ -30,6 +30,8 @@ A read-only HTTP API tells a dashboard on the same machine what the bots do and 
 
 The bots are not tied to one version of the game or to one server: `profile` in `config.toml` chooses the wire, the reader of the data files and the rules. [docs/adding-a-version.md](docs/adding-a-version.md) says how to add one; `messages/` holds example messages as plain JSON that any program speaking the same version can test against.
 
+How somebody plays can be recorded and turned into habits and routes: [docs/learning-format.md](docs/learning-format.md) describes the format, which holds no names of players, nothing anybody said and no accounts. The bots can record themselves (off by default); nothing they do depends on it.
+
 ### How a bot thinks
 
 Small independent systems. They talk only through the bot's memory and events, so each one can be tested, switched off or replaced alone.
@@ -94,6 +96,7 @@ Accounts and passwords are in `accounts.toml`, a private file beside it: `[accou
 ./target/release/otbot check     # check config and behavior files without connecting
 ./target/release/otbot knowledge # the places the bots know on this server's map
 ./target/release/otbot story     # what the bots have lived through lately; with a name, that one's life
+./target/release/otbot learn var/recordings/*.jsonl  # habits and routes, from recordings of how somebody plays
 ```
 
 `otbot status` also shows, for each bot, how its time since the start was divided between hunting, standing idle, shops and bank, walking and being offline, and how many plans it carried through, ran away from, or dropped for something else.

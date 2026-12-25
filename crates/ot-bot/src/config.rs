@@ -24,6 +24,8 @@ pub struct Config {
     #[serde(default)]
     pub api: Api,
     #[serde(default)]
+    pub learning: Learning,
+    #[serde(default)]
     pub limits: Limits,
     /// Who the bots are. Their accounts are in the accounts file. Empty where a
     /// bots file has it all.
@@ -33,6 +35,23 @@ pub struct Config {
     /// bots changes.
     #[serde(skip)]
     pub source: PathBuf,
+}
+
+/// Recordings of how the bots play, for `otbot learn`.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct Learning {
+    pub record: bool,
+    /// A file that is this large, in megabytes, is closed and the next one begun.
+    pub file_mb: usize,
+    /// So many files are kept, those of all bots together; the oldest go first.
+    pub keep_files: usize,
+}
+
+impl Default for Learning {
+    fn default() -> Self {
+        Self { record: false, file_mb: 5, keep_files: 40 }
+    }
 }
 
 /// When the machine or the server gets slow, fewer bots play: the people who
@@ -365,6 +384,9 @@ impl Config {
         if !(1.0..=86400.0).contains(&self.bots.login_interval_seconds) {
             bail!("bots.login_interval_seconds must be between 1 and 86400: bots log in slowly, one at a time");
         }
+        if !(1..=1000).contains(&self.learning.file_mb) || !(1..=10_000).contains(&self.learning.keep_files) {
+            bail!("learning.file_mb must be between 1 and 1000, and learning.keep_files between 1 and 10000");
+        }
         Ok(())
     }
 
@@ -513,7 +535,7 @@ mod tests {
         let config = parse("").unwrap();
         assert_eq!(config.server.host, "127.0.0.1");
         assert_eq!((config.bots.play(), config.bots.max_online), (10, 20));
-        assert!(config.is_local_host());
+        assert!(config.is_local_host() && !config.learning.record);
         assert_eq!(config.game_address(), "127.0.0.1:7172");
     }
 
@@ -534,6 +556,7 @@ mod tests {
         assert!(parse("[bots]\nlogin_interval_seconds = 0.1").is_err());
         assert!(parse("[bots]\nlogin_interval_seconds = nan").is_err());
         assert!(parse("[bots]\nlogin_interval_seconds = inf").is_err());
+        assert!(parse("[learning]\nfile_mb = 0").is_err() && parse("[learning]\nkeep_files = 0").is_err());
         assert_eq!(parse("[server]\nhost = \"localhost\"\ngame_port = 7").unwrap().game_address(), "127.0.0.1:7");
     }
 
@@ -547,6 +570,7 @@ mod tests {
             bots: Bots { file: dir.join("bots.toml"), ..Bots::default() },
             paths: Paths::default(),
             api: Api::default(),
+            learning: Learning::default(),
             limits: Limits::default(),
             list: Vec::new(),
             source: PathBuf::new(),

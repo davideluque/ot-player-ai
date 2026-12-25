@@ -8,6 +8,8 @@
 .env
 # Generated from the server's files, and runtime state.
 /var/
+# Recordings of how somebody plays.
+*.jsonl
 # Game files must never be committed.
 *.otbm
 *.otb
