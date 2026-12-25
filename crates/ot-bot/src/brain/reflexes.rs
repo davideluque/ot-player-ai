@@ -223,8 +223,9 @@ impl Siege {
             self.flights.retain(|at| now - at < FLIGHTS_SECONDS);
             self.flights.push(now);
         }
-        let alive = |id: &u32| world.creatures.get(id).is_some_and(|c| c.pos.z == here.z && c.health_percent > 0);
-        if self.chasers.iter().any(alive) {
+        // The world remembers creatures that are out of sight.
+        let waits = |c: &crate::world::Creature| c.visible && c.pos.z == here.z && c.health_percent > 0;
+        if self.chasers.iter().any(|id| world.creatures.get(id).is_some_and(waits)) {
             self.seen_at = now;
         }
         if now - self.seen_at < UNSEEN_SECONDS || self.gives_up(now) {
@@ -503,7 +504,15 @@ impl Reflexes {
             return Some(Urge::Flee { to });
         }
         let refuge = around.world.pos.filter(|here| around.knowledge.is_safe(*here));
-        if me.stays || refuge.is_some_and(|here| self.siege.stays(around.world, here, now)) {
+        let besieged = match refuge {
+            Some(here) => self.siege.stays(around.world, here, now),
+            // Out of the refuge, by a teleport for one: nothing to sit out.
+            None => {
+                self.siege.sheltered = None;
+                false
+            }
+        };
+        if me.stays || besieged {
             return Some(Urge::Stay);
         }
         defs.fight_back.as_ref()?;
@@ -1140,6 +1149,38 @@ mod tests {
         }
         assert!(s.reflexes.besieged(1206.0));
         assert_eq!(s.urge(KNIGHT, 1300.0), Some(Urge::Stay), "until it is out of the game");
+    }
+
+    #[test]
+    fn a_siege_ends_out_of_sight_and_out_of_the_refuge() {
+        let mut s = Setup::with_a_temple();
+        let temple = s.knowledge.home(s.world.pos.unwrap()).expect("a temple");
+        let outside = s.world.pos;
+        s.appears(RAT, "Rat", 101, 100);
+        let flight = |s: &mut Setup, me: Me, at: f64| {
+            s.world.pos = outside;
+            s.health(50, 0, at);
+            s.server_says(Report::CreatureSquare { id: RAT, mark: Square::Attacking }, at);
+            assert_eq!(s.urge(me, at), Some(Urge::Flee { to: temple }));
+            s.world.pos = Some(temple);
+            assert_eq!(s.urge(me, at + 5.0), Some(Urge::Stay));
+        };
+        // Remembered where it was last seen, but no longer in view.
+        flight(&mut s, KNIGHT, 10.0);
+        s.world.creatures.get_mut(&RAT).unwrap().visible = false;
+        assert_eq!(s.urge(KNIGHT, 40.0), None);
+        s.world.creatures.get_mut(&RAT).unwrap().visible = true;
+        // Taken out of the temple by something else: nobody logs off out there.
+        flight(&mut s, KNIGHT, 1000.0);
+        s.world.pos = outside;
+        s.health(200, 0, 1100.0);
+        assert_eq!(s.urge(KNIGHT, 1100.0), None);
+        assert!(!s.reflexes.besieged(1300.0));
+        // In there because of a player as well: the monster is not forgotten.
+        let hiding = Me { stays: true, ..KNIGHT };
+        flight(&mut s, hiding, 2000.0);
+        assert_eq!(s.urge(hiding, 2110.0), Some(Urge::Stay));
+        assert_eq!(s.urge(KNIGHT, 2125.0), Some(Urge::Stay));
     }
 
     #[test]

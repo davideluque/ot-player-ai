@@ -214,7 +214,7 @@ pub struct Pack {
     empty_quiver: Container,
     next_quiver_try: f64,
     /// Coins are being changed: how many full piles there were, and when.
-    changing: Option<(usize, f64)>,
+    changing: Option<(u16, usize, f64)>,
     next_change: f64,
     /// What the server would not let the bot put on: not for its level or vocation.
     unwearable: Vec<u16>,
@@ -351,8 +351,10 @@ impl Pack {
         if !things.coins_change || now < self.next_change {
             return;
         }
-        let piles = self.carried(world).iter().filter(|item| changes(item)).count();
-        if let Some((before, since)) = self.changing {
+        // Counted by kind: a pile of gold gone may make a full pile of platinum.
+        let piles_of = |id: u16| self.carried(world).iter().filter(|item| item.id == id && changes(item)).count();
+        if let Some((id, before, since)) = self.changing {
+            let piles = piles_of(id);
             if piles >= before && now - since <= ANSWER_SECONDS {
                 return;
             }
@@ -365,7 +367,7 @@ impl Pack {
         }
         let Some((at, item)) = self.pile_of(world, changes) else { return };
         out.push(Deed::UseItemWith { from: at, from_item_id: item.id, to: at, to_item_id: item.id });
-        self.changing = Some((piles, now));
+        self.changing = Some((item.id, piles_of(item.id), now));
         self.last_request = now;
     }
 
@@ -1107,18 +1109,28 @@ pub(crate) mod tests {
     const SHIELD: u16 = 4;
     pub(crate) const HAM: u16 = 5;
     pub(crate) const COIN: u16 = 6;
+    const PLATINUM: u16 = 10;
     pub(crate) const BACKPACK: u16 = 7;
     pub(crate) const SPEAR: u16 = 8;
     pub(crate) const WAND: u16 = 9;
 
     pub(crate) fn items() -> ItemTypes {
         // Spears come in bundles, like arrows and coins.
-        let flags = |id| if [ARROW, COIN, SPEAR].contains(&id) { ot_data::items::flag::STACKABLE } else { 0 };
+        let flags = |id| if [ARROW, COIN, SPEAR, PLATINUM].contains(&id) { ot_data::items::flag::STACKABLE } else { 0 };
         let mut items =
-            ItemTypes::from_types((1..=9).map(|id| ot_data::ItemType { id, flags: flags(id), ..Default::default() }));
-        for (id, name) in
-            (1..).zip(["sword", "bow", "arrow", "shield", "ham", "gold coin", "backpack", "spear", "wand"])
-        {
+            ItemTypes::from_types((1..=10).map(|id| ot_data::ItemType { id, flags: flags(id), ..Default::default() }));
+        for (id, name) in (1..).zip([
+            "sword",
+            "bow",
+            "arrow",
+            "shield",
+            "ham",
+            "gold coin",
+            "backpack",
+            "spear",
+            "wand",
+            "platinum coin",
+        ]) {
             items.set_name(id, name);
         }
         let arms = |kind, range, ammo: Option<&str>, two_handed| Arms {
@@ -1369,7 +1381,8 @@ pub(crate) mod tests {
             let mut world = World::new(std::rc::Rc::new(items()), rules);
             world.inventory[BACK] = Some(Item::new(BACKPACK));
             let pile = |count| Item { id: COIN, subtype: Some(count) };
-            let items = vec![pile(gold), pile(40)];
+            let platinum = |count| Item { id: PLATINUM, subtype: Some(count) };
+            let items = vec![pile(gold), pile(40), platinum(99)];
             let (item, name) = (Some(Item::new(BACKPACK)), String::new());
             world.containers.insert(0, Container { item, name, capacity: 20, has_parent: false, items });
             let (mut pack, mut rng, mut all) = (Pack::of("knight").with_open_bag(0), Rng::seeded(1), Vec::new());
@@ -1377,7 +1390,12 @@ pub(crate) mod tests {
                 let mut out = Vec::new();
                 pack.tick(&world, f64::from(t) / 10.0, &mut rng, &mut out);
                 if works && !out.is_empty() {
-                    world.containers.get_mut(&0).unwrap().items.remove(0);
+                    // The new coin fills up the pile of platinum, which is next.
+                    let items = &mut world.containers.get_mut(&0).unwrap().items;
+                    let done = items.iter().position(|item| item.count() == 100).unwrap();
+                    if items.remove(done).id == COIN {
+                        *items.last_mut().unwrap() = platinum(100);
+                    }
                 }
                 all.extend(out);
             }
@@ -1385,7 +1403,9 @@ pub(crate) mod tests {
         };
         let at = Place::Held { container: 0, index: 0 };
         let change = Deed::UseItemWith { from: at, from_item_id: COIN, to: at, to_item_id: COIN };
-        assert_eq!(changed(true, 100, true), std::slice::from_ref(&change));
+        let next = Place::Held { container: 0, index: 1 };
+        let platinum = Deed::UseItemWith { from: next, from_item_id: PLATINUM, to: next, to_item_id: PLATINUM };
+        assert_eq!(changed(true, 100, true), [change.clone(), platinum], "one after the other");
         assert_eq!(changed(true, 100, false), [change], "refused, it is not tried for ever");
         // The same use would turn a smaller pile of platinum back into gold.
         assert!(changed(true, 99, true).is_empty() && changed(false, 100, true).is_empty());

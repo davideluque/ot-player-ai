@@ -1100,6 +1100,7 @@ impl Brain {
             self.plan_fights = false;
         }
         self.fleeing = fleeing;
+        self.mover.keep_in(matches!(urge, Some(reflexes::Urge::Stay)));
         if let Some(urge) = urge {
             close_a_stray_shop(world, &mut self.shop_closed_at, now, out);
             let doing = self.reflexes.act(&urge, &around, &mut self.mover, now, out);

@@ -93,6 +93,8 @@ pub struct Mover {
     shunned: Vec<Position>,
     /// The door the bot last put a hand on, and when.
     door_asked: Option<(Position, f64)>,
+    /// No step may lead out of a safe place.
+    keeps_in: bool,
 }
 
 /// For tests: a mover that knows nothing of any map.
@@ -149,6 +151,7 @@ impl Mover {
             climbs: 0,
             shunned: Vec::new(),
             door_asked: None,
+            keeps_in: false,
         }
     }
 
@@ -191,6 +194,11 @@ impl Mover {
 
     pub fn fears(&self) -> &[(Position, u32)] {
         &self.fears
+    }
+
+    /// From now on, whether a walk ends where the next step would leave safety.
+    pub fn keep_in(&mut self, keeps_in: bool) {
+        self.keeps_in = keeps_in;
     }
 
     /// No time for manners: whatever pause was asked for is over.
@@ -384,7 +392,11 @@ impl Mover {
             Passage::Step => 1,
             Passage::Use(_) => world.rules.things.reach,
         };
+        let sheltered = self.keeps_in && self.knowledge.is_safe(pos);
         if let Some(link) = via.filter(|link| pos.z == link.at.z && pos.distance(link.at) <= reach(link)) {
+            if sheltered {
+                return self.stop();
+            }
             return self.take(link, pos, world, now, rng, out);
         }
         let (dest, near) = via.map_or((dest, near), |link| (link.at, 1));
@@ -413,6 +425,9 @@ impl Mover {
             Some([first, ..]) => {
                 self.stuck_since = None;
                 let Some(target) = pos.step(*first) else { return };
+                if sheltered && !self.knowledge.is_safe(target) {
+                    return self.stop();
+                }
                 if let Some((stack, item_id)) = shut_door(&self.knowledge, world, target) {
                     // A hand on the handle first; the step follows when it is open.
                     // A door already asked takes its time: no second push.
@@ -544,6 +559,37 @@ mod tests {
             now += 0.1;
         }
         (mover.state().clone(), trail, asked)
+    }
+
+    #[test]
+    fn a_walk_that_leaves_safety_ends_there_when_the_bot_is_to_stay_in() {
+        use crate::knowledge::tests::knowledge;
+        let rows = [".......", "..:::..", "......."];
+        let knowledge = Rc::new(knowledge(&rows));
+        let me = Position::new(103, 101, 7);
+        let world = sight(&[(7, &rows)], me, &[]);
+        let steps = |keeps_in: bool, to: u16| {
+            let mut mover = Mover::new(knowledge.clone());
+            mover.keep_in(keeps_in);
+            mover.go(Position::new(to, 101, 7), 0, 0.0);
+            let mut out = Vec::new();
+            mover.tick(&world, 0.0, &mut Rng::seeded(5), &mut out);
+            (out.len(), mover.state().clone())
+        };
+        assert_eq!(steps(true, 104), (1, MoveState::Moving), "off the doorstep");
+        assert_eq!(steps(false, 104), (1, MoveState::Moving));
+        // At the edge of it the walk is over.
+        let world = sight(&[(7, &rows)], Position::new(104, 101, 7), &[]);
+        let mut mover = Mover::new(knowledge.clone());
+        mover.keep_in(true);
+        mover.go(Position::new(106, 101, 7), 0, 0.0);
+        let mut out = Vec::new();
+        mover.tick(&world, 0.0, &mut Rng::seeded(5), &mut out);
+        assert!(out.is_empty() && *mover.state() == MoveState::Idle);
+        mover.keep_in(false);
+        mover.go(Position::new(106, 101, 7), 0, 1.0);
+        mover.tick(&world, 1.0, &mut Rng::seeded(5), &mut out);
+        assert_eq!(out.len(), 1);
     }
 
     #[test]
