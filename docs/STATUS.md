@@ -15,6 +15,47 @@
 | 5. A long life (issue #16) | under way: better equipment, attack spells, a diary and own hours are built; the long run on the private copy is on |
 | 6 to 8 | not started |
 
+## Where the work stopped (2026-12-25, 01:30 UTC)
+
+A break at the owner's wish, in the middle of milestone 5 (issue #16).
+
+**Running.** Five bots on the shared server and five on the Canary server. On
+the private copy nothing runs: bots, server and database are stopped, its data is kept.
+
+- The shared bots run a build of `main` from #54, without quivers, better
+  equipment, attack spells, diary and own hours. That build does not know the new
+  keys in `behavior/`: **do not reload or restart it as it is.** Start a new build
+  together with the new files, after a copy of its `memory.sqlite`.
+- The Canary bots run a build of #58 with the behavior files of that time.
+  With `start --detach` a build from `main` gives up after 10 seconds, too soon for
+  that map; #59 makes it 90. Until then: start it without `--detach`, in the background.
+
+**Seen live on Canary since 01:14 UTC:** a bot going to bed by its own hours
+(offline for 132 minutes), one healing itself from 21 health, and the archer
+putting on bow and quiver by itself. It hunted for three minutes, went from
+level 8 to 9 and came back short of something to shoot with. That fits shooting out of
+the quiver; the count of arrows was not checked.
+
+**The long run on the private copy** was to last four hours and was stopped
+after 54 minutes, so its proof is still owed. Until then: no deaths, no
+unreadable packets, nobody stuck. Its first finding: the two spear throwers stay
+poor (54 and 1 gold after 54 minutes), because a kill where they hunt brings 1 gold.
+#59 is the answer to that.
+
+**Next, in this order:**
+
+1. Pull request #59 (gold counts in the choice of a hunting ground): see it live
+   on the private copy, then merge. Small.
+2. The long run again, at least four hours with that build; count stuck,
+   standing still, deaths, repetition, money and items; fix the biggest causes;
+   run again. Medium.
+3. Canary: does the archer refill its quiver, and does a bot that fights back get
+   no skull. Small.
+4. The shared bots on the new build. Small.
+5. Still to be seen live: spells of knights and mages, buying better
+   equipment, a potion for a hurt friend, making way in a tunnel. Small.
+6. Milestones 6, 7 and 8 (issues #17, #18, #19). Large.
+
 ## Since the handover
 
 The owner's second brief sets the order of work: the poor archer; NPCs that
