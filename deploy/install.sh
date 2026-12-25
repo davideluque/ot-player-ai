@@ -45,23 +45,23 @@ install -d -m 700 -o otbots -g otbots "$home/var" "$home/backups"
 first=no
 if [ ! -e "$home/config.toml" ]; then
     first=yes
-    {
-        cat "$here/config.example.toml"
-    } | sed 's|^# \[paths\]$|[paths]|; s|^# behavior = "behavior" .*|behavior = "/opt/otbots/current/behavior"|' >"$home/config.toml"
-    chown otbots:otbots "$home/config.toml"
-    chmod 640 "$home/config.toml"
+    # Written by the bots' user itself: root writes nothing into its folder.
+    sed 's|^# \[paths\]$|[paths]|; s|^# behavior = "behavior" .*|behavior = "/opt/otbots/current/behavior"|' \
+        "$here/config.example.toml" | runuser -u otbots -- sh -c 'umask 077; cat >"$1"' sh "$home/config.toml"
     say "wrote $home/config.toml from the example: look at [server] in it"
 fi
 
 # A version whose files or settings are wrong never comes into use.
 if [ "$first" = no ]; then
-    runuser -u otbots -- "$new/otbot" --config "$home/config.toml" check || {
+    (cd "$home" && runuser -u otbots -- "$new/otbot" --config "$home/config.toml" --behavior "$new/behavior" check) || {
         rm -rf "$new"
         fail "the new version does not accept the settings; the old one stays in use"
     }
 fi
 
+# Whatever goes wrong from here on: bots that were playing play again.
 running=no
+trap '[ "$running" = no ] || systemctl start otbots' EXIT
 if systemctl is-active --quiet otbots; then
     running=yes
     say "the bots log out; that takes some minutes"
@@ -81,6 +81,7 @@ done
 
 if [ "$running" = yes ]; then
     systemctl start otbots
+    running=no
     say "updated to $version; the bots come back one by one"
 elif [ "$first" = yes ]; then
     say "installed. Next: the settings and the accounts, see docs/DEPLOY.md"

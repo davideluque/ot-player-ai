@@ -81,14 +81,19 @@ pub struct Eyes<'a> {
     pub is_bot: &'a dyn Fn(&str) -> bool,
 }
 
+/// The thing on top of what lies on a tile, and its place there: the only one a
+/// hand can take.
+pub fn top_of(world: &World, at: Position) -> Option<(u8, Item)> {
+    let lying = |item: &Item| world.items().get(item.id).is_some_and(|t| t.top_order == 0 && !t.is_ground());
+    world.tiles.get(&at)?.iter().enumerate().find_map(|(i, entry)| match entry {
+        Entry::Item(item) if lying(item) => Some((u8::try_from(i).ok()?, *item)),
+        _ => None,
+    })
+}
+
 impl Eyes<'_> {
-    /// The thing on top of what lies on a tile: the only one a hand can take.
     fn top(&self, at: Position) -> Option<(u8, Item)> {
-        let lying = |item: &Item| self.world.items().get(item.id).is_some_and(|t| t.top_order == 0 && !t.is_ground());
-        self.world.tiles.get(&at)?.iter().enumerate().find_map(|(i, entry)| match entry {
-            Entry::Item(item) if lying(item) => Some((u8::try_from(i).ok()?, *item)),
-            _ => None,
-        })
+        top_of(self.world, at)
     }
 
     /// Kept for itself, as it would be from a body.

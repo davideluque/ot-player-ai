@@ -97,6 +97,8 @@ const TFS_860: Rules = Rules {
         full: "You are full.",
         using: "using ",
         remedy_worked: &["you healed", "you gained"],
+        healed_by: "You were healed by ",
+        healed_for: " for ",
         too_soon: "exhausted",
         lasting_refusals: &[
             "vocation",
@@ -273,6 +275,8 @@ mod tests {
                 full: "You are full.",
                 using: "using ",
                 remedy_worked: &["you healed", "you gained"],
+                healed_by: "You were healed by ",
+                healed_for: " for ",
                 too_soon: "exhausted",
                 lasting_refusals: &[
                     "vocation",

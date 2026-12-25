@@ -1,6 +1,8 @@
 #!/bin/sh
 # The bots' command, installed by deploy/install.sh as /usr/local/bin/bots.
 set -eu
+# What this writes is nobody else's to read.
+umask 077
 otbot=/opt/otbots/current/otbot
 home=/srv/otbots
 keep=5
@@ -26,6 +28,7 @@ END
 
 fail() { echo "bots: $*" >&2; exit 1; }
 as_bots() { runuser -u otbots -- "$@"; }
+# From the bots' own folder: they may not look into anybody else's.
 program() { (cd "$home" && as_bots "$otbot" --config "$home/config.toml" "$@"); }
 is_running() { systemctl is-active --quiet otbots; }
 
@@ -57,20 +60,20 @@ restart)
     ;;
 status) program status "$@" ;;
 story) program story "$@" ;;
-log) exec tail -n 50 -F "$home/var/otbot.log" ;;
+log) exec runuser -u otbots -- tail -n 50 -F "$home/var/otbot.log" ;;
 check) program check ;;
 accounts)
-    list="$home/new-bots.tsv"
-    made="$home/new-bots.json"
-    if [ -e "$home/accounts.toml" ]; then
-        fail "there is an accounts file already ($home/accounts.toml)"
-    elif [ -e "$made" ]; then
-        chown otbots:otbots "$made"
-        chmod 600 "$made"
-        program accounts take "$made"
-        rm -f "$made" "$list"
+    # In a folder of root's: a list to give to the server's command, and what that
+    # command makes of it. The bots' user gets the passwords and nothing else.
+    exchange=/opt/otbots/new-accounts
+    list="$exchange/list.tsv"
+    made="$exchange/made.json"
+    if [ -e "$made" ]; then
+        program accounts take - <"$made"
+        rm -rf "$exchange"
         program check
     else
+        install -d -m 700 "$exchange"
         program accounts list >"$list"
         echo "$(wc -l <"$list") characters are in $list, without passwords. Now:"
         echo "  1. make them with the game server's own command, which makes the passwords:"
@@ -79,49 +82,41 @@ accounts)
     fi
     ;;
 backup)
-    file="$home/backups/bots-$(date -u +%Y%m%d-%H%M%S).tar.gz"
-    work=$(mktemp -d "$home/backups/.work.XXXXXX")
-    trap 'rm -rf "$work"' EXIT
-    chown otbots:otbots "$work"
-    [ -e "$home/var/memory.sqlite" ] && program backup "$work/memory.sqlite" >/dev/null
-    for name in config.toml accounts.toml; do
-        [ -e "$home/$name" ] && cp -p "$home/$name" "$work/"
-    done
-    for name in wardrobe.txt online.txt; do
-        [ -e "$home/var/$name" ] && cp -p "$home/var/$name" "$work/"
-    done
-    (umask 077 && tar -C "$work" -czf "$file" .)
-    chown otbots:otbots "$file"
-    ls -1 "$home/backups/" | grep '^bots-.*\.tar\.gz$' | sort -r | tail -n +$((keep + 1)) | while read -r old; do
-        rm -f "$home/backups/$old"
-    done
-    echo "$file"
+    # The bots' user makes it: root writes nothing into its folder.
+    stamp="bots-$(date -u +%Y%m%d-%H%M%S)"
+    program backup "$home/backups/$stamp" >/dev/null
+    as_bots sh -c '
+        set -e
+        umask 077
+        cd "$1"
+        tar -czf "$2.tar.gz.half" "$2"
+        mv "$2.tar.gz.half" "$2.tar.gz"
+        rm -rf "$2"
+        ls -1 | grep "^bots-.*\.tar\.gz$" | sort -r | tail -n +$(($3 + 1)) | xargs -r rm -f
+    ' sh "$home/backups" "$stamp" "$keep"
+    echo "$home/backups/$stamp.tar.gz"
     ;;
 restore)
     [ $# = 1 ] && [ -f "$1" ] || fail "restore takes a file made by: sudo bots backup"
     is_running && fail "stop them first: sudo bots stop"
-    tar -tzf "$1" ./config.toml >/dev/null || fail "$1 is no backup of the bots"
-    work=$(mktemp -d "$home/backups/.work.XXXXXX")
-    trap 'rm -rf "$work"' EXIT
-    tar -C "$work" --no-same-owner -xzf "$1"
-    for name in config.toml accounts.toml; do
-        [ -e "$work/$name" ] && install -m 600 -o otbots -g otbots "$work/$name" "$home/$name"
-    done
-    for name in memory.sqlite wardrobe.txt online.txt; do
-        [ -e "$work/$name" ] || continue
-        rm -f "$home/var/$name-wal" "$home/var/$name-shm"
-        install -m 600 -o otbots -g otbots "$work/$name" "$home/var/$name"
-    done
-    echo "restored; start them with: sudo bots start"
+    folder="$home/backups/restoring"
+    as_bots rm -rf "$folder"
+    as_bots mkdir -m 700 "$folder"
+    as_bots tar -C "$folder" --strip-components=1 -xzf - <"$1"
+    program restore "$folder" >/dev/null
+    as_bots rm -rf "$folder"
+    echo "everything is as it was in $1; start them with: sudo bots start"
     ;;
 remove)
     printf 'This takes the bots, their settings and their memories off this machine. Type "remove" to go on: '
     read -r answer
     [ "$answer" = remove ] || fail "nothing was changed"
     systemctl disable --now --quiet otbots
-    last="/root/$(basename "$("$0" backup)")"
-    mv "$home/backups/$(basename "$last")" "$last"
-    chown root:root "$last"
+    made=$("$0" backup)
+    last="/root/$(basename "$made")"
+    (umask 077 && as_bots cat "$made" >"$last")
+    # Nothing goes before the copy is known to be whole.
+    tar -tzf "$last" | grep -q '/config.toml$' || fail "the backup is not whole; nothing was removed"
     rm -f /etc/systemd/system/otbots.service /usr/local/bin/bots
     systemctl daemon-reload
     rm -rf /opt/otbots /srv/otbots

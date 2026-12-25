@@ -538,6 +538,18 @@ impl Pack {
         self.last_request
     }
 
+    /// Something is asked of the server that it may answer with such a line.
+    pub fn asks(&mut self, now: f64) {
+        self.last_request = now;
+    }
+
+    /// Where in the open backpack the first pile is that `wanted` takes.
+    pub fn pile_of(&self, world: &World, wanted: impl Fn(&Item) -> bool) -> Option<(Place, Item)> {
+        let container = self.bag?;
+        let index = self.carried(world).iter().position(wanted)?;
+        Some((Place::Held { container, index: u8::try_from(index).ok()? }, self.carried(world)[index]))
+    }
+
     /// Eats when health or mana are not full and there is something to eat:
     /// where nothing mends without food, that is. Returns what it did, for the
     /// debug view.

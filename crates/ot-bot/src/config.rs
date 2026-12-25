@@ -24,6 +24,8 @@ pub struct Config {
     #[serde(default)]
     pub api: Api,
     #[serde(default)]
+    pub learning: Learning,
+    #[serde(default)]
     pub limits: Limits,
     /// Who the bots are. Their accounts are in the accounts file. Empty where a
     /// bots file has it all.
@@ -33,6 +35,23 @@ pub struct Config {
     /// bots changes.
     #[serde(skip)]
     pub source: PathBuf,
+}
+
+/// Recordings of how the bots play, for `otbot learn`.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct Learning {
+    pub record: bool,
+    /// A file that is this large, in megabytes, is closed and the next one begun.
+    pub file_mb: usize,
+    /// So many files are kept, those of all bots together; the oldest go first.
+    pub keep_files: usize,
+}
+
+impl Default for Learning {
+    fn default() -> Self {
+        Self { record: false, file_mb: 5, keep_files: 40 }
+    }
 }
 
 /// When the machine or the server gets slow, fewer bots play: the people who
@@ -156,6 +175,9 @@ impl Default for Bots {
     }
 }
 
+/// The longest a stop may wait for everybody to finish: the service that runs the
+/// program waits a little longer than that (deploy/otbots.service).
+pub const MOST_STOP_MINUTES: f64 = 5.0;
 /// How many bots play when nothing is said about it.
 const USUALLY_PLAY: usize = 10;
 
@@ -305,7 +327,14 @@ impl Config {
     /// Reads `path`; relative paths inside it are relative to its folder.
     pub fn load(path: &Path) -> Result<Self> {
         let text = std::fs::read_to_string(path).with_context(|| format!("cannot read {}", path.display()))?;
-        let mut config: Config = toml::from_str(&text).with_context(|| format!("{} is not valid", path.display()))?;
+        // The parser's own message shows the line, and somebody may have written a
+        // password there by mistake.
+        let mut config: Config = toml::from_str(&text).map_err(|e| {
+            let telling = ["unknown field", "missing field", "duplicate key"];
+            let what =
+                if telling.iter().any(|start| e.message().starts_with(start)) { e.message() } else { "look there" };
+            anyhow::anyhow!("{} is not valid near line {}: {what}", path.display(), line_of(&text, &e))
+        })?;
         let base = path.parent().unwrap_or(Path::new("."));
         config.source = path.to_path_buf();
         for p in [
@@ -341,8 +370,8 @@ impl Config {
         if !(-12.0..=14.0).contains(&self.bots.hours_ahead_of_utc) {
             bail!("bots.hours_ahead_of_utc must be between -12 and 14");
         }
-        if !(0.0..=60.0).contains(&self.bots.stop_minutes) {
-            bail!("bots.stop_minutes must be between 0 and 60");
+        if !(0.0..=MOST_STOP_MINUTES).contains(&self.bots.stop_minutes) {
+            bail!("bots.stop_minutes must be between 0 and {MOST_STOP_MINUTES}");
         }
         if !(self.limits.max_load_per_processor > 0.0 && self.limits.max_server_pause_ms > 0.0) {
             bail!("limits: the most there may be of something must be more than 0");
@@ -354,6 +383,9 @@ impl Config {
         }
         if !(1.0..=86400.0).contains(&self.bots.login_interval_seconds) {
             bail!("bots.login_interval_seconds must be between 1 and 86400: bots log in slowly, one at a time");
+        }
+        if !(1..=1000).contains(&self.learning.file_mb) || !(1..=10_000).contains(&self.learning.keep_files) {
+            bail!("learning.file_mb must be between 1 and 1000, and learning.keep_files between 1 and 10000");
         }
         Ok(())
     }
@@ -503,7 +535,7 @@ mod tests {
         let config = parse("").unwrap();
         assert_eq!(config.server.host, "127.0.0.1");
         assert_eq!((config.bots.play(), config.bots.max_online), (10, 20));
-        assert!(config.is_local_host());
+        assert!(config.is_local_host() && !config.learning.record);
         assert_eq!(config.game_address(), "127.0.0.1:7172");
     }
 
@@ -524,6 +556,7 @@ mod tests {
         assert!(parse("[bots]\nlogin_interval_seconds = 0.1").is_err());
         assert!(parse("[bots]\nlogin_interval_seconds = nan").is_err());
         assert!(parse("[bots]\nlogin_interval_seconds = inf").is_err());
+        assert!(parse("[learning]\nfile_mb = 0").is_err() && parse("[learning]\nkeep_files = 0").is_err());
         assert_eq!(parse("[server]\nhost = \"localhost\"\ngame_port = 7").unwrap().game_address(), "127.0.0.1:7");
     }
 
@@ -537,6 +570,7 @@ mod tests {
             bots: Bots { file: dir.join("bots.toml"), ..Bots::default() },
             paths: Paths::default(),
             api: Api::default(),
+            learning: Learning::default(),
             limits: Limits::default(),
             list: Vec::new(),
             source: PathBuf::new(),
@@ -603,6 +637,10 @@ mod tests {
         assert!(error.contains("belong in") && !error.contains("topsecret"), "{error}");
         accounts("[account.\"Ana\"]\nlogin = \"a1\"\npassword = topsecret\n");
         assert!(!format!("{:#}", config.load_bots().unwrap_err()).contains("topsecret"));
+        // Nor when it is not even a word in quotes.
+        let error = settings("[[bot]]\nname = \"Ana\"\ngender = \"female\"\npassword = 12345678\n").unwrap_err();
+        assert!(!format!("{error:#}").contains("12345678") && error.to_string().contains("line 4"), "{error:#}");
+        assert!(settings("[server]\nhots = 1\n").unwrap_err().to_string().contains("hots"));
         // Numbers and words that cannot be.
         assert!(settings("[bots]\nplay = 21\n").is_err());
         assert!(settings("[bots]\non_real_players = \"sometimes\"\n").is_err());

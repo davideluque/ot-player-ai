@@ -30,6 +30,8 @@ A read-only HTTP API tells a dashboard on the same machine what the bots do and 
 
 The bots are not tied to one version of the game or to one server: `profile` in `config.toml` chooses the wire, the reader of the data files and the rules. [docs/adding-a-version.md](docs/adding-a-version.md) says how to add one; `messages/` holds example messages as plain JSON that any program speaking the same version can test against.
 
+How somebody plays can be recorded and turned into habits and routes: [docs/learning-format.md](docs/learning-format.md) describes the format, which holds no names of players, nothing anybody said and no accounts. The bots can record themselves (off by default); nothing they do depends on it.
+
 ### How a bot thinks
 
 Small independent systems. They talk only through the bot's memory and events, so each one can be tested, switched off or replaced alone.
@@ -45,6 +47,7 @@ Small independent systems. They talk only through the bot's memory and events, s
 | Personality | A few numbers per bot (brave, greedy, social, lazy, patient) that shift the scores, plus its own routine and human delays. | `config.toml` |
 | Reactions | Short lines and actions triggered by events (greeting, level up, near death), with cooldowns. | Rust; lines and cooldowns in `behavior/*.toml` |
 | Temperament | The good and the bad sides of players. Each bot has one, drawn from its name: most are friendly or mind their own business, some push in on others' hunting, a few steal from others' kills, and a rare one picks fights. A bot remembers who helped it and who hurt it. | Rust; the chances and the switch in `behavior/temperament.toml` |
+| Relations | From what somebody did and how often they hunted together follows what the bot calls them: friend, regular hunting partner, rival or enemy. Partners are asked along first, a friend in danger is helped from town as well, friends hand each other food, potions or arrows, and a bot keeps away from a rival (it never attacks one for it). | Rust; the lines and chances in `behavior/relations.toml` |
 | Company | Asked in chat (English or Spanish) or with a party invitation, a bot goes along with a player: follows, also on stairs, fights beside them, waits when told to, leaves politely. It may say no. | Rust; words, lines and chances in `behavior/company.toml` |
 | Hunting together | Two to four bots that get on with each other meet at the depot, form a party, hunt, take turns with the bodies and walk home together. | Rust; the `gather` step in `behavior/hunting.toml` |
 | Looks | Each bot chooses a style and four colours from what the server says its character may wear, keeps them across restarts, and changes them once in some weeks. | Rust; how often in `behavior/town.toml`; the choice in `wardrobe.txt` in the running folder |
@@ -94,6 +97,7 @@ Accounts and passwords are in `accounts.toml`, a private file beside it: `[accou
 ./target/release/otbot check     # check config and behavior files without connecting
 ./target/release/otbot knowledge # the places the bots know on this server's map
 ./target/release/otbot story     # what the bots have lived through lately; with a name, that one's life
+./target/release/otbot learn var/recordings/*.jsonl  # habits and routes, from recordings of how somebody plays
 ```
 
 `otbot status` also shows, for each bot, how its time since the start was divided between hunting, standing idle, shops and bank, walking and being offline, and how many plans it carried through, ran away from, or dropped for something else.

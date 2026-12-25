@@ -13,6 +13,8 @@ ExecStop=/opt/otbots/current/otbot --config /srv/otbots/config.toml stop
 TimeoutStopSec=8min
 Restart=on-failure
 RestartSec=60
+# 3: the server refuses every bot, and asking again would not change that.
+RestartPreventExitStatus=3
 
 # The game comes first.
 Nice=10

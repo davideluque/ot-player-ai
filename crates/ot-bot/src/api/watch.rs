@@ -312,10 +312,12 @@ pub fn acquaintances(people: &crate::brain::temperament::People, bots: &HashSet<
         kind: if bots.contains(&name.to_lowercase()) { "bot" } else { "player" },
         name: name.to_string(),
         score: hundredths(s.score),
+        standing: s.tie.known(),
         helped: s.helped,
         hurt: s.hurt,
         stole: s.stole,
         killed: s.killed,
+        hunted: s.hunted,
         memories: people
             .moments_with(name)
             .take(MEMORIES)
@@ -346,4 +348,25 @@ pub fn floors(levels: impl IntoIterator<Item = u8>) -> Vec<Floor> {
         std::cmp::Ordering::Greater => format!("{} down", z - STREET),
     };
     levels.into_iter().map(|z| Floor { z, name: name(z), ground: z == STREET }).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::brain::temperament::People;
+
+    #[test]
+    fn a_standing_is_told_only_when_there_is_one() {
+        let mut people = People::default();
+        people.healed("Ana", 0.0);
+        people.given("Ana", "4 ham", 0.0);
+        people.hunts_with("Bruno", 0.0);
+        let told = serde_json::to_value(acquaintances(&people, &HashSet::from(["ana".to_string()]))).unwrap();
+        assert_eq!(
+            (&told[0]["name"], &told[0]["kind"], &told[0]["standing"]),
+            (&"Ana".into(), &"bot".into(), &"friend".into())
+        );
+        assert_eq!(told[0]["memories"][0]["what"], "gave");
+        assert_eq!((&told[1]["hunted"], told[1].get("standing")), (&1.into(), None));
+    }
 }

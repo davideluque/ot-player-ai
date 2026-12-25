@@ -1,0 +1,40 @@
+# Friends, regular hunting partners, rivals and enemies.
+#
+# A bot keeps a score of everybody it has something to do with, players and other
+# bots alike. What they do moves it: somebody who comes to its help, heals it or
+# gives it something +1, a hunt together +0.5, somebody who attacks it -3, takes
+# its loot -2, or kills it another -6. It fades: after sixty days half is left.
+# It never rises above 10, so that a betrayal still counts.
+#
+# What a bot calls somebody follows from that score and from what they have done
+# together. It is shown by `otbot status`, `otbot story` and the API.
+[relations.standing]
+friend = 2.0          # from this score on, somebody is a friend
+partner_hunts = 3     # hunted together so many times ...
+partner_days = 14     # ... within so many days (and no grudge): a regular hunting partner
+rival = -2.0          # at this score or below, the bot holds a grudge: a rival
+enemy = -6.0          # and at this one or below, an enemy
+
+# Friends and partners are asked first when a bot goes hunting, and always hear a
+# yes. With a rival or an enemy a bot does not go along, does not hunt on the same
+# ground, does not help them and does not greet them. It never attacks them for it:
+# what bots may do to players is said in temperament.toml, and only there.
+
+# A friend who is badly hurt, with a monster at them, is helped by any bot that sees
+# it and could take that monster on, in town as well as out hunting, whatever its
+# temperament. The chances for strangers are in temperament.toml (`helps`).
+[relations.help]
+friends = 0.95        # how likely
+
+# Standing about in town, a bot throws a friend something it can spare and they are
+# short of: food, potions, or arrows it has no bow for. Only to another bot of this
+# program, which picks it up at once; what is not picked up the giver takes back.
+# Never with a real player in sight, and only a few pieces.
+[relations.gifts]
+chance = 0.7          # how likely, once it has seen that it could
+again_hours = 6       # the same friend gets nothing more from it for this long
+keep_potions = 3      # so many it keeps for itself
+keep_food = 6
+most = 5              # pieces at once, at most
+say = ["here {name}, for you", "{name}, take this", "you need this more than me {name}"]
+thanks = ["thanks {name}!", "thank you {name}", "thx {name} :)"]

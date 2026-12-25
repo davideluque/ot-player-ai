@@ -2,12 +2,14 @@
 //! Everything is checked when it is loaded, so a mistake stops the start (or a reload)
 //! with a message that says where it is, instead of surprising a bot later.
 
+use super::gifts::GiftDefs;
 use super::goals::Band;
 use super::needs::{Need, NeedRates};
 use super::pack::{Eat, Loot, PackDefs, Supplies};
 use super::pieces::{Curve, Input, Place};
 use super::reactions::{ReactionDef, Trigger};
 use super::reflexes::{FightBack, Flee, Heal, ReflexDefs, Strike};
+use super::relations::{RelationDefs, Tie};
 use super::shopping::Errand;
 use super::temperament::{RealPlayers, Temperament, Temperaments};
 use crate::knowledge::PlaceKind;
@@ -142,6 +144,7 @@ pub struct Behavior {
     /// How long the bots sleep. `None`: they have no hours of their own.
     pub sleep: Option<super::hours::HoursDef>,
     pub company: super::company::CompanyDefs,
+    pub relations: RelationDefs,
     /// `None`: they take no boats.
     pub travel: Option<super::travel::TravelDefs>,
 }
@@ -331,6 +334,13 @@ fn parse_reaction(
     if let Some(word) = words.iter().find(|w| !w.chars().any(char::is_alphanumeric)) {
         bail!("{at}: \"{word}\" in `words` has no letters: nobody could say it");
     }
+    let mut whom = Vec::new();
+    if f.has("whom") {
+        for tie in f.list("whom")? {
+            let tie = tie.as_str().and_then(Tie::parse);
+            whom.push(tie.ok_or_else(|| anyhow!("{at}: `whom` is a list of: {}", Tie::NAMES))?);
+        }
+    }
     let delay = match f.get("delay") {
         None => (1.0, 4.0),
         Some(Value::Array(a)) if a.len() == 2 => as_number(&a[0])
@@ -343,6 +353,7 @@ fn parse_reaction(
     let def = ReactionDef {
         name: name.to_string(),
         on,
+        whom,
         within: f.tiles_in("within", 1, 7)?.unwrap_or(4),
         chance,
         chance_for_bots: f.number_in("chance_for_bots", 0.0, 1.0)?.unwrap_or(chance),
@@ -354,6 +365,56 @@ fn parse_reaction(
     };
     f.finish()?;
     Ok(def)
+}
+
+/// One of the sections under `[relations]`.
+fn parse_relations(
+    defs: &mut RelationDefs,
+    name: &str,
+    value: &Value,
+    at: String,
+    check_line: &dyn Fn(&str) -> Result<()>,
+) -> Result<()> {
+    let mut f = Fields::new(value, at.clone())?;
+    match name {
+        "standing" => {
+            let usual = RelationDefs::default();
+            defs.friend = f.number_in("friend", 0.1, 10.0)?.unwrap_or(usual.friend);
+            defs.rival = f.number_in("rival", -100.0, -0.1)?.unwrap_or(usual.rival);
+            defs.enemy = f.number_in("enemy", -100.0, -0.1)?.unwrap_or(usual.enemy);
+            defs.partner_hunts = f.tiles_in("partner_hunts", 1, 1000)?.unwrap_or(usual.partner_hunts);
+            defs.partner_days = f.number_in("partner_days", 0.01, 180.0)?.unwrap_or(usual.partner_days);
+            if defs.enemy > defs.rival {
+                bail!("{at}: `enemy` must not be above `rival`");
+            }
+        }
+        "help" => {
+            let missing = || anyhow!("{at}: needs `friends`, how likely a friend is helped");
+            defs.help_friends = f.number_in("friends", 0.0, 1.0)?.ok_or_else(missing)?;
+        }
+        "gifts" => {
+            let mut lines = |key: &'static str| -> Result<Vec<String>> {
+                let lines: Option<Vec<String>> = f.list(key)?.iter().map(|v| v.as_str().map(str::to_string)).collect();
+                let lines = lines.ok_or_else(|| anyhow!("{at}: `{key}` is a list of lines"))?;
+                for line in &lines {
+                    check_line(&line.replace("{name}", "x")).with_context(|| at.clone())?;
+                }
+                Ok(lines)
+            };
+            let (say, thanks) = (lines("say")?, lines("thanks")?);
+            defs.gifts = Some(GiftDefs {
+                chance: f.number_in("chance", 0.0, 1.0)?.unwrap_or(0.5),
+                again_seconds: f.number_in("again_hours", 0.01, 1000.0)?.unwrap_or(6.0) * 3600.0,
+                keep_potions: f.tiles_in("keep_potions", 0, 100)?.unwrap_or(3),
+                keep_food: f.tiles_in("keep_food", 0, 100)?.unwrap_or(6),
+                most: f.tiles_in("most", 1, 20)?.unwrap_or(5),
+                say,
+                thanks,
+            });
+        }
+        _ => bail!("{at}: unknown (known: standing, help, gifts)"),
+    }
+    f.finish()
 }
 
 /// The most steps one goal's plan may have once the plans it uses are unfolded.
@@ -544,24 +605,41 @@ fn parse_plan(value: &Value, at: String, check_line: &dyn Fn(&str) -> Result<()>
     Ok(PlanDef { kind, steps })
 }
 
+/// Every `.toml` file in `dir`, by name, and what is in it.
+fn files_in(dir: &Path) -> Result<Vec<(String, String)>> {
+    let mut files: Vec<_> = std::fs::read_dir(dir)
+        .with_context(|| format!("cannot read the behavior folder {}", dir.display()))?
+        .filter_map(|e| e.ok().map(|e| e.path()))
+        .filter(|p| p.extension().is_some_and(|x| x == "toml"))
+        .collect();
+    files.sort();
+    let read = |file: std::path::PathBuf| {
+        let text = std::fs::read_to_string(&file).with_context(|| format!("cannot read {}", file.display()))?;
+        Ok((file.display().to_string(), text))
+    };
+    files.into_iter().map(read).collect()
+}
+
 impl Behavior {
+    /// Only where the lines between friend, rival and the rest are drawn, out of
+    /// the files in `dir`: for looking back at what the bots remember.
+    pub fn relations(dir: &Path) -> Result<RelationDefs> {
+        let mut defs = RelationDefs::default();
+        for (file, text) in files_in(dir)? {
+            let root: Table = toml::from_str(&text).map_err(|e| anyhow!("{file}: {e}"))?;
+            for (name, entry) in root.get("relations").and_then(Value::as_table).into_iter().flatten() {
+                parse_relations(&mut defs, name, entry, format!("{file}: relations \"{name}\""), &|_| Ok(()))?;
+            }
+        }
+        Ok(defs)
+    }
+
     /// Reads every `.toml` file in `dir`. `blocked_words` are the fragments the server's
     /// chat filter rejects: a line containing one is an error here, not a public
     /// "message blocked" notice in the game. `rules` say how long a line may be and
     /// which vocations there are.
     pub fn load(dir: &Path, blocked_words: &[String], rules: &Rules) -> Result<Behavior> {
-        let mut files: Vec<_> = std::fs::read_dir(dir)
-            .with_context(|| format!("cannot read the behavior folder {}", dir.display()))?
-            .filter_map(|e| e.ok().map(|e| e.path()))
-            .filter(|p| p.extension().is_some_and(|x| x == "toml"))
-            .collect();
-        files.sort();
-        let mut sources = Vec::new();
-        for file in files {
-            let text = std::fs::read_to_string(&file).with_context(|| format!("cannot read {}", file.display()))?;
-            sources.push((file.display().to_string(), text));
-        }
-        Behavior::from_sources(&sources, blocked_words, rules)
+        Behavior::from_sources(&files_in(dir)?, blocked_words, rules)
     }
 
     /// `sources` are (file name, contents) pairs.
@@ -588,6 +666,7 @@ impl Behavior {
         let mut sleep = None;
         let mut temperaments = Temperaments::default();
         let mut company = super::company::CompanyDefs::default();
+        let mut relations = RelationDefs::default();
         let mut switch_set = false;
         let mut rise = [None; Need::ALL.len()];
         let mut fall = [None; Need::ALL.len()];
@@ -737,6 +816,7 @@ impl Behavior {
                                 .ok_or_else(|| anyhow!("{at}: needs `on_real_players`: {}", RealPlayers::NAMES))?;
                             f.finish()?;
                         }
+                        "relations" => parse_relations(&mut relations, name, entry, at, &check_line)?,
                         "company" if name == "manners" => {
                             let mut f = Fields::new(entry, at.clone())?;
                             let mut pair = |key: &'static str, high: f64| -> Result<(f64, f64)> {
@@ -789,6 +869,7 @@ impl Behavior {
                                 bye: phrases("bye", true)?,
                                 must_go: phrases("must_go", true)?,
                                 ask: phrases("ask", true)?,
+                                never: if entry.get("never").is_some() { phrases("never", true)? } else { Vec::new() },
                             });
                             f.finish()?;
                         }
@@ -975,7 +1056,7 @@ impl Behavior {
                         }
                         other => {
                             bail!(
-                                "{file}: unknown section `{other}` (goal, plan, need, reflex, pack, home, travel, sleep or reaction)"
+                                "{file}: unknown section `{other}` (goal, plan, need, reflex, pack, home, travel, sleep, relations or reaction)"
                             )
                         }
                     }
@@ -1012,6 +1093,7 @@ impl Behavior {
             home,
             sleep,
             company,
+            relations,
             travel,
         };
         behavior.check_references()?;

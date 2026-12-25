@@ -166,6 +166,7 @@ impl Curve {
 }
 
 /// What a step may look at when it works out where to go.
+#[derive(Clone, Copy)]
 pub struct Surroundings<'a> {
     pub world: &'a World,
     pub knowledge: &'a Knowledge,
