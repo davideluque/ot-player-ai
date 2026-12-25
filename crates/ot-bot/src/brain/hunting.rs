@@ -51,6 +51,8 @@ pub struct Hunter {
     /// How long one exchange of blows takes in the game it plays: no monster
     /// falls faster.
     pub turn_seconds: f64,
+    /// How many times harder than in the plain game it is on monsters there.
+    pub hits_harder: f64,
     /// What those it hunts with take off a monster each second.
     pub helped_by: f64,
     /// How much gold counts for it beside experience: 0 not at all, 1 alone.
@@ -72,7 +74,8 @@ pub fn wants_gold(owns: u32, greedy: f64) -> f64 {
     0.1 + 0.6 * short + 0.2 * greedy.clamp(0.0, 1.0)
 }
 
-/// What an armed fighter of this health is guessed to take off a monster each second.
+/// What an armed fighter of this health is guessed to take off a monster each
+/// second in the plain game.
 pub fn cut(max_health: u32) -> f64 {
     (f64::from(max_health) / HEALTH_PER_CUT).max(LEAST_CUT)
 }
@@ -90,7 +93,8 @@ pub fn suits(ground: &Ground, hunter: &Hunter) -> bool {
         return false;
     }
     // The ones that hurt most for what it takes to kill them go first.
-    let cut = if hunter.bare_handed { BARE_CUT } else { cut(hunter.max_health) } + hunter.helped_by;
+    let alone = if hunter.bare_handed { BARE_CUT } else { cut(hunter.max_health) };
+    let cut = (alone + hunter.helped_by) * hunter.hits_harder;
     let mut pack: Vec<(f64, f64)> = threat.pack.iter().filter(|m| m.0 > 0).map(|m| (f64::from(m.0), m.1)).collect();
     pack.sort_by(|a, b| (b.1 / b.0).total_cmp(&(a.1 / a.0)));
     let (mut seconds, mut taken) = (0.0, 0.0);
@@ -177,6 +181,7 @@ pub fn prospects(knowledge: &Knowledge) -> String {
                 bare_handed: false,
                 spent: false,
                 turn_seconds: rules.fights.turn_seconds,
+                hits_harder: rules.fights.hits_harder,
                 helped_by: 0.0,
                 wants_gold: 0.0,
             };
@@ -331,6 +336,7 @@ mod tests {
             bare_handed: false,
             spent: false,
             turn_seconds,
+            hits_harder: 1.0,
             helped_by: 0.0,
             wants_gold: 0.0,
         }
@@ -370,6 +376,10 @@ mod tests {
         assert!(suits(&wasps, &Hunter { brave: 1.0, ..novice }));
         let trolls = ground(0, 30, 3.0, 20);
         assert!(!suits(&trolls, &Hunter { died_at: Some(Position::new(500, 500, 7)), ..novice }));
+        // Where it hits harder, it is done with them before they can do much.
+        let many = ground(0, 15, 12.0, 25);
+        assert!(!suits(&many, &novice));
+        assert!(suits(&many, &Hunter { hits_harder: 2.5, ..novice }));
         // What dies quickly bites for a short while only: even the timid go for
         // snakes with a troll among them, but not for something as biting that lasts.
         let timid = Hunter { brave: 0.2, ..novice };

@@ -843,6 +843,7 @@ impl Brain {
                 || self.pack.throws_left(world).is_some_and(|left| left <= LAST_THROWS),
             spent: self.spent,
             turn_seconds: world.rules.fights.turn_seconds,
+            hits_harder: world.rules.fights.hits_harder,
             helped_by: 0.0,
             wants_gold: hunting::wants_gold(
                 shopping::gold(world, self.pack.carried(world)).saturating_add(self.savings().unwrap_or(0)),

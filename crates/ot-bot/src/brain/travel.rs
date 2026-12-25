@@ -342,6 +342,7 @@ mod tests {
             bare_handed: false,
             spent: false,
             turn_seconds: 2.0,
+            hits_harder: 1.0,
             helped_by: 0.0,
             wants_gold: 0.0,
         }
