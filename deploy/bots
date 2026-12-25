@@ -1,6 +1,8 @@
 #!/bin/sh
 # The bots' command, installed by deploy/install.sh as /usr/local/bin/bots.
 set -eu
+# What this writes is nobody else's to read.
+umask 077
 otbot=/opt/otbots/current/otbot
 home=/srv/otbots
 keep=5
@@ -101,9 +103,9 @@ restore)
     as_bots rm -rf "$folder"
     as_bots mkdir -m 700 "$folder"
     as_bots tar -C "$folder" --strip-components=1 -xzf - <"$1"
-    program restore "$folder"
+    program restore "$folder" >/dev/null
     as_bots rm -rf "$folder"
-    echo "start them with: sudo bots start"
+    echo "everything is as it was in $1; start them with: sudo bots start"
     ;;
 remove)
     printf 'This takes the bots, their settings and their memories off this machine. Type "remove" to go on: '
