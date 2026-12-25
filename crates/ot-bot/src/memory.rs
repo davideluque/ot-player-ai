@@ -310,11 +310,12 @@ pub fn rename(path: &Path, world: &str, names: &[(String, String)]) -> Result<Ve
     migrate(&mut db).with_context(|| format!("cannot use {}", path.display()))?;
     let known = "SELECT 1 FROM bonds WHERE world = ?1 AND (bot = ?2 OR name = ?3)
         UNION ALL SELECT 1 FROM moments WHERE world = ?1 AND (bot = ?2 OR name = ?3)
-        UNION ALL SELECT 1 FROM diary WHERE world = ?1 AND (name = ?3 OR instr(what, ?3) > 0)
+        UNION ALL SELECT 1 FROM diary WHERE world = ?1 AND name = ?3
         UNION ALL SELECT 1 FROM lives WHERE world = ?1 AND name = ?3 LIMIT 1";
     let mut moving = Vec::new();
     for (old, new) in names.iter().filter(|(old, new)| old != new) {
-        if db.query_row(known, params![world, old.to_lowercase(), old], |_| Ok(())).optional()?.is_some() {
+        let itself = db.query_row(known, params![world, old.to_lowercase(), old], |_| Ok(())).optional()?.is_some();
+        if itself || !told_of(&db, world, old, new)?.is_empty() {
             moving.push((old, new));
         }
     }
@@ -338,16 +339,24 @@ pub fn rename(path: &Path, world: &str, names: &[(String, String)]) -> Result<Ve
             let own = format!("UPDATE OR REPLACE {table} SET bot = ?3, name = ?4 WHERE world = ?1 AND bot = ?2");
             change.execute(&own, params![world, was, is, new])?;
         }
-        let mut told = change.prepare("SELECT id, what FROM diary WHERE world = ?1 AND instr(what, ?2) > 0")?;
-        let lines = told
-            .query_map(params![world, old], |row| Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?)))?
-            .collect::<rusqlite::Result<Vec<_>>>()?;
-        for (id, what) in lines {
-            change.execute("UPDATE diary SET what = ?2 WHERE id = ?1", params![id, called(&what, old, new)])?;
+        for (id, what) in told_of(&change, world, old, new)? {
+            change.execute("UPDATE diary SET what = ?2 WHERE id = ?1", params![id, what])?;
         }
     }
     change.commit()?;
     Ok(moving.into_iter().map(|(_, new)| new.clone()).collect())
+}
+
+/// The lines of all diaries that speak of the old name, as they read with the new one.
+fn told_of(db: &Connection, world: &str, old: &str, new: &str) -> rusqlite::Result<Vec<(i64, String)>> {
+    let mut lines = db.prepare("SELECT id, what FROM diary WHERE world = ?1 AND instr(what, ?2) > 0")?;
+    let lines = lines.query_map(params![world, old], |row| Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?)))?;
+    let mut told = lines.collect::<rusqlite::Result<Vec<_>>>()?;
+    told.retain_mut(|(_, what)| {
+        let now = called(what, old, new);
+        std::mem::replace(what, now) != *what
+    });
+    Ok(told)
 }
 
 /// The text with `new` for `old`, where that is a name and not a piece of a longer one.
