@@ -13,7 +13,7 @@
 use super::pieces::Surroundings;
 use crate::mover::{MoveState, Mover};
 use crate::rng::Rng;
-use crate::world::{Event, Inventory, World};
+use crate::world::{Container, Event, Inventory, World};
 use ot_data::{Arms, ItemTypes, WeaponKind};
 use ot_game::deed::Speech;
 use ot_game::report::Notice;
@@ -468,7 +468,8 @@ impl Reflexes {
             self.target = Some(id);
             self.asked_at = now;
         }
-        let reach = reach(around.world.item_types(), &around.world.inventory).min(STAND_OFF);
+        let reach =
+            reach(around.world.item_types(), &around.world.inventory, super::quiver::open(around.world)).min(STAND_OFF);
         let distance = foe.pos.distance(here);
         // A new foe, or another weapon in hand (the arrows ran out, or are back):
         // the distance is judged afresh.
@@ -615,11 +616,17 @@ struct Aim {
 }
 
 /// How far the weapon in the bot's hands reaches: 1 for a blade or bare hands,
-/// more for a wand, or for a bow with the right arrows in the belt.
-pub fn reach(items: &ItemTypes, inventory: &Inventory) -> u32 {
+/// more for a wand, or for a bow with the right arrows in the belt, or in the
+/// quiver where the world has those. A quiver not looked into is held to be full.
+pub fn reach(items: &ItemTypes, inventory: &Inventory, quiver: Option<&Container>) -> u32 {
     let in_slot = |slot: Slot| inventory[slot].and_then(|item| items.arms(item.id));
     let loaded = |wanted: &str| {
-        in_slot(BELT).is_some_and(|arms| arms.kind == WeaponKind::Ammunition && arms.ammo.as_deref() == Some(wanted))
+        let fits = |arms: &Arms| arms.kind == WeaponKind::Ammunition && arms.ammo.as_deref() == Some(wanted);
+        if items.has_quivers() {
+            let full = |open: &Container| open.items.iter().any(|item| items.arms(item.id).is_some_and(fits));
+            return super::quiver::worn(items, inventory).is_some() && quiver.is_none_or(full);
+        }
+        in_slot(BELT).is_some_and(fits)
     };
     let reach_of = |arms: &Arms| match (arms.kind, &arms.ammo) {
         (WeaponKind::Wand, _) | (WeaponKind::Distance, None) => u32::from(arms.range),
@@ -1107,9 +1114,9 @@ mod tests {
             let mut inventory = Inventory::default();
             inventory[Slot::LeftHand] = Some(Item::new(hand));
             inventory[BELT] = belt.map(Item::new);
-            reach(&items, &inventory)
+            reach(&items, &inventory, None)
         };
-        assert_eq!(reach(&items, &Inventory::default()), 1, "bare hands");
+        assert_eq!(reach(&items, &Inventory::default(), None), 1, "bare hands");
         assert_eq!(holding(1, None), 1);
         assert_eq!(holding(2, None), 3);
         assert_eq!(holding(3, Some(4)), 6);

@@ -100,6 +100,7 @@ fn reads_both_folders_of_a_server() {
         ]
     );
     assert_eq!((data.npcs.wares("Junk")[0].pays, data.npcs.wares("Junk (Mines)")[0].pays), (1, 2));
+    assert!(data.items.has_quivers(), "bows shoot out of a quiver there");
 }
 
 #[test]

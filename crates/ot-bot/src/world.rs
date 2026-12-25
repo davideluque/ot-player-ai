@@ -212,6 +212,11 @@ impl World {
     }
 
     /// The creature standing on `pos`, if the bot sees one.
+    #[cfg(test)]
+    pub(crate) fn set_items_for_tests(&mut self, items: Rc<ItemTypes>) {
+        self.items = items;
+    }
+
     pub fn item_types(&self) -> &ItemTypes {
         &self.items
     }

@@ -101,6 +101,7 @@ pub fn apply_xml(types: &mut ItemTypes, xml: &str) -> Result<usize, DataError> {
                         _ => None,
                     }
                 }
+                "primarytype" if value.trim().eq_ignore_ascii_case("quivers") => weapon = Some(WeaponKind::Quiver),
                 "range" => range = value.trim().parse().unwrap_or(0),
                 "ammotype" => ammo = Some(value.trim().to_ascii_lowercase()),
                 "slottype" => two_handed = value.trim().eq_ignore_ascii_case("two-handed"),
@@ -299,6 +300,7 @@ mod tests {
 			<attribute key="weaponType" value="sword" />
 		</attribute>
 	</item>
+	<item id="2120" name="quiver"><attribute key="primarytype" value="quivers" /></item>
 	<item id="517" name="arrow">
 		<attribute key="weaponType" value="ammunition" />
 		<attribute key="ammotype" value="arrow" />
@@ -306,7 +308,10 @@ mod tests {
 </items>"#,
         )
         .unwrap();
-        assert_eq!(described, 7);
+        assert_eq!(described, 8);
+        // That there are quivers does not mean that bows need them.
+        assert_eq!(types.arms(2120).map(|arms| arms.kind), Some(WeaponKind::Quiver));
+        assert!(!types.has_quivers());
         let bow = Arms { kind: WeaponKind::Distance, range: 6, ammo: Some("arrow".into()), two_handed: true };
         assert_eq!(types.arms(516), Some(&bow), "what a script says inside does not count");
         assert_eq!(types.arms(517).map(|arms| arms.kind), Some(WeaponKind::Ammunition));

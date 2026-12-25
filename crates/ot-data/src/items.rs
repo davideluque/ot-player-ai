@@ -143,6 +143,8 @@ pub enum WeaponKind {
     Shield,
     /// Arrows, bolts: what a distance weapon shoots.
     Ammunition,
+    /// Worn in the other hand: in worlds that have them, bows shoot what is in it.
+    Quiver,
 }
 
 /// An item to fight with.
@@ -161,6 +163,7 @@ pub struct ItemTypes {
     types: Vec<Option<ItemType>>,
     names: HashMap<u16, String>,
     arms: HashMap<u16, Arms>,
+    has_quivers: bool,
 }
 
 impl ItemTypes {
@@ -174,6 +177,17 @@ impl ItemTypes {
     /// ammunition.
     pub fn arms(&self, id: u16) -> Option<&Arms> {
         self.arms.get(&id)
+    }
+
+    /// For the readers of servers where bows shoot out of a quiver only. That a
+    /// server's items include quivers says nothing: some have them and never use them.
+    pub fn shoot_out_of_quivers(&mut self) {
+        self.has_quivers = true;
+    }
+
+    /// Whether archers of this world shoot out of a quiver.
+    pub fn has_quivers(&self) -> bool {
+        self.has_quivers
     }
 
     /// The item's name, or "" when it has none.
