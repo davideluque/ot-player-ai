@@ -242,6 +242,17 @@ pub struct Lines {
     /// Found in the lines that refuse a login for a reason that trying again
     /// will not change, in small letters.
     pub final_refusals: &'static [&'static str],
+    /// What stands before the number of minutes when the server tells everybody
+    /// that it will throw them out.
+    pub going_down: &'static [&'static str],
+}
+
+impl Lines {
+    /// In how many minutes the server restarts, if this line says that it will.
+    pub fn restarts_in(&self, line: &str) -> Option<u32> {
+        let after = self.going_down.iter().find_map(|start| Some(line.split_once(start)?.1))?;
+        after.split_whitespace().next()?.parse().ok().filter(|minutes| *minutes <= 60)
+    }
 }
 
 /// What a character fights with by choice.

@@ -2,11 +2,14 @@
 # Local settings and secrets: server address, account names, passwords.
 /config.toml
 /bots.toml
+/accounts.toml
 *.local
 *.local.*
 .env
 # Generated from the server's files, and runtime state.
 /var/
+# Recordings of how somebody plays.
+*.jsonl
 # Game files must never be committed.
 *.otbm
 *.otb

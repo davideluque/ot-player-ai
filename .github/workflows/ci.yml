@@ -30,7 +30,7 @@ jobs:
       - run: cargo test --workspace
       - name: No game files or secrets in the repository
         run: |
-          if git ls-files | grep -E '\.(otbm|otb|dat|spr|pic|pem|key|sqlite|sqlite3|db|sql|pcap|rec)$|^(config|bots)\.toml$|(^|/)\.env$'; then
+          if git ls-files | grep -E '\.(otbm|otb|dat|spr|pic|pem|key|sqlite|sqlite3|db|sql|pcap|rec|jsonl)$|^(config|bots|accounts)\.toml$|(^|/)\.env$'; then
             echo "Game files, keys, databases, recordings or local config are tracked by git." >&2
             exit 1
           fi

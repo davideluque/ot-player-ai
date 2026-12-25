@@ -35,6 +35,21 @@ impl Night {
         }
     }
 
+    /// The night of a bot that plays between these two times of the day, such as
+    /// "15:00-01:30", on a clock this many hours ahead of UTC.
+    pub fn outside(plays: &str, hours_ahead_of_utc: f64) -> Option<Self> {
+        let time = |text: &str| {
+            let (hour, minute) = text.trim().split_once(':')?;
+            let (hour, minute) = (hour.parse::<u32>().ok()?, minute.parse::<u32>().ok()?);
+            (hour < 24 && minute < 60).then_some((f64::from(hour) + f64::from(minute) / 60.0) * HOUR)
+        };
+        let (from, to) = plays.split_once('-')?;
+        let (gets_up, bed) = (time(from)?, time(to)?);
+        let length = (gets_up - bed).rem_euclid(DAY);
+        // The same time twice would be no hours at all, or all of them.
+        (length > 0.0).then_some(Self { bed: (bed - hours_ahead_of_utc * HOUR).rem_euclid(DAY), length })
+    }
+
     /// How much of the night is left at this moment (seconds since 1970), if it
     /// is night for this bot.
     pub fn left(&self, at: f64) -> Option<f64> {
@@ -61,6 +76,19 @@ mod tests {
             let asleep = (0..10 * 24 * 60).filter(|m| night.left(1000.0 * DAY + f64::from(*m) * 60.0).is_some());
             let hours = asleep.count() as f64 / 600.0;
             assert!((5.9..=8.1).contains(&hours), "bot {rank} sleeps {hours} hours a day");
+        }
+    }
+
+    #[test]
+    fn written_hours_are_kept() {
+        let night = Night::outside("15:00-01:30", 1.0).unwrap();
+        assert_eq!(night, Night { bed: 0.5 * HOUR, length: 13.5 * HOUR });
+        // At noon it sleeps, at eight in the evening it plays.
+        assert!(night.left(1000.0 * DAY + 11.0 * HOUR).is_some());
+        assert!(night.left(1000.0 * DAY + 19.0 * HOUR).is_none());
+        assert_eq!(Night::outside("08:00-23:00", 0.0).unwrap().length, 9.0 * HOUR);
+        for wrong in ["", "15:00", "15-01", "25:00-01:00", "15:00-15:00", "a:b-c:d"] {
+            assert!(Night::outside(wrong, 0.0).is_none(), "{wrong}");
         }
     }
 

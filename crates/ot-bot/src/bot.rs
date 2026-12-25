@@ -28,6 +28,8 @@ pub const TICK: Duration = Duration::from_millis(100);
 const STANDING_SECONDS: f64 = 120.0;
 const LOGOUT_MARGIN: f64 = 15.0;
 const LOGOUT_RETRY: f64 = 4.0;
+/// How long after the moment it named a server is back from its restart.
+const AFTER_A_RESTART: Duration = Duration::from_secs(75);
 
 /// How long a bot keeps asking to be let out of the game.
 fn logout_patience(rules: &Rules) -> f64 {
@@ -58,6 +60,8 @@ pub struct Setup {
     pub wardrobe: Rc<RefCell<crate::wardrobe::Wardrobe>>,
     /// How many may be online, and whose turn it is.
     pub roster: Rc<crate::roster::Roster>,
+    /// The clock the bots' hours are written in.
+    pub hours_ahead_of_utc: f64,
     /// What the bots remember of others from the last run of the program.
     pub memory: crate::memory::Memory,
     /// An id of the server's map file.
@@ -66,6 +70,8 @@ pub struct Setup {
     pub looks: Rc<std::collections::HashMap<u16, ot_data::Sex>>,
     /// Where what the bots do and see is told, for the API.
     pub watches: crate::api::watch::Watches,
+    /// Where how the bots play is recorded, if it is at all.
+    pub recorder: crate::learning::record::Recorder,
 }
 
 /// Marks a bot as in the game for as long as its session lasts, however it ends.
@@ -137,6 +143,7 @@ pub async fn run_session(
         born: entry.born().to_string(),
         temperament: entry.temperament.clone(),
         home: entry.home.clone(),
+        night: entry.night(setup.hours_ahead_of_utc)?,
         seconds_since_death: status.borrow().died_at.map(|at| at.elapsed().as_secs_f64()),
         death_place: status.borrow().died_where.map(|(x, y, z)| ot_game::Position::new(x, y, z)),
     };
@@ -164,6 +171,7 @@ pub async fn run_session(
     let diary = setup.memory.diary(name);
     let area = |world: &World| world.pos.and_then(|pos| setup.knowledge.area(pos));
     let mut standing_at = 0.0f64;
+    let mut recording = setup.recorder.of(name);
 
     let layout = Layout(&setup.items);
     loop {
@@ -225,6 +233,13 @@ pub async fn run_session(
                             tell(Happening::new("level", format!("{how} level {new}"), world.pos));
                             diary.note(&format!("{how} level {new}"), area(&world));
                         }
+                        // It says so some minutes ahead, to everybody: the first bot
+                        // that hears it sends all of them home.
+                        Event::Message { text, .. } if !setup.roster.is_resting() && rules.lines.restarts_in(text).is_some() => {
+                            let minutes = rules.lines.restarts_in(text).unwrap_or_default();
+                            log::line("otbot", format!("the server restarts in {minutes} minutes: everybody goes home"));
+                            setup.roster.rest(Duration::from_secs(60 * u64::from(minutes)) + AFTER_A_RESTART);
+                        }
                         Event::Message { class: Notice::Small, text } if leaving.is_some() => {
                             status.borrow_mut().detail = format!("waiting to log out: {text}");
                         }
@@ -232,6 +247,7 @@ pub async fn run_session(
                     }
                 }
                 setup.watches.of(name, |watch| watch.saw(&world, &events));
+                recording.saw(&world, &events);
                 brain.on_events(&world, &events, now);
                 events.clear();
             }
@@ -293,6 +309,8 @@ pub async fn run_session(
         if setup.roster.asked_to_leave(name) && !died {
             let in_a_fight = world.conditions.has(crate::brain::tree::IN_A_FIGHT);
             brain.make_room(in_a_fight, started.elapsed().as_secs_f64());
+        } else if leaving.is_none() {
+            brain.may_stay();
         }
         if (stopping || brain.wants_a_break().is_some()) && leaving.is_none() && !died {
             let now = started.elapsed().as_secs_f64();
@@ -324,6 +342,7 @@ pub async fn run_session(
             log::line(name, what);
         }
         for msg in out.drain(..) {
+            recording.did(&msg, &world, &setup.knowledge);
             match &msg {
                 // A spell's words are not talk.
                 // One attack spell every few seconds is not worth a line each.

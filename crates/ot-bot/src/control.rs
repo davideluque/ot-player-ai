@@ -12,7 +12,10 @@ use tokio::sync::mpsc;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Command {
     Status,
+    /// Everybody goes somewhere safe and logs out; then the program ends.
     Stop,
+    /// Everybody logs out where they are.
+    StopNow,
     Reload,
     /// How many may be online: asks, or with a number, sets it.
     Online(Option<usize>),
@@ -24,6 +27,7 @@ impl Command {
         match self {
             Command::Status => "status".into(),
             Command::Stop => "stop".into(),
+            Command::StopNow => "stop now".into(),
             Command::Reload => "reload".into(),
             Command::Online(None) => "online".into(),
             Command::Online(Some(wanted)) => format!("online {wanted}"),
@@ -35,6 +39,7 @@ impl Command {
         let command = match (words.next()?, words.next()) {
             ("status", None) => Command::Status,
             ("stop", None) => Command::Stop,
+            ("stop", Some("now")) => Command::StopNow,
             ("reload", None) => Command::Reload,
             ("online", None) => Command::Online(None),
             ("online", Some(wanted)) => Command::Online(Some(wanted.parse().ok()?)),
@@ -163,8 +168,13 @@ pub async fn send(runtime: &Path, command: Command) -> Result<Option<String>> {
         Err(e) => bail!("cannot reach otbot through {}: {e}", path.display()),
     };
     stream.write_all(format!("{}\n", command.line()).as_bytes()).await?;
-    // A stop is answered when every bot is out, which can take a fight's length.
-    let patience = std::time::Duration::from_secs(if command == Command::Stop { 150 } else { 5 });
+    // A stop is answered when every bot is out, which can take a fight's length,
+    // and before that as long as the settings may give everybody to finish.
+    let patience = std::time::Duration::from_secs(match command {
+        Command::Stop => 60 * crate::config::MOST_STOP_MINUTES as u64 + 150,
+        Command::StopNow => 150,
+        _ => 5,
+    });
     let mut answer = String::new();
     tokio::time::timeout(patience, BufReader::new(stream).read_line(&mut answer))
         .await

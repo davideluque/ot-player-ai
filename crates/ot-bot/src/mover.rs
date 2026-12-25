@@ -563,6 +563,38 @@ mod tests {
         assert_eq!(climbs, 1, "one hand on the ladder: {asked:?}");
     }
 
+    /// Somebody's walk is recorded, comes back as a route of a few points, and is
+    /// walked again from point to point: over stairs, a ladder and through a door.
+    #[test]
+    fn a_route_learned_from_a_recording_is_walked_leg_by_leg() {
+        use crate::knowledge::tests::{on, storeys, HOUSE};
+        use crate::learning::routes::tests::{recorded, routes};
+        type Storeys<'a> = &'a [(u8, &'a [&'a str])];
+        let door: &[&str] =
+            &["###########", "#....#....#", "#....#....#", "#....D....#", "#....#....#", "#....#....#", "###########"];
+        let door: Storeys = &[(7, door)];
+        let walks: [(Storeys, Position, Position); 2] =
+            [(&HOUSE, on(1, 1, 6), on(6, 5, 6)), (door, on(1, 1, 7), on(9, 5, 7))];
+        for (floors, from, to) in walks {
+            let (_, trail, _) = walk(floors, from, to);
+            let tiles: Vec<Position> = std::iter::once(from).chain(trail).collect();
+            let found = routes(&recorded(&[&tiles]));
+            assert_eq!(found.len(), 1, "{found:?}");
+            let points = &found[0].points;
+            assert_eq!((points[0], points[points.len() - 1]), (from, to));
+            assert!(points.len() < tiles.len(), "{points:?} for {tiles:?}");
+            assert_eq!(found[0].blocked(&storeys(floors)), None);
+            for leg in points.windows(2) {
+                let (state, _, _) = walk(floors, leg[0], leg[1]);
+                assert_eq!(state, MoveState::Arrived(leg[1]), "from {} in {points:?}", leg[0]);
+            }
+        }
+        // One that leads into the pit nobody climbs out of is found out.
+        let pit = vec![on(1, 1, 7), on(6, 4, 8)];
+        let lost = crate::learning::routes::Route { times: 1, steps: 9, points: pit };
+        assert_eq!(lost.blocked(&storeys(&HOUSE)), Some((on(1, 1, 7), on(6, 4, 8))));
+    }
+
     #[test]
     fn nobody_sets_out_for_the_bottom_of_a_pit() {
         use crate::knowledge::tests::{on, HOUSE};

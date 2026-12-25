@@ -26,6 +26,7 @@ const SERVER_WORDS: &[&str] = &[
     "platinum coin",
     "remains of ",
     "only clients with protocol",
+    "Server is ",
 ];
 
 fn sources(dir: &Path, found: &mut Vec<PathBuf>) {
