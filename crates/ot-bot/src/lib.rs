@@ -6,6 +6,7 @@ pub mod brain;
 pub mod config;
 pub mod control;
 pub mod knowledge;
+pub mod learning;
 pub mod log;
 pub mod manager;
 pub mod memory;
