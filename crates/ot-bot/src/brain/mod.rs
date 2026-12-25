@@ -86,6 +86,8 @@ const HEALTH_TO_GO_ALONG: f64 = 0.7;
 const SETTLE_IN_SECONDS: f64 = 15.0;
 /// Asked to make room in town, a bot logs off after this long.
 const MAKE_ROOM_SECONDS: (f64, f64) = (5.0, 40.0);
+/// How long it stays out of the game when monsters wait for it outside.
+const BESIEGED_SECONDS: (f64, f64) = (480.0, 900.0);
 /// However far from home, it is gone this long after being asked.
 const MAKE_ROOM_PATIENCE: f64 = 480.0;
 /// A step this long ago still counts as being on the way somewhere.
@@ -1064,6 +1066,11 @@ impl Brain {
             Some(reflexes::Urge::Fight { id }) if (self.plan_fights || !own_plans) && monster(&id) => None,
             urge => urge,
         };
+        // What waits outside goes away sooner when nobody is there.
+        if self.reflexes.besieged(now) && self.break_for.is_none() && !world.conditions.has(tree::IN_A_FIGHT) {
+            self.notes.push("logs off until what waits outside has gone".into());
+            self.break_for = Some(self.rng.range(BESIEGED_SECONDS.0, BESIEGED_SECONDS.1));
+        }
         if urge.is_some() != self.alarmed {
             self.alarmed = urge.is_some();
             if let Some(cur) = self.chooser.current {
