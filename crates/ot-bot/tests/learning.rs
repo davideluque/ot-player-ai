@@ -154,18 +154,20 @@ async fn a_recorded_hunt_turns_into_habits_and_a_route_home() {
     assert!(stands.seen >= 2 && stands.low >= 10.0, "{stands:?}");
     assert!(habits.pause_seconds.is_some() && habits.session_minutes.is_some_and(|s| s.seen == 1));
 
-    // The way out to the hunt and home again, which a bot can walk leg by leg.
-    let route = learned.routes.first().expect("a route");
-    let (first, last) = (route.points[0], route.points[route.points.len() - 1]);
+    // The way out to the hunt and home again, which a bot can walk leg by leg. In one,
+    // or in several when it stood about on the empty field for a while.
+    let routes = &learned.routes;
+    let (out, home) = (routes.first().expect("a route"), routes.last().expect("a route"));
+    let (first, last) = (out.points[0], home.points[home.points.len() - 1]);
     assert_eq!(first, Position::new(1005, 1005, FLOOR));
-    assert!(ot_sim::is_safe(last), "{route:?}");
-    assert!(route.points.iter().any(|p| p.x >= ot_sim::WILDS_WEST - 6), "by way of the wilds: {route:?}");
-    assert!(route.points.len() * 2 < route.steps, "a few points, not every tile: {route:?}");
+    assert!(ot_sim::is_safe(last), "{routes:?}");
+    assert!(out.points.iter().any(|p| p.x >= ot_sim::WILDS_WEST - 6), "by way of the wilds: {routes:?}");
+    assert!(out.points.len() * 2 < out.steps, "a few points, not every tile: {routes:?}");
     let config = install.config();
     let profile = Profile::named(&config.server.profile).unwrap();
     let source = Source { dir: &config.server.data_dir, map_file: &config.server.map_file };
     let knowledge = Knowledge::from_data(&mut profile.reader().read(&source).unwrap(), profile.rules());
-    assert_eq!(route.blocked(&knowledge), None, "{route:?}");
+    assert!(routes.iter().all(|route| route.blocked(&knowledge).is_none()), "{routes:?}");
 
     // And the command says the same, without a config.
     let command = std::process::Command::new(env!("CARGO_BIN_EXE_otbot")).arg("learn").args(&files).output().unwrap();
@@ -174,5 +176,5 @@ async fn a_recorded_hunt_turns_into_habits_and_a_route_home() {
     println!("{printed}");
     let summary: toml::Table = printed.parse().unwrap();
     assert_eq!(summary["habits"]["kills"].as_integer(), Some(4));
-    assert_eq!(summary["route"][0]["points"].as_array().map(Vec::len), Some(route.points.len()));
+    assert_eq!(summary["route"][0]["points"].as_array().map(Vec::len), Some(out.points.len()));
 }

@@ -457,25 +457,31 @@ impl Brain {
             return;
         }
         // Not in the middle of a fight: the server would refuse, and it is no way to leave.
-        let held = tree::held_by_a_fight(world, &self.shared.knowledge);
-        if held && (self.alarmed || self.reflexes.target().is_some()) {
+        if !tree::held_by_a_fight(world, &self.shared.knowledge) {
+            // No plan leads it out again while it comes to a stand.
+            self.to_shelter = !tree::settled(world, &mut self.mover, now);
+            self.break_for = (!self.to_shelter).then_some(0.0);
+            return;
+        }
+        if self.alarmed || self.reflexes.target().is_some() {
             self.to_shelter = false;
             return;
         }
-        // Whatever it was about gives way to that walk.
-        if held && !self.to_shelter {
-            if let Some(cur) = self.chooser.current {
-                self.plans[cur].reset(&mut self.mover, &mut self.voice);
-            }
-            self.mover.stop();
+        if self.to_shelter && *self.mover.state() == crate::mover::MoveState::Moving {
+            return;
         }
         let shared = &self.shared;
         let around =
             pieces::Surroundings { world, knowledge: &shared.knowledge, claims: &shared.claims, owner: shared.owner };
-        if tree::may_leave(&around, &mut self.mover, now) {
-            self.break_for = Some(0.0);
+        let shelter = tree::shelter(&around, &mut self.mover, now);
+        if let Some(shelter) = shelter {
+            // Whatever it was about gives way to that walk. With nowhere to go it goes on.
+            if let Some(cur) = self.chooser.current.filter(|_| !self.to_shelter) {
+                self.plans[cur].reset(&mut self.mover, &mut self.voice);
+            }
+            self.mover.go(shelter, 0, now);
         }
-        self.to_shelter = held && *self.mover.state() == crate::mover::MoveState::Moving;
+        self.to_shelter = shelter.is_some();
     }
 
     /// There is room after all: whoever was asked to go and has not gone yet stays.
@@ -526,6 +532,8 @@ impl Brain {
         // No plans, but it still heals, still runs, and still sees off what is at
         // it: the server lets nobody go while a monster keeps biting.
         let healing = self.reflexes.heal(defs, &around, me, &mut self.rng, now, out);
+        // Once in safety, no step leads out of it again.
+        self.mover.keep_in(true);
         let doing = match self.reflexes.urge(defs, &around, me, now) {
             Some(urge) => self.reflexes.act(&urge, &around, &mut self.mover, now, out),
             None => {
@@ -1235,7 +1243,7 @@ impl Brain {
             self.plan_fights = false;
         }
         self.fleeing = fleeing;
-        self.mover.keep_in(matches!(urge, Some(reflexes::Urge::Stay)));
+        self.mover.keep_in(self.to_shelter || matches!(urge, Some(reflexes::Urge::Stay)));
         if let Some(urge) = urge {
             close_a_stray_shop(world, &mut self.shop_closed_at, now, out);
             let doing = self.reflexes.act(&urge, &around, &mut self.mover, now, out);
@@ -1951,13 +1959,30 @@ mod tests {
             assert!(town.is_safe(to), "asked: {asked}, to {to:?}");
             world.pos = Some(temple);
             pass(&mut brain, &world, 100);
-            assert!(brain.wants_a_break().is_some(), "asked: {asked}");
+            assert!(brain.wants_a_break().is_some() && brain.mover.goal().is_none(), "asked: {asked}");
             // Pushed out again while it waits for the server: back in.
             brain.leave(&mut Vec::new());
             world.pos = Some(street);
             brain.survive(&world, 200.0, &mut Vec::new());
             assert!(brain.mover.goal().is_some_and(|to| town.is_safe(to)), "asked: {asked}");
         }
+        // Shut out everywhere, it goes on with what it was about, and tries again later.
+        let mut lost = brain("[plan.main]\nsteps = [{ wait = [3600, 3600] }]\n");
+        lost.shared.knowledge = town.clone();
+        world.pos = Some(street);
+        lost.making_room = Some((0.0, Some(0.0)));
+        lost.make_room(&world, 1.0);
+        assert!(lost.to_shelter);
+        lost.mover.fail_for_tests("no way");
+        for second in 2..11 {
+            lost.make_room(&world, f64::from(second));
+            assert!(!lost.to_shelter && lost.mover.goal().is_none() && lost.wants_a_break().is_none());
+        }
+        lost.make_room(&world, 13.0);
+        assert!(lost.to_shelter, "it looks again");
+        // Let off, it has its plans back.
+        lost.may_stay();
+        assert!(!lost.to_shelter);
         // In the middle of a deal it stays until that is done.
         let mut brain = brain("[plan.main]\nsteps = [{ wait = [3600, 3600] }]\n");
         brain.shared.knowledge = town;

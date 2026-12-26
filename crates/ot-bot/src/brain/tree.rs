@@ -322,30 +322,48 @@ pub fn held_by_a_fight(world: &World, knowledge: &Knowledge) -> bool {
 }
 
 /// Sees to it that the server lets the bot out, and tells whether it does by now: held
-/// by a fight, it walks to the nearest free place in a protection zone, unless it is on
-/// its way somewhere or none lets it in.
+/// by a fight, it walks to where that does not matter, once it is not on its way
+/// somewhere already.
 pub fn may_leave(around: &Surroundings, mover: &mut Mover, now: f64) -> bool {
-    let Surroundings { world, knowledge, claims, owner } = *around;
-    let walks = *mover.state() == MoveState::Moving;
-    if !held_by_a_fight(world, knowledge) {
-        // Not on through the protection zone and out at the other end.
-        if walks && world.conditions.has(IN_A_FIGHT) {
-            mover.stop();
-        }
-        return !walks || !world.conditions.has(IN_A_FIGHT);
+    if !held_by_a_fight(around.world, around.knowledge) {
+        return settled(around.world, mover, now);
     }
-    let shut_out = world.conditions.has(Condition::ProtectionZoneBlock);
-    let Some(here) = world.pos.filter(|_| !shut_out && !walks && !mover.failed_lately(now)) else { return false };
-    let taken = |pos: Position| (world.sees(pos) && !world.standable(pos)) || !claims.borrow().is_free(pos, owner);
-    // Not again where it just found no way to, while there is another.
-    let failed = mover.failed_to();
-    let near_it = |pos: Position| failed.is_some_and(|to| to.z == pos.z && to.distance(pos) <= SAME_PLACE_TILES);
-    let shelter = knowledge.shelter(here, |pos| taken(pos) || near_it(pos)).or_else(|| knowledge.shelter(here, taken));
-    if let Some(shelter) = shelter {
-        claims.borrow_mut().claim(shelter, owner, CLAIM_HOLD);
-        mover.go(shelter, 0, now);
+    if *mover.state() != MoveState::Moving {
+        if let Some(shelter) = shelter(around, mover, now) {
+            mover.go(shelter, 0, now);
+        }
     }
     false
+}
+
+/// In a protection zone with a fight that still counts, a bot stands before it asks to
+/// go: not on through the zone and out at the other end.
+pub fn settled(world: &World, mover: &mut Mover, now: f64) -> bool {
+    if !world.conditions.has(IN_A_FIGHT) {
+        return true;
+    }
+    mover.forget_failures();
+    if *mover.state() == MoveState::Moving {
+        mover.stop();
+    }
+    world.pos.is_some_and(|here| mover.stands(here, now))
+}
+
+/// The nearest free place in a protection zone, for this bot from now on. None if none
+/// lets it in, or it has just tried them all.
+pub fn shelter(around: &Surroundings, mover: &mut Mover, now: f64) -> Option<Position> {
+    let Surroundings { world, knowledge, claims, owner } = *around;
+    if world.conditions.has(Condition::ProtectionZoneBlock) || !mover.may_find_shelter(now) {
+        return None;
+    }
+    let taken = |pos: Position| (world.sees(pos) && !world.standable(pos)) || !claims.borrow().is_free(pos, owner);
+    // Not again where it just found no way to.
+    let shelter = knowledge.shelter(world.pos?, |pos| taken(pos) || mover.failed_near(pos, SAME_PLACE_TILES));
+    match shelter {
+        Some(shelter) => _ = claims.borrow_mut().claim(shelter, owner, CLAIM_HOLD),
+        None => mover.no_shelter(now),
+    }
+    shelter
 }
 
 /// Places to stand this near each other are the same depot or temple.
