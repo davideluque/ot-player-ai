@@ -202,3 +202,55 @@ impl Chooser {
         self.challenger = None;
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::brain::data::Behavior;
+    use crate::brain::needs::{Need, Needs};
+    use crate::config::Personality;
+    use crate::world::tests::world;
+    use std::path::Path;
+
+    #[test]
+    fn after_a_whole_hunt_a_bot_stays_in_town_to_the_end_and_after_a_short_one_it_does_not() {
+        let files = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../behavior");
+        let behavior = Behavior::load(&files, &[], crate::profile::rules()).unwrap();
+        let (goals, world, mut rng) = (&behavior.goals, world(), Rng::seeded(7));
+        let personality = Personality::default();
+        let mut needs = Needs::new(&mut Rng::seeded(7));
+        needs.set(Need::Tired, 0.0);
+        let mut choose = |chooser: &mut Chooser, hunt: f64, now: f64| {
+            needs.set(Need::Hunt, hunt);
+            let mind = Mind {
+                world: &world,
+                personality: &personality,
+                needs: &needs,
+                now,
+                can_hunt: true,
+                needy: false,
+                wont_mend: false,
+                errand: false,
+                savings: false,
+                journey: false,
+                night: false,
+            };
+            chooser.evaluate(goals, &mind, &mut rng);
+            goals[chooser.current.unwrap()].name.clone()
+        };
+        let hunt = goals.iter().position(|g| g.name == "hunt").unwrap();
+        // Hunted to the end, it hardly wants to: it stays, also when the wish is
+        // back to the full before the stay is over.
+        let mut chooser = Chooser::new(goals.len());
+        chooser.current = Some(hunt);
+        chooser.finished(goals, false, 0.0);
+        assert_eq!(choose(&mut chooser, 0.1, 1.0), "meet_people");
+        assert_eq!(choose(&mut chooser, 1.0, 1200.0), "meet_people");
+        assert_eq!(choose(&mut chooser, 1.0, 2100.0), "meet_people");
+        // Cut short, it still wants to hunt: only a moment's standing about.
+        let mut chooser = Chooser::new(goals.len());
+        chooser.current = Some(hunt);
+        chooser.finished(goals, false, 0.0);
+        assert_eq!(choose(&mut chooser, 0.8, 1.0), "hang_out");
+    }
+}

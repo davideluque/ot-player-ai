@@ -158,13 +158,15 @@ min_seconds = 7200       # the plan ends by itself
 cooldown_seconds = 1200
 weight = 0.9
 score = [
-  { input = "need.hunt", curve = "inverse" },
-  { input = "need.hunt", curve = "inverse" },   # twice: only when it hardly wants to hunt
+  # Twice: only when it hardly wants to hunt. The floor lets it stay to the end
+  # once it is there, although the wish to hunt comes back meanwhile.
+  { input = "need.hunt", curve = "inverse", floor = 0.1 },
+  { input = "need.hunt", curve = "inverse", floor = 0.1 },
   { input = "personality.lazy", floor = 0.8 },
 ]
 
 [plan.stay_in_town]
 steps = [
   { walk_to = "hangout" },
-  { idle = [300, 1500], longer_for = "personality.lazy" },   # seconds: five to twenty-five minutes, as written
+  { idle = [500, 1500], longer_for = "personality.lazy" },   # seconds: from 5 to 15 minutes for the least lazy to 12 to 35 for the laziest
 ]
