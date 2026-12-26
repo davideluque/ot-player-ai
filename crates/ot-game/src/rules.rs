@@ -19,6 +19,8 @@ pub struct Rules {
     pub words: Words,
     pub lines: Lines,
     pub characters: Characters,
+    /// What a usual character of each level can do and bear, for each way to fight.
+    pub fighters: &'static [Fighter],
     /// The towns of this server's map that a bot can live in: those with a
     /// depot, a bank, shops, something to hunt and a boat that leads back.
     /// Empty where the bots keep to one town.
@@ -291,6 +293,45 @@ pub enum FightsWith {
     Wand,
 }
 
+/// A usual character who fights in one way, in the gear such a character has: by
+/// this a bot judges how strong one must be for a place. Better too weak than too
+/// strong.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Fighter {
+    pub with: FightsWith,
+    /// Full health at `FIRST_LEVEL`, and what every level adds.
+    pub health: (u32, u32),
+    /// What it takes off a monster each second: at some levels, rising evenly
+    /// between two of them, and the same after the last.
+    pub cuts: &'static [(u32, f64)],
+    /// The share of a monster's blows from the next tile that gets through: armour
+    /// and a shield stop some, and who fights from afar is not always reached.
+    pub let_through: f64,
+    /// The share of its full health it gets back each second of a fight, by spells
+    /// and potions. 0 leaves healing out of the reckoning.
+    pub mends: f64,
+}
+
+/// The level a character has when it comes to the world of the grown.
+pub const FIRST_LEVEL: u32 = 8;
+
+impl Fighter {
+    pub fn health_at(&self, level: u32) -> f64 {
+        f64::from(self.health.0 + self.health.1 * level.saturating_sub(FIRST_LEVEL))
+    }
+
+    pub fn cut_at(&self, level: u32) -> f64 {
+        let after = self.cuts.iter().position(|(at, _)| *at > level).unwrap_or(self.cuts.len());
+        match (after.checked_sub(1).map(|i| self.cuts[i]), self.cuts.get(after).copied()) {
+            (Some((from, low)), Some((to, high))) => {
+                low + (high - low) * f64::from(level - from) / f64::from(to - from)
+            }
+            (Some((_, cut)), None) | (None, Some((_, cut))) => cut,
+            (None, None) => 0.0,
+        }
+    }
+}
+
 /// What kinds of character there are, and how they can look.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Characters {
@@ -324,6 +365,20 @@ mod tests {
         close(beats.step_seconds(150, 481, false), 0.35); // 312 ms
         close(beats.step_seconds(150, 481, true), 1.05);
         close(beats.step_seconds(150, 500, false), 0.3); // 300 ms: six beats, not seven
+    }
+
+    #[test]
+    fn a_fighter_grows_evenly_between_two_known_levels() {
+        let fighter = Fighter {
+            with: FightsWith::Melee,
+            health: (185, 15),
+            cuts: &[(8, 10.0), (20, 34.0), (50, 40.0)],
+            let_through: 0.5,
+            mends: 0.0,
+        };
+        assert_eq!((fighter.health_at(8), fighter.health_at(20), fighter.health_at(1)), (185.0, 365.0, 185.0));
+        let cuts = [1, 8, 14, 20, 35, 50, 300].map(|level| fighter.cut_at(level));
+        assert_eq!(cuts, [10.0, 10.0, 22.0, 34.0, 37.0, 40.0, 40.0]);
     }
 
     #[test]

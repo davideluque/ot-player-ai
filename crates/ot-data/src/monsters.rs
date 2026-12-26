@@ -61,21 +61,33 @@ pub enum LootItem {
     Name(String),
 }
 
+impl Attack {
+    /// What it takes each second on average when it always lands, without what it
+    /// leaves on its victim.
+    fn damage_per_second(&self) -> f64 {
+        let per_use = f64::from(self.min_damage + self.max_damage) / 2.0;
+        per_use * f64::from(self.chance.min(100)) / 100.0 / (f64::from(self.interval_ms.max(500)) / 1000.0)
+    }
+}
+
 impl Monster {
     /// The damage it deals per second on average when every attack lands. Poison,
     /// fire and the like do not pile up: the strongest one counts once, spread over
     /// the seconds it lasts.
     pub fn damage_per_second(&self) -> f64 {
-        let direct: f64 = self
-            .attacks
-            .iter()
-            .map(|a| {
-                let per_use = f64::from(a.min_damage + a.max_damage) / 2.0;
-                per_use * f64::from(a.chance.min(100)) / 100.0 / (f64::from(a.interval_ms.max(500)) / 1000.0)
-            })
-            .sum();
+        let direct: f64 = self.attacks.iter().map(Attack::damage_per_second).sum();
         let lingering = self.attacks.iter().map(|a| a.condition_damage).max().unwrap_or(0);
         direct + f64::from(lingering) / LINGERING_SECONDS
+    }
+
+    /// The part of `damage_per_second` that is plain blows from the next tile.
+    pub fn blows_per_second(&self) -> f64 {
+        self.attacks.iter().filter(|a| a.name == "melee").map(Attack::damage_per_second).sum()
+    }
+
+    /// The most a single one of its attacks can take.
+    pub fn hardest_blow(&self) -> u32 {
+        self.attacks.iter().map(|a| a.max_damage).max().unwrap_or(0)
     }
 
     /// The most a single turn can cost: every attack at once at its worst.
@@ -149,6 +161,7 @@ mod tests {
         assert!(spider.has_ranged_attack());
         // 10 / 2 s  +  100 × 15% / 2 s  +  30 poison / 8 s
         assert!((spider.damage_per_second() - 16.25).abs() < 1e-9, "{}", spider.damage_per_second());
+        assert_eq!((spider.blows_per_second(), spider.hardest_blow()), (5.0, 140));
         let mut monsters = Monsters::default();
         monsters.add(spider);
         assert_eq!(monsters.len(), 1);

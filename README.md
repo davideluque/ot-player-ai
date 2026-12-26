@@ -96,6 +96,7 @@ Accounts and passwords are in `accounts.toml`, a private file beside it: `[accou
 ./target/release/otbot reload    # re-read behavior/*.toml without stopping
 ./target/release/otbot check     # check config and behavior files without connecting
 ./target/release/otbot knowledge # the places the bots know on this server's map
+./target/release/otbot dangers 20 # hunting places for about level 20: monsters, level needed, way there
 ./target/release/otbot story     # what the bots have lived through lately; with a name, that one's life
 ./target/release/otbot learn var/recordings/*.jsonl  # habits and routes, from recordings of how somebody plays
 ```

@@ -7,6 +7,7 @@
 //! It is the same for every bot and never changes while the program runs. What a bot
 //! sees on its screen (`World`) always wins over what it knows from here.
 
+use crate::danger::{self, Fits};
 use crate::pathfind::{find_path_with, STRAIGHT_COST};
 use crate::rng::Rng;
 use ot_data::items::{flag, floor};
@@ -165,6 +166,8 @@ pub struct Ground {
     pub experience: u32,
     /// What a kill brings in gold, likewise: coins, and what a shop pays for the rest.
     pub pay: f64,
+    /// How strong one must be for it.
+    pub fits: Fits,
 }
 
 /// The worst of every measure over the monsters of a ground.
@@ -225,6 +228,10 @@ pub struct Knowledge {
     spell_words: HashSet<String>,
     /// Monsters by lower-case name.
     beasts: HashMap<String, Beast>,
+    /// How strong one must be to meet one of a kind, by lower-case name.
+    foes: HashMap<String, Fits>,
+    /// Where each monster starts out, and its lower-case name, by squares of the map.
+    lairs: HashMap<(u16, u16, u8), Vec<(Position, String)>>,
     /// What can be eaten, and how filling each thing is.
     foods: HashMap<u16, u32>,
     /// What each shop NPC deals in, by lower-case name.
@@ -316,6 +323,8 @@ impl Knowledge {
             strikes: Vec::new(),
             spell_words: HashSet::new(),
             beasts: HashMap::new(),
+            foes: HashMap::new(),
+            lairs: HashMap::new(),
             foods: HashMap::new(),
             wares: HashMap::new(),
             placed: HashSet::new(),
@@ -982,6 +991,8 @@ impl Knowledge {
                 drops: !monster.loot.is_empty(),
             };
             self.add_beast(&monster.name, beast);
+            let alone = Fits::of(&[(danger::Foe::of(monster), 1)], self.rules.fighters);
+            self.foes.insert(monster.name.to_lowercase(), alone);
         }
         // Where each monster starts, moved onto the nearest walkable tile.
         let mut members: Vec<(Position, &str)> = Vec::new();
@@ -994,6 +1005,9 @@ impl Knowledge {
             if let Some(pos) = near.filter(|p| !self.is_safe(*p)) {
                 members.push((pos, spawn.name.as_str()));
             }
+        }
+        for (home, name) in &members {
+            self.lairs.entry(lair_square(*home)).or_default().push((*home, name.to_lowercase()));
         }
         // The land around them is theirs. Protection zones stay what they are.
         for (home, _) in &members {
@@ -1067,6 +1081,9 @@ impl Knowledge {
                     *place = monster;
                 }
             }
+            let foes: Option<Vec<(danger::Foe, u32)>> =
+                counts.iter().map(|(name, n)| Some((danger::Foe::of(monsters.get(name)?), *n))).collect();
+            let fits = foes.map_or(Fits::default(), |foes| Fits::of(&foes, self.rules.fighters));
             let mut kinds: Vec<(String, u32)> = counts.into_iter().map(|(name, n)| (name.to_string(), n)).collect();
             kinds.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
             self.grounds.push(Ground {
@@ -1077,6 +1094,7 @@ impl Knowledge {
                 threat,
                 experience: experience / n,
                 pay: 0.0,
+                fits,
             });
         }
     }
@@ -1267,6 +1285,24 @@ impl Knowledge {
             .collect();
         found.sort_by_key(|g| (g.center.z != from.z, g.center.distance(from)));
         found
+    }
+
+    /// The kinds of monster (in small letters) that start out so close to this way
+    /// that they notice who walks it, and how strong one must be to meet one of
+    /// each: `None` when the server's files do not say what it does.
+    pub fn met_on(&self, way: &[Position], sees: u32) -> BTreeMap<&str, Option<&Fits>> {
+        let mut met = BTreeMap::new();
+        // Whoever stands so close to one tile stands about as close to the next.
+        for at in way.iter().step_by(2) {
+            let (x, y, z) = lair_square(*at);
+            for (x, y) in (0..9).map(|i| ((x + i % 3).wrapping_sub(1), (y + i / 3).wrapping_sub(1))) {
+                let near = self.lairs.get(&(x, y, z)).into_iter().flatten();
+                for (_, name) in near.filter(|(home, _)| home.distance(*at) <= sees.min(LAIR_SQUARE.into())) {
+                    met.entry(name.as_str()).or_insert_with(|| self.foes.get(name));
+                }
+            }
+        }
+        met
     }
 
     /// The hunting grounds in the land the bots live in, nearest first.
@@ -1509,6 +1545,13 @@ impl Knowledge {
         }
         out
     }
+}
+
+/// The squares by which the monsters' homes are looked up are this wide.
+const LAIR_SQUARE: u16 = 8;
+
+fn lair_square(at: Position) -> (u16, u16, u8) {
+    (at.x / LAIR_SQUARE, at.y / LAIR_SQUARE, at.z)
 }
 
 /// Every tile at most `radius` from `center` on its floor.
