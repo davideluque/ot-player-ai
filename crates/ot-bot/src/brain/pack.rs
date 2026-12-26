@@ -655,9 +655,9 @@ impl Pack {
         self.bodies.retain(|(at, _)| !marked.contains(at));
     }
 
-    /// Whether there are bodies it has not looked into yet.
+    /// Whether there are bodies it has not looked into yet, or is just looking into.
     pub fn has_bodies(&self) -> bool {
-        !self.bodies.is_empty()
+        self.job.is_some() || !self.bodies.is_empty()
     }
 
     /// For thieves: keeps an eye on monsters that others are fighting, and

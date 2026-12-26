@@ -239,6 +239,8 @@ pub struct MovingOn {
     own_fights: hunting::OwnFights,
     /// Which ground a real player has asked it to leave, and when: until it is gone.
     sent_away: Option<(usize, f64)>,
+    /// Something stands in its way out: until then it fights.
+    breaks_out: Option<f64>,
     /// Since when it has been catching its breath, with nothing at it.
     rests: Option<f64>,
 }
@@ -291,6 +293,10 @@ fn grounds_of_rivals(ctx: &Ctx) -> Vec<usize> {
     let grounds = ctx.knowledge.grounds.iter().enumerate();
     grounds.filter(|(_, ground)| taken.contains(&ground.center)).map(|(i, _)| i).collect()
 }
+
+/// So long it fights what stands in its way out of a place it was asked to leave,
+/// before it tries to walk again.
+const BREAK_OUT_SECONDS: f64 = 8.0;
 
 /// The server's sign for "was in a fight a moment ago": the crossed swords.
 pub const IN_A_FIGHT: Condition = Condition::InAFight;
@@ -788,19 +794,25 @@ impl Node {
                     moving_on.sent_away = ctx.trip.map(|i| (i, ctx.now));
                 }
                 let left = |i: usize| ctx.knowledge.grounds.get(i).is_none_or(|ground| !is_on(ground, here));
-                moving_on.sent_away = moving_on.sent_away.filter(|(i, _)| Some(*i) == *ctx.trip || !left(*i));
+                let walks = moving_on.walks.is_some();
+                moving_on.sent_away =
+                    moving_on.sent_away.filter(|(i, _)| Some(*i) == *ctx.trip || (walks && !left(*i)));
                 let gives_way = moving_on.sent_away.is_some_and(|(i, _)| Some(i) == *ctx.trip);
-                let blocked = matches!(ctx.mover.state(), MoveState::Failed(_));
+                let late =
+                    moving_on.sent_away.is_some_and(|(_, at)| ctx.now - at > super::company::GOES_WITHIN_SECONDS);
+                if late && matches!(ctx.mover.state(), MoveState::Failed(_)) {
+                    moving_on.breaks_out = Some(ctx.now + BREAK_OUT_SECONDS);
+                }
+                let blocked = moving_on.breaks_out.is_some_and(|until| ctx.now < until);
                 let foe = ctx.reflexes.target().and_then(|id| ctx.world.creatures.get(&id));
                 let duels = foe.is_some_and(|c| c.kind == CreatureKind::Player);
-                let off = !(blocked || duels)
-                    && moving_on.sent_away.is_some_and(|(_, at)| ctx.now - at > super::company::GOES_WITHIN_SECONDS);
+                let off = late && !(blocked || duels);
                 if off && ctx.reflexes.target().is_some() {
                     ctx.reflexes.stand_down(ctx.mover, ctx.out);
                 }
                 // On its way to a ground on another floor it does not hunt on this one.
                 let elsewhere = moving_on.walks.is_some() && here.z != ground.center.z;
-                let stays = moving_on.rests.is_none() && !gives_way && !elsewhere;
+                let stays = moving_on.rests.is_none() && moving_on.sent_away.is_none() && !elsewhere;
                 let looking = ctx.now < end && !hurt && stays;
                 let fears = ctx.mover.fears().to_vec();
                 // What it is fighting and what is at it come first; then the bodies;

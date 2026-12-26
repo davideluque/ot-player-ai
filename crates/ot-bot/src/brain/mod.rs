@@ -1265,6 +1265,11 @@ impl Brain {
             // Before the yes is said: a plan let go of takes back its own lines.
             self.plans[cur].reset(&mut self.mover, &mut self.voice);
         }
+        // What has just fallen, before it is decided whether there is anything left to take.
+        if self.behavior.pack.loot.is_some() && self.shared.bands.borrow().follows(self.shared.owner) {
+            let target = self.reflexes.target().filter(|id| !self.company.is_theirs(*id));
+            self.pack.watch(world, &self.shared.knowledge, target, now);
+        }
         let company = {
             let bots = self.shared.bots.borrow();
             let scene = company::Scene {
