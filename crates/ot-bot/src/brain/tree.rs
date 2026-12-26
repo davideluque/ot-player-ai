@@ -242,6 +242,8 @@ pub struct MovingOn {
     /// made up its mind to leave it.
     real_since: Option<f64>,
     gives_way_to: Option<String>,
+    /// Monsters the bots were at before a real player came, or that it struck itself.
+    ours: Vec<u32>,
     /// Since when it has been catching its breath, with nothing at it.
     rests: Option<f64>,
 }
@@ -720,7 +722,13 @@ impl Node {
                     *quiet_since = Some(ctx.now);
                 }
                 let real = real_players(ctx, here);
-                let theirs: Vec<Position> = real.iter().map(|(_, at)| *at).collect();
+                let places: Vec<Position> = real.iter().map(|(_, at)| *at).collect();
+                if real.is_empty() {
+                    let hurt = |c: &&crate::world::Creature| c.kind == CreatureKind::Monster && c.health_percent < 100;
+                    moving_on.ours = ctx.world.visible_creatures().filter(hurt).map(|c| c.id).collect();
+                }
+                moving_on.ours.extend(ctx.reflexes.target().filter(|id| !moving_on.ours.contains(id)));
+                let theirs = hunting::of_real_players(ctx.world, &places, &moving_on.ours);
                 if ctx.temper.steals
                     && real.is_empty()
                     && ctx.pack.spy(ctx.world, ctx.knowledge, ctx.reflexes.target(), ctx.now) > 0

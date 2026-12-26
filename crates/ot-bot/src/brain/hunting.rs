@@ -378,11 +378,20 @@ pub fn victim(world: &World, knowledge: &Knowledge, here: Position, fair_game: i
     (more.is_none() && open && one.health_percent > 0 && fair_game(&one.name)).then_some(one.id)
 }
 
+/// The monsters that the `real` players in sight are fighting: those right beside one of
+/// them, and, since they may shoot, those that are hurt. But not what was hurt before
+/// they came, or by the bot itself: those are in `ours`, and stay the bots' own fight.
+pub fn of_real_players(world: &World, real: &[Position], ours: &[u32]) -> Vec<u32> {
+    let beside = |at: Position| real.iter().any(|p| p.z == at.z && p.distance(at) <= 1);
+    let monsters = world.visible_creatures().filter(|c| c.kind == CreatureKind::Monster && !ours.contains(&c.id));
+    let shot_at = |c: &crate::world::Creature| c.health_percent < 100 && real.iter().any(|p| p.z == c.pos.z);
+    monsters.filter(|c| beside(c.pos) || shot_at(c)).map(|c| c.id).collect()
+}
+
 /// The next monster of this ground to go for: the nearest in sight that nobody
 /// else is at (unless the hunter does not care), that is not one of `given_up`
-/// and does not stand on feared land. What one of the `real` players is fighting is
-/// theirs, whoever the hunter is: a monster right beside them, or, since they may
-/// shoot, one that is hurt already.
+/// and does not stand on feared land. What is among `theirs` belongs to a real player,
+/// whoever the hunter is.
 pub fn prey(
     world: &World,
     ground: &Ground,
@@ -390,7 +399,7 @@ pub fn prey(
     given_up: &[u32],
     fears: &[(Position, u32)],
     pushy: bool,
-    real: &[Position],
+    theirs: &[u32],
 ) -> Option<u32> {
     let players: Vec<Position> = world
         .visible_creatures()
@@ -400,11 +409,10 @@ pub fn prey(
     world
         .visible_creatures()
         .filter(|c| c.kind == CreatureKind::Monster && c.pos.z == here.z && c.health_percent > 0)
-        .filter(|c| !given_up.contains(&c.id))
+        .filter(|c| !given_up.contains(&c.id) && !theirs.contains(&c.id))
         .filter(|c| ground.monsters.iter().any(|(name, _)| name.eq_ignore_ascii_case(&c.name)))
         .filter(|c| c.pos.distance(ground.center) <= ground.radius + WILD_MARGIN)
         .filter(|c| !feared(fears, c.pos))
-        .filter(|c| !real.iter().any(|p| p.z == c.pos.z && (p.distance(c.pos) <= 1 || c.health_percent < 100)))
         // Somebody is standing next to it: that one is taken.
         .filter(|c| pushy || !players.iter().any(|p| p.z == c.pos.z && p.distance(c.pos) <= 1))
         .min_by_key(|c| (c.pos.distance(here), c.id))
@@ -781,12 +789,21 @@ mod tests {
         assert_eq!(prey(&world, &ground, here, &[], &[], false, &[]), None);
         assert_eq!(prey(&world, &ground, here, &[], &[], true, &[]), Some(RAT));
         // What a real player is at is theirs, even for one that does not care.
-        let ana = Position::new(103, 100, 7);
-        assert_eq!(prey(&world, &ground, here, &[], &[], true, &[ana]), None);
-        // And what they shoot at. Any other is anybody's, however near.
-        let two_off = |health| scene(&[(ANA, "Ana", 103, 100, 100), (RAT, "Rat", 105, 100, health)]).0;
-        assert_eq!(prey(&two_off(60), &ground, here, &[], &[], true, &[ana]), None);
-        assert_eq!(prey(&two_off(60), &ground, here, &[], &[], false, &[]), Some(RAT), "between bots it is nobody's");
-        assert_eq!(prey(&two_off(100), &ground, here, &[], &[], false, &[ana]), Some(RAT));
+        assert_eq!(prey(&world, &ground, here, &[], &[], true, &[RAT]), None);
+    }
+
+    #[test]
+    fn what_a_real_player_fights_is_theirs_unless_the_bots_were_at_it_before() {
+        let theirs = |x: u16, health: u8, real: &[Position], ours: &[u32]| {
+            let (world, _) = scene(&[(ANA, "Ana", 103, 100, 100), (RAT, "Rat", x, 100, health)]);
+            of_real_players(&world, real, ours) == [RAT]
+        };
+        let ana = [Position::new(103, 100, 7)];
+        assert!(theirs(104, 100, &ana, &[]), "right beside her");
+        assert!(theirs(106, 60, &ana, &[]), "she may be shooting at it");
+        assert!(!theirs(105, 100, &ana, &[]), "any other is anybody's, however near");
+        assert!(!theirs(106, 60, &ana, &[RAT]) && !theirs(104, 60, &ana, &[RAT]), "it was ours when she came");
+        assert!(!theirs(104, 60, &[], &[]), "between bots it is nobody's");
+        assert!(!theirs(104, 60, &[Position::new(103, 100, 8)], &[]), "she is on another floor");
     }
 }
