@@ -8,9 +8,10 @@ Bots that play on the Open Tibia server "Ardora" like people. Read this and
 
 - **The repository is public.** No passwords, accounts, addresses, private paths, game
   files, databases or recordings, neither in files nor in issues. CI looks for them.
-- **People come first.** Against real players the bots only defend themselves
-  (`on_real_players = "defend"`); "full" needs the owner's word. They make room for real
-  players at hunting places, and fewer of them play when the server is slow.
+- **It should feel like real players around you.** Bots hunt on beside a real player,
+  leave them their monsters, and leave a place only when asked. What they may do to real
+  players in a fight is one switch, `on_real_players`: shipped as "defend", and "full" is
+  up to the owner of the server. When the server is slow, fewer of them play.
 - **No AI service and no internet access** for the bots. They know only what a player
   could see, and what is in the server's data files.
 - **Nothing special about one server or version outside its profile**

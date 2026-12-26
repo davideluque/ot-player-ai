@@ -12,7 +12,7 @@ There is no AI model in them. Small rule systems drive them, like the characters
 - **Live in a town:** shops, the bank, the depot, a place to stand about, their own hours for sleep, and boats to other cities.
 - **Know each other and you:** who helped, who attacked, who hunted along. It lasts over a restart.
 - **Talk** a little, in English and Spanish. Ask one to come hunting and it may say yes.
-- **Make room for real players.** They leave a hunting place when one comes, take nothing that may be somebody else's, and only defend themselves in a fight.
+- **Hunt beside you.** They stay when you come, leave you your monsters and your loot, and go when you ask: "can you leave please?" In a fight with real players they only defend themselves, unless the owner of the server sets it otherwise.
 
 ## Try it
 
