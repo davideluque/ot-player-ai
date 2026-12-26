@@ -372,3 +372,44 @@ async fn a_bot_asks_again_when_the_shop_window_shuts_on_it() {
     let greetings = count(&sim.events(), |e| matches!(e, SimEvent::Said { text, .. } if text == "hi"));
     assert_eq!(greetings, 2, "{:#?}", sim.events());
 }
+
+/// A hunting place where there is always one more monster to fight.
+#[tokio::test(flavor = "current_thread")]
+async fn a_bot_leaves_a_full_hunting_place_to_a_real_player() {
+    let accounts = [account(1, 1005, 1005)];
+    let config = SimConfig {
+        accounts: accounts.to_vec(),
+        step_time: Duration::from_millis(160),
+        fight_turn: Duration::from_millis(400),
+        armed: true,
+        wildlife: true,
+        ..SimConfig::default()
+    };
+    let sim = Sim::start(config).await;
+    let install = Install::new("makes-room", &sim, &accounts, "");
+    let hunter = HUNTER.replace("{ hunt = [0.2, 0.3] }", "{ hunt = [5, 5] }");
+    install.use_behavior(&format!("{hunter}\n[hunt.real_players]\nleave_after_seconds = 3\nstay_away_minutes = 20"));
+    // They hardly bite, but it takes minutes to kill them all.
+    let field = ot_sim::RATS[0];
+    for (dx, dy) in [(0, 2), (1, 2), (2, 2), (0, -2), (1, -2), (2, -2), (3, 0), (3, 1)] {
+        let at = Position::new((i32::from(field.x) + dx) as u16, (i32::from(field.y) + dy) as u16, field.z);
+        sim.add_monster("Rat", at, 200, 1);
+    }
+    sim.add_puppet("Visitor", field);
+
+    with_manager(&install, async {
+        let at = || sim.position_of("Bot 1").map_or(0, |pos| pos.x);
+        sim.wait_for("a fight", Duration::from_secs(120), |e| count(e, |e| matches!(e, SimEvent::Attack { .. })) >= 1)
+            .await;
+        let mut gone = false;
+        for _ in 0..250 {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            gone |= at() < field.x - 20;
+        }
+        let killed = count(&sim.events(), |e| matches!(e, SimEvent::Killed { .. }));
+        assert!(gone && killed < 8, "at {} after {killed} kills", at());
+        assert!(at() < field.x - 10, "and it does not come back: at {}", at());
+    })
+    .await
+    .unwrap();
+}

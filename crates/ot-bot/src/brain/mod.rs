@@ -232,6 +232,8 @@ pub struct Brain {
     trip_over: bool,
     /// It has set out for something far too strong.
     daring: bool,
+    /// The hunting place it is walking out of, to leave it to a real player.
+    makes_room: Option<tree::MakesRoom>,
     /// The plan under way does its own fighting.
     plan_fights: bool,
     fleeing: bool,
@@ -364,6 +366,7 @@ impl Brain {
             ground_shown: None,
             trip_over: false,
             daring: false,
+            makes_room: None,
             plan_fights: false,
             fleeing: false,
             can_hunt: false,
@@ -1083,6 +1086,10 @@ impl Brain {
         let may_fight = |name: &str| may_defend || online.borrow().contains(&name.to_lowercase());
         let advice = self.duels.tick(&eye, may_fight, &mut people, &mut self.voice, &mut self.rng, now);
         let duel::Advice { fights, runs, away, stays } = advice;
+        if world.dead || world.pos.is_some_and(|here| self.makes_room.as_ref().is_some_and(|room| room.is_out(here))) {
+            self.makes_room = None;
+        }
+        let runs = runs || self.makes_room.is_some();
         let leaving = self.making_room.is_some();
         let parched = self.drained && self.wont_mend;
         // What it came for, or came along for with the one that leads them.
@@ -1166,7 +1173,9 @@ impl Brain {
                 (true, _) => ", with nothing to fight with",
                 (false, _) => "",
             };
-            if self.reflexes.has_had_enough() {
+            if let Some(room) = &self.makes_room {
+                self.notes.push(format!("leaves the place to {}", room.player));
+            } else if self.reflexes.has_had_enough() {
                 // Neither back there soon, nor through it on the way elsewhere.
                 self.crowded.extend(world.pos.map(|here| (here, now + CROWDED_SECONDS)));
                 self.can_hunt_known_until = now;
@@ -1321,6 +1330,7 @@ impl Brain {
                 trip: &mut self.trip,
                 trip_over: &mut self.trip_over,
                 daring: &mut self.daring,
+                makes_room: &mut self.makes_room,
                 journey: &mut self.journey,
                 fights: false,
                 shopping: false,
