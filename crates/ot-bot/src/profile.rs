@@ -129,13 +129,6 @@ const TFS_860: Rules = Rules {
             ("druid", FightsWith::Wand),
         ],
         last_colour: 132,
-        examples: &[
-            ("a character of level 8", 185),
-            ("a mage of level 20", 245),
-            ("a knight of level 20", 365),
-            ("a mage of level 50", 395),
-            ("a knight of level 50", 815),
-        ],
     },
     // The plain game: about what a character's health lets one guess.
     fighters: &[
@@ -360,8 +353,6 @@ mod tests {
                 going_down: &["Server is saving game in ", "Server is shutting down in "],
             },
             characters: Characters {
-                // Only shown to people, not played by.
-                examples: TFS_860.characters.examples,
                 vocations: &[
                     ("knight", FightsWith::Melee),
                     ("paladin", FightsWith::Distance),

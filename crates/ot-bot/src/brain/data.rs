@@ -146,6 +146,9 @@ pub struct Behavior {
     pub company: super::company::CompanyDefs,
     pub relations: RelationDefs,
     pub talk: Option<super::talk::TalkDefs>,
+    /// How hard the places are that they go to. `None`: only where hardly anything can
+    /// happen to them.
+    pub courage: Option<super::hunting::Courage>,
     /// `None`: they take no boats.
     pub travel: Option<super::travel::TravelDefs>,
 }
@@ -157,8 +160,10 @@ pub struct HomeDef {
     pub towns: Vec<String>,
     /// How many tiles from a town's temple the bots there have business.
     pub reach: u32,
-    /// How many floors above or below the temple's they go hunting.
+    /// How many floors above or below the temple's they go hunting, and how many
+    /// tiles from the temple.
     pub hunt_floors: u8,
+    pub hunt_reach: u32,
 }
 
 /// Reads one table and complains about keys nobody asked for.
@@ -668,6 +673,7 @@ impl Behavior {
         let mut outfit = crate::wardrobe::OutfitDefs::default();
         let mut home: Option<HomeDef> = None;
         let mut travel = None;
+        let mut courage = None;
         let mut sleep = None;
         let mut temperaments = Temperaments::default();
         let mut company = super::company::CompanyDefs::default();
@@ -927,6 +933,22 @@ impl Behavior {
                             });
                             f.finish()?;
                         }
+                        "hunt" => {
+                            if name != "courage" || courage.is_some() {
+                                bail!("{at}: there is one section [hunt.courage]");
+                            }
+                            let mut f = Fields::new(entry, at.clone())?;
+                            let mut share = |key| {
+                                let missing = || anyhow!("{at}: needs `{key}`, a share of the bot's own level");
+                                f.number_in(key, 0.1, 5.0)?.ok_or_else(missing)
+                            };
+                            let (timid, usual, brave) = (share("timid")?, share("usual")?, share("brave")?);
+                            if timid > usual || usual > brave {
+                                bail!("{at}: the timid dare no more than the usual, and those no more than the brave");
+                            }
+                            courage = Some(super::hunting::Courage { timid, usual, brave });
+                            f.finish()?;
+                        }
                         "home" => {
                             if name != "town" && name != "cities" {
                                 bail!("{at}: unknown (known: town, or cities for more than one)");
@@ -937,6 +959,7 @@ impl Behavior {
                             let mut f = Fields::new(entry, at.clone())?;
                             let wide = f.tiles_in("reach", 20, 5000)?.unwrap_or(150);
                             let deep = f.tiles_in("hunt_floors", 0, 15)?.unwrap_or(0) as u8;
+                            let trip = f.tiles_in("hunt_reach", 20, 5000)?.unwrap_or(wide.min(120));
                             if name == "cities" && !f.has("names") && rules.cities.is_empty() {
                                 // A world of one town: they live wherever that is.
                                 f.finish()?;
@@ -955,7 +978,7 @@ impl Behavior {
                             let Some(towns) = towns.filter(fine) else {
                                 bail!("{at}: needs `name`, the name of a town on the map (or `names`, a list of them)");
                             };
-                            home = Some(HomeDef { towns, reach: wide, hunt_floors: deep });
+                            home = Some(HomeDef { towns, reach: wide, hunt_floors: deep, hunt_reach: trip });
                             f.finish()?;
                         }
                         "sleep" => {
@@ -1112,6 +1135,7 @@ impl Behavior {
             company,
             relations,
             talk,
+            courage,
             travel,
         };
         behavior.check_references()?;
@@ -1215,12 +1239,25 @@ steps = [{ wait = [1, 3] }, { turn = "random" }, { turn = "north" }, { wait = 2 
     fn a_home_is_a_town_and_its_surroundings() {
         assert_eq!(load(GOOD).unwrap().home, None);
         let home = load(&format!("{GOOD}\n[home.town]\nname = \"Thais\"")).unwrap().home.unwrap();
-        assert_eq!((home.towns, home.reach, home.hunt_floors), (vec!["Thais".to_string()], 150, 0));
+        assert_eq!(
+            (home.towns, home.reach, home.hunt_floors, home.hunt_reach),
+            (vec!["Thais".to_string()], 150, 0, 120)
+        );
         let home = load(&format!("{GOOD}\n[home.cities]\nnames = [\"Thais\", \"Carlin\"]")).unwrap().home.unwrap();
         assert_eq!(home.towns, ["Thais", "Carlin"]);
         assert!(load(&format!("{GOOD}\n[home.cities]\nnames = []")).is_err());
         assert!(error("[home.town]\nreach = 100").contains("needs `name`"));
         assert!(load("[home.village]\nname = \"Thais\"").is_err());
+    }
+
+    #[test]
+    fn courage_rises_from_the_timid_to_the_brave() {
+        assert_eq!(load(GOOD).unwrap().courage, None);
+        let with = |line: &str| format!("{GOOD}\n[hunt.courage]\n{line}");
+        let courage = load(&with("timid = 0.7\nusual = 1\nbrave = 1.3")).unwrap().courage.unwrap();
+        assert_eq!((courage.timid, courage.usual, courage.brave), (0.7, 1.0, 1.3));
+        assert!(error(&with("timid = 0.7\nusual = 1")).contains("needs `brave`"));
+        assert!(error(&with("timid = 1.2\nusual = 1\nbrave = 1.3")).contains("the timid dare no more"));
     }
 
     #[test]

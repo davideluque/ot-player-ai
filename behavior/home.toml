@@ -5,4 +5,5 @@
 #   name = "The name of the town"
 [home.cities]
 reach = 170        # tiles from a city's temple
-hunt_floors = 1    # how many floors above or below the temple's they hunt
+hunt_floors = 5    # how many floors above or below the temple's they hunt
+hunt_reach = 250   # and how many tiles from the temple, or from where they are

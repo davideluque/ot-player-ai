@@ -23,7 +23,9 @@ mana_potions = ["mana potion"]
 keep_mana = 0.5 # of full mana is left for healing
 
 # Attacked and badly hurt, or attacked by something that could kill it in two
-# blows, a bot runs for the temple. Brave bots run later, timid ones sooner.
+# blows, a bot runs for the temple. Brave bots run later, timid ones sooner. On a
+# hunt it is up to, it stands what such a hunt brings, and runs when about one more
+# round of blows could be the last.
 [reflex.flee]
 below = 0.35         # of full health, for a bot of middling courage
 careful_minutes = 30 # after a death it runs sooner for this long
@@ -96,12 +98,22 @@ steps = [
 every_seconds = [40, 90]   # between two bites, while health or mana are not full
 
 # --- The hunt -----------------------------------------------------------------
-# A bot picks a ground whose monsters cannot do much to it (judged from the
-# server's own monster files and the bot's health and courage), walks there round
-# anything more dangerous, fights what lives there for a while, and comes home.
+# A bot picks a ground it is up to (judged from the server's own monster files and
+# the bot's level and courage), walks there round anything more dangerous, fights what lives there for a while, and comes home.
 # Running away ends the trip. So does running out: the last arrow shot, the last
 # spear but one broken where fists would not do, or, for a bot that fights with
 # a wand, mana down to 15% (it stays home until 90% is back).
+
+# How hard the places are they go to. For every hunting place the bots know from
+# which level a usual character is up to it (`otbot dangers` prints that). These are
+# shares of a bot's own level: with 1.3 a brave bot of level 30 goes where one
+# should be 39. Bots between two of them dare something in between. Places where
+# hardly anything can happen to a bot are open to every one. After a death it dares
+# less for `careful_minutes`.
+[hunt.courage]
+timid = 0.7
+usual = 1.0
+brave = 1.3
 
 [need.hunt]
 rise_per_minute = 0.035 # for a bot of middling courage; the brave want out sooner

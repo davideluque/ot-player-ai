@@ -1568,8 +1568,10 @@ pub(crate) mod tests {
             world.apply(add, 0.0, &mut Vec::new());
         }
         let mut knowledge = Knowledge::default();
-        knowledge
-            .add_beast("Rat", Beast { health: 20, worst_hit: 8, damage_per_second: 2.0, experience: 5, drops: true });
+        knowledge.add_beast(
+            "Rat",
+            Beast { health: 20, worst_hit: 8, hardest: 8, damage_per_second: 2.0, experience: 5, drops: true },
+        );
         let mut pack = Pack::default();
         pack.spy(&world, &knowledge, Some(rat), 2.0);
         assert!(pack.spied.is_empty(), "its own fight is not spied on");

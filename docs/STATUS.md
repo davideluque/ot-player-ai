@@ -10,8 +10,9 @@ list again. Ideas for later are in #74.
   decides when, how many and how long. #75 says what it tells the others first. All were
   offline since 02:39 UTC that day. After the clean-up, 3 bots are to stay online.
 - **Under way: braver hunts (#94).** The plan and its steps are in the issue. Done so far:
-  the danger map (`crates/ot-bot/src/danger.rs`, `otbot dangers`), which the bots do not
-  use yet. Its levels are estimates until they are compared with real fights.
+  the danger map (`crates/ot-bot/src/danger.rs`, `otbot dangers`), and that bots choose
+  by it: level and courage (`[hunt.courage]`), up to 250 tiles and five floors away. Its
+  levels are estimates until they are compared with real fights.
 - Everything before that is merged. What is owed besides is the
   eight-hour proof with 15 bots (#72), which has not been done in full, one restart of the
   server with bots online (#68), and then the clean-up (#73).

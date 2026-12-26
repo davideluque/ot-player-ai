@@ -2,11 +2,13 @@
 //!
 //! A bot goes where the monsters cannot do much to it, and of those places to the
 //! one that pays best for the walk. As it grows, stronger grounds come within its
-//! means and the weak ones stop being worth the trip.
+//! means and the weak ones stop being worth the trip. How strong one must be for a
+//! place the danger map says (`danger`); how far from that a bot goes, its courage.
 
 use crate::knowledge::{Claims, Ground, Knowledge, PlaceKind, WILD_MARGIN};
 use crate::rng::Rng;
 use crate::world::World;
+use ot_game::rules::FightsWith;
 use ot_game::{CreatureKind, Position};
 
 /// A ground is safe when its hardest blow takes at most this share of the bot's
@@ -26,17 +28,51 @@ const HELP_TILES: u32 = 6;
 const HURT_PERCENT: u8 = 45;
 /// A bot that died lately keeps this far from where it happened.
 const BAD_MEMORY_TILES: u32 = 25;
-/// A ground further from where the bot stands than this is out of the question:
-/// the walks about town reach this far, and so does the way home.
-const MAX_TRIP_TILES: u32 = 120;
+/// Of the grounds worth going to, so many are looked into for a way there that leads
+/// past nothing too strong: within `NEAR_TILES`, and further away. Thinking of ways,
+/// and of long ones above all, takes long.
+const NEAR_WAYS: usize = 40;
+const FAR_WAYS: usize = 15;
+const NEAR_TILES: u32 = 120;
+/// Whoever died lately dares only this share of the level it dared before.
+const SHAKEN: f64 = 0.75;
 
 /// With this much gold to its name a bot no longer minds its purse on a hunt.
 const COMFORTABLE: f64 = 2000.0;
+
+/// How hard the places are that bots go to, as a share of their own level: the most
+/// timid, those of middling courage, and the bravest. From the behavior files.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Courage {
+    pub timid: f64,
+    pub usual: f64,
+    pub brave: f64,
+}
+
+impl Courage {
+    /// For a bot this brave, 0 to 1.
+    fn dares(&self, brave: f64) -> f64 {
+        let brave = brave.clamp(0.0, 1.0);
+        let between = |low: f64, high: f64, share: f64| low + (high - low) * share;
+        if brave < 0.5 {
+            between(self.timid, self.usual, brave * 2.0)
+        } else {
+            between(self.usual, self.brave, brave * 2.0 - 1.0)
+        }
+    }
+}
 
 /// The bot as far as hunting goes.
 #[derive(Clone, Copy, Debug)]
 pub struct Hunter {
     pub max_health: u32,
+    /// 0 for one whose level says nothing about it now: it is hurt and does not mend.
+    pub level: u32,
+    /// What it fights with by choice, and how many of them go, itself included.
+    pub with: FightsWith,
+    pub party: usize,
+    /// Without it a bot goes only where the monsters can hardly do anything to it.
+    pub courage: Option<Courage>,
     /// 0 to 1.
     pub brave: f64,
     /// It died not long ago, here.
@@ -80,8 +116,21 @@ pub fn cut(max_health: u32) -> f64 {
     (f64::from(max_health) / HEALTH_PER_CUT).max(LEAST_CUT)
 }
 
-/// Whether the bot can hunt on this ground without much risk.
+/// Whether the bot goes hunting on this ground: it can do so without much risk, or
+/// is up to it by its level and dares to.
 pub fn suits(ground: &Ground, hunter: &Hunter) -> bool {
+    is_safe(ground, hunter) || is_up_to(ground, hunter)
+}
+
+fn is_up_to(ground: &Ground, hunter: &Hunter) -> bool {
+    let (Some(courage), false) = (hunter.courage, hunter.bare_handed) else { return false };
+    let shaken = if hunter.died_at.is_some() { SHAKEN } else { 1.0 };
+    let dares = f64::from(hunter.level) * courage.dares(hunter.brave) * shaken;
+    ground.fits.level(hunter.with, hunter.party).is_some_and(|needs| f64::from(needs) <= dares)
+}
+
+/// Whether the monsters there can hardly do anything to the bot.
+fn is_safe(ground: &Ground, hunter: &Hunter) -> bool {
     let Some(threat) = &ground.threat else { return false };
     if hunter.max_health == 0 || ground.count() == 0 {
         return false;
@@ -132,16 +181,37 @@ fn candidates<'a>(knowledge: &'a Knowledge, from: Position, hunter: &'a Hunter) 
     // town, wherever in a house it stands right now, unless it is at home in the
     // caves as well.
     let floor = knowledge.home(from).map_or(from.z, |home| home.z);
-    let floors = knowledge.hunt_floors(from);
-    let near = move |g: &Ground| g.center.z.abs_diff(floor) <= floors && g.center.distance(from) <= MAX_TRIP_TILES;
-    knowledge.grounds_at_home(from).into_iter().filter(move |g| near(g) && suits(g, hunter) && !bad_memory(g))
+    let (floors, reach) = (knowledge.hunt_floors(from), knowledge.hunt_reach(from));
+    let near = move |g: &Ground| g.center.z.abs_diff(floor) <= floors && g.center.distance(from) <= reach;
+    // Far out and nearer to another city, it would go home to the wrong one.
+    let city = knowledge.city_index(from);
+    let ours = move |g: &Ground| g.center.distance(from) <= NEAR_TILES || knowledge.city_index(g.center) == city;
+    let grounds = knowledge.grounds_at_home(from).into_iter();
+    grounds.filter(move |g| near(g) && suits(g, hunter) && !bad_memory(g) && ours(g))
 }
 
 /// Whether there is anywhere to hunt from here at all. This walks the ways there
 /// in thought, so it is not something to ask every moment.
 pub fn any(knowledge: &Knowledge, from: Position, hunter: &Hunter) -> bool {
     let fears = fears(knowledge, from, hunter);
-    candidates(knowledge, from, hunter).any(|ground| reachable(knowledge, from, ground, &fears))
+    first_open(knowledge, from, candidates(knowledge, from, hunter), &fears).is_some()
+}
+
+/// The first of these grounds, best first, that has a good way to it.
+fn first_open<'a>(
+    knowledge: &Knowledge,
+    from: Position,
+    grounds: impl Iterator<Item = &'a Ground>,
+    fears: &[(Position, u32)],
+) -> Option<&'a Ground> {
+    let (mut near, mut far) = (0, 0);
+    let mut looked_into = grounds.filter(|ground| {
+        let is_near = ground.center.distance(from) <= NEAR_TILES;
+        let (tried, most) = if is_near { (&mut near, NEAR_WAYS) } else { (&mut far, FAR_WAYS) };
+        *tried += 1;
+        *tried <= most
+    });
+    looked_into.find(|ground| reachable(knowledge, from, ground, fears))
 }
 
 /// What the best kill around here is worth to this hunter; 0 with nothing to
@@ -150,8 +220,7 @@ pub fn promise(knowledge: &Knowledge, from: Position, hunter: &Hunter) -> f64 {
     candidates(knowledge, from, hunter).map(|ground| gain(ground, hunter)).fold(0.0, f64::max)
 }
 
-/// Which grounds around each city suit whom, the way to the places of the town
-/// and the boats: what `otbot knowledge` prints for bots that live in cities.
+/// The way to the places of each town, and the boats: what `otbot knowledge` prints for bots that live in cities.
 pub fn prospects(knowledge: &Knowledge) -> String {
     let cities = knowledge.cities();
     let mut out = String::new();
@@ -171,42 +240,8 @@ pub fn prospects(knowledge: &Knowledge) -> String {
             let (to, price) = (&cities[boat.to].name, boat.price);
             out += &format!("  boat   to {to:21} {price} gold, {} ({there} steps, then {on})\n", boat.captain);
         }
-        let rules = knowledge.rules;
-        for (who, max_health) in rules.characters.examples {
-            let hunter = Hunter {
-                max_health: *max_health,
-                brave: 0.5,
-                died_at: None,
-                pushy: false,
-                bare_handed: false,
-                spent: false,
-                turn_seconds: rules.fights.turn_seconds,
-                hits_harder: rules.fights.hits_harder,
-                helped_by: 0.0,
-                wants_gold: 0.0,
-            };
-            let choices = choices(knowledge, temple, &hunter);
-            out += &format!("  {who} could hunt on {} grounds:\n", choices.len());
-            for (ground, steps) in choices {
-                let c = ground.center;
-                let (what, each, pay) = (ground.describe(), ground.experience, ground.pay);
-                out += &format!(
-                    "    {steps:4} steps away at {},{},{}: {what} ({each} exp and {pay:.0} gold each)\n",
-                    c.x, c.y, c.z
-                );
-            }
-        }
     }
     out
-}
-
-/// Every ground the bot could hunt on from here and what it takes to get there, in
-/// steps.
-fn choices<'a>(knowledge: &'a Knowledge, from: Position, hunter: &'a Hunter) -> Vec<(&'a Ground, usize)> {
-    let fears = fears(knowledge, from, hunter);
-    let steps = |g: &Ground| knowledge.route_fearing(from, g.center, g.radius.min(3), 0, &fears).map(|r| r.len());
-    let open = candidates(knowledge, from, hunter).filter(|g| reachable(knowledge, from, g, &fears));
-    open.filter_map(|g| Some((g, steps(g)?))).collect()
 }
 
 /// The ground to go to: its place in `knowledge.grounds`. One that another bot of
@@ -221,23 +256,19 @@ pub fn pick(
     not: &[usize],
 ) -> Option<usize> {
     let fears = fears(knowledge, from, hunter);
-    let mut best: Option<(f64, &Ground)> = None;
     let left = |ground: &Ground| not.iter().any(|i| knowledge.grounds.get(*i).is_some_and(|g| std::ptr::eq(g, ground)));
+    let mut worth_it: Vec<(f64, &Ground)> = Vec::new();
     for ground in candidates(knowledge, from, hunter).filter(|ground| !left(ground)) {
         // More to gain is better, a long walk and company are worse, and no
         // two days are the same.
         let walk = 1.0 + f64::from(ground.center.distance(from)) / 60.0;
         let company = if hunter.pushy || claims.is_free(ground.center, owner) { 1.0 } else { 0.25 };
         let worth = gain(ground, hunter) * f64::from(ground.count()).sqrt() / walk * company * rng.range(0.6, 1.4);
-        if best.as_ref().is_some_and(|(w, _)| *w >= worth) {
-            continue;
-        }
-        // The way there must not lead past something that does not suit.
-        if reachable(knowledge, from, ground, &fears) {
-            best = Some((worth, ground));
-        }
+        worth_it.push((worth, ground));
     }
-    let (_, chosen) = best?;
+    worth_it.sort_by(|a, b| b.0.total_cmp(&a.0));
+    // The way there must not lead past something that does not suit.
+    let chosen = first_open(knowledge, from, worth_it.into_iter().map(|(_, ground)| ground), &fears)?;
     knowledge.grounds.iter().position(|g| std::ptr::eq(g, chosen))
 }
 
@@ -339,6 +370,10 @@ mod tests {
             hits_harder: 1.0,
             helped_by: 0.0,
             wants_gold: 0.0,
+            level: 8,
+            with: FightsWith::Melee,
+            party: 1,
+            courage: None,
         }
     }
 
@@ -396,6 +431,33 @@ mod tests {
         assert!(!suits(&ground(0, 30, 3.0, 20), &Hunter { max_health: 400, ..fists }), "trolls, for one grown");
         // Nobody goes where the monsters are not known.
         assert!(!suits(&Ground { threat: None, ..trolls }, &Hunter { max_health: 100_000, ..novice }));
+    }
+
+    #[test]
+    fn courage_says_how_hard_a_place_a_bot_goes_to() {
+        use crate::danger::{Fits, Foe};
+        let courage = Courage { timid: 0.5, usual: 1.0, brave: 1.5 };
+        let cyclopes = [(Foe { health: 260.0, blows: 26.0, other: 0.0, hardest: 105.0 }, 3)];
+        let fits = Fits::of(&cyclopes, crate::profile::rules().fighters);
+        let needs = |party| fits.level(FightsWith::Melee, party).unwrap();
+        let ground = Ground { fits: fits.clone(), ..ground(0, 105, 26.0, 150) };
+        let hunter = |brave, level| Hunter { level, brave, courage: Some(courage), ..novice() };
+        let lowest = |brave: f64| (1..400).find(|level| suits(&ground, &hunter(brave, *level))).unwrap();
+        assert_eq!(lowest(0.5), needs(1), "at its level");
+        assert_eq!(lowest(0.0), needs(1) * 2, "below its strength");
+        assert_eq!(lowest(1.0), (f64::from(needs(1)) / 1.5).ceil() as u32, "above it");
+        let grown = hunter(0.5, needs(1));
+        assert!(!suits(&ground, &Hunter { courage: None, ..grown }), "without courage only what is safe");
+        assert!(!suits(&ground, &Hunter { bare_handed: true, ..grown }));
+        assert!(!suits(&ground, &Hunter { died_at: Some(Position::new(500, 500, 7)), ..grown }), "shaken");
+        assert!(!suits(&ground, &Hunter { level: 0, ..grown }), "hurt for good");
+        // Together they are up to it sooner.
+        assert!(needs(3) < needs(1));
+        assert!(suits(&ground, &Hunter { party: 3, ..hunter(0.5, needs(3)) }));
+        assert!(!suits(&ground, &hunter(0.5, needs(3))));
+        // What is safe stays so for the most timid beginner.
+        let snakes = Ground { fits: Fits::default(), ..self::ground(0, 8, 1.5, 10) };
+        assert!(suits(&snakes, &hunter(0.0, 8)));
     }
 
     fn bestiary() -> ot_data::Monsters {
@@ -540,7 +602,14 @@ mod tests {
             world.apply(Report::CreatureHealth { id: *id, percent: *percent }, 0.0, &mut Vec::new());
         }
         let mut knowledge = Knowledge::default();
-        let beast = |worst_hit| Beast { health: 20, worst_hit, damage_per_second: 2.0, experience: 5, drops: true };
+        let beast = |worst_hit| Beast {
+            health: 20,
+            worst_hit,
+            hardest: worst_hit,
+            damage_per_second: 2.0,
+            experience: 5,
+            drops: true,
+        };
         knowledge.add_beast("Rat", beast(8));
         knowledge.add_beast("Bear", beast(110));
         (world, knowledge)
