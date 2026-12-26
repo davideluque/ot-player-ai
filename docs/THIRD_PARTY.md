@@ -85,9 +85,12 @@ Where this repository follows them closely, because it has to in order to work:
 
 ## Ideas from other projects
 
-`docs/research.md` lists the projects, talks and papers that were read for ideas
-(several of the projects are GPL), with what was taken from each. Only ideas were taken, in our own
-words and our own code: no code, data or text. Their code was not run.
+These were read for ideas before the brain was written: Veloren, mod-playerbots,
+SabrehavenServer and tibia-playerbots-project (all GPL), OTClientV8's CaveBot (MIT),
+StressBotBenchmark (no license), and talks and papers about F.E.A.R., Halo, The Sims,
+utility AI and Radiant AI. Only ideas were taken, in our own words and our own code: no
+code, data or text. Their code was not run. What came from which is in the history of
+this repository (`git log --all -- docs/research.md`).
 
 ## Names and game content
 
