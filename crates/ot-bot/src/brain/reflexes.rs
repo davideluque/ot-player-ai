@@ -122,8 +122,9 @@ pub struct Me<'a> {
     /// A mage out of mana that waiting does not bring back: nothing to eat, and no
     /// money for food.
     pub parched: bool,
-    /// It is out on a hunt it is up to: blows are part of that.
-    pub up_to_it: bool,
+    /// What lives where it is hunting, if it is up to that: blows of these are part of
+    /// it. Empty for one that is not on a hunt.
+    pub hunts: &'a [(String, u32)],
 }
 
 /// What a reflex wants the body for.
@@ -549,16 +550,19 @@ impl Reflexes {
             }
         }
         // What the attackers could do with one blow each, as far as that is known.
-        let blows = attackers.iter().filter_map(|(id, _)| around.world.creatures.get(id)).filter_map(|c| {
+        let foes = || attackers.iter().filter_map(|(id, _)| around.world.creatures.get(id));
+        let came_for = |name: &str| me.hunts.iter().any(|(kind, _)| kind.eq_ignore_ascii_case(name));
+        let up_to_it = foes().all(|c| c.kind == CreatureKind::Monster && came_for(&c.name));
+        let blows = foes().filter_map(|c| {
             let beast = around.knowledge.beast(&c.name)?;
-            Some(self.worst_blow(&c.name, if me.up_to_it { beast.hardest } else { beast.worst_hit }))
+            Some(self.worst_blow(&c.name, if up_to_it { beast.hardest } else { beast.worst_hit }))
         });
         let (sum, hardest) = blows.fold((0, 0), |(sum, hardest): (u32, u32), blow| (sum + blow, hardest.max(blow)));
         // Two such rounds would kill; on the run, three: no turning round on a hair.
         // Whoever went looking for such monsters stays longer. They hardly ever do
         // their worst all together: the hardest blow counts in full, the others half.
         let (at_once, rounds) =
-            if me.up_to_it { (hardest + (sum - hardest) / 2, 1.5 - me.brave.clamp(0.0, 1.0)) } else { (sum, 2.0) };
+            if up_to_it { (hardest + (sum - hardest) / 2, (1.5 - me.brave).clamp(1.0, 1.5)) } else { (sum, 2.0) };
         let rounds = if self.fleeing { rounds + rounds.min(1.0) } else { rounds };
         let deadly = f64::from(at_once) * rounds >= f64::from(around.world.stats.health) && at_once > 0;
         health_share(around.world) < limit || deadly
@@ -920,7 +924,7 @@ mod tests {
         leaving: false,
         stays: false,
         parched: false,
-        up_to_it: false,
+        hunts: &[],
     };
 
     struct Setup {
@@ -1518,9 +1522,19 @@ mod tests {
         s.health(200, 0, 0.0);
         s.appears(BEAR, "Bear", 101, 100);
         s.server_says(Report::CreatureSquare { id: BEAR, mark: Square::Attacking }, 1.0);
-        let hunting = Me { up_to_it: true, ..KNIGHT };
+        let bears = [("Bear".to_string(), 3)];
+        let hunting = Me { hunts: &bears, ..KNIGHT };
         let flees = |urge: Option<Urge>| matches!(urge, Some(Urge::Flee { .. }));
         assert!(!flees(s.urge(hunting, 1.0)), "this is what it came for");
+        let rats = [("Rat".to_string(), 3)];
+        assert!(flees(s.urge(Me { hunts: &rats, ..KNIGHT }, 1.0)), "it did not come for bears");
+        let mut s = Setup::with_a_temple();
+        s.knowledge.add_beast(
+            "Bear",
+            Beast { health: 800, worst_hit: 180, hardest: 80, damage_per_second: 40.0, experience: 500, drops: true },
+        );
+        s.appears(BEAR, "Bear", 101, 100);
+        s.server_says(Report::CreatureSquare { id: BEAR, mark: Square::Attacking }, 1.0);
         s.health(90, 0, 1.1);
         assert!(!flees(s.urge(hunting, 1.1)), "one more blow is not the end");
         assert!(flees(s.urge(Me { brave: 0.0, ..hunting }, 1.1)), "the timid run sooner");
@@ -1532,7 +1546,7 @@ mod tests {
         s.health(78, 0, 0.0);
         s.appears(BEAR, "Bear", 101, 100);
         s.server_says(Report::CreatureSquare { id: BEAR, mark: Square::Attacking }, 1.0);
-        assert!(flees(s.urge(hunting, 1.0)), "the next blow may be the last");
+        assert!(flees(s.urge(Me { brave: 1.0, ..hunting }, 1.0)), "the next blow may be the last, for the brave too");
     }
 
     #[test]

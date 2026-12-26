@@ -959,7 +959,7 @@ impl Behavior {
                             let mut f = Fields::new(entry, at.clone())?;
                             let wide = f.tiles_in("reach", 20, 5000)?.unwrap_or(150);
                             let deep = f.tiles_in("hunt_floors", 0, 15)?.unwrap_or(0) as u8;
-                            let trip = f.tiles_in("hunt_reach", 20, 5000)?.unwrap_or(120);
+                            let trip = f.tiles_in("hunt_reach", 20, 5000)?.unwrap_or(wide.min(120));
                             if name == "cities" && !f.has("names") && rules.cities.is_empty() {
                                 // A world of one town: they live wherever that is.
                                 f.finish()?;

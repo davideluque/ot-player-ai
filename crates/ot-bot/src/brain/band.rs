@@ -204,6 +204,14 @@ impl Bands {
         members.iter().filter_map(|id| Some((*id, self.mates.get(id)?.0.name.clone()))).collect()
     }
 
+    /// Whom this bot goes hunting with now, if it goes along with somebody: the leader,
+    /// and how many they are.
+    pub fn goes_with(&self, owner: u32) -> Option<(u32, usize)> {
+        let band = self.bands.iter().find(|band| band.members.contains(&owner))?;
+        let with_us = band.members.iter().filter(|id| self.mate(**id).is_some());
+        Some((band.leader, 1 + with_us.count()))
+    }
+
     /// The hunter that a leader's plans are made for: whoever is bitten may be the
     /// weakest of them, and the least brave has a say; but they strike together.
     pub fn together(&self, leader: u32, mut hunter: Hunter) -> Hunter {
@@ -535,8 +543,10 @@ mod tests {
             party: 1,
             courage: None,
         };
+        let hunter = Hunter { level: 60, ..hunter };
         let both = bands.together(1, hunter);
-        assert_eq!((both.max_health, both.brave), (450, 0.5));
+        assert_eq!((both.max_health, both.brave, both.level, both.party), (450, 0.5, 45, 2));
+        assert_eq!((bands.goes_with(1), bands.goes_with(2)), (None, Some((1, 2))));
         // 600 and 450 health: 30 and 22.5 a second, of which 22.5 are the weakest's own.
         assert_eq!(both.helped_by, 30.0);
         assert_eq!(bands.together(2, hunter).helped_by, 0.0, "who goes along plans nothing");
