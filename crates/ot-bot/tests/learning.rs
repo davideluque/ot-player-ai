@@ -81,9 +81,10 @@ async fn a_recorded_hunt_turns_into_habits_and_a_route_home() {
     let install = Install::new("learning", &sim, &accounts, "[learning]\nrecord = true");
     install.use_behavior(COMMUTER);
     let visitor = sim.add_puppet("Visitor", Position::new(1007, 1005, FLOOR));
-    // Among the tame rats of the field one that bites, hard enough for a wound to heal.
-    let fierce = Position::new(ot_sim::RATS[0].x, ot_sim::RATS[0].y + 2, FLOOR);
-    sim.add_monster("Rat", fierce, 60, 25);
+    // Among the tame rats of the field a big one, no less tame: bites are a matter of
+    // luck, and with bad luck the bot would go home hurt.
+    let big = Position::new(ot_sim::RATS[0].x, ot_sim::RATS[0].y + 2, FLOOR);
+    sim.add_monster("Rat", big, 60, 0);
     let bodies = ot_sim::RATS.len() + 1;
     let looted = |e: &[SimEvent]| count(e, |e| matches!(e, SimEvent::Looted { .. }));
 
@@ -92,6 +93,9 @@ async fn a_recorded_hunt_turns_into_habits_and_a_route_home() {
         tokio::time::sleep(Duration::from_secs(1)).await;
         sim.puppet_say(visitor, "meet me at the mill, Bot 1");
         sim.puppet_step(visitor, Direction::South);
+        // A wound to heal, on the hunt.
+        sim.wait_for("a body looted", Duration::from_secs(150), |e| looted(e) >= 1).await;
+        sim.set_health("Bot 1", 165);
         sim.wait_for("four bodies looted", Duration::from_secs(150), |e| looted(e) >= bodies).await;
         let mut home_since = None;
         for _ in 0..1200 {
