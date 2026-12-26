@@ -18,6 +18,7 @@ pub mod hours;
 pub mod hunting;
 pub mod manners;
 pub mod needs;
+pub mod pace;
 pub mod pack;
 pub mod pieces;
 pub mod quiver;
@@ -327,6 +328,7 @@ impl Brain {
         shared.people.borrow_mut().begin_session();
         shared.people.borrow_mut().draw_the_lines(&behavior.relations);
         let status = MindStatus { temperament: temper.name.clone(), ..MindStatus::default() };
+        let pace = pace::Pace::of(&personality, rng.clone().next_u64());
         let mut pack = pack::Pack::of(&shared.vocation);
         pack.band = Some((Rc::clone(&shared.bands), shared.owner));
         if let Some(balance) = shared.savings.get() {
@@ -353,7 +355,7 @@ impl Brain {
             company: company::Company::default(),
             band_goal: None,
             looking_back: band::LookingBack::default(),
-            reflexes: reflexes::Reflexes::default(),
+            reflexes: reflexes::Reflexes::at(pace),
             rescuer: Default::default(),
             giving: Default::default(),
             pack,
@@ -1126,6 +1128,8 @@ impl Brain {
         let dry = self.spent && mana < MANA_OUT;
         let harmless = kit.armed == pack::Armed::Empty || (hunter.bare_handed && self.out_of_its_depth) || dry;
         let defs = &self.behavior.reflexes;
+        let at_it = blows.len() + self.reflexes.monsters_attacking(defs, world, now).len();
+        let reaction = self.reflexes.pace.seconds(pace::trouble(reflexes::health_share(world), at_it));
         // A player at it: sized up, and then warned, left, run from or fought.
         let eye = duel::Eye {
             world,
@@ -1135,6 +1139,7 @@ impl Brain {
             armed: !harmless,
             heals: self.reflexes.potions_left != Some(0) || mana > MANA_OUT,
             brave,
+            reaction,
             fleeing: self.fleeing,
             temper: &self.temper,
             lines: &self.behavior.temperaments.lines,

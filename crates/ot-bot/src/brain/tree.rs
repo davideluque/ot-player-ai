@@ -964,7 +964,12 @@ impl Node {
                     }
                 }
                 if let (None, true, None) = (&busy_with, looking, &leaves) {
-                    let prey = hunting::prey(ctx.world, ground, here, &skip, &fears, ctx.hunter.pushy, &theirs);
+                    let next =
+                        |skip: &[u32]| hunting::prey(ctx.world, ground, here, skip, &fears, ctx.hunter.pushy, &theirs);
+                    // One or the other escapes its notice as long as there are more.
+                    let seen = ctx.world.visible_creatures().map(|c| c.id);
+                    let overlooked: Vec<u32> = seen.filter(|id| ctx.reflexes.pace.overlooks(*id)).collect();
+                    let prey = next(&[skip.as_slice(), &overlooked].concat()).or_else(|| next(&skip));
                     if let Some(id) = prey {
                         moving_on.own_fights.begin(id);
                         busy_with = ctx.reflexes.engage(id, &around, ctx.mover, ctx.now, ctx.out);

@@ -191,6 +191,8 @@ pub struct Eye<'a> {
     pub armed: bool,
     pub heals: bool,
     pub brave: f64,
+    /// How long it would take to see what is going on.
+    pub reaction: f64,
     /// Its health has it running already.
     pub fleeing: bool,
     pub temper: &'a Temperament,
@@ -248,7 +250,7 @@ impl Duels {
                 name: foe.name.clone(),
                 choice: Choice::Warn,
                 way_out: None,
-                acts_at: now + rng.range(0.4, 1.3),
+                acts_at: now + eye.reaction + rng.range(0.2, 0.6),
                 decided: false,
                 // Asked to stop once already: that was the warning.
                 warned_at: self.past.get(&foe.name).filter(|past| past.warned).map(|past| past.at),
@@ -539,6 +541,7 @@ mod tests {
                     armed: true,
                     heals: true,
                     brave: 1.0,
+                    reaction: 0.4,
                     fleeing: false,
                     temper: &self.temper,
                     lines: &lines,
