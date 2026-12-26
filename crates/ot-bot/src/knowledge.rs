@@ -249,6 +249,7 @@ pub struct City {
     pub temple: Position,
     reach: u32,
     hunt_floors: u8,
+    hunt_reach: u32,
 }
 
 /// A boat from one city to another, as places in `Knowledge::cities`.
@@ -266,6 +267,9 @@ pub struct Crossing {
     pub ashore: Position,
 }
 
+/// Without a home town, a hunt leads at most this far.
+const HUNT_TILES: u32 = 120;
+
 /// Danger is known this far beyond the land the bots live in.
 const BEYOND_HOME_TILES: u32 = 100;
 
@@ -273,8 +277,10 @@ const BEYOND_HOME_TILES: u32 = 100;
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Beast {
     pub health: u32,
-    /// The most one of its blows can take.
+    /// The most it can take at once, with everything it has, and with its hardest
+    /// blow alone.
     pub worst_hit: u32,
+    pub hardest: u32,
     pub damage_per_second: f64,
     pub experience: u32,
     /// Whether its body ever holds anything.
@@ -987,6 +993,7 @@ impl Knowledge {
             let beast = Beast {
                 health: monster.health,
                 worst_hit: monster.worst_hit(),
+                hardest: monster.hardest_blow(),
                 damage_per_second: monster.damage_per_second(),
                 experience: monster.experience,
                 drops: !monster.loot.is_empty(),
@@ -1171,7 +1178,7 @@ impl Knowledge {
 
     /// From now on the bots live in these towns and at most `reach` tiles around
     /// each. Boats between them are used only where others lead back.
-    pub fn live_in(&mut self, towns: &[String], reach: u32, hunt_floors: u8) -> Result<(), String> {
+    pub fn live_in(&mut self, towns: &[String], reach: u32, hunt_floors: u8, hunt_reach: u32) -> Result<(), String> {
         let temples = || self.places.iter().filter(|p| p.kind == PlaceKind::Temple);
         let mut cities = Vec::new();
         for town in towns {
@@ -1179,7 +1186,7 @@ impl Knowledge {
                 let known: Vec<&str> = temples().map(|p| p.name.as_str()).collect();
                 return Err(format!("the map has no town \"{town}\" with a temple (it has {})", known.join(", ")));
             };
-            cities.push(City { name: temple.name.clone(), temple: temple.center, reach, hunt_floors });
+            cities.push(City { name: temple.name.clone(), temple: temple.center, reach, hunt_floors, hunt_reach });
         }
         self.cities = cities;
         self.crossings = self.find_crossings();
@@ -1278,16 +1285,28 @@ impl Knowledge {
         self.city_index(from).map_or(0, |index| self.cities[index].hunt_floors)
     }
 
+    /// How many tiles from here a hunt may lead, and from the town's temple.
+    pub fn hunt_reach(&self, from: Position) -> u32 {
+        self.city_index(from).map_or(HUNT_TILES, |index| self.cities[index].hunt_reach)
+    }
+
+    /// Hunts lead further than other business in town: how much further.
+    fn beyond_town(&self, from: Position) -> u32 {
+        let further = |city: &City| city.hunt_reach.saturating_sub(city.reach);
+        self.city_index(from).map_or(0, |index| further(&self.cities[index]))
+    }
+
     /// The hunting grounds one can walk to from `from`, nearest first, and a little
     /// beyond the land the bots live in: what lives there may be a danger.
     pub fn grounds_from(&self, from: Position) -> Vec<&Ground> {
         let region = self.region(from);
         let around_here = self.around_here(from);
+        let beyond = self.beyond_town(from) + BEYOND_HOME_TILES;
         let mut found: Vec<&Ground> = self
             .grounds
             .iter()
             .filter(|g| region != 0 && g.region == region)
-            .filter(|g| around_here(g.center, BEYOND_HOME_TILES))
+            .filter(|g| around_here(g.center, beyond))
             .collect();
         found.sort_by_key(|g| (g.center.z != from.z, g.center.distance(from)));
         found
@@ -1314,8 +1333,8 @@ impl Knowledge {
     /// The hunting grounds in the land the bots live in, nearest first.
     pub fn grounds_at_home(&self, from: Position) -> Vec<&Ground> {
         let mut grounds = self.grounds_from(from);
-        let around_here = self.around_here(from);
-        grounds.retain(|ground| around_here(ground.center, 0));
+        let (around_here, beyond) = (self.around_here(from), self.beyond_town(from));
+        grounds.retain(|ground| around_here(ground.center, beyond));
         grounds
     }
 
@@ -2013,10 +2032,10 @@ pub(crate) mod tests {
 
         // Bots that live in one town have no business further away than it says,
         // but still know what is dangerous there.
-        assert!(k.live_in(&["Nowhere".into()], 50, 0).unwrap_err().contains("Testville"));
+        assert!(k.live_in(&["Nowhere".into()], 50, 0, 50).unwrap_err().contains("Testville"));
         assert_eq!((k.cities().len(), k.hunt_floors(temple)), (0, 0));
         let far = k.grounds_from(temple).last().unwrap().center;
-        k.live_in(&["testville".into()], far.distance(temple) - 1, 2).unwrap();
+        k.live_in(&["testville".into()], far.distance(temple) - 1, 2, 20).unwrap();
         assert_eq!((k.cities()[0].temple, k.hunt_floors(temple)), (temple, 2));
         assert_eq!((k.grounds_from(temple).len(), k.grounds_at_home(temple).len()), (2, 1));
         // What a kill pays: coins always, other things when a shop gives enough for them.
@@ -2089,7 +2108,7 @@ pub(crate) mod tests {
             ..Monster::default()
         });
         let mut k = Knowledge::from_data(&data, crate::profile::rules());
-        k.live_in(&["Westhaven".into(), "Eastport".into(), "Farholm".into()], 30, 0).unwrap();
+        k.live_in(&["Westhaven".into(), "Eastport".into(), "Farholm".into()], 30, 0, 30).unwrap();
         k
     }
 

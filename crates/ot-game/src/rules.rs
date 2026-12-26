@@ -339,8 +339,6 @@ pub struct Characters {
     pub vocations: &'static [(&'static str, FightsWith)],
     /// The colours of clothes are numbered 0 to this.
     pub last_colour: u8,
-    /// Some characters and the health they have, to show what suits whom.
-    pub examples: &'static [(&'static str, u32)],
 }
 
 impl Characters {

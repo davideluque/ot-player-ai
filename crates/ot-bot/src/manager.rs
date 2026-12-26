@@ -70,7 +70,9 @@ fn load_setup(config: &Config) -> Result<(Setup, Behavior)> {
     let behavior = load_behavior(config, &data.blocked_words, profile.rules())?;
     let mut knowledge = Knowledge::from_data(&data, profile.rules());
     if let Some(home) = &behavior.home {
-        knowledge.live_in(&home.towns, home.reach, home.hunt_floors).map_err(|e| anyhow!("home: {e}"))?;
+        knowledge
+            .live_in(&home.towns, home.reach, home.hunt_floors, home.hunt_reach)
+            .map_err(|e| anyhow!("home: {e}"))?;
     }
     let least = behavior.pack.loot.as_ref().and_then(|loot| loot.worth);
     knowledge.price_grounds(&data.monsters, &data.items, least);

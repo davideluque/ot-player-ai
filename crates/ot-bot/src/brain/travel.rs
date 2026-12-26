@@ -345,6 +345,10 @@ mod tests {
             hits_harder: 1.0,
             helped_by: 0.0,
             wants_gold: 0.0,
+            level: 8,
+            with: ot_game::rules::FightsWith::Melee,
+            party: 1,
+            courage: None,
         }
     }
 

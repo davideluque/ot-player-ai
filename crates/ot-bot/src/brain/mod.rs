@@ -488,6 +488,7 @@ impl Brain {
             leaving: true,
             stays: false,
             parched: false,
+            up_to_it: false,
         };
         let defs = &self.behavior.reflexes;
         // No plans, but it still heals, still runs, and still sees off what is at
@@ -877,8 +878,13 @@ impl Brain {
         // that every scratch does not mean thinking the hunting grounds over.
         let tenth = (world.stats.max_health / 10).max(1);
         let lasting = if self.wont_mend { world.stats.health / tenth * tenth } else { world.stats.max_health };
+        let with = world.rules.characters.fights_with(&self.shared.vocation.to_lowercase());
         let hunter = hunting::Hunter {
             max_health: lasting,
+            level: if self.wont_mend { 0 } else { u32::from(world.stats.level) },
+            with: with.unwrap_or(ot_game::rules::FightsWith::Melee),
+            party: 1,
+            courage: self.behavior.courage,
             brave: self.personality.brave,
             died_at: self.shared.death_place.filter(|_| careful),
             pushy: self.temper.takes_monsters,
@@ -1073,7 +1079,10 @@ impl Brain {
         let duel::Advice { fights, runs, away, stays } = advice;
         let leaving = self.making_room.is_some();
         let parched = self.drained && self.wont_mend;
-        let me = reflexes::Me { vocation, brave, careful, fights, harmless, runs, away, leaving, stays, parched };
+        let ground = self.trip.and_then(|i| self.shared.knowledge.grounds.get(i));
+        let up_to_it = hunter.courage.is_some() && ground.is_some_and(|ground| hunting::suits(ground, &hunter));
+        let me =
+            reflexes::Me { vocation, brave, careful, fights, harmless, runs, away, leaving, stays, parched, up_to_it };
         // Healing needs no hands: it goes on beside whatever else is done. Only
         // one thing at a time waits for the server's answer, though: "Sorry, not
         // possible." must not be taken for the answer to something else.

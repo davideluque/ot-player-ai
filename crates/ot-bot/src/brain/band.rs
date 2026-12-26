@@ -212,6 +212,8 @@ impl Bands {
         for mate in members.iter().filter_map(|id| self.mate(*id)) {
             hunter.max_health = hunter.max_health.min(mate.max_health);
             hunter.brave = hunter.brave.min(mate.brave);
+            hunter.level = hunter.level.min(mate.level);
+            hunter.party += 1;
             strike += hunting::cut(mate.max_health);
         }
         if !members.is_empty() {
@@ -528,6 +530,10 @@ mod tests {
             hits_harder: 1.0,
             helped_by: 0.0,
             wants_gold: 0.0,
+            level: 8,
+            with: ot_game::rules::FightsWith::Melee,
+            party: 1,
+            courage: None,
         };
         let both = bands.together(1, hunter);
         assert_eq!((both.max_health, both.brave), (450, 0.5));

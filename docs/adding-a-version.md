@@ -190,7 +190,8 @@ whole map):
 [home.town]
 name = "Thais"     # a town on the map
 reach = 170        # tiles from its temple
-hunt_floors = 1    # how many floors above or below the temple's they hunt
+hunt_floors = 5    # how many floors above or below the temple's they hunt
+hunt_reach = 250   # and how many tiles from the temple
 ```
 
 Or in several cities, with boats between them:
@@ -198,7 +199,8 @@ Or in several cities, with boats between them:
 ```toml
 [home.cities]
 reach = 170
-hunt_floors = 1
+hunt_floors = 5
+hunt_reach = 250
 # names = ["Thais", "Carlin"]   # without it: the cities of the profile
 ```
 
@@ -210,5 +212,5 @@ has a home among the cities: `home = "Carlin"` in config.toml, or one drawn
 from its name. Why and when it travels is in `behavior/travel.toml`.
 
 `otbot knowledge` then also shows how far it is from each temple to every depot,
-shop and bank there, what the boats cost, and which hunting grounds suit
-characters of some levels.
+shop and bank there, and what the boats cost. Which hunting places are for whom
+`otbot dangers` shows.
