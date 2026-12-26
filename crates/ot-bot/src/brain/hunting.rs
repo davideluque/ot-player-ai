@@ -5,6 +5,7 @@
 //! means and the weak ones stop being worth the trip. How strong one must be for a
 //! place the danger map says (`danger`); how far from that a bot goes, its courage.
 
+use crate::danger::Fits;
 use crate::knowledge::{Claims, Ground, Knowledge, PlaceKind, WILD_MARGIN};
 use crate::rng::Rng;
 use crate::world::World;
@@ -151,12 +152,22 @@ pub fn suits(ground: &Ground, hunter: &Hunter) -> bool {
 }
 
 fn is_up_to(ground: &Ground, hunter: &Hunter) -> bool {
+    dares(&ground.fits, hunter)
+}
+
+/// Whether the bot stands its ground against one of these when it meets it on a hunt,
+/// though it may have come for others.
+pub fn takes_on(knowledge: &Knowledge, name: &str, hunter: &Hunter) -> bool {
+    knowledge.kind_fits(name).is_some_and(|fits| dares(fits, hunter))
+}
+
+fn dares(fits: &Fits, hunter: &Hunter) -> bool {
     let (Some(courage), false) = (hunter.courage, hunter.bare_handed) else { return false };
     let shaken = if hunter.died_at.is_some() { SHAKEN } else { 1.0 };
     let usual = courage.dares(hunter.brave);
     let share = courage.crazy.filter(|_| hunter.daring).map_or(usual, |crazy| crazy.dares.max(usual));
     let dares = f64::from(hunter.level) * share * shaken;
-    ground.fits.level(hunter.with, hunter.party).is_some_and(|needs| f64::from(needs) <= dares)
+    fits.level(hunter.with, hunter.party).is_some_and(|needs| f64::from(needs) <= dares)
 }
 
 /// Whether the bot sets out for something far too strong this time: alone, and not
@@ -510,6 +521,18 @@ mod tests {
         // What is safe stays so for the most timid beginner.
         let snakes = Ground { fits: Fits::default(), ..self::ground(0, 8, 1.5, 10) };
         assert!(suits(&snakes, &hunter(0.0, 8)));
+    }
+
+    #[test]
+    fn on_the_way_it_takes_on_one_of_those_it_would_not_hunt_in_numbers() {
+        let rows = ["###############", "#:::::........#", "#::T::...r.r..#", "#:::::........#", "###############"];
+        let k = crate::knowledge::tests::knowledge_with(&rows, &bestiary());
+        let alone = k.kind_fits("rat").and_then(|fits| fits.level(FightsWith::Melee, 1)).unwrap();
+        let courage = Courage { timid: 0.7, usual: 1.0, brave: 1.3, crazy: None };
+        let hunter = Hunter { level: alone, courage: Some(courage), ..novice() };
+        assert!(takes_on(&k, "Rat", &hunter) && !is_up_to(&k.grounds[0], &hunter), "{alone}: {:?}", k.grounds);
+        assert!(!takes_on(&k, "Rat", &Hunter { brave: 0.0, ..hunter }), "not the timid");
+        assert!(!takes_on(&k, "Dragon", &hunter), "nobody knows what that does");
     }
 
     #[test]

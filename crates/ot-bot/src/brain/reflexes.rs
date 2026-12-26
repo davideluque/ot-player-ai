@@ -122,8 +122,9 @@ pub struct Me<'a> {
     /// A mage out of mana that waiting does not bring back: nothing to eat, and no
     /// money for food.
     pub parched: bool,
-    /// What lives where it is hunting, if it is up to that: blows of these are part of
-    /// it. Empty for one that is not on a hunt.
+    /// What lives where it is hunting, if it is up to that, and whatever else is at it
+    /// out there that it is up to: blows of these are part of it. Empty for one that is
+    /// not on a hunt.
     pub hunts: &'a [(String, u32)],
 }
 

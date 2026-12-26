@@ -307,9 +307,9 @@ pub struct Fighter {
     /// The share of a monster's blows from the next tile that gets through: armour
     /// and a shield stop some, and who fights from afar is not always reached.
     pub let_through: f64,
-    /// The share of its full health it gets back each second of a fight, at some
-    /// levels like `cuts`: no more than its mana pays for in one fight after another.
-    /// Empty leaves healing out of the reckoning.
+    /// What it gets back in a fight by healing itself, however long that lasts, as a
+    /// share of its full health, at some levels like `cuts`: no more than its mana
+    /// pays for in one fight after another. Empty leaves healing out of the reckoning.
     pub mends: &'static [(u32, f64)],
 }
 
