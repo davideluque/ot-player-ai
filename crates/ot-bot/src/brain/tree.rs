@@ -314,6 +314,63 @@ const BREAK_OUT_SECONDS: f64 = 8.0;
 /// The server's sign for "was in a fight a moment ago": the crossed swords.
 pub const IN_A_FIGHT: Condition = Condition::InAFight;
 
+/// Whether the server would refuse to let the bot out of the game. A fight counts
+/// for a while after the last blow, and poison keeps it going for minutes; in a
+/// protection zone none of it matters.
+pub fn held_by_a_fight(world: &World, knowledge: &Knowledge) -> bool {
+    world.conditions.has(IN_A_FIGHT) && !world.pos.is_some_and(|here| knowledge.is_safe(here))
+}
+
+/// Sees to it that the server lets the bot out, and tells whether it does by now: held
+/// by a fight, it walks to where that does not matter, once it is not on its way
+/// somewhere already.
+pub fn may_leave(around: &Surroundings, mover: &mut Mover, now: f64) -> bool {
+    if !held_by_a_fight(around.world, around.knowledge) {
+        return settled(around.world, mover, now);
+    }
+    if *mover.state() != MoveState::Moving {
+        if let Some(shelter) = shelter(around, mover, now) {
+            mover.go(shelter, 0, now);
+        }
+    }
+    false
+}
+
+/// In a protection zone with a fight that still counts, a bot stands before it asks to
+/// go: not on through the zone and out at the other end.
+pub fn settled(world: &World, mover: &mut Mover, now: f64) -> bool {
+    if !world.conditions.has(IN_A_FIGHT) {
+        return true;
+    }
+    mover.forget_failures();
+    if *mover.state() == MoveState::Moving {
+        mover.stop();
+    }
+    world.pos.is_some_and(|here| mover.stands(here, now))
+}
+
+/// The nearest free place in a protection zone, for this bot from now on. None if none
+/// lets it in, or it has just tried them all.
+pub fn shelter(around: &Surroundings, mover: &mut Mover, now: f64) -> Option<Position> {
+    let Surroundings { world, knowledge, claims, owner } = *around;
+    if world.conditions.has(Condition::ProtectionZoneBlock) || !mover.may_find_shelter(now) {
+        return None;
+    }
+    let taken = |pos: Position| (world.sees(pos) && !world.standable(pos)) || !claims.borrow().is_free(pos, owner);
+    // Not again where it just found no way to: rather another place altogether, or else
+    // another tile, which may have a door of its own.
+    let but_for = |tiles: u32| knowledge.shelter(world.pos?, |pos| taken(pos) || mover.failed_near(pos, tiles));
+    let shelter = if mover.failed_often() { None } else { but_for(SAME_PLACE_TILES).or_else(|| but_for(0)) };
+    match shelter {
+        Some(shelter) => _ = claims.borrow_mut().claim(shelter, owner, CLAIM_HOLD),
+        None => mover.no_shelter(now),
+    }
+    shelter
+}
+
+/// Places to stand this near each other are the same depot or temple.
+const SAME_PLACE_TILES: u32 = 10;
+
 /// How far a bot goes for something on the floor: out hunting, and standing about.
 const FIND_TILES_HUNTING: u32 = 6;
 const FIND_TILES_IDLE: u32 = 3;
@@ -507,7 +564,9 @@ impl Node {
             Kind::Offline { min, max } => {
                 // Nobody logs off in the middle of a fight, whoever started it:
                 // the server would refuse, and it is no way to leave.
-                if ctx.world.conditions.has(IN_A_FIGHT) {
+                let around =
+                    Surroundings { world: ctx.world, knowledge: ctx.knowledge, claims: ctx.claims, owner: ctx.owner };
+                if !may_leave(&around, ctx.mover, ctx.now) {
                     return Status::Running;
                 }
                 if ctx.break_for.is_none() {
@@ -519,7 +578,12 @@ impl Node {
                 Status::Running
             }
             Kind::Sleep => {
-                if ctx.world.conditions.has(IN_A_FIGHT) || ctx.break_for.is_some() {
+                let around =
+                    Surroundings { world: ctx.world, knowledge: ctx.knowledge, claims: ctx.claims, owner: ctx.owner };
+                if !may_leave(&around, ctx.mover, ctx.now) {
+                    return Status::Running;
+                }
+                if ctx.break_for.is_some() {
                     return Status::Running;
                 }
                 // The night may have ended on the way to bed.

@@ -23,6 +23,10 @@ const DIRECT_PATIENCE_SECONDS: f64 = 1.5;
 const MAX_VISITS: u8 = 4;
 /// Give up after this long, or this many failed steps, without getting anywhere.
 const NO_PROGRESS_SECONDS: f64 = 25.0;
+/// So long after a walk that came to nothing the next one would do no better.
+const FAILED_SECONDS: f64 = 10.0;
+/// So many walks that came to nothing are remembered.
+const FAILED_WALKS: usize = 16;
 const MAX_FAILED_STEPS: u32 = 6;
 const MAX_SEARCH_NODES: usize = 4000;
 /// How long a door is given to open before a hand is put on it again: a second
@@ -64,6 +68,10 @@ struct Pending {
 pub struct Mover {
     /// Where the last walk that came to nothing ended, and where it was bound: for the log.
     lost_at: Option<(Position, Position)>,
+    /// Where the last walks that came to nothing were to end.
+    failed_to: Vec<Position>,
+    /// Until when it is no use looking for another place to leave from.
+    no_shelter_until: f64,
     was_at: Option<Position>,
     knowledge: Rc<Knowledge>,
     route: Option<Route>,
@@ -132,6 +140,8 @@ impl Mover {
     pub fn new(knowledge: Rc<Knowledge>) -> Self {
         Self {
             lost_at: None,
+            failed_to: Vec::new(),
+            no_shelter_until: 0.0,
             was_at: None,
             knowledge,
             route: None,
@@ -153,6 +163,38 @@ impl Mover {
             door_asked: None,
             keeps_in: false,
         }
+    }
+
+    /// Whether one of the last walks was to end as near as this to `pos`, and came to nothing.
+    pub fn failed_near(&self, pos: Position, tiles: u32) -> bool {
+        self.failed_to.iter().any(|to| to.z == pos.z && to.distance(pos) <= tiles)
+    }
+
+    /// Whether it remembers as many of those as it can: time to begin again.
+    pub fn failed_often(&self) -> bool {
+        self.failed_to.len() >= FAILED_WALKS
+    }
+
+    /// Safe where it is: the ways it did not find no longer matter.
+    pub fn forget_failures(&mut self) {
+        self.failed_to.clear();
+        self.no_shelter_until = 0.0;
+    }
+
+    /// There is no place to leave from that it has not tried: after a while from the start.
+    pub fn no_shelter(&mut self, now: f64) {
+        self.failed_to.clear();
+        self.no_shelter_until = now + FAILED_SECONDS;
+    }
+
+    pub fn may_find_shelter(&self, now: f64) -> bool {
+        now >= self.no_shelter_until
+    }
+
+    /// Whether it stands at `pos`, with no step from there under way either.
+    pub fn stands(&self, pos: Position, now: f64) -> bool {
+        let under_way = self.pending.as_ref().is_some_and(|step| step.from == pos && now <= step.give_up_at);
+        self.state != MoveState::Moving && !under_way
     }
 
     pub fn state(&self) -> &MoveState {
@@ -210,8 +252,7 @@ impl Mover {
     /// As if the walk were over: tests of what comes after one.
     #[cfg(test)]
     pub(crate) fn fail_for_tests(&mut self, why: &'static str) {
-        self.stop();
-        self.state = MoveState::Failed(why);
+        self.fail(why);
     }
 
     #[cfg(test)]
@@ -307,6 +348,10 @@ impl Mover {
     }
 
     fn fail(&mut self, why: &'static str) {
+        if let Some(to) = self.goal() {
+            self.failed_to.truncate(FAILED_WALKS - 1);
+            self.failed_to.insert(0, to);
+        }
         self.lost_at = self.was_at.zip(self.via.map(|link| link.at).or(self.goal.map(|(dest, _)| dest)));
         self.route = None;
         self.goal = None;
