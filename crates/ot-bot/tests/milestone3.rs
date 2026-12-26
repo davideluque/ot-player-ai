@@ -395,7 +395,7 @@ async fn a_bot_leaves_a_full_hunting_place_to_a_real_player() {
     let field = ot_sim::RATS[0];
     for (dx, dy) in [(4, 4), (4, 2), (4, 0), (4, -2), (4, -4), (3, 3), (3, 1), (3, -1), (3, -3)] {
         let at = Position::new(field.x - dx, (i32::from(field.y) + dy) as u16, field.z);
-        sim.add_monster("Rat", at, 200, 1);
+        sim.add_monster("Rat", at, 200, 0);
     }
 
     with_manager(&install, async {
