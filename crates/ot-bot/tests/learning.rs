@@ -164,7 +164,7 @@ async fn a_recorded_hunt_turns_into_habits_and_a_route_home() {
     let config = install.config();
     let profile = Profile::named(&config.server.profile).unwrap();
     let source = Source { dir: &config.server.data_dir, map_file: &config.server.map_file };
-    let knowledge = Knowledge::from_data(&profile.reader().read(&source).unwrap(), profile.rules());
+    let knowledge = Knowledge::from_data(&mut profile.reader().read(&source).unwrap(), profile.rules());
     assert_eq!(route.blocked(&knowledge), None, "{route:?}");
 
     // And the command says the same, without a config.

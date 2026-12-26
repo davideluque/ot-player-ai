@@ -213,7 +213,7 @@ mod tests {
             shifted.tiles.insert((x - 5, y - 5, z), tile);
         }
         let knowledge = Knowledge::build(
-            &shifted,
+            shifted,
             &crate::knowledge::tests::item_types(),
             &[],
             &ot_data::Monsters::default(),

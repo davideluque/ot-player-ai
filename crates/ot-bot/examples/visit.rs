@@ -145,8 +145,8 @@ async fn main() -> Result<()> {
     // The map itself is let go of once the knowledge is drawn from it.
     let (knowledge, items) = {
         let source = Source { dir: &config.server.data_dir, map_file: &config.server.map_file };
-        let data = profile.reader().read(&source)?;
-        (Rc::new(Knowledge::from_data(&data, profile.rules())), Rc::new(data.items))
+        let mut data = profile.reader().read(&source)?;
+        (Rc::new(Knowledge::from_data(&mut data, profile.rules())), Rc::new(data.items))
     };
     let credentials = Credentials { account: &entry.account, character: &entry.name, password: &entry.password };
     let conn =
