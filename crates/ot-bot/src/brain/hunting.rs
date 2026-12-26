@@ -28,10 +28,11 @@ const HELP_TILES: u32 = 6;
 const HURT_PERCENT: u8 = 45;
 /// A bot that died lately keeps this far from where it happened.
 const BAD_MEMORY_TILES: u32 = 25;
-/// Of the grounds worth going to, the best so many are looked into for a way there
-/// that leads past nothing too strong; after that only those within `NEAR_TILES`,
-/// for thinking of long ways takes long.
-const WAYS_TO_TRY: usize = 15;
+/// Of the grounds worth going to, so many are looked into for a way there that leads
+/// past nothing too strong: within `NEAR_TILES`, and further away. Thinking of ways,
+/// and of long ones above all, takes long.
+const NEAR_WAYS: usize = 40;
+const FAR_WAYS: usize = 15;
 const NEAR_TILES: u32 = 120;
 /// Grounds as near as this to one that is taken, or left to a real player, share its
 /// monsters and the way there.
@@ -220,9 +221,9 @@ fn candidates<'a>(knowledge: &'a Knowledge, from: Position, hunter: &'a Hunter) 
     let floor = knowledge.home(from).map_or(from.z, |home| home.z);
     let (floors, reach) = (knowledge.hunt_floors(from), knowledge.hunt_reach(from));
     let near = move |g: &Ground| g.center.z.abs_diff(floor) <= floors && g.center.distance(from) <= reach;
-    // Nearer to another city than to its own, it would go home to the wrong one.
+    // Far out and nearer to another city, it would go home to the wrong one.
     let city = knowledge.city_index(from);
-    let ours = move |g: &Ground| knowledge.city_index(g.center) == city;
+    let ours = move |g: &Ground| g.center.distance(from) <= NEAR_TILES || knowledge.city_index(g.center) == city;
     let grounds = knowledge.grounds_at_home(from).into_iter();
     grounds.filter(move |g| near(g) && suits(g, hunter) && !bad_memory(g) && ours(g))
 }
@@ -231,12 +232,24 @@ fn candidates<'a>(knowledge: &'a Knowledge, from: Position, hunter: &'a Hunter) 
 /// in thought, so it is not something to ask every moment.
 pub fn any(knowledge: &Knowledge, from: Position, hunter: &Hunter) -> bool {
     let fears = fears(knowledge, from, hunter);
-    let mut far = 0;
-    let mut open = candidates(knowledge, from, hunter).filter(|ground| {
-        far += usize::from(ground.center.distance(from) > NEAR_TILES);
-        ground.center.distance(from) <= NEAR_TILES || far <= WAYS_TO_TRY
+    first_open(knowledge, from, candidates(knowledge, from, hunter), &fears).is_some()
+}
+
+/// The first of these grounds, best first, that has a good way to it.
+fn first_open<'a>(
+    knowledge: &Knowledge,
+    from: Position,
+    grounds: impl Iterator<Item = &'a Ground>,
+    fears: &[(Position, u32)],
+) -> Option<&'a Ground> {
+    let (mut near, mut far) = (0, 0);
+    let mut looked_into = grounds.filter(|ground| {
+        let is_near = ground.center.distance(from) <= NEAR_TILES;
+        let (tried, most) = if is_near { (&mut near, NEAR_WAYS) } else { (&mut far, FAR_WAYS) };
+        *tried += 1;
+        *tried <= most
     });
-    open.any(|ground| reachable(knowledge, from, ground, &fears))
+    looked_into.find(|ground| reachable(knowledge, from, ground, fears))
 }
 
 /// What the best kill around here is worth to this hunter; 0 with nothing to
@@ -300,12 +313,8 @@ pub fn pick(
     }
     worth_it.sort_by(|a, b| b.0.total_cmp(&a.0));
     // The way there must not lead past something that does not suit.
-    let mut to_try = worth_it.iter().enumerate();
-    let (_, (_, chosen)) = to_try.find(|(place, (_, ground))| {
-        let looked_into = *place < WAYS_TO_TRY || ground.center.distance(from) <= NEAR_TILES;
-        looked_into && reachable(knowledge, from, ground, &fears)
-    })?;
-    knowledge.grounds.iter().position(|g| std::ptr::eq(g, *chosen))
+    let chosen = first_open(knowledge, from, worth_it.into_iter().map(|(_, ground)| ground), &fears)?;
+    knowledge.grounds.iter().position(|g| std::ptr::eq(g, chosen))
 }
 
 /// Whether anybody in sight is as badly hurt as that: worth a closer look.

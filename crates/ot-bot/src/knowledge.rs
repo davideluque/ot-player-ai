@@ -1393,10 +1393,12 @@ impl Knowledge {
         // land is passed through only when the way round is much longer, or when
         // the walk starts or ends there.
         let through_the_wild = self.is_wild(from) || self.is_wild(to);
+        // Asked for every tile looked at: only what is feared on this floor.
+        let fears: Vec<(Position, u32)> = fears.iter().filter(|(center, _)| center.z == from.z).copied().collect();
         let dislike = |p: Position| {
             let mixed = (u64::from(p.x) << 32 | u64::from(p.y) << 8 | u64::from(p.z)) ^ whim;
             let whim = (mixed.wrapping_mul(0x9E37_79B9_7F4A_7C15) >> 61) as u32 % 5;
-            let feared = fears.iter().any(|(center, reach)| center.z == p.z && center.distance(p) <= *reach);
+            let feared = fears.iter().any(|(center, reach)| center.distance(p) <= *reach);
             let wild = !through_the_wild && self.is_wild(p);
             whim + if wild { WILD_COST * STRAIGHT_COST } else { 0 } + if feared { FEAR_COST * STRAIGHT_COST } else { 0 }
         };
