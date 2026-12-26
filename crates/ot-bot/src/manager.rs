@@ -66,9 +66,9 @@ fn load_setup(config: &Config) -> Result<(Setup, Behavior)> {
     if !profile.knows_key(&config.server.rsa_modulus) {
         bail!("server.rsa_modulus is not a 1024-bit hex number");
     }
-    let data = profile.reader().read(&Source { dir, map_file: &config.server.map_file })?;
+    let mut data = profile.reader().read(&Source { dir, map_file: &config.server.map_file })?;
     let behavior = load_behavior(config, &data.blocked_words, profile.rules())?;
-    let mut knowledge = Knowledge::from_data(&data, profile.rules());
+    let mut knowledge = Knowledge::from_data(&mut data, profile.rules());
     if let Some(home) = &behavior.home {
         knowledge
             .live_in(&home.towns, home.reach, home.hunt_floors, home.hunt_reach)

@@ -25,7 +25,7 @@ fn main() -> Result<()> {
     let (x, y, z): (u16, u16, u8) = (x.parse()?, y.parse()?, z.parse()?);
     let radius: u16 = rest.first().map_or(Ok(10), |r| r.parse())?;
     let profile = Profile::named(profile)?;
-    let data = profile.reader().read(&Source { dir: Path::new(data), map_file: Path::new(map_file) })?;
+    let mut data = profile.reader().read(&Source { dir: Path::new(data), map_file: Path::new(map_file) })?;
     let (items, ladders, map) = (&data.items, &data.passages, &data.map);
     let mut notes = Vec::new();
     for ty in y.saturating_sub(radius)..=y.saturating_add(radius) {
@@ -87,7 +87,7 @@ fn main() -> Result<()> {
         println!("{ty:5} {row}");
     }
     println!("{}", notes.join("\n"));
-    let know = ot_bot::knowledge::Knowledge::from_data(&data, profile.rules());
+    let know = ot_bot::knowledge::Knowledge::from_data(&mut data, profile.rules());
     let here = ot_game::Position::new(x, y, z);
     let (patches, lands) = know.sizes();
     println!(
