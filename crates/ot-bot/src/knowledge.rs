@@ -1606,6 +1606,8 @@ const LEAVING_GRACE: Duration = Duration::from_secs(15);
 #[derive(Default)]
 pub struct Claims {
     taken: HashMap<Position, (u32, Instant)>,
+    /// Where a real player was hunting, and until when the bots keep away from there.
+    left_to_players: Vec<(Position, Instant)>,
 }
 
 impl Claims {
@@ -1643,6 +1645,18 @@ impl Claims {
         owners.sort_unstable();
         owners.dedup();
         owners.len()
+    }
+
+    /// A real player hunts here: no bot of the program comes here for that long.
+    pub fn leave_to_players(&mut self, here: Position, hold: Duration) {
+        let now = Instant::now();
+        self.left_to_players.retain(|(pos, until)| *until > now && *pos != here);
+        self.left_to_players.push((here, now + hold));
+    }
+
+    pub fn is_left_to_players(&self, center: Position, tiles: u32) -> bool {
+        let near = |pos: Position| pos.z == center.z && pos.distance(center) <= tiles;
+        self.left_to_players.iter().any(|(pos, until)| *until > Instant::now() && near(*pos))
     }
 
     pub fn release(&mut self, owner: u32) {

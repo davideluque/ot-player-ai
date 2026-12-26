@@ -12,7 +12,8 @@ list again. Ideas for later are in #74.
 - **Under way: braver hunts (#94).** The plan and its steps are in the issue. Done so far:
   the danger map (`crates/ot-bot/src/danger.rs`, `otbot dangers`), and that bots choose
   by it: level and courage (`[hunt.courage]`), up to 250 tiles and five floors away. Its
-  levels are estimates until they are compared with real fights.
+  levels are estimates until they are compared with real fights. Bots leave a hunting
+  place to real players (`[hunt.real_players]`) and spread out over the places.
 - Everything before that is merged. What is owed besides is the
   eight-hour proof with 15 bots (#72), which has not been done in full, one restart of the
   server with bots online (#68), and then the clean-up (#73).

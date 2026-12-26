@@ -34,6 +34,11 @@ const BAD_MEMORY_TILES: u32 = 25;
 const NEAR_WAYS: usize = 40;
 const FAR_WAYS: usize = 15;
 const NEAR_TILES: u32 = 120;
+/// Grounds as near as this to one that is taken, or left to a real player, share its
+/// monsters and the way there.
+const NEXT_TO_TILES: u32 = 20;
+/// What such a ground is still worth, for every other bot that is there.
+const SHARED: f64 = 0.25;
 /// Whoever died lately dares only this share of the level it dared before.
 const SHAKEN: f64 = 0.75;
 
@@ -60,6 +65,15 @@ impl Courage {
             between(self.usual, self.brave, brave * 2.0 - 1.0)
         }
     }
+}
+
+/// How bots leave hunting places to real players: when one has been in sight for so
+/// long that it is not just passing by, and for how long none of them comes back.
+/// From the behavior files.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct GivesWay {
+    pub after_seconds: f64,
+    pub stay_away_minutes: f64,
 }
 
 /// The bot as far as hunting goes.
@@ -244,8 +258,9 @@ pub fn prospects(knowledge: &Knowledge) -> String {
     out
 }
 
-/// The ground to go to: its place in `knowledge.grounds`. One that another bot of
-/// the program is already on is left to it when there is another.
+/// The ground to go to: its place in `knowledge.grounds`. One where other bots of
+/// the program are already is left to them when there is another, and one where a
+/// real player was hunting lately in any case.
 pub fn pick(
     knowledge: &Knowledge,
     claims: &Claims,
@@ -259,10 +274,14 @@ pub fn pick(
     let left = |ground: &Ground| not.iter().any(|i| knowledge.grounds.get(*i).is_some_and(|g| std::ptr::eq(g, ground)));
     let mut worth_it: Vec<(f64, &Ground)> = Vec::new();
     for ground in candidates(knowledge, from, hunter).filter(|ground| !left(ground)) {
+        if claims.is_left_to_players(ground.center, ground.radius + NEXT_TO_TILES) {
+            continue;
+        }
         // More to gain is better, a long walk and company are worse, and no
         // two days are the same.
         let walk = 1.0 + f64::from(ground.center.distance(from)) / 60.0;
-        let company = if hunter.pushy || claims.is_free(ground.center, owner) { 1.0 } else { 0.25 };
+        let others = if hunter.pushy { 0 } else { claims.others_near(ground.center, NEXT_TO_TILES, owner) };
+        let company = SHARED.powi(others as i32);
         let worth = gain(ground, hunter) * f64::from(ground.count()).sqrt() / walk * company * rng.range(0.6, 1.4);
         worth_it.push((worth, ground));
     }
@@ -322,9 +341,13 @@ pub fn victim(world: &World, knowledge: &Knowledge, here: Position, fair_game: i
     (more.is_none() && open && one.health_percent > 0 && fair_game(&one.name)).then_some(one.id)
 }
 
+/// A monster this near a real player is theirs.
+const THEIRS_TILES: u32 = 5;
+
 /// The next monster of this ground to go for: the nearest in sight that nobody
 /// else is at (unless the hunter does not care), that is not one of `given_up`
-/// and does not stand on feared land.
+/// and does not stand on feared land. What is near one of the `real` players is
+/// theirs, whoever the hunter is.
 pub fn prey(
     world: &World,
     ground: &Ground,
@@ -332,6 +355,7 @@ pub fn prey(
     given_up: &[u32],
     fears: &[(Position, u32)],
     pushy: bool,
+    real: &[Position],
 ) -> Option<u32> {
     let players: Vec<Position> = world
         .visible_creatures()
@@ -345,6 +369,7 @@ pub fn prey(
         .filter(|c| ground.monsters.iter().any(|(name, _)| name.eq_ignore_ascii_case(&c.name)))
         .filter(|c| c.pos.distance(ground.center) <= ground.radius + WILD_MARGIN)
         .filter(|c| !feared(fears, c.pos))
+        .filter(|c| !real.iter().any(|p| p.z == c.pos.z && p.distance(c.pos) <= THEIRS_TILES))
         // Somebody is standing next to it: that one is taken.
         .filter(|c| pushy || !players.iter().any(|p| p.z == c.pos.z && p.distance(c.pos) <= 1))
         .min_by_key(|c| (c.pos.distance(here), c.id))
@@ -542,6 +567,22 @@ mod tests {
         let picks: Vec<Position> =
             (0..20).filter_map(|_| pick(&k, &claims, 1, temple, &novice, &mut rng, &[])).map(center).collect();
         assert!(picks.iter().filter(|p| p.distance(far) <= 2).count() >= 14, "{picks:?}");
+        // Nor does it help the bot to go right beside the other: that is the same place.
+        let mut beside = Claims::default();
+        beside.claim(taken.offset(3, 0).unwrap(), 2, std::time::Duration::from_secs(600));
+        let picks: Vec<Position> =
+            (0..20).filter_map(|_| pick(&k, &beside, 1, temple, &novice, &mut rng, &[])).map(center).collect();
+        assert!(picks.iter().filter(|p| p.distance(far) <= 2).count() >= 14, "{picks:?}");
+        // Where a real player was hunting nobody goes for a while, not even the pushy.
+        let mut players = Claims::default();
+        players.leave_to_players(taken, std::time::Duration::from_secs(600));
+        let pushy = Hunter { pushy: true, ..novice };
+        for _ in 0..10 {
+            let there = pick(&k, &players, 1, temple, &pushy, &mut rng, &[]).map(center).unwrap();
+            assert!(there.distance(far) <= 2, "{there:?}");
+        }
+        players.leave_to_players(taken, std::time::Duration::ZERO);
+        assert!(!players.is_left_to_players(taken, 5), "not for ever");
         // A ground it has just left empty is not gone back to: the other one, or none.
         let near_one = k.grounds.iter().position(|g| g.center.distance(near) <= 2).unwrap();
         let far_one = k.grounds.iter().position(|g| g.center.distance(far) <= 2).unwrap();
@@ -658,7 +699,9 @@ mod tests {
         let here = Position::new(100, 100, 7);
         let ground = Ground { monsters: vec![("Rat".into(), 3)], ..ground(100, 8, 1.5, 5) };
         let (world, _) = scene(&[(ANA, "Ana", 103, 100, 100), (RAT, "Rat", 104, 100, 100)]);
-        assert_eq!(prey(&world, &ground, here, &[], &[], false), None);
-        assert_eq!(prey(&world, &ground, here, &[], &[], true), Some(RAT));
+        assert_eq!(prey(&world, &ground, here, &[], &[], false, &[]), None);
+        assert_eq!(prey(&world, &ground, here, &[], &[], true, &[]), Some(RAT));
+        // What is near a real player is theirs, even for one that does not care.
+        assert_eq!(prey(&world, &ground, here, &[], &[], true, &[here]), None);
     }
 }

@@ -647,6 +647,11 @@ impl Pack {
         }
     }
 
+    /// Forgets the monsters that others are fighting.
+    pub fn look_away(&mut self) {
+        self.spied.clear();
+    }
+
     /// For thieves: keeps an eye on monsters that others are fighting, and
     /// remembers where they fall. The server keeps a fresh body for its killer
     /// for a moment, so the thief gives it as long as the rules say.
