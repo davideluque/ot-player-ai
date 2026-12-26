@@ -66,6 +66,8 @@ struct Pending {
 pub struct Mover {
     /// Where the last walk that came to nothing ended, and where it was bound: for the log.
     lost_at: Option<(Position, Position)>,
+    /// Where the last walk that came to nothing was to end.
+    failed_to: Option<Position>,
     was_at: Option<Position>,
     knowledge: Rc<Knowledge>,
     route: Option<Route>,
@@ -134,6 +136,7 @@ impl Mover {
     pub fn new(knowledge: Rc<Knowledge>) -> Self {
         Self {
             lost_at: None,
+            failed_to: None,
             was_at: None,
             knowledge,
             route: None,
@@ -155,6 +158,11 @@ impl Mover {
             door_asked: None,
             keeps_in: false,
         }
+    }
+
+    /// Where the last walk that came to nothing was to end.
+    pub fn failed_to(&self) -> Option<Position> {
+        self.failed_to
     }
 
     /// Whether the last walk came to nothing just now: the next one is not better yet.
@@ -314,6 +322,7 @@ impl Mover {
     }
 
     fn fail(&mut self, why: &'static str) {
+        self.failed_to = self.goal();
         self.lost_at = self.was_at.zip(self.via.map(|link| link.at).or(self.goal.map(|(dest, _)| dest)));
         self.route = None;
         self.goal = None;

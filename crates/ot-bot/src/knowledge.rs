@@ -28,6 +28,8 @@ const CHUNK: usize = 256;
 /// A route may look at this many tiles before giving up.
 const ROUTE_SEARCH_NODES: usize = 300_000;
 const NPC_SPOTS: usize = 5;
+/// Going up or down one floor counts as this many tiles on foot.
+const FLOOR_TILES: u32 = 15;
 const TEMPLE_RADIUS: i32 = 5;
 /// Monsters that start out at most this far from one another share a hunting ground.
 const GROUND_LINK: u32 = 9;
@@ -1470,7 +1472,9 @@ impl Knowledge {
     pub fn shelter(&self, from: Position, taken: impl Fn(Position) -> bool) -> Option<Position> {
         let places = [PlaceKind::Depot, PlaceKind::Temple].into_iter().flat_map(|kind| self.places_of(kind, from));
         let spots = places.flat_map(|place| place.spots.iter().map(|spot| spot.pos));
-        spots.filter(|pos| self.is_safe(*pos) && !taken(*pos)).min_by_key(|pos| (pos.distance(from), *pos))
+        // Another floor is a detour, however near it looks on the map.
+        let far = |pos: &Position| pos.distance(from) + FLOOR_TILES * u32::from(pos.z.abs_diff(from.z));
+        spots.filter(|pos| self.is_safe(*pos) && !taken(*pos)).min_by_key(|pos| (far(pos), *pos))
     }
 
     /// The town whose surroundings this is, whatever the floor: the one with the

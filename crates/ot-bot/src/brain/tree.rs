@@ -321,17 +321,35 @@ pub fn held_by_a_fight(world: &World, knowledge: &Knowledge) -> bool {
     world.conditions.has(IN_A_FIGHT) && !world.pos.is_some_and(|here| knowledge.is_safe(here))
 }
 
-/// So the bot goes to where it can log out, unless it is on its way somewhere, or no
-/// protection zone lets it in.
-pub fn seek_shelter(world: &World, knowledge: &Knowledge, mover: &mut Mover, now: f64) {
+/// Sees to it that the server lets the bot out, and tells whether it does by now: held
+/// by a fight, it walks to the nearest free place in a protection zone, unless it is on
+/// its way somewhere or none lets it in.
+pub fn may_leave(around: &Surroundings, mover: &mut Mover, now: f64) -> bool {
+    let Surroundings { world, knowledge, claims, owner } = *around;
+    let walks = *mover.state() == MoveState::Moving;
+    if !held_by_a_fight(world, knowledge) {
+        // Not on through the protection zone and out at the other end.
+        if walks && world.conditions.has(IN_A_FIGHT) {
+            mover.stop();
+        }
+        return !walks || !world.conditions.has(IN_A_FIGHT);
+    }
     let shut_out = world.conditions.has(Condition::ProtectionZoneBlock);
-    let busy = *mover.state() == MoveState::Moving || mover.failed_lately(now);
-    let Some(here) = world.pos.filter(|_| !shut_out && !busy) else { return };
-    let taken = |pos: Position| world.sees(pos) && !world.standable(pos);
-    if let Some(shelter) = knowledge.shelter(here, taken) {
+    let Some(here) = world.pos.filter(|_| !shut_out && !walks && !mover.failed_lately(now)) else { return false };
+    let taken = |pos: Position| (world.sees(pos) && !world.standable(pos)) || !claims.borrow().is_free(pos, owner);
+    // Not again where it just found no way to, while there is another.
+    let failed = mover.failed_to();
+    let near_it = |pos: Position| failed.is_some_and(|to| to.z == pos.z && to.distance(pos) <= SAME_PLACE_TILES);
+    let shelter = knowledge.shelter(here, |pos| taken(pos) || near_it(pos)).or_else(|| knowledge.shelter(here, taken));
+    if let Some(shelter) = shelter {
+        claims.borrow_mut().claim(shelter, owner, CLAIM_HOLD);
         mover.go(shelter, 0, now);
     }
+    false
 }
+
+/// Places to stand this near each other are the same depot or temple.
+const SAME_PLACE_TILES: u32 = 10;
 
 /// How far a bot goes for something on the floor: out hunting, and standing about.
 const FIND_TILES_HUNTING: u32 = 6;
@@ -526,8 +544,9 @@ impl Node {
             Kind::Offline { min, max } => {
                 // Nobody logs off in the middle of a fight, whoever started it:
                 // the server would refuse, and it is no way to leave.
-                if held_by_a_fight(ctx.world, ctx.knowledge) {
-                    seek_shelter(ctx.world, ctx.knowledge, ctx.mover, ctx.now);
+                let around =
+                    Surroundings { world: ctx.world, knowledge: ctx.knowledge, claims: ctx.claims, owner: ctx.owner };
+                if !may_leave(&around, ctx.mover, ctx.now) {
                     return Status::Running;
                 }
                 if ctx.break_for.is_none() {
@@ -539,8 +558,9 @@ impl Node {
                 Status::Running
             }
             Kind::Sleep => {
-                if held_by_a_fight(ctx.world, ctx.knowledge) {
-                    seek_shelter(ctx.world, ctx.knowledge, ctx.mover, ctx.now);
+                let around =
+                    Surroundings { world: ctx.world, knowledge: ctx.knowledge, claims: ctx.claims, owner: ctx.owner };
+                if !may_leave(&around, ctx.mover, ctx.now) {
                     return Status::Running;
                 }
                 if ctx.break_for.is_some() {
