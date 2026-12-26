@@ -441,16 +441,21 @@ impl Brain {
     /// Fewer bots may be online, and this one is to go. It does so as a player
     /// would: out hunting it turns for home and finishes its round of the
     /// shops first; in town it logs off after a moment. It does not take for ever.
-    pub fn make_room(&mut self, in_a_fight: bool, now: f64) {
+    pub fn make_room(&mut self, world: &World, now: f64) {
         let (asked, leave_at) = self.making_room.get_or_insert((now, None));
         if self.trip.is_some() && now - *asked < MAKE_ROOM_PATIENCE {
             self.trip_over = true;
             return;
         }
         let at = *leave_at.get_or_insert_with(|| now + self.rng.range(MAKE_ROOM_SECONDS.0, MAKE_ROOM_SECONDS.1));
+        if now < at || self.break_for.is_some() {
+            return;
+        }
         // Not in the middle of a fight: the server would refuse, and it is no way to leave.
-        if now >= at && self.break_for.is_none() && !in_a_fight {
+        if !tree::held_by_a_fight(world, &self.shared.knowledge) {
             self.break_for = Some(0.0);
+        } else if !self.alarmed && self.reflexes.target().is_none() {
+            tree::seek_shelter(world, &self.shared.knowledge, &mut self.mover, now);
         }
     }
 
@@ -1163,7 +1168,10 @@ impl Brain {
             urge => urge,
         };
         // What waits outside goes away sooner when nobody is there.
-        if self.reflexes.besieged(now) && self.break_for.is_none() && !world.conditions.has(tree::IN_A_FIGHT) {
+        if self.reflexes.besieged(now)
+            && self.break_for.is_none()
+            && !tree::held_by_a_fight(world, &self.shared.knowledge)
+        {
             self.notes.push("logs off until what waits outside has gone".into());
             self.break_for = Some(self.rng.range(BESIEGED_SECONDS.0, BESIEGED_SECONDS.1));
         }
@@ -1878,6 +1886,50 @@ mod tests {
             let error =
                 Behavior::from_sources(&[("test.toml".to_string(), text)], &[], crate::profile::rules()).unwrap_err();
             assert!(format!("{error:#}").contains(complaint), "{plan}: {error:#}");
+        }
+    }
+
+    #[test]
+    fn who_wants_to_go_while_a_fight_still_counts_logs_off_in_a_protection_zone() {
+        let town = crate::knowledge::tests::knowledge(&[
+            "###########",
+            "#.........#",
+            "#.........#",
+            "#...:::::.#",
+            "#...::T::.#",
+            "###########",
+        ]);
+        let town = Rc::new(town);
+        let (street, temple) = (Position::new(101, 101, 7), Position::new(106, 104, 7));
+        assert!(!town.is_safe(street) && town.is_safe(temple));
+        let mut world = world();
+        world.pos = Some(street);
+        // Poison keeps the crossed swords up for minutes.
+        world.conditions = Conditions::NONE.with(tree::IN_A_FIGHT);
+        // On its own account, and because it was asked to.
+        for asked in [false, true] {
+            let step = if asked { "{ wait = [3600, 3600] }" } else { "{ offline = [30, 30] }" };
+            let mut brain = brain(&format!("[plan.main]\nsteps = [{step}]\n"));
+            brain.shared.knowledge = Rc::clone(&town);
+            // Where it sets out for meanwhile.
+            let pass = |brain: &mut Brain, world: &World, from: u32| {
+                let mut to = None;
+                for second in from..from + 60 {
+                    if asked {
+                        brain.make_room(world, f64::from(second));
+                    }
+                    brain.tick(world, f64::from(second), &mut Vec::new());
+                    to = to.or(brain.mover.goal());
+                }
+                to
+            };
+            world.pos = Some(street);
+            let to = pass(&mut brain, &world, 1).expect("it sets out");
+            assert_eq!(brain.wants_a_break(), None, "asked: {asked}");
+            assert!(town.is_safe(to), "asked: {asked}, to {to:?}");
+            world.pos = Some(temple);
+            pass(&mut brain, &world, 100);
+            assert!(brain.wants_a_break().is_some(), "asked: {asked}");
         }
     }
 

@@ -1465,6 +1465,14 @@ impl Knowledge {
         self.places_of(PlaceKind::Temple, from).first().map(|temple| temple.center)
     }
 
+    /// The nearest place to stand in a protection zone, in a depot or a temple, that
+    /// is not `taken`.
+    pub fn shelter(&self, from: Position, taken: impl Fn(Position) -> bool) -> Option<Position> {
+        let places = [PlaceKind::Depot, PlaceKind::Temple].into_iter().flat_map(|kind| self.places_of(kind, from));
+        let spots = places.flat_map(|place| place.spots.iter().map(|spot| spot.pos));
+        spots.filter(|pos| self.is_safe(*pos) && !taken(*pos)).min_by_key(|pos| (pos.distance(from), *pos))
+    }
+
     /// The town whose surroundings this is, whatever the floor: the one with the
     /// nearest temple, if that is not too far to be said.
     pub fn area(&self, at: Position) -> Option<&str> {

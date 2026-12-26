@@ -23,6 +23,8 @@ const DIRECT_PATIENCE_SECONDS: f64 = 1.5;
 const MAX_VISITS: u8 = 4;
 /// Give up after this long, or this many failed steps, without getting anywhere.
 const NO_PROGRESS_SECONDS: f64 = 25.0;
+/// So long after a walk that came to nothing the next one would do no better.
+const FAILED_SECONDS: f64 = 10.0;
 const MAX_FAILED_STEPS: u32 = 6;
 const MAX_SEARCH_NODES: usize = 4000;
 /// How long a door is given to open before a hand is put on it again: a second
@@ -153,6 +155,11 @@ impl Mover {
             door_asked: None,
             keeps_in: false,
         }
+    }
+
+    /// Whether the last walk came to nothing just now: the next one is not better yet.
+    pub fn failed_lately(&self, now: f64) -> bool {
+        matches!(self.state, MoveState::Failed(_)) && now - self.last_progress < FAILED_SECONDS
     }
 
     pub fn state(&self) -> &MoveState {

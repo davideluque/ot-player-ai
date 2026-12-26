@@ -314,6 +314,25 @@ const BREAK_OUT_SECONDS: f64 = 8.0;
 /// The server's sign for "was in a fight a moment ago": the crossed swords.
 pub const IN_A_FIGHT: Condition = Condition::InAFight;
 
+/// Whether the server would refuse to let the bot out of the game. A fight counts
+/// for a while after the last blow, and poison keeps it going for minutes; in a
+/// protection zone none of it matters.
+pub fn held_by_a_fight(world: &World, knowledge: &Knowledge) -> bool {
+    world.conditions.has(IN_A_FIGHT) && !world.pos.is_some_and(|here| knowledge.is_safe(here))
+}
+
+/// So the bot goes to where it can log out, unless it is on its way somewhere, or no
+/// protection zone lets it in.
+pub fn seek_shelter(world: &World, knowledge: &Knowledge, mover: &mut Mover, now: f64) {
+    let shut_out = world.conditions.has(Condition::ProtectionZoneBlock);
+    let busy = *mover.state() == MoveState::Moving || mover.failed_lately(now);
+    let Some(here) = world.pos.filter(|_| !shut_out && !busy) else { return };
+    let taken = |pos: Position| world.sees(pos) && !world.standable(pos);
+    if let Some(shelter) = knowledge.shelter(here, taken) {
+        mover.go(shelter, 0, now);
+    }
+}
+
 /// How far a bot goes for something on the floor: out hunting, and standing about.
 const FIND_TILES_HUNTING: u32 = 6;
 const FIND_TILES_IDLE: u32 = 3;
@@ -507,7 +526,8 @@ impl Node {
             Kind::Offline { min, max } => {
                 // Nobody logs off in the middle of a fight, whoever started it:
                 // the server would refuse, and it is no way to leave.
-                if ctx.world.conditions.has(IN_A_FIGHT) {
+                if held_by_a_fight(ctx.world, ctx.knowledge) {
+                    seek_shelter(ctx.world, ctx.knowledge, ctx.mover, ctx.now);
                     return Status::Running;
                 }
                 if ctx.break_for.is_none() {
@@ -519,7 +539,11 @@ impl Node {
                 Status::Running
             }
             Kind::Sleep => {
-                if ctx.world.conditions.has(IN_A_FIGHT) || ctx.break_for.is_some() {
+                if held_by_a_fight(ctx.world, ctx.knowledge) {
+                    seek_shelter(ctx.world, ctx.knowledge, ctx.mover, ctx.now);
+                    return Status::Running;
+                }
+                if ctx.break_for.is_some() {
                     return Status::Running;
                 }
                 // The night may have ended on the way to bed.
