@@ -771,7 +771,11 @@ impl Knowledge {
         let (mut out, mut back) = (vec![Vec::new(); n], vec![Vec::new(); n]);
         let mut all: Vec<(u16, u16, usize)> = Vec::new();
         for (index, link) in self.links.iter().enumerate() {
+            // Where the numbers ran out there is no patch, and no land either.
             let to = self.patch(link.to);
+            if to == 0 {
+                continue;
+            }
             for from in self.patches_at(link.at) {
                 out[usize::from(from)].push(to);
                 back[usize::from(to)].push(from);
