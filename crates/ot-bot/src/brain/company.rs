@@ -23,6 +23,10 @@ use std::collections::HashSet;
 const KEEP_TILES: u32 = 2;
 /// Somebody who asks without a name means the only one this close to them.
 const MEANT_TILES: u32 = 4;
+/// What is said is heard this far.
+const HEARS_TILES: u32 = 7;
+/// It does not tell the same people twice within this time that it is going.
+const SAYS_IT_GOES_AGAIN_SECONDS: f64 = 60.0;
 /// It does not chase monsters further than this from the one it goes along with.
 const FIGHT_TILES: u32 = 6;
 /// A blow of theirs says for this long what they are fighting.
@@ -80,6 +84,11 @@ pub struct Tongue {
     pub never: Vec<String>,
     /// To another bot: whether it wants to hunt together.
     pub ask: Vec<String>,
+    /// Asks a bot to leave a hunting place, the words that may stand around that, and
+    /// what it answers.
+    pub go_away: Vec<String>,
+    pub polite: Vec<String>,
+    pub goes: Vec<String>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -91,6 +100,8 @@ pub struct CompanyDefs {
     pub heal_below: f64,
     /// How many bots hunt together at most.
     pub band_most: usize,
+    /// So long it keeps away from a hunting place that somebody asked it to leave.
+    pub stay_away_minutes: f64,
     /// None: the bots go along with nobody.
     pub tongues: Vec<Tongue>,
 }
@@ -103,6 +114,7 @@ impl Default for CompanyDefs {
             wait_for_seconds: 120.0,
             heal_below: 0.4,
             band_most: 4,
+            stay_away_minutes: 20.0,
             tongues: Vec::new(),
         }
     }
@@ -125,6 +137,8 @@ pub struct Scene<'a> {
     pub spent: bool,
     /// It is about to log off.
     pub must_leave: bool,
+    /// It is out hunting, at the place it came for.
+    pub hunts: bool,
     /// The monsters that are at the bot itself.
     pub at_me: &'a [u32],
     /// The healing potions it knows how to use, by name.
@@ -205,6 +219,10 @@ pub struct Company {
     parted: bool,
     /// Invitations already thought about, by who sent them.
     considered: HashSet<u32>,
+    /// A real player has just asked it to leave the place where it hunts.
+    asked_away: Option<String>,
+    /// When it last said that it goes.
+    said_it_goes: Option<f64>,
 }
 
 /// Lower case without accents, letters and digits only, as words.
@@ -269,6 +287,36 @@ pub(super) fn meant(said: &[String], phrases: &[String]) -> Option<usize> {
     found.map(|phrase| phrase.len()).max()
 }
 
+/// Whether somebody asks the bot to leave the place, and in which language. Only when
+/// that is all they say: "please go" does, "please go left" does not, and "this is my
+/// spot, can you leave please" says it twice.
+fn asks_to_go(said: &[String], tongues: &[Tongue]) -> Option<usize> {
+    tongues.iter().position(|tongue| {
+        let mut phrases: Vec<Vec<String>> = tongue.go_away.iter().map(|phrase| words_of(phrase)).collect();
+        phrases.retain(|phrase| !phrase.is_empty());
+        phrases.sort_by_key(|phrase| std::cmp::Reverse(phrase.len()));
+        // What is left between the phrases: each stretch by itself, so that taking one
+        // out makes no new one.
+        let mut left = vec![said.to_vec()];
+        let mut asked = false;
+        for phrase in phrases {
+            let mut rest = Vec::new();
+            for mut stretch in left {
+                while let Some(at) = stretch.windows(phrase.len()).position(|w| w == phrase.as_slice()) {
+                    let after = stretch.split_off(at + phrase.len());
+                    stretch.truncate(at);
+                    rest.push(std::mem::replace(&mut stretch, after));
+                    asked = true;
+                }
+                rest.push(stretch);
+            }
+            left = rest;
+        }
+        let polite: HashSet<String> = tongue.polite.iter().flat_map(|word| words_of(word)).collect();
+        asked && left.iter().flatten().all(|word| polite.contains(word))
+    })
+}
+
 pub fn in_a_party(mark: PartyMark) -> bool {
     !matches!(mark, PartyMark::None | PartyMark::Inviting | PartyMark::Invited | PartyMark::Other(_))
 }
@@ -298,11 +346,19 @@ impl Company {
     pub fn is_order(&self, speaker: &str, said: &[String], defs: &CompanyDefs) -> bool {
         let friend = self.with().is_some_and(|name| name.eq_ignore_ascii_case(speaker));
         let said = &without_kindness(said, defs);
+        if asks_to_go(said, &defs.tongues).is_some() {
+            return true;
+        }
         defs.tongues.iter().any(|tongue| {
             let always = [&tongue.come, &tongue.follow, &tongue.help];
             let to_a_friend = [&tongue.wait, &tongue.leave];
             always.into_iter().chain(to_a_friend.into_iter().filter(|_| friend)).any(|phrases| means(said, phrases))
         })
+    }
+
+    /// Who has just asked the bot to leave the place where it hunts: told once.
+    pub fn asked_away(&mut self) -> Option<String> {
+        self.asked_away.take()
     }
 
     /// Whether the bot is about to say yes to somebody.
@@ -375,6 +431,23 @@ impl Company {
         let others_name = |other: &String| !other.eq_ignore_ascii_case(speaker) && without_name(&said, other, &[]).1;
         if !named && !privately && others.iter().any(others_name) {
             return;
+        }
+        // A real player wants the place for themselves. With no name all go who hear it.
+        let hears =
+            || by_name(world, speaker).is_some_and(|c| c.pos.z == me.pos.z && c.pos.distance(me.pos) <= HEARS_TILES);
+        if scene.hunts && !friend && (named || privately || hears()) {
+            if let Some(tongue) = asks_to_go(&said, &scene.defs.tongues) {
+                // Asked again while it is on its way, it says nothing more.
+                if self.said_it_goes.is_none_or(|at| scene.now - at > SAYS_IT_GOES_AGAIN_SECONDS) {
+                    say(&scene.defs.tongues[tongue].goes, speaker, privately, voice, rng, scene.now);
+                    self.said_it_goes = Some(scene.now);
+                }
+                people.tell(format!("was asked by {speaker} to leave the place, and goes"), scene.now);
+                // Whoever hunts there with other bots goes without them.
+                self.part(&[], "was asked to leave the place", scene, people, voice, rng);
+                self.asked_away = Some(speaker.to_string());
+                return;
+            }
         }
         let order = |tongue: &Tongue| {
             let orders = [
@@ -876,6 +949,71 @@ mod tests {
                 assert!(!means(&said, &tongue.wait) && !means(&said, &tongue.follow), "{line}");
             }
             assert!(tongue.wait.iter().all(|line| !means(&words_of(line), &tongue.leave)));
+        }
+        let asks = |text: &str| asks_to_go(&words_of(text), &behavior.company.tongues);
+        let english = [
+            "can you leave",
+            "could you leave please?",
+            "please go",
+            "leave pls",
+            "this is my spot",
+            "it's my spot!",
+            "hey, this is my spot, can you leave please?",
+            "leave me alone",
+            "I'm hunting here",
+            "go away",
+            "sorry, i was here first",
+            "can you hunt somewhere else?",
+            "can you go",
+        ];
+        for line in english {
+            assert_eq!(asks(line), Some(0), "{line}");
+        }
+        let spanish = [
+            "puedes irte",
+            "¿te puedes ir, por favor?",
+            "me dejas este sitio",
+            "este es mi sitio",
+            "vete de aquí",
+            "hola, estoy cazando aquí, ¿puedes irte?",
+            "déjame solo",
+            "busca otro sitio porfa",
+        ];
+        for line in spanish {
+            assert_eq!(asks(line), Some(1), "{line}");
+        }
+        let others = [
+            "lets go",
+            "let's go!",
+            "go left",
+            "please go left",
+            "go",
+            "can you go left please",
+            "dont leave",
+            "please don't go",
+            "i have to leave now",
+            "can i leave?",
+            "leave the loot",
+            "did he leave",
+            "is this my spot?",
+            "leave some for me",
+            "what a nice spot",
+            "can you help me",
+            "please",
+            "hi",
+            "thanks",
+            "when do you leave",
+            "vamos",
+            "no te vayas",
+            "puedes irte a la izquierda",
+            "ve a la izquierda",
+            "me voy",
+            "por favor",
+            "donde estas cazando",
+            "que buen sitio",
+        ];
+        for line in others {
+            assert_eq!(asks(line), None, "{line}");
         }
     }
 }

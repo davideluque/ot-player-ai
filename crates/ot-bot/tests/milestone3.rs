@@ -417,3 +417,54 @@ async fn a_bot_hunts_on_beside_a_real_player() {
     .await
     .unwrap();
 }
+
+/// Asked to go, with plenty left to fight, a bot answers, goes and stays away.
+#[tokio::test(flavor = "current_thread")]
+async fn a_bot_leaves_its_hunting_place_when_a_real_player_asks() {
+    let accounts = [account(1, 1005, 1005)];
+    let config = SimConfig {
+        accounts: accounts.to_vec(),
+        step_time: Duration::from_millis(160),
+        fight_turn: Duration::from_millis(400),
+        armed: true,
+        wildlife: true,
+        tame: true,
+        ..SimConfig::default()
+    };
+    let sim = Sim::start(config).await;
+    let install = Install::new("asked-away", &sim, &accounts, "");
+    let hunter = HUNTER.replace("{ hunt = [0.2, 0.3] }", "{ hunt = [5, 5] }");
+    let words = std::fs::read_to_string(common::shipped_behavior().join("company.toml")).unwrap();
+    install.use_behavior(&format!("{hunter}\n{words}"));
+    let field = ot_sim::RATS[0];
+    for (dx, dy) in [(4, 4), (4, 2), (4, 0), (4, -2), (4, -4), (3, 3), (3, 1), (3, -1), (3, -3)] {
+        let at = Position::new(field.x - dx, (i32::from(field.y) + dy) as u16, field.z);
+        sim.add_monster("Rat", at, 200, 0);
+    }
+
+    with_manager(&install, async {
+        let at = || sim.position_of("Bot 1").expect("it is alive and in the game").x;
+        let kills = |e: &[SimEvent]| count(e, |e| matches!(e, SimEvent::Killed { .. }));
+        let lines = |e: &[SimEvent]| count(e, |e| matches!(e, SimEvent::Said { who, .. } if who == "Bot 1"));
+        sim.wait_for("the hunt", Duration::from_secs(120), |e| kills(e) >= 1).await;
+        let ana = sim.add_puppet("Ana", Position::new(field.x - 10, field.y, field.z));
+        // This asks nobody to leave.
+        sim.puppet_say(ana, "please go left");
+        for _ in 0..80 {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            assert!(at() >= ot_sim::WILDS_WEST - 1, "it stays: at {}", at());
+        }
+        let said = lines(&sim.events());
+        sim.puppet_say(ana, "Hey, this is my spot, can you leave please?");
+        sim.wait_for("an answer", Duration::from_secs(12), |e| lines(e) > said).await;
+        let mut gone = false;
+        for _ in 0..300 {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            gone |= at() < field.x - 20;
+            assert!(!gone || at() < field.x - 12, "it came back: at {}", at());
+        }
+        assert!(gone && kills(&sim.events()) < 9, "at {} after {} kills", at(), kills(&sim.events()));
+    })
+    .await
+    .unwrap();
+}

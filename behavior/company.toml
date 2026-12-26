@@ -9,6 +9,7 @@ sociable = [0.5, 1.0]        # how likely the shyest and the most outgoing say y
 stay_minutes = [60, 120]     # then it has to go; longer for the patient
 wait_for_seconds = 120       # out of sight for this long, and it goes its own way
 hunt_together = 4            # so many bots at most go on one hunt
+stay_away_minutes = 20       # so long a bot keeps away from a hunting place that a real player asked it to leave
 heal_below = 0.4             # of the other's health: it gives them a potion, when it has some to spare
 
 # What people say, by language. A line may hold a few words more. The bot answers
@@ -30,6 +31,12 @@ lost = ["where are you?", "i lost you"]
 no_way = ["i dont know the way there", "i cant go there"]
 never = ["no", "not with you", "no, i remember you {name}"]   # to one it holds a grudge against (relations.toml)
 bye = ["bye", "bye {name}", "thanks, bye", "was fun, bye", "see you {name}"]
+# A real player wants the hunting place for themselves. A bot goes when that is all they
+# say, but for the words under `polite`: "please go" sends it away, "please go left" does
+# not. By name only that one goes, else everyone who hears it.
+go_away = ["leave", "please go", "go please", "go pls", "pls go", "can you go", "could you go", "go away", "go somewhere else", "leave me alone", "leave us alone", "leave here", "leave this place", "leave this spot", "leave the spot", "leave this cave", "get out", "get out of here", "get lost", "this is my spot", "this is our spot", "this is my place", "this is my cave", "this is my respawn", "this is my spawn", "it s my spot", "its my spot", "my spot", "my cave", "my respawn", "my spawn", "i am hunting here", "i m hunting here", "im hunting here", "we are hunting here", "i hunt here", "i was here first", "i was hunting here", "this spot is taken", "spot taken", "i need this spot", "can i have this spot", "can i have the spot", "hunt somewhere else", "go hunt somewhere else", "find another spot", "find another place", "i want to hunt alone", "i want to be alone"]
+polite = ["please", "pls", "plz", "hey", "hi", "hello", "sorry", "thanks", "thx", "ty", "ok", "bro", "man", "mate", "dude", "friend", "now", "can", "could", "would", "you", "guys", "and", "so"]
+goes = ["ok", "ok, sorry", "sure, all yours", "ok, i go somewhere else", "np, good luck", "oh sorry, i leave"]
 ask = ["want to hunt together? i am at the depot", "lets hunt? meet me at the depot", "hunt with me? i wait at the depot"]
 must_go = ["i have to go now, bye", "need to go now, was fun", "i go home now, bye {name}"]
 
@@ -50,5 +57,8 @@ lost = ["donde estas?", "te perdi"]
 no_way = ["no conozco el camino", "no puedo ir ahi"]
 never = ["no", "contigo no", "no, me acuerdo de ti {name}"]
 bye = ["chao", "chao {name}", "gracias, adios", "nos vemos {name}"]
+go_away = ["puedes irte", "te puedes ir", "podrias irte", "te podrias ir", "pueden irse", "podeis iros", "vete", "vete de aqui", "vayanse", "iros", "largate", "fuera", "fuera de aqui", "me dejas este sitio", "me dejas el sitio", "me dejas este lugar", "me dejas el lugar", "me dejas este spot", "me dejas solo", "me dejas sola", "dejame solo", "dejame sola", "dejame este sitio", "dejame este lugar", "este es mi sitio", "este es mi lugar", "este es mi spot", "este sitio es mio", "este lugar es mio", "es mi sitio", "es mi lugar", "mi sitio", "mi spot", "estoy cazando aqui", "estamos cazando aqui", "yo cazo aqui", "yo estaba aqui primero", "estaba aqui primero", "yo estaba primero", "busca otro sitio", "busca otro lugar", "ve a otro sitio", "ve a otro lugar", "vete a otro sitio", "vete a otro lugar", "caza en otro sitio", "caza en otro lugar", "caza en otro lado", "este sitio esta ocupado", "este lugar esta ocupado", "quiero cazar solo", "quiero cazar sola", "necesito este sitio"]
+polite = ["por", "favor", "porfa", "porfavor", "hola", "oye", "ey", "perdon", "perdona", "gracias", "ok", "ahora", "ya", "amigo", "amiga", "tio", "tia", "y", "es", "que", "tu", "yo"]
+goes = ["ok", "ok, perdon", "claro, todo tuyo", "vale, me voy", "perdon, ya me voy", "dale, suerte"]
 ask = ["cazamos juntos? estoy en el depot", "vamos a cazar? te espero en el depot"]
 must_go = ["me tengo que ir, chao", "ya me voy a casa, chao {name}"]

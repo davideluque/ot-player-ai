@@ -690,11 +690,18 @@ impl Brain {
             busy: false,
             spent: self.spent,
             must_leave: self.making_room.is_some(),
+            hunts: self.hunts_here(world),
             at_me: &[],
             potions: &[],
             now,
         };
         self.company.on_events(events, &scene, &mut self.shared.people.borrow_mut(), &mut self.voice, &mut self.rng);
+        if let (Some(_), Some(here)) = (self.company.asked_away(), world.pos) {
+            let ground = self.trip.and_then(|i| self.shared.knowledge.grounds.get(i));
+            let place = ground.map_or(here, |ground| ground.center);
+            let hold = std::time::Duration::from_secs_f64(self.behavior.company.stay_away_minutes * 60.0);
+            self.shared.claims.borrow_mut().keep_away_from(place, self.shared.owner, hold);
+        }
         self.reflexes.on_events(events, world.rules, now);
         self.pack.on_events(events, world.rules, now);
         let (wardrobe, looks) = (&self.shared.wardrobe, &self.behavior.outfit);
@@ -767,6 +774,14 @@ impl Brain {
             .collect();
         let may_fight = |name: &str| may_fight.iter().any(|may| may == name);
         self.reflexes.keep_the_peace(world, may_fight, out);
+    }
+
+    /// Whether the bot is at the hunting place it came for, or came along to.
+    fn hunts_here(&self, world: &World) -> bool {
+        let Some(here) = world.pos else { return false };
+        let ground = self.trip.filter(|_| !self.trip_over).and_then(|i| self.shared.knowledge.grounds.get(i));
+        let along = || self.shared.bands.borrow().follows(self.shared.owner) && !self.shared.knowledge.is_safe(here);
+        ground.is_some_and(|ground| tree::is_on(ground, here)) || along()
     }
 
     /// The server tells who struck whom. "You lose 12 hitpoints due to an attack
@@ -1255,6 +1270,7 @@ impl Brain {
                 busy: self.at_a_counter,
                 spent: self.spent || kit.armed == pack::Armed::Empty,
                 must_leave: self.making_room.is_some(),
+                hunts: false,
                 at_me: &at_me,
                 potions: defs.heal.as_ref().map_or(&[], |heal| heal.potions.as_slice()),
                 now,
@@ -1328,7 +1344,6 @@ impl Brain {
                 banking: false,
                 finds: &mut self.finds,
                 is_bot: &is_bot,
-                gives_way: self.behavior.gives_way,
                 personality: &self.personality,
                 stretch: 1.0,
                 break_for: &mut self.break_for,
