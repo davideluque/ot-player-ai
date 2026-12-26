@@ -228,10 +228,11 @@ pub struct Knowledge {
     spell_words: HashSet<String>,
     /// Monsters by lower-case name.
     beasts: HashMap<String, Beast>,
-    /// How strong one must be to meet one of a kind, by lower-case name.
-    foes: HashMap<String, Fits>,
-    /// Where each monster starts out, and its lower-case name, by squares of the map.
-    lairs: HashMap<(u16, u16, u8), Vec<(Position, String)>>,
+    /// The kinds of monster that live on the map: the lower-case name, and how strong
+    /// one must be to meet one of them, if the server's files say what it does.
+    kinds: Vec<(String, Option<Fits>)>,
+    /// Where each monster starts out, and its place in `kinds`, by squares of the map.
+    lairs: HashMap<(u16, u16, u8), Vec<(Position, u16)>>,
     /// What can be eaten, and how filling each thing is.
     foods: HashMap<u16, u32>,
     /// What each shop NPC deals in, by lower-case name.
@@ -323,7 +324,7 @@ impl Knowledge {
             strikes: Vec::new(),
             spell_words: HashSet::new(),
             beasts: HashMap::new(),
-            foes: HashMap::new(),
+            kinds: Vec::new(),
             lairs: HashMap::new(),
             foods: HashMap::new(),
             wares: HashMap::new(),
@@ -991,8 +992,6 @@ impl Knowledge {
                 drops: !monster.loot.is_empty(),
             };
             self.add_beast(&monster.name, beast);
-            let alone = Fits::of(&[(danger::Foe::of(monster), 1)], self.rules.fighters);
-            self.foes.insert(monster.name.to_lowercase(), alone);
         }
         // Where each monster starts, moved onto the nearest walkable tile.
         let mut members: Vec<(Position, &str)> = Vec::new();
@@ -1006,8 +1005,14 @@ impl Knowledge {
                 members.push((pos, spawn.name.as_str()));
             }
         }
+        let mut kinds: HashMap<&str, u16> = HashMap::new();
         for (home, name) in &members {
-            self.lairs.entry(lair_square(*home)).or_default().push((*home, name.to_lowercase()));
+            let kind = *kinds.entry(name).or_insert_with(|| {
+                let alone = |monster| Fits::of(&[(danger::Foe::of(monster), 1)], self.rules.fighters);
+                self.kinds.push((name.to_lowercase(), monsters.get(name).map(alone)));
+                (self.kinds.len() - 1) as u16
+            });
+            self.lairs.entry(lair_square(*home)).or_default().push((*home, kind));
         }
         // The land around them is theirs. Protection zones stay what they are.
         for (home, _) in &members {
@@ -1058,7 +1063,9 @@ impl Knowledge {
                 *counts.entry(members[*i].1).or_default() += 1;
             }
             let mut threat = Some(Threat::default());
-            let mut experience = 0;
+            // What is known of it, also when one kind among them is not.
+            let gains = counts.iter().filter_map(|(name, count)| Some(monsters.get(name)?.experience * count));
+            let experience: u32 = gains.sum();
             let mut fiercest: Vec<(u32, f64)> = Vec::new();
             for (name, count) in &counts {
                 match (monsters.get(name), &mut threat) {
@@ -1070,7 +1077,6 @@ impl Knowledge {
                         t.damage_per_second = t.damage_per_second.max(m.damage_per_second());
                         t.ranged |= m.has_ranged_attack();
                         t.lingering |= m.attacks.iter().any(|a| a.condition.is_some());
-                        experience += m.experience * count;
                     }
                     _ => threat = None,
                 }
@@ -1292,13 +1298,13 @@ impl Knowledge {
     /// each: `None` when the server's files do not say what it does.
     pub fn met_on(&self, way: &[Position], sees: u32) -> BTreeMap<&str, Option<&Fits>> {
         let mut met = BTreeMap::new();
-        // Whoever stands so close to one tile stands about as close to the next.
-        for at in way.iter().step_by(2) {
+        for at in way {
             let (x, y, z) = lair_square(*at);
             for (x, y) in (0..9).map(|i| ((x + i % 3).wrapping_sub(1), (y + i / 3).wrapping_sub(1))) {
                 let near = self.lairs.get(&(x, y, z)).into_iter().flatten();
-                for (_, name) in near.filter(|(home, _)| home.distance(*at) <= sees.min(LAIR_SQUARE.into())) {
-                    met.entry(name.as_str()).or_insert_with(|| self.foes.get(name));
+                for (_, kind) in near.filter(|(home, _)| home.distance(*at) <= sees.min(LAIR_SQUARE.into())) {
+                    let (name, fits) = &self.kinds[usize::from(*kind)];
+                    met.insert(name.as_str(), fits.as_ref());
                 }
             }
         }

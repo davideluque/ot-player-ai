@@ -77,33 +77,65 @@ impl Fits {
     }
 }
 
-/// The share of its health a character of this level loses in a fight with the worst
-/// of these that come at once, and a little bad luck.
-fn costs(foes: &[(Foe, u32)], fighter: &Fighter, level: u32, party: usize) -> f64 {
-    let others = party.saturating_sub(1) as f64;
-    let health = fighter.health_at(level).max(1.0);
-    let cut = (fighter.cut_at(level) * (1.0 + HELPS * others)).max(0.1);
-    let mut pack: Vec<(f64, f64)> = Vec::new();
-    for (foe, count) in foes {
-        let hurts = foe.blows * fighter.let_through + foe.other;
-        pack.extend(std::iter::repeat_n((foe.health, hurts), (*count as usize).min(AT_ONCE)));
-    }
-    pack.sort_by(|a, b| b.1.total_cmp(&a.1).then(b.0.total_cmp(&a.0)));
-    pack.truncate(AT_ONCE);
-    // Those that hurt most for what it takes to kill them go first.
-    pack.sort_by(|a, b| (b.1 / b.0.max(1.0)).total_cmp(&(a.1 / a.0.max(1.0))));
-    let (mut seconds, mut taken) = (0.0, 0.0);
-    for (monster_health, hurts) in pack {
-        seconds += monster_health / cut;
-        taken += hurts * seconds;
-    }
-    taken = (taken / (1.0 + SHARES * others) - fighter.mends * health * seconds).max(0.0);
-    let hardest = foes.iter().map(|(foe, _)| foe.hardest).fold(0.0, f64::max);
-    (taken + BAD_LUCK * hardest) / health
+/// The worst that can come at once, as the health of each and what it takes each
+/// second from somebody who fights like this, in the order in which one kills them.
+#[derive(Clone, Copy, Debug, Default)]
+struct Pack {
+    these: [(f64, f64); AT_ONCE],
 }
 
+impl Pack {
+    /// One after the other, the one that makes the fight the costliest: that may be
+    /// one that bites hard, or one that bites little and long.
+    fn worst_of(foes: &[(Foe, u32)], let_through: f64) -> Self {
+        let mut taken = vec![0; foes.len()];
+        let mut worst = Self::default();
+        for place in 0..AT_ONCE {
+            let with = |(index, (foe, _)): (usize, &(Foe, u32))| {
+                let mut pack = worst;
+                pack.these[place] = (foe.health, foe.blows * let_through + foe.other);
+                // Those that hurt most for what it takes to kill them go first.
+                let first = |m: &(f64, f64)| m.1 / m.0.max(1.0);
+                pack.these[..=place].sort_by(|a, b| first(b).total_cmp(&first(a)));
+                (index, pack)
+            };
+            let left = foes.iter().enumerate().filter(|(index, (_, count))| taken[*index] < *count);
+            let next = left.map(with).max_by(|a, b| a.1.bites_for(1.0).total_cmp(&b.1.bites_for(1.0)));
+            let Some((index, pack)) = next else { break };
+            taken[index] += 1;
+            worst = pack;
+        }
+        worst
+    }
+
+    /// What they take from one who takes this much off them each second.
+    fn bites_for(&self, cut: f64) -> f64 {
+        let (mut seconds, mut taken) = (0.0, 0.0);
+        for (health, hurts) in self.these {
+            seconds += health / cut;
+            taken += hurts * seconds;
+        }
+        taken
+    }
+
+    fn health(&self) -> f64 {
+        self.these.iter().map(|(health, _)| health).sum()
+    }
+}
+
+/// The lowest level at which the fight, with a little bad luck, costs no more than it
+/// may.
 fn lowest_level(foes: &[(Foe, u32)], fighter: &Fighter, party: usize) -> Option<u32> {
-    let up_to_it = |level: u32| costs(foes, fighter, level, party) <= MAY_COST;
+    let pack = Pack::worst_of(foes, fighter.let_through);
+    let hardest = foes.iter().map(|(foe, _)| foe.hardest).fold(0.0, f64::max);
+    let others = party.saturating_sub(1) as f64;
+    let up_to_it = |level: u32| {
+        let health = fighter.health_at(level).max(1.0);
+        let cut = (fighter.cut_at(level) * (1.0 + HELPS * others)).max(0.1);
+        let mended = fighter.mends * health * pack.health() / cut;
+        let taken = (pack.bites_for(cut) / (1.0 + SHARES * others) - mended).max(0.0);
+        (taken + BAD_LUCK * hardest) / health <= MAY_COST
+    };
     if !up_to_it(HIGHEST) {
         return None;
     }
@@ -146,9 +178,7 @@ fn look_up<'a>(knowledge: &'a Knowledge, temple: Position, ground: &'a Ground) -
 fn thinkable(ground: &Ground, fighters: &[Fighter], level: Option<u32>) -> bool {
     let Some(level) = level.map(f64::from) else { return true };
     let near = |needs: u32| (level * FAR_BELOW..=level * FAR_ABOVE).contains(&f64::from(needs));
-    fighters
-        .iter()
-        .any(|fighter| [1, PARTY].iter().any(|party| ground.fits.level(fighter.with, *party).is_some_and(near)))
+    fighters.iter().any(|fighter| (1..=PARTY).any(|party| ground.fits.level(fighter.with, party).is_some_and(near)))
 }
 
 fn shown(level: Option<u32>) -> String {
@@ -156,7 +186,7 @@ fn shown(level: Option<u32>) -> String {
 }
 
 /// What `otbot dangers` prints: every ground with something to gain, once, under
-/// the city nearest to it, the easiest first.
+/// the nearest city there is a way from, as the crow flies, the easiest first.
 pub fn map(knowledge: &Knowledge, level: Option<u32>) -> String {
     let rules = knowledge.rules;
     let Some(front) = rules.fighters.first().map(|fighter| fighter.with) else { return String::new() };
@@ -167,15 +197,21 @@ pub fn map(knowledge: &Knowledge, level: Option<u32>) -> String {
         temples = places.map(|place| (place.name.as_str(), place.center)).collect();
     }
     let mut cities: Vec<Vec<Entry>> = temples.iter().map(|_| Vec::new()).collect();
+    let mut no_way = 0;
     for ground in knowledge.grounds.iter().filter(|g| g.experience > 0 && thinkable(g, rules.fighters, level)) {
         // On foot there and back: temples of the same land only.
         let on_foot = |temple: Position| ground.region != 0 && knowledge.region(temple) == ground.region;
         let near = temples.iter().enumerate().map(|(city, (_, temple))| (temple.distance(ground.center), city));
-        let nearest = near.filter(|(far, city)| *far <= MAP_TILES && on_foot(temples[*city].1)).min();
-        if let Some((city, entry)) =
-            nearest.and_then(|(_, city)| Some((city, look_up(knowledge, temples[city].1, ground)?)))
-        {
-            cities[city].push(entry);
+        let mut near: Vec<(u32, usize)> =
+            near.filter(|(far, city)| *far <= MAP_TILES && on_foot(temples[*city].1)).collect();
+        if near.is_empty() {
+            continue;
+        }
+        near.sort_unstable();
+        let found = near.iter().find_map(|(_, city)| Some((*city, look_up(knowledge, temples[*city].1, ground)?)));
+        match found {
+            Some((city, entry)) => cities[city].push(entry),
+            None => no_way += 1,
         }
     }
     let mut out = String::new();
@@ -187,6 +223,7 @@ pub fn map(knowledge: &Knowledge, level: Option<u32>) -> String {
             let alone = rules.characters.vocations.iter();
             let alone: Vec<String> =
                 alone.map(|(who, with)| format!("{who} {}", shown(ground.fits.level(*with, 1)))).collect();
+            let together: Vec<String> = (2..=PARTY).map(|party| shown(ground.fits.level(front, party))).collect();
             let floors = match down {
                 0 => String::new(),
                 down if down > 0 => format!(", {down} down"),
@@ -195,9 +232,9 @@ pub fn map(knowledge: &Knowledge, level: Option<u32>) -> String {
             let past = worst.map_or(String::new(), |(who, needs)| format!(", past {who} ({})", shown(needs)));
             let c = ground.center;
             out += &format!(
-                "  {}; {PARTY} together {}: {} at {},{},{}, {steps} steps{floors}{past}; {} exp and {:.0} gold each\n",
+                "  {}; 2/3/4 together {}: {} at {},{},{}, {steps} steps{floors}{past}; {} exp and {:.0} gold each\n",
                 alone.join(", "),
-                shown(ground.fits.level(front, PARTY)),
+                together.join("/"),
                 ground.describe(),
                 c.x,
                 c.y,
@@ -206,6 +243,9 @@ pub fn map(knowledge: &Knowledge, level: Option<u32>) -> String {
                 ground.pay.max(0.0),
             );
         }
+    }
+    if no_way > 0 {
+        out += &format!("{no_way} more places have no way there that a bot would find\n");
     }
     out
 }
@@ -253,7 +293,9 @@ mod tests {
         let of = |with, party| fits.level(with, party).unwrap_or(u32::MAX);
         let parties: Vec<u32> = (1..=PARTY).map(|party| of(FightsWith::Melee, party)).collect();
         assert!(parties.windows(2).all(|pair| pair[1] < pair[0]), "{parties:?}");
-        assert!(of(FightsWith::Wand, 1) > of(FightsWith::Melee, 1));
+        let mage = Fits::of(&[(foe(260, 105), 3)], fast());
+        let mage = |with| mage.level(with, 1).expect("both are up to it at some level");
+        assert!(mage(FightsWith::Wand) > mage(FightsWith::Melee));
         assert_eq!(of(FightsWith::Melee, 9), parties[PARTY - 1], "a bigger party counts as the biggest");
     }
 
@@ -267,46 +309,83 @@ mod tests {
     }
 
     #[test]
-    fn nobody_is_up_to_what_would_kill_anybody_or_what_nobody_knows() {
+    fn a_crowd_of_weak_ones_does_not_hide_one_that_is_hard_to_kill() {
+        let (weak, tough) = (foe(20, 8), foe(4000, 30));
+        let by_itself = alone(&[(tough, 1)]);
+        assert!(by_itself > 2 * FIRST_LEVEL, "{by_itself}");
+        assert!(alone(&[(weak, 30), (tough, 1)]) >= by_itself);
+        assert!(alone(&[(tough, 1), (weak, 30)]) >= by_itself, "in whatever order");
+    }
+
+    #[test]
+    fn nobody_is_up_to_what_would_kill_anybody() {
         assert_eq!(Fits::of(&[(foe(1_000_000, 90_000), 1)], fast()).level(FightsWith::Melee, PARTY), None);
         assert_eq!(Fits::default().level(FightsWith::Melee, 1), None);
     }
 
-    fn town() -> Knowledge {
+    fn world(rows: &[&str]) -> Knowledge {
         let mut monsters = Monsters::default();
         monsters.add(beast("Snake", 15, 8, 10));
         monsters.add(beast("Rat", 260, 105, 150));
-        // The snakes live behind the rats; beside them something nobody knows.
-        let rows = [
+        knowledge_with(rows, &monsters)
+    }
+
+    /// The snakes live behind the rats.
+    fn town() -> Knowledge {
+        world(&[
             "###############################################",
             "#:::::#.......................................#",
             "#::T::d...........r.r.r...........s.s.........#",
             "#:::::#.......................................#",
             "###############################################",
-        ];
-        knowledge_with(&rows, &monsters)
+        ])
     }
 
     #[test]
     fn the_map_tells_the_level_the_way_and_what_is_met_on_it() {
-        let printed = map(&town(), None);
+        let knowledge = town();
+        let printed = map(&knowledge, None);
         let lines: Vec<&str> = printed.lines().collect();
         assert_eq!(lines.len(), 3, "{printed}");
         assert!(lines[0].ends_with("2 places"), "{printed}");
+        let one_rat = Fits::of(&[(foe(260, 105), 1)], knowledge.rules.fighters).level(FightsWith::Melee, 1).unwrap();
         assert!(lines[1].contains("knight 8,") && lines[1].contains("2 snake at "), "the easiest first: {printed}");
-        assert!(lines[1].contains("past rat ("), "{printed}");
+        assert!(lines[1].contains(&format!("past rat ({one_rat})")), "{printed}");
         assert!(lines[2].contains("3 rat at ") && !lines[2].contains("past"), "{printed}");
         assert!(lines[2].contains("150 exp"), "{printed}");
+        // From the temple at 103 to the middle one of the rats at 120, or right beside it.
+        let steps: usize = lines[2].split(" steps").next().unwrap().rsplit(' ').next().unwrap().parse().unwrap();
+        assert!((13..=17).contains(&steps), "{printed}");
+    }
+
+    #[test]
+    fn a_monster_nobody_knows_makes_the_level_of_its_ground_unknown() {
+        let knowledge = world(&[
+            "##############################################",
+            "#:::::#......................................#",
+            "#::T::d..........r.x.r............s.s........#",
+            "#:::::#......................................#",
+            "##############################################",
+        ]);
+        let printed = map(&knowledge, None);
+        let lines: Vec<&str> = printed.lines().collect();
+        assert_eq!(lines.len(), 3, "{printed}");
+        assert!(lines[1].contains("2 snake at ") && lines[1].contains("(?)"), "met on the way: {printed}");
+        assert!(lines[2].contains("knight ?,") && lines[2].contains("2/3/4 together ?/?/?"), "{printed}");
     }
 
     #[test]
     fn with_a_level_the_map_leaves_out_what_is_far_from_it() {
         let knowledge = town();
-        let places = |level| map(&knowledge, Some(level)).lines().count() - 1;
+        let shown = |level: u32| {
+            let printed = map(&knowledge, Some(level));
+            (printed.contains("3 rat at "), printed.contains("2 snake at "))
+        };
         let rats = knowledge.grounds.iter().find(|g| g.monsters[0].0 == "Rat").unwrap();
-        let needs = rats.fits.level(FightsWith::Melee, 1).unwrap();
-        assert!(needs > 2 * FIRST_LEVEL, "{needs}");
-        assert_eq!(places(needs), 1, "the rats alone");
-        assert_eq!(places(1000), 0);
+        let needs = |party| rats.fits.level(FightsWith::Melee, party).unwrap();
+        assert!(needs(1) > 2 * FIRST_LEVEL, "{}", needs(1));
+        assert_eq!(shown(needs(1)), (true, false));
+        assert_eq!(shown(FIRST_LEVEL), (true, true), "four of them are up to the rats: {}", needs(PARTY));
+        assert_eq!(shown(1000), (false, false));
     }
 }
