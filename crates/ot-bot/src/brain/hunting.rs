@@ -369,14 +369,37 @@ pub fn victim(world: &World, knowledge: &Knowledge, here: Position, fair_game: i
     (more.is_none() && open && one.health_percent > 0 && fair_game(&one.name)).then_some(one.id)
 }
 
-/// The monsters that the `real` players in sight are fighting: those right beside one of
-/// them, and, since they may shoot, those that are hurt. But not what was hurt before
-/// they came, or by the bot itself: those are in `ours`, and stay the bots' own fight.
-pub fn of_real_players(world: &World, real: &[Position], ours: &[u32]) -> Vec<u32> {
-    let beside = |at: Position| real.iter().any(|p| p.z == at.z && p.distance(at) <= 1);
-    let monsters = world.visible_creatures().filter(|c| c.kind == CreatureKind::Monster && !ours.contains(&c.id));
-    let shot_at = |c: &crate::world::Creature| c.health_percent < 100 && real.iter().any(|p| p.z == c.pos.z);
-    monsters.filter(|c| beside(c.pos) || shot_at(c)).map(|c| c.id).collect()
+/// Which fights are the bots' own, with real players about.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct OwnFights(Vec<u32>);
+
+impl OwnFights {
+    /// The bot goes for this one.
+    pub fn begin(&mut self, id: u32) {
+        if !self.0.contains(&id) {
+            self.0.push(id);
+        }
+    }
+
+    /// The monsters that the `real` players in sight are fighting: those right beside
+    /// one of them, and, since they may shoot, those that are hurt. But not what was hurt
+    /// before they came, or what the bot itself began with. One of theirs that attacks
+    /// the bot stays theirs, though it is the bot's `target` then.
+    pub fn theirs(&mut self, world: &World, real: &[Position], target: Option<u32>) -> Vec<u32> {
+        let monsters = || world.visible_creatures().filter(|c| c.kind == CreatureKind::Monster);
+        if real.is_empty() {
+            self.0 = monsters().filter(|c| c.health_percent < 100).map(|c| c.id).collect();
+        }
+        let theirs = |c: &&crate::world::Creature| {
+            let beside = real.iter().any(|p| p.z == c.pos.z && p.distance(c.pos) <= 1);
+            beside || (c.health_percent < 100 && real.iter().any(|p| p.z == c.pos.z))
+        };
+        let theirs: Vec<u32> = monsters().filter(|c| !self.0.contains(&c.id)).filter(theirs).map(|c| c.id).collect();
+        if let Some(id) = target.filter(|id| !theirs.contains(id)) {
+            self.begin(id);
+        }
+        theirs
+    }
 }
 
 /// The next monster of this ground to go for: the nearest in sight that nobody
@@ -786,16 +809,24 @@ mod tests {
 
     #[test]
     fn what_a_real_player_fights_is_theirs_unless_the_bots_were_at_it_before() {
-        let theirs = |x: u16, health: u8, real: &[Position], ours: &[u32]| {
-            let (world, _) = scene(&[(ANA, "Ana", 103, 100, 100), (RAT, "Rat", x, 100, health)]);
-            of_real_players(&world, real, ours) == [RAT]
-        };
+        let with_rat = |x: u16, health: u8| scene(&[(ANA, "Ana", 103, 100, 100), (RAT, "Rat", x, 100, health)]).0;
         let ana = [Position::new(103, 100, 7)];
-        assert!(theirs(104, 100, &ana, &[]), "right beside her");
-        assert!(theirs(106, 60, &ana, &[]), "she may be shooting at it");
-        assert!(!theirs(105, 100, &ana, &[]), "any other is anybody's, however near");
-        assert!(!theirs(106, 60, &ana, &[RAT]) && !theirs(104, 60, &ana, &[RAT]), "it was ours when she came");
-        assert!(!theirs(104, 60, &[], &[]), "between bots it is nobody's");
-        assert!(!theirs(104, 60, &[Position::new(103, 100, 8)], &[]), "she is on another floor");
+        let fresh = |x, health, real: &[Position]| OwnFights::default().theirs(&with_rat(x, health), real, None);
+        assert_eq!(fresh(104, 100, &ana), [RAT], "right beside her");
+        assert_eq!(fresh(106, 60, &ana), [RAT], "she may be shooting at it");
+        assert_eq!(fresh(105, 100, &ana), [], "any other is anybody's, however near");
+        assert_eq!(fresh(104, 60, &[]), [], "between bots it is nobody's");
+        assert_eq!(fresh(104, 60, &[Position::new(103, 100, 8)]), [], "she is on another floor");
+        // It was hurt when she came, or the bot had gone for it.
+        let mut own = OwnFights::default();
+        own.theirs(&with_rat(106, 60), &[], None);
+        assert_eq!(own.theirs(&with_rat(104, 50), &ana, None), []);
+        let mut own = OwnFights::default();
+        own.begin(RAT);
+        assert_eq!(own.theirs(&with_rat(104, 50), &ana, Some(RAT)), []);
+        // One of hers bites the bot: it strikes back, and it is still hers.
+        let mut own = OwnFights::default();
+        assert_eq!(own.theirs(&with_rat(104, 50), &ana, Some(RAT)), [RAT]);
+        assert_eq!(own.theirs(&with_rat(105, 30), &ana, Some(RAT)), [RAT]);
     }
 }
