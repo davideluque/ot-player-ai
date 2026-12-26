@@ -809,21 +809,22 @@ mod tests {
 
     #[test]
     fn what_a_real_player_fights_is_theirs_unless_the_bots_were_at_it_before() {
+        const NOBODYS: [u32; 0] = [];
         let with_rat = |x: u16, health: u8| scene(&[(ANA, "Ana", 103, 100, 100), (RAT, "Rat", x, 100, health)]).0;
         let ana = [Position::new(103, 100, 7)];
         let fresh = |x, health, real: &[Position]| OwnFights::default().theirs(&with_rat(x, health), real, None);
         assert_eq!(fresh(104, 100, &ana), [RAT], "right beside her");
         assert_eq!(fresh(106, 60, &ana), [RAT], "she may be shooting at it");
-        assert_eq!(fresh(105, 100, &ana), [], "any other is anybody's, however near");
-        assert_eq!(fresh(104, 60, &[]), [], "between bots it is nobody's");
-        assert_eq!(fresh(104, 60, &[Position::new(103, 100, 8)]), [], "she is on another floor");
+        assert_eq!(fresh(105, 100, &ana), NOBODYS, "any other is anybody's, however near");
+        assert_eq!(fresh(104, 60, &[]), NOBODYS, "between bots it is nobody's");
+        assert_eq!(fresh(104, 60, &[Position::new(103, 100, 8)]), NOBODYS, "she is on another floor");
         // It was hurt when she came, or the bot had gone for it.
         let mut own = OwnFights::default();
         own.theirs(&with_rat(106, 60), &[], None);
-        assert_eq!(own.theirs(&with_rat(104, 50), &ana, None), []);
+        assert_eq!(own.theirs(&with_rat(104, 50), &ana, None), NOBODYS);
         let mut own = OwnFights::default();
         own.begin(RAT);
-        assert_eq!(own.theirs(&with_rat(104, 50), &ana, Some(RAT)), []);
+        assert_eq!(own.theirs(&with_rat(104, 50), &ana, Some(RAT)), NOBODYS);
         // One of hers bites the bot: it strikes back, and it is still hers.
         let mut own = OwnFights::default();
         assert_eq!(own.theirs(&with_rat(104, 50), &ana, Some(RAT)), [RAT]);
