@@ -273,7 +273,9 @@ fn no_company_for_it(ctx: &Ctx, here: Position) -> Option<String> {
         c.kind == CreatureKind::Player && c.pos.z == here.z && c.pos.distance(here) <= BESIDE_TILES
     };
     let mut players = ctx.world.visible_creatures().filter(near).filter(|c| c.id != ctx.world.player_id);
-    let rival = players.find(|c| !ctx.hunter.pushy && ctx.people.tie(&c.name).grudge());
+    // With one it has words with just now, it goes by how that ends.
+    let open = |name: &str| ctx.quarrels.is_about(name, ctx.now);
+    let rival = players.find(|c| !ctx.hunter.pushy && !open(&c.name) && ctx.people.tie(&c.name).grudge());
     rival.map(|c| c.name.clone())
 }
 
@@ -950,8 +952,8 @@ impl Node {
                 moving_on.beside = rival.as_ref().map(|_| moving_on.beside.unwrap_or(ctx.now));
                 let leaves = rival.filter(|_| moving_on.beside.is_some_and(|since| ctx.now - since > BESIDE_SECONDS));
                 let leaves = leaves.or_else(|| {
-                    let still_here = |name: &&str| super::company::by_name(ctx.world, name).is_some();
-                    ctx.quarrels.leaves(ctx.now).filter(still_here).map(str::to_string)
+                    let still_here = |name: &str| super::company::by_name(ctx.world, name).is_some();
+                    ctx.quarrels.leaves(ctx.now, still_here).map(str::to_string)
                 });
                 let leaves = gives_way.then(|| "a real player".to_string()).or(leaves);
                 if let (None, Some(loot), false) = (&busy_with, &ctx.pack_defs.loot, overtime || off) {
@@ -996,7 +998,9 @@ impl Node {
                 let since = ctx.people.seconds_since_pick(ctx.now);
                 let rested = !marked && since.is_none_or(|since| since > PICK_A_FIGHT_AGAIN_SECONDS);
                 // Or one that has asked somebody to stop, and has had enough of them.
-                let enough_of = ctx.quarrels.fights(ctx.now).map(str::to_string);
+                let opponent = |name: &str| hunting::opponent(ctx.world, ctx.knowledge, here, name);
+                let there = |name: &str| opponent(name).is_some() && (ctx.fair_game)(name);
+                let enough_of = ctx.quarrels.fights(ctx.now, there).map(str::to_string);
                 let picks = ctx.temper.attacks || enough_of.is_some();
                 if let (None, true, false, true, true) = (&busy_with, looking, hurt, picks, rested) {
                     // Not even one of those goes for a friend.
@@ -1005,7 +1009,10 @@ impl Node {
                         Some(name) => {
                             hunting::opponent(ctx.world, ctx.knowledge, here, name).filter(|_| fair_game(name))
                         }
-                        None => hunting::victim(ctx.world, ctx.knowledge, here, fair_game),
+                        // What it has with somebody already goes its own way.
+                        None => hunting::victim(ctx.world, ctx.knowledge, here, |name| {
+                            fair_game(name) && !ctx.quarrels.is_about(name, ctx.now)
+                        }),
                     };
                     if let Some(id) = victim {
                         let name = ctx.reflexes.engage(id, &around, ctx.mover, ctx.now, ctx.out);

@@ -23,6 +23,8 @@ const CALMS_SECONDS: f64 = 420.0;
 const WORDS_SECONDS: (f64, f64) = (6.0, 14.0);
 /// What it made up its mind to holds this long.
 const HOLDS_SECONDS: f64 = 180.0;
+/// Whoever struck a monster this shortly before the bot went for it was there first.
+const BEFORE_SECONDS: f64 = 10.0;
 /// Against somebody this much stronger nobody begins a fight.
 const FAIR: f64 = 0.85;
 
@@ -89,6 +91,11 @@ pub struct Quarrels {
     with: HashMap<String, Quarrel>,
     /// The monsters in sight that are a real player's: about those there is no quarrel.
     pub theirs: Vec<u32>,
+    /// Who struck which monster lately, by lower-case names: (monster, player, when).
+    blows: Vec<(String, String, f64)>,
+    /// The monster it is fighting, and who has as good a right to it: they were at it
+    /// first, or came to the bot's help.
+    fight: Option<(u32, Vec<String>)>,
 }
 
 impl Quarrels {
@@ -106,6 +113,10 @@ impl Quarrels {
             answer: None,
         };
         let quarrel = self.with.entry(name.to_lowercase()).or_insert_with(fresh);
+        // What it once decided has worn off, and it begins again: they have been asked.
+        if quarrel.answer.is_some_and(|(_, until)| now >= until) {
+            (quarrel.answer, quarrel.anger, quarrel.said) = (None, 0.0, 1);
+        }
         if wrong == Wrong::TookMonster && now - quarrel.last < SAME_SECONDS {
             return;
         }
@@ -114,6 +125,48 @@ impl Quarrels {
             quarrel.anger += if wrong == Wrong::Stole { THEFT_COUNTS } else { 1.0 };
         }
         (quarrel.wrong, quarrel.last) = (wrong, now);
+    }
+
+    /// Somebody struck a monster of this name.
+    pub fn saw_a_blow(&mut self, monster: &str, by: &str, now: f64) {
+        self.blows.retain(|(_, _, at)| now - at < BEFORE_SECONDS);
+        self.blows.push((monster.to_lowercase(), by.to_lowercase(), now));
+    }
+
+    /// What it is fighting now. When that is a new one, those who are at it already have
+    /// as good a right to it: `beside` are the players next to it.
+    pub fn is_at(&mut self, target: Option<(u32, &str)>, beside: impl FnOnce() -> Vec<String>, now: f64) {
+        let Some((id, monster)) = target else {
+            self.fight = None;
+            return;
+        };
+        if self.fight.as_ref().is_some_and(|(current, _)| *current == id) {
+            return;
+        }
+        let struck =
+            self.blows.iter().filter(|(whom, _, at)| now - at < BEFORE_SECONDS && whom.eq_ignore_ascii_case(monster));
+        let mut rightful: Vec<String> = struck.map(|(_, by, _)| by.clone()).collect();
+        rightful.extend(beside().into_iter().map(|name| name.to_lowercase()));
+        self.fight = Some((id, rightful));
+    }
+
+    /// They came to the bot's help: this fight is theirs as well.
+    pub fn is_welcome(&mut self, name: &str) {
+        if let Some((_, rightful)) = &mut self.fight {
+            rightful.push(name.to_lowercase());
+        }
+    }
+
+    /// Whether this monster is the bot's own, against this player.
+    pub fn is_its_own(&self, monster: u32, against: &str) -> bool {
+        let rightful = |names: &Vec<String>| names.iter().any(|name| name.eq_ignore_ascii_case(against));
+        let begun = self.fight.as_ref().is_some_and(|(id, names)| *id == monster && !rightful(names));
+        begun && !self.theirs.contains(&monster)
+    }
+
+    /// Whether there is something between them at the moment.
+    pub fn is_about(&self, name: &str, now: f64) -> bool {
+        self.with.get(&name.to_lowercase()).is_some_and(|quarrel| now - quarrel.last < CALMS_SECONDS)
     }
 
     /// Those it has something to say to, or to make up its mind about: the names.
@@ -145,12 +198,19 @@ impl Quarrels {
                 (0, Wrong::Stole) => &lines.thief,
                 _ => &lines.enough,
             };
-            if let Some(line) = rng.pick(lines) {
-                voice.say(Speech::Say(line.replace("{name}", name)), now, rng);
+            // Nobody comes to blows over something they never said.
+            let Some(line) = rng.pick(lines) else {
+                quarrel.answer = Some((Answer::LetsBe, now + HOLDS_SECONDS));
+                return;
+            };
+            if !voice.say(Speech::Say(line.replace("{name}", name)), now, rng) {
+                quarrel.waits_until = now + 2.0;
+                return;
             }
             people.tell_for_good(format!("asks {name} to stop: {}", quarrel.wrong.in_words()), now);
             quarrel.said += 1;
-            quarrel.waits_until = now + rng.range(WORDS_SECONDS.0, WORDS_SECONDS.1);
+            let heard = voice.done_at().unwrap_or(now);
+            quarrel.waits_until = heard + rng.range(WORDS_SECONDS.0, WORDS_SECONDS.1);
             // The next one is enough.
             quarrel.anger = quarrel.patience - 0.5;
             return;
@@ -165,19 +225,34 @@ impl Quarrels {
         people.tell_for_good(format!("{does} {name}, who {}: {why}", quarrel.wrong.in_words()), now);
     }
 
-    /// Whom it has made up its mind to go for.
-    pub fn fights(&self, now: f64) -> Option<&str> {
-        self.with(Answer::Fights, now)
+    /// Whom it has made up its mind to go for, among those who are `there`.
+    pub fn fights(&self, now: f64, there: impl Fn(&str) -> bool) -> Option<&str> {
+        self.with(Answer::Fights, now, there)
     }
 
     /// Whom it leaves the place to.
-    pub fn leaves(&self, now: f64) -> Option<&str> {
-        self.with(Answer::Leaves, now)
+    pub fn leaves(&self, now: f64, there: impl Fn(&str) -> bool) -> Option<&str> {
+        self.with(Answer::Leaves, now, there)
     }
 
-    fn with(&self, wanted: Answer, now: f64) -> Option<&str> {
+    fn with(&self, wanted: Answer, now: f64, there: impl Fn(&str) -> bool) -> Option<&str> {
         let so = |quarrel: &&Quarrel| quarrel.answer.is_some_and(|(answer, until)| answer == wanted && now < until);
-        self.with.values().find(so).map(|quarrel| quarrel.name.as_str())
+        self.with.values().filter(so).map(|quarrel| quarrel.name.as_str()).find(|name| there(name))
+    }
+
+    /// Before the first blow it looks once more: they may have got well meanwhile.
+    /// Whom it now leaves in peace.
+    pub fn thinks_again(&mut self, odds_with: impl Fn(&str) -> Option<Odds>) -> Vec<String> {
+        let mut spared = Vec::new();
+        for quarrel in self.with.values_mut() {
+            if let Some((answer @ Answer::Fights, _)) = &mut quarrel.answer {
+                if odds_with(&quarrel.name).is_some_and(|odds| odds.ratio() < FAIR * 0.9) {
+                    *answer = Answer::LetsBe;
+                    spared.push(quarrel.name.clone());
+                }
+            }
+        }
+        spared
     }
 
     /// It has come to blows, or cannot any more: that is that.
@@ -275,18 +350,18 @@ mod tests {
         let mut s = Scene::new(1.0, 3);
         s.pass(15, Some(Wrong::TookMonster), EVEN, true);
         s.pass(400, None, EVEN, true);
-        assert!(s.said.is_empty() && s.quarrels.fights(s.now).is_none(), "{:?}", s.said);
+        assert!(s.said.is_empty() && s.quarrels.fights(s.now, |_| true).is_none(), "{:?}", s.said);
         for _ in 0..40 {
-            if s.quarrels.fights(s.now).is_some() {
+            if s.quarrels.fights(s.now, |_| true).is_some() {
                 break;
             }
             s.pass(15, Some(Wrong::TookMonster), EVEN, true);
         }
-        assert_eq!(s.quarrels.fights(s.now), Some("Ana"));
+        assert_eq!(s.quarrels.fights(s.now, |_| true), Some("Ana"));
         assert_eq!(s.said[0], "mine Ana", "{:?}", s.said);
         assert!(s.people.news().iter().any(|line| line.contains("has had enough of Ana")));
         s.quarrels.is_over("Ana");
-        assert_eq!(s.quarrels.fights(s.now), None);
+        assert_eq!(s.quarrels.fights(s.now, |_| true), None);
     }
 
     #[test]
@@ -298,7 +373,70 @@ mod tests {
         assert_eq!(s.said, ["give it back"]);
         s.pass(600, None, EVEN, true);
         assert_eq!(s.said.len(), 1);
-        assert_eq!((s.quarrels.fights(s.now), s.quarrels.leaves(s.now)), (None, None));
+        assert_eq!((s.quarrels.fights(s.now, |_| true), s.quarrels.leaves(s.now, |_| true)), (None, None));
+    }
+
+    /// A quarrel that has come to the point of blows.
+    fn at_the_point_of_blows() -> Scene {
+        let mut s = Scene::new(1.0, 3);
+        while s.quarrels.fights(s.now, |_| true).is_none() {
+            s.pass(15, Some(Wrong::TookMonster), EVEN, true);
+        }
+        s
+    }
+
+    #[test]
+    fn before_the_first_blow_it_looks_again_at_who_is_there_and_how_strong() {
+        let mut s = at_the_point_of_blows();
+        assert_eq!(s.quarrels.fights(s.now, |name| name != "Ana"), None, "she is not there");
+        assert!(s.quarrels.thinks_again(|_| Some(EVEN)).is_empty());
+        assert_eq!(s.quarrels.thinks_again(|_| Some(Odds { their_level: 90.0, ..EVEN })), ["Ana"]);
+        assert_eq!(s.quarrels.fights(s.now, |_| true), None);
+    }
+
+    #[test]
+    fn what_it_decided_wears_off_and_so_does_the_quarrel() {
+        let mut s = at_the_point_of_blows();
+        s.pass(200, None, EVEN, true);
+        assert_eq!(s.quarrels.fights(s.now, |_| true), None);
+        for _ in 0..40 {
+            s.pass(15, Some(Wrong::TookMonster), EVEN, true);
+        }
+        assert!(s.quarrels.with["ana"].answer.is_some(), "she went on, and it decides again");
+        assert!(s.quarrels.is_about("Ana", s.now));
+        assert!(!s.quarrels.is_about("Ana", s.now + CALMS_SECONDS));
+    }
+
+    #[test]
+    fn nobody_fights_over_what_they_never_said() {
+        let mut s = Scene::new(1.0, 3);
+        for _ in 0..600 {
+            s.now += 1.0;
+            s.quarrels.wronged("Ana", Wrong::Stole, 0.5, &mut s.rng, s.now);
+            for name in s.quarrels.open() {
+                let mood = Mood { temper: &s.temper, brave: 1.0, patient: 0.5, odds: Some(EVEN), may_fight: true };
+                let (people, voice) = (&mut s.people, &mut s.voice);
+                s.quarrels.answer(&name, &mood, &Lines::default(), people, voice, &mut s.rng, s.now);
+            }
+            assert_eq!(s.quarrels.fights(s.now, |_| true), None);
+        }
+    }
+
+    #[test]
+    fn a_monster_is_its_own_only_against_those_who_came_later_and_not_to_help() {
+        let mut quarrels = Quarrels::default();
+        quarrels.saw_a_blow("Rat", "Ana", 100.0);
+        quarrels.is_at(Some((7, "Rat")), || vec!["Bob".into()], 105.0);
+        assert!(!quarrels.is_its_own(7, "ana"), "she had struck it before");
+        assert!(!quarrels.is_its_own(7, "Bob"), "he stood at it before");
+        assert!(quarrels.is_its_own(7, "Cid"));
+        assert!(!quarrels.is_its_own(8, "Cid"), "another monster");
+        quarrels.is_welcome("Cid");
+        assert!(!quarrels.is_its_own(7, "Cid"), "came to its help");
+        quarrels.is_at(Some((8, "Rat")), Vec::new, 200.0);
+        assert!(quarrels.is_its_own(8, "Ana"), "a new monster, long after");
+        quarrels.theirs = vec![8];
+        assert!(!quarrels.is_its_own(8, "Ana"), "a real player's");
     }
 
     /// How a hundred quarrels end: let be, left, fought.

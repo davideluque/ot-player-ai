@@ -253,6 +253,12 @@ pub async fn run_session(
             }
             _ = tick.tick() => {
                 let now = started.elapsed().as_secs_f64();
+                // What bots may do to real players may just have changed: not one more
+                // thought by the old rules.
+                if reloadable && behavior.has_changed().unwrap_or(false) {
+                    brain.set_behavior(Rc::clone(&behavior.borrow_and_update()));
+                    log::line(name, "behavior files reloaded");
+                }
                 match &mut leaving {
                     None if !died => brain.tick(&world, now, &mut out),
                     Some((since, asked)) => {
