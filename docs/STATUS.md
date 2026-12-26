@@ -6,10 +6,13 @@ list again. Ideas for later are in #74.
 
 ## Where things stand (26 December 2026)
 
-- **All bots are offline since 26 December, 02:39 UTC, by the owner's wish.** Start none
-  until the owner says so. Nothing is broken: their characters, memories and friendships
-  are kept. After the clean-up, 3 bots are to stay online.
-- The program is finished for this round: everything is merged. What is owed is the
+- **The bots may play again** (the owner, 26 December); the session that leads this project
+  decides when, how many and how long. #75 says what it tells the others first. All were
+  offline since 02:39 UTC that day. After the clean-up, 3 bots are to stay online.
+- **Under way: braver hunts (#94).** The plan and its steps are in the issue. Done so far:
+  the danger map (`crates/ot-bot/src/danger.rs`, `otbot dangers`), which the bots do not
+  use yet. Its levels are estimates until they are compared with real fights.
+- Everything before that is merged. What is owed besides is the
   eight-hour proof with 15 bots (#72), which has not been done in full, one restart of the
   server with bots online (#68), and then the clean-up (#73).
 - The bots live on the owner's Canary server, 20 of them, under real names, in nine cities,
@@ -28,7 +31,6 @@ list again. Ideas for later are in #74.
 | 7: talking without an AI model | done: short answers and small talk about what really happened, in English and Spanish (`behavior/talk.toml`) |
 | 8: ready to learn from a player | the format, a recorder for the bots and `otbot learn` are done ([learning-format.md](learning-format.md)); nothing acts on them yet |
 
-Asked for by the owner and **not started**: braver hunts instead of rats (#94).
 To be decided with the owner: an alert when the bots are in trouble (#95).
 
 ## The long runs so far

@@ -7,6 +7,7 @@ pub mod bot;
 pub mod brain;
 pub mod config;
 pub mod control;
+pub mod danger;
 pub mod knowledge;
 pub mod learning;
 pub mod log;

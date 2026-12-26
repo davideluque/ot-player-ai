@@ -169,7 +169,11 @@ wire, the reader and the rules. Then:
 2. `otbot knowledge` prints what the bots know of the map: places, spots to
    stand on, ways between floors. Look it over; a reader that gets flags
    wrong shows here first.
-3. Log one bot in on a server of your own and watch it: walk, eat, shop,
+3. `otbot dangers` prints the hunting places with the level each one calls for.
+   That comes from `Rules::fighters`: what a usual character of each level takes
+   off a monster and what it bears, at the pace of that server. Compare a few
+   places with what players say.
+4. Log one bot in on a server of your own and watch it: walk, eat, shop,
    bank, hunt. Something is only done when it has been seen in the game.
 
 The first profile is `tfs-860`: a server built on The Forgotten Server that

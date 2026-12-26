@@ -7,7 +7,7 @@
 
 use anyhow::{bail, Result};
 use ot_data::Reader;
-use ot_game::rules::{Characters, Fights, FightsWith, Lines, Mending, Speeds, Talk, Things, Walking, Words};
+use ot_game::rules::{Characters, Fighter, Fights, FightsWith, Lines, Mending, Speeds, Talk, Things, Walking, Words};
 use ot_game::{Rules, Wire};
 
 /// The profile of a config.toml that names none: the server the bots grew up on.
@@ -137,6 +137,30 @@ const TFS_860: Rules = Rules {
             ("a knight of level 50", 815),
         ],
     },
+    // The plain game: about what a character's health lets one guess.
+    fighters: &[
+        Fighter {
+            with: FightsWith::Melee,
+            health: (185, 15),
+            cuts: &[(8, 9.0), (20, 18.0), (50, 40.0), (100, 78.0)],
+            let_through: 0.55,
+            mends: 0.0,
+        },
+        Fighter {
+            with: FightsWith::Distance,
+            health: (185, 10),
+            cuts: &[(8, 9.0), (20, 15.0), (50, 30.0), (100, 55.0)],
+            let_through: 0.7,
+            mends: 0.0,
+        },
+        Fighter {
+            with: FightsWith::Wand,
+            health: (185, 5),
+            cuts: &[(8, 9.0), (20, 12.0), (50, 20.0), (100, 32.0)],
+            let_through: 0.8,
+            mends: 0.0,
+        },
+    ],
     cities: &[],
 };
 
@@ -168,6 +192,32 @@ const CANARY_860: Rules = Rules {
     // takes at least five times as much off a monster at level 20 as in the plain
     // game, and nearly four times at level 100; the bots count on less.
     fights: Fights { turn_seconds: 0.8, spells_sooner: 2.0, hits_harder: 2.5, ..TFS_860.fights },
+    // Reckoned from `pace.lua` for the plain gear the bots wear, and then halved for
+    // armour, misses and walking up to the next one. Healing is still to be
+    // measured on the server: `mends` is the number to change then.
+    fighters: &[
+        Fighter {
+            with: FightsWith::Melee,
+            health: (185, 15),
+            cuts: &[(8, 27.0), (20, 80.0), (50, 140.0), (80, 175.0), (150, 230.0)],
+            let_through: 0.55,
+            mends: 0.0,
+        },
+        Fighter {
+            with: FightsWith::Distance,
+            health: (185, 10),
+            cuts: &[(8, 28.0), (20, 75.0), (50, 135.0), (80, 165.0), (150, 220.0)],
+            let_through: 0.7,
+            mends: 0.0,
+        },
+        Fighter {
+            with: FightsWith::Wand,
+            health: (185, 5),
+            cuts: &[(8, 30.0), (20, 65.0), (50, 120.0), (80, 140.0), (150, 180.0)],
+            let_through: 0.8,
+            mends: 0.0,
+        },
+    ],
     // A plain use is refused there.
     things: Things { coins_change: true, ..TFS_860.things },
     // Without food a little comes back too, too little to wait for.
@@ -320,6 +370,29 @@ mod tests {
                 ],
                 last_colour: 132,
             },
+            fighters: &[
+                Fighter {
+                    with: FightsWith::Melee,
+                    health: (185, 15),
+                    cuts: &[(8, 9.0), (20, 18.0), (50, 40.0), (100, 78.0)],
+                    let_through: 0.55,
+                    mends: 0.0,
+                },
+                Fighter {
+                    with: FightsWith::Distance,
+                    health: (185, 10),
+                    cuts: &[(8, 9.0), (20, 15.0), (50, 30.0), (100, 55.0)],
+                    let_through: 0.7,
+                    mends: 0.0,
+                },
+                Fighter {
+                    with: FightsWith::Wand,
+                    health: (185, 5),
+                    cuts: &[(8, 9.0), (20, 12.0), (50, 20.0), (100, 32.0)],
+                    let_through: 0.8,
+                    mends: 0.0,
+                },
+            ],
         };
         assert_eq!(*Profile::default().rules(), expected);
         assert_eq!(Profile::default().name, DEFAULT);
@@ -348,6 +421,10 @@ mod tests {
         assert_eq!((its.fights.spell_seconds(4000), its.fights.group_seconds(1000)), (2.0, 1.0));
         assert_eq!((its.talk.npc_hears, its.walking.step_beat_ms), (4, 50));
         assert_eq!(its.characters, ours.characters);
+        for (its, ours) in its.fighters.iter().zip(ours.fighters) {
+            assert_eq!((its.with, its.health, its.let_through), (ours.with, ours.health, ours.let_through));
+            assert!([8, 20, 50, 100].iter().all(|level| its.cut_at(*level) > 2.0 * ours.cut_at(*level)));
+        }
     }
 
     #[test]

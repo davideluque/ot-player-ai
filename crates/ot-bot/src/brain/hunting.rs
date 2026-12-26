@@ -358,6 +358,7 @@ mod tests {
             }),
             experience,
             pay: 0.0,
+            fits: Default::default(),
         }
     }
 

@@ -8,6 +8,7 @@ use crate::brain::hunting;
 use crate::brain::temperament::People;
 use crate::config::{BotEntry, Config};
 use crate::control::{self, Command};
+use crate::danger;
 use crate::knowledge::Knowledge;
 use crate::learning::record::Recorder;
 use crate::log;
@@ -148,6 +149,14 @@ pub enum Farewell {
 pub fn knowledge(config: &Config) -> Result<String> {
     let (setup, _) = load_setup(config)?;
     Ok(setup.knowledge.summary() + &hunting::prospects(&setup.knowledge))
+}
+
+/// Every hunting place around the cities, and how strong one must be for it; with
+/// a level, only those a character of that level might think of.
+pub fn dangers(config: &Config, level: Option<usize>) -> Result<String> {
+    let (setup, _) = load_setup(config)?;
+    let level = level.map(|level| u32::try_from(level).unwrap_or(u32::MAX));
+    Ok(danger::map(&setup.knowledge, level))
 }
 
 /// Checks everything `run` would load, without connecting anywhere.
