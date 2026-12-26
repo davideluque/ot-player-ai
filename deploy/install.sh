@@ -2,6 +2,7 @@
 # Installs the bots on this machine, or updates them: run it again after a new
 # build. Run it as root from the folder with the program's source:
 #   cargo build --release && sudo deploy/install.sh
+# or from the unpacked package for x86, which has the program in it.
 #
 # It makes one user (otbots), two folders (/opt/otbots with the program,
 # /srv/otbots with the settings and the bots' memories), one service (otbots)

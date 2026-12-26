@@ -15,6 +15,17 @@ cargo build --release          # as yourself; some minutes
 sudo deploy/install.sh         # makes the user, the folders, the service, the command
 ```
 
+On a small x86 machine beside a running game, take the finished package: on GitHub
+under "Actions", "Package", "Run workflow", then download `otbots-x86_64` from that
+run and copy it over.
+
+```sh
+unzip otbots-x86_64.zip && sha256sum -c otbots-x86_64.tar.gz.sha256
+tar -xzf otbots-x86_64.tar.gz && sudo otbots/deploy/install.sh
+```
+
+An update goes the same way, with a newer package.
+
 `install.sh` starts nothing yet. What it makes:
 
 | Where | What |
