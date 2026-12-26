@@ -349,6 +349,7 @@ mod tests {
             with: ot_game::rules::FightsWith::Melee,
             party: 1,
             courage: None,
+            daring: false,
         }
     }
 
