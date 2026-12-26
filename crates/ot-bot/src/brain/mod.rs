@@ -269,7 +269,7 @@ pub struct Brain {
     /// Hurt, nothing to eat and no money for food.
     wont_mend: bool,
     can_hunt_known_until: f64,
-    can_hunt_at_health: (u32, bool),
+    can_hunt_at_health: (u32, bool, u32, usize),
     pub mover: Mover,
     pub voice: Voice,
     pub status: MindStatus,
@@ -383,7 +383,7 @@ impl Brain {
             needy: false,
             wont_mend: false,
             can_hunt_known_until: 0.0,
-            can_hunt_at_health: (0, false),
+            can_hunt_at_health: (0, false, 0, 1),
             voice,
             status,
         }
@@ -488,7 +488,7 @@ impl Brain {
             leaving: true,
             stays: false,
             parched: false,
-            up_to_it: false,
+            hunts: &[],
         };
         let defs = &self.behavior.reflexes;
         // No plans, but it still heals, still runs, and still sees off what is at
@@ -910,9 +910,10 @@ impl Brain {
             self.next_evaluation = now + EVALUATE_EVERY;
             // Where it could hunt is judged from home, and what it fears, from here.
             // Finding out means walking the ways there in thought: now and then is enough.
-            let grown = (hunter.max_health, hunter.bare_handed) != self.can_hunt_at_health;
+            let strength = (hunter.max_health, hunter.bare_handed, hunter.level, hunter.party);
+            let grown = strength != self.can_hunt_at_health;
             if let Some(here) = world.pos.filter(|_| now >= self.can_hunt_known_until || grown) {
-                self.can_hunt_at_health = (hunter.max_health, hunter.bare_handed);
+                self.can_hunt_at_health = strength;
                 // Standing somewhere the map does not know as land (pushed onto
                 // something odd, or just arrived), there is no telling: ask again soon.
                 let home = self.shared.knowledge.home(here);
@@ -1079,10 +1080,21 @@ impl Brain {
         let duel::Advice { fights, runs, away, stays } = advice;
         let leaving = self.making_room.is_some();
         let parched = self.drained && self.wont_mend;
-        let ground = self.trip.and_then(|i| self.shared.knowledge.grounds.get(i));
-        let up_to_it = hunter.courage.is_some() && ground.is_some_and(|ground| hunting::suits(ground, &hunter));
+        // What it came for, or came along for with the one that leads them.
+        let grounds = &self.shared.knowledge.grounds;
+        let goes_with = self.shared.bands.borrow().goes_with(self.shared.owner);
+        let (ground, party) = match goes_with {
+            Some((leader, party)) => {
+                let at = self.shared.claims.borrow().held_by(leader);
+                (at.and_then(|at| grounds.iter().find(|ground| ground.center == at)), party)
+            }
+            None => (self.trip.filter(|_| !self.trip_over).and_then(|i| grounds.get(i)), hunter.party),
+        };
+        let going = hunting::Hunter { party, ..hunter };
+        let ground = ground.filter(|ground| hunter.courage.is_some() && hunting::suits(ground, &going));
+        let hunts = ground.map_or(&[][..], |ground| &ground.monsters);
         let me =
-            reflexes::Me { vocation, brave, careful, fights, harmless, runs, away, leaving, stays, parched, up_to_it };
+            reflexes::Me { vocation, brave, careful, fights, harmless, runs, away, leaving, stays, parched, hunts };
         // Healing needs no hands: it goes on beside whatever else is done. Only
         // one thing at a time waits for the server's answer, though: "Sorry, not
         // possible." must not be taken for the answer to something else.

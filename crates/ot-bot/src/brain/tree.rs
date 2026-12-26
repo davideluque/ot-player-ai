@@ -653,9 +653,12 @@ impl Node {
                 // fists will not do, and for one whose wand has drunk its mana.
                 let armed = ctx.pack.kit(ctx.world, ctx.knowledge).armed;
                 let ground = ctx.trip.and_then(|i| ctx.knowledge.grounds.get(i));
-                let beyond_it = ctx.hunter.bare_handed && ground.is_some_and(|g| !hunting::suits(g, &ctx.hunter));
+                // Or for one whose company has gone, where it is not up to it alone.
+                let may_change = ctx.hunter.bare_handed || ctx.hunter.courage.is_some();
+                let beyond_it = may_change && ground.is_some_and(|g| !hunting::suits(g, &ctx.hunter));
                 if armed == Armed::Empty || beyond_it || ctx.hunter.spent {
                     let why = match (beyond_it, ctx.hunter.spent) {
+                        (true, _) if !ctx.hunter.bare_handed => "not up to this place any more",
                         (true, _) if armed == Armed::Ready => "little left to throw",
                         (true, _) => "nothing to fight with",
                         (false, true) => "out of mana",
