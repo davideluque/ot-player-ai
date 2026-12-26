@@ -266,11 +266,8 @@ fn no_company_for_it(ctx: &Ctx, here: Position) -> Option<String> {
     rival.map(|c| c.name.clone())
 }
 
-/// The real players in sight on this floor that it gives way to: name and place.
+/// The real players in sight on this floor: name and place.
 fn real_players(ctx: &Ctx, here: Position) -> Vec<(String, Position)> {
-    if ctx.gives_way.is_none() {
-        return Vec::new();
-    }
     let others = ctx.world.visible_creatures().filter(|c| c.kind == CreatureKind::Player && c.pos.z == here.z);
     let real = others.filter(|c| c.id != ctx.world.player_id && !(ctx.is_bot)(&c.name));
     real.map(|c| (c.name.clone(), c.pos)).collect()
@@ -914,7 +911,7 @@ impl Node {
                 } else {
                     None
                 };
-                if home.is_none() && leaves.is_none() && moving_on.rests.is_some() && (real.is_empty() || bitten) {
+                if home.is_none() && leaves.is_none() && moving_on.rests.is_some() {
                     // Something it cannot get at bites it: no place to rest.
                     let walks = *ctx.mover.state() == MoveState::Moving;
                     match ctx.knowledge.home(here).filter(|_| bitten) {

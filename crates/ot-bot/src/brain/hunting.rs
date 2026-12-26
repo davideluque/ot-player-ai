@@ -378,13 +378,11 @@ pub fn victim(world: &World, knowledge: &Knowledge, here: Position, fair_game: i
     (more.is_none() && open && one.health_percent > 0 && fair_game(&one.name)).then_some(one.id)
 }
 
-/// A monster this near a real player is theirs.
-const THEIRS_TILES: u32 = 5;
-
 /// The next monster of this ground to go for: the nearest in sight that nobody
 /// else is at (unless the hunter does not care), that is not one of `given_up`
-/// and does not stand on feared land. What is near one of the `real` players is
-/// theirs, whoever the hunter is.
+/// and does not stand on feared land. What one of the `real` players is fighting is
+/// theirs, whoever the hunter is: a monster right beside them, or, since they may
+/// shoot, one that is hurt already.
 pub fn prey(
     world: &World,
     ground: &Ground,
@@ -406,7 +404,7 @@ pub fn prey(
         .filter(|c| ground.monsters.iter().any(|(name, _)| name.eq_ignore_ascii_case(&c.name)))
         .filter(|c| c.pos.distance(ground.center) <= ground.radius + WILD_MARGIN)
         .filter(|c| !feared(fears, c.pos))
-        .filter(|c| !real.iter().any(|p| p.z == c.pos.z && p.distance(c.pos) <= THEIRS_TILES))
+        .filter(|c| !real.iter().any(|p| p.z == c.pos.z && (p.distance(c.pos) <= 1 || c.health_percent < 100)))
         // Somebody is standing next to it: that one is taken.
         .filter(|c| pushy || !players.iter().any(|p| p.z == c.pos.z && p.distance(c.pos) <= 1))
         .min_by_key(|c| (c.pos.distance(here), c.id))
@@ -782,7 +780,13 @@ mod tests {
         let (world, _) = scene(&[(ANA, "Ana", 103, 100, 100), (RAT, "Rat", 104, 100, 100)]);
         assert_eq!(prey(&world, &ground, here, &[], &[], false, &[]), None);
         assert_eq!(prey(&world, &ground, here, &[], &[], true, &[]), Some(RAT));
-        // What is near a real player is theirs, even for one that does not care.
-        assert_eq!(prey(&world, &ground, here, &[], &[], true, &[here]), None);
+        // What a real player is at is theirs, even for one that does not care.
+        let ana = Position::new(103, 100, 7);
+        assert_eq!(prey(&world, &ground, here, &[], &[], true, &[ana]), None);
+        // And what they shoot at. Any other is anybody's, however near.
+        let two_off = |health| scene(&[(ANA, "Ana", 103, 100, 100), (RAT, "Rat", 105, 100, health)]).0;
+        assert_eq!(prey(&two_off(60), &ground, here, &[], &[], true, &[ana]), None);
+        assert_eq!(prey(&two_off(60), &ground, here, &[], &[], false, &[]), Some(RAT), "between bots it is nobody's");
+        assert_eq!(prey(&two_off(100), &ground, here, &[], &[], false, &[ana]), Some(RAT));
     }
 }
