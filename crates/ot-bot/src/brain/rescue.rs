@@ -8,6 +8,7 @@
 
 use super::company::spare_potion;
 use super::hunting::{self, Hunter};
+use super::pace::Sight;
 use super::pieces::Surroundings;
 use super::reflexes::Reflexes;
 use super::temperament::People;
@@ -130,7 +131,7 @@ impl Rescuer {
 
     /// A potion for a friend right beside the bot who needs it more: that takes a
     /// free hand and no steps.
-    pub fn heal(&mut self, eye: &Eye, people: &mut People, out: &mut Vec<Deed>) {
+    pub fn heal(&mut self, eye: &Eye, people: &mut People, reflexes: &mut Reflexes, out: &mut Vec<Deed>) {
         let (world, now) = (eye.around.world, eye.now);
         let Some(here) = world.pos.filter(|_| now >= self.next_potion) else { return };
         let monsters = || world.visible_creatures().filter(|c| c.kind == CreatureKind::Monster && c.health_percent > 0);
@@ -147,6 +148,9 @@ impl Rescuer {
         });
         let Some(friend) = friend else { return };
         let Some(item_id) = spare_potion(world, eye.potions, eye.carried) else { return };
+        if !reflexes.ready(Sight::Friend(friend.id), world, now) {
+            return;
+        }
         out.push(Deed::UseOnCreature { from: Place::Anywhere, item_id, creature_id: friend.id });
         self.next_potion = now + POTION_PAUSE_SECONDS;
         people.tell_for_good(format!("gives {} a potion", friend.name), now);

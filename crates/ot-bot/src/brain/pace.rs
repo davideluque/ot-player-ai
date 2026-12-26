@@ -4,6 +4,7 @@
 
 use crate::config::Personality;
 use crate::rng::Rng;
+use std::collections::HashMap;
 
 /// Quicker than this is no human, however good.
 pub const SOONEST_SECONDS: f64 = 0.2;
@@ -16,17 +17,53 @@ const TROUBLE_SLOWS: f64 = 0.6;
 /// One monster in so many is overlooked while there are others to go for.
 const OVERLOOKED_ONE_IN: u64 = 25;
 
+/// Something a bot has to see before it can act on it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Sight {
+    /// Somebody to fight.
+    Foe(u32),
+    /// Several of them right beside it.
+    Crowd,
+    /// It is time to run.
+    Danger,
+    /// It is hurt.
+    Wound,
+    /// It is out of mana.
+    Thirst,
+    /// Somebody else is hurt.
+    Friend(u32),
+}
+
+impl Sight {
+    /// What was gone for so many seconds is something new again. One it thought of
+    /// fighting a moment ago it still knows.
+    fn lasts(self) -> f64 {
+        if matches!(self, Sight::Foe(_)) {
+            3.0
+        } else {
+            0.5
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+struct Seen {
+    acts_at: f64,
+    last: f64,
+}
+
 #[derive(Clone, Debug)]
 pub struct Pace {
     /// What it usually takes, in seconds. Zero (only tests have it): no time at all.
     usual: f64,
     seed: u64,
     rng: Rng,
+    seen: HashMap<Sight, Seen>,
 }
 
 impl Default for Pace {
     fn default() -> Self {
-        Self { usual: 0.0, seed: 0, rng: Rng::seeded(0) }
+        Self { usual: 0.0, seed: 0, rng: Rng::seeded(0), seen: HashMap::new() }
     }
 }
 
@@ -34,7 +71,7 @@ impl Pace {
     pub fn of(personality: &Personality, seed: u64) -> Self {
         let Personality { brave, lazy, patient, .. } = *personality;
         let usual = 0.4 + 0.22 * lazy + 0.12 * patient - 0.1 * brave;
-        Self { usual, seed, rng: Rng::seeded(seed) }
+        Self { usual, seed, rng: Rng::seeded(seed), seen: HashMap::new() }
     }
 
     /// How long until it acts on what it sees now. `trouble` goes from 0 to 1.
@@ -47,6 +84,27 @@ impl Pace {
         let late = if late { self.rng.range(1.8, 3.0) } else { 1.0 };
         let seconds = self.usual * self.rng.range(0.7, 1.5) * (1.0 + TROUBLE_SLOWS * trouble) * late;
         seconds.max(SOONEST_SECONDS)
+    }
+
+    /// Whether it can act by now on what it sees: called for as long as it is there.
+    pub fn ready(&mut self, sight: Sight, trouble: f64, now: f64) -> bool {
+        self.seen.retain(|sight, seen| now - seen.last <= sight.lasts());
+        let acts_at = match self.seen.get(&sight) {
+            Some(seen) => seen.acts_at,
+            None => now + self.seconds(trouble),
+        };
+        self.seen.insert(sight, Seen { acts_at, last: now });
+        now >= acts_at
+    }
+
+    /// That is over: the next time it is something new.
+    pub fn forget(&mut self, sight: Sight) {
+        self.seen.remove(&sight);
+    }
+
+    /// A fight began or ended: whom to go for next is a new question.
+    pub fn forget_foes(&mut self) {
+        self.seen.retain(|sight, _| !matches!(sight, Sight::Foe(_)));
     }
 
     /// Whether this monster escapes its notice at first, with others about.
@@ -84,6 +142,28 @@ mod tests {
         assert!((0.6..1.0).contains(&slow[500]), "{}", slow[500]);
         // Now and then something is noticed late.
         assert!(quick[990] > 1.5 * quick[500], "{} and {}", quick[990], quick[500]);
+    }
+
+    #[test]
+    fn everything_new_takes_its_own_moment_and_nothing_waits_for_ever() {
+        let mut pace = Pace::of(&Personality::default(), 7);
+        let first = |pace: &mut Pace, sight: Sight, from: f64| {
+            let mut ticks = (0..60).map(|i| from + f64::from(i) / 10.0);
+            ticks.find(|now| pace.ready(sight, 0.0, *now)).expect("some time") - from
+        };
+        assert!(first(&mut pace, Sight::Foe(1), 10.0) >= 0.2);
+        // Another one is new, however long it has looked at the first.
+        assert!(first(&mut pace, Sight::Foe(2), 16.0) >= 0.2);
+        // Two that take turns are both seen in the end.
+        let mut turns = (0..60).map(|i| (u32::from(i % 2 == 0), 30.0 + f64::from(i) / 10.0));
+        assert!(turns.any(|(id, now)| pace.ready(Sight::Foe(id), 0.0, now)));
+        // One that comes and goes is no stranger each time.
+        let mut comes = (0..100).filter(|i| i % 20 < 4).map(|i| 50.0 + f64::from(i) / 10.0);
+        assert!(comes.any(|now| pace.ready(Sight::Foe(9), 0.0, now)));
+        // The next fight is a new question.
+        pace.forget_foes();
+        assert!(!pace.ready(Sight::Foe(9), 0.0, 60.0));
+        assert!(Pace::default().ready(Sight::Danger, 1.0, 0.0));
     }
 
     #[test]

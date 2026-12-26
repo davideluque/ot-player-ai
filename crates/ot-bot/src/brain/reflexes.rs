@@ -10,7 +10,7 @@
 //! starts over when the alarm has passed. The numbers come from the `[reflex.*]`
 //! sections of the behavior files.
 
-use super::pace::{self, Pace};
+use super::pace::{self, Pace, Sight};
 use super::pieces::Surroundings;
 use crate::mover::{MoveState, Mover};
 use crate::rng::Rng;
@@ -163,8 +163,6 @@ pub struct Reflexes {
     fleeing: bool,
     /// Not much more, and it has to run: time to heal.
     pressed: bool,
-    /// When the bot notices that it is hurt: not at once.
-    notices_at: Option<f64>,
     next_remedy: f64,
     /// When each spell may be said again: some have a long pause of their own.
     ready_at: HashMap<String, f64>,
@@ -189,21 +187,7 @@ pub struct Reflexes {
     brawl: Brawl,
     /// How quick this bot is.
     pub pace: Pace,
-    /// It sees somebody new to fight, or that it is time to run.
-    sizes_up: Option<Glimpse>,
-    takes_fright: Option<Glimpse>,
 }
-
-/// Something the bot sees and has not acted on yet.
-#[derive(Clone, Copy, Debug)]
-struct Glimpse {
-    acts_at: f64,
-    /// When it was last there to be seen.
-    seen_at: f64,
-}
-
-/// What was not there for this long is something new again.
-const LOOKED_AWAY_SECONDS: f64 = 1.0;
 
 /// Fighting back against so many monsters in a row, and for so long, is no longer
 /// seeing off the odd one on the way: they come back as fast as they fall.
@@ -342,9 +326,13 @@ impl Reflexes {
                     self.attackers.remove(id);
                     if self.target == Some(*id) {
                         (self.target, self.aim) = (None, None);
+                        self.pace.forget_foes();
                     }
                 }
-                Event::TargetLost => (self.target, self.aim) = (None, None),
+                Event::TargetLost => {
+                    (self.target, self.aim) = (None, None);
+                    self.pace.forget_foes();
+                }
                 Event::Died => {
                     self.attackers.clear();
                     // It wakes up with less on it: what it knew of blows is no use.
@@ -415,17 +403,44 @@ impl Reflexes {
         Self { pace, ..Self::default() }
     }
 
-    /// How long it takes to act on something it sees just now.
-    fn reaction(&mut self, world: &World, now: f64) -> f64 {
-        let at_it = self.attackers.values().filter(|at| now - **at < CALM_AFTER_SECONDS).count();
-        self.pace.seconds(pace::trouble(health_share(world), at_it))
+    /// Whether it has taken in by now what it sees, and can act on it.
+    pub fn ready(&mut self, sight: Sight, world: &World, now: f64) -> bool {
+        let trouble = self.trouble(world, now);
+        self.pace.ready(sight, trouble, now)
     }
 
-    /// Goes on seeing something, or sees it for the first time.
-    fn sees(&mut self, before: Option<Glimpse>, world: &World, now: f64) -> Glimpse {
-        let lately = before.filter(|notice| now - notice.seen_at <= LOOKED_AWAY_SECONDS);
-        let acts_at = lately.map_or_else(|| now + self.reaction(world, now), |notice| notice.acts_at);
-        Glimpse { acts_at, seen_at: now }
+    fn trouble(&self, world: &World, now: f64) -> f64 {
+        let at_it = self.attackers.values().filter(|at| now - **at < CALM_AFTER_SECONDS).count();
+        pace::trouble(health_share(world), at_it)
+    }
+
+    /// Whether it needs a remedy and has noticed that. To be asked in every step, also
+    /// when its hands are not free: a wound that has closed is not one it knows of.
+    pub fn notices_wounds(&mut self, defs: &ReflexDefs, world: &World, me: Me, now: f64) -> bool {
+        let Some(heal) = defs.heal.as_ref() else { return false };
+        let hurt = health_share(world) < self.heals_below(heal, me);
+        let there = !world.dead && world.stats.max_health > 0;
+        let mut noticed = false;
+        for (sight, is_so) in [(Sight::Wound, hurt), (Sight::Thirst, me.parched)] {
+            if there && is_so {
+                noticed |= self.ready(sight, world, now);
+            } else {
+                self.pace.forget(sight);
+            }
+        }
+        // Thirst alone does not have it see to a wound it has not felt yet.
+        noticed && (!hurt || self.ready(Sight::Wound, world, now))
+    }
+
+    /// One who has just got away, or is about to, casts for smaller wounds too.
+    /// So does one that will have to run if it waits any longer.
+    fn heals_below(&self, heal: &Heal, me: Me) -> f64 {
+        let mending = me.runs || me.stays || self.pressed;
+        if mending {
+            heal.below.max(MENDING_BELOW)
+        } else {
+            heal.below
+        }
     }
 
     /// Heals when hurt. Returns what it did, for the debug view.
@@ -440,21 +455,8 @@ impl Reflexes {
     ) -> Option<String> {
         let heal = defs.heal.as_ref()?;
         let (world, stats) = (around.world, &around.world.stats);
-        // One who has just got away, or is about to, casts for smaller wounds too.
-        // So does one that will have to run if it waits any longer.
-        let mending = me.runs || me.stays || self.pressed;
-        let limit = if mending { heal.below.max(MENDING_BELOW) } else { heal.below };
-        let unhurt = health_share(world) >= limit;
-        if world.dead || stats.max_health == 0 || (unhurt && !me.parched) {
-            self.notices_at = None;
-            return None;
-        }
-        let notices_at = match self.notices_at {
-            Some(at) => at,
-            None => now + self.reaction(world, now),
-        };
-        self.notices_at = Some(notices_at);
-        if now < notices_at || now < self.next_remedy {
+        let unhurt = health_share(world) >= self.heals_below(heal, me);
+        if !self.notices_wounds(defs, world, me, now) || now < self.next_remedy {
             return None;
         }
         self.refused.retain(|_, until| *until > now);
@@ -529,6 +531,7 @@ impl Reflexes {
         };
         let among_them =
             on_this_floor().filter(beside).count() >= 2 && !on_this_floor().any(|c| c.kind == CreatureKind::Player);
+        let among_them = among_them && self.ready(Sight::Crowd, world, now);
         let clear = distance <= 1 || world.clear_shot(here, foe.pos);
         let reaches = |s: &Spell| match s.strikes_around() {
             true => among_them,
@@ -690,18 +693,19 @@ impl Reflexes {
         let here = around.world.pos?;
         match urge {
             Urge::Flee { to } => {
-                // It has to see first that it is time to run.
-                let danger = self.sees(self.takes_fright, around.world, now);
-                self.takes_fright = Some(danger);
-                if now < danger.acts_at {
-                    return Some("about to run".into());
-                }
                 // No way out: whoever stands in it has to fall first.
                 let held_up = self.is_held_up(around.world, here, now);
                 self.cutting = self.in_the_way(around.world, here, held_up);
                 if let Some(id) = self.cutting {
                     let name = self.engage(id, around, mover, now, out)?;
                     return Some(format!("cornered, fighting back: {name}"));
+                }
+                // It has to see first that it is time to run. Until then it goes no nearer.
+                if !self.ready(Sight::Danger, around.world, now) {
+                    if self.target.is_some() {
+                        mover.stop();
+                    }
+                    return Some("about to run".into());
                 }
                 // Running is not fighting: let go of the monster and of the walk to it.
                 if self.target.is_some() {
@@ -724,10 +728,11 @@ impl Reflexes {
             // The walk to the temple goes on to its end: off the doorstep.
             Urge::Stay => Some("catching its breath in safety".into()),
             Urge::Fight { id } => {
-                if around.world.creatures.get(id).is_some_and(|c| c.kind == CreatureKind::Monster) {
+                let name = self.engage(*id, around, mover, now, out)?;
+                let beast = around.world.creatures.get(id).is_some_and(|c| c.kind == CreatureKind::Monster);
+                if beast && self.target == Some(*id) {
                     self.brawl.goes_on(*id, here, now);
                 }
-                let name = self.engage(*id, around, mover, now, out)?;
                 Some(format!("fighting back: {name}"))
             }
         }
@@ -778,12 +783,8 @@ impl Reflexes {
             return None;
         };
         // Nobody is at a new foe the moment it comes into view, or the last one falls.
-        if self.target != Some(id) {
-            let foe_seen = self.sees(self.sizes_up, around.world, now);
-            self.sizes_up = Some(foe_seen);
-            if now < foe_seen.acts_at {
-                return Some(foe.name.clone());
-            }
+        if self.target != Some(id) && !self.ready(Sight::Foe(id), around.world, now) {
+            return Some(foe.name.clone());
         }
         mover.hurry();
         if self.target != Some(id) && now - self.asked_at >= ASK_AGAIN_SECONDS {
@@ -795,9 +796,10 @@ impl Reflexes {
             out.push(Deed::Attack(id));
             self.target = Some(id);
             self.asked_at = now;
-            self.sizes_up = None;
+            self.pace.forget_foes();
             // The other hand is no quicker: no spell in the same moment.
-            self.next_strike = self.next_strike.max(now + self.reaction(around.world, now));
+            let trouble = self.trouble(around.world, now);
+            self.next_strike = self.next_strike.max(now + self.pace.seconds(trouble));
         }
         let reach =
             reach(around.world.item_types(), &around.world.inventory, super::quiver::open(around.world)).min(STAND_OFF);
@@ -1097,6 +1099,23 @@ mod tests {
             restores_health: true,
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn a_wound_is_news_to_one_that_only_felt_thirsty() {
+        let mut s = Setup::new();
+        s.reflexes.pace = Pace::of(&crate::config::Personality::default(), 5);
+        s.health(200, 0, 0.0);
+        let thirsty = Me { parched: true, ..KNIGHT };
+        assert!(s.heal(thirsty, 0.0, 5.0).is_empty(), "it has no potion for that");
+        s.health(50, 0, 5.1);
+        let sent = s.heal(thirsty, 5.1, 9.0);
+        assert!(sent[0].0 - 5.1 >= 0.2, "{sent:?}");
+        // Healed by somebody else while its hands were busy: the next wound is another one.
+        s.health(200, 0, 9.1);
+        assert!(!s.reflexes.notices_wounds(&s.defs, &s.world, KNIGHT, 9.1));
+        s.health(50, 0, 9.2);
+        assert!(!s.reflexes.notices_wounds(&s.defs, &s.world, KNIGHT, 9.2));
     }
 
     #[test]

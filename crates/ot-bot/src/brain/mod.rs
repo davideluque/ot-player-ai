@@ -845,7 +845,8 @@ impl Brain {
         }
         let Some((who, by)) = blow(&world.rules.lines, text) else { return };
         self.company.struck(by, who, now);
-        let Some(player) = other(by) else { return };
+        // By the name as it is written: "a bear" is a bear, whatever players are called.
+        let Some(player) = other(by).filter(|c| c.name == by) else { return };
         // A real player strikes somebody: whoever that is, the bot stays out of it.
         let real = !self.shared.bots.borrow().contains(&player.name.to_lowercase());
         if real && self.behavior.temperaments.real_players != RealPlayers::Full {
@@ -1177,7 +1178,12 @@ impl Brain {
         // one thing at a time waits for the server's answer, though: "Sorry, not
         // possible." must not be taken for the answer to something else.
         let asked_lately = now - self.pack.last_request() <= reflexes::ANSWER_SECONDS;
-        let remedy = if asked_lately { None } else { self.reflexes.heal(defs, &around, me, &mut self.rng, now, out) };
+        let remedy = if asked_lately {
+            self.reflexes.notices_wounds(defs, world, me, now);
+            None
+        } else {
+            self.reflexes.heal(defs, &around, me, &mut self.rng, now, out)
+        };
         if remedy.is_none() && !asked_lately && !self.reflexes.remedy_pending(now) {
             self.reflexes.strike(defs, &around, me, &mut self.rng, now, out);
         }
@@ -1575,7 +1581,7 @@ impl Brain {
                 heal_below: behavior.company.heal_below,
                 now,
             };
-            self.rescuer.heal(&eye, people, out);
+            self.rescuer.heal(&eye, people, &mut self.reflexes, out);
             self.rescuer.tick(&eye, people, &mut self.reflexes, &mut self.mover, &mut self.rng, out)
         } else {
             None
@@ -1783,6 +1789,23 @@ mod tests {
         let behavior =
             Behavior::from_sources(&[("test.toml".to_string(), text)], &[], crate::profile::rules()).unwrap();
         Brain::new(Rc::new(behavior), Personality::default(), Vec::new(), Rng::seeded(7), Shared::default())
+    }
+
+    #[test]
+    fn a_player_called_a_bear_does_not_answer_for_the_blows_of_a_bear() {
+        use crate::world::tests::creature;
+        let mut brain = brain("[plan.main]\nsteps = [{ wait = [50, 60] }]\n");
+        let mut world = world();
+        let player = creature(0x1000_0010, "A Bear", true, 0);
+        let add = ot_game::Report::TileAdd { pos: Position::new(101, 100, 7), stack_pos: 1, thing: player };
+        world.apply(add, 0.0, &mut Vec::new());
+        let mut blamed = |by: &str| {
+            let text = format!("You lose 12 hitpoints due to an attack by {by}.");
+            brain.on_events(&world, &[Event::Message { class: Notice::Event, text }], 1.0);
+            brain.reflexes.players_attacking(&world, 1.0).len()
+        };
+        assert_eq!(blamed("a bear"), 0);
+        assert_eq!(blamed("A Bear"), 1);
     }
 
     #[test]

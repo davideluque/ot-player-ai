@@ -5,6 +5,7 @@ use super::banking::Banking;
 use super::data::{Action, Behavior, PlanKind, StepDef};
 use super::finds::{Eyes, Finds};
 use super::hunting::{self, Hunter};
+use super::pace::Sight;
 use super::pack::{Armed, Pack, PackDefs};
 use super::pieces::{Input, Place, Surroundings, CLAIM_HOLD};
 use super::reflexes::{self, ReflexDefs, Reflexes};
@@ -931,7 +932,7 @@ impl Node {
                     now: ctx.now,
                 };
                 if !ctx.reflexes.remedy_pending(ctx.now) {
-                    ctx.rescuer.heal(&aid, ctx.people, ctx.out);
+                    ctx.rescuer.heal(&aid, ctx.people, ctx.reflexes, ctx.out);
                 }
                 if let (None, true, false) = (&busy_with, looking, hurt) {
                     let (people, rescuer) = (&mut *ctx.people, &mut *ctx.rescuer);
@@ -971,8 +972,10 @@ impl Node {
                     let overlooked: Vec<u32> = seen.filter(|id| ctx.reflexes.pace.overlooks(*id)).collect();
                     let prey = next(&[skip.as_slice(), &overlooked].concat()).or_else(|| next(&skip));
                     if let Some(id) = prey {
-                        moving_on.own_fights.begin(id);
                         busy_with = ctx.reflexes.engage(id, &around, ctx.mover, ctx.now, ctx.out);
+                        if ctx.reflexes.target() == Some(id) {
+                            moving_on.own_fights.begin(id);
+                        }
                     }
                 }
                 // The rare one that picks fights: somebody alone, now and then.
@@ -1023,7 +1026,11 @@ impl Node {
                     // Something it cannot get at bites it: no place to rest.
                     let walks = *ctx.mover.state() == MoveState::Moving;
                     match ctx.knowledge.home(here).filter(|_| bitten) {
-                        Some(temple) if !walks => ctx.mover.go(temple, 5, ctx.now),
+                        Some(temple) if !walks => {
+                            if ctx.reflexes.ready(Sight::Danger, ctx.world, ctx.now) {
+                                ctx.mover.go(temple, 5, ctx.now);
+                            }
+                        }
                         None if walks => ctx.mover.stop(),
                         _ => {}
                     }
