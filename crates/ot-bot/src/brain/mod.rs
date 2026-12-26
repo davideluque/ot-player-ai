@@ -662,8 +662,15 @@ impl Brain {
             let people = self.shared.people.borrow();
             let tie = |name: &str| people.tie(name);
             let scene = reactions::Scene { world, personality: &self.personality, bots: &bots, tie: &tie, now };
-            self.reactions.on_events(&self.behavior.reactions, events, &scene, &mut self.rng);
             let heard = events.iter().any(|event| matches!(event, Event::Heard { .. }));
+            // "Hey, please go" is no hello.
+            let (me, defs) = (&self.shared.name, &self.behavior.company);
+            let no_hello =
+                |event: &&Event| matches!(event, Event::Heard { text, .. } if company::sends_away(text, me, defs));
+            let hellos: Vec<Event> =
+                events.iter().filter(|_| heard).filter(|event| !no_hello(event)).cloned().collect();
+            let to_react = if heard { &hellos[..] } else { events };
+            self.reactions.on_events(&self.behavior.reactions, to_react, &scene, &mut self.rng);
             if let Some(defs) = self.behavior.talk.as_ref().filter(|_| heard) {
                 let facts = self.facts(world);
                 let clock = (self.clock)() as u64;
@@ -690,14 +697,15 @@ impl Brain {
             busy: false,
             spent: self.spent,
             must_leave: self.making_room.is_some(),
-            hunts: self.hunts_here(world),
+            hunts: world.pos.zip(self.hunting_ground()).is_some_and(|(here, ground)| tree::is_on(ground, here)),
             at_me: &[],
+            bodies_left: false,
             potions: &[],
             now,
         };
         self.company.on_events(events, &scene, &mut self.shared.people.borrow_mut(), &mut self.voice, &mut self.rng);
-        if let (Some(_), Some(here)) = (self.company.asked_away(), world.pos) {
-            let ground = self.trip.and_then(|i| self.shared.knowledge.grounds.get(i));
+        if let (true, Some(here)) = (self.company.asked_away(), world.pos) {
+            let ground = self.hunting_ground().filter(|ground| tree::is_on(ground, here));
             let place = ground.map_or(here, |ground| ground.center);
             let hold = std::time::Duration::from_secs_f64(self.behavior.company.stay_away_minutes * 60.0);
             self.shared.claims.borrow_mut().keep_away_from(place, self.shared.owner, hold);
@@ -776,12 +784,11 @@ impl Brain {
         self.reflexes.keep_the_peace(world, may_fight, out);
     }
 
-    /// Whether the bot is at the hunting place it came for, or came along to.
-    fn hunts_here(&self, world: &World) -> bool {
-        let Some(here) = world.pos else { return false };
-        let ground = self.trip.filter(|_| !self.trip_over).and_then(|i| self.shared.knowledge.grounds.get(i));
-        let along = || self.shared.bands.borrow().follows(self.shared.owner) && !self.shared.knowledge.is_safe(here);
-        ground.is_some_and(|ground| tree::is_on(ground, here)) || along()
+    /// The hunting ground the bot is out for, by itself or with other bots.
+    fn hunting_ground(&self) -> Option<&crate::knowledge::Ground> {
+        let along = || self.shared.bands.borrow().goes_with(self.shared.owner).and_then(|(ground, _)| ground);
+        let ground = self.trip.filter(|_| !self.trip_over).or_else(along)?;
+        self.shared.knowledge.grounds.get(ground)
     }
 
     /// The server tells who struck whom. "You lose 12 hitpoints due to an attack
@@ -1272,6 +1279,7 @@ impl Brain {
                 must_leave: self.making_room.is_some(),
                 hunts: false,
                 at_me: &at_me,
+                bodies_left: self.pack.has_bodies(),
                 potions: defs.heal.as_ref().map_or(&[], |heal| heal.potions.as_slice()),
                 now,
             };

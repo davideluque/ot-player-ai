@@ -647,9 +647,17 @@ impl Pack {
         }
     }
 
-    /// Forgets the monsters that others are fighting.
+    /// Forgets the monsters that others are fighting, and the bodies of theirs that it
+    /// had an eye on.
     pub fn look_away(&mut self) {
         self.spied.clear();
+        let marked = std::mem::take(&mut self.spied_at);
+        self.bodies.retain(|(at, _)| !marked.contains(at));
+    }
+
+    /// Whether there are bodies it has not looked into yet.
+    pub fn has_bodies(&self) -> bool {
+        !self.bodies.is_empty()
     }
 
     /// For thieves: keeps an eye on monsters that others are fighting, and

@@ -237,6 +237,8 @@ pub struct MovingOn {
     /// Since when it has had somebody in sight whom it will not hunt beside.
     beside: Option<f64>,
     own_fights: hunting::OwnFights,
+    /// Which ground a real player has asked it to leave, and when: until it is gone.
+    sent_away: Option<(usize, f64)>,
     /// Since when it has been catching its breath, with nothing at it.
     rests: Option<f64>,
 }
@@ -779,15 +781,33 @@ impl Node {
                     since => since,
                 };
                 let overtime = ctx.now >= end + OVERTIME_SECONDS;
-                let gives_way = was_asked_away(ctx, ground);
-                let stays = moving_on.rests.is_none() && !gives_way;
+                // Asked by a real player to leave, it ends its fight, takes what is its own
+                // and goes. After a while it goes with whatever is still at it, unless that
+                // stands in its way.
+                if moving_on.sent_away.is_none() && moving_on.walks.is_none() && was_asked_away(ctx, ground) {
+                    moving_on.sent_away = ctx.trip.map(|i| (i, ctx.now));
+                }
+                let left = |i: usize| ctx.knowledge.grounds.get(i).is_none_or(|ground| !is_on(ground, here));
+                moving_on.sent_away = moving_on.sent_away.filter(|(i, _)| Some(*i) == *ctx.trip || !left(*i));
+                let gives_way = moving_on.sent_away.is_some_and(|(i, _)| Some(i) == *ctx.trip);
+                let blocked = matches!(ctx.mover.state(), MoveState::Failed(_));
+                let foe = ctx.reflexes.target().and_then(|id| ctx.world.creatures.get(&id));
+                let duels = foe.is_some_and(|c| c.kind == CreatureKind::Player);
+                let off = !(blocked || duels)
+                    && moving_on.sent_away.is_some_and(|(_, at)| ctx.now - at > super::company::GOES_WITHIN_SECONDS);
+                if off && ctx.reflexes.target().is_some() {
+                    ctx.reflexes.stand_down(ctx.mover, ctx.out);
+                }
+                // On its way to a ground on another floor it does not hunt on this one.
+                let elsewhere = moving_on.walks.is_some() && here.z != ground.center.z;
+                let stays = moving_on.rests.is_none() && !gives_way && !elsewhere;
                 let looking = ctx.now < end && !hurt && stays;
                 let fears = ctx.mover.fears().to_vec();
                 // What it is fighting and what is at it come first; then the bodies;
                 // then, while there is time, the next one.
                 let (mut busy_with, mut picking) = (None, false);
                 let at_it = [ctx.reflexes.target(), attacking.iter().copied().find(|id| !skip.contains(id))];
-                for id in at_it.into_iter().flatten().filter(|_| !overtime) {
+                for id in at_it.into_iter().flatten().filter(|_| !overtime && !off) {
                     busy_with = busy_with.or_else(|| ctx.reflexes.engage(id, &around, ctx.mover, ctx.now, ctx.out));
                 }
                 // Between two blows a hand is free for a body that lies right there.
@@ -828,10 +848,8 @@ impl Node {
                 let rival = no_company_for_it(ctx, here);
                 moving_on.beside = rival.as_ref().map(|_| moving_on.beside.unwrap_or(ctx.now));
                 let leaves = rival.filter(|_| moving_on.beside.is_some_and(|since| ctx.now - since > BESIDE_SECONDS));
-                // Asked by a real player to leave, it ends its fight, takes what is its own
-                // and goes.
                 let leaves = gives_way.then(|| "a real player".to_string()).or(leaves);
-                if let (None, Some(loot), false) = (&busy_with, &ctx.pack_defs.loot, overtime) {
+                if let (None, Some(loot), false) = (&busy_with, &ctx.pack_defs.loot, overtime || off) {
                     let (world, knowledge) = (ctx.world, ctx.knowledge);
                     // The hands wait while a remedy waits for the server's answer.
                     let hold = ctx.reflexes.remedy_pending(ctx.now);
@@ -840,7 +858,7 @@ impl Node {
                     }
                 }
                 // Something worth having lies about, and nothing is at the bot.
-                if let (None, Some(loot), false) = (&busy_with, &ctx.pack_defs.loot, overtime || gives_way) {
+                if let (None, Some(loot), false) = (&busy_with, &ctx.pack_defs.loot, overtime || off || gives_way) {
                     let eyes = Eyes { world: ctx.world, knowledge: ctx.knowledge, loot, is_bot: ctx.is_bot };
                     let hold = ctx.reflexes.remedy_pending(ctx.now);
                     let (reach, back) = (FIND_TILES_HUNTING, false);
@@ -932,6 +950,10 @@ impl Node {
                     if home.is_none() {
                         return Status::Running;
                     }
+                }
+                // Only this one was asked: those who came with it are on their own now.
+                if gives_way && ctx.bands.borrow_mut().dissolve(ctx.owner) {
+                    ctx.people.tell("leaves the others behind".into(), ctx.now);
                 }
                 // Nothing left to fight here: on to another ground while there is
                 // time for one, and home when there is none.

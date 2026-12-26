@@ -463,6 +463,7 @@ async fn a_bot_leaves_its_hunting_place_when_a_real_player_asks() {
             gone |= at() < field.x - 20;
             assert!(!gone || at() < field.x - 12, "it came back: at {}", at());
         }
+        assert_eq!(lines(&sim.events()), said + 1, "it says so once");
         assert!(gone && kills(&sim.events()) < 9, "at {} after {} kills", at(), kills(&sim.events()));
     })
     .await

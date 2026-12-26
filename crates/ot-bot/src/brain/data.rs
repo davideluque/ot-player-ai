@@ -149,7 +149,6 @@ pub struct Behavior {
     /// How hard the places are that they go to. `None`: only where hardly anything can
     /// happen to them.
     pub courage: Option<super::hunting::Courage>,
-    /// `None`: they hunt beside real players as beside each other.
     /// `None`: they take no boats.
     pub travel: Option<super::travel::TravelDefs>,
 }
@@ -860,7 +859,7 @@ impl Behavior {
                             if let Some(most) = f.number_in("hunt_together", 1.0, 4.0)? {
                                 company.band_most = most as usize;
                             }
-                            if let Some(minutes) = f.number_in("stay_away_minutes", 0.0, 1440.0)? {
+                            if let Some(minutes) = f.number_in("stay_away_minutes", 1.0, 1440.0)? {
                                 company.stay_away_minutes = minutes;
                             }
                             f.finish()?;
