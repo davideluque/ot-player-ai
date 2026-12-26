@@ -398,12 +398,16 @@ async fn a_bot_hunts_on_beside_a_real_player() {
 
     with_manager(&install, async {
         let at = || sim.position_of("Bot 1").expect("it is alive and in the game").x;
-        let killed = || count(&sim.events(), |e| matches!(e, SimEvent::Killed { .. }));
-        sim.wait_for("the hunt", Duration::from_secs(120), |e| count(e, |e| matches!(e, SimEvent::Killed { .. })) >= 1)
-            .await;
-        // In the middle of the rats: two of them are the player's, the others anybody's.
+        let kills = |e: &[SimEvent]| count(e, |e| matches!(e, SimEvent::Killed { .. }));
+        let attacks = |e: &[SimEvent]| count(e, |e| matches!(e, SimEvent::Attack { .. }));
+        let killed = || kills(&sim.events());
+        sim.wait_for("the second fight", Duration::from_secs(120), |e| kills(e) >= 1 && attacks(e) >= 2).await;
+        // In the middle of the rats, while the bot is at one: that one stays its own.
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        let (before, begun) = (killed(), attacks(&sim.events()));
         sim.add_puppet("Visitor", Position::new(field.x - 2, field.y, field.z));
-        let before = killed();
+        sim.wait_for("the end of that fight", Duration::from_secs(15), |e| kills(e) > before).await;
+        assert_eq!(attacks(&sim.events()), begun, "it did not let go of its rat");
         for _ in 0..300 {
             tokio::time::sleep(Duration::from_millis(100)).await;
             assert!(at() >= ot_sim::WILDS_WEST - 1, "it stays: at {}", at());
