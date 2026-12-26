@@ -534,6 +534,7 @@ mod tests {
             with: ot_game::rules::FightsWith::Melee,
             party: 1,
             courage: None,
+            daring: false,
         };
         let both = bands.together(1, hunter);
         assert_eq!((both.max_health, both.brave), (450, 0.5));

@@ -229,6 +229,8 @@ pub struct Brain {
     ground_shown: Option<usize>,
     /// The hunting of this trip is done; the bot is on its way home.
     trip_over: bool,
+    /// It has set out for something far too strong.
+    daring: bool,
     /// The plan under way does its own fighting.
     plan_fights: bool,
     fleeing: bool,
@@ -269,7 +271,7 @@ pub struct Brain {
     /// Hurt, nothing to eat and no money for food.
     wont_mend: bool,
     can_hunt_known_until: f64,
-    can_hunt_at_health: (u32, bool),
+    can_hunt_at_health: (u32, bool, bool),
     pub mover: Mover,
     pub voice: Voice,
     pub status: MindStatus,
@@ -360,6 +362,7 @@ impl Brain {
             in_city: None,
             ground_shown: None,
             trip_over: false,
+            daring: false,
             plan_fights: false,
             fleeing: false,
             can_hunt: false,
@@ -383,7 +386,7 @@ impl Brain {
             needy: false,
             wont_mend: false,
             can_hunt_known_until: 0.0,
-            can_hunt_at_health: (0, false),
+            can_hunt_at_health: (0, false, false),
             voice,
             status,
         }
@@ -885,6 +888,7 @@ impl Brain {
             with: with.unwrap_or(ot_game::rules::FightsWith::Melee),
             party: 1,
             courage: self.behavior.courage,
+            daring: self.daring && self.trip.is_some(),
             brave: self.personality.brave,
             died_at: self.shared.death_place.filter(|_| careful),
             pushy: self.temper.takes_monsters,
@@ -910,9 +914,9 @@ impl Brain {
             self.next_evaluation = now + EVALUATE_EVERY;
             // Where it could hunt is judged from home, and what it fears, from here.
             // Finding out means walking the ways there in thought: now and then is enough.
-            let grown = (hunter.max_health, hunter.bare_handed) != self.can_hunt_at_health;
+            let grown = (hunter.max_health, hunter.bare_handed, hunter.daring) != self.can_hunt_at_health;
             if let Some(here) = world.pos.filter(|_| now >= self.can_hunt_known_until || grown) {
-                self.can_hunt_at_health = (hunter.max_health, hunter.bare_handed);
+                self.can_hunt_at_health = (hunter.max_health, hunter.bare_handed, hunter.daring);
                 // Standing somewhere the map does not know as land (pushed onto
                 // something odd, or just arrived), there is no telling: ask again soon.
                 let home = self.shared.knowledge.home(here);
@@ -1293,6 +1297,7 @@ impl Brain {
                 hunter,
                 trip: &mut self.trip,
                 trip_over: &mut self.trip_over,
+                daring: &mut self.daring,
                 journey: &mut self.journey,
                 fights: false,
                 shopping: false,

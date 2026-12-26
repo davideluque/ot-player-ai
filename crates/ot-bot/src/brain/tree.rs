@@ -65,6 +65,8 @@ pub struct Ctx<'a> {
     /// The hunting of this trip is done: what is left is the way home. A plan that
     /// starts over (a bite on the road does that) does not go hunting again.
     pub trip_over: &'a mut bool,
+    /// This trip is a crazy one.
+    pub daring: &'a mut bool,
     /// The boat trip it has made up its mind to.
     pub journey: &'a mut Option<Journey>,
     /// Set by a step that fights of its own accord: being attacked is then its
@@ -606,14 +608,30 @@ impl Node {
                     if ctx.trip.is_none() {
                         let rivals = grounds_of_rivals(ctx);
                         let claims = ctx.claims.borrow();
+                        *ctx.daring = hunting::goes_crazy(&ctx.hunter, ctx.rng);
+                        if *ctx.daring {
+                            let crazy = Hunter { daring: true, ..ctx.hunter };
+                            *ctx.trip =
+                                hunting::pick(ctx.knowledge, &claims, ctx.owner, here, &crazy, ctx.rng, &rivals);
+                            match ctx.trip.and_then(|i| ctx.knowledge.grounds.get(i)) {
+                                Some(ground) => {
+                                    let what = ground.describe();
+                                    let told = format!("sets out for something far too strong: {what}");
+                                    ctx.people.tell_for_good(told, ctx.now);
+                                }
+                                None => *ctx.daring = false,
+                            }
+                        }
                         let mut pick = |not: &[usize]| {
                             hunting::pick(ctx.knowledge, &claims, ctx.owner, here, &ctx.hunter, ctx.rng, not)
                         };
                         // With nowhere else to go it goes there after all, and
                         // turns round if it does meet them.
-                        let elsewhere = pick(&rivals);
-                        let there = if elsewhere.is_none() && !rivals.is_empty() { pick(&[]) } else { None };
-                        *ctx.trip = elsewhere.or(there);
+                        if ctx.trip.is_none() {
+                            let elsewhere = pick(&rivals);
+                            let there = if elsewhere.is_none() && !rivals.is_empty() { pick(&[]) } else { None };
+                            *ctx.trip = elsewhere.or(there);
+                        }
                     }
                     let Some(ground) = ctx.trip.and_then(|i| ctx.knowledge.grounds.get(i)) else {
                         return Status::Failure;

@@ -51,6 +51,18 @@ pub struct Courage {
     pub timid: f64,
     pub usual: f64,
     pub brave: f64,
+    pub crazy: Option<Crazy>,
+}
+
+/// The very bravest now and then go where they have no business at all.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Crazy {
+    /// Who does: those at least this brave, 0 to 1.
+    pub from: f64,
+    /// How likely each time they go hunting.
+    pub chance: f64,
+    /// The share of their own level they dare then.
+    pub dares: f64,
 }
 
 impl Courage {
@@ -86,6 +98,8 @@ pub struct Hunter {
     pub party: usize,
     /// Without it a bot goes only where the monsters can hardly do anything to it.
     pub courage: Option<Courage>,
+    /// This trip is a crazy one.
+    pub daring: bool,
     /// 0 to 1.
     pub brave: f64,
     /// It died not long ago, here.
@@ -138,8 +152,18 @@ pub fn suits(ground: &Ground, hunter: &Hunter) -> bool {
 fn is_up_to(ground: &Ground, hunter: &Hunter) -> bool {
     let (Some(courage), false) = (hunter.courage, hunter.bare_handed) else { return false };
     let shaken = if hunter.died_at.is_some() { SHAKEN } else { 1.0 };
-    let dares = f64::from(hunter.level) * courage.dares(hunter.brave) * shaken;
+    let usual = courage.dares(hunter.brave);
+    let share = courage.crazy.filter(|_| hunter.daring).map_or(usual, |crazy| crazy.dares.max(usual));
+    let dares = f64::from(hunter.level) * share * shaken;
     ground.fits.level(hunter.with, hunter.party).is_some_and(|needs| f64::from(needs) <= dares)
+}
+
+/// Whether the bot sets out for something far too strong this time: alone, and not
+/// soon after a death.
+pub fn goes_crazy(hunter: &Hunter, rng: &mut Rng) -> bool {
+    let Some(crazy) = hunter.courage.and_then(|courage| courage.crazy) else { return false };
+    let sound = hunter.party == 1 && hunter.died_at.is_none() && hunter.level > 0 && !hunter.bare_handed;
+    sound && hunter.brave >= crazy.from && rng.chance(crazy.chance)
 }
 
 /// Whether the monsters there can hardly do anything to the bot.
@@ -247,7 +271,8 @@ pub fn prospects(knowledge: &Knowledge) -> String {
 
 /// The ground to go to: its place in `knowledge.grounds`. One where other bots of
 /// the program are already is left to them when there is another, and one where a
-/// real player was hunting lately in any case.
+/// real player was hunting lately in any case. On a crazy trip only what the bot
+/// would keep away from on any other day will do.
 pub fn pick(
     knowledge: &Knowledge,
     claims: &Claims,
@@ -261,7 +286,8 @@ pub fn pick(
     let left = |ground: &Ground| not.iter().any(|i| knowledge.grounds.get(*i).is_some_and(|g| std::ptr::eq(g, ground)));
     let mut worth_it: Vec<(f64, &Ground)> = Vec::new();
     for ground in candidates(knowledge, from, hunter).filter(|ground| !left(ground)) {
-        if claims.is_left_to_players(ground.center, ground.radius + NEXT_TO_TILES) {
+        let tame = hunter.daring && suits(ground, &Hunter { daring: false, ..*hunter });
+        if tame || claims.is_left_to_players(ground.center, ground.radius + NEXT_TO_TILES) {
             continue;
         }
         // More to gain is better, a long walk and company are worse, and no
@@ -390,6 +416,7 @@ mod tests {
             with: FightsWith::Melee,
             party: 1,
             courage: None,
+            daring: false,
         }
     }
 
@@ -452,7 +479,7 @@ mod tests {
     #[test]
     fn courage_says_how_hard_a_place_a_bot_goes_to() {
         use crate::danger::{Fits, Foe};
-        let courage = Courage { timid: 0.5, usual: 1.0, brave: 1.5 };
+        let courage = Courage { timid: 0.5, usual: 1.0, brave: 1.5, crazy: None };
         let cyclopes = [(Foe { health: 260.0, blows: 26.0, other: 0.0, hardest: 105.0 }, 3)];
         let fits = Fits::of(&cyclopes, crate::profile::rules().fighters);
         let needs = |party| fits.level(FightsWith::Melee, party).unwrap();
@@ -474,6 +501,37 @@ mod tests {
         // What is safe stays so for the most timid beginner.
         let snakes = Ground { fits: Fits::default(), ..self::ground(0, 8, 1.5, 10) };
         assert!(suits(&snakes, &hunter(0.0, 8)));
+    }
+
+    #[test]
+    fn a_crazy_trip_leads_to_what_is_far_too_strong_and_to_nothing_else() {
+        let rows = [
+            "###########################################################",
+            "#:::::#...................................................#",
+            "#::T::d..............s.s........................r.r.......#",
+            "#:::::#...................................................#",
+            "###########################################################",
+        ];
+        let k = crate::knowledge::tests::knowledge_with(&rows, &bestiary());
+        let temple = Position::new(103, 102, 7);
+        let rats = k.grounds.iter().position(|g| g.monsters[0].0 == "Rat").unwrap();
+        let needs = k.grounds[rats].fits.level(FightsWith::Melee, 1).unwrap();
+        let crazy = Crazy { from: 0.9, chance: 0.5, dares: 2.0 };
+        let courage = Courage { timid: 0.7, usual: 1.0, brave: 1.3, crazy: Some(crazy) };
+        let level = needs.div_ceil(2);
+        let hero = Hunter { level, max_health: 300, brave: 1.0, courage: Some(courage), ..novice() };
+        let mut rng = Rng::seeded(4);
+        let mut goes = |hunter: Hunter| pick(&k, &Claims::default(), 1, temple, &hunter, &mut rng, &[]);
+        assert!((0..10).all(|_| goes(hero).is_some_and(|ground| ground != rats)), "on any other day");
+        assert!((0..10).all(|_| goes(Hunter { daring: true, ..hero }) == Some(rats)));
+        let weak = Hunter { level: level / 2, daring: true, ..hero };
+        assert_eq!(goes(weak), None, "there is a limit to it");
+        // Who goes: the very brave, sometimes, alone, and not soon after a death.
+        let mut times = |hunter: Hunter| (0..100).filter(|_| goes_crazy(&hunter, &mut rng)).count();
+        assert!((25..75).contains(&times(hero)));
+        assert_eq!(times(Hunter { brave: 0.8, ..hero }), 0);
+        assert_eq!(times(Hunter { party: 2, ..hero }), 0);
+        assert_eq!(times(Hunter { died_at: Some(temple), ..hero }), 0);
     }
 
     fn bestiary() -> ot_data::Monsters {

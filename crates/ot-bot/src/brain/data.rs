@@ -957,7 +957,19 @@ impl Behavior {
                             if timid > usual || usual > brave {
                                 bail!("{at}: the timid dare no more than the usual, and those no more than the brave");
                             }
-                            courage = Some(super::hunting::Courage { timid, usual, brave });
+                            let crazy = if f.has("crazy") {
+                                let missing = |key: &str| anyhow!("{at}: `crazy` needs `{key}`, from 0 to 1");
+                                Some(super::hunting::Crazy {
+                                    dares: f.number_in("crazy", 1.0, 5.0)?.unwrap_or(1.0),
+                                    from: f.number_in("crazy_from", 0.0, 1.0)?.ok_or_else(|| missing("crazy_from"))?,
+                                    chance: f
+                                        .number_in("crazy_chance", 0.0, 1.0)?
+                                        .ok_or_else(|| missing("crazy_chance"))?,
+                                })
+                            } else {
+                                None
+                            };
+                            courage = Some(super::hunting::Courage { timid, usual, brave, crazy });
                             f.finish()?;
                         }
                         "home" => {
@@ -1268,6 +1280,12 @@ steps = [{ wait = [1, 3] }, { turn = "random" }, { turn = "north" }, { wait = 2 
         let with = |line: &str| format!("{GOOD}\n[hunt.courage]\n{line}");
         let courage = load(&with("timid = 0.7\nusual = 1\nbrave = 1.3")).unwrap().courage.unwrap();
         assert_eq!((courage.timid, courage.usual, courage.brave), (0.7, 1.0, 1.3));
+        assert_eq!(courage.crazy, None);
+        let some = "timid = 0.7\nusual = 1\nbrave = 1.3\ncrazy = 2";
+        let crazy =
+            load(&with(&format!("{some}\ncrazy_from = 0.9\ncrazy_chance = 0.1"))).unwrap().courage.unwrap().crazy;
+        assert_eq!(crazy.map(|c| (c.from, c.chance, c.dares)), Some((0.9, 0.1, 2.0)));
+        assert!(error(&with(some)).contains("needs `crazy_from`"));
         assert!(error(&with("timid = 0.7\nusual = 1")).contains("needs `brave`"));
         assert!(error(&with("timid = 1.2\nusual = 1\nbrave = 1.3")).contains("the timid dare no more"));
         assert_eq!(load(GOOD).unwrap().gives_way, None);
