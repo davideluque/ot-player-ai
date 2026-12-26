@@ -242,6 +242,7 @@ pub struct MovingOn {
     /// made up its mind to leave it.
     real_since: Option<f64>,
     gives_way_to: Option<String>,
+    own_fights: hunting::OwnFights,
     /// Since when it has been catching its breath, with nothing at it.
     rests: Option<f64>,
 }
@@ -266,11 +267,8 @@ fn no_company_for_it(ctx: &Ctx, here: Position) -> Option<String> {
     rival.map(|c| c.name.clone())
 }
 
-/// The real players in sight on this floor that it gives way to: name and place.
+/// The real players in sight on this floor: name and place.
 fn real_players(ctx: &Ctx, here: Position) -> Vec<(String, Position)> {
-    if ctx.gives_way.is_none() {
-        return Vec::new();
-    }
     let others = ctx.world.visible_creatures().filter(|c| c.kind == CreatureKind::Player && c.pos.z == here.z);
     let real = others.filter(|c| c.id != ctx.world.player_id && !(ctx.is_bot)(&c.name));
     real.map(|c| (c.name.clone(), c.pos)).collect()
@@ -715,7 +713,6 @@ impl Node {
                     return Status::Failure;
                 };
                 ctx.fights = true;
-                ctx.pack.watch(ctx.world, ctx.knowledge, ctx.reflexes.target(), ctx.now);
                 // There, whatever is waiting for it.
                 let there = here.z == ground.center.z && here.distance(ground.center) <= ground.radius + 2;
                 if there && moving_on.walks.is_some() {
@@ -723,7 +720,11 @@ impl Node {
                     *quiet_since = Some(ctx.now);
                 }
                 let real = real_players(ctx, here);
-                let theirs: Vec<Position> = real.iter().map(|(_, at)| *at).collect();
+                let places: Vec<Position> = real.iter().map(|(_, at)| *at).collect();
+                let theirs = moving_on.own_fights.theirs(ctx.world, &places, ctx.reflexes.target());
+                // Of what it only defends itself against the body is not its own.
+                let own = |target: Option<u32>| target.filter(|id| !theirs.contains(id));
+                ctx.pack.watch(ctx.world, ctx.knowledge, own(ctx.reflexes.target()), ctx.now);
                 if ctx.temper.steals
                     && real.is_empty()
                     && ctx.pack.spy(ctx.world, ctx.knowledge, ctx.reflexes.target(), ctx.now) > 0
@@ -868,7 +869,10 @@ impl Node {
                 }
                 if let (None, true, None) = (&busy_with, looking, &leaves) {
                     let prey = hunting::prey(ctx.world, ground, here, &skip, &fears, ctx.hunter.pushy, &theirs);
-                    busy_with = prey.and_then(|id| ctx.reflexes.engage(id, &around, ctx.mover, ctx.now, ctx.out));
+                    if let Some(id) = prey {
+                        moving_on.own_fights.begin(id);
+                        busy_with = ctx.reflexes.engage(id, &around, ctx.mover, ctx.now, ctx.out);
+                    }
                 }
                 // The rare one that picks fights: somebody alone, now and then.
                 // Not while the server has it marked for the last one: that way lies
@@ -891,7 +895,7 @@ impl Node {
                     }
                 }
                 // What was just gone for may be dead before the next look.
-                ctx.pack.watch(ctx.world, ctx.knowledge, ctx.reflexes.target(), ctx.now);
+                ctx.pack.watch(ctx.world, ctx.knowledge, own(ctx.reflexes.target()), ctx.now);
                 let fought_at = *moving_on.fought_at.get_or_insert(ctx.now);
                 if let Some(what) = busy_with {
                     // Something picked up is no sign of life on the ground.
@@ -914,7 +918,7 @@ impl Node {
                 } else {
                     None
                 };
-                if home.is_none() && leaves.is_none() && moving_on.rests.is_some() && (real.is_empty() || bitten) {
+                if home.is_none() && leaves.is_none() && moving_on.rests.is_some() {
                     // Something it cannot get at bites it: no place to rest.
                     let walks = *ctx.mover.state() == MoveState::Moving;
                     match ctx.knowledge.home(here).filter(|_| bitten) {
