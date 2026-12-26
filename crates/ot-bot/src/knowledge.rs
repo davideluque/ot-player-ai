@@ -1622,7 +1622,8 @@ const LEAVING_GRACE: Duration = Duration::from_secs(15);
 #[derive(Default)]
 pub struct Claims {
     taken: HashMap<Position, (u32, Instant)>,
-    /// Who keeps away from where, and until when: a real player asked them to.
+    /// Who keeps away from where, and until when: a real player asked them to, or they
+    /// found no way there.
     kept_away_from: Vec<(Position, u32, Instant)>,
 }
 
@@ -1663,7 +1664,8 @@ impl Claims {
         owners.len()
     }
 
-    /// A real player asked `owner` to leave this place: it does not come here for that long.
+    /// A real player asked `owner` to leave this place, or it found no way here: it does
+    /// not come for that long.
     pub fn keep_away_from(&mut self, here: Position, owner: u32, hold: Duration) {
         let now = Instant::now();
         self.kept_away_from.retain(|(pos, by, until)| *until > now && (*pos, *by) != (here, owner));
