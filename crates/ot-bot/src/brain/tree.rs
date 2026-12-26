@@ -649,12 +649,16 @@ impl Node {
                     ctx.mover.go(ground.center, ground.radius.min(3) + 1, ctx.now);
                     *started = true;
                 }
-                // Meanwhile a real player has been found there: somewhere else, then.
-                if ctx.trip.and_then(|i| ctx.knowledge.grounds.get(i)).is_some_and(|g| is_left_to_players(ctx, g)) {
+                // Meanwhile a real player has been found there, or the bot has lost those
+                // it would need for it: somewhere else, then. A crazy trip stays one.
+                let ground = ctx.trip.and_then(|i| ctx.knowledge.grounds.get(i));
+                let lost_heart = |g| ctx.hunter.courage.is_some() && !hunting::suits(g, &ctx.hunter);
+                if ground.is_some_and(|g| is_left_to_players(ctx, g) || lost_heart(g)) {
                     ctx.mover.stop();
                     *started = false;
-                    *ctx.trip = None;
-                    return Status::Running;
+                    let claims = ctx.claims.borrow();
+                    *ctx.trip = hunting::pick(ctx.knowledge, &claims, ctx.owner, here, &ctx.hunter, ctx.rng, &[]);
+                    return if ctx.trip.is_some() { Status::Running } else { Status::Failure };
                 }
                 match ctx.mover.state() {
                     MoveState::Moving => Status::Running,
@@ -822,7 +826,8 @@ impl Node {
                 // its mind it goes, whatever else happens first.
                 let around_it =
                     here.z == ground.center.z && here.distance(ground.center) <= ground.radius + AROUND_TILES;
-                let beside = real.first().filter(|_| moving_on.walks.is_none() && around_it);
+                let on_it = |at: Position| at.distance(ground.center) <= ground.radius + AROUND_TILES;
+                let beside = real.iter().find(|(_, at)| moving_on.walks.is_none() && around_it && on_it(*at));
                 moving_on.real_since = beside.map(|_| moving_on.real_since.unwrap_or(ctx.now));
                 let since = moving_on.real_since.map_or(0.0, |since| ctx.now - since);
                 if let (Some(way), Some((name, _))) = (ctx.gives_way.filter(|way| since > way.after_seconds), beside) {
@@ -896,19 +901,20 @@ impl Node {
                 // anywhere for so long that the day is better spent in town.
                 let mut home = if ctx.now >= end {
                     Some("time to go")
-                } else if (hurt && !waits)
-                    || moving_on.rests.is_some_and(|since| bitten || ctx.now - since > REST_SECONDS)
-                {
-                    // Something it cannot get at bites it: no place to rest.
+                } else if (hurt && !waits) || moving_on.rests.is_some_and(|since| ctx.now - since > REST_SECONDS) {
                     Some("hurt")
                 } else if ctx.now - fought_at > BARREN_SECONDS {
                     Some("nothing to hunt anywhere")
                 } else {
                     None
                 };
-                if home.is_none() && leaves.is_none() && moving_on.rests.is_some() {
-                    if *ctx.mover.state() == MoveState::Moving {
-                        ctx.mover.stop();
+                if home.is_none() && leaves.is_none() && moving_on.rests.is_some() && (real.is_empty() || bitten) {
+                    // Something it cannot get at bites it: no place to rest.
+                    let walks = *ctx.mover.state() == MoveState::Moving;
+                    match ctx.knowledge.home(here).filter(|_| bitten) {
+                        Some(temple) if !walks => ctx.mover.go(temple, 5, ctx.now),
+                        None if walks => ctx.mover.stop(),
+                        _ => {}
                     }
                     *quiet_since = Some(ctx.now);
                     moving_on.fought_at = Some(ctx.now);

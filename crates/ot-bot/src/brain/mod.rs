@@ -1086,14 +1086,11 @@ impl Brain {
         let parched = self.drained && self.wont_mend;
         // What it came for, or came along for with the one that leads them.
         let grounds = &self.shared.knowledge.grounds;
+        let own = self.trip.filter(|_| !self.trip_over);
+        self.shared.bands.borrow_mut().heads_for(self.shared.owner, own);
         let goes_with = self.shared.bands.borrow().goes_with(self.shared.owner);
-        let (ground, party) = match goes_with {
-            Some((leader, party)) => {
-                let at = self.shared.claims.borrow().held_by(leader);
-                (at.and_then(|at| grounds.iter().find(|ground| ground.center == at)), party)
-            }
-            None => (self.trip.filter(|_| !self.trip_over).and_then(|i| grounds.get(i)), hunter.party),
-        };
+        let (ground, party) = goes_with.unwrap_or((own, hunter.party));
+        let ground = ground.and_then(|i| grounds.get(i));
         let going = hunting::Hunter { party, ..hunter };
         let ground = ground.filter(|ground| hunter.courage.is_some() && hunting::suits(ground, &going));
         let hunts = ground.map_or(&[][..], |ground| &ground.monsters);

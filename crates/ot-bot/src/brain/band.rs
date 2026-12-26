@@ -61,6 +61,8 @@ struct Band {
     /// Asked, and no answer yet.
     asked: Vec<u32>,
     members: Vec<u32>,
+    /// The hunting ground they are out for, as a place in `Knowledge::grounds`.
+    ground: Option<usize>,
     /// Whose each fallen monster is, by its id.
     turns: Vec<(u32, u32, Instant)>,
     next: usize,
@@ -158,7 +160,7 @@ impl Bands {
     fn begin(&mut self, leader: u32, meet: Position, asked: Vec<u32>) {
         self.dissolve(leader);
         let (members, turns, kept) = (Vec::new(), Vec::new(), Vec::new());
-        self.bands.push(Band { leader, meet, asked, members, turns, next: 0, kept });
+        self.bands.push(Band { leader, meet, asked, members, ground: None, turns, next: 0, kept });
     }
 
     /// Who asks this bot along, if somebody does, and where they are to meet.
@@ -204,12 +206,19 @@ impl Bands {
         members.iter().filter_map(|id| Some((*id, self.mates.get(id)?.0.name.clone()))).collect()
     }
 
-    /// Whom this bot goes hunting with now, if it goes along with somebody: the leader,
-    /// and how many they are.
-    pub fn goes_with(&self, owner: u32) -> Option<(u32, usize)> {
+    /// Where a leader takes its band to hunt; `None` when they are on the way home.
+    pub fn heads_for(&mut self, leader: u32, ground: Option<usize>) {
+        if let Some(band) = self.bands.iter_mut().find(|band| band.leader == leader) {
+            band.ground = ground;
+        }
+    }
+
+    /// What this bot is out for if it goes along with somebody: the hunting ground, and
+    /// how many they are.
+    pub fn goes_with(&self, owner: u32) -> Option<(Option<usize>, usize)> {
         let band = self.bands.iter().find(|band| band.members.contains(&owner))?;
         let with_us = band.members.iter().filter(|id| self.mate(**id).is_some());
-        Some((band.leader, 1 + with_us.count()))
+        Some((band.ground, 1 + with_us.count()))
     }
 
     /// The hunter that a leader's plans are made for: whoever is bitten may be the
@@ -226,6 +235,7 @@ impl Bands {
         }
         if !members.is_empty() {
             hunter.helped_by = strike - hunting::cut(hunter.max_health);
+            hunter.daring = false;
         }
         hunter
     }
@@ -547,7 +557,10 @@ mod tests {
         let hunter = Hunter { level: 60, ..hunter };
         let both = bands.together(1, hunter);
         assert_eq!((both.max_health, both.brave, both.level, both.party), (450, 0.5, 45, 2));
-        assert_eq!((bands.goes_with(1), bands.goes_with(2)), (None, Some((1, 2))));
+        assert_eq!((bands.goes_with(1), bands.goes_with(2)), (None, Some((None, 2))));
+        bands.heads_for(1, Some(7));
+        assert_eq!(bands.goes_with(2), Some((Some(7), 2)), "who goes along knows what for");
+        assert!(!bands.together(1, Hunter { daring: true, ..hunter }).daring, "nobody takes others on a crazy trip");
         // 600 and 450 health: 30 and 22.5 a second, of which 22.5 are the weakest's own.
         assert_eq!(both.helped_by, 30.0);
         assert_eq!(bands.together(2, hunter).helped_by, 0.0, "who goes along plans nothing");
