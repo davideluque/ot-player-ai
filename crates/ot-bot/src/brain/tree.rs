@@ -242,8 +242,7 @@ pub struct MovingOn {
     /// made up its mind to leave it.
     real_since: Option<f64>,
     gives_way_to: Option<String>,
-    /// Monsters the bots were at before a real player came, or that it struck itself.
-    ours: Vec<u32>,
+    own_fights: hunting::OwnFights,
     /// Since when it has been catching its breath, with nothing at it.
     rests: Option<f64>,
 }
@@ -714,7 +713,6 @@ impl Node {
                     return Status::Failure;
                 };
                 ctx.fights = true;
-                ctx.pack.watch(ctx.world, ctx.knowledge, ctx.reflexes.target(), ctx.now);
                 // There, whatever is waiting for it.
                 let there = here.z == ground.center.z && here.distance(ground.center) <= ground.radius + 2;
                 if there && moving_on.walks.is_some() {
@@ -723,12 +721,10 @@ impl Node {
                 }
                 let real = real_players(ctx, here);
                 let places: Vec<Position> = real.iter().map(|(_, at)| *at).collect();
-                if real.is_empty() {
-                    let hurt = |c: &&crate::world::Creature| c.kind == CreatureKind::Monster && c.health_percent < 100;
-                    moving_on.ours = ctx.world.visible_creatures().filter(hurt).map(|c| c.id).collect();
-                }
-                moving_on.ours.extend(ctx.reflexes.target().filter(|id| !moving_on.ours.contains(id)));
-                let theirs = hunting::of_real_players(ctx.world, &places, &moving_on.ours);
+                let theirs = moving_on.own_fights.theirs(ctx.world, &places, ctx.reflexes.target());
+                // Of what it only defends itself against the body is not its own.
+                let own = |target: Option<u32>| target.filter(|id| !theirs.contains(id));
+                ctx.pack.watch(ctx.world, ctx.knowledge, own(ctx.reflexes.target()), ctx.now);
                 if ctx.temper.steals
                     && real.is_empty()
                     && ctx.pack.spy(ctx.world, ctx.knowledge, ctx.reflexes.target(), ctx.now) > 0
@@ -873,7 +869,10 @@ impl Node {
                 }
                 if let (None, true, None) = (&busy_with, looking, &leaves) {
                     let prey = hunting::prey(ctx.world, ground, here, &skip, &fears, ctx.hunter.pushy, &theirs);
-                    busy_with = prey.and_then(|id| ctx.reflexes.engage(id, &around, ctx.mover, ctx.now, ctx.out));
+                    if let Some(id) = prey {
+                        moving_on.own_fights.begin(id);
+                        busy_with = ctx.reflexes.engage(id, &around, ctx.mover, ctx.now, ctx.out);
+                    }
                 }
                 // The rare one that picks fights: somebody alone, now and then.
                 // Not while the server has it marked for the last one: that way lies
@@ -896,7 +895,7 @@ impl Node {
                     }
                 }
                 // What was just gone for may be dead before the next look.
-                ctx.pack.watch(ctx.world, ctx.knowledge, ctx.reflexes.target(), ctx.now);
+                ctx.pack.watch(ctx.world, ctx.knowledge, own(ctx.reflexes.target()), ctx.now);
                 let fought_at = *moving_on.fought_at.get_or_insert(ctx.now);
                 if let Some(what) = busy_with {
                     // Something picked up is no sign of life on the ground.
