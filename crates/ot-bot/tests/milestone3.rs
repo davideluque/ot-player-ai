@@ -383,30 +383,33 @@ async fn a_bot_leaves_a_full_hunting_place_to_a_real_player() {
         fight_turn: Duration::from_millis(400),
         armed: true,
         wildlife: true,
+        tame: true,
         ..SimConfig::default()
     };
     let sim = Sim::start(config).await;
     let install = Install::new("makes-room", &sim, &accounts, "");
     let hunter = HUNTER.replace("{ hunt = [0.2, 0.3] }", "{ hunt = [5, 5] }");
     install.use_behavior(&format!("{hunter}\n[hunt.real_players]\nleave_after_seconds = 3\nstay_away_minutes = 20"));
-    // They hardly bite, but it takes minutes to kill them all.
+    // They mind their own business, so that every fight is one of the hunt, and it takes
+    // minutes to kill them all.
     let field = ot_sim::RATS[0];
-    for (dx, dy) in [(0, 2), (1, 2), (2, 2), (0, -2), (1, -2), (2, -2), (3, 0), (3, 1)] {
-        let at = Position::new((i32::from(field.x) + dx) as u16, (i32::from(field.y) + dy) as u16, field.z);
+    for (dx, dy) in [(4, 4), (4, 2), (4, 0), (4, -2), (4, -4), (3, 3), (3, 1), (3, -1), (3, -3)] {
+        let at = Position::new(field.x - dx, (i32::from(field.y) + dy) as u16, field.z);
         sim.add_monster("Rat", at, 200, 1);
     }
-    sim.add_puppet("Visitor", field);
 
     with_manager(&install, async {
         let at = || sim.position_of("Bot 1").map_or(0, |pos| pos.x);
-        sim.wait_for("a fight", Duration::from_secs(120), |e| count(e, |e| matches!(e, SimEvent::Attack { .. })) >= 1)
-            .await;
+        let killed = |e: &[SimEvent]| count(e, |e| matches!(e, SimEvent::Killed { .. }));
+        sim.wait_for("the hunt", Duration::from_secs(120), |e| killed(e) >= 1).await;
+        // In sight, but so far off that the rats around the bot are still its own.
+        sim.add_puppet("Visitor", Position::new(field.x - 10, field.y, field.z));
         let mut gone = false;
         for _ in 0..250 {
             tokio::time::sleep(Duration::from_millis(100)).await;
             gone |= at() < field.x - 20;
         }
-        let killed = count(&sim.events(), |e| matches!(e, SimEvent::Killed { .. }));
+        let killed = killed(&sim.events());
         assert!(gone && killed < 8, "at {} after {killed} kills", at());
         assert!(at() < field.x - 10, "and it does not come back: at {}", at());
     })
