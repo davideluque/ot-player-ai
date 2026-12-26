@@ -46,6 +46,8 @@ pub(crate) const ANSWER_SECONDS: f64 = 1.0;
 /// A bot on the run turns round again when it is this much above the health at
 /// which it ran, as a share of full health.
 const TURN_ROUND_MARGIN: f64 = 0.25;
+/// Pressed is whom so many times the danger that makes it run would make run.
+const PRESSED: f64 = 1.5;
 /// After a death, a bot runs this much sooner.
 const CAREFUL_FACTOR: f64 = 1.5;
 /// Setting out for safety again (the way was blocked, or led nowhere safe) is not
@@ -123,8 +125,7 @@ pub struct Me<'a> {
     /// money for food.
     pub parched: bool,
     /// What lives where it is hunting, if it is up to that, and whatever else is at it
-    /// out there that it is up to: blows of these are part of it. Empty for one that is
-    /// not on a hunt.
+    /// that it is up to: blows of these are part of the game.
     pub hunts: &'a [(String, u32)],
 }
 
@@ -159,6 +160,8 @@ pub struct Reflexes {
     target: Option<u32>,
     asked_at: f64,
     fleeing: bool,
+    /// Not much more, and it has to run: time to heal.
+    pressed: bool,
     /// When the bot notices that it is hurt: not at once.
     notices_at: Option<f64>,
     next_remedy: f64,
@@ -404,7 +407,8 @@ impl Reflexes {
         let heal = defs.heal.as_ref()?;
         let (world, stats) = (around.world, &around.world.stats);
         // One who has just got away, or is about to, casts for smaller wounds too.
-        let mending = me.runs || me.stays;
+        // So does one that will have to run if it waits any longer.
+        let mending = me.runs || me.stays || self.pressed;
         let limit = if mending { heal.below.max(MENDING_BELOW) } else { heal.below };
         let unhurt = health_share(world) >= limit;
         if world.dead || stats.max_health == 0 || (unhurt && !me.parched) {
@@ -543,6 +547,7 @@ impl Reflexes {
 
     /// Whether to run, and where to.
     fn wants_to_flee(&mut self, defs: &ReflexDefs, around: &Surroundings, me: Me, attackers: &[(u32, bool)]) -> bool {
+        self.pressed = false;
         let (Some(flee), Some(here)) = (&defs.flee, around.world.pos) else { return false };
         if attackers.is_empty() || around.knowledge.is_safe(here) {
             return false;
@@ -572,7 +577,9 @@ impl Reflexes {
         let (at_once, rounds) =
             if up_to_it { (hardest + (sum - hardest) / 2, (1.5 - me.brave).clamp(1.0, 1.5)) } else { (sum, 2.0) };
         let rounds = if self.fleeing { rounds + rounds.min(1.0) } else { rounds };
-        let deadly = f64::from(at_once) * rounds >= f64::from(around.world.stats.health) && at_once > 0;
+        let (danger, health) = (f64::from(at_once) * rounds, f64::from(around.world.stats.health));
+        let deadly = danger >= health && at_once > 0;
+        self.pressed = at_once > 0 && danger * PRESSED >= health;
         health_share(around.world) < limit || deadly
     }
 
@@ -1545,6 +1552,11 @@ mod tests {
         s.server_says(Report::CreatureSquare { id: BEAR, mark: Square::Attacking }, 1.0);
         s.health(90, 0, 1.1);
         assert!(!flees(s.urge(hunting, 1.1)), "one more blow is not the end");
+        assert!(s.reflexes.pressed, "two more would be: time to heal");
+        s.health(185, 0, 1.1);
+        s.urge(hunting, 1.1);
+        assert!(!s.reflexes.pressed);
+        s.health(90, 0, 1.1);
         assert!(flees(s.urge(Me { brave: 0.0, ..hunting }, 1.1)), "the timid run sooner");
         let mut s = Setup::with_a_temple();
         s.knowledge.add_beast(

@@ -1102,15 +1102,13 @@ impl Brain {
         let going = hunting::Hunter { party, ..hunter };
         let ground = ground.filter(|ground| hunter.courage.is_some() && hunting::suits(ground, &going));
         let mut hunts = Cow::Borrowed(ground.map_or(&[][..], |ground| &ground.monsters));
-        if ground.is_some() {
-            // And whatever else it meets out there that it is up to.
-            let attacking = self.reflexes.monsters_attacking(defs, world, now);
-            let names = attacking.iter().filter_map(|id| Some(&world.creatures.get(id)?.name));
-            let up_to = |name: &&String| hunting::takes_on(&self.shared.knowledge, name, &going);
-            let others: Vec<(String, u32)> = names.filter(up_to).map(|name| (name.clone(), 1)).collect();
-            if !others.is_empty() {
-                hunts.to_mut().extend(others);
-            }
+        // And whatever else is at it that it is up to, on a hunt or not.
+        let attacking = self.reflexes.monsters_attacking(defs, world, now);
+        let names = attacking.iter().filter_map(|id| Some(&world.creatures.get(id)?.name));
+        let up_to = |name: &&String| hunting::takes_on(&self.shared.knowledge, name, &going);
+        let others: Vec<(String, u32)> = names.filter(up_to).map(|name| (name.clone(), 1)).collect();
+        if !others.is_empty() {
+            hunts.to_mut().extend(others);
         }
         let hunts = &hunts[..];
         let me =
