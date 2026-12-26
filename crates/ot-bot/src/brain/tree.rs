@@ -678,7 +678,7 @@ impl Node {
                         *started = false;
                         // No way there: it does not choose the same one again right away.
                         if let (MoveState::Failed(_), Some(ground)) = (ctx.mover.state(), ground) {
-                            ctx.claims.borrow_mut().keep_away_from(ground.center, ctx.owner, NO_WAY_HOLD);
+                            ctx.claims.borrow_mut().found_no_way_to(ground.center, ctx.owner, NO_WAY_HOLD);
                         }
                         *ctx.trip = None;
                         Status::Failure
