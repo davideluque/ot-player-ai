@@ -35,10 +35,19 @@ jobs:
           sudo try/otbots/deploy/install.sh
           sudo systemd-analyze verify /etc/systemd/system/otbots.service
           sudo bots --help
-          # It starts, reads the settings, and says that there is no game server here.
+          sudo grep -qx 'behavior = "/opt/otbots/current/behavior"' /srv/otbots/config.toml
+          diff -r behavior /opt/otbots/current/behavior
+          # It starts and reads the settings; the example's path to the server's files
+          # is all that is wrong.
           if sudo bots check > said.txt 2>&1; then cat said.txt; exit 1; fi
           cat said.txt
-          grep -q "data" said.txt
+          grep -q "/path/to/server" said.txt
+          # As a service it gets just as far.
+          sudo systemctl start otbots || true
+          sleep 5
+          sudo journalctl -u otbots --no-pager | tee log.txt
+          grep -q "/path/to/server" log.txt
+          sudo systemctl stop otbots
       - uses: actions/upload-artifact@v4
         with:
           name: otbots-x86_64
