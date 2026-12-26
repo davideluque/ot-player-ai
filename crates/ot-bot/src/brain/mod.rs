@@ -1160,7 +1160,9 @@ impl Brain {
                 self.can_hunt_known_until = now;
                 self.notes.push(format!("walks away at {health:.0}% of their health: the monsters keep coming"));
             } else {
-                self.notes.push(format!("runs for it at {health:.0}% of their health{unarmed}"));
+                let foes = self.reflexes.after_it(defs, world, now);
+                let from = if foes.is_empty() { String::new() } else { format!(", from {foes}") };
+                self.notes.push(format!("runs for it at {health:.0}% of their health{unarmed}{from}"));
             }
             self.chooser.finished(goals, true, now);
             self.pack.leave_the_bodies(out);

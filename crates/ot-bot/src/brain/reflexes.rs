@@ -507,6 +507,13 @@ impl Reflexes {
         Some(spell.words.clone())
     }
 
+    /// The names of all that are after the bot now, for its log.
+    pub fn after_it(&self, defs: &ReflexDefs, world: &World, now: f64) -> String {
+        let foes = self.attackers_now(defs, world, now);
+        let names = foes.iter().filter_map(|(id, _)| Some(world.creatures.get(id)?.name.to_lowercase()));
+        names.collect::<Vec<_>>().join(", ")
+    }
+
     /// Everyone who struck at the bot lately and is still in sight: (id, monster?).
     fn attackers_now(&self, defs: &ReflexDefs, world: &World, now: f64) -> Vec<(u32, bool)> {
         let Some(here) = world.pos else { return Vec::new() };
