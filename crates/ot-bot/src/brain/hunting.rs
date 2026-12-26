@@ -80,15 +80,6 @@ impl Courage {
     }
 }
 
-/// How bots leave hunting places to real players: when one has been in sight for so
-/// long that it is not just passing by, and for how long none of them comes back.
-/// From the behavior files.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct GivesWay {
-    pub after_seconds: f64,
-    pub stay_away_minutes: f64,
-}
-
 /// The bot as far as hunting goes.
 #[derive(Clone, Copy, Debug)]
 pub struct Hunter {
@@ -294,8 +285,8 @@ pub fn prospects(knowledge: &Knowledge) -> String {
 }
 
 /// The ground to go to: its place in `knowledge.grounds`. One where other bots of
-/// the program are already is left to them when there is another, and one where a
-/// real player was hunting lately in any case. On a crazy trip only what the bot
+/// the program are already is left to them when there is another, and one that a real
+/// player has asked it to leave in any case. On a crazy trip only what the bot
 /// would keep away from on any other day will do.
 pub fn pick(
     knowledge: &Knowledge,
@@ -311,7 +302,7 @@ pub fn pick(
     let mut worth_it: Vec<(f64, &Ground)> = Vec::new();
     for ground in candidates(knowledge, from, hunter).filter(|ground| !left(ground)) {
         let tame = hunter.daring && suits(ground, &Hunter { daring: false, ..*hunter });
-        if tame || claims.is_left_to_players(ground.center, ground.radius + NEXT_TO_TILES) {
+        if tame || claims.keeps_away_from(ground.center, ground.radius + NEXT_TO_TILES, owner) {
             continue;
         }
         // More to gain is better, a long walk and company are worse, and no
@@ -683,16 +674,17 @@ mod tests {
         let picks: Vec<Position> =
             (0..20).filter_map(|_| pick(&k, &beside, 1, temple, &novice, &mut rng, &[])).map(center).collect();
         assert!(picks.iter().filter(|p| p.distance(far) <= 2).count() >= 14, "{picks:?}");
-        // Where a real player was hunting nobody goes for a while, not even the pushy.
+        // Where a real player has asked it to leave it does not go for a while, however pushy.
         let mut players = Claims::default();
-        players.leave_to_players(taken, std::time::Duration::from_secs(600));
+        players.keep_away_from(taken, 1, std::time::Duration::from_secs(600));
+        assert!(!players.keeps_away_from(taken, 5, 2), "nobody has asked the others");
         let pushy = Hunter { pushy: true, ..novice };
         for _ in 0..10 {
             let there = pick(&k, &players, 1, temple, &pushy, &mut rng, &[]).map(center).unwrap();
             assert!(there.distance(far) <= 2, "{there:?}");
         }
-        players.leave_to_players(taken, std::time::Duration::ZERO);
-        assert!(!players.is_left_to_players(taken, 5), "not for ever");
+        players.keep_away_from(taken, 1, std::time::Duration::ZERO);
+        assert!(!players.keeps_away_from(taken, 5, 1), "not for ever");
         // A ground it has just left empty is not gone back to: the other one, or none.
         let near_one = k.grounds.iter().position(|g| g.center.distance(near) <= 2).unwrap();
         let far_one = k.grounds.iter().position(|g| g.center.distance(far) <= 2).unwrap();

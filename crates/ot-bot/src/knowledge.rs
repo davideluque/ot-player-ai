@@ -1622,8 +1622,8 @@ const LEAVING_GRACE: Duration = Duration::from_secs(15);
 #[derive(Default)]
 pub struct Claims {
     taken: HashMap<Position, (u32, Instant)>,
-    /// Where a real player was hunting, and until when the bots keep away from there.
-    left_to_players: Vec<(Position, Instant)>,
+    /// Who keeps away from where, and until when: a real player asked them to.
+    kept_away_from: Vec<(Position, u32, Instant)>,
 }
 
 impl Claims {
@@ -1663,16 +1663,16 @@ impl Claims {
         owners.len()
     }
 
-    /// A real player hunts here: no bot of the program comes here for that long.
-    pub fn leave_to_players(&mut self, here: Position, hold: Duration) {
+    /// A real player asked `owner` to leave this place: it does not come here for that long.
+    pub fn keep_away_from(&mut self, here: Position, owner: u32, hold: Duration) {
         let now = Instant::now();
-        self.left_to_players.retain(|(pos, until)| *until > now && *pos != here);
-        self.left_to_players.push((here, now + hold));
+        self.kept_away_from.retain(|(pos, by, until)| *until > now && (*pos, *by) != (here, owner));
+        self.kept_away_from.push((here, owner, now + hold));
     }
 
-    pub fn is_left_to_players(&self, center: Position, tiles: u32) -> bool {
+    pub fn keeps_away_from(&self, center: Position, tiles: u32, owner: u32) -> bool {
         let near = |pos: Position| pos.z == center.z && pos.distance(center) <= tiles;
-        self.left_to_players.iter().any(|(pos, until)| *until > Instant::now() && near(*pos))
+        self.kept_away_from.iter().any(|(pos, by, until)| *by == owner && *until > Instant::now() && near(*pos))
     }
 
     pub fn release(&mut self, owner: u32) {
