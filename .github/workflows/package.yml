@@ -1,0 +1,55 @@
+# The bots for an x86 machine, ready to install: nobody has to build anything
+# beside a running game. By hand under "Actions", "Package", "Run workflow"; the
+# package then hangs on that run.
+name: Package
+
+on:
+  workflow_dispatch:
+  pull_request:
+    paths: ["deploy/**", ".github/workflows/package.yml"]
+
+permissions:
+  contents: read
+
+jobs:
+  package:
+    # An older system than most: what is built here also runs on newer ones.
+    runs-on: ubuntu-22.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo build --release --locked -p ot-bot
+      - name: Pack
+        run: |
+          mkdir -p otbots/target/release
+          strip -o otbots/target/release/otbot target/release/otbot
+          cp -R behavior deploy config.example.toml otbots/
+          git rev-parse HEAD > otbots/VERSION
+          tar -czf otbots-x86_64.tar.gz otbots
+          sha256sum otbots-x86_64.tar.gz | tee otbots-x86_64.tar.gz.sha256
+      - name: Install it as on a real machine
+        run: |
+          mkdir try && tar -xzf otbots-x86_64.tar.gz -C try
+          sudo try/otbots/deploy/install.sh
+          sudo systemd-analyze verify /etc/systemd/system/otbots.service
+          sudo bots --help
+          sudo grep -qx 'behavior = "/opt/otbots/current/behavior"' /srv/otbots/config.toml
+          diff -r behavior /opt/otbots/current/behavior
+          # It starts and reads the settings; the example's path to the server's files
+          # is all that is wrong.
+          if sudo bots check > said.txt 2>&1; then cat said.txt; exit 1; fi
+          cat said.txt
+          grep -q "/path/to/server" said.txt
+          # As a service it gets just as far.
+          sudo systemctl start otbots || true
+          sleep 5
+          sudo journalctl -u otbots --no-pager | tee log.txt
+          grep -q "/path/to/server" log.txt
+          sudo systemctl stop otbots
+      - uses: actions/upload-artifact@v4
+        with:
+          name: otbots-x86_64
+          path: otbots-x86_64.tar.gz*
+          retention-days: 90

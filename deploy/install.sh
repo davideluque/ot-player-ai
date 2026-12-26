@@ -2,6 +2,7 @@
 # Installs the bots on this machine, or updates them: run it again after a new
 # build. Run it as root from the folder with the program's source:
 #   cargo build --release && sudo deploy/install.sh
+# or from the unpacked package for x86, which has the program in it.
 #
 # It makes one user (otbots), two folders (/opt/otbots with the program,
 # /srv/otbots with the settings and the bots' memories), one service (otbots)
@@ -46,8 +47,9 @@ first=no
 if [ ! -e "$home/config.toml" ]; then
     first=yes
     # Written by the bots' user itself: root writes nothing into its folder.
-    sed 's|^# \[paths\]$|[paths]|; s|^# behavior = "behavior" .*|behavior = "/opt/otbots/current/behavior"|' \
-        "$here/config.example.toml" | runuser -u otbots -- sh -c 'umask 077; cat >"$1"' sh "$home/config.toml"
+    settings=$(sed 's|^# \[paths\]$|[paths]|; s|^# behavior = "behavior" .*|behavior = "/opt/otbots/current/behavior"|' \
+        "$here/config.example.toml")
+    printf '%s\n' "$settings" | runuser -u otbots -- sh -c 'umask 077; cat >"$1"' sh "$home/config.toml"
     say "wrote $home/config.toml from the example: look at [server] in it"
 fi
 

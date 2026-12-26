@@ -15,6 +15,18 @@ cargo build --release          # as yourself; some minutes
 sudo deploy/install.sh         # makes the user, the folders, the service, the command
 ```
 
+On a small x86 machine beside a running game, take the finished package: on GitHub
+under "Actions", "Package", "Run workflow", then download `otbots-x86_64` from that
+run and copy it over.
+
+```sh
+rm -rf otbots && unzip -o otbots-x86_64.zip &&
+  sha256sum -c otbots-x86_64.tar.gz.sha256 &&
+  tar -xzf otbots-x86_64.tar.gz && sudo otbots/deploy/install.sh
+```
+
+An update goes the same way, with a newer package.
+
 `install.sh` starts nothing yet. What it makes:
 
 | Where | What |
@@ -31,7 +43,8 @@ sudo deploy/install.sh         # makes the user, the folders, the service, the c
 
 `sudo nano /srv/otbots/config.toml`. Look at `[server]`: the profile, the ports,
 `world` (what the bots call it) and `data_dir`, the server's data files. The
-bots' user must be able to read those; nothing is ever written there. The rest
+bots' user must be able to read those, and the service sees nothing under `/home`;
+nothing is ever written there. The rest
 has good defaults: twenty bots with names, homes and characters, ten of them
 playing at once, who only defend themselves against real players.
 
