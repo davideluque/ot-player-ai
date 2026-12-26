@@ -115,6 +115,13 @@ timid = 0.7
 usual = 1.0
 brave = 1.3
 
+# Real players come first. A bot leaves a hunting place when a real player has been
+# in sight there for so long, and none of the bots goes there for a while. It never
+# goes for a monster near a real player, nor for what that player has killed.
+[hunt.real_players]
+leave_after_seconds = 15
+stay_away_minutes = 20
+
 [need.hunt]
 rise_per_minute = 0.035 # for a bot of middling courage; the brave want out sooner
 

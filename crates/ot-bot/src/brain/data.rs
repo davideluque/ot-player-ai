@@ -149,6 +149,8 @@ pub struct Behavior {
     /// How hard the places are that they go to. `None`: only where hardly anything can
     /// happen to them.
     pub courage: Option<super::hunting::Courage>,
+    /// `None`: they hunt beside real players as beside each other.
+    pub gives_way: Option<super::hunting::GivesWay>,
     /// `None`: they take no boats.
     pub travel: Option<super::travel::TravelDefs>,
 }
@@ -674,6 +676,7 @@ impl Behavior {
         let mut home: Option<HomeDef> = None;
         let mut travel = None;
         let mut courage = None;
+        let mut gives_way = None;
         let mut sleep = None;
         let mut temperaments = Temperaments::default();
         let mut company = super::company::CompanyDefs::default();
@@ -934,10 +937,18 @@ impl Behavior {
                             f.finish()?;
                         }
                         "hunt" => {
-                            if name != "courage" || courage.is_some() {
-                                bail!("{at}: there is one section [hunt.courage]");
-                            }
                             let mut f = Fields::new(entry, at.clone())?;
+                            if name == "real_players" && gives_way.is_none() {
+                                gives_way = Some(super::hunting::GivesWay {
+                                    after_seconds: f.number_in("leave_after_seconds", 0.0, 600.0)?.unwrap_or(15.0),
+                                    stay_away_minutes: f.number_in("stay_away_minutes", 0.0, 1440.0)?.unwrap_or(20.0),
+                                });
+                                f.finish()?;
+                                continue;
+                            }
+                            if name != "courage" || courage.is_some() {
+                                bail!("{at}: there is one section [hunt.courage] and one [hunt.real_players]");
+                            }
                             let mut share = |key| {
                                 let missing = || anyhow!("{at}: needs `{key}`, a share of the bot's own level");
                                 f.number_in(key, 0.1, 5.0)?.ok_or_else(missing)
@@ -1136,6 +1147,7 @@ impl Behavior {
             relations,
             talk,
             courage,
+            gives_way,
             travel,
         };
         behavior.check_references()?;
@@ -1258,6 +1270,9 @@ steps = [{ wait = [1, 3] }, { turn = "random" }, { turn = "north" }, { wait = 2 
         assert_eq!((courage.timid, courage.usual, courage.brave), (0.7, 1.0, 1.3));
         assert!(error(&with("timid = 0.7\nusual = 1")).contains("needs `brave`"));
         assert!(error(&with("timid = 1.2\nusual = 1\nbrave = 1.3")).contains("the timid dare no more"));
+        assert_eq!(load(GOOD).unwrap().gives_way, None);
+        let way = load(&format!("{GOOD}\n[hunt.real_players]\nstay_away_minutes = 5")).unwrap().gives_way.unwrap();
+        assert_eq!((way.after_seconds, way.stay_away_minutes), (15.0, 5.0));
     }
 
     #[test]

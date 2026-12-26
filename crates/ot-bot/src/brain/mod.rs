@@ -1302,6 +1302,7 @@ impl Brain {
                 banking: false,
                 finds: &mut self.finds,
                 is_bot: &is_bot,
+                gives_way: self.behavior.gives_way,
                 personality: &self.personality,
                 stretch: 1.0,
                 break_for: &mut self.break_for,
