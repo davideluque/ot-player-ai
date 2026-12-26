@@ -26,7 +26,7 @@ const NO_PROGRESS_SECONDS: f64 = 25.0;
 /// So long after a walk that came to nothing the next one would do no better.
 const FAILED_SECONDS: f64 = 10.0;
 /// So many walks that came to nothing are remembered.
-const FAILED_WALKS: usize = 8;
+const FAILED_WALKS: usize = 16;
 const MAX_FAILED_STEPS: u32 = 6;
 const MAX_SEARCH_NODES: usize = 4000;
 /// How long a door is given to open before a hand is put on it again: a second
@@ -168,6 +168,11 @@ impl Mover {
     /// Whether one of the last walks was to end as near as this to `pos`, and came to nothing.
     pub fn failed_near(&self, pos: Position, tiles: u32) -> bool {
         self.failed_to.iter().any(|to| to.z == pos.z && to.distance(pos) <= tiles)
+    }
+
+    /// Whether it remembers as many of those as it can: time to begin again.
+    pub fn failed_often(&self) -> bool {
+        self.failed_to.len() >= FAILED_WALKS
     }
 
     /// Safe where it is: the ways it did not find no longer matter.

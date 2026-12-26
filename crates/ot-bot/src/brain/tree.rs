@@ -357,8 +357,10 @@ pub fn shelter(around: &Surroundings, mover: &mut Mover, now: f64) -> Option<Pos
         return None;
     }
     let taken = |pos: Position| (world.sees(pos) && !world.standable(pos)) || !claims.borrow().is_free(pos, owner);
-    // Not again where it just found no way to.
-    let shelter = knowledge.shelter(world.pos?, |pos| taken(pos) || mover.failed_near(pos, SAME_PLACE_TILES));
+    // Not again where it just found no way to: rather another place altogether, or else
+    // another tile, which may have a door of its own.
+    let but_for = |tiles: u32| knowledge.shelter(world.pos?, |pos| taken(pos) || mover.failed_near(pos, tiles));
+    let shelter = if mover.failed_often() { None } else { but_for(SAME_PLACE_TILES).or_else(|| but_for(0)) };
     match shelter {
         Some(shelter) => _ = claims.borrow_mut().claim(shelter, owner, CLAIM_HOLD),
         None => mover.no_shelter(now),

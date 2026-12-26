@@ -479,6 +479,8 @@ impl Brain {
             if let Some(cur) = self.chooser.current.filter(|_| !self.to_shelter) {
                 self.plans[cur].reset(&mut self.mover, &mut self.voice);
             }
+            // Fighting back is its own business again, not a hunting plan's.
+            self.plan_fights = false;
             self.mover.go(shelter, 0, now);
         }
         self.to_shelter = shelter.is_some();
@@ -1499,6 +1501,10 @@ impl Brain {
             (false, None) => manners::About::Town,
         };
         self.manners.tick(&around, &mut self.mover, self.last_step, about, now, &mut self.rng);
+        // About to go, it does not step out of safety to make way for anybody.
+        if self.break_for.is_some() {
+            self.mover.keep_in(true);
+        }
         self.mover.tick(world, now, &mut self.rng, out);
         self.voice.tick(now, out);
     }
@@ -1973,13 +1979,21 @@ mod tests {
         lost.making_room = Some((0.0, Some(0.0)));
         lost.make_room(&world, 1.0);
         assert!(lost.to_shelter);
-        lost.mover.fail_for_tests("no way");
+        let mut tried = Vec::new();
+        while let Some(to) = lost.mover.goal() {
+            assert!(!tried.contains(&to), "{to:?} twice");
+            tried.push(to);
+            lost.mover.fail_for_tests("no way");
+            lost.make_room(&world, 1.0);
+        }
+        assert!(tried.len() > 1, "{tried:?}");
         for second in 2..11 {
             lost.make_room(&world, f64::from(second));
             assert!(!lost.to_shelter && lost.mover.goal().is_none() && lost.wants_a_break().is_none());
         }
+        lost.plan_fights = true;
         lost.make_room(&world, 13.0);
-        assert!(lost.to_shelter, "it looks again");
+        assert!(lost.to_shelter && !lost.plan_fights, "it looks again, and fights back by itself");
         // Let off, it has its plans back.
         lost.may_stay();
         assert!(!lost.to_shelter);
