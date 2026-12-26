@@ -294,6 +294,9 @@ fn grounds_of_rivals(ctx: &Ctx) -> Vec<usize> {
     grounds.filter(|(_, ground)| taken.contains(&ground.center)).map(|(i, _)| i).collect()
 }
 
+/// So long it does not try again to get to a hunting ground it found no way to.
+const NO_WAY_HOLD: std::time::Duration = std::time::Duration::from_secs(300);
+
 /// So long it fights what stands in its way out of a place it was asked to leave,
 /// before it tries to walk again.
 const BREAK_OUT_SECONDS: f64 = 8.0;
@@ -673,6 +676,10 @@ impl Node {
                     }
                     MoveState::Idle | MoveState::Failed(_) => {
                         *started = false;
+                        // No way there: it does not choose the same one again right away.
+                        if let (MoveState::Failed(_), Some(ground)) = (ctx.mover.state(), ground) {
+                            ctx.claims.borrow_mut().found_no_way_to(ground.center, ctx.owner, NO_WAY_HOLD);
+                        }
                         *ctx.trip = None;
                         Status::Failure
                     }

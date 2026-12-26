@@ -124,12 +124,12 @@ crazy_chance = 0.15  # each time they go hunting
 # monster that player is fighting, nor for what that player has killed.
 
 [need.hunt]
-rise_per_minute = 0.035 # for a bot of middling courage; the brave want out sooner
+rise_per_minute = 0.06  # for a bot of middling courage; the brave want out sooner
 
 [goal.hunt]
 plan = "go_hunting"
 min_seconds = 7200       # the plan ends by itself; only something more important cuts it short
-cooldown_seconds = 420
+cooldown_seconds = 180
 satisfies = { hunt = 0.9 }
 score = [
   { input = "need.hunt" },

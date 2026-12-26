@@ -1624,6 +1624,8 @@ pub struct Claims {
     taken: HashMap<Position, (u32, Instant)>,
     /// Who keeps away from where, and until when: a real player asked them to.
     kept_away_from: Vec<(Position, u32, Instant)>,
+    /// Who found no way to where, and until when they do not try again.
+    no_way: Vec<(Position, u32, Instant)>,
 }
 
 impl Claims {
@@ -1661,6 +1663,17 @@ impl Claims {
         owners.sort_unstable();
         owners.dedup();
         owners.len()
+    }
+
+    /// `owner` found no way here just now: it does not try again for that long.
+    pub fn found_no_way_to(&mut self, here: Position, owner: u32, hold: Duration) {
+        let now = Instant::now();
+        self.no_way.retain(|(pos, by, until)| *until > now && (*pos, *by) != (here, owner));
+        self.no_way.push((here, owner, now + hold));
+    }
+
+    pub fn has_no_way_to(&self, here: Position, owner: u32) -> bool {
+        self.no_way.iter().any(|(pos, by, until)| (*pos, *by) == (here, owner) && *until > Instant::now())
     }
 
     /// A real player asked `owner` to leave this place: it does not come here for that long.

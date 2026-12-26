@@ -302,7 +302,8 @@ pub fn pick(
     let mut worth_it: Vec<(f64, &Ground)> = Vec::new();
     for ground in candidates(knowledge, from, hunter).filter(|ground| !left(ground)) {
         let tame = hunter.daring && suits(ground, &Hunter { daring: false, ..*hunter });
-        if tame || claims.keeps_away_from(ground.center, ground.radius + NEXT_TO_TILES, owner) {
+        let shut = claims.has_no_way_to(ground.center, owner);
+        if tame || shut || claims.keeps_away_from(ground.center, ground.radius + NEXT_TO_TILES, owner) {
             continue;
         }
         // More to gain is better, a long walk and company are worse, and no
@@ -685,6 +686,10 @@ mod tests {
         }
         players.keep_away_from(taken, 1, std::time::Duration::ZERO);
         assert!(!players.keeps_away_from(taken, 5, 1), "not for ever");
+        // Where it has found no way to it does not go either; to the one beside it, it may.
+        players.found_no_way_to(taken, 1, std::time::Duration::from_secs(300));
+        assert!(players.has_no_way_to(taken, 1) && !players.has_no_way_to(taken, 2));
+        assert!(!players.keeps_away_from(taken, 5, 1), "nobody has asked it to leave");
         // A ground it has just left empty is not gone back to: the other one, or none.
         let near_one = k.grounds.iter().position(|g| g.center.distance(near) <= 2).unwrap();
         let far_one = k.grounds.iter().position(|g| g.center.distance(far) <= 2).unwrap();
