@@ -1284,7 +1284,7 @@ impl Brain {
             Some(loot) if company.is_some() && self.shared.bands.borrow().follows(self.shared.owner) => {
                 let (knowledge, target) = (&self.shared.knowledge, self.reflexes.target());
                 let hold = self.reflexes.remedy_pending(now);
-                self.pack.watch(world, knowledge, target, now);
+                self.pack.watch(world, knowledge, target.filter(|id| !self.company.is_theirs(*id)), now);
                 let (mover, rng) = (&mut self.mover, &mut self.rng);
                 if target.is_some() || !at_me.is_empty() {
                     self.pack.loot_in_reach(loot, world, knowledge, mover, rng, hold, now, out);
