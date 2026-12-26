@@ -51,6 +51,18 @@ fn recordings(install: &Install) -> Vec<PathBuf> {
     folder.map(|all| all.map(|entry| entry.unwrap().path()).collect()).unwrap_or_default()
 }
 
+/// The recording without its clock: some time in milliseconds has the same digits as
+/// the server's port now and then.
+fn without_times(text: &str) -> String {
+    let line = |line: &str| {
+        let mut line: serde_json::Value = serde_json::from_str(line).unwrap();
+        let fields = line.as_object_mut().unwrap();
+        fields.retain(|name, _| !["t", "began", "session"].contains(&name.as_str()));
+        line.to_string() + "\n"
+    };
+    text.lines().map(line).collect()
+}
+
 #[tokio::test(flavor = "current_thread")]
 async fn a_recorded_hunt_turns_into_habits_and_a_route_home() {
     let accounts = [account(1, 1005, 1005)];
@@ -100,11 +112,11 @@ async fn a_recorded_hunt_turns_into_habits_and_a_route_home() {
     assert_eq!(files.len(), 1, "{files:?}");
     let text = std::fs::read_to_string(&files[0]).unwrap();
     // Nothing that is somebody's own: accounts, passwords, names, words, addresses.
-    let port = sim.port().to_string();
-    for private in ["acc1", "secret1", "Bot 1", "Visitor", "meet me", "mill", "127.0.0.1", &port, "password", "account"]
-    {
+    for private in ["acc1", "secret1", "Bot 1", "Visitor", "meet me", "mill", "127.0.0.1", "password", "account"] {
         assert!(!text.to_lowercase().contains(&private.to_lowercase()), "\"{private}\" is in the recording");
     }
+    let port = sim.port().to_string();
+    assert!(!without_times(&text).contains(&port), "the port {port} is in the recording");
     // Nor the numbers one version has for things and creatures.
     assert!(!text.contains("item_id") && !text.contains(&visitor.to_string()));
 
