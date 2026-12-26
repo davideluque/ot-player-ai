@@ -1340,6 +1340,12 @@ impl Knowledge {
         met
     }
 
+    /// How strong one must be to meet a monster of this kind, if it lives on the map and
+    /// the server's files say what it does.
+    pub fn kind_fits(&self, name: &str) -> Option<&Fits> {
+        self.kinds.iter().find(|(kind, _)| kind.eq_ignore_ascii_case(name))?.1.as_ref()
+    }
+
     /// The hunting grounds in the land the bots live in, nearest first.
     pub fn grounds_at_home(&self, from: Position) -> Vec<&Ground> {
         let mut grounds = self.grounds_from(from);

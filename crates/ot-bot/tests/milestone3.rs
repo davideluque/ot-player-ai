@@ -372,3 +372,47 @@ async fn a_bot_asks_again_when_the_shop_window_shuts_on_it() {
     let greetings = count(&sim.events(), |e| matches!(e, SimEvent::Said { text, .. } if text == "hi"));
     assert_eq!(greetings, 2, "{:#?}", sim.events());
 }
+
+/// A hunting place where there is always one more monster to fight.
+#[tokio::test(flavor = "current_thread")]
+async fn a_bot_leaves_a_full_hunting_place_to_a_real_player() {
+    let accounts = [account(1, 1005, 1005)];
+    let config = SimConfig {
+        accounts: accounts.to_vec(),
+        step_time: Duration::from_millis(160),
+        fight_turn: Duration::from_millis(400),
+        armed: true,
+        wildlife: true,
+        tame: true,
+        ..SimConfig::default()
+    };
+    let sim = Sim::start(config).await;
+    let install = Install::new("makes-room", &sim, &accounts, "");
+    let hunter = HUNTER.replace("{ hunt = [0.2, 0.3] }", "{ hunt = [5, 5] }");
+    install.use_behavior(&format!("{hunter}\n[hunt.real_players]\nleave_after_seconds = 3\nstay_away_minutes = 20"));
+    // They mind their own business, so that every fight is one of the hunt, and it takes
+    // minutes to kill them all.
+    let field = ot_sim::RATS[0];
+    for (dx, dy) in [(4, 4), (4, 2), (4, 0), (4, -2), (4, -4), (3, 3), (3, 1), (3, -1), (3, -3)] {
+        let at = Position::new(field.x - dx, (i32::from(field.y) + dy) as u16, field.z);
+        sim.add_monster("Rat", at, 200, 1);
+    }
+
+    with_manager(&install, async {
+        let at = || sim.position_of("Bot 1").map_or(0, |pos| pos.x);
+        let killed = |e: &[SimEvent]| count(e, |e| matches!(e, SimEvent::Killed { .. }));
+        sim.wait_for("the hunt", Duration::from_secs(120), |e| killed(e) >= 1).await;
+        // In sight, but so far off that the rats around the bot are still its own.
+        sim.add_puppet("Visitor", Position::new(field.x - 10, field.y, field.z));
+        let mut gone = false;
+        for _ in 0..250 {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            gone |= at() < field.x - 20;
+        }
+        let killed = killed(&sim.events());
+        assert!(gone && killed < 8, "at {} after {killed} kills", at());
+        assert!(at() < field.x - 10, "and it does not come back: at {}", at());
+    })
+    .await
+    .unwrap();
+}

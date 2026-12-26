@@ -45,6 +45,7 @@ use ot_game::{CreatureKind, Position};
 use ot_game::{Deed, Stance};
 use pieces::Mind;
 use serde::{Deserialize, Serialize};
+use std::borrow::Cow;
 use std::cell::RefCell;
 use std::collections::HashSet;
 use std::rc::Rc;
@@ -231,6 +232,8 @@ pub struct Brain {
     trip_over: bool,
     /// It has set out for something far too strong.
     daring: bool,
+    /// The hunting place it is walking out of, to leave it to a real player.
+    makes_room: Option<tree::MakesRoom>,
     /// The plan under way does its own fighting.
     plan_fights: bool,
     fleeing: bool,
@@ -363,6 +366,7 @@ impl Brain {
             ground_shown: None,
             trip_over: false,
             daring: false,
+            makes_room: None,
             plan_fights: false,
             fleeing: false,
             can_hunt: false,
@@ -1082,6 +1086,10 @@ impl Brain {
         let may_fight = |name: &str| may_defend || online.borrow().contains(&name.to_lowercase());
         let advice = self.duels.tick(&eye, may_fight, &mut people, &mut self.voice, &mut self.rng, now);
         let duel::Advice { fights, runs, away, stays } = advice;
+        if world.dead || world.pos.is_some_and(|here| self.makes_room.as_ref().is_some_and(|room| room.is_out(here))) {
+            self.makes_room = None;
+        }
+        let runs = runs || self.makes_room.is_some();
         let leaving = self.making_room.is_some();
         let parched = self.drained && self.wont_mend;
         // What it came for, or came along for with the one that leads them.
@@ -1093,7 +1101,16 @@ impl Brain {
         let ground = ground.and_then(|i| grounds.get(i));
         let going = hunting::Hunter { party, ..hunter };
         let ground = ground.filter(|ground| hunter.courage.is_some() && hunting::suits(ground, &going));
-        let hunts = ground.map_or(&[][..], |ground| &ground.monsters);
+        let mut hunts = Cow::Borrowed(ground.map_or(&[][..], |ground| &ground.monsters));
+        // And whatever else is at it that it is up to, on a hunt or not.
+        let attacking = self.reflexes.monsters_attacking(defs, world, now);
+        let names = attacking.iter().filter_map(|id| Some(&world.creatures.get(id)?.name));
+        let up_to = |name: &&String| hunting::takes_on(&self.shared.knowledge, name, &going);
+        let others: Vec<(String, u32)> = names.filter(up_to).map(|name| (name.clone(), 1)).collect();
+        if !others.is_empty() {
+            hunts.to_mut().extend(others);
+        }
+        let hunts = &hunts[..];
         let me =
             reflexes::Me { vocation, brave, careful, fights, harmless, runs, away, leaving, stays, parched, hunts };
         // Healing needs no hands: it goes on beside whatever else is done. Only
@@ -1154,13 +1171,17 @@ impl Brain {
                 (true, _) => ", with nothing to fight with",
                 (false, _) => "",
             };
-            if self.reflexes.has_had_enough() {
+            if let Some(room) = &self.makes_room {
+                self.notes.push(format!("leaves the place to {}", room.player));
+            } else if self.reflexes.has_had_enough() {
                 // Neither back there soon, nor through it on the way elsewhere.
                 self.crowded.extend(world.pos.map(|here| (here, now + CROWDED_SECONDS)));
                 self.can_hunt_known_until = now;
                 self.notes.push(format!("walks away at {health:.0}% of their health: the monsters keep coming"));
             } else {
-                self.notes.push(format!("runs for it at {health:.0}% of their health{unarmed}"));
+                let foes = self.reflexes.after_it(defs, world, now);
+                let from = if foes.is_empty() { String::new() } else { format!(", from {foes}") };
+                self.notes.push(format!("runs for it at {health:.0}% of their health{unarmed}{from}"));
             }
             self.chooser.finished(goals, true, now);
             self.pack.leave_the_bodies(out);
@@ -1307,6 +1328,7 @@ impl Brain {
                 trip: &mut self.trip,
                 trip_over: &mut self.trip_over,
                 daring: &mut self.daring,
+                makes_room: &mut self.makes_room,
                 journey: &mut self.journey,
                 fights: false,
                 shopping: false,

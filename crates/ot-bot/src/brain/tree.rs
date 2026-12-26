@@ -67,6 +67,8 @@ pub struct Ctx<'a> {
     pub trip_over: &'a mut bool,
     /// This trip is a crazy one.
     pub daring: &'a mut bool,
+    /// The place it walks out of now, whatever is at it, to leave it to a real player.
+    pub makes_room: &'a mut Option<MakesRoom>,
     /// The boat trip it has made up its mind to.
     pub journey: &'a mut Option<Journey>,
     /// Set by a step that fights of its own accord: being attacked is then its
@@ -114,6 +116,9 @@ const RESTED_SHARE: f64 = 0.85;
 const REST_SECONDS: f64 = 90.0;
 /// This far outside a hunting ground a bot is still on it.
 const AROUND_TILES: u32 = 8;
+/// Who has made up its mind to leave a hunting place to a real player ends the fight it is
+/// in and takes what lies there, for so long. Then it walks out.
+const LEAVES_SECONDS: f64 = 8.0;
 /// With less of the hunt left than this, an empty ground means going home.
 const MOVE_ON_SECONDS: f64 = 300.0;
 /// A monster the hunter found no way to is left alone for this long.
@@ -226,6 +231,21 @@ pub struct Node {
     active: bool,
 }
 
+/// A hunting place that a bot leaves to a real player.
+#[derive(Clone, Debug, PartialEq)]
+pub struct MakesRoom {
+    pub player: String,
+    pub center: Position,
+    /// So far from the middle it still counts as there.
+    pub radius: u32,
+}
+
+impl MakesRoom {
+    pub fn is_out(&self, here: Position) -> bool {
+        here.z != self.center.z || here.distance(self.center) > self.radius
+    }
+}
+
 /// A hunter whose ground has gone quiet: the grounds it has left on this trip,
 /// and how many times it has set out for the next one, while it is on the way.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -242,6 +262,7 @@ pub struct MovingOn {
     /// made up its mind to leave it.
     real_since: Option<f64>,
     gives_way_to: Option<String>,
+    gives_way_since: Option<f64>,
     /// Since when it has been catching its breath, with nothing at it.
     rests: Option<f64>,
 }
@@ -838,6 +859,15 @@ impl Node {
                     moving_on.gives_way_to.get_or_insert_with(|| "a real player".to_string());
                 }
                 let gives_way = moving_on.gives_way_to.is_some();
+                if !gives_way {
+                    moving_on.gives_way_since = None;
+                } else if ctx.now - *moving_on.gives_way_since.get_or_insert(ctx.now) > LEAVES_SECONDS && around_it {
+                    // Where the next one always comes before the last is dead, there would
+                    // never be a moment to go.
+                    let player = moving_on.gives_way_to.clone().unwrap_or_default();
+                    let radius = ground.radius + AROUND_TILES;
+                    *ctx.makes_room = Some(MakesRoom { player, center: ground.center, radius });
+                }
                 let leaves = moving_on.gives_way_to.clone().or(leaves);
                 if let (None, Some(loot), false) = (&busy_with, &ctx.pack_defs.loot, overtime) {
                     let (world, knowledge) = (ctx.world, ctx.knowledge);
