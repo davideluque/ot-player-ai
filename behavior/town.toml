@@ -35,8 +35,7 @@ score = [
 [plan.stand_somewhere]
 steps = [
   { walk_to = "hangout" },
-  { idle = [60, 240], longer_for = "personality.lazy" },    # seconds: a few minutes, then off again
-  { idle = [300, 900], longer_for = "personality.lazy", chance = 0.1 },   # and now and then a real break
+  { idle = [60, 240], longer_for = "personality.lazy" },   # seconds: a few minutes, then off again
 ]
 
 # With nowhere to go (no place of that kind near): where it stands, for a while.

@@ -65,6 +65,8 @@ pub struct Ctx<'a> {
     /// The hunting of this trip is done: what is left is the way home. A plan that
     /// starts over (a bite on the road does that) does not go hunting again.
     pub trip_over: &'a mut bool,
+    /// How much of the time it meant to hunt it really hunted, from 0 to 1.
+    pub hunted: &'a mut f64,
     /// This trip is a crazy one.
     pub daring: &'a mut bool,
     /// The boat trip it has made up its mind to.
@@ -246,12 +248,20 @@ pub struct MovingOn {
 }
 
 impl MovingOn {
-    /// The hunt is over: says so, with the reason, for the log.
-    fn over(&mut self, why: &str, ctx: &mut Ctx) {
+    /// The hunt is over: says so, with the reason, for the log. `until` is when it
+    /// was to end.
+    fn over(&mut self, why: &str, until: Option<f64>, ctx: &mut Ctx) {
+        *ctx.hunted = share_hunted(self.began, until, ctx.now);
         let minutes = self.began.map_or(0.0, |began| (ctx.now - began) / 60.0);
         ctx.people.tell(format!("ends the hunt after {minutes:.0} minutes: {why}"), ctx.now);
         *self = MovingOn::default();
     }
+}
+
+/// How much of the time from when it began to when it was to end is over at `now`.
+fn share_hunted(began: Option<f64>, until: Option<f64>, now: f64) -> f64 {
+    let times = began.zip(until).filter(|(began, until)| until > began);
+    times.map_or(0.0, |(began, until)| ((now - began) / (until - began)).clamp(0.0, 1.0))
 }
 
 /// Somebody close by whom the bot holds a grudge against. Those who push in on
@@ -688,7 +698,7 @@ impl Node {
             Kind::Hunt { min, max, until, next_look, quiet_since, given_up, failed, progress, moving_on } => {
                 if *ctx.trip_over {
                     if moving_on.began.is_some() {
-                        moving_on.over("called home", ctx);
+                        moving_on.over("called home", until.take(), ctx);
                     }
                     return Status::Success;
                 }
@@ -716,8 +726,8 @@ impl Node {
                     };
                     let stats = &ctx.world.stats;
                     let mana = format!(" ({} of {})", stats.mana, stats.max_mana);
-                    moving_on.over(&format!("{why}{}", if ctx.hunter.spent { &mana } else { "" }), ctx);
-                    (*until, *quiet_since) = (None, None);
+                    moving_on.over(&format!("{why}{}", if ctx.hunter.spent { &mana } else { "" }), until.take(), ctx);
+                    *quiet_since = None;
                     ctx.fights = false;
                     *ctx.trip_over = true;
                     return Status::Success;
@@ -1025,8 +1035,8 @@ impl Node {
                     }
                 }
                 if let Some(why) = home {
-                    moving_on.over(why, ctx);
-                    (*until, *quiet_since) = (None, None);
+                    moving_on.over(why, until.take(), ctx);
+                    *quiet_since = None;
                     ctx.fights = false;
                     *ctx.trip_over = true;
                     return Status::Success;
@@ -1124,5 +1134,19 @@ impl Node {
                 given_up.clear();
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::share_hunted;
+
+    #[test]
+    fn a_hunt_counts_by_the_share_of_its_time_that_was_hunted() {
+        assert_eq!(share_hunted(Some(100.0), Some(1100.0), 200.0), 0.1);
+        // It goes home when its last fight is over, a little after its time.
+        assert_eq!(share_hunted(Some(100.0), Some(1100.0), 1150.0), 1.0);
+        // Over before it could begin: nothing to shoot.
+        assert_eq!(share_hunted(Some(100.0), None, 100.0), 0.0);
     }
 }

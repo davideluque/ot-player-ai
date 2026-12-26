@@ -148,3 +148,25 @@ steps = [
   { shop = ["sell", "food", "potions", "weapon", "quiver", "ammo", "gear"] },
   { bank = "deposit" },        # what it does not need on it
 ]
+
+# Back from a hunt that went to its end, a bot has had enough of monsters and stays
+# where people meet, the depot above all, for a good while. After one that was cut
+# short it still wants out: then this is not for it, and it only catches its breath.
+[goal.meet_people]
+plan = "stay_in_town"
+min_seconds = 7200       # the plan ends by itself
+cooldown_seconds = 1200
+weight = 0.9
+score = [
+  # Twice: only when it hardly wants to hunt. The floor lets it stay to the end
+  # once it is there, although the wish to hunt comes back meanwhile.
+  { input = "need.hunt", curve = "inverse", floor = 0.1 },
+  { input = "need.hunt", curve = "inverse", floor = 0.1 },
+  { input = "personality.lazy", floor = 0.8 },
+]
+
+[plan.stay_in_town]
+steps = [
+  { walk_to = "hangout" },
+  { idle = [500, 1500], longer_for = "personality.lazy" },   # seconds: from 5 to 15 minutes for the least lazy to 12 to 35 for the laziest
+]

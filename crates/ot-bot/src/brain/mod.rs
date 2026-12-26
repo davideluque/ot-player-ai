@@ -230,6 +230,8 @@ pub struct Brain {
     ground_shown: Option<usize>,
     /// The hunting of this trip is done; the bot is on its way home.
     trip_over: bool,
+    /// How much of the time it meant to hunt it hunted, from 0 to 1.
+    hunted: f64,
     /// It has set out for something far too strong.
     daring: bool,
     /// The plan under way does its own fighting.
@@ -363,6 +365,7 @@ impl Brain {
             in_city: None,
             ground_shown: None,
             trip_over: false,
+            hunted: 1.0,
             daring: false,
             plan_fights: false,
             fleeing: false,
@@ -1347,6 +1350,7 @@ impl Brain {
                 hunter,
                 trip: &mut self.trip,
                 trip_over: &mut self.trip_over,
+                hunted: &mut self.hunted,
                 daring: &mut self.daring,
                 journey: &mut self.journey,
                 fights: false,
@@ -1387,9 +1391,12 @@ impl Brain {
                         self.notes.push(format!("gives up on {goal} (at: {step}{walk})"));
                     }
                     // A plan whose steps were all skipped has seen to nothing.
+                    // And after a hunt that was cut short it still wants to hunt.
+                    let hunted = std::mem::replace(&mut self.hunted, 1.0);
                     if done == Status::Success {
                         for (need, amount) in &goals[cur].satisfies {
-                            self.needs.ease(*need, *amount);
+                            let share = if *need == needs::Need::Hunt { hunted } else { 1.0 };
+                            self.needs.ease(*need, amount * share);
                         }
                     }
                     self.chooser.finished(goals, done == Status::Failure, now);
