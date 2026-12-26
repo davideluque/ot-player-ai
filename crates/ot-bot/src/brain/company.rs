@@ -205,6 +205,9 @@ pub struct Company {
     parted: bool,
     /// Invitations already thought about, by who sent them.
     considered: HashSet<u32>,
+    /// Which fights are the bot's own, and which monsters are other real players'.
+    own_fights: super::hunting::OwnFights,
+    theirs: Vec<u32>,
 }
 
 /// Lower case without accents, letters and digits only, as words.
@@ -303,6 +306,11 @@ impl Company {
             let to_a_friend = [&tongue.wait, &tongue.leave];
             always.into_iter().chain(to_a_friend.into_iter().filter(|_| friend)).any(|phrases| means(said, phrases))
         })
+    }
+
+    /// Whether this monster is another real player's: its body is not the bot's.
+    pub fn is_theirs(&self, id: u32) -> bool {
+        self.theirs.contains(&id)
     }
 
     /// Whether the bot is about to say yes to somebody.
@@ -576,7 +584,17 @@ impl Company {
                 }
             }
         }
-        let foe = foe(scene, friend, them, here, reflexes.target());
+        // What other real players fight is left to them here too. Whom the bot goes along
+        // with it helps, of course.
+        let others = world.visible_creatures().filter(|c| c.kind == CreatureKind::Player && c.pos.z == here.z);
+        let strangers = others.filter(|c| c.id != me.id && !c.name.eq_ignore_ascii_case(&name));
+        let real = strangers.filter(|c| !scene.bots.contains(&c.name.to_lowercase()));
+        let real: Vec<Position> = real.map(|c| c.pos).collect();
+        self.theirs = self.own_fights.theirs(world, &real, reflexes.target());
+        let foe = foe(scene, friend, them, here, reflexes.target(), &self.theirs);
+        if let Some(id) = foe.filter(|id| !self.theirs.contains(id)) {
+            self.own_fights.begin(id);
+        }
         if let Some(what) = foe.and_then(|id| reflexes.engage(id, &scene.around, mover, now, out)) {
             if them.is_some() && !std::mem::replace(&mut friend.hunted, true) {
                 people.hunts_with(&name, now);
@@ -777,7 +795,14 @@ fn passage(knowledge: &Knowledge, at: Position) -> Option<Position> {
 
 /// What to fight: what bites them first when they are badly hurt; else what they
 /// fight, what is at them, and what is at the bot itself.
-fn foe(scene: &Scene, friend: &Friend, them: Option<&Creature>, here: Position, target: Option<u32>) -> Option<u32> {
+fn foe(
+    scene: &Scene,
+    friend: &Friend,
+    them: Option<&Creature>,
+    here: Position,
+    target: Option<u32>,
+    theirs: &[u32],
+) -> Option<u32> {
     let (world, knowledge, now) = (scene.around.world, scene.around.knowledge, scene.now);
     let monsters = || {
         world.visible_creatures().filter(|c| {
@@ -788,17 +813,19 @@ fn foe(scene: &Scene, friend: &Friend, them: Option<&Creature>, here: Position, 
     let Some(them) = them.filter(|them| them.pos.distance(here) <= FIGHT_TILES) else {
         return at_me().map(|c| c.id);
     };
-    let near_them = || monsters().filter(|c| c.pos.distance(them.pos) <= FIGHT_TILES);
+    // Against what is at the bot it defends itself, whosever it is.
+    let free = || monsters().filter(|c| !theirs.contains(&c.id));
+    let near_them = || free().filter(|c| c.pos.distance(them.pos) <= FIGHT_TILES);
     let bites = |c: &&Creature| knowledge.beast(&c.name).is_none_or(|beast| beast.worst_hit > 0);
     let at_them = || {
-        let biting = monsters().filter(|c| c.pos.distance(them.pos) <= 1).filter(bites);
+        let biting = free().filter(|c| c.pos.distance(them.pos) <= 1).filter(bites);
         biting.min_by_key(|c| (Some(c.id) != target, c.health_percent, c.id))
     };
     let badly_hurt = || at_them().filter(|_| them.health_percent <= HURT_PERCENT);
     // One thing at a time, as long as it stays about.
     let current = || near_them().find(|c| Some(c.id) == target);
     let lately = friend.strikes.as_ref().filter(|(_, at)| now - at <= THEIR_FIGHT_SECONDS);
-    let theirs = || {
+    let struck = || {
         let (what, _) = lately?;
         let struck = near_them().filter(|c| c.health_percent < 100 && what.ends_with(&c.name.to_lowercase()));
         struck.min_by_key(|c| (c.pos.distance(them.pos), c.id))
@@ -806,7 +833,7 @@ fn foe(scene: &Scene, friend: &Friend, them: Option<&Creature>, here: Position, 
     let told = || {
         near_them().filter(|_| now < friend.help_until).filter(bites).min_by_key(|c| (c.pos.distance(them.pos), c.id))
     };
-    badly_hurt().or_else(current).or_else(theirs).or_else(at_them).or_else(at_me).or_else(told).map(|c| c.id)
+    badly_hurt().or_else(current).or_else(struck).or_else(at_them).or_else(at_me).or_else(told).map(|c| c.id)
 }
 
 /// A potion to give away, when there are more than the bot wants for itself.
@@ -825,6 +852,66 @@ mod tests {
 
     fn phrases(list: &[&str]) -> Vec<String> {
         list.iter().map(|line| line.to_string()).collect()
+    }
+
+    #[test]
+    fn beside_its_leader_a_bot_leaves_alone_what_a_real_player_fights() {
+        use crate::world::tests::{creature, world};
+        use ot_game::Report;
+        const LEADER: u32 = 0x1000_0002;
+        const RAT: u32 = 0x4000_0001;
+        let mut world = world();
+        for (id, name, x, percent) in [(LEADER, "Bot 2", 102, 100), (RAT, "Rat", 103, 50)] {
+            let pos = Position::new(x, 100, 7);
+            let add = Report::TileAdd { pos, stack_pos: 1, thing: creature(id, name, true, 0) };
+            world.apply(add, 0.0, &mut Vec::new());
+            world.apply(Report::CreatureHealth { id, percent }, 0.0, &mut Vec::new());
+        }
+        let here = world.pos.unwrap();
+        let knowledge = crate::knowledge::Knowledge::default();
+        let claims = RefCell::default();
+        let around = Surroundings { world: &world, knowledge: &knowledge, claims: &claims, owner: 1 };
+        let (defs, bots, bands) = (CompanyDefs::default(), HashSet::new(), RefCell::default());
+        let friend = Friend {
+            name: "Bot 2".into(),
+            band: true,
+            tongue: 0,
+            until: 1000.0,
+            waits_at: None,
+            seen: here,
+            seen_at: 0.0,
+            last_here: here,
+            asked_where: false,
+            said_no_way: false,
+            hunted: false,
+            failed: 0,
+            went: None,
+            walk_again_at: 0.0,
+            walks: false,
+            help_until: 0.0,
+            strikes: Some(("a rat".into(), 0.0)),
+            next_potion: 0.0,
+        };
+        let goes_for = |at_me: &[u32], theirs: &[u32]| {
+            let scene = Scene {
+                around,
+                defs: &defs,
+                bots: &bots,
+                bands: &bands,
+                social: 0.5,
+                patient: 0.5,
+                busy: false,
+                spent: false,
+                must_leave: false,
+                at_me,
+                potions: &[],
+                now: 1.0,
+            };
+            foe(&scene, &friend, by_name(&world, "Bot 2"), here, None, theirs)
+        };
+        assert_eq!(goes_for(&[], &[]), Some(RAT), "it helps its leader");
+        assert_eq!(goes_for(&[], &[RAT]), None, "a real player is at that one");
+        assert_eq!(goes_for(&[RAT], &[RAT]), Some(RAT), "it defends itself all the same");
     }
 
     #[test]
