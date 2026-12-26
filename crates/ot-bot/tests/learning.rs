@@ -81,9 +81,10 @@ async fn a_recorded_hunt_turns_into_habits_and_a_route_home() {
     let install = Install::new("learning", &sim, &accounts, "[learning]\nrecord = true");
     install.use_behavior(COMMUTER);
     let visitor = sim.add_puppet("Visitor", Position::new(1007, 1005, FLOOR));
-    // Among the tame rats of the field one that bites, hard enough for a wound to heal.
+    // Among the tame rats of the field one that bites: hard enough for a wound to heal,
+    // but never so hard that the bot goes home hurt.
     let fierce = Position::new(ot_sim::RATS[0].x, ot_sim::RATS[0].y + 2, FLOOR);
-    sim.add_monster("Rat", fierce, 60, 25);
+    sim.add_monster("Rat", fierce, 60, 12);
     let bodies = ot_sim::RATS.len() + 1;
     let looted = |e: &[SimEvent]| count(e, |e| matches!(e, SimEvent::Looted { .. }));
 
