@@ -30,7 +30,7 @@ score = [{ input = "always" }]
 steps = [
   { wait = [11, 11.5] },
   { walk_to = "hunting_ground" },
-  { hunt = [0.2, 0.3] },
+  { hunt = [0.5, 0.5] },
   { walk_to = "temple" },
   { wait = [60, 60] },
 ]

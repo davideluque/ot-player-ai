@@ -45,6 +45,7 @@ use ot_game::{CreatureKind, Position};
 use ot_game::{Deed, Stance};
 use pieces::Mind;
 use serde::{Deserialize, Serialize};
+use std::borrow::Cow;
 use std::cell::RefCell;
 use std::collections::HashSet;
 use std::rc::Rc;
@@ -1093,7 +1094,16 @@ impl Brain {
         let ground = ground.and_then(|i| grounds.get(i));
         let going = hunting::Hunter { party, ..hunter };
         let ground = ground.filter(|ground| hunter.courage.is_some() && hunting::suits(ground, &going));
-        let hunts = ground.map_or(&[][..], |ground| &ground.monsters);
+        let mut hunts = Cow::Borrowed(ground.map_or(&[][..], |ground| &ground.monsters));
+        // And whatever else is at it that it is up to, on a hunt or not.
+        let attacking = self.reflexes.monsters_attacking(defs, world, now);
+        let names = attacking.iter().filter_map(|id| Some(&world.creatures.get(id)?.name));
+        let up_to = |name: &&String| hunting::takes_on(&self.shared.knowledge, name, &going);
+        let others: Vec<(String, u32)> = names.filter(up_to).map(|name| (name.clone(), 1)).collect();
+        if !others.is_empty() {
+            hunts.to_mut().extend(others);
+        }
+        let hunts = &hunts[..];
         let me =
             reflexes::Me { vocation, brave, careful, fights, harmless, runs, away, leaving, stays, parched, hunts };
         // Healing needs no hands: it goes on beside whatever else is done. Only
@@ -1160,7 +1170,9 @@ impl Brain {
                 self.can_hunt_known_until = now;
                 self.notes.push(format!("walks away at {health:.0}% of their health: the monsters keep coming"));
             } else {
-                self.notes.push(format!("runs for it at {health:.0}% of their health{unarmed}"));
+                let foes = self.reflexes.after_it(defs, world, now);
+                let from = if foes.is_empty() { String::new() } else { format!(", from {foes}") };
+                self.notes.push(format!("runs for it at {health:.0}% of their health{unarmed}{from}"));
             }
             self.chooser.finished(goals, true, now);
             self.pack.leave_the_bodies(out);

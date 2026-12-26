@@ -65,7 +65,10 @@ pub struct Fits(Vec<(FightsWith, [Option<u32>; PARTY])>);
 impl Fits {
     /// Reckoned for monsters of these kinds, so many of each.
     pub fn of(foes: &[(Foe, u32)], fighters: &[Fighter]) -> Self {
-        let levels = |fighter: &Fighter| std::array::from_fn(|others| lowest_level(foes, fighter, others + 1));
+        let levels = |fighter: &Fighter| {
+            let pack = Pack::worst_of(foes, fighter.let_through);
+            std::array::from_fn(|others| lowest_level(foes, &pack, fighter, others + 1))
+        };
         Self(fighters.iter().map(|fighter| (fighter.with, levels(fighter))).collect())
     }
 
@@ -85,25 +88,33 @@ struct Pack {
 }
 
 impl Pack {
-    /// One after the other, the one that makes the fight the costliest: that may be
-    /// one that bites hard, or one that bites little and long.
+    /// The three that make the fight the costliest, out of all there are: that may be
+    /// those that bite hard, or those that bite little and long. Picked one after the
+    /// other they would not always be the worst, and a place could look easier for one
+    /// monster more.
     fn worst_of(foes: &[(Foe, u32)], let_through: f64) -> Self {
-        let mut taken = vec![0; foes.len()];
-        let mut worst = Self::default();
-        for place in 0..AT_ONCE {
-            let with = |(index, (foe, _)): (usize, &(Foe, u32))| {
-                let mut pack = worst;
-                pack.these[place] = (foe.health, foe.blows * let_through + foe.other);
-                // Those that hurt most for what it takes to kill them go first.
-                let first = |m: &(f64, f64)| m.1 / m.0.max(1.0);
-                pack.these[..=place].sort_by(|a, b| first(b).total_cmp(&first(a)));
-                (index, pack)
-            };
-            let left = foes.iter().enumerate().filter(|(index, (_, count))| taken[*index] < *count);
-            let next = left.map(with).max_by(|a, b| a.1.bites_for(1.0).total_cmp(&b.1.bites_for(1.0)));
-            let Some((index, pack)) = next else { break };
-            taken[index] += 1;
-            worst = pack;
+        let each = |(foe, count): &(Foe, u32)| ((foe.health, foe.blows * let_through + foe.other), *count);
+        let mut kinds: Vec<((f64, f64), u32)> = foes.iter().map(each).collect();
+        // Those that hurt most for what it takes to kill them go first.
+        let first = |((health, hurts), _): &((f64, f64), u32)| hurts / health.max(1.0);
+        kinds.sort_by(|a, b| first(b).total_cmp(&first(a)));
+        // Or nobody, where there are fewer.
+        kinds.push(((0.0, 0.0), AT_ONCE as u32));
+        let (mut worst, mut costs) = (Self::default(), 0.0);
+        for a in 0..kinds.len() {
+            for b in a..kinds.len() {
+                for c in b..kinds.len() {
+                    let picked: [usize; AT_ONCE] = [a, b, c];
+                    let so_many = |kind: usize| picked.iter().filter(|other| **other == kind).count() as u32;
+                    if picked.iter().any(|kind| so_many(*kind) > kinds[*kind].1) {
+                        continue;
+                    }
+                    let pack = Self { these: picked.map(|kind| kinds[kind].0) };
+                    if pack.bites_for(1.0) > costs {
+                        (worst, costs) = (pack, pack.bites_for(1.0));
+                    }
+                }
+            }
         }
         worst
     }
@@ -117,24 +128,19 @@ impl Pack {
         }
         taken
     }
-
-    fn health(&self) -> f64 {
-        self.these.iter().map(|(health, _)| health).sum()
-    }
 }
 
 /// The lowest level at which the fight, with a little bad luck, costs no more than it
 /// may.
-fn lowest_level(foes: &[(Foe, u32)], fighter: &Fighter, party: usize) -> Option<u32> {
-    let pack = Pack::worst_of(foes, fighter.let_through);
+fn lowest_level(foes: &[(Foe, u32)], pack: &Pack, fighter: &Fighter, party: usize) -> Option<u32> {
     let hardest = foes.iter().map(|(foe, _)| foe.hardest).fold(0.0, f64::max);
     let others = party.saturating_sub(1) as f64;
     let up_to_it = |level: u32| {
         let health = fighter.health_at(level).max(1.0);
         let cut = (fighter.cut_at(level) * (1.0 + HELPS * others)).max(0.1);
-        let mended = fighter.mends * health * pack.health() / cut;
-        let taken = (pack.bites_for(cut) / (1.0 + SHARES * others) - mended).max(0.0);
-        (taken + BAD_LUCK * hardest) / health <= MAY_COST
+        let taken = (pack.bites_for(cut) / (1.0 + SHARES * others) - fighter.mends_at(level) * health).max(0.0);
+        // No healing helps against a single blow that is too much.
+        hardest.max(taken + BAD_LUCK * hardest) / health <= MAY_COST
     };
     if !up_to_it(HIGHEST) {
         return None;
@@ -304,13 +310,26 @@ mod tests {
         let cyclopes = [(foe(260, 105), 3)];
         let level = |fighters: &[Fighter]| Fits::of(&cyclopes, fighters).level(FightsWith::Melee, 1).unwrap();
         assert!(level(crate::profile::rules().fighters) > level(fast()), "harder where one strikes slower");
-        let healing: Vec<Fighter> = fast().iter().map(|fighter| Fighter { mends: 0.02, ..*fighter }).collect();
+        let healing: Vec<Fighter> = fast().iter().map(|fighter| Fighter { mends: &[(8, 0.5)], ..*fighter }).collect();
         assert!(level(&healing) < level(fast()));
+        let healing = Fighter { mends: &[(8, 10.0)], ..fast()[0] };
+        let needs = Fits::of(&[(foe(500, 400), 1)], &[healing]).level(FightsWith::Melee, 1).unwrap();
+        assert!(healing.health_at(needs) >= 400.0 / MAY_COST, "one blow must leave it standing: {needs}");
+    }
+
+    #[test]
+    fn healing_does_not_make_more_monsters_easier() {
+        let mage = |foes: &[(Foe, u32)]| Fits::of(foes, fast()).level(FightsWith::Wand, 1);
+        let three = mage(&[(foe(260, 105), 3)]).unwrap();
+        assert!(mage(&[(foe(260, 105), 3), (foe(800, 65), 1)]).unwrap() >= three, "one more that is slow to kill");
+        let three = alone(&[(foe(400, 60), 3)]);
+        assert!(alone(&[(foe(400, 60), 3), (foe(3200, 10), 1)]) >= three, "one that takes the place of a worse one");
+        assert!(mage(&[(foe(40_000, 60), 1)]).is_none_or(|level| level > 100), "no fight goes on for ever");
     }
 
     #[test]
     fn a_crowd_of_weak_ones_does_not_hide_one_that_is_hard_to_kill() {
-        let (weak, tough) = (foe(20, 8), foe(4000, 30));
+        let (weak, tough) = (foe(20, 8), foe(4000, 60));
         let by_itself = alone(&[(tough, 1)]);
         assert!(by_itself > 2 * FIRST_LEVEL, "{by_itself}");
         assert!(alone(&[(weak, 30), (tough, 1)]) >= by_itself);

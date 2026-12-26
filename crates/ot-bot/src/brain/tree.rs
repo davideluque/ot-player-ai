@@ -716,6 +716,12 @@ impl Node {
                 };
                 ctx.fights = true;
                 ctx.pack.watch(ctx.world, ctx.knowledge, ctx.reflexes.target(), ctx.now);
+                // There, whatever is waiting for it.
+                let there = here.z == ground.center.z && here.distance(ground.center) <= ground.radius + 2;
+                if there && moving_on.walks.is_some() {
+                    moving_on.walks = None;
+                    *quiet_since = Some(ctx.now);
+                }
                 let real = real_players(ctx, here);
                 let theirs: Vec<Position> = real.iter().map(|(_, at)| *at).collect();
                 if ctx.temper.steals
@@ -921,12 +927,9 @@ impl Node {
                     ctx.activity = format!("{} > catching its breath", ctx.trail.join(" > "));
                     return Status::Running;
                 }
-                // On the way to another ground: there, or still walking, or no way.
+                // On the way to another ground: still walking, or no way.
                 if let (Some(walks), None, None) = (moving_on.walks, home, &leaves) {
-                    if here.z == ground.center.z && here.distance(ground.center) <= ground.radius + 2 {
-                        moving_on.walks = None;
-                        *quiet_since = Some(ctx.now);
-                    } else if *ctx.mover.state() == MoveState::Moving {
+                    if *ctx.mover.state() == MoveState::Moving {
                         ctx.activity = format!("{} > moving on to another ground", ctx.trail.join(" > "));
                     } else if !matches!(ctx.mover.state(), MoveState::Failed(_)) {
                         // Something on the way had to be fought or picked up: on with the walk.

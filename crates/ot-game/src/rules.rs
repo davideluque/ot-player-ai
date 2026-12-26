@@ -307,9 +307,10 @@ pub struct Fighter {
     /// The share of a monster's blows from the next tile that gets through: armour
     /// and a shield stop some, and who fights from afar is not always reached.
     pub let_through: f64,
-    /// The share of its full health it gets back each second of a fight, by spells
-    /// and potions. 0 leaves healing out of the reckoning.
-    pub mends: f64,
+    /// What it gets back in a fight by healing itself, however long that lasts, as a
+    /// share of its full health, at some levels like `cuts`: no more than its mana
+    /// pays for in one fight after another. Empty leaves healing out of the reckoning.
+    pub mends: &'static [(u32, f64)],
 }
 
 /// The level a character has when it comes to the world of the grown.
@@ -321,14 +322,20 @@ impl Fighter {
     }
 
     pub fn cut_at(&self, level: u32) -> f64 {
-        let after = self.cuts.iter().position(|(at, _)| *at > level).unwrap_or(self.cuts.len());
-        match (after.checked_sub(1).map(|i| self.cuts[i]), self.cuts.get(after).copied()) {
-            (Some((from, low)), Some((to, high))) => {
-                low + (high - low) * f64::from(level - from) / f64::from(to - from)
-            }
-            (Some((_, cut)), None) | (None, Some((_, cut))) => cut,
-            (None, None) => 0.0,
-        }
+        at_level(self.cuts, level)
+    }
+
+    pub fn mends_at(&self, level: u32) -> f64 {
+        at_level(self.mends, level)
+    }
+}
+
+fn at_level(known: &[(u32, f64)], level: u32) -> f64 {
+    let after = known.iter().position(|(at, _)| *at > level).unwrap_or(known.len());
+    match (after.checked_sub(1).map(|i| known[i]), known.get(after).copied()) {
+        (Some((from, low)), Some((to, high))) => low + (high - low) * f64::from(level - from) / f64::from(to - from),
+        (Some((_, value)), None) | (None, Some((_, value))) => value,
+        (None, None) => 0.0,
     }
 }
 
@@ -372,11 +379,13 @@ mod tests {
             health: (185, 15),
             cuts: &[(8, 10.0), (20, 34.0), (50, 40.0)],
             let_through: 0.5,
-            mends: 0.0,
+            mends: &[],
         };
         assert_eq!((fighter.health_at(8), fighter.health_at(20), fighter.health_at(1)), (185.0, 365.0, 185.0));
         let cuts = [1, 8, 14, 20, 35, 50, 300].map(|level| fighter.cut_at(level));
         assert_eq!(cuts, [10.0, 10.0, 22.0, 34.0, 37.0, 40.0, 40.0]);
+        assert_eq!(fighter.mends_at(20), 0.0, "nothing is said of its healing");
+        assert_eq!(Fighter { mends: &[(20, 0.25), (50, 0.75)], ..fighter }.mends_at(35), 0.5);
     }
 
     #[test]
