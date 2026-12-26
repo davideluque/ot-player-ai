@@ -608,8 +608,8 @@ impl Reflexes {
             self.brawl = Brawl::default();
         }
         let enough = self.brawl.enough(me.leaving, attackers.iter().any(|(_, monster)| *monster), now);
-        self.fleeing =
-            (leaves || outgunned || self.wants_to_flee(defs, around, me, &attackers) || enough) && home.is_some();
+        let in_danger = self.wants_to_flee(defs, around, me, &attackers);
+        self.fleeing = (leaves || outgunned || in_danger || enough) && home.is_some();
         if let (true, Some(to)) = (self.fleeing, me.away.or(home)) {
             self.siege.runs_from(attackers.iter().filter(|(_, monster)| *monster).map(|(id, _)| *id), now);
             return Some(Urge::Flee { to });

@@ -156,9 +156,9 @@ fn is_up_to(ground: &Ground, hunter: &Hunter) -> bool {
 }
 
 /// Whether the bot stands its ground against one of these wherever it meets it, though
-/// it did not come for it.
+/// it did not come for it. By itself: those it hunts with may be anywhere just then.
 pub fn takes_on(knowledge: &Knowledge, name: &str, hunter: &Hunter) -> bool {
-    knowledge.kind_fits(name).is_some_and(|fits| dares(fits, hunter))
+    knowledge.kind_fits(name).is_some_and(|fits| dares(fits, &Hunter { party: 1, ..*hunter }))
 }
 
 fn dares(fits: &Fits, hunter: &Hunter) -> bool {

@@ -373,9 +373,9 @@ async fn a_bot_asks_again_when_the_shop_window_shuts_on_it() {
     assert_eq!(greetings, 2, "{:#?}", sim.events());
 }
 
-/// A hunting place where there is always one more monster to fight.
+/// There is plenty left to fight, but a real player has come.
 #[tokio::test(flavor = "current_thread")]
-async fn a_bot_leaves_a_full_hunting_place_to_a_real_player() {
+async fn a_bot_leaves_its_hunting_place_to_a_real_player() {
     let accounts = [account(1, 1005, 1005)];
     let config = SimConfig {
         accounts: accounts.to_vec(),
@@ -399,7 +399,7 @@ async fn a_bot_leaves_a_full_hunting_place_to_a_real_player() {
     }
 
     with_manager(&install, async {
-        let at = || sim.position_of("Bot 1").map_or(0, |pos| pos.x);
+        let at = || sim.position_of("Bot 1").expect("it is alive and in the game").x;
         let killed = |e: &[SimEvent]| count(e, |e| matches!(e, SimEvent::Killed { .. }));
         sim.wait_for("the hunt", Duration::from_secs(120), |e| killed(e) >= 1).await;
         // In sight, but so far off that the rats around the bot are still its own.
