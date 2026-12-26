@@ -1209,15 +1209,27 @@ impl Brain {
         for name in self.quarrels.thinks_again(odds_with) {
             people.tell_for_good(format!("leaves {name} in peace after all: no chance against them"), now);
         }
+        // Whether it may begin a fight with anybody just now.
+        let begins = {
+            let rested = people.seconds_since_pick(now).is_none_or(|since| since > tree::PICK_A_FIGHT_AGAIN_SECONDS);
+            // Not while the server has it marked for the last one: that way lies the red skull.
+            rested && !tree::is_marked(world) && !quarrel::is_too_late(world.rules, (self.clock)())
+        };
+        let easy: Vec<u32> = if self.temper.attacks && begins {
+            let players = world.visible_creatures().filter(|c| c.kind == CreatureKind::Player);
+            let others = players.filter(|c| c.id != world.player_id);
+            others.filter(|c| quarrel::looks_easy(&duel::odds(&eye, c, &people), brave)).map(|c| c.id).collect()
+        } else {
+            Vec::new()
+        };
         // Somebody goes on taking what is its own: words first, and then it depends.
         for name in self.quarrels.open() {
-            let rested = people.seconds_since_pick(now).is_none_or(|since| since > tree::PICK_A_FIGHT_AGAIN_SECONDS);
             let mood = quarrel::Mood {
                 temper: &self.temper,
                 brave,
                 patient: self.personality.patient,
                 odds: company::by_name(world, &name).map(|foe| duel::odds(&eye, foe, &people)),
-                may_fight: rested && !tree::is_marked(world) && self.may_fight(&name),
+                may_fight: begins && self.may_fight(&name),
             };
             let (lines, voice) = (&self.behavior.temperaments.quarrel_lines, &mut self.voice);
             self.quarrels.answer(&name, &mood, lines, &mut people, voice, &mut self.rng, now);
@@ -1466,6 +1478,8 @@ impl Brain {
                 acted: false,
                 reflexes: &mut self.reflexes,
                 quarrels: &mut self.quarrels,
+                begins,
+                easy: &easy,
                 rescuer: &mut self.rescuer,
                 reflex_defs: &self.behavior.reflexes,
                 pack: &mut self.pack,
