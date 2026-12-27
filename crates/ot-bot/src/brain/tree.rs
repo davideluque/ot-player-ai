@@ -312,6 +312,14 @@ fn real_players(ctx: &Ctx, here: Position) -> Vec<Position> {
     real.map(|c| c.pos).collect()
 }
 
+/// Whether a real player has asked the bot to leave the place this spot belongs to.
+pub fn keeps_away_from(around: &Surroundings, at: Position) -> bool {
+    let claims = around.claims.borrow();
+    let asked = |center: Position, tiles: u32| claims.keeps_away_from(center, tiles, around.owner);
+    let mut grounds = around.knowledge.grounds.iter().filter(|ground| is_on(ground, at));
+    asked(at, AROUND_TILES) || grounds.any(|ground| asked(ground.center, ground.radius))
+}
+
 /// Whether a real player has asked the bot to leave this hunting place.
 fn was_asked_away(ctx: &Ctx, ground: &crate::knowledge::Ground) -> bool {
     ctx.claims.borrow().keeps_away_from(ground.center, ground.radius, ctx.owner)
@@ -984,8 +992,9 @@ impl Node {
                 moving_on.sent_away =
                     moving_on.sent_away.filter(|(i, _)| Some(*i) == *ctx.trip || (walks && !left(*i)));
                 let gives_way = moving_on.sent_away.is_some_and(|(i, _)| Some(i) == *ctx.trip);
-                let late =
-                    moving_on.sent_away.is_some_and(|(_, at)| ctx.now - at > super::company::GOES_WITHIN_SECONDS);
+                let late = moving_on
+                    .sent_away
+                    .is_some_and(|(_, at)| ctx.now - at > super::nature::goes_within_seconds(ctx.personality.lazy));
                 if late && matches!(ctx.mover.state(), MoveState::Failed(_)) {
                     moving_on.breaks_out = Some(ctx.now + BREAK_OUT_SECONDS);
                 }
@@ -1030,9 +1039,11 @@ impl Node {
                     fears: &fears,
                     given_up: &skip,
                     strangers: Some(ctx.temper.helps),
+                    social: ctx.personality.social,
                     potions: ctx.reflex_defs.heal.as_ref().map_or(&[], |heal| heal.potions.as_slice()),
                     carried: ctx.pack.carried(ctx.world),
                     heal_below: ctx.company.heal_below,
+                    leaves_within: super::nature::goes_within_seconds(ctx.personality.lazy),
                     now: ctx.now,
                 };
                 if !ctx.reflexes.remedy_pending(ctx.now) {

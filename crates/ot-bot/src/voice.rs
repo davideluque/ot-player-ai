@@ -101,9 +101,10 @@ impl Voice {
         self.queue.clear();
     }
 
-    /// When the last line it is typing will have been said.
+    /// When the last line it is typing will have been said, with the pauses between lines.
     pub fn done_at(&self) -> Option<f64> {
-        self.queue.back().map(|(_, due)| *due)
+        let said_at = |last: f64, &(_, due): &(Speech, f64)| due.max(last + MIN_GAP_SECONDS);
+        (!self.queue.is_empty()).then(|| self.queue.iter().fold(self.last_sent, said_at))
     }
 
     pub fn is_idle(&self) -> bool {
@@ -176,6 +177,18 @@ mod tests {
         assert_eq!(out, vec![Deed::Say(say("hi")), Deed::Say(say("how are you?"))]);
         assert!(sent_at[0] >= 0.5 && sent_at[1] - sent_at[0] >= MIN_GAP_SECONDS - 1e-9);
         assert!(voice.is_idle());
+    }
+
+    #[test]
+    fn it_knows_when_a_line_will_be_said_that_has_to_wait_for_the_last_one() {
+        let (mut rng, mut voice, mut out) = (Rng::seeded(1), voice(&[]), Vec::new());
+        assert_eq!(voice.done_at(), None);
+        assert!(voice.say_typed(say("hi"), 10.0));
+        voice.tick(10.0, &mut out);
+        assert!(voice.say(say("no"), 10.0, &mut rng));
+        assert_eq!(voice.done_at(), Some(10.0 + MIN_GAP_SECONDS), "typed sooner, but not said");
+        assert!(voice.say_typed(say("go"), 10.0));
+        assert_eq!(voice.done_at(), Some(10.0 + 2.0 * MIN_GAP_SECONDS));
     }
 
     #[test]
