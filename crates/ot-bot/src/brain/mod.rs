@@ -947,6 +947,10 @@ impl Brain {
 
     /// Late in the server's day, after hours of hunting, some get naughty.
     fn feels_the_hour(&mut self, world: &World, now: f64) {
+        // Once a second is often enough for that.
+        if self.counted_to.is_some_and(|at| now - at < 1.0) {
+            return;
+        }
         let since = self.counted_to.replace(now).unwrap_or(now);
         let clock = (self.clock)();
         let (Some(day), Some(left)) = (world.rules.day(clock), world.rules.restarts_after(clock)) else { return };

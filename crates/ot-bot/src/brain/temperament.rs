@@ -546,6 +546,9 @@ mod tests {
             (0..1000).filter(|day| of.is_late_and_naughty("Tobrin Moss", &Today { day: *day, ..today })).count()
         };
         assert!((60..140).contains(&days(&pushy, late)), "{}", days(&pushy, late));
+        // However often it is asked, a day is such a day or it is not.
+        let on = |day: i64| pushy.is_late_and_naughty("Tobrin Moss", &Today { day, ..late });
+        assert!((0..1000).all(|day| on(day) == on(day)));
         assert_eq!(days(&pushy, Today { hunted: 2.0 * 3600.0, ..late }), 0, "it has hardly hunted");
         assert_eq!(days(&pushy, Today { left: 5.0 * 3600.0, ..late }), 0, "the day is young");
         assert_eq!(days(&Temperament::neutral(), late), 0, "not in its nature");
@@ -556,6 +559,17 @@ mod tests {
         let mut people = People::default();
         assert_eq!((people.hunted_today(1, 60.0), people.hunted_today(1, 60.0)), (60.0, 120.0));
         assert_eq!(people.hunted_today(2, 10.0), 10.0);
+    }
+
+    #[test]
+    fn as_shipped_a_friendly_bot_stays_friendly_at_any_hour() {
+        let shipped = include_str!("../../../../behavior/temperament.toml").to_string();
+        let small = "[goal.rest]\nplan = \"rest\"\nscore = [{ input = \"always\" }]\n[plan.rest]\nsteps = [{ wait = [1, 2] }]\n";
+        let sources = [("temperament.toml".into(), shipped), ("rest.toml".into(), small.into())];
+        let behavior = crate::brain::data::Behavior::from_sources(&sources, &[], crate::profile::rules()).unwrap();
+        let late = |name: &str| behavior.temperaments.kinds.iter().find(|kind| kind.name == name).unwrap().late;
+        assert_eq!(late("friendly"), 0.0);
+        assert!(late("neutral") < late("thief") && late("thief") <= late("pushy") && late("pushy") <= 0.1);
     }
 
     #[test]
