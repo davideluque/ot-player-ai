@@ -1322,6 +1322,45 @@ impl Node {
         }
     }
 
+    /// Whether the step it is at is after something that may come to nothing. On a hunt that
+    /// is a fight, a body or the way to another ground, not waiting for monsters or for its
+    /// health. A boat may be long in coming, and has a limit of its own.
+    pub fn is_after_something(&self) -> bool {
+        match &self.kind {
+            Kind::Sequence { children, at } | Kind::FirstOf { children, at } => {
+                children.get(*at).is_some_and(Node::is_after_something)
+            }
+            Kind::OneOf { children, chosen } => {
+                chosen.and_then(|i| children.get(i)).is_some_and(Node::is_after_something)
+            }
+            Kind::Hunt { quiet_since, moving_on, .. } => {
+                quiet_since.is_none() || (moving_on.walks.is_some() && moving_on.rests.is_none())
+            }
+            Kind::Sail { .. } => false,
+            _ => self.leads_somewhere(),
+        }
+    }
+
+    /// The shop that the step it is at has to do with, and what the bot wants there.
+    pub fn visits(&self) -> Option<(Position, Errand)> {
+        match &self.kind {
+            Kind::Sequence { children, at } | Kind::FirstOf { children, at } => children.get(*at)?.visits(),
+            Kind::OneOf { children, chosen } => children.get((*chosen)?)?.visits(),
+            Kind::Shop { state, .. } => state.visits(),
+            _ => None,
+        }
+    }
+
+    /// The hunt it is at goes on elsewhere from now on.
+    #[cfg(test)]
+    pub(crate) fn moves_on_for_tests(&mut self) {
+        match &mut self.kind {
+            Kind::Sequence { children, at } | Kind::FirstOf { children, at } => children[*at].moves_on_for_tests(),
+            Kind::Hunt { quiet_since, moving_on, .. } => (*quiet_since, moving_on.walks) = (None, Some(1)),
+            _ => panic!("no hunt"),
+        }
+    }
+
     /// Whether the step it is at leads the bot somewhere. The others are done where it stands.
     pub fn leads_somewhere(&self) -> bool {
         match &self.kind {

@@ -150,6 +150,12 @@ impl Prowl {
         }
     }
 
+    /// Whether it follows somebody until they are alone, or hides until the mark is gone: it
+    /// takes its time on purpose.
+    pub fn lies_in_wait(&self) -> bool {
+        self.after.is_some() || self.marked.as_ref().is_some_and(|marked| marked.cares)
+    }
+
     /// It has gone for them.
     pub fn has_struck(&mut self) {
         self.after = None;

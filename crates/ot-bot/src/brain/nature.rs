@@ -20,6 +20,11 @@ pub fn goes_within_seconds(lazy: f64) -> f64 {
     between(16.0, 44.0, lazy)
 }
 
+/// How long a bot goes on with something that gets it nowhere, whatever the reason.
+pub fn gives_up_seconds(patient: f64) -> f64 {
+    between(160.0, 300.0, patient)
+}
+
 fn between(least: f64, most: f64, trait_: f64) -> f64 {
     least + (most - least) * trait_.clamp(0.0, 1.0)
 }
@@ -36,6 +41,7 @@ mod tests {
         assert_eq!(sees_need_below(1.0, 0.5), 1.0, "what the files say holds for one in between");
         assert_eq!((warning_seconds(0.0), warning_seconds(0.5), warning_seconds(1.0)), (3.0, 6.0, 9.0));
         assert_eq!((goes_within_seconds(0.0), goes_within_seconds(0.5)), (16.0, 30.0));
+        assert_eq!((gives_up_seconds(0.0), gives_up_seconds(1.0)), (160.0, 300.0));
         assert_eq!(goes_within_seconds(7.0), 44.0, "whatever the file says");
     }
 }
