@@ -318,6 +318,8 @@ pub struct Brain {
     needy: bool,
     /// Hurt, nothing to eat and no money for food.
     wont_mend: bool,
+    /// It fights with a wand, has only some of its mana, and waiting brings back the rest.
+    gathers_mana: bool,
     can_hunt_known_until: f64,
     can_hunt_at_health: (u32, bool, u32, usize, bool),
     pub mover: Mover,
@@ -448,6 +450,7 @@ impl Brain {
             drained: true,
             needy: false,
             wont_mend: false,
+            gathers_mana: false,
             can_hunt_known_until: 0.0,
             can_hunt_at_health: (0, false, 0, 1, false),
             voice,
@@ -1247,8 +1250,12 @@ impl Brain {
             // to that: after a flight it is rarely down to its last.
             let hunts = |goal: usize| goals[goal].satisfies.iter().any(|(need, _)| *need == needs::Need::Hunt);
             let sets_out = !before.is_some_and(hunts);
-            let too_little = by_wand && mana < MANA_BACK && !self.wont_mend;
-            let ran_out = kit.armed == pack::Armed::Empty || self.spent || (sets_out && too_little);
+            let (knowledge, defs) = (&self.shared.knowledge, &self.behavior);
+            // With nothing to eat and no money for it, the hunt is what feeds it.
+            self.gathers_mana = by_wand
+                && mana < MANA_BACK
+                && shopping::mends(world, knowledge, &self.pack, &defs.pack, &defs.reflexes, now);
+            let ran_out = kit.armed == pack::Armed::Empty || self.spent || (sets_out && self.gathers_mana);
             let may_hunt = self.trip_over || (self.can_hunt && (!ran_out || self.plan_fights));
             let mind = Mind {
                 world,
@@ -2090,6 +2097,7 @@ impl Brain {
             && kit.armed == pack::Armed::Ready
             && self.pack.throws_left(world).is_none_or(|left| left >= THROWS_TO_LEAD)
             && !self.spent
+            && !self.gathers_mana
             && !self.needy
             && self.can_hunt
             && reflexes::health_share(world) >= HEALTH_TO_GO_ALONG;
@@ -2373,33 +2381,81 @@ mod tests {
         assert_eq!(brain.status.flights, 0);
     }
 
-    /// With the behaviour files as they are, and more wish to hunt than for anything else.
+    /// A bot that got away with some mana left, where something to eat is known, with the
+    /// behaviour files as they are and more wish to hunt than for anything else.
+    fn back_from_a_flight(arms: u16, food: bool) -> (Brain, World) {
+        const HAM: u16 = 3582;
+        let files = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../behavior");
+        let behavior = Behavior::load(&files, &[], crate::profile::rules()).unwrap();
+        let mut knowledge = crate::knowledge::tests::islands();
+        knowledge.learn_foods(&[ot_data::foods::Food { item: HAM, filling: 30 }]);
+        let shared = Shared { knowledge: Rc::new(knowledge), ..Shared::default() };
+        let mut brain = Brain::new(Rc::new(behavior), Personality::default(), Vec::new(), Rng::seeded(7), shared);
+        brain.in_the_game_since = Some(-100.0);
+        brain.stay_up(true);
+        brain.needs.set(needs::Need::Hunt, 1.0);
+        // It never was down to its last.
+        brain.drained = false;
+        let mut world = world();
+        crate::world::tests::stand_at(&mut world, Position::new(102, 102, 7));
+        world.inventory[ot_game::Slot::LeftHand] = Some(ot_game::Item::new(arms));
+        world.inventory[ot_game::Slot::Belt] = food.then(|| ot_game::Item::new(HAM));
+        (brain, world)
+    }
+
+    fn hunts(brain: &Brain) -> bool {
+        brain.chooser.current.is_some_and(|goal| brain.behavior.goals[goal].name == "hunt")
+    }
+
     #[test]
     fn a_mage_sets_out_with_its_mana_back_and_hunts_on_with_less() {
-        let files = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../behavior");
-        let hunts = |wand: bool, hunting: bool, mana: u32| {
-            let behavior = Behavior::load(&files, &[], crate::profile::rules()).unwrap();
-            let hunt = behavior.goals.iter().position(|goal| goal.name == "hunt");
-            let shared = Shared { knowledge: Rc::new(crate::knowledge::tests::islands()), ..Shared::default() };
-            let mut brain = Brain::new(Rc::new(behavior), Personality::default(), Vec::new(), Rng::seeded(7), shared);
-            brain.in_the_game_since = Some(-100.0);
-            brain.stay_up(true);
-            brain.needs.set(needs::Need::Hunt, 1.0);
+        use crate::world::tests::{CLUB, ROD};
+        let goes = |arms: u16, hunting: bool, mana: u32| {
+            let (mut brain, mut world) = back_from_a_flight(arms, true);
+            let hunt = brain.behavior.goals.iter().position(|goal| goal.name == "hunt");
             brain.chooser.current = hunt.filter(|_| hunting);
-            // It got away with some mana left, and never was down to its last.
-            brain.drained = false;
-            let mut world = world();
-            crate::world::tests::stand_at(&mut world, Position::new(102, 102, 7));
             has(&mut world, 200, mana);
-            let arms = if wand { crate::world::tests::ROD } else { crate::world::tests::CLUB };
-            world.inventory[ot_game::Slot::LeftHand] = Some(ot_game::Item::new(arms));
             brain.tick(&world, 1.0, &mut Vec::new());
-            brain.chooser.current == hunt
+            hunts(&brain)
         };
-        assert!(hunts(true, false, 95), "as good as back");
-        assert!(!hunts(true, false, 60), "that hunt would be over in minutes");
-        assert!(hunts(true, true, 60), "one that has begun goes on");
-        assert!(hunts(false, false, 60), "a blade needs no mana");
+        assert!(goes(ROD, false, 95), "as good as back");
+        assert!(!goes(ROD, false, 60), "that hunt would be over in minutes");
+        assert!(goes(ROD, true, 60), "one that has begun goes on");
+        assert!(goes(CLUB, false, 60), "a blade needs no mana");
+    }
+
+    /// Between half of its mana and nearly all of it, food does not press yet.
+    #[test]
+    fn a_hungry_mage_without_money_does_not_wait_for_mana_that_never_comes() {
+        let minutes_until_it_hunts = |food: bool, mana_a_minute: f64| {
+            let (mut brain, mut world) = back_from_a_flight(crate::world::tests::ROD, food);
+            (0..600).map(|tick| f64::from(tick) / 60.0).find(|minutes| {
+                has(&mut world, 200, (60.0 + minutes * mana_a_minute).min(100.0) as u32);
+                brain.needs.set(needs::Need::Hunt, 1.0);
+                brain.tick(&world, 1.0 + minutes * 60.0, &mut Vec::new());
+                hunts(&brain)
+            })
+        };
+        assert!(minutes_until_it_hunts(false, 0.0).is_some(), "it hunts for the gold that feeds it");
+        let fed = minutes_until_it_hunts(true, 10.0).expect("its mana came back");
+        assert!(fed >= 3.0, "it set out after {fed} minutes");
+    }
+
+    #[test]
+    fn a_mage_that_waits_for_its_mana_is_not_asked_along_to_a_hunt() {
+        let fit = |mana: u32| {
+            let (mut brain, mut world) = back_from_a_flight(crate::world::tests::ROD, true);
+            brain.needs.set(needs::Need::Hunt, 0.0);
+            brain.can_hunt = true;
+            has(&mut world, 200, mana);
+            for tick in 0..10 {
+                brain.tick(&world, 1.0 + f64::from(tick), &mut Vec::new());
+            }
+            let bands = brain.shared.bands.borrow();
+            bands.mate(brain.shared.owner).expect("the others know of it").fit
+        };
+        assert!(fit(95));
+        assert!(!fit(60));
     }
 
     #[test]

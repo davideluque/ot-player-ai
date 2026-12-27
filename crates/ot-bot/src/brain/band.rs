@@ -92,7 +92,8 @@ impl Bands {
         self.leave(owner);
     }
 
-    fn mate(&self, owner: u32) -> Option<&Mate> {
+    /// How things stand with this one, as far as it has told lately.
+    pub fn mate(&self, owner: u32) -> Option<&Mate> {
         self.mates.get(&owner).filter(|(_, at)| at.elapsed() < NEWS_HOLDS).map(|(mate, _)| mate)
     }
 
