@@ -15,7 +15,7 @@ use super::pace::{self, Pace, Sight};
 use super::pieces::Surroundings;
 use crate::mover::{MoveState, Mover};
 use crate::rng::Rng;
-use crate::world::{Container, Event, Inventory, World};
+use crate::world::{Container, Creature, Event, Inventory, World};
 use ot_data::spells::Spell;
 use ot_data::{Arms, ItemTypes, WeaponKind};
 use ot_game::deed::Speech;
@@ -351,6 +351,7 @@ impl Reflexes {
                     self.attackers.insert(*id, now);
                     *self.struck.entry(*id).or_default() += 1;
                 }
+                Event::CreatureHealth { id, old, new } if new < old => self.dull.is_wounded(*id, now),
                 Event::CreatureGone { id } => {
                     self.attackers.remove(id);
                     self.dull.is_gone(*id);
@@ -862,16 +863,15 @@ impl Reflexes {
                 .filter(|c| c.kind == CreatureKind::Monster && c.health_percent > 0 && c.pos.z == here.z)
         };
         let beside = foes().filter(|c| c.pos.distance(here) == 1);
-        let beside = beside
-            .min_by_key(|c| (self.dull.against(world, c, now), self.target != Some(c.id), c.health_percent, c.id));
+        let in_vain = |c: &&Creature| self.dull.against(world, c, now);
+        let beside = beside.min_by_key(|c| (in_vain(c), self.target != Some(c.id), c.health_percent, c.id));
         let walks_there = held_up && !self.harmless;
         let shoots = || {
             let from_afar = foes().filter(|c| walks_there && self.after_it_now.contains(&c.id));
-            from_afar.min_by_key(|c| {
-                (self.dull.against(world, c, now), self.target != Some(c.id), c.pos.distance(here), c.id)
-            })
+            from_afar.min_by_key(|c| (in_vain(c), self.target != Some(c.id), c.pos.distance(here), c.id))
         };
-        beside.or_else(shoots).map(|c| c.id)
+        let better = || shoots().filter(|c| !in_vain(c));
+        beside.filter(|c| !in_vain(c)).or_else(better).or(beside).or_else(shoots).map(|c| c.id)
     }
 
     /// Fights this creature: asks the server to attack it and keeps next to it,
@@ -926,7 +926,7 @@ impl Reflexes {
         }
         self.aim = Some(aim);
         if self.target == Some(id) && distance <= reach && clear {
-            self.dull.strikes(around.world, foe, now);
+            self.dull.strikes(around.world, foe, reach, now);
         }
         let nothing_since = aim.unchanged_since.max(self.asked_at);
         let beast = foe.kind == CreatureKind::Monster && self.target == Some(id);
@@ -1032,6 +1032,11 @@ impl Reflexes {
     pub fn in_vain(&self, world: &World, id: u32, now: f64) -> bool {
         let foe = world.creatures.get(&id).filter(|c| c.kind == CreatureKind::Monster);
         foe.is_some_and(|foe| self.dull.against(world, foe, now))
+    }
+
+    /// Everything in sight that it would hit in vain.
+    pub fn all_in_vain(&self, world: &World, now: f64) -> Vec<u32> {
+        world.visible_creatures().filter(|c| self.dull.against(world, c, now)).map(|c| c.id).collect()
     }
 
     /// The monsters that are at the bot right now, nearest first.
@@ -1796,9 +1801,42 @@ mod tests {
         assert_eq!(bitten(&mut s, &[RAT, BEAR], 16.0, 20.0), "fighting back: Bear", "not a scratch on the rat");
         s.server_says(Report::CreatureHealth { id: BEAR, percent: 0 }, 20.0);
         assert!(bitten(&mut s, &[RAT], 20.0, 21.0).starts_with("fleeing"), "there is no fighting this one");
-        // With something else in its hands it is another matter.
+        // Another weapon starts afresh, also with somebody it has hit in vain before.
         s.world.inventory[Slot::LeftHand] = Some(Item::new(CLUB));
-        assert_eq!(bitten(&mut s, &[RAT], 40.0, 42.0), "fighting back: Rat");
+        assert_eq!(bitten(&mut s, &[RAT], 40.0, 60.0), "fighting back: Rat");
+        s.world.inventory[Slot::LeftHand] = Some(Item::new(ROD));
+        assert!(bitten(&mut s, &[RAT], 60.0, 61.0).starts_with("fleeing"));
+        assert_eq!(s.reflexes.all_in_vain(&s.world, 61.0), [RAT]);
+        assert!(s.reflexes.all_in_vain(&s.world, 3700.0).is_empty(), "after an hour it tries again");
+        // Held up, it takes the one that shoots before the one beside it.
+        s.appears(BEAR + 1, "Bear", 103, 100);
+        s.reflexes.after_it_now = vec![RAT, BEAR + 1];
+        s.reflexes.harmless = false;
+        let here = s.world.pos.unwrap();
+        assert_eq!(s.reflexes.in_the_way(&s.world, &s.mover, here, true, 61.0), Some(BEAR + 1));
+    }
+
+    #[test]
+    fn one_wound_and_it_thinks_better_of_its_rod_and_without_mana_it_learns_nothing() {
+        let mut s = Setup::with_a_temple();
+        s.world.inventory[Slot::LeftHand] = Some(Item::new(ROD));
+        s.appears(RAT, "Rat", 101, 100);
+        let hits = |s: &mut Setup, mana: u32, from: u32, to: u32| {
+            s.health(200, mana, f64::from(from));
+            for tenth in from * 10..to * 10 {
+                let foe = s.world.creatures.get(&RAT).unwrap();
+                s.reflexes.dull.strikes(&s.world, foe, 3, f64::from(tenth) / 10.0);
+            }
+            s.reflexes.in_vain(&s.world, RAT, f64::from(to))
+        };
+        assert!(!hits(&mut s, 5, 0, 40), "it had no mana to shoot with");
+        assert!(!hits(&mut s, 100, 100, 110));
+        s.server_says(Report::CreatureHealth { id: RAT, percent: 95 }, 110.0);
+        s.server_says(Report::CreatureHealth { id: RAT, percent: 100 }, 110.0);
+        assert!(!hits(&mut s, 100, 110, 120), "healed at once, but it was hurt");
+        assert!(hits(&mut s, 100, 120, 130));
+        s.server_says(Report::CreatureHealth { id: RAT, percent: 99 }, 131.0);
+        assert!(!s.reflexes.in_vain(&s.world, RAT, 131.0));
     }
 
     #[test]

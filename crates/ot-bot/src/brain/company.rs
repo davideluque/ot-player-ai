@@ -710,7 +710,8 @@ impl Company {
         let real = strangers.filter(|c| !scene.bots.contains(&c.name.to_lowercase()));
         let real: Vec<Position> = real.map(|c| c.pos).collect();
         self.theirs = self.own_fights.theirs(world, &real, reflexes.target());
-        let foe = foe(scene, friend, them, here, reflexes.target(), &self.theirs);
+        let in_vain = reflexes.all_in_vain(world, now);
+        let foe = foe(scene, friend, them, here, reflexes.target(), &self.theirs, &in_vain);
         // Asked to leave, it ends its fight, takes what is its own and goes.
         let ends = |id: &u32| Some(*id) == reflexes.target() || scene.at_me.contains(id);
         let foe = foe.filter(|id| self.goes_since.is_none() || ends(id));
@@ -928,7 +929,7 @@ fn passage(knowledge: &Knowledge, at: Position) -> Option<Position> {
 }
 
 /// What to fight: what bites them first when they are badly hurt; else what they
-/// fight, what is at them, and what is at the bot itself.
+/// fight, what is at them, and what is at the bot itself. Nothing it would hit `in_vain`.
 fn foe(
     scene: &Scene,
     friend: &Friend,
@@ -936,12 +937,12 @@ fn foe(
     here: Position,
     target: Option<u32>,
     theirs: &[u32],
+    in_vain: &[u32],
 ) -> Option<u32> {
     let (world, knowledge, now) = (scene.around.world, scene.around.knowledge, scene.now);
     let monsters = || {
-        world.visible_creatures().filter(|c| {
-            c.kind == CreatureKind::Monster && c.health_percent > 0 && c.pos.z == here.z && !knowledge.is_safe(c.pos)
-        })
+        let there = world.visible_creatures().filter(|c| c.pos.z == here.z && !knowledge.is_safe(c.pos));
+        there.filter(|c| c.kind == CreatureKind::Monster && c.health_percent > 0 && !in_vain.contains(&c.id))
     };
     let at_me = || monsters().filter(|c| scene.at_me.contains(&c.id)).min_by_key(|c| (Some(c.id) != target, c.id));
     let Some(them) = them.filter(|them| them.pos.distance(here) <= FIGHT_TILES) else {
@@ -1043,7 +1044,7 @@ mod tests {
                 potions: &[],
                 now: 1.0,
             };
-            foe(&scene, &friend, by_name(&world, "Bot 2"), here, None, theirs)
+            foe(&scene, &friend, by_name(&world, "Bot 2"), here, None, theirs, &[])
         };
         assert_eq!(goes_for(&[], &[]), Some(RAT), "it helps its leader");
         assert_eq!(goes_for(&[], &[RAT]), None, "a real player is at that one");

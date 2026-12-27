@@ -1808,6 +1808,7 @@ impl Brain {
         let doing = if able && (helping || hunting::somebody_is_hurt(world)) {
             let behavior = Rc::clone(&self.behavior);
             let fears = self.mover.fears().to_vec();
+            let in_vain = self.reflexes.all_in_vain(world, now);
             let eye = rescue::Eye {
                 around: pieces::Surroundings {
                     world,
@@ -1817,7 +1818,7 @@ impl Brain {
                 },
                 hunter,
                 fears: &fears,
-                given_up: &[],
+                given_up: &in_vain,
                 strangers: None,
                 potions: behavior.reflexes.heal.as_ref().map_or(&[], |heal| heal.potions.as_slice()),
                 carried: self.pack.carried(world),

@@ -906,9 +906,9 @@ impl Node {
                 given_up.retain(|(_, until)| *until > ctx.now);
                 let mut skip: Vec<u32> = given_up.iter().map(|(id, _)| *id).collect();
                 // And nothing its weapon does no harm to, nor on with one of those.
-                let in_vain = |id: &u32| ctx.reflexes.in_vain(ctx.world, *id, ctx.now);
-                skip.extend(ctx.world.visible_creatures().map(|c| c.id).filter(in_vain));
-                if ctx.reflexes.target().is_some_and(|id| in_vain(&id)) {
+                let in_vain = ctx.reflexes.all_in_vain(ctx.world, ctx.now);
+                skip.extend(&in_vain);
+                if ctx.reflexes.target().is_some_and(|id| in_vain.contains(&id)) {
                     ctx.reflexes.disengage(ctx.out);
                     ctx.mover.stop();
                     return Status::Running;
