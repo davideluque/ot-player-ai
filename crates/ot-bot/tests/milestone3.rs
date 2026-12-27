@@ -295,8 +295,9 @@ async fn a_bot_goes_out_to_hunt_and_comes_home() {
         // Bitten on the road, it eats some of the cheese it found.
         sim.wait_for("a meal", Duration::from_secs(30), |e| count(e, |e| matches!(e, SimEvent::Ate(_))) > 0).await;
         // From the temple it goes to the shopkeeper, sells the pelts and buys cheese
-        // with the money, in one visit, and closes the window behind it.
-        let sold = |e: &[SimEvent]| count(e, |e| matches!(e, SimEvent::Sold { item: ot_sim::PELT, count: 3, .. }));
+        // with the money, in one visit, and closes the window behind it. The rat on the road
+        // had a pelt too, if it got to look.
+        let sold = |e: &[SimEvent]| count(e, |e| matches!(e, SimEvent::Sold { item: ot_sim::PELT, count: 3 | 4, .. }));
         let bought = |e: &[SimEvent]| count(e, |e| matches!(e, SimEvent::Bought { item: ot_sim::CHEESE, .. }));
         let closed = |e: &[SimEvent]| count(e, |e| matches!(e, SimEvent::ShopClosed(who) if who == "Bot 1"));
         sim.wait_for("the pelts sold", Duration::from_secs(60), |e| sold(e) == 1).await;
