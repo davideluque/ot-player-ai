@@ -17,7 +17,7 @@ use crate::knowledge::{Claims, Knowledge};
 use crate::mover::{MoveState, Mover};
 use crate::rng::Rng;
 use crate::voice::Voice;
-use crate::world::World;
+use crate::world::{Creature, World};
 use ot_game::deed::Speech;
 use ot_game::Deed;
 use ot_game::{Condition, CreatureKind, Direction, Position, Skull};
@@ -140,6 +140,10 @@ const WALKS_TO_GIVE_UP: u32 = 4;
 /// A monster that has lost no health for this long is not worth going on with:
 /// it cannot be hurt, or it cannot be caught.
 const STALE_FIGHT_SECONDS: f64 = 45.0;
+/// How long to try to get within striking distance without getting any nearer.
+const NO_CLOSER_SECONDS: f64 = 6.0;
+/// Less when another monster is hitting the hunter and it could hit back.
+const NO_CLOSER_WHEN_BITTEN_SECONDS: f64 = 2.0;
 /// However the fight stands, this long after its time the hunter turns for home.
 const OVERTIME_SECONDS: f64 = 90.0;
 /// A fight picked with a player is broken off after this long, and the next
@@ -234,10 +238,42 @@ enum Kind {
         given_up: Vec<(u32, f64)>,
         /// The monster the walk to which last failed, and how often in a row.
         failed: (u32, u32),
-        /// The monster being fought, the least health it was seen with, and since when.
-        progress: (u32, u8, f64),
+        progress: FightProgress,
         moving_on: MovingOn,
     },
+}
+
+#[derive(Default)]
+struct FightProgress {
+    target: u32,
+    /// The least health it was seen with, and since when.
+    health: u8,
+    unchanged_since: f64,
+    /// While no blow can land, the nearest it has been and when it got that close.
+    out_of_reach: Option<(u32, f64)>,
+}
+
+impl FightProgress {
+    fn stale(&mut self, foe: &Creature, distance: u32, can_hit: bool, can_hit_back: bool, now: f64) -> bool {
+        if self.target != foe.id || foe.health_percent < self.health {
+            *self = Self { target: foe.id, health: foe.health_percent, unchanged_since: now, out_of_reach: None };
+        }
+        if now - self.unchanged_since > STALE_FIGHT_SECONDS {
+            return true;
+        }
+        if can_hit || foe.kind != CreatureKind::Monster {
+            self.out_of_reach = None;
+            return false;
+        }
+        // A monster pacing behind a wall starts the walk anew each time, but gets
+        // no nearer than it was before.
+        let (nearest, since) = self.out_of_reach.get_or_insert((distance, now));
+        if distance < *nearest {
+            (*nearest, *since) = (distance, now);
+        }
+        let patience = if can_hit_back { NO_CLOSER_WHEN_BITTEN_SECONDS } else { NO_CLOSER_SECONDS };
+        now - *since >= patience
+    }
 }
 
 pub struct Node {
@@ -533,7 +569,7 @@ impl Node {
             Action::WalkToGround => Node::leaf("walk to the hunting ground", Kind::WalkToGround { started: false }),
             Action::Hunt { min, max } => {
                 let (until, quiet_since, given_up) = (None, None, Vec::new());
-                let (failed, progress, moving_on) = ((0, 0), (0, 0, 0.0), MovingOn::default());
+                let (failed, progress, moving_on) = ((0, 0), FightProgress::default(), MovingOn::default());
                 let (min, max, next_look) = (*min, *max, 0.0);
                 let kind =
                     Kind::Hunt { min, max, until, next_look, quiet_since, given_up, failed, progress, moving_on };
@@ -953,17 +989,24 @@ impl Node {
                         return Status::Running;
                     }
                 }
+                let attacking = ctx.reflexes.monsters_attacking(ctx.reflex_defs, ctx.world, ctx.now);
+                let hits = hunting::can_hit(ctx.world, here);
+                let within_reach = attacking.iter().copied().find(|id| {
+                    !skip.contains(id)
+                        && ctx.reflexes.struck_lately(*id, ctx.reflex_defs, ctx.now)
+                        && ctx.world.creatures.get(id).is_some_and(|c| hits(c.pos))
+                });
                 // A fight that gets nowhere: the monster cannot be hurt, or keeps away.
-                if let Some(id) = ctx.reflexes.target() {
-                    let health = ctx.world.creatures.get(&id).map_or(0, |c| c.health_percent);
-                    if progress.0 != id || health < progress.1 {
-                        *progress = (id, health, ctx.now);
-                    } else if ctx.now - progress.2 > STALE_FIGHT_SECONDS && !skip.contains(&id) {
-                        given_up.push((id, ctx.now + GIVEN_UP_SECONDS));
-                        ctx.reflexes.disengage(ctx.out);
-                        ctx.mover.stop();
+                if let Some(foe) = ctx.reflexes.target().and_then(|id| ctx.world.creatures.get(&id)) {
+                    let distance = here.distance(foe.pos);
+                    let stale = progress.stale(foe, distance, hits(foe.pos), within_reach.is_some(), ctx.now);
+                    if stale && !skip.contains(&foe.id) {
+                        given_up.push((foe.id, ctx.now + GIVEN_UP_SECONDS));
+                        ctx.reflexes.stand_down(ctx.mover, ctx.out);
                         return Status::Running;
                     }
+                } else {
+                    *progress = FightProgress::default();
                 }
                 // Hurt, it finishes what it is in and starts nothing new.
                 let health = reflexes::health_share(ctx.world);
@@ -971,7 +1014,6 @@ impl Node {
                 let hurt = health < HURT_SHARE || bare;
                 // Where it can come to that every time, it waits for its health.
                 let waits = ctx.hunter.courage.is_some() && ctx.hunter.level > 0;
-                let attacking = ctx.reflexes.monsters_attacking(ctx.reflex_defs, ctx.world, ctx.now);
                 let bitten = !attacking.is_empty();
                 moving_on.rests = match moving_on.rests {
                     None => (hurt && waits).then_some(ctx.now),
@@ -1021,7 +1063,8 @@ impl Node {
                 // What it is fighting and what is at it come first; then the bodies;
                 // then, while there is time, the next one.
                 let (mut busy_with, mut picking) = (None, false);
-                let at_it = [ctx.reflexes.target(), attacking.iter().copied().find(|id| !skip.contains(id))];
+                let attacker = within_reach.or_else(|| attacking.iter().copied().find(|id| !skip.contains(id)));
+                let at_it = [ctx.reflexes.target(), attacker];
                 for id in at_it.into_iter().flatten().filter(|_| !overtime && !off) {
                     busy_with = busy_with.or_else(|| ctx.reflexes.engage(id, &around, ctx.mover, ctx.now, ctx.out));
                 }
@@ -1442,7 +1485,7 @@ impl Node {
                 if until.is_some() {
                     mover.stop();
                 }
-                (*until, *quiet_since, *failed, *progress) = (None, None, (0, 0), (0, 0, 0.0));
+                (*until, *quiet_since, *failed, *progress) = (None, None, (0, 0), FightProgress::default());
                 given_up.clear();
             }
         }
@@ -1451,7 +1494,107 @@ impl Node {
 
 #[cfg(test)]
 mod tests {
-    use super::share_hunted;
+    use super::super::hunting::tests::{ground, scene};
+    use super::super::tests::{brain, has, RAT};
+    use super::super::Brain;
+    use super::*;
+    use crate::world::tests::{creature, CLUB, ROD, WALL};
+    use crate::world::Event;
+    use ot_game::{Item, Report, Slot, Thing};
+
+    /// A hunter at 100,100 has just gone for the rat on the other side of a wall.
+    fn after_a_rat(weapon: u16) -> (Brain, World) {
+        let mut brain = brain("[plan.main]\nsteps = [{ hunt = [10, 10] }]\n");
+        let (mut world, mut knowledge) = scene(&[(RAT, "Rat", 103, 100, 100)]);
+        let mut place = ground(100, 8, 1.5, 5);
+        place.monsters = vec![("Rat".into(), 3)];
+        knowledge.grounds.push(place);
+        brain.shared.knowledge = std::rc::Rc::new(knowledge);
+        brain.trip = Some(0);
+        brain.reflexes.pace = Default::default();
+        has(&mut world, 200, 100);
+        world.inventory[Slot::LeftHand] = Some(Item::new(weapon));
+        let pos = Position::new(101, 100, 7);
+        world.apply(Report::TileAdd { pos, stack_pos: 1, thing: Thing::Item(Item::new(WALL)) }, 0.0, &mut Vec::new());
+        for now in [1.0, 2.0] {
+            brain.tick(&world, now, &mut Vec::new());
+        }
+        assert_eq!(brain.reflexes.target(), Some(RAT));
+        (brain, world)
+    }
+
+    #[test]
+    fn a_rat_running_to_and_fro_behind_a_wall_is_left_alone_for_a_minute() {
+        let (mut brain, mut world) = after_a_rat(ROD);
+        let mut out = Vec::new();
+        for second in 3..=9 {
+            let from = world.creatures[&RAT].pos;
+            let to = Position::new(if from.x == 103 { 104 } else { 103 }, 100, 7);
+            let now = f64::from(second);
+            world.apply(Report::CreatureMove { from, stack_pos: 1, to }, now, &mut Vec::new());
+            brain.tick(&world, now, &mut out);
+        }
+        assert!(out.contains(&Deed::Attack(0)));
+        assert_eq!(brain.reflexes.target(), None);
+        brain.tick(&world, 67.0, &mut Vec::new());
+        assert_eq!(brain.reflexes.target(), None);
+        for now in [69.0, 70.0] {
+            brain.tick(&world, now, &mut Vec::new());
+            assert_eq!(brain.reflexes.target(), Some(RAT), "another try");
+        }
+    }
+
+    #[test]
+    fn it_turns_sooner_for_one_that_struck_it_and_can_be_hit_back() {
+        let (mut brain, mut world) = after_a_rat(ROD);
+        let mut bitten = |id, pos, now| {
+            let thing = creature(id, "Rat", true, 0);
+            world.apply(Report::TileAdd { pos, stack_pos: 1, thing }, now, &mut Vec::new());
+            brain.on_events(&world, &[Event::AttackedBy { id }], now);
+            brain.tick(&world, now, &mut Vec::new());
+            brain.reflexes.target()
+        };
+        assert_eq!(bitten(RAT + 1, Position::new(102, 100, 7), 4.5), Some(RAT), "also behind the wall");
+        assert_eq!(bitten(RAT + 2, Position::new(100, 103, 7), 5.0), None);
+        brain.tick(&world, 5.5, &mut Vec::new());
+        assert_eq!(brain.reflexes.target(), Some(RAT + 2));
+    }
+
+    #[test]
+    fn a_long_fight_with_a_rod_goes_on_until_the_wall_is_between_them_again() {
+        let (mut brain, mut world) = after_a_rat(ROD);
+        world.pos = Some(Position::new(100, 102, 7));
+        // Even when it tries to come closer, the rod still reaches three tiles.
+        for now in [3.0, 10.0, 17.0] {
+            brain.tick(&world, now, &mut Vec::new());
+            assert_eq!(brain.reflexes.target(), Some(RAT));
+        }
+        assert!(brain.reflexes.keeps() < 3);
+        for (now, percent) in [(18.0, 90), (35.0, 80), (52.0, 70)] {
+            let mut events = Vec::new();
+            world.apply(Report::CreatureHealth { id: RAT, percent }, now, &mut events);
+            brain.on_events(&world, &events, now);
+            brain.tick(&world, now, &mut Vec::new());
+            assert_eq!(brain.reflexes.target(), Some(RAT));
+        }
+        world.pos = Some(Position::new(100, 100, 7));
+        brain.tick(&world, 53.0, &mut Vec::new());
+        assert_eq!(brain.reflexes.target(), Some(RAT));
+        brain.tick(&world, 60.0, &mut Vec::new());
+        assert_eq!(brain.reflexes.target(), None);
+    }
+
+    #[test]
+    fn it_has_time_to_walk_round_a_corner_and_starts_afresh_if_the_rat_gets_away() {
+        let (mut brain, mut world) = after_a_rat(CLUB);
+        for (now, x) in [(7.0, 101), (11.0, 101), (12.0, 102), (20.0, 102), (21.0, 101), (26.0, 101)] {
+            world.pos = Some(Position::new(x, 101, 7));
+            brain.tick(&world, now, &mut Vec::new());
+            assert_eq!(brain.reflexes.target(), Some(RAT), "at {now}");
+        }
+        brain.tick(&world, 28.0, &mut Vec::new());
+        assert_eq!(brain.reflexes.target(), None, "it is no longer getting nearer");
+    }
 
     #[test]
     fn a_hunt_counts_by_the_share_of_its_time_that_was_hunted() {

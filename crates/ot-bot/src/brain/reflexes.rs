@@ -629,20 +629,23 @@ impl Reflexes {
     pub fn clears(&mut self, id: Option<u32>, defs: &ReflexDefs, mover: &mut Mover, now: f64, out: &mut Vec<Deed>) {
         self.begun = self.target.filter(|target| [self.begun, self.clearing].contains(&Some(*target)));
         self.clearing = id;
-        let struck = |id: u32| self.attackers.get(&id).is_some_and(|at| now - at < calm(defs));
-        if self.begun.is_some_and(|begun| id != Some(begun) && !struck(begun)) {
+        if self.begun.is_some_and(|begun| id != Some(begun) && !self.struck_lately(begun, defs, now)) {
             self.stand_down(mover, out);
         }
+    }
+
+    /// Whether this one really struck lately. One that only stands in the way counts among the attackers too.
+    pub fn struck_lately(&self, id: u32, defs: &ReflexDefs, now: f64) -> bool {
+        self.attackers.get(&id).is_some_and(|at| now - at < calm(defs))
     }
 
     /// Everyone who struck at the bot lately and is still in sight: (id, monster?).
     fn attackers_now(&self, defs: &ReflexDefs, world: &World, now: f64) -> Vec<(u32, bool)> {
         let Some(here) = world.pos else { return Vec::new() };
-        let calm = calm(defs);
         let mut found: Vec<(u32, u8, u32, bool)> = world
             .visible_creatures()
             .filter(|c| c.kind != CreatureKind::Npc && c.pos.z == here.z && c.health_percent > 0)
-            .filter(|c| self.clearing == Some(c.id) || self.attackers.get(&c.id).is_some_and(|at| now - at < calm))
+            .filter(|c| self.clearing == Some(c.id) || self.struck_lately(c.id, defs, now))
             .map(|c| (c.pos.distance(here), c.health_percent, c.id, c.kind == CreatureKind::Monster))
             .collect();
         found.sort();
@@ -1011,8 +1014,7 @@ impl Reflexes {
             let trouble = self.trouble(around.world, now);
             self.next_strike = self.next_strike.max(now + self.pace.seconds(trouble));
         }
-        let reach =
-            reach(around.world.item_types(), &around.world.inventory, super::quiver::open(around.world)).min(STAND_OFF);
+        let reach = fighting_reach(around.world);
         let distance = foe.pos.distance(here);
         // A new foe, or another weapon in hand (the arrows ran out, or are back):
         // the distance is judged afresh.
@@ -1298,6 +1300,11 @@ struct Aim {
     unchanged_since: f64,
     keep: u32,
     reach: u32,
+}
+
+/// How far off the bot fights with what it holds now, before it tries closing in.
+pub fn fighting_reach(world: &World) -> u32 {
+    reach(world.item_types(), &world.inventory, super::quiver::open(world)).min(STAND_OFF)
 }
 
 /// How far the weapon in the bot's hands reaches: 1 for a blade or bare hands,
