@@ -349,7 +349,8 @@ impl Pack {
             return;
         }
         let for_a_body = self.job.as_ref().and_then(|job| job.asked).map(|(number, _, _)| number);
-        let Some(number) = free_number(world, for_a_body) else { return };
+        let for_the_quiver = self.quiver_asked.map(|(number, _)| number);
+        let Some(number) = free_number(world, [for_a_body, for_the_quiver]) else { return };
         out.push(Deed::UseItem { at: Place::Worn(BACK), item_id: bag.id, index: number });
         self.asked = Some((number, now));
         self.last_request = now;
@@ -412,7 +413,7 @@ impl Pack {
         if self.job.is_some() || self.arming.is_some() || now < self.next_quiver_try || now < self.hands_free_at {
             return;
         }
-        let Some(number) = free_number(world, None) else { return };
+        let Some(number) = free_number(world, [self.asked.map(|(number, _)| number), None]) else { return };
         out.push(Deed::UseItem { at: Place::Worn(slot), item_id: worn.id, index: number });
         self.quiver_asked = Some((number, now));
         self.last_request = now;
@@ -844,9 +845,10 @@ impl Pack {
             return true;
         }
         let pause = |rng: &mut Rng| now + rng.range(0.3, 0.9);
+        let asked = [self.asked, self.quiver_asked].map(|asked| asked.map(|(number, _)| number));
         let Some(number) = job.open else {
             match job.asked {
-                None => match body_on(world, job.at).zip(free_number(world, self.asked.map(|(number, _)| number))) {
+                None => match body_on(world, job.at).zip(free_number(world, asked)) {
                     Some(((stack, item_id), index)) => {
                         out.push(Deed::UseItem { at: Place::Ground { pos: job.at, stack }, item_id, index });
                         job.asked = Some((index, item_id, now));
@@ -962,9 +964,11 @@ impl Pack {
     }
 }
 
-/// A container number nobody uses: the lowest, as a client would pick.
-fn free_number(world: &World, taken: Option<u8>) -> Option<u8> {
-    (0..world.rules.things.containers).find(|number| !world.containers.contains_key(number) && Some(*number) != taken)
+/// A container number nobody uses: the lowest, as a client would pick. Those `asked` for
+/// are as good as in use.
+fn free_number(world: &World, asked: [Option<u8>; 2]) -> Option<u8> {
+    let free = |number: &u8| !world.containers.contains_key(number) && !asked.contains(&Some(*number));
+    (0..world.rules.things.containers).find(free)
 }
 
 /// The newest body on a tile: its place in the stack and its item. A body is
@@ -1455,6 +1459,14 @@ pub(crate) mod tests {
         world.containers.insert(1, open(QUIVER, vec![]));
         let next: Vec<Deed> = (39_000..39_050).flat_map(|t| asks(&mut pack, &world, f64::from(t) / 10.0)).collect();
         assert!(matches!(next[..], [Deed::MoveThing { item_id: BOW, .. }, ..]), "{next:?}");
+    }
+
+    #[test]
+    fn a_number_that_was_asked_for_is_not_given_away_again() {
+        let mut world = World::new(std::rc::Rc::new(items()), crate::profile::rules());
+        world.containers.insert(1, Container::default());
+        assert_eq!(free_number(&world, [None, None]), Some(0));
+        assert_eq!(free_number(&world, [Some(0), Some(2)]), Some(3));
     }
 
     #[test]
