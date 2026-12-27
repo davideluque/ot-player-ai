@@ -28,10 +28,19 @@ use std::time::{Duration, Instant};
 use tokio::sync::{mpsc, watch};
 
 /// Closing a connection without a logout keeps the character in the game for a
-/// while (the rules say how long); logging in again sooner fails. A bot waits
-/// this much longer than that before it tries.
+/// while (the rules say how long). A bot waits this much longer than that before it
+/// tries again, unless it lost the connection and the server hands characters over.
 const RETRY_MARGIN_SECONDS: f64 = 10.0;
 const MAX_RETRY_SECONDS: f64 = 900.0;
+/// After a lost connection a bot clicks "login" again about this soon, where the server
+/// hands characters over. Those in a fight go first: the others wait longer than they do,
+/// and whoever comes first to the gate is let in first.
+const BACK_TO_A_FIGHT_SECONDS: f64 = 5.0;
+const BACK_SECONDS: f64 = 8.0;
+/// A bot that lost the connection after this long has really been in the game: what went
+/// wrong before that no longer counts. A server that drops everybody sooner than this
+/// is asked less and less often.
+const PLAYED_SECONDS: f64 = 60.0;
 /// Nobody is called back from a break before so many seconds, however many bots
 /// are asked for.
 const SHORTEST_BREAK: f64 = 300.0;
@@ -48,6 +57,20 @@ const STOP_MARGIN_SECONDS: f64 = 30.0;
 /// The shortest wait before a bot that may still stand in the game logs in again.
 fn min_retry_seconds(rules: &Rules) -> f64 {
     rules.fights.dropped_seconds + RETRY_MARGIN_SECONDS
+}
+
+/// The first wait after a lost connection; if that try fails, the waits grow from there.
+fn wait_after_a_lost_line(rules: &Rules, in_a_fight: bool) -> f64 {
+    match (rules.fights.hands_over, in_a_fight) {
+        (false, _) => min_retry_seconds(rules),
+        (true, true) => BACK_TO_A_FIGHT_SECONDS,
+        (true, false) => BACK_SECONDS,
+    }
+}
+
+/// The wait after so many failures in a row: twice as long each time.
+fn growing(first: f64, failures: u32) -> f64 {
+    (first * f64::from(1u32 << failures.saturating_sub(1).min(8))).min(MAX_RETRY_SECONDS)
 }
 
 /// How long a clean stop is waited for.
@@ -262,6 +285,8 @@ async fn supervise(
     let min_retry = min_retry_seconds(rules);
     let mut rng = Rng::from_entropy();
     let mut failures = 0u32;
+    // What the waits before the next logins grow from.
+    let mut first_wait = min_retry;
     let mut farewell = Farewell::Out;
     // When it last left the game without the server saying so.
     let mut hung_up: Option<Instant> = None;
@@ -319,13 +344,21 @@ async fn supervise(
             );
             hung_up = doubtful.then(Instant::now);
         }
+        let lost_line = was_online && matches!(&outcome, Err(_) | Ok(SessionEnd::ConnectionLost));
+        if was_online {
+            let in_a_fight = status.borrow().in_a_fight;
+            first_wait = if lost_line { wait_after_a_lost_line(rules, in_a_fight) } else { min_retry };
+        }
         setup.watches.of(&name, |watch| watch.away(&status.borrow(), &entry.vocation));
-        if began.elapsed() > Duration::from_secs(300) {
+        if began.elapsed() > Duration::from_secs_f64(if lost_line { PLAYED_SECONDS } else { 300.0 }) {
             failures = 0;
         }
         // Out of the game, however it went: the place is free for whoever waits.
-        // On the server's own waiting list the bot is still on its way in.
-        if !outcome.as_ref().is_err_and(|error| error.downcast_ref::<WaitList>().is_some()) || *stop.borrow() {
+        // On the server's own waiting list the bot is still on its way in, and so is
+        // one that tries again in a moment, unless everybody or it was told to leave.
+        let on_its_way = outcome.as_ref().is_err_and(|error| error.downcast_ref::<WaitList>().is_some())
+            || (lost_line && rules.fights.hands_over && failures == 0 && !setup.roster.asked_to_leave(&name));
+        if !on_its_way || *stop.borrow() {
             setup.roster.give_up_place(&name);
             has_place = false;
         }
@@ -398,7 +431,7 @@ async fn supervise(
             Ok(SessionEnd::Kicked(reason)) => {
                 (format!("the server ended the session: {}", reason.replace('\n', " ")), min_retry)
             }
-            Ok(SessionEnd::ConnectionLost) => ("lost the connection".to_string(), min_retry),
+            Ok(SessionEnd::ConnectionLost) => ("lost the connection".to_string(), first_wait),
             Err(error) if bot::is_permanent_refusal(&error, rules) && logins > 0 => {
                 let note = format!("{error:#}");
                 log::line(&name, format!("{note}; trying again in an hour"));
@@ -413,13 +446,13 @@ async fn supervise(
                 // Keep the reason on show; the program goes on with the other bots.
                 return Farewell::Out;
             }
-            Err(error) => (format!("{error:#}"), min_retry),
+            Err(error) => (format!("{error:#}"), first_wait),
         };
         if *stop.borrow() {
             break;
         }
         failures += 1;
-        let wait = (wait * f64::from(1u32 << (failures - 1).min(4))).min(MAX_RETRY_SECONDS) * rng.range(1.0, 1.3);
+        let wait = growing(wait, failures) * rng.range(1.0, 1.3);
         log::line(&name, format!("{note}; trying again in {wait:.0} s"));
         if away(wait, &format!("{note}; trying again"), &status, &mut stop).await {
             break;
@@ -777,6 +810,9 @@ fn online_changed(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use ot_game::rules::Fights;
+    use ot_game::{Condition, Conditions, Position};
+    use ot_sim::{Account, Sim, SimConfig, SimEvent};
 
     #[test]
     fn the_waits_follow_from_the_rules_and_nobody_is_cut_off_on_the_way_out() {
@@ -784,5 +820,142 @@ mod tests {
         assert_eq!(min_retry_seconds(rules), 70.0);
         assert_eq!(stop_patience(rules), Duration::from_secs(177));
         assert!(stop_patience(rules).as_secs_f64() > bot::longest_goodbye(rules));
+    }
+
+    #[test]
+    fn after_a_lost_line_the_first_wait_is_short_only_where_the_server_hands_characters_over() {
+        let first = |name: &str, in_a_fight| {
+            wait_after_a_lost_line(crate::profile::Profile::named(name).unwrap().rules(), in_a_fight)
+        };
+        assert_eq!((first("tfs-860", true), first("tfs-860", false)), (70.0, 70.0));
+        let (fighter, other) = (first("canary-860", true), first("canary-860", false));
+        assert!(other < 10.0 && fighter * 1.3 < other, "whoever was in a fight is at the gate before the others");
+        // A server that is down is asked less and less often.
+        let waits = |first| (1..=10).map(|failures| growing(first, failures)).collect::<Vec<_>>();
+        assert_eq!(waits(8.0), [8.0, 16.0, 32.0, 64.0, 128.0, 256.0, 512.0, 900.0, 900.0, 900.0]);
+        assert_eq!(waits(70.0)[..5], [70.0, 140.0, 280.0, 560.0, 900.0], "as it always was");
+    }
+
+    /// A folder with the settings of these characters, who stand about and do nothing else.
+    fn install(sim: &Sim, accounts: &[Account]) -> (std::path::PathBuf, Config) {
+        let dir = std::env::temp_dir().join(format!("otbot-back-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        ot_sim::write_data_dir(&dir.join("data")).unwrap();
+        std::fs::create_dir_all(dir.join("behavior")).unwrap();
+        let stand = "[goal.stand]\nplan = \"stand\"\nscore = [{ input = \"always\" }]\n[plan.stand]\nsteps = [{ idle = [5, 5] }]\n";
+        std::fs::write(dir.join("behavior/test.toml"), stand).unwrap();
+        let settings = format!(
+            "[server]\ngame_port = {}\ndata_dir = \"data\"\nrsa_modulus = \"{}\"\n[paths]\nbehavior = \"behavior\"\n",
+            sim.port(),
+            Sim::rsa_modulus()
+        );
+        std::fs::write(dir.join("config.toml"), settings).unwrap();
+        let bot = |a: &Account| {
+            format!(
+                "[[bot]]\nname = \"{}\"\naccount = \"{}\"\npassword = \"{}\"\ngender = \"male\"\nvocation = \"knight\"\n",
+                a.character, a.account, a.password
+            )
+        };
+        std::fs::write(dir.join("bots.toml"), accounts.iter().map(bot).collect::<String>()).unwrap();
+        let config = Config::load(&dir.join("config.toml")).unwrap();
+        (dir, config)
+    }
+
+    /// Cuts the lines of `names` and tells who came back in which order, each after how long.
+    async fn cut(sim: &Sim, names: &[&str]) -> Vec<(String, f64)> {
+        let back = |events: &[SimEvent]| -> Vec<String> {
+            let mut names = Vec::new();
+            for event in events {
+                if let SimEvent::TakenOver(name) = event {
+                    names.push(name.clone());
+                }
+            }
+            names
+        };
+        let (before, at) = (back(&sim.events()).len(), Instant::now());
+        names.iter().for_each(|name| sim.cut_line(name));
+        let mut order = Vec::new();
+        for came in 1..=names.len() {
+            sim.wait_for("a bot to come back", Duration::from_secs(60), |e| back(e).len() >= before + came).await;
+            order.push((back(&sim.events())[before + came - 1].clone(), at.elapsed().as_secs_f64()));
+        }
+        // The server has it a moment before the program has its first packets.
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        order
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn a_bot_that_lost_the_line_is_back_within_seconds_and_first_if_it_was_in_a_fight() {
+        let first = crate::profile::rules();
+        // The rules of the simulated server, but for the one thing.
+        let rules: &'static Rules =
+            Box::leak(Box::new(Rules { fights: Fights { hands_over: true, ..first.fights }, ..*first }));
+        let accounts: Vec<Account> = (1..=4u16)
+            .map(|n| Account::new(&format!("a{n}"), "secret", &format!("Bot {n}"), Position::new(1000 + n, 1000, 7)))
+            .collect();
+        let sim = Sim::start(SimConfig { accounts: accounts.clone(), hands_over: true, ..SimConfig::default() }).await;
+        let (dir, config) = install(&sim, &accounts);
+        let (mut setup, behavior) = load_setup(&config).unwrap();
+        setup.profile = setup.profile.by(rules);
+        // The fourth waits for a place: it must not get that of one who is back in a moment.
+        setup.roster.set_wanted(3);
+        let setup = Rc::new(setup);
+        let gate = Rc::new(LoginGate { next: Cell::new(Instant::now()), interval: Duration::from_millis(500) });
+        let (_behavior, behavior) = watch::channel(Rc::new(behavior));
+        let (stop, stopping) = watch::channel(false);
+        let swords = Conditions::NONE.with(Condition::InAFight);
+        let farewells = tokio::task::LocalSet::new()
+            .run_until(async {
+                let bots: Vec<_> = (load_entries(&config).unwrap().into_iter())
+                    .map(|entry| {
+                        let status =
+                            Rc::new(RefCell::new(BotStatus { name: entry.name.clone(), ..Default::default() }));
+                        let (setup, gate) = (Rc::clone(&setup), Rc::clone(&gate));
+                        tokio::task::spawn_local(supervise(
+                            setup,
+                            entry,
+                            gate,
+                            behavior.clone(),
+                            status,
+                            stopping.clone(),
+                        ))
+                    })
+                    .collect();
+                let logins = |e: &[SimEvent]| e.iter().filter(|e| matches!(e, SimEvent::Login(_))).count();
+                sim.wait_for("three logins", Duration::from_secs(20), |e| logins(e) == 3).await;
+                tokio::time::sleep(Duration::from_secs(1)).await;
+
+                sim.show_conditions("Bot 3", swords);
+                tokio::time::sleep(Duration::from_millis(500)).await;
+                let order = cut(&sim, &["Bot 1", "Bot 2", "Bot 3"]).await;
+                assert_eq!(order[0].0, "Bot 3", "the one in a fight first: {order:?}");
+                assert!(order[0].1 < 8.0 && order[2].1 < 15.0, "within seconds: {order:?}");
+                assert_eq!(logins(&sim.events()), 3, "their places were kept for them");
+                setup.roster.set_wanted(4);
+                sim.wait_for("the fourth", Duration::from_secs(10), |e| logins(e) == 4).await;
+
+                // Dropped again right after it got in: it waits longer.
+                let again = cut(&sim, &["Bot 1"]).await;
+                assert!(again[0].1 > 15.0, "not at once again and again: {again:?}");
+
+                // After a minute in the game that is forgotten.
+                tokio::time::sleep(Duration::from_secs_f64(PLAYED_SECONDS)).await;
+                let later = cut(&sim, &["Bot 1"]).await;
+                assert!(later[0].1 < 12.0, "as after the first time: {later:?}");
+
+                // Told to stop while its character stands there without it.
+                sim.cut_line("Bot 2");
+                tokio::time::sleep(Duration::from_secs(1)).await;
+                stop.send_replace(true);
+                let mut farewells = Vec::new();
+                for bot in bots {
+                    farewells.push(bot.await.unwrap());
+                }
+                farewells
+            })
+            .await;
+        let _ = std::fs::remove_dir_all(dir);
+        let out: Vec<bool> = farewells.iter().map(|farewell| *farewell == Farewell::Out).collect();
+        assert_eq!(out, [true, false, true, true], "nobody can say that the second is out: {farewells:?}");
     }
 }

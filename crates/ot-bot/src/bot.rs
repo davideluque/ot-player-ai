@@ -3,7 +3,7 @@
 use crate::api::view::Happening;
 use crate::brain::data::Behavior;
 use crate::brain::temperament::People;
-use crate::brain::{Brain, Shared};
+use crate::brain::{tree, Brain, Shared};
 use crate::config::BotEntry;
 use crate::knowledge::{Claims, Knowledge};
 use crate::log;
@@ -457,6 +457,7 @@ fn update_status(status: &Rc<RefCell<BotStatus>>, world: &World, brain: &Brain, 
     let mut s = status.borrow_mut();
     s.pos = world.pos.map(|p| (p.x, p.y, p.z));
     s.near_monsters = world.pos.is_some_and(|p| brain.knowledge().is_wild(p));
+    s.in_a_fight = tree::held_by_a_fight(world, brain.knowledge());
     s.hp = world.stats.health;
     s.max_hp = world.stats.max_health;
     s.level = world.stats.level;

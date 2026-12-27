@@ -324,6 +324,9 @@ pub struct SimConfig {
     pub windows_that_shut: u32,
     /// What these characters have in the backpack besides, by name.
     pub bags: Vec<(String, Vec<Item>)>,
+    /// Whoever logs in with a character that is still in the game gets it as it stands
+    /// there. Without this such a login is refused.
+    pub hands_over: bool,
 }
 
 impl Default for SimConfig {
@@ -344,6 +347,7 @@ impl Default for SimConfig {
             coins: 0,
             windows_that_shut: 0,
             bags: Vec::new(),
+            hands_over: false,
         }
     }
 }
@@ -452,6 +456,8 @@ pub enum SimEvent {
     Died(String),
     /// The connection closed without a logout.
     Dropped(String),
+    /// Somebody logged in with a character that was still in the game.
+    TakenOver(String),
     /// A message the sim does not act on.
     Other {
         who: String,
@@ -797,28 +803,45 @@ impl State {
         });
         let me = self.players.len() - 1;
         if self.players[me].tx.is_some() {
-            let payload = self.with_known(me, |state, known| {
-                let mut w = Writer::new();
-                ServerMsg::SelfAppear { player_id: id, can_report_bugs: false }.encode(&mut w);
-                let cell = std::cell::RefCell::new(known);
-                server::write_map_description(
-                    &mut w,
-                    &|p: Position| state.tile_for(state.players[me].id, p, &mut cell.borrow_mut()),
-                    pos,
-                );
-                stats(PLAYER_HEALTH, state.purse.0).encode(&mut w);
-                ServerMsg::InventorySet { slot: Slot::Back, item: Item::new(BACKPACK) }.encode(&mut w);
-                if state.armed {
-                    ServerMsg::InventorySet { slot: Slot::RightHand, item: Item::new(SWORD) }.encode(&mut w);
-                }
-                ServerMsg::TextMessage { class: Notice::Status, text: "Welcome to the test arena.".into() }
-                    .encode(&mut w);
-                w.into_bytes()
-            });
-            self.send(me, payload);
+            self.welcome(me);
         }
         self.announce_arrival(me);
         id
+    }
+
+    /// The first packet of a client: itself, the map around it, and how it is.
+    fn welcome(&mut self, me: usize) {
+        let payload = self.with_known(me, |state, known| {
+            let player = &state.players[me];
+            let mut w = Writer::new();
+            ServerMsg::SelfAppear { player_id: player.id, can_report_bugs: false }.encode(&mut w);
+            let cell = std::cell::RefCell::new(known);
+            server::write_map_description(
+                &mut w,
+                &|p: Position| state.tile_for(player.id, p, &mut cell.borrow_mut()),
+                player.pos,
+            );
+            stats(player.health, player.mana).encode(&mut w);
+            ServerMsg::InventorySet { slot: Slot::Back, item: Item::new(BACKPACK) }.encode(&mut w);
+            if state.armed {
+                ServerMsg::InventorySet { slot: Slot::RightHand, item: Item::new(SWORD) }.encode(&mut w);
+            }
+            ServerMsg::TextMessage { class: Notice::Status, text: "Welcome to the test arena.".into() }.encode(&mut w);
+            w.into_bytes()
+        });
+        self.send(me, payload);
+    }
+
+    /// Gives a character that is still in the game to a new connection. The old one, if
+    /// there is one yet, is closed.
+    fn hand_over(&mut self, who: usize, tx: mpsc::UnboundedSender<Vec<u8>>) -> u32 {
+        let player = &mut self.players[who];
+        player.tx = Some(tx);
+        player.known.clear();
+        player.open.clear();
+        player.target = None;
+        self.welcome(who);
+        self.players[who].id
     }
 
     /// Tells everyone who can see it that `who` now stands where it stands.
@@ -1718,6 +1741,23 @@ impl Sim {
         }
     }
 
+    /// Cuts a character's connection. The character stays in the game, as on the real
+    /// server; here for as long as the test lasts.
+    pub fn cut_line(&self, name: &str) {
+        let mut state = self.state.lock().unwrap();
+        if let Some(who) = state.players.iter().position(|p| p.name == name) {
+            state.players[who].tx = None;
+        }
+    }
+
+    /// Shows a character these marks beside its inventory, such as the crossed swords.
+    pub fn show_conditions(&self, name: &str, conditions: ot_game::Conditions) {
+        let state = self.state.lock().unwrap();
+        if let Some(who) = state.players.iter().position(|p| p.name == name) {
+            state.send_msg(who, &ServerMsg::Conditions(conditions));
+        }
+    }
+
     /// The server tells everybody something, as before it restarts.
     pub fn announce(&self, text: &str) {
         let state = self.state.lock().unwrap();
@@ -1799,11 +1839,17 @@ async fn serve(mut stream: TcpStream, state: Arc<Mutex<State>>, config: Arc<SimC
     let (tx, mut rx) = mpsc::unbounded_channel::<Vec<u8>>();
     let joined = {
         let mut state = state.lock().unwrap();
-        let already = state.players.iter().any(|p| p.name == request.character);
+        let already = state.players.iter().position(|p| p.name == request.character);
         match (refusal, account) {
             (Some(reason), _) => Err(reason),
             (None, None) => Err("Account name or password is not correct."),
-            (None, Some(_)) if already => Err("You are already logged in."),
+            (None, Some(account)) if already.is_some() => match already.filter(|_| config.hands_over) {
+                Some(who) => {
+                    state.events.push(SimEvent::TakenOver(account.character.clone()));
+                    Ok((state.hand_over(who, tx), account.character.clone()))
+                }
+                None => Err("You are already logged in."),
+            },
             (None, Some(account)) => {
                 state.events.push(SimEvent::Login(account.character.clone()));
                 Ok((
