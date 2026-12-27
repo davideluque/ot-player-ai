@@ -726,14 +726,15 @@ impl Reflexes {
         // made up its mind to: that is temperament, not reflex.
         // Finish what was started before turning to the next one.
         let player = me.fights.filter(|id| attackers.iter().any(|(attacker, monster)| attacker == id && !monster));
-        // One it can hurt before one it cannot.
+        // One it can hurt before one it cannot, or has got nowhere with.
         let mut monsters: Vec<u32> = attackers.iter().filter(|(_, monster)| *monster).map(|(id, _)| *id).collect();
-        monsters.sort_by_key(|id| self.in_vain(around.world, *id, now));
+        let hopeless = |id: u32| self.hopeless(around.world, id, now);
+        monsters.sort_by_key(|id| hopeless(*id));
         let mut monsters = monsters.into_iter();
         let Some(first) = monsters.next() else { return player.map(|id| Urge::Fight { id }) };
         let id = self
             .target
-            .filter(|t| *t == first || (monsters.any(|id| id == *t) && !self.in_vain(around.world, *t, now)))
+            .filter(|t| *t == first || (monsters.any(|id| id == *t) && hopeless(*t) <= hopeless(first)))
             .unwrap_or(first);
         Some(Urge::Fight { id })
     }
@@ -864,11 +865,13 @@ impl Reflexes {
         };
         let beside = foes().filter(|c| c.pos.distance(here) == 1);
         let in_vain = |c: &&Creature| self.dull.against(world, c, now);
-        let beside = beside.min_by_key(|c| (in_vain(c), self.target != Some(c.id), c.health_percent, c.id));
+        // It ends what it began, unless that leads nowhere: then it is another one's turn.
+        let hopeless = |c: &Creature| self.hopeless(world, c.id, now);
+        let beside = beside.min_by_key(|c| (hopeless(c), self.target != Some(c.id), c.health_percent, c.id));
         let walks_there = held_up && !self.harmless;
         let shoots = || {
             let from_afar = foes().filter(|c| walks_there && self.after_it_now.contains(&c.id));
-            from_afar.min_by_key(|c| (in_vain(c), self.target != Some(c.id), c.pos.distance(here), c.id))
+            from_afar.min_by_key(|c| (hopeless(c), self.target != Some(c.id), c.pos.distance(here), c.id))
         };
         let better = || shoots().filter(|c| !in_vain(c));
         beside.filter(|c| !in_vain(c)).or_else(better).or(beside).or_else(shoots).map(|c| c.id)
@@ -1032,6 +1035,16 @@ impl Reflexes {
     pub fn in_vain(&self, world: &World, id: u32, now: f64) -> bool {
         let foe = world.creatures.get(&id).filter(|c| c.kind == CreatureKind::Monster);
         foe.is_some_and(|foe| self.dull.against(world, foe, now))
+    }
+
+    /// How little there is to be had from fighting this one: it can hurt it, it has been at
+    /// it for long without a scratch, or it knows that its weapon does nothing to it.
+    fn hopeless(&self, world: &World, id: u32, now: f64) -> u8 {
+        if self.in_vain(world, id, now) {
+            2
+        } else {
+            u8::from(self.dull.gets_nowhere(id, now))
+        }
     }
 
     /// Everything in sight that it would hit in vain.
@@ -1934,6 +1947,32 @@ mod tests {
         assert_eq!(s.urge(KNIGHT, 1.5), Some(Urge::Flee { to: temple }));
         assert_eq!(s.act(1.6).0.as_deref(), Some("cornered, fighting back: Rat"));
         assert_eq!(s.reflexes.target(), Some(RAT + 1), "the weakest of them");
+    }
+
+    #[test]
+    fn cornered_without_mana_it_tries_another_one_when_it_gets_nowhere() {
+        let mut s = Setup::with_a_temple();
+        let here = s.world.pos.unwrap();
+        s.reflexes.aside_again_at = f64::INFINITY;
+        s.world.inventory[Slot::LeftHand] = Some(Item::new(ROD));
+        // Too little mana to learn anything about the rod.
+        s.health(50, 5, 0.0);
+        let ring = (0..9).filter(|i| *i != 4).filter_map(|i| here.offset(i % 3 - 1, i / 3 - 1));
+        let free: Vec<Position> = ring.filter(|p| s.world.standable(*p)).collect();
+        for (i, p) in free.iter().enumerate() {
+            s.appears(RAT + i as u32, "Rat", p.x, p.y);
+        }
+        let mut at = Vec::new();
+        for tenth in 10..=600 {
+            let now = f64::from(tenth) / 10.0;
+            s.server_says(Report::CreatureSquare { id: RAT, mark: Square::Attacking }, now);
+            s.act(now);
+            if let Some(id) = s.reflexes.target().filter(|id| at.last() != Some(id)) {
+                at.push(id);
+            }
+        }
+        assert!(at.len() >= 3 && at[0] != at[1], "not the same one for a minute: {at:?}");
+        assert!(s.reflexes.all_in_vain(&s.world, 60.0).is_empty(), "nothing is wrong with the rod");
     }
 
     #[test]
