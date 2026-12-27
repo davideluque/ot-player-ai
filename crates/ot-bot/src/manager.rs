@@ -41,8 +41,9 @@ const REFUSED_RETRY_SECONDS: f64 = 3600.0;
 /// How often the time bots spend out of the game is added up.
 const OUT_OF_THE_GAME_TICK: Duration = Duration::from_secs(2);
 /// How long to wait for every bot to log out before giving up on a clean stop: as long
-/// as a bot may take to walk out of a fight and ask, and this much longer.
-const STOP_MARGIN_SECONDS: f64 = 7.0;
+/// as a bot may take to walk out of a fight and ask, and this much longer, for one that
+/// is just coming in.
+const STOP_MARGIN_SECONDS: f64 = 30.0;
 
 /// The shortest wait before a bot that may still stand in the game logs in again.
 fn min_retry_seconds(rules: &Rules) -> f64 {
@@ -770,7 +771,7 @@ mod tests {
     fn the_waits_follow_from_the_rules_and_nobody_is_cut_off_on_the_way_out() {
         let rules = crate::profile::rules();
         assert_eq!(min_retry_seconds(rules), 70.0);
-        assert_eq!(stop_patience(rules), Duration::from_secs(150));
+        assert_eq!(stop_patience(rules), Duration::from_secs(177));
         assert!(stop_patience(rules).as_secs_f64() > bot::longest_goodbye(rules));
     }
 }

@@ -48,7 +48,7 @@ pub fn longest_goodbye(rules: &Rules) -> f64 {
 /// last and has asked there too, however late it got there.
 fn gives_up_at(since: f64, patience: f64, walked_at: f64) -> f64 {
     let until = since + patience;
-    until.max(walked_at.min(until + LOGOUT_WALK_SECONDS) + 2.0 * LOGOUT_RETRY)
+    until.max(walked_at.min(until + LOGOUT_WALK_SECONDS) + 3.0 * LOGOUT_RETRY)
 }
 
 /// Everything a bot needs that it shares with the other bots.
@@ -487,8 +487,8 @@ mod tests {
         // Not walking, or there long ago; there just now; and never there.
         assert_eq!(gives_up_at(100.0, 75.0, f64::NEG_INFINITY), 175.0);
         assert_eq!(gives_up_at(100.0, 75.0, 120.0), 175.0);
-        assert_eq!(gives_up_at(100.0, 75.0, 190.0), 198.0);
-        assert_eq!(gives_up_at(100.0, 75.0, 234.0), 242.0, "there at the last moment, it still asks twice");
-        assert_eq!(gives_up_at(100.0, 75.0, 900.0), 243.0);
+        assert_eq!(gives_up_at(100.0, 75.0, 190.0), 202.0);
+        assert_eq!(gives_up_at(100.0, 75.0, 234.0), 246.0, "there at the last moment, it still asks twice");
+        assert_eq!(gives_up_at(100.0, 75.0, 900.0), 247.0);
     }
 }

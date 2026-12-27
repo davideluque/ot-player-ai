@@ -685,7 +685,7 @@ Read from the server's source; joining and leaving are tried in the game:
 
 ## Known limits
 
-- A bot that is being attacked cannot log out (the server refuses). On stop it keeps asking for 75 seconds, then closes the connection; `otbot stop` then reports that bot's logout as not confirmed, and the server removes the character once the fight ends (on a tile where logging out is not allowed, it can stay longer). While it waits it still heals itself, fights off what is at it and runs for the temple when it has to.
+- A bot that is being attacked cannot log out (the server refuses). On stop it keeps asking for 75 seconds, and up to a good minute longer while it is still walking to a safe place, then closes the connection; `otbot stop` then reports that bot's logout as not confirmed, and the server removes the character once the fight ends (on a tile where logging out is not allowed, it can stay longer). While it waits it still heals itself, fights off what is at it and runs for the temple when it has to.
 - A bot runs to the temple of the land it stands on. Where there is none to walk to, it stands and fights.
 - Long walks go round monster territory; the last few steps to a place nearby take the straight way, whatever lives beside it.
 - Hunting grounds are still chosen on the town's own floor: caves and upper floors are walked through, not hunted in. Teleports are not used, nor holes that need a rope or a shovel.
