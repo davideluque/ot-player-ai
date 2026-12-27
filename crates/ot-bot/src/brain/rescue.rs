@@ -30,7 +30,7 @@ pub struct Eye<'a> {
     pub hunter: &'a Hunter,
     /// Land it keeps out of.
     pub fears: &'a [(Position, u32)],
-    /// Monsters it found no way to.
+    /// Monsters it found no way to, and those its weapon does nothing to.
     pub given_up: &'a [u32],
     /// How often it helps somebody who is nothing to it; `None`: friends only.
     pub strangers: Option<f64>,
@@ -107,7 +107,8 @@ impl Rescuer {
             let foe = world.creatures.get(&rescue.monster).filter(|c| c.visible && c.health_percent > 0);
             foe.is_some_and(|c| {
                 let near = c.pos.z == here.z && c.pos.distance(here) <= CHASE_TILES;
-                near && !hunting::feared(eye.fears, c.pos) && !people.in_a_feud(&rescue.name, now)
+                let of_use = !eye.given_up.contains(&c.id);
+                near && of_use && !hunting::feared(eye.fears, c.pos) && !people.in_a_feud(&rescue.name, now)
             })
         };
         if !self.current.as_ref().is_some_and(worth_it) {
