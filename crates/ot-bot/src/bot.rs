@@ -229,7 +229,10 @@ pub async fn run_session(
                     match event {
                         Event::SelfMoved { from, to } if from.distance(*to) == 1 => status.borrow_mut().steps += 1,
                         Event::WalkRefused => status.borrow_mut().refused_steps += 1,
-                        Event::Kicked { reason } => return Ok(SessionEnd::Kicked(reason.clone())),
+                        Event::Kicked { reason } => {
+                            setup.pace.listened(began.elapsed());
+                            return Ok(SessionEnd::Kicked(reason.clone()));
+                        }
                         Event::Died => {
                             // Nothing but a logout is accepted after death.
                             died = true;
@@ -271,7 +274,8 @@ pub async fn run_session(
                 events.clear();
                 setup.pace.listened(began.elapsed());
             }
-            _ = tick.tick() => {
+            due = tick.tick() => {
+                setup.pace.turn_came(due.elapsed());
                 let now = started.elapsed().as_secs_f64();
                 // What bots may do to real players may just have changed: not one more
                 // thought by the old rules.
@@ -306,6 +310,7 @@ pub async fn run_session(
                         // The server lets nobody leave in a fight: stay alive meanwhile.
                         if !died {
                             brain.survive(&world, now, &mut out);
+                            setup.pace.thought(name, "leaving", began.elapsed());
                         }
                     }
                     None => {}

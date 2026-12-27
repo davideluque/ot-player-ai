@@ -101,8 +101,9 @@ Once started they come back by themselves after a restart of the machine.
 - **It gets slow**: when the machine or the server is slow for some minutes, about a
   third of them log off, and they come back when it is quiet again. The limits are
   under `[limits]`. Set `server_health` there, so that they know how the server does.
-  Once an hour the log says how much of a processor their thinking took, how long one
-  thought takes, usually and at worst, and what they spent it on.
+  Once an hour the log says how long one thought takes, usually and at worst, how late
+  the bots' turns came, and what the time went on. It is time on the clock: a machine
+  that is busy with something else makes these numbers larger too.
 - **Disk**: the log is at most 60 MB, the memories fade, and seven daily copies of
   them are kept in `var/backups`.
 
