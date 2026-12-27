@@ -4,7 +4,8 @@
 //!   potion. It does so whatever else it is doing.
 //! - **Flee**: attacked and badly hurt, or attacked by something that could kill it
 //!   in two blows, the bot runs for the temple.
-//! - **Fight back**: a bot that a monster attacks turns on it.
+//! - **Fight back**: a bot that a monster attacks turns on it. With nothing to fight
+//!   with, it walks on past what can hardly hurt it, and runs from the rest.
 //!
 //! Fleeing and fighting take the body away from whatever plan is running; the plan
 //! starts over when the alarm has passed. The numbers come from the `[reflex.*]`
@@ -50,6 +51,12 @@ pub(crate) const ANSWER_SECONDS: f64 = 1.0;
 const TURN_ROUND_MARGIN: f64 = 0.25;
 /// Pressed is whom so many times the danger that makes it run would make run.
 const PRESSED: f64 = 1.5;
+/// Getting past a monster takes about so long. Whoever cannot fight walks on past those that
+/// take no more than this share of the health it has now in that time, with one round of
+/// their worst blows to begin with. That is by the book, which knows nothing of its armour:
+/// as a rule they take much less.
+const PASSES_SECONDS: f64 = 5.0;
+const HARDLY_HURTS: f64 = 0.6;
 /// After a death, a bot runs this much sooner.
 const CAREFUL_FACTOR: f64 = 1.5;
 /// With no more than this share of its mana a bot has no spells to live on.
@@ -136,8 +143,10 @@ pub struct Me<'a> {
     pub careful: bool,
     /// A player who attacked the bot and whom it has made up its mind to fight.
     pub fights: Option<u32>,
-    /// It holds a bow and has nothing to shoot: whatever comes at it, it runs.
+    /// It has nothing to fight with, such as a bow without arrows or a wand without mana.
     pub harmless: bool,
+    /// What it is about leads it somewhere: it does not just stand there.
+    pub on_its_way: bool,
     /// It has made up its mind to get away from a player, blows or no blows.
     pub runs: bool,
     /// Where to, when it may not enter a safe place.
@@ -680,6 +689,31 @@ impl Reflexes {
         health_share(around.world) < limit || deadly || chased || too_many
     }
 
+    /// Whether a bot with nothing to fight with goes on with what it was about, whatever is
+    /// at it: they can hardly hurt it, as well as it is now, and it gets on. Once it runs, it
+    /// runs until it is rid of them.
+    fn walks_on(&mut self, around: &Surroundings, me: Me, attackers: &[(u32, bool)], now: f64) -> bool {
+        let Some(here) = around.world.pos else { return false };
+        let may = me.harmless && me.on_its_way && !me.leaving && !self.fleeing;
+        if !may || attackers.is_empty() || around.knowledge.is_safe(here) {
+            return false;
+        }
+        // Of a player, or a monster nobody knows, there is no telling.
+        let takes = |(id, _): &(u32, bool)| {
+            let foe = around.world.creatures.get(id).filter(|c| c.kind == CreatureKind::Monster)?;
+            let beast = around.knowledge.beast(&foe.name)?;
+            let worst = f64::from(self.worst_blow(&foe.name, beast.worst_hit));
+            Some(worst + beast.damage_per_second * PASSES_SECONDS)
+        };
+        let Some(taken) = attackers.iter().map(takes).sum::<Option<f64>>() else { return false };
+        let hardly = taken <= f64::from(around.world.stats.health) * HARDLY_HURTS;
+        if !hardly || !ring(here).any(|p| around.world.standable(p)) {
+            return false;
+        }
+        self.cutting = None;
+        self.stuck_for(around.world, here, now) < HELD_UP_SECONDS
+    }
+
     /// Whether the bot walks out of a fight because there is no end to it.
     pub fn has_had_enough(&self) -> bool {
         self.brawl.over
@@ -703,10 +737,6 @@ impl Reflexes {
             self.no_way_until = now;
         }
         let home = around.world.pos.and_then(|here| around.knowledge.home(here));
-        // Nobody boxes with a bow in their hands.
-        let outgunned = self.harmless
-            && !attackers.is_empty()
-            && around.world.pos.is_some_and(|here| !around.knowledge.is_safe(here));
         let leaves = me.runs && around.world.pos.is_some_and(|here| !around.knowledge.is_safe(here));
         // In safety there is no fight to walk out of.
         if around.world.pos.is_some_and(|here| around.knowledge.is_safe(here)) {
@@ -714,6 +744,12 @@ impl Reflexes {
         }
         let enough = self.brawl.enough(me.leaving, attackers.iter().any(|(_, monster)| *monster), now);
         let in_danger = self.wants_to_flee(defs, around, me, &attackers, now);
+        let walks_on = !in_danger && self.walks_on(around, me, &attackers, now);
+        // Nobody boxes with a bow in their hands.
+        let outgunned = self.harmless
+            && !walks_on
+            && !attackers.is_empty()
+            && around.world.pos.is_some_and(|here| !around.knowledge.is_safe(here));
         self.fleeing = (leaves || outgunned || in_danger || enough) && home.is_some();
         if let (true, Some(to)) = (self.fleeing, me.away.or(home)) {
             self.siege.runs_from(attackers.iter().filter(|(_, monster)| *monster).map(|(id, _)| *id), now);
@@ -730,6 +766,9 @@ impl Reflexes {
         };
         if me.stays || besieged {
             return Some(Urge::Stay);
+        }
+        if walks_on {
+            return None;
         }
         defs.fight_back.as_ref()?;
         // Nothing can hurt it where it stands: no reason to walk out to them.
@@ -1251,6 +1290,7 @@ mod tests {
         careful: false,
         fights: None,
         harmless: false,
+        on_its_way: false,
         runs: false,
         away: None,
         leaving: false,
@@ -1611,6 +1651,73 @@ mod tests {
         s.server_says(Report::CreatureSquare { id: RAT, mark: Square::Attacking }, 1.0);
         assert_eq!(s.urge(Me { harmless: true, ..KNIGHT }, 1.0), Some(Urge::Flee { to: temple }), "in full health");
         assert_eq!(s.urge(KNIGHT, 1.5), Some(Urge::Fight { id: RAT }), "with arrows it would stand");
+    }
+
+    #[test]
+    fn with_nothing_to_fight_with_it_walks_on_past_what_can_hardly_hurt_it() {
+        let walker = Me { harmless: true, on_its_way: true, ..KNIGHT };
+        // Bitten by a bear that can take so much at once, and a quarter of it each second.
+        let bitten = |worst_hit: u32, health: u32, me: Me| {
+            let mut s = Setup::with_a_temple();
+            let damage_per_second = f64::from(worst_hit) / 4.0;
+            let bear =
+                Beast { health: 80, worst_hit, hardest: worst_hit, damage_per_second, experience: 50, drops: true };
+            s.knowledge.add_beast("Bear", bear);
+            s.health(health, 0, 0.0);
+            s.appears(BEAR, "Bear", 101, 100);
+            s.server_says(Report::CreatureSquare { id: BEAR, mark: Square::Attacking }, 1.0);
+            s.urge(me, 1.0)
+        };
+        let flees = |urge: Option<Urge>| matches!(urge, Some(Urge::Flee { .. }));
+        assert_eq!(bitten(20, 200, walker), None, "a player would just walk on");
+        // From what can really hurt it, it runs, and sooner than one that can fight.
+        assert!(flees(bitten(60, 200, walker)));
+        assert_eq!(bitten(60, 200, KNIGHT), Some(Urge::Fight { id: BEAR }));
+        // The same bear is another matter for one that is hurt.
+        assert!(flees(bitten(20, 70, walker)));
+        assert_eq!(bitten(20, 70, KNIGHT), Some(Urge::Fight { id: BEAR }));
+        // One that only stands there has nothing to go on with, and one asked to leave runs.
+        assert!(flees(bitten(20, 200, Me { on_its_way: false, ..walker })));
+        assert!(flees(bitten(20, 200, Me { leaving: true, ..walker })));
+        // Nor does it walk on past a player.
+        let mut s = Setup::with_a_temple();
+        s.health(200, 0, 0.0);
+        s.appears(0x1000_0077, "Ana", 101, 100);
+        s.server_says(Report::CreatureSquare { id: 0x1000_0077, mark: Square::Attacking }, 1.0);
+        assert!(flees(s.urge(walker, 1.0)));
+    }
+
+    #[test]
+    fn it_walks_on_only_as_long_as_it_gets_on() {
+        let walker = Me { harmless: true, on_its_way: true, ..KNIGHT };
+        let rat = Beast { health: 20, worst_hit: 8, hardest: 8, damage_per_second: 2.0, experience: 5, drops: true };
+        let mut s = Setup::with_a_temple();
+        s.knowledge.add_beast("Rat", rat);
+        s.health(200, 0, 0.0);
+        s.appears(RAT, "Rat", 101, 101);
+        let bitten = |s: &mut Setup, now: f64| {
+            s.server_says(Report::CreatureSquare { id: RAT, mark: Square::Attacking }, now);
+            s.urge(walker, now)
+        };
+        // A step now and then, and it goes on for as long as it takes.
+        for tenth in 10..=90 {
+            s.world.pos = Some(Position::new(100, 100 + tenth / 30 % 2, 7));
+            assert_eq!(bitten(&mut s, f64::from(tenth) / 10.0), None, "at {tenth}");
+        }
+        // Held up for long, it runs, and then until it is rid of the rat.
+        let ran: Vec<bool> = (91..=160).map(|tenth| bitten(&mut s, f64::from(tenth) / 10.0).is_some()).collect();
+        let at = ran.iter().position(|ran| *ran).expect("it does not stand there for ever");
+        assert!((30..=42).contains(&at) && ran[at..].iter().all(|ran| *ran), "{at}: {ran:?}");
+        // With no tile left to step on, it defends itself at once.
+        let mut s = Setup::with_a_temple();
+        s.knowledge.add_beast("Rat", rat);
+        s.health(200, 0, 0.0);
+        let here = s.world.pos.unwrap();
+        for (i, p) in ring(here).enumerate() {
+            s.appears(RAT + i as u32, "Rat", p.x, p.y);
+        }
+        assert!(matches!(bitten(&mut s, 1.0), Some(Urge::Flee { .. })));
+        assert!(s.reflexes.in_the_way(&s.world, &s.mover, here, false, 1.0).is_some());
     }
 
     #[test]

@@ -1279,6 +1279,19 @@ impl Node {
         }
     }
 
+    /// Whether any of its steps leads the bot somewhere. The others are done where it stands.
+    pub fn leads_somewhere(&self) -> bool {
+        match &self.kind {
+            Kind::Sequence { children, .. } | Kind::FirstOf { children, .. } | Kind::OneOf { children, .. } => {
+                children.iter().any(Node::leads_somewhere)
+            }
+            Kind::WalkTo { .. } | Kind::WalkToGround { .. } | Kind::Part { .. } => true,
+            Kind::Shop { .. } | Kind::Bank { .. } | Kind::Sail { .. } => true,
+            Kind::Wait { .. } | Kind::Idle { .. } | Kind::Say { .. } | Kind::Turn { .. } => false,
+            Kind::Gather { .. } | Kind::Hunt { .. } | Kind::Offline { .. } | Kind::Sleep => false,
+        }
+    }
+
     /// Abandons whatever the tree was doing, so it starts fresh next time, and takes
     /// back what it had asked of the channels: a walk under way, a line not yet said.
     /// Cooldowns are kept: they are about the past, not about this run.

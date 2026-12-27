@@ -83,7 +83,7 @@ const LAST_THROWS: u32 = 1;
 /// Whoever throws what it fights with asks others along only with this many left:
 /// they break, and the hunt ends for everybody when its leader has none.
 const THROWS_TO_LEAD: u32 = 3;
-/// Below this share the wand does nothing to speak of: attacked, such a bot runs.
+/// Below this share the wand does nothing to speak of: such a bot cannot fight.
 const MANA_OUT: f64 = 0.03;
 
 /// Whether a bot is spent: it fights with a wand (`by_wand`) and its mana, as a
@@ -566,6 +566,7 @@ impl Brain {
             careful: false,
             fights: None,
             harmless,
+            on_its_way: false,
             runs: false,
             away: None,
             leaving: true,
@@ -1340,12 +1341,15 @@ impl Brain {
             hunts.to_mut().extend(others);
         }
         let hunts = &hunts[..];
+        let plan = self.chooser.current.map(|cur| &self.plans[cur]);
+        let on_its_way = self.gets_out.is_some() || plan.is_some_and(Node::leads_somewhere);
         let me = reflexes::Me {
             vocation,
             brave,
             careful,
             fights,
             harmless,
+            on_its_way,
             runs,
             away,
             leaving,
@@ -1407,13 +1411,13 @@ impl Brain {
                 self.reflexes.stand_down(&mut self.mover, out);
             }
         }
-        // Whatever the bot was about when it had to run is over, not put off.
+        // A hunt is over when the bot has to run, not put off, and so is standing about. But
+        // home or to a shop it still wants: that plan starts over when it has got away.
         let fleeing = matches!(urge, Some(reflexes::Urge::Flee { .. }));
         if fleeing && !std::mem::replace(&mut self.fleeing, fleeing) {
             // Wherever it was going, it is not going there now.
             self.mover.stop();
             self.finds.forget_the_job();
-            self.status.flights += u32::from(self.chooser.current.is_some());
             let health = (reflexes::health_share(world) * 100.0).round();
             let unarmed = match (self.out_of_its_depth, kit.armed) {
                 (true, pack::Armed::Ready) => ", with little left to fight with",
@@ -1435,9 +1439,18 @@ impl Brain {
                 let from = if foes.is_empty() { String::new() } else { format!(", from {foes}") };
                 self.notes.push(format!("runs for it at {health:.0}% of their health{unarmed}{from}"));
             }
-            self.chooser.finished(goals, true, now);
+            // From a player, or asked to leave, it gives up everything.
+            let from_monsters = blows.is_empty() && !runs && !leaving;
+            let goes_on = self.chooser.current.is_some_and(|cur| {
+                let hunts = goals[cur].satisfies.iter().any(|(need, _)| *need == needs::Need::Hunt);
+                self.plans[cur].leads_somewhere() && (self.trip_over || !hunts)
+            });
+            if !(from_monsters && goes_on) {
+                self.status.flights += u32::from(self.chooser.current.is_some());
+                self.chooser.finished(goals, true, now);
+                (self.trip, self.trip_over) = (None, false);
+            }
             self.pack.leave_the_bodies(out);
-            (self.trip, self.trip_over) = (None, false);
             self.plan_fights = false;
         }
         self.fleeing = fleeing;
@@ -2000,7 +2013,9 @@ impl Drop for Brain {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::knowledge::Beast;
     use crate::world::tests::world;
+    use ot_game::report::PlayerStats;
     use ot_game::{Conditions, Notice};
 
     #[test]
@@ -2029,10 +2044,97 @@ mod tests {
     }
 
     fn brain(plans: &str) -> Brain {
+        brain_with(plans, Shared::default())
+    }
+
+    fn brain_with(plans: &str, shared: Shared) -> Brain {
         let text = format!("[need.restless]\nrise_per_minute = 1\nfall_per_minute = 1\n[goal.go]\nplan = \"main\"\nscore = [{{ input = \"always\" }}]\n{plans}");
         let behavior =
             Behavior::from_sources(&[("test.toml".to_string(), text)], &[], crate::profile::rules()).unwrap();
-        Brain::new(Rc::new(behavior), Personality::default(), Vec::new(), Rng::seeded(7), Shared::default())
+        Brain::new(Rc::new(behavior), Personality::default(), Vec::new(), Rng::seeded(7), shared)
+    }
+
+    const RUNS: &str = "[reflex.fight_back]\ncalm_after_seconds = 4\n[reflex.flee]\nbelow = 0.5\n";
+
+    /// In a street some way from the temple, with a rat beside it that can take so much at
+    /// once, and a player. The plan has begun, and nothing has happened yet.
+    fn in_the_street(plans: &str, worst_hit: u32) -> (Brain, World) {
+        let rows = ["###########", "#.........#", "#.........#", "#...:::::.#", "#...::T::.#", "###########"];
+        let mut town = crate::knowledge::tests::knowledge(&rows);
+        let damage_per_second = f64::from(worst_hit) / 4.0;
+        let rat = Beast { health: 20, worst_hit, hardest: worst_hit, damage_per_second, experience: 5, drops: true };
+        town.add_beast("Rat", rat);
+        let mut brain = brain_with(&format!("{plans}{RUNS}"), Shared { knowledge: Rc::new(town), ..Shared::default() });
+        let mut world = world();
+        world.pos = Some(Position::new(101, 101, 7));
+        for (id, name, x) in [(RAT, "Rat", 102), (ANA, "Ana", 103)] {
+            let thing = crate::world::tests::creature(id, name, true, 0);
+            let pos = Position::new(x, 101, 7);
+            world.apply(ot_game::Report::TileAdd { pos, stack_pos: 1, thing }, 0.0, &mut Vec::new());
+        }
+        has(&mut world, 200, 100);
+        // It has long since seen what it has on it.
+        brain.in_the_game_since = Some(-100.0);
+        brain.tick(&world, 1.0, &mut Vec::new());
+        assert_eq!(brain.chooser.current, Some(0));
+        (brain, world)
+    }
+
+    const RAT: u32 = 0x4000_0001;
+    const ANA: u32 = 0x1000_0010;
+
+    fn has(world: &mut World, health: u32, mana: u32) {
+        let stats = PlayerStats { health, max_health: 200, mana, max_mana: 100, level: 8, ..PlayerStats::default() };
+        world.apply(ot_game::Report::Stats(stats), 0.0, &mut Vec::new());
+    }
+
+    #[test]
+    fn a_mage_without_mana_walks_on_past_a_rat_and_runs_from_what_can_hurt_it() {
+        let bitten = |worst_hit: u32| {
+            let (mut brain, mut world) = in_the_street("[plan.main]\nsteps = [{ walk_to = \"temple\" }]\n", worst_hit);
+            world.inventory[ot_game::Slot::LeftHand] = Some(ot_game::Item::new(crate::world::tests::ROD));
+            has(&mut world, 200, 0);
+            let to = brain.mover.goal();
+            brain.on_events(&world, &[Event::AttackedBy { id: RAT }], 1.1);
+            brain.tick(&world, 1.1, &mut Vec::new());
+            assert_eq!(brain.chooser.current, Some(0), "it still wants to get there");
+            (brain.fleeing, brain.alarmed, to.is_some() && brain.mover.goal() == to)
+        };
+        assert_eq!(bitten(8), (false, false, true));
+        assert!(bitten(60).0);
+    }
+
+    #[test]
+    fn a_flight_ends_a_hunt_but_not_the_way_home_or_to_a_shop() {
+        let walk = "[plan.main]\nsteps = [{ walk_to = \"temple\" }]\n";
+        // What is left of its plan when it runs, badly hurt, from whoever it is.
+        let runs = |plans: &str, trip_over: bool, leaving: bool, from: u32| {
+            let (mut brain, mut world) = in_the_street(plans, 8);
+            brain.trip_over = trip_over;
+            brain.making_room = leaving.then_some((0.0, None));
+            has(&mut world, 40, 100);
+            brain.on_events(&world, &[Event::AttackedBy { id: from }], 1.1);
+            brain.tick(&world, 1.1, &mut Vec::new());
+            assert!(brain.fleeing);
+            (brain, world)
+        };
+        let goes_on = |(brain, _): (Brain, World)| brain.chooser.current == Some(0);
+        assert!(goes_on(runs(walk, false, false, RAT)));
+        assert!(!goes_on(runs("[plan.main]\nsteps = [{ wait = [500, 600] }]\n", false, false, RAT)));
+        let hunt = format!("satisfies = {{ hunt = 1.0 }}\n[need.hunt]\nrise_per_minute = 1\n{walk}");
+        assert!(!goes_on(runs(&hunt, false, false, RAT)), "out hunting");
+        let (brain, _) = runs(&hunt, true, false, RAT);
+        assert!(brain.trip_over && goes_on((brain, world())), "the hunting is done: that was the way home");
+        // Nothing new for whoever is asked to leave, or runs from a player.
+        assert!(!goes_on(runs(walk, false, true, RAT)));
+        assert!(!goes_on(runs(walk, false, false, ANA)));
+        // Rid of the rat, it goes on.
+        let (mut brain, mut world) = runs(walk, false, false, RAT);
+        has(&mut world, 200, 100);
+        brain.tick(&world, 9.0, &mut Vec::new());
+        assert!(!brain.fleeing && brain.mover.goal().is_some());
+        assert!(brain.status.activity.starts_with("go > main"), "{}", brain.status.activity);
+        assert_eq!(brain.status.flights, 0, "no plan has ended by it");
     }
 
     #[test]
