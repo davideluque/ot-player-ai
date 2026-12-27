@@ -228,7 +228,7 @@ steps = [
 "#;
 
 #[tokio::test(flavor = "current_thread")]
-async fn a_bot_does_not_hunt_beside_a_rival() {
+async fn a_bot_beside_an_enemy_hunts_in_peace_or_leaves_and_says_why() {
     let accounts = [account(1, 1018, 1000)];
     let config = SimConfig {
         accounts: accounts.to_vec(),
@@ -252,19 +252,20 @@ async fn a_bot_does_not_hunt_beside_a_rival() {
         let file = world.paths.runtime.join("memory.sqlite");
         ot_bot::story::tell(&file, &world.world(), Some("Bot 1"), &RelationDefs::default()).unwrap()
     };
+    let decided = || ["leaves Bruno in peace", "leaves the place to Bruno"].iter().any(|what| story().contains(what));
     let result = with_manager(&install, async {
-        // It may see him from afar and turn back before it is out there.
+        // It takes a while to get there, and a moment to make up its mind.
         for _ in 0..90 {
             tokio::time::sleep(Duration::from_secs(1)).await;
-            if story().contains("does not hunt beside Bruno") {
+            if decided() {
                 break;
             }
         }
         tokio::time::sleep(Duration::from_secs(5)).await;
     });
     result.await.unwrap();
-    assert!(story().contains("does not hunt beside Bruno"), "{}", story());
+    assert!(decided(), "{}", story());
     assert!(story().contains("is wary of Bruno, an enemy"), "{}", story());
-    // Keeping away is all it does.
+    // To be an enemy is no order to attack, and a real player is not attacked at all.
     assert!(sim.events().iter().all(|e| !matches!(e, SimEvent::Attack { target, .. } if target == "Bruno")));
 }
