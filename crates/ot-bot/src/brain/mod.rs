@@ -1454,8 +1454,6 @@ impl Brain {
             }
         }
         self.mover.keep_in(self.to_shelter || matches!(urge, Some(reflexes::Urge::Stay)));
-        let safe = world.pos.is_some_and(|here| self.shared.knowledge.is_safe(here));
-        self.mover.keep_out(!safe && world.conditions.has(ot_game::Condition::ProtectionZoneBlock));
         if let Some(urge) = urge {
             close_a_stray_shop(world, &mut self.shop_closed_at, now, out);
             let doing = self.reflexes.act(&urge, &around, &mut self.mover, now, out);
