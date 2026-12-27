@@ -59,7 +59,7 @@ pub struct Ctx<'a> {
     pub quarrels: &'a mut super::quarrel::Quarrels,
     /// Whether the bot may begin a fight with a player at all just now.
     pub begins: bool,
-    /// It has drunk its last potion, and has no mana for a spell either.
+    /// It has drunk its last potion, has no mana for a spell either, and is hurt.
     pub bare: bool,
     /// Players a killer believes it can beat.
     pub easy: &'a [u32],
@@ -141,7 +141,7 @@ pub const PICK_A_FIGHT_AGAIN_SECONDS: f64 = 8.0 * 3600.0;
 const HURT_SHARE: f64 = 0.5;
 /// With nothing left to heal itself with it goes home below this already, and does not wait
 /// to get better among the monsters.
-const BARE_SHARE: f64 = 0.7;
+pub const BARE_SHARE: f64 = 0.7;
 
 enum Kind {
     Sequence {
@@ -875,7 +875,7 @@ impl Node {
                 }
                 // Hurt, it finishes what it is in and starts nothing new.
                 let health = reflexes::health_share(ctx.world);
-                let bare = ctx.bare && health < BARE_SHARE;
+                let bare = ctx.bare;
                 let hurt = health < HURT_SHARE || bare;
                 // Where it can come to that every time, it waits for its health.
                 let waits = ctx.hunter.courage.is_some() && ctx.hunter.level > 0;
