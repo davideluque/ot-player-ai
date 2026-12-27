@@ -850,6 +850,54 @@ mod tests {
     }
 
     #[test]
+    fn a_file_from_before_the_cities_opens_and_keeps_everything() {
+        let folder = Folder::new("old");
+        let now = crate::wardrobe::today();
+        let mut bond = Bond::default();
+        bond.note(What::Helped, now);
+        let voyage = Voyage { from: "Thais".into(), to: "Carlin".into(), why: "friend".into(), at: now };
+        let (bot, name) = (|| "bo".to_string(), || "Ana".to_string());
+        {
+            // As the program wrote it that knew the first three steps only.
+            let db = Connection::open(folder.file()).unwrap();
+            MIGRATIONS[..3].iter().for_each(|step| db.execute_batch(step).unwrap());
+            db.execute_batch("PRAGMA user_version = 3").unwrap();
+            let standing = Standing { level: 9, experience: 5000, gold: 12, bank: Some(3) };
+            for note in [
+                Note::Bond { bot: bot(), name: name(), bond },
+                Note::Moment { bot: bot(), moment: moment(What::Helped, "Ana", now) },
+                Note::Voyage { bot: bot(), voyage: voyage.clone() },
+                Note::Diary { name: "Bo".into(), at: now, what: "met Ana".into(), area: None },
+                Note::Life { name: "Bo".into(), at: now, standing },
+            ] {
+                write(&db, "w", note).unwrap();
+            }
+        }
+        let mut expected = Remembered {
+            bonds: vec![(name(), bond)],
+            moments: vec![moment(What::Helped, "Ana", now)],
+            voyages: vec![voyage],
+            cities: Vec::new(),
+            bank: Some(3),
+        };
+        let fond = Fondness { sum: 1.5, weight: 2.0, at: now, home_since: None };
+        {
+            let memory = Memory::open(&folder.file(), "w").unwrap();
+            assert_eq!(memory.of("Bo").0, expected);
+            memory.of("Bo").1.unwrap().feels("Carlin", fond);
+        }
+        // And what is new is kept beside it.
+        expected.cities.push(("Carlin".into(), fond));
+        assert_eq!(Memory::open(&folder.file(), "w").unwrap().of("Bo").0, expected);
+        let db = Connection::open(folder.file()).unwrap();
+        let count = |table: &str| {
+            let sql = format!("SELECT count(*) FROM {table}");
+            db.query_row(&sql, [], |row| row.get::<_, i64>(0)).unwrap()
+        };
+        assert_eq!((count("diary"), count("lives")), (1, 1));
+    }
+
+    #[test]
     fn a_file_from_the_future_is_left_alone() {
         let folder = Folder::new("future");
         Connection::open(folder.file()).unwrap().execute_batch("PRAGMA user_version = 99").unwrap();
