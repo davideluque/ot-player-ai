@@ -1318,7 +1318,7 @@ impl Brain {
         };
         self.quarrels.is_at(target.map(|c| (c.id, c.name.as_str())), beside, now);
         let odds_with = |name: &str| company::by_name(world, name).map(|foe| duel::odds(&eye, foe, &people));
-        for name in self.quarrels.thinks_again(odds_with) {
+        for name in self.quarrels.thinks_again(odds_with, now) {
             people.tell_for_good(format!("leaves {name} in peace after all: no chance against them"), now);
         }
         // Whether it may begin a fight with anybody just now.
@@ -1342,12 +1342,15 @@ impl Brain {
         let hides = self.prowl.hides(marked, &self.temper, &mut people, &mut self.rng, now);
         // Somebody goes on taking what is its own: words first, and then it depends.
         for name in self.quarrels.open() {
+            // One that attacks for the sake of it goes only for those it can beat easily.
+            let foe = company::by_name(world, &name);
+            let winnable = !self.temper.attacks || foe.is_some_and(|foe| easy.contains(&foe.id));
             let mood = quarrel::Mood {
                 temper: &self.temper,
                 brave,
                 patient: self.personality.patient,
-                odds: company::by_name(world, &name).map(|foe| duel::odds(&eye, foe, &people)),
-                may_fight: begins && self.may_fight(&name),
+                odds: foe.map(|foe| duel::odds(&eye, foe, &people)),
+                may_fight: begins && winnable && self.may_fight(&name),
             };
             let (lines, voice) = (&self.behavior.temperaments.quarrel_lines, &mut self.voice);
             self.quarrels.answer(&name, &mood, lines, &mut people, voice, &mut self.rng, now);
@@ -1477,6 +1480,8 @@ impl Brain {
             self.keeps_its_plan = goes_on && !self.ran_on.is_some_and(again);
             self.ran_on = self.chooser.current.map(|goal| (goal, now));
             self.pack.leave_the_bodies(out);
+            // Whoever it meant to make room for has got it, whatever becomes of its plan.
+            self.quarrels.has_left(&mut self.rng, now);
             self.plan_fights = false;
         }
         // A hunt is over when the bot has to run, not put off, and so is standing about. The

@@ -48,15 +48,18 @@ fn use_shipped_relations(install: &Install) {
 
 /// Writes into the bots' memory that yesterday `who` did this to `bot`, so often.
 fn remembers(install: &Install, bot: &str, who: &str, what: What, times: u32) {
+    remembers_from(ot_bot::wardrobe::today() - 86_400, install, bot, who, what, times);
+}
+
+fn remembers_from(at: u64, install: &Install, bot: &str, who: &str, what: What, times: u32) {
     let config = install.config();
     std::fs::create_dir_all(&config.paths.runtime).unwrap();
     let memory = Memory::open(&config.paths.runtime.join("memory.sqlite"), &config.world()).unwrap();
     let pen = memory.of(bot).1.unwrap();
-    let yesterday = ot_bot::wardrobe::today() - 86_400;
     let mut bond = Bond::default();
     for _ in 0..times {
-        bond.note(what, yesterday);
-        pen.write(&Moment { what, name: who.into(), at: yesterday, place: None }, Some(bond));
+        bond.note(what, at);
+        pen.write(&Moment { what, name: who.into(), at, place: None }, Some(bond));
     }
 }
 
@@ -228,7 +231,7 @@ steps = [
 "#;
 
 #[tokio::test(flavor = "current_thread")]
-async fn a_bot_does_not_hunt_beside_a_rival() {
+async fn a_bot_beside_an_enemy_hunts_in_peace_or_leaves_and_says_why() {
     let accounts = [account(1, 1018, 1000)];
     let config = SimConfig {
         accounts: accounts.to_vec(),
@@ -237,34 +240,67 @@ async fn a_bot_does_not_hunt_beside_a_rival() {
         wildlife: true,
         tame: true,
         armed: true,
+        potions: 3,
         ..SimConfig::default()
     };
     let sim = Sim::start(config).await;
     let install = Install::new("rel-beside", &sim, &accounts, "");
     // It rests only as long as it does not feel like hunting at all.
     let rests_little = STANDS_ABOUT.replace("plan = \"rest\"", "plan = \"rest\"\nweight = 0.1");
-    install.use_behavior(&format!("{rests_little}\n{GOES_HUNTING}"));
-    remembers(&install, "Bot 1", "Bruno", What::Attacked, 3);
-    // Bruno was there first, in the middle of the only ground there is.
-    sim.add_puppet("Bruno", Position::new(1051, 1001, FLOOR));
+    let and_home = GOES_HUNTING.replace("\"random_spot\", radius = 3", "\"temple\"");
+    // One that would settle its scores, had it to do with a bot.
+    let hothead = "[temperament.hothead]\nchance = 1.0\nquarrels = 1.0\n";
+    install.use_behavior(&format!("{rests_little}\n{and_home}\n{hothead}"));
+    remembers_from(ot_bot::wardrobe::today(), &install, "Bot 1", "Bruno", What::Killed, 3);
+    // Bruno was there first, in the middle of the only ground there is, and right beside
+    // none of the rats: those would be his.
+    let there = Position::new(1053, 1000, FLOOR);
+    assert!(ot_sim::RATS.iter().all(|rat| rat.distance(there) > 1));
+    sim.add_puppet("Bruno", there);
     let world = install.config();
     let story = || {
         let file = world.paths.runtime.join("memory.sqlite");
         ot_bot::story::tell(&file, &world.world(), Some("Bot 1"), &RelationDefs::default()).unwrap()
     };
+    let in_peace = || story().contains("leaves Bruno in peace");
+    let makes_room = || story().contains("leaves the place to Bruno");
+    let beside_them = || sim.position_of("Bot 1").is_some_and(|at| at.distance(there) <= 8);
+    let killed = || count(&sim.events(), killed_by_the_bot);
     let result = with_manager(&install, async {
-        // It may see him from afar and turn back before it is out there.
+        // It takes a while to get there, and a moment to make up its mind.
         for _ in 0..90 {
             tokio::time::sleep(Duration::from_secs(1)).await;
-            if story().contains("does not hunt beside Bruno") {
+            if in_peace() || makes_room() {
                 break;
             }
         }
-        tokio::time::sleep(Duration::from_secs(5)).await;
+        assert!(in_peace() != makes_room(), "one or the other: {}", story());
+        if makes_room() {
+            for _ in 0..40 {
+                tokio::time::sleep(Duration::from_secs(1)).await;
+                if !beside_them() {
+                    break;
+                }
+            }
+            assert!(!beside_them(), "it says so and stays: {}", story());
+        } else {
+            // It may have killed all there were by now. Two more, and they are not his either.
+            let before = killed();
+            for at in [Position::new(1050, 1000, FLOOR), Position::new(1051, 1003, FLOOR)] {
+                assert!(at.distance(there) > 1);
+                sim.add_monster("Rat", at, 30, 0);
+            }
+            for _ in 0..40 {
+                tokio::time::sleep(Duration::from_secs(1)).await;
+                if killed() > before {
+                    break;
+                }
+            }
+            assert!(killed() > before && beside_them(), "it hunts on beside them: {}", story());
+        }
     });
     result.await.unwrap();
-    assert!(story().contains("does not hunt beside Bruno"), "{}", story());
     assert!(story().contains("is wary of Bruno, an enemy"), "{}", story());
-    // Keeping away is all it does.
+    // To be an enemy is no order to attack, and a real player is not attacked at all.
     assert!(sim.events().iter().all(|e| !matches!(e, SimEvent::Attack { target, .. } if target == "Bruno")));
 }

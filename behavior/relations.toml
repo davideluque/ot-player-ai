@@ -16,9 +16,12 @@ rival = -2.0          # at this score or below, the bot holds a grudge: a rival
 enemy = -6.0          # and at this one or below, an enemy
 
 # Friends and partners are asked first when a bot goes hunting, and always hear a
-# yes. With a rival or an enemy a bot does not go along, does not hunt on the same
-# ground, does not help them and does not greet them. It never attacks them for it:
-# what bots may do to players is said in temperament.toml, and only there.
+# yes. With a rival or an enemy a bot does not go along, does not go to the ground they
+# are on, does not help them and does not greet them. When they meet on a hunt all the
+# same, it mostly hunts on in peace, or leaves the place to them; the diary says which,
+# and why. An old score is settled seldom: while it is fresh, against somebody no
+# stronger, and by temperament (`quarrels` in temperament.toml). What bots may do to
+# real players is said there, and only there.
 
 # A friend who is badly hurt, with a monster at them, is helped by any bot that sees
 # it and could take that monster on, in town as well as out hunting, whatever its
