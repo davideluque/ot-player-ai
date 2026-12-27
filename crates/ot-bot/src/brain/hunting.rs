@@ -160,6 +160,11 @@ pub fn takes_on(knowledge: &Knowledge, name: &str, hunter: &Hunter) -> bool {
     knowledge.kind_fits(name).is_some_and(|fits| dares(fits, &Hunter { party: 1, ..*hunter }))
 }
 
+/// The same for all of these at once.
+pub fn takes_on_all(knowledge: &Knowledge, names: &[&str], hunter: &Hunter) -> bool {
+    knowledge.all_fit(names).is_some_and(|fits| dares(&fits, &Hunter { party: 1, ..*hunter }))
+}
+
 fn dares(fits: &Fits, hunter: &Hunter) -> bool {
     let (Some(courage), false) = (hunter.courage, hunter.bare_handed) else { return false };
     let shaken = if hunter.died_at.is_some() { SHAKEN } else { 1.0 };

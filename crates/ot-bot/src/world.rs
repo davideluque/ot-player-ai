@@ -233,22 +233,27 @@ impl World {
     /// this leaves out tiles marked "avoid when pathing": teleports, stairs, holes and
     /// fields. A bot that walks over those by accident ends up somewhere else.
     pub fn walkable(&self, pos: Position) -> bool {
-        self.passable(pos, false, false)
+        self.passable(pos, false, false, false)
     }
 
     /// Whether the bot can step onto `pos` at all, for a plan that means to
     /// (taking a teleport or stairs).
     pub fn enterable(&self, pos: Position) -> bool {
-        self.passable(pos, true, false)
+        self.passable(pos, true, false, false)
     }
 
     /// The same as `walkable`, but through fire, poison and the like, which hurt and stop
     /// nobody: for one that has no other way out.
     pub fn crossable(&self, pos: Position) -> bool {
-        self.passable(pos, false, true)
+        self.passable(pos, false, true, false)
     }
 
-    fn passable(&self, pos: Position, on_purpose: bool, through_fire: bool) -> bool {
+    /// Whether `pos` would be `walkable` if nobody stood there.
+    pub fn walkable_when_left(&self, pos: Position) -> bool {
+        self.passable(pos, false, false, true)
+    }
+
+    fn passable(&self, pos: Position, on_purpose: bool, through_fire: bool, when_left: bool) -> bool {
         let Some(entries) = self.tiles.get(&pos) else { return false };
         let (mut has_ground, mut no_walk_stack, mut someone) = (false, false, false);
         for entry in entries {
@@ -273,7 +278,7 @@ impl World {
                     None => return false,
                 },
                 Entry::Creature(id) => {
-                    if *id != self.player_id {
+                    if *id != self.player_id && !when_left {
                         someone = true;
                         // A creature the bot sees standing there but knows nothing
                         // more about is taken to be in the way.

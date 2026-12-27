@@ -185,6 +185,8 @@ pub enum Urge {
 pub struct Reflexes {
     /// Who struck at the bot, and when last.
     attackers: HashMap<u32, f64>,
+    /// The one that closes its way.
+    clearing: Option<u32>,
     /// Blows struck at the bot since it last looked who they came from.
     struck: HashMap<u32, u32>,
     /// How often each kind of monster, by lower-case name, has struck at it.
@@ -618,9 +620,14 @@ impl Reflexes {
         names.collect::<Vec<_>>().join(", ")
     }
 
-    /// From now on this one is an enemy like those that have struck at the bot.
-    pub fn goes_for(&mut self, id: u32, now: f64) {
-        self.attackers.insert(id, now);
+    /// This one is an enemy like those that have struck at the bot, for as long as it is
+    /// said again. After that only if it has struck.
+    pub fn clears(&mut self, id: Option<u32>, mover: &mut Mover, now: f64, out: &mut Vec<Deed>) {
+        let before = std::mem::replace(&mut self.clearing, id).filter(|before| Some(*before) != id);
+        let struck = |id: &u32| self.attackers.get(id).is_some_and(|at| now - at < CALM_AFTER_SECONDS);
+        if before.is_some_and(|before| self.target == Some(before) && !struck(&before)) {
+            self.stand_down(mover, out);
+        }
     }
 
     /// Everyone who struck at the bot lately and is still in sight: (id, monster?).
@@ -630,7 +637,7 @@ impl Reflexes {
         let mut found: Vec<(u32, u8, u32, bool)> = world
             .visible_creatures()
             .filter(|c| c.kind != CreatureKind::Npc && c.pos.z == here.z && c.health_percent > 0)
-            .filter(|c| self.attackers.get(&c.id).is_some_and(|at| now - at < calm))
+            .filter(|c| self.clearing == Some(c.id) || self.attackers.get(&c.id).is_some_and(|at| now - at < calm))
             .map(|c| (c.pos.distance(here), c.health_percent, c.id, c.kind == CreatureKind::Monster))
             .collect();
         found.sort();
@@ -2012,6 +2019,28 @@ mod tests {
         assert!(!attacks(&mut s, 10.6) && !attacks(&mut s, 20.0));
         assert!(attacks(&mut s, 21.0), "ten seconds of nothing");
         assert!(!attacks(&mut s, 22.0), "once, not on every look");
+    }
+
+    #[test]
+    fn what_no_longer_closes_the_way_is_let_go_of_unless_it_has_struck() {
+        let lets_go = |struck: bool| {
+            let mut s = Setup::with_a_temple();
+            s.health(200, 0, 0.0);
+            s.appears(RAT, "Rat", 101, 100);
+            s.reflexes.clears(Some(RAT), &mut s.mover, 1.0, &mut Vec::new());
+            for tick in 10..30 {
+                s.act(f64::from(tick) * 0.1);
+            }
+            assert_eq!(s.reflexes.target(), Some(RAT));
+            if struck {
+                s.reflexes.on_events(&[Event::AttackedBy { id: RAT }], s.world.rules, 3.0);
+            }
+            let mut out = Vec::new();
+            s.reflexes.clears(None, &mut s.mover, 3.1, &mut out);
+            s.reflexes.target().is_none() && out.contains(&Deed::Attack(0))
+        };
+        assert!(lets_go(false));
+        assert!(!lets_go(true));
     }
 
     #[test]
