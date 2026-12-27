@@ -265,6 +265,8 @@ async fn supervise(
     let mut farewell = Farewell::Out;
     // When it last left the game without the server saying so.
     let mut hung_up: Option<Instant> = None;
+    // Whether the log says already how it last left the game. It has not been in yet.
+    let mut told = true;
     // Whom the bot remembers: kept from one session to the next.
     let (remembered, pen) = setup.memory.of(&name);
     // What it has in the bank, as far as it knows: likewise. Without it a bot far
@@ -316,6 +318,7 @@ async fn supervise(
                 Err(_) | Ok(SessionEnd::Unconfirmed | SessionEnd::BreakUnconfirmed(_) | SessionEnd::ConnectionLost)
             );
             hung_up = doubtful.then(Instant::now);
+            told = matches!(&outcome, Ok(SessionEnd::Died | SessionEnd::Kicked(_)));
         }
         setup.watches.of(&name, |watch| watch.away(&status.borrow(), &entry.vocation));
         if began.elapsed() > Duration::from_secs(300) {
@@ -354,12 +357,14 @@ async fn supervise(
             Ok(SessionEnd::MadeRoom) => {
                 failures = 0;
                 log::line(&name, "logged out");
+                told = true;
                 continue;
             }
             // Away of its own accord: no failure, and back when it said.
             Ok(SessionEnd::Break(seconds)) => {
                 failures = 0;
                 log::line(&name, "logged out");
+                told = true;
                 if away_unless(seconds, "taking a break", &status, &mut stop, called).await {
                     break;
                 }
@@ -426,7 +431,9 @@ async fn supervise(
     match &farewell {
         Farewell::Out => {
             status.borrow_mut().set("offline", "");
-            log::line(&name, "logged out");
+            if !told {
+                log::line(&name, "logged out");
+            }
         }
         Farewell::Unconfirmed(why) => {
             status.borrow_mut().set("offline", format!("logout not confirmed: {why}"));
