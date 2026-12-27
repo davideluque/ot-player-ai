@@ -2342,8 +2342,11 @@ mod tests {
         assert!(!bitten(&mut brain, &mut world, 2, 1.6));
         // Where it gets no further it fights with what it has, and sticks to that.
         let (mut brain, mut world) = street();
-        let fights: Vec<bool> =
-            (12..90).map(|tenth| bitten(&mut brain, &mut world, 4, f64::from(tenth) / 10.0)).collect();
+        let mut fights = Vec::new();
+        for tenth in 12..90 {
+            fights.push(bitten(&mut brain, &mut world, 4, f64::from(tenth) / 10.0));
+            assert!(!brain.fleeing, "nor does it run for a moment first");
+        }
         let at = fights.iter().position(|fights| *fights).expect("it does not just stand there");
         assert!((38..46).contains(&at) && fights[at..].iter().all(|fights| *fights), "{at}: {fights:?}");
     }

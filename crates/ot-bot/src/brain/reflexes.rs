@@ -991,9 +991,9 @@ impl Reflexes {
         now - since
     }
 
-    /// Whether running, or walking on, has got it nowhere until just now.
+    /// Whether running, or walking on, gets it nowhere.
     pub fn gets_nowhere(&self, now: f64) -> bool {
-        self.held_up.is_some_and(|(_, since, seen)| now - seen <= 1.0 && seen - since >= HELD_UP_SECONDS)
+        self.held_up.is_some_and(|(_, since, seen)| now - seen <= 1.0 && now - since >= HELD_UP_SECONDS)
     }
 
     /// The monster to cut down when there is no tile left to step on, or none that
