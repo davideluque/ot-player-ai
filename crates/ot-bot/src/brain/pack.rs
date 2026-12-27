@@ -699,6 +699,14 @@ impl Pack {
         self.bodies.retain(|(at, _)| !marked.contains(at));
     }
 
+    /// Told off, it takes its hands out of the body as well, if that is not its own.
+    pub fn hands_off(&mut self, out: &mut Vec<Deed>) {
+        self.look_away();
+        if !self.own_kill {
+            self.drop_job(out);
+        }
+    }
+
     /// Whether there are bodies it has not looked into yet, or is just looking into.
     pub fn has_bodies(&self) -> bool {
         self.job.is_some() || !self.bodies.is_empty()
