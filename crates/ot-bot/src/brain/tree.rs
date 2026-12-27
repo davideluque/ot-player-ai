@@ -831,7 +831,7 @@ impl Node {
                 // Of what it only defends itself against the body is not its own.
                 let own = |target: Option<u32>| target.filter(|id| !theirs.contains(id));
                 ctx.pack.watch(ctx.world, ctx.knowledge, own(ctx.reflexes.target()), ctx.now);
-                if ctx.temper.steals && (real.is_empty() || ctx.steals_from_real) {
+                if ctx.temper.steals {
                     let may_rob = ctx.steals_from_real && !ctx.people.is_content(ctx.now);
                     let target = ctx.reflexes.target();
                     let marked = ctx.pack.spy(ctx.world, ctx.knowledge, target, &real, may_rob, ctx.now);
