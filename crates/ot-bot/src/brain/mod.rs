@@ -2180,7 +2180,7 @@ mod tests {
     fn asked_to_leave_a_place_it_begins_no_rescue_there_and_ends_one_in_time() {
         let helps = helps_ana_when_asked_to_leave(None);
         assert!(helps.contains(&0) && helps.iter().any(|second| *second > 100), "again and again: {helps:?}");
-        assert_eq!(helps_ana_when_asked_to_leave(Some(0)), [], "it has gone, or is about to");
+        assert!(helps_ana_when_asked_to_leave(Some(0)).is_empty(), "it has gone, or is about to");
         // In the middle of one it has its thirty seconds, and does not begin anew.
         let helps = helps_ana_when_asked_to_leave(Some(5));
         assert_eq!((helps.first(), helps.last()), (Some(&0), Some(&35)), "{helps:?}");
