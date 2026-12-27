@@ -4,7 +4,7 @@
 //! answer. This is for the next one, which nobody has thought of. It writes a line about it, so that
 //! the reason can be found.
 
-use super::{nature, shopping, Brain};
+use super::{nature, shopping, tree, Brain};
 use crate::config::Personality;
 use crate::rng::Rng;
 use crate::world::World;
@@ -348,8 +348,8 @@ impl Brain {
             self.reflexes.lets_be(id, until, now);
         }
         // ... nor there, ...
-        self.ran_from.retain(|(_, until)| now < *until);
-        self.ran_from.push((here, until));
+        self.ran_from.retain(|it| now < it.until);
+        self.ran_from.push(tree::RanFrom::spot(here, until));
         if stuck.what == What::Errand {
             if let Some(to) = self.mover.goal() {
                 self.shared.claims.borrow_mut().found_no_way_to(to, self.shared.owner, hold);
@@ -382,7 +382,7 @@ impl Brain {
         }
         if let Some(cur) = self.chooser.current {
             let ground = self.trip.and_then(|i| self.shared.knowledge.grounds.get(i));
-            self.ran_from.extend(ground.map(|ground| (ground.center, until)));
+            self.ran_from.extend(ground.map(|ground| tree::RanFrom::ground(ground, until)));
             self.finds.forget_the_job();
             self.pack.leave_the_bodies(out);
             self.plans[cur].reset(&mut self.mover, &mut self.voice);

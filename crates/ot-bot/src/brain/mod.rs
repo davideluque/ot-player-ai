@@ -299,9 +299,8 @@ pub struct Brain {
     making_room: Option<(f64, Option<f64>)>,
     /// Where monsters came without end, and until when it goes round there.
     crowded: Vec<(Position, f64)>,
-    /// Where it had to run or was soon out of mana, and where it was going to hunt then,
-    /// and until when it rather hunts elsewhere.
-    ran_from: Vec<(Position, f64)>,
+    /// Where it had to run or was soon out of mana, and where it was going to hunt then.
+    ran_from: Vec<tree::RanFrom>,
     /// When it last ran for its life.
     fled_at: Option<f64>,
     /// It is running, and its plan goes on when it has got away.
@@ -1594,9 +1593,10 @@ impl Brain {
             };
             // The next hunt goes somewhere else, if there is such a place.
             let until = back_at(now, &self.personality);
-            let ground = self.trip.and_then(|i| self.shared.knowledge.grounds.get(i)).map(|ground| ground.center);
-            self.ran_from.retain(|(_, until)| now < *until);
-            self.ran_from.extend(world.pos.into_iter().chain(ground).map(|place| (place, until)));
+            let ground = self.trip.and_then(|i| self.shared.knowledge.grounds.get(i));
+            self.ran_from.retain(|it| now < it.until);
+            self.ran_from.extend(world.pos.map(|here| tree::RanFrom::spot(here, until)));
+            self.ran_from.extend(ground.map(|ground| tree::RanFrom::ground(ground, until)));
             if self.reflexes.has_had_enough() {
                 // Neither back there soon, nor through it on the way elsewhere.
                 self.crowded.extend(world.pos.map(|here| (here, now + CROWDED_SECONDS)));
@@ -2422,11 +2422,13 @@ mod tests {
             let (mut brain, mut world) = back_from_a_flight(crate::world::tests::ROD, false);
             has(&mut world, 200, 100);
             let now = comes_to_its_ground(&mut brain, &mut world, 1.0) + seconds;
-            let middle = brain.trip.map(|i| brain.shared.knowledge.grounds[i].center);
             has(&mut world, 200, 10);
             brain.tick(&world, now, &mut Vec::new());
             assert!(brain.trip_over, "{}", brain.status.activity);
-            brain.ran_from.iter().any(|(place, until)| Some(*place) == middle && *until > now)
+            brain.trip.is_some_and(|i| {
+                let ground = &brain.shared.knowledge.grounds[i];
+                brain.ran_from.contains(&tree::RanFrom::ground(ground, back_at(now, &brain.personality)))
+            })
         };
         assert!(drained_after(90.0));
         assert!(!drained_after(900.0), "a hunt like any other");
@@ -2445,7 +2447,7 @@ mod tests {
         assert_eq!(told(|_| ()), "");
         let ran_from_all = |brain: &mut Brain| {
             let knowledge = Rc::clone(&brain.shared.knowledge);
-            brain.ran_from = knowledge.grounds.iter().map(|ground| (ground.center, 9999.0)).collect();
+            brain.ran_from = knowledge.grounds.iter().map(|ground| tree::RanFrom::ground(ground, 9999.0)).collect();
         };
         assert_eq!(told(ran_from_all), ", with nowhere else to go");
     }
