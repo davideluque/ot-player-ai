@@ -845,7 +845,8 @@ impl Pack {
         let pause = |rng: &mut Rng| now + rng.range(0.3, 0.9);
         let asked = [self.asked, self.quiver_asked].map(|asked| asked.map(|(number, _)| number));
         let Some(number) = job.open else {
-            match job.asked {
+            let asked_for = job.asked;
+            match asked_for {
                 None => match body_on(world, job.at).zip(free_number(world, asked)) {
                     Some(((stack, item_id), index)) => {
                         out.push(Deed::UseItem { at: Place::Ground { pos: job.at, stack }, item_id, index });
