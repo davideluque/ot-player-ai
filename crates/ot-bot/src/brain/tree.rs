@@ -56,7 +56,7 @@ pub struct Ctx<'a> {
     pub acted: bool,
     /// The body's own fighting, which a hunting step borrows.
     /// Where it had to run lately, and until when it rather hunts elsewhere.
-    pub ran_from: &'a [(Position, f64)],
+    pub ran_from: &'a mut Vec<(Position, f64)>,
     pub reflexes: &'a mut Reflexes,
     pub quarrels: &'a mut super::quarrel::Quarrels,
     /// Whether the bot may begin a fight with a player at all just now.
@@ -370,13 +370,21 @@ pub fn is_on(ground: &crate::knowledge::Ground, here: Position) -> bool {
     here.z == ground.center.z && here.distance(ground.center) <= ground.radius + AROUND_TILES
 }
 
+/// For the log: the hunting ground it has chosen, by its middle and what most lives there.
+fn tell_the_ground(ground: &crate::knowledge::Ground, last_resort: bool, ctx: &mut Ctx) {
+    let Position { x, y, z } = ground.center;
+    let most = ground.monsters.first().map_or(String::new(), |(name, _)| format!(" ({})", name.to_lowercase()));
+    let why = if last_resort { ", with nowhere else to go" } else { "" };
+    ctx.people.tell(format!("chooses the hunting ground at {x}, {y}, {z}{most}{why}"), ctx.now);
+}
+
 /// The grounds it would rather not go to now: beside a rival, and where it has just had
 /// to run. With nowhere else to go it goes there after all.
 fn rather_not(ctx: &Ctx) -> Vec<usize> {
     let mut grounds = grounds_of_rivals(ctx);
     let ran_from = |ground: &crate::knowledge::Ground| {
         let near = |place: Position| {
-            place.z == ground.center.z && place.distance(ground.center) <= ground.radius + super::CROWDED_REACH
+            place.z == ground.center.z && place.distance(ground.center) <= ground.radius + hunting::NEXT_TO_TILES
         };
         ctx.ran_from.iter().any(|(place, until)| ctx.now < *until && near(*place))
     };
@@ -384,6 +392,9 @@ fn rather_not(ctx: &Ctx) -> Vec<usize> {
     grounds.extend(bad.map(|(i, _)| i));
     grounds
 }
+
+/// A hunt that has used up a mage's mana sooner than this counts against its ground.
+const DRAINED_SOON_SECONDS: f64 = 600.0;
 
 /// How long a bot tries to get out of the wild after a flight, before it goes on with
 /// whatever comes to its mind there.
@@ -854,6 +865,10 @@ impl Node {
                             let there = if elsewhere.is_none() && !rivals.is_empty() { pick(&[]) } else { None };
                             *ctx.trip = elsewhere.or(there);
                         }
+                        drop(claims);
+                        if let Some((i, ground)) = ctx.trip.and_then(|i| Some((i, ctx.knowledge.grounds.get(i)?))) {
+                            tell_the_ground(ground, rivals.contains(&i), ctx);
+                        }
                     }
                     let Some(ground) = ctx.trip.and_then(|i| ctx.knowledge.grounds.get(i)) else {
                         return Status::Failure;
@@ -877,6 +892,10 @@ impl Node {
                     };
                     let elsewhere = pick(&not_there);
                     *ctx.trip = elsewhere.or_else(|| pick(&[]));
+                    drop(claims);
+                    if let Some((i, ground)) = ctx.trip.and_then(|i| Some((i, ctx.knowledge.grounds.get(i)?))) {
+                        tell_the_ground(ground, not_there.contains(&i), ctx);
+                    }
                     return if ctx.trip.is_some() { Status::Running } else { Status::Failure };
                 }
                 match ctx.mover.state() {
@@ -918,6 +937,14 @@ impl Node {
                 let may_change = ctx.hunter.bare_handed || ctx.hunter.courage.is_some();
                 let beyond_it = may_change && ground.is_some_and(|g| !hunting::suits(g, &ctx.hunter));
                 if armed == Armed::Empty || beyond_it || ctx.hunter.spent {
+                    // So soon out of mana, it is no ground for this mage: like one it ran from.
+                    let soon = moving_on.began.is_some_and(|began| ctx.now - began < DRAINED_SOON_SECONDS);
+                    if let (true, true, Some(ground)) = (ctx.hunter.spent && !beyond_it, soon, ground) {
+                        let not_before = super::back_at(ctx.now, ctx.personality);
+                        let places = ctx.world.pos.into_iter().chain([ground.center]);
+                        ctx.ran_from.retain(|(_, until)| ctx.now < *until);
+                        ctx.ran_from.extend(places.map(|place| (place, not_before)));
+                    }
                     let why = match (beyond_it, ctx.hunter.spent) {
                         (true, _) if !ctx.hunter.bare_handed => "not up to this place any more",
                         (true, _) if armed == Armed::Ready => "little left to throw",
@@ -1322,6 +1349,7 @@ impl Node {
                             ctx.claims.borrow_mut().hunts_at(next.center, ctx.owner, ctx.hunter.party, CLAIM_HOLD);
                             ctx.mover.go(next.center, next.radius.min(3) + 1, ctx.now);
                             ctx.people.tell("moves on to another hunting ground".into(), ctx.now);
+                            tell_the_ground(next, not_there.contains(&i), ctx);
                             moving_on.walks = Some(1);
                             *quiet_since = None;
                             return Status::Running;

@@ -35,9 +35,9 @@ const BAD_MEMORY_TILES: u32 = 25;
 const NEAR_WAYS: usize = 40;
 const FAR_WAYS: usize = 15;
 const NEAR_TILES: u32 = 120;
-/// Grounds as near as this to one that is taken, or left to a real player, share its
-/// monsters and the way there.
-const NEXT_TO_TILES: u32 = 20;
+/// Grounds as near as this to one that is taken, left to a real player or run from, share
+/// its monsters and the way there.
+pub const NEXT_TO_TILES: u32 = 20;
 /// So many monsters keep one hunter busy: by the time the last is dead the first is back.
 const KEEPS_BUSY: f64 = 8.0;
 /// Whoever died lately dares only this share of the level it dared before.
