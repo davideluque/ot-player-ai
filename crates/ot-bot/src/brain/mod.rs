@@ -636,9 +636,7 @@ impl Brain {
             return self.shared.night;
         }
         let def = self.behavior.sleep.filter(|_| !self.stays_up)?;
-        let name = self.shared.name.to_lowercase();
-        let rank = self.shared.bots.borrow().iter().filter(|other| **other < name).count();
-        Some(hours::Night::of(rank, def))
+        Some(hours::Night::among(&self.shared.bots.borrow(), &self.shared.name, def))
     }
 
     /// How the bot is doing: a line of its life.
