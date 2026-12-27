@@ -376,7 +376,7 @@ fn shut_out(world: &World) -> bool {
 }
 
 /// Somewhere away from `foe`, and not past them.
-fn way_out(knowledge: &Knowledge, here: Position, foe: Position, rng: &mut Rng) -> Option<Position> {
+pub fn way_out(knowledge: &Knowledge, here: Position, foe: Position, rng: &mut Rng) -> Option<Position> {
     let spots: Vec<Position> = (0..12).filter_map(|_| knowledge.roam_point(here, WAY_OUT_TILES, rng)).collect();
     let good = |p: &&Position| p.distance(foe) > p.distance(here) && !knowledge.is_wild(**p);
     let farthest = |p: &&Position| p.distance(foe);

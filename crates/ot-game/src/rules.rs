@@ -36,6 +36,12 @@ impl Rules {
         let (hour, minute) = self.daily_restart?;
         Some((f64::from(hour * 3600 + minute * 60) - clock).rem_euclid(DAY))
     }
+
+    /// The server's own day at `clock`, from one daily restart to the next, as a number.
+    pub fn day(&self, clock: f64) -> Option<i64> {
+        let (hour, minute) = self.daily_restart?;
+        Some(((clock - f64::from(hour * 3600 + minute * 60)) / 86_400.0).floor() as i64)
+    }
 }
 
 /// How long a step takes.
@@ -288,8 +294,10 @@ pub struct Lines {
 impl Lines {
     /// In how many minutes the server restarts, if this line says that it will.
     pub fn restarts_in(&self, line: &str) -> Option<u32> {
-        let after = self.going_down.iter().find_map(|start| Some(line.split_once(start)?.1))?;
-        after.split_whitespace().next()?.parse().ok().filter(|minutes| *minutes <= 60)
+        // From its first word on: what somebody wrote on a sheet of paper is not meant.
+        let mut after = self.going_down.iter().find_map(|start| line.strip_prefix(start))?.split_whitespace();
+        let minutes = after.next()?.parse().ok().filter(|minutes| *minutes <= 60)?;
+        after.next()?.starts_with("minute").then_some(minutes)
     }
 }
 
