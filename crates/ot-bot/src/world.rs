@@ -709,6 +709,8 @@ pub(crate) mod tests {
     pub(crate) const DEAD_HUMAN: u16 = 7302;
     pub(crate) const ROD: u16 = 3066;
     pub(crate) const CLUB: u16 = 3270;
+    pub(crate) const BOW: u16 = 3350;
+    pub(crate) const ARROW: u16 = 3447;
 
     pub(crate) fn item_types() -> Rc<ItemTypes> {
         let ground = |id| ItemType { id, group: ItemGroup::Ground, speed: 150, ..ItemType::default() };
@@ -729,6 +731,8 @@ pub(crate) mod tests {
             ItemType { id: DEAD_HUMAN, group: ItemGroup::Container, ..ItemType::default() },
             ItemType { id: ROD, ..ItemType::default() },
             ItemType { id: CLUB, ..ItemType::default() },
+            ItemType { id: BOW, ..ItemType::default() },
+            ItemType { id: ARROW, flags: flag::STACKABLE, ..ItemType::default() },
         ]);
         let names = [
             (HOLE, "grass"),
@@ -743,6 +747,8 @@ pub(crate) mod tests {
             (OLD_SHOE, "old shoe"),
             (ROD, "rod"),
             (CLUB, "club"),
+            (BOW, "bow"),
+            (ARROW, "arrow"),
         ];
         for (id, name) in names {
             types.set_name(id, name);
@@ -750,6 +756,9 @@ pub(crate) mod tests {
         let arms = |kind, range| ot_data::Arms { kind, range, ammo: None, two_handed: false };
         types.set_arms(ROD, arms(ot_data::WeaponKind::Wand, 3));
         types.set_arms(CLUB, arms(ot_data::WeaponKind::Melee, 0));
+        let shoots = |kind, range| ot_data::Arms { ammo: Some("arrow".into()), ..arms(kind, range) };
+        types.set_arms(BOW, shoots(ot_data::WeaponKind::Distance, 6));
+        types.set_arms(ARROW, shoots(ot_data::WeaponKind::Ammunition, 0));
         Rc::new(types)
     }
 
@@ -777,11 +786,17 @@ pub(crate) mod tests {
     /// A world of plain ground around the bot at 100,100,7.
     pub(crate) fn world() -> World {
         let mut world = World::new(item_types(), crate::profile::rules());
-        let center = Position::new(100, 100, 7);
+        world.apply(Report::SelfAppear { player_id: ME, can_report_bugs: false }, 0.0, &mut Vec::new());
+        stand_at(&mut world, Position::new(100, 100, 7));
+        world
+    }
+
+    /// The bot is there now, on plain ground, and sees nobody.
+    pub(crate) fn stand_at(world: &mut World, center: Position) {
         let mut tiles = Vec::new();
-        for x in 95..=105 {
-            for y in 95..=105 {
-                let pos = Position::new(x, y, 7);
+        for x in center.x - 5..=center.x + 5 {
+            for y in center.y - 5..=center.y + 5 {
+                let pos = Position::new(x, y, center.z);
                 let mut things = vec![item(GROUND)];
                 if pos == center {
                     things.push(creature(ME, "Me", true, 0));
@@ -789,10 +804,7 @@ pub(crate) mod tests {
                 tiles.push(TileData { pos, things });
             }
         }
-        let mut events = Vec::new();
-        world.apply(Report::SelfAppear { player_id: ME, can_report_bugs: false }, 0.0, &mut events);
-        world.apply(Report::MapDescription { center, tiles }, 0.0, &mut events);
-        world
+        world.apply(Report::MapDescription { center, tiles }, 0.0, &mut Vec::new());
     }
 
     fn put(world: &mut World, pos: Position, things: Vec<Thing>) {

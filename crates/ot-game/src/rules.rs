@@ -109,6 +109,9 @@ pub struct Fights {
     /// A character whose connection is gone without a logout stays in the game
     /// about this many seconds.
     pub dropped_seconds: f64,
+    /// Whoever logs in with such a character gets it as it stands there. Where this is
+    /// not so, the login fails until the character is gone.
+    pub hands_over: bool,
     /// One exchange of blows takes this many seconds.
     pub turn_seconds: f64,
     /// A potion can be drunk once in this many seconds.

@@ -6,6 +6,7 @@
 //! never follows anybody into a place it could not leave on foot.
 
 use super::band::Bands;
+use super::nature;
 use super::pace::Sight;
 use super::pieces::Surroundings;
 use super::reflexes::Reflexes;
@@ -28,9 +29,6 @@ const MEANT_TILES: u32 = 4;
 const HEARS_TILES: u32 = 7;
 /// It does not tell the same people twice within this time that it is going.
 const SAYS_IT_GOES_AGAIN_SECONDS: f64 = 60.0;
-/// Asked to leave a hunting place, it has this long for its fight and its loot. Then it
-/// goes, whatever is still at it.
-pub const GOES_WITHIN_SECONDS: f64 = 30.0;
 /// It does not chase monsters further than this from the one it goes along with.
 const FIGHT_TILES: u32 = 6;
 /// A blow of theirs says for this long what they are fighting.
@@ -39,8 +37,8 @@ const THEIR_FIGHT_SECONDS: f64 = 5.0;
 const ASK_WHERE_SECONDS: f64 = 15.0;
 /// How long somebody it asked to wait a moment is kept waiting at most.
 const LATER_SECONDS: f64 = 90.0;
-/// Badly hurt: what bites them comes first.
-const HURT_PERCENT: u8 = 50;
+/// Badly hurt: what bites them comes first. For the sociable that begins sooner.
+const HURT_SHARE: f64 = 0.5;
 /// Potions it keeps for itself.
 const OWN_POTIONS: u32 = 3;
 const POTION_PAUSE_SECONDS: f64 = 2.5;
@@ -139,6 +137,7 @@ pub struct Scene<'a> {
     /// 0 to 1 each.
     pub social: f64,
     pub patient: f64,
+    pub lazy: f64,
     /// In the middle of a deal, or running for its life: not this moment.
     pub busy: bool,
     /// It has nothing left to go on with.
@@ -384,6 +383,11 @@ pub(super) fn first_name(name: &str) -> &str {
 }
 
 impl Company {
+    /// It has said that it leaves this place, and is about to.
+    pub fn is_leaving(&self) -> bool {
+        self.goes_since.is_some()
+    }
+
     /// Whom the bot goes along with right now.
     pub fn with(&self) -> Option<&str> {
         self.friend.as_ref().map(|friend| friend.name.as_str())
@@ -724,7 +728,8 @@ impl Company {
         let them = them.filter(|c| c.pos.z == here.z);
         if let Some(them) = them {
             // Theirs may be the health that matters more.
-            let hurt = f64::from(them.health_percent) < scene.defs.heal_below * 100.0;
+            let below = nature::sees_need_below(scene.defs.heal_below, scene.social);
+            let hurt = f64::from(them.health_percent) < below * 100.0;
             if hurt && them.health_percent > 0 && now >= friend.next_potion && them.pos.distance(here) <= 1 {
                 let potion = spare_potion(world, scene.potions, carried);
                 if let Some(potion) = potion.filter(|_| reflexes.ready(Sight::Friend(them.id), world, now)) {
@@ -747,7 +752,7 @@ impl Company {
         let ends = |id: &u32| Some(*id) == reflexes.target() || scene.at_me.contains(id);
         let foe = foe.filter(|id| self.goes_since.is_none() || ends(id));
         if let Some(since) = self.goes_since {
-            if now - since > GOES_WITHIN_SECONDS || (foe.is_none() && !scene.bodies_left) {
+            if now - since > nature::goes_within_seconds(scene.lazy) || (foe.is_none() && !scene.bodies_left) {
                 self.part(&[], "was asked to leave the place", scene, people, voice, rng);
                 return None;
             }
@@ -989,7 +994,8 @@ fn foe(
         let biting = free().filter(|c| c.pos.distance(them.pos) <= 1).filter(bites);
         biting.min_by_key(|c| (turn(c.id), Some(c.id) != target, c.health_percent, c.id))
     };
-    let badly_hurt = || at_them().filter(|_| them.health_percent <= HURT_PERCENT);
+    let below = nature::sees_need_below(HURT_SHARE, scene.social) * 100.0;
+    let badly_hurt = || at_them().filter(|_| f64::from(them.health_percent) <= below);
     // One thing at a time, as long as it stays about and is not struck at for nothing.
     let current = || near_them().find(|c| Some(c.id) == target && turn(c.id) == Some(0));
     let lately = friend.strikes.as_ref().filter(|(_, at)| now - at <= THEIR_FIGHT_SECONDS);
@@ -1074,6 +1080,7 @@ mod tests {
                 bands: &bands,
                 social: 0.5,
                 patient: 0.5,
+                lazy: 0.5,
                 busy: false,
                 spent: false,
                 must_leave: false,

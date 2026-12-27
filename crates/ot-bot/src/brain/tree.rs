@@ -316,6 +316,14 @@ fn real_players(ctx: &Ctx, here: Position) -> Vec<Position> {
     real.map(|c| c.pos).collect()
 }
 
+/// Whether a real player has asked the bot to leave the place this spot belongs to.
+pub fn keeps_away_from(around: &Surroundings, at: Position) -> bool {
+    let claims = around.claims.borrow();
+    let asked = |center: Position, tiles: u32| claims.keeps_away_from(center, tiles, around.owner);
+    let mut grounds = around.knowledge.grounds.iter().filter(|ground| is_on(ground, at));
+    asked(at, AROUND_TILES) || grounds.any(|ground| asked(ground.center, ground.radius))
+}
+
 /// Whether a real player has asked the bot to leave this hunting place.
 fn was_asked_away(ctx: &Ctx, ground: &crate::knowledge::Ground) -> bool {
     ctx.claims.borrow().keeps_away_from(ground.center, ground.radius, ctx.owner)
@@ -379,11 +387,15 @@ fn grounds_of_rivals(ctx: &Ctx) -> Vec<usize> {
     if ctx.hunter.pushy {
         return Vec::new();
     }
-    let rivals = ctx.bands.borrow().called(ctx.owner, |name| ctx.people.tie(name).grudge());
+    let bands = ctx.bands.borrow();
+    let rivals = bands.called(ctx.owner, |name| ctx.people.tie(name).grudge());
     let claims = ctx.claims.borrow();
-    let taken: Vec<Position> = rivals.into_iter().filter_map(|id| claims.held_by(id)).collect();
+    // Whoever goes along with somebody is where that one hunts.
+    let along = |id: u32| bands.goes_with(id).and_then(|(ground, _)| ground);
+    let with: Vec<usize> = rivals.iter().filter_map(|id| along(*id)).collect();
+    let taken: Vec<Position> = rivals.into_iter().filter_map(|id| claims.hunts_where(id)).collect();
     let grounds = ctx.knowledge.grounds.iter().enumerate();
-    grounds.filter(|(_, ground)| taken.contains(&ground.center)).map(|(i, _)| i).collect()
+    grounds.filter(|(i, ground)| with.contains(i) || taken.contains(&ground.center)).map(|(i, _)| i).collect()
 }
 
 /// So long it does not try again to get to a hunting ground it found no way to.
@@ -810,6 +822,7 @@ impl Node {
                         return Status::Failure;
                     };
                     ctx.claims.borrow_mut().claim(ground.center, ctx.owner, CLAIM_HOLD);
+                    ctx.claims.borrow_mut().hunts_at(ground.center, ctx.owner, ctx.hunter.party, CLAIM_HOLD);
                     ctx.mover.go(ground.center, ground.radius.min(3) + 1, ctx.now);
                     *started = true;
                 }
@@ -990,8 +1003,9 @@ impl Node {
                 if moving_on.sent_away.is_some() {
                     ctx.pack.hands_off(ctx.out);
                 }
-                let late =
-                    moving_on.sent_away.is_some_and(|(_, at)| ctx.now - at > super::company::GOES_WITHIN_SECONDS);
+                let late = moving_on
+                    .sent_away
+                    .is_some_and(|(_, at)| ctx.now - at > super::nature::goes_within_seconds(ctx.personality.lazy));
                 if late && matches!(ctx.mover.state(), MoveState::Failed(_)) {
                     moving_on.breaks_out = Some(ctx.now + BREAK_OUT_SECONDS);
                 }
@@ -1036,9 +1050,11 @@ impl Node {
                     fears: &fears,
                     given_up: &skip,
                     strangers: Some(ctx.temper.helps),
+                    social: ctx.personality.social,
                     potions: ctx.reflex_defs.heal.as_ref().map_or(&[], |heal| heal.potions.as_slice()),
                     carried: ctx.pack.carried(ctx.world),
                     heal_below: ctx.company.heal_below,
+                    leaves_within: super::nature::goes_within_seconds(ctx.personality.lazy),
                     now: ctx.now,
                 };
                 if !ctx.reflexes.remedy_pending(ctx.now) {
@@ -1248,6 +1264,7 @@ impl Node {
                         Some((i, next)) => {
                             *ctx.trip = Some(i);
                             ctx.claims.borrow_mut().claim(next.center, ctx.owner, CLAIM_HOLD);
+                            ctx.claims.borrow_mut().hunts_at(next.center, ctx.owner, ctx.hunter.party, CLAIM_HOLD);
                             ctx.mover.go(next.center, next.radius.min(3) + 1, ctx.now);
                             ctx.people.tell("moves on to another hunting ground".into(), ctx.now);
                             moving_on.walks = Some(1);
@@ -1291,6 +1308,20 @@ impl Node {
                 }
                 Status::Running
             }
+        }
+    }
+
+    /// Whether the step it is at leads the bot somewhere. The others are done where it stands.
+    pub fn leads_somewhere(&self) -> bool {
+        match &self.kind {
+            Kind::Sequence { children, at } | Kind::FirstOf { children, at } => {
+                children.get(*at).is_some_and(Node::leads_somewhere)
+            }
+            Kind::OneOf { children, chosen } => chosen.and_then(|i| children.get(i)).is_some_and(Node::leads_somewhere),
+            Kind::WalkTo { .. } | Kind::WalkToGround { .. } | Kind::Part { .. } => true,
+            Kind::Shop { .. } | Kind::Bank { .. } | Kind::Sail { .. } => true,
+            Kind::Wait { .. } | Kind::Idle { .. } | Kind::Say { .. } | Kind::Turn { .. } => false,
+            Kind::Gather { .. } | Kind::Hunt { .. } | Kind::Offline { .. } | Kind::Sleep => false,
         }
     }
 
