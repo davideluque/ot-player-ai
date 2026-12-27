@@ -44,17 +44,24 @@ pub struct NeedRates {
     pub fall_per_minute: [f64; Need::ALL.len()],
 }
 
+/// How long it lasts this time, as a share of what is usual for one like it.
+const LASTS: (f64, f64) = (0.4, 2.0);
+
 #[derive(Clone, Debug)]
 pub struct Needs {
     values: [f64; Need::ALL.len()],
+    /// Some days one plays for half an hour and some days for half the night: drawn anew
+    /// each time it logs in. So those who began together do not all tire together.
+    lasts: f64,
 }
 
 impl Needs {
     /// Bots do not all start in the same mood.
     pub fn new(rng: &mut Rng) -> Self {
-        let mut needs = Self { values: std::array::from_fn(|_| rng.range(0.2, 0.8)) };
+        let mut needs = Self { values: std::array::from_fn(|_| rng.range(0.2, 0.8)), lasts: 1.0 };
         // Nobody logs in tired of the game.
         needs.values[Need::Tired as usize] = rng.range(0.0, 0.15);
+        needs.lasts = rng.range(LASTS.0, LASTS.1);
         needs
     }
 
@@ -88,7 +95,35 @@ impl Needs {
         let rise = rates.rise_per_minute[i] * (0.5 + personality.brave);
         self.values[i] = (self.values[i] + rise * minutes).clamp(0.0, 1.0);
         let i = Need::Tired as usize;
-        let rise = rates.rise_per_minute[i] * (0.6 + 0.8 * personality.lazy);
+        let rise = rates.rise_per_minute[i] * (0.6 + 0.8 * personality.lazy) / self.lasts;
         self.values[i] = (self.values[i] + rise * minutes).clamp(0.0, 1.0);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn those_who_began_together_do_not_tire_together() {
+        let mut rates = NeedRates::default();
+        rates.rise_per_minute[Need::Tired as usize] = 0.006;
+        let mut rng = Rng::seeded(3);
+        // The minute each of two hundred, all alike, has had enough.
+        let mut minutes: Vec<u32> = (0..200)
+            .map(|_| {
+                let mut needs = Needs::new(&mut rng);
+                let tires = |needs: &mut Needs| {
+                    needs.update(60.0, false, &rates, &Personality::default());
+                    needs.get(Need::Tired) > 0.7
+                };
+                (1..1000).find(|_| tires(&mut needs)).unwrap()
+            })
+            .collect();
+        minutes.sort_unstable();
+        assert!(minutes[20] * 2 < minutes[180], "{} {}", minutes[20], minutes[180]);
+        // Never within half an hour does a third of them leave.
+        let at_once = |from: u32| minutes.iter().filter(|m| (from..from + 30).contains(*m)).count();
+        assert!((0..300).all(|from| at_once(from) < 67), "{minutes:?}");
     }
 }

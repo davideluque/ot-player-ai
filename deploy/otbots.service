@@ -19,7 +19,8 @@ RestartPreventExitStatus=3
 # The game comes first.
 Nice=10
 CPUQuota=100%
-MemoryMax=2G
+# They need up to 500 MB while they read the map, and half of that afterwards.
+MemoryMax=1G
 
 # It writes its own folder and nothing else, and talks to this machine only. For
 # a game server on another machine take the two IPAddress lines out.

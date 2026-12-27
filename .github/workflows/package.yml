@@ -1,6 +1,6 @@
-# The bots for an x86 machine, ready to install: nobody has to build anything
+# The bots for an x86 or an ARM machine, ready to install: nobody has to build anything
 # beside a running game. By hand under "Actions", "Package", "Run workflow"; the
-# package then hangs on that run.
+# packages then hang on that run.
 name: Package
 
 on:
@@ -13,8 +13,15 @@ permissions:
 
 jobs:
   package:
-    # An older system than most: what is built here also runs on newer ones.
-    runs-on: ubuntu-22.04
+    strategy:
+      matrix:
+        # An older system than most: what is built here also runs on newer ones.
+        include:
+          - { kind: x86_64, system: ubuntu-22.04 }
+          - { kind: aarch64, system: ubuntu-22.04-arm }
+    runs-on: ${{ matrix.system }}
+    env:
+      PACKAGE: otbots-${{ matrix.kind }}
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
@@ -27,11 +34,12 @@ jobs:
           strip -o otbots/target/release/otbot target/release/otbot
           cp -R behavior deploy config.example.toml otbots/
           git rev-parse HEAD > otbots/VERSION
-          tar -czf otbots-x86_64.tar.gz otbots
-          sha256sum otbots-x86_64.tar.gz | tee otbots-x86_64.tar.gz.sha256
+          tar -czf "$PACKAGE.tar.gz" otbots
+          sha256sum "$PACKAGE.tar.gz" | tee "$PACKAGE.tar.gz.sha256"
       - name: Install it as on a real machine
         run: |
-          mkdir try && tar -xzf otbots-x86_64.tar.gz -C try
+          [ "$(uname -m)" = "${PACKAGE#otbots-}" ]
+          mkdir try && tar -xzf "$PACKAGE.tar.gz" -C try
           sudo try/otbots/deploy/install.sh
           sudo systemd-analyze verify /etc/systemd/system/otbots.service
           sudo bots --help
@@ -48,8 +56,42 @@ jobs:
           sudo journalctl -u otbots --no-pager | tee log.txt
           grep -q "/path/to/server" log.txt
           sudo systemctl stop otbots
+      - name: The limits and protections hold on a real systemd
+        run: |
+          sudo systemctl show otbots -p MemoryMax,CPUQuotaPerSecUSec,Nice,TimeoutStopUSec,RestartPreventExitStatus,ProtectSystem,ProtectHome,NoNewPrivileges,IPAddressDeny,IPAddressAllow | tee limits.txt
+          for line in MemoryMax=1073741824 CPUQuotaPerSecUSec=1s Nice=10 "TimeoutStopUSec=9min" ProtectSystem=strict ProtectHome=yes NoNewPrivileges=yes; do
+            grep -qx "$line" limits.txt || { echo "not so: $line"; exit 1; }
+          done
+          grep -q '^RestartPreventExitStatus=3' limits.txt
+          # The same service, with a look around in the place of the bots.
+          sudo mkdir -p /run/systemd/system/otbots.service.d
+          printf '%s\n' '[Service]' 'Type=oneshot' 'Restart=no' 'ExecStart=' 'ExecStop=' 'ExecStart=/bin/bash /srv/otbots/look.sh' |
+            sudo tee /run/systemd/system/otbots.service.d/look.conf
+          # Another machine, by its number: the service cannot ask for names either.
+          there=$(getent ahostsv4 github.com | awk '{ print $1; exit }')
+          [ -n "$there" ]
+          echo "there=$there" | sudo tee /srv/otbots/look.sh > /dev/null
+          sudo tee -a /srv/otbots/look.sh > /dev/null <<'END'
+          set -u
+          touch /srv/otbots/var/mine && echo "writes its own folder"
+          touch /opt/otbots/x 2>/dev/null || echo "writes nowhere else"
+          [ -z "$(ls -A /home 2>/dev/null)" ] && echo "sees no home"
+          timeout 5 bash -c 'exec 3<>/dev/tcp/127.0.0.1/8099' 2>/dev/null && echo "reaches this machine"
+          timeout 5 bash -c "exec 3<>/dev/tcp/$there/443" 2>/dev/null || echo "reaches no other"
+          END
+          (python3 -m http.server 8099 --bind 127.0.0.1 > /dev/null 2>&1 &)
+          sleep 2
+          # From here one can reach it: so it is the service that keeps the bots from it.
+          timeout 5 bash -c "exec 3<>/dev/tcp/$there/443"
+          sudo systemctl daemon-reload
+          sudo systemctl reset-failed otbots || true
+          sudo systemctl start otbots
+          sudo journalctl -u otbots --no-pager -n 30 | tee looked.txt
+          for line in "writes its own folder" "writes nowhere else" "sees no home" "reaches this machine" "reaches no other"; do
+            grep -q "$line" looked.txt || { echo "not so: $line"; exit 1; }
+          done
       - uses: actions/upload-artifact@v4
         with:
-          name: otbots-x86_64
-          path: otbots-x86_64.tar.gz*
+          name: ${{ env.PACKAGE }}
+          path: ${{ env.PACKAGE }}.tar.gz*
           retention-days: 90
