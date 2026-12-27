@@ -51,6 +51,8 @@ const TURN_ROUND_MARGIN: f64 = 0.25;
 const PRESSED: f64 = 1.5;
 /// After a death, a bot runs this much sooner.
 const CAREFUL_FACTOR: f64 = 1.5;
+/// With no more than this share of its mana a bot has no spells to live on.
+const HARDLY_ANY_MANA: f64 = 0.15;
 /// Setting out for safety again (the way was blocked, or led nowhere safe) is not
 /// tried more often than this.
 const SET_OUT_AGAIN_SECONDS: f64 = 1.0;
@@ -108,7 +110,7 @@ pub struct Me<'a> {
     pub vocation: &'a str,
     /// 0 to 1.
     pub brave: f64,
-    /// It died not long ago.
+    /// It died not long ago, or has nothing left to heal itself with: it runs sooner.
     pub careful: bool,
     /// A player who attacked the bot and whom it has made up its mind to fight.
     pub fights: Option<u32>,
@@ -883,6 +885,19 @@ impl Reflexes {
     /// The bot has this remedy again: running out of it no longer counts.
     pub fn restocked(&mut self, remedy: &str) {
         self.refused.remove(remedy);
+        self.potions_left = None;
+    }
+
+    /// Whether it has drunk its last potion, and has hardly any mana for a spell. Never of
+    /// one that had no potion in the first place: that one knows how to do without.
+    pub fn has_nothing_left(&self, defs: &ReflexDefs, world: &World, carried: &[ot_game::Item]) -> bool {
+        let potions = defs.heal.as_ref().map_or(&[][..], |heal| &heal.potions);
+        let one_more = carried.iter().any(|item| {
+            let name = world.items().name(item.id);
+            potions.iter().any(|potion| potion.eq_ignore_ascii_case(name))
+        });
+        let (mana, most) = (f64::from(world.stats.mana), f64::from(world.stats.max_mana));
+        self.potions_left == Some(0) && !one_more && mana <= HARDLY_ANY_MANA * most
     }
 
     /// Whether a remedy was tried so lately that the server's next small line
@@ -1292,6 +1307,15 @@ mod tests {
         s.text(Notice::Look, "Using the last health potion...", sent[0].0 + 0.1);
         assert_eq!(s.reflexes.potions_left, Some(0));
         assert!(s.heal(KNIGHT, 3.0, 9.0).is_empty(), "none left, and it knows");
+        // Without mana that is the end of it, unless there is another kind in the bag.
+        (s.world.stats.mana, s.world.stats.max_mana) = (5, 100);
+        assert!(s.reflexes.has_nothing_left(&s.defs, &s.world, &[]));
+        assert!(!s.reflexes.has_nothing_left(&s.defs, &s.world, &[Item::new(potion)]));
+        s.world.stats.mana = 60;
+        assert!(!s.reflexes.has_nothing_left(&s.defs, &s.world, &[]), "it can still cast");
+        s.world.stats.mana = 5;
+        s.reflexes.restocked("health potion");
+        assert!(!s.reflexes.has_nothing_left(&s.defs, &s.world, &[]), "it has been to the shop");
 
         // A spell the server refuses for good is not said again and again.
         let mut s = Setup::new();
