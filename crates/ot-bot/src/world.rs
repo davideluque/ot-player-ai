@@ -233,16 +233,22 @@ impl World {
     /// this leaves out tiles marked "avoid when pathing": teleports, stairs, holes and
     /// fields. A bot that walks over those by accident ends up somewhere else.
     pub fn walkable(&self, pos: Position) -> bool {
-        self.passable(pos, false)
+        self.passable(pos, false, false)
     }
 
     /// Whether the bot can step onto `pos` at all, for a plan that means to
     /// (taking a teleport or stairs).
     pub fn enterable(&self, pos: Position) -> bool {
-        self.passable(pos, true)
+        self.passable(pos, true, false)
     }
 
-    fn passable(&self, pos: Position, on_purpose: bool) -> bool {
+    /// The same as `walkable`, but through fire, poison and the like, which hurt and stop
+    /// nobody: for one that has no other way out.
+    pub fn crossable(&self, pos: Position) -> bool {
+        self.passable(pos, false, true)
+    }
+
+    fn passable(&self, pos: Position, on_purpose: bool, through_fire: bool) -> bool {
         let Some(entries) = self.tiles.get(&pos) else { return false };
         let (mut has_ground, mut no_walk_stack, mut someone) = (false, false, false);
         for entry in entries {
@@ -251,17 +257,15 @@ impl World {
                     Some(t) => {
                         has_ground |= t.is_ground();
                         no_walk_stack |= t.no_walk_stack;
-                        if t.has(flag::BLOCK_SOLID)
-                            || t.group == ItemGroup::MagicField
-                            || t.kind == ItemKind::MagicField
-                        {
+                        let burns = t.group == ItemGroup::MagicField || t.kind == ItemKind::MagicField;
+                        if t.has(flag::BLOCK_SOLID) || (burns && !through_fire) {
                             return false;
                         }
                         // Tiles that take whoever steps on them somewhere else are
                         // only entered deliberately.
                         let moves_you =
                             t.group == ItemGroup::Teleport || t.kind == ItemKind::Teleport || t.floor_change;
-                        if !on_purpose && (t.has(flag::BLOCK_PATHFIND) || moves_you) {
+                        if !on_purpose && ((t.has(flag::BLOCK_PATHFIND) && !burns) || moves_you) {
                             return false;
                         }
                     }
@@ -693,7 +697,7 @@ pub(crate) mod tests {
     const HOLE: u16 = 293;
     const NO_STACK_GROUND: u16 = 419;
     const XML_TELEPORT: u16 = 516;
-    const FIRE: u16 = 2120;
+    pub(crate) const FIRE: u16 = 2120;
     const COIN: u16 = 3031;
     const POTION: u16 = 266;
     const MANA_POTION: u16 = 791;

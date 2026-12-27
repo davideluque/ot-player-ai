@@ -57,6 +57,9 @@ const SET_OUT_AGAIN_SECONDS: f64 = 1.0;
 /// On the run and not a step further for this long: something stands in the only
 /// way out, even if there is a free tile beside the bot.
 const HELD_UP_SECONDS: f64 = 4.0;
+/// It fights its way out for this long at a time, and then tries for this long to run.
+const CUTS_SECONDS: f64 = 8.0;
+const TRIES_AGAIN_SECONDS: f64 = 2.0;
 /// Using something the character carries, as with a hotkey: the server looks for it.
 const CARRIED: Place = Place::Anywhere;
 
@@ -718,6 +721,7 @@ impl Reflexes {
                     self.stand_down(mover, out);
                 }
                 mover.hurry();
+                mover.braves_fire(now);
                 self.no_way |= matches!(mover.state(), MoveState::Failed(_));
                 let elsewhere = mover.goal().is_some_and(|goal| goal != *to);
                 if (*mover.state() != MoveState::Moving || elsewhere) && now - self.set_out_at >= SET_OUT_AGAIN_SECONDS
@@ -746,13 +750,16 @@ impl Reflexes {
     }
 
     /// Whether running has got the bot nowhere for a while. Each time one of those
-    /// in its way has fallen, it tries to run again first.
+    /// in its way has fallen, it tries to run again first; and now and then anyway, for
+    /// they do not stand still either, and some never fall.
     fn is_held_up(&mut self, world: &World, here: Position, now: f64) -> bool {
         let fallen = self.cutting.is_some_and(|id| world.creatures.get(&id).is_none_or(|foe| foe.health_percent == 0));
         let since = match self.held_up {
             Some((at, since, seen)) if at == here && now - seen < HELD_UP_SECONDS && !fallen => since,
             _ => now,
         };
+        let long = now - since >= HELD_UP_SECONDS + CUTS_SECONDS;
+        let since = if long { now - HELD_UP_SECONDS + TRIES_AGAIN_SECONDS } else { since };
         self.held_up = Some((here, since, now));
         now - since >= HELD_UP_SECONDS
     }
@@ -761,7 +768,7 @@ impl Reflexes {
     /// leads anywhere (`held_up`): the one it is at already, or the weakest.
     fn in_the_way(&self, world: &World, here: Position, held_up: bool) -> Option<u32> {
         let around = |p: Position| (0..9).filter_map(move |i| p.offset(i % 3 - 1, i / 3 - 1)).filter(move |q| *q != p);
-        if !held_up && around(here).any(|p| world.standable(p)) {
+        if !held_up && around(here).any(|p| world.standable(p) || world.crossable(p)) {
             return None;
         }
         let beside = |c: &&crate::world::Creature| {
@@ -1666,9 +1673,19 @@ mod tests {
         }
         assert_eq!(doing(&mut s, 5.1), "cornered, fighting back: Rat");
         assert_eq!(s.reflexes.target(), Some(RAT + 1));
+        // It does not fall, and the others move about: it tries to run again.
+        let mut tries = Vec::new();
+        for tenth in 52..=200 {
+            let now = f64::from(tenth) / 10.0;
+            if doing(&mut s, now).starts_with("fleeing") {
+                tries.push(now);
+            }
+        }
+        let (first, last) = (tries[0], tries[tries.len() - 1]);
+        assert!((12.0..14.0).contains(&first) && last - first < 2.5, "{first} {last}");
         // One down: perhaps the way is free now.
-        s.server_says(Report::CreatureHealth { id: RAT + 1, percent: 0 }, 5.5);
-        assert!(doing(&mut s, 5.6).starts_with("fleeing"));
+        s.server_says(Report::CreatureHealth { id: RAT + 1, percent: 0 }, 20.1);
+        assert!(doing(&mut s, 20.2).starts_with("fleeing"));
     }
 
     #[test]
