@@ -8,6 +8,11 @@ repository.workspace = true
 name = "otbot"
 path = "src/main.rs"
 
+# Its small month on a made-up map is run with the other tests.
+[[example]]
+name = "month"
+test = true
+
 [dependencies]
 ot-game = { path = "../ot-game" }
 anyhow = "1"

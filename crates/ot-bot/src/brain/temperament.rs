@@ -245,9 +245,20 @@ pub struct People {
     /// When this memory began, and how long after that the session did.
     born: Option<std::time::Instant>,
     session_began: f64,
+    /// What says how late it is, in seconds since 1970, where that is not the computer.
+    clock: Option<fn() -> u64>,
 }
 
 impl People {
+    /// Goes by this clock from now on: for trying out a month in a minute.
+    pub fn set_clock(&mut self, clock: fn() -> u64) {
+        self.clock = Some(clock);
+    }
+
+    fn today(&self) -> u64 {
+        self.clock.map_or_else(today, |clock| clock())
+    }
+
     /// Whom the bot knew when the program last ended, and the pen for what is to come.
     pub fn remember(remembered: Remembered, pen: Option<Pen>) -> Self {
         let mut people = Self { pen, ..Self::default() };
@@ -301,7 +312,8 @@ impl People {
     }
 
     pub fn lived_through_in(&mut self, city: &str, of: Of, how: f64, weight: f64) {
-        let fondness = self.cities.feels(city, of, how, weight, today());
+        let today = self.today();
+        let fondness = self.cities.feels(city, of, how, weight, today);
         if let Some(pen) = &self.pen {
             pen.feels(city, fondness);
         }
@@ -309,7 +321,8 @@ impl People {
 
     /// From now on it lives here, and `why`, in plain words.
     pub fn moves_to(&mut self, city: &str, why: &str, now: f64) {
-        let was = self.cities.moves_to(city, today());
+        let today = self.today();
+        let was = self.cities.moves_to(city, today);
         if let Some(pen) = &self.pen {
             pen.feels(city, was);
         }
@@ -438,7 +451,7 @@ impl People {
 
     /// Whether this was new, and counted.
     fn note(&mut self, name: &str, what: What, now: f64) -> bool {
-        let at = now + self.session_began;
+        let (at, today) = (now + self.session_began, self.today());
         let key = (name.to_lowercase(), what.name());
         let again = if what == What::Hunted { HUNT_AGAIN_SECONDS } else { NOTE_AGAIN_SECONDS };
         if self.noted.get(&key).is_some_and(|last| at - last < again) {
@@ -447,7 +460,7 @@ impl People {
         self.noted.insert(key, at);
         self.names.insert(name.to_lowercase(), name.to_string());
         let bond = self.known.entry(name.to_lowercase()).or_default();
-        bond.note(what, today());
+        bond.note(what, today);
         let bond = *bond;
         // Who one meets there is part of what one makes of a city.
         match what {
@@ -457,7 +470,7 @@ impl People {
             What::PickedOn => {}
         }
         if what == What::Hunted {
-            self.hunts.entry(name.to_lowercase()).or_default().push(today());
+            self.hunts.entry(name.to_lowercase()).or_default().push(today);
         }
         self.keep(name, what, Some(bond));
         true
@@ -465,7 +478,7 @@ impl People {
 
     /// Into the memory, and onto paper.
     fn keep(&mut self, name: &str, what: What, bond: Option<Bond>) {
-        let moment = Moment { what, name: name.to_string(), at: today(), place: self.here };
+        let moment = Moment { what, name: name.to_string(), at: self.today(), place: self.here };
         if let Some(pen) = &self.pen {
             pen.write(&moment, bond);
         }
@@ -481,7 +494,7 @@ impl People {
 
     /// How the bot stands with the one of this lower-case name.
     fn stands(&self, name: &str, bond: &Bond) -> Standing {
-        let (now, hunts) = (today(), self.hunts.get(name).map_or(&[][..], Vec::as_slice));
+        let (now, hunts) = (self.today(), self.hunts.get(name).map_or(&[][..], Vec::as_slice));
         let (score, since) = (bond.score(now), self.defs.lately(now));
         let lately = hunts.iter().filter(|at| **at >= since).count() as u32;
         let Bond { helped, hurt, stole, killed, .. } = *bond;
