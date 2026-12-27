@@ -19,8 +19,13 @@ RestartPreventExitStatus=3
 # The game comes first.
 Nice=10
 CPUQuota=100%
-# They need up to 500 MB while they read the map, and half of that afterwards.
-MemoryMax=1G
+# When memory runs out the bots go first, and they never swap: that would slow the
+# game down. They need up to 500 MB while they read the map, and half of that
+# afterwards. Whoever goes over the limit is started again a minute later; until then
+# the characters stand in the game without a connection.
+OOMScoreAdjust=500
+MemorySwapMax=0
+MemoryMax=640M
 
 # It writes its own folder and nothing else, and talks to this machine only. For
 # a game server on another machine take the two IPAddress lines out.
