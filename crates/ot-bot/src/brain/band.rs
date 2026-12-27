@@ -228,6 +228,12 @@ impl Bands {
         Some((band.ground, 1 + with_us.count()))
     }
 
+    /// How many hunt where this one goes: those who go along with it, and itself.
+    pub fn heads(&self, leader: u32) -> usize {
+        let members = self.led_by(leader).map_or(&[][..], |band| &band.members);
+        1 + members.iter().filter(|id| self.mate(**id).is_some()).count()
+    }
+
     /// The hunter that a leader's plans are made for: whoever is bitten may be the
     /// weakest of them, and the least brave has a say; but they strike together.
     pub fn together(&self, leader: u32, mut hunter: Hunter) -> Hunter {
