@@ -2837,14 +2837,17 @@ mod tests {
             has(&mut world, health, 100);
             appears(&mut world, RAT, "Cat", Position::new(108, 102, 7));
             appears(&mut world, WOLF, "Wolf", Position::new(103, 101, 7));
-            for tick in 0..120 {
-                let now = 1.0 + f64::from(tick) * 0.1;
+            let mut furthest = 0;
+            for second in 1..14 {
                 if let Some(id) = bitten_by {
-                    brain.on_events(&world, &[Event::AttackedBy { id }], now);
+                    brain.on_events(&world, &[Event::AttackedBy { id }], f64::from(second));
                 }
-                brain.tick(&world, now, &mut Vec::new());
+                does(&mut brain, &mut world, second..second + 1);
+                furthest = furthest.max(108 - world.pos.unwrap().x);
             }
-            brain.notes.iter().any(|note| note == "steps aside, somebody stands in the only way (cat)")
+            let says = brain.notes.iter().any(|note| note == "steps aside, somebody stands in the only way (cat)");
+            assert!(!says || furthest == 3, "it says so, and went {furthest}");
+            says
         };
         assert!(steps_aside(None, 200));
         assert!(!steps_aside(Some(RAT), 200), "first things first");
