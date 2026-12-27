@@ -541,6 +541,7 @@ impl Brain {
         self.reflexes.stand_down(&mut self.mover, out);
         self.pack.leave_the_bodies(out);
         self.end_trip();
+        self.shared.claims.borrow_mut().hunts_no_more(self.shared.owner);
         self.plan_fights = false;
         self.company = company::Company::default();
         self.rescuer.forget();
@@ -1254,7 +1255,7 @@ impl Brain {
             let (owner, hunts) = (self.shared.owner, self.trip.filter(|_| !self.trip_over));
             let heads = {
                 let bands = self.shared.bands.borrow();
-                bands.goes_with(owner).is_none().then(|| 1 + bands.members(owner).len())
+                bands.goes_with(owner).is_none().then(|| bands.heads(owner))
             };
             match hunts.and_then(|i| self.shared.knowledge.grounds.get(i)).zip(heads) {
                 Some((ground, heads)) => {
