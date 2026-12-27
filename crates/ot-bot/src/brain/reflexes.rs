@@ -51,6 +51,8 @@ const TURN_ROUND_MARGIN: f64 = 0.25;
 const PRESSED: f64 = 1.5;
 /// After a death, a bot runs this much sooner.
 const CAREFUL_FACTOR: f64 = 1.5;
+/// With no more than this share of its mana a bot has no spells to live on.
+const HARDLY_ANY_MANA: f64 = 0.15;
 /// Setting out for safety again (the way was blocked, or led nowhere safe) is not
 /// tried more often than this.
 const SET_OUT_AGAIN_SECONDS: f64 = 1.0;
@@ -121,7 +123,7 @@ pub struct Me<'a> {
     pub vocation: &'a str,
     /// 0 to 1.
     pub brave: f64,
-    /// It died not long ago.
+    /// It died not long ago, or has nothing left to heal itself with: it runs sooner.
     pub careful: bool,
     /// A player who attacked the bot and whom it has made up its mind to fight.
     pub fights: Option<u32>,
@@ -138,6 +140,8 @@ pub struct Me<'a> {
     /// A mage out of mana that waiting does not bring back: nothing to eat, and no
     /// money for food.
     pub parched: bool,
+    /// Hurt, and nothing left to heal itself with: one at a time it still fights, no more.
+    pub bare: bool,
     /// What lives where it is hunting, if it is up to that, and whatever else is at it
     /// that it is up to: blows of these are part of the game.
     pub hunts: &'a [(String, u32)],
@@ -639,10 +643,12 @@ impl Reflexes {
         let (danger, health) = (f64::from(at_once) * rounds, f64::from(around.world.stats.health));
         let deadly = danger >= health && at_once > 0;
         self.pressed = at_once > 0 && danger * PRESSED >= health;
+        let several = attackers.len() > 1;
         // With several of them still after it, one potion is no reason to turn round.
         // Unless there is no way to safety: then it makes a stand once it can.
-        let chased = self.fleeing && attackers.len() > 1 && !self.no_way;
-        health_share(around.world) < limit || deadly || chased
+        let chased = self.fleeing && several && !self.no_way;
+        let too_many = me.bare && several;
+        health_share(around.world) < limit || deadly || chased || too_many
     }
 
     /// Whether the bot walks out of a fight because there is no end to it.
@@ -934,6 +940,25 @@ impl Reflexes {
     /// The bot has this remedy again: running out of it no longer counts.
     pub fn restocked(&mut self, remedy: &str) {
         self.refused.remove(remedy);
+        self.potions_left = None;
+    }
+
+    /// Whether it has drunk its last potion, and has hardly any mana for a spell. Never of
+    /// one that had no potion in the first place: that one knows how to do without.
+    pub fn has_nothing_left<'a>(
+        &self,
+        defs: &ReflexDefs,
+        world: &World,
+        mut at_hand: impl Iterator<Item = &'a ot_game::Item>,
+    ) -> bool {
+        let potions = defs.heal.as_ref().map_or(&[][..], |heal| &heal.potions);
+        let one_more = at_hand.any(|item| {
+            let name = world.items().name(item.id);
+            let good = |potion: &&String| !self.refused.contains_key(potion.as_str());
+            potions.iter().filter(good).any(|potion| potion.eq_ignore_ascii_case(name))
+        });
+        let (mana, most) = (f64::from(world.stats.mana), f64::from(world.stats.max_mana));
+        self.potions_left == Some(0) && !one_more && mana <= HARDLY_ANY_MANA * most
     }
 
     /// Whether a remedy was tried so lately that the server's next small line
@@ -1081,6 +1106,7 @@ mod tests {
         leaving: false,
         stays: false,
         parched: false,
+        bare: false,
         hunts: &[],
     };
 
@@ -1378,6 +1404,18 @@ mod tests {
         s.text(Notice::Look, "Using the last health potion...", sent[0].0 + 0.1);
         assert_eq!(s.reflexes.potions_left, Some(0));
         assert!(s.heal(KNIGHT, 3.0, 9.0).is_empty(), "none left, and it knows");
+        // Without mana that is the end of it, unless there is another kind in the bag.
+        (s.world.stats.mana, s.world.stats.max_mana) = (5, 100);
+        assert!(s.reflexes.has_nothing_left(&s.defs, &s.world, [].iter()));
+        let carried = [Item::new(potion)];
+        assert!(s.reflexes.has_nothing_left(&s.defs, &s.world, carried.iter()), "one it cannot drink is none");
+        s.reflexes.refused.clear();
+        assert!(!s.reflexes.has_nothing_left(&s.defs, &s.world, carried.iter()));
+        s.world.stats.mana = 60;
+        assert!(!s.reflexes.has_nothing_left(&s.defs, &s.world, [].iter()), "it can still cast");
+        s.world.stats.mana = 5;
+        s.reflexes.restocked("health potion");
+        assert!(!s.reflexes.has_nothing_left(&s.defs, &s.world, [].iter()), "it has been to the shop");
 
         // A spell the server refuses for good is not said again and again.
         let mut s = Setup::new();
@@ -1492,6 +1530,21 @@ mod tests {
         // Nobody attacking: nothing to run from.
         s.health(20, 0, 30.0);
         assert_eq!(s.urge(KNIGHT, 30.0), None);
+    }
+
+    #[test]
+    fn with_nothing_left_to_heal_with_it_takes_them_on_one_at_a_time_only() {
+        let mut s = Setup::with_a_temple();
+        let temple = s.knowledge.home(s.world.pos.unwrap()).expect("a temple");
+        let (second, bare) = (0x4000_0003, Me { bare: true, ..KNIGHT });
+        s.appears(RAT, "Rat", 101, 100);
+        s.appears(second, "Rat", 100, 101);
+        s.health(130, 0, 0.0);
+        s.server_says(Report::CreatureSquare { id: RAT, mark: Square::Attacking }, 1.0);
+        assert_eq!(s.urge(bare, 1.0), Some(Urge::Fight { id: RAT }));
+        s.server_says(Report::CreatureSquare { id: second, mark: Square::Attacking }, 1.5);
+        assert!(matches!(s.urge(KNIGHT, 1.5), Some(Urge::Fight { .. })), "two rats are nothing much");
+        assert_eq!(s.urge(bare, 1.6), Some(Urge::Flee { to: temple }));
     }
 
     #[test]

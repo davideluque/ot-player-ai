@@ -297,6 +297,8 @@ pub struct Brain {
     out_of_its_depth: bool,
     /// It fights with a wand and its mana is as good as gone: see `MANA_SPENT`.
     spent: bool,
+    /// It has drunk its last potion, has hardly any mana, and is hurt.
+    bare: bool,
     /// The same, whether or not waiting would help. A bot that comes into the game
     /// counts as drained until a look at its mana says otherwise.
     drained: bool,
@@ -427,6 +429,7 @@ impl Brain {
             outbox: Vec::new(),
             out_of_its_depth: false,
             spent: false,
+            bare: false,
             drained: true,
             needy: false,
             wont_mend: false,
@@ -567,6 +570,7 @@ impl Brain {
             leaving: true,
             stays: false,
             parched: false,
+            bare: false,
             hunts: &[],
         };
         let defs = &self.behavior.reflexes;
@@ -1047,6 +1051,11 @@ impl Brain {
             self.drained = spent(self.drained, by_wand, mana);
         }
         self.spent = self.drained && by_wand && !self.wont_mend;
+        // Who has nothing to heal with and has lost blood: home. Not when waiting there
+        // mends nothing either.
+        self.bare = self.reflexes.has_nothing_left(&self.behavior.reflexes, world, self.pack.at_hand(world))
+            && reflexes::health_share(world) < tree::BARE_SHARE
+            && !self.wont_mend;
         // Health that is not coming back is all the health there is: in tenths, so
         // that every scratch does not mean thinking the hunting grounds over.
         let tenth = (world.stats.max_health / 10).max(1);
@@ -1148,7 +1157,7 @@ impl Brain {
                 now,
                 // Nobody goes hunting with a bow and nothing to shoot, or with a
                 // wand and no mana.
-                can_hunt: self.can_hunt && kit.armed != pack::Armed::Empty && !self.spent,
+                can_hunt: self.can_hunt && kit.armed != pack::Armed::Empty && !self.spent && !self.bare,
                 needy: self.needy,
                 wont_mend: self.wont_mend,
                 errand: self.errand,
@@ -1229,6 +1238,8 @@ impl Brain {
             }
         }
         let (vocation, brave) = (self.shared.vocation.as_str(), self.personality.brave);
+        let bare = self.bare;
+        let careful = careful || bare;
         // A wand does nothing at all without mana: no standing off with it then.
         let dry = self.spent && mana < MANA_OUT;
         let harmless = kit.armed == pack::Armed::Empty || (hunter.bare_handed && self.out_of_its_depth) || dry;
@@ -1322,8 +1333,20 @@ impl Brain {
             hunts.to_mut().extend(others);
         }
         let hunts = &hunts[..];
-        let me =
-            reflexes::Me { vocation, brave, careful, fights, harmless, runs, away, leaving, stays, parched, hunts };
+        let me = reflexes::Me {
+            vocation,
+            brave,
+            careful,
+            fights,
+            harmless,
+            runs,
+            away,
+            leaving,
+            stays,
+            parched,
+            bare,
+            hunts,
+        };
         // Healing needs no hands: it goes on beside whatever else is done. Only
         // one thing at a time waits for the server's answer, though: "Sorry, not
         // possible." must not be taken for the answer to something else.
@@ -1492,7 +1515,7 @@ impl Brain {
                 social: self.personality.social,
                 patient: self.personality.patient,
                 busy: self.at_a_counter,
-                spent: self.spent || kit.armed == pack::Armed::Empty,
+                spent: self.spent || self.bare || kit.armed == pack::Armed::Empty,
                 must_leave: self.making_room.is_some(),
                 hunts: false,
                 at_me: &at_me,
@@ -1587,6 +1610,7 @@ impl Brain {
                 prowl: &mut self.prowl,
                 hides,
                 rescuer: &mut self.rescuer,
+                bare,
                 reflex_defs: &self.behavior.reflexes,
                 pack: &mut self.pack,
                 pack_defs: &self.behavior.pack,
