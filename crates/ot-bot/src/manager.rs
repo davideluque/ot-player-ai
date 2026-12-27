@@ -447,9 +447,8 @@ async fn supervise(
         // A bot on the server's waiting list keeps its place. So does one coming
         // back to a character that may still stand there, even after failed tries.
         let permanent = outcome.as_ref().is_err_and(|error| bot::is_permanent_refusal(error, rules));
-        let keep_until = standing_until.filter(|&until| {
-            coming_back && !permanent && Instant::now() < until && setup.roster.has_room_for(&name)
-        });
+        let keep_until = standing_until
+            .filter(|&until| coming_back && !permanent && Instant::now() < until && setup.roster.has_room_for(&name));
         let on_list = outcome.as_ref().is_err_and(|error| error.downcast_ref::<WaitList>().is_some());
         if (keep_until.is_none() && !on_list) || *stop.borrow() {
             setup.roster.give_up_place(&name);
