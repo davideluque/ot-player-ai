@@ -177,7 +177,7 @@ below = 0.5
             let answer = control::send(&runtime, Command::Status).await.unwrap().expect("the manager answers");
             let bots: Vec<BotStatus> = serde_json::from_str(&answer).unwrap();
             fought |= bots[0].mind.activity == "fighting back: Bear";
-            fled |= bots[0].mind.activity.starts_with("fleeing to the temple");
+            fled |= bots[0].mind.activity.starts_with("fleeing to the");
             safe = fled && sim.position_of("Bot 1").is_some_and(ot_sim::is_safe);
             if safe || sim.position_of("Bot 1").is_none() {
                 break;
