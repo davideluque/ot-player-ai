@@ -84,7 +84,7 @@ const LAST_THROWS: u32 = 1;
 /// Whoever throws what it fights with asks others along only with this many left:
 /// they break, and the hunt ends for everybody when its leader has none.
 const THROWS_TO_LEAD: u32 = 3;
-/// Below this share the wand does nothing to speak of: attacked, such a bot runs.
+/// Below this share the wand does nothing to speak of: such a bot cannot fight.
 const MANA_OUT: f64 = 0.03;
 
 /// Whether a bot is spent: it fights with a wand (`by_wand`) and its mana, as a
@@ -106,6 +106,9 @@ const CROWDED_SECONDS: f64 = 1800.0;
 const RAN_FROM_SECONDS: f64 = 1800.0;
 /// A plan that comes to nothing so soon after a flight leaves the bot among monsters.
 const AFTER_A_FLIGHT_SECONDS: f64 = 300.0;
+/// Within this time of the last flight on it, a plan does not go on after another one: what
+/// it ran from is still on that way.
+const RAN_BEFORE_SECONDS: f64 = 300.0;
 const CROWDED_REACH: u32 = 8;
 /// How long it stays out of the game when monsters wait for it outside.
 const BESIEGED_SECONDS: (f64, f64) = (480.0, 900.0);
@@ -282,6 +285,10 @@ pub struct Brain {
     ran_from: Vec<(Position, f64)>,
     /// When it last ran for its life.
     fled_at: Option<f64>,
+    /// It is running, and its plan goes on when it has got away.
+    keeps_its_plan: bool,
+    /// What it was about when it last began to run, and when that was.
+    ran_on: Option<(usize, f64)>,
     /// With nothing better to do after a flight it is on its way to safety, since then.
     gets_out: Option<f64>,
     /// It was walking there a moment ago.
@@ -421,6 +428,8 @@ impl Brain {
             crowded: Vec::new(),
             ran_from: Vec::new(),
             fled_at: None,
+            keeps_its_plan: false,
+            ran_on: None,
             gets_out: None,
             walks_out: false,
             stays_up: false,
@@ -465,6 +474,8 @@ impl Brain {
         // A trip belongs to the plan that was dropped. The fight it may have been
         // in is let go of at the next step, when no fighting plan answers for it.
         self.end_trip();
+        // Nor do the numbers of the goals mean the same.
+        (self.keeps_its_plan, self.ran_on) = (false, None);
     }
 
     /// The hunting trip, if there was one, is off.
@@ -568,6 +579,7 @@ impl Brain {
             careful: false,
             fights: None,
             harmless,
+            on_its_way: false,
             runs: false,
             away: None,
             leaving: true,
@@ -1000,6 +1012,8 @@ impl Brain {
         if world.pos.is_none() {
             return;
         }
+        // Whether it is on its way somewhere: a new plan has yet to set out.
+        let walking = *self.mover.state() == crate::mover::MoveState::Moving;
         self.feels_the_hour(world, now);
         self.keep_the_peace(world, now, out);
         out.append(&mut self.outbox);
@@ -1155,14 +1169,17 @@ impl Brain {
                 self.think_of_travelling(world, &hunter, now);
             }
             let before = self.chooser.current;
+            // Nobody goes hunting with a bow and nothing to shoot, or with a wand and no
+            // mana. Whoever runs out of it on a hunt finds that out there, and the way home
+            // still belongs to the hunt.
+            let ran_out = kit.armed == pack::Armed::Empty || self.spent;
+            let may_hunt = self.trip_over || (self.can_hunt && (!ran_out || self.plan_fights));
             let mind = Mind {
                 world,
                 personality: &self.personality,
                 needs: &self.needs,
                 now,
-                // Nobody goes hunting with a bow and nothing to shoot, or with a
-                // wand and no mana.
-                can_hunt: self.can_hunt && kit.armed != pack::Armed::Empty && !self.spent && !self.bare,
+                can_hunt: may_hunt && !self.bare,
                 needy: self.needy,
                 wont_mend: self.wont_mend,
                 errand: self.errand,
@@ -1358,12 +1375,18 @@ impl Brain {
             hunts.to_mut().extend(others);
         }
         let hunts = &hunts[..];
+        // Home from a hunt or to a shop it still wants after a flight; to hunt it does not.
+        let goes_on = self.chooser.current.is_some_and(|cur| {
+            let hunts = goals[cur].satisfies.iter().any(|(need, _)| *need == needs::Need::Hunt);
+            self.trip_over || (!hunts && self.plans[cur].leads_somewhere())
+        });
         let me = reflexes::Me {
             vocation,
             brave,
             careful,
             fights,
             harmless,
+            on_its_way: walking,
             runs,
             away,
             leaving,
@@ -1425,13 +1448,12 @@ impl Brain {
                 self.reflexes.stand_down(&mut self.mover, out);
             }
         }
-        // Whatever the bot was about when it had to run is over, not put off.
         let fleeing = matches!(urge, Some(reflexes::Urge::Flee { .. }));
-        if fleeing && !std::mem::replace(&mut self.fleeing, fleeing) {
+        let sets_out = fleeing && !self.fleeing;
+        if sets_out {
             // Wherever it was going, it is not going there now.
             self.mover.stop();
             self.finds.forget_the_job();
-            self.status.flights += u32::from(self.chooser.current.is_some());
             let health = (reflexes::health_share(world) * 100.0).round();
             let unarmed = match (self.out_of_its_depth, kit.armed) {
                 (true, pack::Armed::Ready) => ", with little left to fight with",
@@ -1453,10 +1475,22 @@ impl Brain {
                 let from = if foes.is_empty() { String::new() } else { format!(", from {foes}") };
                 self.notes.push(format!("runs for it at {health:.0}% of their health{unarmed}{from}"));
             }
-            self.chooser.finished(goals, true, now);
+            let again = |(goal, at): (usize, f64)| Some(goal) == self.chooser.current && now - at < RAN_BEFORE_SECONDS;
+            self.keeps_its_plan = goes_on && !self.ran_on.is_some_and(again);
+            self.ran_on = self.chooser.current.map(|goal| (goal, now));
             self.pack.leave_the_bodies(out);
-            (self.trip, self.trip_over) = (None, false);
             self.plan_fights = false;
+        }
+        // A hunt is over when the bot has to run, not put off, and so is standing about. The
+        // way home or to a shop starts over when it has got away, unless a player is at it too
+        // or it is asked to leave, be it only while it runs.
+        if sets_out || self.keeps_its_plan {
+            self.keeps_its_plan &= fleeing && blows.is_empty() && !runs && !leaving;
+            if fleeing && !self.keeps_its_plan {
+                self.status.flights += u32::from(self.chooser.current.is_some());
+                self.chooser.finished(goals, true, now);
+                (self.trip, self.trip_over) = (None, false);
+            }
         }
         self.fleeing = fleeing;
         if fleeing {
@@ -2031,7 +2065,9 @@ impl Drop for Brain {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::knowledge::Beast;
     use crate::world::tests::world;
+    use ot_game::report::PlayerStats;
     use ot_game::{Conditions, Notice};
 
     #[test]
@@ -2060,10 +2096,188 @@ mod tests {
     }
 
     fn brain(plans: &str) -> Brain {
+        brain_with(plans, Shared::default())
+    }
+
+    fn brain_with(plans: &str, shared: Shared) -> Brain {
         let text = format!("[need.restless]\nrise_per_minute = 1\nfall_per_minute = 1\n[goal.go]\nplan = \"main\"\nscore = [{{ input = \"always\" }}]\n{plans}");
         let behavior =
             Behavior::from_sources(&[("test.toml".to_string(), text)], &[], crate::profile::rules()).unwrap();
-        Brain::new(Rc::new(behavior), Personality::default(), Vec::new(), Rng::seeded(7), Shared::default())
+        Brain::new(Rc::new(behavior), Personality::default(), Vec::new(), Rng::seeded(7), shared)
+    }
+
+    const RUNS: &str = "[reflex.fight_back]\ncalm_after_seconds = 4\n[reflex.flee]\nbelow = 0.5\n";
+
+    /// In a street some way from the temple, with a rat beside it that can take so much at
+    /// once, and a player. The plan has begun, and nothing has happened yet.
+    fn in_the_street(plans: &str, worst_hit: u32) -> (Brain, World) {
+        let rows = ["###########", "#.........#", "#.........#", "#...:::::.#", "#...::T::.#", "###########"];
+        let mut town = crate::knowledge::tests::knowledge(&rows);
+        let damage_per_second = f64::from(worst_hit) / 4.0;
+        let rat = Beast { health: 20, worst_hit, hardest: worst_hit, damage_per_second, experience: 5, drops: true };
+        town.add_beast("Rat", rat);
+        let mut brain = brain_with(&format!("{plans}{RUNS}"), Shared { knowledge: Rc::new(town), ..Shared::default() });
+        let mut world = world();
+        world.pos = Some(Position::new(101, 101, 7));
+        for (id, name, x) in [(RAT, "Rat", 102), (ANA, "Ana", 103)] {
+            let thing = crate::world::tests::creature(id, name, true, 0);
+            let pos = Position::new(x, 101, 7);
+            world.apply(ot_game::Report::TileAdd { pos, stack_pos: 1, thing }, 0.0, &mut Vec::new());
+        }
+        has(&mut world, 200, 100);
+        // It has long since seen what it has on it.
+        brain.in_the_game_since = Some(-100.0);
+        brain.tick(&world, 1.0, &mut Vec::new());
+        assert_eq!(brain.chooser.current, Some(0));
+        (brain, world)
+    }
+
+    const RAT: u32 = 0x4000_0001;
+    const ANA: u32 = 0x1000_0010;
+
+    fn has(world: &mut World, health: u32, mana: u32) {
+        let stats = PlayerStats { health, max_health: 200, mana, max_mana: 100, level: 8, ..PlayerStats::default() };
+        world.apply(ot_game::Report::Stats(stats), 0.0, &mut Vec::new());
+    }
+
+    #[test]
+    fn a_mage_without_mana_walks_on_past_a_rat_and_runs_from_what_can_hurt_it() {
+        let bitten = |worst_hit: u32| {
+            let (mut brain, mut world) = in_the_street("[plan.main]\nsteps = [{ walk_to = \"temple\" }]\n", worst_hit);
+            world.inventory[ot_game::Slot::LeftHand] = Some(ot_game::Item::new(crate::world::tests::ROD));
+            has(&mut world, 200, 0);
+            let to = brain.mover.goal();
+            brain.on_events(&world, &[Event::AttackedBy { id: RAT }], 1.1);
+            brain.tick(&world, 1.1, &mut Vec::new());
+            assert_eq!(brain.chooser.current, Some(0), "it still wants to get there");
+            (brain.fleeing, brain.alarmed, to.is_some() && brain.mover.goal() == to)
+        };
+        assert_eq!(bitten(8), (false, false, true));
+        assert!(bitten(60).0);
+    }
+
+    #[test]
+    fn at_the_end_of_its_walk_it_is_not_on_its_way_any_more() {
+        let there = "[plan.main]\nsteps = [{ walk_to = \"random_spot\", radius = 1 }, { idle = [60, 240] }]\n";
+        let (mut brain, mut world) = in_the_street(there, 8);
+        world.inventory[ot_game::Slot::LeftHand] = Some(ot_game::Item::new(crate::world::tests::ROD));
+        has(&mut world, 200, 0);
+        world.pos = brain.mover.goal();
+        brain.mover.arrive_for_tests();
+        brain.tick(&world, 1.1, &mut Vec::new());
+        brain.on_events(&world, &[Event::AttackedBy { id: RAT }], 1.2);
+        brain.tick(&world, 1.2, &mut Vec::new());
+        assert!(brain.fleeing, "it does not stand there to be bitten");
+        assert_eq!(brain.chooser.current, None, "nor does it come back to stand there");
+    }
+
+    #[test]
+    fn a_flight_ends_a_hunt_but_not_the_way_to_a_shop() {
+        let walk = "[plan.main]\nsteps = [{ walk_to = \"temple\" }]\n";
+        let bitten = |brain: &mut Brain, world: &mut World, from: u32, now: f64| {
+            has(world, 40, 100);
+            brain.on_events(world, &[Event::AttackedBy { id: from }], now);
+            brain.tick(world, now, &mut Vec::new());
+            assert!(brain.fleeing);
+            brain.chooser.current == Some(0)
+        };
+        // Whether anything is left of its plan when it runs, badly hurt, from whoever it is.
+        let goes_on = |plans: &str, leaving: bool, from: u32| {
+            let (mut brain, mut world) = in_the_street(plans, 8);
+            brain.making_room = leaving.then_some((0.0, None));
+            bitten(&mut brain, &mut world, from, 1.1)
+        };
+        assert!(goes_on(walk, false, RAT));
+        assert!(!goes_on("[plan.main]\nsteps = [{ wait = [500, 600] }]\n", false, RAT));
+        let hunt = format!("satisfies = {{ hunt = 1.0 }}\n[need.hunt]\nrise_per_minute = 1\n{walk}");
+        assert!(!goes_on(&hunt, false, RAT), "out hunting");
+        // Nothing new for whoever is asked to leave, or runs from a player.
+        assert!(!goes_on(walk, true, RAT));
+        assert!(!goes_on(walk, false, ANA));
+
+        let on_the_run = || {
+            let (mut brain, mut world) = in_the_street(walk, 8);
+            assert!(bitten(&mut brain, &mut world, RAT, 1.1));
+            (brain, world)
+        };
+        // Nor when that comes only while it runs from the rat.
+        let (mut brain, mut world) = on_the_run();
+        assert!(!bitten(&mut brain, &mut world, ANA, 1.3), "a player joins in");
+        let (mut brain, world) = on_the_run();
+        brain.making_room = Some((1.2, None));
+        brain.tick(&world, 1.3, &mut Vec::new());
+        assert_eq!((brain.fleeing, brain.chooser.current), (true, None), "asked to leave");
+
+        // Rid of the rat, it goes on.
+        let rid_of_it = || {
+            let (mut brain, mut world) = on_the_run();
+            has(&mut world, 200, 100);
+            brain.tick(&world, 9.0, &mut Vec::new());
+            assert!(!brain.fleeing && brain.mover.goal().is_some());
+            assert!(brain.status.activity.starts_with("go > main"), "{}", brain.status.activity);
+            assert_eq!(brain.status.flights, 0, "no plan has ended by it");
+            (brain, world)
+        };
+        // But not again and again to where the rat is waiting.
+        let (mut brain, mut world) = rid_of_it();
+        assert!(!bitten(&mut brain, &mut world, RAT, 20.0));
+        assert_eq!(brain.status.flights, 1);
+        let (mut brain, mut world) = rid_of_it();
+        assert!(bitten(&mut brain, &mut world, RAT, 9.0 + RAN_BEFORE_SECONDS), "that was another one");
+    }
+
+    /// With the behaviour files as they are: the last arrow is shot, and the bot looks every
+    /// second at what else there is to do.
+    #[test]
+    fn the_way_home_from_a_hunt_outlives_the_last_arrow_and_a_flight() {
+        use crate::world::tests::{creature, stand_at, ARROW, BOW};
+        use ot_game::{Item, Slot};
+        let files = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../behavior");
+        let behavior = Behavior::load(&files, &[], crate::profile::rules()).unwrap();
+        let hunt = behavior.goals.iter().position(|goal| goal.name == "hunt");
+        let shared = Shared { knowledge: Rc::new(crate::knowledge::tests::islands()), ..Shared::default() };
+        let mut brain = Brain::new(Rc::new(behavior), Personality::default(), Vec::new(), Rng::seeded(7), shared);
+        brain.in_the_game_since = Some(-100.0);
+        // Whatever the hour is.
+        brain.stay_up(true);
+        brain.needs.set(needs::Need::Hunt, 1.0);
+        brain.chooser.current = hunt;
+        let mut world = world();
+        stand_at(&mut world, Position::new(102, 102, 7));
+        has(&mut world, 200, 100);
+        world.inventory[Slot::LeftHand] = Some(Item::new(BOW));
+        world.inventory[Slot::Belt] = Some(Item { id: ARROW, subtype: Some(50) });
+        let mut now = 1.0;
+        while !brain.plan_fights && now < 60.0 {
+            brain.tick(&world, now, &mut Vec::new());
+            if let Some(to) = brain.mover.goal().filter(|_| brain.trip.is_some()) {
+                stand_at(&mut world, to);
+            }
+            now += 0.5;
+        }
+        assert!(brain.plan_fights && brain.chooser.current == hunt, "it hunts: {}", brain.status.activity);
+
+        world.inventory[Slot::Belt] = None;
+        brain.next_evaluation = 0.0;
+        for _ in 0..8 {
+            brain.tick(&world, now, &mut Vec::new());
+            assert!(brain.trip_over && brain.chooser.current == hunt, "at {now}: {}", brain.status.reason);
+            now += 1.0;
+        }
+        // Something nobody knows comes along: it runs, and then goes on home.
+        let beside = world.pos.and_then(|here| here.step(ot_game::Direction::East)).unwrap();
+        let thing = creature(RAT, "Dragon", true, 0);
+        world.apply(ot_game::Report::TileAdd { pos: beside, stack_pos: 1, thing }, now, &mut Vec::new());
+        brain.on_events(&world, &[Event::AttackedBy { id: RAT }], now);
+        brain.tick(&world, now, &mut Vec::new());
+        assert!(brain.fleeing);
+        while brain.fleeing && now < 120.0 {
+            assert!(brain.trip_over && brain.chooser.current == hunt, "at {now}: {}", brain.status.reason);
+            now += 1.0;
+            brain.tick(&world, now, &mut Vec::new());
+        }
+        assert!(!brain.fleeing && brain.trip_over && brain.chooser.current == hunt, "{}", brain.status.reason);
+        assert_eq!(brain.status.flights, 0);
     }
 
     #[test]
