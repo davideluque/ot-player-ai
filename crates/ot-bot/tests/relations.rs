@@ -252,8 +252,10 @@ async fn a_bot_beside_an_enemy_hunts_in_peace_or_leaves_and_says_why() {
     let hothead = "[temperament.hothead]\nchance = 1.0\nquarrels = 1.0\n";
     install.use_behavior(&format!("{rests_little}\n{and_home}\n{hothead}"));
     remembers_from(ot_bot::wardrobe::today(), &install, "Bot 1", "Bruno", What::Killed, 3);
-    // Bruno was there first, in the middle of the only ground there is.
-    let there = Position::new(1051, 1001, FLOOR);
+    // Bruno was there first, in the middle of the only ground there is, and right beside
+    // none of the rats: those would be his.
+    let there = Position::new(1053, 1000, FLOOR);
+    assert!(ot_sim::RATS.iter().all(|rat| rat.distance(there) > 1));
     sim.add_puppet("Bruno", there);
     let world = install.config();
     let story = || {
@@ -282,9 +284,12 @@ async fn a_bot_beside_an_enemy_hunts_in_peace_or_leaves_and_says_why() {
             }
             assert!(!beside_them(), "it says so and stays: {}", story());
         } else {
-            // One more rat for it, right beside Bruno.
+            // It may have killed all there were by now. Two more, and they are not his either.
             let before = killed();
-            sim.add_monster("Rat", Position::new(1050, 1001, FLOOR), 30, 0);
+            for at in [Position::new(1050, 1000, FLOOR), Position::new(1051, 1003, FLOOR)] {
+                assert!(at.distance(there) > 1);
+                sim.add_monster("Rat", at, 30, 0);
+            }
             for _ in 0..40 {
                 tokio::time::sleep(Duration::from_secs(1)).await;
                 if killed() > before {
