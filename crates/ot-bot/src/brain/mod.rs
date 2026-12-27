@@ -1254,7 +1254,6 @@ impl Brain {
                 (true, _) => ", with nothing to fight with",
                 (false, _) => "",
             };
-            self.fled_at = Some(now);
             // The next hunt goes somewhere else, if there is such a place. The bold are back sooner.
             let until = now + RAN_FROM_SECONDS * (1.5 - self.personality.brave);
             let ground = self.trip.and_then(|i| self.shared.knowledge.grounds.get(i)).map(|ground| ground.center);
@@ -1276,6 +1275,9 @@ impl Brain {
             self.plan_fights = false;
         }
         self.fleeing = fleeing;
+        if fleeing {
+            self.fled_at = Some(now);
+        }
         self.mover.keep_in(self.to_shelter || matches!(urge, Some(reflexes::Urge::Stay)));
         if let Some(urge) = urge {
             close_a_stray_shop(world, &mut self.shop_closed_at, now, out);
@@ -1385,12 +1387,24 @@ impl Brain {
             _ => company,
         };
         let in_company = company.is_some();
-        let gets_out = !in_company
-            && !self.to_shelter
-            && self.gets_out.is_some_and(|since| tree::gets_out(&around, &mut self.mover, since, now));
-        if !gets_out {
-            self.gets_out = None;
+        // With somebody else it goes where they go; alone again, it still wants to get out.
+        if in_company {
+            self.gets_out = self.gets_out.map(|_| now);
         }
+        let way_out = self.gets_out.filter(|_| !in_company && !self.to_shelter);
+        let way_out = way_out.map(|since| tree::way_out(&around, &mut self.mover, since, now));
+        match way_out {
+            Some(tree::WayOut::Over) => self.gets_out = None,
+            Some(tree::WayOut::To(shelter)) => {
+                // Whatever plan was tried meanwhile gives way to that walk.
+                if let Some(cur) = self.chooser.current {
+                    self.plans[cur].reset(&mut self.mover, &mut self.voice);
+                }
+                self.mover.go(shelter, 0, now);
+            }
+            Some(tree::WayOut::Walks | tree::WayOut::Shut) | None => {}
+        }
+        let gets_out = matches!(way_out, Some(tree::WayOut::Walks | tree::WayOut::To(_)));
         if let Some(doing) = company {
             if self.chooser.current.is_some() {
                 // Whatever it was about is dropped for them.
@@ -1472,7 +1486,7 @@ impl Brain {
                         let just_fled = self.fled_at.is_some_and(|at| now - at < AFTER_A_FLIGHT_SECONDS);
                         if just_fled && !world.pos.is_some_and(|here| self.shared.knowledge.is_safe(here)) {
                             self.mover.stop();
-                            self.gets_out = Some(now);
+                            self.gets_out.get_or_insert(now);
                         }
                     }
                     // A plan whose steps were all skipped has seen to nothing.
@@ -2020,8 +2034,16 @@ mod tests {
         brain.tick(&world, 41.0, &mut Vec::new());
         assert_eq!(brain.gets_out, None);
         world.pos = Some(street);
-        let (brain, _) = sets_out(false, &world);
-        assert_eq!(brain.gets_out, None, "nothing was after it");
+        let (idle, _) = sets_out(false, &world);
+        assert_eq!(idle.gets_out, None, "nothing was after it");
+        // Shut out after a fight with a player, it does not stand and wait for that to end:
+        // its plans go on, and it sets out as soon as it may.
+        world.conditions = Conditions::NONE.with(ot_game::Condition::ProtectionZoneBlock);
+        let (mut shut, to) = sets_out(true, &world);
+        assert!(to.is_none() && shut.gets_out.is_some(), "{to:?}");
+        world.conditions = Conditions::NONE;
+        shut.tick(&world, 41.0, &mut Vec::new());
+        assert!(shut.mover.goal().is_some_and(|to| town.is_safe(to)));
     }
 
     #[test]

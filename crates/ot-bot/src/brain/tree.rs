@@ -314,19 +314,29 @@ fn rather_not(ctx: &Ctx) -> Vec<usize> {
 /// whatever comes to its mind there.
 const GET_OUT_SECONDS: f64 = 300.0;
 
-/// After a flight nobody settles down among monsters: it walks to safety first. Whether
-/// it is still on its way there, `since` then.
-pub fn gets_out(around: &Surroundings, mover: &mut Mover, since: f64, now: f64) -> bool {
-    let safe = around.world.pos.is_some_and(|here| around.knowledge.is_safe(here));
-    if safe || now - since > GET_OUT_SECONDS {
-        return false;
+/// After a flight nobody settles down among monsters: it walks to safety first.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum WayOut {
+    /// It is safe, or has tried for long enough.
+    Over,
+    /// On its way there.
+    Walks,
+    /// Here it would go.
+    To(Position),
+    /// Nowhere lets it in just now: its plans go on until one does.
+    Shut,
+}
+
+/// How that stands, for a bot that needs to get out `since` then.
+pub fn way_out(around: &Surroundings, mover: &mut Mover, since: f64, now: f64) -> WayOut {
+    let is_safe = |pos: Position| around.knowledge.is_safe(pos);
+    if around.world.pos.is_some_and(is_safe) || now - since > GET_OUT_SECONDS {
+        return WayOut::Over;
     }
-    if *mover.state() != MoveState::Moving {
-        if let Some(shelter) = shelter(around, mover, now) {
-            mover.go(shelter, 0, now);
-        }
+    if *mover.state() == MoveState::Moving && mover.goal().is_some_and(is_safe) {
+        return WayOut::Walks;
     }
-    true
+    shelter(around, mover, now).map_or(WayOut::Shut, WayOut::To)
 }
 
 /// The grounds that bots it holds a grudge against are on, or on their way to.
@@ -775,8 +785,13 @@ impl Node {
                 if ground.is_some_and(|g| was_asked_away(ctx, g) || lost_heart(g)) {
                     ctx.mover.stop();
                     *started = false;
+                    let not_there = rather_not(ctx);
                     let claims = ctx.claims.borrow();
-                    *ctx.trip = hunting::pick(ctx.knowledge, &claims, ctx.owner, here, &ctx.hunter, ctx.rng, &[]);
+                    let mut pick = |not: &[usize]| {
+                        hunting::pick(ctx.knowledge, &claims, ctx.owner, here, &ctx.hunter, ctx.rng, not)
+                    };
+                    let elsewhere = pick(&not_there);
+                    *ctx.trip = elsewhere.or_else(|| pick(&[]));
                     return if ctx.trip.is_some() { Status::Running } else { Status::Failure };
                 }
                 match ctx.mover.state() {
@@ -1108,7 +1123,8 @@ impl Node {
                         moving_on.beside = None;
                     }
                     moving_on.left.extend(*ctx.trip);
-                    moving_on.left.extend(rather_not(ctx));
+                    let not_there = rather_not(ctx);
+                    moving_on.left.extend(&not_there);
                     let time_left = end - ctx.now > MOVE_ON_SECONDS;
                     let mut choose = |left: &[usize]| {
                         let claims = ctx.claims.borrow();
@@ -1119,8 +1135,12 @@ impl Node {
                     // back there meanwhile. With one ground only, it waits on it.
                     // (Unless somebody is on it whom it will not have beside it.)
                     if let (None, true, Some(current), None) = (next, time_left, *ctx.trip, &leaves) {
-                        moving_on.left = vec![current];
+                        moving_on.left = [&[current][..], &not_there].concat();
                         next = choose(&moving_on.left);
+                        if next.is_none() {
+                            moving_on.left = vec![current];
+                            next = choose(&moving_on.left);
+                        }
                         if next.is_none() {
                             *quiet_since = Some(ctx.now);
                             return Status::Running;
