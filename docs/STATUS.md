@@ -17,7 +17,7 @@ to 5 bots on a machine with 4 GB. The owner does the launch.
 | Eight hours in one go (#72) | done with 15 bots: no crash, a restart of the server on the way, 240 MB, 11 bots in the game on average and 3 at the lowest moment; seven deaths |
 | Running away less, reacting like a person (#148) | done: two hours with 15 bots, 67 flights where it had been 187 in the same time, a new monster noticed after typically 0.8 s |
 | A cornered bot stops hitting what its weapon cannot hurt (#154) | done: two hours with 15 bots without a death; penned in by skeletons on purpose, three of three found the one monster they could kill, before that none |
-| Whatever comes next | ten open pull requests, none of them played yet: one or two at a time, two hours each |
+| Whatever comes next | the open pull requests, one after the other; `main` plays two hours after every two or three of them |
 | Fights with players and thieves as in the real Tibia (#112) | after the launch work |
 
 Living in a town, friends and rivals, hunting in groups, small talk in English and
