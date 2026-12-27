@@ -47,6 +47,8 @@ pub struct Dull {
     tried: HashMap<u32, (u16, f64)>,
     /// The weapon and the monster's name in small letters, and until when that counts.
     known: HashMap<(u16, String), f64>,
+    /// Whom it has given up on, whatever the reason, and until when.
+    let_be: HashMap<u32, f64>,
 }
 
 /// The weapon in the bot's hands, and of which kind.
@@ -111,6 +113,7 @@ impl Dull {
             (fight.seconds, fight.in_all) = (0.0, 0.0);
             if target {
                 self.tried.remove(&id);
+                self.let_be.remove(&id);
             }
             self.known.remove(&(fight.weapon, fight.name.clone()));
         }
@@ -125,8 +128,21 @@ impl Dull {
         tried.map_or(0, |(_, at)| 1 + (at * 1000.0) as u64)
     }
 
-    /// Whether it knows that what it holds does nothing to this one.
+    /// It got nowhere with this one. It might as well be made of stone.
+    pub fn lets_be(&mut self, foe: u32, until: f64, now: f64) {
+        self.let_be.retain(|_, until| now < *until);
+        self.let_be.insert(foe, until);
+    }
+
+    pub fn lets_nobody_be(&mut self) {
+        self.let_be.clear();
+    }
+
+    /// Whether it knows that what it holds does nothing to this one, or has given up on it.
     pub fn against(&self, world: &World, foe: &Creature, now: f64) -> bool {
+        if foe.kind == CreatureKind::Monster && self.let_be.get(&foe.id).is_some_and(|until| now < *until) {
+            return true;
+        }
         if self.known.is_empty() || foe.kind != CreatureKind::Monster {
             return false;
         }

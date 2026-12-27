@@ -75,6 +75,8 @@ const HELD_UP_SECONDS: f64 = 4.0;
 const ASIDE_SECONDS: f64 = 3.0;
 const ASIDE_AGAIN_SECONDS: f64 = 45.0;
 const CUTS_SECONDS: f64 = 8.0;
+/// And for so long when it has run for minutes and got nowhere.
+const STANDS_SECONDS: f64 = 60.0;
 /// After that it all begins again, with so long for the straight way.
 const TRIES_AGAIN_SECONDS: f64 = 2.0;
 /// A safe place it sees, and could walk to in so many steps, it runs to before any other;
@@ -1147,6 +1149,27 @@ impl Reflexes {
     /// Everything in sight that it would hit in vain.
     pub fn all_in_vain(&self, world: &World, now: f64) -> Vec<u32> {
         world.visible_creatures().filter(|c| self.dull.against(world, c, now)).map(|c| c.id).collect()
+    }
+
+    /// It got nowhere with this one: only when there is no way out does it go for it again.
+    pub fn lets_be(&mut self, foe: u32, until: f64, now: f64) {
+        self.dull.lets_be(foe, until, now);
+    }
+
+    /// Whether the one it fights is a player who is hitting it.
+    pub fn defends_itself_against_a_player(&self, defs: &ReflexDefs, world: &World, now: f64) -> bool {
+        self.target.is_some_and(|target| self.attackers_now(defs, world, now).contains(&(target, false)))
+    }
+
+    /// Running gets it nowhere: not to that refuge, then, and aside before straight on. Where
+    /// it has only run and not fought (`only_ran`), it makes a stand for a while, whoever it is.
+    pub fn runs_another_way(&mut self, only_ran: bool, now: f64) {
+        (self.refuge, self.refuge_again_at) = (None, now + REFUGE_HOLDS);
+        self.aside_again_at = now;
+        if only_ran {
+            self.no_way_until = now + STANDS_SECONDS;
+            self.dull.lets_nobody_be();
+        }
     }
 
     /// The monsters that are at the bot right now, nearest first.

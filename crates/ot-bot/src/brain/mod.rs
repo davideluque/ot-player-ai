@@ -24,6 +24,7 @@ pub mod hunting;
 pub mod manners;
 mod nature;
 pub mod needs;
+mod nowhere;
 pub mod pace;
 pub mod pack;
 pub mod pieces;
@@ -150,6 +151,9 @@ pub struct MindStatus {
     /// What the bot lacks of the things it should not be without.
     #[serde(default)]
     pub kit: String,
+    /// Where it has tried one thing after the other, and nothing got it anywhere.
+    #[serde(default)]
+    pub stuck: String,
     /// What kind of thing it is doing: hunting, idle, shopping or walking.
     #[serde(default)]
     pub doing: String,
@@ -242,6 +246,9 @@ pub struct Brain {
     temper: temperament::Temperament,
     /// It is late, and not quite itself: `temper` is what has become of it.
     naughty: bool,
+    /// Whether it gets anywhere with what it is after, and whether that is its plan just now.
+    nowhere: nowhere::Nowhere,
+    at_its_plan: bool,
     /// Up to when its hunting is counted.
     counted_to: Option<f64>,
     /// A reflex has the body; the plan waits.
@@ -376,6 +383,7 @@ impl Brain {
         shared.people.borrow_mut().draw_the_lines(&behavior.relations);
         let status = MindStatus { temperament: temper.name.clone(), ..MindStatus::default() };
         let pace = pace::Pace::of(&personality, rng.clone().next_u64());
+        let nowhere = nowhere::Nowhere::of(&personality, rng.clone().next_u64());
         let mut pack = pack::Pack::of(&shared.vocation);
         pack.band = Some((Rc::clone(&shared.bands), shared.owner));
         if let Some(balance) = shared.savings.get() {
@@ -406,6 +414,8 @@ impl Brain {
             quarrels: quarrel::Quarrels::default(),
             caught: caught::Caught::default(),
             naughty: false,
+            nowhere,
+            at_its_plan: false,
             counted_to: None,
             prowl: prowl::Prowl::default(),
             rescuer: Default::default(),
@@ -1044,6 +1054,7 @@ impl Brain {
     pub fn tick(&mut self, world: &World, now: f64, out: &mut Vec<Deed>) {
         let before = out.len();
         self.live(world, now, out);
+        self.sees_whether_it_gets_anywhere(world, now, out);
         self.shows_it_is_there(world, now, before, out);
     }
 
@@ -1837,6 +1848,7 @@ impl Brain {
                 night,
                 clock: (self.clock)(),
             };
+            self.at_its_plan = true;
             let status = self.plans[cur].tick(&mut ctx);
             let activity = std::mem::take(&mut ctx.activity);
             let fights = ctx.fights && status == Status::Running;
@@ -2221,7 +2233,7 @@ mod tests {
         assert_eq!(blow("You lose 12 hitpoints."), None);
     }
 
-    fn brain(plans: &str) -> Brain {
+    pub(super) fn brain(plans: &str) -> Brain {
         brain_with(plans, Shared::default())
     }
 
@@ -2236,7 +2248,7 @@ mod tests {
 
     /// In a street some way from the temple, with a rat beside it that can take so much at
     /// once, and a player. The plan has begun, and nothing has happened yet.
-    fn in_the_street(plans: &str, worst_hit: u32) -> (Brain, World) {
+    pub(super) fn in_the_street(plans: &str, worst_hit: u32) -> (Brain, World) {
         let rows = ["###########", "#.........#", "#.........#", "#...:::::.#", "#...::T::.#", "###########"];
         let mut town = crate::knowledge::tests::knowledge(&rows);
         let damage_per_second = f64::from(worst_hit) / 4.0;
@@ -2258,10 +2270,10 @@ mod tests {
         (brain, world)
     }
 
-    const RAT: u32 = 0x4000_0001;
+    pub(super) const RAT: u32 = 0x4000_0001;
     const ANA: u32 = 0x1000_0010;
 
-    fn has(world: &mut World, health: u32, mana: u32) {
+    pub(super) fn has(world: &mut World, health: u32, mana: u32) {
         let stats = PlayerStats { health, max_health: 200, mana, max_mana: 100, level: 8, ..PlayerStats::default() };
         world.apply(ot_game::Report::Stats(stats), 0.0, &mut Vec::new());
     }
@@ -2352,11 +2364,10 @@ mod tests {
         assert!(bitten(&mut brain, &mut world, RAT, 9.0 + RAN_BEFORE_SECONDS), "that was another one");
     }
 
-    /// With the behaviour files as they are: the last arrow is shot, and the bot looks every
-    /// second at what else there is to do.
-    #[test]
-    fn the_way_home_from_a_hunt_outlives_the_last_arrow_and_a_flight() {
-        use crate::world::tests::{creature, stand_at, ARROW, BOW};
+    /// With the behaviour files as they are: an archer has come to its hunting ground, and sees
+    /// nothing there. Also gives the time.
+    pub(super) fn out_hunting() -> (Brain, World, f64) {
+        use crate::world::tests::{stand_at, ARROW, BOW};
         use ot_game::{Item, Slot};
         let files = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../behavior");
         let behavior = Behavior::load(&files, &[], crate::profile::rules()).unwrap();
@@ -2382,8 +2393,16 @@ mod tests {
             now += 0.5;
         }
         assert!(brain.plan_fights && brain.chooser.current == hunt, "it hunts: {}", brain.status.activity);
+        (brain, world, now)
+    }
 
-        world.inventory[Slot::Belt] = None;
+    /// The last arrow is shot, and the bot looks every second at what else there is to do.
+    #[test]
+    fn the_way_home_from_a_hunt_outlives_the_last_arrow_and_a_flight() {
+        use crate::world::tests::creature;
+        let (mut brain, mut world, mut now) = out_hunting();
+        let hunt = brain.chooser.current;
+        world.inventory[ot_game::Slot::Belt] = None;
         brain.next_evaluation = 0.0;
         for _ in 0..8 {
             brain.tick(&world, now, &mut Vec::new());

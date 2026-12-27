@@ -300,6 +300,11 @@ impl Mover {
         self.last_progress = self.last_progress.max(until);
     }
 
+    /// Whether it stands still on purpose.
+    pub fn pauses(&self, now: f64) -> bool {
+        now < self.paused_until
+    }
+
     /// Routes from now on keep out of reach of these wherever there is another way.
     pub fn fear(&mut self, fears: Vec<(Position, u32)>) {
         self.fears = fears;
