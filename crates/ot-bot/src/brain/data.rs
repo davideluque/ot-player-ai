@@ -789,6 +789,7 @@ impl Behavior {
                             let quarrels = f.number_in("quarrels", 0.0, 1.0)?.unwrap_or(0.0);
                             let follows = f.number_in("follows", 0.0, 60.0)?.unwrap_or(0.0);
                             let hunts_marked = f.number_in("hunts_marked", 0.0, 1.0)?.unwrap_or(0.0);
+                            let late = f.number_in("late", 0.0, 1.0)?.unwrap_or(0.0);
                             f.finish()?;
                             let name = name.clone();
                             temperaments.kinds.push(Temperament {
@@ -802,6 +803,7 @@ impl Behavior {
                                 quarrels,
                                 follows,
                                 hunts_marked,
+                                late,
                             });
                         }
                         "players" => {

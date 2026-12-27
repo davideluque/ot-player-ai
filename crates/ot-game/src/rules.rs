@@ -36,6 +36,12 @@ impl Rules {
         let (hour, minute) = self.daily_restart?;
         Some((f64::from(hour * 3600 + minute * 60) - clock).rem_euclid(DAY))
     }
+
+    /// The server's own day at `clock`, from one daily restart to the next, as a number.
+    pub fn day(&self, clock: f64) -> Option<i64> {
+        let (hour, minute) = self.daily_restart?;
+        Some(((clock - f64::from(hour * 3600 + minute * 60)) / 86_400.0).floor() as i64)
+    }
 }
 
 /// How long a step takes.

@@ -226,6 +226,10 @@ pub struct Brain {
     pack: pack::Pack,
     shop_closed_at: f64,
     temper: temperament::Temperament,
+    /// It is late, and not quite itself: `temper` is what has become of it.
+    naughty: bool,
+    /// Up to when its hunting is counted.
+    counted_to: Option<f64>,
     /// A reflex has the body; the plan waits.
     alarmed: bool,
     /// The server has been told how this bot fights.
@@ -368,6 +372,8 @@ impl Brain {
             looking_back: band::LookingBack::default(),
             reflexes: reflexes::Reflexes::at(pace),
             quarrels: quarrel::Quarrels::default(),
+            naughty: false,
+            counted_to: None,
             prowl: prowl::Prowl::default(),
             rescuer: Default::default(),
             giving: Default::default(),
@@ -424,6 +430,7 @@ impl Brain {
         // A goal that is resting keeps resting: a reload must not make every bot greet again.
         self.chooser = self.chooser.carried_over(&self.behavior.goals, &behavior.goals);
         self.temper = behavior.temperaments.of(&self.shared.born, self.shared.temperament.as_deref());
+        self.naughty = false;
         self.status.temperament = self.temper.name.clone();
         // The chances may have changed: yesterday's choices do not stand.
         self.shared.people.borrow_mut().forget_choices();
@@ -938,10 +945,36 @@ impl Brain {
         }
     }
 
+    /// Late in the server's day, after hours of hunting, some get naughty.
+    fn feels_the_hour(&mut self, world: &World, now: f64) {
+        // Once a second is often enough for that.
+        if self.counted_to.is_some_and(|at| now - at < 1.0) {
+            return;
+        }
+        let since = self.counted_to.replace(now).unwrap_or(now);
+        let clock = (self.clock)();
+        let (Some(day), Some(left)) = (world.rules.day(clock), world.rules.restarts_after(clock)) else { return };
+        let hunting = if self.status.doing == "hunting" { (now - since).clamp(0.0, 5.0) } else { 0.0 };
+        let hunted = self.shared.people.borrow_mut().hunted_today(day, hunting);
+        let nature = || self.behavior.temperaments.of(&self.shared.born, self.shared.temperament.as_deref());
+        let nature = if self.naughty { nature() } else { self.temper.clone() };
+        let naughty = nature.is_late_and_naughty(&self.shared.born, &temperament::Today { day, hunted, left });
+        if naughty != self.naughty {
+            self.naughty = naughty;
+            self.temper = if naughty { nature.turned_naughty() } else { nature };
+            self.notes.push(if naughty {
+                format!("feels like trouble: it is late, and they have hunted for {:.0} hours", hunted / 3600.0)
+            } else {
+                "is their old self again".into()
+            });
+        }
+    }
+
     fn live(&mut self, world: &World, now: f64, out: &mut Vec<Deed>) {
         if world.pos.is_none() {
             return;
         }
+        self.feels_the_hour(world, now);
         self.keep_the_peace(world, now, out);
         out.append(&mut self.outbox);
         self.shared.people.borrow_mut().here = world.pos;
