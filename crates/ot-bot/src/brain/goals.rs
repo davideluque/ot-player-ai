@@ -186,6 +186,16 @@ impl Chooser {
         Some(chosen)
     }
 
+    /// When it turned to what it is at now.
+    pub fn since(&self) -> f64 {
+        self.since
+    }
+
+    #[cfg(test)]
+    pub(crate) fn turned_for_tests(&mut self, goal: usize, now: f64) {
+        (self.current, self.since) = (Some(goal), now);
+    }
+
     /// Not before then does it come back to this one.
     pub fn rests(&mut self, goal: usize, until: f64) {
         self.resting_until[goal] = self.resting_until[goal].max(until);

@@ -4,7 +4,7 @@
 //! answer. This is for the next one, which nobody has thought of. It writes a line about it, so that
 //! the reason can be found.
 
-use super::{nature, Brain};
+use super::{nature, shopping, Brain};
 use crate::config::Personality;
 use crate::rng::Rng;
 use crate::world::World;
@@ -12,30 +12,40 @@ use ot_game::{CreatureKind, Position};
 use std::collections::{HashMap, VecDeque};
 use std::time::Duration;
 
-/// Somebody who is after nothing for this long stands about on purpose.
+/// Somebody who is after nothing for this long stands about on purpose. A walk or a flight
+/// that comes after that is another one.
 const AT_EASE_SECONDS: f64 = 30.0;
 /// Looks further apart than this had something else in between: it was out of the game.
 const ONE_LOOK_SECONDS: f64 = 5.0;
 /// Coming to another square of this many tiles is getting somewhere. There and back again is
 /// too, but not to and fro for ever: so often in so many seconds, unless something came of it.
+/// That is far longer than the most patient goes on.
 const SQUARE: u16 = 8;
 const VISITS: usize = 2;
-const VISITS_SECONDS: f64 = 600.0;
+const VISITS_SECONDS: f64 = 1800.0;
+/// A monster that has been out of sight for so long, or let go of, is a new fight when it
+/// comes back. Taking turns is none: with one on every side of it, and the 45 seconds a hunt
+/// gives each, it comes back to the first within this time.
+const OUT_OF_SIGHT_SECONDS: f64 = 30.0;
+const LET_GO_SECONDS: f64 = 360.0;
+/// What was shot in a fight may be missed only so long after it.
+const ECHO_SECONDS: f64 = 3.0;
 /// What it gave up rests for about so long: the least and the most.
 const RESTS_SECONDS: (f64, f64) = (600.0, 1200.0);
 /// After so many things in a row that led to nothing there is not much left to try.
 const TRIES: u32 = 3;
-/// As near as this to a place it could not get to is the same place.
-pub const SAME_PLACE_TILES: u32 = 5;
-/// With so many of them it forgets those that are out of sight.
-const MANY_FOES: usize = 64;
 
 /// What the watcher looks at.
+#[derive(Clone, Copy)]
 struct Look<'a> {
     world: &'a World,
     /// Whom the bot is fighting.
     target: Option<u32>,
-    /// It is after something. Standing about, resting and waiting are not.
+    /// That is a player who is hitting it. Defending itself is never called off here, and not
+    /// counted: it ends when the player does, or as the duel has it.
+    defends: bool,
+    flees: bool,
+    /// Its plan is after something. Standing about, resting and waiting are not.
     busy: bool,
     /// It deals with somebody: what it gets rid of there is something done, too.
     deals: bool,
@@ -45,10 +55,19 @@ struct Look<'a> {
 #[derive(Debug, PartialEq)]
 struct Stuck {
     seconds: f64,
-    /// Whom it was fighting in that time.
-    foes: Vec<u32>,
+    what: What,
     /// For the how many-th time in a row.
     tries: u32,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum What {
+    /// This one, since then.
+    Fight { id: u32, began: f64 },
+    /// It ran, and whether it has fought on the way.
+    Flight { fought: bool },
+    /// Whatever its plan is.
+    Errand,
 }
 
 /// What a bot has: more of it than ever before is something achieved.
@@ -74,22 +93,43 @@ impl Has {
     }
 }
 
+/// For how long the bot has been at a thing without getting anywhere, and when it last was.
+#[derive(Clone, Copy, Debug, Default)]
+struct Clock {
+    seconds: f64,
+    at: f64,
+}
+
+struct Fight {
+    clock: Clock,
+    began: f64,
+    seen_at: f64,
+    /// How badly it was hurt at the worst.
+    worst: u8,
+}
+
+/// A fight, a flight and an errand each have a clock of their own: one that has just begun is
+/// not given up for what came before it.
 pub struct Nowhere {
     rng: Rng,
     patient: f64,
     /// How long it goes on this time.
     patience: f64,
-    /// When it last got somewhere, and when it was last after something.
-    since: f64,
-    busy_at: f64,
     looked_at: f64,
+    fights: HashMap<u32, Fight>,
+    flight: Clock,
+    /// In that flight it has fought, too.
+    fought: bool,
+    errand: Clock,
+    /// Whom it fought at the last look, and when it last fought anybody.
+    target: Option<u32>,
+    fought_at: f64,
     /// When something last came of what it did, this is what it had.
     had: Has,
-    /// How badly each of those it fought was hurt at the worst.
-    wounds: HashMap<u32, u8>,
+    /// What it could carry at the last look.
+    room: u32,
     /// Where it has been, and when it came there.
     squares: VecDeque<((u16, u16, u8), f64)>,
-    foes: Vec<u32>,
     tries: u32,
 }
 
@@ -99,13 +139,16 @@ impl Nowhere {
             rng: Rng::seeded(seed),
             patient: personality.patient,
             patience: 0.0,
-            since: 0.0,
-            busy_at: 0.0,
             looked_at: f64::NEG_INFINITY,
+            fights: HashMap::new(),
+            flight: Clock::default(),
+            fought: false,
+            errand: Clock::default(),
+            target: None,
+            fought_at: f64::NEG_INFINITY,
             had: Has::default(),
-            wounds: HashMap::new(),
+            room: 0,
             squares: VecDeque::new(),
-            foes: Vec::new(),
             tries: 0,
         };
         nowhere.takes_heart();
@@ -117,34 +160,50 @@ impl Nowhere {
         self.patience = nature::gives_up_seconds(self.patient) * self.rng.range(0.8, 1.2);
     }
 
-    /// It begins anew, with whatever it is after now.
-    fn begins(&mut self, now: f64) {
-        (self.since, self.busy_at) = (now, now);
-        self.foes.clear();
+    /// Whether the one it fights, or did at the last look, has a new wound, and whether it fell.
+    fn wounds(&mut self, look: &Look, now: f64) -> (bool, bool) {
+        let before = std::mem::replace(&mut self.target, look.target);
+        let creatures = &look.world.creatures;
+        for (id, fight) in &mut self.fights {
+            if creatures.get(id).is_some_and(|foe| foe.visible) {
+                fight.seen_at = now;
+            }
+        }
+        self.fights
+            .retain(|_, fight| now - fight.seen_at < OUT_OF_SIGHT_SECONDS && now - fight.clock.at < LET_GO_SECONDS);
+        let (mut wounded, mut fell) = (false, false);
+        for foe in [before, look.target].into_iter().flatten().filter_map(|id| creatures.get(&id)) {
+            let Some(fight) = self.fights.get_mut(&foe.id) else { continue };
+            if foe.health_percent < fight.worst {
+                (fight.worst, fight.clock.seconds) = (foe.health_percent, 0.0);
+                (wounded, fell) = (true, fell || foe.health_percent == 0);
+            }
+        }
+        (wounded, fell)
     }
 
-    /// Whether something came of what it does since the last look.
-    fn achieves(&mut self, look: &Look) -> bool {
+    /// Whether something came of what it does since the last look. While it fights or runs that
+    /// is only the fall of the one it fights: what friends share with it, or a coin on the way,
+    /// is not.
+    fn achieves(&mut self, look: &Look, fell: bool, now: f64) -> bool {
         let has = Has::of(look.world);
+        let room = std::mem::replace(&mut self.room, has.room);
+        let in_peace = look.target.is_none() && !look.flees;
+        if !in_peace {
+            self.had = Has { room: self.had.room, ..has };
+        }
         let grown = has.level > self.had.level || has.experience > self.had.experience || has.skills > self.had.skills;
         // Arrows shot make room, and those picked up again are no gain.
-        let traded = has.room < self.had.room || (look.deals && has.room > self.had.room);
-        let foe = look.target.and_then(|id| look.world.creatures.get(&id));
-        if self.wounds.len() > MANY_FOES {
-            self.wounds.retain(|id, _| look.world.creatures.get(id).is_some_and(|foe| foe.visible));
+        let sells = in_peace && look.deals && has.room > room && now - self.fought_at > ECHO_SECONDS;
+        let takes = in_peace && has.room < self.had.room;
+        if fell || grown || takes || sells {
+            self.had = has;
+            return true;
         }
-        let wounded = foe.is_some_and(|foe| {
-            let worst = self.wounds.entry(foe.id).or_insert(foe.health_percent);
-            std::mem::replace(worst, foe.health_percent.min(*worst)) > foe.health_percent
-        });
-        if !(grown || traded || wounded) {
-            // Whoever died has less than before.
-            self.had.experience = self.had.experience.min(has.experience);
-            self.had.level = self.had.level.min(has.level);
-            return false;
-        }
-        self.had = has;
-        true
+        // Whoever died has less than before.
+        self.had.experience = self.had.experience.min(has.experience);
+        self.had.level = self.had.level.min(has.level);
+        false
     }
 
     /// Whether it has come to a place it has not just come from.
@@ -163,34 +222,66 @@ impl Nowhere {
     /// What it has been after in vain for too long, if so.
     fn look(&mut self, look: &Look, now: f64) -> Option<Stuck> {
         let here = look.world.pos?;
-        if now - std::mem::replace(&mut self.looked_at, now) > ONE_LOOK_SECONDS {
-            self.had = Has::of(look.world);
-            self.begins(now);
+        let mut passed = now - std::mem::replace(&mut self.looked_at, now);
+        if passed > ONE_LOOK_SECONDS {
+            passed = 0.0;
+            (self.had, self.room) = (Has::of(look.world), look.world.stats.free_capacity);
+            self.fights.clear();
+            (self.flight, self.errand) = (Clock::default(), Clock::default());
         }
-        let (achieves, arrives) = (self.achieves(look), self.arrives(here, now));
+        let (wounded, fell) = self.wounds(look, now);
+        let (achieves, arrives) = (self.achieves(look, fell, now), self.arrives(here, now));
         if achieves {
             self.tries = 0;
             self.squares.clear();
             self.squares.push_back(((here.x / SQUARE, here.y / SQUARE, here.z), now));
         }
-        if look.busy {
-            self.busy_at = now;
+        if achieves || arrives || now - self.errand.at >= AT_EASE_SECONDS {
+            self.errand.seconds = 0.0;
         }
-        if achieves || arrives || now - self.busy_at >= AT_EASE_SECONDS {
-            self.begins(now);
+        if achieves || arrives || wounded || now - self.flight.at >= AT_EASE_SECONDS {
+            (self.flight.seconds, self.fought) = (0.0, false);
         }
-        if let Some(id) = look.target.filter(|id| !self.foes.contains(id)) {
-            self.foes.push(id);
+        if look.busy || look.flees || look.target.is_some() {
+            self.errand.at = now;
         }
-        let seconds = now - self.since;
-        if !look.busy || seconds < self.patience {
+        if look.flees {
+            self.flight.at = now;
+        }
+        if look.target.is_some() {
+            self.fought_at = now;
+            self.fought |= look.flees;
+        }
+        if let Some(id) = look.target.filter(|_| look.defends) {
+            self.fights.remove(&id);
             return None;
         }
+
+        // Only what it is at just now can take too long.
+        let mut stuck = None;
+        if let Some(id) = look.target {
+            let health = look.world.creatures.get(&id).map_or(100, |foe| foe.health_percent);
+            let new = || Fight { clock: Clock::default(), began: now, seen_at: now, worst: health };
+            let fight = self.fights.entry(id).or_insert_with(new);
+            fight.clock = Clock { seconds: fight.clock.seconds + passed, at: now };
+            stuck = Some((fight.clock.seconds, What::Fight { id, began: fight.began }));
+        } else if look.busy && !look.flees {
+            self.errand.seconds += passed;
+            stuck = Some((self.errand.seconds, What::Errand));
+        }
+        if look.flees {
+            self.flight.seconds += passed;
+            let flight = (self.flight.seconds, What::Flight { fought: self.fought });
+            stuck = stuck.filter(|(seconds, _)| *seconds >= self.patience).or(Some(flight));
+        }
+        let (seconds, what) = stuck.filter(|(seconds, _)| *seconds >= self.patience)?;
+        if let What::Fight { id, .. } = what {
+            self.fights.remove(&id);
+        }
+        (self.flight.seconds, self.fought, self.errand.seconds) = (0.0, false, 0.0);
         self.tries += 1;
-        let stuck = Stuck { seconds, foes: std::mem::take(&mut self.foes), tries: self.tries };
         self.takes_heart();
-        self.begins(now);
-        Some(stuck)
+        Some(Stuck { seconds, what, tries: self.tries })
     }
 }
 
@@ -207,17 +298,16 @@ impl Brain {
     /// Looks once every tick whether the bot gets anywhere with what it is after, and gives
     /// that up when it does not.
     pub(super) fn sees_whether_it_gets_anywhere(&mut self, world: &World, now: f64, out: &mut Vec<ot_game::Deed>) {
-        let at_its_plan =
-            std::mem::take(&mut self.at_its_plan) && !self.mover.pauses(now) && !self.prowl.lies_in_wait();
+        let at_its_plan = std::mem::take(&mut self.at_its_plan);
+        let in_earnest = at_its_plan && !self.mover.pauses(now) && !self.prowl.lies_in_wait();
         let after = |cur: usize| self.plans[cur].is_after_something();
         let look = Look {
             world,
             target: self.reflexes.target(),
-            busy: self.fleeing
-                || self.walks_out
-                || self.reflexes.target().is_some()
-                || (at_its_plan && self.chooser.current.is_some_and(after)),
-            deals: self.at_a_counter,
+            defends: self.reflexes.defends_itself_against_a_player(&self.behavior.reflexes, world, now),
+            flees: self.fleeing,
+            busy: self.walks_out || (in_earnest && self.chooser.current.is_some_and(after)),
+            deals: at_its_plan && self.at_a_counter,
         };
         let stuck = self.nowhere.look(&look, now);
         if self.nowhere.tries == 0 {
@@ -250,35 +340,44 @@ impl Brain {
             self.status.stuck = told;
         }
 
-        // Neither those, ...
-        if let Some(player) = foe.filter(|foe| foe.kind == CreatureKind::Player) {
-            self.quarrels.runs_from(&player.name, now);
+        // Neither that one, ...
+        if let What::Fight { id, .. } = stuck.what {
+            if let Some(player) = foe.filter(|foe| foe.kind == CreatureKind::Player) {
+                self.quarrels.runs_from(&player.name, now);
+            }
+            self.reflexes.lets_be(id, until, now);
         }
-        self.reflexes.lets_be(&stuck.foes, until, now);
         // ... nor there, ...
-        let bound_for = self.mover.goal().filter(|_| foe.is_none());
-        let ground = self.trip.and_then(|i| self.shared.knowledge.grounds.get(i)).map(|ground| ground.center);
-        self.ran_from.extend([Some(here), ground].into_iter().flatten().map(|place| (place, until)));
-        if let Some(to) = bound_for {
-            self.shared.claims.borrow_mut().found_no_way_to(to, self.shared.owner, hold);
-        }
-        if let Some(to) = bound_for.or(self.at_a_counter.then_some(here)) {
-            let near = |place: &&crate::knowledge::Place| {
-                place.center.z == to.z && place.center.distance(to) <= SAME_PLACE_TILES
-            };
-            for place in self.shared.knowledge.places.iter().filter(near) {
-                self.pack.shops.shuns(place.center, until);
+        self.ran_from.retain(|(_, until)| now < *until);
+        self.ran_from.push((here, until));
+        if stuck.what == What::Errand {
+            if let Some(to) = self.mover.goal() {
+                self.shared.claims.borrow_mut().found_no_way_to(to, self.shared.owner, hold);
+            }
+            if let Some(visit) = self.chooser.current.and_then(|cur| self.plans[cur].visits()) {
+                let (knowledge, defs) = (&self.shared.knowledge, &self.behavior);
+                let defs = (&defs.pack, &defs.reflexes);
+                shopping::shuns(world, knowledge, &mut self.pack, defs, visit, until, now);
+            }
+            if std::mem::take(&mut self.walks_out) {
+                self.gets_out = None;
             }
         }
-        if self.fleeing {
-            self.reflexes.runs_another_way(stuck.foes.is_empty(), now);
+        if let What::Flight { fought } = stuck.what {
+            self.reflexes.runs_another_way(!fought, now);
         }
-        if std::mem::take(&mut self.walks_out) {
-            self.gets_out = None;
+        // (whoever else it has just taken on while it ran, it fights on)
+        if foe.is_none() || matches!(stuck.what, What::Fight { .. }) {
+            self.reflexes.stand_down(&mut self.mover, out);
         }
-        self.reflexes.stand_down(&mut self.mover, out);
-        // ... nor that again.
+        // ... nor that again, unless it has only begun with it since.
+        let to_blame = |began: f64| self.chooser.since() <= began;
+        if matches!(stuck.what, What::Fight { began, .. } if !to_blame(began)) {
+            return;
+        }
         if let Some(cur) = self.chooser.current {
+            let ground = self.trip.and_then(|i| self.shared.knowledge.grounds.get(i));
+            self.ran_from.extend(ground.map(|ground| (ground.center, until)));
             self.finds.forget_the_job();
             self.pack.leave_the_bodies(out);
             self.plans[cur].reset(&mut self.mover, &mut self.voice);
@@ -323,8 +422,20 @@ mod tests {
         }
 
         fn look(&mut self, target: Option<u32>, busy: bool, deals: bool) -> Option<Stuck> {
+            self.sees(|look| Look { target, busy, deals, ..look })
+        }
+
+        fn sees<'a>(&'a mut self, how: impl Fn(Look<'a>) -> Look<'a>) -> Option<Stuck> {
             self.now += 1.0;
-            self.nowhere.look(&Look { world: &self.world, target, busy, deals }, self.now)
+            let world = &self.world;
+            let look = Look { world, target: None, defends: false, flees: false, busy: false, deals: false };
+            self.nowhere.look(&how(look), self.now)
+        }
+
+        fn comes(&mut self, id: u32) {
+            let pos = Position::new(100, 101, 7);
+            let thing = creature(id, "Rat", true, 0);
+            self.world.apply(Report::TileAdd { pos, stack_pos: 1, thing }, self.now, &mut Vec::new());
         }
 
         /// After something for so many seconds, while `happens` sees to the world.
@@ -341,22 +452,142 @@ mod tests {
         }
     }
 
+    fn has_left(world: &mut World, id: u32, percent: u8) {
+        world.creatures.get_mut(&id).unwrap().health_percent = percent;
+    }
+
     fn rat_has(world: &mut World, percent: u8) {
-        world.creatures.get_mut(&RAT).unwrap().health_percent = percent;
+        has_left(world, RAT, percent);
+    }
+
+    /// It heals as fast as it is hurt.
+    fn heals(world: &mut World, id: u32, second: u32) {
+        has_left(world, id, if second % 4 < 2 { 100 } else { 90 });
     }
 
     #[test]
     fn a_fight_that_goes_on_is_fine_however_long_and_one_that_does_not_is_given_up() {
         let slowly = |world: &mut World, second: u32| rat_has(world, 100 - (second / 60) as u8);
         assert_eq!(Setup::new().busy(Some(RAT), HOUR, slowly), None);
-        // It heals as fast as it is hurt.
-        let in_vain = |world: &mut World, second: u32| rat_has(world, if second % 4 < 2 { 100 } else { 90 });
-        let stuck = Setup::new().busy(Some(RAT), HOUR, in_vain).expect("nothing comes of that");
-        assert_eq!((stuck.foes, stuck.tries), (vec![RAT], 1));
+        let stuck = Setup::new().busy(Some(RAT), HOUR, |world, second| heals(world, RAT, second));
+        let stuck = stuck.expect("nothing comes of that");
+        assert!(matches!(stuck.what, What::Fight { id: RAT, .. }) && stuck.tries == 1, "{stuck:?}");
         assert!((120.0..=370.0).contains(&stuck.seconds), "{}", stuck.seconds);
-        // One after the other falls, though none is hurt before its eyes.
-        let kills = |world: &mut World, second: u32| world.stats.experience = second / 100;
-        assert_eq!(Setup::new().busy(Some(RAT), HOUR, kills), None);
+    }
+
+    #[test]
+    fn what_friends_share_and_what_lies_about_keeps_no_fight_alive() {
+        let shared = |world: &mut World, second: u32| {
+            heals(world, RAT, second);
+            world.stats.experience = second / 60 * 50;
+            world.stats.free_capacity = 400 - second / 60;
+        };
+        assert!(Setup::new().busy(Some(RAT), HOUR, shared).is_some());
+    }
+
+    #[test]
+    fn arrows_shot_are_no_trade_also_on_the_way_to_a_shop() {
+        // To the shop it does not get, and every so often it shoots at the rat instead.
+        let stuck = |fights: u32| {
+            let mut s = Setup::new();
+            (0..HOUR).find_map(|second| {
+                let shoots = second % 30 < fights;
+                // The server tells of it a moment later.
+                s.world.stats.free_capacity += u32::from((1..=fights).contains(&(second % 30)));
+                heals(&mut s.world, RAT, second);
+                s.look(shoots.then_some(RAT), !shoots, true)
+            })
+        };
+        assert!(matches!(stuck(30), Some(Stuck { what: What::Fight { .. }, .. })));
+        assert!(matches!(stuck(5), Some(Stuck { what: What::Errand, .. })));
+    }
+
+    #[test]
+    fn one_that_has_just_come_is_not_given_up_for_what_was_before() {
+        // Nobody knows when its patience ends: whenever the rat comes, it gets its time.
+        for before in (100..300).step_by(10) {
+            let mut s = Setup::new();
+            if s.busy(None, before, |_, _| ()).is_some() {
+                break;
+            }
+            let stuck = s.busy(Some(RAT), HOUR, |_, _| ()).unwrap();
+            assert!(matches!(stuck.what, What::Fight { id: RAT, .. }), "{stuck:?}");
+            assert!(stuck.seconds > 120.0 && s.now >= f64::from(before) + 120.0, "at {} after {before}", s.now);
+        }
+    }
+
+    #[test]
+    fn a_flight_that_has_just_begun_is_not_changed_for_what_was_before() {
+        for before in (100..300).step_by(10) {
+            let mut s = Setup::new();
+            if s.busy(None, before, |_, _| ()).is_some() {
+                break;
+            }
+            let stuck = (0..HOUR).find_map(|_| s.sees(|look| Look { flees: true, ..look })).unwrap();
+            assert_eq!(stuck.what, What::Flight { fought: false });
+            assert!(stuck.seconds > 120.0 && s.now >= f64::from(before) + 120.0, "at {} after {before}", s.now);
+        }
+        // It gets on, or fells one after the other that stands in its way: no reason to change.
+        let mut s = Setup::new();
+        assert!((0..HOUR).all(|second| {
+            s.world.pos = Some(Position::new(1000 + second as u16, 100, 7));
+            s.sees(|look| Look { flees: true, ..look }).is_none()
+        }));
+        let mut s = Setup::new();
+        assert!((0..HOUR).all(|second| {
+            rat_has(&mut s.world, 100 - (second / 60) as u8);
+            s.sees(|look| Look { flees: true, target: Some(RAT), ..look }).is_none()
+        }));
+    }
+
+    #[test]
+    fn a_monster_met_again_is_a_new_fight_but_taking_turns_with_another_is_not() {
+        let mut s = Setup::new();
+        rat_has(&mut s.world, 100);
+        assert_eq!(s.look(Some(RAT), false, false), None);
+        rat_has(&mut s.world, 10);
+        assert_eq!(s.look(Some(RAT), false, false), None);
+        // It gets away, and comes back as good as new.
+        s.world.creatures.get_mut(&RAT).unwrap().visible = false;
+        assert_eq!(s.busy(None, 40, |_, _| ()), None);
+        s.world.creatures.get_mut(&RAT).unwrap().visible = true;
+        assert_eq!(s.busy(Some(RAT), 1200, |world, second| rat_has(world, 100 - (second / 20) as u8)), None);
+
+        // Several that all heal, one after the other: quickly, and as a hunt does it. With one on
+        // every side it takes long, but it ends.
+        for (foes, turn, pause) in [(2, 5, 0), (2, 20, 0), (2, 45, 15), (8, 16, 0), (8, 45, 0)] {
+            let mut s = Setup::new();
+            (1..foes).for_each(|nth| s.comes(RAT + nth));
+            let stuck = (0..HOUR).find_map(|second| {
+                (0..foes).for_each(|nth| heals(&mut s.world, RAT + nth, second));
+                let (nth, into) = (second / (turn + pause), second % (turn + pause));
+                s.look((into < turn).then_some(RAT + nth % foes), false, false)
+            });
+            let stuck = stuck.unwrap_or_else(|| panic!("{foes}, each for {turn} seconds"));
+            assert!(matches!(stuck.what, What::Fight { .. }), "{stuck:?}");
+            assert!(s.now < 500.0 * f64::from(foes), "{foes}, each for {turn} seconds: at {}", s.now);
+        }
+    }
+
+    #[test]
+    fn to_and_fro_in_slow_motion_is_no_way_either() {
+        let mut s = Setup::of(1.0, 7);
+        let slowly = |world: &mut World, second: u32| {
+            world.pos = Some(Position::new(1000 + (second / 160 % 2 * 8) as u16, 100, 7));
+        };
+        assert!(s.busy(None, HOUR, slowly).is_some());
+    }
+
+    #[test]
+    fn defending_itself_against_a_player_is_not_called_off() {
+        let mut s = Setup::new();
+        fn hit(look: Look) -> Look {
+            Look { target: Some(RAT), defends: true, ..look }
+        }
+        assert!((0..HOUR).all(|_| s.sees(hit).is_none()));
+        assert!((0..HOUR).all(|_| s.sees(|look| Look { flees: true, ..hit(look) }).is_none()));
+        // One that only stands there and heals is another matter.
+        assert!((0..HOUR).any(|_| s.look(Some(RAT), false, false).is_some()));
     }
 
     #[test]
@@ -472,6 +703,16 @@ mod tests {
     }
 
     #[test]
+    fn what_it_has_begun_only_since_is_not_to_blame_for_an_old_fight() {
+        let (mut brain, mut world) = in_the_street(TWO_THINGS, 8);
+        assert_eq!(bitten(&mut brain, &mut world, 2, 60), None);
+        brain.chooser.turned_for_tests(0, 60.0);
+        bitten(&mut brain, &mut world, 60, 600).expect("it gives up");
+        assert_eq!((brain.reflexes.target(), brain.chooser.current), (None, Some(0)));
+        assert_eq!(brain.reflexes.all_in_vain(&world, 600.0), [RAT], "but the rat is let be");
+    }
+
+    #[test]
     fn with_nothing_left_to_try_it_says_so_until_something_comes_of_it() {
         let (mut brain, mut world) = in_the_street(TWO_THINGS, 8);
         let mut at = 2;
@@ -480,8 +721,14 @@ mod tests {
             at = bitten(&mut brain, &mut world, at, at + 1200).expect("it gives up").0 + 1;
         }
         assert!(brain.status.stuck.starts_with("is stuck at 101, 101, 7"), "{}", brain.status.stuck);
+        // The rat goes away, and what comes next is worth something.
+        world.creatures.get_mut(&RAT).unwrap().visible = false;
+        for second in at..at + 10 {
+            brain.tick(&world, f64::from(second), &mut Vec::new());
+            assert!(!brain.status.stuck.is_empty());
+        }
         world.stats.experience += 5;
-        brain.tick(&world, f64::from(at), &mut Vec::new());
+        brain.tick(&world, f64::from(at + 10), &mut Vec::new());
         assert!(brain.status.stuck.is_empty());
     }
 
@@ -512,6 +759,17 @@ mod tests {
         brain.tick(&world, now, &mut Vec::new());
         assert!(brain.status.activity.contains("catching its breath"), "{}", brain.status.activity);
         assert!(!brain.plans[hunt].is_after_something());
+        // The way to another ground counts for as long as it takes, unless it has to rest.
+        let (mut walking, far) = (out_hunting(), Position::new(105, 102, 7));
+        stand_at(&mut walking.1, far);
+        walking.0.plans[hunt].moves_on_for_tests();
+        for second in 1..8 {
+            walking.0.tick(&walking.1, walking.2 + f64::from(second), &mut Vec::new());
+            assert!(walking.0.plans[hunt].is_after_something(), "{second}: {}", walking.0.status.activity);
+        }
+        has(&mut walking.1, 90, 100);
+        walking.0.tick(&walking.1, walking.2 + 8.0, &mut Vec::new());
+        assert!(!walking.0.plans[hunt].is_after_something(), "{}", walking.0.status.activity);
         // A monster comes along when it is well again: now it is after something.
         has(&mut world, 200, 100);
         let here = world.pos.unwrap();

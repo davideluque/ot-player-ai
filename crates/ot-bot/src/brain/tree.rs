@@ -1333,9 +1333,31 @@ impl Node {
             Kind::OneOf { children, chosen } => {
                 chosen.and_then(|i| children.get(i)).is_some_and(Node::is_after_something)
             }
-            Kind::Hunt { quiet_since, .. } => quiet_since.is_none(),
+            Kind::Hunt { quiet_since, moving_on, .. } => {
+                quiet_since.is_none() || (moving_on.walks.is_some() && moving_on.rests.is_none())
+            }
             Kind::Sail { .. } => false,
             _ => self.leads_somewhere(),
+        }
+    }
+
+    /// The shop that the step it is at has to do with, and what the bot wants there.
+    pub fn visits(&self) -> Option<(Position, Errand)> {
+        match &self.kind {
+            Kind::Sequence { children, at } | Kind::FirstOf { children, at } => children.get(*at)?.visits(),
+            Kind::OneOf { children, chosen } => children.get((*chosen)?)?.visits(),
+            Kind::Shop { state, .. } => state.visits(),
+            _ => None,
+        }
+    }
+
+    /// The hunt it is at goes on elsewhere from now on.
+    #[cfg(test)]
+    pub(crate) fn moves_on_for_tests(&mut self) {
+        match &mut self.kind {
+            Kind::Sequence { children, at } | Kind::FirstOf { children, at } => children[*at].moves_on_for_tests(),
+            Kind::Hunt { quiet_since, moving_on, .. } => (*quiet_since, moving_on.walks) = (None, Some(1)),
+            _ => panic!("no hunt"),
         }
     }
 

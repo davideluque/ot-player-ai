@@ -1136,9 +1136,14 @@ impl Reflexes {
         world.visible_creatures().filter(|c| self.dull.against(world, c, now)).map(|c| c.id).collect()
     }
 
-    /// It got nowhere with these: only when there is no way out does it go for one of them.
-    pub fn lets_be(&mut self, foes: &[u32], until: f64, now: f64) {
-        self.dull.lets_be(foes, until, now);
+    /// It got nowhere with this one: only when there is no way out does it go for it again.
+    pub fn lets_be(&mut self, foe: u32, until: f64, now: f64) {
+        self.dull.lets_be(foe, until, now);
+    }
+
+    /// Whether the one it fights is a player who is hitting it.
+    pub fn defends_itself_against_a_player(&self, defs: &ReflexDefs, world: &World, now: f64) -> bool {
+        self.target.is_some_and(|target| self.attackers_now(defs, world, now).contains(&(target, false)))
     }
 
     /// Running gets it nowhere: not to that refuge, then, and aside before straight on. Where

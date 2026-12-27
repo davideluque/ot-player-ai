@@ -128,10 +128,10 @@ impl Dull {
         tried.map_or(0, |(_, at)| 1 + (at * 1000.0) as u64)
     }
 
-    /// It got nowhere with these. They might as well be made of stone.
-    pub fn lets_be(&mut self, foes: &[u32], until: f64, now: f64) {
+    /// It got nowhere with this one. It might as well be made of stone.
+    pub fn lets_be(&mut self, foe: u32, until: f64, now: f64) {
         self.let_be.retain(|_, until| now < *until);
-        self.let_be.extend(foes.iter().map(|id| (*id, until)));
+        self.let_be.insert(foe, until);
     }
 
     pub fn lets_nobody_be(&mut self) {
