@@ -316,7 +316,7 @@ pub fn pick(
         }
         // More to gain is better, a long walk is worse, and no two days are the same.
         let walk = 1.0 + f64::from(ground.center.distance(from)) / 60.0;
-        let others = if hunter.pushy { 0 } else { claims.others_near(ground.center, NEXT_TO_TILES, owner) };
+        let others = if hunter.pushy { 0 } else { claims.hunters_near(ground.center, NEXT_TO_TILES, owner) };
         let left_for_each = plenty(ground.count(), hunter.party + others);
         let worth = gain(ground, hunter) * left_for_each / walk * rng.range(0.6, 1.4);
         worth_it.push((worth, ground));
@@ -679,13 +679,13 @@ mod tests {
         assert!(picks.iter().filter(|p| p.distance(near) <= 2).count() >= 12, "{picks:?}");
         // Another bot is on the near ones: the far ones, mostly.
         let taken = picks.iter().copied().find(|p| p.distance(near) <= 2).unwrap();
-        claims.claim(taken, 2, std::time::Duration::from_secs(600));
+        claims.hunts_at(taken, 2, 1, std::time::Duration::from_secs(600));
         let picks: Vec<Position> =
             (0..20).filter_map(|_| pick(&k, &claims, 1, temple, &novice, &mut rng, &[])).map(center).collect();
         assert!(picks.iter().filter(|p| p.distance(far) <= 2).count() >= 14, "{picks:?}");
         // Nor does it help the bot to go right beside the other: that is the same place.
         let mut beside = Claims::default();
-        beside.claim(taken.offset(3, 0).unwrap(), 2, std::time::Duration::from_secs(600));
+        beside.hunts_at(taken.offset(3, 0).unwrap(), 2, 1, std::time::Duration::from_secs(600));
         let picks: Vec<Position> =
             (0..20).filter_map(|_| pick(&k, &beside, 1, temple, &novice, &mut rng, &[])).map(center).collect();
         assert!(picks.iter().filter(|p| p.distance(far) <= 2).count() >= 14, "{picks:?}");
