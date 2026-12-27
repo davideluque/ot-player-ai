@@ -370,9 +370,14 @@ impl Brain {
         if foe.is_none() || matches!(stuck.what, What::Fight { .. }) {
             self.reflexes.stand_down(&mut self.mover, out);
         }
-        // ... nor that again, unless it has only begun with it since.
-        let to_blame = |began: f64| self.chooser.since() <= began;
-        if matches!(stuck.what, What::Fight { began, .. } if !to_blame(began)) {
+        // ... nor that again, unless it has only begun with it since. While it ran it was not at
+        // its plan, and may not even have begun with it.
+        let blameless = match stuck.what {
+            What::Fight { began, .. } => self.chooser.since() > began,
+            What::Flight { .. } => true,
+            What::Errand => false,
+        };
+        if blameless {
             return;
         }
         if let Some(cur) = self.chooser.current {
@@ -710,6 +715,19 @@ mod tests {
         bitten(&mut brain, &mut world, 60, 600).expect("it gives up");
         assert_eq!((brain.reflexes.target(), brain.chooser.current), (None, Some(0)));
         assert_eq!(brain.reflexes.all_in_vain(&world, 600.0), [RAT], "but the rat is let be");
+    }
+
+    #[test]
+    fn what_it_wanted_to_do_is_not_to_blame_for_a_long_flight() {
+        let gives_up = |what: What| {
+            let (mut brain, world) = in_the_street(TWO_THINGS, 8);
+            brain.chooser.turned_for_tests(0, 1.0);
+            let stuck = Stuck { seconds: 200.0, what, tries: 1 };
+            brain.does_something_else(&world, &stuck, world.pos.unwrap(), 300.0, &mut Vec::new());
+            brain.chooser.current.is_none()
+        };
+        assert!(gives_up(What::Errand));
+        assert!(!gives_up(What::Flight { fought: false }) && !gives_up(What::Flight { fought: true }));
     }
 
     #[test]
