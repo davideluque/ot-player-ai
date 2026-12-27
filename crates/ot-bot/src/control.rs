@@ -171,8 +171,8 @@ pub async fn send(runtime: &Path, command: Command) -> Result<Option<String>> {
     // A stop is answered when every bot is out, which can take a fight's length,
     // and before that as long as the settings may give everybody to finish.
     let patience = std::time::Duration::from_secs(match command {
-        Command::Stop => 60 * crate::config::MOST_STOP_MINUTES as u64 + 150,
-        Command::StopNow => 150,
+        Command::Stop => 60 * crate::config::MOST_STOP_MINUTES as u64 + 200,
+        Command::StopNow => 200,
         _ => 5,
     });
     let mut answer = String::new();
