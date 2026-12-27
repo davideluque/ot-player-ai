@@ -370,6 +370,13 @@ pub fn victim(world: &World, knowledge: &Knowledge, here: Position, fair_game: i
     (more.is_none() && open && one.health_percent > 0 && fair_game(&one.name)).then_some(one.id)
 }
 
+/// The player of this name, where they can be fought.
+pub fn opponent(world: &World, knowledge: &Knowledge, here: Position, name: &str) -> Option<u32> {
+    let one = super::company::by_name(world, name)?;
+    let open = !knowledge.is_safe(one.pos) && !knowledge.is_safe(here);
+    (open && one.pos.z == here.z && one.health_percent > 0).then_some(one.id)
+}
+
 /// Which fights are the bots' own, with real players about.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct OwnFights(Vec<u32>);

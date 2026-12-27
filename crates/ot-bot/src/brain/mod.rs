@@ -21,6 +21,7 @@ pub mod needs;
 pub mod pace;
 pub mod pack;
 pub mod pieces;
+pub mod quarrel;
 pub mod quiver;
 pub mod reactions;
 pub mod reflexes;
@@ -52,6 +53,12 @@ use std::collections::HashSet;
 use std::rc::Rc;
 use temperament::RealPlayers;
 use tree::{Ctx, Node, Status};
+
+/// "A rat" is a rat.
+fn without_article(name: &str) -> &str {
+    let articles = ["a ", "an ", "the ", "A ", "An ", "The "];
+    articles.iter().find_map(|article| name.strip_prefix(article)).unwrap_or(name)
+}
 
 /// A bot that took a step this recently counts as on the move: a stroll with short
 /// pauses is still a stroll.
@@ -209,6 +216,8 @@ pub struct Brain {
     band_goal: Option<usize>,
     looking_back: band::LookingBack,
     reflexes: reflexes::Reflexes,
+    /// With whom it is at odds over monsters and loot.
+    quarrels: quarrel::Quarrels,
     /// Whose help it has come to.
     rescuer: rescue::Rescuer,
     giving: gifts::Giving,
@@ -356,6 +365,7 @@ impl Brain {
             band_goal: None,
             looking_back: band::LookingBack::default(),
             reflexes: reflexes::Reflexes::at(pace),
+            quarrels: quarrel::Quarrels::default(),
             rescuer: Default::default(),
             giving: Default::default(),
             pack,
@@ -813,6 +823,30 @@ impl Brain {
         self.behavior.temperaments.real_players == RealPlayers::Full || online.contains(&name.to_lowercase())
     }
 
+    /// Whether somebody who struck at `whom` meddles with the monster the bot is fighting:
+    /// nobody it goes along with, no friend, and nobody who was at it first.
+    fn is_after_its_own(&self, world: &World, whom: &str, by: &str) -> bool {
+        let target = self.reflexes.target().and_then(|id| world.creatures.get(&id));
+        let Some(target) = target.filter(|c| c.kind == CreatureKind::Monster) else { return false };
+        // The server names the kind only: with two of them about, nobody can say which.
+        let kind = |c: &&crate::world::Creature| c.name.eq_ignore_ascii_case(&target.name);
+        let only_one = world.visible_creatures().filter(kind).count() == 1;
+        let its_own = only_one && without_article(whom).eq_ignore_ascii_case(&target.name);
+        let helps_them = self.rescuer.whom().is_some_and(|name| name.eq_ignore_ascii_case(by));
+        its_own
+            && self.trip.is_some()
+            && !helps_them
+            && self.quarrels.is_its_own(target.id, by)
+            && !self.goes_along_with(by)
+    }
+
+    /// One it hunts with, or a friend.
+    fn goes_along_with(&self, name: &str) -> bool {
+        self.company.with().is_some_and(|with| with.eq_ignore_ascii_case(name))
+            || self.shared.bands.borrow().hunts_beside(self.shared.owner, name)
+            || self.shared.people.borrow().tie(name).good()
+    }
+
     fn names_of_attackers(&self, world: &World, now: f64) -> Vec<String> {
         let name = |id: u32| world.creatures.get(&id).map(|c| c.name.clone());
         let blows = self.reflexes.blows_of_players(world, now).into_iter();
@@ -872,7 +906,12 @@ impl Brain {
             && mine.any(|mine| who.to_lowercase().ends_with(&mine))
         {
             self.shared.people.borrow_mut().helped(&player.name, now);
+            self.quarrels.is_welcome(&player.name);
+        } else if self.is_after_its_own(world, who, &player.name) {
+            let patient = self.personality.patient;
+            self.quarrels.wronged(&player.name, quarrel::Wrong::TookMonster, patient, &mut self.rng, now);
         }
+        self.quarrels.saw_a_blow(without_article(who), &player.name, now);
     }
 
     pub fn tick(&mut self, world: &World, now: f64, out: &mut Vec<Deed>) {
@@ -905,6 +944,10 @@ impl Brain {
         self.shared.people.borrow_mut().here = world.pos;
         if let Some(thief) = self.pack.robbed_by.take() {
             self.shared.people.borrow_mut().stole(&thief, now);
+            if !self.goes_along_with(&thief) {
+                let patient = self.personality.patient;
+                self.quarrels.wronged(&thief, quarrel::Wrong::Stole, patient, &mut self.rng, now);
+            }
         }
         if let Some((new, old)) = self.pack.dressed.take() {
             let name = |item: u16| world.items().name(item).to_string();
@@ -1159,6 +1202,49 @@ impl Brain {
         let may_fight = |name: &str| may_defend || online.borrow().contains(&name.to_lowercase());
         let advice = self.duels.tick(&eye, may_fight, &mut people, &mut self.voice, &mut self.rng, now);
         let duel::Advice { fights, runs, away, stays } = advice;
+        // What it is fighting, and who was at that before it.
+        let monster = |c: &&crate::world::Creature| c.kind == CreatureKind::Monster;
+        let target = self.reflexes.target().and_then(|id| world.creatures.get(&id)).filter(monster);
+        let beside = || {
+            let near = |c: &&crate::world::Creature| {
+                let at = target.map_or(c.pos, |target| target.pos);
+                c.kind == CreatureKind::Player && c.id != world.player_id && c.pos.z == at.z && c.pos.distance(at) <= 1
+            };
+            world.visible_creatures().filter(near).map(|c| c.name.clone()).collect()
+        };
+        self.quarrels.is_at(target.map(|c| (c.id, c.name.as_str())), beside, now);
+        let odds_with = |name: &str| company::by_name(world, name).map(|foe| duel::odds(&eye, foe, &people));
+        for name in self.quarrels.thinks_again(odds_with) {
+            people.tell_for_good(format!("leaves {name} in peace after all: no chance against them"), now);
+        }
+        // Whether it may begin a fight with anybody just now.
+        let begins = {
+            let rested = people.seconds_since_pick(now).is_none_or(|since| since > tree::PICK_A_FIGHT_AGAIN_SECONDS);
+            // Not while the server has it marked for the last one: that way lies the red skull.
+            // And nobody goes for the one it has just said yes to.
+            let gives_way = self.company.gives_way(now, self.behavior.company.stay_away_minutes);
+            let too_late = quarrel::is_too_late(world.rules, (self.clock)());
+            rested && !gives_way && !tree::is_marked(world) && !too_late
+        };
+        let easy: Vec<u32> = if self.temper.attacks && begins {
+            let players = world.visible_creatures().filter(|c| c.kind == CreatureKind::Player);
+            let others = players.filter(|c| c.id != world.player_id);
+            others.filter(|c| quarrel::looks_easy(&duel::odds(&eye, c, &people), brave)).map(|c| c.id).collect()
+        } else {
+            Vec::new()
+        };
+        // Somebody goes on taking what is its own: words first, and then it depends.
+        for name in self.quarrels.open() {
+            let mood = quarrel::Mood {
+                temper: &self.temper,
+                brave,
+                patient: self.personality.patient,
+                odds: company::by_name(world, &name).map(|foe| duel::odds(&eye, foe, &people)),
+                may_fight: begins && self.may_fight(&name),
+            };
+            let (lines, voice) = (&self.behavior.temperaments.quarrel_lines, &mut self.voice);
+            self.quarrels.answer(&name, &mood, lines, &mut people, voice, &mut self.rng, now);
+        }
         let leaving = self.making_room.is_some();
         let parched = self.drained && self.wont_mend;
         // What it came for, or came along for with the one that leads them.
@@ -1402,6 +1488,9 @@ impl Brain {
                 activity: String::new(),
                 acted: false,
                 reflexes: &mut self.reflexes,
+                quarrels: &mut self.quarrels,
+                begins,
+                easy: &easy,
                 rescuer: &mut self.rescuer,
                 reflex_defs: &self.behavior.reflexes,
                 pack: &mut self.pack,
@@ -1463,6 +1552,10 @@ impl Brain {
                     self.status.plans_done += u32::from(done == Status::Success);
                 }
             }
+        } else if std::mem::take(&mut self.plan_fights) {
+            // The plan that fought is gone, by a reload, and no other has taken over.
+            self.reflexes.disengage(out);
+            self.pack.leave_the_bodies(out);
         }
         drop(people);
         self.lead(world, now);
@@ -1797,6 +1890,96 @@ mod tests {
         let behavior =
             Behavior::from_sources(&[("test.toml".to_string(), text)], &[], crate::profile::rules()).unwrap();
         Brain::new(Rc::new(behavior), Personality::default(), Vec::new(), Rng::seeded(7), Shared::default())
+    }
+
+    #[test]
+    fn a_fight_ends_when_a_reload_takes_away_the_plan_that_fought_it() {
+        let mut brain = brain("[plan.main]\nsteps = [{ wait = [500, 600] }]\n");
+        let mut world = world();
+        let ana = 0x1000_0010;
+        let thing = crate::world::tests::creature(ana, "Ana", true, 0);
+        let pos = Position::new(101, 100, 7);
+        world.apply(ot_game::Report::TileAdd { pos, stack_pos: 1, thing }, 0.0, &mut Vec::new());
+        brain.shared.online.borrow_mut().insert("ana".into());
+        let mut now = 0.0;
+        while brain.reflexes.target().is_none() && now < 20.0 {
+            now += 0.1;
+            let around = pieces::Surroundings {
+                world: &world,
+                knowledge: &brain.shared.knowledge,
+                claims: &brain.shared.claims,
+                owner: 0,
+            };
+            brain.reflexes.engage(ana, &around, &mut brain.mover, now, &mut Vec::new());
+        }
+        assert_eq!(brain.reflexes.target(), Some(ana));
+        brain.plan_fights = true;
+        // Its only goal is one it has no wish for.
+        let text = "[need.restless]\nrise_per_minute = 1\nfall_per_minute = 1\n[goal.go]\nplan = \"main\"\n\
+                    score = [{ input = \"journey\" }]\n[plan.main]\nsteps = [{ wait = [500, 600] }]\n";
+        let sources = [("test.toml".to_string(), text.to_string())];
+        let nothing = Behavior::from_sources(&sources, &[], crate::profile::rules()).unwrap();
+        brain.set_behavior(Rc::new(nothing));
+        let mut out = Vec::new();
+        brain.tick(&world, now + 0.1, &mut out);
+        assert_eq!(brain.reflexes.target(), None);
+        assert!(out.iter().any(|deed| matches!(deed, Deed::Attack(0))), "{out:?}");
+    }
+
+    /// Ana hits the rat the bot is fighting, every ten seconds; what the bot has to tell.
+    fn ana_hits_its_rat(first_hers: bool, friend: bool, rats: u16) -> Vec<String> {
+        use crate::world::tests::creature;
+        let mut brain = brain(
+            "[plan.main]\nsteps = [{ wait = [500, 600] }]\n\
+             [relations.standing]\nfriend = 2.0\npartner_hunts = 3\npartner_days = 14\nrival = -2.0\nenemy = -6.0\n",
+        );
+        let mut world = world();
+        let rat = 0x4000_0001;
+        for (id, name, x) in [(0x1000_0010, "Ana", 102), (rat, "Rat", 101)] {
+            let thing = creature(id, name, true, 0);
+            let pos = Position::new(x, 100, 7);
+            world.apply(ot_game::Report::TileAdd { pos, stack_pos: 1, thing }, 0.0, &mut Vec::new());
+        }
+        for more in 1..rats {
+            let thing = creature(rat + u32::from(more), "Rat", true, 0);
+            let pos = Position::new(100, 100 + more, 7);
+            world.apply(ot_game::Report::TileAdd { pos, stack_pos: 1, thing }, 0.0, &mut Vec::new());
+        }
+        if friend {
+            for at in 0..4 {
+                brain.shared.people.borrow_mut().helped("Ana", f64::from(at) * 1000.0);
+            }
+        }
+        brain.trip = Some(0);
+        if first_hers {
+            brain.quarrels.theirs = vec![rat];
+        }
+        let mut now = 5000.0;
+        for tick in 0..1500 {
+            now += 0.1;
+            let around = pieces::Surroundings {
+                world: &world,
+                knowledge: &brain.shared.knowledge,
+                claims: &brain.shared.claims,
+                owner: 0,
+            };
+            brain.reflexes.engage(rat, &around, &mut brain.mover, now, &mut Vec::new());
+            brain.quarrels.is_at(Some((rat, "Rat")), Vec::new, now);
+            if tick % 100 == 99 {
+                assert_eq!(brain.reflexes.target(), Some(rat));
+                let text = "A rat loses 9 hitpoints due to an attack by Ana.".to_string();
+                brain.on_events(&world, &[Event::Message { class: Notice::Event, text }], now);
+            }
+        }
+        brain.quarrels.open()
+    }
+
+    #[test]
+    fn whoever_keeps_hitting_its_monster_makes_it_angry_but_not_a_friend_or_whose_it_was() {
+        assert_eq!(ana_hits_its_rat(false, false, 1), ["Ana"]);
+        assert!(ana_hits_its_rat(false, true, 1).is_empty(), "a friend may");
+        assert!(ana_hits_its_rat(true, false, 1).is_empty(), "it was hers first");
+        assert!(ana_hits_its_rat(false, false, 2).is_empty(), "nobody can say which rat it was");
     }
 
     #[test]
