@@ -160,6 +160,11 @@ pub fn takes_on(knowledge: &Knowledge, name: &str, hunter: &Hunter) -> bool {
     knowledge.kind_fits(name).is_some_and(|fits| dares(fits, &Hunter { party: 1, ..*hunter }))
 }
 
+/// The same for all of these at once, equal names side by side.
+pub fn takes_on_all(knowledge: &Knowledge, names: &[&str], hunter: &Hunter) -> bool {
+    knowledge.all_fit(names).is_some_and(|fits| dares(&fits, &Hunter { party: 1, ..*hunter }))
+}
+
 fn dares(fits: &Fits, hunter: &Hunter) -> bool {
     let (Some(courage), false) = (hunter.courage, hunter.bare_handed) else { return false };
     let shaken = if hunter.died_at.is_some() { SHAKEN } else { 1.0 };
@@ -574,6 +579,7 @@ pub(crate) mod tests {
         let hunter = Hunter { level: alone, courage: Some(courage), ..novice() };
         assert!(takes_on(&k, "Rat", &hunter) && !is_up_to(&k.grounds[0], &hunter), "{alone}: {:?}", k.grounds);
         assert!(!takes_on(&k, "Rat", &Hunter { brave: 0.0, ..hunter }), "not the timid");
+        assert!(takes_on_all(&k, &["Rat"], &hunter) && !takes_on_all(&k, &["Rat"; 8], &hunter), "nor a whole pack");
         assert!(!takes_on(&k, "Dragon", &hunter), "nobody knows what that does");
     }
 

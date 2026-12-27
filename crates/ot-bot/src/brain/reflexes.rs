@@ -185,6 +185,9 @@ pub enum Urge {
 pub struct Reflexes {
     /// Who struck at the bot, and when last.
     attackers: HashMap<u32, f64>,
+    /// The one that closes its way, and the target it has only for that.
+    clearing: Option<u32>,
+    begun: Option<u32>,
     /// Blows struck at the bot since it last looked who they came from.
     struck: HashMap<u32, u32>,
     /// How often each kind of monster, by lower-case name, has struck at it.
@@ -394,6 +397,7 @@ impl Reflexes {
                 }
                 Event::Died => {
                     self.attackers.clear();
+                    self.clearing = None;
                     // It wakes up with less on it: what it knew of blows is no use.
                     (self.blows_from, self.hardest) = Default::default();
                     (self.target, self.aim) = (None, None);
@@ -618,14 +622,25 @@ impl Reflexes {
         names.collect::<Vec<_>>().join(", ")
     }
 
+    /// This one is an enemy like those that have struck at the bot, for as long as it is
+    /// said again. After that only if it has struck.
+    pub fn clears(&mut self, id: Option<u32>, defs: &ReflexDefs, mover: &mut Mover, now: f64, out: &mut Vec<Deed>) {
+        self.begun = self.target.filter(|target| [self.begun, self.clearing].contains(&Some(*target)));
+        self.clearing = id;
+        let struck = |id: u32| self.attackers.get(&id).is_some_and(|at| now - at < calm(defs));
+        if self.begun.is_some_and(|begun| id != Some(begun) && !struck(begun)) {
+            self.stand_down(mover, out);
+        }
+    }
+
     /// Everyone who struck at the bot lately and is still in sight: (id, monster?).
     fn attackers_now(&self, defs: &ReflexDefs, world: &World, now: f64) -> Vec<(u32, bool)> {
         let Some(here) = world.pos else { return Vec::new() };
-        let calm = defs.fight_back.as_ref().map_or(CALM_AFTER_SECONDS, |f| f.calm_after_seconds);
+        let calm = calm(defs);
         let mut found: Vec<(u32, u8, u32, bool)> = world
             .visible_creatures()
             .filter(|c| c.kind != CreatureKind::Npc && c.pos.z == here.z && c.health_percent > 0)
-            .filter(|c| self.attackers.get(&c.id).is_some_and(|at| now - at < calm))
+            .filter(|c| self.clearing == Some(c.id) || self.attackers.get(&c.id).is_some_and(|at| now - at < calm))
             .map(|c| (c.pos.distance(here), c.health_percent, c.id, c.kind == CreatureKind::Monster))
             .collect();
         found.sort();
@@ -1160,6 +1175,11 @@ impl Reflexes {
             out.push(Deed::Attack(0));
         }
     }
+}
+
+/// An attacker that has not struck for so long is forgotten.
+fn calm(defs: &ReflexDefs) -> f64 {
+    defs.fight_back.as_ref().map_or(CALM_AFTER_SECONDS, |fight_back| fight_back.calm_after_seconds)
 }
 
 /// Health as a share of full health; 1 when the server has not said yet.
@@ -2007,6 +2027,34 @@ mod tests {
         assert!(!attacks(&mut s, 10.6) && !attacks(&mut s, 20.0));
         assert!(attacks(&mut s, 21.0), "ten seconds of nothing");
         assert!(!attacks(&mut s, 22.0), "once, not on every look");
+    }
+
+    #[test]
+    fn what_no_longer_closes_the_way_is_let_go_of_unless_it_has_struck() {
+        // It strikes at 3 seconds or never; the way is open from then on.
+        let lets_go = |struck: bool, calm_after_seconds: f64, at: f64| {
+            let mut s = Setup::with_a_temple();
+            s.defs.fight_back = Some(FightBack { calm_after_seconds });
+            s.health(200, 0, 0.0);
+            s.appears(RAT, "Rat", 101, 100);
+            s.reflexes.clears(Some(RAT), &s.defs, &mut s.mover, 1.0, &mut Vec::new());
+            for tick in 10..30 {
+                s.act(f64::from(tick) * 0.1);
+            }
+            assert_eq!(s.reflexes.target(), Some(RAT));
+            if struck {
+                s.reflexes.on_events(&[Event::AttackedBy { id: RAT }], s.world.rules, 3.0);
+            }
+            let mut out = Vec::new();
+            for now in [3.1, at] {
+                s.reflexes.clears(None, &s.defs, &mut s.mover, now, &mut out);
+            }
+            s.reflexes.target().is_none() && out.contains(&Deed::Attack(0))
+        };
+        assert!(lets_go(false, 8.0, 3.2));
+        assert!(!lets_go(true, 8.0, 10.0), "it defends itself");
+        assert!(lets_go(true, 8.0, 11.5), "and no longer than that");
+        assert!(!lets_go(true, 20.0, 11.5), "how long is written in the files");
     }
 
     #[test]
