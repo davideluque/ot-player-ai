@@ -55,6 +55,8 @@ pub struct Ctx<'a> {
     /// for the next tick, so one tick never floods the server with packets.
     pub acted: bool,
     /// The body's own fighting, which a hunting step borrows.
+    /// Where it had to run lately, and until when it rather hunts elsewhere.
+    pub ran_from: &'a [(Position, f64)],
     pub reflexes: &'a mut Reflexes,
     pub quarrels: &'a mut super::quarrel::Quarrels,
     /// Whether the bot may begin a fight with a player at all just now.
@@ -306,6 +308,54 @@ fn was_asked_away(ctx: &Ctx, ground: &crate::knowledge::Ground) -> bool {
 /// Whether this is still on the hunting ground, or just beside it.
 pub fn is_on(ground: &crate::knowledge::Ground, here: Position) -> bool {
     here.z == ground.center.z && here.distance(ground.center) <= ground.radius + AROUND_TILES
+}
+
+/// The grounds it would rather not go to now: beside a rival, and where it has just had
+/// to run. With nowhere else to go it goes there after all.
+fn rather_not(ctx: &Ctx) -> Vec<usize> {
+    let mut grounds = grounds_of_rivals(ctx);
+    let ran_from = |ground: &crate::knowledge::Ground| {
+        let near = |place: Position| {
+            place.z == ground.center.z && place.distance(ground.center) <= ground.radius + super::CROWDED_REACH
+        };
+        ctx.ran_from.iter().any(|(place, until)| ctx.now < *until && near(*place))
+    };
+    let bad = ctx.knowledge.grounds.iter().enumerate().filter(|(_, ground)| ran_from(ground));
+    grounds.extend(bad.map(|(i, _)| i));
+    grounds
+}
+
+/// How long a bot tries to get out of the wild after a flight, before it goes on with
+/// whatever comes to its mind there.
+const GET_OUT_SECONDS: f64 = 300.0;
+
+/// After a flight nobody settles down among monsters: it walks to safety first.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum WayOut {
+    /// It is safe, or has tried for long enough.
+    Over,
+    /// On its way there.
+    Walks,
+    /// Here it would go.
+    To(Position),
+    /// Nowhere lets it in just now: its plans go on until one does.
+    Shut,
+}
+
+/// How that stands, for a bot that needs to get out `since` then.
+pub fn way_out(around: &Surroundings, mover: &mut Mover, since: f64, now: f64) -> WayOut {
+    let is_safe = |pos: Position| around.knowledge.is_safe(pos);
+    if around.world.pos.is_some_and(is_safe) || now - since > GET_OUT_SECONDS {
+        return WayOut::Over;
+    }
+    // Towards a closed door it does not walk, not even when it is on its way already.
+    if around.world.conditions.has(Condition::ProtectionZoneBlock) {
+        return WayOut::Shut;
+    }
+    if *mover.state() == MoveState::Moving && mover.goal().is_some_and(is_safe) {
+        return WayOut::Walks;
+    }
+    shelter(around, mover, now).map_or(WayOut::Shut, WayOut::To)
 }
 
 /// The grounds that bots it holds a grudge against are on, or on their way to.
@@ -713,7 +763,7 @@ impl Node {
                     // The ground is chosen once for the trip: an interruption on the
                     // way does not change the bot's mind.
                     if ctx.trip.is_none() {
-                        let rivals = grounds_of_rivals(ctx);
+                        let rivals = rather_not(ctx);
                         let claims = ctx.claims.borrow();
                         *ctx.daring = hunting::goes_crazy(&ctx.hunter, ctx.rng);
                         if *ctx.daring {
@@ -754,8 +804,13 @@ impl Node {
                 if ground.is_some_and(|g| was_asked_away(ctx, g) || lost_heart(g)) {
                     ctx.mover.stop();
                     *started = false;
+                    let not_there = rather_not(ctx);
                     let claims = ctx.claims.borrow();
-                    *ctx.trip = hunting::pick(ctx.knowledge, &claims, ctx.owner, here, &ctx.hunter, ctx.rng, &[]);
+                    let mut pick = |not: &[usize]| {
+                        hunting::pick(ctx.knowledge, &claims, ctx.owner, here, &ctx.hunter, ctx.rng, not)
+                    };
+                    let elsewhere = pick(&not_there);
+                    *ctx.trip = elsewhere.or_else(|| pick(&[]));
                     return if ctx.trip.is_some() { Status::Running } else { Status::Failure };
                 }
                 match ctx.mover.state() {
@@ -1128,7 +1183,8 @@ impl Node {
                         ctx.quarrels.is_over(rival);
                     }
                     moving_on.left.extend(*ctx.trip);
-                    moving_on.left.extend(grounds_of_rivals(ctx));
+                    let not_there = rather_not(ctx);
+                    moving_on.left.extend(&not_there);
                     let time_left = end - ctx.now > MOVE_ON_SECONDS;
                     let mut choose = |left: &[usize]| {
                         let claims = ctx.claims.borrow();
@@ -1139,8 +1195,12 @@ impl Node {
                     // back there meanwhile. With one ground only, it waits on it.
                     // (Unless somebody is on it whom it will not have beside it.)
                     if let (None, true, Some(current), None) = (next, time_left, *ctx.trip, &leaves) {
-                        moving_on.left = vec![current];
+                        moving_on.left = [&[current][..], &not_there].concat();
                         next = choose(&moving_on.left);
+                        if next.is_none() {
+                            moving_on.left = vec![current];
+                            next = choose(&moving_on.left);
+                        }
                         if next.is_none() {
                             *quiet_since = Some(ctx.now);
                             return Status::Running;

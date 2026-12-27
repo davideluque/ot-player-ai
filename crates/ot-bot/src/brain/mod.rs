@@ -100,6 +100,10 @@ const SETTLE_IN_SECONDS: f64 = 15.0;
 const MAKE_ROOM_SECONDS: (f64, f64) = (5.0, 40.0);
 /// A place where monsters keep coming is gone round for this long, by this many tiles.
 const CROWDED_SECONDS: f64 = 1800.0;
+/// About so long a bot rather hunts elsewhere than where it had to run.
+const RAN_FROM_SECONDS: f64 = 1800.0;
+/// A plan that comes to nothing so soon after a flight leaves the bot among monsters.
+const AFTER_A_FLIGHT_SECONDS: f64 = 300.0;
 const CROWDED_REACH: u32 = 8;
 /// How long it stays out of the game when monsters wait for it outside.
 const BESIEGED_SECONDS: (f64, f64) = (480.0, 900.0);
@@ -271,6 +275,15 @@ pub struct Brain {
     making_room: Option<(f64, Option<f64>)>,
     /// Where monsters came without end, and until when it goes round there.
     crowded: Vec<(Position, f64)>,
+    /// Where it had to run, and where it was going to hunt then, and until when it
+    /// rather hunts elsewhere.
+    ran_from: Vec<(Position, f64)>,
+    /// When it last ran for its life.
+    fled_at: Option<f64>,
+    /// With nothing better to do after a flight it is on its way to safety, since then.
+    gets_out: Option<f64>,
+    /// It was walking there a moment ago.
+    walks_out: bool,
     /// Nobody could take its place: it does not go to bed.
     stays_up: bool,
     /// What the bot turned to, and why, since the log last asked.
@@ -402,6 +415,10 @@ impl Brain {
             was_at: String::new(),
             making_room: None,
             crowded: Vec::new(),
+            ran_from: Vec::new(),
+            fled_at: None,
+            gets_out: None,
+            walks_out: false,
             stays_up: false,
             notes: Vec::new(),
             finds: Default::default(),
@@ -1373,6 +1390,11 @@ impl Brain {
                 (true, _) => ", with nothing to fight with",
                 (false, _) => "",
             };
+            // The next hunt goes somewhere else, if there is such a place. The bold are back sooner.
+            let until = now + RAN_FROM_SECONDS * (1.5 - self.personality.brave);
+            let ground = self.trip.and_then(|i| self.shared.knowledge.grounds.get(i)).map(|ground| ground.center);
+            self.ran_from.retain(|(_, until)| now < *until);
+            self.ran_from.extend(world.pos.into_iter().chain(ground).map(|place| (place, until)));
             if self.reflexes.has_had_enough() {
                 // Neither back there soon, nor through it on the way elsewhere.
                 self.crowded.extend(world.pos.map(|here| (here, now + CROWDED_SECONDS)));
@@ -1389,6 +1411,9 @@ impl Brain {
             self.plan_fights = false;
         }
         self.fleeing = fleeing;
+        if fleeing {
+            self.fled_at = Some(now);
+        }
         self.mover.keep_in(self.to_shelter || matches!(urge, Some(reflexes::Urge::Stay)));
         if let Some(urge) = urge {
             close_a_stray_shop(world, &mut self.shop_closed_at, now, out);
@@ -1498,6 +1523,32 @@ impl Brain {
             _ => company,
         };
         let in_company = company.is_some();
+        // With somebody else it goes where they go; alone again, it still wants to get out.
+        if in_company {
+            self.gets_out = self.gets_out.map(|_| now);
+        }
+        let way_out = self.gets_out.filter(|_| !in_company && !self.to_shelter);
+        let way_out = way_out.map(|since| tree::way_out(&around, &mut self.mover, since, now));
+        match way_out {
+            Some(tree::WayOut::Over) => self.gets_out = None,
+            Some(tree::WayOut::To(shelter)) => {
+                // Whatever plan was tried meanwhile gives way to that walk, and to what
+                // is at it on the way.
+                self.finds.forget_the_job();
+                self.plan_fights = false;
+                if let Some(cur) = self.chooser.current {
+                    self.plans[cur].reset(&mut self.mover, &mut self.voice);
+                }
+                self.mover.go(shelter, 0, now);
+            }
+            Some(tree::WayOut::Walks | tree::WayOut::Shut) | None => {}
+        }
+        let gets_out = matches!(way_out, Some(tree::WayOut::Walks | tree::WayOut::To(_)));
+        // Nor does it walk on there by the side, whatever it does next.
+        let walked = std::mem::replace(&mut self.walks_out, gets_out);
+        if walked && matches!(way_out, Some(tree::WayOut::Over | tree::WayOut::Shut)) {
+            self.mover.stop();
+        }
         if let Some(doing) = company {
             if self.chooser.current.is_some() {
                 // Whatever it was about is dropped for them.
@@ -1509,6 +1560,8 @@ impl Brain {
             self.status.goal = Some("company".into());
             self.status.reason.clear();
             self.status.activity = doing;
+        } else if gets_out {
+            self.status.activity = "getting out of here".into();
         } else if let Some(cur) = self.chooser.current.filter(|_| !self.to_shelter) {
             let night = self.night();
             let mut ctx = Ctx {
@@ -1526,6 +1579,7 @@ impl Brain {
                 trail: vec![goals[cur].name.clone()],
                 activity: String::new(),
                 acted: false,
+                ran_from: &self.ran_from,
                 reflexes: &mut self.reflexes,
                 quarrels: &mut self.quarrels,
                 begins,
@@ -1578,6 +1632,11 @@ impl Brain {
                         let (goal, step) = (&goals[cur].name, &self.was_at);
                         let walk = self.mover.trouble().map(|why| format!("; the walk: {why}")).unwrap_or_default();
                         self.notes.push(format!("gives up on {goal} (at: {step}{walk})"));
+                        let just_fled = self.fled_at.is_some_and(|at| now - at < AFTER_A_FLIGHT_SECONDS);
+                        if just_fled && !world.pos.is_some_and(|here| self.shared.knowledge.is_safe(here)) {
+                            self.mover.stop();
+                            self.gets_out.get_or_insert(now);
+                        }
                     }
                     // A plan whose steps were all skipped has seen to nothing.
                     // And after a hunt that was cut short it still wants to hunt.
@@ -2183,6 +2242,51 @@ mod tests {
                 Behavior::from_sources(&[("test.toml".to_string(), text)], &[], crate::profile::rules()).unwrap_err();
             assert!(format!("{error:#}").contains(complaint), "{plan}: {error:#}");
         }
+    }
+
+    #[test]
+    fn with_no_plan_left_after_a_flight_it_walks_to_safety_before_it_rests() {
+        let town = Rc::new(crate::knowledge::tests::knowledge(&[
+            "###########",
+            "#.........#",
+            "#.........#",
+            "#...:::::.#",
+            "#...::T::.#",
+            "###########",
+        ]));
+        let (street, temple) = (Position::new(101, 101, 7), Position::new(106, 104, 7));
+        // Its plan fails at once: there is no hangout anywhere.
+        let mut world = world();
+        // Whether it is on its way out of there in any of these seconds.
+        let walks_out = |brain: &mut Brain, world: &World, seconds: std::ops::Range<u32>| {
+            let mut out_of_here = false;
+            for second in seconds {
+                brain.tick(world, f64::from(second), &mut Vec::new());
+                out_of_here |= brain.status.activity == "getting out of here";
+            }
+            out_of_here
+        };
+        let after = |fled: bool| {
+            let mut brain = brain("[plan.main]\nsteps = [{ walk_to = \"hangout\" }]\n");
+            brain.shared.knowledge = Rc::clone(&town);
+            brain.fled_at = fled.then_some(0.0);
+            brain
+        };
+        world.pos = Some(street);
+        let mut fled = after(true);
+        assert!(walks_out(&mut fled, &world, 1..40) && fled.gets_out.is_some());
+        // There, it makes plans again.
+        world.pos = Some(temple);
+        assert!(!walks_out(&mut fled, &world, 41..42) && fled.gets_out.is_none());
+        world.pos = Some(street);
+        assert!(!walks_out(&mut after(false), &world, 1..40), "nothing was after it");
+        // Shut out after a fight with a player, it does not stand and wait for that to end:
+        // its plans go on, and it sets out once it may.
+        world.conditions = Conditions::NONE.with(ot_game::Condition::ProtectionZoneBlock);
+        let mut shut = after(true);
+        assert!(!walks_out(&mut shut, &world, 1..40) && shut.gets_out.is_some());
+        world.conditions = Conditions::NONE;
+        assert!(walks_out(&mut shut, &world, 40..120));
     }
 
     #[test]
