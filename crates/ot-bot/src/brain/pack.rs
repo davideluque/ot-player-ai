@@ -189,6 +189,8 @@ pub struct Marked {
 pub struct Pack {
     /// Who was seen to take something out of the bot's own kill.
     pub robbed_by: Option<String>,
+    /// It has just taken something out of a body that was not its own.
+    pub stole: bool,
     /// Better equipment it has just put on, and what that took the place of.
     pub dressed: Option<(u16, Option<u16>)>,
     /// The body it is at is its own kill.
@@ -858,6 +860,7 @@ impl Pack {
         if let Some((before, item, since, to_sell)) = job.moving {
             if body.items.len() < before {
                 self.shops.took_to_sell(item, to_sell);
+                self.stole |= !self.own_kill;
                 job.moving = None;
                 self.hands_free_at = pause(rng);
             } else if now - since > ANSWER_SECONDS {

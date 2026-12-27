@@ -146,6 +146,7 @@ pub struct Temperaments {
     pub steal_from_real_players: bool,
     pub lines: super::duel::Lines,
     pub quarrel_lines: super::quarrel::Lines,
+    pub thief_lines: super::caught::Lines,
     pub kinds: Vec<Temperament>,
 }
 
@@ -567,6 +568,7 @@ mod tests {
             steal_from_real_players: false,
             lines: Default::default(),
             quarrel_lines: Default::default(),
+            thief_lines: Default::default(),
             kinds: vec![kind("friendly", 0.4), kind("neutral", 0.4), kind("thief", 0.15), kind("killer", 0.05)],
         }
     }

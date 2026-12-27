@@ -6,6 +6,7 @@
 
 pub mod band;
 pub mod banking;
+pub mod caught;
 pub mod company;
 pub mod counter;
 pub mod data;
@@ -219,6 +220,7 @@ pub struct Brain {
     reflexes: reflexes::Reflexes,
     /// With whom it is at odds over monsters and loot.
     quarrels: quarrel::Quarrels,
+    caught: caught::Caught,
     prowl: prowl::Prowl,
     /// Whose help it has come to.
     rescuer: rescue::Rescuer,
@@ -372,6 +374,7 @@ impl Brain {
             looking_back: band::LookingBack::default(),
             reflexes: reflexes::Reflexes::at(pace),
             quarrels: quarrel::Quarrels::default(),
+            caught: caught::Caught::default(),
             naughty: false,
             counted_to: None,
             prowl: prowl::Prowl::default(),
@@ -748,7 +751,11 @@ impl Brain {
                 let scene =
                     talk::Scene { world, defs, bots: &bots, people, facts: &facts, social, still: false, now, clock };
                 let (company, orders) = (&self.company, &self.behavior.company);
-                let is_order = |speaker: &str, said: &[String]| company.is_order(speaker, said, orders);
+                // Nor does a thief that is told off make small talk about it.
+                let (guilty, lines) = (self.caught.is_guilty(now), &self.behavior.temperaments.thief_lines);
+                let is_order = |speaker: &str, said: &[String]| {
+                    company.is_order(speaker, said, orders) || (guilty && caught::complains(said, lines))
+                };
                 self.talker.on_events(events, &scene, &is_order, &mut self.rng);
             }
         }
@@ -780,6 +787,7 @@ impl Brain {
             let hold = std::time::Duration::from_secs_f64(self.behavior.company.stay_away_minutes * 60.0);
             self.shared.claims.borrow_mut().keep_away_from(place, self.shared.owner, hold);
         }
+        self.hear_complaints(world, events, now);
         self.reflexes.on_events(events, world.rules, now);
         self.pack.on_events(events, world.rules, now);
         let (wardrobe, looks) = (&self.shared.wardrobe, &self.behavior.outfit);
@@ -809,6 +817,49 @@ impl Brain {
             }
             self.mover.on_event(event, now, &mut self.rng);
         }
+    }
+
+    /// Somebody close by wants back what it has just taken.
+    fn hear_complaints(&mut self, world: &World, events: &[Event], now: f64) {
+        if !self.caught.is_guilty(now) {
+            return;
+        }
+        for event in events {
+            let Event::Heard { speaker, class: ot_game::Voice::Say | ot_game::Voice::Yell, text, .. } = event else {
+                continue;
+            };
+            let there = company::by_name(world, speaker).is_some_and(|c| c.id != world.player_id);
+            let (said, _) = company::without_name(&company::words_of(text), &self.shared.name, &[]);
+            if there && caught::complains(&said, &self.behavior.temperaments.thief_lines) {
+                self.caught.hears(speaker, &self.personality, &mut self.rng, now);
+            }
+        }
+    }
+
+    /// What a thief that was told off does about it.
+    fn answer_complaints(&mut self, now: f64) {
+        if std::mem::take(&mut self.pack.stole) {
+            self.caught.has_taken(now);
+        }
+        let Some((name, reply)) = self.caught.answers(&mut self.rng, now) else { return };
+        let lines = &self.behavior.temperaments.thief_lines;
+        let (lines, does) = match reply {
+            caught::Reply::GivesIn => {
+                self.pack.look_away();
+                (&lines.sorry[..], "is sorry, and leaves the bodies of others alone for now")
+            }
+            caught::Reply::RunsOff => {
+                self.pack.look_away();
+                self.quarrels.runs_from(&name, now);
+                (&[][..], "runs off")
+            }
+            caught::Reply::Cheeky => (&lines.cheeky[..], "does not care"),
+        };
+        if let Some(line) = self.rng.pick(lines) {
+            self.voice.say(ot_game::Speech::Say(line.replace("{name}", company::first_name(&name))), now, &mut self.rng);
+        }
+        let told = format!("caught stealing by {name}: {does}");
+        self.shared.people.borrow_mut().tell_for_good(told, now);
     }
 
     /// One thinking step: update needs, choose a goal if it is time, advance its plan,
@@ -978,6 +1029,7 @@ impl Brain {
         self.keep_the_peace(world, now, out);
         out.append(&mut self.outbox);
         self.shared.people.borrow_mut().here = world.pos;
+        self.answer_complaints(now);
         if let Some(thief) = self.pack.robbed_by.take() {
             self.shared.people.borrow_mut().stole(&thief, now);
             if !self.goes_along_with(&thief) {
@@ -1554,6 +1606,7 @@ impl Brain {
                 banking: false,
                 finds: &mut self.finds,
                 is_bot: &is_bot,
+                steals: self.temper.steals && !self.caught.is_sorry(now),
                 steals_from_real,
                 personality: &self.personality,
                 stretch: 1.0,

@@ -823,8 +823,11 @@ impl Behavior {
                                 let mut if_any =
                                     |key| if entry.get(key).is_some() { lines(key) } else { Ok(Vec::new()) };
                                 let (mine, thief, enough) = (if_any("mine")?, if_any("thief")?, if_any("enough")?);
+                                let complaints = if_any("complaints")?;
+                                let (sorry, cheeky) = (if_any("sorry")?, if_any("cheeky")?);
                                 temperaments.lines = super::duel::Lines { warn, help, why };
                                 temperaments.quarrel_lines = super::quarrel::Lines { mine, thief, enough };
+                                temperaments.thief_lines = super::caught::Lines { complaints, sorry, cheeky };
                                 f.finish()?;
                                 continue;
                             }

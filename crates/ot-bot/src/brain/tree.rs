@@ -97,6 +97,8 @@ pub struct Ctx<'a> {
     pub finds: &'a mut Finds,
     /// Whether a player of this name is one of the program's own bots.
     pub is_bot: &'a dyn Fn(&str) -> bool,
+    /// Whether it takes from the bodies of what others killed, just now.
+    pub steals: bool,
     /// Whether a thief takes from real players' kills too.
     pub steals_from_real: bool,
     pub personality: &'a Personality,
@@ -835,7 +837,7 @@ impl Node {
                 // Of what it only defends itself against the body is not its own.
                 let own = |target: Option<u32>| target.filter(|id| !theirs.contains(id));
                 ctx.pack.watch(ctx.world, ctx.knowledge, own(ctx.reflexes.target()), ctx.now);
-                if ctx.temper.steals {
+                if ctx.steals {
                     let may_rob = ctx.steals_from_real && !ctx.people.is_content(ctx.now);
                     let target = ctx.reflexes.target();
                     let marked = ctx.pack.spy(ctx.world, ctx.knowledge, target, &real, may_rob, ctx.now);
