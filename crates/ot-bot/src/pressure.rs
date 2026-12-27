@@ -58,8 +58,8 @@ struct Judge {
 }
 
 impl Judge {
-    /// The new limit, when there is to be one: `wanted` are to play and `limit`
-    /// may at the moment.
+    /// The new limit, when there is to be one: `wanted` are to play, those called into the
+    /// game beside the number asked for among them, and `limit` may at the moment.
     fn look(&mut self, trouble: bool, wanted: usize, limit: usize) -> Option<usize> {
         if trouble {
             (self.bad, self.good) = (self.bad + 1, 0);
@@ -88,7 +88,7 @@ pub async fn watch(limits: Limits, roster: Rc<Roster>) {
     loop {
         every.tick().await;
         let trouble = look(&limits).await.trouble(&limits);
-        let Some(limit) = judge.look(trouble.is_some(), roster.wanted(), roster.limit()) else { continue };
+        let Some(limit) = judge.look(trouble.is_some(), roster.asked_for(), roster.limit()) else { continue };
         match trouble {
             Some(trouble) => log::line("otbot", format!("{trouble}: only {limit} play until it is better")),
             None if limit == usize::MAX => log::line("otbot", "all is well again: everybody may play"),

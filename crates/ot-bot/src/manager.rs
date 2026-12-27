@@ -307,8 +307,8 @@ async fn supervise(
                 break;
             }
         }
-        // While it waited for its turn, everybody was told to leave.
-        if setup.roster.asked_to_leave(&name) {
+        // While it waited for its turn, everybody was told to leave, or fewer may play now.
+        if setup.roster.asked_to_leave(&name) || setup.roster.too_many() > 0 {
             setup.roster.give_up_place(&name);
             has_place = false;
             continue;
@@ -553,7 +553,10 @@ pub async fn run(config: Config, shutdown: impl Future<Output = ()>) -> Result<(
     let (people_tx, mut people_rx) = mpsc::unbounded_channel::<Vec<Whereabouts>>();
     let looking = config.life_around_players.enabled.then(|| {
         roster.set_most(config.bots.max_online);
-        let cities = setup.knowledge.cities().iter().map(|city| city.name.clone()).collect();
+        let cities: Vec<String> = setup.knowledge.cities().iter().map(|city| city.name.clone()).collect();
+        if cities.is_empty() {
+            log::line("otbot", "[life_around_players] does nothing: the bots know no city by name here");
+        }
         let (settings, bots) = (config.life_around_players.clone(), Rc::clone(&setup.bots));
         tokio::task::spawn_local(visitors::watch(settings, bots, cities, people_tx.clone()))
     });

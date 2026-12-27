@@ -96,7 +96,12 @@ impl Roster {
         if self.is_resting() {
             return 0;
         }
-        (self.wanted.get() + self.called.borrow().len()).min(self.limit.get()).min(self.most.get())
+        self.asked_for().min(self.limit.get())
+    }
+
+    /// How many are to play, those who have been called among them.
+    pub fn asked_for(&self) -> usize {
+        (self.wanted.get() + self.called()).min(self.most.get())
     }
 
     /// Never more than this many bots, called ones and all.
@@ -112,7 +117,9 @@ impl Roster {
 
     /// Whether this one may take a place now: one kept for somebody called is not free.
     fn has_room_for(&self, name: &str) -> bool {
-        let kept = if self.is_called(name) { 0 } else { self.on_their_way() };
+        // Only beside the number asked for: with fewer allowed, a call keeps nobody out.
+        let beside = self.room().saturating_sub(self.wanted.get());
+        let kept = if self.is_called(name) { 0 } else { self.on_their_way().min(beside) };
         self.holders.borrow().len() + kept < self.room()
     }
 
@@ -409,6 +416,22 @@ mod tests {
                 assert_eq!(roster.holders(), ["Ben"]);
             })
             .await;
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn on_a_busy_machine_a_call_keeps_no_place_and_counts() {
+        let roster = Roster::new(1);
+        let (_stop, mut stop) = watch::channel(false);
+        assert!(roster.take_place("Ana", &mut stop).await);
+        roster.takes_a_break("Dee");
+        assert!(roster.call("Dee"));
+        assert_eq!((roster.asked_for(), roster.room()), (2, 2), "so many are weighed against the load");
+        assert!(!roster.is_short(), "nobody waits, and still nobody else is called from a break");
+        assert!(!roster.has_room_for("Ben"), "that place is hers");
+        roster.set_limit(1);
+        assert!(!roster.has_room_for("Ben") && !roster.has_room_for("Dee"));
+        roster.give_up_place("Ana");
+        assert!(roster.has_room_for("Ben"), "who is not there yet keeps nobody out");
     }
 
     #[test]
