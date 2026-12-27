@@ -705,6 +705,8 @@ pub(crate) mod tests {
     /// Two things one can pick up: one worth having, one not.
     pub(crate) const NUGGET: u16 = 3040;
     pub(crate) const OLD_SHOE: u16 = 3041;
+    pub(crate) const DEAD_RAT: u16 = 7301;
+    pub(crate) const DEAD_HUMAN: u16 = 7302;
 
     pub(crate) fn item_types() -> Rc<ItemTypes> {
         let ground = |id| ItemType { id, group: ItemGroup::Ground, speed: 150, ..ItemType::default() };
@@ -721,6 +723,8 @@ pub(crate) mod tests {
             ItemType { id: MANA_POTION, ..ItemType::default() },
             ItemType { id: NUGGET, flags: flag::PICKUPABLE | flag::MOVEABLE, ..ItemType::default() },
             ItemType { id: OLD_SHOE, flags: flag::PICKUPABLE | flag::MOVEABLE, ..ItemType::default() },
+            ItemType { id: DEAD_RAT, group: ItemGroup::Container, ..ItemType::default() },
+            ItemType { id: DEAD_HUMAN, group: ItemGroup::Container, ..ItemType::default() },
         ]);
         let names = [
             (HOLE, "grass"),
@@ -729,6 +733,8 @@ pub(crate) mod tests {
             (FIRE, "fire field"),
             (POTION, "health potion"),
             (MANA_POTION, "mana potion"),
+            (DEAD_RAT, "dead rat"),
+            (DEAD_HUMAN, "dead human"),
             (NUGGET, "gold nugget"),
             (OLD_SHOE, "old shoe"),
         ];
