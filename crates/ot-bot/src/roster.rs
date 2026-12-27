@@ -25,6 +25,13 @@ pub struct Roster {
     holders: RefCell<Vec<String>>,
     queue: RefCell<VecDeque<String>>,
     leaving: RefCell<Vec<String>>,
+    /// Never more than this many, whoever is called.
+    most: Cell<usize>,
+    /// Those called into the game beside the number asked for, from the call until they
+    /// are out of it again. Each has a place of its own.
+    called: RefCell<Vec<String>>,
+    /// Those on a break that may be called back from it.
+    on_break: RefCell<Vec<String>>,
     /// Counts every change, so that those who wait look again.
     changes: watch::Sender<u64>,
 }
@@ -38,6 +45,9 @@ impl Roster {
             holders: RefCell::default(),
             queue: RefCell::default(),
             leaving: RefCell::default(),
+            most: Cell::new(usize::MAX),
+            called: RefCell::default(),
+            on_break: RefCell::default(),
             changes: watch::channel(0).0,
         }
     }
@@ -86,7 +96,64 @@ impl Roster {
         if self.is_resting() {
             return 0;
         }
-        self.wanted.get().min(self.limit.get())
+        (self.wanted.get() + self.called.borrow().len()).min(self.limit.get()).min(self.most.get())
+    }
+
+    /// Never more than this many bots, called ones and all.
+    pub fn set_most(&self, most: usize) {
+        self.most.set(most);
+    }
+
+    /// Those called that are not in yet.
+    fn on_their_way(&self) -> usize {
+        let holders = self.holders.borrow();
+        self.called.borrow().iter().filter(|name| !holders.contains(name)).count()
+    }
+
+    /// Whether this one may take a place now: one kept for somebody called is not free.
+    fn has_room_for(&self, name: &str) -> bool {
+        let kept = if self.is_called(name) { 0 } else { self.on_their_way() };
+        self.holders.borrow().len() + kept < self.room()
+    }
+
+    /// Calls a bot that waits or is on a break into the game, beside the number asked
+    /// for. Nothing happens when there is no room for one more at all.
+    pub fn call(&self, name: &str) -> bool {
+        let there = self.room() < self.limit.get().min(self.most.get()) && !self.is_resting();
+        if !there || self.is_called(name) || !self.may_be_called().iter().any(|other| other == name) {
+            return false;
+        }
+        self.called.borrow_mut().push(name.to_string());
+        let mut queue = self.queue.borrow_mut();
+        if let Some(at) = queue.iter().position(|waiting| waiting == name) {
+            queue.remove(at);
+            queue.push_front(name.to_string());
+        }
+        drop(queue);
+        self.changed();
+        true
+    }
+
+    pub fn is_called(&self, name: &str) -> bool {
+        self.called.borrow().iter().any(|called| called == name)
+    }
+
+    /// How many have been called and are not out of the game again.
+    pub fn called(&self) -> usize {
+        self.called.borrow().len()
+    }
+
+    /// Who is out of the game and could come: those who wait, and those on a break.
+    pub fn may_be_called(&self) -> Vec<String> {
+        self.queue.borrow().iter().chain(self.on_break.borrow().iter()).cloned().collect()
+    }
+
+    pub fn takes_a_break(&self, name: &str) {
+        self.on_break.borrow_mut().push(name.to_string());
+    }
+
+    pub fn break_is_over(&self, name: &str) {
+        self.on_break.borrow_mut().retain(|other| other != name);
     }
 
     pub fn set_wanted(&self, wanted: usize) {
@@ -125,17 +192,24 @@ impl Roster {
     /// Whether there is a place that nobody is about to take: somebody on a break
     /// may as well come back.
     pub fn is_short(&self) -> bool {
-        self.holders.borrow().len() + self.waiting() < self.room()
+        // Who has been called from a break counts as good as there.
+        let queue = self.queue.borrow();
+        let coming = self.called.borrow().iter().filter(|name| self.on_break.borrow().contains(name)).count();
+        self.holders.borrow().len() + queue.len() + coming < self.room()
     }
 
     /// Waits until it is this bot's turn and there is a place for it, and takes
     /// it. Returns false when `stop` came first.
     pub async fn take_place(&self, name: &str, stop: &mut watch::Receiver<bool>) -> bool {
-        self.queue.borrow_mut().push_back(name.to_string());
+        if self.is_called(name) {
+            self.queue.borrow_mut().push_front(name.to_string());
+        } else {
+            self.queue.borrow_mut().push_back(name.to_string());
+        }
         let mut changes = self.changes.subscribe();
         loop {
             let next = self.queue.borrow().front().is_some_and(|first| first == name);
-            if next && self.holders.borrow().len() < self.room() {
+            if next && self.has_room_for(name) {
                 self.queue.borrow_mut().pop_front();
                 self.holders.borrow_mut().push(name.to_string());
                 self.changed();
@@ -159,6 +233,7 @@ impl Roster {
     pub fn give_up_place(&self, name: &str) {
         self.holders.borrow_mut().retain(|holder| holder != name);
         self.leaving.borrow_mut().retain(|asked| asked != name);
+        self.called.borrow_mut().retain(|called| called != name);
         self.changed();
     }
 
@@ -288,6 +363,52 @@ mod tests {
         assert!(!roster.asked_to_leave("Ben"), "who has not left yet may stay");
         roster.queue.borrow_mut().clear();
         assert!(roster.take_place("Ana", &mut stop).await);
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn one_that_is_called_has_a_place_of_its_own_and_takes_nobody_elses() {
+        let local = tokio::task::LocalSet::new();
+        local
+            .run_until(async {
+                let roster = Rc::new(Roster::new(1));
+                roster.set_most(3);
+                let (_stop, stop) = watch::channel(false);
+                let comes = |name: &'static str| {
+                    let (roster, mut stop) = (Rc::clone(&roster), stop.clone());
+                    tokio::task::spawn_local(async move { roster.take_place(name, &mut stop).await });
+                };
+                for name in ["Ana", "Ben", "Cyd"] {
+                    comes(name);
+                    settle().await;
+                }
+                roster.takes_a_break("Dee");
+                assert_eq!(roster.may_be_called(), ["Ben", "Cyd", "Dee"]);
+                assert!(!roster.call("Ana") && !roster.call("Eve"), "one plays already, one is not there");
+                // Dee is called from her break: Ben, who waits, does not get her place.
+                assert!(roster.call("Dee") && !roster.call("Dee"));
+                settle().await;
+                assert_eq!(roster.holders(), ["Ana"]);
+                assert!(!roster.is_short(), "nobody else is called from a break for it");
+                roster.break_is_over("Dee");
+                comes("Dee");
+                settle().await;
+                assert_eq!(roster.holders(), ["Ana", "Dee"]);
+                // Cyd waits behind Ben, but it is she who is called.
+                assert!(roster.call("Cyd"));
+                settle().await;
+                assert_eq!((roster.holders().len(), roster.called(), roster.too_many()), (3, 2, 0));
+                assert!(!roster.call("Ben"), "never more than the most there may be");
+                // They go when they like, and their places with them.
+                roster.give_up_place("Dee");
+                roster.give_up_place("Cyd");
+                settle().await;
+                assert_eq!((roster.holders(), roster.called()), (vec!["Ana".to_string()], 0));
+                // One of the others leaves: now it is Ben's turn.
+                roster.give_up_place("Ana");
+                settle().await;
+                assert_eq!(roster.holders(), ["Ben"]);
+            })
+            .await;
     }
 
     #[test]

@@ -121,6 +121,7 @@ Accounts and passwords are in `accounts.toml`, a private file beside it: `[accou
 - It logs bots in slowly, one at a time, and never more than `max_online` in `config.toml` (default 20; 10 play unless you say otherwise).
 - People come first: when the machine or the server is slow for some minutes, fewer bots play, until it is quiet again (`[limits]`).
 - When the server announces a restart they log out, and come back one at a time.
+- One switch, off as shipped, is about where people play (`[life_around_players]`): near their city, a bot of about their level that is resting there comes back a little sooner. For that the program reads the server's page of who is online, on the same machine. No name or place of a player goes into a log or a file, and the bots themselves are not told.
 - It never writes to the server's files or database. It only reads the data folder you point it at.
 - Bots do not begin a fight with a real player unless you say so. What they may do is one switch, `on_real_players` in `config.toml`: `"off"` (never strike at one), `"defend"` (strike back at one who attacks, only while they do) or `"full"` (treat them as bots treat each other, which does let them begin). Among themselves they do fight now and then. The server's own PvP rules apply to them as to anybody.
 - Game files, maps, account names and passwords stay out of git.

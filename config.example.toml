@@ -61,6 +61,17 @@ port = 7393
 # server_pause_field = "longest_pause_ms"
 # max_server_pause_ms = 300
 
+# Off unless turned on here: near a city where people play, a bot of about their level
+# that is resting there comes back into the game a little sooner. The program looks at
+# this page of the server on this machine once a minute, and keeps nothing of it. The
+# bot itself is told nothing and does as it likes.
+[life_around_players]
+# enabled = false
+# players_page = "http://127.0.0.1:7180/v1/players?online=1"
+# So many bots may be in the game for this at once, beside those that play anyway;
+# max_online above holds for all of them together.
+# places = 5
+
 # Recordings of how the bots play, for `otbot learn` (docs/learning-format.md).
 # They go to "recordings" in the runtime folder.
 [learning]

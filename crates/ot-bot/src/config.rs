@@ -27,6 +27,8 @@ pub struct Config {
     pub learning: Learning,
     #[serde(default)]
     pub limits: Limits,
+    #[serde(default)]
+    pub life_around_players: LifeAroundPlayers,
     /// Who the bots are. Their accounts are in the accounts file. Empty where a
     /// bots file has it all.
     #[serde(default, rename = "bot")]
@@ -35,6 +37,25 @@ pub struct Config {
     /// bots changes.
     #[serde(skip)]
     pub source: PathBuf,
+}
+
+/// Where people play, a bot near their level that is resting there comes back a little
+/// sooner (see `visitors.rs`).
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct LifeAroundPlayers {
+    pub enabled: bool,
+    /// The server's page on this machine that says who is online.
+    pub players_page: String,
+    /// So many bots may be in the game for this at once, beside the number that plays
+    /// anyway. `bots.max_online` holds for all of them together.
+    pub places: usize,
+}
+
+impl Default for LifeAroundPlayers {
+    fn default() -> Self {
+        Self { enabled: false, players_page: String::new(), places: 5 }
+    }
 }
 
 /// Recordings of how the bots play, for `otbot learn`.
@@ -381,6 +402,10 @@ impl Config {
                 "limits.server_health must be an http address on this machine, such as http://127.0.0.1:7180/v1/health"
             );
         }
+        let around = &self.life_around_players;
+        if around.enabled && crate::pressure::address(&around.players_page).is_none() {
+            bail!("life_around_players.players_page must be an http address on this machine");
+        }
         if !(1.0..=86400.0).contains(&self.bots.login_interval_seconds) {
             bail!("bots.login_interval_seconds must be between 1 and 86400: bots log in slowly, one at a time");
         }
@@ -572,6 +597,7 @@ mod tests {
             api: Api::default(),
             learning: Learning::default(),
             limits: Limits::default(),
+            life_around_players: LifeAroundPlayers::default(),
             list: Vec::new(),
             source: PathBuf::new(),
         };
@@ -645,6 +671,11 @@ mod tests {
         assert!(settings("[bots]\nplay = 21\n").is_err());
         assert!(settings("[bots]\non_real_players = \"sometimes\"\n").is_err());
         assert!(settings("[limits]\nserver_health = \"http://203.0.113.7/health\"\n").is_err());
+        let around = |lines: &str| settings(&format!("[life_around_players]\n{lines}"));
+        assert!(!settings("").unwrap().life_around_players.enabled, "nobody has asked for it");
+        assert!(around("enabled = true\n").is_err(), "it must know where to look");
+        assert!(around("enabled = true\nplayers_page = \"http://203.0.113.7/players\"\n").is_err());
+        assert!(around("enabled = true\nplayers_page = \"http://127.0.0.1:7180/v1/players?online=1\"\n").is_ok());
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
