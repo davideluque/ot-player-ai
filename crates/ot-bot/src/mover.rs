@@ -215,6 +215,11 @@ impl Mover {
         self.goal.map(|(pos, _)| pos)
     }
 
+    /// Whether its last walk led to this place and came to nothing.
+    pub fn no_way_to(&self, pos: Position) -> bool {
+        matches!(self.state, MoveState::Failed(_)) && self.failed_to.first() == Some(&pos)
+    }
+
     /// Where it is walking, and how close to that it has to come.
     pub fn errand(&self) -> Option<(Position, u32)> {
         self.goal
