@@ -31,6 +31,9 @@ pub struct Temperament {
     pub fights_back: f64,
     /// Attacks players of its own accord.
     pub attacks: bool,
+    /// How likely it comes to blows with somebody who goes on taking what is its own
+    /// after it has asked them to stop.
+    pub quarrels: f64,
 }
 
 impl Temperament {
@@ -44,6 +47,7 @@ impl Temperament {
             steals: false,
             fights_back: 0.0,
             attacks: false,
+            quarrels: 0.0,
         }
     }
 }
@@ -78,6 +82,7 @@ pub struct Temperaments {
     /// The one switch for real players. Bots still fight each other.
     pub real_players: RealPlayers,
     pub lines: super::duel::Lines,
+    pub quarrel_lines: super::quarrel::Lines,
     pub kinds: Vec<Temperament>,
 }
 
@@ -466,6 +471,7 @@ mod tests {
         Temperaments {
             real_players: RealPlayers::Off,
             lines: Default::default(),
+            quarrel_lines: Default::default(),
             kinds: vec![kind("friendly", 0.4), kind("neutral", 0.4), kind("thief", 0.15), kind("killer", 0.05)],
         }
     }

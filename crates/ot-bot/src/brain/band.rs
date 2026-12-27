@@ -116,6 +116,13 @@ impl Bands {
         others.filter(|id| self.mate(**id).is_some_and(|mate| named(&mate.name))).copied().collect()
     }
 
+    /// Whether the one of this name is in the same band.
+    pub fn hunts_beside(&self, owner: u32, name: &str) -> bool {
+        let ours = self.bands.iter().find(|band| band.leader == owner || band.members.contains(&owner));
+        let named = |id: &u32| self.mate(*id).is_some_and(|mate| mate.name.eq_ignore_ascii_case(name));
+        ours.is_some_and(|band| named(&band.leader) || band.members.iter().any(named))
+    }
+
     fn led_by(&self, leader: u32) -> Option<&Band> {
         self.bands.iter().find(|band| band.leader == leader)
     }

@@ -56,6 +56,7 @@ pub struct Ctx<'a> {
     pub acted: bool,
     /// The body's own fighting, which a hunting step borrows.
     pub reflexes: &'a mut Reflexes,
+    pub quarrels: &'a mut super::quarrel::Quarrels,
     pub rescuer: &'a mut super::rescue::Rescuer,
     pub reflex_defs: &'a ReflexDefs,
     pub pack: &'a mut Pack,
@@ -129,7 +130,7 @@ const OVERTIME_SECONDS: f64 = 90.0;
 /// A fight picked with a player is broken off after this long, and the next
 /// one is not picked before the second time has passed.
 const PICKED_FIGHT_SECONDS: f64 = 90.0;
-const PICK_A_FIGHT_AGAIN_SECONDS: f64 = 8.0 * 3600.0;
+pub const PICK_A_FIGHT_AGAIN_SECONDS: f64 = 8.0 * 3600.0;
 /// Below this share of its health a hunter picks no new fight and heads home.
 const HURT_SHARE: f64 = 0.5;
 
@@ -272,8 +273,15 @@ fn no_company_for_it(ctx: &Ctx, here: Position) -> Option<String> {
         c.kind == CreatureKind::Player && c.pos.z == here.z && c.pos.distance(here) <= BESIDE_TILES
     };
     let mut players = ctx.world.visible_creatures().filter(near).filter(|c| c.id != ctx.world.player_id);
-    let rival = players.find(|c| !ctx.hunter.pushy && ctx.people.tie(&c.name).grudge());
+    // With one it has words with just now, it goes by how that ends.
+    let open = |name: &str| ctx.quarrels.is_about(name, ctx.now);
+    let rival = players.find(|c| !ctx.hunter.pushy && !open(&c.name) && ctx.people.tie(&c.name).grudge());
     rival.map(|c| c.name.clone())
+}
+
+/// Whether the server has marked the bot for a fight with a player.
+pub fn is_marked(world: &World) -> bool {
+    world.me().is_some_and(|me| me.skull != Skull::None)
 }
 
 /// Where the real players in sight on this floor are.
@@ -810,6 +818,7 @@ impl Node {
                 }
                 let real = real_players(ctx, here);
                 let theirs = moving_on.own_fights.theirs(ctx.world, &real, ctx.reflexes.target());
+                ctx.quarrels.theirs.clone_from(&theirs);
                 // Of what it only defends itself against the body is not its own.
                 let own = |target: Option<u32>| target.filter(|id| !theirs.contains(id));
                 ctx.pack.watch(ctx.world, ctx.knowledge, own(ctx.reflexes.target()), ctx.now);
@@ -942,6 +951,10 @@ impl Node {
                 let rival = no_company_for_it(ctx, here);
                 moving_on.beside = rival.as_ref().map(|_| moving_on.beside.unwrap_or(ctx.now));
                 let leaves = rival.filter(|_| moving_on.beside.is_some_and(|since| ctx.now - since > BESIDE_SECONDS));
+                let leaves = leaves.or_else(|| {
+                    let still_here = |name: &str| super::company::by_name(ctx.world, name).is_some();
+                    ctx.quarrels.leaves(ctx.now, still_here).map(str::to_string)
+                });
                 let leaves = gives_way.then(|| "a real player".to_string()).or(leaves);
                 if let (None, Some(loot), false) = (&busy_with, &ctx.pack_defs.loot, overtime || off) {
                     let (world, knowledge) = (ctx.world, ctx.knowledge);
@@ -981,13 +994,27 @@ impl Node {
                 // The rare one that picks fights: somebody alone, now and then.
                 // Not while the server has it marked for the last one: that way lies
                 // the red skull.
-                let marked = ctx.world.creatures.get(&ctx.world.player_id).is_some_and(|me| me.skull != Skull::None);
+                let marked = is_marked(ctx.world);
                 let since = ctx.people.seconds_since_pick(ctx.now);
                 let rested = !marked && since.is_none_or(|since| since > PICK_A_FIGHT_AGAIN_SECONDS);
-                if let (None, true, false, true, true) = (&busy_with, looking, hurt, ctx.temper.attacks, rested) {
+                // Or one that has asked somebody to stop, and has had enough of them.
+                let opponent = |name: &str| hunting::opponent(ctx.world, ctx.knowledge, here, name);
+                let there = |name: &str| opponent(name).is_some() && (ctx.fair_game)(name);
+                let enough_of = ctx.quarrels.fights(ctx.now, there).map(str::to_string);
+                let picks = ctx.temper.attacks || enough_of.is_some();
+                if let (None, true, false, true, true) = (&busy_with, looking, hurt, picks, rested) {
                     // Not even one of those goes for a friend.
                     let fair_game = |name: &str| (ctx.fair_game)(name) && !ctx.people.tie(name).good();
-                    if let Some(id) = hunting::victim(ctx.world, ctx.knowledge, here, fair_game) {
+                    let victim = match &enough_of {
+                        Some(name) => {
+                            hunting::opponent(ctx.world, ctx.knowledge, here, name).filter(|_| fair_game(name))
+                        }
+                        // What it has with somebody already goes its own way.
+                        None => hunting::victim(ctx.world, ctx.knowledge, here, |name| {
+                            fair_game(name) && !ctx.quarrels.is_about(name, ctx.now)
+                        }),
+                    };
+                    if let Some(id) = victim {
                         let name = ctx.reflexes.engage(id, &around, ctx.mover, ctx.now, ctx.out);
                         busy_with = name.map(|name| format!("attacking {name}"));
                         // Only an attack that was really asked for counts as one.
@@ -995,6 +1022,7 @@ impl Node {
                         if let (Some(doing), Some(victim), true) = (&busy_with, ctx.world.creatures.get(&id), asked) {
                             ctx.people.picks_on(&victim.name, ctx.now);
                             ctx.people.tell_for_good(format!("picks a fight: {doing}"), ctx.now);
+                            ctx.quarrels.is_over(&victim.name);
                         }
                     }
                 }
@@ -1070,6 +1098,8 @@ impl Node {
                             ctx.people.tell_for_good(format!("does not hunt beside {rival}"), ctx.now);
                         }
                         moving_on.beside = None;
+                        // It has left: the next place is not left for the same reason.
+                        ctx.quarrels.is_over(rival);
                     }
                     moving_on.left.extend(*ctx.trip);
                     moving_on.left.extend(grounds_of_rivals(ctx));

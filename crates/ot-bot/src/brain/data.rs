@@ -786,6 +786,7 @@ impl Behavior {
                             let chance = f.number_in("chance", 0.0, 1000.0)?.ok_or_else(missing)?;
                             let helps = f.number_in("helps", 0.0, 1.0)?.unwrap_or(0.0);
                             let fights_back = f.number_in("fights_back", 0.0, 1.0)?.unwrap_or(0.0);
+                            let quarrels = f.number_in("quarrels", 0.0, 1.0)?.unwrap_or(0.0);
                             f.finish()?;
                             let name = name.clone();
                             temperaments.kinds.push(Temperament {
@@ -796,6 +797,7 @@ impl Behavior {
                                 steals,
                                 fights_back,
                                 attacks,
+                                quarrels,
                             });
                         }
                         "players" => {
@@ -811,7 +813,12 @@ impl Behavior {
                                     Ok(lines)
                                 };
                                 let (warn, help, why) = (lines("warn")?, lines("help")?, lines("why")?);
+                                // Files from before there were quarrels do without.
+                                let mut if_any =
+                                    |key| if entry.get(key).is_some() { lines(key) } else { Ok(Vec::new()) };
+                                let (mine, thief, enough) = (if_any("mine")?, if_any("thief")?, if_any("enough")?);
                                 temperaments.lines = super::duel::Lines { warn, help, why };
+                                temperaments.quarrel_lines = super::quarrel::Lines { mine, thief, enough };
                                 f.finish()?;
                                 continue;
                             }
