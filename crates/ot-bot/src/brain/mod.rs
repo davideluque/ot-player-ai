@@ -10,6 +10,7 @@ pub mod company;
 pub mod counter;
 pub mod data;
 pub mod duel;
+pub mod dull;
 pub mod finds;
 pub mod gear;
 pub mod gifts;

@@ -10,6 +10,7 @@
 //! starts over when the alarm has passed. The numbers come from the `[reflex.*]`
 //! sections of the behavior files.
 
+use super::dull::Dull;
 use super::pace::{self, Pace, Sight};
 use super::pieces::Surroundings;
 use crate::mover::{MoveState, Mover};
@@ -190,6 +191,8 @@ pub struct Reflexes {
     /// Who is after it just now, and whether it has nothing to fight them with.
     after_it_now: Vec<u32>,
     harmless: bool,
+    /// What its weapon does nothing to.
+    dull: Dull,
     /// Where the bot stands on the run, since when, and when it last looked.
     held_up: Option<(Position, f64, f64)>,
     /// Where else it tries to get to while the straight way is closed, and until when.
@@ -350,6 +353,7 @@ impl Reflexes {
                 }
                 Event::CreatureGone { id } => {
                     self.attackers.remove(id);
+                    self.dull.is_gone(*id);
                     if self.target == Some(*id) {
                         (self.target, self.aim) = (None, None);
                         self.pace.forget_foes();
@@ -676,14 +680,16 @@ impl Reflexes {
     pub fn urge(&mut self, defs: &ReflexDefs, around: &Surroundings, me: Me, now: f64) -> Option<Urge> {
         let attackers = self.attackers_now(defs, around.world, now);
         self.after_it_now = attackers.iter().map(|(id, _)| *id).collect();
-        self.harmless = me.harmless;
+        let in_vain = |id: &u32| self.in_vain(around.world, *id, now);
+        // Against these alone its weapon is as good as none.
+        self.harmless = me.harmless || (!attackers.is_empty() && self.after_it_now.iter().all(in_vain));
         if attackers.is_empty() {
             // The next ones find it with its mind made up anew.
             self.no_way_until = now;
         }
         let home = around.world.pos.and_then(|here| around.knowledge.home(here));
         // Nobody boxes with a bow in their hands.
-        let outgunned = me.harmless
+        let outgunned = self.harmless
             && !attackers.is_empty()
             && around.world.pos.is_some_and(|here| !around.knowledge.is_safe(here));
         let leaves = me.runs && around.world.pos.is_some_and(|here| !around.knowledge.is_safe(here));
@@ -719,9 +725,15 @@ impl Reflexes {
         // made up its mind to: that is temperament, not reflex.
         // Finish what was started before turning to the next one.
         let player = me.fights.filter(|id| attackers.iter().any(|(attacker, monster)| attacker == id && !monster));
-        let mut monsters = attackers.iter().filter(|(_, monster)| *monster).map(|(id, _)| *id);
+        // One it can hurt before one it cannot.
+        let mut monsters: Vec<u32> = attackers.iter().filter(|(_, monster)| *monster).map(|(id, _)| *id).collect();
+        monsters.sort_by_key(|id| self.in_vain(around.world, *id, now));
+        let mut monsters = monsters.into_iter();
         let Some(first) = monsters.next() else { return player.map(|id| Urge::Fight { id }) };
-        let id = self.target.filter(|t| *t == first || monsters.any(|id| id == *t)).unwrap_or(first);
+        let id = self
+            .target
+            .filter(|t| *t == first || (monsters.any(|id| id == *t) && !self.in_vain(around.world, *t, now)))
+            .unwrap_or(first);
         Some(Urge::Fight { id })
     }
 
@@ -754,7 +766,7 @@ impl Reflexes {
                     self.aside_again_at = now + ASIDE_AGAIN_SECONDS;
                 }
                 let held_up = stuck >= HELD_UP_SECONDS && self.aside.is_none();
-                self.cutting = self.in_the_way(around.world, mover, here, held_up);
+                self.cutting = self.in_the_way(around.world, mover, here, held_up, now);
                 if let Some(id) = self.cutting {
                     let name = self.engage(id, around, mover, now, out)?;
                     return Some(format!("cornered, fighting back: {name}"));
@@ -835,8 +847,9 @@ impl Reflexes {
 
     /// The monster to cut down when there is no tile left to step on, or none that
     /// leads anywhere (`held_up`): the one it is at already, or the weakest. With nobody
-    /// beside it, the nearest of those that shoot at it.
-    fn in_the_way(&self, world: &World, mover: &Mover, here: Position, held_up: bool) -> Option<u32> {
+    /// beside it, the nearest of those that shoot at it. Whatever its weapon does nothing
+    /// to comes last.
+    fn in_the_way(&self, world: &World, mover: &Mover, here: Position, held_up: bool, now: f64) -> Option<u32> {
         let burns = |p: Position| mover.may_cross(world, p) && world.creature_at(p).is_none();
         let free = |p: Position| world.standable(p) || burns(p);
         // With nothing to fight with there is no cutting through either.
@@ -849,11 +862,14 @@ impl Reflexes {
                 .filter(|c| c.kind == CreatureKind::Monster && c.health_percent > 0 && c.pos.z == here.z)
         };
         let beside = foes().filter(|c| c.pos.distance(here) == 1);
-        let beside = beside.min_by_key(|c| (self.target != Some(c.id), c.health_percent, c.id));
+        let beside = beside
+            .min_by_key(|c| (self.dull.against(world, c, now), self.target != Some(c.id), c.health_percent, c.id));
         let walks_there = held_up && !self.harmless;
         let shoots = || {
             let from_afar = foes().filter(|c| walks_there && self.after_it_now.contains(&c.id));
-            from_afar.min_by_key(|c| (self.target != Some(c.id), c.pos.distance(here), c.id))
+            from_afar.min_by_key(|c| {
+                (self.dull.against(world, c, now), self.target != Some(c.id), c.pos.distance(here), c.id)
+            })
         };
         beside.or_else(shoots).map(|c| c.id)
     }
@@ -909,6 +925,9 @@ impl Reflexes {
             (aim.unchanged_since, aim.keep) = (now, aim.keep - 1);
         }
         self.aim = Some(aim);
+        if self.target == Some(id) && distance <= reach && clear {
+            self.dull.strikes(around.world, foe, now);
+        }
         let nothing_since = aim.unchanged_since.max(self.asked_at);
         let beast = foe.kind == CreatureKind::Monster && self.target == Some(id);
         if beast && distance <= aim.keep && now - nothing_since > ATTACK_AGAIN_SECONDS {
@@ -1007,6 +1026,12 @@ impl Reflexes {
     /// The creature being fought, as far as the server was told.
     pub fn target(&self) -> Option<u32> {
         self.target
+    }
+
+    /// Whether the bot has seen that what it holds does nothing to this kind of monster.
+    pub fn in_vain(&self, world: &World, id: u32, now: f64) -> bool {
+        let foe = world.creatures.get(&id).filter(|c| c.kind == CreatureKind::Monster);
+        foe.is_some_and(|foe| self.dull.against(world, foe, now))
     }
 
     /// The monsters that are at the bot right now, nearest first.
@@ -1125,7 +1150,7 @@ pub const BELT: Slot = Slot::Belt;
 mod tests {
     use super::*;
     use crate::knowledge::{Beast, Claims, Knowledge};
-    use crate::world::tests::{creature, world, ME};
+    use crate::world::tests::{creature, world, CLUB, ME, ROD};
     use ot_game::report::{PlayerStats, Report, Square};
     use ot_game::Item;
     use std::cell::RefCell;
@@ -1748,6 +1773,35 @@ mod tests {
     }
 
     #[test]
+    fn what_its_rod_does_nothing_to_it_leaves_alone() {
+        let mut s = Setup::with_a_temple();
+        s.world.inventory[Slot::LeftHand] = Some(Item::new(ROD));
+        s.health(200, 100, 0.0);
+        s.appears(RAT, "Rat", 101, 100);
+        s.appears(BEAR, "Bear", 101, 101);
+        // Looks ten times a second, bitten by `foes`; gives what it is at in the end.
+        let bitten = |s: &mut Setup, foes: &[u32], from: f64, to: f64| {
+            let (mut now, mut doing) = (from, None);
+            while now < to {
+                for id in foes {
+                    s.server_says(Report::CreatureSquare { id: *id, mark: Square::Attacking }, now);
+                }
+                doing = s.act(now).0;
+                now += 0.1;
+            }
+            doing.unwrap()
+        };
+        assert_eq!(bitten(&mut s, &[RAT], 1.0, 14.0), "fighting back: Rat");
+        assert_eq!(bitten(&mut s, &[RAT, BEAR], 14.0, 16.0), "fighting back: Rat", "it ends what it began");
+        assert_eq!(bitten(&mut s, &[RAT, BEAR], 16.0, 20.0), "fighting back: Bear", "not a scratch on the rat");
+        s.server_says(Report::CreatureHealth { id: BEAR, percent: 0 }, 20.0);
+        assert!(bitten(&mut s, &[RAT], 20.0, 21.0).starts_with("fleeing"), "there is no fighting this one");
+        // With something else in its hands it is another matter.
+        s.world.inventory[Slot::LeftHand] = Some(Item::new(CLUB));
+        assert_eq!(bitten(&mut s, &[RAT], 40.0, 42.0), "fighting back: Rat");
+    }
+
+    #[test]
     fn learns_how_hard_a_monster_hits_it() {
         let mut s = Setup::with_a_temple();
         let temple = s.knowledge.home(s.world.pos.unwrap()).expect("a temple");
@@ -1890,7 +1944,7 @@ mod tests {
         let shot = |s: &mut Setup| s.server_says(Report::CreatureSquare { id: RAT, mark: Square::Attacking }, 1.0);
         let stands_in_the_way = |s: &mut Setup, held_up: bool, me: Me, now: f64| {
             s.urge(me, now);
-            s.reflexes.in_the_way(&s.world, &s.mover, here, held_up)
+            s.reflexes.in_the_way(&s.world, &s.mover, here, held_up, now)
         };
         assert_eq!(stands_in_the_way(&mut s, true, KNIGHT, 0.5), None, "neither has done anything to it");
         shot(&mut s);
