@@ -11,12 +11,13 @@ to 5 bots on a machine with 4 GB. The owner does the launch.
 
 | | |
 |---|---|
-| Hunting by level and courage (#94) | built; two hours on the running server are still owed |
+| Hunting by level and courage (#94) | done |
 | Back after a restart of the server (#68) | done: announced restart, all six bots out before it and back within two and a half minutes |
 | On the new, small machine (#101) | rehearsed with 3, 5 and 10 bots beside the server on 4 GB and two processors: about 230 MB for the bots, 2 GB for everything, a sixth of one processor |
 | Eight hours in one go (#72) | done with 15 bots: no crash, a restart of the server on the way, 240 MB, 11 bots in the game on average and 3 at the lowest moment; seven deaths |
 | Running away less, reacting like a person (#148) | done: two hours with 15 bots, 67 flights where it had been 187 in the same time, a new monster noticed after typically 0.8 s |
-| A cornered bot stops hitting what its weapon cannot hurt (#154) | built, still to be played for two hours; nothing goes live without it |
+| A cornered bot stops hitting what its weapon cannot hurt (#154) | done: two hours with 15 bots without a death; penned in by skeletons on purpose, three of three found the one monster they could kill, before that none |
+| Whatever comes next | ten open pull requests, none of them played yet: one or two at a time, two hours each |
 | Fights with players and thieves as in the real Tibia (#112) | after the launch work |
 
 Living in a town, friends and rivals, hunting in groups, small talk in English and
@@ -28,6 +29,9 @@ its tests stay.
 
 ## What is not perfect
 
+- After a lost connection a bot waits for more than a minute before it logs in again, and its
+  character stands there without help (#158). Log the bots out before the server stops.
+- An archer without arrows or spears runs from everything on the way home (#118).
 - A bot that gets nowhere for a reason nobody has thought of may stay at it for long (#157).
 - A mage casts spells at monsters that take no harm from them, and picks hunting places without
   thinking of its weapon (#153).
