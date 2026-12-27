@@ -146,6 +146,7 @@ pub struct Temperaments {
     pub steal_from_real_players: bool,
     pub lines: super::duel::Lines,
     pub quarrel_lines: super::quarrel::Lines,
+    pub thief_lines: super::caught::Lines,
     pub kinds: Vec<Temperament>,
 }
 
@@ -237,6 +238,8 @@ pub struct People {
     hunted: (i64, f64),
     /// Until when a thief has had enough of what real players leave behind.
     content_until: f64,
+    /// Until when a thief that was told off keeps its hands off what others killed.
+    hands_off_until: f64,
     picked_on: Vec<(String, f64)>,
     /// What happened between the bot and others, in plain words, for the log;
     /// and when each thing was last told, so nothing is told over and over.
@@ -360,6 +363,16 @@ impl People {
 
     pub fn is_content(&self, now: f64) -> bool {
         now + self.session_began < self.content_until
+    }
+
+    /// It was told off for stealing, and lets it be for so many seconds. That, too, holds
+    /// when it comes back into the game.
+    pub fn told_off(&mut self, for_seconds: f64, now: f64) {
+        self.hands_off_until = now + self.session_began + for_seconds;
+    }
+
+    pub fn keeps_hands_off(&self, now: f64) -> bool {
+        now + self.session_began < self.hands_off_until
     }
 
     /// Somebody attacked the bot. Not held against those it went for first.
@@ -567,6 +580,7 @@ mod tests {
             steal_from_real_players: false,
             lines: Default::default(),
             quarrel_lines: Default::default(),
+            thief_lines: Default::default(),
             kinds: vec![kind("friendly", 0.4), kind("neutral", 0.4), kind("thief", 0.15), kind("killer", 0.05)],
         }
     }
@@ -610,10 +624,12 @@ mod tests {
         let mut people = People::default();
         assert!(!people.is_content(0.0));
         people.robs(600.0, 50.0);
+        people.told_off(600.0, 50.0);
         assert!(people.is_content(649.0) && !people.is_content(651.0));
         // It comes back a hundred seconds later, and its clock starts again.
         people.session_began = 150.0;
         assert!(people.is_content(0.0) && people.is_content(499.0) && !people.is_content(501.0));
+        assert!(people.keeps_hands_off(499.0) && !people.keeps_hands_off(501.0));
     }
 
     #[test]

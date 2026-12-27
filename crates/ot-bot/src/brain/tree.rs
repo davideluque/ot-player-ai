@@ -101,6 +101,8 @@ pub struct Ctx<'a> {
     pub finds: &'a mut Finds,
     /// Whether a player of this name is one of the program's own bots.
     pub is_bot: &'a dyn Fn(&str) -> bool,
+    /// Whether it takes from the bodies of what others killed, just now.
+    pub steals: bool,
     /// Whether a thief takes from real players' kills too.
     pub steals_from_real: bool,
     pub personality: &'a Personality,
@@ -915,8 +917,8 @@ impl Node {
                 if ctx.temper.steals {
                     let (world, knowledge, target) = (ctx.world, ctx.knowledge, ctx.reflexes.target());
                     let look = Look { world, knowledge, target, real: &real, theirs: &theirs };
-                    // Sent away, it has no eye for what others kill any more.
-                    if moving_on.sent_away.is_some() {
+                    // Sent away or caught, it has no eye for what others kill any more.
+                    if moving_on.sent_away.is_some() || !ctx.steals {
                         ctx.pack.notes_whose(&look, ctx.now);
                     } else {
                         ctx.pack.looks_for_bodies(&look, ctx.steals_from_real, ctx.people, ctx.rng, ctx.now);

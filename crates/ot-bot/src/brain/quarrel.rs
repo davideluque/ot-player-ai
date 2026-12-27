@@ -183,6 +183,15 @@ impl Quarrels {
         });
     }
 
+    /// It makes off: the place is theirs.
+    pub fn runs_from(&mut self, name: &str, now: f64) {
+        self.is_over(name);
+        self.has_beside(name, 0.0, now);
+        if let Some(quarrel) = self.with.get_mut(&name.to_lowercase()) {
+            quarrel.answer = Some((Answer::Leaves, now + HOLDS_SECONDS));
+        }
+    }
+
     /// Somebody struck a monster of this name.
     pub fn saw_a_blow(&mut self, monster: &str, by: &str, now: f64) {
         self.blows.retain(|(_, _, at)| now - at < BEFORE_SECONDS);
@@ -631,6 +640,16 @@ mod tests {
             assert_eq!(s.quarrels.leaves(s.now, |_| true), None);
         }
         assert!(s.people.news().is_empty());
+    }
+
+    #[test]
+    fn whoever_makes_off_leaves_the_place_to_them_once() {
+        let mut s = Scene::new(0.0, 3);
+        s.quarrels.runs_from("Ana", s.now);
+        s.pass(5, None, EVEN, true);
+        assert_eq!(s.quarrels.leaves(s.now, |_| true), Some("Ana"));
+        s.quarrels.has_acted("Ana", &mut s.rng, s.now);
+        assert_eq!((s.quarrels.leaves(s.now, |_| true), s.people.news().len()), (None, 0));
     }
 
     #[test]

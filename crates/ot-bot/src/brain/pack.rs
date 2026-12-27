@@ -283,10 +283,14 @@ pub struct Marked {
 pub struct Pack {
     /// Who was seen to take something out of the bot's own kill.
     pub robbed_by: Option<String>,
+    /// It has just taken something out of a body that was not its own: out of which one.
+    pub stole: Option<u64>,
     /// Better equipment it has just put on, and what that took the place of.
     pub dressed: Option<(u16, Option<u16>)>,
     /// The body it is at is its own kill.
     own_kill: bool,
+    /// How many bodies it has seen to: the number of the one it is at.
+    body: u64,
     /// The number of the open backpack.
     bag: Option<u8>,
     asked: Option<(u8, f64)>,
@@ -818,6 +822,12 @@ impl Pack {
         }
     }
 
+    /// The number of the body it has open, if somebody else killed that one.
+    pub fn at_anothers_body(&self) -> Option<u64> {
+        let open = self.job.as_ref().is_some_and(|job| job.open.is_some());
+        (open && !self.own_kill).then_some(self.body)
+    }
+
     /// Whether there are bodies it has not looked into yet, or is just looking into.
     pub fn has_bodies(&self) -> bool {
         self.job.is_some() || !self.bodies.is_empty()
@@ -952,6 +962,7 @@ impl Pack {
             let Some(i) = nearest else { return false };
             let Lies { at, anothers, pile, .. } = self.bodies.remove(i);
             self.own_kill = !anothers;
+            self.body += 1;
             let (since, walks) = (now, 0);
             self.job = Some(Job { at, pile, since, walks, ..Job::default() });
             // A look at what fell, then the hands.
@@ -1039,6 +1050,9 @@ impl Pack {
         if let Some((before, item, since, to_sell)) = job.moving {
             if body.items.len() < before {
                 self.shops.took_to_sell(item, to_sell);
+                if !self.own_kill {
+                    self.stole = Some(self.body);
+                }
                 job.moving = None;
                 self.hands_free_at = pause(rng);
             } else if now - since > ANSWER_SECONDS {

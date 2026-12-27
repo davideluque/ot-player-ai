@@ -87,9 +87,13 @@ pub struct Tongue {
     /// To another bot: whether it wants to hunt together.
     pub ask: Vec<String>,
     /// Asks a bot to leave a hunting place, the words that may stand around that, and
-    /// what it answers.
+    /// what it answers. With "=" before it a line counts only when nothing else is said.
     pub go_away: Vec<String>,
+    /// Right before such a line: then it is not the bot that is to go. May be empty.
+    pub not_you: Vec<String>,
     pub polite: Vec<String>,
+    /// What else an angry one says beside it. May be empty.
+    pub angry: Vec<String>,
     pub goes: Vec<String>,
 }
 
@@ -273,9 +277,20 @@ pub(super) fn without_name(said: &[String], me: &str, others: &[String]) -> (Vec
 
 /// What was said without the friendly phrases in it: an order may still follow.
 fn without_kindness(said: &[String], defs: &CompanyDefs) -> Vec<String> {
+    without(said, defs.tongues.iter().flat_map(|tongue| &tongue.friendly))
+}
+
+/// And without the angry ones: "leave my loot" and "stop stealing" are no orders.
+fn without_anger(said: &[String], defs: &CompanyDefs) -> Vec<String> {
+    without(said, defs.tongues.iter().flat_map(|tongue| &tongue.angry))
+}
+
+/// What was said without these phrases, the longest first: "my loot" is in "leave my loot".
+fn without<'a>(said: &[String], phrases: impl Iterator<Item = &'a String>) -> Vec<String> {
     let mut left = said.to_vec();
-    for phrase in defs.tongues.iter().flat_map(|tongue| &tongue.friendly) {
-        let phrase = words_of(phrase);
+    let mut phrases: Vec<Vec<String>> = phrases.map(|phrase| words_of(phrase)).collect();
+    phrases.sort_by_key(|phrase| std::cmp::Reverse(phrase.len()));
+    for phrase in phrases {
         while let Some(at) = left.windows(phrase.len().max(1)).position(|w| w == phrase.as_slice()) {
             left.drain(at..at + phrase.len());
         }
@@ -299,15 +314,28 @@ pub(super) fn meant(said: &[String], phrases: &[String]) -> Option<usize> {
     found.map(|phrase| phrase.len()).max()
 }
 
-/// Whether somebody asks the bot to leave the place, and in which language. Only when
-/// that is all they say, but for polite words: "please go" does, "please go left" does
-/// not, and "this is my spot, can you leave please" says it twice.
+/// Whether somebody asks the bot to leave the place, and in which language. A clear request
+/// does wherever it stands: "leave my loot alone and go away", but not "lets go away". The
+/// rest, those with "=", only when that is all they say, but for polite words and angry ones:
+/// "please go" does, "please go left" does not, and "this is my spot, can you leave please"
+/// says it twice. The longer phrase counts: "leave my loot" is about the loot. The angry
+/// words may be in another language than the rest.
 fn asks_to_go(said: &[String], tongues: &[Tongue]) -> Option<usize> {
     let starts = |rest: &[String], phrases: &[String]| -> Vec<usize> {
         let phrases = phrases.iter().map(|phrase| words_of(phrase));
         phrases.filter(|phrase| !phrase.is_empty() && rest.starts_with(phrase)).map(|phrase| phrase.len()).collect()
     };
+    let angry_at = |at: usize| tongues.iter().flat_map(move |tongue| starts(&said[at..], &tongue.angry));
+    let clearly = |tongue: &Tongue| {
+        let clear: Vec<String> = tongue.go_away.iter().filter(|line| !line.starts_with('=')).cloned().collect();
+        let not_you: Vec<Vec<String>> = tongue.not_you.iter().map(|words| words_of(words)).collect();
+        let somebody_else = |at: usize| not_you.iter().any(|words| !words.is_empty() && said[..at].ends_with(words));
+        (0..said.len()).any(|at| !starts(&said[at..], &clear).is_empty() && !somebody_else(at))
+    };
     tongues.iter().position(|tongue| {
+        if clearly(tongue) {
+            return true;
+        }
         // How far one gets with such phrases alone: without having asked, and having asked.
         let mut reached = vec![(false, false); said.len() + 1];
         reached[0].0 = true;
@@ -316,10 +344,11 @@ fn asks_to_go(said: &[String], tongues: &[Tongue]) -> Option<usize> {
             if !(plain || asked) {
                 continue;
             }
-            for len in starts(&said[at..], &tongue.go_away) {
+            let longest = angry_at(at).max().unwrap_or(0);
+            for len in starts(&said[at..], &tongue.go_away).into_iter().filter(|len| *len >= longest) {
                 reached[at + len].1 = true;
             }
-            for len in starts(&said[at..], &tongue.polite) {
+            for len in starts(&said[at..], &tongue.polite).into_iter().chain(angry_at(at)) {
                 reached[at + len].0 |= plain;
                 reached[at + len].1 |= asked;
             }
@@ -371,6 +400,7 @@ impl Company {
         if asks_to_go(said, &defs.tongues).is_some() {
             return true;
         }
+        let said = &without_anger(said, defs);
         defs.tongues.iter().any(|tongue| {
             let always = [&tongue.come, &tongue.follow, &tongue.help];
             let to_a_friend = [&tongue.wait, &tongue.leave];
@@ -495,6 +525,7 @@ impl Company {
             }
             return;
         }
+        let said = without_anger(&said, scene.defs);
         let order = |tongue: &Tongue| {
             let orders = [
                 (Order::Leave, &tongue.leave, friend),
@@ -1155,6 +1186,18 @@ mod tests {
             "can you go away?",
             "could you go somewhere else?",
             "can you go",
+            "thief, please leave!",
+            "leave, you thief",
+            "that's my loot, go away!",
+            "stop stealing and leave this spot please",
+            "my loot! get out of here",
+            "ladrón, please leave",
+            "leave my loot alone and go away",
+            "leave my loot alone and leave please",
+            "what are you doing here, go away",
+            "go away before I get angry",
+            "I told you to go away",
+            "get out of here you dirty thief",
         ];
         for line in english {
             assert_eq!(asks(line), Some(0), "{line}");
@@ -1168,6 +1211,14 @@ mod tests {
             "hola, estoy cazando aquí, ¿puedes irte?",
             "déjame solo",
             "busca otro sitio porfa",
+            "ladrón, vete por favor",
+            "¡vete, ladrón!",
+            "deja de robar y vete de aquí",
+            "ese loot es mío, ¿puedes irte?",
+            "thief, vete por favor",
+            "vete, that's my loot",
+            "deja mi loot en paz y vete",
+            "qué haces, vete de aquí ahora mismo",
         ];
         for line in spanish {
             assert_eq!(asks(line), Some(1), "{line}");
@@ -1184,6 +1235,19 @@ mod tests {
             "i have to leave now",
             "can i leave?",
             "leave the loot",
+            "leave my loot",
+            "leave my loot alone",
+            "lets go somewhere else",
+            "we should hunt somewhere else",
+            "don't leave me alone",
+            "i want to get out of here",
+            "did you leave this spot",
+            "thief, leave my loot!",
+            "please leave my body",
+            "thief",
+            "ladrón",
+            "deja mi loot",
+            "ladrón, leave my loot",
             "did he leave",
             "is this my spot?",
             "leave some for me",
@@ -1207,5 +1271,15 @@ mod tests {
         for line in others {
             assert_eq!(asks(line), None, "{line}");
         }
+        // Nor is what one shouts at a thief an order to whoever goes along with them.
+        let orders = |text: &str| {
+            let said = without_anger(&words_of(text), &behavior.company);
+            let any = |tongue: &Tongue| means(&said, &tongue.leave) || means(&said, &tongue.wait);
+            behavior.company.tongues.iter().any(any)
+        };
+        for line in ["leave my loot", "leave my loot alone", "leave the loot!", "stop stealing", "deja mi loot"] {
+            assert!(!orders(line), "{line}");
+        }
+        assert!(orders("you can go") && orders("thief, wait here") && orders("that was mine, bye"));
     }
 }

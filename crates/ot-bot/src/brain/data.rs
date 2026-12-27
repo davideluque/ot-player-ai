@@ -823,8 +823,11 @@ impl Behavior {
                                 let mut if_any =
                                     |key| if entry.get(key).is_some() { lines(key) } else { Ok(Vec::new()) };
                                 let (mine, thief, enough) = (if_any("mine")?, if_any("thief")?, if_any("enough")?);
+                                let complaints = if_any("complaints")?;
+                                let (sorry, cheeky) = (if_any("sorry")?, if_any("cheeky")?);
                                 temperaments.lines = super::duel::Lines { warn, help, why };
                                 temperaments.quarrel_lines = super::quarrel::Lines { mine, thief, enough };
+                                temperaments.thief_lines = super::caught::Lines { complaints, sorry, cheeky };
                                 f.finish()?;
                                 continue;
                             }
@@ -915,11 +918,17 @@ impl Behavior {
                                 } else {
                                     Vec::new()
                                 },
+                                not_you: if entry.get("not_you").is_some() {
+                                    phrases("not_you", false)?
+                                } else {
+                                    Vec::new()
+                                },
                                 polite: if entry.get("polite").is_some() {
                                     phrases("polite", false)?
                                 } else {
                                     Vec::new()
                                 },
+                                angry: if entry.get("angry").is_some() { phrases("angry", false)? } else { Vec::new() },
                                 goes: if entry.get("goes").is_some() { phrases("goes", true)? } else { Vec::new() },
                             });
                             f.finish()?;
