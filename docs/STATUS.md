@@ -29,8 +29,8 @@ its tests stay.
 
 ## What is not perfect
 
-- After a lost connection a bot waits for more than a minute before it logs in again, and its
-  character stands there without help (#158). Log the bots out before the server stops.
+- After a lost connection a bot is back within seconds, but it does not notice when its
+  character died meanwhile (#158). Log the bots out before the server stops.
 - An archer without arrows or spears runs from everything on the way home (#118).
 - A bot that gets nowhere for a reason nobody has thought of may stay at it for long (#157).
 - A mage casts spells at monsters that take no harm from them, and picks hunting places without
