@@ -1005,9 +1005,9 @@ impl Node {
                     // Not even one of those goes for a friend.
                     let fair_game = |name: &str| (ctx.fair_game)(name) && !ctx.people.tie(name).good();
                     let victim = match &enough_of {
-                        Some(name) => {
-                            hunting::opponent(ctx.world, ctx.knowledge, here, name).filter(|_| fair_game(name))
-                        }
+                        // A killer looks for an easy win here too.
+                        Some(name) => hunting::opponent(ctx.world, ctx.knowledge, here, name)
+                            .filter(|id| fair_game(name) && (!ctx.temper.attacks || ctx.easy.contains(id))),
                         // What it has with somebody already goes its own way.
                         None => hunting::victim(ctx.world, ctx.knowledge, here, |name| {
                             fair_game(name) && !ctx.quarrels.is_about(name, ctx.now)

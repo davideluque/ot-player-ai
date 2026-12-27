@@ -35,7 +35,7 @@ const PEACE_BEFORE_RESTART_SECONDS: f64 = 25.0 * 60.0;
 
 /// Whether it is too close to the daily restart to begin a fight.
 pub fn is_too_late(rules: &ot_game::Rules, clock: f64) -> bool {
-    rules.restarts_after(clock).is_some_and(|left| left < PEACE_BEFORE_RESTART_SECONDS)
+    rules.restarts_after(clock).is_some_and(|left| left <= PEACE_BEFORE_RESTART_SECONDS)
 }
 
 /// Whether one that goes for others for the sake of it believes it can beat this one.
@@ -373,7 +373,7 @@ mod tests {
     fn nobody_begins_a_fight_shortly_before_the_restart() {
         let rules = crate::profile::Profile::named("canary-860").unwrap().rules();
         let at = |hour: f64, minute: f64| hour * 3600.0 + minute * 60.0;
-        assert!(!is_too_late(rules, at(5.0, 39.0)) && is_too_late(rules, at(5.0, 41.0)));
+        assert!(!is_too_late(rules, at(5.0, 40.0) - 1.0) && is_too_late(rules, at(5.0, 40.0)));
         assert!(is_too_late(rules, at(6.0, 4.0)) && !is_too_late(rules, at(6.0, 6.0)));
     }
 
