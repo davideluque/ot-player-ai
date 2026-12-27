@@ -34,8 +34,6 @@ const MAX_SEARCH_NODES: usize = 4000;
 const DOOR_SECONDS: f64 = 3.0;
 /// How often a ladder is tried before it is taken for one that does not work.
 const LADDER_TRIES: u8 = 3;
-/// Whoever runs says so again on every look.
-const BRAVES_FIRE_SECONDS: f64 = 1.0;
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum MoveState {
@@ -84,8 +82,8 @@ pub struct Mover {
     next_step_at: f64,
     /// Standing still on purpose until then, as when answering someone.
     paused_until: f64,
-    /// Until when it goes through fire where there is no other way.
-    braves_fire_until: f64,
+    /// It goes through fire where there is no other way, with the next step only.
+    braves_fire: bool,
     /// Land to keep out of on the way: a tile and how far from it.
     fears: Vec<(Position, u32)>,
     /// How often each tile was stepped on during this walk: going back and forth
@@ -155,7 +153,7 @@ impl Mover {
             blocked: HashMap::new(),
             next_step_at: 0.0,
             paused_until: 0.0,
-            braves_fire_until: f64::NEG_INFINITY,
+            braves_fire: false,
             fears: Vec::new(),
             visits: HashMap::new(),
             direct_failed: false,
@@ -243,9 +241,16 @@ impl Mover {
         &self.fears
     }
 
-    /// For the moment it goes through fire, where there is no other way.
-    pub fn braves_fire(&mut self, now: f64) {
-        self.braves_fire_until = now + BRAVES_FIRE_SECONDS;
+    /// With its next step it goes through fire, where there is no other way. Whoever
+    /// runs says so again on every look.
+    pub fn braves_fire(&mut self) {
+        self.braves_fire = true;
+    }
+
+    /// Whether nothing the bot sees or not speaks against this tile: neither the map nor a
+    /// step there that was refused a moment ago.
+    pub fn may_step(&self, pos: Position) -> bool {
+        self.knowledge.allows(pos) && !self.blocked.contains_key(&pos)
     }
 
     /// From now on, whether a walk ends where the next step would leave safety.
@@ -390,6 +395,7 @@ impl Mover {
     }
 
     pub fn tick(&mut self, world: &World, now: f64, rng: &mut Rng, out: &mut Vec<Deed>) {
+        let braves_fire = std::mem::take(&mut self.braves_fire);
         let (Some((dest, near)), Some(pos)) = (self.goal, world.pos) else { return };
         self.was_at = Some(pos);
         if let Some(pending) = &self.pending {
@@ -476,7 +482,6 @@ impl Mover {
         let round =
             careful.then(|| find_path(pos, target, target_near, MAX_SEARCH_NODES, diagonal, |p| open(p) && !feared(p)));
         let path = round.flatten().or_else(|| find_path(pos, target, target_near, MAX_SEARCH_NODES, diagonal, open));
-        let braves_fire = now <= self.braves_fire_until;
         let or_burning =
             |p: Position| open(p) || (world.crossable(p) && !self.blocked.contains_key(&p) && knowledge.allows(p));
         let path = path.or_else(|| {
@@ -632,7 +637,7 @@ mod tests {
             let mut mover = Mover::new(Rc::new(knowledge(&["......", "......", "......"])));
             mover.go(Position::new(105, 101, 7), 0, 0.0);
             if runs {
-                mover.braves_fire(0.0);
+                mover.braves_fire();
             }
             let mut out = Vec::new();
             mover.tick(&world, 0.0, &mut Rng::seeded(5), &mut out);
