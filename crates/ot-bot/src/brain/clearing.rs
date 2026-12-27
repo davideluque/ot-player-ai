@@ -2,8 +2,6 @@
 //! distance, and stands there for minutes. The bot fights it for as long as it closes the
 //! way, and no longer.
 
-use std::collections::HashMap;
-
 use ot_game::{CreatureKind, Position};
 
 use super::hunting::{self, Hunter};
@@ -13,12 +11,13 @@ use crate::world::{Creature, World};
 
 /// Whether the way is still closed is another search for one: not oftener than this.
 const LOOK_SECONDS: f64 = 1.0;
-/// With no wound in so long there is no getting past it by force ...
-const NO_WOUND_SECONDS: f64 = 20.0;
+/// So many looks at one way that is closed, whoever stands there by turns, and there is no
+/// getting through by force ...
+const LOOKS: u32 = 120;
 /// ... nor is it tried again for this long.
 const LEFT_SECONDS: f64 = 600.0;
-/// One that closes the way again within this time is still the same trouble.
-const SAME_SECONDS: f64 = 60.0;
+/// Ends of the way as near to each other as this belong to the same one.
+const SAME_WAY_TILES: u32 = 8;
 
 pub struct Eye<'a> {
     pub world: &'a World,
@@ -30,61 +29,44 @@ pub struct Eye<'a> {
 
 #[derive(Default)]
 pub struct Clearing {
-    /// The last one that closed the way, and whether it does so now.
-    last: Option<Closes>,
-    closed: bool,
+    /// Who closes the way now, where the bot was walking, and how near.
+    closes: Option<(u32, (Position, u32))>,
     look_at: f64,
-    /// Those it got nowhere with, and until when it leaves them alone.
-    left: HashMap<u32, f64>,
-}
-
-#[derive(Clone, Copy)]
-struct Closes {
-    id: u32,
-    /// Where the bot was walking, and how near.
-    to: (Position, u32),
-    seen_at: f64,
-    /// Its health then, and since when that has not become less.
-    health: u8,
-    since: f64,
+    /// The way it last fought for: where to, how many looks long, and when it last did.
+    way: Option<(Position, u32, f64)>,
 }
 
 impl Clearing {
     /// The monster to fight for the way, if there is one. `ours` are the players that go
-    /// with the bot: with anybody else in sight it leaves the monster to them.
+    /// with the bot: with anybody else in sight it leaves the monster to them. (A summoned
+    /// one whose owner is out of sight looks like any other.)
     pub fn tick(&mut self, eye: &Eye, ours: impl Fn(&str) -> bool) -> Option<u32> {
         let Eye { world, now, .. } = *eye;
         let here = world.pos?;
         let mut players = world.visible_creatures().filter(|c| c.kind == CreatureKind::Player && c.pos.z == here.z);
         if players.any(|c| c.id != world.player_id && !ours(&c.name)) {
-            self.closed = false;
+            self.closes = None;
             return None;
         }
-        let fought = self.last.filter(|_| self.closed);
         if now < self.look_at {
-            return fought.map(|last| last.id);
+            return self.closes.map(|(id, _)| id);
         }
-        let to = fought.map(|last| last.to).or(eye.mover.held_up())?;
+        let to = self.closes.take().map(|(_, to)| to).or(eye.mover.held_up())?;
         self.look_at = now + LOOK_SECONDS;
-        self.closed = false;
-        self.left.retain(|_, until| now < *until);
+        let same = |at: Position| at.z == to.0.z && at.distance(to.0) <= SAME_WAY_TILES;
+        let way = self.way.filter(|(at, _, last)| same(*at) && now - last < LEFT_SECONDS);
+        let (at, looks, _) = way.unwrap_or((to.0, 0, now));
         let foe = world.creatures.get(&eye.mover.who_closes(world, to)?)?;
-        let (id, health) = (foe.id, foe.health_percent);
-        let no_wound = |last: &Closes| last.id == id && health >= last.health && now - last.seen_at < SAME_SECONDS;
-        let since = self.last.filter(no_wound).map_or(now, |last| last.since);
-        if now - since > NO_WOUND_SECONDS {
-            self.left.insert(id, now + LEFT_SECONDS);
-        }
-        if self.left.contains_key(&id) || !is_up_to(eye, foe) {
+        if looks >= LOOKS || !is_up_to(eye, foe) {
             return None;
         }
-        self.last = Some(Closes { id, to, seen_at: now, health, since });
-        self.closed = true;
-        Some(id)
+        self.way = Some((at, looks + 1, now));
+        self.closes = Some((foe.id, to));
+        Some(foe.id)
     }
 
     pub fn forget(&mut self) {
-        self.closed = false;
+        self.closes = None;
     }
 }
 
@@ -95,6 +77,7 @@ fn is_up_to(eye: &Eye, foe: &Creature) -> bool {
         .world
         .visible_creatures()
         .filter(|c| c.kind == CreatureKind::Monster && c.pos.z == foe.pos.z && c.health_percent > 0 && bites(c));
-    let names: Vec<&str> = around.map(|c| c.name.as_str()).collect();
+    let mut names: Vec<&str> = around.map(|c| c.name.as_str()).collect();
+    names.sort_unstable();
     bites(foe) && !eye.knowledge.is_safe(foe.pos) && hunting::takes_on_all(eye.knowledge, &names, eye.hunter)
 }

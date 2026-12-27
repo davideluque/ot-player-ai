@@ -4,6 +4,7 @@
 //! Logic lives in Rust (`pieces`, `tree`, `goals`, `needs`); what the bots actually
 //! do is described in data files (`data`), which only name those pieces.
 
+pub mod absence;
 pub mod band;
 pub mod banking;
 pub mod bodies;
@@ -320,6 +321,8 @@ pub struct Brain {
     /// Hurt, nothing to eat and no money for food.
     wont_mend: bool,
     clearing: clearing::Clearing,
+    /// It fights with a wand, has only some of its mana, and waiting brings back the rest.
+    gathers_mana: bool,
     can_hunt_known_until: f64,
     can_hunt_at_health: (u32, bool, u32, usize, bool),
     pub mover: Mover,
@@ -451,6 +454,7 @@ impl Brain {
             needy: false,
             wont_mend: false,
             clearing: clearing::Clearing::default(),
+            gathers_mana: false,
             can_hunt_known_until: 0.0,
             can_hunt_at_health: (0, false, 0, 1, false),
             voice,
@@ -596,6 +600,8 @@ impl Brain {
             hunts: &[],
         };
         let defs = &self.behavior.reflexes;
+        // It is not on its way anywhere now.
+        self.reflexes.clears(None, defs, &mut self.mover, now, out);
         // No plans, but it still heals, still runs, and still sees off what is at
         // it: the server lets nobody go while a monster keeps biting.
         let healing = self.reflexes.heal(defs, &around, me, &mut self.rng, now, out);
@@ -1246,7 +1252,16 @@ impl Brain {
             // Nobody goes hunting with a bow and nothing to shoot, or with a wand and no
             // mana. Whoever runs out of it on a hunt finds that out there, and the way home
             // still belongs to the hunt.
-            let ran_out = kit.armed == pack::Armed::Empty || self.spent;
+            // Nor does anybody set out with a wand and only some of its mana, however it came
+            // to that: after a flight it is rarely down to its last.
+            let hunts = |goal: usize| goals[goal].satisfies.iter().any(|(need, _)| *need == needs::Need::Hunt);
+            let sets_out = !before.is_some_and(hunts);
+            let (knowledge, defs) = (&self.shared.knowledge, &self.behavior);
+            // With nothing to eat and no money for it, the hunt is what feeds it.
+            self.gathers_mana = by_wand
+                && mana < MANA_BACK
+                && shopping::mends(world, knowledge, &self.pack, &defs.pack, &defs.reflexes, now);
+            let ran_out = kit.armed == pack::Armed::Empty || self.spent || (sets_out && self.gathers_mana);
             let may_hunt = self.trip_over || (self.can_hunt && (!ran_out || self.plan_fights));
             let mind = Mind {
                 world,
@@ -1270,7 +1285,7 @@ impl Brain {
                     self.finds.forget_the_job();
                     self.plans[old].reset(&mut self.mover, &mut self.voice);
                     // With nothing left to heal with it goes to safety first, whatever comes next.
-                    let hunted = goals[old].satisfies.iter().any(|(need, _)| *need == needs::Need::Hunt);
+                    let hunted = hunts(old);
                     let safe = world.pos.is_some_and(|here| self.shared.knowledge.is_safe(here));
                     if self.bare && hunted && !safe {
                         self.gets_out = Some(now);
@@ -1453,7 +1468,7 @@ impl Brain {
         let mut hunts = Cow::Borrowed(ground.map_or(&[][..], |ground| &ground.monsters));
         // On the way there it does not wait for the first blow of what stands in the only way.
         let mut closes = None;
-        if own.is_some() && kit.armed == pack::Armed::Ready {
+        if own.is_some() && !self.fleeing && kit.armed == pack::Armed::Ready {
             let (knowledge, mover) = (&self.shared.knowledge, &self.mover);
             let eye = clearing::Eye { world, knowledge, mover, hunter: &going, now };
             let bands = self.shared.bands.borrow();
@@ -1464,7 +1479,7 @@ impl Brain {
         } else {
             self.clearing.forget();
         }
-        self.reflexes.clears(closes, &mut self.mover, now, out);
+        self.reflexes.clears(closes, defs, &mut self.mover, now, out);
         // And whatever else is at it that it is up to, on a hunt or not.
         let attacking = self.reflexes.monsters_attacking(defs, world, now);
         let names = attacking.iter().filter_map(|id| Some(&world.creatures.get(id)?.name));
@@ -2102,6 +2117,7 @@ impl Brain {
             && kit.armed == pack::Armed::Ready
             && self.pack.throws_left(world).is_none_or(|left| left >= THROWS_TO_LEAD)
             && !self.spent
+            && !self.gathers_mana
             && !self.needy
             && self.can_hunt
             && reflexes::health_share(world) >= HEALTH_TO_GO_ALONG;
@@ -2481,6 +2497,12 @@ mod tests {
         assert!(!fights(110, 100), "she is at that one");
         assert!(!fights(111, 60), "she shoots at it");
         assert!(!fights(111, 100), "it may be hers");
+        // She comes when the fight has begun.
+        let (mut brain, mut world) = on_the_way_past(&[("Snake", 109)], '.');
+        assert!(does(&mut brain, &mut world, 1..7).contains(&Deed::Attack(RAT)));
+        appears(&mut world, ANA, "Ana", Position::new(111, 101, 7));
+        does(&mut brain, &mut world, 7..8);
+        assert_eq!(brain.reflexes.target(), None);
         // Unless she goes along with the bot.
         let (mut brain, mut world) = on_the_way_past(&[("Snake", 109)], '.');
         appears(&mut world, ANA, "Ana", Position::new(111, 101, 7));
@@ -2510,36 +2532,244 @@ mod tests {
     }
 
     #[test]
-    fn a_fight_for_the_way_without_a_wound_is_given_up_for_a_while() {
-        let (mut brain, mut world) = on_the_way_past(&[("Snake", 109)], '.');
-        assert!(does(&mut brain, &mut world, 1..20).contains(&Deed::Attack(RAT)));
-        does(&mut brain, &mut world, 20..26);
-        let after = does(&mut brain, &mut world, 26..160);
-        assert!(!after.contains(&Deed::Attack(RAT)), "it has tried that one");
-        // One that gets out of the way for a moment does not make it a new beginning.
-        let (brain, mut world) = on_the_way_past(&[("Snake", 109)], '.');
+    fn it_fights_for_one_way_for_two_minutes_in_all_whoever_closes_it() {
+        let (brain, mut world) = on_the_way_past(&[], '.');
         let hunter = hunting::Hunter { courage: brain.behavior.courage, ..hunting::tests::novice() };
         let (knowledge, mut mover) = (&brain.shared.knowledge, Mover::new(Rc::clone(&brain.shared.knowledge)));
-        crate::world::tests::stand_at(&mut world, Position::new(108, 102, 7));
-        appears(&mut world, RAT, "Snake", Position::new(109, 102, 7));
-        mover.go(Position::new(111, 102, 7), 0, 0.0);
-        for tick in 0..15 {
-            mover.tick(&world, f64::from(tick) * 0.1, &mut Rng::seeded(5), &mut Vec::new());
-        }
         let mut clearing = clearing::Clearing::default();
-        let fights: Vec<u32> = (0..60)
-            .filter(|second| {
-                match second {
-                    15 => moves(&mut world, (109, 102), (111, 101)),
-                    18 => moves(&mut world, (111, 101), (109, 102)),
+        let mut fights = Vec::new();
+        for second in 0..900_u32 {
+            // Two of them take turns every five seconds, and one or the other is hurt now and then.
+            crate::world::tests::stand_at(&mut world, Position::new(108, 102, 7));
+            let id = RAT + second / 5 % 2;
+            appears(&mut world, id, "Snake", Position::new(109, 102, 7));
+            world.creatures.get_mut(&id).unwrap().health_percent = 100 - (second % 7) as u8;
+            if second == 0 {
+                mover.go(Position::new(111, 102, 7), 0, 0.0);
+                for tick in 0..15 {
+                    mover.tick(&world, f64::from(tick) * 0.1, &mut Rng::seeded(5), &mut Vec::new());
+                }
+            }
+            let now = f64::from(second);
+            let eye = clearing::Eye { world: &world, knowledge, mover: &mover, hunter: &hunter, now };
+            if clearing.tick(&eye, |_| false).is_some() {
+                fights.push(second);
+            }
+        }
+        assert_eq!(fights, (0..120).chain(719..839).collect::<Vec<u32>>());
+    }
+
+    #[test]
+    fn a_fight_for_the_way_is_over_when_it_leaves_the_game_or_runs() {
+        let begun = || {
+            let (mut brain, mut world) = on_the_way_past(&[("Snake", 109)], '.');
+            assert!(does(&mut brain, &mut world, 1..7).contains(&Deed::Attack(RAT)));
+            appears(&mut world, ANA, "Ana", Position::new(111, 101, 7));
+            (brain, world)
+        };
+        let (mut brain, world) = begun();
+        let mut out = Vec::new();
+        brain.leave(&mut out);
+        for tick in 0..100 {
+            brain.survive(&world, 7.0 + f64::from(tick) * 0.1, &mut out);
+        }
+        assert!(!out.contains(&Deed::Attack(RAT)), "it may be hers: {out:?}");
+        // Dead, it has no enemies left either.
+        let (mut brain, world) = begun();
+        brain.reflexes.on_events(&[Event::Died], world.rules, 7.0);
+        assert!(brain.reflexes.monsters_attacking(&brain.behavior.reflexes, &world, 7.0).is_empty());
+        // On the run it is after nobody for the sake of the way.
+        let (mut brain, mut world) = on_the_way_past(&[("Snake", 109)], '.');
+        does(&mut brain, &mut world, 1..7);
+        brain.fleeing = true;
+        brain.tick(&world, 7.0, &mut Vec::new());
+        assert_eq!(brain.reflexes.target(), None);
+    }
+
+    const HAM: u16 = 3582;
+
+    /// A bot that got away with some mana left, where something to eat is known, with the
+    /// behaviour files as they are and more wish to hunt than for anything else.
+    fn back_from_a_flight(arms: u16, food: bool) -> (Brain, World) {
+        let files = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../behavior");
+        let behavior = Behavior::load(&files, &[], crate::profile::rules()).unwrap();
+        let mut knowledge = crate::knowledge::tests::islands();
+        knowledge.learn_foods(&[ot_data::foods::Food { item: HAM, filling: 30 }]);
+        let shared = Shared { knowledge: Rc::new(knowledge), ..Shared::default() };
+        let mut brain = Brain::new(Rc::new(behavior), Personality::default(), Vec::new(), Rng::seeded(7), shared);
+        brain.in_the_game_since = Some(-100.0);
+        brain.stay_up(true);
+        brain.needs.set(needs::Need::Hunt, 1.0);
+        // It never was down to its last.
+        brain.drained = false;
+        let mut world = world();
+        crate::world::tests::stand_at(&mut world, Position::new(102, 102, 7));
+        world.inventory[ot_game::Slot::LeftHand] = Some(ot_game::Item::new(arms));
+        world.inventory[ot_game::Slot::Belt] = food.then(|| ot_game::Item::new(HAM));
+        (brain, world)
+    }
+
+    fn hunts(brain: &Brain) -> bool {
+        brain.chooser.current.is_some_and(|goal| brain.behavior.goals[goal].name == "hunt")
+    }
+
+    #[test]
+    fn a_mage_sets_out_with_its_mana_back_and_hunts_on_with_less() {
+        use crate::world::tests::{CLUB, ROD};
+        let goes = |arms: u16, hunting: bool, mana: u32| {
+            let (mut brain, mut world) = back_from_a_flight(arms, true);
+            let hunt = brain.behavior.goals.iter().position(|goal| goal.name == "hunt");
+            brain.chooser.current = hunt.filter(|_| hunting);
+            has(&mut world, 200, mana);
+            brain.tick(&world, 1.0, &mut Vec::new());
+            hunts(&brain)
+        };
+        assert!(goes(ROD, false, 95), "as good as back");
+        assert!(!goes(ROD, false, 60), "that hunt would be over in minutes");
+        assert!(goes(ROD, true, 60), "one that has begun goes on");
+        assert!(goes(CLUB, false, 60), "a blade needs no mana");
+    }
+
+    /// For how many minutes a mage with 60 of 100 mana stays in a town with a shop before it
+    /// hunts, with so much ham on it and so much gold in the bank, and how often it has
+    /// eaten by then. Its mana comes back only for a while after a meal, and what it buys
+    /// it pays for. `None`: not within an hour.
+    fn waits_for_its_mana(bag: bool, mut ham: u8, mut gold: u32) -> Option<(f64, u32)> {
+        use ot_data::monsters::{Attack, Monster, Monsters};
+        use ot_data::npcs::Ware;
+        use ot_game::report::{ShopOffer, Speak, Voice};
+        const PRICE: u32 = 8;
+        const RASHID: u32 = 0x8000_0001;
+        let rows = [
+            "##############################",
+            "#:::::.......................#",
+            "#:T:::..N............s..s..s.#",
+            "#:::::.......................#",
+            "##############################",
+        ];
+        let bite = Attack { name: "melee".into(), interval_ms: 2000, chance: 100, max_damage: 8, ..Attack::default() };
+        let snake =
+            Monster { name: "Snake".into(), health: 15, experience: 10, attacks: vec![bite], ..Monster::default() };
+        let mut monsters = Monsters::default();
+        monsters.add(snake);
+        let mut town = crate::knowledge::tests::knowledge_with(&rows, &monsters);
+        town.learn_foods(&[ot_data::foods::Food { item: HAM, filling: 30 }]);
+        town.learn_wares("Rashid", vec![Ware { item: HAM, charges: PRICE, pays: 0 }]);
+        let (mut brain, mut world) = back_from_a_flight(crate::world::tests::ROD, false);
+        brain.shared.knowledge = Rc::new(town);
+        brain.mover = Mover::new(Rc::clone(&brain.shared.knowledge));
+        brain.pack.shops.learn_balance(gold, 0.0);
+        if bag {
+            brain.pack = std::mem::take(&mut brain.pack).with_open_bag(0);
+            world.inventory[ot_game::Slot::Back] = Some(ot_game::Item::new(crate::world::tests::OLD_SHOE));
+            world.containers.insert(0, crate::world::Container { capacity: 20, ..Default::default() });
+        }
+        let (mut mana, mut fed_until, mut meals) = (60.0, 0.0, 0);
+        let mut here = Position::new(105, 102, 7);
+        let mut moved = true;
+        for tick in 0..14_400 {
+            let now = 1.0 + f64::from(tick) * 0.25;
+            let mut events = Vec::new();
+            if std::mem::take(&mut moved) {
+                world.begin_frame();
+                crate::world::tests::stand_at(&mut world, here);
+                let (pos, thing) =
+                    (Position::new(108, 102, 7), crate::world::tests::creature(RASHID, "Rashid", true, 0));
+                world.apply(ot_game::Report::TileAdd { pos, stack_pos: 1, thing }, now, &mut events);
+                world.end_frame(&mut events);
+            }
+            mana = f64::min(mana + if now < fed_until { 0.1 } else { 0.0 }, 100.0);
+            has(&mut world, 200, mana as u32);
+            world.stats.free_capacity = 100_000;
+            world.inventory[ot_game::Slot::Belt] = (ham > 0).then_some(ot_game::Item { id: HAM, subtype: Some(ham) });
+            brain.on_events(&world, &events, now);
+            brain.needs.set(needs::Need::Hunt, 1.0);
+            let mut out = Vec::new();
+            brain.tick(&world, now, &mut out);
+            if hunts(&brain) {
+                return Some((now / 60.0, meals));
+            }
+            let mut reports = Vec::new();
+            for deed in out {
+                match deed {
+                    Deed::Walk(dir) => (here, moved) = (here.step(dir).unwrap(), true),
+                    Deed::UseItem { item_id: HAM, .. } if ham > 0 => {
+                        (ham, meals, fed_until) = (ham - 1, meals + 1, f64::max(fed_until, now) + 360.0);
+                    }
+                    Deed::Say(speech) if speech.text() == world.rules.words.trade => {
+                        let ham = ShopOffer {
+                            item_id: HAM,
+                            subtype: 0,
+                            name: "ham".into(),
+                            weight: 100,
+                            buy_price: PRICE,
+                            sell_price: 0,
+                        };
+                        reports.push(ot_game::Report::ShopOpen(vec![ham]));
+                        reports.push(ot_game::Report::ShopGoods { money: gold.into(), sellable: Vec::new() });
+                    }
+                    Deed::Say(speech) => {
+                        if speech.text() == world.rules.words.farewell {
+                            reports.push(ot_game::Report::ShopClose);
+                        }
+                        let (speaker, text) = ("Rashid".to_string(), "Hello.".to_string());
+                        let class = Voice::FromNpc;
+                        let (statement_id, level, pos, channel) = (0, 0, None, None);
+                        reports.push(ot_game::Report::Speak(Speak {
+                            statement_id,
+                            speaker,
+                            level,
+                            class,
+                            pos,
+                            channel,
+                            text,
+                        }));
+                    }
+                    Deed::ShopBuy { item_id: HAM, amount, .. } => {
+                        (ham, gold) = (ham + amount, gold.checked_sub(PRICE * u32::from(amount)).unwrap());
+                        reports.push(ot_game::Report::ShopGoods { money: gold.into(), sellable: Vec::new() });
+                    }
                     _ => {}
                 }
-                let now = f64::from(*second);
-                let eye = clearing::Eye { world: &world, knowledge, mover: &mover, hunter: &hunter, now };
-                clearing.tick(&eye, |_| false).is_some()
-            })
-            .collect();
-        assert_eq!(fights, (0..15).chain(18..21).collect::<Vec<u32>>());
+            }
+            // The answers are there before the next look.
+            let (mut events, soon) = (Vec::new(), now + 0.1);
+            for report in reports {
+                world.apply(report, soon, &mut events);
+            }
+            brain.on_events(&world, &events, soon);
+        }
+        None
+    }
+
+    /// Between half of its mana and nearly all of it, food does not press yet.
+    #[test]
+    fn a_mage_waits_for_its_mana_only_while_that_comes_back() {
+        let (minutes, meals) = waits_for_its_mana(true, 5, 0).expect("it has eaten");
+        assert!(minutes > 1.0 && meals > 0, "it set out after {minutes} minutes and {meals} meals");
+        let (minutes, meals) = waits_for_its_mana(true, 0, 200).expect("there is a shop");
+        assert!(minutes < 15.0 && meals > 0, "it set out after {minutes} minutes and {meals} meals");
+        let (minutes, _) = waits_for_its_mana(true, 0, 0).expect("it hunts for the gold that feeds it");
+        assert!(minutes < 1.0, "it set out after {minutes} minutes");
+        // Without a backpack it buys nothing.
+        assert!(waits_for_its_mana(false, 0, 200).is_some(), "nobody waits for what never comes");
+    }
+
+    #[test]
+    fn a_mage_that_waits_for_its_mana_is_not_asked_along_to_a_hunt() {
+        let fit = |mana: u32| {
+            let (mut brain, mut world) = back_from_a_flight(crate::world::tests::ROD, true);
+            brain.needs.set(needs::Need::Hunt, 0.0);
+            brain.can_hunt = true;
+            has(&mut world, 200, mana);
+            for tick in 0..10 {
+                brain.tick(&world, 1.0 + f64::from(tick), &mut Vec::new());
+            }
+            let bands = brain.shared.bands.borrow();
+            bands.mate(brain.shared.owner).expect("the others know of it").fit
+        };
+        assert!(fit(95));
+        assert!(!fit(60));
     }
 
     #[test]

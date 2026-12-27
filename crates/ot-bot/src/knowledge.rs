@@ -206,6 +206,8 @@ pub struct Knowledge {
     pub rules: &'static Rules,
     chunks: HashMap<(u8, u8, u8), Chunk>,
     pub places: Vec<Place>,
+    /// Where the characters of each town wake up after a death.
+    pub temples: Vec<Position>,
     pub grounds: Vec<Ground>,
     /// The towns the bots live in; none when they live wherever they are.
     cities: Vec<City>,
@@ -321,6 +323,7 @@ impl Knowledge {
             rules,
             chunks: HashMap::new(),
             places: Vec::new(),
+            temples: Vec::new(),
             grounds: Vec::new(),
             cities: Vec::new(),
             crossings: Vec::new(),
@@ -477,6 +480,7 @@ impl Knowledge {
         let patch_sizes = know.find_patches();
         know.find_links(&stairs, &enterable, climbs);
         know.find_lands(&patch_sizes);
+        know.temples = towns.iter().map(|town| to_position(town.temple)).collect();
         know.find_places(&towns, lockers, spawns, npc_kind);
         know.find_grounds(spawns, monsters);
         know
@@ -1358,9 +1362,10 @@ impl Knowledge {
         self.kind(name).map(|(_, fits)| fits)
     }
 
-    /// The same for all of these at once.
+    /// The same for all of these at once, equal names side by side.
     pub fn all_fit(&self, names: &[&str]) -> Option<Fits> {
-        let foes: Option<Vec<_>> = names.iter().map(|name| Some((self.kind(name)?.0, 1))).collect();
+        let kinds = names.chunk_by(|a, b| a == b);
+        let foes: Option<Vec<_>> = kinds.map(|same| Some((self.kind(same[0])?.0, same.len() as u32))).collect();
         Some(Fits::of(&foes?, self.rules.fighters))
     }
 
