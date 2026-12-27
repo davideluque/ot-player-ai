@@ -1224,7 +1224,10 @@ impl Brain {
         let begins = {
             let rested = people.seconds_since_pick(now).is_none_or(|since| since > tree::PICK_A_FIGHT_AGAIN_SECONDS);
             // Not while the server has it marked for the last one: that way lies the red skull.
-            rested && !tree::is_marked(world) && !quarrel::is_too_late(world.rules, (self.clock)())
+            // And nobody goes for the one it has just said yes to.
+            let gives_way = self.company.gives_way(now, self.behavior.company.stay_away_minutes);
+            let too_late = quarrel::is_too_late(world.rules, (self.clock)());
+            rested && !gives_way && !tree::is_marked(world) && !too_late
         };
         let easy: Vec<u32> = if self.temper.attacks && begins {
             let players = world.visible_creatures().filter(|c| c.kind == CreatureKind::Player);
