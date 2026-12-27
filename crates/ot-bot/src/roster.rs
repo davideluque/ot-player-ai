@@ -104,9 +104,30 @@ impl Roster {
         (self.wanted.get() + self.called()).min(self.most.get())
     }
 
-    /// Never more than this many bots, called ones and all.
+    /// Never more than this many bots, called ones and all. Before this is said nobody is
+    /// called, and everything goes by the number asked for alone.
     pub fn set_most(&self, most: usize) {
         self.most.set(most);
+    }
+
+    /// Whether bots are called into the game at all.
+    fn calls(&self) -> bool {
+        self.most.get() < usize::MAX
+    }
+
+    /// How many could come to play: whoever may yet be called counts, where any are.
+    pub fn could_play(&self) -> usize {
+        if self.calls() {
+            self.most.get()
+        } else {
+            self.wanted.get()
+        }
+    }
+
+    /// Whether one that has a place and waits for its turn to log in had better not:
+    /// where bots are called, fewer may be allowed by now.
+    pub fn is_too_late(&self) -> bool {
+        self.calls() && self.too_many() > 0
     }
 
     /// Those called that are not in yet.
@@ -430,6 +451,12 @@ mod tests {
         assert!(!roster.has_room_for("Ben"), "that place is hers");
         roster.set_limit(1);
         assert!(!roster.has_room_for("Ben") && !roster.has_room_for("Dee"));
+        // Where nobody is ever called, all goes as if there were no such thing.
+        roster.set_limit(0);
+        assert_eq!((roster.too_many(), roster.is_too_late(), roster.could_play()), (1, false, 1));
+        roster.set_most(3);
+        assert_eq!((roster.is_too_late(), roster.could_play()), (true, 3));
+        roster.set_limit(1);
         roster.give_up_place("Ana");
         assert!(roster.has_room_for("Ben"), "who is not there yet keeps nobody out");
     }

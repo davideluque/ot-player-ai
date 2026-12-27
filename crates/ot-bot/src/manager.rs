@@ -307,8 +307,8 @@ async fn supervise(
                 break;
             }
         }
-        // While it waited for its turn, everybody was told to leave, or fewer may play now.
-        if setup.roster.asked_to_leave(&name) || setup.roster.too_many() > 0 {
+        // While it waited for its turn, everybody was told to leave.
+        if setup.roster.asked_to_leave(&name) || setup.roster.is_too_late() {
             setup.roster.give_up_place(&name);
             has_place = false;
             continue;

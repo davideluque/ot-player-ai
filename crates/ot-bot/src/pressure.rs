@@ -59,8 +59,9 @@ struct Judge {
 
 impl Judge {
     /// The new limit, when there is to be one: `wanted` are to play, those called into the
-    /// game beside the number asked for among them, and `limit` may at the moment.
-    fn look(&mut self, trouble: bool, wanted: usize, limit: usize) -> Option<usize> {
+    /// game beside the number asked for among them, so many `could`, and `limit` may at the
+    /// moment.
+    fn look(&mut self, trouble: bool, wanted: usize, could: usize, limit: usize) -> Option<usize> {
         if trouble {
             (self.bad, self.good) = (self.bad + 1, 0);
         } else {
@@ -71,8 +72,8 @@ impl Judge {
             self.bad = 0;
             return (now > 1).then(|| ((now as f64 * STAY) as usize).max(1));
         }
-        // Also when nobody misses the places now: somebody may be called later.
-        if self.good >= GOOD_LOOKS && limit < usize::MAX {
+        // Also when nobody misses the places now, but somebody may be called later.
+        if self.good >= GOOD_LOOKS && limit < could {
             self.good = 0;
             let more = limit + COME_BACK;
             return Some(if more >= wanted { usize::MAX } else { more });
@@ -89,7 +90,8 @@ pub async fn watch(limits: Limits, roster: Rc<Roster>) {
     loop {
         every.tick().await;
         let trouble = look(&limits).await.trouble(&limits);
-        let Some(limit) = judge.look(trouble.is_some(), roster.asked_for(), roster.limit()) else { continue };
+        let (wanted, could) = (roster.asked_for(), roster.could_play());
+        let Some(limit) = judge.look(trouble.is_some(), wanted, could, roster.limit()) else { continue };
         match trouble {
             Some(trouble) => log::line("otbot", format!("{trouble}: only {limit} play until it is better")),
             None if limit == usize::MAX => log::line("otbot", "all is well again: everybody may play"),
@@ -175,7 +177,7 @@ mod tests {
         let mut limit = usize::MAX;
         let mut look = |trouble: bool, times: u32| {
             for _ in 0..times {
-                limit = judge.look(trouble, 15, limit).unwrap_or(limit);
+                limit = judge.look(trouble, 15, 15, limit).unwrap_or(limit);
             }
             limit
         };
@@ -187,9 +189,10 @@ mod tests {
         assert_eq!(look(false, GOOD_LOOKS), 3);
         assert_eq!(look(false, 5 * GOOD_LOOKS), 13);
         assert_eq!(look(false, GOOD_LOOKS), usize::MAX);
-        assert_eq!(judge.look(false, 2, usize::MAX), None);
-        let lifted = (0..GOOD_LOOKS).find_map(|_| judge.look(false, 2, 2));
-        assert_eq!(lifted, Some(usize::MAX), "those who were called have gone, and others may come");
+        assert_eq!(judge.look(false, 2, 5, usize::MAX), None);
+        let mut lifted = |could: usize| (0..2 * GOOD_LOOKS).find_map(|_| judge.look(false, 2, could, 2));
+        assert_eq!(lifted(2), None, "where nobody is called, nobody misses those places");
+        assert_eq!(lifted(5), Some(usize::MAX), "those who were called have gone, and others may come");
     }
 
     #[test]
