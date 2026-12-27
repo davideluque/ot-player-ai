@@ -539,6 +539,7 @@ impl Brain {
         self.reflexes.stand_down(&mut self.mover, out);
         self.pack.leave_the_bodies(out);
         self.end_trip();
+        self.shared.claims.borrow_mut().hunts_no_more(self.shared.owner);
         self.plan_fights = false;
         self.company = company::Company::default();
         self.rescuer.forget();
@@ -1187,6 +1188,19 @@ impl Brain {
                         self.pack.leave_the_bodies(out);
                     }
                 }
+            }
+            // Where it hunts, with everybody who came along, for the others who look for a
+            // ground. Whoever goes along with a leader is counted there.
+            let (owner, hunts) = (self.shared.owner, self.trip.filter(|_| !self.trip_over));
+            let heads = {
+                let bands = self.shared.bands.borrow();
+                bands.goes_with(owner).is_none().then(|| bands.heads(owner))
+            };
+            match hunts.and_then(|i| self.shared.knowledge.grounds.get(i)).zip(heads) {
+                Some((ground, heads)) => {
+                    self.shared.claims.borrow_mut().hunts_at(ground.center, owner, heads, pieces::CLAIM_HOLD);
+                }
+                None => self.shared.claims.borrow_mut().hunts_no_more(owner),
             }
             // A spot belongs to the bot while it walks there and while it stands on it;
             // a hunting ground, for the whole trip.
@@ -1998,6 +2012,7 @@ impl Drop for Brain {
     /// A bot that leaves the game keeps no spot.
     fn drop(&mut self) {
         self.shared.claims.borrow_mut().release(self.shared.owner);
+        self.shared.claims.borrow_mut().hunts_no_more(self.shared.owner);
         self.shared.bands.borrow_mut().gone(self.shared.owner);
     }
 }

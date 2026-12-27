@@ -375,11 +375,15 @@ fn grounds_of_rivals(ctx: &Ctx) -> Vec<usize> {
     if ctx.hunter.pushy {
         return Vec::new();
     }
-    let rivals = ctx.bands.borrow().called(ctx.owner, |name| ctx.people.tie(name).grudge());
+    let bands = ctx.bands.borrow();
+    let rivals = bands.called(ctx.owner, |name| ctx.people.tie(name).grudge());
     let claims = ctx.claims.borrow();
-    let taken: Vec<Position> = rivals.into_iter().filter_map(|id| claims.held_by(id)).collect();
+    // Whoever goes along with somebody is where that one hunts.
+    let along = |id: u32| bands.goes_with(id).and_then(|(ground, _)| ground);
+    let with: Vec<usize> = rivals.iter().filter_map(|id| along(*id)).collect();
+    let taken: Vec<Position> = rivals.into_iter().filter_map(|id| claims.hunts_where(id)).collect();
     let grounds = ctx.knowledge.grounds.iter().enumerate();
-    grounds.filter(|(_, ground)| taken.contains(&ground.center)).map(|(i, _)| i).collect()
+    grounds.filter(|(i, ground)| with.contains(i) || taken.contains(&ground.center)).map(|(i, _)| i).collect()
 }
 
 /// So long it does not try again to get to a hunting ground it found no way to.
@@ -806,6 +810,7 @@ impl Node {
                         return Status::Failure;
                     };
                     ctx.claims.borrow_mut().claim(ground.center, ctx.owner, CLAIM_HOLD);
+                    ctx.claims.borrow_mut().hunts_at(ground.center, ctx.owner, ctx.hunter.party, CLAIM_HOLD);
                     ctx.mover.go(ground.center, ground.radius.min(3) + 1, ctx.now);
                     *started = true;
                 }
@@ -1237,6 +1242,7 @@ impl Node {
                         Some((i, next)) => {
                             *ctx.trip = Some(i);
                             ctx.claims.borrow_mut().claim(next.center, ctx.owner, CLAIM_HOLD);
+                            ctx.claims.borrow_mut().hunts_at(next.center, ctx.owner, ctx.hunter.party, CLAIM_HOLD);
                             ctx.mover.go(next.center, next.radius.min(3) + 1, ctx.now);
                             ctx.people.tell("moves on to another hunting ground".into(), ctx.now);
                             moving_on.walks = Some(1);
