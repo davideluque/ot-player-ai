@@ -1253,6 +1253,12 @@ impl Brain {
                     self.status.changes_of_mind += 1;
                     self.finds.forget_the_job();
                     self.plans[old].reset(&mut self.mover, &mut self.voice);
+                    // With nothing left to heal with it goes to safety first, whatever comes next.
+                    let hunted = goals[old].satisfies.iter().any(|(need, _)| *need == needs::Need::Hunt);
+                    let safe = world.pos.is_some_and(|here| self.shared.knowledge.is_safe(here));
+                    if self.bare && hunted && !safe {
+                        self.gets_out = Some(now);
+                    }
                     // The hunting trip, if there was one, is off.
                     (self.trip, self.trip_over) = (None, false);
                     if std::mem::take(&mut self.plan_fights) {
@@ -1539,6 +1545,9 @@ impl Brain {
         self.fleeing = fleeing;
         if fleeing {
             self.fled_at = Some(now);
+        } else if world.pos.is_some_and(|here| self.shared.knowledge.is_safe(here)) {
+            // It got away: whatever goes wrong later has nothing to do with that.
+            (self.fled_at, self.gets_out) = (None, None);
         }
         self.mover.keep_in(self.to_shelter || matches!(urge, Some(reflexes::Urge::Stay)));
         if let Some(urge) = urge {

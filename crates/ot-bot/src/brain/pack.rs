@@ -1583,8 +1583,8 @@ pub(crate) mod tests {
     fn a_number_that_was_asked_for_is_not_given_away_again() {
         let mut world = World::new(std::rc::Rc::new(items()), crate::profile::rules());
         world.containers.insert(1, Container::default());
-        assert_eq!(free_number(&world, [None, None]), Some(0));
-        assert_eq!(free_number(&world, [Some(0), Some(2)]), Some(3));
+        assert_eq!(free_number(&world, [None, None], &[]), Some(0));
+        assert_eq!(free_number(&world, [Some(0), Some(2)], &[]), Some(3));
     }
 
     #[test]
