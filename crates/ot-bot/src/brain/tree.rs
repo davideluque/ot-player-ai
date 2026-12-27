@@ -310,6 +310,14 @@ fn real_players(ctx: &Ctx, here: Position) -> Vec<Position> {
     real.map(|c| c.pos).collect()
 }
 
+/// Whether a real player has asked the bot to leave the place this spot belongs to.
+pub fn keeps_away_from(around: &Surroundings, at: Position) -> bool {
+    let claims = around.claims.borrow();
+    let asked = |center: Position, tiles: u32| claims.keeps_away_from(center, tiles, around.owner);
+    let mut grounds = around.knowledge.grounds.iter().filter(|ground| is_on(ground, at));
+    asked(at, AROUND_TILES) || grounds.any(|ground| asked(ground.center, ground.radius))
+}
+
 /// Whether a real player has asked the bot to leave this hunting place.
 fn was_asked_away(ctx: &Ctx, ground: &crate::knowledge::Ground) -> bool {
     ctx.claims.borrow().keeps_away_from(ground.center, ground.radius, ctx.owner)
@@ -1027,6 +1035,7 @@ impl Node {
                     potions: ctx.reflex_defs.heal.as_ref().map_or(&[], |heal| heal.potions.as_slice()),
                     carried: ctx.pack.carried(ctx.world),
                     heal_below: ctx.company.heal_below,
+                    leaves_within: super::nature::goes_within_seconds(ctx.personality.lazy),
                     now: ctx.now,
                 };
                 if !ctx.reflexes.remedy_pending(ctx.now) {

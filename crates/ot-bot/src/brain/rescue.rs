@@ -4,7 +4,8 @@
 //! town or on its way somewhere. Somebody the bot holds a grudge against is not.
 //!
 //! It goes for the monster, never for a player: a fight that a real player has a
-//! hand in is left alone altogether, unless the switch for real players is on.
+//! hand in is left alone altogether, unless the switch for real players is on. And where
+//! a real player has asked it to leave, it comes to nobody's help: it goes.
 
 use super::company::spare_potion;
 use super::hunting::{self, Hunter};
@@ -12,6 +13,7 @@ use super::pace::Sight;
 use super::pieces::Surroundings;
 use super::reflexes::Reflexes;
 use super::temperament::People;
+use super::tree;
 use crate::mover::{MoveState, Mover};
 use crate::rng::Rng;
 use ot_game::{CreatureKind, Deed, Item, Place, Position};
@@ -41,6 +43,8 @@ pub struct Eye<'a> {
     pub carried: &'a [Item],
     /// Below this share of their health a friend is given a potion.
     pub heal_below: f64,
+    /// Asked to leave, it has so many seconds for a rescue it is in the middle of.
+    pub leaves_within: f64,
     pub now: f64,
 }
 
@@ -49,6 +53,8 @@ struct Rescue {
     monster: u32,
     name: String,
     since: f64,
+    /// When a real player first asked the bot to leave the place, if one has meanwhile.
+    asked_away_at: Option<f64>,
 }
 
 #[derive(Debug, Default)]
@@ -68,6 +74,13 @@ impl Rescuer {
         self.current = None;
     }
 
+    /// A real player has asked the bot to leave. Asking twice gives it no more time.
+    pub fn was_asked_away(&mut self, now: f64) {
+        if let Some(rescue) = self.current.as_mut() {
+            rescue.asked_away_at.get_or_insert(now);
+        }
+    }
+
     /// Somebody to help right now: the monster at them, and their name. Friends
     /// go before the others, and among those the nearest.
     fn find(&self, eye: &Eye, people: &mut People, rng: &mut Rng) -> Option<(u32, String)> {
@@ -76,6 +89,8 @@ impl Rescuer {
         skip.extend(self.left_alone.iter().map(|(id, _)| *id));
         let mut hurt = hunting::in_trouble(world, eye.around.knowledge, here, eye.hunter, &skip, eye.fears, eye.social);
         hurt.retain(|(_, name)| !people.in_a_feud(name, eye.now));
+        let keeps_away = |at: Position| tree::keeps_away_from(&eye.around, at);
+        hurt.retain(|(id, _)| !keeps_away(here) && !world.creatures.get(id).is_some_and(|c| keeps_away(c.pos)));
         hurt.sort_by_key(|(_, name)| !people.tie(name).good());
         hurt.into_iter().find(|(_, name)| {
             let chance = match eye.strangers {
@@ -99,7 +114,11 @@ impl Rescuer {
         let (world, knowledge, now) = (eye.around.world, eye.around.knowledge, eye.now);
         let here = world.pos?;
         self.left_alone.retain(|(_, until)| *until > now);
-        if self.current.as_ref().is_some_and(|rescue| now - rescue.since > RESCUE_SECONDS) {
+        let too_long = |rescue: &Rescue| {
+            now - rescue.since > RESCUE_SECONDS
+                || rescue.asked_away_at.is_some_and(|asked| now - asked > eye.leaves_within)
+        };
+        if self.current.as_ref().is_some_and(too_long) {
             let rescue = self.current.take()?;
             self.left_alone.push((rescue.monster, now + LEFT_ALONE_SECONDS));
         }
@@ -108,12 +127,15 @@ impl Rescuer {
             foe.is_some_and(|c| {
                 let near = c.pos.z == here.z && c.pos.distance(here) <= CHASE_TILES;
                 let of_use = !eye.given_up.contains(&c.id);
-                near && of_use && !hunting::feared(eye.fears, c.pos) && !people.in_a_feud(&rescue.name, now)
+                // Nor does it run after one to where it was asked to leave before.
+                let may_be_there = rescue.asked_away_at.is_some() || !tree::keeps_away_from(&eye.around, c.pos);
+                let open = may_be_there && !hunting::feared(eye.fears, c.pos);
+                near && of_use && open && !people.in_a_feud(&rescue.name, now)
             })
         };
         if !self.current.as_ref().is_some_and(worth_it) {
             let found = self.find(eye, people, rng);
-            self.current = found.map(|(monster, name)| Rescue { monster, name, since: now });
+            self.current = found.map(|(monster, name)| Rescue { monster, name, since: now, asked_away_at: None });
             if let Some(name) = self.whom() {
                 people.tell_for_good(format!("helps {name}"), now);
             }

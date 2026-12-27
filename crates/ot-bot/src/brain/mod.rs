@@ -803,6 +803,7 @@ impl Brain {
             let place = ground.map_or(here, |ground| ground.center);
             let hold = std::time::Duration::from_secs_f64(self.behavior.company.stay_away_minutes * 60.0);
             self.shared.claims.borrow_mut().keep_away_from(place, self.shared.owner, hold);
+            self.rescuer.was_asked_away(now);
         }
         self.reflexes.on_events(events, world.rules, now);
         self.pack.on_events(events, world.rules, now);
@@ -1835,6 +1836,7 @@ impl Brain {
                 potions: behavior.reflexes.heal.as_ref().map_or(&[], |heal| heal.potions.as_slice()),
                 carried: self.pack.carried(world),
                 heal_below: behavior.company.heal_below,
+                leaves_within: nature::goes_within_seconds(self.personality.lazy),
                 now,
             };
             self.rescuer.heal(&eye, people, &mut self.reflexes, out);
@@ -2135,6 +2137,53 @@ mod tests {
         assert!(ana_hits_its_rat(false, true, 1).is_empty(), "a friend may");
         assert!(ana_hits_its_rat(true, false, 1).is_empty(), "it was hers first");
         assert!(ana_hits_its_rat(false, false, 2).is_empty(), "nobody can say which rat it was");
+    }
+
+    /// In which of 200 seconds the bot helps Ana, a friend with a rat at her on its hunting
+    /// ground, when Bruno asks it to leave at one of them.
+    fn helps_ana_when_asked_to_leave(asked_at: Option<u32>) -> Vec<u32> {
+        use hunting::tests::{ground, novice, scene, ANA};
+        let mut brain = brain(&format!(
+            "[plan.main]\nsteps = [{{ wait = [500, 600] }}]\n[relations.standing]\nfriend = 2.0\n\
+             [relations.help]\nfriends = 1.0\n{}",
+            include_str!("../../../../behavior/company.toml")
+        ));
+        let (world, mut knowledge) = scene(&[(ANA, "Ana", 103, 100, 30), (0x4000_0001, "Rat", 104, 100, 100)]);
+        knowledge.grounds = vec![ground(100, 8, 2.0, 5)];
+        brain.shared.knowledge = Rc::new(knowledge);
+        brain.trip = Some(0);
+        let people = Rc::clone(&brain.shared.people);
+        for at in 0..4 {
+            people.borrow_mut().helped("Ana", f64::from(at) * 1000.0);
+        }
+        let mut helps = Vec::new();
+        for second in 0..200 {
+            let now = 5000.0 + f64::from(second);
+            if asked_at == Some(second) {
+                let please_go = Event::Heard {
+                    speaker: "Bruno".into(),
+                    class: ot_game::Voice::Say,
+                    text: "please go".into(),
+                    pos: Some(Position::new(101, 100, 7)),
+                    channel: None,
+                };
+                brain.on_events(&world, &[please_go], now);
+            }
+            if brain.help_a_friend(&novice(), false, true, &mut people.borrow_mut(), &world, now, &mut Vec::new()) {
+                helps.push(second);
+            }
+        }
+        helps
+    }
+
+    #[test]
+    fn asked_to_leave_a_place_it_begins_no_rescue_there_and_ends_one_in_time() {
+        let helps = helps_ana_when_asked_to_leave(None);
+        assert!(helps.contains(&0) && helps.iter().any(|second| *second > 100), "again and again: {helps:?}");
+        assert_eq!(helps_ana_when_asked_to_leave(Some(0)), [], "it has gone, or is about to");
+        // In the middle of one it has its thirty seconds, and does not begin anew.
+        let helps = helps_ana_when_asked_to_leave(Some(5));
+        assert_eq!((helps.first(), helps.last()), (Some(&0), Some(&35)), "{helps:?}");
     }
 
     #[test]

@@ -454,7 +454,7 @@ pub(crate) mod tests {
     use crate::knowledge::Threat;
 
     /// A beginner of middling courage, in a game that goes by the default profile's rules.
-    fn novice() -> Hunter {
+    pub(crate) fn novice() -> Hunter {
         let turn_seconds = crate::profile::rules().fights.turn_seconds;
         Hunter {
             max_health: 185,
@@ -475,7 +475,7 @@ pub(crate) mod tests {
         }
     }
 
-    fn ground(x: u16, worst_hit: u32, dps: f64, experience: u32) -> Ground {
+    pub(crate) fn ground(x: u16, worst_hit: u32, dps: f64, experience: u32) -> Ground {
         Ground {
             center: Position::new(x, 100, 7),
             region: 1,

@@ -588,15 +588,19 @@ mod tests {
     }
 
     #[test]
-    fn even_the_impatient_have_said_it_before_they_do_something() {
-        for seed in 0..10 {
+    fn a_warning_is_said_first_and_then_the_patient_wait_longer_than_the_impatient() {
+        // About three seconds, and about nine.
+        let both = [(0.0, 2.8..3.3), (1.0, 8.8..9.3)];
+        for (seed, (patient, waits)) in (0..10).flat_map(|seed| both.clone().map(|who| (seed, who))) {
             let mut s = Scene::new(0.0);
-            (s.rng, s.patient, s.warning) = (Rng::seeded(seed), 0.0, "what are you doing there {name}");
+            (s.rng, s.patient, s.warning) = (Rng::seeded(seed), patient, "what are you doing there {name}");
             while s.said.is_empty() && s.now < 20.0 {
                 assert_eq!(s.pass(0.1, true), Advice::default(), "it is still typing");
             }
             assert_eq!(s.said, ["what are you doing there Ana"]);
-            assert_eq!(s.pass(8.0, true), Advice { runs: true, ..Advice::default() });
+            let said_at = s.now;
+            while !s.pass(0.1, true).runs && s.now - said_at < 20.0 {}
+            assert!(waits.contains(&(s.now - said_at)), "{patient}: {}", s.now - said_at);
         }
     }
 
