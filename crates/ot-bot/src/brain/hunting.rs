@@ -24,9 +24,9 @@ const LEAST_CUT: f64 = 5.0;
 /// What fists take off a monster each second.
 const BARE_CUT: f64 = 2.0;
 /// Those who help see a player in trouble this far off, and count as badly hurt
-/// whoever is at this share of their health or below.
+/// whoever is at this share of their health or below; for the sociable it is more.
 const HELP_TILES: u32 = 6;
-const HURT_PERCENT: u8 = 45;
+const HURT_SHARE: f64 = 0.45;
 /// A bot that died lately keeps this far from where it happened.
 const BAD_MEMORY_TILES: u32 = 25;
 /// Of the grounds worth going to, so many are looked into for a way there that leads
@@ -38,8 +38,8 @@ const NEAR_TILES: u32 = 120;
 /// Grounds as near as this to one that is taken, or left to a real player, share its
 /// monsters and the way there.
 const NEXT_TO_TILES: u32 = 20;
-/// What such a ground is still worth, for every other bot that is there.
-const SHARED: f64 = 0.25;
+/// So many monsters keep one hunter busy: by the time the last is dead the first is back.
+const KEEPS_BUSY: f64 = 8.0;
 /// Whoever died lately dares only this share of the level it dared before.
 const SHAKEN: f64 = 0.75;
 
@@ -128,6 +128,14 @@ fn gain(ground: &Ground, hunter: &Hunter) -> f64 {
 pub fn wants_gold(owns: u32, greedy: f64) -> f64 {
     let short = 1.0 - (f64::from(owns) / COMFORTABLE).min(1.0);
     0.1 + 0.6 * short + 0.2 * greedy.clamp(0.0, 1.0)
+}
+
+/// How good a ground is for what lives there, when so many hunt on it: by what is left for
+/// each of them. A big one feeds several, on a small one they stand about. More than
+/// keeps it busy is worth a little more.
+fn plenty(monsters: u32, hunters: usize) -> f64 {
+    let each = f64::from(monsters) / hunters.max(1) as f64;
+    each.sqrt() * (each / KEEPS_BUSY).min(1.0)
 }
 
 /// What an armed fighter of this health is guessed to take off a monster each
@@ -284,9 +292,9 @@ pub fn prospects(knowledge: &Knowledge) -> String {
     out
 }
 
-/// The ground to go to: its place in `knowledge.grounds`. One where other bots of
-/// the program are already is left to them when there is another, and one that a real
-/// player has asked it to leave in any case. On a crazy trip only what the bot
+/// The ground to go to: its place in `knowledge.grounds`. Where other bots of the program
+/// are already, only what is left for each counts, and one that a real player has asked it
+/// to leave is left in any case. On a crazy trip only what the bot
 /// would keep away from on any other day will do.
 pub fn pick(
     knowledge: &Knowledge,
@@ -306,12 +314,11 @@ pub fn pick(
         if tame || shut || claims.keeps_away_from(ground.center, ground.radius + NEXT_TO_TILES, owner) {
             continue;
         }
-        // More to gain is better, a long walk and company are worse, and no
-        // two days are the same.
+        // More to gain is better, a long walk is worse, and no two days are the same.
         let walk = 1.0 + f64::from(ground.center.distance(from)) / 60.0;
-        let others = if hunter.pushy { 0 } else { claims.others_near(ground.center, NEXT_TO_TILES, owner) };
-        let company = SHARED.powi(others as i32);
-        let worth = gain(ground, hunter) * f64::from(ground.count()).sqrt() / walk * company * rng.range(0.6, 1.4);
+        let others = if hunter.pushy { 0 } else { claims.hunters_near(ground.center, NEXT_TO_TILES, owner) };
+        let left_for_each = plenty(ground.count(), hunter.party + others);
+        let worth = gain(ground, hunter) * left_for_each / walk * rng.range(0.6, 1.4);
         worth_it.push((worth, ground));
     }
     worth_it.sort_by(|a, b| b.0.total_cmp(&a.0));
@@ -320,9 +327,18 @@ pub fn pick(
     knowledge.grounds.iter().position(|g| std::ptr::eq(g, chosen))
 }
 
-/// Whether anybody in sight is as badly hurt as that: worth a closer look.
-pub fn somebody_is_hurt(world: &World) -> bool {
-    let hurt = |c: &crate::world::Creature| (1..=HURT_PERCENT).contains(&c.health_percent);
+fn is_badly_hurt(them: &crate::world::Creature, social: f64) -> bool {
+    let below = super::nature::sees_need_below(HURT_SHARE, social) * 100.0;
+    them.health_percent > 0 && f64::from(them.health_percent) <= below
+}
+
+/// Whether anybody in sight is as badly hurt as that, or in need of a potion, which is
+/// given below `heal_below`: worth a closer look.
+pub fn somebody_is_hurt(world: &World, social: f64, heal_below: f64) -> bool {
+    let potion_below = super::nature::sees_need_below(heal_below, social) * 100.0;
+    let hurt = |c: &crate::world::Creature| {
+        is_badly_hurt(c, social) || (c.health_percent > 0 && f64::from(c.health_percent) < potion_below)
+    };
     world.visible_creatures().any(|c| c.kind == CreatureKind::Player && c.id != world.player_id && hurt(c))
 }
 
@@ -336,6 +352,7 @@ pub fn in_trouble(
     hunter: &Hunter,
     given_up: &[u32],
     fears: &[(Position, u32)],
+    social: f64,
 ) -> Vec<(u32, String)> {
     let nerve = 0.6 + 0.8 * hunter.brave.clamp(0.0, 1.0);
     let bearable = |name: &str| {
@@ -345,7 +362,7 @@ pub fn in_trouble(
     let hurt = world.visible_creatures().filter(|c| {
         let near = c.pos.z == here.z && c.pos.distance(here) <= HELP_TILES;
         let player = c.kind == CreatureKind::Player && c.id != world.player_id;
-        player && near && (1..=HURT_PERCENT).contains(&c.health_percent)
+        player && near && is_badly_hurt(c, social)
     });
     let monsters = || world.visible_creatures().filter(|c| c.kind == CreatureKind::Monster && c.health_percent > 0);
     let found = hurt.filter_map(|player| {
@@ -444,7 +461,7 @@ pub(crate) mod tests {
     use crate::knowledge::Threat;
 
     /// A beginner of middling courage, in a game that goes by the default profile's rules.
-    fn novice() -> Hunter {
+    pub(crate) fn novice() -> Hunter {
         let turn_seconds = crate::profile::rules().fights.turn_seconds;
         Hunter {
             max_health: 185,
@@ -465,7 +482,7 @@ pub(crate) mod tests {
         }
     }
 
-    fn ground(x: u16, worst_hit: u32, dps: f64, experience: u32) -> Ground {
+    pub(crate) fn ground(x: u16, worst_hit: u32, dps: f64, experience: u32) -> Ground {
         Ground {
             center: Position::new(x, 100, 7),
             region: 1,
@@ -669,13 +686,13 @@ pub(crate) mod tests {
         assert!(picks.iter().filter(|p| p.distance(near) <= 2).count() >= 12, "{picks:?}");
         // Another bot is on the near ones: the far ones, mostly.
         let taken = picks.iter().copied().find(|p| p.distance(near) <= 2).unwrap();
-        claims.claim(taken, 2, std::time::Duration::from_secs(600));
+        claims.hunts_at(taken, 2, 1, std::time::Duration::from_secs(600));
         let picks: Vec<Position> =
             (0..20).filter_map(|_| pick(&k, &claims, 1, temple, &novice, &mut rng, &[])).map(center).collect();
         assert!(picks.iter().filter(|p| p.distance(far) <= 2).count() >= 14, "{picks:?}");
         // Nor does it help the bot to go right beside the other: that is the same place.
         let mut beside = Claims::default();
-        beside.claim(taken.offset(3, 0).unwrap(), 2, std::time::Duration::from_secs(600));
+        beside.hunts_at(taken.offset(3, 0).unwrap(), 2, 1, std::time::Duration::from_secs(600));
         let picks: Vec<Position> =
             (0..20).filter_map(|_| pick(&k, &beside, 1, temple, &novice, &mut rng, &[])).map(center).collect();
         assert!(picks.iter().filter(|p| p.distance(far) <= 2).count() >= 14, "{picks:?}");
@@ -709,6 +726,17 @@ pub(crate) mod tests {
         // Someone much stronger has nothing to fear from the rats.
         let veteran = Hunter { max_health: 4000, ..novice };
         assert!(fears(&k, temple, &veteran).is_empty());
+    }
+
+    #[test]
+    fn what_counts_is_what_is_left_for_each_and_not_how_many_are_there() {
+        // Three with forty monsters have more of it than one with three.
+        assert!(plenty(40, 3) > 2.0 * plenty(3, 1));
+        // On a small ground the second one is one too many, on a big one hardly noticed.
+        assert!(plenty(4, 2) < 0.4 * plenty(4, 1));
+        assert!(plenty(60, 2) > 0.7 * plenty(60, 1));
+        // Four together look for more than one does.
+        assert!(plenty(30, 4) / plenty(8, 4) > plenty(30, 1) / plenty(8, 1));
     }
 
     #[test]
@@ -778,7 +806,7 @@ pub(crate) mod tests {
         let novice = novice();
         let trouble = |who: &[(u32, &str, u16, u16, u8)]| {
             let (world, knowledge) = scene(who);
-            in_trouble(&world, &knowledge, here, &novice, &[], &[]).into_iter().next()
+            in_trouble(&world, &knowledge, here, &novice, &[], &[], 0.5).into_iter().next()
         };
         let hurt_ana = (ANA, "Ana", 103, 100, 30);
         assert_eq!(trouble(&[hurt_ana, (RAT, "Rat", 104, 100, 100)]), Some((RAT, "Ana".to_string())));
@@ -788,9 +816,13 @@ pub(crate) mod tests {
         assert_eq!(trouble(&[hurt_ana]), None);
         // On land the hunter fears, it does not go in either.
         let (world, knowledge) = scene(&[hurt_ana, (RAT, "Rat", 104, 100, 100)]);
-        assert_eq!(in_trouble(&world, &knowledge, here, &novice, &[], &[(Position::new(104, 100, 7), 2)]), []);
+        assert_eq!(in_trouble(&world, &knowledge, here, &novice, &[], &[(Position::new(104, 100, 7), 2)], 0.5), []);
         // Nor for a monster it could not get to a moment ago.
-        assert_eq!(in_trouble(&world, &knowledge, here, &novice, &[RAT], &[]), []);
+        assert_eq!(in_trouble(&world, &knowledge, here, &novice, &[RAT], &[], 0.5), []);
+        // The sociable have an eye on others; who keeps to itself sees it late.
+        let (world, knowledge) = scene(&[(ANA, "Ana", 103, 100, 50), (RAT, "Rat", 104, 100, 100)]);
+        let seen_by = |social| !in_trouble(&world, &knowledge, here, &novice, &[], &[], social).is_empty();
+        assert_eq!([0.0, 0.5, 1.0].map(seen_by), [false, false, true]);
     }
 
     #[test]

@@ -65,6 +65,8 @@ const TFS_860: Rules = Rules {
     fights: Fights {
         lasts_seconds: 60.0,
         dropped_seconds: 60.0,
+        // Nobody has tried.
+        hands_over: false,
         turn_seconds: 2.0,
         potion_seconds: 1.0,
         exhausted_seconds: 1.0,
@@ -187,7 +189,9 @@ const CANARY_860: Rules = Rules {
     // and harder ones, but only against monsters. Going by that file a fighter
     // takes at least five times as much off a monster at level 20 as in the plain
     // game, and nearly four times at level 100; the bots count on less.
-    fights: Fights { turn_seconds: 0.8, spells_sooner: 2.0, hits_harder: 2.5, ..TFS_860.fights },
+    // A character that lost its connection is handed over at once: tried on a copy of
+    // the server, with bots cut off in a fight.
+    fights: Fights { hands_over: true, turn_seconds: 0.8, spells_sooner: 2.0, hits_harder: 2.5, ..TFS_860.fights },
     // Reckoned from `pace.lua` for the plain gear the bots wear, and then halved for
     // armour, misses and walking up to the next one. Healing is reckoned from the
     // server's formulas: the bots count on a third of what the best spell gives them
@@ -262,6 +266,12 @@ impl Profile {
         (self.knows_key)(server_key)
     }
 
+    /// The same game by other rules.
+    #[cfg(test)]
+    pub(crate) fn by(self, rules: &'static Rules) -> Profile {
+        Profile { rules, ..self }
+    }
+
     /// The rules the game goes by there.
     pub fn rules(&self) -> &'static Rules {
         self.rules
@@ -303,6 +313,7 @@ mod tests {
             fights: Fights {
                 lasts_seconds: 60.0,
                 dropped_seconds: 60.0,
+                hands_over: false,
                 turn_seconds: 2.0,
                 potion_seconds: 1.0,
                 exhausted_seconds: 1.0,
@@ -416,7 +427,7 @@ mod tests {
         assert_eq!((its.sight, its.words), (ours.sight, ours.words));
         assert_eq!(its.things, Things { coins_change: true, ..ours.things });
         let faster = Fights { turn_seconds: 0.8, spells_sooner: 2.0, hits_harder: 2.5, ..ours.fights };
-        assert_eq!(its.fights, faster);
+        assert_eq!(its.fights, Fights { hands_over: true, ..faster });
         assert_eq!((its.fights.spell_seconds(4000), its.fights.group_seconds(1000)), (2.0, 1.0));
         assert_eq!((its.talk.npc_hears, its.walking.step_beat_ms), (4, 50));
         assert_eq!(its.characters, ours.characters);

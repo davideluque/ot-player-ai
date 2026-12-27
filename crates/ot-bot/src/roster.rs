@@ -171,6 +171,20 @@ impl Roster {
         let holds = self.holders.borrow().iter().any(|holder| holder == name);
         if holds && !self.asked_to_leave(name) {
             self.leaving.borrow_mut().push(name.to_string());
+            self.changed();
+        }
+    }
+
+    /// Whether a bot that holds a place, but is not in the game yet, may still go in.
+    pub fn has_room_for(&self, name: &str) -> bool {
+        !self.asked_to_leave(name) && self.too_many() == 0
+    }
+
+    /// Waits until there is no room any more for this bot, which holds a place.
+    pub async fn no_room_for(&self, name: &str) {
+        let mut changes = self.changes.subscribe();
+        while self.has_room_for(name) {
+            let _ = changes.changed().await;
         }
     }
 
@@ -288,6 +302,24 @@ mod tests {
         assert!(!roster.asked_to_leave("Ben"), "who has not left yet may stay");
         roster.queue.borrow_mut().clear();
         assert!(roster.take_place("Ana", &mut stop).await);
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn whoever_is_not_in_yet_hears_at_once_that_there_is_no_room() {
+        let roster = Roster::new(2);
+        let (_stop, mut stop) = watch::channel(false);
+        assert!(roster.take_place("Ana", &mut stop).await && roster.take_place("Ben", &mut stop).await);
+        let soon = Duration::from_secs(5);
+        assert!(tokio::time::timeout(Duration::from_millis(20), roster.no_room_for("Ana")).await.is_err());
+        let fewer = async { roster.set_wanted(1) };
+        let (heard, ()) = tokio::join!(tokio::time::timeout(soon, roster.no_room_for("Ana")), fewer);
+        assert!(heard.is_ok() && !roster.has_room_for("Ana"));
+        // One place too many was held, and it is free now: the other may go in.
+        roster.give_up_place("Ana");
+        assert!(roster.has_room_for("Ben"));
+        let rest = async { roster.rest(soon) };
+        let (heard, ()) = tokio::join!(tokio::time::timeout(soon, roster.no_room_for("Ben")), rest);
+        assert!(heard.is_ok(), "nor while everybody rests");
     }
 
     #[test]

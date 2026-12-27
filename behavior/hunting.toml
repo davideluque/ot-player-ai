@@ -25,7 +25,9 @@ keep_mana = 0.5 # of full mana is left for healing
 # Attacked and badly hurt, or attacked by something that could kill it in two
 # blows, a bot runs for the temple. Brave bots run later, timid ones sooner. On a
 # hunt it is up to, it stands what such a hunt brings, and runs when about one more
-# round of blows could be the last.
+# round of blows could be the last. With nothing to fight with it walks on past what can
+# hardly hurt it, and runs from the rest. The way home or to a shop goes on afterwards, but
+# not a second time within a few minutes.
 [reflex.flee]
 below = 0.35         # of full health, for a bot of middling courage
 careful_minutes = 30 # after a death it runs sooner for this long

@@ -27,6 +27,14 @@ Bots that play on the Open Tibia server "Ardora" like people. Read this and
   stands on it: merge the new `main` into that one, set its base to `main` before the first
   is deleted, and let the tests run again. No pull request that collects others; to try
   several together, join them on your own machine.
+- **Merge first, play afterwards.** A pull request goes in when its tests are green, its
+  review is answered and whoever leads the work has checked it, one after the other, each on
+  the newest `main`. After every two or three changes that a player would notice, `main`
+  plays a round: two hours with 15 bots on a copy of the server, from the same start as the
+  round before, and compared with it. Has something got worse, that one change is taken back
+  or put right before more goes in.
+- **The owner's server only gets a version that has played a clean round.** What could make
+  bots attack or rob real players more often is not finished before such a round either.
 - For a bug: show it first, find the cause with evidence, then the smallest fix. Check
   that the new test fails without the fix.
 - When in doubt how something should be: as in the real Tibia, only faster.
