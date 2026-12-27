@@ -81,7 +81,8 @@ const MIGRATIONS: [&str; 4] = [
     "
     CREATE TABLE cities (
         world TEXT NOT NULL, bot TEXT NOT NULL, city TEXT NOT NULL,
-        sum REAL NOT NULL, weight REAL NOT NULL, at INTEGER NOT NULL, home_since INTEGER,
+        hunts REAL NOT NULL, people REAL NOT NULL, deaths REAL NOT NULL, weight REAL NOT NULL,
+        at INTEGER NOT NULL, home_since INTEGER,
         PRIMARY KEY (world, bot, city)
     ) WITHOUT ROWID;
 ",
@@ -544,13 +545,16 @@ fn read(db: &Connection, world: &str, now: u64) -> rusqlite::Result<HashMap<Stri
         let (bot, voyage) = row?;
         all.entry(bot).or_default().voyages.push(voyage);
     }
-    let mut cities = db.prepare("SELECT bot, city, sum, weight, at, home_since FROM cities WHERE world = ?1")?;
+    let mut cities =
+        db.prepare("SELECT bot, city, hunts, people, deaths, weight, at, home_since FROM cities WHERE world = ?1")?;
     let rows = cities.query_map([world], |row| {
         let fondness = Fondness {
-            sum: row.get(2)?,
-            weight: row.get(3)?,
-            at: row.get::<_, i64>(4)? as u64,
-            home_since: row.get::<_, Option<i64>>(5)?.map(|at| at as u64),
+            hunts: row.get(2)?,
+            people: row.get(3)?,
+            deaths: row.get(4)?,
+            weight: row.get(5)?,
+            at: row.get::<_, i64>(6)? as u64,
+            home_since: row.get::<_, Option<i64>>(7)?.map(|at| at as u64),
         };
         Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?, fondness))
     })?;
@@ -639,10 +643,10 @@ fn write(db: &Connection, world: &str, note: Note) -> rusqlite::Result<()> {
             "INSERT INTO voyages (world, bot, at, from_city, to_city, why) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
             params![world, bot, at as i64, from, to, why],
         ),
-        Note::City { bot, city, fondness: Fondness { sum, weight, at, home_since } } => db.execute(
-            "INSERT OR REPLACE INTO cities (world, bot, city, sum, weight, at, home_since)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
-            params![world, bot, city, sum, weight, at as i64, home_since.map(|at| at as i64)],
+        Note::City { bot, city, fondness: Fondness { hunts, people, deaths, weight, at, home_since } } => db.execute(
+            "INSERT OR REPLACE INTO cities (world, bot, city, hunts, people, deaths, weight, at, home_since)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+            params![world, bot, city, hunts, people, deaths, weight, at as i64, home_since.map(|at| at as i64)],
         ),
         Note::Close => Ok(0),
     }
@@ -761,7 +765,7 @@ mod tests {
         bond.note(What::Helped, now);
         let standing = Standing { level: 9, experience: 5000, gold: 12, bank: Some(3) };
         let voyage = Voyage { from: "Thais".into(), to: "Carlin".into(), why: "friend".into(), at: now };
-        let fond = Fondness { sum: 1.5, weight: 2.0, at: now, home_since: Some(now) };
+        let fond = Fondness { hunts: 1.5, people: 0.5, deaths: -3.0, weight: 5.0, at: now, home_since: Some(now) };
         {
             let memory = Memory::open(&folder.file(), "w").unwrap();
             for (bot, friend) in [("Bot One", "Bot Two"), ("Bot Two", "Bot One"), ("Bot Two", "Ana")] {
@@ -880,7 +884,7 @@ mod tests {
             cities: Vec::new(),
             bank: Some(3),
         };
-        let fond = Fondness { sum: 1.5, weight: 2.0, at: now, home_since: None };
+        let fond = Fondness { hunts: 1.5, people: 0.5, deaths: -3.0, weight: 5.0, at: now, home_since: None };
         {
             let memory = Memory::open(&folder.file(), "w").unwrap();
             assert_eq!(memory.of("Bo").0, expected);

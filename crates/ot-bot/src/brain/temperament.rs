@@ -10,6 +10,7 @@
 //! it (see `relations`).
 
 use super::relations::{RelationDefs, Tie};
+use super::settling::Of;
 use crate::memory::{Bond, Moment, Pen, Remembered, Voyage, What};
 use crate::rng::Rng;
 use crate::wardrobe::today;
@@ -293,26 +294,26 @@ impl People {
 
     /// Something good or bad (from 1 to -1) happened in the city it is in, and it matters
     /// so much.
-    pub fn lived_through(&mut self, how: f64, weight: f64) {
+    pub fn lived_through(&mut self, of: Of, how: f64, weight: f64) {
         if let Some(city) = self.in_city.clone() {
-            self.lived_through_in(&city, how, weight);
+            self.lived_through_in(&city, of, how, weight);
         }
     }
 
-    pub fn lived_through_in(&mut self, city: &str, how: f64, weight: f64) {
-        let fondness = self.cities.feels(city, how, weight, today());
+    pub fn lived_through_in(&mut self, city: &str, of: Of, how: f64, weight: f64) {
+        let fondness = self.cities.feels(city, of, how, weight, today());
         if let Some(pen) = &self.pen {
             pen.feels(city, fondness);
         }
     }
 
-    /// From now on it lives here.
-    pub fn moves_to(&mut self, city: &str, now: f64) {
+    /// From now on it lives here, and `why`, in plain words.
+    pub fn moves_to(&mut self, city: &str, why: &str, now: f64) {
         let was = self.cities.moves_to(city, today());
         if let Some(pen) = &self.pen {
             pen.feels(city, was);
         }
-        self.tell_for_good(format!("feels at home in {city} by now, and stays"), now);
+        self.tell_for_good(format!("feels at home in {city} by now, and stays: {why}"), now);
     }
 
     /// A new session begins: its clock starts at zero, this one goes on.
@@ -395,7 +396,7 @@ impl People {
 
     /// The bot died. Whoever was at it just then did it.
     pub fn died(&mut self, now: f64) {
-        self.lived_through(-1.0, 3.0);
+        self.lived_through(Of::Deaths, -1.0, 3.0);
         let at = now + self.session_began;
         let mut killers: Vec<String> = std::mem::take(&mut self.at_it)
             .into_iter()
@@ -450,9 +451,9 @@ impl People {
         let bond = *bond;
         // Who one meets there is part of what one makes of a city.
         match what {
-            What::Helped | What::Healed | What::Gave | What::Hunted => self.lived_through(1.0, 1.5),
-            What::Attacked | What::Stole => self.lived_through(-1.0, 1.5),
-            What::Killed => self.lived_through(-1.0, 3.0),
+            What::Helped | What::Healed | What::Gave | What::Hunted => self.lived_through(Of::People, 1.0, 1.5),
+            What::Attacked | What::Stole => self.lived_through(Of::People, -1.0, 1.5),
+            What::Killed => self.lived_through(Of::People, -1.0, 3.0),
             What::PickedOn => {}
         }
         if what == What::Hunted {

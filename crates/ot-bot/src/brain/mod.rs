@@ -748,10 +748,10 @@ impl Brain {
             wares: &wares,
             today: (self.clock)() as u64,
         };
-        if eye.settles(&mut self.rng) {
+        if let Some(why) = eye.settles(&mut self.rng) {
             drop(people);
             let name = &knowledge.cities()[city].name;
-            self.shared.people.borrow_mut().moves_to(name, now);
+            self.shared.people.borrow_mut().moves_to(name, &why, now);
             return;
         }
         self.journey = travel::think(&eye, &mut self.rng);

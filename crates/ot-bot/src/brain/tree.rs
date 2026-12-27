@@ -9,6 +9,7 @@ use super::pace::Sight;
 use super::pack::{Armed, Pack, PackDefs};
 use super::pieces::{Input, Place, Surroundings, CLAIM_HOLD};
 use super::reflexes::{self, ReflexDefs, Reflexes};
+use super::settling::{hunt_was, Of};
 use super::shopping::{Errand, Shopping};
 use super::temperament::{People, Temperament};
 use super::travel::{Journey, Sailing};
@@ -301,8 +302,8 @@ pub fn leaves_a_feeling(
     let Some(Outing { began, until }) = hunt.take() else { return };
     let ground = trip.and_then(|i| knowledge.grounds.get(i)).map(|ground| ground.center);
     if let Some(city) = ground.and_then(|at| knowledge.city_index(at)) {
-        let how = super::settling::hunt_was(share_hunted(Some(began), until, now));
-        people.lived_through_in(&knowledge.cities()[city].name, how, 1.0);
+        let how = hunt_was(share_hunted(Some(began), until, now));
+        people.lived_through_in(&knowledge.cities()[city].name, Of::Hunts, how, 1.0);
     }
 }
 

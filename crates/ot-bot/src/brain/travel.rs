@@ -150,18 +150,19 @@ impl Eye<'_> {
         hunting::any(self.knowledge, self.knowledge.cities()[city].temple, self.hunter)
     }
 
-    /// Whether it does not go home from where it is, but stays there for good.
-    pub fn settles(&self, rng: &mut Rng) -> bool {
-        let Some(settle_days) = self.defs.settle_days.filter(|_| self.city != self.home) else { return false };
+    /// Whether it does not go home from where it is, but stays there for good; and why.
+    pub fn settles(&self, rng: &mut Rng) -> Option<String> {
+        let settle_days = self.defs.settle_days.filter(|_| self.city != self.home)?;
         if !self.can_hunt || !self.stayed(self.defs.stay_hours) {
-            return false;
+            return None;
         }
         let (city, home, now) = (self.name(self.city), self.name(self.home), self.today);
         let came = self.voyages.iter().filter(|v| v.to.eq_ignore_ascii_case(city));
         let visits: Vec<u64> = came.map(|v| v.at).collect();
         let (cities, owner, personality) = (self.cities, self.owner, self.personality);
         let stay = Stay { cities, owner, city, home, visits: &visits, settle_days, personality, now };
-        stay.stays_for_good(rng) && self.could_live_in(self.city) && self.can_come_back()
+        let stays = stay.stays_for_good(rng) && self.could_live_in(self.city) && self.can_come_back();
+        stays.then(|| stay.why())
     }
 
     /// Whether it could pay the way here from where it wakes up after a death.
@@ -355,6 +356,7 @@ fn is_ashore(here: Position, ashore: Position) -> bool {
 mod tests {
     use super::*;
     use crate::brain::data::Behavior;
+    use crate::brain::settling::Of;
     use crate::brain::tree::Outing;
     use crate::brain::{Brain, Shared};
     use crate::knowledge::tests::islands;
@@ -455,8 +457,8 @@ mod tests {
         let (knowledge, personality) = (islands(), Personality { patient: 0.0, ..Personality::default() });
         let mut cities = Cities::default();
         for _ in 0..20 {
-            cities.feels("Eastport", 0.8, 1.0, TODAY);
-            cities.feels("Westhaven", -0.6, 1.0, TODAY);
+            cities.feels("Eastport", Of::Hunts, 0.8, 1.0, TODAY);
+            cities.feels("Westhaven", Of::Hunts, -0.6, 1.0, TODAY);
         }
         let there = |hours_ago| voyage("Westhaven", "Eastport", hours_ago);
         let settles = |city: usize, defs: &TravelDefs, last: u64, money: u32| {
@@ -478,7 +480,7 @@ mod tests {
                 wares: &|_| None,
                 today: TODAY,
             };
-            (0..20).any(|seed| eye.settles(&mut Rng::seeded(seed)))
+            (0..20).any(|seed| eye.settles(&mut Rng::seeded(seed)).is_some())
         };
         assert!(settles(1, &DEFS, 5, 500));
         assert!(!settles(1, &DEFS, 5, 39), "it could not come back after a death");

@@ -24,11 +24,22 @@ const LIVES_TIMES: f64 = 3.0;
 /// When everything speaks for it, it still sleeps on it half of the time.
 const MAKES_UP_ITS_MIND: f64 = 0.5;
 
+/// What a bot can live through in a city.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Of {
+    Hunts,
+    People,
+    Deaths,
+}
+
 /// What a bot has lived through in one city.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Fondness {
-    /// The good less the bad, as it was at `at`, and how much there was of both.
-    pub sum: f64,
+    /// The good less the bad, as it was at `at`: of its hunts, of whom it met, and of its
+    /// deaths. And how much there was of all of it.
+    pub hunts: f64,
+    pub people: f64,
+    pub deaths: f64,
     pub weight: f64,
     /// In seconds since 1970.
     pub at: u64,
@@ -37,23 +48,43 @@ pub struct Fondness {
 }
 
 impl Fondness {
-    fn faded(&self, now: u64) -> (f64, f64) {
+    /// What is left of it now.
+    fn faded(&self, now: u64) -> Self {
         // To the second: things happen every few minutes, and each time it is counted anew.
         let days = now.saturating_sub(self.at) as f64 / DAY as f64;
         let left = 0.5_f64.powf(days / HALF_LIFE_DAYS);
-        (self.sum * left, self.weight * left)
+        Self {
+            hunts: self.hunts * left,
+            people: self.people * left,
+            deaths: self.deaths * left,
+            weight: self.weight * left,
+            at: now,
+            home_since: self.home_since,
+        }
     }
 
     /// Something happened there: `how` good, from -1 to 1, and how much that counts.
-    fn feels(&mut self, how: f64, weight: f64, now: u64) {
-        let (sum, all) = self.faded(now);
-        (self.sum, self.weight, self.at) = (sum + how.clamp(-1.0, 1.0) * weight, all + weight, now);
+    fn feels(&mut self, of: Of, how: f64, weight: f64, now: u64) {
+        *self = self.faded(now);
+        let part = match of {
+            Of::Hunts => &mut self.hunts,
+            Of::People => &mut self.people,
+            Of::Deaths => &mut self.deaths,
+        };
+        *part += how.clamp(-1.0, 1.0) * weight;
+        self.weight += weight;
     }
 
-    /// From -1 to 1: what it makes of it, the little it knows counting for little.
+    /// What it makes of its hunts, of the people and of its deaths there, the little it
+    /// knows counting for little. Together they are from -1 to 1.
+    fn parts(&self, now: u64) -> [f64; 3] {
+        let left = self.faded(now);
+        [left.hunts, left.people, left.deaths].map(|part| part / (left.weight + FIRST_LOOKS))
+    }
+
+    /// From -1 to 1: what it makes of it all together.
     pub fn liking(&self, now: u64) -> f64 {
-        let (sum, weight) = self.faded(now);
-        sum / (weight + FIRST_LOOKS)
+        self.parts(now).iter().sum()
     }
 }
 
@@ -66,9 +97,9 @@ impl Cities {
         Self(known.into_iter().collect())
     }
 
-    pub fn feels(&mut self, city: &str, how: f64, weight: f64, now: u64) -> Fondness {
+    pub fn feels(&mut self, city: &str, of: Of, how: f64, weight: f64, now: u64) -> Fondness {
         let fondness = self.0.entry(city.to_string()).or_default();
-        fondness.feels(how, weight, now);
+        fondness.feels(of, how, weight, now);
         *fondness
     }
 
@@ -87,6 +118,10 @@ impl Cities {
     /// What it has lived through there, from -1 to 1.
     pub fn liking(&self, city: &str, now: u64) -> f64 {
         self.0.get(city).map_or(0.0, |fondness| fondness.liking(now))
+    }
+
+    fn parts(&self, city: &str, now: u64) -> [f64; 3] {
+        self.0.get(city).map_or([0.0; 3], |fondness| fondness.parts(now))
     }
 }
 
@@ -127,6 +162,33 @@ impl Stay<'_> {
     pub fn stays_for_good(&self, rng: &mut Rng) -> bool {
         self.likes_it_better_here() && rng.chance(MAKES_UP_ITS_MIND)
     }
+
+    /// Why, in plain words for its story: what tells this city from its home the most, and
+    /// which of the two that is owed to.
+    pub fn why(&self) -> String {
+        let (here, home) = (self.cities.parts(self.city, self.now), self.cities.parts(self.home, self.now));
+        let better = |part: usize| here[part] - home[part];
+        let for_itself = |part: usize| here[part] + home[part] >= 0.0;
+        let hunts = if for_itself(0) {
+            "the hunting is better there".to_string()
+        } else {
+            format!("hunting around {} came to little", self.home)
+        };
+        let people = if for_itself(1) {
+            "they have good company there".to_string()
+        } else {
+            format!("they had too much trouble with others in {}", self.home)
+        };
+        let deaths = format!("they died too often around {}", self.home);
+        let tastes = taste(self.owner, self.city) - taste(self.owner, self.home);
+        let reasons = [
+            (better(0), hunts),
+            (better(1), people),
+            (better(2), deaths),
+            (tastes, "they just like it there".to_string()),
+        ];
+        reasons.into_iter().max_by(|a, b| a.0.total_cmp(&b.0)).map_or(String::new(), |(_, why)| why)
+    }
 }
 
 /// How good a hunt was, from -1 to 1, by the share of its time that was hunted.
@@ -143,26 +205,26 @@ mod tests {
     #[test]
     fn a_death_is_forgiven_slowly_and_one_good_hunt_is_no_love() {
         let mut cities = Cities::default();
-        cities.feels("Thais", 0.8, 1.0, NOW);
+        cities.feels("Thais", Of::Hunts, 0.8, 1.0, NOW);
         let first = cities.liking("Thais", NOW);
         assert!(first > 0.0 && first < 0.25, "{first}");
         for _ in 0..9 {
-            cities.feels("Thais", 0.8, 1.0, NOW);
+            cities.feels("Thais", Of::Hunts, 0.8, 1.0, NOW);
         }
         let fond = cities.liking("Thais", NOW);
-        cities.feels("Thais", -1.0, 3.0, NOW);
+        cities.feels("Thais", Of::Deaths, -1.0, 3.0, NOW);
         let sore = cities.liking("Thais", NOW);
         assert!(fond > 0.5 && sore < fond - 0.25, "{fond} {sore}");
         assert!(cities.liking("Thais", NOW + 60 * DAY) < sore, "what was long ago matters less");
         assert_eq!(cities.liking("Carlin", NOW), 0.0);
         // A little every ten minutes fades like all at once.
         let mut often = Cities::default();
-        often.feels("Thais", 1.0, 8.0, NOW);
+        often.feels("Thais", Of::Hunts, 1.0, 8.0, NOW);
         for minutes in 1..=2880 {
-            often.feels("Thais", 0.0, 0.0, NOW + minutes * 600);
+            often.feels("Thais", Of::People, 0.0, 0.0, NOW + minutes * 600);
         }
         let mut once = Cities::default();
-        once.feels("Thais", 1.0, 8.0, NOW);
+        once.feels("Thais", Of::Hunts, 1.0, 8.0, NOW);
         let later = NOW + 20 * DAY;
         assert!((often.liking("Thais", later) - once.liking("Thais", later)).abs() < 1e-6);
         assert!((once.liking("Thais", later) - 4.0 / 7.0).abs() < 1e-6, "half of it is left after twenty days");
@@ -173,8 +235,8 @@ mod tests {
     fn it_stays_only_where_it_has_been_for_some_days_and_not_again_soon() {
         let mut cities = Cities::default();
         for _ in 0..20 {
-            cities.feels("Carlin", 0.8, 1.0, NOW);
-            cities.feels("Thais", -0.6, 1.0, NOW);
+            cities.feels("Carlin", Of::Hunts, 0.8, 1.0, NOW);
+            cities.feels("Thais", Of::Hunts, -0.6, 1.0, NOW);
         }
         let restless = Personality { patient: 0.0, ..Personality::default() };
         let visits = [NOW - 5 * DAY, NOW - 3 * DAY, NOW - DAY];
@@ -190,11 +252,41 @@ mod tests {
         cities.moves_to("Carlin", NOW);
         assert_eq!(cities.home(), Some(("Carlin", NOW)));
         for _ in 0..60 {
-            cities.feels("Carlin", -1.0, 1.0, NOW);
-            cities.feels("Thais", 0.8, 1.0, NOW);
+            cities.feels("Carlin", Of::Hunts, -1.0, 1.0, NOW);
+            cities.feels("Thais", Of::Hunts, 0.8, 1.0, NOW);
         }
         assert!(!likes(&cities, "Thais", "Carlin", &visits, NOW + DAY));
         assert!(likes(&cities, "Thais", "Carlin", &visits, NOW + 7 * DAY));
+    }
+
+    #[test]
+    fn it_can_say_what_made_the_city_dear_or_drove_it_from_home() {
+        let why = |lived: &[(&str, Of, f64)]| {
+            let mut cities = Cities::default();
+            for (city, of, how) in lived {
+                for _ in 0..20 {
+                    cities.feels(city, *of, *how, 1.0, NOW);
+                }
+            }
+            let (settle_days, personality) = (4.0, &Personality::default());
+            let (city, home, visits) = ("Carlin", "Thais", &[][..]);
+            Stay { cities: &cities, owner: 7, city, home, visits, settle_days, personality, now: NOW }.why()
+        };
+        assert_eq!(why(&[("Carlin", Of::Hunts, 0.8), ("Thais", Of::Hunts, 0.1)]), "the hunting is better there");
+        assert_eq!(
+            why(&[("Carlin", Of::Hunts, 0.1), ("Thais", Of::Hunts, -0.6)]),
+            "hunting around Thais came to little"
+        );
+        assert_eq!(why(&[("Carlin", Of::People, 0.9), ("Thais", Of::Hunts, -0.1)]), "they have good company there");
+        let trouble = "they had too much trouble with others in Thais";
+        assert_eq!(why(&[("Carlin", Of::Hunts, 0.1), ("Thais", Of::People, -0.9)]), trouble);
+        assert_eq!(why(&[("Thais", Of::Deaths, -1.0)]), "they died too often around Thais");
+        // Both are much the same to it, but for what it just likes.
+        let owner = (0..100).find(|owner| taste(*owner, "Carlin") > taste(*owner, "Thais")).unwrap();
+        let (cities, personality) = (Cities::default(), &Personality::default());
+        let (city, home, visits, settle_days) = ("Carlin", "Thais", &[][..], 4.0);
+        let stay = Stay { cities: &cities, owner, city, home, visits, settle_days, personality, now: NOW };
+        assert_eq!(stay.why(), "they just like it there");
     }
 
     /// A month of a hundred bots in five cities, made up: hunts go better in some than in
@@ -218,10 +310,11 @@ mod tests {
                 for (city, hunts) in hunts {
                     let at = names.iter().position(|name| *name == city).unwrap();
                     for _ in 0..hunts {
-                        cities.feels(city, hunt_was((luck[at] + rng.range(-0.3, 0.3)).clamp(0.0, 1.0)), 1.0, now);
+                        let share = (luck[at] + rng.range(-0.3, 0.3)).clamp(0.0, 1.0);
+                        cities.feels(city, Of::Hunts, hunt_was(share), 1.0, now);
                     }
                     if rng.chance(0.05) {
-                        cities.feels(city, -1.0, 3.0, now);
+                        cities.feels(city, Of::Deaths, -1.0, 3.0, now);
                     }
                 }
                 let city = hunts[1].0;
