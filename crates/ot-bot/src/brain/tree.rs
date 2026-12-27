@@ -1066,7 +1066,9 @@ impl Node {
                     let (world, knowledge, is_bot) = (ctx.world, ctx.knowledge, ctx.is_bot);
                     let eyes = super::bodies::Eyes { world, knowledge, is_bot, curious, players_too };
                     let free = busy_with.is_none() && looking && !bitten && leaves.is_none() && !sorry;
-                    if ctx.pack.look_about(&eyes, free, ctx.rng, ctx.now) {
+                    if ctx.pack.look_about(&eyes, free, &fears, ctx.rng, ctx.now) {
+                        // Wherever it was strolling to can wait.
+                        ctx.mover.stop();
                         ctx.people.tell("has a look at a body that somebody left behind".into(), ctx.now);
                     }
                 }
