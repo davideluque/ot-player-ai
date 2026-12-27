@@ -265,6 +265,8 @@ async fn supervise(
     let mut farewell = Farewell::Out;
     // When it last left the game without the server saying so.
     let mut hung_up: Option<Instant> = None;
+    // Whether the server let it out just now, at the end, and the log does not say so yet.
+    let mut let_out = false;
     // Whom the bot remembers: kept from one session to the next.
     let (remembered, pen) = setup.memory.of(&name);
     // What it has in the bank, as far as it knows: likewise. Without it a bot far
@@ -328,6 +330,10 @@ async fn supervise(
             has_place = false;
         }
         if *stop.borrow() && was_online {
+            let_out = matches!(&outcome, Ok(SessionEnd::LoggedOut | SessionEnd::Break(_) | SessionEnd::MadeRoom));
+            if let Ok(SessionEnd::Kicked(reason)) = &outcome {
+                log::line(&name, format!("the server ended the session: {}", reason.replace('\n', " ")));
+            }
             // Asked to stop while in the game: only a logout the server confirmed,
             // or the server ending the session itself, counts as being out.
             farewell = match &outcome {
@@ -349,7 +355,10 @@ async fn supervise(
             break;
         }
         let (note, wait) = match outcome {
-            Ok(SessionEnd::LoggedOut) => break,
+            Ok(SessionEnd::LoggedOut) => {
+                let_out = true;
+                break;
+            }
             // Fewer may be online: out, and back in the line for a place.
             Ok(SessionEnd::MadeRoom) => {
                 failures = 0;
@@ -426,7 +435,9 @@ async fn supervise(
     match &farewell {
         Farewell::Out => {
             status.borrow_mut().set("offline", "");
-            log::line(&name, "logged out");
+            if let_out {
+                log::line(&name, "logged out");
+            }
         }
         Farewell::Unconfirmed(why) => {
             status.borrow_mut().set("offline", format!("logout not confirmed: {why}"));
