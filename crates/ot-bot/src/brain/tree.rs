@@ -904,7 +904,15 @@ impl Node {
                 // What it is fighting; else what is at it; else, while there is time,
                 // the nearest thing worth going for.
                 given_up.retain(|(_, until)| *until > ctx.now);
-                let skip: Vec<u32> = given_up.iter().map(|(id, _)| *id).collect();
+                let mut skip: Vec<u32> = given_up.iter().map(|(id, _)| *id).collect();
+                // And nothing its weapon does no harm to, nor on with one of those.
+                let in_vain = ctx.reflexes.all_in_vain(ctx.world, ctx.now);
+                skip.extend(&in_vain);
+                if ctx.reflexes.target().is_some_and(|id| in_vain.contains(&id)) {
+                    ctx.reflexes.disengage(ctx.out);
+                    ctx.mover.stop();
+                    return Status::Running;
+                }
                 // The walk to the one it was after keeps coming to nothing (once or
                 // twice, something was only in the way): not that one, then.
                 if let (Some(id), MoveState::Failed(_)) = (ctx.reflexes.target(), ctx.mover.state()) {
