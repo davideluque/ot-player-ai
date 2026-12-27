@@ -219,7 +219,7 @@ pub struct Reflexes {
     harmless: bool,
     /// The health it had when it began to walk on past those that are at it.
     walked_on_with: Option<u32>,
-    /// What its weapon does nothing to.
+    /// What its weapon or spells do nothing to.
     dull: Dull,
     /// Where the bot stands on the run, since when, and when it last looked.
     held_up: Option<(Position, f64, f64)>,
@@ -377,14 +377,16 @@ impl Siege {
 
 impl Reflexes {
     pub fn on_events(&mut self, events: &[Event], rules: &Rules, now: f64) {
+        self.dull.settle(now);
         for event in events {
             match event {
                 Event::AttackedBy { id } => {
                     self.attackers.insert(*id, now);
                     *self.struck.entry(*id).or_default() += 1;
                 }
+                Event::ManaSpent { amount } => self.dull.spent(*amount, now),
                 Event::CreatureHealth { id, old, new } if new < old => {
-                    self.dull.is_wounded(*id, self.target == Some(*id), now)
+                    self.dull.is_wounded(*id, self.target == Some(*id), rules.fights.turn_seconds, now)
                 }
                 Event::CreatureGone { id } => {
                     self.attackers.remove(id);
@@ -395,10 +397,12 @@ impl Reflexes {
                     }
                 }
                 Event::TargetLost => {
+                    self.dull.lost_target(now);
                     (self.target, self.aim) = (None, None);
                     self.pace.forget_foes();
                 }
                 Event::Died => {
+                    self.dull.interrupted(now);
                     self.attackers.clear();
                     self.clearing = None;
                     // It wakes up with less on it: what it knew of blows is no use.
@@ -416,6 +420,10 @@ impl Reflexes {
     /// What the server says about a spell or a potion just tried, in the words
     /// the rules give for it.
     fn on_message(&mut self, class: Notice, text: &str, rules: &Rules, now: f64) {
+        // Even a refusal we do not recognise casts doubt on the last attack spell.
+        if class == Notice::Small {
+            self.dull.interrupted(now);
+        }
         let lines = &rules.lines;
         if let Some((who, by)) = super::blow(lines, text).filter(|(who, _)| *who == lines.you) {
             let lost = text[who.len()..].split_whitespace().find_map(|word| word.parse::<u32>().ok()).unwrap_or(0);
@@ -581,10 +589,11 @@ impl Reflexes {
         now: f64,
         out: &mut Vec<Deed>,
     ) -> Option<String> {
+        self.dull.settle(now);
         let strike = defs.strike.as_ref()?;
         let (world, stats) = (around.world, &around.world.stats);
         let here = world.pos?;
-        let foe = world.creatures.get(&self.target?)?;
+        let foe = world.creatures.get(&self.target?).filter(|c| c.visible)?;
         let fights = foe.kind == CreatureKind::Monster && foe.health_percent > 0 && foe.pos.z == here.z;
         let hurt = defs.heal.as_ref().is_some_and(|heal| health_share(world) < heal.below);
         if world.dead || !fights || hurt || now < self.next_strike || around.knowledge.is_safe(here) {
@@ -597,21 +606,27 @@ impl Reflexes {
         let beside = |c: &&crate::world::Creature| {
             c.kind == CreatureKind::Monster && c.health_percent > 0 && c.pos.distance(here) == 1
         };
-        let among_them =
-            on_this_floor().filter(beside).count() >= 2 && !on_this_floor().any(|c| c.kind == CreatureKind::Player);
+        let alone = !on_this_floor().any(|c| c.kind == CreatureKind::Player);
+        let among_them = on_this_floor().filter(beside).count() >= 2 && alone;
         let among_them = among_them && self.ready(Sight::Crowd, world, now);
         let clear = distance <= 1 || world.clear_shot(here, foe.pos);
         let reaches = |s: &Spell| match s.strikes_around() {
             true => among_them,
             false => distance <= s.range.max(1) && clear,
         };
+        // The crowd around it need not include the one it has targeted.
+        let aimed = |s: &Spell| !s.strikes_around() || distance == 1;
         let spells = around.knowledge.strikes.iter();
         let spell = spells
             .filter(|s| s.castable_by(me.vocation, u32::from(stats.level)) && s.mana + reserve <= stats.mana)
             .filter(|s| !self.refused.contains_key(&s.words) && reaches(s))
             .filter(|s| self.ready_at.get(&s.words).is_none_or(|at| now >= *at))
+            .filter(|s| !aimed(s) || !self.dull.spell_in_vain(s, foe, now))
             .max_by_key(|s| (s.level, s.mana))?;
         out.push(Deed::Say(Speech::Say(spell.words.clone())));
+        if aimed(spell) {
+            self.dull.casts(world, spell, foe, alone, now);
+        }
         self.struck_with = Some((spell.words.clone(), now));
         self.ready_at.insert(spell.words.clone(), now + world.rules.fights.spell_seconds(spell.cooldown_ms));
         let pause = world.rules.fights.group_seconds(spell.group_cooldown_ms);
@@ -2239,6 +2254,173 @@ mod tests {
         assert_eq!(s.reflexes.worst_blow("Bear", 110), 110);
     }
 
+    impl Setup {
+        fn casting(best: &str) -> Self {
+            let mut s = Self::with_a_temple();
+            let attack = |words: &str, level| Spell {
+                words: words.into(),
+                group: "attack".into(),
+                level,
+                mana: 20,
+                aggressive: true,
+                at_the_target: true,
+                range: 3,
+                ..Spell::default()
+            };
+            s.knowledge.strikes = vec![attack("exori vis", 1), attack(best, 2)];
+            s.health(200, 100, 0.0);
+            s.appears(RAT, "Rat", 101, 100);
+            s.reflexes.target = Some(RAT);
+            s
+        }
+
+        fn says(&mut self, now: f64) -> Option<String> {
+            let around =
+                Surroundings { world: &self.world, knowledge: &self.knowledge, claims: &self.claims, owner: ME };
+            self.reflexes.strike(&self.defs, &around, KNIGHT, &mut self.rng, now, &mut Vec::new())
+        }
+
+        fn casts(&mut self, words: &str, now: f64) {
+            self.health(200, 100, now);
+            assert_eq!(self.says(now).as_deref(), Some(words));
+            self.health(200, 80, now);
+        }
+    }
+
+    #[test]
+    fn three_casts_without_a_scratch_and_it_tries_another_spell_on_that_kind_of_monster() {
+        let mut s = Setup::casting("exori mort");
+        s.casts("exori mort", 1.0);
+        s.casts("exori mort", 5.0);
+        s.casts("exori mort", 9.0);
+        s.appears(BEAR, "Bear", 101, 101);
+        s.reflexes.target = Some(BEAR);
+        s.casts("exori mort", 13.0);
+        s.appears(RAT + 2, "RAT", 100, 101);
+        s.reflexes.target = Some(RAT + 2);
+        s.casts("exori vis", 17.0);
+        s.knowledge.strikes.remove(0);
+        assert_eq!(s.says(21.0), None);
+        s.casts("exori mort", 3700.0);
+    }
+
+    #[test]
+    fn one_wound_from_the_spell_starts_the_count_anew() {
+        let mut s = Setup::casting("exori mort");
+        s.casts("exori mort", 1.0);
+        s.casts("exori mort", 5.0);
+        assert_eq!(s.says(9.0).as_deref(), Some("exori mort"));
+        s.server_says(Report::CreatureHealth { id: RAT, percent: 99 }, 9.2);
+        s.server_says(Report::CreatureHealth { id: RAT, percent: 100 }, 9.3);
+        s.reflexes.on_events(&[Event::TargetLost, Event::CreatureGone { id: RAT }], s.world.rules, 9.3);
+        s.health(200, 60, 9.4);
+        s.appears(RAT + 2, "Rat", 101, 101);
+        s.reflexes.target = Some(RAT + 2);
+        s.casts("exori mort", 13.0);
+        // Too late to be the spell.
+        s.server_says(Report::CreatureHealth { id: RAT + 2, percent: 90 }, 15.0);
+        s.casts("exori mort", 17.0);
+        s.casts("exori mort", 21.0);
+        s.casts("exori vis", 25.0);
+    }
+
+    #[test]
+    fn a_spell_that_never_left_teaches_nothing() {
+        let mut s = Setup::casting("exori mort");
+        s.casts("exori mort", 1.0);
+        s.casts("exori mort", 5.0);
+        s.casts("exori mort", 9.0);
+        s.text(Notice::Small, "You are exhausted.", 9.2);
+        assert_eq!(s.says(13.0).as_deref(), Some("exori mort"));
+        // No mana spent, even though no refusal came either.
+        s.casts("exori mort", 17.0);
+        s.reflexes.on_events(&[Event::TargetLost], s.world.rules, 17.1);
+        s.reflexes.target = Some(RAT);
+        s.casts("exori mort", 21.0);
+        s.casts("exori vis", 25.0);
+    }
+
+    #[test]
+    fn a_wound_that_might_be_from_burning_or_somebody_else_takes_one_miss_back() {
+        for burning in [true, false] {
+            let mut s = Setup::casting("exori mort");
+            s.casts("exori mort", 1.0);
+            s.casts("exori mort", 5.0);
+            if burning {
+                s.knowledge.strikes[1].words = "utori vis".into();
+                s.casts("utori vis", 9.0);
+                s.knowledge.strikes[1].words = "exori mort".into();
+            } else {
+                s.appears(ME + 1, "Somebody", 102, 100);
+            }
+            s.casts("exori mort", 13.0);
+            s.server_says(Report::CreatureHealth { id: RAT, percent: 99 }, 13.2);
+            s.casts("exori mort", 17.0);
+            s.casts("exori mort", 21.0);
+            s.casts("exori vis", 25.0);
+        }
+    }
+
+    #[test]
+    fn a_stray_now_and_then_among_casts_that_go_with_a_wound_does_not_add_up() {
+        let mut s = Setup::casting("exori mort");
+        s.world.inventory[Slot::LeftHand] = Some(Item::new(ROD));
+        for round in 0..12 {
+            let now = 1.0 + 4.0 * f64::from(round);
+            s.casts("exori mort", now);
+            let foe = s.world.creatures.get(&RAT).unwrap();
+            s.reflexes.dull.strikes(&s.world, foe, 3, true, now);
+            // Three in four go with a wound, from the rod or from the spell.
+            if round % 4 != 0 {
+                let percent = 99 - round;
+                s.server_says(Report::CreatureHealth { id: RAT, percent }, now + 0.2);
+            }
+        }
+        s.casts("exori mort", 60.0);
+    }
+
+    #[test]
+    fn only_a_cast_that_went_through_can_explain_a_wound_in_place_of_the_rod() {
+        for paid in [true, false] {
+            let mut s = Setup::casting("utori flam");
+            s.world.inventory[Slot::LeftHand] = Some(Item::new(ROD));
+            for tenth in 0..=170 {
+                let foe = s.world.creatures.get(&RAT).unwrap();
+                s.reflexes.dull.strikes(&s.world, foe, 3, true, f64::from(tenth) / 10.0);
+            }
+            assert!(s.reflexes.in_vain(&s.world, RAT, 17.0));
+            assert_eq!(s.says(17.0).as_deref(), Some("utori flam"));
+            s.server_says(Report::CreatureHealth { id: RAT, percent: 99 }, 17.1);
+            if paid {
+                s.health(200, 80, 17.2);
+            }
+            s.reflexes.on_events(&[], s.world.rules, 18.5);
+            assert_eq!(s.reflexes.in_vain(&s.world, RAT, 18.5), paid);
+        }
+    }
+
+    #[test]
+    fn burning_leaves_only_the_quiet_turns_to_judge_a_rod_by() {
+        for good in [false, true] {
+            let mut s = Setup::casting("utori flam");
+            s.world.inventory[Slot::LeftHand] = Some(Item::new(ROD));
+            for tenth in 0..=440 {
+                let now = f64::from(tenth) / 10.0;
+                if tenth % 100 == 0 {
+                    s.casts("utori flam", now);
+                }
+                // Burning every four seconds. A good rod also wounds it every two.
+                if tenth % 40 == 10 || (good && tenth % 20 == 10) {
+                    let percent = 99 - (tenth / 10) as u8;
+                    s.server_says(Report::CreatureHealth { id: RAT, percent }, now);
+                }
+                let foe = s.world.creatures.get(&RAT).unwrap();
+                s.reflexes.dull.strikes(&s.world, foe, 3, true, now);
+            }
+            assert_eq!(s.reflexes.in_vain(&s.world, RAT, 44.0), !good);
+        }
+    }
+
     #[test]
     fn says_attack_spells_with_mana_to_spare_and_none_that_could_hit_a_bystander() {
         let mut s = Setup::with_a_temple();
@@ -2260,28 +2442,23 @@ mod tests {
         let here = s.world.pos.unwrap();
         s.health(200, 0, 0.0);
         (s.world.stats.level, s.world.stats.max_mana, s.world.stats.mana) = (40, 400, 400);
-        let says = |s: &mut Setup, now: f64| {
-            let around = Surroundings { world: &s.world, knowledge: &s.knowledge, claims: &s.claims, owner: ME };
-            let mut out = Vec::new();
-            s.reflexes.strike(&s.defs, &around, KNIGHT, &mut s.rng, now, &mut out)
-        };
         s.appears(RAT, "Rat", here.x + 1, here.y);
-        assert_eq!(says(&mut s, 1.0), None, "it is not fighting anybody");
+        assert_eq!(s.says(1.0), None, "it is not fighting anybody");
         s.reflexes.target = Some(RAT);
-        assert_eq!(says(&mut s, 1.0).as_deref(), Some("exori ico"), "one monster: the one that strikes one");
-        assert_eq!(says(&mut s, 1.5), None, "not in one breath");
+        assert_eq!(s.says(1.0).as_deref(), Some("exori ico"), "one monster: the one that strikes one");
+        assert_eq!(s.says(1.5), None, "not in one breath");
         s.appears(RAT + 1, "Rat", here.x + 1, here.y + 1);
-        assert_eq!(says(&mut s, 10.0).as_deref(), Some("exori"), "among two of them");
+        assert_eq!(s.says(10.0).as_deref(), Some("exori"), "among two of them");
         s.appears(ME + 1, "Somebody", here.x + 5, here.y);
         assert_eq!(s.world.creatures.get(&(ME + 1)).map(|c| c.kind), Some(CreatureKind::Player));
-        assert_eq!(says(&mut s, 20.0).as_deref(), Some("exori ico"), "somebody is near");
+        assert_eq!(s.says(20.0).as_deref(), Some("exori ico"), "somebody is near");
         s.world.stats.mana = 220;
-        assert_eq!(says(&mut s, 30.0), None, "the rest is for healing");
+        assert_eq!(s.says(30.0), None, "the rest is for healing");
         s.world.stats.mana = 400;
         s.reflexes.on_message(Notice::Small, "You are exhausted.", s.world.rules, 30.5);
-        assert_eq!(says(&mut s, 40.0).as_deref(), Some("exori ico"));
+        assert_eq!(s.says(40.0).as_deref(), Some("exori ico"));
         s.world.stats.health = 90;
-        assert_eq!(says(&mut s, 50.0), None, "healing comes first");
+        assert_eq!(s.says(50.0), None, "healing comes first");
     }
 
     #[test]

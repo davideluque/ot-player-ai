@@ -554,6 +554,7 @@ const MONSTER_SIGHT: u32 = 5;
 struct State {
     players: Vec<Player>,
     events: Vec<SimEvent>,
+    refuse_next_login: bool,
     next_id: u32,
     arrivals: u64,
     /// Where dead monsters lie, oldest first.
@@ -1781,6 +1782,11 @@ impl Sim {
         }
     }
 
+    /// Turns away the next player who tries to log in, just once.
+    pub fn refuse_next_login(&self) {
+        self.state.lock().unwrap().refuse_next_login = true;
+    }
+
     /// From now on the server refuses to let a character out, as in a fight.
     pub fn refuse_logouts(&self, name: &str) {
         let mut state = self.state.lock().unwrap();
@@ -1898,6 +1904,7 @@ async fn serve(mut stream: TcpStream, state: Arc<Mutex<State>>, config: Arc<SimC
         match (refusal, account) {
             (Some(reason), _) => Err(reason),
             (None, None) => Err("Account name or password is not correct."),
+            (None, Some(_)) if std::mem::take(&mut state.refuse_next_login) => Err("Please try again later."),
             (None, Some(account)) if already.is_some() => match already.filter(|_| config.hands_over) {
                 Some(who) => {
                     state.events.push(SimEvent::TakenOver(account.character.clone()));

@@ -1,11 +1,11 @@
 //! What a bot's own blows teach it: some monsters take no harm at all from what it
 //! holds in its hands, as a wasp from a rod that poisons. It is told by nobody. It sees
-//! that blow after blow changes nothing, and keeps that in mind for this weapon and this
-//! kind of monster, until it sees one of them hurt after all.
+//! that blow after blow changes nothing, and keeps that in mind for this weapon or
+//! spell and this kind of monster, until it sees one of them hurt after all.
 
-use super::reflexes::HANDS;
+use super::reflexes::{ANSWER_SECONDS, HANDS};
 use crate::world::{Creature, World};
-use ot_data::WeaponKind;
+use ot_data::{Spell, WeaponKind};
 use ot_game::CreatureKind;
 use std::collections::HashMap;
 
@@ -25,6 +25,30 @@ const WAND_MANA: u32 = 25;
 const LANDS_SECONDS: f64 = 3.0;
 /// Later it may be stronger, or was wrong: it tries again.
 const TRIES_AGAIN_SECONDS: f64 = 3600.0;
+/// A light hit may not move the percentage. Give it three chances to show.
+const CASTS_IN_VAIN: u8 = 3;
+/// Allow half a minute for the last wound from a burning or poisoning.
+const LASTING_SECONDS: f64 = 30.0;
+
+struct Cast {
+    id: u32,
+    what: (String, String),
+    at: f64,
+    mana: u32,
+    paid: bool,
+    lasting: bool,
+    /// No other player in sight when the spell was cast.
+    alone: bool,
+    effect: Effect,
+    /// A wound to credit to the weapon after all if the spell never left.
+    pending_wound: Option<(bool, f64)>,
+}
+
+enum Effect {
+    Unhurt,
+    Unclear,
+    Hurt,
+}
 
 /// A monster struck at in vain: with what, its name in small letters, for how long, and
 /// when last.
@@ -37,6 +61,8 @@ struct InVain {
     seen: f64,
     /// When it last was where its blows can land.
     struck: f64,
+    /// A wound that might be from a lasting spell leaves this turn in doubt.
+    unsure_until: f64,
 }
 
 #[derive(Default)]
@@ -47,6 +73,10 @@ pub struct Dull {
     tried: HashMap<u32, (u16, f64)>,
     /// The weapon and the monster's name in small letters, and until when that counts.
     known: HashMap<(u16, String), f64>,
+    /// The spell's words and the monster's name, how often in vain, and until when.
+    spells: HashMap<(String, String), (u8, f64)>,
+    /// Only while the spell could still wound the monster.
+    casts: Vec<Cast>,
     /// Whom it has given up on, whatever the reason, and until when.
     let_be: HashMap<u32, f64>,
 }
@@ -59,6 +89,87 @@ fn weapon(world: &World) -> Option<(u16, WeaponKind)> {
 }
 
 impl Dull {
+    pub fn spell_in_vain(&self, spell: &Spell, foe: &Creature, now: f64) -> bool {
+        if self.spells.is_empty() {
+            return false;
+        }
+        let what = (spell.words.clone(), foe.name.to_lowercase());
+        self.spells.get(&what).is_some_and(|&(times, until)| times >= CASTS_IN_VAIN && now < until)
+    }
+
+    pub fn casts(&mut self, world: &World, spell: &Spell, foe: &Creature, alone: bool, now: f64) {
+        let first = spell.words.split_whitespace().next().unwrap_or_default();
+        let lasting = world.rules.fights.lasting_spell_word.is_some_and(|word| word.eq_ignore_ascii_case(first));
+        self.casts.push(Cast {
+            id: foe.id,
+            what: (spell.words.clone(), foe.name.to_lowercase()),
+            at: now,
+            mana: spell.mana,
+            paid: false,
+            lasting,
+            alone,
+            effect: Effect::Unhurt,
+            pending_wound: None,
+        });
+    }
+
+    /// The pause between spells is longer than the wait for the server's answer.
+    /// A wand spends mana too: look for the cost of the spell itself.
+    pub fn spent(&mut self, amount: u32, now: f64) {
+        if let Some(cast) = self.casts.last_mut().filter(|cast| now - cast.at <= ANSWER_SECONDS) {
+            cast.paid |= amount == cast.mana;
+        }
+    }
+
+    pub fn interrupted(&mut self, now: f64) {
+        if self.casts.last().is_some_and(|cast| now - cast.at <= ANSWER_SECONDS) {
+            self.discard();
+        }
+    }
+
+    /// Losing sight of the target proves nothing. A wound seen before it fell still counts.
+    pub fn lost_target(&mut self, now: f64) {
+        self.casts.retain(|cast| now - cast.at > ANSWER_SECONDS || !matches!(cast.effect, Effect::Unhurt));
+    }
+
+    fn discard(&mut self) {
+        let Some(cast) = self.casts.pop() else { return };
+        if let Some((target, at)) = cast.pending_wound {
+            self.weapon_wound(cast.id, target, at);
+        }
+    }
+
+    /// Health and mana can arrive in either order. Wait for both, and for any refusal.
+    pub fn settle(&mut self, now: f64) {
+        if self.casts.last().is_some_and(|cast| !cast.paid && now - cast.at > ANSWER_SECONDS) {
+            self.discard();
+        }
+        self.casts.retain(|cast| {
+            let age = now - cast.at;
+            let lasts = if cast.lasting { LASTING_SECONDS } else { ANSWER_SECONDS };
+            if age <= lasts {
+                return true;
+            }
+            match cast.effect {
+                Effect::Unhurt => {
+                    self.spells.retain(|_, (_, until)| now < *until);
+                    let entry = self.spells.entry(cast.what.clone()).or_default();
+                    *entry = (entry.0.saturating_add(1), cast.at + lasts + TRIES_AGAIN_SECONDS);
+                }
+                Effect::Hurt => {
+                    self.spells.remove(&cast.what);
+                }
+                // Perhaps it did hurt: else a few strays among many good casts would add up.
+                Effect::Unclear => {
+                    if let Some((times, _)) = self.spells.get_mut(&cast.what) {
+                        *times = times.saturating_sub(1);
+                    }
+                }
+            }
+            false
+        });
+    }
+
     /// The bot is after this monster with a weapon that reaches so far. It strikes only
     /// when it is `at_it`; else something keeps it from getting there.
     pub fn strikes(&mut self, world: &World, foe: &Creature, reach: u32, at_it: bool, now: f64) {
@@ -76,16 +187,18 @@ impl Dull {
             in_all: 0.0,
             seen: now,
             struck: f64::NEG_INFINITY,
+            unsure_until: now,
         };
         let fight = self.fights.entry(foe.id).or_insert_with(anew);
         if fight.weapon != weapon || now - fight.seen > ANOTHER_FIGHT_SECONDS {
             *fight = anew();
         }
         if now - fight.seen <= ONE_LOOK_SECONDS {
-            fight.in_all += now - fight.seen;
+            let seconds = (now - fight.seen.max(fight.unsure_until)).max(0.0);
+            fight.in_all += seconds;
             // That says nothing about the weapon when there is nothing to shoot with.
             if at_it && !(empty || (wand && world.stats.mana < WAND_MANA)) {
-                fight.seconds += now - fight.seen;
+                fight.seconds += seconds;
             }
         }
         fight.seen = now;
@@ -108,8 +221,37 @@ impl Dull {
     /// This one was wounded. By somebody else, perhaps: then it thinks better of its weapon
     /// than it should, and finds out again. Not when it could not even get there. The one it
     /// has already turned away from, no longer its `target`, does not call it back.
-    pub fn is_wounded(&mut self, id: u32, target: bool, now: f64) {
-        if let Some(fight) = self.fights.get_mut(&id).filter(|fight| now - fight.struck <= LANDS_SECONDS) {
+    pub fn is_wounded(&mut self, id: u32, target: bool, turn: f64, now: f64) {
+        let weapon = self.fights.get(&id).is_some_and(|fight| now - fight.struck <= LANDS_SECONDS);
+        let only_spell = !weapon && self.casts.iter().filter(|cast| cast.id == id).count() == 1;
+        let mut lasting = false;
+        for cast in self.casts.iter_mut().filter(|cast| cast.id == id) {
+            if only_spell && cast.alone {
+                cast.effect = Effect::Hurt;
+            } else if matches!(cast.effect, Effect::Unhurt) {
+                cast.effect = Effect::Unclear;
+            }
+            if cast.lasting && !lasting {
+                if weapon && now - cast.at <= ANSWER_SECONDS {
+                    cast.pending_wound = Some((target, now));
+                }
+                lasting = true;
+            }
+        }
+        // Neither credit the weapon nor count a blow against it. A good wand may
+        // wound every turn. Only the quiet time between burns tells against it.
+        if lasting {
+            if let Some(fight) = self.fights.get_mut(&id) {
+                fight.unsure_until = now + turn;
+            }
+        } else if weapon {
+            self.weapon_wound(id, target, now);
+        }
+    }
+
+    fn weapon_wound(&mut self, id: u32, target: bool, now: f64) {
+        if let Some(fight) = self.fights.get_mut(&id) {
+            fight.unsure_until = now;
             (fight.seconds, fight.in_all) = (0.0, 0.0);
             if target {
                 self.tried.remove(&id);
@@ -151,6 +293,7 @@ impl Dull {
     }
 
     pub fn is_gone(&mut self, id: u32) {
+        self.casts.retain(|cast| cast.id != id || matches!(cast.effect, Effect::Hurt));
         self.fights.remove(&id);
         self.tried.remove(&id);
     }
