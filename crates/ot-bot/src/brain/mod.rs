@@ -2458,6 +2458,7 @@ mod tests {
             ..Default::default()
         };
         knowledge.healing = vec![spell("exura", 1, 10), spell("exura gran", 8, 30), spell("exura vita", 30, 80)];
+        knowledge.learn_foods(&[ot_data::foods::Food { item: HAM, filling: 30 }]);
         let knowledge = Rc::new(knowledge);
         let snakes = knowledge.grounds.iter().position(|g| g.monsters.iter().any(|(name, _)| name == "Snake"));
         let shared = Shared { knowledge, ..Shared::default() };
@@ -2837,6 +2838,9 @@ mod tests {
         use crate::world::tests::{OLD_SHOE, ROD};
         let (mut brain, mut world) = on_the_way_past(&[], '.');
         brain.shared.vocation = "druid".into();
+        // It set out with its mana back, and has something to eat.
+        brain.drained = false;
+        world.inventory[ot_game::Slot::Belt] = Some(ot_game::Item::new(HAM));
         brain.pack = std::mem::take(&mut brain.pack).with_open_bag(0);
         crate::world::tests::stand_at(&mut world, Position::new(140, 102, 7));
         world.inventory[ot_game::Slot::LeftHand] = Some(ot_game::Item::new(ROD));
@@ -2893,17 +2897,17 @@ mod tests {
 
     #[test]
     fn a_mage_is_out_of_mana_when_it_has_nothing_left_to_drink() {
-        let over = |potions: usize, said: bool| {
+        let spent = |potions: usize, refused: bool| {
             let (mut brain, mut world) = at_the_snakes(10, potions);
-            if said {
+            if refused {
                 brain.reflexes.refuses_for_tests("mana potion", 600.0);
             }
             drinks(&mut brain, &mut world, true);
-            brain.trip_over
+            brain.spent
         };
-        assert!(!over(5, false), "it hunts on with what it drinks");
-        assert!(over(0, false));
-        assert!(over(5, true), "the server will not let it have them");
+        assert!(!spent(5, false), "it hunts on with what it drinks");
+        assert!(spent(0, false));
+        assert!(spent(5, true), "the server will not let it have them");
     }
 
     #[test]

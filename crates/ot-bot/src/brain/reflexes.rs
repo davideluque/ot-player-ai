@@ -1119,7 +1119,7 @@ impl Reflexes {
     pub fn keeps_mana<'a>(
         &self,
         defs: &ReflexDefs,
-        around: (&World, &Knowledge),
+        around: (&World, &crate::knowledge::Knowledge),
         vocation: &str,
         has: impl Iterator<Item = &'a ot_game::Item>,
         now: f64,
