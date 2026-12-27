@@ -197,9 +197,7 @@ struct Job {
     stuck: Vec<u16>,
     /// How many things were in it when the bot last looked.
     held: Option<usize>,
-    /// Where it stood when it asked, whether it has left that place since, and how often
-    /// it has asked.
-    asked_from: Option<Position>,
+    /// Whether it has taken a step since it asked, and how often it has asked.
     moved: bool,
     asks: u8,
 }
@@ -300,6 +298,11 @@ impl Pack {
     pub fn on_events(&mut self, events: &[Event], rules: &Rules, now: f64) {
         for event in events {
             match event {
+                Event::SelfMoved { .. } => {
+                    if let Some(job) = self.job.as_mut() {
+                        job.moved = true;
+                    }
+                }
                 Event::Message { class: Notice::Small, text } if text == rules.lines.full => {
                     self.next_meal = now + FULL_SECONDS;
                 }
@@ -361,9 +364,6 @@ impl Pack {
 
     /// Keeps the backpack open: that is how the bot knows what it carries.
     pub fn tick(&mut self, world: &World, now: f64, rng: &mut Rng, out: &mut Vec<Deed>) {
-        if let Some(job) = self.job.as_mut() {
-            job.moved |= job.asked_from.is_some() && job.asked_from != world.pos;
-        }
         // A body that opens after the bot has turned away from it.
         self.late.retain(|(_, _, asked)| now - asked <= 2.0 * ANSWER_SECONDS);
         // Or that it was drawn away from, and has not come back to.
@@ -982,7 +982,7 @@ impl Pack {
                     Some(((stack, item_id), index)) => {
                         out.push(Deed::UseItem { at: Place::Ground { pos: job.at, stack }, item_id, index });
                         job.asked = Some((index, item_id, now));
-                        (job.asked_from, job.moved) = (Some(here), false);
+                        job.moved = false;
                         job.asks += 1;
                         self.last_request = now;
                     }
@@ -1646,7 +1646,10 @@ pub(crate) mod tests {
                 let since = asked_at.map_or(0.0, |at| now - at);
                 // A monster half a second later: two seconds and a half of fighting it.
                 let fights = drawn_away && (0.5..3.0).contains(&since);
-                world.pos = Some(if fights { away } else { beside });
+                let to = if fights { away } else { beside };
+                if let Some(from) = world.pos.replace(to).filter(|from| *from != to) {
+                    pack.on_events(&[Event::SelfMoved { from, to }], world.rules, now);
+                }
                 pack.tick(&world, now, &mut rng, &mut out);
                 if !fights {
                     pack.loot(&loot, &world, &knowledge, &mut mover, &mut rng, false, now, &mut out);
