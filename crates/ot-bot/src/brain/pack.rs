@@ -1072,7 +1072,7 @@ pub fn weapon<'a>(
 }
 
 /// Whether this is something to fight with, in a hand.
-fn fights(kind: WeaponKind) -> bool {
+pub fn fights(kind: WeaponKind) -> bool {
     matches!(kind, WeaponKind::Melee | WeaponKind::Wand | WeaponKind::Distance)
 }
 

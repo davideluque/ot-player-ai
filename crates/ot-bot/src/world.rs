@@ -707,6 +707,8 @@ pub(crate) mod tests {
     pub(crate) const OLD_SHOE: u16 = 3041;
     pub(crate) const DEAD_RAT: u16 = 7301;
     pub(crate) const DEAD_HUMAN: u16 = 7302;
+    pub(crate) const ROD: u16 = 3066;
+    pub(crate) const CLUB: u16 = 3270;
 
     pub(crate) fn item_types() -> Rc<ItemTypes> {
         let ground = |id| ItemType { id, group: ItemGroup::Ground, speed: 150, ..ItemType::default() };
@@ -725,6 +727,8 @@ pub(crate) mod tests {
             ItemType { id: OLD_SHOE, flags: flag::PICKUPABLE | flag::MOVEABLE, ..ItemType::default() },
             ItemType { id: DEAD_RAT, group: ItemGroup::Container, ..ItemType::default() },
             ItemType { id: DEAD_HUMAN, group: ItemGroup::Container, ..ItemType::default() },
+            ItemType { id: ROD, ..ItemType::default() },
+            ItemType { id: CLUB, ..ItemType::default() },
         ]);
         let names = [
             (HOLE, "grass"),
@@ -737,10 +741,15 @@ pub(crate) mod tests {
             (DEAD_HUMAN, "dead human"),
             (NUGGET, "gold nugget"),
             (OLD_SHOE, "old shoe"),
+            (ROD, "rod"),
+            (CLUB, "club"),
         ];
         for (id, name) in names {
             types.set_name(id, name);
         }
+        let arms = |kind, range| ot_data::Arms { kind, range, ammo: None, two_handed: false };
+        types.set_arms(ROD, arms(ot_data::WeaponKind::Wand, 3));
+        types.set_arms(CLUB, arms(ot_data::WeaponKind::Melee, 0));
         Rc::new(types)
     }
 

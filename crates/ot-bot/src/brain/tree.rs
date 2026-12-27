@@ -139,9 +139,14 @@ const STALE_FIGHT_SECONDS: f64 = 45.0;
 /// However the fight stands, this long after its time the hunter turns for home.
 const OVERTIME_SECONDS: f64 = 90.0;
 /// A fight picked with a player is broken off after this long, and the next
-/// one is not picked before the second time has passed.
+/// one is not picked before the second time has passed. Servers count the players killed
+/// without a cause over a day, from the death of each, and the third may bring the red
+/// skull. With more than half a day between them three do not fit into a day, unless the
+/// other one hits back and the first fight goes on for an hour.
 const PICKED_FIGHT_SECONDS: f64 = 90.0;
-pub const PICK_A_FIGHT_AGAIN_SECONDS: f64 = 8.0 * 3600.0;
+pub const PICK_A_FIGHT_AGAIN_SECONDS: f64 = 12.5 * 3600.0;
+// The first falls at the very end of its fight, the third in the first moment of its own.
+const _: () = assert!(2.0 * PICK_A_FIGHT_AGAIN_SECONDS - PICKED_FIGHT_SECONDS > 24.0 * 3600.0);
 /// Below this share of its health a hunter picks no new fight and heads home.
 const HURT_SHARE: f64 = 0.5;
 /// With nothing left to heal itself with it goes home below this already, and does not wait
@@ -904,7 +909,15 @@ impl Node {
                 // What it is fighting; else what is at it; else, while there is time,
                 // the nearest thing worth going for.
                 given_up.retain(|(_, until)| *until > ctx.now);
-                let skip: Vec<u32> = given_up.iter().map(|(id, _)| *id).collect();
+                let mut skip: Vec<u32> = given_up.iter().map(|(id, _)| *id).collect();
+                // And nothing its weapon does no harm to, nor on with one of those.
+                let in_vain = ctx.reflexes.all_in_vain(ctx.world, ctx.now);
+                skip.extend(&in_vain);
+                if ctx.reflexes.target().is_some_and(|id| in_vain.contains(&id)) {
+                    ctx.reflexes.disengage(ctx.out);
+                    ctx.mover.stop();
+                    return Status::Running;
+                }
                 // The walk to the one it was after keeps coming to nothing (once or
                 // twice, something was only in the way): not that one, then.
                 if let (Some(id), MoveState::Failed(_)) = (ctx.reflexes.target(), ctx.mover.state()) {
