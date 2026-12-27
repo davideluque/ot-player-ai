@@ -57,6 +57,9 @@ const PRESSED: f64 = 1.5;
 /// as a rule they take much less.
 const PASSES_SECONDS: f64 = 5.0;
 const HARDLY_HURTS: f64 = 0.6;
+/// They come along, though, and with this share of its full health lost to them on the way
+/// it has not got past them: it runs while there is enough left for that.
+const WORN_DOWN: f64 = 0.25;
 /// After a death, a bot runs this much sooner.
 const CAREFUL_FACTOR: f64 = 1.5;
 /// With no more than this share of its mana a bot has no spells to live on.
@@ -208,6 +211,8 @@ pub struct Reflexes {
     /// Who is after it just now, and whether it has nothing to fight them with.
     after_it_now: Vec<u32>,
     harmless: bool,
+    /// The health it had when it began to walk on past those that are at it.
+    walked_on_with: Option<u32>,
     /// What its weapon does nothing to.
     dull: Dull,
     /// Where the bot stands on the run, since when, and when it last looked.
@@ -689,9 +694,9 @@ impl Reflexes {
         health_share(around.world) < limit || deadly || chased || too_many
     }
 
-    /// Whether a bot with nothing to fight with goes on with what it was about, whatever is
-    /// at it: they can hardly hurt it, as well as it is now, and it gets on. Once it runs, it
-    /// runs until it is rid of them.
+    /// Whether a bot with nothing to fight with walks on, whatever is at it: they can hardly
+    /// hurt it, as well as it is now, have not worn it down on the way, and it gets on. Once
+    /// it runs, it runs until it is rid of them.
     fn walks_on(&mut self, around: &Surroundings, me: Me, attackers: &[(u32, bool)], now: f64) -> bool {
         let Some(here) = around.world.pos else { return false };
         let may = me.harmless && me.on_its_way && !me.leaving && !self.fleeing;
@@ -702,12 +707,15 @@ impl Reflexes {
         let takes = |(id, _): &(u32, bool)| {
             let foe = around.world.creatures.get(id).filter(|c| c.kind == CreatureKind::Monster)?;
             let beast = around.knowledge.beast(&foe.name)?;
-            let worst = f64::from(self.worst_blow(&foe.name, beast.worst_hit));
-            Some(worst + beast.damage_per_second * PASSES_SECONDS)
+            // The worst by the book: what it has felt so far may have been the least of it.
+            Some(f64::from(beast.worst_hit) + beast.damage_per_second * PASSES_SECONDS)
         };
         let Some(taken) = attackers.iter().map(takes).sum::<Option<f64>>() else { return false };
-        let hardly = taken <= f64::from(around.world.stats.health) * HARDLY_HURTS;
-        if !hardly || !ring(here).any(|p| around.world.standable(p)) {
+        let stats = &around.world.stats;
+        let lost = self.walked_on_with.get_or_insert(stats.health).saturating_sub(stats.health);
+        let worn_down = f64::from(lost) >= f64::from(stats.max_health) * WORN_DOWN;
+        let hardly = taken <= f64::from(stats.health) * HARDLY_HURTS;
+        if worn_down || !hardly || !ring(here).any(|p| around.world.standable(p)) {
             return false;
         }
         self.cutting = None;
@@ -735,6 +743,7 @@ impl Reflexes {
         if attackers.is_empty() {
             // The next ones find it with its mind made up anew.
             self.no_way_until = now;
+            self.walked_on_with = None;
         }
         let home = around.world.pos.and_then(|here| around.knowledge.home(here));
         let leaves = me.runs && around.world.pos.is_some_and(|here| !around.knowledge.is_safe(here));
@@ -1685,6 +1694,39 @@ mod tests {
         s.appears(0x1000_0077, "Ana", 101, 100);
         s.server_says(Report::CreatureSquare { id: 0x1000_0077, mark: Square::Attacking }, 1.0);
         assert!(flees(s.urge(walker, 1.0)));
+    }
+
+    #[test]
+    fn it_does_not_walk_on_until_it_is_worn_down_and_goes_by_the_worst_in_the_book() {
+        let walker = Me { harmless: true, on_its_way: true, ..KNIGHT };
+        let bitten = |s: &mut Setup, now: f64| {
+            s.server_says(Report::CreatureSquare { id: BEAR, mark: Square::Attacking }, now);
+            s.urge(walker, now)
+        };
+        let beside_a_bear = |worst_hit: u32, damage_per_second: f64| {
+            let mut s = Setup::with_a_temple();
+            let bear =
+                Beast { health: 80, worst_hit, hardest: worst_hit, damage_per_second, experience: 50, drops: true };
+            s.knowledge.add_beast("Bear", bear);
+            s.health(200, 0, 0.0);
+            s.appears(BEAR, "Bear", 101, 101);
+            s
+        };
+        // It comes along and takes five each second. For the next few seconds that is never
+        // much, until hardly anything is left.
+        let mut s = beside_a_bear(10, 5.0);
+        let ran_with = (0..40u32).map(|second| (second, 200 - 5 * second)).find(|(second, health)| {
+            s.health(*health, 0, f64::from(*second));
+            s.world.pos = Some(Position::new(100, 100 + *second as u16 % 2, 7));
+            bitten(&mut s, f64::from(*second)).is_some()
+        });
+        assert_eq!(ran_with.map(|(_, health)| health), Some(150), "a quarter of its health is gone");
+
+        // Twenty times it was only scratched. That says nothing of what a bear can do.
+        let mut s = beside_a_bear(225, 2.5);
+        s.reflexes.blows_from.insert("bear".into(), BLOWS_TO_KNOW);
+        assert_eq!(s.reflexes.worst_blow("Bear", 225), 45);
+        assert!(matches!(bitten(&mut s, 1.0), Some(Urge::Flee { .. })));
     }
 
     #[test]

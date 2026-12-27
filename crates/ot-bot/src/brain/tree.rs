@@ -1279,12 +1279,13 @@ impl Node {
         }
     }
 
-    /// Whether any of its steps leads the bot somewhere. The others are done where it stands.
+    /// Whether the step it is at leads the bot somewhere. The others are done where it stands.
     pub fn leads_somewhere(&self) -> bool {
         match &self.kind {
-            Kind::Sequence { children, .. } | Kind::FirstOf { children, .. } | Kind::OneOf { children, .. } => {
-                children.iter().any(Node::leads_somewhere)
+            Kind::Sequence { children, at } | Kind::FirstOf { children, at } => {
+                children.get(*at).is_some_and(Node::leads_somewhere)
             }
+            Kind::OneOf { children, chosen } => chosen.and_then(|i| children.get(i)).is_some_and(Node::leads_somewhere),
             Kind::WalkTo { .. } | Kind::WalkToGround { .. } | Kind::Part { .. } => true,
             Kind::Shop { .. } | Kind::Bank { .. } | Kind::Sail { .. } => true,
             Kind::Wait { .. } | Kind::Idle { .. } | Kind::Say { .. } | Kind::Turn { .. } => false,
