@@ -370,6 +370,14 @@ pub fn is_on(ground: &crate::knowledge::Ground, here: Position) -> bool {
     here.z == ground.center.z && here.distance(ground.center) <= ground.radius + AROUND_TILES
 }
 
+/// For the log: the hunting ground it has chosen, by its middle and what most lives there.
+fn tell_the_ground(ground: &crate::knowledge::Ground, last_resort: bool, ctx: &mut Ctx) {
+    let Position { x, y, z } = ground.center;
+    let most = ground.monsters.first().map_or(String::new(), |(name, _)| format!(" ({})", name.to_lowercase()));
+    let why = if last_resort { ", with nowhere else to go" } else { "" };
+    ctx.people.tell(format!("chooses the hunting ground at {x}, {y}, {z}{most}{why}"), ctx.now);
+}
+
 /// The grounds it would rather not go to now: beside a rival, and where it has just had
 /// to run. With nowhere else to go it goes there after all.
 fn rather_not(ctx: &Ctx) -> Vec<usize> {
@@ -854,6 +862,10 @@ impl Node {
                             let there = if elsewhere.is_none() && !rivals.is_empty() { pick(&[]) } else { None };
                             *ctx.trip = elsewhere.or(there);
                         }
+                        drop(claims);
+                        if let Some((i, ground)) = ctx.trip.and_then(|i| Some((i, ctx.knowledge.grounds.get(i)?))) {
+                            tell_the_ground(ground, rivals.contains(&i), ctx);
+                        }
                     }
                     let Some(ground) = ctx.trip.and_then(|i| ctx.knowledge.grounds.get(i)) else {
                         return Status::Failure;
@@ -877,6 +889,10 @@ impl Node {
                     };
                     let elsewhere = pick(&not_there);
                     *ctx.trip = elsewhere.or_else(|| pick(&[]));
+                    drop(claims);
+                    if let Some((i, ground)) = ctx.trip.and_then(|i| Some((i, ctx.knowledge.grounds.get(i)?))) {
+                        tell_the_ground(ground, not_there.contains(&i), ctx);
+                    }
                     return if ctx.trip.is_some() { Status::Running } else { Status::Failure };
                 }
                 match ctx.mover.state() {
@@ -1322,6 +1338,7 @@ impl Node {
                             ctx.claims.borrow_mut().hunts_at(next.center, ctx.owner, ctx.hunter.party, CLAIM_HOLD);
                             ctx.mover.go(next.center, next.radius.min(3) + 1, ctx.now);
                             ctx.people.tell("moves on to another hunting ground".into(), ctx.now);
+                            tell_the_ground(next, not_there.contains(&i), ctx);
                             moving_on.walks = Some(1);
                             *quiet_since = None;
                             return Status::Running;

@@ -2368,6 +2368,10 @@ mod tests {
     /// With the behaviour files as they are: an archer has come to its hunting ground, and sees
     /// nothing there. Also gives the time.
     pub(super) fn out_hunting() -> (Brain, World, f64) {
+        out_hunting_after(|_| ())
+    }
+
+    fn out_hunting_after(prepare: impl Fn(&mut Brain)) -> (Brain, World, f64) {
         use crate::world::tests::{stand_at, ARROW, BOW};
         use ot_game::{Item, Slot};
         let files = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../behavior");
@@ -2380,6 +2384,7 @@ mod tests {
         brain.stay_up(true);
         brain.needs.set(needs::Need::Hunt, 1.0);
         brain.chooser.current = hunt;
+        prepare(&mut brain);
         let mut world = world();
         stand_at(&mut world, Position::new(102, 102, 7));
         has(&mut world, 200, 100);
@@ -2395,6 +2400,24 @@ mod tests {
         }
         assert!(brain.plan_fights && brain.chooser.current == hunt, "it hunts: {}", brain.status.activity);
         (brain, world, now)
+    }
+
+    #[test]
+    fn it_says_where_it_goes_hunting_and_when_it_has_no_choice() {
+        let told = |prepare: fn(&mut Brain)| {
+            let (mut brain, _, _) = out_hunting_after(prepare);
+            let ground = brain.shared.knowledge.grounds[brain.trip.unwrap()].center;
+            let first = format!("chooses the hunting ground at {}, {}, {} (snake)", ground.x, ground.y, ground.z);
+            let notes = brain.news();
+            let note = notes.iter().find_map(|note| note.strip_prefix(first.as_str()));
+            note.unwrap_or_else(|| panic!("no word of it: {notes:?}")).to_string()
+        };
+        assert_eq!(told(|_| ()), "");
+        let ran_from_all = |brain: &mut Brain| {
+            let knowledge = Rc::clone(&brain.shared.knowledge);
+            brain.ran_from = knowledge.grounds.iter().map(|ground| (ground.center, 9999.0)).collect();
+        };
+        assert_eq!(told(ran_from_all), ", with nowhere else to go");
     }
 
     /// The last arrow is shot, and the bot looks every second at what else there is to do.
