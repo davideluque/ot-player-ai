@@ -31,7 +31,7 @@ pub struct Whereabouts {
 }
 
 impl Whereabouts {
-    fn suits(&self, other: &Whereabouts) -> bool {
+    pub fn suits(&self, other: &Whereabouts) -> bool {
         let band = |level: u32| BANDS.iter().filter(|start| **start <= level).count();
         self.city == other.city && band(self.level) == band(other.level)
     }
@@ -51,18 +51,19 @@ pub async fn watch(
         every.tick().await;
         // No answer, or one that cannot be read, is no news.
         let Some(body) = pressure::ask(&host, &page).await else { continue };
-        let people = read(&body, &bots.borrow(), &cities);
-        if !people.is_empty() && seen.send(people).is_err() {
+        let Some(people) = read(&body, &bots.borrow(), &cities) else { continue };
+        // Also that there is nobody: then nobody has to come any more.
+        if seen.send(people).is_err() {
             return;
         }
     }
 }
 
 /// Where the people on this page are, without the program's own `bots` (small letters).
-/// Whoever it does not say a known city of is left out.
-fn read(body: &str, bots: &HashSet<String>, cities: &[String]) -> Vec<Whereabouts> {
-    let page = pressure::json(body);
-    let players = page.as_ref().and_then(|page| page.get("players")?.as_array());
+/// Whoever it does not say a known city of is left out. `None` when it is no such page.
+fn read(body: &str, bots: &HashSet<String>, cities: &[String]) -> Option<Vec<Whereabouts>> {
+    let page = pressure::json(body)?;
+    let players = page.get("players")?.as_array()?;
     let whereabouts = |player: &serde_json::Value| {
         if bots.contains(&player.get("name")?.as_str()?.to_lowercase()) {
             return None;
@@ -72,7 +73,7 @@ fn read(body: &str, bots: &HashSet<String>, cities: &[String]) -> Vec<Whereabout
         let (city, _) = named.max_by_key(|(_, city)| city.len())?;
         Some(Whereabouts { city, level: u32::try_from(player.get("level")?.as_u64()?).ok()? })
     };
-    players.into_iter().flatten().filter_map(whereabouts).collect()
+    Some(players.iter().filter_map(whereabouts).collect())
 }
 
 /// Who of those that `rest` comes back at this look, if anybody does: near one of the
@@ -95,6 +96,8 @@ pub fn who_comes<'a>(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpListener;
 
     fn at(city: usize, level: u32) -> Whereabouts {
         Whereabouts { city, level }
@@ -112,9 +115,30 @@ mod tests {
             {"name": "Dee", "level": 9, "position": {"near": "somewhere else"}},
             {"name": "Eve", "position": {"near": "Thais"}}
         ]}"#;
-        assert_eq!(read(body, &bots, &cities), [at(1, 12), at(2, 55)]);
+        assert_eq!(read(body, &bots, &cities), Some(vec![at(1, 12), at(2, 55)]));
+        assert_eq!(read("{\"players\": []}", &bots, &cities), Some(Vec::new()), "nobody plays");
         for other in ["", "{}", "{\"players\": 3}", "busy"] {
-            assert_eq!(read(other, &bots, &cities), [], "{other}");
+            assert_eq!(read(other, &bots, &cities), None, "no news: {other}");
+        }
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn it_also_tells_that_nobody_plays_any_more() {
+        let server = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let players_page = format!("http://{}/players", server.local_addr().unwrap());
+        let settings = LifeAroundPlayers { enabled: true, players_page, places: 1 };
+        let (seen, mut told) = mpsc::unbounded_channel();
+        let answered = async {
+            let (mut stream, _) = server.accept().await.unwrap();
+            let mut request = [0u8; 512];
+            assert!(stream.read(&mut request).await.unwrap() > 0);
+            stream.write_all(b"HTTP/1.0 200 OK\r\n\r\n{\"players\": []}").await.unwrap();
+            drop(stream);
+            told.recv().await
+        };
+        tokio::select! {
+            () = watch(settings, Rc::default(), Vec::new(), seen) => panic!("it looks for as long as the program runs"),
+            people = answered => assert_eq!(people, Some(Vec::new())),
         }
     }
 

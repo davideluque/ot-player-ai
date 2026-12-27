@@ -40,7 +40,8 @@ pub struct Config {
 }
 
 /// Where people play, a bot near their level that is resting there comes back a little
-/// sooner (see `visitors.rs`).
+/// sooner (see `visitors.rs`). A known limit: it appears where it logged out, and that may
+/// be in sight of the very player it comes for, as the page does not say where they stand.
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields, default)]
 pub struct LifeAroundPlayers {
@@ -686,6 +687,7 @@ mod tests {
         assert_eq!((config.bots.play(), config.bots.max_online, config.list.len()), (10, 20, 20));
         assert_eq!(config.bots.real_players().unwrap(), Some(RealPlayers::Defend));
         assert!(config.is_local_host() && config.api.enabled);
+        assert!(!config.life_around_players.enabled, "as shipped nobody is called into the game");
         let cities = crate::profile::Profile::named(&config.server.profile).unwrap().rules().cities;
         for bot in &config.list {
             assert!(bot.account.is_empty() && bot.password.is_empty());

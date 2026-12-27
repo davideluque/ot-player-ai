@@ -4,6 +4,7 @@
 use crate::api::watch::Watches;
 use crate::bot::{self, SessionEnd, Setup};
 use crate::brain::data::Behavior;
+use crate::brain::hours::Night;
 use crate::brain::hunting;
 use crate::brain::temperament::People;
 use crate::config::{BotEntry, Config};
@@ -18,7 +19,7 @@ use crate::rng::Rng;
 use crate::roster::{self, Roster};
 use crate::status::BotStatus;
 use crate::visitors::{self, Whereabouts};
-use crate::wardrobe::Wardrobe;
+use crate::wardrobe::{today, Wardrobe};
 use anyhow::{anyhow, bail, Context, Result};
 use ot_data::{GameData, Source};
 use ot_game::{Position, Rules};
@@ -81,10 +82,9 @@ fn forgotten(back_soon: bool, online_seconds: u64, session: Duration) -> bool {
     session > LONG_SESSION || (back_soon && online_seconds >= PLAYED_SECONDS)
 }
 
-/// Whether a character whose connection has been gone for so long may still be in the game.
-fn may_still_stand(rules: &Rules, in_a_fight: bool, gone: Duration) -> bool {
-    let longest = if in_a_fight { LEFT_IN_A_FIGHT_SECONDS } else { min_retry_seconds(rules) };
-    gone < Duration::from_secs_f64(longest)
+/// For how long a character whose connection is gone may still be in the game.
+fn may_stand_for(rules: &Rules, in_a_fight: bool) -> Duration {
+    Duration::from_secs_f64(if in_a_fight { LEFT_IN_A_FIGHT_SECONDS } else { min_retry_seconds(rules) })
 }
 
 /// The wait after so many failures in a row: twice as long each time.
@@ -333,7 +333,7 @@ async fn supervise(
     // are kept whatever happens.
     let keeps_hours = entry.plays.is_some();
     let called = |away: f64| {
-        away >= SHORTEST_BREAK && !keeps_hours && (setup.roster.is_called(&name) || setup.roster.is_short())
+        away >= SHORTEST_BREAK && !keeps_hours && (setup.roster.is_on_its_way(&name) || setup.roster.is_short())
     };
     // Whether the bot holds one of the places for bots in the game.
     let mut has_place = false;
@@ -379,6 +379,8 @@ async fn supervise(
                 Err(_) | Ok(SessionEnd::Unconfirmed | SessionEnd::BreakUnconfirmed(_) | SessionEnd::ConnectionLost)
             );
             hung_up = doubtful.then(Instant::now);
+            let stands = doubtful.then(|| may_stand_for(rules, status.borrow().in_a_fight));
+            setup.roster.left_the_game(&name, stands);
         }
         let lost_line = was_online && matches!(&outcome, Err(_) | Ok(SessionEnd::ConnectionLost));
         let back_soon = lost_line && rules.fights.hands_over;
@@ -513,7 +515,7 @@ async fn supervise(
     }
     // It lost the connection a while ago: its character may stand there still.
     let in_a_fight = status.borrow().in_a_fight;
-    if farewell == Farewell::Out && hung_up.is_some_and(|at| may_still_stand(rules, in_a_fight, at.elapsed())) {
+    if farewell == Farewell::Out && hung_up.is_some_and(|at| at.elapsed() < may_stand_for(rules, in_a_fight)) {
         farewell = Farewell::Unconfirmed("the connection was gone before the server said it was out".into());
     }
     match &farewell {
@@ -690,6 +692,7 @@ async fn run_with(
             }
             // More are in the game than may be: one of them is asked to make room.
             _ = look.tick(), if stopping_since.is_none() => {
+                roster.forget_the_gone();
                 let everybody_out = roster.holders().is_empty();
                 if stops_at.is_some_and(|at| everybody_out || Instant::now() >= at) {
                     if !everybody_out {
@@ -712,12 +715,19 @@ async fn run_with(
                 }
             }
             Some(people) = people_rx.recv(), if stopping_since.is_none() && stops_at.is_none() => {
+                let sleep = behavior_tx.borrow().sleep;
+                let keeps_to_its_hours = |name: &str| {
+                    let asleep = |def| Night::among(&setup.bots.borrow(), name, def).left(today() as f64).is_some();
+                    keep_hours.borrow().contains(name) || sleep.is_some_and(asleep)
+                };
+                call_off(&people, &setup.knowledge, &roster, &statuses, &keeps_to_its_hours);
                 if roster.called() >= config.life_around_players.places {
                     continue;
                 }
-                let (play, rest) = whereabouts(&setup.knowledge, &roster, &statuses, &keep_hours.borrow());
-                if let Some(name) = visitors::who_comes(&people, &play, &rest, &mut rng).filter(|name| roster.call(name)) {
-                    log::line("otbot", format!("{name} comes back early"));
+                let (play, rest) = whereabouts(&setup.knowledge, &roster, &statuses, &keeps_to_its_hours);
+                // Nothing in the log: it would tell that somebody plays there.
+                if let Some(name) = visitors::who_comes(&people, &play, &rest, &mut rng) {
+                    roster.call(name);
                 }
             }
             Some(request) = control.next() => match request.command {
@@ -821,26 +831,53 @@ async fn run_with(
     result
 }
 
+/// Near which city a bot is or was last, and at which level.
+fn place_of(knowledge: &Knowledge, status: &BotStatus) -> Option<Whereabouts> {
+    let (x, y, z) = status.pos?;
+    let city = knowledge.city_index(Position::new(x, y, z))?;
+    Some(Whereabouts { city, level: u32::from(status.level) })
+}
+
 /// Where the bots are that play, and where those left the game that could come back.
+/// Those that keep to their hours do not.
 fn whereabouts(
     knowledge: &Knowledge,
     roster: &Roster,
     statuses: &[Rc<RefCell<BotStatus>>],
-    keep_hours: &HashSet<String>,
+    keeps_hours: impl Fn(&str) -> bool,
 ) -> (Vec<Whereabouts>, Vec<(String, Whereabouts)>) {
     let may_come = roster.may_be_called();
     let (mut play, mut rest) = (Vec::new(), Vec::new());
     for status in statuses.iter().map(|status| status.borrow()) {
-        let Some((x, y, z)) = status.pos else { continue };
-        let Some(city) = knowledge.city_index(Position::new(x, y, z)) else { continue };
-        let there = Whereabouts { city, level: u32::from(status.level) };
+        let Some(there) = place_of(knowledge, &status) else { continue };
         if status.state == "online" {
             play.push(there);
-        } else if may_come.contains(&status.name) && !keep_hours.contains(&status.name) {
+        } else if may_come.contains(&status.name) && !keeps_hours(&status.name) {
             rest.push((status.name.clone(), there));
         }
     }
     (play, rest)
+}
+
+/// Ends the calls of bots that have not logged in yet, where none of the `people` is there
+/// any more that they were called for, or their night has begun.
+fn call_off(
+    people: &[Whereabouts],
+    knowledge: &Knowledge,
+    roster: &Roster,
+    statuses: &[Rc<RefCell<BotStatus>>],
+    keeps_hours: impl Fn(&str) -> bool,
+) {
+    for status in statuses.iter().map(|status| status.borrow()) {
+        if !roster.is_called(&status.name) || !matches!(status.state.as_str(), "offline" | "waiting") {
+            continue;
+        }
+        let there = place_of(knowledge, &status);
+        let wanted = there.is_some_and(|there| people.iter().any(|one| one.suits(&there)));
+        if !wanted || keeps_hours(&status.name) {
+            roster.call_off(&status.name);
+        }
+    }
 }
 
 /// The bot to ask when fewer may be online: one that has a place and has not been
@@ -961,7 +998,7 @@ mod tests {
 
     #[test]
     fn a_character_left_in_a_fight_is_not_said_to_be_out_after_a_minute() {
-        let stands = |in_a_fight, gone| may_still_stand(crate::profile::rules(), in_a_fight, Duration::from_secs(gone));
+        let stands = |in_a_fight, gone| Duration::from_secs(gone) < may_stand_for(crate::profile::rules(), in_a_fight);
         assert!(stands(false, 69) && !stands(false, 70));
         assert!(stands(true, 70) && stands(true, 900) && !stands(true, 1000));
     }
@@ -980,6 +1017,62 @@ mod tests {
         assert_eq!(who_makes_room(&roster, &statuses).as_deref(), Some("Ben"));
         roster.give_up_place("Ben");
         assert_eq!(who_makes_room(&roster, &statuses).as_deref(), Some("Ana"), "Ben holds no place any more");
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn a_call_ends_with_its_reason_and_nobody_is_called_out_of_bed() {
+        let mut land = crate::knowledge::tests::knowledge(&[
+            "###########",
+            "#.........#",
+            "#.........#",
+            "#...:::::.#",
+            "#...::T::.#",
+            "###########",
+        ]);
+        land.live_in(&["Testville".into()], 50, 0, 50).unwrap();
+        let roster = Roster::new(1);
+        roster.set_most(3);
+        let (_stop, mut stop) = watch::channel(false);
+        assert!(roster.take_place("Ana", &mut stop).await);
+        let mut statuses = Vec::new();
+        for (name, state) in [("Ana", "online"), ("Ben", "offline"), ("Cyd", "offline")] {
+            let status = BotStatus {
+                name: name.into(),
+                state: state.into(),
+                pos: Some((101, 101, 7)),
+                level: 30,
+                ..Default::default()
+            };
+            statuses.push(Rc::new(RefCell::new(status)));
+        }
+        roster.takes_a_break("Ben");
+        roster.takes_a_break("Cyd");
+        let somebody = |level| Whereabouts { city: 0, level };
+        let (play, rest) = whereabouts(&land, &roster, &statuses, |name| name == "Ben");
+        assert_eq!((play, rest), (vec![somebody(30)], vec![("Cyd".to_string(), somebody(30))]), "Ben sleeps");
+
+        let look = |people: &[Whereabouts], asleep: &str| {
+            call_off(people, &land, &roster, &statuses, |name| name == asleep);
+            roster.is_called("Cyd")
+        };
+        assert!(roster.call("Cyd") && look(&[somebody(300), somebody(25)], ""));
+        assert!(!look(&[somebody(300)], ""), "nobody near its level is there any more");
+        assert!(roster.call("Cyd") && !look(&[], ""), "nor anybody at all");
+        assert!(roster.call("Cyd") && !look(&[somebody(25)], "Cyd"), "its night has begun");
+        // One that waits for its turn to log in gives its place up.
+        assert!(roster.call("Cyd"));
+        roster.break_is_over("Cyd");
+        assert!(roster.take_place("Cyd", &mut stop).await);
+        statuses[2].borrow_mut().state = "waiting".into();
+        assert!(roster.has_room_for("Cyd") && !look(&[], "") && !roster.has_room_for("Cyd"));
+        roster.give_up_place("Cyd");
+        // Once it is in the game it stays for as long as it likes.
+        roster.takes_a_break("Cyd");
+        assert!(roster.call("Cyd"));
+        roster.break_is_over("Cyd");
+        assert!(roster.take_place("Cyd", &mut stop).await);
+        statuses[2].borrow_mut().state = "online".into();
+        assert!(look(&[], "") && roster.has_room_for("Cyd"));
     }
 
     /// The simulated server with these many characters, which hands them over; and a folder
