@@ -231,7 +231,7 @@ pub struct Reflexes {
     /// The health it had when it began to walk on past those that are at it.
     walked_on_with: Option<u32>,
     /// What its weapon or spells do nothing to.
-    dull: Dull,
+    pub(super) dull: Dull,
     /// Where the bot stands on the run, since when, and when it last looked.
     held_up: Option<(Position, f64, f64)>,
     /// Where else it tries to get to while the straight way is closed, and until when.

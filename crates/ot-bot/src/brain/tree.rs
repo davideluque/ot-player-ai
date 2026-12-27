@@ -378,8 +378,9 @@ fn tell_the_ground(ground: &crate::knowledge::Ground, last_resort: bool, ctx: &m
     ctx.people.tell(format!("chooses the hunting ground at {x}, {y}, {z}{most}{why}"), ctx.now);
 }
 
-/// The grounds it would rather not go to now: beside a rival, and where it has just had
-/// to run. With nowhere else to go it goes there after all.
+/// The grounds it would rather avoid: beside a rival, where it has just had to run,
+/// or where its weapon does nothing to at least half the monsters. With nowhere else
+/// to go it goes there after all.
 fn rather_not(ctx: &Ctx) -> Vec<usize> {
     let mut grounds = grounds_of_rivals(ctx);
     let ran_from = |ground: &crate::knowledge::Ground| {
@@ -388,7 +389,12 @@ fn rather_not(ctx: &Ctx) -> Vec<usize> {
         };
         ctx.ran_from.iter().any(|(place, until)| ctx.now < *until && near(*place))
     };
-    let bad = ctx.knowledge.grounds.iter().enumerate().filter(|(_, ground)| ran_from(ground));
+    let in_vain = |ground: &crate::knowledge::Ground| {
+        let known = |name: &str| ctx.reflexes.dull.does_nothing_to(ctx.world, name, ctx.now);
+        let unhurt: u32 = ground.monsters.iter().filter(|(name, _)| known(name)).map(|(_, n)| n).sum();
+        unhurt > 0 && unhurt >= ground.count().div_ceil(2)
+    };
+    let bad = ctx.knowledge.grounds.iter().enumerate().filter(|(_, ground)| ran_from(ground) || in_vain(ground));
     grounds.extend(bad.map(|(i, _)| i));
     grounds
 }
@@ -1529,6 +1535,36 @@ mod tests {
     use crate::world::tests::{creature, CLUB, ROD, WALL};
     use crate::world::Event;
     use ot_game::{Item, Report, Slot, Thing};
+
+    #[test]
+    fn it_hunts_elsewhere_if_its_weapon_does_nothing_to_half_the_monsters() {
+        let chosen = |weapon, rats, alone: bool| {
+            let mut brain = brain("[plan.main]\nsteps = [{ walk_to = \"hunting_ground\" }]\n");
+            let mut world = crate::world::tests::world();
+            has(&mut world, 200, 100);
+            world.inventory[Slot::LeftHand] = Some(Item::new(weapon));
+            brain.reflexes.does_nothing_for_tests(ROD, "rat");
+            brain.reflexes.does_nothing_for_tests(ROD, "wasp");
+            // With at least twice as many monsters, the nearer ground would always win.
+            let mut knowledge = crate::knowledge::tests::knowledge(&["....................."]);
+            let mut near = ground(108, 8, 1.5, 5);
+            near.monsters = vec![("Snake".into(), 4), ("Rat".into(), rats), ("Wasp".into(), 1)];
+            knowledge.grounds.push(near);
+            if !alone {
+                knowledge.grounds.push(ground(120, 8, 1.5, 5));
+            }
+            brain.shared.knowledge = std::rc::Rc::new(knowledge);
+            brain.tick(&world, 1.0, &mut Vec::new());
+            let last_resort = brain.news().iter().any(|line| line.ends_with(", with nowhere else to go"));
+            (brain.trip, last_resort)
+        };
+        assert_eq!(chosen(ROD, 3, false), (Some(1), false), "four out of eight");
+        assert_eq!(chosen(ROD, 4, false), (Some(1), false), "five out of nine");
+        assert_eq!(chosen(CLUB, 3, false), (Some(0), false));
+        assert_eq!(chosen(ROD, 3, true), (Some(0), true));
+        assert_eq!(chosen(ROD, 2, false), (Some(0), false), "three out of seven");
+        assert_eq!(chosen(ROD, 1, false), (Some(0), false), "two out of six");
+    }
 
     /// A hunter at 100,100 has just gone for the rat on the other side of a wall.
     fn after_a_rat(weapon: u16) -> (Brain, World) {

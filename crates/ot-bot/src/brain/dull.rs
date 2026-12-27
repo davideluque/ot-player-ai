@@ -285,10 +285,15 @@ impl Dull {
         if foe.kind == CreatureKind::Monster && self.let_be.get(&foe.id).is_some_and(|until| now < *until) {
             return true;
         }
-        if self.known.is_empty() || foe.kind != CreatureKind::Monster {
+        foe.kind == CreatureKind::Monster && self.does_nothing_to(world, &foe.name, now)
+    }
+
+    /// What it has learnt about this kind of monster with the weapon in hand.
+    pub fn does_nothing_to(&self, world: &World, name: &str, now: f64) -> bool {
+        if self.known.is_empty() {
             return false;
         }
-        let known = |weapon| self.known.get(&(weapon, foe.name.to_lowercase())).is_some_and(|until| now < *until);
+        let known = |weapon| self.known.get(&(weapon, name.to_lowercase())).is_some_and(|until| now < *until);
         weapon(world).is_some_and(|(weapon, _)| known(weapon))
     }
 
