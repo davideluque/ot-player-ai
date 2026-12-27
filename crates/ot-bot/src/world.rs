@@ -233,16 +233,22 @@ impl World {
     /// this leaves out tiles marked "avoid when pathing": teleports, stairs, holes and
     /// fields. A bot that walks over those by accident ends up somewhere else.
     pub fn walkable(&self, pos: Position) -> bool {
-        self.passable(pos, false)
+        self.passable(pos, false, false)
     }
 
     /// Whether the bot can step onto `pos` at all, for a plan that means to
     /// (taking a teleport or stairs).
     pub fn enterable(&self, pos: Position) -> bool {
-        self.passable(pos, true)
+        self.passable(pos, true, false)
     }
 
-    fn passable(&self, pos: Position, on_purpose: bool) -> bool {
+    /// The same as `walkable`, but through fire, poison and the like, which hurt and stop
+    /// nobody: for one that has no other way out.
+    pub fn crossable(&self, pos: Position) -> bool {
+        self.passable(pos, false, true)
+    }
+
+    fn passable(&self, pos: Position, on_purpose: bool, through_fire: bool) -> bool {
         let Some(entries) = self.tiles.get(&pos) else { return false };
         let (mut has_ground, mut no_walk_stack, mut someone) = (false, false, false);
         for entry in entries {
@@ -251,17 +257,15 @@ impl World {
                     Some(t) => {
                         has_ground |= t.is_ground();
                         no_walk_stack |= t.no_walk_stack;
-                        if t.has(flag::BLOCK_SOLID)
-                            || t.group == ItemGroup::MagicField
-                            || t.kind == ItemKind::MagicField
-                        {
+                        let burns = t.group == ItemGroup::MagicField || t.kind == ItemKind::MagicField;
+                        if t.has(flag::BLOCK_SOLID) || (burns && !through_fire) {
                             return false;
                         }
                         // Tiles that take whoever steps on them somewhere else are
                         // only entered deliberately.
                         let moves_you =
                             t.group == ItemGroup::Teleport || t.kind == ItemKind::Teleport || t.floor_change;
-                        if !on_purpose && (t.has(flag::BLOCK_PATHFIND) || moves_you) {
+                        if !on_purpose && ((t.has(flag::BLOCK_PATHFIND) && !burns) || moves_you) {
                             return false;
                         }
                     }
@@ -693,7 +697,7 @@ pub(crate) mod tests {
     const HOLE: u16 = 293;
     const NO_STACK_GROUND: u16 = 419;
     const XML_TELEPORT: u16 = 516;
-    const FIRE: u16 = 2120;
+    pub(crate) const FIRE: u16 = 2120;
     const COIN: u16 = 3031;
     const POTION: u16 = 266;
     const MANA_POTION: u16 = 791;
@@ -701,6 +705,10 @@ pub(crate) mod tests {
     /// Two things one can pick up: one worth having, one not.
     pub(crate) const NUGGET: u16 = 3040;
     pub(crate) const OLD_SHOE: u16 = 3041;
+    pub(crate) const DEAD_RAT: u16 = 7301;
+    pub(crate) const DEAD_HUMAN: u16 = 7302;
+    pub(crate) const ROD: u16 = 3066;
+    pub(crate) const CLUB: u16 = 3270;
 
     pub(crate) fn item_types() -> Rc<ItemTypes> {
         let ground = |id| ItemType { id, group: ItemGroup::Ground, speed: 150, ..ItemType::default() };
@@ -711,12 +719,16 @@ pub(crate) mod tests {
             // A teleport by what it is, though its group says ground.
             ItemType { kind: ItemKind::Teleport, ..ground(XML_TELEPORT) },
             ItemType { id: WALL, flags: flag::BLOCK_SOLID | flag::BLOCK_PROJECTILE, ..ItemType::default() },
-            ItemType { id: FIRE, kind: ItemKind::MagicField, ..ItemType::default() },
+            ItemType { id: FIRE, kind: ItemKind::MagicField, flags: flag::BLOCK_PATHFIND, ..ItemType::default() },
             ItemType { id: COIN, ..ItemType::default() },
             ItemType { id: POTION, ..ItemType::default() },
             ItemType { id: MANA_POTION, ..ItemType::default() },
             ItemType { id: NUGGET, flags: flag::PICKUPABLE | flag::MOVEABLE, ..ItemType::default() },
             ItemType { id: OLD_SHOE, flags: flag::PICKUPABLE | flag::MOVEABLE, ..ItemType::default() },
+            ItemType { id: DEAD_RAT, group: ItemGroup::Container, ..ItemType::default() },
+            ItemType { id: DEAD_HUMAN, group: ItemGroup::Container, ..ItemType::default() },
+            ItemType { id: ROD, ..ItemType::default() },
+            ItemType { id: CLUB, ..ItemType::default() },
         ]);
         let names = [
             (HOLE, "grass"),
@@ -725,12 +737,19 @@ pub(crate) mod tests {
             (FIRE, "fire field"),
             (POTION, "health potion"),
             (MANA_POTION, "mana potion"),
+            (DEAD_RAT, "dead rat"),
+            (DEAD_HUMAN, "dead human"),
             (NUGGET, "gold nugget"),
             (OLD_SHOE, "old shoe"),
+            (ROD, "rod"),
+            (CLUB, "club"),
         ];
         for (id, name) in names {
             types.set_name(id, name);
         }
+        let arms = |kind, range| ot_data::Arms { kind, range, ammo: None, two_handed: false };
+        types.set_arms(ROD, arms(ot_data::WeaponKind::Wand, 3));
+        types.set_arms(CLUB, arms(ot_data::WeaponKind::Melee, 0));
         Rc::new(types)
     }
 

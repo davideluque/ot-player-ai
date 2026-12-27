@@ -227,7 +227,9 @@ const CANARY_860: Rules = Rules {
         // "Here you are, 100 gold."
         withdrawn: "Here you are,",
         final_refusals: &["not correct", "has been banned", "permanently banned", "namelock"],
-        going_down: &["Server is saving the game in "],
+        // "Ardora restarts in 5 minutes. Please find a safe place.", or in its older words
+        // "Server is saving the game in 5 minute(s). Please logout."
+        going_down: &["Ardora restarts in ", "Server is saving the game in "],
         ..TFS_860.lines
     },
     ..TFS_860
@@ -436,7 +438,12 @@ mod tests {
         let said = |name: &str, line: &str| Profile::named(name).unwrap().rules().lines.restarts_in(line);
         assert_eq!(said("tfs-860", "Server is saving game in 5 minute(s). Please logout."), Some(5));
         assert_eq!(said("canary-860", "Server is saving the game in 3 minute(s). Please logout."), Some(3));
+        assert_eq!(said("canary-860", "Ardora restarts in 5 minutes. Please find a safe place."), Some(5));
+        let last = "Ardora restarts in 1 minute. Please log out now. It will be back shortly.";
+        assert_eq!(said("canary-860", last), Some(1));
         assert_eq!(said("canary-860", "Server is saving the game in a while."), None);
+        assert_eq!(said("canary-860", "Ardora restarts in 5 seconds."), None);
+        assert_eq!(said("canary-860", "You read: Ardora restarts in 5 minutes."), None);
         assert_eq!(said("canary-860", "You see a server."), None);
     }
 }
