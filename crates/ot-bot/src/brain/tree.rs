@@ -137,8 +137,8 @@ const OVERTIME_SECONDS: f64 = 90.0;
 /// A fight picked with a player is broken off after this long, and the next
 /// one is not picked before the second time has passed. Servers count the players killed
 /// without a cause over a day, from the death of each, and the third may bring the red
-/// skull. With more than half a day between them there are never three, however long the
-/// first one took to fall.
+/// skull. With more than half a day between them three do not fit into a day, unless the
+/// other one hits back and the first fight goes on for an hour.
 const PICKED_FIGHT_SECONDS: f64 = 90.0;
 pub const PICK_A_FIGHT_AGAIN_SECONDS: f64 = 12.5 * 3600.0;
 // The first falls at the very end of its fight, the third in the first moment of its own.
