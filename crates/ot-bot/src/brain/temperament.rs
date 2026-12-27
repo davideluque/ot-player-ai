@@ -34,6 +34,14 @@ pub struct Temperament {
     /// How likely it comes to blows with somebody who goes on taking what is its own
     /// after it has asked them to stop.
     pub quarrels: f64,
+    /// For about how many minutes it follows somebody who is not alone, before it lets
+    /// them go: only of one that attacks.
+    pub follows: f64,
+    /// How likely such a one hunts on with the server's mark on it, instead of hiding.
+    pub hunts_marked: f64,
+    /// How likely, on any one day, it gets naughty late in the day, after hours of hunting,
+    /// and goes for others like a killer.
+    pub late: f64,
 }
 
 impl Temperament {
@@ -48,6 +56,9 @@ impl Temperament {
             fights_back: 0.0,
             attacks: false,
             quarrels: 0.0,
+            follows: 0.0,
+            hunts_marked: 0.0,
+            late: 0.0,
         }
     }
 }
@@ -77,6 +88,56 @@ impl RealPlayers {
     }
 }
 
+/// A number between 0 and 1 that is always the same for the same words.
+fn lot(words: &str) -> f64 {
+    // FNV-1a.
+    let hash =
+        words.bytes().fold(0xcbf2_9ce4_8422_2325_u64, |h, b| (h ^ u64::from(b)).wrapping_mul(0x0000_0100_0000_01b3));
+    // Names that differ by a letter must not land side by side: stirred once more.
+    let mut mixed = hash;
+    mixed = (mixed ^ (mixed >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+    mixed = (mixed ^ (mixed >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+    mixed ^= mixed >> 31;
+    (mixed >> 11) as f64 / (1u64 << 53) as f64
+}
+
+/// One that gets naughty does so this many hours before the daily restart, and after so
+/// many hours of hunting that day: the least and the most, by bot and day.
+const LATE_HOURS: (f64, f64) = (1.5, 4.0);
+const ENOUGH_HOURS: (f64, f64) = (2.5, 5.0);
+/// For about so many minutes it follows somebody then.
+const LATE_FOLLOWS: f64 = 2.0;
+
+/// The server's day, as a bot has spent it.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Today {
+    /// The number of the day.
+    pub day: i64,
+    /// Seconds of hunting in it.
+    pub hunted: f64,
+    /// Seconds until the restart that ends it.
+    pub left: f64,
+}
+
+impl Temperament {
+    /// Whether this one is naughty now: it leans that way, this is its day for it, it is
+    /// late, and it has hunted for hours.
+    pub fn is_late_and_naughty(&self, bot: &str, today: &Today) -> bool {
+        let lot = |what: &str| lot(&format!("{} {what} {}", bot.to_lowercase(), today.day));
+        let hours = |(least, most): (f64, f64), what: &str| (least + (most - least) * lot(what)) * 3600.0;
+        !self.attacks
+            && self.late > 0.0
+            && today.left <= hours(LATE_HOURS, "late")
+            && today.hunted >= hours(ENOUGH_HOURS, "enough")
+            && lot("naughty") < self.late
+    }
+
+    /// What becomes of it then.
+    pub fn turned_naughty(&self) -> Temperament {
+        Temperament { attacks: true, follows: self.follows.max(LATE_FOLLOWS), ..self.clone() }
+    }
+}
+
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Temperaments {
     /// The one switch for real players. Bots still fight each other.
@@ -97,17 +158,7 @@ impl Temperaments {
         if total <= 0.0 {
             return Temperament::neutral();
         }
-        // FNV-1a over the name: a number between 0 and 1 that never changes.
-        let hash = bot
-            .to_lowercase()
-            .bytes()
-            .fold(0xcbf2_9ce4_8422_2325_u64, |h, b| (h ^ u64::from(b)).wrapping_mul(0x0000_0100_0000_01b3));
-        // Names that differ by a letter must not land side by side: stirred once more.
-        let mut mixed = hash;
-        mixed = (mixed ^ (mixed >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
-        mixed = (mixed ^ (mixed >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
-        mixed ^= mixed >> 31;
-        let mut at = (mixed >> 11) as f64 / (1u64 << 53) as f64 * total;
+        let mut at = lot(&bot.to_lowercase()) * total;
         for kind in &self.kinds {
             if at < kind.chance {
                 return kind.clone();
@@ -146,6 +197,8 @@ const CHOICE_HOLDS_SECONDS: f64 = 600.0;
 const PICKED_ON_SECONDS: f64 = 3600.0;
 /// Whoever was still at the bot this shortly before it died has killed it.
 const KILLED_WITHIN_SECONDS: f64 = 3.0;
+/// After this long, what somebody did hurts half as much.
+const SORE_HALF_SECONDS: f64 = 12.0 * 3600.0;
 /// So many of the things somebody did are kept in mind, the latest ones.
 const MOMENTS: usize = 200;
 
@@ -178,6 +231,8 @@ pub struct People {
     choices: HashMap<(String, &'static str), (bool, f64)>,
     /// When the bot last went for somebody of its own accord, and for whom.
     picked_at: Option<f64>,
+    /// The server's day by its number, and how many seconds of it the bot has hunted.
+    hunted: (i64, f64),
     picked_on: Vec<(String, f64)>,
     /// What happened between the bot and others, in plain words, for the log;
     /// and when each thing was last told, so nothing is told over and over.
@@ -268,6 +323,15 @@ impl People {
         if tie != before && tie != Tie::Stranger {
             self.tell_for_good(format!("now thinks of {name} as {}", tie.in_words()), now);
         }
+    }
+
+    /// It has hunted for so many more seconds of this day. Returns how many it is by now.
+    pub fn hunted_today(&mut self, day: i64, seconds: f64) -> f64 {
+        if self.hunted.0 != day {
+            self.hunted = (day, 0.0);
+        }
+        self.hunted.1 += seconds;
+        self.hunted.1
     }
 
     /// The bot goes for somebody of its own accord.
@@ -416,6 +480,22 @@ impl People {
         self.feuds.get(&name.to_lowercase()).is_some_and(|at| now - at < FEUD_SECONDS)
     }
 
+    /// How fresh the worst is that this one did to the bot, 0 to 1: half of it is gone
+    /// after half a day.
+    pub fn sore_about(&self, name: &str) -> f64 {
+        let now = today();
+        let weighs = |moment: &Moment| {
+            let worst = match moment.what {
+                What::Killed => 1.0,
+                What::Attacked => 0.6,
+                What::Stole => 0.4,
+                _ => return 0.0,
+            };
+            worst * 0.5f64.powf(now.saturating_sub(moment.at) as f64 / SORE_HALF_SECONDS)
+        };
+        self.moments_with(name).map(weighs).fold(0.0, f64::max)
+    }
+
     /// The last things there were with somebody, the latest first.
     pub fn moments_with<'a>(&'a self, name: &'a str) -> impl Iterator<Item = &'a Moment> {
         self.moments.iter().rev().filter(move |moment| moment.name.eq_ignore_ascii_case(name))
@@ -474,6 +554,40 @@ mod tests {
             quarrel_lines: Default::default(),
             kinds: vec![kind("friendly", 0.4), kind("neutral", 0.4), kind("thief", 0.15), kind("killer", 0.05)],
         }
+    }
+
+    #[test]
+    fn some_get_naughty_late_in_a_long_day_and_on_few_days() {
+        let pushy = Temperament { late: 0.1, ..Temperament::neutral() };
+        let late = Today { day: 0, hunted: 6.0 * 3600.0, left: 3600.0 };
+        let days = |of: &Temperament, today: Today| {
+            (0..1000).filter(|day| of.is_late_and_naughty("Tobrin Moss", &Today { day: *day, ..today })).count()
+        };
+        assert!((60..140).contains(&days(&pushy, late)), "{}", days(&pushy, late));
+        // However often it is asked, a day is such a day or it is not.
+        let on = |day: i64| pushy.is_late_and_naughty("Tobrin Moss", &Today { day, ..late });
+        assert!((0..1000).all(|day| on(day) == on(day)));
+        assert_eq!(days(&pushy, Today { hunted: 2.0 * 3600.0, ..late }), 0, "it has hardly hunted");
+        assert_eq!(days(&pushy, Today { left: 5.0 * 3600.0, ..late }), 0, "the day is young");
+        assert_eq!(days(&Temperament::neutral(), late), 0, "not in its nature");
+        let naughty = pushy.turned_naughty();
+        assert!(naughty.attacks && naughty.follows > 0.0);
+        assert_eq!(days(&naughty, late), 0, "it is that already");
+        // A new day begins with nothing.
+        let mut people = People::default();
+        assert_eq!((people.hunted_today(1, 60.0), people.hunted_today(1, 60.0)), (60.0, 120.0));
+        assert_eq!(people.hunted_today(2, 10.0), 10.0);
+    }
+
+    #[test]
+    fn as_shipped_a_friendly_bot_stays_friendly_at_any_hour() {
+        let shipped = include_str!("../../../../behavior/temperament.toml").to_string();
+        let small = "[goal.rest]\nplan = \"rest\"\nscore = [{ input = \"always\" }]\n[plan.rest]\nsteps = [{ wait = [1, 2] }]\n";
+        let sources = [("temperament.toml".into(), shipped), ("rest.toml".into(), small.into())];
+        let behavior = crate::brain::data::Behavior::from_sources(&sources, &[], crate::profile::rules()).unwrap();
+        let late = |name: &str| behavior.temperaments.kinds.iter().find(|kind| kind.name == name).unwrap().late;
+        assert_eq!(late("friendly"), 0.0);
+        assert!(late("neutral") < late("thief") && late("thief") <= late("pushy") && late("pushy") <= 0.1);
     }
 
     #[test]

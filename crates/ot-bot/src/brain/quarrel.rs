@@ -3,6 +3,10 @@
 //! something, and says it once more. What comes after is a matter of temperament: most
 //! let it be or go somewhere else, and a few come to blows.
 //!
+//! Or it hunts, and somebody it holds a grudge against stands there. To be an enemy is a
+//! feeling and no order to attack: mostly each goes on for themselves, or one of them
+//! leaves. An old score is settled seldom, while it is fresh, and by those who are that way.
+//!
 //! Nothing here strikes. It says whom the bot would go for, and why; the hunting step
 //! does it, if the switch for real players and the server's marks allow it.
 
@@ -25,6 +29,8 @@ const WORDS_SECONDS: (f64, f64) = (6.0, 14.0);
 const HOLDS_SECONDS: f64 = 180.0;
 /// Whoever struck a monster this shortly before the bot went for it was there first.
 const BEFORE_SECONDS: f64 = 10.0;
+/// What it made up its mind to about an enemy beside it holds this long.
+const PEACE_SECONDS: (f64, f64) = (900.0, 2700.0);
 /// Against somebody this much stronger nobody begins a fight.
 const FAIR: f64 = 0.85;
 
@@ -56,6 +62,8 @@ pub struct Lines {
 pub enum Wrong {
     TookMonster,
     Stole,
+    /// Nothing just now: there has been something between them before.
+    Before,
 }
 
 impl Wrong {
@@ -63,6 +71,7 @@ impl Wrong {
         match self {
             Wrong::TookMonster => "kept taking its monsters",
             Wrong::Stole => "took what it had killed",
+            Wrong::Before => "is no friend",
         }
     }
 }
@@ -87,6 +96,8 @@ struct Quarrel {
     said: u32,
     waits_until: f64,
     answer: Option<(Answer, f64)>,
+    /// How fresh an old score is, 0 to 1.
+    sore: f64,
 }
 
 /// What the bot goes by when words were not enough.
@@ -117,7 +128,7 @@ pub struct Quarrels {
 impl Quarrels {
     /// Somebody did that to the bot just now.
     pub fn wronged(&mut self, name: &str, wrong: Wrong, patient: f64, rng: &mut Rng, now: f64) {
-        self.with.retain(|_, quarrel| now - quarrel.last < CALMS_SECONDS);
+        self.with.retain(|_, quarrel| quarrel.goes_on(now));
         let fresh = || Quarrel {
             name: name.to_string(),
             anger: 0.0,
@@ -127,7 +138,12 @@ impl Quarrels {
             said: 0,
             waits_until: now,
             answer: None,
+            sore: 0.0,
         };
+        // Peace with an enemy lasts until they do something.
+        if self.with.get(&name.to_lowercase()).is_some_and(|quarrel| quarrel.wrong == Wrong::Before) {
+            self.is_over(name);
+        }
         let quarrel = self.with.entry(name.to_lowercase()).or_insert_with(fresh);
         // What it once decided has worn off, and it begins again: they have been asked.
         if quarrel.answer.is_some_and(|(_, until)| now >= until) {
@@ -141,6 +157,23 @@ impl Quarrels {
             quarrel.anger += if wrong == Wrong::Stole { THEFT_COUNTS } else { 1.0 };
         }
         (quarrel.wrong, quarrel.last) = (wrong, now);
+    }
+
+    /// Somebody it holds a grudge against has been beside it for a while, and nothing has
+    /// happened today. `sore`: how fresh it is, 0 to 1. What now?
+    pub fn has_beside(&mut self, name: &str, sore: f64, now: f64) {
+        self.with.retain(|_, quarrel| quarrel.goes_on(now));
+        self.with.entry(name.to_lowercase()).or_insert_with(|| Quarrel {
+            name: name.to_string(),
+            anger: 1.0,
+            wrong: Wrong::Before,
+            last: now,
+            patience: 1.0,
+            said: 0,
+            waits_until: now,
+            answer: None,
+            sore,
+        });
     }
 
     /// Somebody struck a monster of this name.
@@ -182,7 +215,7 @@ impl Quarrels {
 
     /// Whether there is something between them at the moment.
     pub fn is_about(&self, name: &str, now: f64) -> bool {
-        self.with.get(&name.to_lowercase()).is_some_and(|quarrel| now - quarrel.last < CALMS_SECONDS)
+        self.with.get(&name.to_lowercase()).is_some_and(|quarrel| quarrel.goes_on(now))
     }
 
     /// Those it has something to say to, or to make up its mind about: the names.
@@ -207,11 +240,24 @@ impl Quarrels {
         if quarrel.answer.is_some() || quarrel.anger < quarrel.patience || now < quarrel.waits_until {
             return;
         }
+        if quarrel.wrong == Wrong::Before {
+            // Out of sight for a moment: it waits for a better look.
+            let Some(odds) = mood.odds else { return };
+            let (answer, why) = beside_an_enemy(mood, odds, quarrel.sore, rng);
+            quarrel.answer = Some((answer, now + rng.range(PEACE_SECONDS.0, PEACE_SECONDS.1)));
+            let does = match answer {
+                Answer::LetsBe => format!("leaves {name} in peace, though they are no friends"),
+                Answer::Leaves => format!("leaves the place to {name}, who is no friend"),
+                Answer::Fights => format!("settles an old score with {name}"),
+            };
+            people.tell_for_good(format!("{does}: {why}"), now);
+            return;
+        }
         // Once, and mostly a second time.
         if quarrel.said == 0 || (quarrel.said == 1 && rng.chance(0.4 + 0.5 * mood.patient)) {
             let lines = match (quarrel.said, quarrel.wrong) {
                 (0, Wrong::TookMonster) => &lines.mine,
-                (0, Wrong::Stole) => &lines.thief,
+                (0, _) => &lines.thief,
                 _ => &lines.enough,
             };
             // Nobody comes to blows over something they never said.
@@ -275,6 +321,35 @@ impl Quarrels {
     pub fn is_over(&mut self, name: &str) {
         self.with.remove(&name.to_lowercase());
     }
+}
+
+impl Quarrel {
+    /// Whether it is still on their mind.
+    fn goes_on(&self, now: f64) -> bool {
+        let settled = self.wrong == Wrong::Before && self.answer.is_some_and(|(_, until)| now < until);
+        settled || now - self.last < CALMS_SECONDS
+    }
+}
+
+/// An enemy hunts beside it and has done nothing today.
+fn beside_an_enemy(mood: &Mood, odds: Odds, sore: f64, rng: &mut Rng) -> (Answer, String) {
+    let ratio = odds.ratio() * rng.range(0.8, 1.25);
+    let willing = mood.temper.quarrels * (0.5 + mood.brave) * sore * ratio.min(1.5);
+    if mood.may_fight && ratio >= 1.0 && rng.chance(willing.min(1.0)) {
+        return (Answer::Fights, odds.in_words());
+    }
+    if ratio < FAIR && rng.chance(0.8 - 0.5 * mood.brave) {
+        return (Answer::Leaves, "does not feel safe beside them".into());
+    }
+    if rng.chance(0.5 + 0.4 * mood.patient - 0.3 * sore) {
+        let why = match () {
+            _ if !mood.may_fight => "each hunts on their own, and this is no time for a fight",
+            _ if ratio < FAIR => "they are stronger, and do nothing",
+            _ => "they do nothing, and it came to hunt",
+        };
+        return (Answer::LetsBe, why.into());
+    }
+    (Answer::Leaves, "does not want them near".into())
 }
 
 /// Words were not enough. What now?
@@ -415,6 +490,48 @@ mod tests {
             s.pass(15, Some(Wrong::TookMonster), EVEN, true);
         }
         s
+    }
+
+    /// What a thousand bots of one kind do beside an enemy: how many let them be, leave, fight.
+    fn beside(quarrels: f64, sore: f64, odds: Odds, may_fight: bool) -> [usize; 3] {
+        let (mut rng, temper) = (Rng::seeded(4), Temperament { quarrels, ..Temperament::neutral() });
+        let mood = Mood { temper: &temper, brave: 0.5, patient: 0.5, odds: Some(odds), may_fight };
+        let mut counts = [0; 3];
+        for _ in 0..1000 {
+            counts[beside_an_enemy(&mood, odds, sore, &mut rng).0 as usize] += 1;
+        }
+        counts
+    }
+
+    #[test]
+    fn an_enemy_who_does_nothing_is_mostly_left_in_peace() {
+        let [peace, leaves, fights] = beside(0.05, 0.5, EVEN, true);
+        assert!(peace > 400 && leaves > 100 && fights < 60, "{peace} {leaves} {fights}");
+        assert_eq!(beside(1.0, 0.0, EVEN, true)[2], 0, "long forgotten: no reason to fight");
+        assert_eq!(beside(1.0, 1.0, EVEN, false)[2], 0, "not while it may not");
+        assert_eq!(beside(1.0, 1.0, Odds { their_level: 90.0, ..EVEN }, true)[2], 0, "nor against the stronger");
+        assert!(beside(0.6, 1.0, EVEN, true)[2] > beside(0.05, 1.0, EVEN, true)[2], "by temperament");
+    }
+
+    #[test]
+    fn peace_with_an_enemy_lasts_until_they_do_something() {
+        let mut s = Scene::new(0.0, 2);
+        s.quarrels.has_beside("Ana", 0.2, s.now);
+        s.pass(1, None, EVEN, true);
+        let told = s.people.news();
+        assert!(told.len() == 1 && told[0].contains("Ana") && s.said.is_empty(), "{told:?} {:?}", s.said);
+        // It does not think about it again and again.
+        for _ in 0..80 {
+            s.quarrels.has_beside("Ana", 0.2, s.now);
+            s.pass(10, None, EVEN, true);
+        }
+        assert!(s.people.news().is_empty() && s.quarrels.is_about("Ana", s.now));
+        // Then she takes its loot, and hears about it.
+        while s.said.is_empty() {
+            assert!(s.now < 3000.0);
+            s.pass(15, Some(Wrong::Stole), EVEN, true);
+        }
+        assert_eq!(s.said, ["give it back"]);
     }
 
     #[test]
