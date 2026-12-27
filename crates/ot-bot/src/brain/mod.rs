@@ -89,7 +89,8 @@ const LAST_THROWS: u32 = 1;
 /// Whoever throws what it fights with asks others along only with this many left:
 /// they break, and the hunt ends for everybody when its leader has none.
 const THROWS_TO_LEAD: u32 = 3;
-/// Below this share the wand does nothing to speak of: such a bot cannot fight.
+/// Below this share the wand does nothing to speak of: such a bot cannot fight. Nor does
+/// it begin again before it has `MANA_SPENT`: a shot or two, and it would be out once more.
 const MANA_OUT: f64 = 0.03;
 
 /// Whether a bot is spent: it fights with a wand (`by_wand`) and its mana, as a
@@ -128,6 +129,9 @@ const BESIEGED_SECONDS: (f64, f64) = (480.0, 900.0);
 const MAKE_ROOM_PATIENCE: f64 = 480.0;
 /// A step this long ago still counts as being on the way somewhere.
 const WALKING_SECONDS: f64 = 3.0;
+/// With a new goal, the hunt over or the last arrow shot, a bot is as good as on its way for
+/// so long: what it does next has yet to set out.
+const SETS_OUT_SECONDS: f64 = 2.5;
 /// One who has not taken a step for this long stands about.
 const STANDING_SECONDS: f64 = 4.0;
 /// Whether there is somewhere to hunt is looked into this often.
@@ -308,6 +312,10 @@ pub struct Brain {
     keeps_its_plan: bool,
     /// What it was about when it last began to run, and when that was.
     ran_on: Option<(usize, f64)>,
+    /// What it was about at the last look (its goal, whether the hunt is over, whether it has
+    /// nothing to fight with), and when that last changed.
+    about: (Option<usize>, bool, bool),
+    turned_at: f64,
     /// With nothing better to do after a flight it is on its way to safety, since then.
     gets_out: Option<f64>,
     /// It was walking there a moment ago.
@@ -323,6 +331,8 @@ pub struct Brain {
     outbox: Vec<Deed>,
     /// With nothing but its fists, on ground it would not hunt on that way.
     out_of_its_depth: bool,
+    /// It fights with a wand and has no mana for it, or not enough again: see `MANA_OUT`.
+    dry: bool,
     /// It fights with a wand and its mana is as good as gone: see `MANA_SPENT`.
     spent: bool,
     /// It has drunk its last potion, has hardly any mana, and is hurt.
@@ -456,6 +466,8 @@ impl Brain {
             fled_at: None,
             keeps_its_plan: false,
             ran_on: None,
+            about: (None, false, false),
+            turned_at: f64::NEG_INFINITY,
             gets_out: None,
             walks_out: false,
             stays_up: false,
@@ -465,6 +477,7 @@ impl Brain {
             savings: false,
             outbox: Vec::new(),
             out_of_its_depth: false,
+            dry: false,
             spent: false,
             bare: false,
             drained: true,
@@ -608,6 +621,7 @@ impl Brain {
             fights: None,
             harmless,
             on_its_way: false,
+            hunting: false,
             runs: false,
             away: None,
             leaving: true,
@@ -1405,7 +1419,10 @@ impl Brain {
         let bare = self.bare;
         let careful = careful || bare;
         // A wand does nothing at all without mana: no standing off with it then.
-        let dry = self.spent && mana < MANA_OUT;
+        // Unless running gets it nowhere: to fight its way out a few shots are better than none.
+        let still = self.dry && !self.reflexes.gets_nowhere(now);
+        self.dry = self.spent && mana < if still { MANA_SPENT } else { MANA_OUT };
+        let dry = self.dry;
         let harmless = kit.armed == pack::Armed::Empty || (hunter.bare_handed && self.out_of_its_depth) || dry;
         let defs = &self.behavior.reflexes;
         let monsters = self.reflexes.monsters_attacking(defs, world, now).len();
@@ -1524,13 +1541,17 @@ impl Brain {
             let hunts = goals[cur].satisfies.iter().any(|(need, _)| *need == needs::Need::Hunt);
             self.trip_over || (!hunts && self.plans[cur].leads_somewhere())
         });
+        let about = (self.chooser.current, self.trip_over, harmless);
+        if std::mem::replace(&mut self.about, about) != about {
+            self.turned_at = now;
+        }
         let me = reflexes::Me {
             vocation,
             brave,
             careful,
             fights,
             harmless,
-            on_its_way: walking,
+            on_its_way: walking || now - self.turned_at < SETS_OUT_SECONDS,
             runs,
             away,
             leaving,
@@ -1538,6 +1559,8 @@ impl Brain {
             parched,
             bare,
             hunts,
+            // Without mana for a shot, and none to come, there is nobody it could fight.
+            hunting: self.plan_fights && !(self.drained && self.wont_mend && mana < MANA_OUT),
         };
         // Healing needs no hands: it goes on beside whatever else is done. Only
         // one thing at a time waits for the server's answer, though: "Sorry, not
@@ -2315,6 +2338,39 @@ mod tests {
     }
 
     #[test]
+    fn a_mage_that_ran_dry_does_not_stop_to_fight_for_every_drop() {
+        let street = || {
+            let (mut brain, mut world) = in_the_street("[plan.main]\nsteps = [{ walk_to = \"temple\" }]\n", 8);
+            world.inventory[ot_game::Slot::LeftHand] = Some(ot_game::Item::new(crate::world::tests::ROD));
+            has(&mut world, 200, 1);
+            brain.tick(&world, 1.1, &mut Vec::new());
+            (brain, world)
+        };
+        let bitten = |brain: &mut Brain, world: &mut World, mana: u32, now: f64| {
+            has(world, 200, mana);
+            brain.on_events(world, &[Event::AttackedBy { id: RAT }], now);
+            brain.tick(world, now, &mut Vec::new());
+            brain.status.activity.starts_with("fighting back")
+        };
+        let (mut brain, mut world) = street();
+        assert!(!bitten(&mut brain, &mut world, 4, 1.2), "one shot more, and it would be dry again");
+        assert!(!brain.fleeing && brain.mover.goal().is_some(), "it walks on");
+        assert!(!bitten(&mut brain, &mut world, 14, 1.3));
+        assert!(bitten(&mut brain, &mut world, 15, 1.4));
+        assert!(bitten(&mut brain, &mut world, 4, 1.5), "down to the last of it");
+        assert!(!bitten(&mut brain, &mut world, 2, 1.6));
+        // Where it gets no further it fights with what it has, and sticks to that.
+        let (mut brain, mut world) = street();
+        let mut fights = Vec::new();
+        for tenth in 12..90 {
+            fights.push(bitten(&mut brain, &mut world, 4, f64::from(tenth) / 10.0));
+            assert!(!brain.fleeing, "nor does it run for a moment first");
+        }
+        let at = fights.iter().position(|fights| *fights).expect("it does not just stand there");
+        assert!((38..46).contains(&at) && fights[at..].iter().all(|fights| *fights), "{at}: {fights:?}");
+    }
+
+    #[test]
     fn at_the_end_of_its_walk_it_is_not_on_its_way_any_more() {
         let there = "[plan.main]\nsteps = [{ walk_to = \"random_spot\", radius = 1 }, { idle = [60, 240] }]\n";
         let (mut brain, mut world) = in_the_street(there, 8);
@@ -2323,10 +2379,36 @@ mod tests {
         world.pos = brain.mover.goal();
         brain.mover.arrive_for_tests();
         brain.tick(&world, 1.1, &mut Vec::new());
-        brain.on_events(&world, &[Event::AttackedBy { id: RAT }], 1.2);
-        brain.tick(&world, 1.2, &mut Vec::new());
+        let bitten = |brain: &mut Brain, now: f64| {
+            brain.on_events(&world, &[Event::AttackedBy { id: RAT }], now);
+            brain.tick(&world, now, &mut Vec::new());
+        };
+        bitten(&mut brain, 1.2);
+        assert!(!brain.fleeing, "it has only just run out of mana: a moment to turn to something else");
+        bitten(&mut brain, 1.2 + SETS_OUT_SECONDS);
         assert!(brain.fleeing, "it does not stand there to be bitten");
         assert_eq!(brain.chooser.current, None, "nor does it come back to stand there");
+    }
+
+    #[test]
+    fn only_out_hunting_it_puts_up_with_what_its_rod_does_nothing_to() {
+        use crate::world::tests::ROD;
+        let runs = |hunting: bool, poor: bool, mana: u32| {
+            let (mut brain, mut world) = in_the_street("[plan.main]\nsteps = [{ wait = [500, 600] }]\n", 8);
+            world.inventory[ot_game::Slot::LeftHand] = Some(ot_game::Item::new(ROD));
+            brain.reflexes.does_nothing_for_tests(ROD, "rat");
+            brain.tick(&world, 1.1, &mut Vec::new());
+            brain.plan_fights = hunting;
+            // With nothing to eat, and no money for food.
+            (brain.wont_mend, brain.next_evaluation) = (poor, f64::INFINITY);
+            has(&mut world, 200, mana);
+            brain.on_events(&world, &[Event::AttackedBy { id: RAT }], 9.0);
+            brain.tick(&world, 9.0, &mut Vec::new());
+            brain.fleeing
+        };
+        assert!(runs(false, false, 100) && !runs(true, false, 100));
+        assert!(!runs(true, true, 50));
+        assert!(runs(true, true, 2), "it has no mana for others either, and none will come back");
     }
 
     #[test]
