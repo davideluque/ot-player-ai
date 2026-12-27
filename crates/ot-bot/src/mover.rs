@@ -111,6 +111,8 @@ pub struct Mover {
     door_asked: Option<(Position, f64)>,
     /// No step may lead out of a safe place.
     keeps_in: bool,
+    /// No step may lead into a safe place: the server would refuse it.
+    shut_out: bool,
 }
 
 /// For tests: a mover that knows nothing of any map.
@@ -172,6 +174,7 @@ impl Mover {
             shunned: Vec::new(),
             door_asked: None,
             keeps_in: false,
+            shut_out: false,
         }
     }
 
@@ -257,7 +260,11 @@ impl Mover {
     /// Whether nothing the bot sees or not speaks against this tile: neither the map nor a
     /// step there that was refused a moment ago.
     pub fn may_step(&self, pos: Position) -> bool {
-        self.knowledge.allows(pos) && !self.blocked.contains_key(&pos)
+        self.knowledge.allows(pos) && !self.blocked.contains_key(&pos) && !self.is_shut(pos)
+    }
+
+    fn is_shut(&self, pos: Position) -> bool {
+        self.shut_out && self.knowledge.is_safe(pos)
     }
 
     /// Whether it would go through the fire on this tile, if there is one.
@@ -268,6 +275,12 @@ impl Mover {
     /// From now on, whether a walk ends where the next step would leave safety.
     pub fn keep_in(&mut self, keeps_in: bool) {
         self.keeps_in = keeps_in;
+    }
+
+    /// From now on, whether protection zones are closed to it, as they are for a while
+    /// after a fight with a player.
+    pub fn keep_out(&mut self, shut_out: bool) {
+        self.shut_out = shut_out;
     }
 
     /// No time for manners: whatever pause was asked for is over.
@@ -490,6 +503,7 @@ impl Mover {
             (world.walkable(p) || shut_door(&knowledge, world, p).is_some())
                 && !self.blocked.contains_key(&p)
                 && knowledge.allows(p)
+                && !self.is_shut(p)
         };
         // Round what the bot fears where there is a way round, on the short
         // stretches too. Already in it, or bound for it, there is nothing to go round.
@@ -747,6 +761,20 @@ mod tests {
         mover.go(Position::new(106, 101, 7), 0, 1.0);
         mover.tick(&world, 1.0, &mut Rng::seeded(5), &mut out);
         assert_eq!(out.len(), 1);
+        // After a fight with a player it does not even try to get in, and goes round.
+        let from = Position::new(101, 101, 7);
+        let world = sight(&[(7, &rows)], from, &[]);
+        let first_step = |shut_out: bool, to: u16| {
+            let mut mover = Mover::new(knowledge.clone());
+            mover.keep_out(shut_out);
+            mover.go(Position::new(to, 101, 7), 0, 0.0);
+            let mut out = Vec::new();
+            mover.tick(&world, 0.0, &mut Rng::seeded(5), &mut out);
+            out.into_iter().find_map(|deed| if let Deed::Walk(way) = deed { from.step(way) } else { None })
+        };
+        assert_eq!(first_step(false, 103), Some(Position::new(102, 101, 7)));
+        assert_eq!(first_step(true, 103), None);
+        assert!(first_step(true, 106).is_some_and(|to| !knowledge.is_safe(to)));
     }
 
     #[test]
