@@ -721,7 +721,7 @@ impl Pack {
         self.bodies.retain(|(at, _)| !marked.contains(at));
     }
 
-    /// Told off, it takes its hands out of the body as well, if that is not its own.
+    /// Leaves alone what others killed: the bodies it had an eye on, and the one in hand.
     pub fn hands_off(&mut self, out: &mut Vec<Deed>) {
         self.look_away();
         if !self.own_kill {
@@ -1831,6 +1831,22 @@ pub(crate) mod tests {
         let owners = world.rules.things.body_owner_seconds;
         assert_eq!(pack.bodies, [(at, 3.0 + owners)], "not before the killer had its turn");
         assert!(pack.spied.is_empty());
+    }
+
+    #[test]
+    fn a_thief_that_is_sent_away_leaves_the_bodies_of_others_and_keeps_its_own() {
+        let (own, marked) = (Position::new(101, 100, 7), Position::new(102, 100, 7));
+        for own_kill in [true, false] {
+            let job = Job { at: Position::new(100, 101, 7), open: Some(3), ..Job::default() };
+            let bodies = vec![(own, 0.0), (marked, 10.0)];
+            let mut pack = Pack { bodies, spied_at: vec![marked], own_kill, job: Some(job), ..Pack::default() };
+            let mut out = Vec::new();
+            pack.hands_off(&mut out);
+            assert_eq!((pack.bodies.as_slice(), pack.spied_at.len()), (&[(own, 0.0)][..], 0));
+            assert_eq!(pack.job.is_some(), own_kill, "its own it may finish");
+            let closed = if own_kill { Vec::new() } else { vec![Deed::CloseContainer(3)] };
+            assert_eq!(out, closed);
+        }
     }
 
     #[test]
