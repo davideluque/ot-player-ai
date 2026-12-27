@@ -184,7 +184,7 @@ pub struct Whereabouts {
 pub struct JourneyView {
     pub from: String,
     pub to: String,
-    /// "home", "hunting", "shopping", "friend" or "curiosity".
+    /// "home", "hunting", "shopping", "friend", "curiosity" or "liking".
     pub why: &'static str,
     /// The same in words: "to see Ana Lind".
     pub text: String,

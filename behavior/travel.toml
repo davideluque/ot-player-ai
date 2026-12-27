@@ -12,6 +12,13 @@ stay_hours = [2, 7]        # in another city, before it wants to go home
 home_hours = [3, 12]       # at home, before it wants to see something else
 think_minutes = [5, 20]    # how often it asks itself
 friend_score = 1.0         # somebody it stands this well with is worth a trip
+# Off as shipped: every bot keeps its home for good. With `settle_days` it can move. A bot
+# comes to like a city: by good hunts and kind people there, and by a taste of its own; an
+# empty hunt, an enemy or a death count against it. It goes to see again a city it likes.
+# One it has been to several times over at least this many days, and likes clearly better
+# than its home, becomes its home, and it stays there for a good while. The patient hardly
+# ever move. For one that has moved, `home` in config.toml does not count any more.
+# settle_days = 4
 
 [goal.travel]
 plan = "take_a_boat"

@@ -9,6 +9,7 @@ use super::pace::Sight;
 use super::pack::{Armed, Pack, PackDefs};
 use super::pieces::{Input, Place, Surroundings, CLAIM_HOLD};
 use super::reflexes::{self, ReflexDefs, Reflexes};
+use super::settling::{hunt_was, Of};
 use super::shopping::{Errand, Shopping};
 use super::temperament::{People, Temperament};
 use super::travel::{Journey, Sailing};
@@ -80,6 +81,8 @@ pub struct Ctx<'a> {
     pub trip_over: &'a mut bool,
     /// How much of the time it meant to hunt it really hunted, from 0 to 1.
     pub hunted: &'a mut f64,
+    /// The hunt of this trip, from its first moment until it is over.
+    pub hunt: &'a mut Option<Outing>,
     /// This trip is a crazy one.
     pub daring: &'a mut bool,
     /// The boat trip it has made up its mind to.
@@ -276,6 +279,31 @@ impl MovingOn {
         let minutes = self.began.map_or(0.0, |began| (ctx.now - began) / 60.0);
         ctx.people.tell(format!("ends the hunt after {minutes:.0} minutes: {why}"), ctx.now);
         *self = MovingOn::default();
+    }
+}
+
+/// A hunt under way: when it began, and when it is to end. An alarm that makes the plan
+/// start over does not end it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Outing {
+    pub began: f64,
+    pub until: Option<f64>,
+}
+
+/// The hunt is over, in whatever way but by being called away: how good it was is part of
+/// what the bot makes of the city it was near. Once for every hunt, as it is over then.
+pub fn leaves_a_feeling(
+    hunt: &mut Option<Outing>,
+    trip: Option<usize>,
+    knowledge: &Knowledge,
+    people: &mut People,
+    now: f64,
+) {
+    let Some(Outing { began, until }) = hunt.take() else { return };
+    let ground = trip.and_then(|i| knowledge.grounds.get(i)).map(|ground| ground.center);
+    if let Some(city) = ground.and_then(|at| knowledge.city_index(at)) {
+        let how = hunt_was(share_hunted(Some(began), until, now));
+        people.lived_through_in(&knowledge.cities()[city].name, Of::Hunts, how, 1.0);
     }
 }
 
@@ -845,10 +873,12 @@ impl Node {
                     if moving_on.began.is_some() {
                         moving_on.over("called home", until.take(), ctx);
                     }
+                    *ctx.hunt = None;
                     return Status::Success;
                 }
                 if moving_on.began.is_none() {
                     moving_on.began = Some(ctx.now);
+                    ctx.hunt.get_or_insert(Outing { began: ctx.now, until: None });
                     for (_, name) in ctx.bands.borrow().members(ctx.owner) {
                         ctx.people.hunts_with(&name, ctx.now);
                     }
@@ -871,6 +901,7 @@ impl Node {
                     };
                     let stats = &ctx.world.stats;
                     let mana = format!(" ({} of {})", stats.mana, stats.max_mana);
+                    leaves_a_feeling(ctx.hunt, *ctx.trip, ctx.knowledge, ctx.people, ctx.now);
                     moving_on.over(&format!("{why}{}", if ctx.hunter.spent { &mana } else { "" }), until.take(), ctx);
                     *quiet_since = None;
                     ctx.fights = false;
@@ -904,6 +935,9 @@ impl Node {
                     ctx.pack.look_away();
                 }
                 let end = *until.get_or_insert_with(|| ctx.now + ctx.rng.range(*min, *max) * 60.0 * ctx.stretch);
+                if let Some(hunt) = ctx.hunt.as_mut() {
+                    hunt.until = Some(end);
+                }
                 let around =
                     Surroundings { world: ctx.world, knowledge: ctx.knowledge, claims: ctx.claims, owner: ctx.owner };
                 // What it is fighting; else what is at it; else, while there is time,
@@ -1250,6 +1284,7 @@ impl Node {
                     }
                 }
                 if let Some(why) = home {
+                    leaves_a_feeling(ctx.hunt, *ctx.trip, ctx.knowledge, ctx.people, ctx.now);
                     moving_on.over(why, until.take(), ctx);
                     *quiet_since = None;
                     ctx.fights = false;

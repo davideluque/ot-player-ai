@@ -29,6 +29,7 @@ pub mod reactions;
 pub mod reflexes;
 pub mod relations;
 pub mod rescue;
+pub mod settling;
 pub mod shopping;
 pub mod talk;
 pub mod temperament;
@@ -247,10 +248,14 @@ pub struct Brain {
     next_travel_thought: f64,
     /// The city it was in when it last looked.
     in_city: Option<usize>,
+    /// Where it was when it last looked which city that is near.
+    looked_at: Option<Position>,
     /// The one whose monsters the status tells.
     ground_shown: Option<usize>,
     /// The hunting of this trip is done; the bot is on its way home.
     trip_over: bool,
+    /// The hunt of this trip, as long as it is not over.
+    hunt: Option<tree::Outing>,
     /// How much of the time it meant to hunt it hunted, from 0 to 1.
     hunted: f64,
     /// It has set out for something far too strong.
@@ -402,8 +407,10 @@ impl Brain {
             journey: None,
             next_travel_thought: 0.0,
             in_city: None,
+            looked_at: None,
             ground_shown: None,
             trip_over: false,
+            hunt: None,
             hunted: 1.0,
             daring: false,
             plan_fights: false,
@@ -639,9 +646,31 @@ impl Brain {
         self.shared.savings.get()
     }
 
+    /// Notes which city it is in or near: what happens to it there is part of what it makes
+    /// of that city.
+    fn sees_where_it_is(&mut self, world: &World) {
+        if world.pos.is_none() || self.looked_at == world.pos {
+            return;
+        }
+        self.looked_at = world.pos;
+        let knowledge = &self.shared.knowledge;
+        let city = world.pos.and_then(|at| knowledge.city_index(at)).map(|city| knowledge.cities()[city].name.as_str());
+        let mut people = self.shared.people.borrow_mut();
+        if people.in_city.as_deref() != city {
+            people.in_city = city.map(str::to_string);
+        }
+    }
+
+    /// The city the server has it at home in, wherever it lives by now.
+    fn first_home(&self) -> Option<usize> {
+        travel::home_of(&self.shared.knowledge, None, self.shared.home.as_deref(), self.shared.owner)
+    }
+
     /// The city it lives in, when the bots live in cities.
     fn home_city(&self) -> Option<usize> {
-        travel::home_of(&self.shared.knowledge, self.shared.home.as_deref(), self.shared.owner)
+        let people = self.shared.people.borrow();
+        let moved = people.cities().home().map(|(city, _)| city);
+        travel::home_of(&self.shared.knowledge, moved, self.shared.home.as_deref(), self.shared.owner)
     }
 
     /// Now and then, with nothing under way: is there a reason to go elsewhere?
@@ -653,12 +682,14 @@ impl Brain {
             // What there is to do is another matter here; and a trip that ended
             // in some other way than by boat is over.
             self.can_hunt_known_until = 0.0;
-            if self.journey.as_ref().is_some_and(|journey| journey.to == city) {
-                self.journey = None;
-            }
+        } else if self.journey.as_ref().is_some_and(|journey| journey.to == city) {
+            // Not the moment it comes ashore: whoever sails notes the voyage first.
+            self.journey = None;
         }
+        // Whoever falls wakes up where the server has it at home, wherever it has moved.
+        let from = if city == home { self.first_home().unwrap_or(home) } else { city };
         self.pack.shops.fare_home =
-            if city == home { 0 } else { knowledge.boat(city, home).map_or(0, |(_, fare)| fare) };
+            if from == home { 0 } else { knowledge.boat(from, home).map_or(0, |(_, fare)| fare) };
         let Some(defs) = &self.behavior.travel else {
             self.journey = None;
             return;
@@ -706,15 +737,23 @@ impl Brain {
             owner: self.shared.owner,
             city,
             home,
+            first_home: self.first_home().unwrap_or(home),
             money,
             hunter,
             personality: &self.personality,
             voyages: people.voyages(),
             friends: &friends,
+            cities: people.cities(),
             can_hunt: self.can_hunt || self.spent,
             wares: &wares,
             today: (self.clock)() as u64,
         };
+        if let Some(why) = eye.settles(&mut self.rng) {
+            drop(people);
+            let name = &knowledge.cities()[city].name;
+            self.shared.people.borrow_mut().moves_to(name, &why, now);
+            return;
+        }
         self.journey = travel::think(&eye, &mut self.rng);
         if let Some(journey) = &self.journey {
             self.notes.push(format!("wants to go to {} {}", knowledge.cities()[journey.to].name, journey.reason));
@@ -748,6 +787,7 @@ impl Brain {
     }
 
     pub fn on_events(&mut self, world: &World, events: &[Event], now: f64) {
+        self.sees_where_it_is(world);
         let bots = Rc::clone(&self.shared.bots);
         let bots = bots.borrow();
         {
@@ -1000,6 +1040,9 @@ impl Brain {
         self.keep_the_peace(world, now, out);
         out.append(&mut self.outbox);
         self.shared.people.borrow_mut().here = world.pos;
+        if self.trip.is_none() {
+            self.hunt = None;
+        }
         if let Some(thief) = self.pack.robbed_by.take() {
             self.shared.people.borrow_mut().stole(&thief, now);
             if !self.goes_along_with(&thief) {
@@ -1179,6 +1222,10 @@ impl Brain {
                     let safe = world.pos.is_some_and(|here| self.shared.knowledge.is_safe(here));
                     if self.bare && hunted && !safe {
                         self.gets_out = Some(now);
+                    }
+                    if self.bare {
+                        let (knowledge, people) = (&self.shared.knowledge, &self.shared.people);
+                        tree::leaves_a_feeling(&mut self.hunt, self.trip, knowledge, &mut people.borrow_mut(), now);
                     }
                     // The hunting trip, if there was one, is off.
                     (self.trip, self.trip_over) = (None, false);
@@ -1437,6 +1484,7 @@ impl Brain {
             }
             self.chooser.finished(goals, true, now);
             self.pack.leave_the_bodies(out);
+            tree::leaves_a_feeling(&mut self.hunt, self.trip, &self.shared.knowledge, &mut people, now);
             (self.trip, self.trip_over) = (None, false);
             self.plan_fights = false;
         }
@@ -1635,6 +1683,7 @@ impl Brain {
                 hunter,
                 trip: &mut self.trip,
                 trip_over: &mut self.trip_over,
+                hunt: &mut self.hunt,
                 hunted: &mut self.hunted,
                 daring: &mut self.daring,
                 journey: &mut self.journey,

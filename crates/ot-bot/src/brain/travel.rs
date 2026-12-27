@@ -7,6 +7,7 @@
 
 use super::counter::{self, Approach, Coming};
 use super::hunting::{self, Hunter};
+use super::settling::{Cities, Stay};
 use super::tree::{Ctx, Status};
 use crate::config::Personality;
 use crate::knowledge::{Crossing, Knowledge};
@@ -23,6 +24,8 @@ const ASHORE_TILES: u32 = 8;
 /// Another city has to promise this much more for each kill to be worth a trip.
 const BETTER_HUNTING: f64 = 1.5;
 const HOUR: f64 = 3600.0;
+/// A city it likes as much as this it goes to see again for that alone, where bots can move.
+const LIKES_IT: f64 = 0.2;
 
 /// How the bots travel; from the behavior files. Without it they stay where they are.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -37,6 +40,8 @@ pub struct TravelDefs {
     pub think_minutes: (f64, f64),
     /// Somebody it stands this well with is worth a trip.
     pub friend_score: f64,
+    /// It may move its home to a city it has known for so many days. `None`: never.
+    pub settle_days: Option<f64>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -46,6 +51,8 @@ pub enum Why {
     Shopping,
     Friend,
     Curiosity,
+    /// It likes the place.
+    Liking,
 }
 
 impl Why {
@@ -56,6 +63,7 @@ impl Why {
             Why::Shopping => "shopping",
             Why::Friend => "friend",
             Why::Curiosity => "curiosity",
+            Why::Liking => "liking",
         }
     }
 }
@@ -71,12 +79,15 @@ pub struct Journey {
     pub reason: String,
 }
 
-/// The city a bot is at home in: the one the bots file names, or one drawn from
-/// the name it was born with.
-pub fn home_of(knowledge: &Knowledge, named: Option<&str>, owner: u32) -> Option<usize> {
+/// The city a bot is at home in: the one it has moved to, else the one the bots file
+/// names, or one drawn from the name it was born with.
+pub fn home_of(knowledge: &Knowledge, moved: Option<&str>, named: Option<&str>, owner: u32) -> Option<usize> {
     let cities = knowledge.cities();
-    let named = named.and_then(|name| cities.iter().position(|city| city.name.eq_ignore_ascii_case(name)));
-    named.or_else(|| (!cities.is_empty()).then(|| (owner >> 7) as usize % cities.len()))
+    let place = |name: &str| cities.iter().position(|city| city.name.eq_ignore_ascii_case(name));
+    moved
+        .and_then(place)
+        .or_else(|| named.and_then(place))
+        .or_else(|| (!cities.is_empty()).then(|| (owner >> 7) as usize % cities.len()))
 }
 
 /// What a bot weighs when it thinks about going somewhere.
@@ -86,6 +97,8 @@ pub struct Eye<'a> {
     pub owner: u32,
     pub city: usize,
     pub home: usize,
+    /// Where it wakes up when it has fallen: the server knows of no move.
+    pub first_home: usize,
     /// All it could pay with, in its pocket and at the bank.
     pub money: u32,
     pub hunter: &'a Hunter,
@@ -94,6 +107,8 @@ pub struct Eye<'a> {
     pub voyages: &'a [Voyage],
     /// Those it likes who are in the game now, and in which city.
     pub friends: &'a [(String, f64, usize)],
+    /// How it feels about the cities it knows.
+    pub cities: &'a Cities,
     /// There is somewhere to hunt where it is.
     pub can_hunt: bool,
     /// What a shop in that city has for it that none here has.
@@ -135,6 +150,27 @@ impl Eye<'_> {
         hunting::any(self.knowledge, self.knowledge.cities()[city].temple, self.hunter)
     }
 
+    /// Whether it does not go home from where it is, but stays there for good; and why.
+    pub fn settles(&self, rng: &mut Rng) -> Option<String> {
+        let settle_days = self.defs.settle_days.filter(|_| self.city != self.home)?;
+        if !self.can_hunt || !self.stayed(self.defs.stay_hours) {
+            return None;
+        }
+        let (city, home, now) = (self.name(self.city), self.name(self.home), self.today);
+        let came = self.voyages.iter().filter(|v| v.to.eq_ignore_ascii_case(city));
+        let visits: Vec<u64> = came.map(|v| v.at).collect();
+        let (cities, owner, personality) = (self.cities, self.owner, self.personality);
+        let stay = Stay { cities, owner, city, home, visits: &visits, settle_days, personality, now };
+        let stays = stay.stays_for_good(rng) && self.could_live_in(self.city) && self.can_come_back();
+        stays.then(|| stay.why())
+    }
+
+    /// Whether it could pay the way here from where it wakes up after a death.
+    fn can_come_back(&self) -> bool {
+        let fare = self.knowledge.boat(self.first_home, self.city).map(|(_, fare)| fare);
+        self.first_home == self.city || fare.is_some_and(|fare| self.money >= fare + self.defs.keep_gold)
+    }
+
     fn journey(&self, to: usize, why: Why, reason: String) -> Journey {
         Journey { from: self.city, to, why, reason }
     }
@@ -173,6 +209,11 @@ pub fn think(eye: &Eye, rng: &mut Rng) -> Option<Journey> {
         if !been {
             let weight = 0.2 + 0.4 * (1.0 - me.lazy);
             wishes.push((weight, eye.journey(to, Why::Curiosity, "to see a city new to them".into())));
+        }
+        let liking = eye.cities.liking(&city.name, eye.today);
+        if eye.defs.settle_days.is_some() && liking > LIKES_IT {
+            let weight = liking * (0.6 + 0.6 * (1.0 - me.lazy));
+            wishes.push((weight, eye.journey(to, Why::Liking, "because they like it there".into())));
         }
     }
     // By the dice, the stronger wish the likelier. Whether it could live there
@@ -315,12 +356,14 @@ fn is_ashore(here: Position, ashore: Position) -> bool {
 mod tests {
     use super::*;
     use crate::brain::data::Behavior;
+    use crate::brain::settling::Of;
+    use crate::brain::tree::Outing;
     use crate::brain::{Brain, Shared};
     use crate::knowledge::tests::islands;
     use crate::world::tests::{creature, item_types};
     use crate::world::{Event, World};
     use ot_game::deed::Speech;
-    use ot_game::report::{TileData, Voice};
+    use ot_game::report::{PlayerStats, Square, TileData, Voice};
     use ot_game::{Item, Report, Thing};
     use std::rc::Rc;
 
@@ -330,6 +373,7 @@ mod tests {
         home_hours: (3.0, 6.0),
         think_minutes: (5.0, 10.0),
         friend_score: 1.0,
+        settle_days: Some(4.0),
     };
     const TODAY: u64 = 1_800_000_000;
 
@@ -366,11 +410,13 @@ mod tests {
             owner: 7,
             city,
             home: 0,
+            first_home: 0,
             money,
             hunter: &hunter(),
             personality: &personality,
             voyages,
             friends,
+            cities: &Cities::default(),
             can_hunt: true,
             wares: &|_| None,
             today: TODAY,
@@ -407,12 +453,134 @@ mod tests {
     }
 
     #[test]
+    fn a_bot_stays_in_a_city_it_likes_better_than_home() {
+        let (knowledge, personality) = (islands(), Personality { patient: 0.0, ..Personality::default() });
+        let mut cities = Cities::default();
+        for _ in 0..20 {
+            cities.feels("Eastport", Of::Hunts, 0.8, 1.0, TODAY);
+            cities.feels("Westhaven", Of::Hunts, -0.6, 1.0, TODAY);
+        }
+        let there = |hours_ago| voyage("Westhaven", "Eastport", hours_ago);
+        let settles = |city: usize, defs: &TravelDefs, last: u64, money: u32| {
+            let voyages = [there(150), there(80), there(last)];
+            let eye = Eye {
+                knowledge: &knowledge,
+                defs,
+                owner: 7,
+                city,
+                home: 0,
+                first_home: 0,
+                money,
+                hunter: &hunter(),
+                personality: &personality,
+                voyages: &voyages,
+                friends: &[],
+                cities: &cities,
+                can_hunt: true,
+                wares: &|_| None,
+                today: TODAY,
+            };
+            (0..20).any(|seed| eye.settles(&mut Rng::seeded(seed)).is_some())
+        };
+        assert!(settles(1, &DEFS, 5, 500));
+        assert!(!settles(1, &DEFS, 5, 39), "it could not come back after a death");
+        assert!(!settles(1, &DEFS, 1, 500), "it has only just come");
+        assert!(!settles(0, &DEFS, 5, 500), "it is at home");
+        assert!(!settles(1, &TravelDefs { settle_days: None, ..DEFS }, 5, 500), "not where nobody moves");
+    }
+
+    #[test]
+    fn it_goes_to_see_again_a_city_it_likes_but_not_where_nobody_moves() {
+        let (knowledge, personality) = (islands(), Personality::default());
+        let mut cities = Cities::default();
+        for _ in 0..20 {
+            cities.feels("Eastport", Of::Hunts, 0.8, 1.0, TODAY);
+        }
+        let voyages = [voyage("Westhaven", "Eastport", 100), voyage("Eastport", "Westhaven", 50)];
+        let thinks = |settle_days: Option<f64>| {
+            let eye = Eye {
+                knowledge: &knowledge,
+                defs: &TravelDefs { settle_days, ..DEFS },
+                owner: 7,
+                city: 0,
+                home: 0,
+                first_home: 0,
+                money: 500,
+                hunter: &hunter(),
+                personality: &personality,
+                voyages: &voyages,
+                friends: &[],
+                cities: &cities,
+                can_hunt: true,
+                wares: &|_| None,
+                today: TODAY,
+            };
+            think(&eye, &mut Rng::seeded(3)).map(|journey| journey.why)
+        };
+        assert_eq!(thinks(Some(4.0)), Some(Why::Liking));
+        assert_eq!(thinks(None), None);
+    }
+
+    #[test]
+    fn a_hunt_cut_short_by_a_flight_or_the_last_potion_counts_for_the_city_once() {
+        let knowledge = Rc::new(islands());
+        let ground = knowledge.grounds.iter().position(|g| knowledge.city_index(g.center) == Some(0)).unwrap();
+        let files = [(
+            "test".to_string(),
+            "[reflex.fight_back]\ncalm_after_seconds = 8\n[reflex.flee]\nbelow = 0.3\n\
+             [goal.hunt]\nplan = \"main\"\nscore = [{ input = \"can_hunt\" }]\n\
+             [goal.rest]\nplan = \"main\"\nweight = 0.1\nscore = [{ input = \"always\" }]\n\
+             [plan.main]\nsteps = [{ wait = [500, 600] }]\n"
+                .to_string(),
+        )];
+        let behavior = Rc::new(Behavior::from_sources(&files, &[], crate::profile::rules()).unwrap());
+        for flees in [true, false] {
+            let shared = Shared {
+                knowledge: Rc::clone(&knowledge),
+                home: Some("Westhaven".into()),
+                owner: 7,
+                ..Shared::default()
+            };
+            let mut brain =
+                Brain::new(Rc::clone(&behavior), Personality::default(), Vec::new(), Rng::seeded(7), shared);
+            let mut world = World::new(item_types(), crate::profile::rules());
+            world.apply(Report::SelfAppear { player_id: 0x1000_0001, can_report_bugs: false }, 0.0, &mut Vec::new());
+            stands_at(&mut world, Position::new(115, 102, 7), None);
+            let (rat, beside) = (0x4000_0001, Position::new(116, 102, 7));
+            let thing = creature(rat, "Rat", true, 0);
+            world.apply(Report::TileAdd { pos: beside, stack_pos: 1, thing }, 0.0, &mut Vec::new());
+            world.stats = PlayerStats { health: 200, max_health: 200, max_mana: 100, level: 8, ..Default::default() };
+            for tick in 0..120 {
+                let now = f64::from(tick) * 0.1;
+                if tick == 20 {
+                    // A minute of a long hunt is over when it gets into trouble.
+                    brain.trip = Some(ground);
+                    brain.hunt = Some(Outing { began: now - 60.0, until: Some(now + 940.0) });
+                    world.stats.health = if flees { 40 } else { 120 };
+                    brain.reflexes.potions_left = (!flees).then_some(0);
+                }
+                if flees && tick >= 20 {
+                    let mut events = Vec::new();
+                    world.apply(Report::CreatureSquare { id: rat, mark: Square::Attacking }, now, &mut events);
+                    brain.on_events(&world, &events, now);
+                }
+                brain.tick(&world, now, &mut Vec::new());
+            }
+            assert_eq!((brain.trip, brain.hunt), (None, None), "flees: {flees}");
+            let liking = brain.shared.people.borrow().cities().liking("Westhaven", crate::wardrobe::today());
+            // One bad hunt; two would be -0.2.
+            assert!((-0.16..-0.1).contains(&liking), "flees: {flees}, {liking}");
+        }
+    }
+
+    #[test]
     fn a_home_is_the_one_named_or_drawn_from_the_name() {
         let k = islands();
-        assert_eq!(home_of(&k, Some("eastport"), 1), Some(1));
-        let drawn = home_of(&k, None, 12345);
-        assert!(drawn.is_some_and(|home| home < 3) && drawn == home_of(&k, None, 12345));
-        assert_eq!(home_of(&Knowledge::default(), Some("eastport"), 1), None);
+        assert_eq!(home_of(&k, None, Some("eastport"), 1), Some(1));
+        assert_eq!(home_of(&k, Some("Westhaven"), Some("eastport"), 1), Some(0), "it has moved");
+        let drawn = home_of(&k, None, None, 12345);
+        assert!(drawn.is_some_and(|home| home < 3) && drawn == home_of(&k, None, None, 12345));
+        assert_eq!(home_of(&Knowledge::default(), None, Some("eastport"), 1), None);
     }
 
     /// Everything a bot standing at `center` sees: plain ground, itself, and a captain.

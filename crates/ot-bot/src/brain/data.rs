@@ -958,6 +958,7 @@ impl Behavior {
                                 home_hours: f.range_in("home_hours", 0.01, 1000.0)?.unwrap_or((4.0, 12.0)),
                                 think_minutes: f.range_in("think_minutes", 0.01, 1440.0)?.unwrap_or((5.0, 20.0)),
                                 friend_score: f.number_in("friend_score", 0.05, 1000.0)?.unwrap_or(1.0),
+                                settle_days: f.number_in("settle_days", 0.01, 1000.0)?,
                             });
                             f.finish()?;
                         }
