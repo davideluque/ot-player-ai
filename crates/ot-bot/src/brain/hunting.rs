@@ -325,9 +325,13 @@ fn is_badly_hurt(them: &crate::world::Creature, social: f64) -> bool {
     them.health_percent > 0 && f64::from(them.health_percent) <= below
 }
 
-/// Whether anybody in sight is as badly hurt as that: worth a closer look.
-pub fn somebody_is_hurt(world: &World, social: f64) -> bool {
-    let hurt = |c: &crate::world::Creature| is_badly_hurt(c, social);
+/// Whether anybody in sight is as badly hurt as that, or in need of a potion, which is
+/// given below `heal_below`: worth a closer look.
+pub fn somebody_is_hurt(world: &World, social: f64, heal_below: f64) -> bool {
+    let potion_below = super::nature::sees_need_below(heal_below, social) * 100.0;
+    let hurt = |c: &crate::world::Creature| {
+        is_badly_hurt(c, social) || (c.health_percent > 0 && f64::from(c.health_percent) < potion_below)
+    };
     world.visible_creatures().any(|c| c.kind == CreatureKind::Player && c.id != world.player_id && hurt(c))
 }
 

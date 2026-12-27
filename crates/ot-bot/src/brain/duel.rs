@@ -273,6 +273,8 @@ impl Duels {
             if let Some(line) = rng.pick(lines) {
                 voice.say(Speech::Say(line.replace("{name}", name)), now, rng);
             }
+            // When it is out: until then nobody has heard it.
+            voice.done_at().unwrap_or(now)
         };
         // How it ends.
         let away = matches!(duel.choice, Choice::Run | Choice::WalkAway) && duel.decided;
@@ -341,13 +343,15 @@ impl Duels {
                 people.tell_for_good(format!("{does} {}: {why} ({})", duel.name, odds.in_words()), now);
                 match choice {
                     Choice::Warn => {
-                        (duel.warned_at, past.warned) = (Some(now), true);
-                        say(&eye.lines.warn, &duel.name, rng);
+                        duel.warned_at = Some(say(&eye.lines.warn, &duel.name, rng));
+                        past.warned = true;
                     }
                     Choice::Run if !std::mem::replace(&mut past.called_for_help, true) => {
                         say(&eye.lines.help, &duel.name, rng);
                     }
-                    _ => say(&[], &duel.name, rng),
+                    _ => {
+                        say(&[], &duel.name, rng);
+                    }
                 }
             }
         }
@@ -496,6 +500,8 @@ mod tests {
         struck_at: Option<f64>,
         now: f64,
         said: Vec<String>,
+        warning: &'static str,
+        patient: f64,
     }
 
     impl Scene {
@@ -520,13 +526,15 @@ mod tests {
                 struck_at: None,
                 now: 0.0,
                 said: Vec::new(),
+                warning: "stop {name}",
+                patient: 0.5,
             }
         }
 
         /// Lets the time pass, with or without blows; the last advice.
         fn pass(&mut self, seconds: f64, blows: bool) -> Advice {
             let lines =
-                Lines { warn: vec!["stop {name}".into()], help: vec!["help".into()], why: vec!["why {name}".into()] };
+                Lines { warn: vec![self.warning.into()], help: vec!["help".into()], why: vec!["why {name}".into()] };
             let mut advice = Advice::default();
             for _ in 0..(seconds * 10.0) as u32 {
                 self.now += 0.1;
@@ -543,7 +551,7 @@ mod tests {
                     armed: true,
                     heals: true,
                     brave: 1.0,
-                    patient: 0.5,
+                    patient: self.patient,
                     reaction: 0.4,
                     fleeing: false,
                     temper: &self.temper,
@@ -577,6 +585,19 @@ mod tests {
         s.world.pos = Some(Position::new(100, 100, 7));
         assert!(s.pass(3.0, true).runs);
         assert_eq!(s.said.len(), 2, "{:?}", s.said);
+    }
+
+    #[test]
+    fn even_the_impatient_have_said_it_before_they_do_something() {
+        for seed in 0..10 {
+            let mut s = Scene::new(0.0);
+            (s.rng, s.patient, s.warning) = (Rng::seeded(seed), 0.0, "what are you doing there {name}");
+            while s.said.is_empty() && s.now < 20.0 {
+                assert_eq!(s.pass(0.1, true), Advice::default(), "it is still typing");
+            }
+            assert_eq!(s.said, ["what are you doing there Ana"]);
+            assert_eq!(s.pass(8.0, true), Advice { runs: true, ..Advice::default() });
+        }
     }
 
     #[test]

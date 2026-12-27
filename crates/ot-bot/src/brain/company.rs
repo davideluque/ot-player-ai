@@ -354,6 +354,11 @@ pub(super) fn first_name(name: &str) -> &str {
 }
 
 impl Company {
+    /// It has said that it leaves this place, and is about to.
+    pub fn is_leaving(&self) -> bool {
+        self.goes_since.is_some()
+    }
+
     /// Whom the bot goes along with right now.
     pub fn with(&self) -> Option<&str> {
         self.friend.as_ref().map(|friend| friend.name.as_str())

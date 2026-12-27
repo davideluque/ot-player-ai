@@ -1460,6 +1460,7 @@ impl Brain {
             let target = self.reflexes.target().filter(|id| !self.company.is_theirs(*id));
             self.pack.watch(world, &self.shared.knowledge, target, now);
         }
+        let leaves = self.company.is_leaving();
         let company = {
             let bots = self.shared.bots.borrow();
             let scene = company::Scene {
@@ -1483,6 +1484,10 @@ impl Brain {
             let (voice, mover, reflexes) = (&mut self.voice, &mut self.mover, &mut self.reflexes);
             self.company.tick(&scene, &mut people, voice, reflexes, mover, carried, &mut self.rng, out)
         };
+        if leaves && self.company.with().is_none() {
+            // Its time is up: whatever still lies here stays here.
+            self.pack.leave_the_bodies(out);
+        }
         let company = match &self.behavior.pack.loot {
             // Between fights, and between blows, its share of the bodies.
             Some(loot) if company.is_some() && self.shared.bands.borrow().follows(self.shared.owner) => {
@@ -1708,7 +1713,9 @@ impl Brain {
             && self.making_room.is_none()
             && reflexes::health_share(world) >= health;
         let before = self.mover.errand();
-        let doing = if able && (helping || hunting::somebody_is_hurt(world, self.personality.social)) {
+        let heal_below = self.behavior.company.heal_below;
+        let in_need = || hunting::somebody_is_hurt(world, self.personality.social, heal_below);
+        let doing = if able && (helping || in_need()) {
             let behavior = Rc::clone(&self.behavior);
             let fears = self.mover.fears().to_vec();
             let eye = rescue::Eye {
