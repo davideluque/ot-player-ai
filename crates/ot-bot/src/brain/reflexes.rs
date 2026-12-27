@@ -51,12 +51,27 @@ const TURN_ROUND_MARGIN: f64 = 0.25;
 const PRESSED: f64 = 1.5;
 /// After a death, a bot runs this much sooner.
 const CAREFUL_FACTOR: f64 = 1.5;
+/// With no more than this share of its mana a bot has no spells to live on.
+const HARDLY_ANY_MANA: f64 = 0.15;
 /// Setting out for safety again (the way was blocked, or led nowhere safe) is not
 /// tried more often than this.
 const SET_OUT_AGAIN_SECONDS: f64 = 1.0;
 /// On the run and not a step further for this long: something stands in the only
 /// way out, even if there is a free tile beside the bot.
 const HELD_UP_SECONDS: f64 = 4.0;
+/// Then it tries for this long to get away in another direction, but not again and again:
+/// two ways that lead nowhere are not a way out. Else it fights its way out for so long.
+const ASIDE_SECONDS: f64 = 3.0;
+const ASIDE_AGAIN_SECONDS: f64 = 45.0;
+const CUTS_SECONDS: f64 = 8.0;
+/// After that it all begins again, with so long for the straight way.
+const TRIES_AGAIN_SECONDS: f64 = 2.0;
+/// This far away, in steps, it looks for a place to get to in another direction.
+const ASIDE_TILES: std::ops::RangeInclusive<u32> = 3..=6;
+/// Below this share of its health it runs through fire rather than stay. Before that only
+/// when it has not got anywhere for a moment.
+const BRAVES_FIRE_SHARE: f64 = 0.5;
+const BRAVES_FIRE_SECONDS: f64 = 2.0;
 /// Using something the character carries, as with a hotkey: the server looks for it.
 const CARRIED: Place = Place::Anywhere;
 
@@ -108,7 +123,7 @@ pub struct Me<'a> {
     pub vocation: &'a str,
     /// 0 to 1.
     pub brave: f64,
-    /// It died not long ago.
+    /// It died not long ago, or has nothing left to heal itself with: it runs sooner.
     pub careful: bool,
     /// A player who attacked the bot and whom it has made up its mind to fight.
     pub fights: Option<u32>,
@@ -125,6 +140,8 @@ pub struct Me<'a> {
     /// A mage out of mana that waiting does not bring back: nothing to eat, and no
     /// money for food.
     pub parched: bool,
+    /// Hurt, and nothing left to heal itself with: one at a time it still fights, no more.
+    pub bare: bool,
     /// What lives where it is hunting, if it is up to that, and whatever else is at it
     /// that it is up to: blows of these are part of the game.
     pub hunts: &'a [(String, u32)],
@@ -168,8 +185,17 @@ pub struct Reflexes {
     ready_at: HashMap<String, f64>,
     /// When the walk to safety was last set out on.
     set_out_at: f64,
+    /// Running came to where there is no way on: until then it stands its ground.
+    no_way_until: f64,
+    /// Who is after it just now, and whether it has nothing to fight them with.
+    after_it_now: Vec<u32>,
+    harmless: bool,
     /// Where the bot stands on the run, since when, and when it last looked.
     held_up: Option<(Position, f64, f64)>,
+    /// Where else it tries to get to while the straight way is closed, and until when.
+    aside: Option<(Position, f64)>,
+    /// Not before then does it look for such a place again.
+    aside_again_at: f64,
     /// The monster it is cutting down to get out.
     cutting: Option<u32>,
     /// The remedy last tried, and when.
@@ -586,7 +612,14 @@ impl Reflexes {
     }
 
     /// Whether to run, and where to.
-    fn wants_to_flee(&mut self, defs: &ReflexDefs, around: &Surroundings, me: Me, attackers: &[(u32, bool)]) -> bool {
+    fn wants_to_flee(
+        &mut self,
+        defs: &ReflexDefs,
+        around: &Surroundings,
+        me: Me,
+        attackers: &[(u32, bool)],
+        now: f64,
+    ) -> bool {
         self.pressed = false;
         let (Some(flee), Some(here)) = (&defs.flee, around.world.pos) else { return false };
         if attackers.is_empty() || around.knowledge.is_safe(here) {
@@ -620,7 +653,12 @@ impl Reflexes {
         let (danger, health) = (f64::from(at_once) * rounds, f64::from(around.world.stats.health));
         let deadly = danger >= health && at_once > 0;
         self.pressed = at_once > 0 && danger * PRESSED >= health;
-        health_share(around.world) < limit || deadly
+        // With several of them still after it, one potion is no reason to turn round.
+        // Unless there is no way to safety: then it makes a stand once it can.
+        let several = attackers.len() > 1 && now >= self.no_way_until;
+        let chased = self.fleeing && several;
+        let too_many = me.bare && several;
+        health_share(around.world) < limit || deadly || chased || too_many
     }
 
     /// Whether the bot walks out of a fight because there is no end to it.
@@ -637,6 +675,12 @@ impl Reflexes {
     /// Whether a reflex wants the body now, and what for.
     pub fn urge(&mut self, defs: &ReflexDefs, around: &Surroundings, me: Me, now: f64) -> Option<Urge> {
         let attackers = self.attackers_now(defs, around.world, now);
+        self.after_it_now = attackers.iter().map(|(id, _)| *id).collect();
+        self.harmless = me.harmless;
+        if attackers.is_empty() {
+            // The next ones find it with its mind made up anew.
+            self.no_way_until = now;
+        }
         let home = around.world.pos.and_then(|here| around.knowledge.home(here));
         // Nobody boxes with a bow in their hands.
         let outgunned = me.harmless
@@ -648,7 +692,7 @@ impl Reflexes {
             self.brawl = Brawl::default();
         }
         let enough = self.brawl.enough(me.leaving, attackers.iter().any(|(_, monster)| *monster), now);
-        let in_danger = self.wants_to_flee(defs, around, me, &attackers);
+        let in_danger = self.wants_to_flee(defs, around, me, &attackers, now);
         self.fleeing = (leaves || outgunned || in_danger || enough) && home.is_some();
         if let (true, Some(to)) = (self.fleeing, me.away.or(home)) {
             self.siege.runs_from(attackers.iter().filter(|(_, monster)| *monster).map(|(id, _)| *id), now);
@@ -694,24 +738,51 @@ impl Reflexes {
         match urge {
             Urge::Flee { to } => {
                 // No way out: whoever stands in it has to fall first.
-                let held_up = self.is_held_up(around.world, here, now);
-                self.cutting = self.in_the_way(around.world, here, held_up);
+                let stuck = self.stuck_for(around.world, here, now);
+                // It sees that all the while, also while it fights for its way out.
+                let sees_it = self.ready(Sight::Danger, around.world, now);
+                if self.aside.is_some_and(|(spot, until)| now > until || spot == here) {
+                    self.aside = None;
+                    // That was no way either: now it fights, for the whole time.
+                    if stuck >= HELD_UP_SECONDS {
+                        self.held_up = Some((here, now - HELD_UP_SECONDS, now));
+                    }
+                }
+                if stuck >= HELD_UP_SECONDS && now >= self.aside_again_at {
+                    let spot = way_aside(around.world, here, |p| mover.may_step(p));
+                    self.aside = spot.map(|spot| (spot, now + ASIDE_SECONDS));
+                    self.aside_again_at = now + ASIDE_AGAIN_SECONDS;
+                }
+                let held_up = stuck >= HELD_UP_SECONDS && self.aside.is_none();
+                self.cutting = self.in_the_way(around.world, mover, here, held_up);
                 if let Some(id) = self.cutting {
                     let name = self.engage(id, around, mover, now, out)?;
                     return Some(format!("cornered, fighting back: {name}"));
                 }
                 // It has to see first that it is time to run. Until then it goes no nearer.
-                if !self.ready(Sight::Danger, around.world, now) {
+                if !sees_it {
                     if self.target.is_some() {
                         mover.stop();
                     }
                     return Some("about to run".into());
                 }
+                let to = &self.aside.map_or(*to, |(spot, _)| spot);
                 // Running is not fighting: let go of the monster and of the walk to it.
                 if self.target.is_some() {
                     self.stand_down(mover, out);
                 }
                 mover.hurry();
+                // Not when nobody hurts it any more, nor to a door that is closed to it.
+                let hunted = !self.after_it_now.is_empty();
+                let shut_out = around.world.conditions.has(ot_game::Condition::ProtectionZoneBlock)
+                    && around.knowledge.is_safe(*to);
+                let desperate = health_share(around.world) < BRAVES_FIRE_SHARE || stuck >= BRAVES_FIRE_SECONDS;
+                if desperate && hunted && !shut_out {
+                    mover.braves_fire();
+                }
+                if self.aside.is_none() && matches!(mover.state(), MoveState::Failed(_)) {
+                    self.no_way_until = now + CUTS_SECONDS;
+                }
                 let elsewhere = mover.goal().is_some_and(|goal| goal != *to);
                 if (*mover.state() != MoveState::Moving || elsewhere) && now - self.set_out_at >= SET_OUT_AGAIN_SECONDS
                 {
@@ -738,30 +809,53 @@ impl Reflexes {
         }
     }
 
-    /// Whether running has got the bot nowhere for a while. Each time one of those
-    /// in its way has fallen, it tries to run again first.
-    fn is_held_up(&mut self, world: &World, here: Position, now: f64) -> bool {
+    /// For how long running has got the bot nowhere. Each time one of those in its way has
+    /// fallen, it tries to run again first; and now and then anyway, for they do not stand
+    /// still either, and some never fall.
+    fn stuck_for(&mut self, world: &World, here: Position, now: f64) -> f64 {
         let fallen = self.cutting.is_some_and(|id| world.creatures.get(&id).is_none_or(|foe| foe.health_percent == 0));
+        // Another flight, not the one from before: what it had in mind then is over.
+        if self.held_up.is_none_or(|(_, _, seen)| now - seen > 1.0) {
+            self.aside = None;
+        }
         let since = match self.held_up {
-            Some((at, since, seen)) if at == here && now - seen < HELD_UP_SECONDS && !fallen => since,
+            // A few steps towards the one it fights are no getting away.
+            Some((at, since, seen))
+                if (at == here || self.cutting.is_some()) && now - seen < HELD_UP_SECONDS && !fallen =>
+            {
+                since
+            }
             _ => now,
         };
+        let long = now - since >= HELD_UP_SECONDS + CUTS_SECONDS;
+        let since = if long { now - HELD_UP_SECONDS + TRIES_AGAIN_SECONDS } else { since };
         self.held_up = Some((here, since, now));
-        now - since >= HELD_UP_SECONDS
+        now - since
     }
 
     /// The monster to cut down when there is no tile left to step on, or none that
-    /// leads anywhere (`held_up`): the one it is at already, or the weakest.
-    fn in_the_way(&self, world: &World, here: Position, held_up: bool) -> Option<u32> {
-        let around = |p: Position| (0..9).filter_map(move |i| p.offset(i % 3 - 1, i / 3 - 1)).filter(move |q| *q != p);
-        if !held_up && around(here).any(|p| world.standable(p)) {
+    /// leads anywhere (`held_up`): the one it is at already, or the weakest. With nobody
+    /// beside it, the nearest of those that shoot at it.
+    fn in_the_way(&self, world: &World, mover: &Mover, here: Position, held_up: bool) -> Option<u32> {
+        let burns = |p: Position| mover.may_cross(world, p) && world.creature_at(p).is_none();
+        let free = |p: Position| world.standable(p) || burns(p);
+        // With nothing to fight with there is no cutting through either.
+        if (!held_up || self.harmless) && ring(here).any(free) {
             return None;
         }
-        let beside = |c: &&crate::world::Creature| {
-            c.kind == CreatureKind::Monster && c.health_percent > 0 && c.pos.z == here.z && c.pos.distance(here) == 1
+        let foes = || {
+            world
+                .visible_creatures()
+                .filter(|c| c.kind == CreatureKind::Monster && c.health_percent > 0 && c.pos.z == here.z)
         };
-        let foes = world.visible_creatures().filter(beside);
-        foes.min_by_key(|c| (self.target != Some(c.id), c.health_percent, c.id)).map(|c| c.id)
+        let beside = foes().filter(|c| c.pos.distance(here) == 1);
+        let beside = beside.min_by_key(|c| (self.target != Some(c.id), c.health_percent, c.id));
+        let walks_there = held_up && !self.harmless;
+        let shoots = || {
+            let from_afar = foes().filter(|c| walks_there && self.after_it_now.contains(&c.id));
+            from_afar.min_by_key(|c| (self.target != Some(c.id), c.pos.distance(here), c.id))
+        };
+        beside.or_else(shoots).map(|c| c.id)
     }
 
     /// Fights this creature: asks the server to attack it and keeps next to it,
@@ -883,6 +977,25 @@ impl Reflexes {
     /// The bot has this remedy again: running out of it no longer counts.
     pub fn restocked(&mut self, remedy: &str) {
         self.refused.remove(remedy);
+        self.potions_left = None;
+    }
+
+    /// Whether it has drunk its last potion, and has hardly any mana for a spell. Never of
+    /// one that had no potion in the first place: that one knows how to do without.
+    pub fn has_nothing_left<'a>(
+        &self,
+        defs: &ReflexDefs,
+        world: &World,
+        mut at_hand: impl Iterator<Item = &'a ot_game::Item>,
+    ) -> bool {
+        let potions = defs.heal.as_ref().map_or(&[][..], |heal| &heal.potions);
+        let one_more = at_hand.any(|item| {
+            let name = world.items().name(item.id);
+            let good = |potion: &&String| !self.refused.contains_key(potion.as_str());
+            potions.iter().filter(good).any(|potion| potion.eq_ignore_ascii_case(name))
+        });
+        let (mana, most) = (f64::from(world.stats.mana), f64::from(world.stats.max_mana));
+        self.potions_left == Some(0) && !one_more && mana <= HARDLY_ANY_MANA * most
     }
 
     /// Whether a remedy was tried so lately that the server's next small line
@@ -925,6 +1038,41 @@ impl Reflexes {
 }
 
 /// Health as a share of full health; 1 when the server has not said yet.
+fn ring(here: Position) -> impl Iterator<Item = Position> {
+    (0..9).filter(|i| *i != 4).filter_map(move |i| here.offset(i % 3 - 1, i / 3 - 1))
+}
+
+/// Somewhere near that a bot can get to, further from the monsters than it is, and as far
+/// from them as may be: over dry ground if there is such a place, else through fire.
+/// `may` says what else speaks against a tile.
+fn way_aside(world: &World, here: Position, may: impl Fn(Position) -> bool) -> Option<Position> {
+    let others = |kind: CreatureKind| -> Vec<Position> {
+        let there = world.visible_creatures().filter(|c| c.id != world.player_id && c.pos.z == here.z);
+        there.filter(|c| c.kind == kind && c.health_percent > 0).map(|c| c.pos).collect()
+    };
+    // With no monster about it is a player it runs from.
+    let mut foes = others(CreatureKind::Monster);
+    if foes.is_empty() {
+        foes = others(CreatureKind::Player);
+    }
+    let calm = |p: Position| foes.iter().map(|foe| foe.distance(p)).min().unwrap_or(u32::MAX);
+    let best = |open: &dyn Fn(Position) -> bool| {
+        let (mut reached, mut next) = (vec![here], 0);
+        while let Some(at) = reached.get(next).copied() {
+            next += 1;
+            for to in ring(at) {
+                if to.distance(here) <= *ASIDE_TILES.end() && !reached.contains(&to) && may(to) && open(to) {
+                    reached.push(to);
+                }
+            }
+        }
+        let good =
+            |p: &Position| ASIDE_TILES.contains(&p.distance(here)) && world.standable(*p) && calm(*p) > calm(here);
+        reached.into_iter().filter(good).max_by_key(|p| (calm(*p), std::cmp::Reverse(*p)))
+    };
+    best(&|p| world.walkable(p)).or_else(|| best(&|p| world.crossable(p)))
+}
+
 pub(crate) fn health_share(world: &World) -> f64 {
     match world.stats.max_health {
         0 => 1.0,
@@ -995,6 +1143,7 @@ mod tests {
         leaving: false,
         stays: false,
         parched: false,
+        bare: false,
         hunts: &[],
     };
 
@@ -1292,6 +1441,18 @@ mod tests {
         s.text(Notice::Look, "Using the last health potion...", sent[0].0 + 0.1);
         assert_eq!(s.reflexes.potions_left, Some(0));
         assert!(s.heal(KNIGHT, 3.0, 9.0).is_empty(), "none left, and it knows");
+        // Without mana that is the end of it, unless there is another kind in the bag.
+        (s.world.stats.mana, s.world.stats.max_mana) = (5, 100);
+        assert!(s.reflexes.has_nothing_left(&s.defs, &s.world, [].iter()));
+        let carried = [Item::new(potion)];
+        assert!(s.reflexes.has_nothing_left(&s.defs, &s.world, carried.iter()), "one it cannot drink is none");
+        s.reflexes.refused.clear();
+        assert!(!s.reflexes.has_nothing_left(&s.defs, &s.world, carried.iter()));
+        s.world.stats.mana = 60;
+        assert!(!s.reflexes.has_nothing_left(&s.defs, &s.world, [].iter()), "it can still cast");
+        s.world.stats.mana = 5;
+        s.reflexes.restocked("health potion");
+        assert!(!s.reflexes.has_nothing_left(&s.defs, &s.world, [].iter()), "it has been to the shop");
 
         // A spell the server refuses for good is not said again and again.
         let mut s = Setup::new();
@@ -1340,6 +1501,38 @@ mod tests {
     }
 
     #[test]
+    fn with_several_after_it_a_potion_is_no_reason_to_turn_round() {
+        let mut s = Setup::with_a_temple();
+        let temple = s.knowledge.home(s.world.pos.unwrap()).expect("a temple");
+        let bites = |s: &mut Setup, id: u32, at: f64| {
+            s.server_says(Report::CreatureSquare { id, mark: Square::Attacking }, at);
+        };
+        let second = RAT + 100;
+        s.appears(RAT, "Rat", 101, 100);
+        s.appears(second, "Rat", 101, 101);
+        s.health(50, 0, 1.0);
+        bites(&mut s, RAT, 1.0);
+        bites(&mut s, second, 1.0);
+        assert_eq!(s.urge(KNIGHT, 1.0), Some(Urge::Flee { to: temple }));
+        s.health(170, 0, 2.0);
+        assert_eq!(s.urge(KNIGHT, 2.0), Some(Urge::Flee { to: temple }), "both are still after it");
+        // With no way to safety it makes a stand, well as it is.
+        s.reflexes.no_way_until = 3.5;
+        assert!(matches!(s.urge(KNIGHT, 3.0), Some(Urge::Fight { .. })));
+        assert!(matches!(s.urge(Me { bare: true, ..KNIGHT }, 3.1), Some(Urge::Fight { .. })), "no to and fro");
+        s.health(50, 0, 4.0);
+        assert_eq!(s.urge(KNIGHT, 4.0), Some(Urge::Flee { to: temple }));
+        s.health(170, 0, 5.0);
+        assert_eq!(s.urge(KNIGHT, 5.0), Some(Urge::Flee { to: temple }));
+        // One of them has fallen behind: with the other it can deal.
+        bites(&mut s, RAT, 11.0);
+        assert_eq!(s.urge(KNIGHT, 11.0), Some(Urge::Fight { id: RAT }));
+        // Well as it is, it does not run from the two of them to begin with.
+        bites(&mut s, second, 12.0);
+        assert!(matches!(s.urge(KNIGHT, 12.0), Some(Urge::Fight { .. })));
+    }
+
+    #[test]
     fn runs_for_the_temple_when_badly_hurt_and_turns_round_when_better() {
         let mut s = Setup::with_a_temple();
         let temple = s.knowledge.home(s.world.pos.unwrap()).expect("a temple");
@@ -1374,6 +1567,50 @@ mod tests {
         // Nobody attacking: nothing to run from.
         s.health(20, 0, 30.0);
         assert_eq!(s.urge(KNIGHT, 30.0), None);
+    }
+
+    #[test]
+    fn with_nothing_left_to_heal_with_it_takes_them_on_one_at_a_time_only() {
+        let mut s = Setup::with_a_temple();
+        let temple = s.knowledge.home(s.world.pos.unwrap()).expect("a temple");
+        let (second, bare) = (0x4000_0003, Me { bare: true, ..KNIGHT });
+        s.appears(RAT, "Rat", 101, 100);
+        s.appears(second, "Rat", 100, 101);
+        s.health(130, 0, 0.0);
+        s.server_says(Report::CreatureSquare { id: RAT, mark: Square::Attacking }, 1.0);
+        assert_eq!(s.urge(bare, 1.0), Some(Urge::Fight { id: RAT }));
+        s.server_says(Report::CreatureSquare { id: second, mark: Square::Attacking }, 1.5);
+        assert!(matches!(s.urge(KNIGHT, 1.5), Some(Urge::Fight { .. })), "two rats are nothing much");
+        assert_eq!(s.urge(bare, 1.6), Some(Urge::Flee { to: temple }));
+        // There is no way there: it stands and fights for a while, before it tries again.
+        s.health(170, 0, 1.6);
+        s.reflexes.aside_again_at = f64::INFINITY;
+        let mut now = 1.6;
+        while s.reflexes.no_way_until <= now && now < 5.0 {
+            now += 0.1;
+            s.mover.fail_for_tests("there is no way");
+            s.act(now);
+        }
+        let until = s.reflexes.no_way_until;
+        assert!((now + 7.9..now + 8.1).contains(&until), "from {now} until {until}");
+        s.health(50, 0, now);
+        assert_eq!(s.urge(bare, now), Some(Urge::Flee { to: temple }), "about to die, it runs all the same");
+        s.health(170, 0, now);
+        while now < until + 0.2 {
+            for id in [RAT, second] {
+                s.server_says(Report::CreatureSquare { id, mark: Square::Attacking }, now);
+            }
+            let fights = matches!(s.urge(bare, now), Some(Urge::Fight { .. }));
+            assert_eq!(fights, now < until, "at {now}, until {until}");
+            now += 0.1;
+        }
+        // What was after it has gone: whatever comes next, it looks for a way out first.
+        s.reflexes.no_way_until = now + 60.0;
+        s.urge(bare, now + 30.0);
+        for id in [RAT, second] {
+            s.server_says(Report::CreatureSquare { id, mark: Square::Attacking }, now + 31.0);
+        }
+        assert_eq!(s.urge(bare, now + 31.0), Some(Urge::Flee { to: temple }));
     }
 
     #[test]
@@ -1610,6 +1847,7 @@ mod tests {
     #[test]
     fn held_up_on_the_run_it_fights_although_a_tile_is_free() {
         let mut s = Setup::with_a_temple();
+        s.reflexes.aside_again_at = f64::INFINITY;
         let here = s.world.pos.unwrap();
         s.health(50, 0, 0.0);
         let ring = (0..9).filter(|i| *i != 4).filter_map(|i| here.offset(i % 3 - 1, i / 3 - 1));
@@ -1630,6 +1868,92 @@ mod tests {
         // One down: perhaps the way is free now.
         s.server_says(Report::CreatureHealth { id: RAT + 1, percent: 0 }, 5.5);
         assert!(doing(&mut s, 5.6).starts_with("fleeing"));
+        // The next one does not fall, but the others move about: now and then it runs again.
+        let mut ran = Vec::new();
+        for tenth in 57..=250 {
+            let now = f64::from(tenth) / 10.0;
+            if doing(&mut s, now).starts_with("fleeing") {
+                ran.push(now);
+            }
+        }
+        let between = |from: f64, to: f64| ran.iter().filter(|now| (from..to).contains(*now)).count();
+        assert!(between(5.6, 9.5) > 35 && between(9.8, 17.4) == 0, "four seconds, then eight of fighting: {ran:?}");
+        assert!((8..=22).contains(&between(17.4, 20.0)) && between(20.0, 25.0) == 0, "two more, and so on: {ran:?}");
+    }
+
+    #[test]
+    fn held_up_with_nobody_beside_it_it_goes_for_the_one_that_shoots() {
+        let mut s = Setup::with_a_temple();
+        let here = s.world.pos.unwrap();
+        s.appears(RAT, "Rat", here.x + 3, here.y);
+        s.appears(RAT + 1, "Rat", here.x + 2, here.y);
+        let shot = |s: &mut Setup| s.server_says(Report::CreatureSquare { id: RAT, mark: Square::Attacking }, 1.0);
+        let stands_in_the_way = |s: &mut Setup, held_up: bool, me: Me, now: f64| {
+            s.urge(me, now);
+            s.reflexes.in_the_way(&s.world, &s.mover, here, held_up)
+        };
+        assert_eq!(stands_in_the_way(&mut s, true, KNIGHT, 0.5), None, "neither has done anything to it");
+        shot(&mut s);
+        assert_eq!(stands_in_the_way(&mut s, true, KNIGHT, 1.5), Some(RAT), "not the one that leaves it alone");
+        assert_eq!(stands_in_the_way(&mut s, false, KNIGHT, 1.5), None, "it can still run");
+        let harmless = Me { harmless: true, ..KNIGHT };
+        assert_eq!(stands_in_the_way(&mut s, true, harmless, 1.5), None, "with an empty bow it stays away");
+        s.appears(RAT + 2, "Rat", here.x + 1, here.y);
+        assert_eq!(stands_in_the_way(&mut s, true, harmless, 1.5), None, "and there is a free tile to run to");
+        assert_eq!(stands_in_the_way(&mut s, true, KNIGHT, 1.5), Some(RAT + 2), "one beside it comes first");
+        s.world.creatures.remove(&(RAT + 2));
+        assert_eq!(stands_in_the_way(&mut s, true, KNIGHT, 30.0), None, "that was long ago");
+    }
+
+    #[test]
+    fn with_the_straight_way_closed_it_tries_another_direction_and_only_once() {
+        let mut s = Setup::with_a_temple();
+        s.health(50, 0, 0.0);
+        let temple = s.knowledge.home(s.world.pos.unwrap()).expect("a temple");
+        s.appears(RAT, "Rat", 101, 100);
+        let spot = way_aside(&s.world, Position::new(100, 100, 7), |p| s.mover.may_step(p)).expect("somewhere to go");
+        let (mut goals, mut fought) = (Vec::new(), Vec::new());
+        for tenth in 10..=300 {
+            let now = f64::from(tenth) / 10.0;
+            s.server_says(Report::CreatureSquare { id: RAT, mark: Square::Attacking }, now);
+            let doing = s.act(now).0.unwrap();
+            if doing.starts_with("cornered") {
+                fought.push(now);
+            }
+            let goal = s.mover.goal().filter(|_| doing.starts_with("fleeing") || doing.starts_with("keeping away"));
+            if goals.last() != Some(&goal) {
+                goals.push(goal);
+            }
+        }
+        let asides = goals.iter().filter(|goal| **goal == Some(spot)).count();
+        assert_eq!((asides, goals.contains(&Some(temple))), (1, true), "{goals:?}");
+        // Four seconds, three the other way, and then eight of fighting, all of them.
+        assert!((7.9..8.4).contains(&fought[0]), "{fought:?}");
+        let first = fought.iter().filter(|now| **now < fought[0] + 8.5).count();
+        assert!((78..=83).contains(&first), "{first}: {fought:?}");
+    }
+
+    #[test]
+    fn the_other_direction_leads_away_from_them_and_over_dry_ground_first() {
+        let mut s = Setup::new();
+        let here = Position::new(100, 100, 7);
+        s.appears(RAT, "Rat", 101, 100);
+        let row = |p: Position| p.y == 100;
+        assert_eq!(way_aside(&s.world, here, |p| row(p) && p.x >= 96), Some(Position::new(96, 100, 7)));
+        assert_eq!(way_aside(&s.world, here, |p| row(p) && p.x >= 98), None, "a dead end two steps long");
+        assert_eq!(way_aside(&s.world, here, |p| row(p) && p.x != 98), None, "no way past what is closed");
+        assert_eq!(way_aside(&s.world, here, |p| row(p) && p.x > 100), None, "not past the rat");
+        // A fire on the long way west, and a shorter dry one north.
+        let fire = Position::new(98, 100, 7);
+        let thing = ot_game::Thing::Item(Item { id: crate::world::tests::FIRE, subtype: None });
+        s.world.apply(Report::TileAdd { pos: fire, stack_pos: 1, thing }, 0.0, &mut Vec::new());
+        let north = |p: Position| p.x == 100 && (97..=100).contains(&p.y);
+        assert_eq!(way_aside(&s.world, here, |p| row(p) || north(p)), Some(Position::new(100, 97, 7)));
+        assert_eq!(way_aside(&s.world, here, row), Some(Position::new(95, 100, 7)), "through it, if need be");
+        // From a player it runs like that too.
+        let mut s = Setup::new();
+        s.appears(0x1000_0010, "Ana", 101, 100);
+        assert_eq!(way_aside(&s.world, here, row), Some(Position::new(95, 100, 7)));
     }
 
     #[test]
