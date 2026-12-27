@@ -389,6 +389,8 @@ impl Mover {
         match event {
             Event::WalkRefused => {
                 if let Some(pending) = self.pending.take() {
+                    // It has not been in that fire.
+                    self.burnt.remove(&pending.target);
                     self.blocked.insert(pending.target, now + BLOCKED_SECONDS);
                     self.failed_steps += 1;
                 }
@@ -408,6 +410,9 @@ impl Mover {
 
     pub fn tick(&mut self, world: &World, now: f64, rng: &mut Rng, out: &mut Vec<Deed>) {
         let braves_fire = std::mem::take(&mut self.braves_fire);
+        // Also while it stands and fights: the way out it looks for may be open again.
+        self.blocked.retain(|_, until| *until > now);
+        self.burnt.retain(|_, until| *until > now);
         let (Some((dest, near)), Some(pos)) = (self.goal, world.pos) else { return };
         self.was_at = Some(pos);
         if let Some(pending) = &self.pending {
@@ -415,6 +420,7 @@ impl Mover {
                 self.pending = None;
             } else if now > pending.give_up_at {
                 // Neither confirmed nor refused: treat it as lost.
+                self.burnt.remove(&pending.target);
                 self.blocked.insert(pending.target, now + BLOCKED_SECONDS);
                 self.failed_steps += 1;
                 self.pending = None;
@@ -442,7 +448,6 @@ impl Mover {
         if near == 0 && pos.distance(dest) <= 2 && world.creature_at(dest).is_some_and(|c| c.id != world.player_id) {
             return self.fail("someone is standing there");
         }
-        self.blocked.retain(|_, until| *until > now);
         // Another floor, or a part of this one that only stairs lead to: first to
         // the passage that leads there.
         // One passage is chosen and kept to until the bot is through it.
@@ -494,7 +499,6 @@ impl Mover {
         let round =
             careful.then(|| find_path(pos, target, target_near, MAX_SEARCH_NODES, diagonal, |p| open(p) && !feared(p)));
         let path = round.flatten().or_else(|| find_path(pos, target, target_near, MAX_SEARCH_NODES, diagonal, open));
-        self.burnt.retain(|_, until| *until > now);
         let burns = |p: Position| !world.walkable(p) && self.may_cross(world, p);
         // Without a fire in sight the same search would end the same way.
         let path = path.or_else(|| {
@@ -706,6 +710,12 @@ mod tests {
         mover.go(to, 0, 1.0);
         mover.braves_fire();
         assert_eq!((steps(&mut mover, 1.0), mover.burnt.len()), (1, 1), "it remembers the one it goes into");
+        // The server would not let it: it has not been in there, and may try again soon,
+        // also when it has stopped to fight meanwhile.
+        mover.on_event(&Event::WalkRefused, 1.2, &mut Rng::seeded(5));
+        assert_eq!((mover.burnt.len(), mover.blocked.len()), (0, 1));
+        mover.stop();
+        assert_eq!((steps(&mut mover, 1.3 + BLOCKED_SECONDS), mover.blocked.len()), (0, 0));
     }
 
     #[test]
