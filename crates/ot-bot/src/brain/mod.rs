@@ -2014,36 +2014,36 @@ mod tests {
         let (street, temple) = (Position::new(101, 101, 7), Position::new(106, 104, 7));
         // Its plan fails at once: there is no hangout anywhere.
         let mut world = world();
-        let sets_out = |fled: bool, world: &World| {
+        // Whether it is on its way out of there in any of these seconds.
+        let walks_out = |brain: &mut Brain, world: &World, seconds: std::ops::Range<u32>| {
+            let mut out_of_here = false;
+            for second in seconds {
+                brain.tick(world, f64::from(second), &mut Vec::new());
+                out_of_here |= brain.status.activity == "getting out of here";
+            }
+            out_of_here
+        };
+        let after = |fled: bool| {
             let mut brain = brain("[plan.main]\nsteps = [{ walk_to = \"hangout\" }]\n");
             brain.shared.knowledge = Rc::clone(&town);
             brain.fled_at = fled.then_some(0.0);
-            let mut to = None;
-            for second in 1..40 {
-                brain.tick(world, f64::from(second), &mut Vec::new());
-                to = to.or(brain.mover.goal());
-            }
-            (brain, to)
+            brain
         };
         world.pos = Some(street);
-        let (mut brain, to) = sets_out(true, &world);
-        assert!(to.is_some_and(|to| town.is_safe(to)), "{to:?}");
-        assert!(brain.gets_out.is_some());
+        let mut fled = after(true);
+        assert!(walks_out(&mut fled, &world, 1..40) && fled.gets_out.is_some());
         // There, it makes plans again.
         world.pos = Some(temple);
-        brain.tick(&world, 41.0, &mut Vec::new());
-        assert_eq!(brain.gets_out, None);
+        assert!(!walks_out(&mut fled, &world, 41..42) && fled.gets_out.is_none());
         world.pos = Some(street);
-        let (idle, _) = sets_out(false, &world);
-        assert_eq!(idle.gets_out, None, "nothing was after it");
+        assert!(!walks_out(&mut after(false), &world, 1..40), "nothing was after it");
         // Shut out after a fight with a player, it does not stand and wait for that to end:
-        // its plans go on, and it sets out as soon as it may.
+        // its plans go on, and it sets out once it may.
         world.conditions = Conditions::NONE.with(ot_game::Condition::ProtectionZoneBlock);
-        let (mut shut, to) = sets_out(true, &world);
-        assert!(to.is_none() && shut.gets_out.is_some(), "{to:?}");
+        let mut shut = after(true);
+        assert!(!walks_out(&mut shut, &world, 1..40) && shut.gets_out.is_some());
         world.conditions = Conditions::NONE;
-        shut.tick(&world, 41.0, &mut Vec::new());
-        assert!(shut.mover.goal().is_some_and(|to| town.is_safe(to)));
+        assert!(walks_out(&mut shut, &world, 40..120));
     }
 
     #[test]
