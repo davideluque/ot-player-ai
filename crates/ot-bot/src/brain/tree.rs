@@ -1031,26 +1031,19 @@ impl Node {
                 let opponent = |name: &str| hunting::opponent(ctx.world, ctx.knowledge, here, name);
                 let there = |name: &str| opponent(name).is_some() && (ctx.fair_game)(name);
                 let enough_of = ctx.quarrels.fights(ctx.now, there).map(str::to_string);
-                let picks = strikes.is_some() || enough_of.is_some();
-                if let (None, true, false, true, true) = (&busy_with, looking, hurt, picks, ctx.begins) {
-                    let fair_game = |name: &str| (ctx.fair_game)(name) && !ctx.people.tie(name).good();
-                    let victim = match &enough_of {
-                        // A killer looks for an easy win here too.
-                        Some(name) => hunting::opponent(ctx.world, ctx.knowledge, here, name)
-                            .filter(|id| fair_game(name) && (!ctx.temper.attacks || ctx.easy.contains(id))),
-                        None => strikes,
-                    };
-                    if let Some(id) = victim {
-                        let name = ctx.reflexes.engage(id, &around, ctx.mover, ctx.now, ctx.out);
-                        busy_with = name.map(|name| format!("attacking {name}"));
-                        // Only an attack that was really asked for counts as one.
-                        let asked = ctx.reflexes.target() == Some(id);
-                        if let (Some(doing), Some(victim), true) = (&busy_with, ctx.world.creatures.get(&id), asked) {
-                            ctx.people.picks_on(&victim.name, ctx.now);
-                            ctx.people.tell_for_good(format!("picks a fight: {doing}"), ctx.now);
-                            ctx.quarrels.is_over(&victim.name);
-                            ctx.prowl.has_struck();
-                        }
+                // But not of a friend.
+                let enough_of = enough_of.filter(|name| !ctx.people.tie(name).good()).and_then(|name| opponent(&name));
+                let victim = hunting::goes_for(ctx.begins, ctx.temper.attacks, ctx.easy, enough_of, strikes);
+                if let (None, true, false, Some(id)) = (&busy_with, looking, hurt, victim) {
+                    let name = ctx.reflexes.engage(id, &around, ctx.mover, ctx.now, ctx.out);
+                    busy_with = name.map(|name| format!("attacking {name}"));
+                    // Only an attack that was really asked for counts as one.
+                    let asked = ctx.reflexes.target() == Some(id);
+                    if let (Some(doing), Some(victim), true) = (&busy_with, ctx.world.creatures.get(&id), asked) {
+                        ctx.people.picks_on(&victim.name, ctx.now);
+                        ctx.people.tell_for_good(format!("picks a fight: {doing}"), ctx.now);
+                        ctx.quarrels.is_over(&victim.name);
+                        ctx.prowl.has_struck();
                     }
                 }
                 // What was just gone for may be dead before the next look.

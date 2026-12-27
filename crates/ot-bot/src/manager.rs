@@ -40,9 +40,9 @@ const SHORTEST_BREAK: f64 = 300.0;
 const REFUSED_RETRY_SECONDS: f64 = 3600.0;
 /// How often the time bots spend out of the game is added up.
 const OUT_OF_THE_GAME_TICK: Duration = Duration::from_secs(2);
-/// How long to wait for every bot to log out before giving up on a clean stop:
-/// as long as a fight lasts by the rules, since nobody can leave one, and this
-/// much longer.
+/// How long to wait for every bot to log out before giving up on a clean stop: as long
+/// as a bot may take to walk out of a fight and ask, and this much longer, for one that
+/// is just coming in.
 const STOP_MARGIN_SECONDS: f64 = 30.0;
 
 /// The shortest wait before a bot that may still stand in the game logs in again.
@@ -52,7 +52,7 @@ fn min_retry_seconds(rules: &Rules) -> f64 {
 
 /// How long a clean stop is waited for.
 fn stop_patience(rules: &Rules) -> Duration {
-    Duration::from_secs_f64(rules.fights.lasts_seconds + STOP_MARGIN_SECONDS)
+    Duration::from_secs_f64(bot::longest_goodbye(rules) + STOP_MARGIN_SECONDS)
 }
 
 /// Everything a run needs, and the behavior files as they are now. The land the bots
@@ -265,6 +265,8 @@ async fn supervise(
     let mut farewell = Farewell::Out;
     // When it last left the game without the server saying so.
     let mut hung_up: Option<Instant> = None;
+    // Whether the server let it out just now, at the end, and the log does not say so yet.
+    let mut let_out = false;
     // Whom the bot remembers: kept from one session to the next.
     let (remembered, pen) = setup.memory.of(&name);
     // What it has in the bank, as far as it knows: likewise. Without it a bot far
@@ -328,6 +330,10 @@ async fn supervise(
             has_place = false;
         }
         if *stop.borrow() && was_online {
+            let_out = matches!(&outcome, Ok(SessionEnd::LoggedOut | SessionEnd::Break(_) | SessionEnd::MadeRoom));
+            if let Ok(SessionEnd::Kicked(reason)) = &outcome {
+                log::line(&name, format!("the server ended the session: {}", reason.replace('\n', " ")));
+            }
             // Asked to stop while in the game: only a logout the server confirmed,
             // or the server ending the session itself, counts as being out.
             farewell = match &outcome {
@@ -349,7 +355,10 @@ async fn supervise(
             break;
         }
         let (note, wait) = match outcome {
-            Ok(SessionEnd::LoggedOut) => break,
+            Ok(SessionEnd::LoggedOut) => {
+                let_out = true;
+                break;
+            }
             // Fewer may be online: out, and back in the line for a place.
             Ok(SessionEnd::MadeRoom) => {
                 failures = 0;
@@ -426,7 +435,9 @@ async fn supervise(
     match &farewell {
         Farewell::Out => {
             status.borrow_mut().set("offline", "");
-            log::line(&name, "logged out");
+            if let_out {
+                log::line(&name, "logged out");
+            }
         }
         Farewell::Unconfirmed(why) => {
             status.borrow_mut().set("offline", format!("logout not confirmed: {why}"));
@@ -768,9 +779,10 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_waits_that_follow_from_the_rules_are_what_they_always_were() {
+    fn the_waits_follow_from_the_rules_and_nobody_is_cut_off_on_the_way_out() {
         let rules = crate::profile::rules();
         assert_eq!(min_retry_seconds(rules), 70.0);
-        assert_eq!(stop_patience(rules), Duration::from_secs(90));
+        assert_eq!(stop_patience(rules), Duration::from_secs(177));
+        assert!(stop_patience(rules).as_secs_f64() > bot::longest_goodbye(rules));
     }
 }

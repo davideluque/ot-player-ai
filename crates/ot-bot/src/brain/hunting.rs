@@ -366,6 +366,14 @@ pub fn opponent(world: &World, knowledge: &Knowledge, here: Position, name: &str
     (open && one.pos.z == here.z && one.health_percent > 0).then_some(one.id)
 }
 
+/// The player a hunter attacks, if it `begins` a fight with anybody just now: the one it
+/// has had `enough_of`, or the one it `strikes` for the sake of it. A `killer` looks for
+/// an `easy` win in a quarrel too.
+pub fn goes_for(begins: bool, killer: bool, easy: &[u32], enough_of: Option<u32>, strikes: Option<u32>) -> Option<u32> {
+    let enough_of = enough_of.filter(|id| !killer || easy.contains(id));
+    enough_of.or(strikes).filter(|_| begins)
+}
+
 /// Which fights are the bots' own, with real players about.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct OwnFights(Vec<u32>);
@@ -783,6 +791,19 @@ pub(crate) mod tests {
         assert_eq!(in_trouble(&world, &knowledge, here, &novice, &[], &[(Position::new(104, 100, 7), 2)]), []);
         // Nor for a monster it could not get to a moment ago.
         assert_eq!(in_trouble(&world, &knowledge, here, &novice, &[RAT], &[]), []);
+    }
+
+    #[test]
+    fn nobody_begins_a_fight_when_it_should_not_and_a_killer_wants_an_easy_one() {
+        let (ana, bruno) = (Some(ANA), Some(BRUNO));
+        assert_eq!(goes_for(true, false, &[], ana, None), ana, "it has had enough of her");
+        assert_eq!(goes_for(false, false, &[], ana, None), None, "shortly before the restart, say");
+        assert_eq!(goes_for(true, true, &[], ana, None), None, "a killer would lose this one");
+        assert_eq!(goes_for(true, true, &[ANA], ana, None), ana);
+        assert_eq!(goes_for(true, true, &[BRUNO], None, bruno), bruno);
+        assert_eq!(goes_for(false, true, &[BRUNO], None, bruno), None);
+        assert_eq!(goes_for(true, true, &[BRUNO], ana, bruno), bruno, "the one it can beat");
+        assert_eq!(goes_for(true, false, &[], None, None), None);
     }
 
     #[test]

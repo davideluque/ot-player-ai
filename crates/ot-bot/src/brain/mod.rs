@@ -574,6 +574,14 @@ impl Brain {
         self.mover.tick(world, now, &mut self.rng, out);
     }
 
+    /// Whether it is on its way to where the server lets it out, held by a fight.
+    pub fn walks_out(&self, world: &World) -> bool {
+        let to_safety = self.mover.goal().is_some_and(|goal| self.shared.knowledge.is_safe(goal));
+        to_safety
+            && *self.mover.state() == crate::mover::MoveState::Moving
+            && tree::held_by_a_fight(world, &self.shared.knowledge)
+    }
+
     pub fn knowledge(&self) -> &Knowledge {
         &self.shared.knowledge
     }
@@ -1245,7 +1253,10 @@ impl Brain {
         let begins = {
             let rested = people.seconds_since_pick(now).is_none_or(|since| since > tree::PICK_A_FIGHT_AGAIN_SECONDS);
             // Not while the server has it marked for the last one: that way lies the red skull.
-            rested && !tree::is_marked(world) && !quarrel::is_too_late(world.rules, (self.clock)())
+            // And nobody goes for the one it has just said yes to.
+            let gives_way = self.company.gives_way(now, self.behavior.company.stay_away_minutes);
+            let too_late = quarrel::is_too_late(world.rules, (self.clock)());
+            rested && !gives_way && !tree::is_marked(world) && !too_late
         };
         let easy: Vec<u32> = if self.temper.attacks && begins {
             let players = world.visible_creatures().filter(|c| c.kind == CreatureKind::Player);
@@ -2214,8 +2225,10 @@ mod tests {
             // Pushed out again while it waits for the server: back in.
             brain.leave(&mut Vec::new());
             world.pos = Some(street);
+            assert!(!brain.walks_out(&world));
             brain.survive(&world, 200.0, &mut Vec::new());
             assert!(brain.mover.goal().is_some_and(|to| town.is_safe(to)), "asked: {asked}");
+            assert!(brain.walks_out(&world), "it gets the time for that");
         }
         // Shut out everywhere, it goes on with what it was about, and tries again later.
         let mut lost = brain("[plan.main]\nsteps = [{ wait = [3600, 3600] }]\n");
