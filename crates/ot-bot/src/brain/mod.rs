@@ -2448,23 +2448,35 @@ mod tests {
         assert!(ana_hits_its_rat(false, false, 2).is_empty(), "nobody can say which rat it was");
     }
 
-    /// In which of 200 seconds the bot helps Ana, a friend with a rat at her on its hunting
-    /// ground, when Bruno asks it to leave at one of them.
-    fn helps_ana_when_asked_to_leave(asked_at: Option<u32>) -> Vec<u32> {
-        use hunting::tests::{ground, novice, scene, ANA};
+    /// The bot at 100,100, out for the hunting ground there or further east, and near it Ana,
+    /// a friend with a rat at her.
+    fn beside_ana_in_trouble(ground_at: u16) -> (Brain, World) {
+        use hunting::tests::{ground, scene, ANA};
         let mut brain = brain(&format!(
             "[plan.main]\nsteps = [{{ wait = [500, 600] }}]\n[relations.standing]\nfriend = 2.0\n\
              [relations.help]\nfriends = 1.0\n{}",
             include_str!("../../../../behavior/company.toml")
         ));
         let (world, mut knowledge) = scene(&[(ANA, "Ana", 103, 100, 30), (0x4000_0001, "Rat", 104, 100, 100)]);
-        knowledge.grounds = vec![ground(100, 8, 2.0, 5)];
+        knowledge.grounds = vec![ground(ground_at, 8, 2.0, 5)];
         brain.shared.knowledge = Rc::new(knowledge);
         brain.trip = Some(0);
-        let people = Rc::clone(&brain.shared.people);
         for at in 0..4 {
-            people.borrow_mut().helped("Ana", f64::from(at) * 1000.0);
+            brain.shared.people.borrow_mut().helped("Ana", f64::from(at) * 1000.0);
         }
+        (brain, world)
+    }
+
+    fn helps_a_friend(brain: &mut Brain, world: &World, now: f64) -> bool {
+        let (people, novice) = (Rc::clone(&brain.shared.people), hunting::tests::novice());
+        let mut people = people.borrow_mut();
+        brain.help_a_friend(&novice, false, true, &mut people, world, now, &mut Vec::new())
+    }
+
+    /// In which of 200 seconds the bot helps Ana on its hunting ground, when Bruno asks it to
+    /// leave at one of them.
+    fn helps_ana_when_asked_to_leave(asked_at: Option<u32>) -> Vec<u32> {
+        let (mut brain, world) = beside_ana_in_trouble(100);
         let mut helps = Vec::new();
         for second in 0..200 {
             let now = 5000.0 + f64::from(second);
@@ -2478,7 +2490,7 @@ mod tests {
                 };
                 brain.on_events(&world, &[please_go], now);
             }
-            if brain.help_a_friend(&novice(), false, true, &mut people.borrow_mut(), &world, now, &mut Vec::new()) {
+            if helps_a_friend(&mut brain, &world, now) {
                 helps.push(second);
             }
         }
@@ -2493,6 +2505,22 @@ mod tests {
         // In the middle of one it has its thirty seconds, and does not begin anew.
         let helps = helps_ana_when_asked_to_leave(Some(5));
         assert_eq!((helps.first(), helps.last()), (Some(&0), Some(&35)), "{helps:?}");
+    }
+
+    #[test]
+    fn it_runs_after_no_monster_to_where_it_was_asked_to_leave() {
+        // The rat runs off to the edge of the hunting ground in the east.
+        let runs_after_it = |asked_away: bool| {
+            let (mut brain, mut world) = beside_ana_in_trouble(120);
+            if asked_away {
+                let (there, hour) = (Position::new(120, 100, 7), std::time::Duration::from_secs(3600));
+                brain.shared.claims.borrow_mut().keep_away_from(there, brain.shared.owner, hour);
+            }
+            assert!(helps_a_friend(&mut brain, &world, 5000.0), "where Ana stands nobody minds it");
+            world.creatures.get_mut(&0x4000_0001).unwrap().pos = Position::new(109, 100, 7);
+            helps_a_friend(&mut brain, &world, 5001.0)
+        };
+        assert!(runs_after_it(false) && !runs_after_it(true));
     }
 
     #[test]
