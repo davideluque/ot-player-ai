@@ -1262,4 +1262,151 @@ mod tests {
         tokio::task::LocalSet::new().run_until(test).await;
         let _ = std::fs::remove_dir_all(dir);
     }
+
+    /// One bot, whose sessions the test begins and ends itself.
+    struct Life {
+        sim: Sim,
+        dir: std::path::PathBuf,
+        setup: Setup,
+        entry: BotEntry,
+        behavior: Rc<Behavior>,
+        status: Rc<RefCell<BotStatus>>,
+        people: Rc<RefCell<People>>,
+    }
+
+    /// Far from the temple.
+    const AFIELD: Position = ot_sim::TELEPORT_TO;
+
+    impl Life {
+        async fn new(test: &str) -> Life {
+            let (sim, dir, config) = install(test, 1, 1).await;
+            let (mut setup, behavior) = setup_that_hands_over(&config);
+            setup.memory = Memory::open(&dir.join("memory.sqlite"), "here").unwrap();
+            let entry = load_entries(&config).unwrap().remove(0);
+            let (status, people) = Default::default();
+            Life { sim, dir, setup, entry, behavior: Rc::new(behavior), status, people }
+        }
+
+        /// A session in which this happens as soon as the bot is in the game.
+        async fn session(&self, happens: impl Future<Output = ()>) -> Result<SessionEnd> {
+            let (_behavior, mut behavior) = watch::channel(Rc::clone(&self.behavior));
+            let (_stop, mut stop) = watch::channel(false);
+            self.session_until(&mut behavior, &mut stop, happens).await
+        }
+
+        async fn session_until(
+            &self,
+            behavior: &mut watch::Receiver<Rc<Behavior>>,
+            stop: &mut watch::Receiver<bool>,
+            happens: impl Future<Output = ()>,
+        ) -> Result<SessionEnd> {
+            let savings = Rc::default();
+            let logins = self.status.borrow().logins;
+            let memory = (&self.people, &savings);
+            let session = bot::run_session(&self.setup, &self.entry, behavior, &self.status, memory, stop);
+            let happens = async {
+                until("the bot in the game", || self.status.borrow().logins > logins).await;
+                happens.await;
+            };
+            tokio::join!(session, happens).0
+        }
+
+        /// Loses the connection far from the temple, just after Ana has struck it: in a
+        /// fight that the server still counts or not.
+        async fn is_cut_off(&self, in_a_fight: bool) {
+            let end = self.session(async {
+                let began = Instant::now();
+                self.sim.carry("Bot 1", AFIELD);
+                if in_a_fight {
+                    self.sim.show_conditions("Bot 1", Conditions::NONE.with(Condition::InAFight));
+                }
+                let there = Some((AFIELD.x, AFIELD.y, AFIELD.z));
+                until("it to be there", || {
+                    let status = self.status.borrow();
+                    status.pos == there && status.in_a_fight == in_a_fight
+                })
+                .await;
+                self.people.borrow_mut().hurt("Ana", began.elapsed().as_secs_f64());
+                self.sim.cut_line("Bot 1");
+            });
+            assert!(matches!(end.await, Err(_) | Ok(SessionEnd::ConnectionLost)));
+        }
+
+        /// Logs in, looks about and logs out again. Returns how often it has died by then.
+        async fn looks_in(&self) -> u32 {
+            let (_behavior, mut behavior) = watch::channel(Rc::clone(&self.behavior));
+            let (stopping, mut stop) = watch::channel(false);
+            let leaves = async {
+                stopping.send_replace(true);
+            };
+            let end = self.session_until(&mut behavior, &mut stop, leaves).await;
+            assert_eq!(end.unwrap(), SessionEnd::LoggedOut);
+            self.status.borrow().deaths
+        }
+
+        /// What the diary says of deaths, once the bot's life in the program is over.
+        fn diary(self) -> String {
+            let Life { dir, setup, .. } = self;
+            drop(setup);
+            let story = crate::story::tell(&dir.join("memory.sqlite"), "here", None, &Default::default()).unwrap();
+            let _ = std::fs::remove_dir_all(dir);
+            story
+        }
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn a_bot_whose_character_was_killed_while_it_was_away_knows_it_when_it_is_back() {
+        let life = Life::new("killed-away").await;
+        life.is_cut_off(true).await;
+        life.sim.kill("Bot 1");
+        assert_eq!(life.looks_in().await, 1);
+        {
+            let (status, people) = (life.status.borrow(), life.people.borrow());
+            assert_eq!(status.died_where, Some((AFIELD.x, AFIELD.y, AFIELD.z)));
+            assert!(status.died_at.is_some());
+            assert_eq!(people.standing("Ana").killed, 1);
+            let killed = people.moments_with("ana").find(|moment| moment.what == crate::memory::What::Killed);
+            assert_eq!(killed.unwrap().place, Some(AFIELD));
+        }
+        assert_eq!(life.looks_in().await, 1, "once is enough");
+        let diary = life.diary();
+        assert_eq!(diary.matches("Bot 1 died (Simville)").count(), 1, "{diary}");
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn a_bot_that_comes_back_to_an_unharmed_character_says_nothing() {
+        let life = Life::new("unharmed").await;
+        life.is_cut_off(true).await;
+        assert_eq!(life.looks_in().await, 0);
+        // The server has let it out: whatever comes after that is not of this absence.
+        assert!(life.status.borrow().seen.is_none());
+        let diary = life.diary();
+        assert!(!diary.contains("died"), "{diary}");
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn waking_up_in_the_temple_is_a_death_only_after_a_fight() {
+        for (in_a_fight, deaths) in [(false, 0), (true, 1)] {
+            let life = Life::new(&format!("carried-{in_a_fight}")).await;
+            life.is_cut_off(in_a_fight).await;
+            life.sim.carry("Bot 1", ot_sim::TEMPLE);
+            assert_eq!(life.looks_in().await, deaths, "in a fight: {in_a_fight}");
+            let _ = std::fs::remove_dir_all(&life.dir);
+        }
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn a_death_that_the_bot_saw_does_not_count_again_when_it_is_back() {
+        let life = Life::new("seen").await;
+        let end = life.session(async {
+            life.sim.carry("Bot 1", AFIELD);
+            until("it to be there", || life.status.borrow().pos == Some((AFIELD.x, AFIELD.y, AFIELD.z))).await;
+            life.sim.kill("Bot 1");
+        });
+        assert_eq!(end.await.unwrap(), SessionEnd::Died);
+        assert_eq!(life.status.borrow().deaths, 1);
+        assert_eq!(life.looks_in().await, 1);
+        let diary = life.diary();
+        assert_eq!(diary.matches("Bot 1 died").count(), 1, "{diary}");
+    }
 }
