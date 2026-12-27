@@ -37,6 +37,10 @@ const KEEPS_OFF_SECONDS: f64 = 3600.0;
 struct Lying {
     /// Whether it is what is left of a player; `None` before it was seen lying there.
     players: Option<bool>,
+    /// How many bodies lay there: another one on top is another matter.
+    there: usize,
+    /// When the bot was done with it. Its own may still be about to fall then.
+    done: f64,
     /// Whether it cares to look: made up once for each body.
     tempts: bool,
     not_before: f64,
@@ -74,7 +78,8 @@ pub struct Bodies {
 impl Bodies {
     /// It has seen to this one, or has no business with it.
     pub fn is_done_with(&mut self, at: Position, now: f64) {
-        self.seen.insert(at, Lying { players: None, tempts: false, not_before: 0.0, waits: 0.0, last_seen: now });
+        let (players, there, tempts, not_before, waits) = (None, 0, false, 0.0, 0.0);
+        self.seen.insert(at, Lying { players, there, done: now, tempts, not_before, waits, last_seen: now });
     }
 
     /// Notes what lies about. To be called on every step, whatever it is doing.
@@ -94,8 +99,13 @@ impl Bodies {
                 continue;
             }
             let players = is_a_players(eyes, item);
-            // A player fell where a monster lay, or the other way round: that is another body.
-            if self.seen.get(at).is_some_and(|lying| lying.players.is_some_and(|was| was != players)) {
+            let there = bodies_on(eyes.world, *at).len();
+            // One more than there were, or a player where a monster lay: that is another body,
+            // unless it is the one the bot was just done with.
+            let another = |lying: &Lying| {
+                there > lying.there || (there == lying.there && players && lying.players == Some(false))
+            };
+            if self.seen.get(at).is_some_and(|lying| another(lying) && now - lying.done >= 2.0 * LOOK_SECONDS) {
                 self.seen.remove(at);
             }
             let theirs = real_about || real_just_gone;
@@ -104,9 +114,12 @@ impl Bodies {
                 let waits = rng.range(LEFT_BEHIND_SECONDS.0, LEFT_BEHIND_SECONDS.1);
                 // For a moment the server keeps it for whoever killed it.
                 let not_before = now + waits.max(eyes.world.rules.things.body_owner_seconds);
-                Lying { players: Some(players), tempts, not_before, waits, last_seen: now }
+                let done = f64::NEG_INFINITY;
+                Lying { players: Some(players), there, done, tempts, not_before, waits, last_seen: now }
             });
-            (lying.last_seen, lying.players) = (now, Some(players));
+            // One of several is gone: nobody can say whose it is that lies on top now.
+            lying.tempts &= there >= lying.there;
+            (lying.last_seen, lying.players, lying.there) = (now, Some(players), there);
             let near = others.iter().any(|(p, _)| p.z == at.z && p.distance(*at) <= NEAR_TILES);
             if theirs {
                 let seconds = REAL_PLAYERS_SECONDS * (1.0 + 0.5 * lying.waits / LEFT_BEHIND_SECONDS.1);
@@ -129,7 +142,9 @@ impl Bodies {
     /// The nearest body that nobody looks after and that it cares to look into.
     pub fn left_behind(&self, eyes: &Eyes, now: f64) -> Option<Position> {
         let here = eyes.world.pos?;
-        let ripe = self.seen.iter().filter(|(_, lying)| lying.tempts && lying.not_before <= now);
+        // What has come or gone since the last look it has not judged yet.
+        let same = |at: &Position, lying: &Lying| bodies_on(eyes.world, *at).len() == lying.there;
+        let ripe = self.seen.iter().filter(|(at, l)| l.tempts && l.not_before <= now && same(at, l));
         let near = ripe.map(|(at, _)| *at).filter(|at| at.z == here.z && at.distance(here) <= REACH_TILES);
         let open = near.filter(|at| {
             let there = body(eyes, *at).map(|item| is_a_players(eyes, item));
@@ -257,6 +272,26 @@ mod tests {
         assert!(is_looked_after(&eyes, AT));
         eyes.players_too = true;
         assert!(!is_looked_after(&eyes, AT));
+    }
+
+    #[test]
+    fn one_more_body_on_a_tile_is_judged_anew_and_one_less_is_left_alone() {
+        let map = knowledge(&["......."]);
+        let lie = |number: usize| {
+            let mut world = world();
+            (0..number).for_each(|_| adds(&mut world, AT, Thing::Item(Item::new(DEAD_RAT))));
+            world
+        };
+        // Its own had not fallen yet when it was done with it, on top of an older one.
+        let mut bodies = Bodies::default();
+        bodies.is_done_with(AT, 0.0);
+        goes_at(&mut bodies, &lie(1), &map, false, 0.0, 1);
+        assert_eq!(goes_at(&mut bodies, &lie(2), &map, false, 1.0, 100), f64::INFINITY);
+        // Then somebody else's falls there.
+        let after = goes_at(&mut bodies, &lie(3), &map, false, 101.0, 100);
+        assert!((LEFT_BEHIND_SECONDS.0..60.0).contains(&after), "{after}");
+        // That one is gone, and what lies there now is its own, or who knows whose.
+        assert_eq!(goes_at(&mut bodies, &lie(2), &map, false, 201.0, 100), f64::INFINITY);
     }
 
     #[test]
