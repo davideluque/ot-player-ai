@@ -2433,6 +2433,21 @@ mod tests {
     }
 
     #[test]
+    fn a_hunt_that_is_too_much_for_it_says_nothing_about_its_mana() {
+        let (mut brain, mut world) = back_from_a_flight(crate::world::tests::ROD, false);
+        has(&mut world, 200, 100);
+        let now = comes_to_its_ground(&mut brain, &mut world, 1.0) + 90.0;
+        // Out of mana, and at the same moment too weak for the place.
+        has(&mut world, 10, 10);
+        (world.stats.max_health, world.stats.level) = (10, 0);
+        brain.next_evaluation = f64::INFINITY;
+        brain.tick(&world, now, &mut Vec::new());
+        let news = brain.news().join("; ");
+        assert!(news.contains("not up to this place any more"), "{news}");
+        assert!(brain.trip_over && brain.ran_from.is_empty(), "{:?}", brain.ran_from);
+    }
+
+    #[test]
     fn the_other_half_of_a_cave_is_no_way_out_of_it() {
         let last_resort = |tiles: u16| {
             let (mut brain, _, _) = out_hunting_after(|brain| {

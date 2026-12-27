@@ -939,7 +939,7 @@ impl Node {
                 if armed == Armed::Empty || beyond_it || ctx.hunter.spent {
                     // So soon out of mana, it is no ground for this mage: like one it ran from.
                     let soon = moving_on.began.is_some_and(|began| ctx.now - began < DRAINED_SOON_SECONDS);
-                    if let (true, true, Some(ground)) = (ctx.hunter.spent, soon, ground) {
+                    if let (true, true, Some(ground)) = (ctx.hunter.spent && !beyond_it, soon, ground) {
                         let not_before = super::back_at(ctx.now, ctx.personality);
                         let places = ctx.world.pos.into_iter().chain([ground.center]);
                         ctx.ran_from.extend(places.map(|place| (place, not_before)));
