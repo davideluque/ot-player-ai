@@ -988,7 +988,8 @@ impl Node {
                 }
                 // But it leaves where it was asked to, and does not sit still under fire.
                 if let (None, true, false, None) = (&busy_with, hides, bitten, moving_on.sent_away) {
-                    ctx.prowl.hide(ctx.world, ctx.knowledge, ctx.mover, ctx.rng, ctx.now);
+                    let ours = |name: &str| ctx.bands.borrow().hunts_beside(ctx.owner, name);
+                    ctx.prowl.hide(ctx.world, ctx.knowledge, ours, ctx.mover, ctx.rng, ctx.now);
                     busy_with = Some("keeping out of sight".to_string());
                 }
                 // The rare one that picks fights: with somebody it can beat, and unseen.
@@ -1002,6 +1003,7 @@ impl Node {
                         ctx.easy.contains(&c.id)
                             && (ctx.fair_game)(&c.name)
                             && !ctx.people.tie(&c.name).good()
+                            && !ctx.bands.borrow().hunts_beside(ctx.owner, &c.name)
                             && !ctx.quarrels.is_about(&c.name, ctx.now)
                     };
                     let good: Vec<u32> = ctx.world.visible_creatures().filter(|c| suits(c)).map(|c| c.id).collect();

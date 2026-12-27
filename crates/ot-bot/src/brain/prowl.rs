@@ -180,11 +180,21 @@ impl Prowl {
         marked.cares && now - marked.since < HIDES_AT_MOST_SECONDS
     }
 
-    /// Goes where nobody sees it, and stays there.
-    pub fn hide(&mut self, world: &World, knowledge: &Knowledge, mover: &mut Mover, rng: &mut Rng, now: f64) {
+    /// Goes where nobody sees it, and stays there. From those it hunts with (`ours`) it has
+    /// nothing to hide.
+    pub fn hide(
+        &mut self,
+        world: &World,
+        knowledge: &Knowledge,
+        ours: impl Fn(&str) -> bool,
+        mover: &mut Mover,
+        rng: &mut Rng,
+        now: f64,
+    ) {
         self.forget(mover);
         let (Some(here), Some(marked)) = (world.pos, self.marked.as_mut()) else { return };
-        let seen_by = others(world, here).min_by_key(|c| c.pos.distance(here)).map(|c| c.pos);
+        let strangers = others(world, here).filter(|c| !ours(&c.name));
+        let seen_by = strangers.min_by_key(|c| c.pos.distance(here)).map(|c| c.pos);
         // Where monsters live is no place to wait either.
         if seen_by.is_none() && !knowledge.is_wild(here) {
             if *mover.state() == MoveState::Moving {
@@ -292,6 +302,18 @@ mod tests {
         assert_eq!((stage.at(2.0, ana), stage.mover.goal()), (Move::Follows, Some(far)));
         stage.world.creatures.remove(&ANA);
         assert_eq!((stage.at(10.0, ana), stage.at(20.0, ana)), (Move::Follows, Move::Nothing));
+    }
+
+    #[test]
+    fn marked_it_goes_out_of_sight_of_strangers_but_not_of_those_it_hunts_with() {
+        let goes = |ours: bool| {
+            let mut stage = Stage::new(&[ANA_NEAR]);
+            let temper = Temperament { hunts_marked: 0.0, ..stage.temper.clone() };
+            assert!(stage.prowl.hides(true, &temper, &mut stage.people, &mut stage.rng, 1.0));
+            stage.prowl.hide(&stage.world, &stage.knowledge, |_| ours, &mut stage.mover, &mut stage.rng, 1.0);
+            stage.mover.goal().is_some()
+        };
+        assert!(goes(false) && !goes(true));
     }
 
     #[test]
