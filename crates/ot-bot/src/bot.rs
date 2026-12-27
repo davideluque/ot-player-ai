@@ -75,6 +75,8 @@ pub struct Setup {
     pub wardrobe: Rc<RefCell<crate::wardrobe::Wardrobe>>,
     /// How many may be online, and whose turn it is.
     pub roster: Rc<crate::roster::Roster>,
+    /// How long their thoughts take.
+    pub pace: crate::pace::Pace,
     /// The clock the bots' hours are written in.
     pub hours_ahead_of_utc: f64,
     /// What the bots remember of others from the last run of the program.
@@ -205,6 +207,7 @@ pub async fn run_session(
                         _ => SessionEnd::ConnectionLost,
                     });
                 };
+                let began = Instant::now();
                 world.begin_frame();
                 for msg in heard.reports {
                     // The server expects its ping byte back.
@@ -266,6 +269,7 @@ pub async fn run_session(
                 recording.saw(&world, &events);
                 brain.on_events(&world, &events, now);
                 events.clear();
+                setup.pace.listened(began.elapsed());
             }
             _ = tick.tick() => {
                 let now = started.elapsed().as_secs_f64();
@@ -275,8 +279,13 @@ pub async fn run_session(
                     brain.set_behavior(Rc::clone(&behavior.borrow_and_update()));
                     log::line(name, "behavior files reloaded");
                 }
+                let began = Instant::now();
                 match &mut leaving {
-                    None if !died => brain.tick(&world, now, &mut out),
+                    None if !died => {
+                        brain.tick(&world, now, &mut out);
+                        let doing = Some(brain.status.doing.as_str()).filter(|doing| !doing.is_empty());
+                        setup.pace.thought(name, doing.unwrap_or("arriving"), began.elapsed());
+                    }
                     Some((since, asked)) => {
                         if brain.walks_out(&world) {
                             walked_out_at = now;
