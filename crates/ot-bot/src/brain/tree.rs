@@ -835,7 +835,13 @@ impl Node {
                 let theirs = moving_on.own_fights.theirs(ctx.world, &real, ctx.reflexes.target());
                 ctx.quarrels.theirs.clone_from(&theirs);
                 // Of what it only defends itself against the body is not its own.
-                let own = |target: Option<u32>| target.filter(|id| !theirs.contains(id));
+                // Nor what a real player leaves behind, unless it may steal from them.
+                let (world, is_bot, may) = (ctx.world, ctx.is_bot, ctx.steals_from_real);
+                let real_one = |id: &u32| {
+                    let foe = world.creatures.get(id).filter(|c| c.kind == CreatureKind::Player);
+                    !may && foe.is_some_and(|c| !is_bot(&c.name))
+                };
+                let own = |target: Option<u32>| target.filter(|id| !theirs.contains(id) && !real_one(id));
                 ctx.pack.watch(ctx.world, ctx.knowledge, own(ctx.reflexes.target()), ctx.now);
                 if ctx.steals {
                     let may_rob = ctx.steals_from_real && !ctx.people.is_content(ctx.now);

@@ -322,6 +322,13 @@ fn healer<'a>(lines: &Lines, text: &'a str) -> Option<&'a str> {
 }
 
 /// A shop window nobody is at any more is closed, as a player would close it.
+/// Whether a real player stands by this creature, and may well be fighting it.
+fn beside_a_real_player(world: &World, bots: &HashSet<String>, foe: &crate::world::Creature) -> bool {
+    let near = |at: Position| at.z == foe.pos.z && at.distance(foe.pos) <= pack::REACH_TILES;
+    let mut players = world.visible_creatures().filter(|c| c.kind == CreatureKind::Player && c.id != world.player_id);
+    players.any(|c| near(c.pos) && !bots.contains(&c.name.to_lowercase()))
+}
+
 fn close_a_stray_shop(world: &World, closed_at: &mut f64, now: f64, out: &mut Vec<Deed>) {
     if world.shop.is_some() && now >= *closed_at + 2.0 {
         out.push(Deed::ShopClose);
@@ -1261,7 +1268,9 @@ impl Brain {
             let players_too = self.behavior.temperaments.steal_from_real_players;
             let (knowledge, is_bot) = (&*self.shared.knowledge, &is_bot);
             let eyes = bodies::Eyes { world, knowledge, is_bot, curious: 0.0, players_too };
-            self.pack.minds_whose_it_is(&eyes, out);
+            if self.pack.minds_whose_it_is(&eyes, out).is_some_and(|at| self.mover.goal() == Some(at)) {
+                self.mover.stop();
+            }
         }
         // Balanced, and standing its ground: the bot does its own walking in a fight.
         if !std::mem::replace(&mut self.fight_modes_sent, true) {
@@ -1480,7 +1489,12 @@ impl Brain {
                     || name().is_some_and(|name| self.shared.online.borrow().contains(&name));
                 if may && reflexes::health_share(world) >= HEALTH_TO_LOOT {
                     let (knowledge, hold) = (&self.shared.knowledge, self.reflexes.remedy_pending(now));
-                    self.pack.watch(world, knowledge, self.reflexes.target(), now);
+                    // What falls beside a real player is left to them: they fought it as well.
+                    let bots = self.shared.bots.borrow();
+                    let theirs =
+                        |id: &u32| world.creatures.get(id).is_some_and(|c| beside_a_real_player(world, &bots, c));
+                    let target = self.reflexes.target().filter(|id| !monster(id) || !theirs(id));
+                    self.pack.watch(world, knowledge, target, now);
                     self.pack.loot_in_reach(loot, world, knowledge, &mut self.mover, &mut self.rng, hold, now, out);
                 }
             }
