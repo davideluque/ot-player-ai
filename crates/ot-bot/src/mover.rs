@@ -25,8 +25,6 @@ const HELD_SECONDS: f64 = 1.0;
 const ASIDES: u32 = 3;
 const ASIDE_AGAIN_SECONDS: f64 = 600.0;
 const SAME_PLACE_TILES: u32 = 3;
-/// It goes no further aside than this: the way stays in reach.
-const ASIDE_TILES: u32 = 8;
 /// Stepping on the same tile this often within one walk is going in circles.
 const MAX_VISITS: u8 = 4;
 /// Give up after this long, or this many failed steps, without getting anywhere.
@@ -481,7 +479,9 @@ impl Mover {
     }
 
     /// Sets out for a place to wait until the way to `to` is free again, if somebody it makes
-    /// way for is all that closes it: some steps from there, each time a little further.
+    /// way for is all that closes it: some steps from there, each time a little further. (It
+    /// remembers one such place only. And if somebody closes the way it has chosen, the
+    /// walk there may lead through what it fears, as any walk does that has no other way.)
     fn makes_way(
         &mut self,
         world: &World,
@@ -503,13 +503,17 @@ impl Mover {
         if times >= ASIDES || route.is_some_and(|tiles| !tiles.contains(&who.pos)) {
             return false;
         }
-        let (mut seen, mut next) = (vec![here], 0);
-        while let Some(at) = seen.get(next).copied() {
-            next += 1;
-            for tile in Direction::ALL.into_iter().filter_map(|dir| at.step(dir)) {
-                let near = tile.distance(who.pos) <= ASIDE_TILES && !seen.contains(&tile);
-                if near && self.open(world, tile) && !self.feared(tile) {
-                    seen.push(tile);
+        // Any nearer, whoever comes along would still stand in the way. And not by a long
+        // way round.
+        let wanted = 3 + times;
+        let (mut seen, mut from) = (vec![here], 0);
+        for _ in 0..wanted + 3 {
+            for i in std::mem::replace(&mut from, seen.len())..seen.len() {
+                let at = seen[i];
+                for tile in Direction::ALL.into_iter().filter_map(|dir| at.step(dir)) {
+                    if !seen.contains(&tile) && self.open(world, tile) && !self.feared(tile) {
+                        seen.push(tile);
+                    }
                 }
             }
         }
@@ -518,8 +522,7 @@ impl Mover {
             world.standable(p) && self.knowledge.standable(p) && (!sheltered || self.knowledge.is_safe(p))
         };
         seen.retain(|p| *p != here && may_stop(*p));
-        // Any nearer, whoever comes along would still stand in the way.
-        let off = |p: &Position| p.distance(who.pos).abs_diff(3 + times);
+        let off = |p: &Position| p.distance(who.pos).abs_diff(wanted);
         let nearest = seen.iter().map(off).min();
         seen.retain(|p| Some(off(p)) == nearest);
         let Some(spot) = rng.pick(&seen).copied() else { return false };
@@ -1023,6 +1026,24 @@ mod tests {
         let mut shop = ShutIn::shop(DOG, "Dog");
         shop.mover.fear([beside, vec![(at(115, 100), 2)]].concat());
         assert_eq!(shop.ends().1, Vec::<String>::new());
+    }
+
+    #[test]
+    fn it_steps_aside_to_what_is_near_and_not_a_long_way_round() {
+        let rows = [
+            "############",
+            "#......#####",
+            "#.##########",
+            "#.##########",
+            "#.....D....#",
+            "####.#######",
+            "############",
+        ];
+        let floors: [(u8, &[&str]); 1] = [(7, &rows)];
+        let places = [105, 106, 109].map(|x| Position::new(x, 104, 7));
+        let passage = ShutIn::new(&floors, places, (DOG, "Dog")).until_it_steps_aside();
+        // Behind the wall there is a place as far from the dog as it likes: twelve steps away.
+        assert!(passage.mover.aside.is_some_and(|spot| spot.x == 104 && spot.y >= 104), "{:?}", passage.mover.aside);
     }
 
     #[test]

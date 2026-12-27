@@ -1634,8 +1634,9 @@ impl Brain {
             }
         }
         self.mover.keep_in(self.to_shelter || matches!(urge, Some(reflexes::Urge::Stay)));
-        // With nobody at it and nobody it is after, it has the time to make way.
-        if urge.is_none() && self.reflexes.target().is_none() {
+        // With nobody at it, no player either, and nobody it is after, it has the time to make way.
+        let at_ease = self.reflexes.target().is_none() && self.reflexes.players_attacking(world, now).is_empty();
+        if urge.is_none() && at_ease {
             self.mover.may_step_aside();
         }
         self.notes.extend(self.mover.stepped_aside());
@@ -2837,6 +2838,7 @@ mod tests {
             has(&mut world, health, 100);
             appears(&mut world, RAT, "Cat", Position::new(108, 102, 7));
             appears(&mut world, WOLF, "Wolf", Position::new(103, 101, 7));
+            appears(&mut world, ANA, "Ana", Position::new(106, 103, 7));
             let mut furthest = 0;
             for second in 1..14 {
                 if let Some(id) = bitten_by {
@@ -2852,6 +2854,7 @@ mod tests {
         assert!(steps_aside(None, 200));
         assert!(!steps_aside(Some(RAT), 200), "first things first");
         assert!(!steps_aside(Some(WOLF), 40), "it runs");
+        assert!(!steps_aside(Some(ANA), 200), "she has just struck it");
     }
 
     #[test]
