@@ -122,6 +122,9 @@ const BESIEGED_SECONDS: (f64, f64) = (480.0, 900.0);
 const MAKE_ROOM_PATIENCE: f64 = 480.0;
 /// A step this long ago still counts as being on the way somewhere.
 const WALKING_SECONDS: f64 = 3.0;
+/// With a new goal, the hunt over or the last arrow shot, a bot is as good as on its way for
+/// so long: what it does next has yet to set out.
+const SETS_OUT_SECONDS: f64 = 2.5;
 /// One who has not taken a step for this long stands about.
 const STANDING_SECONDS: f64 = 4.0;
 /// Whether there is somewhere to hunt is looked into this often.
@@ -302,6 +305,10 @@ pub struct Brain {
     keeps_its_plan: bool,
     /// What it was about when it last began to run, and when that was.
     ran_on: Option<(usize, f64)>,
+    /// What it was about at the last look (its goal, whether the hunt is over, whether it has
+    /// nothing to fight with), and when that last changed.
+    about: (Option<usize>, bool, bool),
+    turned_at: f64,
     /// With nothing better to do after a flight it is on its way to safety, since then.
     gets_out: Option<f64>,
     /// It was walking there a moment ago.
@@ -452,6 +459,8 @@ impl Brain {
             fled_at: None,
             keeps_its_plan: false,
             ran_on: None,
+            about: (None, false, false),
+            turned_at: f64::NEG_INFINITY,
             gets_out: None,
             walks_out: false,
             stays_up: false,
@@ -1513,13 +1522,17 @@ impl Brain {
             let hunts = goals[cur].satisfies.iter().any(|(need, _)| *need == needs::Need::Hunt);
             self.trip_over || (!hunts && self.plans[cur].leads_somewhere())
         });
+        let about = (self.chooser.current, self.trip_over, harmless);
+        if std::mem::replace(&mut self.about, about) != about {
+            self.turned_at = now;
+        }
         let me = reflexes::Me {
             vocation,
             brave,
             careful,
             fights,
             harmless,
-            on_its_way: walking,
+            on_its_way: walking || now - self.turned_at < SETS_OUT_SECONDS,
             runs,
             away,
             leaving,
@@ -2343,8 +2356,13 @@ mod tests {
         world.pos = brain.mover.goal();
         brain.mover.arrive_for_tests();
         brain.tick(&world, 1.1, &mut Vec::new());
-        brain.on_events(&world, &[Event::AttackedBy { id: RAT }], 1.2);
-        brain.tick(&world, 1.2, &mut Vec::new());
+        let bitten = |brain: &mut Brain, now: f64| {
+            brain.on_events(&world, &[Event::AttackedBy { id: RAT }], now);
+            brain.tick(&world, now, &mut Vec::new());
+        };
+        bitten(&mut brain, 1.2);
+        assert!(!brain.fleeing, "it has only just run out of mana: a moment to turn to something else");
+        bitten(&mut brain, 1.2 + SETS_OUT_SECONDS);
         assert!(brain.fleeing, "it does not stand there to be bitten");
         assert_eq!(brain.chooser.current, None, "nor does it come back to stand there");
     }
