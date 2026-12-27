@@ -596,6 +596,8 @@ impl Brain {
             hunts: &[],
         };
         let defs = &self.behavior.reflexes;
+        // It is not on its way anywhere now.
+        self.reflexes.clears(None, defs, &mut self.mover, now, out);
         // No plans, but it still heals, still runs, and still sees off what is at
         // it: the server lets nobody go while a monster keeps biting.
         let healing = self.reflexes.heal(defs, &around, me, &mut self.rng, now, out);
@@ -1453,7 +1455,7 @@ impl Brain {
         let mut hunts = Cow::Borrowed(ground.map_or(&[][..], |ground| &ground.monsters));
         // On the way there it does not wait for the first blow of what stands in the only way.
         let mut closes = None;
-        if own.is_some() && kit.armed == pack::Armed::Ready {
+        if own.is_some() && !self.fleeing && kit.armed == pack::Armed::Ready {
             let (knowledge, mover) = (&self.shared.knowledge, &self.mover);
             let eye = clearing::Eye { world, knowledge, mover, hunter: &going, now };
             let bands = self.shared.bands.borrow();
@@ -1464,7 +1466,7 @@ impl Brain {
         } else {
             self.clearing.forget();
         }
-        self.reflexes.clears(closes, &mut self.mover, now, out);
+        self.reflexes.clears(closes, defs, &mut self.mover, now, out);
         // And whatever else is at it that it is up to, on a hunt or not.
         let attacking = self.reflexes.monsters_attacking(defs, world, now);
         let names = attacking.iter().filter_map(|id| Some(&world.creatures.get(id)?.name));
@@ -2481,6 +2483,12 @@ mod tests {
         assert!(!fights(110, 100), "she is at that one");
         assert!(!fights(111, 60), "she shoots at it");
         assert!(!fights(111, 100), "it may be hers");
+        // She comes when the fight has begun.
+        let (mut brain, mut world) = on_the_way_past(&[("Snake", 109)], '.');
+        assert!(does(&mut brain, &mut world, 1..7).contains(&Deed::Attack(RAT)));
+        appears(&mut world, ANA, "Ana", Position::new(111, 101, 7));
+        does(&mut brain, &mut world, 7..8);
+        assert_eq!(brain.reflexes.target(), None);
         // Unless she goes along with the bot.
         let (mut brain, mut world) = on_the_way_past(&[("Snake", 109)], '.');
         appears(&mut world, ANA, "Ana", Position::new(111, 101, 7));
@@ -2510,36 +2518,58 @@ mod tests {
     }
 
     #[test]
-    fn a_fight_for_the_way_without_a_wound_is_given_up_for_a_while() {
-        let (mut brain, mut world) = on_the_way_past(&[("Snake", 109)], '.');
-        assert!(does(&mut brain, &mut world, 1..20).contains(&Deed::Attack(RAT)));
-        does(&mut brain, &mut world, 20..26);
-        let after = does(&mut brain, &mut world, 26..160);
-        assert!(!after.contains(&Deed::Attack(RAT)), "it has tried that one");
-        // One that gets out of the way for a moment does not make it a new beginning.
-        let (brain, mut world) = on_the_way_past(&[("Snake", 109)], '.');
+    fn it_fights_for_one_way_for_two_minutes_in_all_whoever_closes_it() {
+        let (brain, mut world) = on_the_way_past(&[], '.');
         let hunter = hunting::Hunter { courage: brain.behavior.courage, ..hunting::tests::novice() };
         let (knowledge, mut mover) = (&brain.shared.knowledge, Mover::new(Rc::clone(&brain.shared.knowledge)));
-        crate::world::tests::stand_at(&mut world, Position::new(108, 102, 7));
-        appears(&mut world, RAT, "Snake", Position::new(109, 102, 7));
-        mover.go(Position::new(111, 102, 7), 0, 0.0);
-        for tick in 0..15 {
-            mover.tick(&world, f64::from(tick) * 0.1, &mut Rng::seeded(5), &mut Vec::new());
-        }
         let mut clearing = clearing::Clearing::default();
-        let fights: Vec<u32> = (0..60)
-            .filter(|second| {
-                match second {
-                    15 => moves(&mut world, (109, 102), (111, 101)),
-                    18 => moves(&mut world, (111, 101), (109, 102)),
-                    _ => {}
+        let mut fights = Vec::new();
+        for second in 0..900_u32 {
+            // Two of them take turns every five seconds, and one or the other is hurt now and then.
+            crate::world::tests::stand_at(&mut world, Position::new(108, 102, 7));
+            let id = RAT + second / 5 % 2;
+            appears(&mut world, id, "Snake", Position::new(109, 102, 7));
+            world.creatures.get_mut(&id).unwrap().health_percent = 100 - (second % 7) as u8;
+            if second == 0 {
+                mover.go(Position::new(111, 102, 7), 0, 0.0);
+                for tick in 0..15 {
+                    mover.tick(&world, f64::from(tick) * 0.1, &mut Rng::seeded(5), &mut Vec::new());
                 }
-                let now = f64::from(*second);
-                let eye = clearing::Eye { world: &world, knowledge, mover: &mover, hunter: &hunter, now };
-                clearing.tick(&eye, |_| false).is_some()
-            })
-            .collect();
-        assert_eq!(fights, (0..15).chain(18..21).collect::<Vec<u32>>());
+            }
+            let now = f64::from(second);
+            let eye = clearing::Eye { world: &world, knowledge, mover: &mover, hunter: &hunter, now };
+            if clearing.tick(&eye, |_| false).is_some() {
+                fights.push(second);
+            }
+        }
+        assert_eq!(fights, (0..120).chain(719..839).collect::<Vec<u32>>());
+    }
+
+    #[test]
+    fn a_fight_for_the_way_is_over_when_it_leaves_the_game_or_runs() {
+        let begun = || {
+            let (mut brain, mut world) = on_the_way_past(&[("Snake", 109)], '.');
+            assert!(does(&mut brain, &mut world, 1..7).contains(&Deed::Attack(RAT)));
+            appears(&mut world, ANA, "Ana", Position::new(111, 101, 7));
+            (brain, world)
+        };
+        let (mut brain, world) = begun();
+        let mut out = Vec::new();
+        brain.leave(&mut out);
+        for tick in 0..100 {
+            brain.survive(&world, 7.0 + f64::from(tick) * 0.1, &mut out);
+        }
+        assert!(!out.contains(&Deed::Attack(RAT)), "it may be hers: {out:?}");
+        // Dead, it has no enemies left either.
+        let (mut brain, world) = begun();
+        brain.reflexes.on_events(&[Event::Died], world.rules, 7.0);
+        assert!(brain.reflexes.monsters_attacking(&brain.behavior.reflexes, &world, 7.0).is_empty());
+        // On the run it is after nobody for the sake of the way.
+        let (mut brain, mut world) = on_the_way_past(&[("Snake", 109)], '.');
+        does(&mut brain, &mut world, 1..7);
+        brain.fleeing = true;
+        brain.tick(&world, 7.0, &mut Vec::new());
+        assert_eq!(brain.reflexes.target(), None);
     }
 
     #[test]

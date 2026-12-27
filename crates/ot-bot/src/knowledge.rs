@@ -1358,9 +1358,10 @@ impl Knowledge {
         self.kind(name).map(|(_, fits)| fits)
     }
 
-    /// The same for all of these at once.
+    /// The same for all of these at once, equal names side by side.
     pub fn all_fit(&self, names: &[&str]) -> Option<Fits> {
-        let foes: Option<Vec<_>> = names.iter().map(|name| Some((self.kind(name)?.0, 1))).collect();
+        let kinds = names.chunk_by(|a, b| a == b);
+        let foes: Option<Vec<_>> = kinds.map(|same| Some((self.kind(same[0])?.0, same.len() as u32))).collect();
         Some(Fits::of(&foes?, self.rules.fighters))
     }
 
