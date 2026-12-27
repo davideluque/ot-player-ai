@@ -176,6 +176,9 @@ pub fn render(bots: &[BotStatus]) -> String {
             if !bot.holds.is_empty() {
                 out.push_str(&format!("  holds:  {}\n", bot.holds));
             }
+            if !bot.mind.stuck.is_empty() {
+                out.push_str(&format!("  stuck:  {}\n", bot.mind.stuck));
+            }
             if !bot.mind.kit.is_empty() {
                 out.push_str(&format!("  lacks:  {}\n", bot.mind.kit));
             }

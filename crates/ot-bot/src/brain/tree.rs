@@ -1322,6 +1322,23 @@ impl Node {
         }
     }
 
+    /// Whether the step it is at is after something that may come to nothing. On a hunt that
+    /// is a fight, a body or the way to another ground, not waiting for monsters or for its
+    /// health. A boat may be long in coming, and has a limit of its own.
+    pub fn is_after_something(&self) -> bool {
+        match &self.kind {
+            Kind::Sequence { children, at } | Kind::FirstOf { children, at } => {
+                children.get(*at).is_some_and(Node::is_after_something)
+            }
+            Kind::OneOf { children, chosen } => {
+                chosen.and_then(|i| children.get(i)).is_some_and(Node::is_after_something)
+            }
+            Kind::Hunt { quiet_since, .. } => quiet_since.is_none(),
+            Kind::Sail { .. } => false,
+            _ => self.leads_somewhere(),
+        }
+    }
+
     /// Whether the step it is at leads the bot somewhere. The others are done where it stands.
     pub fn leads_somewhere(&self) -> bool {
         match &self.kind {

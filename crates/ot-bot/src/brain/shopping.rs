@@ -237,6 +237,11 @@ impl Memory {
         }
     }
 
+    /// It could not get there: another shop, for as long as that.
+    pub fn shuns(&mut self, shop: Position, until: f64) {
+        self.shunned.push((shop, until));
+    }
+
     fn is_shunned(&self, shop: Position, now: f64) -> bool {
         self.shunned.iter().any(|(at, until)| *at == shop && now < *until)
     }

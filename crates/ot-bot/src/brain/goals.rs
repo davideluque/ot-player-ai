@@ -186,6 +186,11 @@ impl Chooser {
         Some(chosen)
     }
 
+    /// Not before then does it come back to this one.
+    pub fn rests(&mut self, goal: usize, until: f64) {
+        self.resting_until[goal] = self.resting_until[goal].max(until);
+    }
+
     /// The running plan ended. A failed plan rests so the bot does not retry it in a
     /// loop; a finished one rests for the goal's own cooldown.
     pub fn finished(&mut self, goals: &[GoalDef], failed: bool, now: f64) {
