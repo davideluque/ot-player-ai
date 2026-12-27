@@ -22,11 +22,14 @@ use tokio::sync::watch;
 
 /// How often a bot thinks.
 pub const TICK: Duration = Duration::from_millis(100);
-/// The server refuses a logout during or right after a fight; keep asking for as
-/// long as a fight lasts by the rules, and this much longer.
 /// How it is doing is written down this often: an hour's last line stays.
 const STANDING_SECONDS: f64 = 120.0;
+/// The server refuses a logout during or right after a fight; keep asking for as
+/// long as a fight lasts by the rules, and this much longer.
 const LOGOUT_MARGIN: f64 = 15.0;
+/// A bot still on its way to where the server lets it out gets up to this much longer:
+/// hung up on in a fight, its character would stand there for a quarter of an hour.
+const LOGOUT_WALK_SECONDS: f64 = 60.0;
 const LOGOUT_RETRY: f64 = 4.0;
 /// How long after the moment it named a server is back from its restart.
 const AFTER_A_RESTART: Duration = Duration::from_secs(75);
@@ -34,6 +37,18 @@ const AFTER_A_RESTART: Duration = Duration::from_secs(75);
 /// How long a bot keeps asking to be let out of the game.
 fn logout_patience(rules: &Rules) -> f64 {
     rules.fights.lasts_seconds + LOGOUT_MARGIN
+}
+
+/// The longest a bot takes to leave, from the first time it asks.
+pub fn longest_goodbye(rules: &Rules) -> f64 {
+    gives_up_at(0.0, logout_patience(rules), f64::INFINITY)
+}
+
+/// When it stops asking: after its `patience`, or once it has got to where it was walking
+/// last and has asked there too, however late it got there.
+fn gives_up_at(since: f64, patience: f64, walked_at: f64) -> f64 {
+    let until = since + patience;
+    until.max(walked_at.min(until + LOGOUT_WALK_SECONDS) + 3.0 * LOGOUT_RETRY)
 }
 
 /// Everything a bot needs that it shares with the other bots.
@@ -155,6 +170,7 @@ pub async fn run_session(
     let mut events: Vec<Event> = Vec::new();
     // When the bot started leaving, and when it last asked to log out.
     let mut leaving: Option<(f64, f64)> = None;
+    let mut walked_out_at = f64::NEG_INFINITY;
     let mut died = false;
     let mut reloadable = true;
     // A break the bot's own plan asked for, and what of its counters is already in the tally.
@@ -262,7 +278,10 @@ pub async fn run_session(
                 match &mut leaving {
                     None if !died => brain.tick(&world, now, &mut out),
                     Some((since, asked)) => {
-                        if now - *since > logout_patience {
+                        if brain.walks_out(&world) {
+                            walked_out_at = now;
+                        }
+                        if now > gives_up_at(*since, logout_patience, walked_out_at) {
                             log::line(name, "the server never confirmed the logout; closing the connection");
                             // A break is a break, however the bot got out.
                             if let Some(seconds) = away.filter(|_| !*stop.borrow()) {
@@ -471,5 +490,11 @@ mod tests {
     #[test]
     fn a_bot_asks_to_be_let_out_for_a_quarter_of_a_minute_longer_than_a_fight_lasts() {
         assert_eq!(logout_patience(crate::profile::rules()), 75.0);
+        // Not walking, or there long ago; there just now; and never there.
+        assert_eq!(gives_up_at(100.0, 75.0, f64::NEG_INFINITY), 175.0);
+        assert_eq!(gives_up_at(100.0, 75.0, 120.0), 175.0);
+        assert_eq!(gives_up_at(100.0, 75.0, 190.0), 202.0);
+        assert_eq!(gives_up_at(100.0, 75.0, 234.0), 246.0, "there at the last moment, it still asks twice");
+        assert_eq!(gives_up_at(100.0, 75.0, 900.0), 247.0);
     }
 }
