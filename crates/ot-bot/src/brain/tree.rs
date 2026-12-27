@@ -135,9 +135,11 @@ const STALE_FIGHT_SECONDS: f64 = 45.0;
 /// However the fight stands, this long after its time the hunter turns for home.
 const OVERTIME_SECONDS: f64 = 90.0;
 /// A fight picked with a player is broken off after this long, and the next
-/// one is not picked before the second time has passed.
+/// one is not picked before the second time has passed. Servers count the players killed
+/// without a cause over a day, and the third may bring the red skull: with half a day
+/// between them there are never three, whatever became of each.
 const PICKED_FIGHT_SECONDS: f64 = 90.0;
-pub const PICK_A_FIGHT_AGAIN_SECONDS: f64 = 8.0 * 3600.0;
+pub const PICK_A_FIGHT_AGAIN_SECONDS: f64 = 12.0 * 3600.0;
 /// Below this share of its health a hunter picks no new fight and heads home.
 const HURT_SHARE: f64 = 0.5;
 
