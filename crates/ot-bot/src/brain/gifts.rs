@@ -227,7 +227,7 @@ impl Giving {
             return self.fetch(&gift, scene, pack, people, mover, voice, rng, out);
         }
         (self.notices_at, self.asked) = (None, None);
-        if scene.still && scene.now >= self.next_look {
+        if scene.still && scene.now >= self.next_look && pack.hands_free(scene.now) {
             self.next_look = scene.now + rng.range(LOOK_SECONDS.0, LOOK_SECONDS.1);
             self.give(scene, pack, people, rng, out);
         }
@@ -259,7 +259,7 @@ impl Giving {
             }
             let to = Place::Ground { pos: at, stack: 0 };
             out.push(Deed::MoveThing { from, item_id: item.id, to, count: count as u8 });
-            pack.asks(now);
+            pack.asks(now, rng);
             let gifts = &mut scene.bands.borrow_mut().gifts;
             gifts.given.insert((scene.owner, id), Instant::now());
             gifts.open.push(Gift {
@@ -335,11 +335,11 @@ impl Giving {
             }
             return true;
         }
-        if self.asked.is_none_or(|(at, _)| now - at > ANSWER_SECONDS) {
+        if self.asked.is_none_or(|(at, _)| now - at > ANSWER_SECONDS) && pack.hands_free(now) {
             let (stack, _) = there.expect("it lies there");
             let (from, to) = (Place::Ground { pos: gift.at, stack }, Place::Worn(BACK));
             out.push(Deed::MoveThing { from, item_id: gift.item, to, count: gift.count.min(left) as u8 });
-            pack.asks(now);
+            pack.asks(now, rng);
             self.asked = Some((now, left));
         }
         false
@@ -349,4 +349,87 @@ impl Giving {
 /// "4 ham".
 fn in_words(world: &World, gift: &Gift) -> String {
     format!("{} {}", gift.count, world.items().name(gift.item))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::brain::band::Mate;
+    use crate::world::tests::{creature, world};
+    use crate::world::Container;
+    use ot_game::{Report, Thing};
+
+    #[test]
+    fn throwing_a_present_and_taking_it_back_both_wait_for_free_hands() {
+        let mut world = world();
+        let at = Position::new(101, 100, 7);
+        let thing = creature(0x1000_0010, "Bot", false, 0);
+        world.apply(Report::TileAdd { pos: at, stack_pos: 1, thing }, 0.0, &mut Vec::new());
+        let potion = world.item_types().id_of("health potion").unwrap();
+        let bag = Container { items: vec![Item::new(potion)], ..Default::default() };
+        world.containers.insert(0, bag);
+        let bands = RefCell::new(Bands::default());
+        let mate = Mate {
+            name: "Bot".into(),
+            in_front: false,
+            level: 10,
+            max_health: 100,
+            brave: 0.5,
+            at,
+            fit: false,
+            idle: true,
+            still: true,
+            short: Short { potions: 1, in_need: true, ..Default::default() },
+        };
+        bands.borrow_mut().report(2, mate);
+        let defs = GiftDefs {
+            chance: 1.0,
+            again_seconds: 60.0,
+            keep_potions: 0,
+            keep_food: 0,
+            most: 1,
+            say: Vec::new(),
+            thanks: Vec::new(),
+        };
+        let (mut giving, mut pack) = (Giving::default(), Pack::default().with_open_bag(0));
+        let (mut people, mut mover) = (People::default(), Mover::default());
+        let mut voice = Voice::new(Vec::new(), &world.rules.talk);
+        let mut rng = Rng::seeded(1);
+        let mut run = |world: &World, pack: &mut Pack, now: f64| {
+            let scene = Scene {
+                world,
+                knowledge: &Knowledge::default(),
+                bands: &bands,
+                owner: 1,
+                defs: &defs,
+                potions: &["health potion".into()],
+                bots: &HashSet::from(["bot".into()]),
+                still: true,
+                now,
+            };
+            let mut out = Vec::new();
+            giving.tick(&scene, pack, &mut people, &mut mover, &mut voice, &mut rng, &mut out);
+            out
+        };
+        pack.asks(1.0, &mut Rng::seeded(2));
+        assert!(run(&world, &mut pack, 1.1).is_empty());
+        assert!(bands.borrow().gifts.open.is_empty());
+        let to = Place::Ground { pos: at, stack: 0 };
+        let from = Place::Held { container: 0, index: 0 };
+        assert_eq!(run(&world, &mut pack, 3.0), [Deed::MoveThing { from, item_id: potion, to, count: 1 }]);
+        assert!(!pack.hands_free(3.1));
+
+        // The friend leaves. The giver sees it land even while its hands are busy.
+        bands.borrow_mut().gone(2);
+        world.containers.get_mut(&0).unwrap().items.clear();
+        let thing = Thing::Item(Item::new(potion));
+        world.apply(Report::TileAdd { pos: at, stack_pos: 1, thing }, 3.1, &mut Vec::new());
+        assert!(run(&world, &mut pack, 3.1).is_empty());
+        assert!(bands.borrow().gifts.open[0].landed);
+        pack.asks(6.0, &mut Rng::seeded(2));
+        assert!(run(&world, &mut pack, 6.1).is_empty());
+        let (from, to) = (Place::Ground { pos: at, stack: 1 }, Place::Worn(BACK));
+        assert_eq!(run(&world, &mut pack, 8.0), [Deed::MoveThing { from, item_id: potion, to, count: 1 }]);
+        assert!(!pack.hands_free(8.1));
+    }
 }

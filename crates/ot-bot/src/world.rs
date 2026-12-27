@@ -129,6 +129,9 @@ pub enum Event {
         old: u32,
         new: u32,
     },
+    ManaSpent {
+        amount: u32,
+    },
     LevelChanged {
         old: u16,
         new: u16,
@@ -233,22 +236,27 @@ impl World {
     /// this leaves out tiles marked "avoid when pathing": teleports, stairs, holes and
     /// fields. A bot that walks over those by accident ends up somewhere else.
     pub fn walkable(&self, pos: Position) -> bool {
-        self.passable(pos, false, false)
+        self.passable(pos, false, false, false)
     }
 
     /// Whether the bot can step onto `pos` at all, for a plan that means to
     /// (taking a teleport or stairs).
     pub fn enterable(&self, pos: Position) -> bool {
-        self.passable(pos, true, false)
+        self.passable(pos, true, false, false)
     }
 
     /// The same as `walkable`, but through fire, poison and the like, which hurt and stop
     /// nobody: for one that has no other way out.
     pub fn crossable(&self, pos: Position) -> bool {
-        self.passable(pos, false, true)
+        self.passable(pos, false, true, false)
     }
 
-    fn passable(&self, pos: Position, on_purpose: bool, through_fire: bool) -> bool {
+    /// Whether `pos` would be `walkable` if nobody stood there.
+    pub fn walkable_when_left(&self, pos: Position) -> bool {
+        self.passable(pos, false, false, true)
+    }
+
+    fn passable(&self, pos: Position, on_purpose: bool, through_fire: bool, when_left: bool) -> bool {
         let Some(entries) = self.tiles.get(&pos) else { return false };
         let (mut has_ground, mut no_walk_stack, mut someone) = (false, false, false);
         for entry in entries {
@@ -273,7 +281,7 @@ impl World {
                     None => return false,
                 },
                 Entry::Creature(id) => {
-                    if *id != self.player_id {
+                    if *id != self.player_id && !when_left {
                         someone = true;
                         // A creature the bot sees standing there but knows nothing
                         // more about is taken to be in the way.
@@ -420,6 +428,9 @@ impl World {
             }
             Report::Stats(stats) => {
                 let old = std::mem::replace(&mut self.stats, stats);
+                if stats.mana < old.mana {
+                    events.push(Event::ManaSpent { amount: old.mana - stats.mana });
+                }
                 if old.max_health != 0 {
                     if old.health != stats.health {
                         events.push(Event::HealthChanged { old: old.health, new: stats.health });
@@ -701,7 +712,7 @@ pub(crate) mod tests {
     const COIN: u16 = 3031;
     const POTION: u16 = 266;
     const MANA_POTION: u16 = 791;
-    const WALL: u16 = 1000;
+    pub(crate) const WALL: u16 = 1000;
     /// Two things one can pick up: one worth having, one not.
     pub(crate) const NUGGET: u16 = 3040;
     pub(crate) const OLD_SHOE: u16 = 3041;

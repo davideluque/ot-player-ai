@@ -342,9 +342,7 @@ impl Roster {
 
     /// Whether a bot that holds a place, but is not in the game yet, may still go in.
     pub fn has_room_for(&self, name: &str) -> bool {
-        // Where bots are called, one that was asked to leave but is still in the game counts.
-        let room = if self.calls() { self.others_in(name) < self.room() } else { self.too_many() == 0 };
-        room && !self.asked_to_leave(name)
+        self.others_in(name) < self.room() && !self.asked_to_leave(name)
     }
 
     /// Waits until there is no room any more for this bot, which holds a place.
@@ -580,7 +578,6 @@ mod tests {
         // Three have a place, Ana has been asked to leave but is still in a fight, and Cyd is
         // not in yet. Then only two may play.
         let (_stop, mut stop) = watch::channel(false);
-        let mut fewer = Vec::new();
         for most in [None, Some(5)] {
             let roster = Roster::new(3);
             if let Some(most) = most {
@@ -592,15 +589,12 @@ mod tests {
             roster.ask_to_leave("Ana");
             roster.set_limit(2);
             assert!(roster.asked_to_leave("Ana") && roster.too_many() == 0);
-            fewer.push(roster);
+            assert!(!roster.has_room_for("Cyd"));
+            roster.give_up_place("Cyd");
+            assert!(!roster.is_free_for("Cyd"));
+            roster.give_up_place("Ana");
+            assert!(roster.is_free_for("Cyd"), "now there are not three of them");
         }
-        assert!(fewer[0].has_room_for("Cyd"), "where nobody is called it goes as it always did");
-        let roster = &fewer[1];
-        assert!(!roster.has_room_for("Cyd"));
-        roster.give_up_place("Cyd");
-        assert!(!roster.is_free_for("Cyd"));
-        roster.give_up_place("Ana");
-        assert!(roster.is_free_for("Cyd"), "now there are not three of them");
     }
 
     #[tokio::test(flavor = "current_thread")]

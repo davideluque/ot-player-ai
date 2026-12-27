@@ -415,9 +415,33 @@ pub fn worth_a_visit(
         .any(|errand| !wishes.shops_for(errand, here).is_empty())
 }
 
+/// It could not get to this shop, where it wanted that: another one, for as long as that.
+/// Unless there is no other.
+pub fn shuns(
+    world: &World,
+    knowledge: &Knowledge,
+    pack: &mut Pack,
+    (defs, reflex_defs): (&PackDefs, &ReflexDefs),
+    (shop, errand): (Position, Errand),
+    until: f64,
+    now: f64,
+) {
+    let Some(here) = world.pos else { return };
+    let wishes = Wishes::new(world, knowledge, pack, defs, reflex_defs, now);
+    if wishes.shops_for(errand, here).iter().any(|place| place.center != shop) {
+        pack.shops.shunned.retain(|(at, until)| *at != shop && now < *until);
+        pack.shops.shunned.push((shop, until));
+    }
+}
+
 impl Shopping {
     pub fn started(&self) -> bool {
         self.started
+    }
+
+    /// The shop it is on its way to or at, and what for.
+    pub fn visits(&self) -> Option<(Position, Errand)> {
+        self.visit.as_ref().map(|visit| visit.shop).zip(self.todo.first().copied())
     }
 
     pub fn tick(&mut self, errands: &[Errand], ctx: &mut Ctx) -> Status {
@@ -1232,6 +1256,34 @@ mod tests {
         // And once it has some again, that is learned too.
         pack.shops.learn_the_list(there[0], town.wares("Rashid"), &window(50));
         assert_eq!(shops(&pack, Errand::Food).len(), 1);
+    }
+
+    #[test]
+    fn a_shop_it_cannot_get_to_is_left_out_only_when_there_is_another() {
+        let (mut town, defs, reflexes) = (town(), defs(), ReflexDefs::default());
+        let (world, mut pack) = paladin(BOW, 50, &[]);
+        let (here, rashid) = (world.pos.unwrap(), Position::new(103, 103, 7));
+        let food = |town: &Knowledge, pack: &Pack, now: f64| {
+            let shops = Wishes::new(&world, town, pack, &defs, &reflexes, now).shops_for(Errand::Food, here);
+            shops.into_iter().map(|place| place.center).collect::<Vec<_>>()
+        };
+        assert_eq!(food(&town, &pack, 1.0), [rashid]);
+        shuns(&world, &town, &mut pack, (&defs, &reflexes), (rashid, Errand::Food), 600.0, 1.0);
+        assert_eq!(food(&town, &pack, 2.0), [rashid], "the only one there is");
+        // Two more, right beside him.
+        for (name, x) in [("Naji", 102), ("Esrik", 104)] {
+            let mut place = town.places.iter().find(|place| place.center == rashid).unwrap().clone();
+            (place.name, place.center.x) = (name.into(), x);
+            town.places.push(place);
+            town.learn_wares(name, vec![Ware { item: HAM, charges: 8, pays: 0 }]);
+        }
+        for _ in 0..3 {
+            shuns(&world, &town, &mut pack, (&defs, &reflexes), (rashid, Errand::Food), 600.0, 3.0);
+        }
+        let left = food(&town, &pack, 4.0);
+        assert!(left.len() == 2 && !left.contains(&rashid), "{left:?}");
+        assert_eq!(pack.shops.shunned.len(), 1, "once is enough");
+        assert_eq!(food(&town, &pack, 700.0).len(), 3);
     }
 
     #[test]

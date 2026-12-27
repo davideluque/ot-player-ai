@@ -78,6 +78,8 @@ const HELD_UP_SECONDS: f64 = 4.0;
 const ASIDE_SECONDS: f64 = 3.0;
 const ASIDE_AGAIN_SECONDS: f64 = 45.0;
 const CUTS_SECONDS: f64 = 8.0;
+/// And for so long when it has run for minutes and got nowhere.
+const STANDS_SECONDS: f64 = 60.0;
 /// After that it all begins again, with so long for the straight way.
 const TRIES_AGAIN_SECONDS: f64 = 2.0;
 /// A safe place it sees, and could walk to in so many steps, it runs to before any other;
@@ -190,6 +192,9 @@ pub enum Urge {
 pub struct Reflexes {
     /// Who struck at the bot, and when last.
     attackers: HashMap<u32, f64>,
+    /// The one that closes its way, and the target it has only for that.
+    clearing: Option<u32>,
+    begun: Option<u32>,
     /// Blows struck at the bot since it last looked who they came from.
     struck: HashMap<u32, u32>,
     /// How often each kind of monster, by lower-case name, has struck at it.
@@ -221,7 +226,7 @@ pub struct Reflexes {
     in_vain_since: Option<f64>,
     /// The health it had when it began to walk on past those that are at it.
     walked_on_with: Option<u32>,
-    /// What its weapon does nothing to.
+    /// What its weapon or spells do nothing to.
     dull: Dull,
     /// Where the bot stands on the run, since when, and when it last looked.
     held_up: Option<(Position, f64, f64)>,
@@ -383,14 +388,16 @@ impl Siege {
 
 impl Reflexes {
     pub fn on_events(&mut self, events: &[Event], rules: &Rules, now: f64) {
+        self.dull.settle(now);
         for event in events {
             match event {
                 Event::AttackedBy { id } => {
                     self.attackers.insert(*id, now);
                     *self.struck.entry(*id).or_default() += 1;
                 }
+                Event::ManaSpent { amount } => self.dull.spent(*amount, now),
                 Event::CreatureHealth { id, old, new } if new < old => {
-                    self.dull.is_wounded(*id, self.target == Some(*id), now)
+                    self.dull.is_wounded(*id, self.target == Some(*id), rules.fights.turn_seconds, now)
                 }
                 Event::CreatureGone { id } => {
                     self.attackers.remove(id);
@@ -401,11 +408,14 @@ impl Reflexes {
                     }
                 }
                 Event::TargetLost => {
+                    self.dull.lost_target(now);
                     (self.target, self.aim) = (None, None);
                     self.pace.forget_foes();
                 }
                 Event::Died => {
+                    self.dull.interrupted(now);
                     self.attackers.clear();
+                    self.clearing = None;
                     // It wakes up with less on it: what it knew of blows is no use.
                     (self.blows_from, self.hardest) = Default::default();
                     (self.target, self.aim) = (None, None);
@@ -421,6 +431,10 @@ impl Reflexes {
     /// What the server says about a spell or a potion just tried, in the words
     /// the rules give for it.
     fn on_message(&mut self, class: Notice, text: &str, rules: &Rules, now: f64) {
+        // Even a refusal we do not recognise casts doubt on the last attack spell.
+        if class == Notice::Small {
+            self.dull.interrupted(now);
+        }
         let lines = &rules.lines;
         if let Some((who, by)) = super::blow(lines, text).filter(|(who, _)| *who == lines.you) {
             let lost = text[who.len()..].split_whitespace().find_map(|word| word.parse::<u32>().ok()).unwrap_or(0);
@@ -584,10 +598,11 @@ impl Reflexes {
         now: f64,
         out: &mut Vec<Deed>,
     ) -> Option<String> {
+        self.dull.settle(now);
         let strike = defs.strike.as_ref()?;
         let (world, stats) = (around.world, &around.world.stats);
         let here = world.pos?;
-        let foe = world.creatures.get(&self.target?)?;
+        let foe = world.creatures.get(&self.target?).filter(|c| c.visible)?;
         let fights = foe.kind == CreatureKind::Monster && foe.health_percent > 0 && foe.pos.z == here.z;
         let hurt = defs.heal.as_ref().is_some_and(|heal| health_share(world) < heal.below);
         if world.dead || !fights || hurt || now < self.next_strike || around.knowledge.is_safe(here) {
@@ -600,21 +615,27 @@ impl Reflexes {
         let beside = |c: &&crate::world::Creature| {
             c.kind == CreatureKind::Monster && c.health_percent > 0 && c.pos.distance(here) == 1
         };
-        let among_them =
-            on_this_floor().filter(beside).count() >= 2 && !on_this_floor().any(|c| c.kind == CreatureKind::Player);
+        let alone = !on_this_floor().any(|c| c.kind == CreatureKind::Player);
+        let among_them = on_this_floor().filter(beside).count() >= 2 && alone;
         let among_them = among_them && self.ready(Sight::Crowd, world, now);
         let clear = distance <= 1 || world.clear_shot(here, foe.pos);
         let reaches = |s: &Spell| match s.strikes_around() {
             true => among_them,
             false => distance <= s.range.max(1) && clear,
         };
+        // The crowd around it need not include the one it has targeted.
+        let aimed = |s: &Spell| !s.strikes_around() || distance == 1;
         let spells = around.knowledge.strikes.iter();
         let spell = spells
             .filter(|s| s.castable_by(me.vocation, u32::from(stats.level)) && s.mana + reserve <= stats.mana)
             .filter(|s| !self.refused.contains_key(&s.words) && reaches(s))
             .filter(|s| self.ready_at.get(&s.words).is_none_or(|at| now >= *at))
+            .filter(|s| !aimed(s) || !self.dull.spell_in_vain(s, foe, now))
             .max_by_key(|s| (s.level, s.mana))?;
         out.push(Deed::Say(Speech::Say(spell.words.clone())));
+        if aimed(spell) {
+            self.dull.casts(world, spell, foe, alone, now);
+        }
         self.struck_with = Some((spell.words.clone(), now));
         self.ready_at.insert(spell.words.clone(), now + world.rules.fights.spell_seconds(spell.cooldown_ms));
         let pause = world.rules.fights.group_seconds(spell.group_cooldown_ms);
@@ -630,14 +651,28 @@ impl Reflexes {
         names.collect::<Vec<_>>().join(", ")
     }
 
+    /// This one is an enemy like those that have struck at the bot, for as long as it is
+    /// said again. After that only if it has struck.
+    pub fn clears(&mut self, id: Option<u32>, defs: &ReflexDefs, mover: &mut Mover, now: f64, out: &mut Vec<Deed>) {
+        self.begun = self.target.filter(|target| [self.begun, self.clearing].contains(&Some(*target)));
+        self.clearing = id;
+        if self.begun.is_some_and(|begun| id != Some(begun) && !self.struck_lately(begun, defs, now)) {
+            self.stand_down(mover, out);
+        }
+    }
+
+    /// Whether this one really struck lately. One that only stands in the way counts among the attackers too.
+    pub fn struck_lately(&self, id: u32, defs: &ReflexDefs, now: f64) -> bool {
+        self.attackers.get(&id).is_some_and(|at| now - at < calm(defs))
+    }
+
     /// Everyone who struck at the bot lately and is still in sight: (id, monster?).
     fn attackers_now(&self, defs: &ReflexDefs, world: &World, now: f64) -> Vec<(u32, bool)> {
         let Some(here) = world.pos else { return Vec::new() };
-        let calm = defs.fight_back.as_ref().map_or(CALM_AFTER_SECONDS, |f| f.calm_after_seconds);
         let mut found: Vec<(u32, u8, u32, bool)> = world
             .visible_creatures()
             .filter(|c| c.kind != CreatureKind::Npc && c.pos.z == here.z && c.health_percent > 0)
-            .filter(|c| self.attackers.get(&c.id).is_some_and(|at| now - at < calm))
+            .filter(|c| self.clearing == Some(c.id) || self.struck_lately(c.id, defs, now))
             .map(|c| (c.pos.distance(here), c.health_percent, c.id, c.kind == CreatureKind::Monster))
             .collect();
         found.sort();
@@ -1020,8 +1055,7 @@ impl Reflexes {
             let trouble = self.trouble(around.world, now);
             self.next_strike = self.next_strike.max(now + self.pace.seconds(trouble));
         }
-        let reach =
-            reach(around.world.item_types(), &around.world.inventory, super::quiver::open(around.world)).min(STAND_OFF);
+        let reach = fighting_reach(around.world);
         let distance = foe.pos.distance(here);
         // A new foe, or another weapon in hand (the arrows ran out, or are back):
         // the distance is judged afresh.
@@ -1165,6 +1199,27 @@ impl Reflexes {
         world.visible_creatures().filter(|c| self.dull.against(world, c, now)).map(|c| c.id).collect()
     }
 
+    /// It got nowhere with this one: only when there is no way out does it go for it again.
+    pub fn lets_be(&mut self, foe: u32, until: f64, now: f64) {
+        self.dull.lets_be(foe, until, now);
+    }
+
+    /// Whether the one it fights is a player who is hitting it.
+    pub fn defends_itself_against_a_player(&self, defs: &ReflexDefs, world: &World, now: f64) -> bool {
+        self.target.is_some_and(|target| self.attackers_now(defs, world, now).contains(&(target, false)))
+    }
+
+    /// Running gets it nowhere: not to that refuge, then, and aside before straight on. Where
+    /// it has only run and not fought (`only_ran`), it makes a stand for a while, whoever it is.
+    pub fn runs_another_way(&mut self, only_ran: bool, now: f64) {
+        (self.refuge, self.refuge_again_at) = (None, now + REFUGE_HOLDS);
+        self.aside_again_at = now;
+        if only_ran {
+            self.no_way_until = now + STANDS_SECONDS;
+            self.dull.lets_nobody_be();
+        }
+    }
+
     /// The monsters that are at the bot right now, nearest first.
     pub fn monsters_attacking(&self, defs: &ReflexDefs, world: &World, now: f64) -> Vec<u32> {
         let attackers = self.attackers_now(defs, world, now);
@@ -1191,6 +1246,11 @@ impl Reflexes {
             out.push(Deed::Attack(0));
         }
     }
+}
+
+/// An attacker that has not struck for so long is forgotten.
+fn calm(defs: &ReflexDefs) -> f64 {
+    defs.fight_back.as_ref().map_or(CALM_AFTER_SECONDS, |fight_back| fight_back.calm_after_seconds)
 }
 
 /// Health as a share of full health; 1 when the server has not said yet.
@@ -1286,6 +1346,11 @@ struct Aim {
     unchanged_since: f64,
     keep: u32,
     reach: u32,
+}
+
+/// How far off the bot fights with what it holds now, before it tries closing in.
+pub fn fighting_reach(world: &World) -> u32 {
+    reach(world.item_types(), &world.inventory, super::quiver::open(world)).min(STAND_OFF)
 }
 
 /// How far the weapon in the bot's hands reaches: 1 for a blade or bare hands,
@@ -2062,6 +2127,34 @@ mod tests {
     }
 
     #[test]
+    fn what_no_longer_closes_the_way_is_let_go_of_unless_it_has_struck() {
+        // It strikes at 3 seconds or never; the way is open from then on.
+        let lets_go = |struck: bool, calm_after_seconds: f64, at: f64| {
+            let mut s = Setup::with_a_temple();
+            s.defs.fight_back = Some(FightBack { calm_after_seconds });
+            s.health(200, 0, 0.0);
+            s.appears(RAT, "Rat", 101, 100);
+            s.reflexes.clears(Some(RAT), &s.defs, &mut s.mover, 1.0, &mut Vec::new());
+            for tick in 10..30 {
+                s.act(f64::from(tick) * 0.1);
+            }
+            assert_eq!(s.reflexes.target(), Some(RAT));
+            if struck {
+                s.reflexes.on_events(&[Event::AttackedBy { id: RAT }], s.world.rules, 3.0);
+            }
+            let mut out = Vec::new();
+            for now in [3.1, at] {
+                s.reflexes.clears(None, &s.defs, &mut s.mover, now, &mut out);
+            }
+            s.reflexes.target().is_none() && out.contains(&Deed::Attack(0))
+        };
+        assert!(lets_go(false, 8.0, 3.2));
+        assert!(!lets_go(true, 8.0, 10.0), "it defends itself");
+        assert!(lets_go(true, 8.0, 11.5), "and no longer than that");
+        assert!(!lets_go(true, 20.0, 11.5), "how long is written in the files");
+    }
+
+    #[test]
     fn what_its_rod_does_nothing_to_it_leaves_alone() {
         let mut s = Setup::with_a_temple();
         s.world.inventory[Slot::LeftHand] = Some(Item::new(ROD));
@@ -2203,6 +2296,173 @@ mod tests {
         assert_eq!(s.reflexes.worst_blow("Bear", 110), 110);
     }
 
+    impl Setup {
+        fn casting(best: &str) -> Self {
+            let mut s = Self::with_a_temple();
+            let attack = |words: &str, level| Spell {
+                words: words.into(),
+                group: "attack".into(),
+                level,
+                mana: 20,
+                aggressive: true,
+                at_the_target: true,
+                range: 3,
+                ..Spell::default()
+            };
+            s.knowledge.strikes = vec![attack("exori vis", 1), attack(best, 2)];
+            s.health(200, 100, 0.0);
+            s.appears(RAT, "Rat", 101, 100);
+            s.reflexes.target = Some(RAT);
+            s
+        }
+
+        fn says(&mut self, now: f64) -> Option<String> {
+            let around =
+                Surroundings { world: &self.world, knowledge: &self.knowledge, claims: &self.claims, owner: ME };
+            self.reflexes.strike(&self.defs, &around, KNIGHT, &mut self.rng, now, &mut Vec::new())
+        }
+
+        fn casts(&mut self, words: &str, now: f64) {
+            self.health(200, 100, now);
+            assert_eq!(self.says(now).as_deref(), Some(words));
+            self.health(200, 80, now);
+        }
+    }
+
+    #[test]
+    fn three_casts_without_a_scratch_and_it_tries_another_spell_on_that_kind_of_monster() {
+        let mut s = Setup::casting("exori mort");
+        s.casts("exori mort", 1.0);
+        s.casts("exori mort", 5.0);
+        s.casts("exori mort", 9.0);
+        s.appears(BEAR, "Bear", 101, 101);
+        s.reflexes.target = Some(BEAR);
+        s.casts("exori mort", 13.0);
+        s.appears(RAT + 2, "RAT", 100, 101);
+        s.reflexes.target = Some(RAT + 2);
+        s.casts("exori vis", 17.0);
+        s.knowledge.strikes.remove(0);
+        assert_eq!(s.says(21.0), None);
+        s.casts("exori mort", 3700.0);
+    }
+
+    #[test]
+    fn one_wound_from_the_spell_starts_the_count_anew() {
+        let mut s = Setup::casting("exori mort");
+        s.casts("exori mort", 1.0);
+        s.casts("exori mort", 5.0);
+        assert_eq!(s.says(9.0).as_deref(), Some("exori mort"));
+        s.server_says(Report::CreatureHealth { id: RAT, percent: 99 }, 9.2);
+        s.server_says(Report::CreatureHealth { id: RAT, percent: 100 }, 9.3);
+        s.reflexes.on_events(&[Event::TargetLost, Event::CreatureGone { id: RAT }], s.world.rules, 9.3);
+        s.health(200, 60, 9.4);
+        s.appears(RAT + 2, "Rat", 101, 101);
+        s.reflexes.target = Some(RAT + 2);
+        s.casts("exori mort", 13.0);
+        // Too late to be the spell.
+        s.server_says(Report::CreatureHealth { id: RAT + 2, percent: 90 }, 15.0);
+        s.casts("exori mort", 17.0);
+        s.casts("exori mort", 21.0);
+        s.casts("exori vis", 25.0);
+    }
+
+    #[test]
+    fn a_spell_that_never_left_teaches_nothing() {
+        let mut s = Setup::casting("exori mort");
+        s.casts("exori mort", 1.0);
+        s.casts("exori mort", 5.0);
+        s.casts("exori mort", 9.0);
+        s.text(Notice::Small, "You are exhausted.", 9.2);
+        assert_eq!(s.says(13.0).as_deref(), Some("exori mort"));
+        // No mana spent, even though no refusal came either.
+        s.casts("exori mort", 17.0);
+        s.reflexes.on_events(&[Event::TargetLost], s.world.rules, 17.1);
+        s.reflexes.target = Some(RAT);
+        s.casts("exori mort", 21.0);
+        s.casts("exori vis", 25.0);
+    }
+
+    #[test]
+    fn a_wound_that_might_be_from_burning_or_somebody_else_takes_one_miss_back() {
+        for burning in [true, false] {
+            let mut s = Setup::casting("exori mort");
+            s.casts("exori mort", 1.0);
+            s.casts("exori mort", 5.0);
+            if burning {
+                s.knowledge.strikes[1].words = "utori vis".into();
+                s.casts("utori vis", 9.0);
+                s.knowledge.strikes[1].words = "exori mort".into();
+            } else {
+                s.appears(ME + 1, "Somebody", 102, 100);
+            }
+            s.casts("exori mort", 13.0);
+            s.server_says(Report::CreatureHealth { id: RAT, percent: 99 }, 13.2);
+            s.casts("exori mort", 17.0);
+            s.casts("exori mort", 21.0);
+            s.casts("exori vis", 25.0);
+        }
+    }
+
+    #[test]
+    fn a_stray_now_and_then_among_casts_that_go_with_a_wound_does_not_add_up() {
+        let mut s = Setup::casting("exori mort");
+        s.world.inventory[Slot::LeftHand] = Some(Item::new(ROD));
+        for round in 0..12 {
+            let now = 1.0 + 4.0 * f64::from(round);
+            s.casts("exori mort", now);
+            let foe = s.world.creatures.get(&RAT).unwrap();
+            s.reflexes.dull.strikes(&s.world, foe, 3, true, now);
+            // Three in four go with a wound, from the rod or from the spell.
+            if round % 4 != 0 {
+                let percent = 99 - round;
+                s.server_says(Report::CreatureHealth { id: RAT, percent }, now + 0.2);
+            }
+        }
+        s.casts("exori mort", 60.0);
+    }
+
+    #[test]
+    fn only_a_cast_that_went_through_can_explain_a_wound_in_place_of_the_rod() {
+        for paid in [true, false] {
+            let mut s = Setup::casting("utori flam");
+            s.world.inventory[Slot::LeftHand] = Some(Item::new(ROD));
+            for tenth in 0..=170 {
+                let foe = s.world.creatures.get(&RAT).unwrap();
+                s.reflexes.dull.strikes(&s.world, foe, 3, true, f64::from(tenth) / 10.0);
+            }
+            assert!(s.reflexes.in_vain(&s.world, RAT, 17.0));
+            assert_eq!(s.says(17.0).as_deref(), Some("utori flam"));
+            s.server_says(Report::CreatureHealth { id: RAT, percent: 99 }, 17.1);
+            if paid {
+                s.health(200, 80, 17.2);
+            }
+            s.reflexes.on_events(&[], s.world.rules, 18.5);
+            assert_eq!(s.reflexes.in_vain(&s.world, RAT, 18.5), paid);
+        }
+    }
+
+    #[test]
+    fn burning_leaves_only_the_quiet_turns_to_judge_a_rod_by() {
+        for good in [false, true] {
+            let mut s = Setup::casting("utori flam");
+            s.world.inventory[Slot::LeftHand] = Some(Item::new(ROD));
+            for tenth in 0..=440 {
+                let now = f64::from(tenth) / 10.0;
+                if tenth % 100 == 0 {
+                    s.casts("utori flam", now);
+                }
+                // Burning every four seconds. A good rod also wounds it every two.
+                if tenth % 40 == 10 || (good && tenth % 20 == 10) {
+                    let percent = 99 - (tenth / 10) as u8;
+                    s.server_says(Report::CreatureHealth { id: RAT, percent }, now);
+                }
+                let foe = s.world.creatures.get(&RAT).unwrap();
+                s.reflexes.dull.strikes(&s.world, foe, 3, true, now);
+            }
+            assert_eq!(s.reflexes.in_vain(&s.world, RAT, 44.0), !good);
+        }
+    }
+
     #[test]
     fn says_attack_spells_with_mana_to_spare_and_none_that_could_hit_a_bystander() {
         let mut s = Setup::with_a_temple();
@@ -2224,28 +2484,23 @@ mod tests {
         let here = s.world.pos.unwrap();
         s.health(200, 0, 0.0);
         (s.world.stats.level, s.world.stats.max_mana, s.world.stats.mana) = (40, 400, 400);
-        let says = |s: &mut Setup, now: f64| {
-            let around = Surroundings { world: &s.world, knowledge: &s.knowledge, claims: &s.claims, owner: ME };
-            let mut out = Vec::new();
-            s.reflexes.strike(&s.defs, &around, KNIGHT, &mut s.rng, now, &mut out)
-        };
         s.appears(RAT, "Rat", here.x + 1, here.y);
-        assert_eq!(says(&mut s, 1.0), None, "it is not fighting anybody");
+        assert_eq!(s.says(1.0), None, "it is not fighting anybody");
         s.reflexes.target = Some(RAT);
-        assert_eq!(says(&mut s, 1.0).as_deref(), Some("exori ico"), "one monster: the one that strikes one");
-        assert_eq!(says(&mut s, 1.5), None, "not in one breath");
+        assert_eq!(s.says(1.0).as_deref(), Some("exori ico"), "one monster: the one that strikes one");
+        assert_eq!(s.says(1.5), None, "not in one breath");
         s.appears(RAT + 1, "Rat", here.x + 1, here.y + 1);
-        assert_eq!(says(&mut s, 10.0).as_deref(), Some("exori"), "among two of them");
+        assert_eq!(s.says(10.0).as_deref(), Some("exori"), "among two of them");
         s.appears(ME + 1, "Somebody", here.x + 5, here.y);
         assert_eq!(s.world.creatures.get(&(ME + 1)).map(|c| c.kind), Some(CreatureKind::Player));
-        assert_eq!(says(&mut s, 20.0).as_deref(), Some("exori ico"), "somebody is near");
+        assert_eq!(s.says(20.0).as_deref(), Some("exori ico"), "somebody is near");
         s.world.stats.mana = 220;
-        assert_eq!(says(&mut s, 30.0), None, "the rest is for healing");
+        assert_eq!(s.says(30.0), None, "the rest is for healing");
         s.world.stats.mana = 400;
         s.reflexes.on_message(Notice::Small, "You are exhausted.", s.world.rules, 30.5);
-        assert_eq!(says(&mut s, 40.0).as_deref(), Some("exori ico"));
+        assert_eq!(s.says(40.0).as_deref(), Some("exori ico"));
         s.world.stats.health = 90;
-        assert_eq!(says(&mut s, 50.0), None, "healing comes first");
+        assert_eq!(s.says(50.0), None, "healing comes first");
     }
 
     #[test]
