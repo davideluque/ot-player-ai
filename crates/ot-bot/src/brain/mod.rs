@@ -4,6 +4,7 @@
 //! Logic lives in Rust (`pieces`, `tree`, `goals`, `needs`); what the bots actually
 //! do is described in data files (`data`), which only name those pieces.
 
+pub mod absence;
 pub mod band;
 pub mod banking;
 pub mod bodies;

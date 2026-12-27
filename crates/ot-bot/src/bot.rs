@@ -1,6 +1,7 @@
 //! One bot's life: log in, sense, think, act, and log out when asked.
 
 use crate::api::view::Happening;
+use crate::brain::absence::Seen;
 use crate::brain::data::Behavior;
 use crate::brain::temperament::People;
 use crate::brain::{tree, Brain, Shared};
@@ -14,7 +15,7 @@ use crate::world::{Event, World};
 use anyhow::Result;
 use ot_data::ItemTypes;
 use ot_game::report::{Notice, Report, Voice};
-use ot_game::{Deed, Place, Rules, Slot};
+use ot_game::{Deed, Place, Position, Rules, Slot};
 use std::cell::RefCell;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
@@ -162,7 +163,7 @@ pub async fn run_session(
         home: entry.home.clone(),
         night: entry.night(setup.hours_ahead_of_utc)?,
         seconds_since_death: status.borrow().died_at.map(|at| at.elapsed().as_secs_f64()),
-        death_place: status.borrow().died_where.map(|(x, y, z)| ot_game::Position::new(x, y, z)),
+        death_place: status.borrow().died_where.map(|(x, y, z)| Position::new(x, y, z)),
     };
     let mut brain = Brain::new(current, entry.personality, setup.blocked_words.clone(), Rng::from_entropy(), shared);
     let started = Instant::now();
@@ -174,6 +175,8 @@ pub async fn run_session(
     let mut leaving: Option<(f64, f64)> = None;
     let mut walked_out_at = f64::NEG_INFINITY;
     let mut died = false;
+    // Whether it has looked how its character is since it logged in.
+    let mut looked = false;
     let mut reloadable = true;
     // A break the bot's own plan asked for, and what of its counters is already in the tally.
     let mut away: Option<f64> = None;
@@ -190,6 +193,16 @@ pub async fn run_session(
     tell(Happening::new("login", "logged in", None));
     let diary = setup.memory.diary(name);
     let area = |world: &World| world.pos.and_then(|pos| setup.knowledge.area(pos));
+    // Every death is written down in this one way, whenever the bot learns of it.
+    let write_down_a_death = |at: Instant, pos: Option<Position>| {
+        tell(Happening::new("death", "died", pos));
+        diary.note("died", pos.and_then(|pos| setup.knowledge.area(pos)));
+        let mut s = status.borrow_mut();
+        s.deaths += 1;
+        s.died_at = Some(at);
+        s.died_where = pos.map(|p| (p.x, p.y, p.z));
+        s.seen = None;
+    };
     let mut standing_at = 0.0f64;
     let mut recording = setup.recorder.of(name);
 
@@ -201,6 +214,11 @@ pub async fn run_session(
                 let now = started.elapsed().as_secs_f64();
                 let Some(heard) = reports? else {
                     let made_room = setup.roster.asked_to_leave(name);
+                    // This is how the server confirms a logout, but in a fight it grants none:
+                    // then the connection was lost, and the character stands there still.
+                    if leaving.is_some() && !status.borrow().in_a_fight {
+                        status.borrow_mut().seen = None;
+                    }
                     return Ok(match (died, leaving.is_some(), away) {
                         (true, _, _) => SessionEnd::Died,
                         (_, true, Some(_)) if made_room && !*stop.borrow() => SessionEnd::MadeRoom,
@@ -241,13 +259,7 @@ pub async fn run_session(
                             // Nothing but a logout is accepted after death.
                             died = true;
                             log::line(name, "died");
-                            tell(Happening::new("death", "died", world.pos));
-                            diary.note("died", area(&world));
-                            let mut s = status.borrow_mut();
-                            s.deaths += 1;
-                            s.died_at = Some(Instant::now());
-                            s.died_where = world.pos.map(|p| (p.x, p.y, p.z));
-                            drop(s);
+                            write_down_a_death(Instant::now(), world.pos);
                             out.push(Deed::Logout);
                         }
                         // What an NPC says to the bot alone: the other half of its deals.
@@ -271,6 +283,16 @@ pub async fn run_session(
                         }
                         _ => {}
                     }
+                }
+                if let Some(seen) = Seen::of(&world).filter(|_| !died) {
+                    let last = status.borrow().seen.filter(|_| !looked);
+                    looked = true;
+                    if let Some(last) = last.filter(|last| last.died_before(&seen, &setup.knowledge)) {
+                        log::line(name, "died while the connection was gone");
+                        write_down_a_death(last.at, Some(last.pos));
+                        brain.died_unseen(&last, now);
+                    }
+                    status.borrow_mut().seen = Some(seen);
                 }
                 setup.watches.of(name, |watch| watch.saw(&world, &events));
                 recording.saw(&world, &events);
