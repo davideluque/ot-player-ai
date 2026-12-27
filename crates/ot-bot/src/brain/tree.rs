@@ -942,6 +942,7 @@ impl Node {
                     if let (true, true, Some(ground)) = (ctx.hunter.spent && !beyond_it, soon, ground) {
                         let not_before = super::back_at(ctx.now, ctx.personality);
                         let places = ctx.world.pos.into_iter().chain([ground.center]);
+                        ctx.ran_from.retain(|(_, until)| ctx.now < *until);
                         ctx.ran_from.extend(places.map(|place| (place, not_before)));
                     }
                     let why = match (beyond_it, ctx.hunter.spent) {

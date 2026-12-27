@@ -2424,8 +2424,11 @@ mod tests {
             let now = comes_to_its_ground(&mut brain, &mut world, 1.0) + seconds;
             let middle = brain.trip.map(|i| brain.shared.knowledge.grounds[i].center);
             has(&mut world, 200, 10);
+            let long_ago = (Position::new(1, 1, 7), now - 1.0);
+            brain.ran_from.push(long_ago);
             brain.tick(&world, now, &mut Vec::new());
             assert!(brain.trip_over, "{}", brain.status.activity);
+            assert!(brain.ran_from == [long_ago] || !brain.ran_from.contains(&long_ago), "it piles up");
             brain.ran_from.iter().any(|(place, until)| Some(*place) == middle && *until > now)
         };
         assert!(drained_after(90.0));
