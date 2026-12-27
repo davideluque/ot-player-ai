@@ -58,8 +58,8 @@ struct Judge {
 }
 
 impl Judge {
-    /// The new limit, when there is to be one: `wanted` are to play and `limit`
-    /// may at the moment.
+    /// The new limit, when there is to be one: `wanted` are to play, those called into the
+    /// game beside the number asked for among them, and `limit` may at the moment.
     fn look(&mut self, trouble: bool, wanted: usize, limit: usize) -> Option<usize> {
         if trouble {
             (self.bad, self.good) = (self.bad + 1, 0);
@@ -88,7 +88,7 @@ pub async fn watch(limits: Limits, roster: Rc<Roster>) {
     loop {
         every.tick().await;
         let trouble = look(&limits).await.trouble(&limits);
-        let Some(limit) = judge.look(trouble.is_some(), roster.wanted(), roster.limit()) else { continue };
+        let Some(limit) = judge.look(trouble.is_some(), roster.asked_for(), roster.limit()) else { continue };
         match trouble {
             Some(trouble) => log::line("otbot", format!("{trouble}: only {limit} play until it is better")),
             None if limit == usize::MAX => log::line("otbot", "all is well again: everybody may play"),
@@ -140,7 +140,7 @@ pub fn address(url: &str) -> Option<(String, String)> {
     Some((format!("127.0.0.1:{port}"), format!("/{page}")))
 }
 
-async fn ask(host: &str, page: &str) -> Option<String> {
+pub(crate) async fn ask(host: &str, page: &str) -> Option<String> {
     let asked = async {
         let mut stream = TcpStream::connect(host).await.ok()?;
         let request = format!("GET {page} HTTP/1.0\r\nHost: {host}\r\nConnection: close\r\n\r\n");
@@ -155,9 +155,13 @@ async fn ask(host: &str, page: &str) -> Option<String> {
 }
 
 fn number(body: &str, field: &str) -> Option<f64> {
+    json(body)?.get(field)?.as_f64()
+}
+
+pub(crate) fn json(body: &str) -> Option<serde_json::Value> {
     // From brace to brace: an answer in chunks has their lengths around it.
     let (from, to) = (body.find('{')?, body.rfind('}')?);
-    serde_json::from_str::<serde_json::Value>(body.get(from..=to)?).ok()?.get(field)?.as_f64()
+    serde_json::from_str(body.get(from..=to)?).ok()
 }
 
 #[cfg(test)]

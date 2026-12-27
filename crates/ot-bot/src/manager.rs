@@ -17,11 +17,13 @@ use crate::net::WaitList;
 use crate::rng::Rng;
 use crate::roster::{self, Roster};
 use crate::status::BotStatus;
+use crate::visitors::{self, Whereabouts};
 use crate::wardrobe::Wardrobe;
 use anyhow::{anyhow, bail, Context, Result};
 use ot_data::{GameData, Source};
-use ot_game::Rules;
+use ot_game::{Position, Rules};
 use std::cell::{Cell, RefCell};
+use std::collections::HashSet;
 use std::future::Future;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
@@ -279,7 +281,10 @@ async fn supervise(
     // Whoever asks for a number of bots gets that number: with a place free and
     // nobody waiting for it, a break ends early. Hours that the settings give a bot
     // are kept whatever happens.
-    let called = |away: f64| away >= SHORTEST_BREAK && entry.plays.is_none() && setup.roster.is_short();
+    let keeps_hours = entry.plays.is_some();
+    let called = |away: f64| {
+        away >= SHORTEST_BREAK && !keeps_hours && (setup.roster.is_called(&name) || setup.roster.is_short())
+    };
     // Whether the bot holds one of the places for bots in the game.
     let mut has_place = false;
     loop {
@@ -303,8 +308,8 @@ async fn supervise(
                 break;
             }
         }
-        // While it waited for its turn, everybody was told to leave.
-        if setup.roster.asked_to_leave(&name) {
+        // While it waited for its turn, everybody was told to leave, or fewer may play now.
+        if setup.roster.asked_to_leave(&name) || setup.roster.too_many() > 0 {
             setup.roster.give_up_place(&name);
             has_place = false;
             continue;
@@ -370,7 +375,12 @@ async fn supervise(
             Ok(SessionEnd::Break(seconds)) => {
                 failures = 0;
                 log::line(&name, "logged out");
-                if away_unless(seconds, "taking a break", &status, &mut stop, called).await {
+                if !keeps_hours {
+                    setup.roster.takes_a_break(&name);
+                }
+                let stopped = away_unless(seconds, "taking a break", &status, &mut stop, called).await;
+                setup.roster.break_is_over(&name);
+                if stopped {
                     break;
                 }
                 continue;
@@ -500,12 +510,17 @@ pub async fn run(config: Config, shutdown: impl Future<Output = ()>) -> Result<(
         interval: Duration::from_secs_f64(config.bots.login_interval_seconds),
     });
     let mut statuses: Vec<Rc<RefCell<BotStatus>>> = Vec::new();
+    // Those whose hours the settings say come and go by those alone.
+    let keep_hours: Rc<RefCell<HashSet<String>>> = Rc::default();
     let (done_tx, mut done_rx) = mpsc::unbounded_channel::<(String, Farewell)>();
     let mut names: Vec<String> = Vec::new();
     let mut farewells: Vec<(String, Farewell)> = Vec::new();
     // Starts a bot's life in the program: it waits its turn for a place by itself.
     let start = |entry: BotEntry| -> Rc<RefCell<BotStatus>> {
         let name = entry.name.clone();
+        if entry.plays.is_some() {
+            keep_hours.borrow_mut().insert(name.clone());
+        }
         let status =
             Rc::new(RefCell::new(BotStatus { name: name.clone(), state: "waiting".into(), ..Default::default() }));
         setup.watches.of(&name, |watch| watch.is(entry.gender));
@@ -534,6 +549,18 @@ pub async fn run(config: Config, shutdown: impl Future<Output = ()>) -> Result<(
     let mut next_farewell = Instant::now();
     let mut look = tokio::time::interval(Duration::from_secs(2));
     let watching = tokio::task::spawn_local(crate::pressure::watch(config.limits.clone(), Rc::clone(&roster)));
+    // Where people play, for as long as the settings want to know. This end stays open
+    // when nobody looks, so that nothing ever arrives.
+    let (people_tx, mut people_rx) = mpsc::unbounded_channel::<Vec<Whereabouts>>();
+    let looking = config.life_around_players.enabled.then(|| {
+        roster.set_most(config.bots.max_online);
+        let cities: Vec<String> = setup.knowledge.cities().iter().map(|city| city.name.clone()).collect();
+        if cities.is_empty() {
+            log::line("otbot", "[life_around_players] does nothing: the bots know no city by name here");
+        }
+        let (settings, bots) = (config.life_around_players.clone(), Rc::clone(&setup.bots));
+        tokio::task::spawn_local(visitors::watch(settings, bots, cities, people_tx.clone()))
+    });
     // Told to stop: until this moment everybody may finish and go somewhere safe.
     let mut stops_at: Option<Instant> = None;
 
@@ -600,6 +627,15 @@ pub async fn run(config: Config, shutdown: impl Future<Output = ()>) -> Result<(
                         let pause = config.bots.login_interval_seconds * rng.range(1.5, 4.0);
                         next_farewell = Instant::now() + Duration::from_secs_f64(pause);
                     }
+                }
+            }
+            Some(people) = people_rx.recv(), if stopping_since.is_none() && stops_at.is_none() => {
+                if roster.called() >= config.life_around_players.places {
+                    continue;
+                }
+                let (play, rest) = whereabouts(&setup.knowledge, &roster, &statuses, &keep_hours.borrow());
+                if let Some(name) = visitors::who_comes(&people, &play, &rest, &mut rng).filter(|name| roster.call(name)) {
+                    log::line("otbot", format!("{name} comes back early"));
                 }
             }
             Some(request) = control.next() => match request.command {
@@ -677,6 +713,9 @@ pub async fn run(config: Config, shutdown: impl Future<Output = ()>) -> Result<(
         }
     }
     watching.abort();
+    if let Some(looking) = looking {
+        looking.abort();
+    }
     // Say plainly who is certainly out of the game and who may not be.
     let mut doubts: Vec<String> = Vec::new();
     for name in &names {
@@ -698,6 +737,28 @@ pub async fn run(config: Config, shutdown: impl Future<Output = ()>) -> Result<(
     }
     log::line("otbot", "stopped");
     result
+}
+
+/// Where the bots are that play, and where those left the game that could come back.
+fn whereabouts(
+    knowledge: &Knowledge,
+    roster: &Roster,
+    statuses: &[Rc<RefCell<BotStatus>>],
+    keep_hours: &HashSet<String>,
+) -> (Vec<Whereabouts>, Vec<(String, Whereabouts)>) {
+    let may_come = roster.may_be_called();
+    let (mut play, mut rest) = (Vec::new(), Vec::new());
+    for status in statuses.iter().map(|status| status.borrow()) {
+        let Some((x, y, z)) = status.pos else { continue };
+        let Some(city) = knowledge.city_index(Position::new(x, y, z)) else { continue };
+        let there = Whereabouts { city, level: u32::from(status.level) };
+        if status.state == "online" {
+            play.push(there);
+        } else if may_come.contains(&status.name) && !keep_hours.contains(&status.name) {
+            rest.push((status.name.clone(), there));
+        }
+    }
+    (play, rest)
 }
 
 /// The bot to ask when fewer may be online: one that is in the game and has
