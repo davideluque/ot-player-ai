@@ -109,6 +109,13 @@ const MAKE_ROOM_SECONDS: (f64, f64) = (5.0, 40.0);
 const CROWDED_SECONDS: f64 = 1800.0;
 /// About so long a bot rather hunts elsewhere than where it had to run.
 const RAN_FROM_SECONDS: f64 = 1800.0;
+
+/// Until when a bot rather hunts elsewhere than where it had no luck now. The bold are
+/// back sooner.
+fn back_at(now: f64, personality: &Personality) -> f64 {
+    now + RAN_FROM_SECONDS * (1.5 - personality.brave)
+}
+
 /// A plan that comes to nothing so soon after a flight leaves the bot among monsters.
 const AFTER_A_FLIGHT_SECONDS: f64 = 300.0;
 /// Within this time of the last flight on it, a plan does not go on after another one: what
@@ -292,8 +299,8 @@ pub struct Brain {
     making_room: Option<(f64, Option<f64>)>,
     /// Where monsters came without end, and until when it goes round there.
     crowded: Vec<(Position, f64)>,
-    /// Where it had to run, and where it was going to hunt then, and until when it
-    /// rather hunts elsewhere.
+    /// Where it had to run or was soon out of mana, and where it was going to hunt then,
+    /// and until when it rather hunts elsewhere.
     ran_from: Vec<(Position, f64)>,
     /// When it last ran for its life.
     fled_at: Option<f64>,
@@ -1585,8 +1592,8 @@ impl Brain {
                 (true, _) => ", with nothing to fight with",
                 (false, _) => "",
             };
-            // The next hunt goes somewhere else, if there is such a place. The bold are back sooner.
-            let until = now + RAN_FROM_SECONDS * (1.5 - self.personality.brave);
+            // The next hunt goes somewhere else, if there is such a place.
+            let until = back_at(now, &self.personality);
             let ground = self.trip.and_then(|i| self.shared.knowledge.grounds.get(i)).map(|ground| ground.center);
             self.ran_from.retain(|(_, until)| now < *until);
             self.ran_from.extend(world.pos.into_iter().chain(ground).map(|place| (place, until)));
@@ -1815,7 +1822,7 @@ impl Brain {
                 trail: vec![goals[cur].name.clone()],
                 activity: String::new(),
                 acted: false,
-                ran_from: &self.ran_from,
+                ran_from: &mut self.ran_from,
                 reflexes: &mut self.reflexes,
                 quarrels: &mut self.quarrels,
                 begins,
@@ -2390,16 +2397,39 @@ mod tests {
         has(&mut world, 200, 100);
         world.inventory[Slot::LeftHand] = Some(Item::new(BOW));
         world.inventory[Slot::Belt] = Some(Item { id: ARROW, subtype: Some(50) });
-        let mut now = 1.0;
-        while !brain.plan_fights && now < 60.0 {
-            brain.tick(&world, now, &mut Vec::new());
+        let now = comes_to_its_ground(&mut brain, &mut world, 1.0);
+        assert_eq!(brain.chooser.current, hunt);
+        (brain, world, now)
+    }
+
+    /// It sets out to hunt and gets there. Gives the time.
+    fn comes_to_its_ground(brain: &mut Brain, world: &mut World, mut now: f64) -> f64 {
+        let end = now + 60.0;
+        while !brain.plan_fights && now < end {
+            brain.tick(world, now, &mut Vec::new());
             if let Some(to) = brain.mover.goal().filter(|_| brain.trip.is_some()) {
-                stand_at(&mut world, to);
+                crate::world::tests::stand_at(world, to);
             }
             now += 0.5;
         }
-        assert!(brain.plan_fights && brain.chooser.current == hunt, "it hunts: {}", brain.status.activity);
-        (brain, world, now)
+        assert!(brain.plan_fights, "it hunts: {}", brain.status.activity);
+        now
+    }
+
+    #[test]
+    fn a_ground_that_soon_drains_a_mage_counts_like_one_it_ran_from() {
+        let drained_after = |seconds: f64| {
+            let (mut brain, mut world) = back_from_a_flight(crate::world::tests::ROD, false);
+            has(&mut world, 200, 100);
+            let now = comes_to_its_ground(&mut brain, &mut world, 1.0) + seconds;
+            let middle = brain.trip.map(|i| brain.shared.knowledge.grounds[i].center);
+            has(&mut world, 200, 10);
+            brain.tick(&world, now, &mut Vec::new());
+            assert!(brain.trip_over, "{}", brain.status.activity);
+            brain.ran_from.iter().any(|(place, until)| Some(*place) == middle && *until > now)
+        };
+        assert!(drained_after(90.0));
+        assert!(!drained_after(900.0), "a hunt like any other");
     }
 
     #[test]

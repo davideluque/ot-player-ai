@@ -56,7 +56,7 @@ pub struct Ctx<'a> {
     pub acted: bool,
     /// The body's own fighting, which a hunting step borrows.
     /// Where it had to run lately, and until when it rather hunts elsewhere.
-    pub ran_from: &'a [(Position, f64)],
+    pub ran_from: &'a mut Vec<(Position, f64)>,
     pub reflexes: &'a mut Reflexes,
     pub quarrels: &'a mut super::quarrel::Quarrels,
     /// Whether the bot may begin a fight with a player at all just now.
@@ -392,6 +392,9 @@ fn rather_not(ctx: &Ctx) -> Vec<usize> {
     grounds.extend(bad.map(|(i, _)| i));
     grounds
 }
+
+/// A hunt that has used up a mage's mana sooner than this counts against its ground.
+const DRAINED_SOON_SECONDS: f64 = 600.0;
 
 /// How long a bot tries to get out of the wild after a flight, before it goes on with
 /// whatever comes to its mind there.
@@ -934,6 +937,13 @@ impl Node {
                 let may_change = ctx.hunter.bare_handed || ctx.hunter.courage.is_some();
                 let beyond_it = may_change && ground.is_some_and(|g| !hunting::suits(g, &ctx.hunter));
                 if armed == Armed::Empty || beyond_it || ctx.hunter.spent {
+                    // So soon out of mana, it is no ground for this mage: like one it ran from.
+                    let soon = moving_on.began.is_some_and(|began| ctx.now - began < DRAINED_SOON_SECONDS);
+                    if let (true, true, Some(ground)) = (ctx.hunter.spent, soon, ground) {
+                        let not_before = super::back_at(ctx.now, ctx.personality);
+                        let places = ctx.world.pos.into_iter().chain([ground.center]);
+                        ctx.ran_from.extend(places.map(|place| (place, not_before)));
+                    }
                     let why = match (beyond_it, ctx.hunter.spent) {
                         (true, _) if !ctx.hunter.bare_handed => "not up to this place any more",
                         (true, _) if armed == Armed::Ready => "little left to throw",
