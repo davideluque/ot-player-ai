@@ -1272,6 +1272,7 @@ mod tests {
         behavior: Rc<Behavior>,
         status: Rc<RefCell<BotStatus>>,
         people: Rc<RefCell<People>>,
+        stop: watch::Sender<bool>,
     }
 
     /// Far from the temple.
@@ -1284,26 +1285,17 @@ mod tests {
             setup.memory = Memory::open(&dir.join("memory.sqlite"), "here").unwrap();
             let entry = load_entries(&config).unwrap().remove(0);
             let (status, people) = Default::default();
-            Life { sim, dir, setup, entry, behavior: Rc::new(behavior), status, people }
+            Life { sim, dir, setup, entry, behavior: Rc::new(behavior), status, people, stop: watch::channel(false).0 }
         }
 
         /// A session in which this happens as soon as the bot is in the game.
         async fn session(&self, happens: impl Future<Output = ()>) -> Result<SessionEnd> {
             let (_behavior, mut behavior) = watch::channel(Rc::clone(&self.behavior));
-            let (_stop, mut stop) = watch::channel(false);
-            self.session_until(&mut behavior, &mut stop, happens).await
-        }
-
-        async fn session_until(
-            &self,
-            behavior: &mut watch::Receiver<Rc<Behavior>>,
-            stop: &mut watch::Receiver<bool>,
-            happens: impl Future<Output = ()>,
-        ) -> Result<SessionEnd> {
-            let savings = Rc::default();
+            self.stop.send_replace(false);
+            let (mut stop, savings) = (self.stop.subscribe(), Rc::default());
             let logins = self.status.borrow().logins;
             let memory = (&self.people, &savings);
-            let session = bot::run_session(&self.setup, &self.entry, behavior, &self.status, memory, stop);
+            let session = bot::run_session(&self.setup, &self.entry, &mut behavior, &self.status, memory, &mut stop);
             let happens = async {
                 until("the bot in the game", || self.status.borrow().logins > logins).await;
                 happens.await;
@@ -1311,21 +1303,16 @@ mod tests {
             tokio::join!(session, happens).0
         }
 
-        /// Loses the connection far from the temple, just after Ana has struck it: in a
-        /// fight that the server still counts or not.
-        async fn is_cut_off(&self, in_a_fight: bool) {
+        async fn goes_afield(&self) {
+            self.sim.carry("Bot 1", AFIELD);
+            until("it to be there", || self.status.borrow().pos == Some((AFIELD.x, AFIELD.y, AFIELD.z))).await;
+        }
+
+        /// Loses the connection far from the temple, just after Ana has struck it.
+        async fn is_cut_off(&self) {
             let end = self.session(async {
                 let began = Instant::now();
-                self.sim.carry("Bot 1", AFIELD);
-                if in_a_fight {
-                    self.sim.show_conditions("Bot 1", Conditions::NONE.with(Condition::InAFight));
-                }
-                let there = Some((AFIELD.x, AFIELD.y, AFIELD.z));
-                until("it to be there", || {
-                    let status = self.status.borrow();
-                    status.pos == there && status.in_a_fight == in_a_fight
-                })
-                .await;
+                self.goes_afield().await;
                 self.people.borrow_mut().hurt("Ana", began.elapsed().as_secs_f64());
                 self.sim.cut_line("Bot 1");
             });
@@ -1334,79 +1321,79 @@ mod tests {
 
         /// Logs in, looks about and logs out again. Returns how often it has died by then.
         async fn looks_in(&self) -> u32 {
-            let (_behavior, mut behavior) = watch::channel(Rc::clone(&self.behavior));
-            let (stopping, mut stop) = watch::channel(false);
-            let leaves = async {
-                stopping.send_replace(true);
-            };
-            let end = self.session_until(&mut behavior, &mut stop, leaves).await;
+            let end = self.session(async { _ = self.stop.send_replace(true) }).await;
             assert_eq!(end.unwrap(), SessionEnd::LoggedOut);
+            assert!(self.status.borrow().seen.is_none(), "what comes after a logout is no matter of an absence");
             self.status.borrow().deaths
         }
 
-        /// What the diary says of deaths, once the bot's life in the program is over.
-        fn diary(self) -> String {
+        /// How many deaths the diary tells of, once the bot's life in the program is over.
+        fn deaths_in_the_diary(self) -> usize {
             let Life { dir, setup, .. } = self;
             drop(setup);
             let story = crate::story::tell(&dir.join("memory.sqlite"), "here", None, &Default::default()).unwrap();
             let _ = std::fs::remove_dir_all(dir);
-            story
+            story.matches("Bot 1 died (Simville)").count()
         }
     }
 
     #[tokio::test(flavor = "current_thread")]
     async fn a_bot_whose_character_was_killed_while_it_was_away_knows_it_when_it_is_back() {
         let life = Life::new("killed-away").await;
-        life.is_cut_off(true).await;
+        life.is_cut_off().await;
         life.sim.kill("Bot 1");
         assert_eq!(life.looks_in().await, 1);
-        {
-            let (status, people) = (life.status.borrow(), life.people.borrow());
-            assert_eq!(status.died_where, Some((AFIELD.x, AFIELD.y, AFIELD.z)));
-            assert!(status.died_at.is_some());
-            assert_eq!(people.standing("Ana").killed, 1);
-            let killed = people.moments_with("ana").find(|moment| moment.what == crate::memory::What::Killed);
-            assert_eq!(killed.unwrap().place, Some(AFIELD));
-        }
+        assert_eq!(life.status.borrow().died_where, Some((AFIELD.x, AFIELD.y, AFIELD.z)));
+        assert!(life.status.borrow().died_at.is_some());
+        // Ana struck it, and that is all it knows.
+        let ana = life.people.borrow().standing("Ana");
+        assert_eq!((ana.hurt, ana.killed), (1, 0));
         assert_eq!(life.looks_in().await, 1, "once is enough");
-        let diary = life.diary();
-        assert_eq!(diary.matches("Bot 1 died (Simville)").count(), 1, "{diary}");
+        assert_eq!(life.deaths_in_the_diary(), 1);
     }
 
     #[tokio::test(flavor = "current_thread")]
     async fn a_bot_that_comes_back_to_an_unharmed_character_says_nothing() {
-        let life = Life::new("unharmed").await;
-        life.is_cut_off(true).await;
-        assert_eq!(life.looks_in().await, 0);
-        // The server has let it out: whatever comes after that is not of this absence.
-        assert!(life.status.borrow().seen.is_none());
-        let diary = life.diary();
-        assert!(!diary.contains("died"), "{diary}");
+        for carried in [false, true] {
+            let life = Life::new(&format!("unharmed-{carried}")).await;
+            life.is_cut_off().await;
+            if carried {
+                life.sim.carry("Bot 1", ot_sim::TEMPLE);
+            }
+            assert_eq!(life.looks_in().await, 0, "carried to the temple: {carried}");
+            assert_eq!(life.deaths_in_the_diary(), 0);
+        }
     }
 
     #[tokio::test(flavor = "current_thread")]
-    async fn waking_up_in_the_temple_is_a_death_only_after_a_fight() {
-        for (in_a_fight, deaths) in [(false, 0), (true, 1)] {
-            let life = Life::new(&format!("carried-{in_a_fight}")).await;
-            life.is_cut_off(in_a_fight).await;
-            life.sim.carry("Bot 1", ot_sim::TEMPLE);
-            assert_eq!(life.looks_in().await, deaths, "in a fight: {in_a_fight}");
-            let _ = std::fs::remove_dir_all(&life.dir);
-        }
+    async fn a_bot_that_the_server_did_not_let_out_before_the_line_was_gone_may_have_died() {
+        let life = Life::new("refused").await;
+        let end = life.session(async {
+            life.goes_afield().await;
+            life.sim.refuse_logouts("Bot 1");
+            life.sim.show_conditions("Bot 1", Conditions::NONE.with(Condition::InAFight));
+            until("the fight to be seen", || life.status.borrow().in_a_fight).await;
+            life.stop.send_replace(true);
+            let refused = |e: &[SimEvent]| e.iter().any(|event| matches!(event, SimEvent::LogoutRefused(_)));
+            life.sim.wait_for("a refusal", Duration::from_secs(30), refused).await;
+            life.sim.cut_line("Bot 1");
+        });
+        let _ = end.await;
+        life.sim.kill("Bot 1");
+        assert_eq!(life.looks_in().await, 1);
+        assert_eq!(life.deaths_in_the_diary(), 1);
     }
 
     #[tokio::test(flavor = "current_thread")]
     async fn a_death_that_the_bot_saw_does_not_count_again_when_it_is_back() {
         let life = Life::new("seen").await;
         let end = life.session(async {
-            life.sim.carry("Bot 1", AFIELD);
-            until("it to be there", || life.status.borrow().pos == Some((AFIELD.x, AFIELD.y, AFIELD.z))).await;
+            life.goes_afield().await;
             life.sim.kill("Bot 1");
         });
         assert_eq!(end.await.unwrap(), SessionEnd::Died);
         assert_eq!(life.status.borrow().deaths, 1);
         assert_eq!(life.looks_in().await, 1);
-        let diary = life.diary();
-        assert_eq!(diary.matches("Bot 1 died").count(), 1, "{diary}");
+        assert_eq!(life.deaths_in_the_diary(), 1);
     }
 }

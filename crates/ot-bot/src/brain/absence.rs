@@ -1,16 +1,14 @@
 //! What became of a character while its bot had lost the connection: it stands in the
 //! game without help, and nobody tells the bot when it dies there.
 
-use super::{tree, Brain};
-use crate::knowledge::{Knowledge, PlaceKind};
+use super::Brain;
+use crate::knowledge::Knowledge;
 use crate::world::World;
 use ot_game::Position;
 use std::time::Instant;
 
 /// Whoever logs in on an occupied tile is put next to it.
 const BESIDE: u32 = 2;
-/// Further from the temple than this, nobody got there by the last step they had asked for.
-const FAR: u32 = 10;
 
 /// What a bot knows of its character at one moment.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -19,75 +17,78 @@ pub struct Seen {
     pub pos: Position,
     level: u16,
     experience: u32,
-    unhurt: bool,
-    in_a_fight: bool,
 }
 
 impl Seen {
     /// `None` until the server has said where the character is and how it is.
-    pub fn of(world: &World, knowledge: &Knowledge) -> Option<Self> {
-        let stats = &world.stats;
-        Some(Self {
-            at: Instant::now(),
-            pos: world.pos.filter(|_| stats.max_health > 0)?,
-            level: stats.level,
-            experience: stats.experience,
-            unhurt: stats.health >= stats.max_health,
-            in_a_fight: tree::held_by_a_fight(world, knowledge),
-        })
+    pub fn of(world: &World) -> Option<Self> {
+        let pos = world.pos.filter(|_| world.stats.max_health > 0)?;
+        Some(Self { at: Instant::now(), pos, level: world.stats.level, experience: world.stats.experience })
     }
 
     /// Whether the character has died between this and `now`, the first the bot sees of it
-    /// again. Whoever dies wakes up in a temple; anywhere else, less experience only means
-    /// that the server has gone back to what it had saved.
+    /// again: it stands in a temple and has lost something. A server that goes back to an
+    /// older save, made while the character stood in a temple, looks the same.
     pub fn died_before(&self, now: &Self, knowledge: &Knowledge) -> bool {
-        let temples = knowledge.places.iter().filter(|place| place.kind == PlaceKind::Temple).map(|place| place.center);
-        let Some(temple) = temples.into_iter().find(|at| at.z == now.pos.z && at.distance(now.pos) <= BESIDE) else {
-            return false;
-        };
-        let lost = now.level < self.level || now.experience < self.experience;
-        lost || (self.in_a_fight && now.unhurt && self.pos.distance(temple) > FAR)
+        (now.level < self.level || now.experience < self.experience)
+            && knowledge.temples.iter().any(|at| at.z == now.pos.z && at.distance(now.pos) <= BESIDE)
     }
 }
 
 impl Brain {
-    /// It died after `last`, and finds that out only now: it remembers the place and whoever
-    /// was at it then, as after a death that it saw.
+    /// It died after `last`, and finds that out only now: it is careful, and keeps away from
+    /// the place. Who did it, it does not know.
     pub fn died_unseen(&mut self, last: &Seen, now: f64) {
-        let ago = last.at.elapsed().as_secs_f64();
-        (self.shared.seconds_since_death, self.shared.death_place) = (Some(ago - now), Some(last.pos));
-        let mut people = self.shared.people.borrow_mut();
-        let here = people.here.replace(last.pos);
-        people.died(now - ago);
-        people.here = here;
+        self.shared.seconds_since_death = Some(last.at.elapsed().as_secs_f64() - now);
+        self.shared.death_place = Some(last.pos);
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use super::super::{data::Behavior, Personality, Shared};
     use super::*;
+    use crate::rng::Rng;
+    use std::rc::Rc;
+    use std::time::Duration;
+
+    fn seen(pos: Position, level: u16, experience: u32) -> Seen {
+        Seen { at: Instant::now(), pos, level, experience }
+    }
 
     #[test]
-    fn only_what_nothing_but_a_death_explains_is_taken_for_one() {
-        let mut data = ot_data::GameData { map: ot_sim::map(), ..Default::default() };
-        data.items = ot_sim::Sim::item_types();
+    fn only_a_loss_and_a_temple_together_are_taken_for_a_death() {
+        let mut data = ot_data::GameData { map: ot_sim::map(), items: ot_sim::Sim::item_types(), ..Default::default() };
+        let (away, temple) = (ot_sim::TELEPORT_TO, ot_sim::TEMPLE);
+        // So small a temple that nobody stands about there.
+        for (dx, dy) in (-5..=5).flat_map(|dx| (-5..=5).map(move |dy| (dx, dy))) {
+            let at = temple.offset(dx, dy).unwrap();
+            if at.distance(temple) >= 2 {
+                data.map.tiles.insert((at.x, at.y, at.z), ot_data::map::MapTile::default());
+            }
+        }
         let knowledge = Knowledge::from_data(&mut data, crate::profile::rules());
-        let away = Position::new(1015, 1005, 7);
-        let before =
-            Seen { at: Instant::now(), pos: away, level: 8, experience: 5000, unhurt: false, in_a_fight: true };
-        let woken = Seen { pos: ot_sim::TEMPLE, unhurt: true, in_a_fight: false, ..before };
-        let died = |before: Seen, now: Seen| before.died_before(&now, &knowledge);
+        assert!(knowledge.places.iter().all(|place| place.kind != crate::knowledge::PlaceKind::Temple));
+        let died = |pos, level, experience| seen(away, 8, 5000).died_before(&seen(pos, level, experience), &knowledge);
+        assert!(died(temple, 8, 4600) && died(temple, 7, 5000));
+        assert!(died(Position::new(temple.x + 1, temple.y + 2, temple.z), 8, 4600), "beside the temple's own tile");
+        assert!(!died(temple, 8, 5000) && !died(temple, 9, 5100), "somebody carried it there");
+        assert!(!died(away, 8, 4600), "an older save");
+        assert!(!died(Position::new(temple.x, temple.y, temple.z + 1), 8, 4600), "below the temple");
+    }
 
-        assert!(died(before, woken), "carried off out of a fight");
-        let calm = Seen { in_a_fight: false, ..before };
-        assert!(died(calm, Seen { experience: 4600, ..woken }) && died(calm, Seen { level: 7, ..woken }));
-        assert!(died(before, Seen { pos: Position::new(995, 996, 7), ..woken }), "beside the temple's own tile");
-
-        assert!(!died(before, before), "still where it was");
-        assert!(!died(calm, woken), "no fight");
-        assert!(!died(before, Seen { unhurt: false, ..woken }), "whoever dies wakes up unhurt");
-        let near = Seen { pos: Position::new(1000, 994, 7), ..before };
-        assert!(!died(near, woken), "it was all but there");
-        assert!(!died(before, Seen { experience: 4600, ..before }), "an older save");
+    #[test]
+    fn it_is_careful_and_shuns_the_place_as_after_a_death_that_it_saw() {
+        let text =
+            "[goal.go]\nplan = \"go\"\nscore = [{ input = \"always\" }]\n[plan.go]\nsteps = [{ idle = [5, 5] }]\n";
+        let files = [("test".to_string(), text.to_string())];
+        let behavior = Behavior::from_sources(&files, &[], crate::profile::rules()).unwrap();
+        let (who, rng) = (Personality::default(), Rng::seeded(7));
+        let mut brain = Brain::new(Rc::new(behavior), who, Vec::new(), rng, Shared::default());
+        let last = Seen { at: Instant::now() - Duration::from_secs(40), ..seen(ot_sim::TELEPORT_TO, 8, 5000) };
+        brain.died_unseen(&last, 10.0);
+        assert_eq!(brain.shared.death_place, Some(ot_sim::TELEPORT_TO));
+        // Before this session began.
+        assert!((30.0..35.0).contains(&brain.shared.seconds_since_death.unwrap()));
     }
 }

@@ -1781,6 +1781,14 @@ impl Sim {
         }
     }
 
+    /// From now on the server refuses to let a character out, as in a fight.
+    pub fn refuse_logouts(&self, name: &str) {
+        let mut state = self.state.lock().unwrap();
+        if let Some(player) = state.players.iter_mut().find(|p| p.name == name) {
+            player.logout_refusals_left = u32::MAX;
+        }
+    }
+
     /// Kills a character, whether anybody is connected to it or not.
     pub fn kill(&self, name: &str) {
         let mut state = self.state.lock().unwrap();

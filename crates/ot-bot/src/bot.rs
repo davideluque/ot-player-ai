@@ -214,8 +214,9 @@ pub async fn run_session(
                 let now = started.elapsed().as_secs_f64();
                 let Some(heard) = reports? else {
                     let made_room = setup.roster.asked_to_leave(name);
-                    if leaving.is_some() {
-                        // Out of the game: nothing happens to it there.
+                    // This is how the server confirms a logout, but in a fight it grants none:
+                    // then the connection was lost, and the character stands there still.
+                    if leaving.is_some() && !status.borrow().in_a_fight {
                         status.borrow_mut().seen = None;
                     }
                     return Ok(match (died, leaving.is_some(), away) {
@@ -283,7 +284,7 @@ pub async fn run_session(
                         _ => {}
                     }
                 }
-                if let Some(seen) = Seen::of(&world, &setup.knowledge).filter(|_| !died) {
+                if let Some(seen) = Seen::of(&world).filter(|_| !died) {
                     let last = status.borrow().seen.filter(|_| !looked);
                     looked = true;
                     if let Some(last) = last.filter(|last| last.died_before(&seen, &setup.knowledge)) {
