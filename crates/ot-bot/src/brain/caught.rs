@@ -2,7 +2,7 @@
 //! It knows well that it stole. By its nature it says sorry and lets it be for a good
 //! while, runs off, or gets cheeky and goes on. Asked again, even the cheeky ones go.
 
-use crate::brain::company::{meant, words_of};
+use crate::brain::company::{meant, without_name, words_of};
 use crate::config::Personality;
 use crate::rng::Rng;
 
@@ -44,10 +44,22 @@ impl Reply {
     }
 }
 
+/// Something it took that was not its own.
+#[derive(Debug)]
+struct Theft {
+    /// Which body that was.
+    body: u64,
+    at: f64,
+    /// Who got a cheeky answer about it, by lower-case name.
+    cheeky_to: Option<String>,
+    /// There is nothing more to say about it.
+    settled: bool,
+}
+
 #[derive(Debug, Default)]
 pub struct Caught {
-    /// When it last took something that was not its own.
-    took_at: Option<f64>,
+    /// What it took last.
+    theft: Option<Theft>,
     /// Who has complained, by lower-case name, and when.
     complaints: Vec<(String, f64)>,
     /// What it is about to answer, to whom, and when.
@@ -62,22 +74,51 @@ pub fn complains(said: &[String], lines: &Lines) -> bool {
     alone.iter().any(|line| words_of(line) == said) || meant(said, &others).is_some()
 }
 
+/// The words without the bot's name; none if they are for somebody else in sight: "give
+/// that back, Bruno" is Bruno's business, and with a Bruno Silva about his full name is
+/// not taken for another Bruno's.
+pub fn said_to(text: &str, speaker: &str, me: &str, others: &[String]) -> Option<Vec<String>> {
+    let said = words_of(text);
+    // How many words of the name are in there, if all of them are.
+    let full = |name: &str| {
+        let name = words_of(name);
+        let there = !name.is_empty() && said.windows(name.len()).any(|w| w == name.as_slice());
+        if there {
+            name.len()
+        } else {
+            0
+        }
+    };
+    let (rest, _) = without_name(&said, me, others);
+    let is_meant = |other: &String| {
+        !other.eq_ignore_ascii_case(speaker) && (full(other) > full(me) || without_name(&rest, other, &[]).1)
+    };
+    (!others.iter().any(is_meant)).then_some(rest)
+}
+
 impl Caught {
-    pub fn has_taken(&mut self, now: f64) {
-        self.took_at = Some(now);
+    /// It has its hand in this body, or has taken something out of it. As long as it is the
+    /// same body, that is one theft.
+    pub fn has_taken(&mut self, body: u64, now: f64) {
+        match &mut self.theft {
+            Some(theft) if theft.body == body => theft.at = now,
+            _ => self.theft = Some(Theft { body, at: now, cheeky_to: None, settled: false }),
+        }
     }
 
     /// Whether a complaint heard now would be about what it did.
     pub fn is_guilty(&self, now: f64) -> bool {
-        self.took_at.is_some_and(|at| now - at <= ABOUT_IT_SECONDS)
+        self.theft.as_ref().is_some_and(|theft| now - theft.at <= ABOUT_IT_SECONDS)
     }
 
-    /// Somebody near has complained.
+    /// Somebody near has complained. One theft gets one answer; only whoever got a cheeky
+    /// one and complains again gets another.
     pub fn hears(&mut self, name: &str, personality: &Personality, rng: &mut Rng, now: f64) {
-        if !self.is_guilty(now) || self.reply.is_some() {
+        let who = name.to_lowercase();
+        let open = |theft: &Theft| !theft.settled && theft.cheeky_to.as_ref().is_none_or(|to| *to == who);
+        if !self.is_guilty(now) || self.reply.is_some() || !self.theft.as_ref().is_some_and(open) {
             return;
         }
-        let who = name.to_lowercase();
         self.complaints.retain(|(_, at)| now - at < AGAIN_SECONDS);
         let before = self.complaints.iter().filter(|(other, _)| *other == who).count();
         self.complaints.push((who, now));
@@ -88,8 +129,14 @@ impl Caught {
     /// What it does about a complaint, once it has thought about it.
     pub fn answers(&mut self, now: f64) -> Option<(String, Reply)> {
         let (name, reply, _) = self.reply.take_if(|(_, _, at)| now >= *at)?;
-        // This theft is answered for.
-        self.took_at = None;
+        if let Some(theft) = &mut self.theft {
+            // Answered for, unless they insist.
+            if reply == Reply::Cheeky && theft.cheeky_to.is_none() {
+                theft.cheeky_to = Some(name.to_lowercase());
+            } else {
+                theft.settled = true;
+            }
+        }
         Some((name, reply))
     }
 }
@@ -132,19 +179,53 @@ mod tests {
 
     #[test]
     fn it_answers_once_after_a_moment_and_only_for_what_it_did() {
-        let (mut caught, mut rng, me) = (Caught::default(), Rng::seeded(1), Personality::default());
-        caught.hears("Ana", &me, &mut rng, 5.0);
-        assert_eq!(caught.answers(60.0), None, "it has done nothing");
-        caught.has_taken(100.0);
-        caught.hears("Ana", &me, &mut rng, 110.0);
-        caught.hears("Bruno", &me, &mut rng, 110.2);
-        assert_eq!(caught.answers(110.5), None, "nobody answers in the same moment");
-        assert_eq!(caught.answers(113.0).unwrap().0, "Ana");
-        caught.hears("Ana", &me, &mut rng, 114.0);
-        assert_eq!(caught.answers(120.0), None, "that is settled");
-        caught.has_taken(200.0);
-        caught.hears("Ana", &me, &mut rng, 200.0 + ABOUT_IT_SECONDS + 1.0);
-        assert_eq!(caught.answers(300.0), None, "too long ago");
+        let (me, mut cheeky) = (Personality::default(), 0);
+        for seed in 0..40 {
+            let (mut caught, mut rng) = (Caught::default(), Rng::seeded(seed));
+            caught.hears("Ana", &me, &mut rng, 5.0);
+            assert_eq!(caught.answers(60.0), None, "it has done nothing");
+            caught.has_taken(1, 100.0);
+            caught.hears("Ana", &me, &mut rng, 110.0);
+            caught.hears("Bruno", &me, &mut rng, 110.2);
+            assert_eq!(caught.answers(110.5), None, "nobody answers in the same moment");
+            let (name, reply) = caught.answers(113.0).unwrap();
+            assert_eq!(name, "Ana");
+            // The body is still open, and that is no new theft.
+            caught.has_taken(1, 113.5);
+            assert!(caught.is_guilty(114.0), "it knows what the talk is about");
+            caught.hears("Bruno", &me, &mut rng, 114.0);
+            assert_eq!(caught.answers(120.0), None, "it has answered for that one");
+            // Only a cheeky answer lets them ask again, and that once.
+            caught.hears("Ana", &me, &mut rng, 121.0);
+            assert_eq!(caught.answers(125.0).is_some(), reply == Reply::Cheeky);
+            cheeky += usize::from(reply == Reply::Cheeky);
+            caught.has_taken(1, 125.5);
+            caught.hears("Ana", &me, &mut rng, 126.0);
+            assert_eq!(caught.answers(130.0), None, "that is settled");
+            // The next body is another matter.
+            caught.has_taken(2, 200.0);
+            caught.hears("Bruno", &me, &mut rng, 201.0);
+            assert_eq!(caught.answers(205.0).unwrap().0, "Bruno");
+            caught.has_taken(3, 300.0);
+            caught.hears("Ana", &me, &mut rng, 300.0 + ABOUT_IT_SECONDS + 1.0);
+            assert_eq!(caught.answers(400.0), None, "too long ago");
+        }
+        assert!((1..40).contains(&cheeky), "{cheeky}");
+    }
+
+    #[test]
+    fn what_is_said_to_somebody_else_is_their_business() {
+        let others = |names: &[&str]| -> Vec<String> { names.iter().map(|name| name.to_string()).collect() };
+        let to = |text: &str, me: &str, names: &[&str]| said_to(text, "Ana", me, &others(names)).is_some();
+        assert!(to("give that back", "Bruno", &["Ana", "Carla"]));
+        assert!(to("Bruno, give that back", "Bruno", &["Ana", "Carla"]));
+        assert!(!to("Carla, give that back", "Bruno", &["Ana", "Carla"]));
+        // Two who share a first name.
+        assert!(!to("Bruno Silva, give that back", "Bruno", &["Ana", "Bruno Silva"]));
+        assert!(to("Bruno, give that back", "Bruno", &["Ana", "Bruno Silva"]));
+        assert!(to("Bruno Silva, give that back", "Bruno Silva", &["Ana", "Bruno"]));
+        assert!(!to("Bruno, give that back", "Bruno Silva", &["Ana", "Bruno Costa"]), "either of them");
+        assert!(to("give that back to Ana", "Bruno", &["Ana"]), "the speaker's own name");
     }
 
     #[test]
@@ -174,12 +255,28 @@ mod tests {
             "stop stealing pls",
             "ladrón",
             "ese loot es mio",
+            "you thief!",
+            "mi loot!",
+            "eres un ladrón",
+            "don't touch my loot",
         ] {
             assert!(heard(text), "{text}");
         }
-        for text in
-            ["hi", "nice loot", "what level are you", "good luck", "where can I sell my loot?", "what is my loot worth"]
-        {
+        for text in [
+            "hi",
+            "nice loot",
+            "what level are you",
+            "good luck",
+            "where can I sell my loot?",
+            "what is my loot worth",
+            "how much was my loot worth?",
+            "hey, my loot is full",
+            "¿dónde vendo mi loot?",
+            "I'm a thief",
+            "are you a thief?",
+            "i don't steal",
+            "soy un ladrón",
+        ] {
             assert!(!heard(text), "{text}");
         }
         assert!(bots.thief.iter().all(|line| heard(&line.replace("{name}", ""))), "what the bots say themselves");
