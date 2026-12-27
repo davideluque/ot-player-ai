@@ -91,6 +91,10 @@ const SETTLE_IN_SECONDS: f64 = 15.0;
 const MAKE_ROOM_SECONDS: (f64, f64) = (5.0, 40.0);
 /// A place where monsters keep coming is gone round for this long, by this many tiles.
 const CROWDED_SECONDS: f64 = 1800.0;
+/// About so long a bot rather hunts elsewhere than where it had to run.
+const RAN_FROM_SECONDS: f64 = 1800.0;
+/// A plan that comes to nothing so soon after a flight leaves the bot among monsters.
+const AFTER_A_FLIGHT_SECONDS: f64 = 300.0;
 const CROWDED_REACH: u32 = 8;
 /// How long it stays out of the game when monsters wait for it outside.
 const BESIEGED_SECONDS: (f64, f64) = (480.0, 900.0);
@@ -255,6 +259,13 @@ pub struct Brain {
     making_room: Option<(f64, Option<f64>)>,
     /// Where monsters came without end, and until when it goes round there.
     crowded: Vec<(Position, f64)>,
+    /// Where it had to run, and where it was going to hunt then, and until when it
+    /// rather hunts elsewhere.
+    ran_from: Vec<(Position, f64)>,
+    /// When it last ran for its life.
+    fled_at: Option<f64>,
+    /// With nothing better to do after a flight it is on its way to safety, since then.
+    gets_out: Option<f64>,
     /// Nobody could take its place: it does not go to bed.
     stays_up: bool,
     /// What the bot turned to, and why, since the log last asked.
@@ -381,6 +392,9 @@ impl Brain {
             was_at: String::new(),
             making_room: None,
             crowded: Vec::new(),
+            ran_from: Vec::new(),
+            fled_at: None,
+            gets_out: None,
             stays_up: false,
             notes: Vec::new(),
             finds: Default::default(),
@@ -1229,6 +1243,12 @@ impl Brain {
                 (true, _) => ", with nothing to fight with",
                 (false, _) => "",
             };
+            self.fled_at = Some(now);
+            // The next hunt goes somewhere else, if there is such a place. The bold are back sooner.
+            let until = now + RAN_FROM_SECONDS * (1.5 - self.personality.brave);
+            let ground = self.trip.and_then(|i| self.shared.knowledge.grounds.get(i)).map(|ground| ground.center);
+            self.ran_from.retain(|(_, until)| now < *until);
+            self.ran_from.extend(world.pos.into_iter().chain(ground).map(|place| (place, until)));
             if self.reflexes.has_had_enough() {
                 // Neither back there soon, nor through it on the way elsewhere.
                 self.crowded.extend(world.pos.map(|here| (here, now + CROWDED_SECONDS)));
@@ -1354,6 +1374,12 @@ impl Brain {
             _ => company,
         };
         let in_company = company.is_some();
+        let gets_out = !in_company
+            && !self.to_shelter
+            && self.gets_out.is_some_and(|since| tree::gets_out(&around, &mut self.mover, since, now));
+        if !gets_out {
+            self.gets_out = None;
+        }
         if let Some(doing) = company {
             if self.chooser.current.is_some() {
                 // Whatever it was about is dropped for them.
@@ -1365,6 +1391,8 @@ impl Brain {
             self.status.goal = Some("company".into());
             self.status.reason.clear();
             self.status.activity = doing;
+        } else if gets_out {
+            self.status.activity = "getting out of here".into();
         } else if let Some(cur) = self.chooser.current.filter(|_| !self.to_shelter) {
             let night = self.night();
             let mut ctx = Ctx {
@@ -1382,6 +1410,7 @@ impl Brain {
                 trail: vec![goals[cur].name.clone()],
                 activity: String::new(),
                 acted: false,
+                ran_from: &self.ran_from,
                 reflexes: &mut self.reflexes,
                 rescuer: &mut self.rescuer,
                 reflex_defs: &self.behavior.reflexes,
@@ -1429,6 +1458,11 @@ impl Brain {
                         let (goal, step) = (&goals[cur].name, &self.was_at);
                         let walk = self.mover.trouble().map(|why| format!("; the walk: {why}")).unwrap_or_default();
                         self.notes.push(format!("gives up on {goal} (at: {step}{walk})"));
+                        let just_fled = self.fled_at.is_some_and(|at| now - at < AFTER_A_FLIGHT_SECONDS);
+                        if just_fled && !world.pos.is_some_and(|here| self.shared.knowledge.is_safe(here)) {
+                            self.mover.stop();
+                            self.gets_out = Some(now);
+                        }
                     }
                     // A plan whose steps were all skipped has seen to nothing.
                     // And after a hunt that was cut short it still wants to hunt.
@@ -1923,6 +1957,43 @@ mod tests {
                 Behavior::from_sources(&[("test.toml".to_string(), text)], &[], crate::profile::rules()).unwrap_err();
             assert!(format!("{error:#}").contains(complaint), "{plan}: {error:#}");
         }
+    }
+
+    #[test]
+    fn with_no_plan_left_after_a_flight_it_walks_to_safety_before_it_rests() {
+        let town = Rc::new(crate::knowledge::tests::knowledge(&[
+            "###########",
+            "#.........#",
+            "#.........#",
+            "#...:::::.#",
+            "#...::T::.#",
+            "###########",
+        ]));
+        let (street, temple) = (Position::new(101, 101, 7), Position::new(106, 104, 7));
+        // Its plan fails at once: there is no hangout anywhere.
+        let mut world = world();
+        let sets_out = |fled: bool, world: &World| {
+            let mut brain = brain("[plan.main]\nsteps = [{ walk_to = \"hangout\" }]\n");
+            brain.shared.knowledge = Rc::clone(&town);
+            brain.fled_at = fled.then_some(0.0);
+            let mut to = None;
+            for second in 1..40 {
+                brain.tick(world, f64::from(second), &mut Vec::new());
+                to = to.or(brain.mover.goal());
+            }
+            (brain, to)
+        };
+        world.pos = Some(street);
+        let (mut brain, to) = sets_out(true, &world);
+        assert!(to.is_some_and(|to| town.is_safe(to)), "{to:?}");
+        assert!(brain.gets_out.is_some());
+        // There, it makes plans again.
+        world.pos = Some(temple);
+        brain.tick(&world, 41.0, &mut Vec::new());
+        assert_eq!(brain.gets_out, None);
+        world.pos = Some(street);
+        let (brain, _) = sets_out(false, &world);
+        assert_eq!(brain.gets_out, None, "nothing was after it");
     }
 
     #[test]
