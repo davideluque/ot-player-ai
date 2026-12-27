@@ -2,8 +2,9 @@
 //! left in it, the greedy nearly always, the modest now and then.
 //!
 //! What it leaves alone: what it killed or looked into itself, what the map put there,
-//! and whatever somebody still looks after. With a real player in view it is theirs for a
-//! good while; with another bot near, theirs until some time after they have gone.
+//! and whatever somebody still looks after. With a real player in view it is theirs: for
+//! good, or, where bots may take from them, for a good while. With another bot near it is
+//! theirs until some time after they have gone.
 
 use super::pack::bodies_on;
 use crate::knowledge::Knowledge;
@@ -24,10 +25,13 @@ const LEFT_BEHIND_SECONDS: (f64, f64) = (6.0, 40.0);
 const AT_IT_TILES: u32 = 2;
 /// A body that turns up this soon after a real player was in view may well be theirs.
 const JUST_GONE_SECONDS: f64 = 30.0;
-/// Seen with a real player in view: theirs, for this long and up to half as much again.
+/// Seen with a real player in view, where bots may take from them: theirs for this long and
+/// up to half as much again.
 const REAL_PLAYERS_SECONDS: f64 = 600.0;
 /// What it has not seen for this long is forgotten.
 const FORGET_SECONDS: f64 = 900.0;
+/// And what it has no business with after this long: no body lies about for longer.
+const KEEPS_OFF_SECONDS: f64 = 3600.0;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct Lying {
@@ -73,7 +77,7 @@ impl Bodies {
         self.seen.insert(at, Lying { players: None, tempts: false, not_before: 0.0, waits: 0.0, last_seen: now });
     }
 
-    /// Notes what lies about. To be called on every step of a hunt, whatever it is doing.
+    /// Notes what lies about. To be called on every step, whatever it is doing.
     pub fn watch(&mut self, eyes: &Eyes, rng: &mut Rng, now: f64) {
         // Somebody may be gone again before the next look at the bodies.
         if others(eyes).any(|(_, real)| real) {
@@ -107,6 +111,7 @@ impl Bodies {
             if theirs {
                 let seconds = REAL_PLAYERS_SECONDS * (1.0 + 0.5 * lying.waits / LEFT_BEHIND_SECONDS.1);
                 lying.not_before = lying.not_before.max(now + seconds);
+                lying.tempts &= eyes.players_too;
             } else if near {
                 lying.not_before = lying.not_before.max(now + lying.waits);
             }
@@ -115,7 +120,9 @@ impl Bodies {
         let world = eyes.world;
         self.seen.retain(|at, lying| {
             let gone = world.tiles.contains_key(at) && world.sees(*at) && body(eyes, *at).is_none();
-            !gone && now - lying.last_seen < FORGET_SECONDS
+            // What has just fallen may not lie there yet.
+            let gone = gone && now - lying.last_seen >= LOOK_SECONDS;
+            !gone && now - lying.last_seen < if lying.tempts { FORGET_SECONDS } else { KEEPS_OFF_SECONDS }
         });
     }
 
@@ -215,9 +222,13 @@ mod tests {
         assert_eq!(goes_at(&mut bodies, &with("Bot 2"), &map, false, 0.0, 200), f64::INFINITY);
         let after = goes_at(&mut bodies, &alone, &map, false, 200.0, 100);
         assert!(after >= LEFT_BEHIND_SECONDS.0 - 1.0 && after < 60.0, "{after}");
-        let mut bodies = Bodies::default();
-        assert_eq!(goes_at(&mut bodies, &with("Ana"), &map, false, 0.0, 30), f64::INFINITY);
-        assert!(goes_at(&mut bodies, &alone, &map, false, 30.0, 2000) >= REAL_PLAYERS_SECONDS - 1.0);
+        // For good, or for long where bots may take from them.
+        for players_too in [false, true] {
+            let mut bodies = Bodies::default();
+            assert_eq!(goes_at(&mut bodies, &with("Ana"), &map, players_too, 0.0, 30), f64::INFINITY);
+            let after = goes_at(&mut bodies, &alone, &map, players_too, 30.0, 2000);
+            assert!(after >= REAL_PLAYERS_SECONDS - 1.0 && after.is_finite() == players_too, "{after}");
+        }
     }
 
     #[test]
@@ -229,7 +240,7 @@ mod tests {
         adds(&mut alone, AT, Thing::Item(Item::new(DEAD_RAT)));
         let mut bodies = Bodies::default();
         goes_at(&mut bodies, &with_ana, &map, false, 0.0, 3);
-        assert!(goes_at(&mut bodies, &alone, &map, false, 3.0, 2000) >= REAL_PLAYERS_SECONDS - 1.0);
+        assert_eq!(goes_at(&mut bodies, &alone, &map, false, 3.0, 2000), f64::INFINITY);
     }
 
     #[test]

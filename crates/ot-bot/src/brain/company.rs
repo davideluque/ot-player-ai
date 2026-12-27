@@ -415,6 +415,11 @@ impl Company {
         self.gave_way_at.is_some_and(|at| now - at < minutes * 60.0)
     }
 
+    /// The monsters that are other real players'.
+    pub fn theirs(&self) -> &[u32] {
+        &self.theirs
+    }
+
     /// Whether this monster is another real player's: its body is not the bot's.
     pub fn is_theirs(&self, id: u32) -> bool {
         self.theirs.contains(&id)

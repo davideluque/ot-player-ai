@@ -338,13 +338,6 @@ fn healer<'a>(lines: &Lines, text: &'a str) -> Option<&'a str> {
 }
 
 /// A shop window nobody is at any more is closed, as a player would close it.
-/// Whether a real player stands by this creature, and may well be fighting it.
-fn beside_a_real_player(world: &World, bots: &HashSet<String>, foe: &crate::world::Creature) -> bool {
-    let near = |at: Position| at.z == foe.pos.z && at.distance(foe.pos) <= pack::REACH_TILES;
-    let mut players = world.visible_creatures().filter(|c| c.kind == CreatureKind::Player && c.id != world.player_id);
-    players.any(|c| near(c.pos) && !bots.contains(&c.name.to_lowercase()))
-}
-
 fn close_a_stray_shop(world: &World, closed_at: &mut f64, now: f64, out: &mut Vec<Deed>) {
     if world.shop.is_some() && now >= *closed_at + 2.0 {
         out.push(Deed::ShopClose);
@@ -1302,8 +1295,10 @@ impl Brain {
             self.finds.watch(&eyes, &mut self.rng, now);
             let players_too = self.behavior.temperaments.steal_from_real_players;
             let (knowledge, is_bot) = (&*self.shared.knowledge, &is_bot);
-            let eyes = bodies::Eyes { world, knowledge, is_bot, curious: 0.0, players_too };
-            if self.pack.minds_whose_it_is(&eyes, out).is_some_and(|at| self.mover.goal() == Some(at)) {
+            let curious = bodies::curiosity(self.personality.greedy);
+            let eyes = bodies::Eyes { world, knowledge, is_bot, curious, players_too };
+            let given_up = self.pack.minds_whose_it_is(&eyes, &mut self.rng, now, out);
+            if given_up.is_some_and(|at| self.mover.goal() == Some(at)) {
                 self.mover.stop();
             }
         }
@@ -1550,20 +1545,10 @@ impl Brain {
             let doing = self.reflexes.act(&urge, &around, &mut self.mover, now, out);
             self.status.activity = doing.unwrap_or_default();
             // On the way somewhere, too, a body within reach is seen to between blows.
-            if let (reflexes::Urge::Fight { id }, Some(loot)) = (&urge, &self.behavior.pack.loot) {
-                // What a real player leaves behind is only for those who may steal from them.
-                let name = || world.creatures.get(id).map(|c| c.name.to_lowercase());
-                let may = monster(id)
-                    || self.behavior.temperaments.steal_from_real_players
-                    || name().is_some_and(|name| self.shared.online.borrow().contains(&name));
-                if may && reflexes::health_share(world) >= HEALTH_TO_LOOT {
+            if let (reflexes::Urge::Fight { .. }, Some(loot)) = (&urge, &self.behavior.pack.loot) {
+                if reflexes::health_share(world) >= HEALTH_TO_LOOT {
                     let (knowledge, hold) = (&self.shared.knowledge, self.reflexes.remedy_pending(now));
-                    // What falls beside a real player is left to them: they fought it as well.
-                    let bots = self.shared.bots.borrow();
-                    let theirs =
-                        |id: &u32| world.creatures.get(id).is_some_and(|c| beside_a_real_player(world, &bots, c));
-                    let target = self.reflexes.target().filter(|id| !monster(id) || !theirs(id));
-                    self.pack.watch(world, knowledge, target, now);
+                    self.pack.watch_on_the_way(world, knowledge, self.reflexes.target(), now);
                     self.pack.loot_in_reach(loot, world, knowledge, &mut self.mover, &mut self.rng, hold, now, out);
                 }
             }
@@ -1599,7 +1584,7 @@ impl Brain {
         if let (Some(loot), false) = (&self.behavior.pack.loot, self.plan_fights || !own_plans) {
             let (knowledge, hold) = (&self.shared.knowledge, self.reflexes.remedy_pending(now));
             // What it was fighting has just fallen, and nothing else is at it.
-            self.pack.watch(world, knowledge, None, now);
+            self.pack.watch_on_the_way(world, knowledge, None, now);
             if self.pack.loot_in_reach(loot, world, knowledge, &mut self.mover, &mut self.rng, hold, now, out) {
                 self.status.activity = "looting".into();
                 self.status.doing = "hunting".into();
@@ -1624,6 +1609,7 @@ impl Brain {
         // What has just fallen, before it is decided whether there is anything left to take.
         if self.behavior.pack.loot.is_some() && self.shared.bands.borrow().follows(self.shared.owner) {
             let target = self.reflexes.target().filter(|id| !self.company.is_theirs(*id));
+            self.pack.leaves_to_real_players(self.company.theirs(), now);
             self.pack.watch(world, &self.shared.knowledge, target, now);
         }
         let company = {

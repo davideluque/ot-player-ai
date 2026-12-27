@@ -898,24 +898,15 @@ impl Node {
                 let real = real_players(ctx, here);
                 let theirs = moving_on.own_fights.theirs(ctx.world, &real, ctx.reflexes.target());
                 ctx.quarrels.theirs.clone_from(&theirs);
+                let (world, knowledge, target) = (ctx.world, ctx.knowledge, ctx.reflexes.target());
+                let look = Look { world, knowledge, target, real: &real, theirs: &theirs };
+                ctx.pack.notes_whose(&look, ctx.now);
                 // Of what it only defends itself against the body is not its own.
-                // Nor what a real player leaves behind, unless it may steal from them.
-                let (world, is_bot, may) = (ctx.world, ctx.is_bot, ctx.steals_from_real);
-                let real_one = |id: &u32| {
-                    let foe = world.creatures.get(id).filter(|c| c.kind == CreatureKind::Player);
-                    !may && foe.is_some_and(|c| !is_bot(&c.name))
-                };
-                let own = |target: Option<u32>| target.filter(|id| !theirs.contains(id) && !real_one(id));
-                ctx.pack.watch(ctx.world, ctx.knowledge, own(ctx.reflexes.target()), ctx.now);
-                if ctx.temper.steals {
-                    let (world, knowledge, target) = (ctx.world, ctx.knowledge, ctx.reflexes.target());
-                    let look = Look { world, knowledge, target, real: &real, theirs: &theirs };
-                    // Sent away or caught, it has no eye for what others kill any more.
-                    if moving_on.sent_away.is_some() || !ctx.steals {
-                        ctx.pack.notes_whose(&look, ctx.now);
-                    } else {
-                        ctx.pack.looks_for_bodies(&look, ctx.steals_from_real, ctx.people, ctx.rng, ctx.now);
-                    }
+                let own = |target: Option<u32>| target.filter(|id| !theirs.contains(id));
+                ctx.pack.watch(world, knowledge, own(target), ctx.now);
+                // Sent away or caught, it has no eye for what others kill any more.
+                if ctx.temper.steals && ctx.steals && moving_on.sent_away.is_none() {
+                    ctx.pack.looks_for_bodies(&look, ctx.steals_from_real, ctx.people, ctx.rng, ctx.now);
                 }
                 if !real.is_empty() && !ctx.steals_from_real {
                     ctx.pack.look_away();
@@ -1072,12 +1063,11 @@ impl Node {
                 let leaves = gives_way.then(|| "a real player".to_string()).or_else(|| rival.map(str::to_string));
                 if ctx.pack_defs.loot.is_some() {
                     let sorry = ctx.people.keeps_hands_off(ctx.now);
-                    let curious = super::bodies::curiosity(ctx.personality.greedy);
                     let players_too = ctx.steals_from_real;
                     let (world, knowledge, is_bot) = (ctx.world, ctx.knowledge, ctx.is_bot);
-                    let eyes = super::bodies::Eyes { world, knowledge, is_bot, curious, players_too };
+                    let eyes = super::bodies::Eyes { world, knowledge, is_bot, curious: 0.0, players_too };
                     let free = busy_with.is_none() && looking && !bitten && leaves.is_none() && !sorry;
-                    if ctx.pack.look_about(&eyes, free, &fears, ctx.rng, ctx.now) {
+                    if ctx.pack.look_about(&eyes, free, &fears, ctx.now) {
                         // Wherever it was strolling to can wait.
                         ctx.mover.stop();
                         ctx.people.tell("has a look at a body that somebody left behind".into(), ctx.now);
