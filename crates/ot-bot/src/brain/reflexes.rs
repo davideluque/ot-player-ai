@@ -988,6 +988,11 @@ impl Reflexes {
         now - since
     }
 
+    /// Whether running, or walking on, has got it nowhere until just now.
+    pub fn gets_nowhere(&self, now: f64) -> bool {
+        self.held_up.is_some_and(|(_, since, seen)| now - seen <= 1.0 && seen - since >= HELD_UP_SECONDS)
+    }
+
     /// The monster to cut down when there is no tile left to step on, or none that
     /// leads anywhere (`held_up`): the one it is at already, or the weakest. With nobody
     /// beside it, the nearest of those that shoot at it. Whatever its weapon does nothing
