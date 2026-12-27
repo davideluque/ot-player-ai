@@ -6,6 +6,7 @@
 
 pub mod band;
 pub mod banking;
+pub mod bodies;
 pub mod caught;
 pub mod company;
 pub mod counter;
@@ -870,6 +871,7 @@ impl Brain {
         if !self.caught.is_guilty(now) {
             return;
         }
+        self.caught.honest = !self.temper.steals;
         for event in events {
             let Event::Heard { speaker, class: ot_game::Voice::Say | ot_game::Voice::Yell, text, .. } = event else {
                 continue;
@@ -1324,6 +1326,14 @@ impl Brain {
             let is_bot = move |name: &str| bots.borrow().contains(&name.to_lowercase());
             let eyes = finds::Eyes { world, knowledge: &self.shared.knowledge, loot, is_bot: &is_bot };
             self.finds.watch(&eyes, &mut self.rng, now);
+            let players_too = self.behavior.temperaments.steal_from_real_players;
+            let (knowledge, is_bot) = (&*self.shared.knowledge, &is_bot);
+            let curious = bodies::curiosity(self.personality.greedy);
+            let eyes = bodies::Eyes { world, knowledge, is_bot, curious, players_too };
+            let given_up = self.pack.minds_whose_it_is(&eyes, &mut self.rng, now, out);
+            if given_up.is_some_and(|at| self.mover.goal() == Some(at)) {
+                self.mover.stop();
+            }
         }
         // Balanced, and standing its ground: the bot does its own walking in a fight.
         if !std::mem::replace(&mut self.fight_modes_sent, true) {
@@ -1586,10 +1596,10 @@ impl Brain {
             let doing = self.reflexes.act(&urge, &around, &mut self.mover, now, out);
             self.status.activity = doing.unwrap_or_default();
             // On the way somewhere, too, a body within reach is seen to between blows.
-            if let (reflexes::Urge::Fight { id }, Some(loot)) = (&urge, &self.behavior.pack.loot) {
-                if monster(id) && reflexes::health_share(world) >= HEALTH_TO_LOOT {
+            if let (reflexes::Urge::Fight { .. }, Some(loot)) = (&urge, &self.behavior.pack.loot) {
+                if reflexes::health_share(world) >= HEALTH_TO_LOOT {
                     let (knowledge, hold) = (&self.shared.knowledge, self.reflexes.remedy_pending(now));
-                    self.pack.watch(world, knowledge, self.reflexes.target(), now);
+                    self.pack.watch_on_the_way(world, knowledge, self.reflexes.target(), now);
                     self.pack.loot_in_reach(loot, world, knowledge, &mut self.mover, &mut self.rng, hold, now, out);
                 }
             }
@@ -1624,6 +1634,8 @@ impl Brain {
         // that hunts does so by itself, and goes further for it.
         if let (Some(loot), false) = (&self.behavior.pack.loot, self.plan_fights || !own_plans) {
             let (knowledge, hold) = (&self.shared.knowledge, self.reflexes.remedy_pending(now));
+            // What it was fighting has just fallen, and nothing else is at it.
+            self.pack.watch_on_the_way(world, knowledge, None, now);
             if self.pack.loot_in_reach(loot, world, knowledge, &mut self.mover, &mut self.rng, hold, now, out) {
                 self.status.activity = "looting".into();
                 self.status.doing = "hunting".into();

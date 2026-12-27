@@ -165,6 +165,8 @@ pub struct Things {
     /// How the name of what a creature leaves behind when it dies begins, in
     /// small letters.
     pub body_names: &'static [&'static str],
+    /// What the body of a player is called, in small letters.
+    pub player_bodies: &'static [&'static str],
     /// A player can have this many containers open. They are numbered from 0.
     pub containers: u8,
     /// From this many tiles off a thing can be used, opened or picked up.
@@ -189,6 +191,11 @@ impl Things {
     /// Whether a thing of this name (in small letters) is called a body.
     pub fn names_a_body(&self, name: &str) -> bool {
         self.body_names.iter().any(|start| name.starts_with(start))
+    }
+
+    /// Whether a thing of this name (in small letters) is what is left of a player.
+    pub fn is_a_players_body(&self, name: &str) -> bool {
+        self.player_bodies.contains(&name)
     }
 }
 

@@ -295,8 +295,9 @@ async fn a_bot_goes_out_to_hunt_and_comes_home() {
         // Bitten on the road, it eats some of the cheese it found.
         sim.wait_for("a meal", Duration::from_secs(30), |e| count(e, |e| matches!(e, SimEvent::Ate(_))) > 0).await;
         // From the temple it goes to the shopkeeper, sells the pelts and buys cheese
-        // with the money, in one visit, and closes the window behind it.
-        let sold = |e: &[SimEvent]| count(e, |e| matches!(e, SimEvent::Sold { item: ot_sim::PELT, count: 3, .. }));
+        // with the money, in one visit, and closes the window behind it. The rat on the road
+        // had a pelt too.
+        let sold = |e: &[SimEvent]| count(e, |e| matches!(e, SimEvent::Sold { item: ot_sim::PELT, count: 4, .. }));
         let bought = |e: &[SimEvent]| count(e, |e| matches!(e, SimEvent::Bought { item: ot_sim::CHEESE, .. }));
         let closed = |e: &[SimEvent]| count(e, |e| matches!(e, SimEvent::ShopClosed(who) if who == "Bot 1"));
         sim.wait_for("the pelts sold", Duration::from_secs(60), |e| sold(e) == 1).await;
@@ -313,14 +314,18 @@ async fn a_bot_goes_out_to_hunt_and_comes_home() {
 
     let events = sim.events();
     assert_eq!(count(&events, |e| matches!(e, SimEvent::Died(_))), 0, "{events:#?}");
-    // It took the coins and the cheese out of the three bodies of its hunt, each
-    // stack once, and left alone the one it only met on the road.
-    let taken = |item: u16| -> u32 {
-        let took = |e: &&SimEvent| matches!(e, SimEvent::Looted { who, item: it, .. } if who == "Bot 1" && *it == item);
-        events.iter().filter(took).map(|e| if let SimEvent::Looted { count, .. } = e { *count } else { 0 }).sum()
-    };
-    assert_eq!((taken(ot_sim::COINS), taken(ot_sim::CHEESE), taken(ot_sim::PELT)), (9, 3, 3), "{events:#?}");
-    assert_eq!(count(&events, |e| matches!(e, SimEvent::Looted { .. })), 9, "{events:#?}");
+    // It took the coins, the cheese and the pelt, each stack once, out of the three bodies
+    // of its hunt and out of the one it met on the road.
+    let mut bodies: std::collections::HashMap<Position, Vec<(u16, u32)>> = Default::default();
+    for event in &events {
+        if let SimEvent::Looted { at, item, count, .. } = event {
+            bodies.entry(*at).or_default().push((*item, *count));
+        }
+    }
+    let all = [(ot_sim::COINS, 3), (ot_sim::CHEESE, 1), (ot_sim::PELT, 1)];
+    let emptied = |took: &Vec<(u16, u32)>| took.len() == all.len() && all.iter().all(|one| took.contains(one));
+    assert!(bodies.len() == 4 && bodies.values().all(emptied), "{bodies:?}");
+    assert!(ot_sim::RATS.iter().all(|rat| bodies.contains_key(rat)), "{bodies:?}");
     // One greeting for the whole visit, and nothing sold or bought twice.
     let greetings = count(&events, |e| matches!(e, SimEvent::Said { who, text } if who == "Bot 1" && text == "hi"));
     assert_eq!(greetings, 1, "{events:#?}");

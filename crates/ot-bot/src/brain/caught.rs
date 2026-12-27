@@ -58,6 +58,8 @@ struct Theft {
 
 #[derive(Debug, Default)]
 pub struct Caught {
+    /// It is no thief: it took the body for left behind, and is sorry.
+    pub honest: bool,
     /// What it took last.
     theft: Option<Theft>,
     /// Who has complained, by lower-case name, and when.
@@ -127,7 +129,7 @@ impl Caught {
         self.complaints.retain(|(_, at)| now - at < AGAIN_SECONDS);
         let before = self.complaints.iter().filter(|(other, _)| *other == who).count();
         self.complaints.push((who, now));
-        let reply = decide(personality, before, rng);
+        let reply = if self.honest { Reply::GivesIn } else { decide(personality, before, rng) };
         self.replies.push((body, name.to_string(), reply, now + rng.range(THINKS_SECONDS.0, THINKS_SECONDS.1)));
     }
 
@@ -225,6 +227,14 @@ mod tests {
             assert_eq!(caught.answers(400.0), None, "too long ago");
         }
         assert!((1..40).contains(&cheeky), "{cheeky}");
+        // An honest one had thought that nobody wanted it.
+        for seed in 0..30 {
+            let bold = Personality { brave: 1.0, patient: 0.0, ..me };
+            let mut caught = Caught { honest: true, ..Caught::default() };
+            caught.has_taken(1, 400.0);
+            caught.hears("Ana", &bold, &mut Rng::seeded(seed), 401.0);
+            assert_eq!(caught.answers(410.0).unwrap().1, Reply::GivesIn);
+        }
     }
 
     #[test]
