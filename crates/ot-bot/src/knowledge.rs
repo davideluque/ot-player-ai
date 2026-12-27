@@ -233,7 +233,7 @@ pub struct Knowledge {
     beasts: HashMap<String, Beast>,
     /// The kinds of monster that live on the map: the lower-case name, and how strong
     /// one must be to meet one of them, if the server's files say what it does.
-    kinds: Vec<(String, Option<Fits>)>,
+    kinds: Vec<(String, Option<(danger::Foe, Fits)>)>,
     /// Where each monster starts out, and its place in `kinds`, by squares of the map.
     lairs: HashMap<(u16, u16, u8), Vec<(Position, u16)>>,
     /// What can be eaten, and how filling each thing is.
@@ -1034,7 +1034,10 @@ impl Knowledge {
         let mut kinds: HashMap<&str, u16> = HashMap::new();
         for (home, name) in &members {
             let kind = *kinds.entry(name).or_insert_with(|| {
-                let alone = |monster| Fits::of(&[(danger::Foe::of(monster), 1)], self.rules.fighters);
+                let alone = |monster| {
+                    let foe = danger::Foe::of(monster);
+                    (foe, Fits::of(&[(foe, 1)], self.rules.fighters))
+                };
                 self.kinds.push((name.to_lowercase(), monsters.get(name).map(alone)));
                 (self.kinds.len() - 1) as u16
             });
@@ -1342,7 +1345,7 @@ impl Knowledge {
                 let near = self.lairs.get(&(x, y, z)).into_iter().flatten();
                 for (_, kind) in near.filter(|(home, _)| home.distance(*at) <= sees.min(LAIR_SQUARE.into())) {
                     let (name, fits) = &self.kinds[usize::from(*kind)];
-                    met.insert(name.as_str(), fits.as_ref());
+                    met.insert(name.as_str(), fits.as_ref().map(|(_, fits)| fits));
                 }
             }
         }
@@ -1352,6 +1355,16 @@ impl Knowledge {
     /// How strong one must be to meet a monster of this kind, if it lives on the map and
     /// the server's files say what it does.
     pub fn kind_fits(&self, name: &str) -> Option<&Fits> {
+        self.kind(name).map(|(_, fits)| fits)
+    }
+
+    /// The same for all of these at once.
+    pub fn all_fit(&self, names: &[&str]) -> Option<Fits> {
+        let foes: Option<Vec<_>> = names.iter().map(|name| Some((self.kind(name)?.0, 1))).collect();
+        Some(Fits::of(&foes?, self.rules.fighters))
+    }
+
+    fn kind(&self, name: &str) -> Option<&(danger::Foe, Fits)> {
         self.kinds.iter().find(|(kind, _)| kind.eq_ignore_ascii_case(name))?.1.as_ref()
     }
 

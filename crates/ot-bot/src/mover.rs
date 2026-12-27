@@ -6,7 +6,7 @@
 use crate::knowledge::{Knowledge, Link, Passage, Way};
 use crate::pathfind::{find_path, find_path_with, STRAIGHT_COST};
 use crate::rng::Rng;
-use crate::world::{Entry, Event, World};
+use crate::world::{Creature, Entry, Event, World};
 use ot_game::Deed;
 use ot_game::{CreatureKind, Direction, Place, Position, Sight};
 use std::collections::HashMap;
@@ -21,8 +21,6 @@ const NO_WAY_SECONDS: f64 = 6.0;
 const DIRECT_PATIENCE_SECONDS: f64 = 1.5;
 /// Whoever only walks past is out of the way again after this long.
 const HELD_SECONDS: f64 = 1.0;
-/// Looking who stands in the way is another search for one: not oftener than this.
-const LOOK_WHO_SECONDS: f64 = 1.0;
 /// Stepping on the same tile this often within one walk is going in circles.
 const MAX_VISITS: u8 = 4;
 /// Give up after this long, or this many failed steps, without getting anywhere.
@@ -102,10 +100,8 @@ pub struct Mover {
     /// The straight way to a nearby destination turned out to be closed.
     direct_failed: bool,
     stuck_since: Option<f64>,
-    /// The monster that stands in the only way there.
-    held_by: Option<u32>,
-    /// When it looks again who that is.
-    look_who_at: f64,
+    /// Where there has been no way to for a moment, and how near it was to get.
+    held_up: Option<(Position, u32)>,
     last_progress: f64,
     failed_steps: u32,
     /// The passage to another floor the bot has made up its mind to take: choosing
@@ -173,8 +169,7 @@ impl Mover {
             visits: HashMap::new(),
             direct_failed: false,
             stuck_since: None,
-            held_by: None,
-            look_who_at: 0.0,
+            held_up: None,
             last_progress: 0.0,
             failed_steps: 0,
             via: None,
@@ -239,7 +234,7 @@ impl Mover {
     pub fn go(&mut self, dest: Position, near: u32, now: f64) {
         self.goal = Some((dest, near));
         self.state = MoveState::Moving;
-        (self.stuck_since, self.held_by) = (None, None);
+        (self.stuck_since, self.held_up) = (None, None);
         self.last_progress = now;
         self.failed_steps = 0;
         self.visits.clear();
@@ -248,10 +243,10 @@ impl Mover {
         self.shunned.clear();
     }
 
-    /// The monster but for which there would be a way to where it is walking, once it has
-    /// stood in it for a moment.
-    pub fn held_by(&self) -> Option<u32> {
-        self.held_by
+    /// The end of the stretch it cannot walk just now, and how near to that it was to get:
+    /// `who_closes` says for whom.
+    pub fn held_up(&self) -> Option<(Position, u32)> {
+        self.held_up
     }
 
     /// Stand still until `until`, then walk on as if nothing had happened.
@@ -291,6 +286,30 @@ impl Mover {
         self.keeps_in = keeps_in;
     }
 
+    fn open(&self, world: &World, pos: Position) -> bool {
+        (world.walkable(pos) || shut_door(&self.knowledge, world, pos).is_some()) && self.may_step(pos)
+    }
+
+    /// The monster but for which there would be a way in sight to within `near` tiles of
+    /// `to`. Nobody, if there is one.
+    pub fn who_closes(&self, world: &World, (to, near): (Position, u32)) -> Option<u32> {
+        let here = world.pos.filter(|here| here.z == to.z)?;
+        let monster = |c: &&Creature| c.kind == CreatureKind::Monster && c.pos.z == here.z;
+        // With none in sight there is nothing to search for.
+        world.visible_creatures().find(monster)?;
+        let open = |p: Position| self.open(world, p);
+        let foe = |p: Position| world.creature_at(p).filter(monster).filter(|_| world.walkable_when_left(p));
+        let past_them = |p: Position| open(p) || (self.may_step(p) && foe(p).is_some());
+        let diagonal = world.rules.walking.diagonal_steps;
+        if find_path(here, to, near, MAX_SEARCH_NODES, diagonal, open).is_some() {
+            return None;
+        }
+        let way = find_path(here, to, near, MAX_SEARCH_NODES, diagonal, past_them)?;
+        let mut at = here;
+        let mut tiles = way.into_iter().filter_map(|dir| at.step(dir).inspect(|next| at = *next));
+        tiles.find(|p| !open(*p)).and_then(foe).map(|c| c.id)
+    }
+
     /// No time for manners: whatever pause was asked for is over.
     pub fn hurry(&mut self) {
         self.paused_until = 0.0;
@@ -314,7 +333,7 @@ impl Mover {
         self.route = None;
         self.goal = None;
         self.state = MoveState::Idle;
-        (self.stuck_since, self.held_by) = (None, None);
+        (self.stuck_since, self.held_up) = (None, None);
         self.via = None;
     }
 
@@ -507,11 +526,7 @@ impl Mover {
         // map marks as a teleport or a hole stays one, whatever it looks like. A
         // closed door that a hand opens is no wall.
         let knowledge = self.knowledge.clone();
-        let open = |p: Position| {
-            (world.walkable(p) || shut_door(&knowledge, world, p).is_some())
-                && !self.blocked.contains_key(&p)
-                && knowledge.allows(p)
-        };
+        let open = |p: Position| self.open(world, p);
         // Round what the bot fears where there is a way round, on the short
         // stretches too. Already in it, or bound for it, there is nothing to go round.
         let feared = |p: Position| self.fears.iter().any(|(c, reach)| c.z == p.z && c.distance(p) <= *reach);
@@ -531,7 +546,7 @@ impl Mover {
         });
         match path.as_deref() {
             Some([first, ..]) => {
-                (self.stuck_since, self.held_by) = (None, None);
+                (self.stuck_since, self.held_up) = (None, None);
                 let Some(target) = pos.step(*first) else { return };
                 if sheltered && !self.knowledge.is_safe(target) {
                     return self.stop();
@@ -564,14 +579,8 @@ impl Mover {
             None => {
                 // Someone may be standing in the way: wait a little before giving up.
                 let since = *self.stuck_since.get_or_insert(now);
-                if now - since > HELD_SECONDS && now >= self.look_who_at {
-                    self.look_who_at = now + LOOK_WHO_SECONDS;
-                    let foe = |p: Position| world.creature_at(p).filter(|c| c.kind == CreatureKind::Monster);
-                    let past_them = |p: Position| open(p) || (knowledge.allows(p) && foe(p).is_some());
-                    let way = find_path(pos, target, target_near, MAX_SEARCH_NODES, diagonal, past_them);
-                    let mut at = pos;
-                    let tiles = way.into_iter().flatten().filter_map(|dir| at.step(dir).inspect(|next| at = *next));
-                    self.held_by = tiles.filter(|p| !open(*p)).find_map(|p| foe(p).map(|c| c.id));
+                if now - since > HELD_SECONDS {
+                    self.held_up = Some((target, target_near));
                 }
                 if target == dest && !self.direct_failed && now - since > DIRECT_PATIENCE_SECONDS {
                     // Near, but not by any way in sight: around the block, then.
@@ -686,7 +695,7 @@ mod tests {
     fn it_knows_who_stands_in_the_only_way() {
         use crate::knowledge::tests::knowledge;
         use crate::world::tests::creature;
-        let held_by = |rows: &[&str], id: u32| {
+        let who_closes = |rows: &[&str], id: u32| {
             let me = Position::new(101, 101, 7);
             let mut world = sight(&[(7, rows)], me, &[]);
             let pos = Position::new(103, 101, 7);
@@ -696,17 +705,17 @@ mod tests {
             mover.go(Position::new(105, 101, 7), 0, 0.0);
             let mut out = Vec::new();
             mover.tick(&world, 0.0, &mut Rng::seeded(5), &mut out);
-            assert_eq!(mover.held_by(), None, "it may only be walking past");
+            assert_eq!(mover.held_up(), None, "it may only be walking past");
             for tick in 1..15 {
                 mover.tick(&world, f64::from(tick) * 0.1, &mut Rng::seeded(5), &mut out);
             }
-            mover.held_by()
+            mover.held_up().and_then(|to| mover.who_closes(&world, to))
         };
         let (monster, player) = (0x4000_0001, 0x1000_0010);
         let passage = ["#######", "#.....#", "#######"];
-        assert_eq!(held_by(&passage, monster), Some(monster));
-        assert_eq!(held_by(&passage, player), None, "nobody pushes past a player");
-        assert_eq!(held_by(&["#######", "#.....#", "#.....#", "#######"], monster), None, "there is a way round");
+        assert_eq!(who_closes(&passage, monster), Some(monster));
+        assert_eq!(who_closes(&passage, player), None, "nobody pushes past a player");
+        assert_eq!(who_closes(&["#######", "#.....#", "#.....#", "#######"], monster), None, "there is a way round");
     }
 
     #[test]

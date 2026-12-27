@@ -8,6 +8,7 @@ pub mod band;
 pub mod banking;
 pub mod bodies;
 pub mod caught;
+mod clearing;
 pub mod company;
 pub mod counter;
 pub mod data;
@@ -43,7 +44,7 @@ use crate::knowledge::{Claims, Knowledge};
 use crate::mover::Mover;
 use crate::rng::Rng;
 use crate::voice::Voice;
-use crate::world::{Creature, Event, World};
+use crate::world::{Event, World};
 use data::Behavior;
 use goals::{Chooser, ScoreLine};
 use needs::Needs;
@@ -318,6 +319,7 @@ pub struct Brain {
     needy: bool,
     /// Hurt, nothing to eat and no money for food.
     wont_mend: bool,
+    clearing: clearing::Clearing,
     can_hunt_known_until: f64,
     can_hunt_at_health: (u32, bool, u32, usize, bool),
     pub mover: Mover,
@@ -448,6 +450,7 @@ impl Brain {
             drained: true,
             needy: false,
             wont_mend: false,
+            clearing: clearing::Clearing::default(),
             can_hunt_known_until: 0.0,
             can_hunt_at_health: (0, false, 0, 1, false),
             voice,
@@ -1448,25 +1451,20 @@ impl Brain {
         let going = hunting::Hunter { party, ..hunter };
         let ground = ground.filter(|ground| hunter.courage.is_some() && hunting::suits(ground, &going));
         let mut hunts = Cow::Borrowed(ground.map_or(&[][..], |ground| &ground.monsters));
-        // On the way there it does not wait for the first blow from what stands in the only
-        // way: many a thrower keeps its distance, and stands there for minutes. What never
-        // bites is left alone, and what somebody else is at.
+        // On the way there it does not wait for the first blow of what stands in the only way.
+        let mut closes = None;
         if own.is_some() && kit.armed == pack::Armed::Ready {
-            let foe = self.mover.held_by().and_then(|id| world.creatures.get(&id));
-            let up_to = |foe: &Creature| {
-                hunts.iter().any(|(name, _)| name.eq_ignore_ascii_case(&foe.name))
-                    || hunting::takes_on(&self.shared.knowledge, &foe.name, &going)
-            };
-            let bites = |foe: &Creature| self.shared.knowledge.beast(&foe.name).is_some_and(|b| b.worst_hit > 0);
-            let taken = |foe: &Creature| {
-                let mut players = world.visible_creatures().filter(|c| c.kind == CreatureKind::Player);
-                self.company.is_theirs(foe.id)
-                    || players.any(|p| p.id != world.player_id && p.pos.z == foe.pos.z && p.pos.distance(foe.pos) <= 1)
-            };
-            if let Some(foe) = foe.filter(|foe| bites(foe) && up_to(foe) && !taken(foe)) {
-                self.reflexes.goes_for(foe.id, now);
-            }
+            let (knowledge, mover) = (&self.shared.knowledge, &self.mover);
+            let eye = clearing::Eye { world, knowledge, mover, hunter: &going, now };
+            let bands = self.shared.bands.borrow();
+            let with = self.company.with();
+            closes = self.clearing.tick(&eye, |name| {
+                with.is_some_and(|with| with.eq_ignore_ascii_case(name)) || bands.hunts_beside(self.shared.owner, name)
+            });
+        } else {
+            self.clearing.forget();
         }
+        self.reflexes.clears(closes, &mut self.mover, now, out);
         // And whatever else is at it that it is up to, on a hunt or not.
         let attacking = self.reflexes.monsters_attacking(defs, world, now);
         let names = attacking.iter().filter_map(|id| Some(&world.creatures.get(id)?.name));
@@ -2387,57 +2385,161 @@ mod tests {
         assert_eq!(brain.status.flights, 0);
     }
 
-    /// With the behaviour files as they are, on its way to the snakes through a passage one
-    /// tile wide, and somebody stands in it who has done nothing to it.
-    #[test]
-    fn what_stands_in_the_only_way_to_the_hunt_is_fought_unless_it_never_bites_or_is_taken() {
+    /// A bot on its way to the snakes, with these in sight, of whom the first stands in the
+    /// passage one tile wide that is the only way there. None of them has struck.
+    fn on_the_way_past(foes: &[(&str, u16)], passage: char) -> (Brain, World) {
         use ot_data::monsters::{Attack, Monster, Monsters};
-        let rows = [
-            "##############################",
-            "#:::::####...................#",
-            "#T::::............s.s.s....r.#",
-            "#:::::####...................#",
-            "##############################",
-        ];
+        let middle = format!("#T::::...{passage}{}s.s.s{}x.r.#", ".".repeat(26), ".".repeat(30));
+        let side = format!("#:::::####{}#", ".".repeat(65));
+        let rows: [&str; 5] = [&"#".repeat(76), &side, &middle, &side, &"#".repeat(48)];
         let mut monsters = Monsters::default();
-        for (name, max_damage) in [("Snake", 8), ("Rat", 0)] {
+        for (name, health, max_damage) in [("Snake", 15, 8), ("Rat", 15, 0), ("Mystery Beast", 400, 60)] {
             let bite = Attack { name: "melee".into(), interval_ms: 2000, chance: 100, max_damage, ..Attack::default() };
             let (name, attacks) = (name.to_string(), vec![bite]);
-            monsters.add(Monster { name, health: 15, experience: 10, attacks, ..Monster::default() });
+            monsters.add(Monster { name, health, experience: 10, attacks, ..Monster::default() });
         }
         let files = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../behavior");
-        let fights = |who: &str, player_beside_it: bool| {
-            let behavior = Behavior::load(&files, &[], crate::profile::rules()).unwrap();
-            let hunt = behavior.goals.iter().position(|goal| goal.name == "hunt");
-            let knowledge = Rc::new(crate::knowledge::tests::knowledge_with(&rows, &monsters));
-            let snakes = knowledge.grounds.iter().position(|g| g.monsters.iter().any(|(name, _)| name == "Snake"));
-            let shared = Shared { knowledge, ..Shared::default() };
-            let mut brain = Brain::new(Rc::new(behavior), Personality::default(), Vec::new(), Rng::seeded(7), shared);
-            brain.in_the_game_since = Some(-100.0);
-            brain.stay_up(true);
-            brain.needs.set(needs::Need::Hunt, 1.0);
-            (brain.chooser.current, brain.trip) = (hunt, snakes);
-            let mut world = world();
-            crate::world::tests::stand_at(&mut world, Position::new(106, 102, 7));
-            has(&mut world, 200, 100);
-            let club = ot_game::Item::new(crate::world::tests::CLUB);
-            world.inventory[ot_game::Slot::LeftHand] = Some(club);
-            // Beside the passage, not in it.
-            let beside_it = (ANA, "Ana", Position::new(110, 101, 7));
-            let who = (RAT, who, Position::new(109, 102, 7));
-            for (id, name, pos) in std::iter::once(who).chain(player_beside_it.then_some(beside_it)) {
-                let thing = crate::world::tests::creature(id, name, true, 0);
-                world.apply(ot_game::Report::TileAdd { pos, stack_pos: 1, thing }, 0.0, &mut Vec::new());
+        let behavior = Behavior::load(&files, &[], crate::profile::rules()).unwrap();
+        let hunt = behavior.goals.iter().position(|goal| goal.name == "hunt");
+        let knowledge = Rc::new(crate::knowledge::tests::knowledge_with(&rows, &monsters));
+        let snakes = knowledge.grounds.iter().position(|g| g.monsters.iter().any(|(name, _)| name == "Snake"));
+        let shared = Shared { knowledge, ..Shared::default() };
+        let mut brain = Brain::new(Rc::new(behavior), Personality::default(), Vec::new(), Rng::seeded(7), shared);
+        brain.in_the_game_since = Some(-100.0);
+        brain.stay_up(true);
+        brain.needs.set(needs::Need::Hunt, 1.0);
+        (brain.chooser.current, brain.trip) = (hunt, snakes);
+        let mut world = world();
+        crate::world::tests::stand_at(&mut world, Position::new(106, 102, 7));
+        has(&mut world, 200, 100);
+        let club = ot_game::Item::new(crate::world::tests::CLUB);
+        world.inventory[ot_game::Slot::LeftHand] = Some(club);
+        for (i, (name, x)) in foes.iter().enumerate() {
+            appears(&mut world, RAT + i as u32, name, Position::new(*x, 102, 7));
+        }
+        (brain, world)
+    }
+
+    fn appears(world: &mut World, id: u32, name: &str, pos: Position) {
+        let thing = crate::world::tests::creature(id, name, true, 0);
+        world.apply(ot_game::Report::TileAdd { pos, stack_pos: 1, thing }, 0.0, &mut Vec::new());
+    }
+
+    fn moves(world: &mut World, from: (u16, u16), to: (u16, u16)) {
+        let (from, to) = (Position::new(from.0, from.1, 7), Position::new(to.0, to.1, 7));
+        world.apply(ot_game::Report::CreatureMove { from, stack_pos: 1, to }, 0.0, &mut Vec::new());
+    }
+
+    /// What it does in these seconds. It gets where it steps.
+    fn does(brain: &mut Brain, world: &mut World, seconds: std::ops::Range<u32>) -> Vec<Deed> {
+        let mut all = Vec::new();
+        for quarter in seconds.start * 4..seconds.end * 4 {
+            let (now, mut out, mut events) = (f64::from(quarter) * 0.25, Vec::new(), Vec::new());
+            brain.tick(world, now, &mut out);
+            let steps = out.iter().filter_map(|deed| if let Deed::Walk(dir) = deed { Some(*dir) } else { None });
+            for dir in steps {
+                let from = world.pos.unwrap();
+                let to = from.step(dir).unwrap();
+                world.begin_frame();
+                world.apply(ot_game::Report::CreatureMove { from, stack_pos: 1, to }, now, &mut events);
+                world.pos = Some(to);
+                world.end_frame(&mut events);
             }
-            let mut out = Vec::new();
-            for tick in 0..24 {
-                brain.tick(&world, 1.0 + f64::from(tick) * 0.25, &mut out);
-            }
-            out.contains(&Deed::Attack(RAT))
+            brain.on_events(world, &events, now);
+            all.extend(out);
+        }
+        all
+    }
+
+    #[test]
+    fn what_stands_in_the_only_way_to_the_hunt_is_fought_unless_it_never_bites() {
+        let fights = |foes: &[(&str, u16)], passage: char| {
+            let (mut brain, mut world) = on_the_way_past(foes, passage);
+            does(&mut brain, &mut world, 1..7).contains(&Deed::Attack(RAT))
         };
-        assert!(fights("Snake", false), "there is no other way to where it is going");
-        assert!(!fights("Rat", false), "a town's cat has done nobody any harm");
-        assert!(!fights("Snake", true), "somebody else is at that one");
+        assert!(fights(&[("Snake", 109)], '.'), "there is no other way to where it is going");
+        assert!(!fights(&[("Rat", 109)], '.'), "a town's cat has done nobody any harm");
+        assert!(!fights(&[("Snake", 109)], ':'), "nothing can be done to it in there");
+        let (mut brain, mut world) = on_the_way_past(&[("Snake", 109)], '.');
+        let fire = ot_game::Thing::Item(ot_game::Item::new(crate::world::tests::FIRE));
+        let pos = Position::new(109, 102, 7);
+        world.apply(ot_game::Report::TileAdd { pos, stack_pos: 1, thing: fire }, 0.0, &mut Vec::new());
+        let does = does(&mut brain, &mut world, 1..7);
+        assert!(!does.contains(&Deed::Attack(RAT)), "the fire would still be there");
+        assert!(!fights(&[("Snake", 109), ("Mystery Beast", 111)], '.'), "it would have both of them at it");
+        assert!(fights(&[("Snake", 109), ("Rat", 111)], '.'), "the other one does not count");
+    }
+
+    #[test]
+    fn what_stands_in_the_only_way_is_left_to_any_player_in_sight() {
+        let fights = |x: u16, health: u8| {
+            let (mut brain, mut world) = on_the_way_past(&[("Snake", 109)], '.');
+            appears(&mut world, ANA, "Ana", Position::new(x, 101, 7));
+            world.creatures.get_mut(&RAT).unwrap().health_percent = health;
+            does(&mut brain, &mut world, 1..7).contains(&Deed::Attack(RAT))
+        };
+        assert!(!fights(110, 100), "she is at that one");
+        assert!(!fights(111, 60), "she shoots at it");
+        assert!(!fights(111, 100), "it may be hers");
+        // Unless she goes along with the bot.
+        let (mut brain, mut world) = on_the_way_past(&[("Snake", 109)], '.');
+        appears(&mut world, ANA, "Ana", Position::new(111, 101, 7));
+        does(&mut brain, &mut world, 1..5);
+        let hunter = hunting::Hunter { courage: brain.behavior.courage, ..hunting::tests::novice() };
+        let (knowledge, mover) = (&brain.shared.knowledge, &brain.mover);
+        let eye = clearing::Eye { world: &world, knowledge, mover, hunter: &hunter, now: 5.0 };
+        assert_eq!(clearing::Clearing::default().tick(&eye, |name| name == "Ana"), Some(RAT));
+    }
+
+    #[test]
+    fn a_fight_for_the_way_ends_when_the_way_is_open() {
+        let (mut brain, mut world) = on_the_way_past(&[("Snake", 109)], '.');
+        assert!(does(&mut brain, &mut world, 1..7).contains(&Deed::Attack(RAT)));
+        moves(&mut world, (109, 102), (111, 101));
+        let after = does(&mut brain, &mut world, 7..11);
+        assert_eq!(brain.reflexes.target(), None);
+        assert!(after.contains(&Deed::Attack(0)) && !after.contains(&Deed::Attack(RAT)), "{after:?}");
+        assert!(after.iter().any(|deed| matches!(deed, Deed::Walk(_))), "on it goes: {after:?}");
+        // One that has struck is another matter.
+        let (mut brain, mut world) = on_the_way_past(&[("Snake", 109)], '.');
+        does(&mut brain, &mut world, 1..7);
+        moves(&mut world, (109, 102), (111, 101));
+        brain.on_events(&world, &[Event::AttackedBy { id: RAT }], 7.0);
+        does(&mut brain, &mut world, 7..11);
+        assert_eq!(brain.reflexes.target(), Some(RAT));
+    }
+
+    #[test]
+    fn a_fight_for_the_way_without_a_wound_is_given_up_for_a_while() {
+        let (mut brain, mut world) = on_the_way_past(&[("Snake", 109)], '.');
+        assert!(does(&mut brain, &mut world, 1..20).contains(&Deed::Attack(RAT)));
+        does(&mut brain, &mut world, 20..26);
+        let after = does(&mut brain, &mut world, 26..160);
+        assert!(!after.contains(&Deed::Attack(RAT)), "it has tried that one");
+        // One that gets out of the way for a moment does not make it a new beginning.
+        let (brain, mut world) = on_the_way_past(&[("Snake", 109)], '.');
+        let hunter = hunting::Hunter { courage: brain.behavior.courage, ..hunting::tests::novice() };
+        let (knowledge, mut mover) = (&brain.shared.knowledge, Mover::new(Rc::clone(&brain.shared.knowledge)));
+        crate::world::tests::stand_at(&mut world, Position::new(108, 102, 7));
+        appears(&mut world, RAT, "Snake", Position::new(109, 102, 7));
+        mover.go(Position::new(111, 102, 7), 0, 0.0);
+        for tick in 0..15 {
+            mover.tick(&world, f64::from(tick) * 0.1, &mut Rng::seeded(5), &mut Vec::new());
+        }
+        let mut clearing = clearing::Clearing::default();
+        let fights: Vec<u32> = (0..60)
+            .filter(|second| {
+                match second {
+                    15 => moves(&mut world, (109, 102), (111, 101)),
+                    18 => moves(&mut world, (111, 101), (109, 102)),
+                    _ => {}
+                }
+                let now = f64::from(*second);
+                let eye = clearing::Eye { world: &world, knowledge, mover: &mover, hunter: &hunter, now };
+                clearing.tick(&eye, |_| false).is_some()
+            })
+            .collect();
+        assert_eq!(fights, (0..15).chain(18..21).collect::<Vec<u32>>());
     }
 
     #[test]
