@@ -706,7 +706,7 @@ pub(crate) mod tests {
     const COIN: u16 = 3031;
     const POTION: u16 = 266;
     const MANA_POTION: u16 = 791;
-    const WALL: u16 = 1000;
+    pub(crate) const WALL: u16 = 1000;
     /// Two things one can pick up: one worth having, one not.
     pub(crate) const NUGGET: u16 = 3040;
     pub(crate) const OLD_SHOE: u16 = 3041;
