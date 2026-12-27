@@ -61,7 +61,7 @@ const HARDLY_HURTS: f64 = 0.6;
 /// it has not got past them: it runs while there is enough left for that.
 const WORN_DOWN: f64 = 0.25;
 /// Out hunting, a bot puts up for so long with those its weapon does nothing to while it
-/// finds nobody else to fight. Then it goes elsewhere.
+/// wounds nobody else. Then it goes elsewhere.
 const PUTS_UP_SECONDS: f64 = 15.0;
 /// After a death, a bot runs this much sooner.
 const CAREFUL_FACTOR: f64 = 1.5;
@@ -222,8 +222,8 @@ pub struct Reflexes {
     /// Who is after it just now, and whether it has nothing to fight them with.
     after_it_now: Vec<u32>,
     harmless: bool,
-    /// Since when only those are at it that its weapon does nothing to, and it has nobody
-    /// else to fight.
+    /// Since when only those are at it that its weapon does nothing to, and it has wounded
+    /// nobody else.
     in_vain_since: Option<f64>,
     /// The health it had when it began to walk on past those that are at it.
     walked_on_with: Option<u32>,
@@ -398,6 +398,10 @@ impl Reflexes {
                 }
                 Event::ManaSpent { amount } => self.dull.spent(*amount, now),
                 Event::CreatureHealth { id, old, new } if new < old => {
+                    if self.target == Some(*id) {
+                        // It does find others to fight.
+                        self.in_vain_since = self.in_vain_since.map(|_| now);
+                    }
                     self.dull.is_wounded(*id, self.target == Some(*id), rules.fights.turn_seconds, now)
                 }
                 Event::CreatureGone { id } => {
@@ -798,9 +802,7 @@ impl Reflexes {
         let in_vain = |id: &u32| self.in_vain(around.world, *id, now);
         // Against these alone its weapon is as good as none.
         let all_in_vain = !attackers.is_empty() && self.after_it_now.iter().all(in_vain);
-        let alive = |id: &u32| around.world.creatures.get(id).is_some_and(|foe| foe.health_percent > 0);
-        let fights_another = self.target.is_some_and(|id| alive(&id) && !in_vain(&id));
-        self.in_vain_since = (all_in_vain && !fights_another).then(|| self.in_vain_since.unwrap_or(now));
+        self.in_vain_since = all_in_vain.then(|| self.in_vain_since.unwrap_or(now));
         self.harmless = me.harmless || all_in_vain;
         if attackers.is_empty() {
             // The next ones find it with its mind made up anew.
@@ -2252,10 +2254,21 @@ mod tests {
         let mut s = beside_a_rat(8, 200);
         s.appears(BEAR, "Bear", 101, 100);
         s.reflexes.target = Some(BEAR);
-        assert_eq!(runs_at(&mut s, hunter, 60), None);
+        for second in 1..60 {
+            let (now, percent) = (f64::from(second), 100 - second as u8);
+            s.server_says(Report::CreatureSquare { id: RAT, mark: Square::Attacking }, now);
+            s.server_says(Report::CreatureHealth { id: BEAR, percent }, now);
+            assert!(!matches!(s.urge(hunter, now), Some(Urge::Flee { .. })), "at {now}");
+        }
         // Until that has cost it a quarter of its health.
         s.health(145, 100, 60.0);
         assert!(runs_at(&mut s, hunter, 2).is_some());
+        // To be after others that it never gets to is no fight.
+        let mut s = beside_a_rat(8, 200);
+        s.appears(BEAR, "Bear", 101, 100);
+        s.reflexes.target = Some(BEAR);
+        let at = runs_at(&mut s, hunter, 60).expect("it goes elsewhere");
+        assert!((15.0..18.0).contains(&at), "{at}");
         // Counted from the beginning, whoever joins them and falls meanwhile.
         let mut s = beside_a_rat(8, 200);
         s.knowledge.add_beast("Bear", beast(8));

@@ -1540,7 +1540,8 @@ impl Brain {
             parched,
             bare,
             hunts,
-            hunting: self.plan_fights,
+            // Without mana for a shot, and none to come, there is nobody it could fight.
+            hunting: self.plan_fights && !(self.drained && self.wont_mend && mana < MANA_OUT),
         };
         // Healing needs no hands: it goes on beside whatever else is done. Only
         // one thing at a time waits for the server's answer, though: "Sorry, not
@@ -2370,17 +2371,22 @@ mod tests {
     #[test]
     fn only_out_hunting_it_puts_up_with_what_its_rod_does_nothing_to() {
         use crate::world::tests::ROD;
-        let runs = |hunting: bool| {
+        let runs = |hunting: bool, poor: bool, mana: u32| {
             let (mut brain, mut world) = in_the_street("[plan.main]\nsteps = [{ wait = [500, 600] }]\n", 8);
             world.inventory[ot_game::Slot::LeftHand] = Some(ot_game::Item::new(ROD));
             brain.reflexes.does_nothing_for_tests(ROD, "rat");
             brain.tick(&world, 1.1, &mut Vec::new());
             brain.plan_fights = hunting;
+            // With nothing to eat, and no money for food.
+            (brain.wont_mend, brain.next_evaluation) = (poor, f64::INFINITY);
+            has(&mut world, 200, mana);
             brain.on_events(&world, &[Event::AttackedBy { id: RAT }], 9.0);
             brain.tick(&world, 9.0, &mut Vec::new());
             brain.fleeing
         };
-        assert!(runs(false) && !runs(true));
+        assert!(runs(false, false, 100) && !runs(true, false, 100));
+        assert!(!runs(true, true, 50));
+        assert!(runs(true, true, 2), "it has no mana for others either, and none will come back");
     }
 
     #[test]
