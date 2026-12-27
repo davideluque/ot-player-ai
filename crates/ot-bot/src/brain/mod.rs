@@ -2381,10 +2381,11 @@ mod tests {
         assert_eq!(brain.status.flights, 0);
     }
 
+    const HAM: u16 = 3582;
+
     /// A bot that got away with some mana left, where something to eat is known, with the
     /// behaviour files as they are and more wish to hunt than for anything else.
     fn back_from_a_flight(arms: u16, food: bool) -> (Brain, World) {
-        const HAM: u16 = 3582;
         let files = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../behavior");
         let behavior = Behavior::load(&files, &[], crate::profile::rules()).unwrap();
         let mut knowledge = crate::knowledge::tests::islands();
@@ -2424,21 +2425,129 @@ mod tests {
         assert!(goes(CLUB, false, 60), "a blade needs no mana");
     }
 
+    /// For how many minutes a mage with 60 of 100 mana stays in a town with a shop before it
+    /// hunts, with so much ham on it and so much gold in the bank, and how often it has
+    /// eaten by then. Its mana comes back only for a while after a meal, and what it buys
+    /// it pays for. `None`: not within an hour.
+    fn waits_for_its_mana(bag: bool, mut ham: u8, mut gold: u32) -> Option<(f64, u32)> {
+        use ot_data::monsters::{Attack, Monster, Monsters};
+        use ot_data::npcs::Ware;
+        use ot_game::report::{ShopOffer, Speak, Voice};
+        const PRICE: u32 = 8;
+        const RASHID: u32 = 0x8000_0001;
+        let rows = [
+            "##############################",
+            "#:::::.......................#",
+            "#:T:::..N............s..s..s.#",
+            "#:::::.......................#",
+            "##############################",
+        ];
+        let bite = Attack { name: "melee".into(), interval_ms: 2000, chance: 100, max_damage: 8, ..Attack::default() };
+        let snake =
+            Monster { name: "Snake".into(), health: 15, experience: 10, attacks: vec![bite], ..Monster::default() };
+        let mut monsters = Monsters::default();
+        monsters.add(snake);
+        let mut town = crate::knowledge::tests::knowledge_with(&rows, &monsters);
+        town.learn_foods(&[ot_data::foods::Food { item: HAM, filling: 30 }]);
+        town.learn_wares("Rashid", vec![Ware { item: HAM, charges: PRICE, pays: 0 }]);
+        let (mut brain, mut world) = back_from_a_flight(crate::world::tests::ROD, false);
+        brain.shared.knowledge = Rc::new(town);
+        brain.mover = Mover::new(Rc::clone(&brain.shared.knowledge));
+        brain.pack.shops.learn_balance(gold, 0.0);
+        if bag {
+            brain.pack = std::mem::take(&mut brain.pack).with_open_bag(0);
+            world.inventory[ot_game::Slot::Back] = Some(ot_game::Item::new(crate::world::tests::OLD_SHOE));
+            world.containers.insert(0, crate::world::Container { capacity: 20, ..Default::default() });
+        }
+        let (mut mana, mut fed_until, mut meals) = (60.0, 0.0, 0);
+        let mut here = Position::new(105, 102, 7);
+        let mut moved = true;
+        for tick in 0..14_400 {
+            let now = 1.0 + f64::from(tick) * 0.25;
+            let mut events = Vec::new();
+            if std::mem::take(&mut moved) {
+                world.begin_frame();
+                crate::world::tests::stand_at(&mut world, here);
+                let (pos, thing) =
+                    (Position::new(108, 102, 7), crate::world::tests::creature(RASHID, "Rashid", true, 0));
+                world.apply(ot_game::Report::TileAdd { pos, stack_pos: 1, thing }, now, &mut events);
+                world.end_frame(&mut events);
+            }
+            mana = f64::min(mana + if now < fed_until { 0.1 } else { 0.0 }, 100.0);
+            has(&mut world, 200, mana as u32);
+            world.stats.free_capacity = 100_000;
+            world.inventory[ot_game::Slot::Belt] = (ham > 0).then_some(ot_game::Item { id: HAM, subtype: Some(ham) });
+            brain.on_events(&world, &events, now);
+            brain.needs.set(needs::Need::Hunt, 1.0);
+            let mut out = Vec::new();
+            brain.tick(&world, now, &mut out);
+            if hunts(&brain) {
+                return Some((now / 60.0, meals));
+            }
+            let mut reports = Vec::new();
+            for deed in out {
+                match deed {
+                    Deed::Walk(dir) => (here, moved) = (here.step(dir).unwrap(), true),
+                    Deed::UseItem { item_id: HAM, .. } if ham > 0 => {
+                        (ham, meals, fed_until) = (ham - 1, meals + 1, f64::max(fed_until, now) + 360.0);
+                    }
+                    Deed::Say(speech) if speech.text() == world.rules.words.trade => {
+                        let ham = ShopOffer {
+                            item_id: HAM,
+                            subtype: 0,
+                            name: "ham".into(),
+                            weight: 100,
+                            buy_price: PRICE,
+                            sell_price: 0,
+                        };
+                        reports.push(ot_game::Report::ShopOpen(vec![ham]));
+                        reports.push(ot_game::Report::ShopGoods { money: gold.into(), sellable: Vec::new() });
+                    }
+                    Deed::Say(speech) => {
+                        if speech.text() == world.rules.words.farewell {
+                            reports.push(ot_game::Report::ShopClose);
+                        }
+                        let (speaker, text) = ("Rashid".to_string(), "Hello.".to_string());
+                        let class = Voice::FromNpc;
+                        let (statement_id, level, pos, channel) = (0, 0, None, None);
+                        reports.push(ot_game::Report::Speak(Speak {
+                            statement_id,
+                            speaker,
+                            level,
+                            class,
+                            pos,
+                            channel,
+                            text,
+                        }));
+                    }
+                    Deed::ShopBuy { item_id: HAM, amount, .. } => {
+                        (ham, gold) = (ham + amount, gold.checked_sub(PRICE * u32::from(amount)).unwrap());
+                        reports.push(ot_game::Report::ShopGoods { money: gold.into(), sellable: Vec::new() });
+                    }
+                    _ => {}
+                }
+            }
+            // The answers are there before the next look.
+            let (mut events, soon) = (Vec::new(), now + 0.1);
+            for report in reports {
+                world.apply(report, soon, &mut events);
+            }
+            brain.on_events(&world, &events, soon);
+        }
+        None
+    }
+
     /// Between half of its mana and nearly all of it, food does not press yet.
     #[test]
-    fn a_hungry_mage_without_money_does_not_wait_for_mana_that_never_comes() {
-        let minutes_until_it_hunts = |food: bool, mana_a_minute: f64| {
-            let (mut brain, mut world) = back_from_a_flight(crate::world::tests::ROD, food);
-            (0..600).map(|tick| f64::from(tick) / 60.0).find(|minutes| {
-                has(&mut world, 200, (60.0 + minutes * mana_a_minute).min(100.0) as u32);
-                brain.needs.set(needs::Need::Hunt, 1.0);
-                brain.tick(&world, 1.0 + minutes * 60.0, &mut Vec::new());
-                hunts(&brain)
-            })
-        };
-        assert!(minutes_until_it_hunts(false, 0.0).is_some(), "it hunts for the gold that feeds it");
-        let fed = minutes_until_it_hunts(true, 10.0).expect("its mana came back");
-        assert!(fed >= 3.0, "it set out after {fed} minutes");
+    fn a_mage_waits_for_its_mana_only_while_that_comes_back() {
+        let (minutes, meals) = waits_for_its_mana(true, 5, 0).expect("it has eaten");
+        assert!(minutes > 1.0 && meals > 0, "it set out after {minutes} minutes and {meals} meals");
+        let (minutes, meals) = waits_for_its_mana(true, 0, 200).expect("there is a shop");
+        assert!(minutes < 15.0 && meals > 0, "it set out after {minutes} minutes and {meals} meals");
+        let (minutes, _) = waits_for_its_mana(true, 0, 0).expect("it hunts for the gold that feeds it");
+        assert!(minutes < 1.0, "it set out after {minutes} minutes");
+        // Without a backpack it buys nothing.
+        assert!(waits_for_its_mana(false, 0, 200).is_some(), "nobody waits for what never comes");
     }
 
     #[test]

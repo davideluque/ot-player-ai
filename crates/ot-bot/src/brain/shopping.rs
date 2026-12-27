@@ -361,8 +361,8 @@ pub fn pressing(
     wanted.partition(|errand| !wishes.shops_for(*errand, here).is_empty())
 }
 
-/// Whether health and mana come back if the bot waits: it has something to eat, or would
-/// get it at a shop. Where they come back to the hungry too, they always do.
+/// Whether health and mana come back if the bot waits: it has something to eat, or food is
+/// `worth_a_visit` to a shop. Where they come back to the hungry too, they always do.
 pub fn mends(
     world: &World,
     knowledge: &Knowledge,
@@ -373,7 +373,8 @@ pub fn mends(
 ) -> bool {
     let Some(here) = world.pos else { return false };
     let wishes = Wishes::new(world, knowledge, pack, defs, reflex_defs, now);
-    world.rules.mending.without_food || wishes.food > 0 || !wishes.shops_for(Errand::Food, here).is_empty()
+    let buys = pack.knows_its_bag(world) && !wishes.shops_for(Errand::Food, here).is_empty();
+    world.rules.mending.without_food || wishes.food > 0 || buys
 }
 
 /// A better piece of equipment that a shop around `there` has for the bot when no
