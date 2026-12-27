@@ -643,10 +643,10 @@ impl Reflexes {
         let (danger, health) = (f64::from(at_once) * rounds, f64::from(around.world.stats.health));
         let deadly = danger >= health && at_once > 0;
         self.pressed = at_once > 0 && danger * PRESSED >= health;
-        let several = attackers.len() > 1;
         // With several of them still after it, one potion is no reason to turn round.
         // Unless there is no way to safety: then it makes a stand once it can.
-        let chased = self.fleeing && several && !self.no_way;
+        let several = attackers.len() > 1 && !self.no_way;
+        let chased = self.fleeing && several;
         let too_many = me.bare && several;
         health_share(around.world) < limit || deadly || chased || too_many
     }
