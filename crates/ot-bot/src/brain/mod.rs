@@ -856,7 +856,11 @@ impl Brain {
             caught::Reply::Cheeky => (&lines.cheeky[..], "does not care"),
         };
         if let Some(line) = self.rng.pick(lines) {
-            self.voice.say(ot_game::Speech::Say(line.replace("{name}", company::first_name(&name))), now, &mut self.rng);
+            self.voice.say(
+                ot_game::Speech::Say(line.replace("{name}", company::first_name(&name))),
+                now,
+                &mut self.rng,
+            );
         }
         let told = format!("caught stealing by {name}: {does}");
         self.shared.people.borrow_mut().tell_for_good(told, now);

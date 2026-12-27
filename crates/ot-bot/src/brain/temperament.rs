@@ -234,10 +234,10 @@ pub struct People {
     choices: HashMap<(String, &'static str), (bool, f64)>,
     /// When the bot last went for somebody of its own accord, and for whom.
     picked_at: Option<f64>,
-    /// Until when a thief has had enough of what real players leave behind.
-    content_until: f64,
     /// The server's day by its number, and how many seconds of it the bot has hunted.
     hunted: (i64, f64),
+    /// Until when a thief has had enough of what real players leave behind.
+    content_until: f64,
     picked_on: Vec<(String, f64)>,
     /// What happened between the bot and others, in plain words, for the log;
     /// and when each thing was last told, so nothing is told over and over.
@@ -574,14 +574,6 @@ mod tests {
     }
 
     #[test]
-    fn a_thief_that_had_its_share_is_content_in_its_next_session_too() {
-        let mut people = People::default();
-        assert!(!people.is_content(0.0));
-        people.robs(600.0, 50.0);
-        assert!(people.is_content(649.0) && !people.is_content(651.0));
-        // It comes back a hundred seconds later, and its clock starts again.
-        people.session_began = 150.0;
-        assert!(people.is_content(0.0) && people.is_content(499.0) && !people.is_content(501.0));
     fn some_get_naughty_late_in_a_long_day_and_on_few_days() {
         let pushy = Temperament { late: 0.1, ..Temperament::neutral() };
         let late = Today { day: 0, hunted: 6.0 * 3600.0, left: 3600.0 };
@@ -613,6 +605,17 @@ mod tests {
         let late = |name: &str| behavior.temperaments.kinds.iter().find(|kind| kind.name == name).unwrap().late;
         assert_eq!(late("friendly"), 0.0);
         assert!(late("neutral") < late("thief") && late("thief") <= late("pushy") && late("pushy") <= 0.1);
+    }
+
+    #[test]
+    fn a_thief_that_had_its_share_is_content_in_its_next_session_too() {
+        let mut people = People::default();
+        assert!(!people.is_content(0.0));
+        people.robs(600.0, 50.0);
+        assert!(people.is_content(649.0) && !people.is_content(651.0));
+        // It comes back a hundred seconds later, and its clock starts again.
+        people.session_began = 150.0;
+        assert!(people.is_content(0.0) && people.is_content(499.0) && !people.is_content(501.0));
     }
 
     #[test]
