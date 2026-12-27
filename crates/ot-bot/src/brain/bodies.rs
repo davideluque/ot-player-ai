@@ -94,9 +94,8 @@ impl Bodies {
             if self.seen.get(at).is_some_and(|lying| lying.players.is_some_and(|was| was != players)) {
                 self.seen.remove(at);
             }
-            let mut theirs = real_about;
+            let theirs = real_about || real_just_gone;
             let lying = self.seen.entry(*at).or_insert_with(|| {
-                theirs |= real_just_gone;
                 let tempts = rng.chance(eyes.curious) && (eyes.players_too || !players);
                 let waits = rng.range(LEFT_BEHIND_SECONDS.0, LEFT_BEHIND_SECONDS.1);
                 // For a moment the server keeps it for whoever killed it.
