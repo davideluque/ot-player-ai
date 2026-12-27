@@ -1634,6 +1634,12 @@ impl Brain {
             }
         }
         self.mover.keep_in(self.to_shelter || matches!(urge, Some(reflexes::Urge::Stay)));
+        // With nobody at it, no player either, and nobody it is after, it has the time to make way.
+        let at_ease = self.reflexes.target().is_none() && self.reflexes.players_attacking(world, now).is_empty();
+        if urge.is_none() && at_ease {
+            self.mover.may_step_aside();
+        }
+        self.notes.extend(self.mover.stepped_aside());
         if let Some(urge) = urge {
             close_a_stray_shop(world, &mut self.shop_closed_at, now, out);
             let doing = self.reflexes.act(&urge, &around, &mut self.mover, now, out);
@@ -2533,6 +2539,29 @@ mod tests {
     }
 
     #[test]
+    fn it_fights_for_the_way_or_makes_way_and_never_both() {
+        let does = |who: &str, player_beside_it: bool| {
+            let (mut brain, mut world) = on_the_way_past(&[(who, 109)], '.');
+            if player_beside_it {
+                appears(&mut world, ANA, "Ana", Position::new(110, 101, 7));
+            }
+            let fights = does(&mut brain, &mut world, 1..14).contains(&Deed::Attack(RAT));
+            (fights, brain.notes.iter().any(|note| note.starts_with("steps aside")))
+        };
+        assert_eq!(does("Snake", false), (true, false));
+        assert_eq!(does("Snake", true), (false, true));
+        assert_eq!(does("Rat", false), (false, true));
+        // Nor while it is after one that strikes from behind a cat.
+        let (mut brain, mut world) = on_the_way_past(&[("Rat", 109), ("Snake", 112)], '.');
+        for second in 1..20 {
+            brain.on_events(&world, &[Event::AttackedBy { id: RAT + 1 }], f64::from(second));
+            self::does(&mut brain, &mut world, second..second + 1);
+        }
+        assert_eq!(brain.reflexes.target(), Some(RAT + 1));
+        assert!(!brain.notes.iter().any(|note| note.starts_with("steps aside")), "{:?}", brain.notes);
+    }
+
+    #[test]
     fn a_fight_for_the_way_ends_when_the_way_is_open() {
         let (mut brain, mut world) = on_the_way_past(&[("Snake", 109)], '.');
         assert!(does(&mut brain, &mut world, 1..7).contains(&Deed::Attack(RAT)));
@@ -2789,6 +2818,43 @@ mod tests {
         };
         assert!(fit(95));
         assert!(!fit(60));
+    }
+
+    #[test]
+    fn it_makes_way_in_the_only_way_out_unless_somebody_is_at_it() {
+        let rows = ["################", "#.......#::::::#", "#........::::T:#", "#.......#::::::#", "################"];
+        const WOLF: u32 = RAT + 1;
+        let steps_aside = |bitten_by: Option<u32>, health: u32| {
+            let mut town = crate::knowledge::tests::knowledge(&rows);
+            let tame =
+                Beast { health: 20, worst_hit: 0, hardest: 0, damage_per_second: 0.0, experience: 0, drops: false };
+            town.add_beast("Cat", tame);
+            town.add_beast("Wolf", Beast { worst_hit: 60, hardest: 60, damage_per_second: 15.0, ..tame });
+            let shared = Shared { knowledge: Rc::new(town), ..Shared::default() };
+            let mut brain = brain_with(&format!("[plan.main]\nsteps = [{{ walk_to = \"temple\" }}]\n{RUNS}"), shared);
+            brain.in_the_game_since = Some(-100.0);
+            let mut world = world();
+            crate::world::tests::stand_at(&mut world, Position::new(107, 102, 7));
+            has(&mut world, health, 100);
+            appears(&mut world, RAT, "Cat", Position::new(108, 102, 7));
+            appears(&mut world, WOLF, "Wolf", Position::new(103, 101, 7));
+            appears(&mut world, ANA, "Ana", Position::new(106, 103, 7));
+            let mut furthest = 0;
+            for second in 1..14 {
+                if let Some(id) = bitten_by {
+                    brain.on_events(&world, &[Event::AttackedBy { id }], f64::from(second));
+                }
+                does(&mut brain, &mut world, second..second + 1);
+                furthest = furthest.max(108 - world.pos.unwrap().x);
+            }
+            let says = brain.notes.iter().any(|note| note == "steps aside, somebody stands in the only way (cat)");
+            assert!(!says || furthest == 3, "it says so, and went {furthest}");
+            says
+        };
+        assert!(steps_aside(None, 200));
+        assert!(!steps_aside(Some(RAT), 200), "first things first");
+        assert!(!steps_aside(Some(WOLF), 40), "it runs");
+        assert!(!steps_aside(Some(ANA), 200), "she has just struck it");
     }
 
     #[test]
