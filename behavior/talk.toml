@@ -32,6 +32,7 @@ unsure = ["hm?", "what do you mean?", "no idea, sorry", "dont know {name}", "goo
 
 [talk.small.language.doing]
 hang_out = "just standing around a bit"
+meet_people = "staying in town for a while"
 rest = "taking a break"
 hunt = "going hunting"
 restock = "getting supplies"
@@ -149,6 +150,7 @@ unsure = ["eh?", "que quieres decir?", "ni idea, perdon", "no se {name}", "buena
 
 [talk.small.language.doing]
 hang_out = "aqui parado un rato"
+meet_people = "me quedo un rato en la ciudad"
 rest = "descansando"
 hunt = "me voy a cazar"
 restock = "buscando suministros"

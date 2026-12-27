@@ -88,7 +88,7 @@ impl Odds {
         mine / (strength(self.their_level, self.their_health) * (1.0 + 0.6 * f64::from(self.others)))
     }
 
-    fn in_words(&self) -> String {
+    pub fn in_words(&self) -> String {
         let percent = |share: f64| (share * 100.0).round();
         let mut words = format!(
             "level {:.0} against about {:.0}, health {}% against {}%",
@@ -191,6 +191,8 @@ pub struct Eye<'a> {
     pub armed: bool,
     pub heals: bool,
     pub brave: f64,
+    /// How long it would take to see what is going on.
+    pub reaction: f64,
     /// Its health has it running already.
     pub fleeing: bool,
     pub temper: &'a Temperament,
@@ -248,7 +250,7 @@ impl Duels {
                 name: foe.name.clone(),
                 choice: Choice::Warn,
                 way_out: None,
-                acts_at: now + rng.range(0.4, 1.3),
+                acts_at: now + eye.reaction + rng.range(0.2, 0.6),
                 decided: false,
                 // Asked to stop once already: that was the warning.
                 warned_at: self.past.get(&foe.name).filter(|past| past.warned).map(|past| past.at),
@@ -374,7 +376,7 @@ fn shut_out(world: &World) -> bool {
 }
 
 /// Somewhere away from `foe`, and not past them.
-fn way_out(knowledge: &Knowledge, here: Position, foe: Position, rng: &mut Rng) -> Option<Position> {
+pub fn way_out(knowledge: &Knowledge, here: Position, foe: Position, rng: &mut Rng) -> Option<Position> {
     let spots: Vec<Position> = (0..12).filter_map(|_| knowledge.roam_point(here, WAY_OUT_TILES, rng)).collect();
     let good = |p: &&Position| p.distance(foe) > p.distance(here) && !knowledge.is_wild(**p);
     let farthest = |p: &&Position| p.distance(foe);
@@ -390,7 +392,7 @@ fn level_of(world: &World, foe: &Creature) -> f64 {
     (mine + world.rules.walking.speeds.levels_between(my_speed, foe.speed)).max(1.0)
 }
 
-fn odds(eye: &Eye, foe: &Creature, people: &People) -> Odds {
+pub fn odds(eye: &Eye, foe: &Creature, people: &People) -> Odds {
     let world = eye.world;
     let friend = |c: &&Creature| {
         c.kind == CreatureKind::Player
@@ -539,6 +541,7 @@ mod tests {
                     armed: true,
                     heals: true,
                     brave: 1.0,
+                    reaction: 0.4,
                     fleeing: false,
                     temper: &self.temper,
                     lines: &lines,

@@ -21,6 +21,11 @@ on_real_players = "defend"
 [players.says]
 warn = ["hey stop", "stop it {name}", "what are you doing", "leave me alone", "stop attacking me"]
 help = ["help!", "help {name} attacks me", "help me please"]
+# To somebody who keeps hitting the monster it is fighting, or empties the body of what
+# it killed: first one of these, and when it goes on, that it has had enough.
+mine = ["that one is mine", "hey {name}, that's my monster", "please leave my monsters alone"]
+thief = ["hey that was my loot", "give that back {name}", "{name} stop taking my loot"]
+enough = ["last time {name}, stop it", "I said stop", "enough now {name}"]
 why = ["why did you attack me", "what was that for {name}?", "what did I do to you?"]
 
 # Most are friendly: they help a stranger who is in trouble with a monster.
@@ -28,18 +33,25 @@ why = ["why did you attack me", "what was that for {name}?", "what did I do to y
 chance = 0.36
 helps = 0.8          # how likely it joins in when it sees somebody badly hurt
 fights_back = 0.2    # how likely it fights a player who attacks it, instead of only running
+quarrels = 0.02      # how likely it comes to blows with somebody who goes on taking its monsters
+                     # or its loot after being asked to stop; else it lets it be, or leaves
 
 # Many mind their own business.
 [temperament.neutral]
 chance = 0.40
 helps = 0.15
 fights_back = 0.3
+quarrels = 0.05
+late = 0.01          # see below, at the pushy
 
 # Some push in: they hunt where others hunt already and take their monsters.
 [temperament.pushy]
 chance = 0.14
 takes_monsters = true
 fights_back = 0.6
+quarrels = 0.2
+late = 0.1           # how likely, on any one day, it gets naughty in the last hours before the
+                     # server's daily restart, when it has hunted for hours: then it is like a killer
 
 # Thieves are uncommon: they open the bodies of what others killed.
 [temperament.thief]
@@ -47,10 +59,16 @@ chance = 0.08
 steals = true
 takes_monsters = true
 fights_back = 0.4
+quarrels = 0.08
+late = 0.05
 
-# Killers are rare: now and then they attack a player they meet alone outside town.
+# Killers are rare: now and then they attack a player they meet outside town and believe
+# they can beat. In front of others they wait, and afterwards they hide.
 [temperament.killer]
 chance = 0.02
 attacks = true
 takes_monsters = true
 fights_back = 1.0
+quarrels = 0.6
+follows = 4          # for about how many minutes it follows somebody who is not alone
+hunts_marked = 0.05  # how likely it hunts on with the skull, instead of hiding until it is gone

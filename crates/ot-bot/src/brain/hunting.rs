@@ -80,15 +80,6 @@ impl Courage {
     }
 }
 
-/// How bots leave hunting places to real players: when one has been in sight for so
-/// long that it is not just passing by, and for how long none of them comes back.
-/// From the behavior files.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct GivesWay {
-    pub after_seconds: f64,
-    pub stay_away_minutes: f64,
-}
-
 /// The bot as far as hunting goes.
 #[derive(Clone, Copy, Debug)]
 pub struct Hunter {
@@ -294,8 +285,8 @@ pub fn prospects(knowledge: &Knowledge) -> String {
 }
 
 /// The ground to go to: its place in `knowledge.grounds`. One where other bots of
-/// the program are already is left to them when there is another, and one where a
-/// real player was hunting lately in any case. On a crazy trip only what the bot
+/// the program are already is left to them when there is another, and one that a real
+/// player has asked it to leave in any case. On a crazy trip only what the bot
 /// would keep away from on any other day will do.
 pub fn pick(
     knowledge: &Knowledge,
@@ -311,7 +302,8 @@ pub fn pick(
     let mut worth_it: Vec<(f64, &Ground)> = Vec::new();
     for ground in candidates(knowledge, from, hunter).filter(|ground| !left(ground)) {
         let tame = hunter.daring && suits(ground, &Hunter { daring: false, ..*hunter });
-        if tame || claims.is_left_to_players(ground.center, ground.radius + NEXT_TO_TILES) {
+        let shut = claims.has_no_way_to(ground.center, owner);
+        if tame || shut || claims.keeps_away_from(ground.center, ground.radius + NEXT_TO_TILES, owner) {
             continue;
         }
         // More to gain is better, a long walk and company are worse, and no
@@ -367,15 +359,19 @@ pub fn in_trouble(
     found.into_iter().map(|(_, id, name)| (id, name)).collect()
 }
 
-/// Somebody for a killer to go for: a player who is alone in sight, outside any
-/// safe place, and whom the bot may attack (`fair_game` says so by name).
-pub fn victim(world: &World, knowledge: &Knowledge, here: Position, fair_game: impl Fn(&str) -> bool) -> Option<u32> {
-    let mut others = world
-        .visible_creatures()
-        .filter(|c| c.kind == CreatureKind::Player && c.id != world.player_id && c.pos.z == here.z);
-    let (one, more) = (others.next()?, others.next());
+/// The player of this name, where they can be fought.
+pub fn opponent(world: &World, knowledge: &Knowledge, here: Position, name: &str) -> Option<u32> {
+    let one = super::company::by_name(world, name)?;
     let open = !knowledge.is_safe(one.pos) && !knowledge.is_safe(here);
-    (more.is_none() && open && one.health_percent > 0 && fair_game(&one.name)).then_some(one.id)
+    (open && one.pos.z == here.z && one.health_percent > 0).then_some(one.id)
+}
+
+/// The player a hunter attacks, if it `begins` a fight with anybody just now: the one it
+/// has had `enough_of`, or the one it `strikes` for the sake of it. A `killer` looks for
+/// an `easy` win in a quarrel too.
+pub fn goes_for(begins: bool, killer: bool, easy: &[u32], enough_of: Option<u32>, strikes: Option<u32>) -> Option<u32> {
+    let enough_of = enough_of.filter(|id| !killer || easy.contains(id));
+    enough_of.or(strikes).filter(|_| begins)
 }
 
 /// Which fights are the bots' own, with real players about.
@@ -443,7 +439,7 @@ pub fn prey(
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::knowledge::Threat;
 
@@ -683,16 +679,21 @@ mod tests {
         let picks: Vec<Position> =
             (0..20).filter_map(|_| pick(&k, &beside, 1, temple, &novice, &mut rng, &[])).map(center).collect();
         assert!(picks.iter().filter(|p| p.distance(far) <= 2).count() >= 14, "{picks:?}");
-        // Where a real player was hunting nobody goes for a while, not even the pushy.
+        // Where a real player has asked it to leave it does not go for a while, however pushy.
         let mut players = Claims::default();
-        players.leave_to_players(taken, std::time::Duration::from_secs(600));
+        players.keep_away_from(taken, 1, std::time::Duration::from_secs(600));
+        assert!(!players.keeps_away_from(taken, 5, 2), "nobody has asked the others");
         let pushy = Hunter { pushy: true, ..novice };
         for _ in 0..10 {
             let there = pick(&k, &players, 1, temple, &pushy, &mut rng, &[]).map(center).unwrap();
             assert!(there.distance(far) <= 2, "{there:?}");
         }
-        players.leave_to_players(taken, std::time::Duration::ZERO);
-        assert!(!players.is_left_to_players(taken, 5), "not for ever");
+        players.keep_away_from(taken, 1, std::time::Duration::ZERO);
+        assert!(!players.keeps_away_from(taken, 5, 1), "not for ever");
+        // Where it has found no way to it does not go either; to the one beside it, it may.
+        players.found_no_way_to(taken, 1, std::time::Duration::from_secs(300));
+        assert!(players.has_no_way_to(taken, 1) && !players.has_no_way_to(taken, 2));
+        assert!(!players.keeps_away_from(taken, 5, 1), "nobody has asked it to leave");
         // A ground it has just left empty is not gone back to: the other one, or none.
         let near_one = k.grounds.iter().position(|g| g.center.distance(near) <= 2).unwrap();
         let far_one = k.grounds.iter().position(|g| g.center.distance(far) <= 2).unwrap();
@@ -741,7 +742,7 @@ mod tests {
     }
 
     /// The bot at 100,100 on open ground, with whoever is named: (id, name, x, y, health).
-    fn scene(who: &[(u32, &str, u16, u16, u8)]) -> (World, Knowledge) {
+    pub(crate) fn scene(who: &[(u32, &str, u16, u16, u8)]) -> (World, Knowledge) {
         use crate::knowledge::Beast;
         use crate::world::tests::{creature, world};
         use ot_game::Report;
@@ -768,8 +769,8 @@ mod tests {
 
     const RAT: u32 = 0x4000_0001;
     const BEAR: u32 = 0x4000_0002;
-    const ANA: u32 = 0x1000_0010;
-    const BRUNO: u32 = 0x1000_0011;
+    pub(crate) const ANA: u32 = 0x1000_0010;
+    pub(crate) const BRUNO: u32 = 0x1000_0011;
 
     #[test]
     fn those_who_help_see_a_badly_hurt_player_with_a_monster_at_them() {
@@ -793,15 +794,16 @@ mod tests {
     }
 
     #[test]
-    fn a_killer_goes_only_for_somebody_alone_whom_it_may_attack() {
-        let here = Position::new(100, 100, 7);
-        let (world, knowledge) = scene(&[(ANA, "Ana", 103, 100, 100), (RAT, "Rat", 98, 98, 100)]);
-        assert_eq!(victim(&world, &knowledge, here, |_| true), Some(ANA));
-        assert_eq!(victim(&world, &knowledge, here, |name| name != "Ana"), None, "a real player, with the switch off");
-        let (world, knowledge) = scene(&[(ANA, "Ana", 103, 100, 100), (BRUNO, "Bruno", 97, 100, 100)]);
-        assert_eq!(victim(&world, &knowledge, here, |_| true), None, "not with a witness");
-        let (world, knowledge) = scene(&[(RAT, "Rat", 98, 98, 100)]);
-        assert_eq!(victim(&world, &knowledge, here, |_| true), None);
+    fn nobody_begins_a_fight_when_it_should_not_and_a_killer_wants_an_easy_one() {
+        let (ana, bruno) = (Some(ANA), Some(BRUNO));
+        assert_eq!(goes_for(true, false, &[], ana, None), ana, "it has had enough of her");
+        assert_eq!(goes_for(false, false, &[], ana, None), None, "shortly before the restart, say");
+        assert_eq!(goes_for(true, true, &[], ana, None), None, "a killer would lose this one");
+        assert_eq!(goes_for(true, true, &[ANA], ana, None), ana);
+        assert_eq!(goes_for(true, true, &[BRUNO], None, bruno), bruno);
+        assert_eq!(goes_for(false, true, &[BRUNO], None, bruno), None);
+        assert_eq!(goes_for(true, true, &[BRUNO], ana, bruno), bruno, "the one it can beat");
+        assert_eq!(goes_for(true, false, &[], None, None), None);
     }
 
     #[test]

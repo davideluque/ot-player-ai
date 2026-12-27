@@ -25,6 +25,23 @@ pub struct Rules {
     /// depot, a bank, shops, something to hunt and a boat that leads back.
     /// Empty where the bots keep to one town.
     pub cities: &'static [&'static str],
+    /// When the server restarts every day, as hour and minute in UTC, if it does.
+    pub daily_restart: Option<(u32, u32)>,
+}
+
+impl Rules {
+    /// How many seconds from `clock`, seconds since 1970, until the daily restart.
+    pub fn restarts_after(&self, clock: f64) -> Option<f64> {
+        const DAY: f64 = 86_400.0;
+        let (hour, minute) = self.daily_restart?;
+        Some((f64::from(hour * 3600 + minute * 60) - clock).rem_euclid(DAY))
+    }
+
+    /// The server's own day at `clock`, from one daily restart to the next, as a number.
+    pub fn day(&self, clock: f64) -> Option<i64> {
+        let (hour, minute) = self.daily_restart?;
+        Some(((clock - f64::from(hour * 3600 + minute * 60)) / 86_400.0).floor() as i64)
+    }
 }
 
 /// How long a step takes.

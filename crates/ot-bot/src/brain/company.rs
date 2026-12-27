@@ -6,6 +6,7 @@
 //! never follows anybody into a place it could not leave on foot.
 
 use super::band::Bands;
+use super::pace::Sight;
 use super::pieces::Surroundings;
 use super::reflexes::Reflexes;
 use super::temperament::People;
@@ -23,6 +24,13 @@ use std::collections::HashSet;
 const KEEP_TILES: u32 = 2;
 /// Somebody who asks without a name means the only one this close to them.
 const MEANT_TILES: u32 = 4;
+/// What is said is heard this far.
+const HEARS_TILES: u32 = 7;
+/// It does not tell the same people twice within this time that it is going.
+const SAYS_IT_GOES_AGAIN_SECONDS: f64 = 60.0;
+/// Asked to leave a hunting place, it has this long for its fight and its loot. Then it
+/// goes, whatever is still at it.
+pub const GOES_WITHIN_SECONDS: f64 = 30.0;
 /// It does not chase monsters further than this from the one it goes along with.
 const FIGHT_TILES: u32 = 6;
 /// A blow of theirs says for this long what they are fighting.
@@ -80,6 +88,11 @@ pub struct Tongue {
     pub never: Vec<String>,
     /// To another bot: whether it wants to hunt together.
     pub ask: Vec<String>,
+    /// Asks a bot to leave a hunting place, the words that may stand around that, and
+    /// what it answers.
+    pub go_away: Vec<String>,
+    pub polite: Vec<String>,
+    pub goes: Vec<String>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -91,6 +104,8 @@ pub struct CompanyDefs {
     pub heal_below: f64,
     /// How many bots hunt together at most.
     pub band_most: usize,
+    /// So long it keeps away from a hunting place that somebody asked it to leave.
+    pub stay_away_minutes: f64,
     /// None: the bots go along with nobody.
     pub tongues: Vec<Tongue>,
 }
@@ -103,6 +118,7 @@ impl Default for CompanyDefs {
             wait_for_seconds: 120.0,
             heal_below: 0.4,
             band_most: 4,
+            stay_away_minutes: 20.0,
             tongues: Vec::new(),
         }
     }
@@ -125,8 +141,12 @@ pub struct Scene<'a> {
     pub spent: bool,
     /// It is about to log off.
     pub must_leave: bool,
+    /// It is out hunting, at the place it came for.
+    pub hunts: bool,
     /// The monsters that are at the bot itself.
     pub at_me: &'a [u32],
+    /// There are bodies it has not looked into yet.
+    pub bodies_left: bool,
     /// The healing potions it knows how to use, by name.
     pub potions: &'a [String],
     pub now: f64,
@@ -205,6 +225,14 @@ pub struct Company {
     parted: bool,
     /// Invitations already thought about, by who sent them.
     considered: HashSet<u32>,
+    /// A real player has just asked it to leave the place where it hunts.
+    asked_away: bool,
+    /// When it last agreed to leave a place.
+    gave_way_at: Option<f64>,
+    /// Whom it last told that it goes, and when.
+    said_it_goes: Option<(String, f64)>,
+    /// Since when it is about to leave the bots it hunts with, because it was asked to.
+    goes_since: Option<f64>,
     /// Which fights are the bot's own, and which monsters are other real players'.
     own_fights: super::hunting::OwnFights,
     theirs: Vec<u32>,
@@ -272,6 +300,41 @@ pub(super) fn meant(said: &[String], phrases: &[String]) -> Option<usize> {
     found.map(|phrase| phrase.len()).max()
 }
 
+/// Whether somebody asks the bot to leave the place, and in which language. Only when
+/// that is all they say, but for polite words: "please go" does, "please go left" does
+/// not, and "this is my spot, can you leave please" says it twice.
+fn asks_to_go(said: &[String], tongues: &[Tongue]) -> Option<usize> {
+    let starts = |rest: &[String], phrases: &[String]| -> Vec<usize> {
+        let phrases = phrases.iter().map(|phrase| words_of(phrase));
+        phrases.filter(|phrase| !phrase.is_empty() && rest.starts_with(phrase)).map(|phrase| phrase.len()).collect()
+    };
+    tongues.iter().position(|tongue| {
+        // How far one gets with such phrases alone: without having asked, and having asked.
+        let mut reached = vec![(false, false); said.len() + 1];
+        reached[0].0 = true;
+        for at in 0..said.len() {
+            let (plain, asked) = reached[at];
+            if !(plain || asked) {
+                continue;
+            }
+            for len in starts(&said[at..], &tongue.go_away) {
+                reached[at + len].1 = true;
+            }
+            for len in starts(&said[at..], &tongue.polite) {
+                reached[at + len].0 |= plain;
+                reached[at + len].1 |= asked;
+            }
+        }
+        reached[said.len()].1
+    })
+}
+
+/// Whether this line sends the bot away: no hello, whatever it begins with.
+pub fn sends_away(text: &str, me: &str, defs: &CompanyDefs) -> bool {
+    let (said, _) = without_name(&words_of(text), me, &[]);
+    asks_to_go(&without_kindness(&said, defs), &defs.tongues).is_some()
+}
+
 pub fn in_a_party(mark: PartyMark) -> bool {
     !matches!(mark, PartyMark::None | PartyMark::Inviting | PartyMark::Invited | PartyMark::Other(_))
 }
@@ -301,11 +364,25 @@ impl Company {
     pub fn is_order(&self, speaker: &str, said: &[String], defs: &CompanyDefs) -> bool {
         let friend = self.with().is_some_and(|name| name.eq_ignore_ascii_case(speaker));
         let said = &without_kindness(said, defs);
+        if asks_to_go(said, &defs.tongues).is_some() {
+            return true;
+        }
         defs.tongues.iter().any(|tongue| {
             let always = [&tongue.come, &tongue.follow, &tongue.help];
             let to_a_friend = [&tongue.wait, &tongue.leave];
             always.into_iter().chain(to_a_friend.into_iter().filter(|_| friend)).any(|phrases| means(said, phrases))
         })
+    }
+
+    /// Whether a real player has just asked the bot to leave the place: told once.
+    pub fn asked_away(&mut self) -> bool {
+        std::mem::take(&mut self.asked_away)
+    }
+
+    /// Whether it has agreed to leave a place not long ago: it stays away for so long,
+    /// and picks no fight with anybody either.
+    pub fn gives_way(&self, now: f64, minutes: f64) -> bool {
+        self.gave_way_at.is_some_and(|at| now - at < minutes * 60.0)
     }
 
     /// Whether this monster is another real player's: its body is not the bot's.
@@ -334,8 +411,8 @@ impl Company {
         rng: &mut Rng,
     ) {
         for event in events {
-            if let Event::Heard { speaker, class, text, .. } = event {
-                self.hear(speaker, *class, text, scene, people, voice, rng);
+            if let Event::Heard { speaker, class, text, pos, .. } = event {
+                self.hear(speaker, *class, text, *pos, scene, people, voice, rng);
             }
             if matches!(event, Event::Died) {
                 if let Some(friend) = self.friend.take() {
@@ -352,6 +429,7 @@ impl Company {
         speaker: &str,
         class: ot_game::Voice,
         text: &str,
+        pos: Option<Position>,
         scene: &Scene,
         people: &mut People,
         voice: &mut Voice,
@@ -382,6 +460,35 @@ impl Company {
         // Meant for somebody else by name.
         let others_name = |other: &String| !other.eq_ignore_ascii_case(speaker) && without_name(&said, other, &[]).1;
         if !named && !privately && others.iter().any(others_name) {
+            return;
+        }
+        // A real player wants the place for themselves. With no name all go who hear it,
+        // also from just out of sight.
+        let known = by_name(world, speaker);
+        let player = known.is_some() || !world.visible_creatures().any(|c| c.name.eq_ignore_ascii_case(speaker));
+        let from = pos.or(known.map(|c| c.pos));
+        let hears = from.is_some_and(|at| at.z == me.pos.z && at.distance(me.pos) <= HEARS_TILES);
+        let asks = asks_to_go(&said, &scene.defs.tongues).filter(|_| player && (named || privately || friend || hears));
+        if let Some(tongue) = asks.filter(|_| friend || scene.hunts) {
+            let lines = &scene.defs.tongues[tongue];
+            people.tell(format!("was asked by {speaker} to leave the place, and goes"), scene.now);
+            self.asked_away = true;
+            self.gave_way_at = Some(scene.now);
+            if friend {
+                self.part(&lines.bye, "was told they can go", scene, people, voice, rng);
+                return;
+            }
+            // Asked again while it is on its way, it says nothing more.
+            let again = self.said_it_goes.as_ref().is_some_and(|(to, at)| {
+                to.eq_ignore_ascii_case(speaker) && scene.now - at < SAYS_IT_GOES_AGAIN_SECONDS
+            });
+            if !again && say(&lines.goes, speaker, privately, voice, rng, scene.now) {
+                self.said_it_goes = Some((speaker.to_string(), scene.now));
+            }
+            // Whoever hunts there with other bots goes without them.
+            if self.friend.is_some() {
+                self.goes_since.get_or_insert(scene.now);
+            }
             return;
         }
         let order = |tongue: &Tongue| {
@@ -503,6 +610,7 @@ impl Company {
         voice: &mut Voice,
         rng: &mut Rng,
     ) {
+        self.goes_since = None;
         let Some(friend) = self.friend.take() else { return };
         // Out of earshot it is said in private.
         let here = scene.around.world.pos;
@@ -560,6 +668,16 @@ impl Company {
             self.part(&lines.bye, "the hunt together is over", scene, people, voice, rng);
             return None;
         }
+        // It does not come along to where a real player has just asked it to leave.
+        let leads_to = scene.bands.borrow().goes_with(scene.around.owner).and_then(|(ground, _)| ground);
+        let leads_to = leads_to.and_then(|i| scene.around.knowledge.grounds.get(i));
+        let kept_out = leads_to.is_some_and(|ground| {
+            scene.around.claims.borrow().keeps_away_from(ground.center, ground.radius, scene.around.owner)
+        });
+        if friend.band && kept_out && self.goes_since.is_none() {
+            self.part(&lines.bye, "was asked to keep away from there", scene, people, voice, rng);
+            return None;
+        }
         let gone_for = now - friend.seen_at;
         let quiet = scene.at_me.is_empty();
         if gone_for > scene.defs.wait_for_seconds {
@@ -577,7 +695,8 @@ impl Company {
             // Theirs may be the health that matters more.
             let hurt = f64::from(them.health_percent) < scene.defs.heal_below * 100.0;
             if hurt && them.health_percent > 0 && now >= friend.next_potion && them.pos.distance(here) <= 1 {
-                if let Some(potion) = spare_potion(world, scene.potions, carried) {
+                let potion = spare_potion(world, scene.potions, carried);
+                if let Some(potion) = potion.filter(|_| reflexes.ready(Sight::Friend(them.id), world, now)) {
                     out.push(Deed::UseOnCreature { from: Place::Anywhere, item_id: potion, creature_id: them.id });
                     friend.next_potion = now + POTION_PAUSE_SECONDS;
                     people.tell_for_good(format!("gives {name} a potion"), now);
@@ -592,17 +711,30 @@ impl Company {
         let real: Vec<Position> = real.map(|c| c.pos).collect();
         self.theirs = self.own_fights.theirs(world, &real, reflexes.target());
         let foe = foe(scene, friend, them, here, reflexes.target(), &self.theirs);
-        if let Some(id) = foe.filter(|id| !self.theirs.contains(id)) {
-            self.own_fights.begin(id);
+        // Asked to leave, it ends its fight, takes what is its own and goes.
+        let ends = |id: &u32| Some(*id) == reflexes.target() || scene.at_me.contains(id);
+        let foe = foe.filter(|id| self.goes_since.is_none() || ends(id));
+        if let Some(since) = self.goes_since {
+            if now - since > GOES_WITHIN_SECONDS || (foe.is_none() && !scene.bodies_left) {
+                self.part(&[], "was asked to leave the place", scene, people, voice, rng);
+                return None;
+            }
         }
         if let Some(what) = foe.and_then(|id| reflexes.engage(id, &scene.around, mover, now, out)) {
-            if them.is_some() && !std::mem::replace(&mut friend.hunted, true) {
+            let begun = foe.filter(|id| reflexes.target() == Some(*id));
+            if let Some(id) = begun.filter(|id| !self.theirs.contains(id)) {
+                self.own_fights.begin(id);
+            }
+            if them.is_some() && begun.is_some() && !std::mem::replace(&mut friend.hunted, true) {
                 people.hunts_with(&name, now);
             }
             return Some(format!("with {name}: {what}"));
         }
         if reflexes.target().is_some() {
             reflexes.stand_down(mover, out);
+        }
+        if self.goes_since.is_some() {
+            return Some(format!("with {name}: taking what is its own"));
         }
         if friend.waits_at.is_some() {
             // Waiting for somebody means that they may be gone for a while.
@@ -778,13 +910,15 @@ impl Company {
 }
 
 /// Picks one of the lines and says it, to everybody around or to one alone.
-pub fn say(lines: &[String], to: &str, privately: bool, voice: &mut Voice, rng: &mut Rng, now: f64) {
+/// Whether there was something to say, and the bot is about to say it.
+pub fn say(lines: &[String], to: &str, privately: bool, voice: &mut Voice, rng: &mut Rng, now: f64) -> bool {
     let lines: Vec<String> = lines.iter().map(|line| line.replace("{name}", first_name(to))).collect();
     let lines: Vec<String> = lines.into_iter().filter(|line| voice.allowed(line)).collect();
     if let Some(text) = rng.pick(&lines).cloned() {
         let speech = if privately { Speech::Private { to: to.to_string(), text } } else { Speech::Say(text) };
-        voice.say(speech, now, rng);
+        return voice.say(speech, now, rng);
     }
+    false
 }
 
 /// The passage somebody seen last at `at` must have taken: where it comes out.
@@ -903,7 +1037,9 @@ mod tests {
                 busy: false,
                 spent: false,
                 must_leave: false,
+                hunts: true,
                 at_me,
+                bodies_left: false,
                 potions: &[],
                 now: 1.0,
             };
@@ -912,6 +1048,15 @@ mod tests {
         assert_eq!(goes_for(&[], &[]), Some(RAT), "it helps its leader");
         assert_eq!(goes_for(&[], &[RAT]), None, "a real player is at that one");
         assert_eq!(goes_for(&[RAT], &[RAT]), Some(RAT), "it defends itself all the same");
+    }
+
+    #[test]
+    fn whoever_has_agreed_to_leave_picks_no_fight_for_as_long_as_it_stays_away() {
+        let mut company = Company::default();
+        assert!(!company.gives_way(5.0, 20.0));
+        company.gave_way_at = Some(10.0);
+        assert!(company.gives_way(10.0, 20.0) && company.gives_way(1200.0, 20.0));
+        assert!(!company.gives_way(1211.0, 20.0));
     }
 
     #[test]
@@ -963,6 +1108,76 @@ mod tests {
                 assert!(!means(&said, &tongue.wait) && !means(&said, &tongue.follow), "{line}");
             }
             assert!(tongue.wait.iter().all(|line| !means(&words_of(line), &tongue.leave)));
+        }
+        let asks = |text: &str| asks_to_go(&words_of(text), &behavior.company.tongues);
+        let english = [
+            "can you leave",
+            "could you leave please?",
+            "please go",
+            "leave pls",
+            "this is my spot",
+            "it's my spot!",
+            "hey, this is my spot, can you leave please?",
+            "leave me alone",
+            "I'm hunting here",
+            "go away",
+            "sorry, i was here first",
+            "can you hunt somewhere else?",
+            "please go away",
+            "can you go away?",
+            "could you go somewhere else?",
+            "can you go",
+        ];
+        for line in english {
+            assert_eq!(asks(line), Some(0), "{line}");
+        }
+        let spanish = [
+            "puedes irte",
+            "¿te puedes ir, por favor?",
+            "me dejas este sitio",
+            "este es mi sitio",
+            "vete de aquí",
+            "hola, estoy cazando aquí, ¿puedes irte?",
+            "déjame solo",
+            "busca otro sitio porfa",
+        ];
+        for line in spanish {
+            assert_eq!(asks(line), Some(1), "{line}");
+        }
+        let others = [
+            "lets go",
+            "let's go!",
+            "go left",
+            "please go left",
+            "go",
+            "can you go left please",
+            "dont leave",
+            "please don't go",
+            "i have to leave now",
+            "can i leave?",
+            "leave the loot",
+            "did he leave",
+            "is this my spot?",
+            "leave some for me",
+            "what a nice spot",
+            "can you help me",
+            "please",
+            "hi",
+            "thanks",
+            "when do you leave",
+            "vamos",
+            "no te vayas",
+            "puedes irte a la izquierda",
+            "ve a la izquierda",
+            "me voy",
+            "por favor",
+            "donde estas cazando",
+            "por que me dejas solo",
+            "¿por qué puedes irte?",
+            "que buen sitio",
+        ];
+        for line in others {
+            assert_eq!(asks(line), None, "{line}");
         }
     }
 }

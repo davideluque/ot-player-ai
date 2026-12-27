@@ -28,6 +28,8 @@ const CHUNK: usize = 256;
 /// A route may look at this many tiles before giving up.
 const ROUTE_SEARCH_NODES: usize = 300_000;
 const NPC_SPOTS: usize = 5;
+/// Going up or down one floor counts as this many tiles on foot.
+const FLOOR_TILES: u32 = 15;
 const TEMPLE_RADIUS: i32 = 5;
 /// Monsters that start out at most this far from one another share a hunting ground.
 const GROUND_LINK: u32 = 9;
@@ -1465,6 +1467,16 @@ impl Knowledge {
         self.places_of(PlaceKind::Temple, from).first().map(|temple| temple.center)
     }
 
+    /// The nearest place to stand in a protection zone, in a depot or a temple, that
+    /// is not `taken`.
+    pub fn shelter(&self, from: Position, taken: impl Fn(Position) -> bool) -> Option<Position> {
+        let places = [PlaceKind::Depot, PlaceKind::Temple].into_iter().flat_map(|kind| self.places_of(kind, from));
+        let spots = places.flat_map(|place| place.spots.iter().map(|spot| spot.pos));
+        // Another floor is a detour, however near it looks on the map.
+        let far = |pos: &Position| pos.distance(from) + FLOOR_TILES * u32::from(pos.z.abs_diff(from.z));
+        spots.filter(|pos| self.is_safe(*pos) && !taken(*pos)).min_by_key(|pos| (far(pos), *pos))
+    }
+
     /// The town whose surroundings this is, whatever the floor: the one with the
     /// nearest temple, if that is not too far to be said.
     pub fn area(&self, at: Position) -> Option<&str> {
@@ -1622,8 +1634,10 @@ const LEAVING_GRACE: Duration = Duration::from_secs(15);
 #[derive(Default)]
 pub struct Claims {
     taken: HashMap<Position, (u32, Instant)>,
-    /// Where a real player was hunting, and until when the bots keep away from there.
-    left_to_players: Vec<(Position, Instant)>,
+    /// Who keeps away from where, and until when: a real player asked them to.
+    kept_away_from: Vec<(Position, u32, Instant)>,
+    /// Who found no way to where, and until when they do not try again.
+    no_way: Vec<(Position, u32, Instant)>,
 }
 
 impl Claims {
@@ -1663,16 +1677,27 @@ impl Claims {
         owners.len()
     }
 
-    /// A real player hunts here: no bot of the program comes here for that long.
-    pub fn leave_to_players(&mut self, here: Position, hold: Duration) {
+    /// `owner` found no way here just now: it does not try again for that long.
+    pub fn found_no_way_to(&mut self, here: Position, owner: u32, hold: Duration) {
         let now = Instant::now();
-        self.left_to_players.retain(|(pos, until)| *until > now && *pos != here);
-        self.left_to_players.push((here, now + hold));
+        self.no_way.retain(|(pos, by, until)| *until > now && (*pos, *by) != (here, owner));
+        self.no_way.push((here, owner, now + hold));
     }
 
-    pub fn is_left_to_players(&self, center: Position, tiles: u32) -> bool {
+    pub fn has_no_way_to(&self, here: Position, owner: u32) -> bool {
+        self.no_way.iter().any(|(pos, by, until)| (*pos, *by) == (here, owner) && *until > Instant::now())
+    }
+
+    /// A real player asked `owner` to leave this place: it does not come here for that long.
+    pub fn keep_away_from(&mut self, here: Position, owner: u32, hold: Duration) {
+        let now = Instant::now();
+        self.kept_away_from.retain(|(pos, by, until)| *until > now && (*pos, *by) != (here, owner));
+        self.kept_away_from.push((here, owner, now + hold));
+    }
+
+    pub fn keeps_away_from(&self, center: Position, tiles: u32, owner: u32) -> bool {
         let near = |pos: Position| pos.z == center.z && pos.distance(center) <= tiles;
-        self.left_to_players.iter().any(|(pos, until)| *until > Instant::now() && near(*pos))
+        self.kept_away_from.iter().any(|(pos, by, until)| *by == owner && *until > Instant::now() && near(*pos))
     }
 
     pub fn release(&mut self, owner: u32) {

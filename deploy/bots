@@ -41,7 +41,8 @@ case "$command" in
 start)
     is_running && fail "they are running already; for another number: sudo bots number N"
     program check >/dev/null
-    [ $# -gt 0 ] && program online "$1"
+    # What it says about the number is for bots that are running already.
+    [ $# -gt 0 ] && program online "$1" >/dev/null
     # Enabled: after a restart of the machine they come back by themselves.
     systemctl enable --quiet otbots
     systemctl start otbots
@@ -78,6 +79,9 @@ accounts)
         echo "$(wc -l <"$list") characters are in $list, without passwords. Now:"
         echo "  1. make them with the game server's own command, which makes the passwords:"
         echo "       sudo ardora new-bots $list $made"
+        echo "     Are they there already, on a server that moved? Then new passwords for them,"
+        echo "     with the names of their accounts on that server:"
+        echo "       sudo ardora bot-passwords $made ACCOUNT..."
         echo "  2. run this again: sudo bots accounts"
     fi
     ;;
