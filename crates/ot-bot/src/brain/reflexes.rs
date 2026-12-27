@@ -13,6 +13,7 @@
 use super::pace::{self, Pace, Sight};
 use super::pieces::Surroundings;
 use crate::mover::{MoveState, Mover};
+use crate::pathfind::find_path;
 use crate::rng::Rng;
 use crate::world::{Container, Event, Inventory, World};
 use ot_data::spells::Spell;
@@ -57,9 +58,15 @@ const SET_OUT_AGAIN_SECONDS: f64 = 1.0;
 /// On the run and not a step further for this long: something stands in the only
 /// way out, even if there is a free tile beside the bot.
 const HELD_UP_SECONDS: f64 = 4.0;
-/// It fights its way out for this long at a time, and then tries for this long to run.
+/// Then it tries for this long to get away in another direction, and if that does not help
+/// either, it fights its way out for so long at a time.
+const ASIDE_SECONDS: f64 = 3.0;
 const CUTS_SECONDS: f64 = 8.0;
+/// After that it all begins again, with so long for the straight way.
 const TRIES_AGAIN_SECONDS: f64 = 2.0;
+const ASIDE_NODES: usize = 300;
+/// This far away it looks for a place to get to in another direction, in steps.
+const ASIDE_TILES: std::ops::RangeInclusive<i32> = 3..=6;
 /// Using something the character carries, as with a hotkey: the server looks for it.
 const CARRIED: Place = Place::Anywhere;
 
@@ -175,6 +182,9 @@ pub struct Reflexes {
     no_way: bool,
     /// Where the bot stands on the run, since when, and when it last looked.
     held_up: Option<(Position, f64, f64)>,
+    /// Where else it tries to get to while the straight way is closed, if there is such
+    /// a place, and until when.
+    aside: Option<(Option<Position>, f64)>,
     /// The monster it is cutting down to get out.
     cutting: Option<u32>,
     /// The remedy last tried, and when.
@@ -192,6 +202,17 @@ pub struct Reflexes {
     brawl: Brawl,
     /// How quick this bot is.
     pub pace: Pace,
+}
+
+/// How a flight is getting on.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Getting {
+    /// On, or not long without a step.
+    On,
+    /// Nowhere this way.
+    Nowhere,
+    /// Nowhere at all.
+    Cornered,
 }
 
 /// Fighting back against so many monsters in a row, and for so long, is no longer
@@ -703,7 +724,13 @@ impl Reflexes {
         match urge {
             Urge::Flee { to } => {
                 // No way out: whoever stands in it has to fall first.
-                let held_up = self.is_held_up(around.world, here, now);
+                let getting = self.getting(around.world, here, now);
+                self.aside = self.aside.filter(|(_, until)| now <= *until);
+                if getting == Getting::Nowhere && self.aside.is_none() {
+                    self.aside = Some((Self::way_aside(around.world, here), now + ASIDE_SECONDS));
+                }
+                let aside = self.aside.and_then(|(spot, _)| spot).filter(|spot| here.distance(*spot) > 0);
+                let held_up = getting != Getting::On && aside.is_none();
                 self.cutting = self.in_the_way(around.world, here, held_up);
                 if let Some(id) = self.cutting {
                     let name = self.engage(id, around, mover, now, out)?;
@@ -716,6 +743,7 @@ impl Reflexes {
                     }
                     return Some("about to run".into());
                 }
+                let to = &aside.unwrap_or(*to);
                 // Running is not fighting: let go of the monster and of the walk to it.
                 if self.target.is_some() {
                     self.stand_down(mover, out);
@@ -749,19 +777,40 @@ impl Reflexes {
         }
     }
 
-    /// Whether running has got the bot nowhere for a while. Each time one of those
-    /// in its way has fallen, it tries to run again first; and now and then anyway, for
-    /// they do not stand still either, and some never fall.
-    fn is_held_up(&mut self, world: &World, here: Position, now: f64) -> bool {
+    /// Whether running gets the bot anywhere. Each time one of those in its way has
+    /// fallen, it tries to run again first; and now and then anyway, for they do not stand
+    /// still either, and some never fall.
+    fn getting(&mut self, world: &World, here: Position, now: f64) -> Getting {
+        const AT_MOST: f64 = HELD_UP_SECONDS + ASIDE_SECONDS + CUTS_SECONDS;
         let fallen = self.cutting.is_some_and(|id| world.creatures.get(&id).is_none_or(|foe| foe.health_percent == 0));
         let since = match self.held_up {
             Some((at, since, seen)) if at == here && now - seen < HELD_UP_SECONDS && !fallen => since,
             _ => now,
         };
-        let long = now - since >= HELD_UP_SECONDS + CUTS_SECONDS;
-        let since = if long { now - HELD_UP_SECONDS + TRIES_AGAIN_SECONDS } else { since };
+        let since = if now - since >= AT_MOST { now - HELD_UP_SECONDS + TRIES_AGAIN_SECONDS } else { since };
         self.held_up = Some((here, since, now));
-        now - since >= HELD_UP_SECONDS
+        match now - since {
+            stuck if stuck < HELD_UP_SECONDS => Getting::On,
+            stuck if stuck < HELD_UP_SECONDS + ASIDE_SECONDS => Getting::Nowhere,
+            _ => Getting::Cornered,
+        }
+    }
+
+    /// Somewhere near that it can get to, as far from the monsters as may be.
+    fn way_aside(world: &World, here: Position) -> Option<Position> {
+        let foes: Vec<Position> = world
+            .visible_creatures()
+            .filter(|c| c.kind == CreatureKind::Monster && c.health_percent > 0 && c.pos.z == here.z)
+            .map(|c| c.pos)
+            .collect();
+        let calm = |p: Position| foes.iter().map(|foe| foe.distance(p)).min().unwrap_or(u32::MAX);
+        let ways = (0..9).filter(|i| *i != 4).map(|i| (i % 3 - 1, i / 3 - 1));
+        let spots = ways.flat_map(|(dx, dy)| ASIDE_TILES.filter_map(move |far| here.offset(dx * far, dy * far)));
+        let mut spots: Vec<Position> = spots.filter(|p| world.standable(*p)).collect();
+        spots.sort_by_key(|p| (std::cmp::Reverse(calm(*p)), *p));
+        let open = |p: Position| world.walkable(p) || world.crossable(p);
+        let diagonal = world.rules.walking.diagonal_steps;
+        spots.into_iter().find(|p| find_path(here, *p, 0, ASIDE_NODES, diagonal, open).is_some())
     }
 
     /// The monster to cut down when there is no tile left to step on, or none that
@@ -1671,21 +1720,42 @@ mod tests {
         for tenth in 10..=49 {
             assert!(doing(&mut s, f64::from(tenth) / 10.0).starts_with("fleeing"), "it may still get away");
         }
-        assert_eq!(doing(&mut s, 5.1), "cornered, fighting back: Rat");
-        assert_eq!(s.reflexes.target(), Some(RAT + 1));
-        // It does not fall, and the others move about: it tries to run again.
-        let mut tries = Vec::new();
-        for tenth in 52..=200 {
-            let now = f64::from(tenth) / 10.0;
-            if doing(&mut s, now).starts_with("fleeing") {
-                tries.push(now);
-            }
+        // Then in another direction, if there is one, and then it fights.
+        for tenth in 50..=80 {
+            doing(&mut s, f64::from(tenth) / 10.0);
         }
-        let (first, last) = (tries[0], tries[tries.len() - 1]);
-        assert!((12.0..14.0).contains(&first) && last - first < 2.5, "{first} {last}");
+        assert_eq!(doing(&mut s, 8.2), "cornered, fighting back: Rat");
+        assert_eq!(s.reflexes.target(), Some(RAT + 1));
         // One down: perhaps the way is free now.
-        s.server_says(Report::CreatureHealth { id: RAT + 1, percent: 0 }, 20.1);
-        assert!(doing(&mut s, 20.2).starts_with("fleeing"));
+        s.server_says(Report::CreatureHealth { id: RAT + 1, percent: 0 }, 8.5);
+        assert!(doing(&mut s, 8.6).starts_with("fleeing"));
+        // The next one does not fall, and the others move about: it tries to run again.
+        let cornered: Vec<f64> = (87..=250)
+            .map(|tenth| f64::from(tenth) / 10.0)
+            .filter(|now| doing(&mut s, *now).starts_with("cornered"))
+            .collect();
+        assert!(cornered.contains(&20.0) && !cornered.contains(&24.0), "{cornered:?}");
+    }
+
+    #[test]
+    fn with_the_straight_way_closed_it_tries_another_direction() {
+        let mut s = Setup::with_a_temple();
+        let here = s.world.pos.unwrap();
+        s.health(50, 0, 0.0);
+        let east = Position::new(here.x + 1, here.y, here.z);
+        s.appears(RAT, "Rat", east.x, east.y);
+        let spot = Reflexes::way_aside(&s.world, here);
+        assert!(spot.is_none_or(|spot| spot.distance(east) >= 3 && s.world.standable(spot)), "{spot:?}");
+        // Nothing keeps it from walking on this map but that it never gets the answer.
+        let mut goals = Vec::new();
+        for tenth in 10..=75 {
+            let now = f64::from(tenth) / 10.0;
+            s.server_says(Report::CreatureSquare { id: RAT, mark: Square::Attacking }, now);
+            s.act(now);
+            goals.extend(s.mover.goal());
+        }
+        goals.dedup();
+        assert_eq!(spot.is_some(), goals.iter().any(|goal| Some(*goal) == spot), "{goals:?}, {spot:?}");
     }
 
     #[test]
