@@ -918,6 +918,11 @@ impl Behavior {
                                 } else {
                                     Vec::new()
                                 },
+                                not_you: if entry.get("not_you").is_some() {
+                                    phrases("not_you", false)?
+                                } else {
+                                    Vec::new()
+                                },
                                 polite: if entry.get("polite").is_some() {
                                     phrases("polite", false)?
                                 } else {
