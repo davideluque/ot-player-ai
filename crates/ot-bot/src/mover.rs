@@ -4,7 +4,7 @@
 //! takes the stairs and ladders that lead to where it is going.
 
 use crate::knowledge::{Knowledge, Link, Passage, Way};
-use crate::pathfind::find_path;
+use crate::pathfind::{find_path, find_path_with, STRAIGHT_COST};
 use crate::rng::Rng;
 use crate::world::{Entry, Event, World};
 use ot_game::Deed;
@@ -34,6 +34,10 @@ const MAX_SEARCH_NODES: usize = 4000;
 const DOOR_SECONDS: f64 = 3.0;
 /// How often a ladder is tried before it is taken for one that does not work.
 const LADDER_TRIES: u8 = 3;
+/// Rather so many steps more than one through fire.
+const FIRE_STEPS: u32 = 15;
+/// Nobody goes through the same fire twice so soon: a way that leads back into it is none.
+const BURNT_SECONDS: f64 = 30.0;
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum MoveState {
@@ -82,6 +86,10 @@ pub struct Mover {
     next_step_at: f64,
     /// Standing still on purpose until then, as when answering someone.
     paused_until: f64,
+    /// It goes through fire where there is no other way, with the next step only.
+    braves_fire: bool,
+    /// The fires it went through, and until when not again.
+    burnt: HashMap<Position, f64>,
     /// Land to keep out of on the way: a tile and how far from it.
     fears: Vec<(Position, u32)>,
     /// How often each tile was stepped on during this walk: going back and forth
@@ -151,6 +159,8 @@ impl Mover {
             blocked: HashMap::new(),
             next_step_at: 0.0,
             paused_until: 0.0,
+            braves_fire: false,
+            burnt: HashMap::new(),
             fears: Vec::new(),
             visits: HashMap::new(),
             direct_failed: false,
@@ -236,6 +246,23 @@ impl Mover {
 
     pub fn fears(&self) -> &[(Position, u32)] {
         &self.fears
+    }
+
+    /// With its next step it goes through fire, where there is no other way. Whoever
+    /// runs says so again on every look.
+    pub fn braves_fire(&mut self) {
+        self.braves_fire = true;
+    }
+
+    /// Whether nothing the bot sees or not speaks against this tile: neither the map nor a
+    /// step there that was refused a moment ago.
+    pub fn may_step(&self, pos: Position) -> bool {
+        self.knowledge.allows(pos) && !self.blocked.contains_key(&pos)
+    }
+
+    /// Whether it would go through the fire on this tile, if there is one.
+    pub fn may_cross(&self, world: &World, pos: Position) -> bool {
+        world.crossable(pos) && self.may_step(pos) && !self.burnt.contains_key(&pos)
     }
 
     /// From now on, whether a walk ends where the next step would leave safety.
@@ -380,6 +407,7 @@ impl Mover {
     }
 
     pub fn tick(&mut self, world: &World, now: f64, rng: &mut Rng, out: &mut Vec<Deed>) {
+        let braves_fire = std::mem::take(&mut self.braves_fire);
         let (Some((dest, near)), Some(pos)) = (self.goal, world.pos) else { return };
         self.was_at = Some(pos);
         if let Some(pending) = &self.pending {
@@ -466,6 +494,16 @@ impl Mover {
         let round =
             careful.then(|| find_path(pos, target, target_near, MAX_SEARCH_NODES, diagonal, |p| open(p) && !feared(p)));
         let path = round.flatten().or_else(|| find_path(pos, target, target_near, MAX_SEARCH_NODES, diagonal, open));
+        self.burnt.retain(|_, until| *until > now);
+        let burns = |p: Position| !world.walkable(p) && self.may_cross(world, p);
+        // Without a fire in sight the same search would end the same way.
+        let path = path.or_else(|| {
+            let some = braves_fire && world.tiles.keys().any(|p| p.z == pos.z && burns(*p));
+            let or_burning = |p: Position| open(p) || burns(p);
+            let dislike = |p: Position| if burns(p) { FIRE_STEPS * STRAIGHT_COST } else { 0 };
+            let search = || find_path_with(pos, target, target_near, MAX_SEARCH_NODES, diagonal, or_burning, dislike);
+            some.then(search).flatten()
+        });
         match path.as_deref() {
             Some([first, ..]) => {
                 self.stuck_since = None;
@@ -484,6 +522,9 @@ impl Mover {
                     self.failed_steps += 1;
                     self.next_step_at = now + rng.range(0.4, 0.9);
                     return;
+                }
+                if !world.walkable(target) {
+                    self.burnt.insert(target, now + BURNT_SECONDS);
                 }
                 out.push(Deed::Walk(*first));
                 self.pending =
@@ -539,6 +580,7 @@ mod tests {
                 match c {
                     '#' => things.push(item(1000)),
                     'H' => things.push(item(LADDER)),
+                    '~' => things.push(item(crate::world::tests::FIRE)),
                     'D' | 'o' if !opened.contains(&pos) => things.push(item(SHUT_DOOR)),
                     _ => {}
                 }
@@ -604,6 +646,66 @@ mod tests {
             now += 0.1;
         }
         (mover.state().clone(), trail, asked)
+    }
+
+    #[test]
+    fn with_no_other_way_one_that_runs_goes_through_the_fire() {
+        use crate::knowledge::tests::knowledge;
+        let me = Position::new(102, 101, 7);
+        let first_step = |rows: &[&str], runs: bool| {
+            let world = sight(&[(7, rows)], me, &[]);
+            let mut mover = Mover::new(Rc::new(knowledge(&["......", "......", "......"])));
+            mover.go(Position::new(105, 101, 7), 0, 0.0);
+            if runs {
+                mover.braves_fire();
+            }
+            let mut out = Vec::new();
+            mover.tick(&world, 0.0, &mut Rng::seeded(5), &mut out);
+            out.first().map(|deed| match deed {
+                Deed::Walk(way) => me.step(*way).unwrap(),
+                other => panic!("{other:?}"),
+            })
+        };
+        let ring = [".~~~..", ".~.~..", ".~~~.."];
+        assert_eq!(first_step(&ring, false), None, "nobody walks into a fire for nothing");
+        assert_eq!(first_step(&ring, true).map(|to| to.x), Some(103));
+        // With a gap in it, it takes the gap.
+        let gap = ["......", ".~.~..", ".~~~.."];
+        assert_eq!(first_step(&gap, true).map(|to| to.y), Some(100));
+        // Of two ways it takes the one with less of it.
+        let two = ["##.~..", "##.~~.", "######"];
+        assert_eq!(first_step(&two, true), Some(Position::new(102, 100, 7)), "one fire, not two");
+        // A wall stays a wall.
+        assert_eq!(first_step(&[".###..", ".#.#..", ".###.."], true), None);
+    }
+
+    #[test]
+    fn it_braves_fire_with_one_step_only_and_not_the_same_fire_twice() {
+        let ring = [".~~~..", ".~.~..", ".~~~.."];
+        let me = Position::new(102, 101, 7);
+        let world = sight(&[(7, &ring)], me, &[]);
+        let to = Position::new(105, 101, 7);
+        let steps = |mover: &mut Mover, now: f64| {
+            let mut out = Vec::new();
+            mover.tick(&world, now, &mut Rng::seeded(5), &mut out);
+            out.len()
+        };
+        // Said for a step that never came: the next walk knows nothing of it.
+        let mut mover = Mover::default();
+        mover.braves_fire();
+        assert_eq!(steps(&mut mover, 0.0), 0);
+        mover.go(to, 0, 0.1);
+        assert_eq!(steps(&mut mover, 0.1), 0);
+        // All the fires on the way east it has just gone through.
+        let mut mover = Mover::default();
+        mover.burnt.extend((100..103).map(|y| (Position::new(103, y, 7), 30.0)));
+        mover.go(to, 0, 1.0);
+        mover.braves_fire();
+        assert_eq!(steps(&mut mover, 1.0), 0);
+        let mut mover = Mover::default();
+        mover.go(to, 0, 1.0);
+        mover.braves_fire();
+        assert_eq!((steps(&mut mover, 1.0), mover.burnt.len()), (1, 1), "it remembers the one it goes into");
     }
 
     #[test]
