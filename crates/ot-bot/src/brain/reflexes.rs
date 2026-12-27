@@ -2229,8 +2229,9 @@ mod tests {
         let house = |p: Position| p.y == 100 && p.x >= door.x;
         assert_eq!(refuge_in_sight(&s.world, here, house, roomy, all), Some(room));
         assert_eq!(refuge_in_sight(&s.world, here, |p| p == door, roomy, all), Some(door), "better than none");
-        let far = |p: Position| p == door || p == Position::new(106, 100, 7);
-        assert_eq!(refuge_in_sight(&s.world, here, far, roomy, all), Some(door), "that is too far on");
+        let early = Position::new(102, 100, 7);
+        let far = |p: Position| p == early || p == room;
+        assert_eq!(refuge_in_sight(&s.world, here, far, roomy, all), Some(early), "that is too far on");
     }
 
     #[test]
