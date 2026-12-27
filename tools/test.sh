@@ -5,7 +5,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 said=$(mktemp -d); trap 'rm -rf "$said"' EXIT
-cargo test --workspace --no-run --message-format=json "$@" > "$said/built.json"
+cargo test --workspace --no-run --message-format=json-render-diagnostics "$@" > "$said/built.json"
 jq -r 'select(.profile.test == true and .executable != null) | [.target.name, .executable, .manifest_path] | @tsv' "$said/built.json" > "$said/programs"
 [ -s "$said/programs" ] || { echo "cargo named no tests" >&2; exit 1; }
 runs=()
