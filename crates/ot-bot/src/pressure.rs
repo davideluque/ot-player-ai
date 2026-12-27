@@ -71,7 +71,8 @@ impl Judge {
             self.bad = 0;
             return (now > 1).then(|| ((now as f64 * STAY) as usize).max(1));
         }
-        if self.good >= GOOD_LOOKS && limit < wanted {
+        // Also when nobody misses the places now: somebody may be called later.
+        if self.good >= GOOD_LOOKS && limit < usize::MAX {
             self.good = 0;
             let more = limit + COME_BACK;
             return Some(if more >= wanted { usize::MAX } else { more });
@@ -186,6 +187,9 @@ mod tests {
         assert_eq!(look(false, GOOD_LOOKS), 3);
         assert_eq!(look(false, 5 * GOOD_LOOKS), 13);
         assert_eq!(look(false, GOOD_LOOKS), usize::MAX);
+        assert_eq!(judge.look(false, 2, usize::MAX), None);
+        let lifted = (0..GOOD_LOOKS).find_map(|_| judge.look(false, 2, 2));
+        assert_eq!(lifted, Some(usize::MAX), "those who were called have gone, and others may come");
     }
 
     #[test]
