@@ -1440,6 +1440,8 @@ impl Brain {
             }
             self.chooser.finished(goals, true, now);
             self.pack.leave_the_bodies(out);
+            // Whoever it meant to make room for has got it.
+            self.quarrels.has_left(&mut self.rng, now);
             (self.trip, self.trip_over) = (None, false);
             self.plan_fights = false;
         }

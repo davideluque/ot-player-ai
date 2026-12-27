@@ -34,6 +34,8 @@ const BEFORE_SECONDS: f64 = 10.0;
 const PEACE_SECONDS: (f64, f64) = (7200.0, 14400.0);
 /// Against somebody this much stronger nobody begins a fight.
 const FAIR: f64 = 0.85;
+/// A hunt that has stood still for longer than this was broken off.
+const BROKEN_OFF_SECONDS: f64 = 5.0;
 
 /// So long before the daily restart nobody begins a fight. A mark can last a quarter of
 /// an hour, nobody with one can log out, and the server sends everybody home some
@@ -126,6 +128,8 @@ pub struct Quarrels {
     fight: Option<(u32, Vec<String>)>,
     /// The hunting ground it is on, by its number.
     ground: Option<usize>,
+    /// When it last hunted.
+    hunted_at: f64,
 }
 
 impl Quarrels {
@@ -329,9 +333,12 @@ impl Quarrels {
         self.with.remove(&name.to_lowercase());
     }
 
-    /// Which ground it hunts on. What it left another one for stays behind there.
+    /// Which ground it hunts on: to be called on every step of a hunt. What it left another
+    /// one for stays behind there. So does what it meant to leave this one for, when the
+    /// hunt was broken off: it had something else to do, and was gone.
     pub fn hunts_on(&mut self, ground: Option<usize>, rng: &mut Rng, now: f64) {
-        if std::mem::replace(&mut self.ground, ground) != ground {
+        let broken_off = now - std::mem::replace(&mut self.hunted_at, now) > BROKEN_OFF_SECONDS;
+        if std::mem::replace(&mut self.ground, ground) != ground || broken_off {
             self.has_left(rng, now);
         }
     }
@@ -624,6 +631,23 @@ mod tests {
             assert_eq!(s.quarrels.leaves(s.now, |_| true), None);
         }
         assert!(s.people.news().is_empty());
+    }
+
+    #[test]
+    fn a_hunt_that_is_broken_off_ends_the_decision_to_leave_as_well() {
+        let leaves = |seed: u64| {
+            let mut s = Scene::new(0.0, seed);
+            s.quarrels.hunts_on(Some(1), &mut s.rng, s.now);
+            s.quarrels.has_beside("Ana", 1.0, s.now);
+            s.pass(1, None, EVEN, true);
+            s.quarrels.leaves(s.now, |_| true).is_some().then_some(s)
+        };
+        for (away, still_leaves) in [(1.0, true), (BROKEN_OFF_SECONDS + 1.0, false)] {
+            let mut s = (0..20).find_map(leaves).unwrap();
+            s.now += away;
+            s.quarrels.hunts_on(Some(1), &mut s.rng, s.now);
+            assert_eq!(s.quarrels.leaves(s.now, |_| true).is_some(), still_leaves);
+        }
     }
 
     #[test]
