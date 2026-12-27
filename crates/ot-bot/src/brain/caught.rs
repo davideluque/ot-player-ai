@@ -14,6 +14,8 @@ const AGAIN_SECONDS: f64 = 900.0;
 const THINKS_SECONDS: (f64, f64) = (0.8, 2.5);
 /// How long one that is sorry leaves the bodies of others alone: least and most.
 const SORRY_SECONDS: (f64, f64) = (2400.0, 7200.0);
+/// ... and one that has run off.
+const LIES_LOW_SECONDS: (f64, f64) = (300.0, 1200.0);
 
 /// What people say to a thief, and what it says to them. `{name}` is the other one.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -30,11 +32,22 @@ pub enum Reply {
     Cheeky,
 }
 
+impl Reply {
+    /// For how long it keeps its hands off what others killed, after this answer.
+    pub fn hands_off(self, rng: &mut Rng) -> Option<f64> {
+        let (least, most) = match self {
+            Self::GivesIn => SORRY_SECONDS,
+            Self::RunsOff => LIES_LOW_SECONDS,
+            Self::Cheeky => return None,
+        };
+        Some(rng.range(least, most))
+    }
+}
+
 #[derive(Debug, Default)]
 pub struct Caught {
     /// When it last took something that was not its own.
     took_at: Option<f64>,
-    sorry_until: f64,
     /// Who has complained, by lower-case name, and when.
     complaints: Vec<(String, f64)>,
     /// What it is about to answer, to whom, and when.
@@ -57,11 +70,6 @@ impl Caught {
         self.took_at.is_some_and(|at| now - at <= ABOUT_IT_SECONDS)
     }
 
-    /// Whether it keeps its hands off what others killed, for now.
-    pub fn is_sorry(&self, now: f64) -> bool {
-        now < self.sorry_until
-    }
-
     /// Somebody near has complained.
     pub fn hears(&mut self, name: &str, personality: &Personality, rng: &mut Rng, now: f64) {
         if !self.is_guilty(now) || self.reply.is_some() {
@@ -76,11 +84,8 @@ impl Caught {
     }
 
     /// What it does about a complaint, once it has thought about it.
-    pub fn answers(&mut self, rng: &mut Rng, now: f64) -> Option<(String, Reply)> {
+    pub fn answers(&mut self, now: f64) -> Option<(String, Reply)> {
         let (name, reply, _) = self.reply.take_if(|(_, _, at)| now >= *at)?;
-        if reply == Reply::GivesIn {
-            self.sorry_until = now + rng.range(SORRY_SECONDS.0, SORRY_SECONDS.1);
-        }
         // This theft is answered for.
         self.took_at = None;
         Some((name, reply))
@@ -120,36 +125,36 @@ mod tests {
         let (timid, bold) = (answers(0.0, 0), answers(1.0, 0));
         assert!(bold[2] > 3 * timid[2] && timid[1] > 2 * bold[1], "{timid:?} {bold:?}");
         assert!(timid.iter().chain(&bold).all(|n| *n > 20), "nobody is always the same: {timid:?} {bold:?}");
-        assert!(answers(1.0, 2)[2] * 2 < bold[2]);
+        let asked_again = answers(1.0, 2);
+        assert!(asked_again[2] * 2 < bold[2] && asked_again[1] > 500, "{asked_again:?}");
     }
 
     #[test]
     fn it_answers_once_after_a_moment_and_only_for_what_it_did() {
         let (mut caught, mut rng, me) = (Caught::default(), Rng::seeded(1), Personality::default());
         caught.hears("Ana", &me, &mut rng, 5.0);
-        assert_eq!(caught.answers(&mut rng, 60.0), None, "it has done nothing");
+        assert_eq!(caught.answers(60.0), None, "it has done nothing");
         caught.has_taken(100.0);
         caught.hears("Ana", &me, &mut rng, 110.0);
         caught.hears("Bruno", &me, &mut rng, 110.2);
-        assert_eq!(caught.answers(&mut rng, 110.5), None, "nobody answers in the same moment");
-        assert_eq!(caught.answers(&mut rng, 113.0).unwrap().0, "Ana");
+        assert_eq!(caught.answers(110.5), None, "nobody answers in the same moment");
+        assert_eq!(caught.answers(113.0).unwrap().0, "Ana");
         caught.hears("Ana", &me, &mut rng, 114.0);
-        assert_eq!(caught.answers(&mut rng, 120.0), None, "that is settled");
+        assert_eq!(caught.answers(120.0), None, "that is settled");
         caught.has_taken(200.0);
         caught.hears("Ana", &me, &mut rng, 200.0 + ABOUT_IT_SECONDS + 1.0);
-        assert_eq!(caught.answers(&mut rng, 300.0), None, "too long ago");
+        assert_eq!(caught.answers(300.0), None, "too long ago");
     }
 
     #[test]
     fn whoever_gives_in_keeps_its_hands_off_for_a_good_while() {
-        let meek = |seed: u64| {
-            let (mut caught, mut rng) = (Caught::default(), Rng::seeded(seed));
-            caught.has_taken(0.0);
-            caught.hears("Ana", &Personality::default(), &mut rng, 1.0);
-            (caught.answers(&mut rng, 5.0)?.1 == Reply::GivesIn).then_some(caught)
-        };
-        let caught = (0..50).find_map(meek).unwrap();
-        assert!(caught.is_sorry(2400.0) && !caught.is_sorry(7300.0));
+        let mut rng = Rng::seeded(3);
+        for _ in 0..50 {
+            let (sorry, low) =
+                (Reply::GivesIn.hands_off(&mut rng).unwrap(), Reply::RunsOff.hands_off(&mut rng).unwrap());
+            assert!((2400.0..=7200.0).contains(&sorry) && (300.0..=1200.0).contains(&low));
+        }
+        assert_eq!(Reply::Cheeky.hands_off(&mut rng), None);
     }
 
     #[test]
@@ -164,7 +169,7 @@ mod tests {
         {
             assert!(heard(text), "{text}");
         }
-        for text in ["hi", "nice loot", "what level are you", "good luck"] {
+        for text in ["hi", "nice loot", "what level are you", "good luck", "where can I sell my loot?"] {
             assert!(!heard(text), "{text}");
         }
         assert!(bots.thief.iter().all(|line| heard(&line.replace("{name}", ""))), "what the bots say themselves");
