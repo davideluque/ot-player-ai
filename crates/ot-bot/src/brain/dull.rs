@@ -134,6 +134,11 @@ impl Dull {
         weapon(world).is_some_and(|(weapon, _)| known(weapon))
     }
 
+    #[cfg(test)]
+    pub fn does_nothing_for_tests(&mut self, weapon: u16, name: &str) {
+        self.known.insert((weapon, name.into()), f64::INFINITY);
+    }
+
     pub fn is_gone(&mut self, id: u32) {
         self.fights.remove(&id);
         self.tried.remove(&id);

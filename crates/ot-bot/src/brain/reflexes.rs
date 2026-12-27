@@ -60,6 +60,9 @@ const HARDLY_HURTS: f64 = 0.6;
 /// They come along, though, and with this share of its full health lost to them on the way
 /// it has not got past them: it runs while there is enough left for that.
 const WORN_DOWN: f64 = 0.25;
+/// Out hunting, a bot puts up for so long with those its weapon does nothing to while it
+/// finds nobody else to fight. Then it goes elsewhere.
+const PUTS_UP_SECONDS: f64 = 15.0;
 /// After a death, a bot runs this much sooner.
 const CAREFUL_FACTOR: f64 = 1.5;
 /// With no more than this share of its mana a bot has no spells to live on.
@@ -150,6 +153,8 @@ pub struct Me<'a> {
     pub harmless: bool,
     /// What it is about leads it somewhere: it does not just stand there.
     pub on_its_way: bool,
+    /// It is out hunting just now: there may be others to fight.
+    pub hunting: bool,
     /// It has made up its mind to get away from a player, blows or no blows.
     pub runs: bool,
     /// Where to, when it may not enter a safe place.
@@ -211,6 +216,9 @@ pub struct Reflexes {
     /// Who is after it just now, and whether it has nothing to fight them with.
     after_it_now: Vec<u32>,
     harmless: bool,
+    /// Since when only those are at it that its weapon does nothing to, and it has nobody
+    /// else to fight.
+    in_vain_since: Option<f64>,
     /// The health it had when it began to walk on past those that are at it.
     walked_on_with: Option<u32>,
     /// What its weapon does nothing to.
@@ -711,12 +719,15 @@ impl Reflexes {
         taken.is_some_and(|taken| taken <= f64::from(around.world.stats.health) * HARDLY_HURTS)
     }
 
-    /// Whether a bot with nothing to fight with walks on, whatever is at it: they can hardly
-    /// hurt it, as well as it is now, have not worn it down on the way, and it gets on. Once
-    /// it runs, it runs until it is rid of them.
+    /// Whether a bot with nothing to fight them with walks on, or hunts on, whatever is at it:
+    /// they can hardly hurt it, as well as it is now, have not worn it down on the way, and it
+    /// gets on. Once it runs, it runs until it is rid of them.
     fn walks_on(&mut self, around: &Surroundings, me: Me, attackers: &[(u32, bool)], now: f64) -> bool {
         let Some(here) = around.world.pos else { return false };
-        let may = me.harmless && me.on_its_way && !me.leaving && !self.fleeing;
+        // The hunt goes on with others, if there are any, and as long as it can heal itself.
+        let puts_up = self.in_vain_since.is_none_or(|since| now - since < PUTS_UP_SECONDS);
+        let hunts_on = me.hunting && !me.harmless && !me.bare && puts_up;
+        let may = self.harmless && (me.on_its_way || hunts_on) && !me.leaving && !self.fleeing;
         if !may || attackers.is_empty() || around.knowledge.is_safe(here) {
             return false;
         }
@@ -727,7 +738,8 @@ impl Reflexes {
             return false;
         }
         self.cutting = None;
-        self.stuck_for(around.world, here, now) < HELD_UP_SECONDS
+        // Out hunting it stands still for other reasons, too.
+        hunts_on || self.stuck_for(around.world, here, now) < HELD_UP_SECONDS
     }
 
     /// Whether the bot walks out of a fight because there is no end to it.
@@ -747,10 +759,16 @@ impl Reflexes {
         self.after_it_now = attackers.iter().map(|(id, _)| *id).collect();
         let in_vain = |id: &u32| self.in_vain(around.world, *id, now);
         // Against these alone its weapon is as good as none.
-        self.harmless = me.harmless || (!attackers.is_empty() && self.after_it_now.iter().all(in_vain));
+        let all_in_vain = !attackers.is_empty() && self.after_it_now.iter().all(in_vain);
+        let alive = |id: &u32| around.world.creatures.get(id).is_some_and(|foe| foe.health_percent > 0);
+        let fights_another = self.target.is_some_and(|id| alive(&id) && !in_vain(&id));
+        self.in_vain_since = (all_in_vain && !fights_another).then(|| self.in_vain_since.unwrap_or(now));
+        self.harmless = me.harmless || all_in_vain;
         if attackers.is_empty() {
             // The next ones find it with its mind made up anew.
             self.no_way_until = now;
+        }
+        if attackers.is_empty() || !self.harmless {
             self.walked_on_with = None;
         }
         let home = around.world.pos.and_then(|here| around.knowledge.home(here));
@@ -1119,6 +1137,11 @@ impl Reflexes {
         self.target
     }
 
+    #[cfg(test)]
+    pub fn does_nothing_for_tests(&mut self, weapon: u16, name: &str) {
+        self.dull.does_nothing_for_tests(weapon, name);
+    }
+
     /// Whether the bot has seen that what it holds does nothing to this kind of monster.
     pub fn in_vain(&self, world: &World, id: u32, now: f64) -> bool {
         let foe = world.creatures.get(&id).filter(|c| c.kind == CreatureKind::Monster);
@@ -1308,6 +1331,7 @@ mod tests {
         fights: None,
         harmless: false,
         on_its_way: false,
+        hunting: false,
         runs: false,
         away: None,
         leaving: false,
@@ -2074,6 +2098,56 @@ mod tests {
         s.reflexes.harmless = false;
         let here = s.world.pos.unwrap();
         assert_eq!(s.reflexes.in_the_way(&s.world, &s.mover, here, true, 61.0), Some(BEAR + 1));
+    }
+
+    #[test]
+    fn a_hunt_goes_on_with_others_when_its_rod_does_nothing_to_the_one_at_it() {
+        let hunter = Me { hunting: true, ..KNIGHT };
+        let beast = |worst_hit: u32| {
+            let damage_per_second = f64::from(worst_hit) / 4.0;
+            Beast { health: 20, worst_hit, hardest: worst_hit, damage_per_second, experience: 5, drops: true }
+        };
+        // Bitten twice a second by a rat its rod does nothing to, that can take so much at once.
+        let beside_a_rat = |worst_hit: u32, health: u32| {
+            let mut s = Setup::with_a_temple();
+            s.world.inventory[Slot::LeftHand] = Some(Item::new(ROD));
+            s.knowledge.add_beast("Rat", beast(worst_hit));
+            s.reflexes.does_nothing_for_tests(ROD, "rat");
+            s.health(health, 100, 0.0);
+            s.appears(RAT, "Rat", 101, 101);
+            s
+        };
+        let runs_at = |s: &mut Setup, me: Me, until: u32| {
+            (2..until * 2).map(|half| f64::from(half) / 2.0).find(|now| {
+                s.server_says(Report::CreatureSquare { id: RAT, mark: Square::Attacking }, *now);
+                matches!(s.urge(me, *now), Some(Urge::Flee { .. }))
+            })
+        };
+        // It looks for others, but with nobody else to fight it does not stand there for long.
+        let at = runs_at(&mut beside_a_rat(8, 200), hunter, 60).expect("it goes elsewhere");
+        assert!((15.0..18.0).contains(&at), "{at}");
+        // While it fights another one the rat may bite.
+        let mut s = beside_a_rat(8, 200);
+        s.appears(BEAR, "Bear", 101, 100);
+        s.reflexes.target = Some(BEAR);
+        assert_eq!(runs_at(&mut s, hunter, 60), None);
+        // Until that has cost it a quarter of its health.
+        s.health(145, 100, 60.0);
+        assert!(runs_at(&mut s, hunter, 2).is_some());
+        // Not with one that can hurt it, nor hurt and with nothing to heal itself, nor with no
+        // tile left to step on, nor when it only stands about.
+        assert_eq!(runs_at(&mut beside_a_rat(60, 200), hunter, 60), Some(1.0));
+        assert_eq!(runs_at(&mut beside_a_rat(8, 130), Me { bare: true, ..hunter }, 60), Some(1.0));
+        assert_eq!(runs_at(&mut beside_a_rat(8, 200), KNIGHT, 60), Some(1.0));
+        let mut s = beside_a_rat(1, 200);
+        for (i, p) in ring(s.world.pos.unwrap()).enumerate() {
+            s.appears(BEAR + i as u32, "Bear", p.x, p.y);
+        }
+        assert_eq!(runs_at(&mut s, hunter, 60), Some(1.0));
+        // And on its way somewhere it walks on past it.
+        let mut s = beside_a_rat(8, 200);
+        s.server_says(Report::CreatureSquare { id: RAT, mark: Square::Attacking }, 1.0);
+        assert_eq!(s.urge(Me { on_its_way: true, ..KNIGHT }, 1.0), None);
     }
 
     #[test]

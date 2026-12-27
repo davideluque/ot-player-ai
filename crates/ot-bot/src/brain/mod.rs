@@ -588,6 +588,7 @@ impl Brain {
             fights: None,
             harmless,
             on_its_way: false,
+            hunting: false,
             runs: false,
             away: None,
             leaving: true,
@@ -1489,6 +1490,7 @@ impl Brain {
             parched,
             bare,
             hunts,
+            hunting: self.plan_fights,
         };
         // Healing needs no hands: it goes on beside whatever else is done. Only
         // one thing at a time waits for the server's answer, though: "Sorry, not
@@ -2271,6 +2273,22 @@ mod tests {
         brain.tick(&world, 1.2, &mut Vec::new());
         assert!(brain.fleeing, "it does not stand there to be bitten");
         assert_eq!(brain.chooser.current, None, "nor does it come back to stand there");
+    }
+
+    #[test]
+    fn only_out_hunting_it_puts_up_with_what_its_rod_does_nothing_to() {
+        use crate::world::tests::ROD;
+        let runs = |hunting: bool| {
+            let (mut brain, mut world) = in_the_street("[plan.main]\nsteps = [{ wait = [500, 600] }]\n", 8);
+            world.inventory[ot_game::Slot::LeftHand] = Some(ot_game::Item::new(ROD));
+            brain.reflexes.does_nothing_for_tests(ROD, "rat");
+            brain.tick(&world, 1.1, &mut Vec::new());
+            brain.plan_fights = hunting;
+            brain.on_events(&world, &[Event::AttackedBy { id: RAT }], 9.0);
+            brain.tick(&world, 9.0, &mut Vec::new());
+            brain.fleeing
+        };
+        assert!(runs(false) && !runs(true));
     }
 
     #[test]
