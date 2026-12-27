@@ -831,7 +831,7 @@ impl Pack {
         // The other bank of a river is a long way round.
         let here = eyes.world.pos.unwrap_or(at);
         let way = eyes.knowledge.route_fearing(here, at, 1, 0, fears);
-        if !way.is_some_and(|way| way.len() <= 2 * here.distance(at) as usize + 4) {
+        if way.is_none_or(|way| way.len() > 2 * here.distance(at) as usize + 4) {
             self.lying.is_done_with(at, now);
             return false;
         }
