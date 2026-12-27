@@ -1162,10 +1162,18 @@ impl Brain {
         let by_wand = now - arrived >= SETTLE_IN_SECONDS
             && world.stats.max_mana > 0
             && self.pack.fights_with(world) == Some(ot_data::items::WeaponKind::Wand);
+        // On a hunt it drinks against that, as long as it has something to drink.
+        let on_a_hunt =
+            self.hunting_ground().is_some() && !self.shared.knowledge.is_safe(world.pos.unwrap_or_default());
+        let keeps_mana = (by_wand && on_a_hunt).then(|| {
+            let (defs, around) = (&self.behavior.reflexes, (world, &*self.shared.knowledge));
+            self.reflexes.keeps_mana(defs, around, &self.shared.vocation, self.pack.at_hand(world), now)
+        });
+        let keeps_mana = keeps_mana.flatten();
         // Waiting brings nothing back to one with nothing to eat and no money for
         // food: such a bot hunts on with the mana it has, for the gold that feeds it.
         if now - arrived >= SETTLE_IN_SECONDS {
-            self.drained = spent(self.drained, by_wand, mana);
+            self.drained = spent(self.drained, by_wand && (self.drained || keeps_mana.is_none()), mana);
         }
         self.spent = self.drained && by_wand && !self.wont_mend;
         // Who has nothing to heal with and has lost blood: home. Not when waiting there
@@ -1400,14 +1408,15 @@ impl Brain {
         let dry = self.spent && mana < MANA_OUT;
         let harmless = kit.armed == pack::Armed::Empty || (hunter.bare_handed && self.out_of_its_depth) || dry;
         let defs = &self.behavior.reflexes;
-        let at_it = blows.len() + self.reflexes.monsters_attacking(defs, world, now).len();
+        let monsters = self.reflexes.monsters_attacking(defs, world, now).len();
+        let at_it = blows.len() + monsters;
         let reaction = self.reflexes.pace.seconds(pace::trouble(reflexes::health_share(world), at_it));
         // A player at it: sized up, and then warned, left, run from or fought.
         let eye = duel::Eye {
             world,
             knowledge: &self.shared.knowledge,
             attackers: &blows,
-            monsters: self.reflexes.monsters_attacking(defs, world, now).len() as u32,
+            monsters: monsters as u32,
             armed: !harmless,
             heals: self.reflexes.potions_left != Some(0) || mana > MANA_OUT,
             brave,
@@ -1473,7 +1482,10 @@ impl Brain {
             self.quarrels.answer(&name, &mood, lines, &mut people, voice, &mut self.rng, now);
         }
         let leaving = self.making_room.is_some();
-        let parched = self.drained && self.wont_mend;
+        let thirsty = (self.reflexes.target().is_some() || monsters > 0)
+            && keeps_mana.is_some_and(|keeps| world.stats.mana < keeps)
+            && self.reflexes.stands_a_round(defs, world, &self.shared.knowledge, now);
+        let parched = (self.drained && self.wont_mend) || thirsty;
         // What it came for, or came along for with the one that leads them.
         let grounds = &self.shared.knowledge.grounds;
         let own = self.trip.filter(|_| !self.trip_over);
@@ -2528,7 +2540,19 @@ mod tests {
         let files = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../behavior");
         let behavior = Behavior::load(&files, &[], crate::profile::rules()).unwrap();
         let hunt = behavior.goals.iter().position(|goal| goal.name == "hunt");
-        let knowledge = Rc::new(crate::knowledge::tests::knowledge_with(&rows, &monsters));
+        let mut knowledge = crate::knowledge::tests::knowledge_with(&rows, &monsters);
+        let spell = |words: &str, level: u32, mana: u32| ot_data::Spell {
+            words: words.into(),
+            vocations: vec!["druid".into()],
+            restores_health: true,
+            self_target: true,
+            level,
+            mana,
+            ..Default::default()
+        };
+        knowledge.healing = vec![spell("exura", 1, 10), spell("exura gran", 8, 30), spell("exura vita", 30, 80)];
+        knowledge.learn_foods(&[ot_data::foods::Food { item: HAM, filling: 30 }]);
+        let knowledge = Rc::new(knowledge);
         let snakes = knowledge.grounds.iter().position(|g| g.monsters.iter().any(|(name, _)| name == "Snake"));
         let shared = Shared { knowledge, ..Shared::default() };
         let mut brain = Brain::new(Rc::new(behavior), Personality::default(), Vec::new(), Rng::seeded(7), shared);
@@ -2768,12 +2792,17 @@ mod tests {
     /// hunts, with so much ham on it and so much gold in the bank, and how often it has
     /// eaten by then. Its mana comes back only for a while after a meal, and what it buys
     /// it pays for. `None`: not within an hour.
-    fn waits_for_its_mana(bag: bool, mut ham: u8, mut gold: u32) -> Option<(f64, u32)> {
+    fn waits_for_its_mana(bag: bool, ham: u8, gold: u32) -> Option<(f64, u32)> {
+        in_town(crate::world::tests::ROD, bag, ham, gold).0
+    }
+
+    const HAM_PRICE: u32 = 8;
+    const POTION_PRICE: u32 = 56;
+
+    /// A bot in a town whose one shop sells these things for so much, with this in its hand
+    /// and so much gold in the bank. Its last mana potion is just gone.
+    fn beside_a_shop(arms: u16, bag: bool, gold: u32, wares: &[(u16, u32)]) -> (Brain, World) {
         use ot_data::monsters::{Attack, Monster, Monsters};
-        use ot_data::npcs::Ware;
-        use ot_game::report::{ShopOffer, Speak, Voice};
-        const PRICE: u32 = 8;
-        const RASHID: u32 = 0x8000_0001;
         let rows = [
             "##############################",
             "#:::::.......................#",
@@ -2788,17 +2817,29 @@ mod tests {
         monsters.add(snake);
         let mut town = crate::knowledge::tests::knowledge_with(&rows, &monsters);
         town.learn_foods(&[ot_data::foods::Food { item: HAM, filling: 30 }]);
-        town.learn_wares("Rashid", vec![Ware { item: HAM, charges: PRICE, pays: 0 }]);
-        let (mut brain, mut world) = back_from_a_flight(crate::world::tests::ROD, false);
+        let wares = wares.iter().map(|&(item, charges)| ot_data::npcs::Ware { item, charges, pays: 0 });
+        town.learn_wares("Rashid", wares.collect());
+        let (mut brain, mut world) = back_from_a_flight(arms, false);
         brain.shared.knowledge = Rc::new(town);
         brain.mover = Mover::new(Rc::clone(&brain.shared.knowledge));
         brain.pack.shops.learn_balance(gold, 0.0);
+        brain.reflexes.refused.insert("mana potion".into(), 1e9);
         if bag {
             brain.pack = std::mem::take(&mut brain.pack).with_open_bag(0);
             world.inventory[ot_game::Slot::Back] = Some(ot_game::Item::new(crate::world::tests::OLD_SHOE));
             world.containers.insert(0, crate::world::Container { capacity: 20, ..Default::default() });
         }
-        let (mut mana, mut fed_until, mut meals) = (60.0, 0.0, 0);
+        world.stats.free_capacity = 100_000;
+        (brain, world)
+    }
+
+    /// The same for a bot with this in its hand, and how many mana potions it has bought.
+    fn in_town(arms: u16, bag: bool, mut ham: u8, mut gold: u32) -> (Option<(f64, u32)>, u32) {
+        use ot_game::report::{ShopOffer, Speak, Voice};
+        const RASHID: u32 = 0x8000_0001;
+        let potion = world().item_types().id_of("mana potion").unwrap();
+        let (mut brain, mut world) = beside_a_shop(arms, bag, gold, &[(HAM, HAM_PRICE), (potion, POTION_PRICE)]);
+        let (mut mana, mut fed_until, mut meals, mut potions) = (60.0, 0.0, 0, 0);
         let mut here = Position::new(105, 102, 7);
         let mut moved = true;
         for tick in 0..14_400 {
@@ -2821,7 +2862,9 @@ mod tests {
             let mut out = Vec::new();
             brain.tick(&world, now, &mut out);
             if hunts(&brain) {
-                return Some((now / 60.0, meals));
+                let drinks_again = !brain.reflexes.refused.contains_key("mana potion");
+                assert_eq!(drinks_again, potions > 0);
+                return (Some((now / 60.0, meals)), potions);
             }
             let mut reports = Vec::new();
             for deed in out {
@@ -2831,15 +2874,16 @@ mod tests {
                         (ham, meals, fed_until) = (ham - 1, meals + 1, f64::max(fed_until, now) + 360.0);
                     }
                     Deed::Say(speech) if speech.text() == world.rules.words.trade => {
-                        let ham = ShopOffer {
-                            item_id: HAM,
+                        let offer = |item_id, name: &str, buy_price| ShopOffer {
+                            item_id,
                             subtype: 0,
-                            name: "ham".into(),
+                            name: name.into(),
                             weight: 100,
-                            buy_price: PRICE,
+                            buy_price,
                             sell_price: 0,
                         };
-                        reports.push(ot_game::Report::ShopOpen(vec![ham]));
+                        let wares = vec![offer(HAM, "ham", HAM_PRICE), offer(potion, "mana potion", POTION_PRICE)];
+                        reports.push(ot_game::Report::ShopOpen(wares));
                         reports.push(ot_game::Report::ShopGoods { money: gold.into(), sellable: Vec::new() });
                     }
                     Deed::Say(speech) => {
@@ -2860,7 +2904,14 @@ mod tests {
                         }));
                     }
                     Deed::ShopBuy { item_id: HAM, amount, .. } => {
-                        (ham, gold) = (ham + amount, gold.checked_sub(PRICE * u32::from(amount)).unwrap());
+                        (ham, gold) = (ham + amount, gold.checked_sub(HAM_PRICE * u32::from(amount)).unwrap());
+                        reports.push(ot_game::Report::ShopGoods { money: gold.into(), sellable: Vec::new() });
+                    }
+                    Deed::ShopBuy { item_id, amount, .. } if item_id == potion => {
+                        let amount = u32::from(amount);
+                        (potions, gold) = (potions + amount, gold.checked_sub(POTION_PRICE * amount).unwrap());
+                        let bag = &mut world.containers.get_mut(&0).unwrap().items;
+                        bag.extend((0..amount).map(|_| ot_game::Item::new(potion)));
                         reports.push(ot_game::Report::ShopGoods { money: gold.into(), sellable: Vec::new() });
                     }
                     _ => {}
@@ -2873,7 +2924,7 @@ mod tests {
             }
             brain.on_events(&world, &events, soon);
         }
-        None
+        (None, potions)
     }
 
     /// Between half of its mana and nearly all of it, food does not press yet.
@@ -2887,6 +2938,125 @@ mod tests {
         assert!(minutes < 1.0, "it set out after {minutes} minutes");
         // Without a backpack it buys nothing.
         assert!(waits_for_its_mana(false, 0, 200).is_some(), "nobody waits for what never comes");
+    }
+
+    #[test]
+    fn a_mage_buys_mana_potions_for_the_hunt_from_what_it_may_spend() {
+        use crate::world::tests::{CLUB, ROD};
+        let buys = |arms: u16, ham: u8, gold: u32| in_town(arms, true, ham, gold).1;
+        assert_eq!(buys(ROD, 8, 2000), 10);
+        assert_eq!(buys(ROD, 8, 300), 3, "six tenths of its money are 180 gold");
+        assert_eq!(buys(ROD, 8, 90), 0, "a poor one does without");
+        // Hungry, with 54 gold to spend after a meal of eight: food comes first.
+        assert_eq!(buys(ROD, 0, 196), 0);
+        // What only sells mana potions is no way to go for one with a blade.
+        let goes = |arms: u16| {
+            let potion = world().item_types().id_of("mana potion").unwrap();
+            let (brain, mut world) = beside_a_shop(arms, true, 2000, &[(potion, POTION_PRICE)]);
+            world.inventory[ot_game::Slot::Belt] = Some(ot_game::Item { id: HAM, subtype: Some(8) });
+            let (knowledge, defs) = (&brain.shared.knowledge, &brain.behavior);
+            shopping::worth_a_visit(&world, knowledge, &brain.pack, &defs.pack, &defs.reflexes, 1.0)
+        };
+        assert_eq!((goes(ROD), goes(CLUB)), (true, false));
+        // Wherever the files have it buy the one kind, it buys the other.
+        for file in ["hunting.toml", "town.toml"] {
+            let text = std::fs::read_to_string(format!("{}/../../behavior/{file}", env!("CARGO_MANIFEST_DIR")));
+            let text = text.unwrap();
+            let mut shops = text.lines().filter(|line| line.contains("shop = [") && line.contains("\"potions\""));
+            assert!(shops.all(|line| line.contains("\"mana\"")), "{file}");
+        }
+    }
+
+    /// A mage at the snakes, with one of them beside it that strikes, so much mana of 100, and
+    /// so many mana potions. Its best healing spell costs 30 mana.
+    fn at_the_snakes(mana: u32, potions: usize) -> (Brain, World) {
+        use crate::world::tests::{OLD_SHOE, ROD};
+        let (mut brain, mut world) = on_the_way_past(&[], '.');
+        brain.shared.vocation = "druid".into();
+        // It set out with its mana back, and has something to eat.
+        brain.drained = false;
+        world.inventory[ot_game::Slot::Belt] = Some(ot_game::Item::new(HAM));
+        brain.pack = std::mem::take(&mut brain.pack).with_open_bag(0);
+        crate::world::tests::stand_at(&mut world, Position::new(140, 102, 7));
+        world.inventory[ot_game::Slot::LeftHand] = Some(ot_game::Item::new(ROD));
+        world.inventory[ot_game::Slot::Back] = Some(ot_game::Item::new(OLD_SHOE));
+        let potion = ot_game::Item::new(world.item_types().id_of("mana potion").unwrap());
+        let items = vec![potion; potions];
+        world.containers.insert(0, crate::world::Container { capacity: 20, items, ..Default::default() });
+        has(&mut world, 200, mana);
+        appears(&mut world, RAT, "Snake", Position::new(141, 102, 7));
+        (brain, world)
+    }
+
+    fn drinks(brain: &mut Brain, world: &mut World, strikes: bool) -> bool {
+        let potion = world.item_types().id_of("mana potion").unwrap();
+        (1..6).any(|second| {
+            if strikes {
+                brain.on_events(world, &[Event::AttackedBy { id: RAT }], f64::from(second));
+            }
+            let does = does(brain, world, second..second + 1);
+            does.iter().any(|deed| matches!(deed, Deed::UseOnCreature { item_id, .. } if *item_id == potion))
+        })
+    }
+
+    #[test]
+    fn a_mage_in_a_fight_on_a_hunt_drinks_when_its_mana_no_longer_pays_for_its_best_healing_spell() {
+        let at = |mana: u32| at_the_snakes(mana, 5);
+        let (mut brain, mut world) = at(29);
+        assert!(drinks(&mut brain, &mut world, true));
+        let (mut brain, mut world) = at(30);
+        assert!(!drinks(&mut brain, &mut world, true), "not sooner");
+        // With nobody at it, it rests.
+        let (mut brain, mut world) = at(29);
+        world.creatures.remove(&RAT);
+        world
+            .tiles
+            .get_mut(&Position::new(141, 102, 7))
+            .unwrap()
+            .retain(|e| !matches!(e, crate::world::Entry::Creature(_)));
+        assert!(!drinks(&mut brain, &mut world, false));
+        // The hunt is over, and it is on its way home.
+        let (mut brain, mut world) = at(29);
+        brain.trip_over = true;
+        assert!(!drinks(&mut brain, &mut world, true));
+        // With a blade it has no use for mana.
+        let (mut brain, mut world) = at(29);
+        world.inventory[ot_game::Slot::LeftHand] = Some(ot_game::Item::new(crate::world::tests::CLUB));
+        assert!(!drinks(&mut brain, &mut world, true));
+        // Nor in the safety of a town.
+        let (mut brain, mut world) = at(29);
+        crate::world::tests::stand_at(&mut world, Position::new(102, 102, 7));
+        appears(&mut world, RAT, "Snake", Position::new(103, 102, 7));
+        assert!(!drinks(&mut brain, &mut world, true));
+    }
+
+    #[test]
+    fn a_mage_drinks_for_its_mana_only_with_the_health_for_another_round_of_blows() {
+        // Two snakes at it that take up to 8 each, and no mana for any spell.
+        let drinks_with = |health: u32| {
+            let (mut brain, mut world) = at_the_snakes(5, 5);
+            (world.stats.health, world.stats.max_health) = (health, 20);
+            appears(&mut world, RAT + 1, "Snake", Position::new(140, 101, 7));
+            brain.on_events(&world, &[0, 1].map(|i| Event::AttackedBy { id: RAT + i }), 1.0);
+            drinks(&mut brain, &mut world, false)
+        };
+        assert!(drinks_with(17));
+        assert!(!drinks_with(16), "it may need a health potion next");
+    }
+
+    #[test]
+    fn a_mage_is_out_of_mana_when_it_has_nothing_left_to_drink() {
+        let spent = |potions: usize, refused: bool| {
+            let (mut brain, mut world) = at_the_snakes(10, potions);
+            if refused {
+                brain.reflexes.refused.insert("mana potion".into(), 600.0);
+            }
+            drinks(&mut brain, &mut world, true);
+            brain.spent
+        };
+        assert!(!spent(5, false), "it hunts on with what it drinks");
+        assert!(spent(0, false));
+        assert!(spent(5, true), "the server will not let it have them");
     }
 
     #[test]

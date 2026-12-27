@@ -13,7 +13,8 @@ calm_after_seconds = 8 # an attacker that has not struck for this long is forgot
 below = 0.6 # of full health
 potions = ["health potion", "small health potion"]
 # Without the mana for a spell it drinks one of these to pay for it, if it has any.
-# So does a mage out of mana that has nothing to eat and no money for food.
+# So does a mage out of mana that has nothing to eat and no money for food, and one in a
+# fight on a hunt as soon as its mana no longer pays for the best healing spell it knows.
 mana_potions = ["mana potion"]
 
 # In a fight it says the strongest attack spell its level and vocation allow. Those
@@ -48,6 +49,7 @@ keep = ["rope", "shovel", "light shovel", "pick", "machete", "scythe", "fishing 
 [pack.supplies]
 food = 8
 potions = 5    # of the first kind under [reflex.heal] `potions` that the shop has
+mana_potions = 10   # the same with `mana_potions`, for those who fight with a wand; 0: none
 # Arrows and bolts are gone with the hunt, so an archer buys them by the quiver
 # or not at all: `ammo` is what it likes to leave town with, enough for a whole
 # trip, and with money for less than `ammo_least` it buys none, keeps to the
@@ -93,7 +95,7 @@ score = [
 [plan.get_what_is_missing]
 steps = [
   { bank = "ask" },
-  { shop = ["bag", "weapon", "quiver", "ammo", "food", "potions"] },
+  { shop = ["bag", "weapon", "quiver", "ammo", "food", "potions", "mana"] },
 ]
 
 [pack.eat]
@@ -104,7 +106,7 @@ every_seconds = [40, 90]   # between two bites, while health or mana are not ful
 # the bot's level and courage), walks there round anything more dangerous, fights what lives there for a while, and comes home.
 # Running away ends the trip. So does running out: the last arrow shot, the last
 # spear but one broken where fists would not do, or, for a bot that fights with
-# a wand, mana down to 15% (it stays home until 90% is back).
+# a wand, mana down to 15% with nothing left to drink against it (it stays home until 90% is back).
 
 # How hard the places are they go to. For every hunting place the bots know from
 # which level a usual character is up to it (`otbot dangers` prints that). These are
@@ -141,13 +143,13 @@ score = [
 
 [plan.go_hunting]
 steps = [
-  { shop = ["food", "potions", "weapon", "quiver", "ammo"] },   # only when it is short of them and can pay
+  { shop = ["food", "potions", "weapon", "quiver", "ammo", "mana"] },   # only when it is short of them and can pay
   { gather = 4, chance = 0.4 },   # minutes: asks idle bots it gets on with to hunt together, and waits for them
   { walk_to = "hunting_ground" },
   { hunt = [25, 60], longer_for = "personality.patient" },   # minutes; less when nothing is left to fight
   { part = "at_the_depot" },      # with others: home together first
   { wait = [1, 4] },
-  { shop = ["sell", "food", "potions", "weapon", "quiver", "ammo", "gear"] },
+  { shop = ["sell", "food", "potions", "weapon", "quiver", "ammo", "mana", "gear"] },
   { bank = "deposit" },        # what it does not need on it
 ]
 

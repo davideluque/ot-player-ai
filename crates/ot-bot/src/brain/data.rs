@@ -1084,6 +1084,7 @@ impl Behavior {
                                 "supplies" => {
                                     let food = f.tiles_in("food", 0, 100)?.unwrap_or(0);
                                     let potions = f.tiles_in("potions", 0, 100)?.unwrap_or(0);
+                                    let mana_potions = f.tiles_in("mana_potions", 0, 100)?.unwrap_or(0);
                                     let ammo = f.tiles_in("ammo", 0, 1000)?.unwrap_or(0);
                                     let ammo_least = f.tiles_in("ammo_least", 0, 1000)?.unwrap_or(ammo / 2);
                                     if ammo_least > ammo {
@@ -1098,7 +1099,8 @@ impl Behavior {
                                             bag.push(name.ok_or_else(wrong)?.to_lowercase());
                                         }
                                     }
-                                    pack.supplies = Some(Supplies { food, potions, ammo, ammo_least, spend, bag });
+                                    pack.supplies =
+                                        Some(Supplies { food, potions, mana_potions, ammo, ammo_least, spend, bag });
                                 }
                                 "loot" => {
                                     let mut take = Vec::new();

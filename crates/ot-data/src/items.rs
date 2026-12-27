@@ -188,6 +188,8 @@ pub struct Gear {
 pub struct ItemTypes {
     types: Vec<Option<ItemType>>,
     names: HashMap<u16, String>,
+    /// The ids that go by a name, in lower case: bots ask for that all the time.
+    ids: HashMap<String, Vec<u16>>,
     arms: HashMap<u16, Arms>,
     gear: HashMap<u16, Gear>,
     has_quivers: bool,
@@ -197,7 +199,7 @@ impl ItemTypes {
     /// The item with this name, whatever the case; the lowest id when several
     /// share it.
     pub fn id_of(&self, name: &str) -> Option<u16> {
-        self.names.iter().filter(|(_, n)| n.eq_ignore_ascii_case(name)).map(|(id, _)| *id).min()
+        self.ids.get(&name.to_ascii_lowercase())?.iter().min().copied()
     }
 
     /// How one fights with this item; `None` for what is no weapon, shield or
@@ -242,7 +244,10 @@ impl ItemTypes {
 
     /// Gives an item its name.
     pub fn set_name(&mut self, id: u16, name: &str) {
-        self.names.insert(id, name.to_string());
+        if let Some(old) = self.names.insert(id, name.to_string()) {
+            self.ids.entry(old.to_ascii_lowercase()).or_default().retain(|one| *one != id);
+        }
+        self.ids.entry(name.to_ascii_lowercase()).or_default().push(id);
     }
 
     /// What the item is worth as equipment; `None` for anything else.
@@ -319,6 +324,8 @@ mod tests {
         assert_eq!(types.id_of("BOW"), Some(8), "the lowest id of those that share the name");
         assert_eq!((types.name(8), types.name(7)), ("Bow", ""));
         assert_eq!((types.arms(8), types.arms(9)), (Some(&bow), None));
+        types.set_name(8, "Long Bow");
+        assert_eq!((types.id_of("bow"), types.id_of("long bow"), types.id_of("spear")), (Some(9), Some(8), None));
         types.get_mut(7).unwrap().floor = floor::DOWN;
         assert_eq!(types.get(7).unwrap().floor, floor::DOWN);
         assert_eq!(types.len(), 3);
