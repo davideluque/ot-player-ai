@@ -67,18 +67,22 @@ jobs:
           sudo mkdir -p /run/systemd/system/otbots.service.d
           printf '%s\n' '[Service]' 'Type=oneshot' 'Restart=no' 'ExecStart=' 'ExecStop=' 'ExecStart=/bin/bash /srv/otbots/look.sh' |
             sudo tee /run/systemd/system/otbots.service.d/look.conf
-          sudo tee /srv/otbots/look.sh > /dev/null <<'END'
+          # Another machine, by its number: the service cannot ask for names either.
+          there=$(getent ahostsv4 github.com | awk '{ print $1; exit }')
+          [ -n "$there" ]
+          echo "there=$there" | sudo tee /srv/otbots/look.sh > /dev/null
+          sudo tee -a /srv/otbots/look.sh > /dev/null <<'END'
           set -u
           touch /srv/otbots/var/mine && echo "writes its own folder"
           touch /opt/otbots/x 2>/dev/null || echo "writes nowhere else"
           [ -z "$(ls -A /home 2>/dev/null)" ] && echo "sees no home"
           timeout 5 bash -c 'exec 3<>/dev/tcp/127.0.0.1/8099' 2>/dev/null && echo "reaches this machine"
-          timeout 5 bash -c 'exec 3<>/dev/tcp/1.1.1.1/443' 2>/dev/null || echo "reaches no other"
+          timeout 5 bash -c "exec 3<>/dev/tcp/$there/443" 2>/dev/null || echo "reaches no other"
           END
           (python3 -m http.server 8099 --bind 127.0.0.1 > /dev/null 2>&1 &)
           sleep 2
           # From here one can reach it: so it is the service that keeps the bots from it.
-          timeout 5 bash -c 'exec 3<>/dev/tcp/1.1.1.1/443'
+          timeout 5 bash -c "exec 3<>/dev/tcp/$there/443"
           sudo systemctl daemon-reload
           sudo systemctl reset-failed otbots || true
           sudo systemctl start otbots
