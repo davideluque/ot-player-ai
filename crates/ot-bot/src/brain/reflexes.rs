@@ -73,6 +73,8 @@ const TRIES_AGAIN_SECONDS: f64 = 2.0;
 const REFUGE_STEPS: u32 = 8;
 const REFUGE_SECONDS: f64 = 1.0;
 const REFUGE_HOLDS: f64 = 15.0;
+/// So many steps more it takes to one where it does not block a doorway.
+const REFUGE_ROOM_STEPS: u32 = 2;
 /// This far away, in steps, it looks for a place to get to in another direction.
 const ASIDE_TILES: std::ops::RangeInclusive<u32> = 3..=6;
 /// Below this share of its health it runs through fire rather than stay. Before that only
@@ -793,7 +795,7 @@ impl Reflexes {
                     return Some("about to run".into());
                 }
                 let shut_out = around.world.conditions.has(ot_game::Condition::ProtectionZoneBlock);
-                if self.refuge.is_some() && matches!(mover.state(), MoveState::Failed(_)) {
+                if self.refuge.is_some_and(|(at, _)| mover.no_way_to(at)) {
                     // No way there after all: the temple, and no looking back for a while.
                     (self.refuge, self.refuge_again_at) = (None, now + REFUGE_HOLDS);
                 }
@@ -801,8 +803,8 @@ impl Reflexes {
                     .refuge
                     .filter(|(at, until)| now < *until && !shut_out && at.z == here.z && around.world.standable(*at));
                 if self.refuge.is_none() && !shut_out && now >= self.refuge_again_at {
-                    let safe = |p| around.knowledge.is_safe(p);
-                    let found = refuge_in_sight(around.world, here, safe, |p| mover.may_step(p));
+                    let (safe, roomy) = (|p| around.knowledge.is_safe(p), |p| around.knowledge.standable(p));
+                    let found = refuge_in_sight(around.world, here, safe, roomy, |p| mover.may_step(p));
                     self.refuge = found.map(|at| (at, now + REFUGE_HOLDS));
                     self.refuge_again_at = now + REFUGE_SECONDS;
                 }
@@ -860,7 +862,7 @@ impl Reflexes {
         let fallen = self.cutting.is_some_and(|id| world.creatures.get(&id).is_none_or(|foe| foe.health_percent == 0));
         // Another flight, not the one from before: what it had in mind then is over.
         if self.held_up.is_none_or(|(_, _, seen)| now - seen > 1.0) {
-            self.aside = None;
+            (self.aside, self.refuge, self.refuge_again_at) = (None, None, now);
         }
         let since = match self.held_up {
             // A few steps towards the one it fights are no getting away.
@@ -1118,17 +1120,23 @@ fn ring(here: Position) -> impl Iterator<Item = Position> {
 }
 
 /// The safe place in sight that takes the fewest steps, over dry ground; of two as near the
-/// one further from the monsters. `may` says what else speaks against a tile.
+/// one further from the monsters. In a doorway it stops only if there is no room (`roomy`)
+/// a little further on. `may` says what else speaks against a tile.
 fn refuge_in_sight(
     world: &World,
     here: Position,
     is_safe: impl Fn(Position) -> bool,
+    roomy: impl Fn(Position) -> bool,
     may: impl Fn(Position) -> bool,
 ) -> Option<Position> {
     let monsters = || world.visible_creatures().filter(|c| c.kind == CreatureKind::Monster && c.pos.z == here.z);
     let calm = |p: &Position| monsters().map(|c| c.pos.distance(*p)).min().unwrap_or(u32::MAX);
     let (mut reached, mut edge) = (HashSet::from([here]), vec![here]);
-    for _ in 0..REFUGE_STEPS {
+    let mut doorway: Option<(Position, u32)> = None;
+    for steps in 1..=REFUGE_STEPS {
+        if doorway.is_some_and(|(_, found)| steps > found + REFUGE_ROOM_STEPS) {
+            break;
+        }
         let mut further = Vec::new();
         for to in edge.into_iter().flat_map(ring) {
             if world.walkable(to) && may(to) && reached.insert(to) {
@@ -1136,12 +1144,15 @@ fn refuge_in_sight(
             }
         }
         let safe = further.iter().copied().filter(|p| is_safe(*p) && world.standable(*p));
-        if let Some(best) = safe.max_by_key(|p| (calm(p), std::cmp::Reverse(*p))) {
-            return Some(best);
+        if let Some(best) = safe.max_by_key(|p| (roomy(*p), calm(p), std::cmp::Reverse(*p))) {
+            if roomy(best) {
+                return Some(best);
+            }
+            doorway.get_or_insert((best, steps));
         }
         edge = further;
     }
-    None
+    doorway.map(|(at, _)| at)
 }
 
 /// Somewhere near that a bot can get to, further from the monsters than it is, and as far
@@ -2180,9 +2191,10 @@ mod tests {
         };
         s.world.pos = Some(Position::new(103, 101, 7));
         assert_eq!(runs_to(&mut s, 1.0), Some(depot));
+        let all = |_: Position| true;
         // The way there leads past the other one: it keeps to the one it has chosen.
         let (past, other) = (Position::new(101, 102, 7), Position::new(100, 104, 7));
-        assert_eq!(refuge_in_sight(&s.world, past, |p| s.knowledge.is_safe(p), |_| true), Some(other));
+        assert_eq!(refuge_in_sight(&s.world, past, |p| s.knowledge.is_safe(p), all, all), Some(other));
         s.world.pos = Some(past);
         assert_eq!(runs_to(&mut s, 2.5), Some(depot));
         // There is no way after all: the temple then, and not back again at once.
@@ -2195,15 +2207,64 @@ mod tests {
         s.world.conditions = ot_game::Conditions::NONE.with(ot_game::Condition::ProtectionZoneBlock);
         assert_eq!(runs_to(&mut s, 7.0), Some(temple));
         s.world.conditions = ot_game::Conditions::NONE;
-        let (safe, all) = (|p: Position| p == depot, |_: Position| true);
-        assert_eq!(refuge_in_sight(&s.world, here, safe, all), Some(depot));
-        assert_eq!(refuge_in_sight(&s.world, here, |_| false, all), None);
-        assert_eq!(refuge_in_sight(&s.world, here, safe, |p| p.y <= 100), None, "there is no way");
+        let safe = |p: Position| p == depot;
+        assert_eq!(refuge_in_sight(&s.world, here, safe, all, all), Some(depot));
+        assert_eq!(refuge_in_sight(&s.world, here, |_| false, all, all), None);
+        assert_eq!(refuge_in_sight(&s.world, here, safe, all, |p| p.y <= 100), None, "there is no way");
         // One as near on either side of it: the rat is south.
         let (north, south) = (Position::new(98, 98, 7), Position::new(98, 102, 7));
-        assert_eq!(refuge_in_sight(&s.world, here, |p| p == north || p == south, all), Some(north));
+        assert_eq!(refuge_in_sight(&s.world, here, |p| p == north || p == south, all, all), Some(north));
         s.appears(RAT + 1, "Rat", depot.x, depot.y);
-        assert_eq!(refuge_in_sight(&s.world, here, safe, all), None, "somebody stands there");
+        assert_eq!(refuge_in_sight(&s.world, here, safe, all, all), None, "somebody stands there");
+    }
+
+    #[test]
+    fn it_does_not_stop_in_the_doorway_of_a_safe_place_when_there_is_room_behind_it() {
+        let mut s = Setup::with_a_temple();
+        let here = Position::new(100, 100, 7);
+        s.world.pos = Some(here);
+        let (door, room) = (Position::new(103, 100, 7), Position::new(105, 100, 7));
+        let all = |_: Position| true;
+        let roomy = |p: Position| p.x >= room.x;
+        let house = |p: Position| p.y == 100 && p.x >= door.x;
+        assert_eq!(refuge_in_sight(&s.world, here, house, roomy, all), Some(room));
+        assert_eq!(refuge_in_sight(&s.world, here, |p| p == door, roomy, all), Some(door), "better than none");
+        let far = |p: Position| p == door || p == Position::new(106, 100, 7);
+        assert_eq!(refuge_in_sight(&s.world, here, far, roomy, all), Some(door), "that is too far on");
+    }
+
+    #[test]
+    fn a_new_flight_looks_for_a_safe_place_anew_and_another_failed_walk_says_nothing_of_it() {
+        let mut s = Setup::with_a_temple();
+        let rows = [
+            "................:::::",
+            "................::T::",
+            "................:::::",
+            ".....:...............",
+            ":....................",
+        ];
+        s.knowledge = crate::knowledge::tests::knowledge(&rows);
+        let (east, west) = (Position::new(105, 103, 7), Position::new(100, 104, 7));
+        s.appears(RAT, "Rat", 100, 101);
+        s.health(50, 0, 1.0);
+        let runs = |s: &mut Setup, from: f64| {
+            for tenth in 0..15 {
+                let now = from + f64::from(tenth) / 10.0;
+                s.server_says(Report::CreatureSquare { id: RAT, mark: Square::Attacking }, now);
+                s.urge(KNIGHT, now);
+                s.act(now);
+            }
+            s.mover.goal()
+        };
+        s.world.pos = Some(Position::new(103, 101, 7));
+        assert_eq!(runs(&mut s, 1.0), Some(east));
+        // A walk to somewhere else fails: it still keeps to the one it has chosen.
+        s.mover.go(Position::new(101, 101, 7), 0, 2.4);
+        s.mover.fail_for_tests("there is no way");
+        assert_eq!(runs(&mut s, 2.5), Some(east));
+        // Seconds later it has to run again, from somewhere else.
+        s.world.pos = Some(Position::new(101, 102, 7));
+        assert_eq!(runs(&mut s, 7.0), Some(west));
     }
 
     #[test]
