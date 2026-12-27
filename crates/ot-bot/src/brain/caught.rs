@@ -58,6 +58,8 @@ struct Theft {
 
 #[derive(Debug, Default)]
 pub struct Caught {
+    /// It is no thief: it took the body for left behind, and is sorry.
+    pub honest: bool,
     /// What it took last.
     theft: Option<Theft>,
     /// Who has complained, by lower-case name, and when.
@@ -114,9 +116,7 @@ impl Caught {
     /// Somebody near has complained. One theft gets one answer; only whoever got a cheeky
     /// one and complains again gets another. What is still to be said about the theft before
     /// has nothing to do with it.
-    ///
-    /// Who is no `thief` took it for left behind, and is sorry.
-    pub fn hears(&mut self, name: &str, thief: bool, personality: &Personality, rng: &mut Rng, now: f64) {
+    pub fn hears(&mut self, name: &str, personality: &Personality, rng: &mut Rng, now: f64) {
         let who = name.to_lowercase();
         let waits = |body: u64| self.replies.iter().any(|(about, ..)| *about == body);
         let open = |theft: &&Theft| {
@@ -129,7 +129,7 @@ impl Caught {
         self.complaints.retain(|(_, at)| now - at < AGAIN_SECONDS);
         let before = self.complaints.iter().filter(|(other, _)| *other == who).count();
         self.complaints.push((who, now));
-        let reply = if thief { decide(personality, before, rng) } else { Reply::GivesIn };
+        let reply = if self.honest { Reply::GivesIn } else { decide(personality, before, rng) };
         self.replies.push((body, name.to_string(), reply, now + rng.range(THINKS_SECONDS.0, THINKS_SECONDS.1)));
     }
 
@@ -198,40 +198,41 @@ mod tests {
         let (me, mut cheeky) = (Personality::default(), 0);
         for seed in 0..40 {
             let (mut caught, mut rng) = (Caught::default(), Rng::seeded(seed));
-            caught.hears("Ana", true, &me, &mut rng, 5.0);
+            caught.hears("Ana", &me, &mut rng, 5.0);
             assert_eq!(caught.answers(60.0), None, "it has done nothing");
             caught.has_taken(1, 100.0);
-            caught.hears("Ana", true, &me, &mut rng, 110.0);
-            caught.hears("Bruno", true, &me, &mut rng, 110.2);
+            caught.hears("Ana", &me, &mut rng, 110.0);
+            caught.hears("Bruno", &me, &mut rng, 110.2);
             assert_eq!(caught.answers(110.5), None, "nobody answers in the same moment");
             let (name, reply) = caught.answers(113.0).unwrap();
             assert_eq!(name, "Ana");
             // The body is still open, and that is no new theft.
             caught.has_taken(1, 113.5);
             assert!(caught.is_guilty(114.0), "it knows what the talk is about");
-            caught.hears("Bruno", true, &me, &mut rng, 114.0);
+            caught.hears("Bruno", &me, &mut rng, 114.0);
             assert_eq!(caught.answers(120.0), None, "it has answered for that one");
             // Only a cheeky answer lets them ask again, and that once.
-            caught.hears("Ana", true, &me, &mut rng, 121.0);
+            caught.hears("Ana", &me, &mut rng, 121.0);
             assert_eq!(caught.answers(125.0).is_some(), reply == Reply::Cheeky);
             cheeky += usize::from(reply == Reply::Cheeky);
             caught.has_taken(1, 125.5);
-            caught.hears("Ana", true, &me, &mut rng, 126.0);
+            caught.hears("Ana", &me, &mut rng, 126.0);
             assert_eq!(caught.answers(130.0), None, "that is settled");
             // The next body is another matter.
             caught.has_taken(2, 200.0);
-            caught.hears("Bruno", true, &me, &mut rng, 201.0);
+            caught.hears("Bruno", &me, &mut rng, 201.0);
             assert_eq!(caught.answers(205.0).unwrap().0, "Bruno");
             caught.has_taken(3, 300.0);
-            caught.hears("Ana", true, &me, &mut rng, 300.0 + ABOUT_IT_SECONDS + 1.0);
+            caught.hears("Ana", &me, &mut rng, 300.0 + ABOUT_IT_SECONDS + 1.0);
             assert_eq!(caught.answers(400.0), None, "too long ago");
         }
         assert!((1..40).contains(&cheeky), "{cheeky}");
         // An honest one had thought that nobody wanted it.
         for seed in 0..30 {
-            let (mut caught, bold) = (Caught::default(), Personality { brave: 1.0, patient: 0.0, ..me });
+            let bold = Personality { brave: 1.0, patient: 0.0, ..me };
+            let mut caught = Caught { honest: true, ..Caught::default() };
             caught.has_taken(1, 400.0);
-            caught.hears("Ana", false, &bold, &mut Rng::seeded(seed), 401.0);
+            caught.hears("Ana", &bold, &mut Rng::seeded(seed), 401.0);
             assert_eq!(caught.answers(410.0).unwrap().1, Reply::GivesIn);
         }
     }
@@ -241,11 +242,11 @@ mod tests {
         for seed in 0..20 {
             let (me, mut caught, mut rng) = (Personality::default(), Caught::default(), Rng::seeded(seed));
             caught.has_taken(1, 100.0);
-            caught.hears("Ana", true, &me, &mut rng, 101.0);
+            caught.hears("Ana", &me, &mut rng, 101.0);
             // Before it has said a word it is at the next body, and that was Bruno's.
             caught.has_taken(2, 101.2);
-            caught.hears("Bruno", true, &me, &mut rng, 101.4);
-            caught.hears("Bruno", true, &me, &mut rng, 101.5);
+            caught.hears("Bruno", &me, &mut rng, 101.4);
+            caught.hears("Bruno", &me, &mut rng, 101.5);
             let mut answered: Vec<String> =
                 (0..4).filter_map(|_| caught.answers(110.0)).map(|(name, _)| name).collect();
             answered.sort();
@@ -257,10 +258,10 @@ mod tests {
     fn whoever_goes_when_asked_to_says_no_more_about_the_theft() {
         let (me, mut caught, mut rng) = (Personality::default(), Caught::default(), Rng::seeded(1));
         caught.has_taken(1, 100.0);
-        caught.hears("Ana", true, &me, &mut rng, 101.0);
+        caught.hears("Ana", &me, &mut rng, 101.0);
         caught.goes();
         assert_eq!(caught.answers(110.0), None);
-        caught.hears("Ana", true, &me, &mut rng, 111.0);
+        caught.hears("Ana", &me, &mut rng, 111.0);
         assert_eq!(caught.answers(120.0), None);
     }
 

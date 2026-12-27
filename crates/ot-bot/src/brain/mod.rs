@@ -753,7 +753,7 @@ impl Brain {
 
     pub fn on_events(&mut self, world: &World, events: &[Event], now: f64) {
         // With its hand in a body that is not its own it is as good as caught.
-        if let Some(body) = self.pack.stole.take().or(self.pack.at_anothers_body(world)) {
+        if let Some(body) = self.pack.stole.take().or(self.pack.at_anothers_body()) {
             self.caught.has_taken(body, now);
         }
         let bots = Rc::clone(&self.shared.bots);
@@ -857,6 +857,7 @@ impl Brain {
         if !self.caught.is_guilty(now) {
             return;
         }
+        self.caught.honest = !self.temper.steals;
         for event in events {
             let Event::Heard { speaker, class: ot_game::Voice::Say | ot_game::Voice::Yell, text, .. } = event else {
                 continue;
@@ -872,7 +873,7 @@ impl Brain {
             }
             let said = caught::said_to(text, speaker, me, &others);
             if said.is_some_and(|said| caught::complains(&said, &self.behavior.temperaments.thief_lines)) {
-                self.caught.hears(speaker, self.temper.steals, &self.personality, &mut self.rng, now);
+                self.caught.hears(speaker, &self.personality, &mut self.rng, now);
             }
         }
     }
@@ -1609,7 +1610,6 @@ impl Brain {
         // What has just fallen, before it is decided whether there is anything left to take.
         if self.behavior.pack.loot.is_some() && self.shared.bands.borrow().follows(self.shared.owner) {
             let target = self.reflexes.target().filter(|id| !self.company.is_theirs(*id));
-            self.pack.leaves_to_real_players(self.company.theirs(), now);
             self.pack.watch(world, &self.shared.knowledge, target, now);
         }
         let company = {

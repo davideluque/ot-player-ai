@@ -322,6 +322,8 @@ pub struct Pack {
     pub stole: Option<u64>,
     /// Better equipment it has just put on, and what that took the place of.
     pub dressed: Option<(u16, Option<u16>)>,
+    /// Whether it has time for bodies that are not its own, on this step.
+    free: bool,
     /// Whether it may look into what is left of players it has not beaten itself.
     players_too: bool,
     /// How many bodies it has seen to: the number of the one it is at.
@@ -343,6 +345,8 @@ pub struct Pack {
     /// Real players, and monsters one has had a hand in. They stay theirs, whoever fights them
     /// later, and also when the thief forgets the rest.
     of_real: HashMap<u32, Theirs>,
+    /// Which fights are its own, whatever it is doing.
+    fights: super::hunting::OwnFights,
     job: Option<Job>,
     /// What lies about, whoever killed it.
     lying: super::bodies::Bodies,
@@ -449,10 +453,6 @@ impl Pack {
     pub fn tick(&mut self, world: &World, now: f64, rng: &mut Rng, out: &mut Vec<Deed>) {
         // A body that opens after the bot has turned away from it.
         self.late.retain(|(_, _, asked)| now - asked <= 2.0 * ANSWER_SECONDS);
-        // Or that it was drawn away from, and has not come back to.
-        if self.job.as_ref().is_some_and(|job| now - job.since > JOB_SECONDS) {
-            self.drop_job(out);
-        }
         let opened = |(number, item, _): &(u8, u16, f64)| {
             world.containers.get(number).is_some_and(|c| c.item.is_some_and(|it| it.id == *item))
         };
@@ -644,7 +644,7 @@ impl Pack {
         }
         // Better equipment, between two fights: dropped onto the old piece, which
         // the server puts where the new one was.
-        if self.watched.is_some_and(|(id, ..)| world.creatures.contains_key(&id)) {
+        if self.watched.is_some_and(|foe| world.creatures.contains_key(&foe.id)) {
             return;
         }
         if let Some((index, slot)) = gear::best(world, &self.vocation, &self.unwearable, &bag.items) {
@@ -847,8 +847,11 @@ impl Pack {
             let drops = knowledge.beast(&foe.name).is_none_or(|beast| beast.drops);
             let (id, at, player) = (foe.id, foe.pos, foe.kind == CreatureKind::Player);
             self.watched = Some(Watched { id, at, drops, player, below: bodies_on(world, at).len() });
+            if !self.is_real_players(id, true) {
+                self.fights.begin(id);
+            }
         }
-        self.follows_the_piles(world);
+        self.follows_the_piles(world, now);
     }
 
     /// The same on the way somewhere, where nothing is the bot's that a real player was
@@ -863,14 +866,6 @@ impl Pack {
     fn is_real_players(&self, id: u32, plainly: bool) -> bool {
         let theirs = self.of_real.get(&id).filter(|theirs| theirs.plainly || !plainly);
         theirs.is_some_and(|theirs| !(theirs.player && self.players_too))
-    }
-
-    /// These monsters are plainly real players', and stay theirs.
-    pub fn leaves_to_real_players(&mut self, ids: &[u32], now: f64) {
-        for id in ids {
-            let theirs = self.of_real.entry(*id).or_default();
-            (theirs.plainly, theirs.seen) = (true, now);
-        }
     }
 
     /// Follows what is real players'. Where that falls the bot has no business, whoever
@@ -891,13 +886,12 @@ impl Pack {
     }
 
     /// Follows what falls and rots where the bodies lie that it means to look into. It
-    /// leaves one alone when nobody can say any more which it was.
-    fn follows_the_piles(&mut self, world: &World) {
-        // Of a tile with no more room the bot is not shown what lies at the bottom.
-        let full = |at: Position| world.tiles.get(&at).is_some_and(|tile| tile.len() >= world.rules.sight.tile_things);
-        let looks =
-            |at: Position, pile: &mut Pile| !world.sees(at) || (!full(at) && pile.looks(bodies_on(world, at).len()));
-        self.bodies.retain_mut(|lies| looks(lies.at, &mut lies.pile));
+    /// leaves one alone when nobody can say any more which it was, or after a while.
+    fn follows_the_piles(&mut self, world: &World, now: f64) {
+        let looks = |at: Position, pile: &mut Pile| {
+            !world.sees(at) || (!is_full(world, at) && pile.looks(bodies_on(world, at).len()))
+        };
+        self.bodies.retain_mut(|lies| now - lies.since < BODY_SECONDS && looks(lies.at, &mut lies.pile));
         let shut = self.job.as_mut().filter(|job| job.open.is_none());
         if shut.is_some_and(|job| !looks(job.at, &mut job.pile)) {
             self.late.extend(self.job.take().and_then(|job| job.asked));
@@ -914,21 +908,31 @@ impl Pack {
     /// Leaves alone what others killed: the bodies it had an eye on, and the one in hand.
     pub fn hands_off(&mut self, out: &mut Vec<Deed>) {
         self.look_away();
-        if self.job.as_ref().is_some_and(|job| !job.whose.is_its_own()) {
+        self.lets_go(out);
+    }
+
+    /// Turns away from the body in hand if it is not its own. Returns whether it did.
+    fn lets_go(&mut self, out: &mut Vec<Deed>) -> bool {
+        let anothers = self.job.as_ref().is_some_and(|job| !job.whose.is_its_own());
+        if anothers {
             self.drop_job(out);
         }
+        anothers
+    }
+
+    /// Whether it has `time` for bodies that are not its own, and room for what is in them.
+    /// To be said on every step it has: when nobody does, or without it, the bot lets go of
+    /// the one in hand. Returns whether it just did.
+    pub fn has_time(&mut self, time: bool, world: &World, out: &mut Vec<Deed>) -> bool {
+        let bag = self.bag.and_then(|number| world.containers.get(&number));
+        self.free = time && bag.is_some_and(|bag| bag.items.len() < usize::from(bag.capacity));
+        !self.free && self.lets_go(out)
     }
 
     /// The number of the body it has open, if somebody else killed that one.
-    pub fn at_anothers_body(&self, world: &World) -> Option<u64> {
-        // The server may have opened it just now, and the hands not know it yet.
-        let just_opened = |job: &Job| {
-            job.asked.is_some_and(|(number, item, _)| {
-                world.containers.get(&number).is_some_and(|c| c.item.is_some_and(|it| it.id == item))
-            })
-        };
-        let job = self.job.as_ref().filter(|job| !job.whose.is_its_own())?;
-        (job.open.is_some() || just_opened(job)).then_some(self.body)
+    pub fn at_anothers_body(&self) -> Option<u64> {
+        let open = |job: &&Job| job.open.is_some() && !job.whose.is_its_own();
+        self.job.as_ref().filter(open).map(|_| self.body)
     }
 
     /// Keeps an eye on the bodies that lie about, on real players, and on what they have had
@@ -944,21 +948,27 @@ impl Pack {
     ) -> Option<Position> {
         self.players_too = eyes.players_too;
         let (world, knowledge) = (eyes.world, eyes.knowledge);
+        let job_at = self.job.as_ref().map(|job| job.at);
+        // What it had time for on the last step counts for no other.
+        self.has_time(self.free, world, out);
+        self.free = false;
         let players = world.visible_creatures().filter(|c| c.kind == CreatureKind::Player && c.id != world.player_id);
         let mut real = Vec::new();
         for player in players.filter(|c| !(eyes.is_bot)(&c.name)) {
-            self.of_real.entry(player.id).or_default().player = true;
-            self.leaves_to_real_players(&[player.id], now);
+            let one = self.of_real.entry(player.id).or_default();
+            (one.plainly, one.player) = (true, true);
             real.push(player.pos);
         }
-        self.notes_whose(&Look { world, knowledge, target: None, real: &real, theirs: &[] }, now);
+        let theirs = self.fights.theirs(world, &real, None);
+        self.notes_whose(&Look { world, knowledge, target: None, real: &real, theirs: &theirs }, now);
         self.follows_theirs(world, now);
         self.lying.watch(eyes, rng, now);
         let theirs = |at: Position, whose: Whose| whose == Whose::Found && super::bodies::is_looked_after(eyes, at);
         self.bodies.retain(|lies| !theirs(lies.at, lies.whose));
-        let at = self.job.as_ref().filter(|job| theirs(job.at, job.whose)).map(|job| job.at)?;
-        self.drop_job(out);
-        Some(at)
+        if self.job.as_ref().is_some_and(|job| theirs(job.at, job.whose)) {
+            self.drop_job(out);
+        }
+        job_at.filter(|_| self.job.is_none())
     }
 
     /// Whether there are bodies it has not looked into yet, or is just looking into.
@@ -980,7 +990,7 @@ impl Pack {
 
     /// Remembers which monsters the real players in sight have had a hand in: those that
     /// are plainly theirs, and all that they could be fighting from where they stand.
-    pub fn notes_whose(&mut self, look: &Look, now: f64) {
+    fn notes_whose(&mut self, look: &Look, now: f64) {
         let reaches = |at: Position| look.real.iter().any(|p| p.z == at.z && p.distance(at) <= REACH_TILES);
         for creature in look.world.visible_creatures() {
             let plainly = look.theirs.contains(&creature.id);
@@ -1046,18 +1056,13 @@ impl Pack {
         marked
     }
 
-    /// If it is `free` to, goes for a body that nobody looks after. Returns whether it has
-    /// just made up its mind to.
-    pub fn look_about(&mut self, eyes: &super::bodies::Eyes, free: bool, fears: &[(Position, u32)], now: f64) -> bool {
-        let bag = self.bag.and_then(|number| eyes.world.containers.get(&number));
-        let room = bag.is_some_and(|bag| bag.items.len() < usize::from(bag.capacity));
-        if !free || !room || self.has_bodies() {
+    /// If it has time, goes for a body that nobody looks after. Returns whether it has just
+    /// made up its mind to.
+    pub fn look_about(&mut self, eyes: &super::bodies::Eyes, fears: &[(Position, u32)], now: f64) -> bool {
+        if !self.free || self.has_bodies() {
             return false;
         }
         let Some(at) = self.lying.left_behind(eyes, now) else { return false };
-        if super::bodies::is_looked_after(eyes, at) {
-            return false;
-        }
         // The other bank of a river is a long way round.
         let here = eyes.world.pos.unwrap_or(at);
         let way = eyes.knowledge.route_fearing(here, at, 1, 0, fears);
@@ -1070,8 +1075,8 @@ impl Pack {
         true
     }
 
-    /// Sees to a body that lies within reach, without taking a step: a hand is free
-    /// for that between two blows. Returns whether it is busy with one.
+    /// Sees to a body of its own that lies within reach, without taking a step: a hand is
+    /// free for that between two blows. Returns whether it is busy with one.
     #[allow(clippy::too_many_arguments)]
     pub fn loot_in_reach(
         &mut self,
@@ -1087,8 +1092,8 @@ impl Pack {
         let Some(here) = world.pos else { return false };
         let near = |at: Position| at.z == here.z && at.distance(here) <= world.rules.things.reach;
         let one = match &self.job {
-            Some(job) => near(job.at),
-            None => self.bodies.iter().any(|l| l.since <= now && now - l.since < BODY_SECONDS && near(l.at)),
+            Some(job) => job.whose.is_its_own() && near(job.at),
+            None => self.bodies.iter().any(|l| l.whose.is_its_own() && l.since <= now && near(l.at)),
         };
         one && self.loot(def, world, knowledge, mover, rng, hold, now, out)
     }
@@ -1109,11 +1114,11 @@ impl Pack {
         out: &mut Vec<Deed>,
     ) -> bool {
         let Some(here) = world.pos else { return false };
-        self.bodies.retain(|lies| now - lies.since < BODY_SECONDS);
-        self.follows_the_piles(world);
+        self.follows_the_piles(world, now);
         if self.job.is_none() {
             // A body that is not the bot's yet (a thief's find) waits its moment.
-            let ripe = (0..self.bodies.len()).filter(|i| self.bodies[*i].since <= now);
+            let ripe = |lies: &Lies| lies.since <= now && (self.free || lies.whose.is_its_own());
+            let ripe = (0..self.bodies.len()).filter(|i| ripe(&self.bodies[*i]));
             let nearest = ripe.min_by_key(|i| self.bodies[*i].at.distance(here));
             let Some(i) = nearest else { return false };
             let Lies { at, whose, pile, .. } = self.bodies.remove(i);
@@ -1291,6 +1296,11 @@ fn free_number(world: &World, asked: [Option<u8>; 2], late: &[(u8, u16, f64)]) -
     let free =
         |number: &u8| !world.containers.contains_key(number) && !asked.contains(&Some(*number)) && !waits(*number);
     (0..world.rules.things.containers).find(free)
+}
+
+/// Whether there is no more room on a tile: the bot is not shown what lies at the bottom.
+pub(super) fn is_full(world: &World, at: Position) -> bool {
+    world.tiles.get(&at).is_some_and(|tile| tile.len() >= world.rules.sight.tile_things)
 }
 
 /// The bodies on a tile, the newest first: the place in the stack and the item of each. A
@@ -2184,7 +2194,8 @@ pub(crate) mod tests {
                 world.apply(add, 0.0, &mut Vec::new());
             }
             let pile = Pile { there: 2, above: Some(usize::from(!player)) };
-            let mut pack = Pack { players_too, bodies: vec![Lies { at, since: 0.0, whose, pile }], ..Pack::default() };
+            let bodies = vec![Lies { at, since: 0.0, whose, pile }];
+            let mut pack = Pack { players_too, free: true, bodies, ..Pack::default() };
             let loot = Loot { take: Vec::new(), food: false, worth: None, keep: Vec::new() };
             let (knowledge, mut mover, mut rng) = (Knowledge::default(), Mover::default(), Rng::seeded(1));
             let mut out = Vec::new();
@@ -2410,12 +2421,44 @@ pub(crate) mod tests {
             assert_eq!(s.kills(RATS, true, false), []);
             assert_eq!(s.kills(RATS + 3, true, false), [Whose::Own]);
         }
-        // On a hunt it goes by who was at it first, and that holds when she is gone.
+        // On a hunt it goes by who was at it first. Ana has wounded the one far off: that holds
+        // when she is gone, and before the hunt began. But not if the bot was at it before her.
+        for (begun, bodies) in [(false, 0), (true, 1)] {
+            let mut s = Hunt::new();
+            if begun {
+                s.pack.watch(&s.world, &s.knowledge, Some(RATS + 3), 0.5);
+            }
+            s.world.apply(ot_game::Report::CreatureHealth { id: RATS + 3, percent: 50 }, 1.0, &mut Vec::new());
+            s.minds(false, 1.0);
+            s.world.creatures.remove(&0x1000_0010).unwrap();
+            assert_eq!(s.kills(RATS + 3, false, false).len(), bodies);
+        }
+    }
+
+    #[test]
+    fn a_body_that_is_not_its_own_is_left_as_soon_as_it_has_no_time_for_it() {
         let mut s = Hunt::new();
-        s.pack.leaves_to_real_players(&[RATS], 1.0);
         s.world.creatures.remove(&0x1000_0010).unwrap();
-        assert_eq!(s.kills(RATS, false, false), []);
-        assert_eq!(s.kills(RATS + 1, false, false), [Whose::Own]);
+        let bag = |items| Container { capacity: 1, items, ..Container::default() };
+        for whose in [Whose::Own, Whose::Others, Whose::Found] {
+            // It is said to have time, or not to, or nothing is said on that step; or its
+            // backpack is full.
+            for (time, full, keeps) in [
+                (Some(true), false, true),
+                (Some(false), false, false),
+                (None, false, false),
+                (Some(true), true, false),
+            ] {
+                s.world.containers.insert(0, bag(if full { vec![Item::new(1)] } else { Vec::new() }));
+                let job = Job { at: Position::new(100, 101, 7), whose, open: Some(3), ..Job::default() };
+                s.pack = Pack { job: Some(job), ..Pack::default() }.with_open_bag(0);
+                if let Some(time) = time {
+                    s.pack.has_time(time, &s.world, &mut Vec::new());
+                }
+                s.minds(false, 1.0);
+                assert_eq!(s.pack.job.is_some(), keeps || whose == Whose::Own, "{whose:?} {time:?} {full}");
+            }
+        }
     }
 
     #[test]

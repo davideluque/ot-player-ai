@@ -426,9 +426,10 @@ pub enum SimEvent {
         item: u16,
         count: u32,
     },
-    /// The player took something out of a body.
+    /// The player took something out of the body that lies there.
     Looted {
         who: String,
+        at: Position,
         item: u16,
         count: u32,
     },
@@ -1227,7 +1228,7 @@ impl State {
         self.send_msg(who, &ServerMsg::ContainerRemove { id: cid, slot: slot as u8 });
         self.put_in_bag(who, item);
         let who = self.players[who].name.clone();
-        self.events.push(SimEvent::Looted { who, item: item.id, count: item.count() });
+        self.events.push(SimEvent::Looted { who, at: self.corpses[body].at, item: item.id, count: item.count() });
     }
 
     /// Coins and food pile up; anything else takes the first slot.
