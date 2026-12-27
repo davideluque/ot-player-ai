@@ -1397,13 +1397,7 @@ impl Brain {
         let way_out = self.gets_out.filter(|_| !in_company && !self.to_shelter);
         let way_out = way_out.map(|since| tree::way_out(&around, &mut self.mover, since, now));
         match way_out {
-            Some(tree::WayOut::Over) => {
-                self.gets_out = None;
-                // Nor does it walk on there on the side, whatever it does next.
-                if std::mem::take(&mut self.walks_out) {
-                    self.mover.stop();
-                }
-            }
+            Some(tree::WayOut::Over) => self.gets_out = None,
             Some(tree::WayOut::To(shelter)) => {
                 // Whatever plan was tried meanwhile gives way to that walk, and to what
                 // is at it on the way.
@@ -1417,7 +1411,11 @@ impl Brain {
             Some(tree::WayOut::Walks | tree::WayOut::Shut) | None => {}
         }
         let gets_out = matches!(way_out, Some(tree::WayOut::Walks | tree::WayOut::To(_)));
-        self.walks_out = gets_out;
+        // Nor does it walk on there by the side, whatever it does next.
+        let walked = std::mem::replace(&mut self.walks_out, gets_out);
+        if walked && matches!(way_out, Some(tree::WayOut::Over | tree::WayOut::Shut)) {
+            self.mover.stop();
+        }
         if let Some(doing) = company {
             if self.chooser.current.is_some() {
                 // Whatever it was about is dropped for them.

@@ -333,6 +333,10 @@ pub fn way_out(around: &Surroundings, mover: &mut Mover, since: f64, now: f64) -
     if around.world.pos.is_some_and(is_safe) || now - since > GET_OUT_SECONDS {
         return WayOut::Over;
     }
+    // Towards a closed door it does not walk, not even when it is on its way already.
+    if around.world.conditions.has(Condition::ProtectionZoneBlock) {
+        return WayOut::Shut;
+    }
     if *mover.state() == MoveState::Moving && mover.goal().is_some_and(is_safe) {
         return WayOut::Walks;
     }
