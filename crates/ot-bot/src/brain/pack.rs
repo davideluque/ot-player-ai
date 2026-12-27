@@ -200,6 +200,8 @@ pub struct Pack {
     spied_at: Vec<Position>,
     /// Monsters that others are fighting, and where each was last seen: a thief's list.
     spied: Vec<(u32, Position)>,
+    /// Until when a thief has had enough of what real players leave behind.
+    content_until: f64,
     job: Option<Job>,
     /// Nobody's hands are faster than this.
     hands_free_at: f64,
@@ -705,6 +707,31 @@ impl Pack {
             }
         }
         marked
+    }
+
+    /// The same with real players about: one body is enough for it, and then it leaves
+    /// them in peace for `content` seconds.
+    pub fn spy_on_real(
+        &mut self,
+        world: &World,
+        knowledge: &Knowledge,
+        own_target: Option<u32>,
+        content: f64,
+        now: f64,
+    ) -> usize {
+        if now < self.content_until {
+            self.spied.clear();
+            return 0;
+        }
+        let (bodies, places) = (self.bodies.len(), self.spied_at.len());
+        let marked = self.spy(world, knowledge, own_target, now);
+        if marked > 0 {
+            self.bodies.truncate(bodies + 1);
+            self.spied_at.truncate(places + 1);
+            self.spied.clear();
+            self.content_until = now + content;
+        }
+        marked.min(1)
     }
 
     /// Sees to a body that lies within reach, without taking a step: a hand is free
@@ -1600,5 +1627,46 @@ pub(crate) mod tests {
         let owners = world.rules.things.body_owner_seconds;
         assert_eq!(pack.bodies, [(at, 3.0 + owners)], "not before the killer had its turn");
         assert!(pack.spied.is_empty());
+    }
+
+    #[test]
+    fn a_thief_takes_one_body_of_a_real_players_hunt_and_is_content_for_a_while() {
+        use crate::knowledge::Beast;
+        use crate::world::tests::{creature, world};
+        use ot_game::Report;
+        const RATS: u32 = 0x4000_0001;
+        let mut world = world();
+        let appears = |world: &mut World, id: u32, name: &str, x: u16, y: u16| {
+            let pos = Position::new(x, y, 7);
+            let add = Report::TileAdd { pos, stack_pos: 1, thing: creature(id, name, true, 0) };
+            world.apply(add, 0.0, &mut Vec::new());
+        };
+        appears(&mut world, 0x1000_0010, "Ana", 102, 100);
+        for (i, y) in (99..102).enumerate() {
+            appears(&mut world, RATS + i as u32, "Rat", 103, y);
+        }
+        let mut knowledge = Knowledge::default();
+        let rat = Beast { health: 20, worst_hit: 8, hardest: 8, damage_per_second: 2.0, experience: 5, drops: true };
+        knowledge.add_beast("Rat", rat);
+        let falls = |world: &mut World, id: u32, now: f64| {
+            world.apply(Report::CreatureHealth { id, percent: 0 }, now, &mut Vec::new());
+        };
+        let mut pack = Pack::default();
+        assert_eq!(pack.spy_on_real(&world, &knowledge, None, 600.0, 1.0), 0);
+        assert_eq!(pack.spied.len(), 3);
+        // Two at one blow: one of them is enough.
+        falls(&mut world, RATS, 2.0);
+        falls(&mut world, RATS + 1, 2.0);
+        assert_eq!(pack.spy_on_real(&world, &knowledge, None, 600.0, 2.0), 1);
+        assert_eq!((pack.bodies.len(), pack.spied_at.len(), pack.spied.len()), (1, 1, 0));
+        // The third falls right after, and it lets it lie; the one it marked it keeps.
+        assert_eq!(pack.spy_on_real(&world, &knowledge, None, 600.0, 3.0), 0);
+        falls(&mut world, RATS + 2, 4.0);
+        assert_eq!(pack.spy_on_real(&world, &knowledge, None, 600.0, 4.0), 0);
+        assert_eq!(pack.bodies.len(), 1);
+        // Much later it looks about again.
+        appears(&mut world, RATS + 3, "Rat", 103, 98);
+        assert_eq!(pack.spy_on_real(&world, &knowledge, None, 600.0, 603.0), 0);
+        assert_eq!(pack.spied.len(), 1);
     }
 }

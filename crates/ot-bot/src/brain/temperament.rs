@@ -77,6 +77,8 @@ impl RealPlayers {
 pub struct Temperaments {
     /// The one switch for real players. Bots still fight each other.
     pub real_players: RealPlayers,
+    /// Whether thieves take from real players' kills too, or only from other bots'.
+    pub steal_from_real_players: bool,
     pub lines: super::duel::Lines,
     pub kinds: Vec<Temperament>,
 }
@@ -465,6 +467,7 @@ mod tests {
         let kind = |name: &str, chance: f64| Temperament { name: name.into(), chance, ..Temperament::neutral() };
         Temperaments {
             real_players: RealPlayers::Off,
+            steal_from_real_players: false,
             lines: Default::default(),
             kinds: vec![kind("friendly", 0.4), kind("neutral", 0.4), kind("thief", 0.15), kind("killer", 0.05)],
         }

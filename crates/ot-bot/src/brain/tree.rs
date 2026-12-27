@@ -89,6 +89,8 @@ pub struct Ctx<'a> {
     pub finds: &'a mut Finds,
     /// Whether a player of this name is one of the program's own bots.
     pub is_bot: &'a dyn Fn(&str) -> bool,
+    /// Whether a thief takes from real players' kills too.
+    pub steals_from_real: bool,
     pub personality: &'a Personality,
     /// How much longer than written the step being run takes for this bot.
     pub stretch: f64,
@@ -275,6 +277,9 @@ fn no_company_for_it(ctx: &Ctx, here: Position) -> Option<String> {
     let rival = players.find(|c| !ctx.hunter.pushy && ctx.people.tie(&c.name).grudge());
     rival.map(|c| c.name.clone())
 }
+
+/// So long a thief leaves real players in peace after it had an eye on a body of theirs.
+const CONTENT_SECONDS: (f64, f64) = (20.0 * 60.0, 90.0 * 60.0);
 
 /// Where the real players in sight on this floor are.
 fn real_players(ctx: &Ctx, here: Position) -> Vec<Position> {
@@ -813,13 +818,19 @@ impl Node {
                 // Of what it only defends itself against the body is not its own.
                 let own = |target: Option<u32>| target.filter(|id| !theirs.contains(id));
                 ctx.pack.watch(ctx.world, ctx.knowledge, own(ctx.reflexes.target()), ctx.now);
-                if ctx.temper.steals
-                    && real.is_empty()
-                    && ctx.pack.spy(ctx.world, ctx.knowledge, ctx.reflexes.target(), ctx.now) > 0
-                {
+                let marked = match (ctx.temper.steals, real.is_empty()) {
+                    (true, true) => ctx.pack.spy(ctx.world, ctx.knowledge, ctx.reflexes.target(), ctx.now),
+                    (true, false) if ctx.steals_from_real => {
+                        let (from, to) = CONTENT_SECONDS;
+                        let content = ctx.rng.range(from, to);
+                        ctx.pack.spy_on_real(ctx.world, ctx.knowledge, ctx.reflexes.target(), content, ctx.now)
+                    }
+                    _ => 0,
+                };
+                if marked > 0 {
                     ctx.people.tell("has an eye on a body that is not their own".into(), ctx.now);
                 }
-                if !real.is_empty() {
+                if !real.is_empty() && !ctx.steals_from_real {
                     ctx.pack.look_away();
                 }
                 let end = *until.get_or_insert_with(|| ctx.now + ctx.rng.range(*min, *max) * 60.0 * ctx.stretch);
