@@ -839,7 +839,8 @@ impl Reflexes {
     fn in_the_way(&self, world: &World, mover: &Mover, here: Position, held_up: bool) -> Option<u32> {
         let burns = |p: Position| mover.may_cross(world, p) && world.creature_at(p).is_none();
         let free = |p: Position| world.standable(p) || burns(p);
-        if !held_up && ring(here).any(free) {
+        // With nothing to fight with there is no cutting through either.
+        if (!held_up || self.harmless) && ring(here).any(free) {
             return None;
         }
         let foes = || {
@@ -1897,6 +1898,10 @@ mod tests {
         assert_eq!(stands_in_the_way(&mut s, false, KNIGHT, 1.5), None, "it can still run");
         let harmless = Me { harmless: true, ..KNIGHT };
         assert_eq!(stands_in_the_way(&mut s, true, harmless, 1.5), None, "with an empty bow it stays away");
+        s.appears(RAT + 2, "Rat", here.x + 1, here.y);
+        assert_eq!(stands_in_the_way(&mut s, true, harmless, 1.5), None, "and there is a free tile to run to");
+        assert_eq!(stands_in_the_way(&mut s, true, KNIGHT, 1.5), Some(RAT + 2), "one beside it comes first");
+        s.world.creatures.remove(&(RAT + 2));
         assert_eq!(stands_in_the_way(&mut s, true, KNIGHT, 30.0), None, "that was long ago");
     }
 

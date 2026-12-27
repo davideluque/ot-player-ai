@@ -1411,10 +1411,6 @@ impl Brain {
         if fleeing && !std::mem::replace(&mut self.fleeing, fleeing) {
             // Wherever it was going, it is not going there now.
             self.mover.stop();
-            // With nothing left to heal with, getting rid of them is not enough.
-            if self.bare {
-                self.gets_out = Some(now);
-            }
             self.finds.forget_the_job();
             self.status.flights += u32::from(self.chooser.current.is_some());
             let health = (reflexes::health_share(world) * 100.0).round();
@@ -1446,9 +1442,16 @@ impl Brain {
         self.fleeing = fleeing;
         if fleeing {
             self.fled_at = Some(now);
+            // With nothing left to heal with, getting rid of them is not enough.
+            if self.bare {
+                self.gets_out = Some(now);
+            }
         } else if world.pos.is_some_and(|here| self.shared.knowledge.is_safe(here)) {
             // It got away: whatever goes wrong later has nothing to do with that.
-            self.fled_at = None;
+            (self.fled_at, self.gets_out) = (None, None);
+            if std::mem::take(&mut self.walks_out) {
+                self.mover.stop();
+            }
         }
         self.mover.keep_in(self.to_shelter || matches!(urge, Some(reflexes::Urge::Stay)));
         if let Some(urge) = urge {
