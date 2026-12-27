@@ -168,6 +168,8 @@ pub struct Bots {
     /// "off", "defend" or "full": what bots may do to real players. Without it
     /// the behavior files say.
     pub on_real_players: Option<String>,
+    /// Whether the thieves among the bots may take from what real players killed.
+    pub steal_from_real_players: bool,
     /// The hours under `plays` are this many hours ahead of UTC.
     pub hours_ahead_of_utc: f64,
     /// Told to stop, the bots have this many minutes to finish and go somewhere
@@ -188,6 +190,7 @@ impl Default for Bots {
             play: None,
             max_online: 20,
             on_real_players: None,
+            steal_from_real_players: false,
             hours_ahead_of_utc: 0.0,
             stop_minutes: 3.0,
             login_interval_seconds: 12.0,
@@ -647,6 +650,7 @@ mod tests {
                    [[bot]]\nname = \"Bo\"\ngender = \"male\"\nlevel = 20\n";
         let config = settings(two).unwrap();
         assert_eq!((config.bots.play(), config.bots.real_players().unwrap()), (1, Some(RealPlayers::Defend)));
+        assert!(!config.bots.steal_from_real_players, "nobody has said so");
         assert!(config.load_bots().unwrap_err().to_string().contains("accounts.toml"));
         accounts("[account.\"Ana\"]\nlogin = \"a1\"\npassword = \"hunter2\"\n");
         let error = config.load_bots().unwrap_err().to_string();
@@ -686,6 +690,7 @@ mod tests {
         let config = Config::load(&example).unwrap();
         assert_eq!((config.bots.play(), config.bots.max_online, config.list.len()), (10, 20, 20));
         assert_eq!(config.bots.real_players().unwrap(), Some(RealPlayers::Defend));
+        assert!(!config.bots.steal_from_real_players);
         assert!(config.is_local_host() && config.api.enabled);
         assert!(!config.life_around_players.enabled, "as shipped nobody is called into the game");
         let cities = crate::profile::Profile::named(&config.server.profile).unwrap().rules().cities;

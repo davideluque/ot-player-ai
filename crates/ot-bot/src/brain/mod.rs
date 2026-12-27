@@ -1559,6 +1559,7 @@ impl Brain {
         let attack_real = self.behavior.temperaments.real_players == RealPlayers::Full;
         let online = Rc::clone(&self.shared.online);
         let fair_game = move |name: &str| attack_real || online.borrow().contains(&name.to_lowercase());
+        let steals_from_real = self.behavior.temperaments.steal_from_real_players;
         let bots = Rc::clone(&self.shared.bots);
         let is_bot = move |name: &str| bots.borrow().contains(&name.to_lowercase());
         // Somebody asked it along: that comes before any plan of its own.
@@ -1702,6 +1703,7 @@ impl Brain {
                 banking: false,
                 finds: &mut self.finds,
                 is_bot: &is_bot,
+                steals_from_real,
                 personality: &self.personality,
                 stretch: 1.0,
                 break_for: &mut self.break_for,
