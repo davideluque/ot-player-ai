@@ -899,11 +899,12 @@ impl Node {
                 // Of what it only defends itself against the body is not its own.
                 let own = |target: Option<u32>| target.filter(|id| !theirs.contains(id));
                 ctx.pack.watch(ctx.world, ctx.knowledge, own(ctx.reflexes.target()), ctx.now);
-                if ctx.temper.steals {
+                // Sent away, it has no eye for what others kill any more.
+                if ctx.temper.steals && moving_on.sent_away.is_none() {
                     let may_rob = ctx.steals_from_real && !ctx.people.is_content(ctx.now);
                     let target = ctx.reflexes.target();
                     let marked = ctx.pack.spy(ctx.world, ctx.knowledge, target, &real, may_rob, ctx.now);
-                    if marked.bodies > 0 {
+                    if marked.bodies > 0 && (real.is_empty() || ctx.steals_from_real) {
                         ctx.people.tell("has an eye on a body that is not their own".into(), ctx.now);
                     }
                     if marked.of_real {
@@ -987,6 +988,9 @@ impl Node {
                 moving_on.sent_away =
                     moving_on.sent_away.filter(|(i, _)| Some(*i) == *ctx.trip || (walks && !left(*i)));
                 let gives_way = moving_on.sent_away.is_some_and(|(i, _)| Some(i) == *ctx.trip);
+                if moving_on.sent_away.is_some() {
+                    ctx.pack.hands_off(ctx.out);
+                }
                 let late =
                     moving_on.sent_away.is_some_and(|(_, at)| ctx.now - at > super::company::GOES_WITHIN_SECONDS);
                 if late && matches!(ctx.mover.state(), MoveState::Failed(_)) {
