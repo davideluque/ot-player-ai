@@ -44,6 +44,8 @@ const JOB_SECONDS: f64 = 30.0;
 const CHANGE_AGAIN_SECONDS: f64 = 300.0;
 /// The walk to a body is tried this often.
 const WALKS_TO_A_BODY: u8 = 2;
+/// And it asks for one so often at most, if it was drawn away in between.
+const ASKS_FOR_A_BODY: u8 = 3;
 /// The hand a weapon is held in.
 const WEAPON_HAND: Slot = Slot::LeftHand;
 /// When putting something away or into the quiver came to nothing, it is tried again
@@ -149,7 +151,7 @@ pub struct Eat {
 }
 
 /// A body being seen to.
-#[derive(Debug)]
+#[derive(Debug, Default)]
 struct Job {
     at: Position,
     since: f64,
@@ -166,6 +168,21 @@ struct Job {
     stuck: Vec<u16>,
     /// How many things were in it when the bot last looked.
     held: Option<usize>,
+    /// Whether it has taken a step since it asked, and how often it has asked.
+    moved: bool,
+    asks: u8,
+}
+
+impl Job {
+    /// It opened nothing, or closed again. Whoever was drawn away meanwhile asks once more:
+    /// the server opens a body only for one who stands beside it. Returns whether it does.
+    fn asks_again(&mut self) -> bool {
+        let again = self.moved && self.asks < ASKS_FOR_A_BODY;
+        if again {
+            (self.asked, self.open, self.moving, self.held) = (None, None, None, None);
+        }
+        again
+    }
 }
 
 /// A thing on its way from the backpack onto the bot, or back.
@@ -241,6 +258,11 @@ impl Pack {
     pub fn on_events(&mut self, events: &[Event], rules: &Rules, now: f64) {
         for event in events {
             match event {
+                Event::SelfMoved { .. } => {
+                    if let Some(job) = self.job.as_mut() {
+                        job.moved = true;
+                    }
+                }
                 Event::Message { class: Notice::Small, text } if text == rules.lines.full => {
                     self.next_meal = now + FULL_SECONDS;
                 }
@@ -789,8 +811,7 @@ impl Pack {
             self.own_kill = !self.spied_at.contains(&at);
             self.spied_at.retain(|spied| *spied != at);
             let (since, walks) = (now, 0);
-            self.job =
-                Some(Job { at, since, walks, asked: None, open: None, moving: None, stuck: Vec::new(), held: None });
+            self.job = Some(Job { at, since, walks, ..Job::default() });
             // A look at what fell, then the hands.
             self.hands_free_at = self.hands_free_at.max(now + rng.range(0.3, 1.0));
         }
@@ -824,11 +845,14 @@ impl Pack {
         let pause = |rng: &mut Rng| now + rng.range(0.3, 0.9);
         let asked = [self.asked, self.quiver_asked].map(|asked| asked.map(|(number, _)| number));
         let Some(number) = job.open else {
-            match job.asked {
+            let asked_for = job.asked;
+            match asked_for {
                 None => match body_on(world, job.at).zip(free_number(world, asked)) {
                     Some(((stack, item_id), index)) => {
                         out.push(Deed::UseItem { at: Place::Ground { pos: job.at, stack }, item_id, index });
                         job.asked = Some((index, item_id, now));
+                        job.moved = false;
+                        job.asks += 1;
                         self.last_request = now;
                     }
                     // Rotted away, or somebody carried it off.
@@ -843,14 +867,17 @@ impl Pack {
                     self.hands_free_at = pause(rng);
                 }
                 // Nothing in it, or not the bot's to open.
-                Some((_, _, at)) if now - at > ANSWER_SECONDS => self.job = None,
+                Some((_, _, at)) if now - at > ANSWER_SECONDS && !job.asks_again() => self.job = None,
                 Some(_) => {}
             }
             return self.job.is_some();
         };
         let Some(body) = world.containers.get(&number) else {
-            self.job = None;
-            return false;
+            let again = job.asks_again();
+            if !again {
+                self.job = None;
+            }
+            return again;
         };
         // Something is gone that the bot did not take: whoever stands at the
         // body took it, if it is only one who does.
@@ -1457,8 +1484,7 @@ pub(crate) mod tests {
         world.containers.insert(1, open(QUIVER, vec![]));
         let (mut pack, mut rng) = (Pack::of("paladin").with_open_bag(0), Rng::seeded(1));
         let at = Position::new(100, 100, 7);
-        let job = Job { at, since: 0.0, walks: 0, asked: None, open: None, moving: None, stuck: vec![], held: None };
-        pack.job = Some(job);
+        pack.job = Some(Job { at, ..Job::default() });
         let mut asks = |now: f64| {
             let mut out = Vec::new();
             pack.tick(&world, now, &mut rng, &mut out);
@@ -1466,6 +1492,55 @@ pub(crate) mod tests {
         };
         assert!(asks(JOB_SECONDS).is_empty(), "its hands are at the body");
         assert!(matches!(asks(JOB_SECONDS + 0.1)[..], [Deed::MoveThing { item_id: ARROW, .. }]));
+    }
+
+    #[test]
+    fn whoever_is_drawn_away_from_a_body_opens_it_when_it_is_back() {
+        use crate::world::tests::{world, DEAD_RAT};
+        use ot_game::{Report, Thing};
+        let (at, beside, away) = (Position::new(101, 100, 7), Position::new(100, 100, 7), Position::new(99, 100, 7));
+        // How often it asks for a body that does not open, or opens and closes again.
+        let asks = |drawn_away: bool, opens: bool| {
+            let mut world = world();
+            let add = Report::TileAdd { pos: at, stack_pos: 1, thing: Thing::Item(Item::new(DEAD_RAT)) };
+            world.apply(add, 0.0, &mut Vec::new());
+            let mut pack = Pack { bodies: vec![(at, 0.0)], ..Pack::default() };
+            let loot = Loot { take: Vec::new(), food: false, worth: None, keep: Vec::new() };
+            let (knowledge, mut mover, mut rng) = (Knowledge::default(), Mover::default(), Rng::seeded(1));
+            let (mut asked, mut asked_at) = (0, None);
+            for tick in 0..290 {
+                let (now, mut out) = (f64::from(tick) * 0.1, Vec::new());
+                let since = asked_at.map_or(0.0, |at| now - at);
+                // A monster half a second later: two seconds and a half of fighting it.
+                let fights = drawn_away && (0.5..3.0).contains(&since);
+                let to = if fights { away } else { beside };
+                if let Some(from) = world.pos.replace(to).filter(|from| *from != to) {
+                    pack.on_events(&[Event::SelfMoved { from, to }], world.rules, now);
+                }
+                pack.tick(&world, now, &mut rng, &mut out);
+                if !fights {
+                    pack.loot(&loot, &world, &knowledge, &mut mover, &mut rng, false, now, &mut out);
+                }
+                for deed in &out {
+                    if let Deed::UseItem { index, .. } = deed {
+                        (asked, asked_at) = (asked + 1, Some(now));
+                        // Open while it stands there; its hands do not get to it.
+                        let open = Container { item: Some(Item::new(DEAD_RAT)), items: vec![], ..Default::default() };
+                        if opens {
+                            world.containers.insert(*index, open);
+                        }
+                    }
+                }
+                if fights {
+                    world.containers.clear();
+                }
+            }
+            assert!(!pack.has_bodies(), "it does not stay at it for ever");
+            asked
+        };
+        assert_eq!(asks(false, false), 1, "not its own to open");
+        assert_eq!(asks(true, false), u32::from(ASKS_FOR_A_BODY));
+        assert_eq!(asks(false, true), 1, "open, and nothing in it");
     }
 
     #[test]
