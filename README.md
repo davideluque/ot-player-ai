@@ -12,7 +12,7 @@ There is no AI model in them. Small rule systems drive them, like the characters
 - **Live in a town:** shops, the bank, the depot, a place to stand about, their own hours for sleep, and boats to other cities.
 - **Know each other and you:** who helped, who attacked, who hunted along. It lasts over a restart.
 - **Talk** a little, in English and Spanish. Ask one to come hunting and it may say yes.
-- **Hunt beside you.** They stay when you come, leave you your monsters and your loot, and go when you ask: "can you leave please?" In a fight with real players they only defend themselves, unless the owner of the server sets it otherwise.
+- **Hunt beside you.** They stay when you come, leave you your monsters and your loot, and go when you ask: "can you leave please?" In a fight with real players they only defend themselves, and the few thieves among them take nothing from what a real player killed, unless the owner of the server sets it otherwise (`on_real_players` and `steal_from_real_players` in `config.toml`).
 
 ## Try it
 

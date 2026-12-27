@@ -6,7 +6,7 @@ use super::data::{Action, Behavior, PlanKind, StepDef};
 use super::finds::{Eyes, Finds};
 use super::hunting::{self, Hunter};
 use super::pace::Sight;
-use super::pack::{Armed, Pack, PackDefs};
+use super::pack::{Armed, Look, Pack, PackDefs};
 use super::pieces::{Input, Place, Surroundings, CLAIM_HOLD};
 use super::reflexes::{self, ReflexDefs, Reflexes};
 use super::shopping::{Errand, Shopping};
@@ -279,6 +279,7 @@ impl MovingOn {
         *ctx.hunted = share_hunted(self.began, until, ctx.now);
         let minutes = self.began.map_or(0.0, |began| (ctx.now - began) / 60.0);
         ctx.people.tell(format!("ends the hunt after {minutes:.0} minutes: {why}"), ctx.now);
+        ctx.quarrels.has_left(ctx.rng, ctx.now);
         *self = MovingOn::default();
     }
 }
@@ -302,9 +303,6 @@ fn no_company_for_it(ctx: &Ctx, here: Position, already: Option<&str>) -> Option
     let rivals = players.filter(|c| !ctx.hunter.pushy && !open(&c.name) && ctx.people.tie(&c.name).grudge());
     rivals.map(|c| c.name.clone()).max_by_key(|name| already == Some(name.as_str()))
 }
-
-/// So long a thief leaves real players in peace after it had an eye on a body of theirs.
-const CONTENT_SECONDS: (f64, f64) = (20.0 * 60.0, 90.0 * 60.0);
 
 /// Whether the server has marked the bot for a fight with a player.
 pub fn is_marked(world: &World) -> bool {
@@ -890,6 +888,7 @@ impl Node {
                     return Status::Failure;
                 };
                 ctx.fights = true;
+                ctx.quarrels.hunts_on(*ctx.trip, ctx.rng, ctx.now);
                 // There, whatever is waiting for it.
                 let there = here.z == ground.center.z && here.distance(ground.center) <= ground.radius + 2;
                 if there && moving_on.walks.is_some() {
@@ -908,16 +907,14 @@ impl Node {
                 };
                 let own = |target: Option<u32>| target.filter(|id| !theirs.contains(id) && !real_one(id));
                 ctx.pack.watch(ctx.world, ctx.knowledge, own(ctx.reflexes.target()), ctx.now);
-                if ctx.steals {
-                    let may_rob = ctx.steals_from_real && !ctx.people.is_content(ctx.now);
-                    let target = ctx.reflexes.target();
-                    let marked = ctx.pack.spy(ctx.world, ctx.knowledge, target, &real, may_rob, ctx.now);
-                    if marked.bodies > 0 {
-                        ctx.people.tell("has an eye on a body that is not their own".into(), ctx.now);
-                    }
-                    if marked.of_real {
-                        let (from, to) = CONTENT_SECONDS;
-                        ctx.people.robs(ctx.rng.range(from, to), ctx.now);
+                if ctx.temper.steals {
+                    let (world, knowledge, target) = (ctx.world, ctx.knowledge, ctx.reflexes.target());
+                    let look = Look { world, knowledge, target, real: &real, theirs: &theirs };
+                    // Sent away or caught, it has no eye for what others kill any more.
+                    if moving_on.sent_away.is_some() || !ctx.steals {
+                        ctx.pack.notes_whose(&look);
+                    } else {
+                        ctx.pack.looks_for_bodies(&look, ctx.steals_from_real, ctx.people, ctx.rng, ctx.now);
                     }
                 }
                 if !real.is_empty() && !ctx.steals_from_real {
@@ -996,6 +993,9 @@ impl Node {
                 moving_on.sent_away =
                     moving_on.sent_away.filter(|(i, _)| Some(*i) == *ctx.trip || (walks && !left(*i)));
                 let gives_way = moving_on.sent_away.is_some_and(|(i, _)| Some(i) == *ctx.trip);
+                if moving_on.sent_away.is_some() {
+                    ctx.pack.hands_off(ctx.out);
+                }
                 let late =
                     moving_on.sent_away.is_some_and(|(_, at)| ctx.now - at > super::company::GOES_WITHIN_SECONDS);
                 if late && matches!(ctx.mover.state(), MoveState::Failed(_)) {
@@ -1069,8 +1069,7 @@ impl Node {
                 }
                 let still_here = |name: &str| super::company::by_name(ctx.world, name).is_some();
                 let rival = ctx.quarrels.leaves(ctx.now, still_here).filter(|_| moving_on.walks.is_none());
-                let rival = rival.map(str::to_string);
-                let leaves = gives_way.then(|| "a real player".to_string()).or_else(|| rival.clone());
+                let leaves = gives_way.then(|| "a real player".to_string()).or_else(|| rival.map(str::to_string));
                 if ctx.pack_defs.loot.is_some() {
                     let sorry = ctx.people.keeps_hands_off(ctx.now);
                     let curious = super::bodies::curiosity(ctx.personality.greedy);
@@ -1238,10 +1237,6 @@ impl Node {
                 if home.is_none() && (leaves.is_some() || ctx.now - quiet > QUIET_SECONDS) {
                     if let (Some(whom), true) = (&leaves, gives_way) {
                         ctx.people.tell(format!("leaves the place to {whom}, as asked"), ctx.now);
-                    }
-                    if let Some(rival) = &rival {
-                        // It has left: the next place is not left for the same reason.
-                        ctx.quarrels.has_acted(rival, ctx.rng, ctx.now);
                     }
                     moving_on.beside = None;
                     moving_on.left.extend(*ctx.trip);

@@ -923,6 +923,7 @@ impl Behavior {
                                 } else {
                                     Vec::new()
                                 },
+                                angry: if entry.get("angry").is_some() { phrases("angry", false)? } else { Vec::new() },
                                 goes: if entry.get("goes").is_some() { phrases("goes", true)? } else { Vec::new() },
                             });
                             f.finish()?;

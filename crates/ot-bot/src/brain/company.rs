@@ -92,6 +92,8 @@ pub struct Tongue {
     /// what it answers.
     pub go_away: Vec<String>,
     pub polite: Vec<String>,
+    /// What else an angry one says beside it. May be empty.
+    pub angry: Vec<String>,
     pub goes: Vec<String>,
 }
 
@@ -301,13 +303,16 @@ pub(super) fn meant(said: &[String], phrases: &[String]) -> Option<usize> {
 }
 
 /// Whether somebody asks the bot to leave the place, and in which language. Only when
-/// that is all they say, but for polite words: "please go" does, "please go left" does
-/// not, and "this is my spot, can you leave please" says it twice.
+/// that is all they say, but for polite words and angry ones: "please go" does, "please go
+/// left" does not, and "this is my spot, can you leave please" says it twice. The longer
+/// phrase counts: "leave my loot" is about the loot. The angry words may be in another
+/// language than the rest.
 fn asks_to_go(said: &[String], tongues: &[Tongue]) -> Option<usize> {
     let starts = |rest: &[String], phrases: &[String]| -> Vec<usize> {
         let phrases = phrases.iter().map(|phrase| words_of(phrase));
         phrases.filter(|phrase| !phrase.is_empty() && rest.starts_with(phrase)).map(|phrase| phrase.len()).collect()
     };
+    let angry_at = |at: usize| tongues.iter().flat_map(move |tongue| starts(&said[at..], &tongue.angry));
     tongues.iter().position(|tongue| {
         // How far one gets with such phrases alone: without having asked, and having asked.
         let mut reached = vec![(false, false); said.len() + 1];
@@ -317,10 +322,11 @@ fn asks_to_go(said: &[String], tongues: &[Tongue]) -> Option<usize> {
             if !(plain || asked) {
                 continue;
             }
-            for len in starts(&said[at..], &tongue.go_away) {
+            let longest = angry_at(at).max().unwrap_or(0);
+            for len in starts(&said[at..], &tongue.go_away).into_iter().filter(|len| *len >= longest) {
                 reached[at + len].1 = true;
             }
-            for len in starts(&said[at..], &tongue.polite) {
+            for len in starts(&said[at..], &tongue.polite).into_iter().chain(angry_at(at)) {
                 reached[at + len].0 |= plain;
                 reached[at + len].1 |= asked;
             }
@@ -1148,6 +1154,12 @@ mod tests {
             "can you go away?",
             "could you go somewhere else?",
             "can you go",
+            "thief, please leave!",
+            "leave, you thief",
+            "that's my loot, go away!",
+            "stop stealing and leave this spot please",
+            "my loot! get out of here",
+            "ladrón, please leave",
         ];
         for line in english {
             assert_eq!(asks(line), Some(0), "{line}");
@@ -1161,6 +1173,12 @@ mod tests {
             "hola, estoy cazando aquí, ¿puedes irte?",
             "déjame solo",
             "busca otro sitio porfa",
+            "ladrón, vete por favor",
+            "¡vete, ladrón!",
+            "deja de robar y vete de aquí",
+            "ese loot es mío, ¿puedes irte?",
+            "thief, vete por favor",
+            "vete, that's my loot",
         ];
         for line in spanish {
             assert_eq!(asks(line), Some(1), "{line}");
@@ -1177,6 +1195,13 @@ mod tests {
             "i have to leave now",
             "can i leave?",
             "leave the loot",
+            "leave my loot",
+            "thief, leave my loot!",
+            "please leave my body",
+            "thief",
+            "ladrón",
+            "deja mi loot",
+            "ladrón, leave my loot",
             "did he leave",
             "is this my spot?",
             "leave some for me",
