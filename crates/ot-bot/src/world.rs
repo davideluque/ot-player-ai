@@ -129,6 +129,9 @@ pub enum Event {
         old: u32,
         new: u32,
     },
+    ManaSpent {
+        amount: u32,
+    },
     LevelChanged {
         old: u16,
         new: u16,
@@ -425,6 +428,9 @@ impl World {
             }
             Report::Stats(stats) => {
                 let old = std::mem::replace(&mut self.stats, stats);
+                if stats.mana < old.mana {
+                    events.push(Event::ManaSpent { amount: old.mana - stats.mana });
+                }
                 if old.max_health != 0 {
                     if old.health != stats.health {
                         events.push(Event::HealthChanged { old: old.health, new: stats.health });

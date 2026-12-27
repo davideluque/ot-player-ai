@@ -125,6 +125,8 @@ pub struct Fights {
     /// Spells are ready again this many times sooner than the server's data
     /// files say.
     pub spells_sooner: f64,
+    /// First word of attack spells that keep hurting their target after they land.
+    pub lasting_spell_word: Option<&'static str>,
     /// A fighter takes this many times as much off a monster each second as in
     /// the plain game. Better too little than too much: by this a bot judges which
     /// monsters are not too hard for it.
