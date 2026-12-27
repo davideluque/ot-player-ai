@@ -24,9 +24,9 @@ const LEAST_CUT: f64 = 5.0;
 /// What fists take off a monster each second.
 const BARE_CUT: f64 = 2.0;
 /// Those who help see a player in trouble this far off, and count as badly hurt
-/// whoever is at this share of their health or below.
+/// whoever is at this share of their health or below; for the sociable it is more.
 const HELP_TILES: u32 = 6;
-const HURT_PERCENT: u8 = 45;
+const HURT_SHARE: f64 = 0.45;
 /// A bot that died lately keeps this far from where it happened.
 const BAD_MEMORY_TILES: u32 = 25;
 /// Of the grounds worth going to, so many are looked into for a way there that leads
@@ -327,9 +327,18 @@ pub fn pick(
     knowledge.grounds.iter().position(|g| std::ptr::eq(g, chosen))
 }
 
-/// Whether anybody in sight is as badly hurt as that: worth a closer look.
-pub fn somebody_is_hurt(world: &World) -> bool {
-    let hurt = |c: &crate::world::Creature| (1..=HURT_PERCENT).contains(&c.health_percent);
+fn is_badly_hurt(them: &crate::world::Creature, social: f64) -> bool {
+    let below = super::nature::sees_need_below(HURT_SHARE, social) * 100.0;
+    them.health_percent > 0 && f64::from(them.health_percent) <= below
+}
+
+/// Whether anybody in sight is as badly hurt as that, or in need of a potion, which is
+/// given below `heal_below`: worth a closer look.
+pub fn somebody_is_hurt(world: &World, social: f64, heal_below: f64) -> bool {
+    let potion_below = super::nature::sees_need_below(heal_below, social) * 100.0;
+    let hurt = |c: &crate::world::Creature| {
+        is_badly_hurt(c, social) || (c.health_percent > 0 && f64::from(c.health_percent) < potion_below)
+    };
     world.visible_creatures().any(|c| c.kind == CreatureKind::Player && c.id != world.player_id && hurt(c))
 }
 
@@ -343,6 +352,7 @@ pub fn in_trouble(
     hunter: &Hunter,
     given_up: &[u32],
     fears: &[(Position, u32)],
+    social: f64,
 ) -> Vec<(u32, String)> {
     let nerve = 0.6 + 0.8 * hunter.brave.clamp(0.0, 1.0);
     let bearable = |name: &str| {
@@ -352,7 +362,7 @@ pub fn in_trouble(
     let hurt = world.visible_creatures().filter(|c| {
         let near = c.pos.z == here.z && c.pos.distance(here) <= HELP_TILES;
         let player = c.kind == CreatureKind::Player && c.id != world.player_id;
-        player && near && (1..=HURT_PERCENT).contains(&c.health_percent)
+        player && near && is_badly_hurt(c, social)
     });
     let monsters = || world.visible_creatures().filter(|c| c.kind == CreatureKind::Monster && c.health_percent > 0);
     let found = hurt.filter_map(|player| {
@@ -451,7 +461,7 @@ pub(crate) mod tests {
     use crate::knowledge::Threat;
 
     /// A beginner of middling courage, in a game that goes by the default profile's rules.
-    fn novice() -> Hunter {
+    pub(crate) fn novice() -> Hunter {
         let turn_seconds = crate::profile::rules().fights.turn_seconds;
         Hunter {
             max_health: 185,
@@ -472,7 +482,7 @@ pub(crate) mod tests {
         }
     }
 
-    fn ground(x: u16, worst_hit: u32, dps: f64, experience: u32) -> Ground {
+    pub(crate) fn ground(x: u16, worst_hit: u32, dps: f64, experience: u32) -> Ground {
         Ground {
             center: Position::new(x, 100, 7),
             region: 1,
@@ -796,7 +806,7 @@ pub(crate) mod tests {
         let novice = novice();
         let trouble = |who: &[(u32, &str, u16, u16, u8)]| {
             let (world, knowledge) = scene(who);
-            in_trouble(&world, &knowledge, here, &novice, &[], &[]).into_iter().next()
+            in_trouble(&world, &knowledge, here, &novice, &[], &[], 0.5).into_iter().next()
         };
         let hurt_ana = (ANA, "Ana", 103, 100, 30);
         assert_eq!(trouble(&[hurt_ana, (RAT, "Rat", 104, 100, 100)]), Some((RAT, "Ana".to_string())));
@@ -806,9 +816,13 @@ pub(crate) mod tests {
         assert_eq!(trouble(&[hurt_ana]), None);
         // On land the hunter fears, it does not go in either.
         let (world, knowledge) = scene(&[hurt_ana, (RAT, "Rat", 104, 100, 100)]);
-        assert_eq!(in_trouble(&world, &knowledge, here, &novice, &[], &[(Position::new(104, 100, 7), 2)]), []);
+        assert_eq!(in_trouble(&world, &knowledge, here, &novice, &[], &[(Position::new(104, 100, 7), 2)], 0.5), []);
         // Nor for a monster it could not get to a moment ago.
-        assert_eq!(in_trouble(&world, &knowledge, here, &novice, &[RAT], &[]), []);
+        assert_eq!(in_trouble(&world, &knowledge, here, &novice, &[RAT], &[], 0.5), []);
+        // The sociable have an eye on others; who keeps to itself sees it late.
+        let (world, knowledge) = scene(&[(ANA, "Ana", 103, 100, 50), (RAT, "Rat", 104, 100, 100)]);
+        let seen_by = |social| !in_trouble(&world, &knowledge, here, &novice, &[], &[], social).is_empty();
+        assert_eq!([0.0, 0.5, 1.0].map(seen_by), [false, false, true]);
     }
 
     #[test]
