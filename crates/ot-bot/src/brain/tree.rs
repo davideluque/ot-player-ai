@@ -80,6 +80,8 @@ pub struct Ctx<'a> {
     pub trip_over: &'a mut bool,
     /// How much of the time it meant to hunt it really hunted, from 0 to 1.
     pub hunted: &'a mut f64,
+    /// The hunt of this trip, from its first moment until it is over.
+    pub hunt: &'a mut Option<Outing>,
     /// This trip is a crazy one.
     pub daring: &'a mut bool,
     /// The boat trip it has made up its mind to.
@@ -277,16 +279,30 @@ impl MovingOn {
         ctx.people.tell(format!("ends the hunt after {minutes:.0} minutes: {why}"), ctx.now);
         *self = MovingOn::default();
     }
+}
 
-    /// How good a hunt it was is part of what the bot makes of the city it was near. To be
-    /// asked before `over`, and not when it was called away.
-    fn leaves_a_feeling(&self, until: Option<f64>, ctx: &mut Ctx) {
-        let ground = ctx.trip.and_then(|i| ctx.knowledge.grounds.get(i)).map(|ground| ground.center);
-        let city = ground.and_then(|at| ctx.knowledge.city_index(at));
-        if let (Some(city), Some(_)) = (city, self.began) {
-            let how = super::settling::hunt_was(share_hunted(self.began, until, ctx.now));
-            ctx.people.lived_through_in(&ctx.knowledge.cities()[city].name, how, 1.0);
-        }
+/// A hunt under way: when it began, and when it is to end. An alarm that makes the plan
+/// start over does not end it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Outing {
+    pub began: f64,
+    pub until: Option<f64>,
+}
+
+/// The hunt is over, in whatever way but by being called away: how good it was is part of
+/// what the bot makes of the city it was near. Once for every hunt, as it is over then.
+pub fn leaves_a_feeling(
+    hunt: &mut Option<Outing>,
+    trip: Option<usize>,
+    knowledge: &Knowledge,
+    people: &mut People,
+    now: f64,
+) {
+    let Some(Outing { began, until }) = hunt.take() else { return };
+    let ground = trip.and_then(|i| knowledge.grounds.get(i)).map(|ground| ground.center);
+    if let Some(city) = ground.and_then(|at| knowledge.city_index(at)) {
+        let how = super::settling::hunt_was(share_hunted(Some(began), until, now));
+        people.lived_through_in(&knowledge.cities()[city].name, how, 1.0);
     }
 }
 
@@ -856,10 +872,12 @@ impl Node {
                     if moving_on.began.is_some() {
                         moving_on.over("called home", until.take(), ctx);
                     }
+                    *ctx.hunt = None;
                     return Status::Success;
                 }
                 if moving_on.began.is_none() {
                     moving_on.began = Some(ctx.now);
+                    ctx.hunt.get_or_insert(Outing { began: ctx.now, until: None });
                     for (_, name) in ctx.bands.borrow().members(ctx.owner) {
                         ctx.people.hunts_with(&name, ctx.now);
                     }
@@ -882,7 +900,7 @@ impl Node {
                     };
                     let stats = &ctx.world.stats;
                     let mana = format!(" ({} of {})", stats.mana, stats.max_mana);
-                    moving_on.leaves_a_feeling(*until, ctx);
+                    leaves_a_feeling(ctx.hunt, *ctx.trip, ctx.knowledge, ctx.people, ctx.now);
                     moving_on.over(&format!("{why}{}", if ctx.hunter.spent { &mana } else { "" }), until.take(), ctx);
                     *quiet_since = None;
                     ctx.fights = false;
@@ -916,6 +934,9 @@ impl Node {
                     ctx.pack.look_away();
                 }
                 let end = *until.get_or_insert_with(|| ctx.now + ctx.rng.range(*min, *max) * 60.0 * ctx.stretch);
+                if let Some(hunt) = ctx.hunt.as_mut() {
+                    hunt.until = Some(end);
+                }
                 let around =
                     Surroundings { world: ctx.world, knowledge: ctx.knowledge, claims: ctx.claims, owner: ctx.owner };
                 // What it is fighting; else what is at it; else, while there is time,
@@ -1262,7 +1283,7 @@ impl Node {
                     }
                 }
                 if let Some(why) = home {
-                    moving_on.leaves_a_feeling(*until, ctx);
+                    leaves_a_feeling(ctx.hunt, *ctx.trip, ctx.knowledge, ctx.people, ctx.now);
                     moving_on.over(why, until.take(), ctx);
                     *quiet_since = None;
                     ctx.fights = false;

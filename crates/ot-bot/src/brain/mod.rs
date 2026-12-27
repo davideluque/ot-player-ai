@@ -254,6 +254,8 @@ pub struct Brain {
     ground_shown: Option<usize>,
     /// The hunting of this trip is done; the bot is on its way home.
     trip_over: bool,
+    /// The hunt of this trip, as long as it is not over.
+    hunt: Option<tree::Outing>,
     /// How much of the time it meant to hunt it hunted, from 0 to 1.
     hunted: f64,
     /// It has set out for something far too strong.
@@ -408,6 +410,7 @@ impl Brain {
             looked_at: None,
             ground_shown: None,
             trip_over: false,
+            hunt: None,
             hunted: 1.0,
             daring: false,
             plan_fights: false,
@@ -1037,6 +1040,9 @@ impl Brain {
         self.keep_the_peace(world, now, out);
         out.append(&mut self.outbox);
         self.shared.people.borrow_mut().here = world.pos;
+        if self.trip.is_none() {
+            self.hunt = None;
+        }
         if let Some(thief) = self.pack.robbed_by.take() {
             self.shared.people.borrow_mut().stole(&thief, now);
             if !self.goes_along_with(&thief) {
@@ -1216,6 +1222,10 @@ impl Brain {
                     let safe = world.pos.is_some_and(|here| self.shared.knowledge.is_safe(here));
                     if self.bare && hunted && !safe {
                         self.gets_out = Some(now);
+                    }
+                    if self.bare {
+                        let (knowledge, people) = (&self.shared.knowledge, &self.shared.people);
+                        tree::leaves_a_feeling(&mut self.hunt, self.trip, knowledge, &mut people.borrow_mut(), now);
                     }
                     // The hunting trip, if there was one, is off.
                     (self.trip, self.trip_over) = (None, false);
@@ -1474,6 +1484,7 @@ impl Brain {
             }
             self.chooser.finished(goals, true, now);
             self.pack.leave_the_bodies(out);
+            tree::leaves_a_feeling(&mut self.hunt, self.trip, &self.shared.knowledge, &mut people, now);
             (self.trip, self.trip_over) = (None, false);
             self.plan_fights = false;
         }
@@ -1672,6 +1683,7 @@ impl Brain {
                 hunter,
                 trip: &mut self.trip,
                 trip_over: &mut self.trip_over,
+                hunt: &mut self.hunt,
                 hunted: &mut self.hunted,
                 daring: &mut self.daring,
                 journey: &mut self.journey,

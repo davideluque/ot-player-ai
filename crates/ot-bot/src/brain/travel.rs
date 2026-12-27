@@ -355,12 +355,13 @@ fn is_ashore(here: Position, ashore: Position) -> bool {
 mod tests {
     use super::*;
     use crate::brain::data::Behavior;
+    use crate::brain::tree::Outing;
     use crate::brain::{Brain, Shared};
     use crate::knowledge::tests::islands;
     use crate::world::tests::{creature, item_types};
     use crate::world::{Event, World};
     use ot_game::deed::Speech;
-    use ot_game::report::{TileData, Voice};
+    use ot_game::report::{PlayerStats, Square, TileData, Voice};
     use ot_game::{Item, Report, Thing};
     use std::rc::Rc;
 
@@ -484,6 +485,58 @@ mod tests {
         assert!(!settles(1, &DEFS, 1, 500), "it has only just come");
         assert!(!settles(0, &DEFS, 5, 500), "it is at home");
         assert!(!settles(1, &TravelDefs { settle_days: None, ..DEFS }, 5, 500), "not where nobody moves");
+    }
+
+    #[test]
+    fn a_hunt_cut_short_by_a_flight_or_the_last_potion_counts_for_the_city_once() {
+        let knowledge = Rc::new(islands());
+        let ground = knowledge.grounds.iter().position(|g| knowledge.city_index(g.center) == Some(0)).unwrap();
+        let files = [(
+            "test".to_string(),
+            "[reflex.fight_back]\ncalm_after_seconds = 8\n[reflex.flee]\nbelow = 0.3\n\
+             [goal.hunt]\nplan = \"main\"\nscore = [{ input = \"can_hunt\" }]\n\
+             [goal.rest]\nplan = \"main\"\nweight = 0.1\nscore = [{ input = \"always\" }]\n\
+             [plan.main]\nsteps = [{ wait = [500, 600] }]\n"
+                .to_string(),
+        )];
+        let behavior = Rc::new(Behavior::from_sources(&files, &[], crate::profile::rules()).unwrap());
+        for flees in [true, false] {
+            let shared = Shared {
+                knowledge: Rc::clone(&knowledge),
+                home: Some("Westhaven".into()),
+                owner: 7,
+                ..Shared::default()
+            };
+            let mut brain =
+                Brain::new(Rc::clone(&behavior), Personality::default(), Vec::new(), Rng::seeded(7), shared);
+            let mut world = World::new(item_types(), crate::profile::rules());
+            world.apply(Report::SelfAppear { player_id: 0x1000_0001, can_report_bugs: false }, 0.0, &mut Vec::new());
+            stands_at(&mut world, Position::new(115, 102, 7), None);
+            let (rat, beside) = (0x4000_0001, Position::new(116, 102, 7));
+            let thing = creature(rat, "Rat", true, 0);
+            world.apply(Report::TileAdd { pos: beside, stack_pos: 1, thing }, 0.0, &mut Vec::new());
+            world.stats = PlayerStats { health: 200, max_health: 200, max_mana: 100, level: 8, ..Default::default() };
+            for tick in 0..120 {
+                let now = f64::from(tick) * 0.1;
+                if tick == 20 {
+                    // A minute of a long hunt is over when it gets into trouble.
+                    brain.trip = Some(ground);
+                    brain.hunt = Some(Outing { began: now - 60.0, until: Some(now + 940.0) });
+                    world.stats.health = if flees { 40 } else { 120 };
+                    brain.reflexes.potions_left = (!flees).then_some(0);
+                }
+                if flees && tick >= 20 {
+                    let mut events = Vec::new();
+                    world.apply(Report::CreatureSquare { id: rat, mark: Square::Attacking }, now, &mut events);
+                    brain.on_events(&world, &events, now);
+                }
+                brain.tick(&world, now, &mut Vec::new());
+            }
+            assert_eq!((brain.trip, brain.hunt), (None, None), "flees: {flees}");
+            let liking = brain.shared.people.borrow().cities().liking("Westhaven", crate::wardrobe::today());
+            // One bad hunt; two would be -0.2.
+            assert!((-0.16..-0.1).contains(&liking), "flees: {flees}, {liking}");
+        }
     }
 
     #[test]
