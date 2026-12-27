@@ -6,6 +6,7 @@
 //! Nothing here begins a fight. It answers one, and lets go as soon as the
 //! other stops or leaves.
 
+use super::nature;
 use super::temperament::{People, Temperament};
 use crate::knowledge::Knowledge;
 use crate::rng::Rng;
@@ -19,8 +20,6 @@ use std::collections::HashMap;
 const HOPELESS: f64 = 0.65;
 /// A fight that has come to this is lost: time to run after all.
 const GOING_BADLY: f64 = 0.45;
-/// How long a warning is given to work, in seconds.
-const WARNING_SECONDS: f64 = 6.0;
 /// Who has not landed a blow for this long has let go, and is let go of. Blows
 /// that miss are not told of, so now and then this ends a fight too early: if
 /// they strike again the bot is back at once. The other way round it would go on
@@ -191,6 +190,8 @@ pub struct Eye<'a> {
     pub armed: bool,
     pub heals: bool,
     pub brave: f64,
+    /// Whoever is patient gives a warning longer to work.
+    pub patient: f64,
     /// How long it would take to see what is going on.
     pub reaction: f64,
     /// Its health has it running already.
@@ -306,12 +307,13 @@ impl Duels {
         }
         if let Some(foe) = foe {
             let odds = odds(eye, foe, people);
+            let waits = nature::warning_seconds(eye.patient);
             let fresh = match duel.choice {
                 _ if !duel.decided => true,
                 // They were asked to stop, and went on.
-                Choice::Warn => duel.warned_at.is_some_and(|at| {
-                    now - at > WARNING_SECONDS && struck_at.is_some_and(|blow| blow > at + WARNING_SECONDS / 2.0)
-                }),
+                Choice::Warn => duel
+                    .warned_at
+                    .is_some_and(|at| now - at > waits && struck_at.is_some_and(|blow| blow > at + waits / 2.0)),
                 _ => false,
             };
             let allowed = may_fight(&duel.name);
@@ -541,6 +543,7 @@ mod tests {
                     armed: true,
                     heals: true,
                     brave: 1.0,
+                    patient: 0.5,
                     reaction: 0.4,
                     fleeing: false,
                     temper: &self.temper,

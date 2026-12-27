@@ -34,6 +34,8 @@ pub struct Eye<'a> {
     pub given_up: &'a [u32],
     /// How often it helps somebody who is nothing to it; `None`: friends only.
     pub strangers: Option<f64>,
+    /// 0 to 1: the sociable see sooner that somebody needs help.
+    pub social: f64,
     /// The healing potions it knows how to use, by name, and what it carries.
     pub potions: &'a [String],
     pub carried: &'a [Item],
@@ -72,7 +74,7 @@ impl Rescuer {
         let (world, here) = (eye.around.world, eye.around.world.pos?);
         let mut skip = eye.given_up.to_vec();
         skip.extend(self.left_alone.iter().map(|(id, _)| *id));
-        let mut hurt = hunting::in_trouble(world, eye.around.knowledge, here, eye.hunter, &skip, eye.fears);
+        let mut hurt = hunting::in_trouble(world, eye.around.knowledge, here, eye.hunter, &skip, eye.fears, eye.social);
         hurt.retain(|(_, name)| !people.in_a_feud(name, eye.now));
         hurt.sort_by_key(|(_, name)| !people.tie(name).good());
         hurt.into_iter().find(|(_, name)| {
@@ -137,7 +139,8 @@ impl Rescuer {
         let monsters = || world.visible_creatures().filter(|c| c.kind == CreatureKind::Monster && c.health_percent > 0);
         let friend = world.visible_creatures().find(|c| {
             let near = |at: Position| at.z == c.pos.z && at.distance(c.pos) <= 1;
-            let hurt = c.health_percent > 0 && f64::from(c.health_percent) < eye.heal_below * 100.0;
+            let below = super::nature::sees_need_below(eye.heal_below, eye.social);
+            let hurt = c.health_percent > 0 && f64::from(c.health_percent) < below * 100.0;
             c.kind == CreatureKind::Player
                 && c.id != world.player_id
                 && hurt

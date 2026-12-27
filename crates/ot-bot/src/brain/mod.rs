@@ -17,6 +17,7 @@ pub mod goals;
 pub mod hours;
 pub mod hunting;
 pub mod manners;
+mod nature;
 pub mod needs;
 pub mod pace;
 pub mod pack;
@@ -764,6 +765,7 @@ impl Brain {
             bands: &self.shared.bands,
             social: self.personality.social,
             patient: self.personality.patient,
+            lazy: self.personality.lazy,
             busy: false,
             spent: self.spent,
             must_leave: self.making_room.is_some(),
@@ -1227,6 +1229,7 @@ impl Brain {
             armed: !harmless,
             heals: self.reflexes.potions_left != Some(0) || mana > MANA_OUT,
             brave,
+            patient: self.personality.patient,
             reaction,
             fleeing: self.fleeing,
             temper: &self.temper,
@@ -1466,6 +1469,7 @@ impl Brain {
                 bands: &self.shared.bands,
                 social: self.personality.social,
                 patient: self.personality.patient,
+                lazy: self.personality.lazy,
                 busy: self.at_a_counter,
                 spent: self.spent || kit.armed == pack::Armed::Empty,
                 must_leave: self.making_room.is_some(),
@@ -1704,7 +1708,7 @@ impl Brain {
             && self.making_room.is_none()
             && reflexes::health_share(world) >= health;
         let before = self.mover.errand();
-        let doing = if able && (helping || hunting::somebody_is_hurt(world)) {
+        let doing = if able && (helping || hunting::somebody_is_hurt(world, self.personality.social)) {
             let behavior = Rc::clone(&self.behavior);
             let fears = self.mover.fears().to_vec();
             let eye = rescue::Eye {
@@ -1718,6 +1722,7 @@ impl Brain {
                 fears: &fears,
                 given_up: &[],
                 strangers: None,
+                social: self.personality.social,
                 potions: behavior.reflexes.heal.as_ref().map_or(&[], |heal| heal.potions.as_slice()),
                 carried: self.pack.carried(world),
                 heal_below: behavior.company.heal_below,
