@@ -7,8 +7,9 @@ database; they read the server's data files and log in as players do.
 You need: Linux with systemd, 200 MB of disk and 800 MB of free memory. They need up to
 500 MB while they read the map; after that 15 bots need about 250 MB, and 3 hardly
 less. Another 500 MB have to stay free on the machine, or some of them log off (that is
-`min_free_memory_mb` in the settings). The service may take 640 MB and never swaps, and when
-the machine runs out of memory, the bots go before the game does. To build the program you also need Rust ([rustup.rs](https://rustup.rs)) for your
+`min_free_memory_mb` in the settings). The service may take 640 MB (`MemoryMax`; a much
+bigger map needs more) and does not swap, and when the machine runs out of memory, the bots
+go before the game does. To build the program you also need Rust ([rustup.rs](https://rustup.rs)) for your
 own user.
 
 ## Install
