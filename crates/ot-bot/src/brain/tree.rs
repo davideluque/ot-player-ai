@@ -987,6 +987,17 @@ impl Node {
                 let rival = ctx.quarrels.leaves(ctx.now, still_here).filter(|_| moving_on.walks.is_none());
                 let rival = rival.map(str::to_string);
                 let leaves = gives_way.then(|| "a real player".to_string()).or_else(|| rival.clone());
+                if ctx.pack_defs.loot.is_some() {
+                    let sorry = ctx.people.keeps_hands_off(ctx.now);
+                    let curious = super::bodies::curiosity(ctx.personality.greedy);
+                    let players_too = ctx.steals_from_real;
+                    let (world, knowledge, is_bot) = (ctx.world, ctx.knowledge, ctx.is_bot);
+                    let eyes = super::bodies::Eyes { world, knowledge, is_bot, curious, players_too };
+                    let free = busy_with.is_none() && looking && !bitten && leaves.is_none() && !sorry;
+                    if ctx.pack.look_about(&eyes, free, ctx.rng, ctx.now) {
+                        ctx.people.tell("has a look at a body that somebody left behind".into(), ctx.now);
+                    }
+                }
                 if let (None, Some(loot), false) = (&busy_with, &ctx.pack_defs.loot, overtime || off) {
                     let (world, knowledge) = (ctx.world, ctx.knowledge);
                     // The hands wait while a remedy waits for the server's answer.

@@ -6,6 +6,7 @@
 
 pub mod band;
 pub mod banking;
+pub mod bodies;
 pub mod caught;
 pub mod company;
 pub mod counter;
@@ -846,7 +847,7 @@ impl Brain {
                     && company::without_name(&said, &c.name, &[]).1
             });
             if there && !for_another && caught::complains(&said, &self.behavior.temperaments.thief_lines) {
-                self.caught.hears(speaker, &self.personality, &mut self.rng, now);
+                self.caught.hears(speaker, self.temper.steals, &self.personality, &mut self.rng, now);
             }
         }
     }
@@ -1467,7 +1468,12 @@ impl Brain {
             self.status.activity = doing.unwrap_or_default();
             // On the way somewhere, too, a body within reach is seen to between blows.
             if let (reflexes::Urge::Fight { id }, Some(loot)) = (&urge, &self.behavior.pack.loot) {
-                if monster(id) && reflexes::health_share(world) >= HEALTH_TO_LOOT {
+                // What a real player leaves behind is only for those who may steal from them.
+                let name = || world.creatures.get(id).map(|c| c.name.to_lowercase());
+                let may = monster(id)
+                    || self.behavior.temperaments.steal_from_real_players
+                    || name().is_some_and(|name| self.shared.online.borrow().contains(&name));
+                if may && reflexes::health_share(world) >= HEALTH_TO_LOOT {
                     let (knowledge, hold) = (&self.shared.knowledge, self.reflexes.remedy_pending(now));
                     self.pack.watch(world, knowledge, self.reflexes.target(), now);
                     self.pack.loot_in_reach(loot, world, knowledge, &mut self.mover, &mut self.rng, hold, now, out);
