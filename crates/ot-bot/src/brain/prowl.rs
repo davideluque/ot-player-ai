@@ -14,8 +14,12 @@ use ot_game::{CreatureKind, Position};
 const BEHIND_TILES: u32 = 5;
 /// Whoever has been out of its sight for this long has got away.
 const LOST_SECONDS: f64 = 15.0;
+/// Kept from it for longer than this, it has other things on its mind.
+const KEPT_SECONDS: f64 = 60.0;
 /// Nor does it follow the same one again for this long.
 const LET_GO_SECONDS: f64 = 1800.0;
+/// It looks this far for a quiet place.
+const QUIET_TILES: u32 = 30;
 /// It looks for a better place to hide this often while somebody sees it.
 const HIDE_SECONDS: f64 = 4.0;
 /// However long a mark lasts, nobody hides for longer than this.
@@ -28,6 +32,8 @@ struct After {
     until: f64,
     seen_at: f64,
     last: Position,
+    /// When it last had time for them.
+    looked_at: f64,
 }
 
 /// While the server's mark is on it.
@@ -79,7 +85,7 @@ impl Prowl {
         now: f64,
     ) -> Move {
         let Some(here) = world.pos.filter(|here| !knowledge.is_safe(*here)) else {
-            self.forget();
+            self.forget(mover);
             return Move::Nothing;
         };
         self.let_go.retain(|(_, until)| now < *until);
@@ -93,7 +99,7 @@ impl Prowl {
                 return Move::Nothing;
             }
             let until = now + temper.follows * 60.0 * rng.range(0.5, 1.5);
-            self.after = Some(After { name: one.name.clone(), until, seen_at: now, last: one.pos });
+            self.after = Some(After { name: one.name.clone(), until, seen_at: now, last: one.pos, looked_at: now });
             if in_company {
                 people.tell_for_good(format!("keeps an eye on {}, who is not alone", one.name), now);
             }
@@ -104,7 +110,9 @@ impl Prowl {
             (after.seen_at, after.last) = (now, one.pos);
         }
         let alone = seen.is_some() && others(world, here).count() == 1;
+        let kept = now - std::mem::replace(&mut after.looked_at, now) > KEPT_SECONDS;
         let gives_up = match seen {
+            _ if kept => Some("other things came first"),
             Some(one) if one.health_percent == 0 => Some("they are dead"),
             Some(one) if knowledge.is_safe(one.pos) => Some("they are safe"),
             Some(one) if !suits(one) => Some("no easy win any more"),
@@ -136,7 +144,14 @@ impl Prowl {
     }
 
     /// Whom it follows is no longer its business.
-    pub fn forget(&mut self) {
+    pub fn forget(&mut self, mover: &mut Mover) {
+        if self.after.take().is_some() {
+            mover.stop();
+        }
+    }
+
+    /// It has gone for them.
+    pub fn has_struck(&mut self) {
         self.after = None;
     }
 
@@ -167,7 +182,7 @@ impl Prowl {
 
     /// Goes where nobody sees it, and stays there.
     pub fn hide(&mut self, world: &World, knowledge: &Knowledge, mover: &mut Mover, rng: &mut Rng, now: f64) {
-        self.forget();
+        self.forget(mover);
         let (Some(here), Some(marked)) = (world.pos, self.marked.as_mut()) else { return };
         let seen_by = others(world, here).min_by_key(|c| c.pos.distance(here)).map(|c| c.pos);
         // Where monsters live is no place to wait either.
@@ -181,7 +196,15 @@ impl Prowl {
         let stale = marked.chose_at.is_none_or(|at| now - at > HIDE_SECONDS);
         if stale && (!walks || seen_by.is_some()) {
             marked.chose_at = Some(now);
-            if let Some(to) = super::duel::way_out(knowledge, here, seen_by.unwrap_or(here), rng) {
+            let quiet = |rng: &mut Rng| {
+                let spots = (0..12).filter_map(|_| knowledge.roam_point(here, QUIET_TILES, rng));
+                spots.filter(|p| !knowledge.is_wild(*p)).min_by_key(|p| p.distance(here))
+            };
+            let to = match seen_by {
+                Some(them) => super::duel::way_out(knowledge, here, them, rng),
+                None => quiet(rng),
+            };
+            if let Some(to) = to {
                 mover.go(to, 0, now);
             }
         }
@@ -232,17 +255,23 @@ mod tests {
     fn with_a_witness_it_waits_and_strikes_once_they_are_gone() {
         let mut stage = Stage::new(&[ANA_NEAR, BRUNO_NEAR]);
         let ana = |c: &Creature| c.name == "Ana";
-        assert_eq!((stage.at(1.0, ana), stage.at(60.0, ana)), (Move::Follows, Move::Follows));
-        // Even when its patience ends in that very moment.
+        assert_eq!((stage.at(1.0, ana), stage.at(50.0, ana)), (Move::Follows, Move::Follows));
         stage.world.creatures.remove(&BRUNO);
-        assert_eq!(stage.at(1000.0, ana), Move::Strikes(ANA));
+        assert_eq!(stage.at(100.0, ana), Move::Strikes(ANA));
+        // But not when it has had other things to do for minutes.
+        let mut stage = Stage::new(&[ANA_NEAR, BRUNO_NEAR]);
+        assert_eq!(stage.at(1.0, ana), Move::Follows);
+        stage.world.creatures.remove(&BRUNO);
+        assert_eq!((stage.at(100.0, ana), stage.at(101.0, ana)), (Move::Nothing, Move::Nothing));
     }
 
     #[test]
     fn it_does_not_wait_for_ever_and_not_again_soon() {
         let mut stage = Stage::new(&[ANA_NEAR, BRUNO_NEAR]);
         let ana = |c: &Creature| c.name == "Ana";
-        assert_eq!((stage.at(1.0, ana), stage.at(500.0, ana)), (Move::Follows, Move::Nothing));
+        assert_eq!(stage.at(1.0, ana), Move::Follows);
+        let follows = (1..20).filter(|i| stage.at(f64::from(i * 25), ana) == Move::Follows).count();
+        assert!((4..=14).contains(&follows), "two to six minutes: {follows}");
         stage.world.creatures.remove(&BRUNO);
         assert_eq!(stage.at(600.0, ana), Move::Nothing, "it has let her go");
         assert_eq!(stage.at(500.0 + LET_GO_SECONDS, ana), Move::Strikes(ANA));

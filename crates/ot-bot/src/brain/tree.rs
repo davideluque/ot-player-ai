@@ -61,6 +61,9 @@ pub struct Ctx<'a> {
     pub begins: bool,
     /// Players a killer believes it can beat.
     pub easy: &'a [u32],
+    pub prowl: &'a mut super::prowl::Prowl,
+    /// Whether it keeps out of sight, with the mark of a fight on it.
+    pub hides: bool,
     pub rescuer: &'a mut super::rescue::Rescuer,
     pub reflex_defs: &'a ReflexDefs,
     pub pack: &'a mut Pack,
@@ -251,7 +254,6 @@ pub struct MovingOn {
     breaks_out: Option<f64>,
     /// Since when it has been catching its breath, with nothing at it.
     rests: Option<f64>,
-    prowl: super::prowl::Prowl,
 }
 
 impl MovingOn {
@@ -883,9 +885,7 @@ impl Node {
                     since => since,
                 };
                 // One that goes for others does not show itself with the mark of it.
-                let marked = is_marked(ctx.world) || ctx.world.conditions.has(Condition::ProtectionZoneBlock);
-                let marked = ctx.temper.attacks && marked;
-                let hides = moving_on.prowl.hides(marked, ctx.temper, ctx.people, ctx.rng, ctx.now);
+                let hides = ctx.hides;
                 let overtime = ctx.now >= end + OVERTIME_SECONDS && !hides;
                 // Asked by a real player to leave, it ends its fight, takes what is its own
                 // and goes. After a while it goes with whatever is still at it, unless that
@@ -986,15 +986,16 @@ impl Node {
                         ctx.pack.shops.took_to_sell(item, for_a_shop);
                     }
                 }
-                if let (None, true, false) = (&busy_with, hides, gives_way) {
-                    moving_on.prowl.hide(ctx.world, ctx.knowledge, ctx.mover, ctx.rng, ctx.now);
+                // But it leaves where it was asked to, and does not sit still under fire.
+                if let (None, true, false, None) = (&busy_with, hides, bitten, moving_on.sent_away) {
+                    ctx.prowl.hide(ctx.world, ctx.knowledge, ctx.mover, ctx.rng, ctx.now);
                     busy_with = Some("keeping out of sight".to_string());
                 }
                 // The rare one that picks fights: with somebody it can beat, and unseen.
                 let mut strikes = None;
-                if !(ctx.temper.attacks && ctx.begins && looking && leaves.is_none()) {
-                    moving_on.prowl.forget();
-                } else if busy_with.is_none() {
+                if !(ctx.temper.attacks && ctx.begins) || moving_on.sent_away.is_some() {
+                    ctx.prowl.forget(ctx.mover);
+                } else if busy_with.is_none() && looking && leaves.is_none() {
                     // Not even one of those goes for a friend. And what it has with
                     // somebody already goes its own way.
                     let suits = |c: &crate::world::Creature| {
@@ -1006,8 +1007,7 @@ impl Node {
                     let good: Vec<u32> = ctx.world.visible_creatures().filter(|c| suits(c)).map(|c| c.id).collect();
                     let suits = |c: &crate::world::Creature| good.contains(&c.id);
                     let (world, knowledge, temper) = (ctx.world, ctx.knowledge, ctx.temper);
-                    let prowl = &mut moving_on.prowl;
-                    match prowl.tick(world, knowledge, temper, suits, ctx.people, ctx.mover, ctx.rng, ctx.now) {
+                    match ctx.prowl.tick(world, knowledge, temper, suits, ctx.people, ctx.mover, ctx.rng, ctx.now) {
                         super::prowl::Move::Follows => busy_with = Some("keeping an eye on somebody".to_string()),
                         super::prowl::Move::Strikes(id) => strikes = Some(id),
                         super::prowl::Move::Nothing => {}
@@ -1049,7 +1049,7 @@ impl Node {
                             ctx.people.picks_on(&victim.name, ctx.now);
                             ctx.people.tell_for_good(format!("picks a fight: {doing}"), ctx.now);
                             ctx.quarrels.is_over(&victim.name);
-                            moving_on.prowl.forget();
+                            ctx.prowl.has_struck();
                         }
                     }
                 }
