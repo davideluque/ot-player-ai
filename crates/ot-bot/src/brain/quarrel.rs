@@ -297,9 +297,13 @@ impl Quarrels {
         people.tell_for_good(format!("{does} {name}, who {}: {why}", quarrel.wrong.in_words()), now);
     }
 
-    /// Whom it has made up its mind to go for, among those who are `there`.
+    /// Whom it has made up its mind to go for, among those who are `there`. That holds for
+    /// minutes, for an old score too: nobody strikes hours later at one they have made
+    /// room for in between.
     pub fn fights(&self, now: f64, there: impl Fn(&str) -> bool) -> Option<&str> {
-        self.with(Answer::Fights, now, there)
+        let lately = |quarrel: &Quarrel| quarrel.wrong != Wrong::Before || now - quarrel.last < HOLDS_SECONDS;
+        let still = |name: &str| self.with.get(&name.to_lowercase()).is_some_and(lately);
+        self.with(Answer::Fights, now, |name| still(name) && there(name))
     }
 
     /// Whom it leaves the place to.
@@ -554,6 +558,27 @@ mod tests {
         // Then she takes its loot, and hears about it at once.
         s.pass(120, Some(Wrong::Stole), EVEN, true);
         assert_eq!(s.said[0], "give it back");
+    }
+
+    #[test]
+    fn an_old_score_is_settled_within_minutes_or_let_be() {
+        let settles = |seed: u64| {
+            let mut s = Scene::new(1.0, seed);
+            s.quarrels.has_beside("Ana", 1.0, s.now);
+            s.pass(1, None, EVEN, true);
+            s.quarrels.fights(s.now, |_| true).is_some().then_some(s)
+        };
+        let mut s = (0..20).find_map(settles).unwrap();
+        s.people.news();
+        s.pass(HOLDS_SECONDS as u32 - 10, None, EVEN, true);
+        assert_eq!(s.quarrels.fights(s.now, |_| true), Some("Ana"));
+        // It did not get round to it, and does not think about it again on this hunt.
+        for _ in 0..60 {
+            s.pass(60, None, EVEN, true);
+            s.quarrels.has_beside("Ana", 1.0, s.now);
+            assert_eq!((s.quarrels.fights(s.now, |_| true), s.quarrels.leaves(s.now, |_| true)), (None, None));
+        }
+        assert!(s.people.news().is_empty());
     }
 
     #[test]

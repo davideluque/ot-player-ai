@@ -3,8 +3,9 @@
 //! they hunted together lately; where the lines are drawn stands in
 //! `behavior/relations.toml`.
 //!
-//! None of this ever begins a fight. A grudge keeps a bot away from somebody;
-//! whom it may strike is the business of `temperament` and `duel`.
+//! None of this begins a fight by itself. A grudge keeps a bot away from somebody; what
+//! it makes of it when they meet is in `quarrel`, and whom it may strike is the business
+//! of `temperament` and `duel`.
 
 /// What somebody is to the bot.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
