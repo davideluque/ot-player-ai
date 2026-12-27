@@ -124,12 +124,6 @@ impl Roster {
         }
     }
 
-    /// Whether one that has a place and waits for its turn to log in had better not:
-    /// where bots are called, fewer may be allowed by now.
-    pub fn is_too_late(&self) -> bool {
-        self.calls() && self.too_many() > 0
-    }
-
     /// Those called that are not in yet.
     fn on_their_way(&self) -> usize {
         let holders = self.holders.borrow();
@@ -137,7 +131,7 @@ impl Roster {
     }
 
     /// Whether this one may take a place now: one kept for somebody called is not free.
-    fn has_room_for(&self, name: &str) -> bool {
+    fn is_free_for(&self, name: &str) -> bool {
         // Only beside the number asked for: with fewer allowed, a call keeps nobody out.
         let beside = self.room().saturating_sub(self.wanted.get());
         let kept = if self.is_called(name) { 0 } else { self.on_their_way().min(beside) };
@@ -237,7 +231,7 @@ impl Roster {
         let mut changes = self.changes.subscribe();
         loop {
             let next = self.queue.borrow().front().is_some_and(|first| first == name);
-            if next && self.has_room_for(name) {
+            if next && self.is_free_for(name) {
                 self.queue.borrow_mut().pop_front();
                 self.holders.borrow_mut().push(name.to_string());
                 self.changed();
@@ -274,6 +268,20 @@ impl Roster {
         let holds = self.holders.borrow().iter().any(|holder| holder == name);
         if holds && !self.asked_to_leave(name) {
             self.leaving.borrow_mut().push(name.to_string());
+            self.changed();
+        }
+    }
+
+    /// Whether a bot that holds a place, but is not in the game yet, may still go in.
+    pub fn has_room_for(&self, name: &str) -> bool {
+        !self.asked_to_leave(name) && self.too_many() == 0
+    }
+
+    /// Waits until there is no room any more for this bot, which holds a place.
+    pub async fn no_room_for(&self, name: &str) {
+        let mut changes = self.changes.subscribe();
+        while self.has_room_for(name) {
+            let _ = changes.changed().await;
         }
     }
 
@@ -448,17 +456,35 @@ mod tests {
         assert!(roster.call("Dee"));
         assert_eq!((roster.asked_for(), roster.room()), (2, 2), "so many are weighed against the load");
         assert!(!roster.is_short(), "nobody waits, and still nobody else is called from a break");
-        assert!(!roster.has_room_for("Ben"), "that place is hers");
+        assert!(!roster.is_free_for("Ben"), "that place is hers");
         roster.set_limit(1);
-        assert!(!roster.has_room_for("Ben") && !roster.has_room_for("Dee"));
+        assert!(!roster.is_free_for("Ben") && !roster.is_free_for("Dee"));
         // Where nobody is ever called, all goes as if there were no such thing.
         roster.set_limit(0);
-        assert_eq!((roster.too_many(), roster.is_too_late(), roster.could_play()), (1, false, 1));
+        assert_eq!((roster.too_many(), roster.could_play()), (1, 1));
         roster.set_most(3);
-        assert_eq!((roster.is_too_late(), roster.could_play()), (true, 3));
+        assert_eq!(roster.could_play(), 3);
         roster.set_limit(1);
         roster.give_up_place("Ana");
-        assert!(roster.has_room_for("Ben"), "who is not there yet keeps nobody out");
+        assert!(roster.is_free_for("Ben"), "who is not there yet keeps nobody out");
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn whoever_is_not_in_yet_hears_at_once_that_there_is_no_room() {
+        let roster = Roster::new(2);
+        let (_stop, mut stop) = watch::channel(false);
+        assert!(roster.take_place("Ana", &mut stop).await && roster.take_place("Ben", &mut stop).await);
+        let soon = Duration::from_secs(5);
+        assert!(tokio::time::timeout(Duration::from_millis(20), roster.no_room_for("Ana")).await.is_err());
+        let fewer = async { roster.set_wanted(1) };
+        let (heard, ()) = tokio::join!(tokio::time::timeout(soon, roster.no_room_for("Ana")), fewer);
+        assert!(heard.is_ok() && !roster.has_room_for("Ana"));
+        // One place too many was held, and it is free now: the other may go in.
+        roster.give_up_place("Ana");
+        assert!(roster.has_room_for("Ben"));
+        let rest = async { roster.rest(soon) };
+        let (heard, ()) = tokio::join!(tokio::time::timeout(soon, roster.no_room_for("Ben")), rest);
+        assert!(heard.is_ok(), "nor while everybody rests");
     }
 
     #[test]

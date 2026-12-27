@@ -3,7 +3,7 @@
 use crate::api::view::Happening;
 use crate::brain::data::Behavior;
 use crate::brain::temperament::People;
-use crate::brain::{Brain, Shared};
+use crate::brain::{tree, Brain, Shared};
 use crate::config::BotEntry;
 use crate::knowledge::{Claims, Knowledge};
 use crate::log;
@@ -180,6 +180,8 @@ pub async fn run_session(
         let mut s = status.borrow_mut();
         s.set("online", "");
         s.logins += 1;
+        // What the last session left there says nothing about this one.
+        (s.online_seconds, s.in_a_fight) = (0, false);
     }
 
     let tell = |what: Happening| setup.watches.of(name, |watch| watch.happened(what));
@@ -214,6 +216,8 @@ pub async fn run_session(
                     world.apply(msg, now, &mut events);
                 }
                 world.end_frame(&mut events);
+                // Not at the next tick: the connection may be gone before that.
+                status.borrow_mut().in_a_fight = tree::held_by_a_fight(&world, &setup.knowledge);
                 if let Some(error) = heard.fault {
                     let mut s = status.borrow_mut();
                     s.unread_frames += 1;
