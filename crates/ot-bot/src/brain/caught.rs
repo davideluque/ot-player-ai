@@ -1,0 +1,173 @@
+//! A thief that is caught: somebody near complains about the body it has just emptied.
+//! It knows well that it stole. By its nature it says sorry and lets it be for a good
+//! while, runs off, or gets cheeky and goes on. Asked again, even the cheeky ones go.
+
+use crate::brain::company::meant;
+use crate::config::Personality;
+use crate::rng::Rng;
+
+/// A complaint so long after it took something is about that.
+const ABOUT_IT_SECONDS: f64 = 60.0;
+/// Who complains again within this time has done so before.
+const AGAIN_SECONDS: f64 = 900.0;
+/// How long it takes to answer: least and most.
+const THINKS_SECONDS: (f64, f64) = (0.8, 2.5);
+/// How long one that is sorry leaves the bodies of others alone: least and most.
+const SORRY_SECONDS: (f64, f64) = (2400.0, 7200.0);
+
+/// What people say to a thief, and what it says to them. `{name}` is the other one.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Lines {
+    pub complaints: Vec<String>,
+    pub sorry: Vec<String>,
+    pub cheeky: Vec<String>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Reply {
+    GivesIn,
+    RunsOff,
+    Cheeky,
+}
+
+#[derive(Debug, Default)]
+pub struct Caught {
+    /// When it last took something that was not its own.
+    took_at: Option<f64>,
+    sorry_until: f64,
+    /// Who has complained, by lower-case name, and when.
+    complaints: Vec<(String, f64)>,
+    /// What it is about to answer, to whom, and when.
+    reply: Option<(String, Reply, f64)>,
+}
+
+/// Whether somebody calls it a thief, in the words of the data files. `said` is without
+/// the bot's own name.
+pub fn complains(said: &[String], lines: &Lines) -> bool {
+    meant(said, &lines.complaints).is_some()
+}
+
+impl Caught {
+    pub fn has_taken(&mut self, now: f64) {
+        self.took_at = Some(now);
+    }
+
+    /// Whether a complaint heard now would be about what it did.
+    pub fn is_guilty(&self, now: f64) -> bool {
+        self.took_at.is_some_and(|at| now - at <= ABOUT_IT_SECONDS)
+    }
+
+    /// Whether it keeps its hands off what others killed, for now.
+    pub fn is_sorry(&self, now: f64) -> bool {
+        now < self.sorry_until
+    }
+
+    /// Somebody near has complained.
+    pub fn hears(&mut self, name: &str, personality: &Personality, rng: &mut Rng, now: f64) {
+        if !self.is_guilty(now) || self.reply.is_some() {
+            return;
+        }
+        let who = name.to_lowercase();
+        self.complaints.retain(|(_, at)| now - at < AGAIN_SECONDS);
+        let before = self.complaints.iter().filter(|(other, _)| *other == who).count();
+        self.complaints.push((who, now));
+        let reply = decide(personality, before, rng);
+        self.reply = Some((name.to_string(), reply, now + rng.range(THINKS_SECONDS.0, THINKS_SECONDS.1)));
+    }
+
+    /// What it does about a complaint, once it has thought about it.
+    pub fn answers(&mut self, rng: &mut Rng, now: f64) -> Option<(String, Reply)> {
+        let (name, reply, _) = self.reply.take_if(|(_, _, at)| now >= *at)?;
+        if reply == Reply::GivesIn {
+            self.sorry_until = now + rng.range(SORRY_SECONDS.0, SORRY_SECONDS.1);
+        }
+        // This theft is answered for.
+        self.took_at = None;
+        Some((name, reply))
+    }
+}
+
+/// `before`: how often the same one has complained lately.
+fn decide(personality: &Personality, before: usize, rng: &mut Rng) -> Reply {
+    let again = before as f64;
+    let cheeky = (0.1 + 0.6 * personality.brave) / (1.0 + 2.0 * again);
+    let gives_in = 0.2 + 0.5 * personality.patient;
+    let runs = 0.2 + 0.6 * (1.0 - personality.brave) + 0.4 * again;
+    let lot = rng.range(0.0, cheeky + gives_in + runs);
+    match lot {
+        lot if lot < cheeky => Reply::Cheeky,
+        lot if lot < cheeky + gives_in => Reply::GivesIn,
+        _ => Reply::RunsOff,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::brain::company::words_of;
+
+    /// How a thousand of one kind answer: give in, run off, get cheeky.
+    fn answers(brave: f64, before: usize) -> [usize; 3] {
+        let (mut rng, mut counts) = (Rng::seeded(5), [0; 3]);
+        for _ in 0..1000 {
+            counts[decide(&Personality { brave, ..Personality::default() }, before, &mut rng) as usize] += 1;
+        }
+        counts
+    }
+
+    #[test]
+    fn the_bold_get_cheeky_the_timid_run_and_asked_again_most_go() {
+        let (timid, bold) = (answers(0.0, 0), answers(1.0, 0));
+        assert!(bold[2] > 3 * timid[2] && timid[1] > 2 * bold[1], "{timid:?} {bold:?}");
+        assert!(timid.iter().chain(&bold).all(|n| *n > 20), "nobody is always the same: {timid:?} {bold:?}");
+        assert!(answers(1.0, 2)[2] * 2 < bold[2]);
+    }
+
+    #[test]
+    fn it_answers_once_after_a_moment_and_only_for_what_it_did() {
+        let (mut caught, mut rng, me) = (Caught::default(), Rng::seeded(1), Personality::default());
+        caught.hears("Ana", &me, &mut rng, 5.0);
+        assert_eq!(caught.answers(&mut rng, 60.0), None, "it has done nothing");
+        caught.has_taken(100.0);
+        caught.hears("Ana", &me, &mut rng, 110.0);
+        caught.hears("Bruno", &me, &mut rng, 110.2);
+        assert_eq!(caught.answers(&mut rng, 110.5), None, "nobody answers in the same moment");
+        assert_eq!(caught.answers(&mut rng, 113.0).unwrap().0, "Ana");
+        caught.hears("Ana", &me, &mut rng, 114.0);
+        assert_eq!(caught.answers(&mut rng, 120.0), None, "that is settled");
+        caught.has_taken(200.0);
+        caught.hears("Ana", &me, &mut rng, 200.0 + ABOUT_IT_SECONDS + 1.0);
+        assert_eq!(caught.answers(&mut rng, 300.0), None, "too long ago");
+    }
+
+    #[test]
+    fn whoever_gives_in_keeps_its_hands_off_for_a_good_while() {
+        let meek = |seed: u64| {
+            let (mut caught, mut rng) = (Caught::default(), Rng::seeded(seed));
+            caught.has_taken(0.0);
+            caught.hears("Ana", &Personality::default(), &mut rng, 1.0);
+            (caught.answers(&mut rng, 5.0)?.1 == Reply::GivesIn).then_some(caught)
+        };
+        let caught = (0..50).find_map(meek).unwrap();
+        assert!(caught.is_sorry(2400.0) && !caught.is_sorry(7300.0));
+    }
+
+    #[test]
+    fn the_shipped_words_are_understood_and_small_talk_is_not() {
+        let shipped = include_str!("../../../../behavior/temperament.toml").to_string();
+        let rest = "[goal.rest]\nplan = \"rest\"\nscore = [{ input = \"always\" }]\n[plan.rest]\nsteps = [{ wait = [1, 2] }]\n";
+        let sources = [("temperament.toml".into(), shipped), ("rest.toml".into(), rest.into())];
+        let behavior = crate::brain::data::Behavior::from_sources(&sources, &[], crate::profile::rules()).unwrap();
+        let (lines, bots) = (&behavior.temperaments.thief_lines, &behavior.temperaments.quarrel_lines);
+        let heard = |text: &str| complains(&words_of(text), lines);
+        for text in ["hey, that's my loot!", "thief", "give it back", "stop stealing pls", "ladrón", "ese loot es mio"]
+        {
+            assert!(heard(text), "{text}");
+        }
+        for text in ["hi", "nice loot", "what level are you", "good luck"] {
+            assert!(!heard(text), "{text}");
+        }
+        assert!(bots.thief.iter().all(|line| heard(&line.replace("{name}", ""))), "what the bots say themselves");
+        assert!(!lines.sorry.is_empty() && !lines.cheeky.is_empty());
+    }
+}

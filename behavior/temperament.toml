@@ -26,6 +26,12 @@ help = ["help!", "help {name} attacks me", "help me please"]
 mine = ["that one is mine", "hey {name}, that's my monster", "please leave my monsters alone"]
 thief = ["hey that was my loot", "give that back {name}", "{name} stop taking my loot"]
 enough = ["last time {name}, stop it", "I said stop", "enough now {name}"]
+# What people say to a thief that has just emptied a body near them, and its answer: it
+# gives in and keeps its hands off for an hour or so, runs off without a word, or gets
+# cheeky and goes on. Bold ones are cheeky more often; asked again, most of them go.
+complaints = ["my loot", "my corpse", "my body", "thief", "stealer", "give that back", "give it back", "stop stealing", "stop looting", "stop taking my loot", "dont steal", "don t steal", "that was mine", "that s mine", "thats mine", "mi loot", "ese loot es mio", "eso es mio", "eso era mio", "ladron", "ladrona", "devuelvemelo", "devuelve eso", "no robes", "deja de robar"]
+sorry = ["sorry", "oh sorry {name}", "sorry, my bad", "ok ok, i stop", "sorry, thought nobody wants it"]
+cheeky = ["finders keepers :)", "too slow {name}", "it was just lying there", "you snooze you lose", "what loot? :)"]
 why = ["why did you attack me", "what was that for {name}?", "what did I do to you?"]
 
 # Most are friendly: they help a stranger who is in trouble with a monster.
