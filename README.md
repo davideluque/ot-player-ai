@@ -23,7 +23,9 @@ cargo build --release
 cp config.example.toml config.toml     # the one settings file: the server, how many play, who they are
 ```
 
-The accounts go into `accounts.toml` beside it: `[account."Name"]` with `login` and `password`. Git ignores both files.
+Open `config.toml` and set at least `profile`, `game_port` and `data_dir`, the folder with your server's data files: even `check` reads them. Give the `[[bot]]` entries the names of characters you have, and delete the others.
+
+The accounts go into `accounts.toml` beside it: `[account."Name"]` with `login` and `password`. Git ignores both files. For many characters at once, `otbot accounts list` writes the list of them for a tool of your server, and `otbot accounts take FILE` reads what that tool made (JSON).
 
 ```sh
 ./target/release/otbot check     # are the settings right? connects to nothing
@@ -36,7 +38,9 @@ The accounts go into `accounts.toml` beside it: `[account."Name"]` with `login` 
 ./target/release/otbot stop      # everybody goes somewhere safe and logs out, some minutes
 ```
 
-`start --detach` runs in the background. `stop --now` logs them out where they stand; one in a fight stays in the game until the fight is over.
+`start --detach` runs in the background. `stop --now` logs them out where they stand; one in a fight stays in the game until the fight is over. Ctrl-C and `kill` do the same as `stop --now`, so better use `stop`.
+
+More bots than are in the settings? For each new one make an account with a character on your server, add a `[[bot]]` entry and its account, and run `otbot online N` again, no restart needed. Only for more than `max_online` raise that number and restart.
 
 **To run them for good beside your server, as a service: [docs/DEPLOY.md](docs/DEPLOY.md).**
 
