@@ -16,7 +16,9 @@
 # How fast each need moves, in points per minute on a scale from 0 to 1.
 # (`restless` and `errands` exist too; the goals below do without them.)
 [need.tired]
-rise_per_minute = 0.006 # all the time a bot is online; the lazy tire sooner. A session of two hours or three.
+# All the time a bot is online; the lazy tire sooner. A session of two hours or three as a
+# rule, but each time it logs in it is drawn how long it lasts: from half an hour to six.
+rise_per_minute = 0.006
 
 # --- Standing about ---------------------------------------------------------
 # Where a bot is when it is not out hunting: at a depot mostly, at the temple,
