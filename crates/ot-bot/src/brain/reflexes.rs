@@ -168,6 +168,8 @@ pub struct Reflexes {
     ready_at: HashMap<String, f64>,
     /// When the walk to safety was last set out on.
     set_out_at: f64,
+    /// This flight has come to where there is no way on.
+    no_way: bool,
     /// Where the bot stands on the run, since when, and when it last looked.
     held_up: Option<(Position, f64, f64)>,
     /// The monster it is cutting down to get out.
@@ -621,7 +623,8 @@ impl Reflexes {
         let deadly = danger >= health && at_once > 0;
         self.pressed = at_once > 0 && danger * PRESSED >= health;
         // With several of them still after it, one potion is no reason to turn round.
-        let chased = self.fleeing && attackers.len() > 1;
+        // Unless there is no way to safety: then it makes a stand once it can.
+        let chased = self.fleeing && attackers.len() > 1 && !self.no_way;
         health_share(around.world) < limit || deadly || chased
     }
 
@@ -652,6 +655,7 @@ impl Reflexes {
         let enough = self.brawl.enough(me.leaving, attackers.iter().any(|(_, monster)| *monster), now);
         let in_danger = self.wants_to_flee(defs, around, me, &attackers);
         self.fleeing = (leaves || outgunned || in_danger || enough) && home.is_some();
+        self.no_way &= self.fleeing;
         if let (true, Some(to)) = (self.fleeing, me.away.or(home)) {
             self.siege.runs_from(attackers.iter().filter(|(_, monster)| *monster).map(|(id, _)| *id), now);
             return Some(Urge::Flee { to });
@@ -714,6 +718,7 @@ impl Reflexes {
                     self.stand_down(mover, out);
                 }
                 mover.hurry();
+                self.no_way |= matches!(mover.state(), MoveState::Failed(_));
                 let elsewhere = mover.goal().is_some_and(|goal| goal != *to);
                 if (*mover.state() != MoveState::Moving || elsewhere) && now - self.set_out_at >= SET_OUT_AGAIN_SECONDS
                 {
@@ -1357,6 +1362,14 @@ mod tests {
         assert_eq!(s.urge(KNIGHT, 1.0), Some(Urge::Flee { to: temple }));
         s.health(170, 0, 2.0);
         assert_eq!(s.urge(KNIGHT, 2.0), Some(Urge::Flee { to: temple }), "both are still after it");
+        // With no way to safety it makes a stand, well as it is.
+        s.reflexes.no_way = true;
+        assert!(matches!(s.urge(KNIGHT, 3.0), Some(Urge::Fight { .. })));
+        assert!(!s.reflexes.no_way, "the next flight begins afresh");
+        s.health(50, 0, 4.0);
+        assert_eq!(s.urge(KNIGHT, 4.0), Some(Urge::Flee { to: temple }));
+        s.health(170, 0, 5.0);
+        assert_eq!(s.urge(KNIGHT, 5.0), Some(Urge::Flee { to: temple }));
         // One of them has fallen behind: with the other it can deal.
         bites(&mut s, RAT, 11.0);
         assert_eq!(s.urge(KNIGHT, 11.0), Some(Urge::Fight { id: RAT }));
