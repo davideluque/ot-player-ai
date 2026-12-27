@@ -710,8 +710,8 @@ impl Company {
         let real = strangers.filter(|c| !scene.bots.contains(&c.name.to_lowercase()));
         let real: Vec<Position> = real.map(|c| c.pos).collect();
         self.theirs = self.own_fights.theirs(world, &real, reflexes.target());
-        let in_vain = reflexes.all_in_vain(world, now);
-        let foe = foe(scene, friend, them, here, reflexes.target(), &self.theirs, &in_vain);
+        let turn = |id: u32| reflexes.turn(world, id, now);
+        let foe = foe(scene, friend, them, here, reflexes.target(), &self.theirs, &turn);
         // Asked to leave, it ends its fight, takes what is its own and goes.
         let ends = |id: &u32| Some(*id) == reflexes.target() || scene.at_me.contains(id);
         let foe = foe.filter(|id| self.goes_since.is_none() || ends(id));
@@ -929,7 +929,8 @@ fn passage(knowledge: &Knowledge, at: Position) -> Option<Position> {
 }
 
 /// What to fight: what bites them first when they are badly hurt; else what they
-/// fight, what is at them, and what is at the bot itself. Nothing it would hit `in_vain`.
+/// fight, what is at them, and what is at the bot itself. Those whose `turn` it is
+/// come first; nothing that has none.
 fn foe(
     scene: &Scene,
     friend: &Friend,
@@ -937,14 +938,15 @@ fn foe(
     here: Position,
     target: Option<u32>,
     theirs: &[u32],
-    in_vain: &[u32],
+    turn: &dyn Fn(u32) -> Option<u64>,
 ) -> Option<u32> {
     let (world, knowledge, now) = (scene.around.world, scene.around.knowledge, scene.now);
     let monsters = || {
         let there = world.visible_creatures().filter(|c| c.pos.z == here.z && !knowledge.is_safe(c.pos));
-        there.filter(|c| c.kind == CreatureKind::Monster && c.health_percent > 0 && !in_vain.contains(&c.id))
+        there.filter(|c| c.kind == CreatureKind::Monster && c.health_percent > 0 && turn(c.id).is_some())
     };
-    let at_me = || monsters().filter(|c| scene.at_me.contains(&c.id)).min_by_key(|c| (Some(c.id) != target, c.id));
+    let at_me =
+        || monsters().filter(|c| scene.at_me.contains(&c.id)).min_by_key(|c| (turn(c.id), Some(c.id) != target, c.id));
     let Some(them) = them.filter(|them| them.pos.distance(here) <= FIGHT_TILES) else {
         return at_me().map(|c| c.id);
     };
@@ -954,19 +956,22 @@ fn foe(
     let bites = |c: &&Creature| knowledge.beast(&c.name).is_none_or(|beast| beast.worst_hit > 0);
     let at_them = || {
         let biting = free().filter(|c| c.pos.distance(them.pos) <= 1).filter(bites);
-        biting.min_by_key(|c| (Some(c.id) != target, c.health_percent, c.id))
+        biting.min_by_key(|c| (turn(c.id), Some(c.id) != target, c.health_percent, c.id))
     };
     let badly_hurt = || at_them().filter(|_| them.health_percent <= HURT_PERCENT);
-    // One thing at a time, as long as it stays about.
-    let current = || near_them().find(|c| Some(c.id) == target);
+    // One thing at a time, as long as it stays about and is not struck at for nothing.
+    let current = || near_them().find(|c| Some(c.id) == target && turn(c.id) == Some(0));
     let lately = friend.strikes.as_ref().filter(|(_, at)| now - at <= THEIR_FIGHT_SECONDS);
     let struck = || {
         let (what, _) = lately?;
         let struck = near_them().filter(|c| c.health_percent < 100 && what.ends_with(&c.name.to_lowercase()));
-        struck.min_by_key(|c| (c.pos.distance(them.pos), c.id))
+        struck.min_by_key(|c| (turn(c.id), c.pos.distance(them.pos), c.id))
     };
     let told = || {
-        near_them().filter(|_| now < friend.help_until).filter(bites).min_by_key(|c| (c.pos.distance(them.pos), c.id))
+        near_them()
+            .filter(|_| now < friend.help_until)
+            .filter(bites)
+            .min_by_key(|c| (turn(c.id), c.pos.distance(them.pos), c.id))
     };
     badly_hurt().or_else(current).or_else(struck).or_else(at_them).or_else(at_me).or_else(told).map(|c| c.id)
 }
@@ -996,7 +1001,8 @@ mod tests {
         const LEADER: u32 = 0x1000_0002;
         const RAT: u32 = 0x4000_0001;
         let mut world = world();
-        for (id, name, x, percent) in [(LEADER, "Bot 2", 102, 100), (RAT, "Rat", 103, 50)] {
+        let all = [(LEADER, "Bot 2", 102, 100), (RAT, "Rat", 103, 50), (RAT + 1, "Rat", 99, 100)];
+        for (id, name, x, percent) in all {
             let pos = Position::new(x, 100, 7);
             let add = Report::TileAdd { pos, stack_pos: 1, thing: creature(id, name, true, 0) };
             world.apply(add, 0.0, &mut Vec::new());
@@ -1027,7 +1033,7 @@ mod tests {
             strikes: Some(("a rat".into(), 0.0)),
             next_potion: 0.0,
         };
-        let goes_for = |at_me: &[u32], theirs: &[u32]| {
+        let chooses = |at_me: &[u32], theirs: &[u32], target: Option<u32>, turn: &dyn Fn(u32) -> Option<u64>| {
             let scene = Scene {
                 around,
                 defs: &defs,
@@ -1044,11 +1050,19 @@ mod tests {
                 potions: &[],
                 now: 1.0,
             };
-            foe(&scene, &friend, by_name(&world, "Bot 2"), here, None, theirs, &[])
+            foe(&scene, &friend, by_name(&world, "Bot 2"), here, target, theirs, turn)
         };
+        let goes_for = |at_me: &[u32], theirs: &[u32]| chooses(at_me, theirs, None, &|_| Some(0));
         assert_eq!(goes_for(&[], &[]), Some(RAT), "it helps its leader");
         assert_eq!(goes_for(&[], &[RAT]), None, "a real player is at that one");
         assert_eq!(goes_for(&[RAT], &[RAT]), Some(RAT), "it defends itself all the same");
+        // Two of them at the bot: it ends what it began, unless that leads nowhere.
+        let after = |tried: u32| {
+            let turn = move |id: u32| Some(u64::from(id == tried));
+            chooses(&[RAT, RAT + 1], &[RAT, RAT + 1], Some(RAT), &turn)
+        };
+        assert_eq!((after(RAT + 1), after(RAT)), (Some(RAT), Some(RAT + 1)));
+        assert_eq!(chooses(&[RAT], &[RAT], Some(RAT), &|_| None), None, "nor at one its weapon does nothing to");
     }
 
     #[test]

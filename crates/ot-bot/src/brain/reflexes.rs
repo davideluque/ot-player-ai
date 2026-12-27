@@ -928,8 +928,8 @@ impl Reflexes {
             (aim.unchanged_since, aim.keep) = (now, aim.keep - 1);
         }
         self.aim = Some(aim);
-        if self.target == Some(id) && distance <= reach && clear {
-            self.dull.strikes(around.world, foe, reach, now);
+        if self.target == Some(id) {
+            self.dull.strikes(around.world, foe, reach, distance <= reach && clear, now);
         }
         let nothing_since = aim.unchanged_since.max(self.asked_at);
         let beast = foe.kind == CreatureKind::Monster && self.target == Some(id);
@@ -1037,14 +1037,16 @@ impl Reflexes {
         foe.is_some_and(|foe| self.dull.against(world, foe, now))
     }
 
-    /// How little there is to be had from fighting this one: it can hurt it, it has been at
-    /// it for long without a scratch, or it knows that its weapon does nothing to it.
-    fn hopeless(&self, world: &World, id: u32, now: f64) -> u8 {
-        if self.in_vain(world, id, now) {
-            2
-        } else {
-            u8::from(self.dull.gets_nowhere(id, now))
-        }
+    /// How little there is to be had from fighting this one. Last come those its weapon does
+    /// nothing to; of the others it takes the ones first that it has not tried for long.
+    fn hopeless(&self, world: &World, id: u32, now: f64) -> (bool, u64) {
+        (self.in_vain(world, id, now), self.dull.turn(id))
+    }
+
+    /// Whose turn it is among those it could fight, the lowest first; `None` for one its
+    /// weapon does nothing to.
+    pub fn turn(&self, world: &World, id: u32, now: f64) -> Option<u64> {
+        (!self.in_vain(world, id, now)).then(|| self.dull.turn(id))
     }
 
     /// Everything in sight that it would hit in vain.
@@ -1838,7 +1840,7 @@ mod tests {
             s.health(200, mana, f64::from(from));
             for tenth in from * 10..to * 10 {
                 let foe = s.world.creatures.get(&RAT).unwrap();
-                s.reflexes.dull.strikes(&s.world, foe, 3, f64::from(tenth) / 10.0);
+                s.reflexes.dull.strikes(&s.world, foe, 3, true, f64::from(tenth) / 10.0);
             }
             s.reflexes.in_vain(&s.world, RAT, f64::from(to))
         };
@@ -1962,17 +1964,42 @@ mod tests {
         for (i, p) in free.iter().enumerate() {
             s.appears(RAT + i as u32, "Rat", p.x, p.y);
         }
-        let mut at = Vec::new();
-        for tenth in 10..=600 {
+        let mut at: Vec<(u32, f64)> = Vec::new();
+        for tenth in 10..=1800 {
             let now = f64::from(tenth) / 10.0;
             s.server_says(Report::CreatureSquare { id: RAT, mark: Square::Attacking }, now);
             s.act(now);
-            if let Some(id) = s.reflexes.target().filter(|id| at.last() != Some(id)) {
-                at.push(id);
+            if let Some(id) = s.reflexes.target().filter(|id| at.last().is_none_or(|(last, _)| last != id)) {
+                at.push((id, now));
             }
         }
-        assert!(at.len() >= 3 && at[0] != at[1], "not the same one for a minute: {at:?}");
-        assert!(s.reflexes.all_in_vain(&s.world, 60.0).is_empty(), "nothing is wrong with the rod");
+        let first: std::collections::HashSet<u32> = at.iter().take(free.len()).map(|(id, _)| *id).collect();
+        assert_eq!(first.len(), free.len(), "everybody has a turn before anybody has a second: {at:?}");
+        assert!(at.windows(2).all(|two| two[1].1 - two[0].1 > 15.0), "and a fair one: {at:?}");
+        assert!(at.len() > free.len(), "then it starts over: {at:?}");
+        assert!(s.reflexes.all_in_vain(&s.world, 180.0).is_empty(), "nothing is wrong with the rod");
+    }
+
+    #[test]
+    fn with_bare_hands_or_no_way_there_it_gets_nowhere_either() {
+        let mut s = Setup::with_a_temple();
+        s.appears(RAT, "Rat", 101, 100);
+        let turn = |s: &mut Setup, at_it: bool, from: u32, to: u32| {
+            for tenth in from * 10..to * 10 {
+                let foe = s.world.creatures.get(&RAT).unwrap();
+                s.reflexes.dull.strikes(&s.world, foe, 1, at_it, f64::from(tenth) / 10.0);
+            }
+            s.reflexes.turn(&s.world, RAT, f64::from(to)).expect("it may well hurt it")
+        };
+        assert_eq!(turn(&mut s, true, 0, 39), 0, "a fist misses, too");
+        let bare = turn(&mut s, true, 39, 42);
+        assert!(bare > 0);
+        // Another weapon is another beginning.
+        s.world.inventory[Slot::LeftHand] = Some(Item::new(CLUB));
+        assert_eq!(turn(&mut s, false, 42, 80), 0);
+        assert!(turn(&mut s, false, 80, 84) > bare, "it does not get there");
+        s.server_says(Report::CreatureHealth { id: RAT, percent: 90 }, 84.0);
+        assert_eq!(s.reflexes.turn(&s.world, RAT, 84.0), Some(0), "a wound at last");
     }
 
     #[test]
