@@ -982,8 +982,9 @@ impl Node {
                 moving_on.sent_away =
                     moving_on.sent_away.filter(|(i, _)| Some(*i) == *ctx.trip || (walks && !left(*i)));
                 let gives_way = moving_on.sent_away.is_some_and(|(i, _)| Some(i) == *ctx.trip);
-                let late =
-                    moving_on.sent_away.is_some_and(|(_, at)| ctx.now - at > super::company::GOES_WITHIN_SECONDS);
+                let late = moving_on
+                    .sent_away
+                    .is_some_and(|(_, at)| ctx.now - at > super::nature::goes_within_seconds(ctx.personality.lazy));
                 if late && matches!(ctx.mover.state(), MoveState::Failed(_)) {
                     moving_on.breaks_out = Some(ctx.now + BREAK_OUT_SECONDS);
                 }
@@ -1028,6 +1029,7 @@ impl Node {
                     fears: &fears,
                     given_up: &skip,
                     strangers: Some(ctx.temper.helps),
+                    social: ctx.personality.social,
                     potions: ctx.reflex_defs.heal.as_ref().map_or(&[], |heal| heal.potions.as_slice()),
                     carried: ctx.pack.carried(ctx.world),
                     heal_below: ctx.company.heal_below,

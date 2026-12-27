@@ -10,7 +10,8 @@ stay_minutes = [60, 120]     # then it has to go; longer for the patient
 wait_for_seconds = 120       # out of sight for this long, and it goes its own way
 hunt_together = 4            # so many bots at most go on one hunt
 stay_away_minutes = 20       # so long a bot keeps away from a hunting place that a real player asked it to leave
-heal_below = 0.4             # of the other's health: it gives them a potion, when it has some to spare
+heal_below = 0.4             # of the other's health: it gives them a potion, when it has some to spare. The
+                             # sociable do sooner, those who keep to themselves later
 
 # What people say, by language. A line may hold a few words more. The bot answers
 # in the language it was asked in.
