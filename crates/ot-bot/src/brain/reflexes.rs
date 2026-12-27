@@ -168,7 +168,8 @@ pub struct Me<'a> {
     /// A mage out of mana that waiting does not bring back: nothing to eat, and no
     /// money for food.
     pub parched: bool,
-    /// Hurt, and nothing left to heal itself with: one at a time it still fights, no more.
+    /// Hurt, and nothing left to heal itself with: one at a time it still fights, or two that
+    /// can hardly hurt it, no more.
     pub bare: bool,
     /// What lives where it is hunting, if it is up to that, and whatever else is at it
     /// that it is up to: blows of these are part of the game.
@@ -737,7 +738,9 @@ impl Reflexes {
         // Unless there is no way to safety: then it makes a stand once it can.
         let several = attackers.len() > 1 && now >= self.no_way_until;
         let chased = self.fleeing && several;
-        let too_many = me.bare && several;
+        // Two that can hardly hurt it are not. More may well get all round it.
+        let two_weak_ones = attackers.len() == 2 && self.hardly_hurt(around, attackers);
+        let too_many = me.bare && several && !two_weak_ones;
         health_share(around.world) < limit || deadly || chased || too_many
     }
 
@@ -1975,6 +1978,29 @@ mod tests {
             s.server_says(Report::CreatureSquare { id, mark: Square::Attacking }, now + 31.0);
         }
         assert_eq!(s.urge(bare, now + 31.0), Some(Urge::Flee { to: temple }));
+    }
+
+    #[test]
+    fn with_nothing_left_to_heal_with_two_weak_ones_are_not_too_many() {
+        let bare = Me { bare: true, ..KNIGHT };
+        // Struck by so many at once that can each take so much.
+        let runs = |foes: u32, worst_hit: u32, health: u32| {
+            let mut s = Setup::with_a_temple();
+            let damage_per_second = f64::from(worst_hit) / 4.0;
+            let rat =
+                Beast { health: 20, worst_hit, hardest: worst_hit, damage_per_second, experience: 5, drops: true };
+            s.knowledge.add_beast("Rat", rat);
+            s.health(health, 0, 0.0);
+            for (id, p) in (RAT..RAT + foes).zip(ring(s.world.pos.unwrap()).collect::<Vec<_>>()) {
+                s.appears(id, "Rat", p.x, p.y);
+                s.server_says(Report::CreatureSquare { id, mark: Square::Attacking }, 1.0);
+            }
+            matches!(s.urge(bare, 1.0), Some(Urge::Flee { .. }))
+        };
+        assert!(!runs(2, 8, 130), "it goes on, and does not forget what it was about");
+        assert!(runs(2, 20, 130), "these can hurt it");
+        assert!(runs(3, 1, 130), "and with three it may not get away any more");
+        assert!(runs(2, 8, 50), "badly hurt it runs from anybody");
     }
 
     #[test]
