@@ -477,6 +477,8 @@ struct Player {
     logout_refusals_left: u32,
     /// Payloads for this player's connection; `None` for a puppet.
     tx: Option<mpsc::UnboundedSender<Vec<u8>>>,
+    /// Counts its connections: only the newest one may take it out of the game.
+    line: u32,
     is_npc: bool,
     health: u32,
     max_health: u32,
@@ -779,6 +781,7 @@ impl State {
             known: HashSet::new(),
             logout_refusals_left: refusals,
             tx,
+            line: 0,
             is_npc: false,
             health,
             max_health: health,
@@ -833,15 +836,26 @@ impl State {
     }
 
     /// Gives a character that is still in the game to a new connection. The old one, if
-    /// there is one yet, is closed.
-    fn hand_over(&mut self, who: usize, tx: mpsc::UnboundedSender<Vec<u8>>) -> u32 {
+    /// there is one yet, is closed. Returns the character's id and the new one's number.
+    fn hand_over(&mut self, who: usize, tx: mpsc::UnboundedSender<Vec<u8>>) -> (u32, u32) {
         let player = &mut self.players[who];
         player.tx = Some(tx);
+        player.line += 1;
         player.known.clear();
         player.open.clear();
         player.target = None;
         self.welcome(who);
-        self.players[who].id
+        (self.players[who].id, self.players[who].line)
+    }
+
+    /// The connection with this number has ended, by a logout or without one. A character
+    /// that is no longer its own stays as it is.
+    fn line_ended(&mut self, id: u32, line: u32, name: String, logout: bool) {
+        if self.index(id).is_some_and(|who| self.players[who].line != line) {
+            return;
+        }
+        self.remove_player(id);
+        self.events.push(if logout { SimEvent::Logout(name) } else { SimEvent::Dropped(name) });
     }
 
     /// Tells everyone who can see it that `who` now stands where it stands.
@@ -1747,6 +1761,7 @@ impl Sim {
         let mut state = self.state.lock().unwrap();
         if let Some(who) = state.players.iter().position(|p| p.name == name) {
             state.players[who].tx = None;
+            state.players[who].line += 1;
         }
     }
 
@@ -1846,7 +1861,8 @@ async fn serve(mut stream: TcpStream, state: Arc<Mutex<State>>, config: Arc<SimC
             (None, Some(account)) if already.is_some() => match already.filter(|_| config.hands_over) {
                 Some(who) => {
                     state.events.push(SimEvent::TakenOver(account.character.clone()));
-                    Ok((state.hand_over(who, tx), account.character.clone()))
+                    let (id, line) = state.hand_over(who, tx);
+                    Ok((id, line, account.character.clone()))
                 }
                 None => Err("You are already logged in."),
             },
@@ -1854,12 +1870,13 @@ async fn serve(mut stream: TcpStream, state: Arc<Mutex<State>>, config: Arc<SimC
                 state.events.push(SimEvent::Login(account.character.clone()));
                 Ok((
                     state.add_player(&account.character, account.spawn, config.logout_refusals, Some(tx)),
+                    0,
                     account.character.clone(),
                 ))
             }
         }
     };
-    let (id, name) = match joined {
+    let (id, line, name) = match joined {
         Ok(joined) => joined,
         Err(reason) => {
             state
@@ -1951,9 +1968,29 @@ async fn serve(mut stream: TcpStream, state: Arc<Mutex<State>>, config: Arc<SimC
             }
         }
     };
-    let mut state = state.lock().unwrap();
     let Some(clean) = clean else { return };
-    state.remove_player(id);
-    state.events.push(if clean { SimEvent::Logout(name) } else { SimEvent::Dropped(name) });
     // The real server confirms a logout by closing the connection, with no message.
+    state.lock().unwrap().line_ended(id, line, name, clean);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_old_connection_cannot_take_out_the_character_that_a_new_one_has() {
+        let mut state = State::default();
+        let (old, _old) = mpsc::unbounded_channel();
+        let id = state.add_player("Bot 1", Position::new(1000, 1000, FLOOR), 0, Some(old));
+        let (new, _new) = mpsc::unbounded_channel();
+        let who = state.index(id).unwrap();
+        assert_eq!(state.hand_over(who, new), (id, 1));
+        // Whichever way the old one ends.
+        state.line_ended(id, 0, "Bot 1".into(), true);
+        state.line_ended(id, 0, "Bot 1".into(), false);
+        assert!(state.index(id).is_some() && state.events.is_empty());
+        state.line_ended(id, 1, "Bot 1".into(), true);
+        assert!(state.index(id).is_none());
+        assert_eq!(state.events, [SimEvent::Logout("Bot 1".into())]);
+    }
 }

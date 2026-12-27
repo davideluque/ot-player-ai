@@ -180,6 +180,8 @@ pub async fn run_session(
         let mut s = status.borrow_mut();
         s.set("online", "");
         s.logins += 1;
+        // What the last session left there says nothing about this one.
+        (s.online_seconds, s.in_a_fight) = (0, false);
     }
 
     let tell = |what: Happening| setup.watches.of(name, |watch| watch.happened(what));
@@ -214,6 +216,8 @@ pub async fn run_session(
                     world.apply(msg, now, &mut events);
                 }
                 world.end_frame(&mut events);
+                // Not at the next tick: the connection may be gone before that.
+                status.borrow_mut().in_a_fight = tree::held_by_a_fight(&world, &setup.knowledge);
                 if let Some(error) = heard.fault {
                     let mut s = status.borrow_mut();
                     s.unread_frames += 1;
@@ -457,7 +461,6 @@ fn update_status(status: &Rc<RefCell<BotStatus>>, world: &World, brain: &Brain, 
     let mut s = status.borrow_mut();
     s.pos = world.pos.map(|p| (p.x, p.y, p.z));
     s.near_monsters = world.pos.is_some_and(|p| brain.knowledge().is_wild(p));
-    s.in_a_fight = tree::held_by_a_fight(world, brain.knowledge());
     s.hp = world.stats.health;
     s.max_hp = world.stats.max_health;
     s.level = world.stats.level;
