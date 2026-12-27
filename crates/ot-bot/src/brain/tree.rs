@@ -885,7 +885,11 @@ impl Node {
                 // Asked by a real player to leave, it ends its fight, takes what is its own
                 // and goes. After a while it goes with whatever is still at it, unless that
                 // stands in its way.
-                if moving_on.sent_away.is_none() && moving_on.walks.is_none() && was_asked_away(ctx, ground) {
+                // On its way there that counts as soon as it is near enough to be asked.
+                let there = moving_on.walks.is_none() || is_on(ground, here);
+                // The place it was sent away from before that does not matter any more.
+                let new = moving_on.sent_away.is_none_or(|(i, _)| Some(i) != *ctx.trip);
+                if new && there && was_asked_away(ctx, ground) {
                     moving_on.sent_away = ctx.trip.map(|i| (i, ctx.now));
                 }
                 let left = |i: usize| ctx.knowledge.grounds.get(i).is_none_or(|ground| !is_on(ground, here));
