@@ -58,8 +58,8 @@ jobs:
           sudo systemctl stop otbots
       - name: The limits and protections hold on a real systemd
         run: |
-          sudo systemctl show otbots -p MemoryMax,CPUQuotaPerSecUSec,Nice,TimeoutStopUSec,RestartPreventExitStatus,ProtectSystem,ProtectHome,NoNewPrivileges,IPAddressDeny,IPAddressAllow | tee limits.txt
-          for line in MemoryMax=1073741824 CPUQuotaPerSecUSec=1s Nice=10 "TimeoutStopUSec=9min" ProtectSystem=strict ProtectHome=yes NoNewPrivileges=yes; do
+          sudo systemctl show otbots -p MemoryMax,MemorySwapMax,OOMScoreAdjust,CPUQuotaPerSecUSec,Nice,TimeoutStopUSec,RestartPreventExitStatus,ProtectSystem,ProtectHome,NoNewPrivileges,IPAddressDeny,IPAddressAllow | tee limits.txt
+          for line in MemoryMax=671088640 MemorySwapMax=0 OOMScoreAdjust=900 CPUQuotaPerSecUSec=1s Nice=10 "TimeoutStopUSec=9min" ProtectSystem=strict ProtectHome=yes NoNewPrivileges=yes; do
             grep -qx "$line" limits.txt || { echo "not so: $line"; exit 1; }
           done
           grep -q '^RestartPreventExitStatus=3' limits.txt
