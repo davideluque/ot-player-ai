@@ -976,7 +976,8 @@ impl Pack {
             let a_players = |item: u16| things.is_a_players_body(&world.items().name(item).to_lowercase());
             let may = self.players_too || job.whose == Whose::Beaten;
             let body = body_on(world, job.at).filter(|(_, item)| may || !a_players(*item));
-            match job.asked {
+            let asked_for = job.asked;
+            match asked_for {
                 None => match body.zip(free_number(world, asked, &self.late)) {
                     Some(((stack, item_id), index)) => {
                         out.push(Deed::UseItem { at: Place::Ground { pos: job.at, stack }, item_id, index });
