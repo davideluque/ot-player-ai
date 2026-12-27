@@ -49,6 +49,9 @@ pub struct BotStatus {
     /// In a fight that the server would not let it leave; after the session, whether it was at its end.
     #[serde(skip)]
     pub in_a_fight: bool,
+    /// What it saw of its character last, until it has died or the server has let it out.
+    #[serde(skip)]
+    pub seen: Option<crate::brain::absence::Seen>,
     /// Spells cast and potions drunk.
     #[serde(default)]
     pub remedies: u64,
