@@ -1,44 +1,47 @@
 # Status
 
-**What comes next is in the GitHub issues.** Issue #75, "Order of work", is pinned. Take
-the first open one, close it with a short result, read the list again. Ideas for later
-are in #74.
-
 ## Where things stand (27 December 2026)
 
-**The goal is the launch of the server "Ardora"** for its owner and a few friends, with 3
-to 5 bots on a machine with 4 GB. The owner does the launch.
+The owner plans to launch Ardora with three to five bots on a 4 GB machine.
+See [how to start with three](DEPLOY.md#settings) and the
+[order of work in issue #75](https://github.com/davideluque/ot-player-ai/issues/75).
 
-| | |
-|---|---|
-| Hunting by level and courage (#94) | done |
-| Back after a restart of the server (#68) | done: announced restart, all six bots out before it and back within two and a half minutes |
-| On the new, small machine (#101) | rehearsed with 3, 5 and 10 bots beside the server on 4 GB and two processors: about 230 MB for the bots, 2 GB for everything, a sixth of one processor |
-| Eight hours in one go (#72) | done with 15 bots: no crash, a restart of the server on the way, 240 MB, 11 bots in the game on average and 3 at the lowest moment; seven deaths |
-| Running away less, reacting like a person (#148) | done: two hours with 15 bots, 67 flights where it had been 187 in the same time, a new monster noticed after typically 0.8 s |
-| A cornered bot stops hitting what its weapon cannot hurt (#154) | done: two hours with 15 bots without a death; penned in by skeletons on purpose, three of three found the one monster they could kill, before that none |
-| Whatever comes next | the open pull requests, one after the other; `main` plays two hours after every two or three of them |
-| Fights with players and thieves as in the real Tibia (#112) | after the launch work |
+The bots play on Canary. We also keep the older `tfs-860` profile and its tests.
+Bots can [record play](learning-format.md#recording-the-bots).
+`otbot learn FILE...` finds habits and routes. These do not yet change how bots play.
 
-Living in a town, friends and rivals, hunting in groups, small talk in English and
-Spanish, boats between cities: all built. The format to learn from recordings exists
-([learning-format.md](learning-format.md)); nothing acts on it yet.
+## What we tried
 
-The bots play on a Canary server. The older profile for an 8.60 server (`tfs-860`) and
-its tests stay.
+- **Small machine (#101).** With 3, 5 and 10 bots beside the server on 4 GB
+  and two processors, the bots used about 230 MB and a sixth of one processor.
+  Everything together took about 2 GB.
+- **Server restart (#68).** All six bots left before an announced restart
+  and were back within two and a half minutes.
+- **Eight hours (#72).** With 15 bots and one server restart, the program used
+  240 MB and never crashed. There were 11 bots online on average, three at
+  the lowest point and seven deaths.
+- **Hunting (#94, #148).** Bots choose by level and courage. In two hours
+  with 15 bots they fled 67 times, down from 187. They typically noticed a
+  new monster in 0.8 seconds.
+- **Cornered (#154).** In two hours with 15 bots, none died. Penned in by
+  skeletons, three out of three found the one monster they could hurt.
+  Before the change none did.
 
 ## What is not perfect
 
-- After a lost connection a bot is back within seconds, but until then its character stands
-  there without help and may die (#158). Log the bots out before the server stops.
-- An archer without arrows or spears runs from everything on the way home (#118).
-- A mage casts spells at monsters that take no harm from them, and picks hunting places without
-  thinking of its weapon (#153).
-- Nobody is told when the bots are in trouble: somebody has to look at `otbot status` (#95).
+- A dropped connection can leave a character helpless (#158). On Canary the
+  first wait starts at five seconds in a fight, eight otherwise. On TFS it
+  starts at 70 seconds. Random delays, earlier failures and the login queue
+  can all add time.
+- An archer out of ammunition can walk past weak monsters while making headway
+  but flees greater danger (#118).
+- A mage may cast spells at monsters they cannot hurt and pick a hunting place
+  without considering their weapon (#153).
+- A blocked doorway can still hold a bot up. After roughly two to six minutes
+  without progress it gives up the errand. Three failures in a row show in
+  `otbot status`. Nobody is alerted automatically (#95).
 - The levels in `otbot dangers` are estimates.
-- As a service: the start after a reboot of the machine is untested.
-- The load brake is careful and also reacts to other programs on the machine: then few bots play.
-- Somebody idle in the only doorway can shut a bot in for half an hour (#74).
-- A hurt, penniless bot without mana potions needs another bot to come by with food.
-- Seen only in tests, not in the game: a potion for a hurt friend, a stop in the middle of a
-  fight that does not end, and leaving a hunting place when a real player asks.
+- Other programs can slow the machine enough that few bots play.
+- A hurt, penniless bot without mana potions needs another bot to bring food.
+- So far we've only seen bots give a hurt friend a potion, stop during an
+  endless fight or leave a hunt at a real player's request in tests.
