@@ -637,7 +637,8 @@ impl Node {
                 if let Some(loot) = &ctx.pack_defs.loot {
                     let eyes = Eyes { world: ctx.world, knowledge: ctx.knowledge, loot, is_bot: ctx.is_bot };
                     let hold = ctx.reflexes.remedy_pending(ctx.now);
-                    let busy = ctx.finds.tick(&eyes, FIND_TILES_IDLE, true, hold, ctx.mover, ctx.rng, ctx.now, ctx.out);
+                    let (reach, back) = (FIND_TILES_IDLE, true);
+                    let busy = ctx.finds.tick(&eyes, reach, back, hold, ctx.pack, ctx.mover, ctx.rng, ctx.now, ctx.out);
                     for (item, for_a_shop) in ctx.finds.taken() {
                         ctx.pack.shops.took_to_sell(item, for_a_shop);
                     }
@@ -1106,7 +1107,7 @@ impl Node {
                     let eyes = Eyes { world: ctx.world, knowledge: ctx.knowledge, loot, is_bot: ctx.is_bot };
                     let hold = ctx.reflexes.remedy_pending(ctx.now);
                     let (reach, back) = (FIND_TILES_HUNTING, false);
-                    if ctx.finds.tick(&eyes, reach, back, hold, ctx.mover, ctx.rng, ctx.now, ctx.out) {
+                    if ctx.finds.tick(&eyes, reach, back, hold, ctx.pack, ctx.mover, ctx.rng, ctx.now, ctx.out) {
                         busy_with = Some("picking something up".to_string());
                         picking = true;
                     }
