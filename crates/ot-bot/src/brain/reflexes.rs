@@ -698,6 +698,19 @@ impl Reflexes {
         health_share(around.world) < limit || deadly || chased || too_many
     }
 
+    /// Whether these can hardly hurt it, as well as it is now: see `HARDLY_HURTS`.
+    fn hardly_hurt(&self, around: &Surroundings, attackers: &[(u32, bool)]) -> bool {
+        // Of a player, or a monster nobody knows, there is no telling.
+        let takes = |(id, _): &(u32, bool)| {
+            let foe = around.world.creatures.get(id).filter(|c| c.kind == CreatureKind::Monster)?;
+            let beast = around.knowledge.beast(&foe.name)?;
+            // The worst by the book: what it has felt so far may have been the least of it.
+            Some(f64::from(beast.worst_hit) + beast.damage_per_second * PASSES_SECONDS)
+        };
+        let taken = attackers.iter().map(takes).sum::<Option<f64>>();
+        taken.is_some_and(|taken| taken <= f64::from(around.world.stats.health) * HARDLY_HURTS)
+    }
+
     /// Whether a bot with nothing to fight with walks on, whatever is at it: they can hardly
     /// hurt it, as well as it is now, have not worn it down on the way, and it gets on. Once
     /// it runs, it runs until it is rid of them.
@@ -707,19 +720,10 @@ impl Reflexes {
         if !may || attackers.is_empty() || around.knowledge.is_safe(here) {
             return false;
         }
-        // Of a player, or a monster nobody knows, there is no telling.
-        let takes = |(id, _): &(u32, bool)| {
-            let foe = around.world.creatures.get(id).filter(|c| c.kind == CreatureKind::Monster)?;
-            let beast = around.knowledge.beast(&foe.name)?;
-            // The worst by the book: what it has felt so far may have been the least of it.
-            Some(f64::from(beast.worst_hit) + beast.damage_per_second * PASSES_SECONDS)
-        };
-        let Some(taken) = attackers.iter().map(takes).sum::<Option<f64>>() else { return false };
         let stats = &around.world.stats;
         let lost = self.walked_on_with.get_or_insert(stats.health).saturating_sub(stats.health);
         let worn_down = f64::from(lost) >= f64::from(stats.max_health) * WORN_DOWN;
-        let hardly = taken <= f64::from(stats.health) * HARDLY_HURTS;
-        if worn_down || !hardly || !ring(here).any(|p| around.world.standable(p)) {
+        if worn_down || !self.hardly_hurt(around, attackers) || !ring(here).any(|p| around.world.standable(p)) {
             return false;
         }
         self.cutting = None;
