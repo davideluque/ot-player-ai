@@ -1243,7 +1243,12 @@ impl Brain {
             // Nobody goes hunting with a bow and nothing to shoot, or with a wand and no
             // mana. Whoever runs out of it on a hunt finds that out there, and the way home
             // still belongs to the hunt.
-            let ran_out = kit.armed == pack::Armed::Empty || self.spent;
+            // Nor does anybody set out with a wand and only some of its mana, however it came
+            // to that: after a flight it is rarely down to its last.
+            let hunts = |goal: usize| goals[goal].satisfies.iter().any(|(need, _)| *need == needs::Need::Hunt);
+            let sets_out = !before.is_some_and(hunts);
+            let too_little = by_wand && mana < MANA_BACK && !self.wont_mend;
+            let ran_out = kit.armed == pack::Armed::Empty || self.spent || (sets_out && too_little);
             let may_hunt = self.trip_over || (self.can_hunt && (!ran_out || self.plan_fights));
             let mind = Mind {
                 world,
@@ -1267,7 +1272,7 @@ impl Brain {
                     self.finds.forget_the_job();
                     self.plans[old].reset(&mut self.mover, &mut self.voice);
                     // With nothing left to heal with it goes to safety first, whatever comes next.
-                    let hunted = goals[old].satisfies.iter().any(|(need, _)| *need == needs::Need::Hunt);
+                    let hunted = hunts(old);
                     let safe = world.pos.is_some_and(|here| self.shared.knowledge.is_safe(here));
                     if self.bare && hunted && !safe {
                         self.gets_out = Some(now);
@@ -2366,6 +2371,35 @@ mod tests {
         }
         assert!(!brain.fleeing && brain.trip_over && brain.chooser.current == hunt, "{}", brain.status.reason);
         assert_eq!(brain.status.flights, 0);
+    }
+
+    /// With the behaviour files as they are, and more wish to hunt than for anything else.
+    #[test]
+    fn a_mage_sets_out_with_its_mana_back_and_hunts_on_with_less() {
+        let files = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../behavior");
+        let hunts = |wand: bool, hunting: bool, mana: u32| {
+            let behavior = Behavior::load(&files, &[], crate::profile::rules()).unwrap();
+            let hunt = behavior.goals.iter().position(|goal| goal.name == "hunt");
+            let shared = Shared { knowledge: Rc::new(crate::knowledge::tests::islands()), ..Shared::default() };
+            let mut brain = Brain::new(Rc::new(behavior), Personality::default(), Vec::new(), Rng::seeded(7), shared);
+            brain.in_the_game_since = Some(-100.0);
+            brain.stay_up(true);
+            brain.needs.set(needs::Need::Hunt, 1.0);
+            brain.chooser.current = hunt.filter(|_| hunting);
+            // It got away with some mana left, and never was down to its last.
+            brain.drained = false;
+            let mut world = world();
+            crate::world::tests::stand_at(&mut world, Position::new(102, 102, 7));
+            has(&mut world, 200, mana);
+            let arms = if wand { crate::world::tests::ROD } else { crate::world::tests::CLUB };
+            world.inventory[ot_game::Slot::LeftHand] = Some(ot_game::Item::new(arms));
+            brain.tick(&world, 1.0, &mut Vec::new());
+            brain.chooser.current == hunt
+        };
+        assert!(hunts(true, false, 95), "as good as back");
+        assert!(!hunts(true, false, 60), "that hunt would be over in minutes");
+        assert!(hunts(true, true, 60), "one that has begun goes on");
+        assert!(hunts(false, false, 60), "a blade needs no mana");
     }
 
     #[test]
