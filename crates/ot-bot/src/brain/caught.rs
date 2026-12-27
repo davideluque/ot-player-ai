@@ -73,7 +73,9 @@ impl Caught {
     }
 
     /// Somebody near has complained.
-    pub fn hears(&mut self, name: &str, personality: &Personality, rng: &mut Rng, now: f64) {
+    ///
+    /// Who is no `thief` took it for left behind, and is sorry.
+    pub fn hears(&mut self, name: &str, thief: bool, personality: &Personality, rng: &mut Rng, now: f64) {
         if !self.is_guilty(now) || self.reply.is_some() {
             return;
         }
@@ -81,7 +83,7 @@ impl Caught {
         self.complaints.retain(|(_, at)| now - at < AGAIN_SECONDS);
         let before = self.complaints.iter().filter(|(other, _)| *other == who).count();
         self.complaints.push((who, now));
-        let reply = decide(personality, before, rng);
+        let reply = if thief { decide(personality, before, rng) } else { Reply::GivesIn };
         self.reply = Some((name.to_string(), reply, now + rng.range(THINKS_SECONDS.0, THINKS_SECONDS.1)));
     }
 
@@ -133,18 +135,25 @@ mod tests {
     #[test]
     fn it_answers_once_after_a_moment_and_only_for_what_it_did() {
         let (mut caught, mut rng, me) = (Caught::default(), Rng::seeded(1), Personality::default());
-        caught.hears("Ana", &me, &mut rng, 5.0);
+        caught.hears("Ana", true, &me, &mut rng, 5.0);
         assert_eq!(caught.answers(60.0), None, "it has done nothing");
         caught.has_taken(100.0);
-        caught.hears("Ana", &me, &mut rng, 110.0);
-        caught.hears("Bruno", &me, &mut rng, 110.2);
+        caught.hears("Ana", true, &me, &mut rng, 110.0);
+        caught.hears("Bruno", true, &me, &mut rng, 110.2);
         assert_eq!(caught.answers(110.5), None, "nobody answers in the same moment");
         assert_eq!(caught.answers(113.0).unwrap().0, "Ana");
-        caught.hears("Ana", &me, &mut rng, 114.0);
+        caught.hears("Ana", true, &me, &mut rng, 114.0);
         assert_eq!(caught.answers(120.0), None, "that is settled");
         caught.has_taken(200.0);
-        caught.hears("Ana", &me, &mut rng, 200.0 + ABOUT_IT_SECONDS + 1.0);
+        caught.hears("Ana", true, &me, &mut rng, 200.0 + ABOUT_IT_SECONDS + 1.0);
         assert_eq!(caught.answers(300.0), None, "too long ago");
+        // An honest one had thought that nobody wanted it.
+        for seed in 0..30 {
+            let bold = Personality { brave: 1.0, patient: 0.0, ..me };
+            caught.has_taken(400.0);
+            caught.hears("Ana", false, &bold, &mut Rng::seeded(seed), 401.0);
+            assert_eq!(caught.answers(410.0).unwrap().1, Reply::GivesIn);
+        }
     }
 
     #[test]

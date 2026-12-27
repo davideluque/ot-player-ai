@@ -217,6 +217,8 @@ pub struct Pack {
     /// player was at it: a thief's list.
     spied: Vec<(u32, Position, bool)>,
     job: Option<Job>,
+    /// What lies about, whoever killed it.
+    lying: super::bodies::Bodies,
     /// Nobody's hands are faster than this.
     hands_free_at: f64,
     /// A weapon or its ammunition is being moved: what the bot wore when it
@@ -673,6 +675,9 @@ impl Pack {
         if let Some((id, at, drops)) = self.watched {
             if target != Some(id) || !alive(id) {
                 self.watched = None;
+                if !alive(id) {
+                    self.lying.is_done_with(at, now);
+                }
                 let near = world.pos.is_some_and(|here| here.z == at.z && here.distance(at) <= BODY_TILES);
                 let mine = || self.band.as_ref().is_none_or(|(bands, me)| bands.borrow_mut().mine(*me, id, at));
                 if !alive(id) && near && drops && mine() {
@@ -776,6 +781,21 @@ impl Pack {
         marked
     }
 
+    /// Keeps an eye on the bodies that lie about, and, if it is `free` to, goes for one that
+    /// nobody looks after. Returns whether it has just made up its mind to.
+    pub fn look_about(&mut self, eyes: &super::bodies::Eyes, free: bool, rng: &mut Rng, now: f64) -> bool {
+        self.lying.watch(eyes, rng, now);
+        let bag = self.bag.and_then(|number| eyes.world.containers.get(&number));
+        let room = bag.is_some_and(|bag| bag.items.len() < usize::from(bag.capacity));
+        if !free || !room || self.has_bodies() {
+            return false;
+        }
+        let Some(at) = self.lying.left_behind(eyes, now) else { return false };
+        self.bodies.push((at, now));
+        self.spied_at.push(at);
+        true
+    }
+
     /// Sees to a body that lies within reach, without taking a step: a hand is free
     /// for that between two blows. Returns whether it is busy with one.
     #[allow(clippy::too_many_arguments)]
@@ -826,6 +846,7 @@ impl Pack {
             let (at, _) = self.bodies.remove(i);
             self.own_kill = !self.spied_at.contains(&at);
             self.spied_at.retain(|spied| *spied != at);
+            self.lying.is_done_with(at, now);
             let (since, walks) = (now, 0);
             self.job =
                 Some(Job { at, since, walks, asked: None, open: None, moving: None, stuck: Vec::new(), held: None });
@@ -989,7 +1010,7 @@ fn free_number(world: &World, asked: [Option<u8>; 2]) -> Option<u8> {
 
 /// The newest body on a tile: its place in the stack and its item. A body is
 /// something that holds things and cannot be picked up, or is called dead.
-fn body_on(world: &World, at: Position) -> Option<(u8, u16)> {
+pub fn body_on(world: &World, at: Position) -> Option<(u8, u16)> {
     let looks_dead = |id: u16| {
         let by_name = world.rules.things.names_a_body(&world.items().name(id).to_lowercase());
         let Some(kind) = world.items().get(id) else { return by_name };
