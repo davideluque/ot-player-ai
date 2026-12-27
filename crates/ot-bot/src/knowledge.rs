@@ -1634,6 +1634,9 @@ const LEAVING_GRACE: Duration = Duration::from_secs(15);
 #[derive(Default)]
 pub struct Claims {
     taken: HashMap<Position, (u32, Instant)>,
+    /// Who hunts where, or is on the way there: the one, or the leader, how many they are,
+    /// and until when that holds. Any number can hunt on the same ground.
+    hunting: HashMap<u32, (Position, usize, Instant)>,
     /// Who keeps away from where, and until when: a real player asked them to.
     kept_away_from: Vec<(Position, u32, Instant)>,
     /// Who found no way to where, and until when they do not try again.
@@ -1677,6 +1680,28 @@ impl Claims {
         owners.len()
     }
 
+    /// `owner` hunts here, or is on its way, with so many all told. It hunts nowhere else.
+    pub fn hunts_at(&mut self, center: Position, owner: u32, heads: usize, hold: Duration) {
+        self.hunting.insert(owner, (center, heads, Instant::now() + hold));
+    }
+
+    pub fn hunts_no_more(&mut self, owner: u32) {
+        self.hunting.remove(&owner);
+    }
+
+    /// Where `owner` hunts.
+    pub fn hunts_where(&self, owner: u32) -> Option<Position> {
+        self.hunting.get(&owner).filter(|(.., until)| *until > Instant::now()).map(|(center, ..)| *center)
+    }
+
+    /// How many others hunt within `tiles` of this place.
+    pub fn hunters_near(&self, center: Position, tiles: u32, owner: u32) -> usize {
+        let now = Instant::now();
+        let near = |pos: &Position| pos.z == center.z && pos.distance(center) <= tiles;
+        let others = self.hunting.iter().filter(|(by, (at, _, until))| **by != owner && *until > now && near(at));
+        others.map(|(_, (_, heads, _))| heads).sum()
+    }
+
     /// `owner` found no way here just now: it does not try again for that long.
     pub fn found_no_way_to(&mut self, here: Position, owner: u32, hold: Duration) {
         let now = Instant::now();
@@ -1700,6 +1725,7 @@ impl Claims {
         self.kept_away_from.iter().any(|(pos, by, until)| *by == owner && *until > Instant::now() && near(*pos))
     }
 
+    /// Lets go of its spot. Where it hunts is another matter.
     pub fn release(&mut self, owner: u32) {
         self.taken.retain(|_, (by, until)| *by != owner && *until > Instant::now());
     }
@@ -2199,5 +2225,22 @@ pub(crate) mod tests {
         assert!(claims.is_free(a, 2) && claims.is_free(b, 2));
         assert!(claims.claim(b, 2, Duration::ZERO));
         assert!(claims.is_free(b, 1), "a claim ends by itself");
+    }
+
+    #[test]
+    fn everybody_who_hunts_on_a_ground_counts() {
+        let (mut claims, minute) = (Claims::default(), Duration::from_secs(60));
+        for owner in 1..=5 {
+            claims.hunts_at(at(1, 1), owner, 1, minute);
+        }
+        claims.hunts_at(at(5, 1), 6, 4, minute);
+        assert_eq!(claims.hunters_near(at(1, 1), 10, 1), 8, "four more by themselves, and a party of four");
+        assert_eq!(claims.hunters_near(at(1, 1), 2, 9), 5);
+        // On to another ground, home, or gone from the game.
+        claims.hunts_at(at(50, 1), 2, 1, minute);
+        claims.hunts_no_more(3);
+        claims.hunts_at(at(1, 1), 4, 1, Duration::ZERO);
+        assert_eq!(claims.hunters_near(at(1, 1), 2, 9), 2);
+        assert_eq!((claims.hunts_where(2), claims.hunts_where(3)), (Some(at(50, 1)), None));
     }
 }
