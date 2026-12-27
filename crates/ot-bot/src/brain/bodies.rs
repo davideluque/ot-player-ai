@@ -5,7 +5,7 @@
 //! and whatever somebody still looks after. With a real player in view it is theirs for a
 //! good while; with another bot near, theirs until some time after they have gone.
 
-use super::pack::body_on;
+use super::pack::bodies_on;
 use crate::knowledge::Knowledge;
 use crate::rng::Rng;
 use crate::world::World;
@@ -152,7 +152,7 @@ fn is_a_players(eyes: &Eyes, item: u16) -> bool {
 
 /// What lies there, if that is a body by its name: a chest is none.
 fn body(eyes: &Eyes, at: Position) -> Option<u16> {
-    let (_, item) = body_on(eyes.world, at)?;
+    let (_, item) = *bodies_on(eyes.world, at).first()?;
     eyes.world.rules.things.names_a_body(&eyes.world.items().name(item).to_lowercase()).then_some(item)
 }
 

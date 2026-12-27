@@ -825,6 +825,7 @@ impl Brain {
             let place = ground.map_or(here, |ground| ground.center);
             let hold = std::time::Duration::from_secs_f64(self.behavior.company.stay_away_minutes * 60.0);
             self.shared.claims.borrow_mut().keep_away_from(place, self.shared.owner, hold);
+            self.caught.goes();
         }
         self.hear_complaints(world, events, now);
         self.reflexes.on_events(events, world.rules, now);
@@ -1524,6 +1525,8 @@ impl Brain {
             }
             self.chooser.finished(goals, true, now);
             self.pack.leave_the_bodies(out);
+            // Whoever it meant to make room for has got it.
+            self.quarrels.has_left(&mut self.rng, now);
             (self.trip, self.trip_over) = (None, false);
             self.plan_fights = false;
         }

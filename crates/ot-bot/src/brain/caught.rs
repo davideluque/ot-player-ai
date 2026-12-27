@@ -62,8 +62,8 @@ pub struct Caught {
     theft: Option<Theft>,
     /// Who has complained, by lower-case name, and when.
     complaints: Vec<(String, f64)>,
-    /// What it is about to answer, to whom, and when.
-    reply: Option<(String, Reply, f64)>,
+    /// What it is about to answer: about which body, to whom, and when.
+    replies: Vec<(u64, String, Reply, f64)>,
 }
 
 /// Whether somebody calls it a thief, in the words of the data files. `said` is without
@@ -112,26 +112,40 @@ impl Caught {
     }
 
     /// Somebody near has complained. One theft gets one answer; only whoever got a cheeky
-    /// one and complains again gets another.
+    /// one and complains again gets another. What is still to be said about the theft before
+    /// has nothing to do with it.
     ///
     /// Who is no `thief` took it for left behind, and is sorry.
     pub fn hears(&mut self, name: &str, thief: bool, personality: &Personality, rng: &mut Rng, now: f64) {
         let who = name.to_lowercase();
-        let open = |theft: &Theft| !theft.settled && theft.cheeky_to.as_ref().is_none_or(|to| *to == who);
-        if !self.is_guilty(now) || self.reply.is_some() || !self.theft.as_ref().is_some_and(open) {
+        let waits = |body: u64| self.replies.iter().any(|(about, ..)| *about == body);
+        let open = |theft: &&Theft| {
+            !theft.settled && theft.cheeky_to.as_ref().is_none_or(|to| *to == who) && !waits(theft.body)
+        };
+        let Some(body) = self.theft.as_ref().filter(open).map(|theft| theft.body).filter(|_| self.is_guilty(now))
+        else {
             return;
-        }
+        };
         self.complaints.retain(|(_, at)| now - at < AGAIN_SECONDS);
         let before = self.complaints.iter().filter(|(other, _)| *other == who).count();
         self.complaints.push((who, now));
         let reply = if thief { decide(personality, before, rng) } else { Reply::GivesIn };
-        self.reply = Some((name.to_string(), reply, now + rng.range(THINKS_SECONDS.0, THINKS_SECONDS.1)));
+        self.replies.push((body, name.to_string(), reply, now + rng.range(THINKS_SECONDS.0, THINKS_SECONDS.1)));
+    }
+
+    /// It was asked to leave, and goes: that is its answer to everything.
+    pub fn goes(&mut self) {
+        self.replies.clear();
+        if let Some(theft) = &mut self.theft {
+            theft.settled = true;
+        }
     }
 
     /// What it does about a complaint, once it has thought about it.
     pub fn answers(&mut self, now: f64) -> Option<(String, Reply)> {
-        let (name, reply, _) = self.reply.take_if(|(_, _, at)| now >= *at)?;
-        if let Some(theft) = &mut self.theft {
+        let due = self.replies.iter().position(|(.., at)| now >= *at)?;
+        let (body, name, reply, _) = self.replies.remove(due);
+        if let Some(theft) = self.theft.as_mut().filter(|theft| theft.body == body) {
             // Answered for, unless they insist.
             if reply == Reply::Cheeky && theft.cheeky_to.is_none() {
                 theft.cheeky_to = Some(name.to_lowercase());
@@ -220,6 +234,34 @@ mod tests {
             caught.hears("Ana", false, &bold, &mut Rng::seeded(seed), 401.0);
             assert_eq!(caught.answers(410.0).unwrap().1, Reply::GivesIn);
         }
+    }
+
+    #[test]
+    fn an_answer_that_waits_is_about_its_own_theft() {
+        for seed in 0..20 {
+            let (me, mut caught, mut rng) = (Personality::default(), Caught::default(), Rng::seeded(seed));
+            caught.has_taken(1, 100.0);
+            caught.hears("Ana", true, &me, &mut rng, 101.0);
+            // Before it has said a word it is at the next body, and that was Bruno's.
+            caught.has_taken(2, 101.2);
+            caught.hears("Bruno", true, &me, &mut rng, 101.4);
+            caught.hears("Bruno", true, &me, &mut rng, 101.5);
+            let mut answered: Vec<String> =
+                (0..4).filter_map(|_| caught.answers(110.0)).map(|(name, _)| name).collect();
+            answered.sort();
+            assert_eq!(answered, ["Ana", "Bruno"]);
+        }
+    }
+
+    #[test]
+    fn whoever_goes_when_asked_to_says_no_more_about_the_theft() {
+        let (me, mut caught, mut rng) = (Personality::default(), Caught::default(), Rng::seeded(1));
+        caught.has_taken(1, 100.0);
+        caught.hears("Ana", true, &me, &mut rng, 101.0);
+        caught.goes();
+        assert_eq!(caught.answers(110.0), None);
+        caught.hears("Ana", true, &me, &mut rng, 111.0);
+        assert_eq!(caught.answers(120.0), None);
     }
 
     #[test]

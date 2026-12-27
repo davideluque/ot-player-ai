@@ -912,7 +912,7 @@ impl Node {
                     let look = Look { world, knowledge, target, real: &real, theirs: &theirs };
                     // Sent away or caught, it has no eye for what others kill any more.
                     if moving_on.sent_away.is_some() || !ctx.steals {
-                        ctx.pack.notes_whose(&look);
+                        ctx.pack.notes_whose(&look, ctx.now);
                     } else {
                         ctx.pack.looks_for_bodies(&look, ctx.steals_from_real, ctx.people, ctx.rng, ctx.now);
                     }
