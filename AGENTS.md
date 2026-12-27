@@ -22,6 +22,11 @@ Bots that play on the Open Tibia server "Ardora" like people. Read this and
   issue there; what could be used to crash it, copy items or cheat goes to the owner
   privately.
 - **Small pull requests, one thing each,** with a test, green on GitHub before merging.
+- **Always "squash and merge",** with a clear title and the number of the pull request in
+  it. Delete the branch afterwards, when it has not changed since. If a second branch
+  stands on it: merge the new `main` into that one, set its base to `main` before the first
+  is deleted, and let the tests run again. No pull request that collects others; to try
+  several together, join them on your own machine.
 - For a bug: show it first, find the cause with evidence, then the smallest fix. Check
   that the new test fails without the fix.
 - When in doubt how something should be: as in the real Tibia, only faster.
