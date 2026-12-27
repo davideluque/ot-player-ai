@@ -29,8 +29,9 @@ const WORDS_SECONDS: (f64, f64) = (6.0, 14.0);
 const HOLDS_SECONDS: f64 = 180.0;
 /// Whoever struck a monster this shortly before the bot went for it was there first.
 const BEFORE_SECONDS: f64 = 10.0;
-/// What it made up its mind to about an enemy beside it holds this long.
-const PEACE_SECONDS: (f64, f64) = (900.0, 2700.0);
+/// What it made up its mind to about an enemy beside it holds this long: longer than
+/// any hunt, as long as they do nothing.
+const PEACE_SECONDS: (f64, f64) = (7200.0, 14400.0);
 /// Against somebody this much stronger nobody begins a fight.
 const FAIR: f64 = 0.85;
 
@@ -241,8 +242,8 @@ impl Quarrels {
             return;
         }
         if quarrel.wrong == Wrong::Before {
-            // Out of sight for a moment: it waits for a better look.
-            let Some(odds) = mood.odds else { return };
+            // Gone before it could think about it: there is nothing to decide.
+            let Some(odds) = mood.odds else { return self.is_over(name) };
             let (answer, why) = beside_an_enemy(mood, odds, quarrel.sore, rng);
             quarrel.answer = Some((answer, now + rng.range(PEACE_SECONDS.0, PEACE_SECONDS.1)));
             let does = match answer {
@@ -317,9 +318,18 @@ impl Quarrels {
         spared
     }
 
-    /// It has come to blows, or cannot any more: that is that.
-    pub fn is_over(&mut self, name: &str) {
+    fn is_over(&mut self, name: &str) {
         self.with.remove(&name.to_lowercase());
+    }
+
+    /// It has gone for them, or left the place to them: with that it is settled, and it
+    /// does not think about the same one again, until they do something.
+    pub fn has_acted(&mut self, name: &str, rng: &mut Rng, now: f64) {
+        self.is_over(name);
+        self.has_beside(name, 0.0, now);
+        if let Some(quarrel) = self.with.get_mut(&name.to_lowercase()) {
+            quarrel.answer = Some((Answer::LetsBe, now + rng.range(PEACE_SECONDS.0, PEACE_SECONDS.1)));
+        }
     }
 }
 
@@ -515,23 +525,54 @@ mod tests {
 
     #[test]
     fn peace_with_an_enemy_lasts_until_they_do_something() {
-        let mut s = Scene::new(0.0, 2);
-        s.quarrels.has_beside("Ana", 0.2, s.now);
-        s.pass(1, None, EVEN, true);
-        let told = s.people.news();
-        assert!(told.len() == 1 && told[0].contains("Ana") && s.said.is_empty(), "{told:?} {:?}", s.said);
-        // It does not think about it again and again.
-        for _ in 0..80 {
+        // Beside Ana, as one that leaves her in peace.
+        let at_peace = |seed: u64| {
+            let mut s = Scene::new(0.0, seed);
             s.quarrels.has_beside("Ana", 0.2, s.now);
+            s.pass(1, None, EVEN, true);
+            matches!(s.quarrels.with["ana"].answer, Some((Answer::LetsBe, _))).then_some(s)
+        };
+        let mut s = (0..20).find_map(at_peace).unwrap();
+        let told = s.people.news();
+        assert!(told.len() == 1 && told[0].contains("leaves Ana in peace"), "{told:?}");
+        // It does not think about it again, all through a long hunt.
+        for _ in 0..100 {
+            s.quarrels.has_beside("Ana", 0.2, s.now);
+            s.pass(60, None, EVEN, true);
+        }
+        assert!(s.people.news().is_empty() && s.said.is_empty() && s.quarrels.is_about("Ana", s.now));
+        assert_eq!((s.quarrels.fights(s.now, |_| true), s.quarrels.leaves(s.now, |_| true)), (None, None));
+        // Then she takes its loot, and hears about it at once.
+        s.pass(120, Some(Wrong::Stole), EVEN, true);
+        assert_eq!(s.said[0], "give it back");
+    }
+
+    #[test]
+    fn whoever_has_left_a_place_to_an_enemy_does_not_leave_the_next_one_too() {
+        let leaves = |seed: u64| {
+            let mut s = Scene::new(0.0, seed);
+            s.quarrels.has_beside("Ana", 1.0, s.now);
+            s.pass(1, None, EVEN, true);
+            s.quarrels.leaves(s.now, |_| true).is_some().then_some(s)
+        };
+        let mut s = (0..20).find_map(leaves).unwrap();
+        s.quarrels.has_acted("Ana", &mut s.rng, s.now);
+        s.people.news();
+        for _ in 0..100 {
+            s.quarrels.has_beside("Ana", 1.0, s.now);
             s.pass(10, None, EVEN, true);
+            assert_eq!(s.quarrels.leaves(s.now, |_| true), None);
         }
-        assert!(s.people.news().is_empty() && s.quarrels.is_about("Ana", s.now));
-        // Then she takes its loot, and hears about it.
-        while s.said.is_empty() {
-            assert!(s.now < 3000.0);
-            s.pass(15, Some(Wrong::Stole), EVEN, true);
-        }
-        assert_eq!(s.said, ["give it back"]);
+        assert!(s.people.news().is_empty());
+    }
+
+    #[test]
+    fn an_enemy_who_was_gone_at_once_is_forgotten() {
+        let mut s = Scene::new(1.0, 3);
+        s.quarrels.has_beside("Ana", 1.0, s.now);
+        let mood = Mood { temper: &s.temper, brave: 1.0, patient: 0.5, odds: None, may_fight: true };
+        s.quarrels.answer("Ana", &mood, &Lines::default(), &mut s.people, &mut s.voice, &mut s.rng, s.now);
+        assert!(s.quarrels.open().is_empty() && s.people.news().is_empty() && !s.quarrels.is_about("Ana", s.now));
     }
 
     #[test]
