@@ -907,12 +907,13 @@ did nothing (seen to since: see "The poor archer, and the others who run out").
   by `otbot status`, `otbot story` and the API.
 - Hunting together, healing and presents now move the score as well.
 - Partners and friends are asked first and always say yes. With a rival or an
-  enemy a bot does not go along, hunt, talk or help. It never attacks one for it.
+  enemy a bot does not go along, talk or help. Beside one on a hunt it mostly hunts on in
+  peace or leaves, and says why (`brain/quarrel.rs`); an old score is settled seldom.
 - `brain/rescue.rs`: a friend badly hurt by a monster is helped from town too. A
   fight a real player has a hand in is left alone.
 - `brain/gifts.rs`: friends among the bots throw each other a few pieces of food,
   potions or ammunition. There is no trade window in this program. Never with a
   real player in sight; what is not taken the giver picks up again.
 - In the log: "now thinks of", "helps", "gives", "got ... from", "hunts side by
-  side with", "asks along", "does not hunt beside", "does not go along with".
+  side with", "asks along", "leaves ... in peace", "does not go along with".
 - Not there: guilds, trades for something in return.

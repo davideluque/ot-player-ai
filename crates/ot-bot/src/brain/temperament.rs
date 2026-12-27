@@ -197,6 +197,8 @@ const CHOICE_HOLDS_SECONDS: f64 = 600.0;
 const PICKED_ON_SECONDS: f64 = 3600.0;
 /// Whoever was still at the bot this shortly before it died has killed it.
 const KILLED_WITHIN_SECONDS: f64 = 3.0;
+/// After this long, what somebody did hurts half as much.
+const SORE_HALF_SECONDS: f64 = 12.0 * 3600.0;
 /// So many of the things somebody did are kept in mind, the latest ones.
 const MOMENTS: usize = 200;
 
@@ -476,6 +478,22 @@ impl People {
     /// Whether a real player struck them a moment ago: such a fight is left alone.
     pub fn in_a_feud(&self, name: &str, now: f64) -> bool {
         self.feuds.get(&name.to_lowercase()).is_some_and(|at| now - at < FEUD_SECONDS)
+    }
+
+    /// How fresh the worst is that this one did to the bot, 0 to 1: half of it is gone
+    /// after half a day.
+    pub fn sore_about(&self, name: &str) -> f64 {
+        let now = today();
+        let weighs = |moment: &Moment| {
+            let worst = match moment.what {
+                What::Killed => 1.0,
+                What::Attacked => 0.6,
+                What::Stole => 0.4,
+                _ => return 0.0,
+            };
+            worst * 0.5f64.powf(now.saturating_sub(moment.at) as f64 / SORE_HALF_SECONDS)
+        };
+        self.moments_with(name).map(weighs).fold(0.0, f64::max)
     }
 
     /// The last things there were with somebody, the latest first.

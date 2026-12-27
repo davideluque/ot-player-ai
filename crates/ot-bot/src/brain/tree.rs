@@ -113,10 +113,10 @@ const QUIET_SECONDS: f64 = 100.0;
 /// A hunter that has found nothing to fight for this long, wherever it looked,
 /// goes home.
 const BARREN_SECONDS: f64 = 600.0;
-/// Whom it does not hunt beside: anybody it holds a grudge against this close by,
-/// for this long. Somebody only passing is let pass.
+/// Whom it makes up its mind about: anybody it holds a grudge against this close by, for
+/// this long, the patient for longer. Somebody only passing is let pass.
 const BESIDE_TILES: u32 = 8;
-const BESIDE_SECONDS: f64 = 8.0;
+const BESIDE_SECONDS: (f64, f64) = (4.0, 14.0);
 /// Hurt on a hunt that is no walk in the park, a bot catches its breath until it has
 /// this share of its health again, and goes home when that takes longer than this.
 const RESTED_SHARE: f64 = 0.85;
@@ -245,7 +245,7 @@ pub struct MovingOn {
     fought_at: Option<f64>,
     /// When the hunt began.
     began: Option<f64>,
-    /// Since when it has had somebody in sight whom it will not hunt beside.
+    /// Since when it has had somebody beside it whom it holds a grudge against.
     beside: Option<f64>,
     own_fights: hunting::OwnFights,
     /// Which ground a real player has asked it to leave, and when: until it is gone.
@@ -273,8 +273,8 @@ fn share_hunted(began: Option<f64>, until: Option<f64>, now: f64) -> f64 {
     times.map_or(0.0, |(began, until)| ((now - began) / (until - began)).clamp(0.0, 1.0))
 }
 
-/// Somebody close by whom the bot holds a grudge against. Those who push in on
-/// others do not mind.
+/// Somebody close by whom the bot holds a grudge against, and has not made up its mind
+/// about yet. Those who push in on others do not mind.
 fn no_company_for_it(ctx: &Ctx, here: Position) -> Option<String> {
     let near = |c: &&crate::world::Creature| {
         c.kind == CreatureKind::Player && c.pos.z == here.z && c.pos.distance(here) <= BESIDE_TILES
@@ -956,14 +956,17 @@ impl Node {
                     let (people, rescuer) = (&mut *ctx.people, &mut *ctx.rescuer);
                     busy_with = rescuer.tick(&aid, people, ctx.reflexes, ctx.mover, ctx.rng, ctx.out);
                 }
-                // Beside somebody it holds a grudge against it does not hunt.
+                // Beside somebody it holds a grudge against it stops to think: stay, or go?
                 let rival = no_company_for_it(ctx, here);
                 moving_on.beside = rival.as_ref().map(|_| moving_on.beside.unwrap_or(ctx.now));
-                let leaves = rival.filter(|_| moving_on.beside.is_some_and(|since| ctx.now - since > BESIDE_SECONDS));
-                let leaves = leaves.or_else(|| {
-                    let still_here = |name: &str| super::company::by_name(ctx.world, name).is_some();
-                    ctx.quarrels.leaves(ctx.now, still_here).map(str::to_string)
-                });
+                let (least, most) = BESIDE_SECONDS;
+                let thinks_after = least + (most - least) * ctx.personality.patient;
+                let long = moving_on.beside.is_some_and(|since| ctx.now - since > thinks_after);
+                if let Some(rival) = rival.filter(|_| long) {
+                    ctx.quarrels.has_beside(&rival, ctx.people.sore_about(&rival), ctx.now);
+                }
+                let still_here = |name: &str| super::company::by_name(ctx.world, name).is_some();
+                let leaves = ctx.quarrels.leaves(ctx.now, still_here).map(str::to_string);
                 let leaves = gives_way.then(|| "a real player".to_string()).or(leaves);
                 if let (None, Some(loot), false) = (&busy_with, &ctx.pack_defs.loot, overtime || off) {
                     let (world, knowledge) = (ctx.world, ctx.knowledge);
@@ -1114,8 +1117,6 @@ impl Node {
                     if let Some(rival) = &leaves {
                         if gives_way {
                             ctx.people.tell(format!("leaves the place to {rival}, as asked"), ctx.now);
-                        } else {
-                            ctx.people.tell_for_good(format!("does not hunt beside {rival}"), ctx.now);
                         }
                         moving_on.beside = None;
                         // It has left: the next place is not left for the same reason.
