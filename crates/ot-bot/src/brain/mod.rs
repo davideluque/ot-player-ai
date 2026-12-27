@@ -556,7 +556,10 @@ impl Brain {
 
     /// Whether it is on its way to where the server lets it out, held by a fight.
     pub fn walks_out(&self, world: &World) -> bool {
-        *self.mover.state() == crate::mover::MoveState::Moving && tree::held_by_a_fight(world, &self.shared.knowledge)
+        let to_safety = self.mover.goal().is_some_and(|goal| self.shared.knowledge.is_safe(goal));
+        to_safety
+            && *self.mover.state() == crate::mover::MoveState::Moving
+            && tree::held_by_a_fight(world, &self.shared.knowledge)
     }
 
     pub fn knowledge(&self) -> &Knowledge {

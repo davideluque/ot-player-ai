@@ -39,11 +39,16 @@ fn logout_patience(rules: &Rules) -> f64 {
     rules.fights.lasts_seconds + LOGOUT_MARGIN
 }
 
+/// The longest a bot takes to leave, from the first time it asks.
+pub fn longest_goodbye(rules: &Rules) -> f64 {
+    gives_up_at(0.0, logout_patience(rules), f64::INFINITY)
+}
+
 /// When it stops asking: after its `patience`, or once it has got to where it was walking
-/// last and has asked there too.
+/// last and has asked there too, however late it got there.
 fn gives_up_at(since: f64, patience: f64, walked_at: f64) -> f64 {
     let until = since + patience;
-    until.max((walked_at + 2.0 * LOGOUT_RETRY).min(until + LOGOUT_WALK_SECONDS))
+    until.max(walked_at.min(until + LOGOUT_WALK_SECONDS) + 2.0 * LOGOUT_RETRY)
 }
 
 /// Everything a bot needs that it shares with the other bots.
@@ -483,6 +488,7 @@ mod tests {
         assert_eq!(gives_up_at(100.0, 75.0, f64::NEG_INFINITY), 175.0);
         assert_eq!(gives_up_at(100.0, 75.0, 120.0), 175.0);
         assert_eq!(gives_up_at(100.0, 75.0, 190.0), 198.0);
-        assert_eq!(gives_up_at(100.0, 75.0, 900.0), 235.0);
+        assert_eq!(gives_up_at(100.0, 75.0, 234.0), 242.0, "there at the last moment, it still asks twice");
+        assert_eq!(gives_up_at(100.0, 75.0, 900.0), 243.0);
     }
 }
