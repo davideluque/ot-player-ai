@@ -1,83 +1,45 @@
 # Status
 
-**What comes next is in the GitHub issues.** Issue #75, "Order of work", is pinned: it
-lists the jobs in order. Take the first open one, close it with a short result, read the
-list again. Ideas for later are in #74.
+**What comes next is in the GitHub issues.** Issue #75, "Order of work", is pinned. Take
+the first open one, close it with a short result, read the list again. Ideas for later
+are in #74.
 
-## Where things stand (26 December 2026)
+## Where things stand (27 December 2026)
 
-- **The bots may play again** (the owner, 26 December); the session that leads this project
-  decides when, how many and how long. #75 says what it tells the others first. All were
-  offline since 02:39 UTC that day. After the clean-up, 3 bots are to stay online.
-- **Under way: braver hunts (#94).** The plan and its steps are in the issue. Done so far:
-  the danger map (`crates/ot-bot/src/danger.rs`, `otbot dangers`), and that bots choose
-  by it: level and courage (`[hunt.courage]`), up to 250 tiles and five floors away. Its
-  levels are estimates until they are compared with real fights. Bots spread out
-  over the places, and hunt on where a real player is, but leave that player's monsters and
-  loot alone.
-- Everything before that is merged. What is owed besides is the
-  eight-hour proof with 15 bots (#72), which has not been done in full, one restart of the
-  server with bots online (#68), and then the clean-up (#73).
-- The bots live on the owner's Canary server, 20 of them, under real names, in nine cities,
-  and take boats between them. The older shared 8.60 server is parked; its profile
-  (`tfs-860`) and its tests stay.
-- One settings file, `config.toml`; accounts in the private `accounts.toml`; see
-  [DEPLOY.md](DEPLOY.md) for running them as a service, and the [README](../README.md)
-  for trying things out.
-- While nobody plays, only as many bots are online as the work needs.
+**The goal is the launch of the server "Ardora"** for its owner and a few friends, with 3
+to 5 bots on a machine with 4 GB. The owner does the launch.
 
-| Milestone | State |
+| | |
 |---|---|
-| 1 to 4: log in, live in town, hunt, go along with a player | done |
-| 5: a long life | built; closed by the eight-hour proof (#72, #16) |
-| 6: relationships | done: friends, partners, rivals, help and gifts |
-| 7: talking without an AI model | done: short answers and small talk about what really happened, in English and Spanish (`behavior/talk.toml`) |
-| 8: ready to learn from a player | the format, a recorder for the bots and `otbot learn` are done ([learning-format.md](learning-format.md)); nothing acts on them yet |
+| Hunting by level and courage (#94) | done |
+| Back after a restart of the server (#68) | done: announced restart, all six bots out before it and back within two and a half minutes |
+| On the new, small machine (#101) | rehearsed with 3, 5 and 10 bots beside the server on 4 GB and two processors: about 230 MB for the bots, 2 GB for everything, a sixth of one processor |
+| Eight hours in one go (#72) | done with 15 bots: no crash, a restart of the server on the way, 240 MB, 11 bots in the game on average and 3 at the lowest moment; seven deaths |
+| Running away less, reacting like a person (#148) | done: two hours with 15 bots, 67 flights where it had been 187 in the same time, a new monster noticed after typically 0.8 s |
+| A cornered bot stops hitting what its weapon cannot hurt (#154) | done: two hours with 15 bots without a death; penned in by skeletons on purpose, three of three found the one monster they could kill, before that none |
+| Whatever comes next | ten open pull requests, none of them played yet: one or two at a time, two hours each |
+| Fights with players and thieves as in the real Tibia (#112) | after the launch work |
 
-To be decided with the owner: an alert when the bots are in trouble (#95).
+Living in a town, friends and rivals, hunting in groups, small talk in English and
+Spanish, boats between cities: all built. The format to learn from recordings exists
+([learning-format.md](learning-format.md)); nothing acts on it yet.
 
-## The long runs so far
-
-| Run | How long with 15 bots | What came of it |
-|---|---|---|
-| 1 | about 3 hours at the end; before that the load brake let only a few play | found #90: a bot that is hurt, hungry and penniless never recovers. Fixed |
-| 2 | about 40 minutes | ended to put in the fix for #92: a bot that stands idle is thrown out by the server. Fixed |
-| 3 | 3 hours, then stopped by the owner's wish | no fault: no deaths, no kicks, nobody stuck |
-
-In all three the program's memory stayed flat (at most 383 MB). In the third the server
-answered in 2.5 ms (median) and 5.1 ms at worst.
+The bots play on a Canary server. The older profile for an 8.60 server (`tfs-860`) and
+its tests stay.
 
 ## What is not perfect
 
-- Eight hours in one go are not proven, nor 15 bots coming back from a server restart.
-  Three bots did come back from one, after 79 to 108 seconds.
-- Nobody is told when the bots are in trouble: somebody has to look at `otbot status`.
-- As a service: the protections of the systemd unit and the start after a reboot are untested.
-- Seen only in tests, not in the game: a potion for a hurt friend, and a stop in the middle
-  of a fight that does not end.
-- The load brake is careful, and also reacts to other programs on the machine: then few bots play.
-- Bots can stay on monsters far below their level (#94).
+- After a lost connection a bot waits for more than a minute before it logs in again, and its
+  character stands there without help (#158). Log the bots out before the server stops.
+- An archer without arrows or spears runs from everything on the way home (#118).
+- A bot that gets nowhere for a reason nobody has thought of may stay at it for long (#157).
+- A mage casts spells at monsters that take no harm from them, and picks hunting places without
+  thinking of its weapon (#153).
+- Nobody is told when the bots are in trouble: somebody has to look at `otbot status` (#95).
+- The levels in `otbot dangers` are estimates.
+- As a service: the start after a reboot of the machine is untested.
+- The load brake is careful and also reacts to other programs on the machine: then few bots play.
 - Somebody idle in the only doorway can shut a bot in for half an hour (#74).
 - A hurt, penniless bot without mana potions needs another bot to come by with food.
-
-## Good to know
-
-- Everything special about one server or version is in its profile
-  (`crates/ot-bot/src/profile.rs`); `crates/ot-bot/tests/neutral.rs` watches that and is
-  never weakened. [adding-a-version.md](adding-a-version.md) says how to add one.
-- The owner's server plays faster than Tibia (attacks, walking, damage to monsters; its own
-  `pace.lua`). What the bots must know of that is under `CANARY_860` in the profile: when the
-  pace changes much, change it there too.
-- What bots do and when is in `behavior/*.toml`; the pieces they name are Rust.
-- `memory.sqlite` changes only by adding a migration at the end of the list.
-- Stopping bots in the middle of a fight leaves their characters in the game for
-  minutes. `otbot stop` therefore lets them finish first.
-- The server throws out whoever has not walked, turned or spoken for about 16 minutes. The
-  bots look another way after ten.
-- New keys in `behavior/*.toml` and the program belong together: an older program refuses
-  keys it does not know. Copy `behavior/` along with every new build.
-- Against real players the bots only defend themselves (`on_real_players = "defend"`).
-  "full" needs the owner's word.
-- The repository is public: no passwords, private paths, game files, recordings or
-  databases. CI looks for them.
-- Why things are the way they are: [NOTES.md](NOTES.md).
+- Seen only in tests, not in the game: a potion for a hurt friend, a stop in the middle of a
+  fight that does not end, and leaving a hunting place when a real player asks.

@@ -44,10 +44,16 @@ const JOB_SECONDS: f64 = 30.0;
 const CHANGE_AGAIN_SECONDS: f64 = 300.0;
 /// The walk to a body is tried this often.
 const WALKS_TO_A_BODY: u8 = 2;
+/// And it asks for one so often at most, if it was drawn away in between.
+const ASKS_FOR_A_BODY: u8 = 3;
 /// The hand a weapon is held in.
 const WEAPON_HAND: Slot = Slot::LeftHand;
-/// When putting on a weapon came to nothing, it is not tried again for this long.
+/// When putting something away or into the quiver came to nothing, it is tried again
+/// after a moment, and then after twice as long each time, up to this.
 const ARM_AGAIN_SECONDS: f64 = 600.0;
+/// So often a thing may stay off before the bot takes it for one it cannot wear. Once
+/// says little: a step at the wrong moment, and the server forgets what it was asked.
+const REFUSALS: u32 = 2;
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct PackDefs {
@@ -145,7 +151,7 @@ pub struct Eat {
 }
 
 /// A body being seen to.
-#[derive(Debug)]
+#[derive(Debug, Default)]
 struct Job {
     at: Position,
     since: f64,
@@ -162,6 +168,21 @@ struct Job {
     stuck: Vec<u16>,
     /// How many things were in it when the bot last looked.
     held: Option<usize>,
+    /// Whether it has taken a step since it asked, and how often it has asked.
+    moved: bool,
+    asks: u8,
+}
+
+impl Job {
+    /// It opened nothing, or closed again. Whoever was drawn away meanwhile asks once more:
+    /// the server opens a body only for one who stands beside it. Returns whether it does.
+    fn asks_again(&mut self) -> bool {
+        let again = self.moved && self.asks < ASKS_FOR_A_BODY;
+        if again {
+            (self.asked, self.open, self.moving, self.held) = (None, None, None, None);
+        }
+        again
+    }
 }
 
 /// A thing on its way from the backpack onto the bot, or back.
@@ -171,7 +192,8 @@ struct Arming {
     wore: Inventory,
     had: Vec<Item>,
     at: f64,
-    /// The item, if it was being put on.
+    /// The item, and whether it was being put on.
+    item: u16,
     putting_on: Option<u16>,
     /// What it takes the place of, when it is better equipment.
     instead_of: Option<Option<u16>>,
@@ -216,11 +238,12 @@ pub struct Pack {
     /// asked, when, and the item if it was being put on.
     arming: Option<Arming>,
     no_arming_until: f64,
+    /// What came to nothing last, and how many times in a row.
+    in_vain: (u16, u32),
     /// The worn quiver was asked to open: under which number, and when.
     quiver_asked: Option<(u8, f64)>,
-    /// There was nothing left in the quiver when it was last seen open.
-    quiver_is_empty: bool,
-    empty_quiver: Container,
+    /// What was in the quiver when it was last seen open.
+    last_quiver: Option<Container>,
     next_quiver_try: f64,
     /// Coins are being changed: how many full piles there were, and when.
     changing: Option<(u16, usize, f64)>,
@@ -244,6 +267,11 @@ impl Pack {
     pub fn on_events(&mut self, events: &[Event], rules: &Rules, now: f64) {
         for event in events {
             match event {
+                Event::SelfMoved { .. } => {
+                    if let Some(job) = self.job.as_mut() {
+                        job.moved = true;
+                    }
+                }
                 Event::Message { class: Notice::Small, text } if text == rules.lines.full => {
                     self.next_meal = now + FULL_SECONDS;
                 }
@@ -317,6 +345,10 @@ impl Pack {
         if self.bag.is_some_and(|number| !world.containers.contains_key(&number)) {
             self.bag = None;
         }
+        // A body it has walked away from keeps its hands no longer than any other.
+        if self.job.as_ref().is_some_and(|job| now - job.since > JOB_SECONDS) {
+            self.drop_job(out);
+        }
         if self.bag.is_some() {
             self.look_into_the_quiver(world, now, rng, out);
             self.arm(world, now, rng, out);
@@ -339,7 +371,8 @@ impl Pack {
             return;
         }
         let for_a_body = self.job.as_ref().and_then(|job| job.asked).map(|(number, _, _)| number);
-        let Some(number) = free_number(world, for_a_body) else { return };
+        let for_the_quiver = self.quiver_asked.map(|(number, _)| number);
+        let Some(number) = free_number(world, [for_a_body, for_the_quiver]) else { return };
         out.push(Deed::UseItem { at: Place::Worn(BACK), item_id: bag.id, index: number });
         self.asked = Some((number, now));
         self.last_request = now;
@@ -378,13 +411,17 @@ impl Pack {
         out.push(Deed::UseItemWith { from: at, from_item_id: item.id, to: at, to_item_id: item.id });
         self.changing = Some((item.id, piles_of(item.id), now));
         self.last_request = now;
+        // Servers let a second go by after this one.
+        self.hands_free_at = now + rng.range(1.2, 2.2);
     }
 
     /// Keeps the worn quiver open: that is how the bot knows how many are left.
     fn look_into_the_quiver(&mut self, world: &World, now: f64, rng: &mut Rng, out: &mut Vec<Deed>) {
         let Some((slot, worn)) = quiver::worn(world.item_types(), &world.inventory) else { return };
         if let Some(open) = quiver::open(world) {
-            self.quiver_is_empty = open.items.is_empty();
+            if self.last_quiver.as_ref() != Some(open) {
+                self.last_quiver = Some(open.clone());
+            }
             self.quiver_asked = None;
             return;
         }
@@ -398,17 +435,20 @@ impl Pack {
         if self.job.is_some() || self.arming.is_some() || now < self.next_quiver_try || now < self.hands_free_at {
             return;
         }
-        let Some(number) = free_number(world, None) else { return };
+        let Some(number) = free_number(world, [self.asked.map(|(number, _)| number), None]) else { return };
         out.push(Deed::UseItem { at: Place::Worn(slot), item_id: worn.id, index: number });
         self.quiver_asked = Some((number, now));
         self.last_request = now;
+        // Asked for something else right after, the server puts that off, and the next
+        // step makes it forget: the arrows would stay in the backpack.
+        self.hands_free_at = now + rng.range(0.8, 2.0);
     }
 
-    /// What is in the quiver, as far as the bot knows: one it put away empty is
-    /// still empty. `None` for one it has not looked into yet.
+    /// What is in the quiver, as far as the bot knows: in one it put away is still what
+    /// was in it. `None` for one it has not looked into yet.
     fn quiver<'a>(&'a self, world: &'a World) -> Option<&'a Container> {
         let put_away = || quiver::worn(world.item_types(), &world.inventory).is_none();
-        quiver::open(world).or_else(|| (self.quiver_is_empty && put_away()).then_some(&self.empty_quiver))
+        quiver::open(world).or_else(|| self.last_quiver.as_ref().filter(|_| put_away()))
     }
 
     /// Whether the bot has a quiver it may use, worn or in the backpack.
@@ -419,7 +459,7 @@ impl Pack {
     /// Sees to it that a bot holds the weapon it would fight with, and has its
     /// arrows in the belt: one thing at a time, as hands do it.
     fn arm(&mut self, world: &World, now: f64, rng: &mut Rng, out: &mut Vec<Deed>) {
-        if let Some(Arming { wore, had, at, putting_on, instead_of }) = &self.arming {
+        if let Some(Arming { wore, had, at, item, putting_on, instead_of }) = &self.arming {
             // Arrows that go into the quiver only leave the backpack.
             let moved = world.inventory != *wore || (instead_of.is_none() && self.carried(world) != had.as_slice());
             if moved {
@@ -429,23 +469,28 @@ impl Pack {
                     self.dressed = Some((new, old));
                     self.shops.took_to_sell(old.unwrap_or(0), u32::from(old.is_some()));
                 }
-                self.arming = None;
+                (self.arming, self.in_vain) = (None, (0, 0));
                 self.hands_free_at = now + rng.range(0.8, 2.0);
             } else if now - *at > ANSWER_SECONDS {
-                // Not for its level or vocation: something else may do. What will
-                // not go into the backpack is tried again much later.
+                let times = if self.in_vain.0 == *item { self.in_vain.1 + 1 } else { 1 };
+                self.in_vain = (*item, times);
                 match *putting_on {
-                    Some(item) => {
+                    // Not for its level or vocation: something else may do.
+                    Some(item) if times >= REFUSALS => {
                         self.unwearable.push(item);
                         self.shops.took_to_sell(item, u32::from(instead_of.is_some()));
+                        self.in_vain = (0, 0);
                     }
-                    None => self.no_arming_until = now + ARM_AGAIN_SECONDS,
+                    _ => {
+                        let wait = rng.range(1.0, 3.0) * f64::from(1u32 << (times - 1).min(10));
+                        self.no_arming_until = now + wait.min(ARM_AGAIN_SECONDS);
+                    }
                 }
                 self.arming = None;
             }
             return;
         }
-        if self.job.is_some() || now < self.hands_free_at || now < self.no_arming_until {
+        if self.job.is_some() || now < self.hands_free_at {
             return;
         }
         let Some((number, bag)) = self.bag.and_then(|number| Some((number, world.containers.get(&number)?))) else {
@@ -465,10 +510,16 @@ impl Pack {
             prefers,
             pile,
         );
+        // What came to nothing waits a while; anything else need not.
+        let waits = |item: u16| now < self.no_arming_until && self.in_vain.0 == item;
         if let Some((request, putting_on)) = step {
+            let Deed::MoveThing { item_id: item, .. } = request else { return };
+            if waits(item) {
+                return;
+            }
             out.push(request);
             let had = bag.items.clone();
-            self.arming = Some(Arming { wore: world.inventory, had, at: now, putting_on, instead_of: None });
+            self.arming = Some(Arming { wore: world.inventory, had, at: now, item, putting_on, instead_of: None });
             self.last_request = now;
             return;
         }
@@ -479,12 +530,16 @@ impl Pack {
         }
         if let Some((index, slot)) = gear::best(world, &self.vocation, &self.unwearable, &bag.items) {
             let (item, from) = (bag.items[index], Place::Held { container: number, index: index as u8 });
+            if waits(item.id) {
+                return;
+            }
             out.push(Deed::MoveThing { from, item_id: item.id, to: Place::Worn(slot), count: 1 });
             let old = world.inventory[slot].map(|item| item.id);
             self.arming = Some(Arming {
                 wore: world.inventory,
                 had: Vec::new(),
                 at: now,
+                item: item.id,
                 putting_on: Some(item.id),
                 instead_of: Some(old),
             });
@@ -779,10 +834,9 @@ impl Pack {
             self.own_kill = !self.spied_at.contains(&at);
             self.spied_at.retain(|spied| *spied != at);
             let (since, walks) = (now, 0);
-            self.job =
-                Some(Job { at, since, walks, asked: None, open: None, moving: None, stuck: Vec::new(), held: None });
+            self.job = Some(Job { at, since, walks, ..Job::default() });
             // A look at what fell, then the hands.
-            self.hands_free_at = now + rng.range(0.3, 1.0);
+            self.hands_free_at = self.hands_free_at.max(now + rng.range(0.3, 1.0));
         }
         if self.job.as_ref().is_some_and(|job| now - job.since > JOB_SECONDS) {
             self.drop_job(out);
@@ -812,12 +866,16 @@ impl Pack {
             return true;
         }
         let pause = |rng: &mut Rng| now + rng.range(0.3, 0.9);
+        let asked = [self.asked, self.quiver_asked].map(|asked| asked.map(|(number, _)| number));
         let Some(number) = job.open else {
-            match job.asked {
-                None => match body_on(world, job.at).zip(free_number(world, self.asked.map(|(number, _)| number))) {
+            let asked_for = job.asked;
+            match asked_for {
+                None => match body_on(world, job.at).zip(free_number(world, asked)) {
                     Some(((stack, item_id), index)) => {
                         out.push(Deed::UseItem { at: Place::Ground { pos: job.at, stack }, item_id, index });
                         job.asked = Some((index, item_id, now));
+                        job.moved = false;
+                        job.asks += 1;
                         self.last_request = now;
                     }
                     // Rotted away, or somebody carried it off.
@@ -832,14 +890,17 @@ impl Pack {
                     self.hands_free_at = pause(rng);
                 }
                 // Nothing in it, or not the bot's to open.
-                Some((_, _, at)) if now - at > ANSWER_SECONDS => self.job = None,
+                Some((_, _, at)) if now - at > ANSWER_SECONDS && !job.asks_again() => self.job = None,
                 Some(_) => {}
             }
             return self.job.is_some();
         };
         let Some(body) = world.containers.get(&number) else {
-            self.job = None;
-            return false;
+            let again = job.asks_again();
+            if !again {
+                self.job = None;
+            }
+            return again;
         };
         // Something is gone that the bot did not take: whoever stands at the
         // body took it, if it is only one who does.
@@ -930,9 +991,11 @@ impl Pack {
     }
 }
 
-/// A container number nobody uses: the lowest, as a client would pick.
-fn free_number(world: &World, taken: Option<u8>) -> Option<u8> {
-    (0..world.rules.things.containers).find(|number| !world.containers.contains_key(number) && Some(*number) != taken)
+/// A container number nobody uses: the lowest, as a client would pick. Those `asked` for
+/// are as good as in use.
+fn free_number(world: &World, asked: [Option<u8>; 2]) -> Option<u8> {
+    let free = |number: &u8| !world.containers.contains_key(number) && !asked.contains(&Some(*number));
+    (0..world.rules.things.containers).find(free)
 }
 
 /// The newest body on a tile: its place in the stack and its item. A body is
@@ -1032,7 +1095,7 @@ pub fn weapon<'a>(
 }
 
 /// Whether this is something to fight with, in a hand.
-fn fights(kind: WeaponKind) -> bool {
+pub fn fights(kind: WeaponKind) -> bool {
     matches!(kind, WeaponKind::Melee | WeaponKind::Wand | WeaponKind::Distance)
 }
 
@@ -1323,7 +1386,9 @@ pub(crate) mod tests {
         let mut pack = Pack::of("paladin").with_open_bag(0);
         let throws = |pack: &Pack, world: &World| pack.throws_left(world);
         assert_eq!(throws(&pack, &world), None, "never looked into: it may be full, and the bow is the better weapon");
-        pack.quiver_is_empty = true;
+        pack.last_quiver = Some(Container { items: vec![Item::new(HAM)], ..Default::default() });
+        assert_eq!(throws(&pack, &world), Some(5), "nothing in it that a bow shoots");
+        pack.last_quiver = Some(Container::default());
         assert_eq!(throws(&pack, &world), Some(5), "it goes on with its spears");
         let arrows = Item { id: ARROW, subtype: Some(50) };
         world.containers.insert(0, bag(vec![Item::new(BOW), Item::new(QUIVER), arrows]));
@@ -1365,13 +1430,140 @@ pub(crate) mod tests {
         assert!((2..100).all(|now| run(&mut pack, &world, f64::from(now)).is_empty()), "once is enough");
         assert_eq!((pack.shops.for_sale(OLD), pack.shops.for_sale(PLATE)), (1, 0));
         assert_eq!(pack.dressed, Some((PLATE, Some(OLD))));
-        // Refused: it is not tried again, and goes to the shop itself.
+        // Refused twice: it is not tried again, and goes to the shop itself.
         world.inventory[Slot::Armor] = Some(Item::new(OLD));
         world.containers.insert(0, bag(PLATE));
         let mut pack = Pack::of("knight").with_open_bag(0);
-        assert_eq!(run(&mut pack, &world, 1.0), [swap]);
-        assert!((2..100).all(|now| run(&mut pack, &world, f64::from(now)).is_empty()));
+        assert_eq!(run(&mut pack, &world, 1.0), std::slice::from_ref(&swap));
+        let again: Vec<Deed> = (2..100).flat_map(|now| run(&mut pack, &world, f64::from(now))).collect();
+        assert_eq!(again, [swap]);
         assert_eq!((pack.shops.for_sale(PLATE), pack.dressed), (1, None));
+    }
+
+    #[test]
+    fn arrows_that_did_not_reach_the_quiver_are_put_in_again_within_seconds() {
+        let mut world = World::new(std::rc::Rc::new(items_with_quivers()), crate::profile::rules());
+        world.inventory[WEAPON_HAND] = Some(Item::new(BOW));
+        world.inventory[QUIVER_HAND] = Some(Item::new(QUIVER));
+        world.inventory[BACK] = Some(Item::new(BACKPACK));
+        let open = |id, items| Container { item: Some(Item::new(id)), capacity: 6, items, ..Default::default() };
+        let arrows = Item { id: ARROW, subtype: Some(100) };
+        world.containers.insert(0, open(BACKPACK, vec![arrows]));
+        let (mut pack, mut rng) = (Pack::of("paladin").with_open_bag(0), Rng::seeded(1));
+        let mut asks = |pack: &mut Pack, world: &World, now: f64| {
+            let mut out = Vec::new();
+            pack.tick(world, now, &mut rng, &mut out);
+            out
+        };
+        assert!(matches!(asks(&mut pack, &world, 1.0)[..], [Deed::UseItem { .. }]), "it looks into the quiver");
+        world.containers.insert(1, open(QUIVER, vec![]));
+        assert!(asks(&mut pack, &world, 1.1).is_empty(), "nobody does both in one go");
+        // The server forgets the first two, as it does when a step comes between.
+        let mut asked = Vec::new();
+        for t in 12..3000 {
+            let now = f64::from(t) / 10.0;
+            for deed in asks(&mut pack, &world, now) {
+                assert!(
+                    matches!(deed, Deed::MoveThing { item_id: ARROW, to: Place::Worn(QUIVER_HAND), .. }),
+                    "{deed:?}"
+                );
+                asked.push(now);
+                if asked.len() == 3 {
+                    world.containers.insert(0, open(BACKPACK, vec![]));
+                    world.containers.insert(1, open(QUIVER, vec![arrows]));
+                }
+            }
+        }
+        assert_eq!(asked.len(), 3, "{asked:?}");
+        assert!(asked[1] - asked[0] < 6.0 && asked[2] - asked[1] < 9.0, "{asked:?}");
+        assert!(!pack.refuses(ARROW) && pack.fights_with(&world) == Some(WeaponKind::Distance));
+        // One that never goes in is not asked for over and over.
+        world.containers.insert(0, open(BACKPACK, vec![arrows]));
+        let often = (3000..39_000).filter(|t| !asks(&mut pack, &world, f64::from(*t) / 10.0).is_empty()).count();
+        assert!((8..=16).contains(&often), "{often} times in an hour");
+        // But that keeps it from nothing else: with a spear instead, the bow goes at once.
+        world.containers.insert(0, open(BACKPACK, vec![Item { id: SPEAR, subtype: Some(5) }]));
+        world.containers.insert(1, open(QUIVER, vec![]));
+        let next: Vec<Deed> = (39_000..39_050).flat_map(|t| asks(&mut pack, &world, f64::from(t) / 10.0)).collect();
+        assert!(matches!(next[..], [Deed::MoveThing { item_id: BOW, .. }, ..]), "{next:?}");
+    }
+
+    #[test]
+    fn a_number_that_was_asked_for_is_not_given_away_again() {
+        let mut world = World::new(std::rc::Rc::new(items()), crate::profile::rules());
+        world.containers.insert(1, Container::default());
+        assert_eq!(free_number(&world, [None, None]), Some(0));
+        assert_eq!(free_number(&world, [Some(0), Some(2)]), Some(3));
+    }
+
+    #[test]
+    fn a_body_it_has_walked_away_from_does_not_keep_the_arrows_out_of_the_quiver() {
+        let mut world = World::new(std::rc::Rc::new(items_with_quivers()), crate::profile::rules());
+        world.inventory[WEAPON_HAND] = Some(Item::new(BOW));
+        world.inventory[QUIVER_HAND] = Some(Item::new(QUIVER));
+        world.inventory[BACK] = Some(Item::new(BACKPACK));
+        let open = |id, items| Container { item: Some(Item::new(id)), capacity: 6, items, ..Default::default() };
+        world.containers.insert(0, open(BACKPACK, vec![Item { id: ARROW, subtype: Some(100) }]));
+        world.containers.insert(1, open(QUIVER, vec![]));
+        let (mut pack, mut rng) = (Pack::of("paladin").with_open_bag(0), Rng::seeded(1));
+        let at = Position::new(100, 100, 7);
+        pack.job = Some(Job { at, ..Job::default() });
+        let mut asks = |now: f64| {
+            let mut out = Vec::new();
+            pack.tick(&world, now, &mut rng, &mut out);
+            out
+        };
+        assert!(asks(JOB_SECONDS).is_empty(), "its hands are at the body");
+        assert!(matches!(asks(JOB_SECONDS + 0.1)[..], [Deed::MoveThing { item_id: ARROW, .. }]));
+    }
+
+    #[test]
+    fn whoever_is_drawn_away_from_a_body_opens_it_when_it_is_back() {
+        use crate::world::tests::{world, DEAD_RAT};
+        use ot_game::{Report, Thing};
+        let (at, beside, away) = (Position::new(101, 100, 7), Position::new(100, 100, 7), Position::new(99, 100, 7));
+        // How often it asks for a body that does not open, or opens and closes again.
+        let asks = |drawn_away: bool, opens: bool| {
+            let mut world = world();
+            let add = Report::TileAdd { pos: at, stack_pos: 1, thing: Thing::Item(Item::new(DEAD_RAT)) };
+            world.apply(add, 0.0, &mut Vec::new());
+            let mut pack = Pack { bodies: vec![(at, 0.0)], ..Pack::default() };
+            let loot = Loot { take: Vec::new(), food: false, worth: None, keep: Vec::new() };
+            let (knowledge, mut mover, mut rng) = (Knowledge::default(), Mover::default(), Rng::seeded(1));
+            let (mut asked, mut asked_at) = (0, None);
+            for tick in 0..290 {
+                let (now, mut out) = (f64::from(tick) * 0.1, Vec::new());
+                let since = asked_at.map_or(0.0, |at| now - at);
+                // A monster half a second later: two seconds and a half of fighting it.
+                let fights = drawn_away && (0.5..3.0).contains(&since);
+                let to = if fights { away } else { beside };
+                if let Some(from) = world.pos.replace(to).filter(|from| *from != to) {
+                    pack.on_events(&[Event::SelfMoved { from, to }], world.rules, now);
+                }
+                pack.tick(&world, now, &mut rng, &mut out);
+                if !fights {
+                    pack.loot(&loot, &world, &knowledge, &mut mover, &mut rng, false, now, &mut out);
+                }
+                for deed in &out {
+                    if let Deed::UseItem { index, .. } = deed {
+                        (asked, asked_at) = (asked + 1, Some(now));
+                        // Open while it stands there; its hands do not get to it.
+                        let open = Container { item: Some(Item::new(DEAD_RAT)), items: vec![], ..Default::default() };
+                        if opens {
+                            world.containers.insert(*index, open);
+                        }
+                    }
+                }
+                if fights {
+                    world.containers.clear();
+                }
+            }
+            assert!(!pack.has_bodies(), "it does not stay at it for ever");
+            asked
+        };
+        assert_eq!(asks(false, false), 1, "not its own to open");
+        assert_eq!(asks(true, false), u32::from(ASKS_FOR_A_BODY));
+        assert_eq!(asks(false, true), 1, "open, and nothing in it");
     }
 
     #[test]

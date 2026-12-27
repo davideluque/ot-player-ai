@@ -55,12 +55,19 @@ pub struct Ctx<'a> {
     /// for the next tick, so one tick never floods the server with packets.
     pub acted: bool,
     /// The body's own fighting, which a hunting step borrows.
+    /// Where it had to run lately, and until when it rather hunts elsewhere.
+    pub ran_from: &'a [(Position, f64)],
     pub reflexes: &'a mut Reflexes,
     pub quarrels: &'a mut super::quarrel::Quarrels,
     /// Whether the bot may begin a fight with a player at all just now.
     pub begins: bool,
+    /// It has drunk its last potion, has no mana for a spell either, and is hurt.
+    pub bare: bool,
     /// Players a killer believes it can beat.
     pub easy: &'a [u32],
+    pub prowl: &'a mut super::prowl::Prowl,
+    /// Whether it keeps out of sight, with the mark of a fight on it.
+    pub hides: bool,
     pub rescuer: &'a mut super::rescue::Rescuer,
     pub reflex_defs: &'a ReflexDefs,
     pub pack: &'a mut Pack,
@@ -134,11 +141,19 @@ const STALE_FIGHT_SECONDS: f64 = 45.0;
 /// However the fight stands, this long after its time the hunter turns for home.
 const OVERTIME_SECONDS: f64 = 90.0;
 /// A fight picked with a player is broken off after this long, and the next
-/// one is not picked before the second time has passed.
+/// one is not picked before the second time has passed. Servers count the players killed
+/// without a cause over a day, from the death of each, and the third may bring the red
+/// skull. With more than half a day between them three do not fit into a day, unless the
+/// other one hits back and the first fight goes on for an hour.
 const PICKED_FIGHT_SECONDS: f64 = 90.0;
-pub const PICK_A_FIGHT_AGAIN_SECONDS: f64 = 8.0 * 3600.0;
+pub const PICK_A_FIGHT_AGAIN_SECONDS: f64 = 12.5 * 3600.0;
+// The first falls at the very end of its fight, the third in the first moment of its own.
+const _: () = assert!(2.0 * PICK_A_FIGHT_AGAIN_SECONDS - PICKED_FIGHT_SECONDS > 24.0 * 3600.0);
 /// Below this share of its health a hunter picks no new fight and heads home.
 const HURT_SHARE: f64 = 0.5;
+/// With nothing left to heal itself with it goes home below this already, and does not wait
+/// to get better among the monsters.
+pub const BARE_SHARE: f64 = 0.7;
 
 enum Kind {
     Sequence {
@@ -308,6 +323,54 @@ fn was_asked_away(ctx: &Ctx, ground: &crate::knowledge::Ground) -> bool {
 /// Whether this is still on the hunting ground, or just beside it.
 pub fn is_on(ground: &crate::knowledge::Ground, here: Position) -> bool {
     here.z == ground.center.z && here.distance(ground.center) <= ground.radius + AROUND_TILES
+}
+
+/// The grounds it would rather not go to now: beside a rival, and where it has just had
+/// to run. With nowhere else to go it goes there after all.
+fn rather_not(ctx: &Ctx) -> Vec<usize> {
+    let mut grounds = grounds_of_rivals(ctx);
+    let ran_from = |ground: &crate::knowledge::Ground| {
+        let near = |place: Position| {
+            place.z == ground.center.z && place.distance(ground.center) <= ground.radius + super::CROWDED_REACH
+        };
+        ctx.ran_from.iter().any(|(place, until)| ctx.now < *until && near(*place))
+    };
+    let bad = ctx.knowledge.grounds.iter().enumerate().filter(|(_, ground)| ran_from(ground));
+    grounds.extend(bad.map(|(i, _)| i));
+    grounds
+}
+
+/// How long a bot tries to get out of the wild after a flight, before it goes on with
+/// whatever comes to its mind there.
+const GET_OUT_SECONDS: f64 = 300.0;
+
+/// After a flight nobody settles down among monsters: it walks to safety first.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum WayOut {
+    /// It is safe, or has tried for long enough.
+    Over,
+    /// On its way there.
+    Walks,
+    /// Here it would go.
+    To(Position),
+    /// Nowhere lets it in just now: its plans go on until one does.
+    Shut,
+}
+
+/// How that stands, for a bot that needs to get out `since` then.
+pub fn way_out(around: &Surroundings, mover: &mut Mover, since: f64, now: f64) -> WayOut {
+    let is_safe = |pos: Position| around.knowledge.is_safe(pos);
+    if around.world.pos.is_some_and(is_safe) || now - since > GET_OUT_SECONDS {
+        return WayOut::Over;
+    }
+    // Towards a closed door it does not walk, not even when it is on its way already.
+    if around.world.conditions.has(Condition::ProtectionZoneBlock) {
+        return WayOut::Shut;
+    }
+    if *mover.state() == MoveState::Moving && mover.goal().is_some_and(is_safe) {
+        return WayOut::Walks;
+    }
+    shelter(around, mover, now).map_or(WayOut::Shut, WayOut::To)
 }
 
 /// The grounds that bots it holds a grudge against are on, or on their way to.
@@ -715,7 +778,7 @@ impl Node {
                     // The ground is chosen once for the trip: an interruption on the
                     // way does not change the bot's mind.
                     if ctx.trip.is_none() {
-                        let rivals = grounds_of_rivals(ctx);
+                        let rivals = rather_not(ctx);
                         let claims = ctx.claims.borrow();
                         *ctx.daring = hunting::goes_crazy(&ctx.hunter, ctx.rng);
                         if *ctx.daring {
@@ -756,8 +819,13 @@ impl Node {
                 if ground.is_some_and(|g| was_asked_away(ctx, g) || lost_heart(g)) {
                     ctx.mover.stop();
                     *started = false;
+                    let not_there = rather_not(ctx);
                     let claims = ctx.claims.borrow();
-                    *ctx.trip = hunting::pick(ctx.knowledge, &claims, ctx.owner, here, &ctx.hunter, ctx.rng, &[]);
+                    let mut pick = |not: &[usize]| {
+                        hunting::pick(ctx.knowledge, &claims, ctx.owner, here, &ctx.hunter, ctx.rng, not)
+                    };
+                    let elsewhere = pick(&not_there);
+                    *ctx.trip = elsewhere.or_else(|| pick(&[]));
                     return if ctx.trip.is_some() { Status::Running } else { Status::Failure };
                 }
                 match ctx.mover.state() {
@@ -852,7 +920,15 @@ impl Node {
                 // What it is fighting; else what is at it; else, while there is time,
                 // the nearest thing worth going for.
                 given_up.retain(|(_, until)| *until > ctx.now);
-                let skip: Vec<u32> = given_up.iter().map(|(id, _)| *id).collect();
+                let mut skip: Vec<u32> = given_up.iter().map(|(id, _)| *id).collect();
+                // And nothing its weapon does no harm to, nor on with one of those.
+                let in_vain = ctx.reflexes.all_in_vain(ctx.world, ctx.now);
+                skip.extend(&in_vain);
+                if ctx.reflexes.target().is_some_and(|id| in_vain.contains(&id)) {
+                    ctx.reflexes.disengage(ctx.out);
+                    ctx.mover.stop();
+                    return Status::Running;
+                }
                 // The walk to the one it was after keeps coming to nothing (once or
                 // twice, something was only in the way): not that one, then.
                 if let (Some(id), MoveState::Failed(_)) = (ctx.reflexes.target(), ctx.mover.state()) {
@@ -881,7 +957,8 @@ impl Node {
                 }
                 // Hurt, it finishes what it is in and starts nothing new.
                 let health = reflexes::health_share(ctx.world);
-                let hurt = health < HURT_SHARE;
+                let bare = ctx.bare;
+                let hurt = health < HURT_SHARE || bare;
                 // Where it can come to that every time, it waits for its health.
                 let waits = ctx.hunter.courage.is_some() && ctx.hunter.level > 0;
                 let attacking = ctx.reflexes.monsters_attacking(ctx.reflex_defs, ctx.world, ctx.now);
@@ -892,11 +969,17 @@ impl Node {
                     Some(_) if bitten || ctx.reflexes.target().is_some() => Some(ctx.now),
                     since => since,
                 };
-                let overtime = ctx.now >= end + OVERTIME_SECONDS;
+                // One that goes for others does not show itself with the mark of it.
+                let hides = ctx.hides;
+                let overtime = ctx.now >= end + OVERTIME_SECONDS && !hides;
                 // Asked by a real player to leave, it ends its fight, takes what is its own
                 // and goes. After a while it goes with whatever is still at it, unless that
                 // stands in its way.
-                if moving_on.sent_away.is_none() && moving_on.walks.is_none() && was_asked_away(ctx, ground) {
+                // On its way there that counts as soon as it is near enough to be asked.
+                let there = moving_on.walks.is_none() || is_on(ground, here);
+                // The place it was sent away from before that does not matter any more.
+                let new = moving_on.sent_away.is_none_or(|(i, _)| Some(i) != *ctx.trip);
+                if new && there && was_asked_away(ctx, ground) {
                     moving_on.sent_away = ctx.trip.map(|i| (i, ctx.now));
                 }
                 let left = |i: usize| ctx.knowledge.grounds.get(i).is_none_or(|ground| !is_on(ground, here));
@@ -919,7 +1002,7 @@ impl Node {
                 // On its way to a ground on another floor it does not hunt on this one.
                 let elsewhere = moving_on.walks.is_some() && here.z != ground.center.z;
                 let stays = moving_on.rests.is_none() && moving_on.sent_away.is_none() && !elsewhere;
-                let looking = ctx.now < end && !hurt && stays;
+                let looking = ctx.now < end && !hurt && stays && !hides;
                 let fears = ctx.mover.fears().to_vec();
                 // What it is fighting and what is at it come first; then the bodies;
                 // then, while there is time, the next one.
@@ -971,7 +1054,7 @@ impl Node {
                     ctx.quarrels.leaves(ctx.now, still_here).map(str::to_string)
                 });
                 let leaves = gives_way.then(|| "a real player".to_string()).or(leaves);
-                if let (None, Some(loot), false) = (&busy_with, &ctx.pack_defs.loot, overtime || off) {
+                if let (None, Some(loot), false) = (&busy_with, &ctx.pack_defs.loot, overtime || off || bare) {
                     let (world, knowledge) = (ctx.world, ctx.knowledge);
                     // The hands wait while a remedy waits for the server's answer.
                     let hold = ctx.reflexes.remedy_pending(ctx.now);
@@ -980,7 +1063,9 @@ impl Node {
                     }
                 }
                 // Something worth having lies about, and nothing is at the bot.
-                if let (None, Some(loot), false) = (&busy_with, &ctx.pack_defs.loot, overtime || off || gives_way) {
+                if let (None, Some(loot), false) =
+                    (&busy_with, &ctx.pack_defs.loot, overtime || off || bare || gives_way)
+                {
                     let eyes = Eyes { world: ctx.world, knowledge: ctx.knowledge, loot, is_bot: ctx.is_bot };
                     let hold = ctx.reflexes.remedy_pending(ctx.now);
                     let (reach, back) = (FIND_TILES_HUNTING, false);
@@ -992,7 +1077,36 @@ impl Node {
                         ctx.pack.shops.took_to_sell(item, for_a_shop);
                     }
                 }
-                if let (None, true, None) = (&busy_with, looking, &leaves) {
+                // But it leaves where it was asked to, and does not sit still under fire.
+                if let (None, true, false, None) = (&busy_with, hides, bitten, moving_on.sent_away) {
+                    let ours = |name: &str| ctx.bands.borrow().hunts_beside(ctx.owner, name);
+                    ctx.prowl.hide(ctx.world, ctx.knowledge, ours, ctx.mover, ctx.rng, ctx.now);
+                    busy_with = Some("keeping out of sight".to_string());
+                }
+                // The rare one that picks fights: with somebody it can beat, and unseen.
+                let mut strikes = None;
+                if !(ctx.temper.attacks && ctx.begins) || moving_on.sent_away.is_some() {
+                    ctx.prowl.forget(ctx.mover);
+                } else if busy_with.is_none() && looking && leaves.is_none() {
+                    // Not even one of those goes for a friend. And what it has with
+                    // somebody already goes its own way.
+                    let suits = |c: &crate::world::Creature| {
+                        ctx.easy.contains(&c.id)
+                            && (ctx.fair_game)(&c.name)
+                            && !ctx.people.tie(&c.name).good()
+                            && !ctx.bands.borrow().hunts_beside(ctx.owner, &c.name)
+                            && !ctx.quarrels.is_about(&c.name, ctx.now)
+                    };
+                    let good: Vec<u32> = ctx.world.visible_creatures().filter(|c| suits(c)).map(|c| c.id).collect();
+                    let suits = |c: &crate::world::Creature| good.contains(&c.id);
+                    let (world, knowledge, temper) = (ctx.world, ctx.knowledge, ctx.temper);
+                    match ctx.prowl.tick(world, knowledge, temper, suits, ctx.people, ctx.mover, ctx.rng, ctx.now) {
+                        super::prowl::Move::Follows => busy_with = Some("keeping an eye on somebody".to_string()),
+                        super::prowl::Move::Strikes(id) => strikes = Some(id),
+                        super::prowl::Move::Nothing => {}
+                    }
+                }
+                if let (None, true, None, None) = (&busy_with, looking, &leaves, strikes) {
                     let next =
                         |skip: &[u32]| hunting::prey(ctx.world, ground, here, skip, &fears, ctx.hunter.pushy, &theirs);
                     // One or the other escapes its notice as long as there are more.
@@ -1006,35 +1120,23 @@ impl Node {
                         }
                     }
                 }
-                // The rare one that picks fights: somebody alone, now and then.
                 // Or one that has asked somebody to stop, and has had enough of them.
                 let opponent = |name: &str| hunting::opponent(ctx.world, ctx.knowledge, here, name);
                 let there = |name: &str| opponent(name).is_some() && (ctx.fair_game)(name);
                 let enough_of = ctx.quarrels.fights(ctx.now, there).map(str::to_string);
-                let picks = ctx.temper.attacks || enough_of.is_some();
-                if let (None, true, false, true, true) = (&busy_with, looking, hurt, picks, ctx.begins) {
-                    // Not even one of those goes for a friend.
-                    let fair_game = |name: &str| (ctx.fair_game)(name) && !ctx.people.tie(name).good();
-                    let victim = match &enough_of {
-                        // A killer looks for an easy win here too.
-                        Some(name) => hunting::opponent(ctx.world, ctx.knowledge, here, name)
-                            .filter(|id| fair_game(name) && (!ctx.temper.attacks || ctx.easy.contains(id))),
-                        // What it has with somebody already goes its own way.
-                        None => hunting::victim(ctx.world, ctx.knowledge, here, |name| {
-                            fair_game(name) && !ctx.quarrels.is_about(name, ctx.now)
-                        })
-                        .filter(|id| ctx.easy.contains(id)),
-                    };
-                    if let Some(id) = victim {
-                        let name = ctx.reflexes.engage(id, &around, ctx.mover, ctx.now, ctx.out);
-                        busy_with = name.map(|name| format!("attacking {name}"));
-                        // Only an attack that was really asked for counts as one.
-                        let asked = ctx.reflexes.target() == Some(id);
-                        if let (Some(doing), Some(victim), true) = (&busy_with, ctx.world.creatures.get(&id), asked) {
-                            ctx.people.picks_on(&victim.name, ctx.now);
-                            ctx.people.tell_for_good(format!("picks a fight: {doing}"), ctx.now);
-                            ctx.quarrels.is_over(&victim.name);
-                        }
+                // But not of a friend.
+                let enough_of = enough_of.filter(|name| !ctx.people.tie(name).good()).and_then(|name| opponent(&name));
+                let victim = hunting::goes_for(ctx.begins, ctx.temper.attacks, ctx.easy, enough_of, strikes);
+                if let (None, true, false, Some(id)) = (&busy_with, looking, hurt, victim) {
+                    let name = ctx.reflexes.engage(id, &around, ctx.mover, ctx.now, ctx.out);
+                    busy_with = name.map(|name| format!("attacking {name}"));
+                    // Only an attack that was really asked for counts as one.
+                    let asked = ctx.reflexes.target() == Some(id);
+                    if let (Some(doing), Some(victim), true) = (&busy_with, ctx.world.creatures.get(&id), asked) {
+                        ctx.people.picks_on(&victim.name, ctx.now);
+                        ctx.people.tell_for_good(format!("picks a fight: {doing}"), ctx.now);
+                        ctx.quarrels.is_over(&victim.name);
+                        ctx.prowl.has_struck();
                     }
                 }
                 // What was just gone for may be dead before the next look.
@@ -1054,6 +1156,8 @@ impl Node {
                 // anywhere for so long that the day is better spent in town.
                 let mut home = if ctx.now >= end {
                     Some("time to go")
+                } else if bare {
+                    Some("nothing left to heal with")
                 } else if (hurt && !waits) || moving_on.rests.is_some_and(|since| ctx.now - since > REST_SECONDS) {
                     Some("hurt")
                 } else if ctx.now - fought_at > BARREN_SECONDS {
@@ -1113,7 +1217,8 @@ impl Node {
                         ctx.quarrels.is_over(rival);
                     }
                     moving_on.left.extend(*ctx.trip);
-                    moving_on.left.extend(grounds_of_rivals(ctx));
+                    let not_there = rather_not(ctx);
+                    moving_on.left.extend(&not_there);
                     let time_left = end - ctx.now > MOVE_ON_SECONDS;
                     let mut choose = |left: &[usize]| {
                         let claims = ctx.claims.borrow();
@@ -1124,8 +1229,12 @@ impl Node {
                     // back there meanwhile. With one ground only, it waits on it.
                     // (Unless somebody is on it whom it will not have beside it.)
                     if let (None, true, Some(current), None) = (next, time_left, *ctx.trip, &leaves) {
-                        moving_on.left = vec![current];
+                        moving_on.left = [&[current][..], &not_there].concat();
                         next = choose(&moving_on.left);
+                        if next.is_none() {
+                            moving_on.left = vec![current];
+                            next = choose(&moving_on.left);
+                        }
                         if next.is_none() {
                             *quiet_since = Some(ctx.now);
                             return Status::Running;
