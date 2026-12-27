@@ -23,12 +23,12 @@ use crate::wardrobe::{today, Wardrobe};
 use anyhow::{anyhow, bail, Context, Result};
 use ot_data::{GameData, Source};
 use ot_game::{Position, Rules};
-use std::cell::{Cell, RefCell};
+use std::cell::RefCell;
 use std::collections::HashSet;
 use std::future::Future;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
-use tokio::sync::{mpsc, watch};
+use tokio::sync::{mpsc, watch, Mutex};
 
 /// Closing a connection without a logout keeps the character in the game for a
 /// while (the rules say how long). A bot waits this much longer than that before it
@@ -235,19 +235,57 @@ impl std::fmt::Display for NobodyGetsIn {
 
 impl std::error::Error for NobodyGetsIn {}
 
-/// Hands out login times so that bots arrive one at a time.
+/// Those coming back to a character still in the game wait only a second or so
+/// between tries. New arrivals wait their turn among themselves as well.
 struct LoginGate {
-    next: Cell<Instant>,
+    next: Mutex<Instant>,
+    arrivals: Mutex<()>,
+    next_arrival: watch::Sender<Instant>,
     interval: Duration,
 }
 
 impl LoginGate {
-    /// The next free moment. Nobody arrives on the dot: each interval is up to
-    /// half as long again.
-    fn take_slot(&self, rng: &mut Rng) -> Instant {
-        let slot = self.next.get().max(Instant::now());
-        self.next.set(slot + self.interval.mul_f64(rng.range(1.0, 1.5)));
-        slot
+    fn new(interval: Duration) -> Self {
+        let now = Instant::now();
+        Self { next: Mutex::new(now), arrivals: Mutex::new(()), next_arrival: watch::channel(now).0, interval }
+    }
+
+    /// Only somebody coming back holds the gate while waiting. A new arrival
+    /// steps aside and looks again when it is time, or a login failed. It gets
+    /// the end of its own pause back in case it too fails to get in.
+    async fn take_slot(&self, back: bool, rng: &mut Rng) -> Option<Instant> {
+        if back {
+            let mut next = self.next.lock().await;
+            tokio::time::sleep_until((*next).into()).await;
+            *next = Instant::now() + Duration::from_secs_f64(rng.range(1.0, 1.5));
+            return None;
+        }
+        let _first = self.arrivals.lock().await;
+        let mut arrival = self.next_arrival.subscribe();
+        loop {
+            let mut next = self.next.lock().await;
+            let at = (*next).max(*arrival.borrow_and_update());
+            let now = Instant::now();
+            if now >= at {
+                let factor = rng.range(1.0, 1.5);
+                *next = now + Duration::from_secs_f64(factor);
+                let until = now + self.interval.mul_f64(factor);
+                self.next_arrival.send_replace(until);
+                return Some(until);
+            }
+            drop(next);
+            tokio::select! {
+                _ = tokio::time::sleep_until(at.into()) => {}
+                _ = arrival.changed() => {}
+            }
+        }
+    }
+
+    /// A slow refusal must not undo the pause for a later arrival.
+    fn failed(&self, until: Instant) {
+        if *self.next_arrival.borrow() == until {
+            self.next_arrival.send_replace(Instant::now());
+        }
     }
 }
 
@@ -318,8 +356,9 @@ async fn supervise(
     // What the waits before the next logins grow from.
     let mut first_wait = min_retry;
     let mut farewell = Farewell::Out;
-    // When it last left the game without the server saying so.
-    let mut hung_up: Option<Instant> = None;
+    // A failed login says nothing about the character left in the game last time.
+    let mut standing_until = None;
+    let mut coming_back = false;
     // Whether the server let it out just now, at the end, and the log does not say so yet.
     let mut let_out = false;
     // Whom the bot remembers: kept from one session to the next.
@@ -359,14 +398,24 @@ async fn supervise(
             }
             has_place = true;
         }
-        if !std::mem::take(&mut in_queue) {
-            let slot = gate.take_slot(&mut rng);
+        let arrival = if std::mem::take(&mut in_queue) {
+            None
+        } else {
+            let until = standing_until.unwrap_or_else(Instant::now);
+            let back = coming_back && Instant::now() < until;
             status.borrow_mut().set("waiting", "its turn to log in");
-            let turn = sleep_or_stop(slot.saturating_duration_since(Instant::now()), &mut stop);
-            if while_there_is_room(&setup.roster, &name, turn).await == Some(true) {
-                break;
+            tokio::select! {
+                biased;
+                _ = stop.wait_for(|s| *s) => break,
+                _ = setup.roster.no_room_for(&name) => continue,
+                _ = tokio::time::sleep_until(until.into()), if back => {
+                    setup.roster.give_up_place(&name);
+                    has_place = false;
+                    continue;
+                }
+                slot = gate.take_slot(back, &mut rng) => slot,
             }
-        }
+        };
         // While it waited for its turn, everybody was told to leave, or fewer may play.
         if !setup.roster.has_room_for(&name) {
             continue;
@@ -375,31 +424,33 @@ async fn supervise(
         let logins = status.borrow().logins;
         let outcome = bot::run_session(&setup, &entry, &mut behavior, &status, (&people, &savings), &mut stop).await;
         let was_online = status.borrow().logins > logins;
-        if was_online {
-            let doubtful = matches!(
-                &outcome,
-                Err(_) | Ok(SessionEnd::Unconfirmed | SessionEnd::BreakUnconfirmed(_) | SessionEnd::ConnectionLost)
-            );
-            hung_up = doubtful.then(Instant::now);
-            let stands = doubtful.then(|| may_stand_for(rules, status.borrow().in_a_fight));
-            setup.roster.left_the_game(&name, stands);
-        }
         let lost_line = was_online && matches!(&outcome, Err(_) | Ok(SessionEnd::ConnectionLost));
         let back_soon = lost_line && rules.fights.hands_over;
         if was_online {
             let in_a_fight = status.borrow().in_a_fight;
+            let doubtful = matches!(
+                &outcome,
+                Err(_) | Ok(SessionEnd::Unconfirmed | SessionEnd::BreakUnconfirmed(_) | SessionEnd::ConnectionLost)
+            );
+            let stands = doubtful.then(|| may_stand_for(rules, in_a_fight));
+            standing_until = stands.map(|time| Instant::now() + time);
+            coming_back = back_soon;
+            setup.roster.left_the_game(&name, stands);
             first_wait = if lost_line { wait_after_a_lost_line(rules, in_a_fight) } else { min_retry };
+        } else if let Some(until) = arrival {
+            gate.failed(until);
         }
         setup.watches.of(&name, |watch| watch.away(&status.borrow(), &entry.vocation));
         if forgotten(back_soon, status.borrow().online_seconds, began.elapsed()) {
             failures = 0;
         }
-        // Out of the game, however it went: the place is free for whoever waits.
-        // On the server's own waiting list the bot is still on its way in, and so is
-        // one that tries again in a moment, as long as there is room for it.
-        let on_its_way = outcome.as_ref().is_err_and(|error| error.downcast_ref::<WaitList>().is_some())
-            || (back_soon && failures == 0 && setup.roster.has_room_for(&name));
-        if !on_its_way || *stop.borrow() {
+        // A bot on the server's waiting list keeps its place. So does one coming
+        // back to a character that may still stand there, even after failed tries.
+        let permanent = outcome.as_ref().is_err_and(|error| bot::is_permanent_refusal(error, rules));
+        let keep_until = standing_until
+            .filter(|&until| coming_back && !permanent && Instant::now() < until && setup.roster.has_room_for(&name));
+        let on_list = outcome.as_ref().is_err_and(|error| error.downcast_ref::<WaitList>().is_some());
+        if (keep_until.is_none() && !on_list) || *stop.borrow() {
             setup.roster.give_up_place(&name);
             has_place = false;
         }
@@ -479,7 +530,7 @@ async fn supervise(
                 (format!("the server ended the session: {}", reason.replace('\n', " ")), min_retry)
             }
             Ok(SessionEnd::ConnectionLost) => ("lost the connection".to_string(), first_wait),
-            Err(error) if bot::is_permanent_refusal(&error, rules) && logins > 0 => {
+            Err(error) if permanent && logins > 0 => {
                 let note = format!("{error:#}");
                 log::line(&name, format!("{note}; trying again in an hour"));
                 if away(REFUSED_RETRY_SECONDS * rng.range(1.0, 1.2), &note, &status, &mut stop).await {
@@ -487,7 +538,7 @@ async fn supervise(
                 }
                 continue;
             }
-            Err(error) if bot::is_permanent_refusal(&error, rules) => {
+            Err(error) if permanent => {
                 log::line(&name, format!("{error:#}; not trying again"));
                 status.borrow_mut().set("failed", format!("{error:#}"));
                 // Keep the reason on show; the program goes on with the other bots.
@@ -503,8 +554,19 @@ async fn supervise(
         log::line(&name, format!("{note}; trying again in {wait:.0} s"));
         let why = format!("{note}; trying again");
         let waited = away(wait, &why, &status, &mut stop);
-        let stopped = if has_place {
-            while_there_is_room(&setup.roster, &name, waited).await == Some(true)
+        let stopped = if let Some(until) = keep_until {
+            tokio::pin!(waited);
+            tokio::select! {
+                biased;
+                _ = tokio::time::sleep_until(until.into()) => {
+                    // The place is free, but the rest of the wait still counts.
+                    setup.roster.give_up_place(&name);
+                    has_place = false;
+                    waited.await
+                }
+                _ = setup.roster.no_room_for(&name) => false,
+                stopped = &mut waited => stopped,
+            }
         } else {
             waited.await
         };
@@ -516,8 +578,7 @@ async fn supervise(
         setup.roster.give_up_place(&name);
     }
     // It lost the connection a while ago: its character may stand there still.
-    let in_a_fight = status.borrow().in_a_fight;
-    if farewell == Farewell::Out && hung_up.is_some_and(|at| at.elapsed() < may_stand_for(rules, in_a_fight)) {
+    if farewell == Farewell::Out && standing_until.is_some_and(|until| Instant::now() < until) {
         farewell = Farewell::Unconfirmed("the connection was gone before the server said it was out".into());
     }
     match &farewell {
@@ -591,10 +652,7 @@ async fn run_with(
 
     let (stop_tx, stop_rx) = watch::channel(false);
     let (behavior_tx, behavior_rx) = watch::channel(behavior);
-    let gate = Rc::new(LoginGate {
-        next: Cell::new(Instant::now()),
-        interval: Duration::from_secs_f64(config.bots.login_interval_seconds),
-    });
+    let gate = Rc::new(LoginGate::new(Duration::from_secs_f64(config.bots.login_interval_seconds)));
     let mut statuses: Vec<Rc<RefCell<BotStatus>>> = Vec::new();
     // Those whose hours the settings say come and go by those alone.
     let keep_hours: Rc<RefCell<HashSet<String>>> = Rc::default();
@@ -1012,6 +1070,26 @@ mod tests {
     }
 
     #[tokio::test(flavor = "current_thread")]
+    async fn after_a_failed_try_those_coming_back_go_first_but_still_one_at_a_time() {
+        let gate = &LoginGate::new(Duration::from_secs(90));
+        let turn = |back| async move {
+            let until = gate.take_slot(back, &mut Rng::seeded(7)).await;
+            (Instant::now(), until)
+        };
+        let (start, first) = turn(false).await;
+        gate.failed(first.unwrap());
+        // The newcomer is there first, but the other two are ready before the gate opens.
+        let tries = async { tokio::join!(biased; turn(false), turn(true), turn(true)) };
+        let ((new, until), (one, _), (two, _)) = tokio::time::timeout(Duration::from_secs(15), tries).await.unwrap();
+        let pause = Duration::from_millis(950);
+        assert!(one >= start + pause && two >= one + pause && new >= two + pause);
+        let until = until.unwrap();
+        assert!(until >= new + Duration::from_secs(89), "new arrivals still wait the long interval");
+        gate.failed(first.unwrap());
+        assert_eq!(*gate.next_arrival.borrow(), until, "a late failure cannot shorten a later pause");
+    }
+
+    #[tokio::test(flavor = "current_thread")]
     async fn whoever_is_not_in_the_game_makes_room_before_the_others() {
         let roster = Roster::new(3);
         let (_stop, mut stop) = watch::channel(false);
@@ -1151,7 +1229,7 @@ mod tests {
         // The fourth waits for a place: it must not get that of one who is back in a moment.
         setup.roster.set_wanted(3);
         let setup = Rc::new(setup);
-        let gate = Rc::new(LoginGate { next: Cell::new(Instant::now()), interval: Duration::from_millis(500) });
+        let gate = Rc::new(LoginGate::new(Duration::from_millis(500)));
         let (_behavior, behavior) = watch::channel(Rc::new(behavior));
         let (stop, stopping) = watch::channel(false);
         let mut statuses: Vec<Rc<RefCell<BotStatus>>> = Vec::new();
@@ -1176,7 +1254,7 @@ mod tests {
             assert!(cut.elapsed() < Duration::from_secs(45), "well before the 70 seconds of old: {:?}", cut.elapsed());
             assert_eq!(back(&sim.events())[0], "Bot 3", "the one in a fight first");
             assert_eq!(logins(&sim.events()), 3, "their places were kept for them");
-            // Now there is a place for everybody: only the first try keeps its own.
+            // Now there is a place for everybody.
             setup.roster.set_wanted(4);
             until("all four in the game", || online(4)).await;
             assert!(!fighter.borrow().in_a_fight, "that was the last session's");
@@ -1212,9 +1290,66 @@ mod tests {
     }
 
     #[tokio::test(flavor = "current_thread")]
+    async fn a_bot_that_lost_the_line_keeps_its_place_after_a_failed_try() {
+        let (sim, dir, config) = install("back-again", 2, 1).await;
+        let (setup, behavior) = setup_that_hands_over(&config);
+        setup.roster.set_wanted(1);
+        let runtime = config.paths.runtime.clone();
+        let test = async {
+            let running = tokio::task::spawn_local(run_with(config, setup, behavior, std::future::pending()));
+            status_says(&runtime, "\"state\":\"online\"").await;
+            status_says(&runtime, "waiting for a free place").await;
+            sim.refuse_next_login();
+            sim.cut_line("Bot 1");
+            let soon = Duration::from_secs(60);
+            sim.wait_for("the first try to fail", soon, |e| {
+                e.iter().any(|event| matches!(event, SimEvent::LoginRefused { character, .. } if character == "Bot 1"))
+            })
+            .await;
+            sim.wait_for("somebody to get in", soon, |e| logins(e) > 1 || !back(e).is_empty()).await;
+            assert_eq!(logins(&sim.events()), 1, "the second bot took the first one's place");
+            assert_eq!(back(&sim.events()), ["Bot 1"]);
+            status_says(&runtime, "\"state\":\"online\"").await;
+            let answer = control::send(&runtime, Command::StopNow).await.unwrap();
+            assert_eq!(answer.as_deref(), Some("ok: every bot is logged out"));
+            running.await.unwrap().unwrap();
+        };
+        tokio::task::LocalSet::new().run_until(test).await;
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn a_refusal_costs_no_long_wait_and_a_bot_that_lost_the_line_passes_one_waiting_to_play() {
+        let (sim, dir, config) = install("back-first", 3, 90).await;
+        let file = &config.bots.file;
+        let bots = std::fs::read_to_string(file).unwrap();
+        // The server does not know the first character.
+        std::fs::write(file, bots.replacen("Bot 1", "Bot 4", 1)).unwrap();
+        let (setup, behavior) = setup_that_hands_over(&config);
+        let runtime = config.paths.runtime.clone();
+        let test = async {
+            let running = tokio::task::spawn_local(run_with(config, setup, behavior, std::future::pending()));
+            let soon = Duration::from_secs(30);
+            sim.wait_for("the first to be refused", soon, |e| {
+                e.iter().any(|event| matches!(event, SimEvent::LoginRefused { .. }))
+            })
+            .await;
+            sim.wait_for("the second to get in", soon, |e| logins(e) == 1).await;
+            status_says(&runtime, "\"state\":\"online\"").await;
+            sim.cut_line("Bot 2");
+            sim.wait_for("the second to come back", soon, |e| back(e) == ["Bot 2"]).await;
+            assert_eq!(logins(&sim.events()), 1, "the third still waits the full interval");
+            status_says(&runtime, "\"state\":\"online\"").await;
+            let answer = control::send(&runtime, Command::StopNow).await.unwrap();
+            assert_eq!(answer.as_deref(), Some("ok: every bot is logged out"));
+            running.await.unwrap().unwrap();
+        };
+        tokio::task::LocalSet::new().run_until(test).await;
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test(flavor = "current_thread")]
     async fn a_stop_while_a_bot_waits_to_come_back_is_quick_and_does_not_say_that_it_is_out() {
-        // With so long between two logins it would wait at the gate until long after the
-        // character is taken to be gone.
         let (sim, dir, config) = install("cut-stop", 1, 90).await;
         let (setup, behavior) = setup_that_hands_over(&config);
         let runtime = config.paths.runtime.clone();
@@ -1223,7 +1358,7 @@ mod tests {
             sim.wait_for("the login", Duration::from_secs(30), |e| logins(e) == 1).await;
             status_says(&runtime, "\"state\":\"online\"").await;
             sim.cut_line("Bot 1");
-            status_says(&runtime, "its turn to log in").await;
+            status_says(&runtime, "; trying again").await;
             let asked = Instant::now();
             let answer = control::send(&runtime, Command::Stop).await.unwrap().unwrap_or_default();
             assert!(answer.starts_with("error: not every logout was confirmed: Bot 1"), "{answer}");
