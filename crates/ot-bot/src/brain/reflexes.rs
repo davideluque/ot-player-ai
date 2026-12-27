@@ -618,6 +618,11 @@ impl Reflexes {
         names.collect::<Vec<_>>().join(", ")
     }
 
+    /// From now on this one is an enemy like those that have struck at the bot.
+    pub fn goes_for(&mut self, id: u32, now: f64) {
+        self.attackers.insert(id, now);
+    }
+
     /// Everyone who struck at the bot lately and is still in sight: (id, monster?).
     fn attackers_now(&self, defs: &ReflexDefs, world: &World, now: f64) -> Vec<(u32, bool)> {
         let Some(here) = world.pos else { return Vec::new() };
