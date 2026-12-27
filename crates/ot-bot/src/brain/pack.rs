@@ -19,7 +19,7 @@ use ot_game::report::{Notice, Voice};
 use ot_game::rules::FightsWith;
 use ot_game::Deed;
 use ot_game::{CreatureKind, Item, Place, Position, Rules, Slot};
-use std::collections::HashSet;
+use std::collections::HashMap;
 
 /// So long a thief leaves real players in peace after it had an eye on a body of theirs.
 const CONTENT_SECONDS: (f64, f64) = (20.0 * 60.0, 90.0 * 60.0);
@@ -39,6 +39,8 @@ const BODY_SECONDS: f64 = 60.0;
 const BODY_TILES: u32 = 8;
 /// A player this near a hurt monster is taken to be the one fighting it.
 const REACH_TILES: u32 = 5;
+/// So long after it was last seen the bot remembers that a monster is a real player's.
+const FORGET_SECONDS: f64 = 600.0;
 /// After "You are full." there is no point in trying for a while.
 const FULL_SECONDS: f64 = 300.0;
 /// With nothing to eat, look again after this long.
@@ -155,10 +157,55 @@ pub struct Eat {
     pub every: (f64, f64),
 }
 
+/// Which of the bodies on a tile is meant. The tile alone does not say: others fall there
+/// too, and the newest lies on top.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+struct Pile {
+    /// How many bodies lay there when the bot last looked.
+    there: usize,
+    /// How many of them lie on top of the one that is meant; `None` until that has fallen.
+    above: Option<usize>,
+}
+
+impl Pile {
+    /// For a body about to fall where so many lie already.
+    fn on(below: usize) -> Self {
+        Self { there: below, above: None }
+    }
+
+    /// Looks again: so many lie there now. Returns whether it is still clear which one is
+    /// meant. When one of several is gone, nobody can say which.
+    fn looks(&mut self, now_there: usize) -> bool {
+        let before = std::mem::replace(&mut self.there, now_there);
+        match self.above {
+            None if now_there <= before => true,
+            None => {
+                self.above = Some(0);
+                now_there == before + 1
+            }
+            Some(above) => {
+                self.above = Some(above + now_there.saturating_sub(before));
+                now_there >= before
+            }
+        }
+    }
+}
+
+/// A body it means to look into, and since when: a time still to come means not before.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Lies {
+    at: Position,
+    since: f64,
+    /// Somebody else killed it.
+    anothers: bool,
+    pile: Pile,
+}
+
 /// A body being seen to.
 #[derive(Debug, Default)]
 struct Job {
     at: Position,
+    pile: Pile,
     since: f64,
     /// How often the bot set out for it.
     walks: u8,
@@ -215,6 +262,15 @@ pub struct Look<'a> {
     pub theirs: &'a [u32],
 }
 
+/// A monster that a real player has had a hand in.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+struct Theirs {
+    /// They were at it before the bot was, and not only near it.
+    plainly: bool,
+    /// When it was last seen.
+    seen: f64,
+}
+
 /// What a thief has just made out for itself.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Marked {
@@ -240,19 +296,18 @@ pub struct Pack {
     asked: Option<(u8, f64)>,
     next_try: Option<f64>,
     next_meal: f64,
-    /// What is being fought, where it was last seen, and whether its kind ever
-    /// carries anything.
-    watched: Option<(u32, Position, bool)>,
+    /// What is being fought, where it was last seen, whether its kind ever carries
+    /// anything, and how many bodies lay there.
+    watched: Option<(u32, Position, bool, usize)>,
     /// Where things the bot killed lie, and since when. A thief's finds are
     /// entered with a time still to come: not before then.
-    bodies: Vec<(Position, f64)>,
-    /// Those of them that somebody else killed.
-    spied_at: Vec<Position>,
-    /// Monsters that others are fighting, and where each was last seen: a thief's list.
-    spied: Vec<(u32, Position)>,
+    bodies: Vec<Lies>,
+    /// Monsters that others are fighting, where each was last seen, and how many bodies
+    /// lay there: a thief's list.
+    spied: Vec<(u32, Position, usize)>,
     /// Monsters a real player has had a hand in. They stay theirs, whoever fights them
     /// later, and also when the thief forgets the rest.
-    of_real: HashSet<u32>,
+    of_real: HashMap<u32, Theirs>,
     job: Option<Job>,
     /// Nobody's hands are faster than this.
     hands_free_at: f64,
@@ -712,24 +767,43 @@ impl Pack {
     /// to see to. Called on every step of a hunt.
     pub fn watch(&mut self, world: &World, knowledge: &Knowledge, target: Option<u32>, now: f64) {
         let alive = |id: u32| world.creatures.get(&id).is_some_and(|c| c.health_percent > 0);
-        if let Some((id, at, drops)) = self.watched {
+        if let Some((id, at, drops, below)) = self.watched {
             if target != Some(id) || !alive(id) {
                 self.watched = None;
                 let near = world.pos.is_some_and(|here| here.z == at.z && here.distance(at) <= BODY_TILES);
-                let mine = || self.band.as_ref().is_none_or(|(bands, me)| bands.borrow_mut().mine(*me, id, at));
-                if !alive(id) && near && drops && mine() {
-                    self.bodies.push((at, now));
+                let mine = || self.band.as_ref().is_none_or(|(bands, me)| bands.borrow_mut().mine(*me, id, at, below));
+                // What was plainly a real player's is not the bot's for having finished it.
+                let theirs = self.of_real.get(&id).is_some_and(|theirs| theirs.plainly);
+                if !alive(id) && near && drops && !theirs && mine() {
+                    self.bodies.push(Lies { at, since: now, anothers: false, pile: Pile::on(below) });
                 }
             }
         }
         if let Some((bands, me)) = &self.band {
-            self.bodies.extend(bands.borrow_mut().kept_for(*me).into_iter().map(|at| (at, now)));
+            let kept = bands.borrow_mut().kept_for(*me);
+            let lies = |(at, below)| Lies { at, since: now, anothers: false, pile: Pile::on(below) };
+            self.bodies.extend(kept.into_iter().map(lies));
         }
         if let Some(foe) = target.and_then(|id| world.creatures.get(&id)).filter(|c| c.health_percent > 0) {
             // Everybody knows which monsters never carry anything; of one the
             // files do not describe, the bot has a look.
             let drops = knowledge.beast(&foe.name).is_none_or(|beast| beast.drops);
-            self.watched = Some((foe.id, foe.pos, drops));
+            self.watched = Some((foe.id, foe.pos, drops, bodies_on(world, foe.pos).len()));
+        }
+        self.follows_the_piles(world);
+    }
+
+    /// Follows what falls and rots where the bodies lie that it means to look into. It
+    /// leaves one alone when nobody can say any more which it was.
+    fn follows_the_piles(&mut self, world: &World) {
+        // Of a tile with no more room the bot is not shown what lies at the bottom.
+        let full = |at: Position| world.tiles.get(&at).is_some_and(|tile| tile.len() >= world.rules.sight.tile_things);
+        let looks =
+            |at: Position, pile: &mut Pile| !world.sees(at) || (!full(at) && pile.looks(bodies_on(world, at).len()));
+        self.bodies.retain_mut(|lies| looks(lies.at, &mut lies.pile));
+        let shut = self.job.as_mut().filter(|job| job.open.is_none());
+        if shut.is_some_and(|job| !looks(job.at, &mut job.pile)) {
+            self.late.extend(self.job.take().and_then(|job| job.asked));
         }
     }
 
@@ -737,8 +811,7 @@ impl Pack {
     /// What is a real player's it remembers, to keep its hands off it.
     pub fn look_away(&mut self) {
         self.spied.clear();
-        let marked = std::mem::take(&mut self.spied_at);
-        self.bodies.retain(|(at, _)| !marked.contains(at));
+        self.bodies.retain(|lies| !lies.anothers);
     }
 
     /// Leaves alone what others killed: the bodies it had an eye on, and the one in hand.
@@ -774,11 +847,19 @@ impl Pack {
 
     /// Remembers which monsters the real players in sight have had a hand in: those that
     /// are plainly theirs, and all that they could be fighting from where they stand.
-    pub fn notes_whose(&mut self, look: &Look) {
-        self.of_real.extend(look.theirs);
+    pub fn notes_whose(&mut self, look: &Look, now: f64) {
         let reaches = |at: Position| look.real.iter().any(|p| p.z == at.z && p.distance(at) <= REACH_TILES);
         let monsters = look.world.visible_creatures().filter(|c| c.kind == CreatureKind::Monster);
-        self.of_real.extend(monsters.filter(|c| reaches(c.pos)).map(|c| c.id));
+        for monster in monsters {
+            let plainly = look.theirs.contains(&monster.id);
+            if plainly || reaches(monster.pos) {
+                self.of_real.entry(monster.id).or_default().plainly |= plainly;
+            }
+            if let Some(theirs) = self.of_real.get_mut(&monster.id) {
+                theirs.seen = now;
+            }
+        }
+        self.of_real.retain(|_, theirs| now - theirs.seen < FORGET_SECONDS);
     }
 
     /// Keeps an eye on monsters that others are fighting, and remembers where they
@@ -788,7 +869,7 @@ impl Pack {
     /// Of what real players had a hand in it takes nothing, or, if it `may_rob` them, one
     /// body. What falls while one is in sight counts as theirs too: nobody can say.
     fn spy(&mut self, look: &Look, may_rob: bool, now: f64) -> Marked {
-        self.notes_whose(look);
+        self.notes_whose(look, now);
         let Look { world, knowledge, target: own_target, real, .. } = *look;
         let mut marked = Marked::default();
         let Some(here) = world.pos else { return marked };
@@ -798,12 +879,12 @@ impl Pack {
         self.spied.retain(|(id, ..)| own_target != Some(*id));
         let (fallen, standing): (Vec<_>, Vec<_>) = self.spied.drain(..).partition(|(id, ..)| !alive(*id));
         self.spied = standing;
-        for (id, at) in fallen {
-            let theirs = !real.is_empty() || self.of_real.contains(&id);
+        for (id, at, below) in fallen {
+            let theirs = !real.is_empty() || self.of_real.contains_key(&id);
             // Only what fell where the bot can see: gone from sight is not dead.
             if near(at) && world.sees(at) && !(theirs && (marked.of_real || !may_rob)) {
-                self.bodies.push((at, now + world.rules.things.body_owner_seconds));
-                self.spied_at.push(at);
+                let since = now + world.rules.things.body_owner_seconds;
+                self.bodies.push(Lies { at, since, anothers: true, pile: Pile::on(below) });
                 marked.bodies += 1;
                 marked.of_real |= theirs;
             }
@@ -821,11 +902,12 @@ impl Pack {
             if own_target == Some(monster.id) || !drops {
                 continue;
             }
+            let lie_there = || bodies_on(world, monster.pos).len();
             match self.spied.iter_mut().find(|(id, ..)| *id == monster.id) {
-                Some(entry) => entry.1 = monster.pos,
+                Some(entry) => (entry.1, entry.2) = (monster.pos, lie_there()),
                 // Somebody is at it. One blow may be all it takes, so it is
                 // watched from the first moment, not only when nearly down.
-                None if fought && near(monster.pos) => self.spied.push((monster.id, monster.pos)),
+                None if fought && near(monster.pos) => self.spied.push((monster.id, monster.pos, lie_there())),
                 None => {}
             }
         }
@@ -850,7 +932,7 @@ impl Pack {
         let near = |at: Position| at.z == here.z && at.distance(here) <= world.rules.things.reach;
         let one = match &self.job {
             Some(job) => near(job.at),
-            None => self.bodies.iter().any(|(at, since)| *since <= now && now - since < BODY_SECONDS && near(*at)),
+            None => self.bodies.iter().any(|l| l.since <= now && now - l.since < BODY_SECONDS && near(l.at)),
         };
         one && self.loot(def, world, knowledge, mover, rng, hold, now, out)
     }
@@ -871,20 +953,18 @@ impl Pack {
         out: &mut Vec<Deed>,
     ) -> bool {
         let Some(here) = world.pos else { return false };
-        self.bodies.retain(|(_, since)| now - since < BODY_SECONDS);
-        // Rotted away: the next that falls there may be its own.
-        self.spied_at.retain(|spied| self.bodies.iter().any(|(at, _)| at == spied));
+        self.bodies.retain(|lies| now - lies.since < BODY_SECONDS);
+        self.follows_the_piles(world);
         if self.job.is_none() {
             // A body that is not the bot's yet (a thief's find) waits its moment.
-            let ripe = (0..self.bodies.len()).filter(|i| self.bodies[*i].1 <= now);
-            let nearest = ripe.min_by_key(|i| self.bodies[*i].0.distance(here));
+            let ripe = (0..self.bodies.len()).filter(|i| self.bodies[*i].since <= now);
+            let nearest = ripe.min_by_key(|i| self.bodies[*i].at.distance(here));
             let Some(i) = nearest else { return false };
-            let (at, _) = self.bodies.remove(i);
-            self.own_kill = !self.spied_at.contains(&at);
+            let Lies { at, anothers, pile, .. } = self.bodies.remove(i);
+            self.own_kill = !anothers;
             self.body += 1;
-            self.spied_at.retain(|spied| *spied != at);
             let (since, walks) = (now, 0);
-            self.job = Some(Job { at, since, walks, ..Job::default() });
+            self.job = Some(Job { at, pile, since, walks, ..Job::default() });
             // A look at what fell, then the hands.
             self.hands_free_at = self.hands_free_at.max(now + rng.range(0.3, 1.0));
         }
@@ -918,9 +998,10 @@ impl Pack {
         let pause = |rng: &mut Rng| now + rng.range(0.3, 0.9);
         let asked = [self.asked, self.quiver_asked].map(|asked| asked.map(|(number, _)| number));
         let Some(number) = job.open else {
+            let body = job.pile.above.and_then(|above| bodies_on(world, job.at).get(above).copied());
             let asked_for = job.asked;
             match asked_for {
-                None => match body_on(world, job.at).zip(free_number(world, asked)) {
+                None => match body.zip(free_number(world, asked)) {
                     Some(((stack, item_id), index)) => {
                         out.push(Deed::UseItem { at: Place::Ground { pos: job.at, stack }, item_id, index });
                         job.asked = Some((index, item_id, now));
@@ -1027,7 +1108,6 @@ impl Pack {
     pub fn leave_the_bodies(&mut self, out: &mut Vec<Deed>) {
         self.drop_job(out);
         self.bodies.clear();
-        self.spied_at.clear();
         self.spied.clear();
         self.watched = None;
     }
@@ -1051,9 +1131,9 @@ fn free_number(world: &World, asked: [Option<u8>; 2]) -> Option<u8> {
     (0..world.rules.things.containers).find(free)
 }
 
-/// The newest body on a tile: its place in the stack and its item. A body is
-/// something that holds things and cannot be picked up, or is called dead.
-fn body_on(world: &World, at: Position) -> Option<(u8, u16)> {
+/// The bodies on a tile, the newest first: the place in the stack and the item of each. A
+/// body is something that holds things and cannot be picked up, or is called dead.
+fn bodies_on(world: &World, at: Position) -> Vec<(u8, u16)> {
     let looks_dead = |id: u16| {
         let by_name = world.rules.things.names_a_body(&world.items().name(id).to_lowercase());
         let Some(kind) = world.items().get(id) else { return by_name };
@@ -1061,10 +1141,12 @@ fn body_on(world: &World, at: Position) -> Option<(u8, u16)> {
         let holds_things = kind.group == ItemGroup::Container && !kind.has(flag::PICKUPABLE);
         lies_there && (by_name || holds_things)
     };
-    world.tiles.get(&at)?.iter().enumerate().find_map(|(i, entry)| match entry {
+    let things = world.tiles.get(&at).into_iter().flatten().enumerate();
+    let bodies = things.filter_map(|(i, entry)| match entry {
         Entry::Item(item) if looks_dead(item.id) => Some((u8::try_from(i).ok()?, item.id)),
         _ => None,
-    })
+    });
+    bodies.collect()
 }
 /// What a bot of this vocation fights with by choice, as the rules have it.
 pub fn prefers(rules: &Rules, vocation: &str) -> Option<WeaponKind> {
@@ -1580,7 +1662,7 @@ pub(crate) mod tests {
             let mut world = world();
             let add = Report::TileAdd { pos: at, stack_pos: 1, thing: Thing::Item(Item::new(DEAD_RAT)) };
             world.apply(add, 0.0, &mut Vec::new());
-            let mut pack = Pack { bodies: vec![(at, 0.0)], ..Pack::default() };
+            let mut pack = Pack { bodies: vec![lies(at, 0.0, false)], ..Pack::default() };
             let loot = Loot { take: Vec::new(), food: false, worth: None, keep: Vec::new() };
             let (knowledge, mut mover, mut rng) = (Knowledge::default(), Mover::default(), Rng::seeded(1));
             let (mut asked, mut asked_at) = (0, None);
@@ -1617,6 +1699,59 @@ pub(crate) mod tests {
         assert_eq!(asks(false, false), 1, "not its own to open");
         assert_eq!(asks(true, false), u32::from(ASKS_FOR_A_BODY));
         assert_eq!(asks(false, true), 1, "open, and nothing in it");
+    }
+
+    fn lies(at: Position, since: f64, anothers: bool) -> Lies {
+        Lies { at, since, anothers, pile: Pile::default() }
+    }
+
+    #[test]
+    fn of_several_bodies_on_a_tile_it_opens_the_one_it_is_after() {
+        use crate::world::tests::{creature, world, DEAD_RAT};
+        use ot_game::{Report, Thing};
+        let (rat, at) = (0x4000_0001, Position::new(101, 100, 7));
+        let falls = |world: &mut World| {
+            let add = Report::TileAdd { pos: at, stack_pos: 1, thing: Thing::Item(Item::new(DEAD_RAT)) };
+            world.apply(add, 0.0, &mut Vec::new());
+        };
+        // Which place in the stack it asks for, with so many bodies there before its rat
+        // falls (or does not leave one), so many on top of that, and so many rotted since.
+        let opens = |before: usize, leaves: usize, after: usize, rotted: usize| {
+            let (mut world, knowledge, mut pack) = (world(), Knowledge::default(), Pack::default());
+            (0..before).for_each(|_| falls(&mut world));
+            let add = Report::TileAdd { pos: at, stack_pos: 1, thing: creature(rat, "Rat", true, 0) };
+            world.apply(add, 0.0, &mut Vec::new());
+            pack.watch(&world, &knowledge, Some(rat), 1.0);
+            world.apply(Report::CreatureHealth { id: rat, percent: 0 }, 1.1, &mut Vec::new());
+            world.apply(Report::TileRemove { pos: at, stack_pos: 1 }, 1.1, &mut Vec::new());
+            (0..leaves).for_each(|_| falls(&mut world));
+            pack.watch(&world, &knowledge, None, 1.1);
+            for _ in 0..after {
+                falls(&mut world);
+                pack.watch(&world, &knowledge, None, 1.2);
+            }
+            for _ in 0..rotted {
+                let last = world.tiles[&at].len() as u8 - 1;
+                world.apply(Report::TileRemove { pos: at, stack_pos: last }, 1.3, &mut Vec::new());
+                pack.watch(&world, &knowledge, None, 1.3);
+            }
+            let loot = Loot { take: Vec::new(), food: false, worth: None, keep: Vec::new() };
+            let (mut mover, mut rng, mut out) = (Mover::default(), Rng::seeded(1), Vec::new());
+            for tick in 0..20 {
+                let now = 1.4 + f64::from(tick) * 0.1;
+                pack.loot(&loot, &world, &knowledge, &mut mover, &mut rng, false, now, &mut out);
+            }
+            out.iter().find_map(|deed| match deed {
+                Deed::UseItem { at: Place::Ground { stack, .. }, .. } => Some(*stack),
+                _ => None,
+            })
+        };
+        assert_eq!(opens(0, 1, 0, 0), Some(1));
+        assert_eq!(opens(2, 1, 0, 0), Some(1), "the newest is its own");
+        assert_eq!(opens(0, 1, 1, 0), Some(2), "another has fallen on top");
+        assert_eq!(opens(1, 1, 2, 0), Some(3));
+        assert_eq!(opens(1, 1, 1, 1), None, "one is gone, and who can say which");
+        assert_eq!(opens(1, 0, 0, 0), None, "its own has left nothing");
     }
 
     #[test]
@@ -1860,16 +1995,16 @@ pub(crate) mod tests {
         pack.spy(&look(&world, &knowledge, Some(rat)), false, 2.0);
         assert!(pack.spied.is_empty(), "its own fight is not spied on");
         pack.spy(&look(&world, &knowledge, None), false, 2.0);
-        assert_eq!(pack.spied, [(rat, at)]);
+        assert_eq!(pack.spied, [(rat, at, 0)]);
         pack.spy(&look(&world, &knowledge, Some(rat)), false, 2.2);
         assert!(pack.spied.is_empty(), "what it has come to fight itself is its own");
         pack.spy(&look(&world, &knowledge, None), false, 2.4);
-        assert_eq!(pack.spied, [(rat, at)]);
+        assert_eq!(pack.spied, [(rat, at, 0)]);
         // One blow, and it is dead.
         world.apply(Report::CreatureHealth { id: rat, percent: 0 }, 3.0, &mut Vec::new());
         pack.spy(&look(&world, &knowledge, None), false, 3.0);
         let owners = world.rules.things.body_owner_seconds;
-        assert_eq!(pack.bodies, [(at, 3.0 + owners)], "not before the killer had its turn");
+        assert_eq!(pack.bodies, [lies(at, 3.0 + owners, true)], "not before the killer had its turn");
         assert!(pack.spied.is_empty());
     }
 
@@ -1878,15 +2013,14 @@ pub(crate) mod tests {
         let (own, marked) = (Position::new(101, 100, 7), Position::new(102, 100, 7));
         for own_kill in [true, false] {
             let job = Job { at: Position::new(100, 101, 7), open: Some(3), ..Job::default() };
-            let bodies = vec![(own, 0.0), (marked, 10.0)];
-            let (spied, of_real) = (vec![(7, own), (8, own)], HashSet::from([7]));
-            let spied_at = vec![marked];
-            let mut pack = Pack { bodies, spied_at, spied, of_real, own_kill, job: Some(job), ..Pack::default() };
+            let bodies = vec![lies(own, 0.0, false), lies(marked, 10.0, true)];
+            let (spied, of_real) = (vec![(7, own, 0), (8, own, 0)], HashMap::from([(7, Theirs::default())]));
+            let mut pack = Pack { bodies, spied, of_real, own_kill, job: Some(job), ..Pack::default() };
             let mut out = Vec::new();
             pack.hands_off(&mut out);
-            assert_eq!((pack.bodies.as_slice(), pack.spied_at.len()), (&[(own, 0.0)][..], 0));
+            assert_eq!(pack.bodies, [lies(own, 0.0, false)]);
             assert_eq!(pack.job.is_some(), own_kill, "its own it may finish");
-            assert!(pack.spied.is_empty() && pack.of_real.contains(&7), "it looks away, and knows whose it was");
+            assert!(pack.spied.is_empty() && pack.of_real.contains_key(&7), "it looks away, and knows whose it was");
             let closed = if own_kill { Vec::new() } else { vec![Deed::CloseContainer(3)] };
             assert_eq!(out, closed);
         }
@@ -1957,7 +2091,7 @@ pub(crate) mod tests {
         assert_eq!(s.pack.spied.len(), 4);
         s.fall(RATS..RATS + 4);
         assert_eq!(s.spy(None, &[], true, 2.0), Marked { bodies: 2, of_real: true });
-        assert_eq!((s.pack.bodies.len(), s.pack.spied_at.len(), s.pack.spied.len()), (2, 2, 0));
+        assert!(s.pack.bodies.len() == 2 && s.pack.bodies.iter().all(|lies| lies.anothers) && s.pack.spied.is_empty());
         // It may not: nothing of hers, whether she is still in sight or not.
         let mut s = Hunt::new();
         s.spy(None, &[ANA], false, 1.0);
@@ -1985,7 +2119,7 @@ pub(crate) mod tests {
                 s.spy(Some(RATS), &[], false, 1.5);
             }
             s.spy(None, &[], false, 2.0);
-            assert!(s.pack.spied.iter().any(|(id, _)| *id == RATS));
+            assert!(s.pack.spied.iter().any(|(id, ..)| *id == RATS));
             s.fall(RATS..RATS + 1);
             assert_eq!(s.spy(None, &[], false, 3.0), Marked::default());
         }
@@ -1994,6 +2128,37 @@ pub(crate) mod tests {
         s.spy(None, &[], false, 1.0);
         s.fall(RATS + 3..RATS + 4);
         assert_eq!(s.spy(None, &[ANA], false, 2.0), Marked::default());
+    }
+
+    #[test]
+    fn what_a_real_player_was_at_first_is_not_the_thiefs_for_having_finished_it() {
+        // Ana has wounded one of the rats, and goes; the thief goes on with that one, or
+        // with another.
+        for (id, bodies) in [(RATS, 0), (RATS + 1, 1)] {
+            let mut s = Hunt::new();
+            let look = Look { world: &s.world, knowledge: &s.knowledge, target: None, real: &[ANA], theirs: &[RATS] };
+            s.pack.spy(&look, true, 1.0);
+            s.world.creatures.remove(&0x1000_0010).unwrap();
+            s.spy(Some(id), &[], true, 1.5);
+            s.pack.watch(&s.world, &s.knowledge, Some(id), 1.5);
+            s.fall(id..id + 1);
+            s.pack.watch(&s.world, &s.knowledge, None, 2.0);
+            assert_eq!(s.pack.bodies.len(), bodies);
+        }
+    }
+
+    #[test]
+    fn whose_a_monster_was_is_forgotten_some_minutes_after_it_was_last_seen() {
+        let mut s = Hunt::new();
+        s.spy(None, &[ANA], false, 1.0);
+        assert_eq!(s.pack.of_real.len(), 3);
+        // Ana is gone and one of her rats with her; the others are still about.
+        s.world.creatures.remove(&0x1000_0010).unwrap();
+        s.world.creatures.remove(&RATS).unwrap();
+        s.spy(None, &[], false, FORGET_SECONDS);
+        assert_eq!(s.pack.of_real.len(), 3);
+        s.spy(None, &[], false, FORGET_SECONDS + 2.0);
+        assert!(s.pack.of_real.len() == 2 && !s.pack.of_real.contains_key(&RATS));
     }
 
     #[test]
