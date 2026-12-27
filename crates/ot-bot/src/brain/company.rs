@@ -973,7 +973,9 @@ fn foe(
             .filter(bites)
             .min_by_key(|c| (turn(c.id), c.pos.distance(them.pos), c.id))
     };
-    badly_hurt().or_else(current).or_else(struck).or_else(at_them).or_else(at_me).or_else(told).map(|c| c.id)
+    // In this order. Whom it has been at for nothing comes after all the others.
+    let candidates = [badly_hurt(), current(), struck(), at_them(), at_me(), told()];
+    candidates.into_iter().flatten().min_by_key(|c| turn(c.id)).map(|c| c.id)
 }
 
 /// A potion to give away, when there are more than the bot wants for itself.
@@ -1062,6 +1064,10 @@ mod tests {
             chooses(&[RAT, RAT + 1], &[RAT, RAT + 1], Some(RAT), &turn)
         };
         assert_eq!((after(RAT + 1), after(RAT)), (Some(RAT), Some(RAT + 1)));
+        // The one beside its leader has had its turn, and there is one at the bot.
+        let turn = |id: u32| Some(if id == RAT { 5 } else { 0 });
+        assert_eq!(chooses(&[RAT + 1], &[RAT + 1], Some(RAT), &turn), Some(RAT + 1));
+        assert_eq!(chooses(&[], &[RAT + 1], Some(RAT), &turn), Some(RAT), "nobody else: on it goes");
         assert_eq!(chooses(&[RAT], &[RAT], Some(RAT), &|_| None), None, "nor at one its weapon does nothing to");
     }
 

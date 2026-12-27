@@ -35,13 +35,16 @@ struct InVain {
     /// The same whatever the reason: no mana for it, bare hands, no way to get there.
     in_all: f64,
     seen: f64,
+    /// When it last was where its blows can land.
+    struck: f64,
 }
 
 #[derive(Default)]
 pub struct Dull {
     fights: HashMap<u32, InVain>,
-    /// Whom it has been at for long without a scratch, and when it last had enough of them.
-    tried: HashMap<u32, f64>,
+    /// Whom it has been at for long without a scratch: with what, and when it last had
+    /// enough of them.
+    tried: HashMap<u32, (u16, f64)>,
     /// The weapon and the monster's name in small letters, and until when that counts.
     known: HashMap<(u16, String), f64>,
 }
@@ -64,12 +67,16 @@ impl Dull {
         if foe.kind != CreatureKind::Monster {
             return;
         }
-        let anew = || InVain { weapon, name: foe.name.to_lowercase(), seconds: 0.0, in_all: 0.0, seen: now };
+        let anew = || InVain {
+            weapon,
+            name: foe.name.to_lowercase(),
+            seconds: 0.0,
+            in_all: 0.0,
+            seen: now,
+            struck: f64::NEG_INFINITY,
+        };
         let fight = self.fights.entry(foe.id).or_insert_with(anew);
         if fight.weapon != weapon || now - fight.seen > ANOTHER_FIGHT_SECONDS {
-            if fight.weapon != weapon {
-                self.tried.remove(&foe.id);
-            }
             *fight = anew();
         }
         if now - fight.seen <= ONE_LOOK_SECONDS {
@@ -80,10 +87,13 @@ impl Dull {
             }
         }
         fight.seen = now;
+        if at_it {
+            fight.struck = now;
+        }
         let long = if wand { WAND_SECONDS } else { OTHERS_SECONDS };
         if fight.in_all >= long {
             fight.in_all = 0.0;
-            self.tried.insert(foe.id, now);
+            self.tried.insert(foe.id, (weapon, now));
         }
         if fight.seconds >= long {
             fight.seconds = 0.0;
@@ -94,19 +104,25 @@ impl Dull {
     }
 
     /// This one was wounded. By somebody else, perhaps: then it thinks better of its weapon
-    /// than it should, and finds out again.
-    pub fn is_wounded(&mut self, id: u32, now: f64) {
-        if let Some(fight) = self.fights.get_mut(&id).filter(|fight| now - fight.seen <= LANDS_SECONDS) {
+    /// than it should, and finds out again. Not when it could not even get there. The one it
+    /// has already turned away from, no longer its `target`, does not call it back.
+    pub fn is_wounded(&mut self, id: u32, target: bool, now: f64) {
+        if let Some(fight) = self.fights.get_mut(&id).filter(|fight| now - fight.struck <= LANDS_SECONDS) {
             (fight.seconds, fight.in_all) = (0.0, 0.0);
-            self.tried.remove(&id);
+            if target {
+                self.tried.remove(&id);
+            }
             self.known.remove(&(fight.weapon, fight.name.clone()));
         }
     }
 
     /// Whose turn it is, the lowest first: whoever it has not been at for long without a
-    /// scratch, then the one that was longest ago. It says nothing about others of its kind.
-    pub fn turn(&self, id: u32) -> u64 {
-        self.tried.get(&id).map_or(0, |at| 1 + (at * 1000.0) as u64)
+    /// scratch, then the one that was longest ago. It says nothing about others of its kind,
+    /// and nothing any more with another weapon in hand.
+    pub fn turn(&self, world: &World, id: u32) -> u64 {
+        let held = weapon(world).map_or(BARE_HANDS, |(weapon, _)| weapon);
+        let tried = self.tried.get(&id).filter(|(weapon, _)| *weapon == held);
+        tried.map_or(0, |(_, at)| 1 + (at * 1000.0) as u64)
     }
 
     /// Whether it knows that what it holds does nothing to this one.

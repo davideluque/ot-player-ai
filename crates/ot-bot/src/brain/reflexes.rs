@@ -351,7 +351,9 @@ impl Reflexes {
                     self.attackers.insert(*id, now);
                     *self.struck.entry(*id).or_default() += 1;
                 }
-                Event::CreatureHealth { id, old, new } if new < old => self.dull.is_wounded(*id, now),
+                Event::CreatureHealth { id, old, new } if new < old => {
+                    self.dull.is_wounded(*id, self.target == Some(*id), now)
+                }
                 Event::CreatureGone { id } => {
                     self.attackers.remove(id);
                     self.dull.is_gone(*id);
@@ -1040,13 +1042,13 @@ impl Reflexes {
     /// How little there is to be had from fighting this one. Last come those its weapon does
     /// nothing to; of the others it takes the ones first that it has not tried for long.
     fn hopeless(&self, world: &World, id: u32, now: f64) -> (bool, u64) {
-        (self.in_vain(world, id, now), self.dull.turn(id))
+        (self.in_vain(world, id, now), self.dull.turn(world, id))
     }
 
     /// Whose turn it is among those it could fight, the lowest first; `None` for one its
     /// weapon does nothing to.
     pub fn turn(&self, world: &World, id: u32, now: f64) -> Option<u64> {
-        (!self.in_vain(world, id, now)).then(|| self.dull.turn(id))
+        (!self.in_vain(world, id, now)).then(|| self.dull.turn(world, id))
     }
 
     /// Everything in sight that it would hit in vain.
@@ -1996,10 +1998,20 @@ mod tests {
         assert!(bare > 0);
         // Another weapon is another beginning.
         s.world.inventory[Slot::LeftHand] = Some(Item::new(CLUB));
+        assert_eq!(s.reflexes.turn(&s.world, RAT, 42.0), Some(0), "at once");
         assert_eq!(turn(&mut s, false, 42, 80), 0);
         assert!(turn(&mut s, false, 80, 84) > bare, "it does not get there");
-        s.server_says(Report::CreatureHealth { id: RAT, percent: 90 }, 84.0);
-        assert_eq!(s.reflexes.turn(&s.world, RAT, 84.0), Some(0), "a wound at last");
+        s.reflexes.target = Some(RAT);
+        let hurt = |s: &mut Setup, percent: u8, now: f64| {
+            s.server_says(Report::CreatureHealth { id: RAT, percent }, now);
+            s.reflexes.turn(&s.world, RAT, now).unwrap()
+        };
+        assert!(hurt(&mut s, 90, 84.0) > 0, "that was somebody else: it could not reach it");
+        turn(&mut s, true, 84, 85);
+        s.reflexes.target = None;
+        assert!(hurt(&mut s, 80, 85.0) > 0, "it is at another one by now");
+        s.reflexes.target = Some(RAT);
+        assert_eq!(hurt(&mut s, 70, 85.0), 0, "a wound at last");
     }
 
     #[test]
