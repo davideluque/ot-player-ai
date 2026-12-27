@@ -366,22 +366,19 @@ pub fn in_trouble(
     found.into_iter().map(|(_, id, name)| (id, name)).collect()
 }
 
-/// Somebody for a killer to go for: a player who is alone in sight, outside any
-/// safe place, and whom the bot may attack (`fair_game` says so by name).
-pub fn victim(world: &World, knowledge: &Knowledge, here: Position, fair_game: impl Fn(&str) -> bool) -> Option<u32> {
-    let mut others = world
-        .visible_creatures()
-        .filter(|c| c.kind == CreatureKind::Player && c.id != world.player_id && c.pos.z == here.z);
-    let (one, more) = (others.next()?, others.next());
-    let open = !knowledge.is_safe(one.pos) && !knowledge.is_safe(here);
-    (more.is_none() && open && one.health_percent > 0 && fair_game(&one.name)).then_some(one.id)
-}
-
 /// The player of this name, where they can be fought.
 pub fn opponent(world: &World, knowledge: &Knowledge, here: Position, name: &str) -> Option<u32> {
     let one = super::company::by_name(world, name)?;
     let open = !knowledge.is_safe(one.pos) && !knowledge.is_safe(here);
     (open && one.pos.z == here.z && one.health_percent > 0).then_some(one.id)
+}
+
+/// The player a hunter attacks, if it `begins` a fight with anybody just now: the one it
+/// has had `enough_of`, or the one it `strikes` for the sake of it. A `killer` looks for
+/// an `easy` win in a quarrel too.
+pub fn goes_for(begins: bool, killer: bool, easy: &[u32], enough_of: Option<u32>, strikes: Option<u32>) -> Option<u32> {
+    let enough_of = enough_of.filter(|id| !killer || easy.contains(id));
+    enough_of.or(strikes).filter(|_| begins)
 }
 
 /// Which fights are the bots' own, with real players about.
@@ -449,7 +446,7 @@ pub fn prey(
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::knowledge::Threat;
 
@@ -763,7 +760,7 @@ mod tests {
     }
 
     /// The bot at 100,100 on open ground, with whoever is named: (id, name, x, y, health).
-    fn scene(who: &[(u32, &str, u16, u16, u8)]) -> (World, Knowledge) {
+    pub(crate) fn scene(who: &[(u32, &str, u16, u16, u8)]) -> (World, Knowledge) {
         use crate::knowledge::Beast;
         use crate::world::tests::{creature, world};
         use ot_game::Report;
@@ -790,8 +787,8 @@ mod tests {
 
     const RAT: u32 = 0x4000_0001;
     const BEAR: u32 = 0x4000_0002;
-    const ANA: u32 = 0x1000_0010;
-    const BRUNO: u32 = 0x1000_0011;
+    pub(crate) const ANA: u32 = 0x1000_0010;
+    pub(crate) const BRUNO: u32 = 0x1000_0011;
 
     #[test]
     fn those_who_help_see_a_badly_hurt_player_with_a_monster_at_them() {
@@ -815,15 +812,16 @@ mod tests {
     }
 
     #[test]
-    fn a_killer_goes_only_for_somebody_alone_whom_it_may_attack() {
-        let here = Position::new(100, 100, 7);
-        let (world, knowledge) = scene(&[(ANA, "Ana", 103, 100, 100), (RAT, "Rat", 98, 98, 100)]);
-        assert_eq!(victim(&world, &knowledge, here, |_| true), Some(ANA));
-        assert_eq!(victim(&world, &knowledge, here, |name| name != "Ana"), None, "a real player, with the switch off");
-        let (world, knowledge) = scene(&[(ANA, "Ana", 103, 100, 100), (BRUNO, "Bruno", 97, 100, 100)]);
-        assert_eq!(victim(&world, &knowledge, here, |_| true), None, "not with a witness");
-        let (world, knowledge) = scene(&[(RAT, "Rat", 98, 98, 100)]);
-        assert_eq!(victim(&world, &knowledge, here, |_| true), None);
+    fn nobody_begins_a_fight_when_it_should_not_and_a_killer_wants_an_easy_one() {
+        let (ana, bruno) = (Some(ANA), Some(BRUNO));
+        assert_eq!(goes_for(true, false, &[], ana, None), ana, "it has had enough of her");
+        assert_eq!(goes_for(false, false, &[], ana, None), None, "shortly before the restart, say");
+        assert_eq!(goes_for(true, true, &[], ana, None), None, "a killer would lose this one");
+        assert_eq!(goes_for(true, true, &[ANA], ana, None), ana);
+        assert_eq!(goes_for(true, true, &[BRUNO], None, bruno), bruno);
+        assert_eq!(goes_for(false, true, &[BRUNO], None, bruno), None);
+        assert_eq!(goes_for(true, true, &[BRUNO], ana, bruno), bruno, "the one it can beat");
+        assert_eq!(goes_for(true, false, &[], None, None), None);
     }
 
     #[test]
