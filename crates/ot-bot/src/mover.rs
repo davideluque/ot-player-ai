@@ -21,6 +21,10 @@ const NO_WAY_SECONDS: f64 = 6.0;
 const DIRECT_PATIENCE_SECONDS: f64 = 1.5;
 /// Whoever only walks past is out of the way again after this long.
 const HELD_SECONDS: f64 = 1.0;
+/// So often on one walk it steps aside for who stands in the only way.
+const ASIDES: usize = 3;
+/// It goes no further aside than this: the way stays in reach.
+const ASIDE_TILES: u32 = 8;
 /// Stepping on the same tile this often within one walk is going in circles.
 const MAX_VISITS: u8 = 4;
 /// Give up after this long, or this many failed steps, without getting anywhere.
@@ -115,6 +119,14 @@ pub struct Mover {
     door_asked: Option<(Position, f64)>,
     /// No step may lead out of a safe place.
     keeps_in: bool,
+    /// Nothing speaks against stepping aside just now: said anew for every look.
+    may_step_aside: bool,
+    /// Where it goes first, out of the way of somebody who stands in it.
+    aside: Option<Position>,
+    /// Where it has stepped aside to on this walk.
+    asides: Vec<Position>,
+    /// What to say about that in the log.
+    stepped_aside: Option<String>,
 }
 
 /// For tests: a mover that knows nothing of any map.
@@ -138,6 +150,21 @@ fn shut_door(knowledge: &Knowledge, world: &World, at: Position) -> Option<(u8, 
         Entry::Item(item) if knowledge.opens(item.id) => Some((u8::try_from(i).ok()?, item.id)),
         _ => None,
     })
+}
+
+/// Whether the bot makes way for this one, and does not fight for it: a player who wants
+/// in, an animal that never bites and only follows, and a monster some player is at. An
+/// NPC goes back to its place by itself.
+pub fn makes_way_for(knowledge: &Knowledge, world: &World, who: &Creature) -> bool {
+    let mut players = world.visible_creatures().filter(|c| c.kind == CreatureKind::Player && c.id != world.player_id);
+    match who.kind {
+        CreatureKind::Player => true,
+        CreatureKind::Monster => {
+            knowledge.beast(&who.name).is_some_and(|beast| beast.worst_hit == 0)
+                || players.any(|p| p.pos.z == who.pos.z && p.pos.distance(who.pos) <= 1)
+        }
+        CreatureKind::Npc => false,
+    }
 }
 
 fn step_patience(world: &World, target: Position, dir: Direction) -> f64 {
@@ -177,6 +204,10 @@ impl Mover {
             shunned: Vec::new(),
             door_asked: None,
             keeps_in: false,
+            may_step_aside: false,
+            aside: None,
+            asides: Vec::new(),
+            stepped_aside: None,
         }
     }
 
@@ -241,12 +272,26 @@ impl Mover {
         self.direct_failed = false;
         (self.via, self.climbs) = (None, 0);
         self.shunned.clear();
+        self.aside = None;
+        self.asides.clear();
     }
 
     /// The end of the stretch it cannot walk just now, and how near to that it was to get:
     /// `who_closes` says for whom.
     pub fn held_up(&self) -> Option<(Position, u32)> {
         self.held_up
+    }
+
+    /// Where somebody stands in the only way, it may go a few steps back from there with
+    /// its next steps: an animal comes along, a player comes in, and the way is free.
+    /// Whoever has the time says so again on every look.
+    pub fn may_step_aside(&mut self) {
+        self.may_step_aside = true;
+    }
+
+    /// That it has just begun to do so, and for whom.
+    pub fn stepped_aside(&mut self) -> Option<String> {
+        self.stepped_aside.take()
     }
 
     /// Stand still until `until`, then walk on as if nothing had happened.
@@ -290,15 +335,25 @@ impl Mover {
         (world.walkable(pos) || shut_door(&self.knowledge, world, pos).is_some()) && self.may_step(pos)
     }
 
-    /// The monster but for which there would be a way in sight to within `near` tiles of
-    /// `to`. Nobody, if there is one.
-    pub fn who_closes(&self, world: &World, (to, near): (Position, u32)) -> Option<u32> {
+    /// The monster but for which there would be a way in sight to within `to.1` tiles of
+    /// `to.0`. Nobody, if there is one.
+    pub fn who_closes(&self, world: &World, to: (Position, u32)) -> Option<u32> {
+        self.who_is_between(world, to, |c| c.kind == CreatureKind::Monster)
+    }
+
+    /// The same for all those `counts` says yes to.
+    fn who_is_between(
+        &self,
+        world: &World,
+        (to, near): (Position, u32),
+        counts: impl Fn(&Creature) -> bool,
+    ) -> Option<u32> {
         let here = world.pos.filter(|here| here.z == to.z)?;
-        let monster = |c: &&Creature| c.kind == CreatureKind::Monster && c.pos.z == here.z;
+        let one = |c: &&Creature| c.id != world.player_id && c.pos.z == here.z && counts(c);
         // With none in sight there is nothing to search for.
-        world.visible_creatures().find(monster)?;
+        world.visible_creatures().find(one)?;
         let open = |p: Position| self.open(world, p);
-        let foe = |p: Position| world.creature_at(p).filter(monster).filter(|_| world.walkable_when_left(p));
+        let foe = |p: Position| world.creature_at(p).filter(one).filter(|_| world.walkable_when_left(p));
         let past_them = |p: Position| open(p) || (self.may_step(p) && foe(p).is_some());
         let diagonal = world.rules.walking.diagonal_steps;
         if find_path(here, to, near, MAX_SEARCH_NODES, diagonal, open).is_some() {
@@ -335,6 +390,7 @@ impl Mover {
         self.state = MoveState::Idle;
         (self.stuck_since, self.held_up) = (None, None);
         self.via = None;
+        self.aside = None;
     }
 
     /// Where to head for right now: the destination itself when it is on the screen,
@@ -407,6 +463,41 @@ impl Mover {
         }
     }
 
+    /// On with the walk, by way of `aside` if there is one, with nothing held against it.
+    fn walks_afresh(&mut self, aside: Option<Position>) {
+        self.aside = aside;
+        (self.stuck_since, self.held_up, self.direct_failed, self.route) = (None, None, false, None);
+        self.visits.clear();
+    }
+
+    /// A place to wait until the way is free again: some steps from who stands in it, each
+    /// time a little further.
+    fn spot_aside(
+        &self,
+        world: &World,
+        here: Position,
+        who: Position,
+        may_stop: impl Fn(Position) -> bool,
+        rng: &mut Rng,
+    ) -> Option<Position> {
+        let (mut seen, mut next) = (vec![here], 0);
+        while let Some(at) = seen.get(next).copied() {
+            next += 1;
+            for tile in Direction::CARDINAL.into_iter().filter_map(|dir| at.step(dir)) {
+                if tile.distance(who) <= ASIDE_TILES && !seen.contains(&tile) && self.open(world, tile) {
+                    seen.push(tile);
+                }
+            }
+        }
+        let far = |p: &Position| p.distance(who);
+        seen.retain(|p| may_stop(*p));
+        // Any nearer, whoever comes along would still stand in the way.
+        let wanted = 3 + self.asides.len() as u32;
+        let nearest = seen.iter().map(|p| far(p).abs_diff(wanted)).min()?;
+        seen.retain(|p| far(p).abs_diff(wanted) == nearest);
+        rng.pick(&seen).copied()
+    }
+
     /// What to write in the log about a walk that came to nothing.
     pub fn trouble(&self) -> Option<String> {
         let (MoveState::Failed(why), Some((at, dest))) = (&self.state, self.lost_at) else { return None };
@@ -450,6 +541,7 @@ impl Mover {
 
     pub fn tick(&mut self, world: &World, now: f64, rng: &mut Rng, out: &mut Vec<Deed>) {
         let braves_fire = std::mem::take(&mut self.braves_fire);
+        let may_step_aside = std::mem::take(&mut self.may_step_aside);
         // Also while it stands and fights: the way out it looks for may be open again.
         self.blocked.retain(|_, until| *until > now);
         self.burnt.retain(|_, until| *until > now);
@@ -468,6 +560,17 @@ impl Mover {
                 return;
             }
         }
+        // Out of the way of somebody first, and a moment there: then on, as if nothing had been.
+        if let Some(spot) = self.aside {
+            let taken = world.creature_at(spot).is_some_and(|c| c.id != world.player_id);
+            if spot == pos {
+                self.pause(now + rng.range(2.0, 4.0) + self.asides.len() as f64);
+            }
+            if spot == pos || taken || !may_step_aside {
+                self.walks_afresh(None);
+            }
+        }
+        let (dest, near) = self.aside.map_or((dest, near), |spot| (spot, 0));
         if pos.z == dest.z && pos.distance(dest) <= near {
             self.goal = None;
             self.state = MoveState::Arrived(dest);
@@ -586,7 +689,34 @@ impl Mover {
                     // Near, but not by any way in sight: around the block, then.
                     self.direct_failed = true;
                     self.stuck_since = None;
+                } else if self.aside.is_some() && now - since > DIRECT_PATIENCE_SECONDS {
+                    self.walks_afresh(None);
                 } else if now - since > NO_WAY_SECONDS {
+                    let tries = may_step_aside && self.asides.len() < ASIDES;
+                    let anybody = |c: &Creature| c.kind != CreatureKind::Npc;
+                    let who = tries.then(|| self.who_is_between(world, (target, target_near), anybody)).flatten();
+                    let who = who.and_then(|id| world.creatures.get(&id));
+                    let who = who.filter(|who| makes_way_for(&knowledge, world, who));
+                    // Not where the map knows another way round.
+                    let round = |who: &&Creature| {
+                        let route = self.knowledge.route_fearing(pos, dest, near, 0, &[(who.pos, 0)]);
+                        route.is_some_and(|tiles| !tiles.contains(&who.pos))
+                    };
+                    let may_stop = |p: Position| {
+                        world.standable(p) && knowledge.standable(p) && (!sheltered || knowledge.is_safe(p))
+                    };
+                    let who = who.filter(|who| !round(who));
+                    let spot = who.and_then(|who| self.spot_aside(world, pos, who.pos, may_stop, rng));
+                    if let Some((who, spot)) = who.zip(spot) {
+                        let what = match who.kind {
+                            CreatureKind::Monster => who.name.to_lowercase(),
+                            _ => "a player".to_string(),
+                        };
+                        let place = if knowledge.is_door(who.pos) { "doorway" } else { "only way" };
+                        self.stepped_aside = Some(format!("steps aside, somebody stands in the {place} ({what})"));
+                        self.asides.push(spot);
+                        return self.walks_afresh(Some(spot));
+                    }
                     // Nobody can be pushed aside: worth telling from a real dead end.
                     let someone = world
                         .visible_creatures()
@@ -689,6 +819,112 @@ mod tests {
             now += 0.1;
         }
         (mover.state().clone(), trail, asked)
+    }
+
+    /// Somebody who stands in the only door behind the bot, on a map seen as far as the bot
+    /// sees. With `follows` it comes along and stops beside the bot, a step a second. Says
+    /// how the walk out ended, what the bot told about it, and how far from the door it went
+    /// each time.
+    fn shut_in(
+        rows: &[&str],
+        id: u32,
+        name: &str,
+        follows: bool,
+        has_time: bool,
+    ) -> (MoveState, Vec<String>, Vec<u32>) {
+        use crate::knowledge::{tests::knowledge, Beast};
+        let mut knowledge = knowledge(rows);
+        let beast = |worst_hit| Beast {
+            health: 20,
+            worst_hit,
+            hardest: worst_hit,
+            damage_per_second: f64::from(worst_hit),
+            experience: 0,
+            drops: false,
+        };
+        knowledge.add_beast("Dog", beast(0));
+        knowledge.add_beast("Wolf", beast(20));
+        let door = Position::new(115, 104, 7);
+        let (mut me, mut other) = (Position::new(115, 103, 7), door);
+        let mut mover = Mover::new(Rc::new(knowledge));
+        let (mut rng, mut told, mut now) = (Rng::seeded(5), Vec::new(), 0.0);
+        mover.go(Position::new(115, 107, 7), 0, now);
+        while now < 120.0 && *mover.state() == MoveState::Moving {
+            let mut world = sight(&[(7, rows)], me, &[door]);
+            let thing = crate::world::tests::creature(id, name, true, 0);
+            world.apply(ot_game::Report::TileAdd { pos: other, stack_pos: 1, thing }, now, &mut Vec::new());
+            let seen = world.rules.sight;
+            world.tiles.retain(|p, _| within(&seen, me, *p, 0));
+            if has_time {
+                mover.may_step_aside();
+            }
+            let mut out = Vec::new();
+            mover.tick(&world, now, &mut rng, &mut out);
+            told.extend(mover.stepped_aside());
+            for deed in out {
+                let Deed::Walk(dir) = deed else { continue };
+                let from = me;
+                me = from.step(dir).expect("a step on the map");
+                assert_ne!(me, other, "nobody walks through anybody");
+                mover.on_event(&Event::SelfMoved { from, to: me }, now, &mut rng);
+            }
+            now += 0.1;
+            let steps = follows && ((now * 10.0).round() as u32).is_multiple_of(10) && other.distance(me) > 1;
+            let way = steps
+                .then(|| {
+                    find_path(other, me, 1, MAX_SEARCH_NODES, world.rules.walking.diagonal_steps, |p| world.walkable(p))
+                })
+                .flatten();
+            other = way.and_then(|way| other.step(*way.first()?)).unwrap_or(other);
+        }
+        let far = mover.asides.iter().map(|spot| spot.distance(door)).collect();
+        (mover.state().clone(), told, far)
+    }
+
+    const SHOP: [&str; 9] = [
+        "##############################",
+        "##########..........##########",
+        "##########..........##########",
+        "##########..........##########",
+        "###############D##############",
+        "#............................#",
+        "#............................#",
+        "#............................#",
+        "##############################",
+    ];
+    const DOG: u32 = 0x4000_0001;
+    const PLAYER: u32 = 0x1000_0010;
+
+    #[test]
+    fn it_steps_aside_for_who_follows_it_into_the_only_door_and_gets_out() {
+        let out = MoveState::Arrived(Position::new(115, 107, 7));
+        let shut = MoveState::Failed("somebody stands in a doorway");
+        let (ended, told, _) = shut_in(&SHOP, DOG, "Dog", true, true);
+        assert_eq!(
+            (ended, &told[..]),
+            (out.clone(), &["steps aside, somebody stands in the doorway (dog)".into()][..])
+        );
+        // A player who wants in is let in, and nobody's name is told.
+        let (ended, told, _) = shut_in(&SHOP, PLAYER, "Ana", true, true);
+        assert_eq!((ended, &told[..]), (out, &["steps aside, somebody stands in the doorway (a player)".into()][..]));
+        // In a fight or on the run it does nothing of the kind.
+        assert_eq!(shut_in(&SHOP, DOG, "Dog", true, false), (shut.clone(), Vec::new(), Vec::new()));
+        // Nor for what bites.
+        assert_eq!(shut_in(&SHOP, DOG, "Wolf", true, true), (shut.clone(), Vec::new(), Vec::new()));
+        // Three times and no more for one that stays where it is.
+        let (ended, told, far) = shut_in(&SHOP, DOG, "Dog", false, true);
+        assert_eq!((ended, told.len(), far), (shut, 3, vec![3, 4, 5]));
+    }
+
+    #[test]
+    fn it_does_not_step_aside_where_there_is_another_way_round() {
+        // The other door is further off than the bot sees.
+        let mut rows = SHOP;
+        for row in &mut rows[1..4] {
+            *row = "#...................##########";
+        }
+        rows[4] = "#D#############D##############";
+        assert_eq!(shut_in(&rows, DOG, "Dog", false, true).1, Vec::<String>::new());
     }
 
     #[test]
