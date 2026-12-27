@@ -4,8 +4,10 @@ For the machine the game server runs on. The bots get a user of their own that
 cannot log in, one service and one command. They need no root, no Docker and no
 database; they read the server's data files and log in as players do.
 
-You need: Linux with systemd, about 700 MB of free memory and 200 MB of disk, and
-Rust ([rustup.rs](https://rustup.rs)) for your own user, to build the program.
+You need: Linux with systemd, 200 MB of disk and 500 MB of free memory. They need that
+much only while they read the map; after that 15 bots need about 250 MB, and 3 hardly
+less. To build the program you also need Rust ([rustup.rs](https://rustup.rs)) for your
+own user.
 
 ## Install
 
@@ -15,14 +17,15 @@ cargo build --release          # as yourself; some minutes
 sudo deploy/install.sh         # makes the user, the folders, the service, the command
 ```
 
-On a small x86 machine beside a running game, take the finished package: on GitHub
-under "Actions", "Package", "Run workflow", then download `otbots-x86_64` from that
-run and copy it over.
+On a small machine beside a running game do not build: take the finished package. On
+GitHub under "Actions", "Package", "Run workflow", then download the one for the
+machine from that run (`uname -m` says which: `x86_64` or `aarch64`) and copy it over.
 
 ```sh
-rm -rf otbots && unzip -o otbots-x86_64.zip &&
-  sha256sum -c otbots-x86_64.tar.gz.sha256 &&
-  tar -xzf otbots-x86_64.tar.gz && sudo otbots/deploy/install.sh
+kind=$(uname -m)
+rm -rf otbots && unzip -o otbots-$kind.zip &&
+  sha256sum -c otbots-$kind.tar.gz.sha256 &&
+  tar -xzf otbots-$kind.tar.gz && sudo otbots/deploy/install.sh
 ```
 
 An update goes the same way, with a newer package.
@@ -48,10 +51,19 @@ nothing is ever written there. The rest
 has good defaults: twenty bots with names, homes and characters, ten of them
 playing at once, who only defend themselves against real players.
 
-`play` is how many play at once. Each `[[bot]]` can have its own hours
-(`plays = "15:00-01:30"`; then it never plays outside them, however many you ask for), `temperament` and `personality`; the file says how.
+`play` is how many play at once. Which of them that are, they settle among themselves:
+one sleeps, another gets up. To choose yourself, give the others `enabled = false`.
+Each `[[bot]]` can also have hours of its own (`plays = "15:00-01:30"`; then it never
+plays outside them, however many you ask for), a `temperament` and a `personality`; the
+file says how.
+
+If your server has a page that says how it is doing, as Ardora has, take the `#` away in
+front of `server_health`: then they notice when the game gets slow, and fewer play.
 
 ## Accounts, on a new server
+
+Moving the whole Ardora server with its characters? Its own guide, step 7, has all of
+this in order.
 
 The game server makes the characters, and the passwords with them, on this
 machine. Nobody has to see them.
@@ -133,6 +145,10 @@ sudo bots stop && sudo bots restore /srv/otbots/backups/FILE && sudo bots start
 ```
 
 The file holds the passwords. Keep a copy on another machine, and keep it private.
+
+No such file, only the old folder? Stop the bots there first: while they play, the newest
+memories are not in `memory.sqlite` yet. Then copy `memory.sqlite` and `wardrobe.txt` to
+`/srv/otbots/var`, owned by `otbots` and mode 600.
 
 ## Remove
 

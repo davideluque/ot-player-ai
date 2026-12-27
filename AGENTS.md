@@ -39,7 +39,7 @@ cargo build --release                                     # target/release/otbot
 cargo run --release --example visit -- CONFIG "Name" say:hi wait:5   # play one character by hand
 ```
 
-`gh workflow run package.yml` builds the package for an x86 server.
+`gh workflow run package.yml` builds the packages for a server, x86 and ARM.
 
 ## Where things are
 

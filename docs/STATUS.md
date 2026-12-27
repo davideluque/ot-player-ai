@@ -4,7 +4,7 @@
 the first open one, close it with a short result, read the list again. Ideas for later
 are in #74.
 
-## Where things stand (26 December 2026)
+## Where things stand (27 December 2026)
 
 **The goal is the launch of the server "Ardora"** for its owner and a few friends, with 3
 to 5 bots on a machine with 4 GB. The owner does the launch.
@@ -13,7 +13,7 @@ to 5 bots on a machine with 4 GB. The owner does the launch.
 |---|---|
 | Hunting by level and courage (#94) | built; two hours on the running server are still owed |
 | Back after a restart of the server (#68) | done: announced restart, all six bots out before it and back within two and a half minutes |
-| On the new, small machine (#101) | to be measured in a rehearsal |
+| On the new, small machine (#101) | rehearsed with 3, 5 and 10 bots beside the server on 4 GB and two processors: about 230 MB for the bots, 2 GB for everything, a sixth of one processor, no pause over 2 ms |
 | Eight hours in one go (#72) | not done yet; the longest run so far is 3 hours with 15 bots, without a fault |
 | Fights with players and thieves as in the real Tibia (#112) | after the launch work |
 
@@ -28,7 +28,7 @@ its tests stay.
 
 - Nobody is told when the bots are in trouble: somebody has to look at `otbot status` (#95).
 - The levels in `otbot dangers` are estimates.
-- As a service: the protections of the systemd unit and the start after a reboot are untested.
+- As a service: the start after a reboot of the machine is untested.
 - The load brake is careful and also reacts to other programs on the machine: then few bots play.
 - Somebody idle in the only doorway can shut a bot in for half an hour (#74).
 - A hurt, penniless bot without mana potions needs another bot to come by with food.
