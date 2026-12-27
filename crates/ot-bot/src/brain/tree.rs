@@ -245,8 +245,8 @@ pub struct MovingOn {
     fought_at: Option<f64>,
     /// When the hunt began.
     began: Option<f64>,
-    /// Since when it has had somebody beside it whom it holds a grudge against.
-    beside: Option<f64>,
+    /// Whom it holds a grudge against and has had beside it, and since when.
+    beside: Option<(String, f64)>,
     own_fights: hunting::OwnFights,
     /// Which ground a real player has asked it to leave, and when: until it is gone.
     sent_away: Option<(usize, f64)>,
@@ -274,16 +274,17 @@ fn share_hunted(began: Option<f64>, until: Option<f64>, now: f64) -> f64 {
 }
 
 /// Somebody close by whom the bot holds a grudge against, and has not made up its mind
-/// about yet. Those who push in on others do not mind.
-fn no_company_for_it(ctx: &Ctx, here: Position) -> Option<String> {
+/// about yet: the one it is thinking about already, if they are still there. Those who
+/// push in on others do not mind.
+fn no_company_for_it(ctx: &Ctx, here: Position, already: Option<&str>) -> Option<String> {
     let near = |c: &&crate::world::Creature| {
         c.kind == CreatureKind::Player && c.pos.z == here.z && c.pos.distance(here) <= BESIDE_TILES
     };
-    let mut players = ctx.world.visible_creatures().filter(near).filter(|c| c.id != ctx.world.player_id);
+    let players = ctx.world.visible_creatures().filter(near).filter(|c| c.id != ctx.world.player_id);
     // With one it has words with just now, it goes by how that ends.
     let open = |name: &str| ctx.quarrels.is_about(name, ctx.now);
-    let rival = players.find(|c| !ctx.hunter.pushy && !open(&c.name) && ctx.people.tie(&c.name).grudge());
-    rival.map(|c| c.name.clone())
+    let rivals = players.filter(|c| !ctx.hunter.pushy && !open(&c.name) && ctx.people.tie(&c.name).grudge());
+    rivals.map(|c| c.name.clone()).max_by_key(|name| already == Some(name.as_str()))
 }
 
 /// Whether the server has marked the bot for a fight with a player.
@@ -957,17 +958,22 @@ impl Node {
                     busy_with = rescuer.tick(&aid, people, ctx.reflexes, ctx.mover, ctx.rng, ctx.out);
                 }
                 // Beside somebody it holds a grudge against it stops to think: stay, or go?
-                let rival = no_company_for_it(ctx, here);
-                moving_on.beside = rival.as_ref().map(|_| moving_on.beside.unwrap_or(ctx.now));
+                // On its way it only passes them.
+                let before = moving_on.beside.take();
+                if moving_on.walks.is_none() {
+                    let rival = no_company_for_it(ctx, here, before.as_ref().map(|(name, _)| name.as_str()));
+                    let since = |name: &String| before.filter(|(who, _)| who == name).map_or(ctx.now, |(_, at)| at);
+                    moving_on.beside = rival.map(|name| (name.clone(), since(&name)));
+                }
                 let (least, most) = BESIDE_SECONDS;
                 let thinks_after = least + (most - least) * ctx.personality.patient;
-                let long = moving_on.beside.is_some_and(|since| ctx.now - since > thinks_after);
-                if let Some(rival) = rival.filter(|_| long) {
-                    ctx.quarrels.has_beside(&rival, ctx.people.sore_about(&rival), ctx.now);
+                if let Some((rival, _)) = moving_on.beside.as_ref().filter(|(_, at)| ctx.now - at > thinks_after) {
+                    ctx.quarrels.has_beside(rival, ctx.people.sore_about(rival), ctx.now);
                 }
                 let still_here = |name: &str| super::company::by_name(ctx.world, name).is_some();
-                let leaves = ctx.quarrels.leaves(ctx.now, still_here).map(str::to_string);
-                let leaves = gives_way.then(|| "a real player".to_string()).or(leaves);
+                let rival = ctx.quarrels.leaves(ctx.now, still_here).filter(|_| moving_on.walks.is_none());
+                let rival = rival.map(str::to_string);
+                let leaves = gives_way.then(|| "a real player".to_string()).or_else(|| rival.clone());
                 if let (None, Some(loot), false) = (&busy_with, &ctx.pack_defs.loot, overtime || off) {
                     let (world, knowledge) = (ctx.world, ctx.knowledge);
                     // The hands wait while a remedy waits for the server's answer.
@@ -1045,7 +1051,7 @@ impl Node {
                     if let (Some(doing), Some(victim), true) = (&busy_with, ctx.world.creatures.get(&id), asked) {
                         ctx.people.picks_on(&victim.name, ctx.now);
                         ctx.people.tell_for_good(format!("picks a fight: {doing}"), ctx.now);
-                        ctx.quarrels.is_over(&victim.name);
+                        ctx.quarrels.has_acted(&victim.name, ctx.rng, ctx.now);
                         ctx.prowl.has_struck();
                     }
                 }
@@ -1114,14 +1120,14 @@ impl Node {
                 // Nothing left to fight here: on to another ground while there is
                 // time for one, and home when there is none.
                 if home.is_none() && (leaves.is_some() || ctx.now - quiet > QUIET_SECONDS) {
-                    if let Some(rival) = &leaves {
-                        if gives_way {
-                            ctx.people.tell(format!("leaves the place to {rival}, as asked"), ctx.now);
-                        }
-                        moving_on.beside = None;
-                        // It has left: the next place is not left for the same reason.
-                        ctx.quarrels.is_over(rival);
+                    if let (Some(whom), true) = (&leaves, gives_way) {
+                        ctx.people.tell(format!("leaves the place to {whom}, as asked"), ctx.now);
                     }
+                    if let Some(rival) = &rival {
+                        // It has left: the next place is not left for the same reason.
+                        ctx.quarrels.has_acted(rival, ctx.rng, ctx.now);
+                    }
+                    moving_on.beside = None;
                     moving_on.left.extend(*ctx.trip);
                     moving_on.left.extend(grounds_of_rivals(ctx));
                     let time_left = end - ctx.now > MOVE_ON_SECONDS;
