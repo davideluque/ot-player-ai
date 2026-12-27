@@ -1,178 +1,194 @@
 # Running the bots beside your server
 
-For the machine the game server runs on. The bots get a user of their own that
-cannot log in, one service and one command. They need no root, no Docker and no
-database; they read the server's data files and log in as players do.
-
-You need: Linux with systemd, 200 MB of disk and 800 MB of free memory. They need up to
-500 MB while they read the map; after that 15 bots need about 250 MB, and 3 hardly
-less. Another 500 MB have to stay free on the machine, or some of them log off (that is
-`min_free_memory_mb` in the settings). The service may take 640 MB (`MemoryMax`; a much
-bigger map needs more) and does not swap, and when the machine runs out of memory, the bots
-go before the game does. To build the program you also need Rust ([rustup.rs](https://rustup.rs)) for your
-own user.
+Use Linux with systemd on the game server's machine. Allow 200 MB of disk and
+800 MB of free memory. Reading the map takes about 500 MB, then even three bots
+take nearly 250 MB. The service has a 640 MB limit and no swap. A bigger map
+may need a higher `MemoryMax`.
 
 ## Install
 
-```sh
-git clone https://github.com/davideluque/ot-player-ai && cd ot-player-ai
-cargo build --release          # as yourself; some minutes
-sudo deploy/install.sh         # makes the user, the folders, the service, the command
-```
+**Use only a commit that passed a clean two-hour round with 15 bots.** Get its
+full SHA from whoever checked the round. For an existing installation, read
+[Update](#update) first.
 
-On a small machine beside a running game do not build: take the finished package. On
-GitHub under "Actions", "Package", "Run workflow", then download the one for the
-machine from that run (`uname -m` says which: `x86_64` or `aarch64`) and copy it over,
-into a folder of its own: a folder `otbots` that is already there is deleted.
+On GitHub under Actions → Package, find the run for that commit or choose
+Run workflow. Download `otbots-x86_64.zip` or `otbots-aarch64.zip` to match
+the machine (`uname -m`).
+
+Unpacking over an old `otbots` can overwrite files, so use a new empty folder
+each time.
 
 ```sh
 kind=$(uname -m)
-unzip -o otbots-$kind.zip &&
-  sha256sum -c otbots-$kind.tar.gz.sha256 &&
-  rm -rf otbots && tar -xzf otbots-$kind.tar.gz && sudo otbots/deploy/install.sh
+work=$(mktemp -d ./install.XXXXXXXX) &&
+  unzip "otbots-$kind.zip" -d "$work" &&
+  cd "$work" &&
+  sha256sum -c "otbots-$kind.tar.gz.sha256" &&
+  tar -xzf "otbots-$kind.tar.gz" &&
+  cat otbots/VERSION
 ```
 
-An update goes the same way, with a newer package.
+Only if the checksum passes and `otbots/VERSION` matches the approved SHA, run
+`sudo otbots/deploy/install.sh` there.
 
-`install.sh` starts nothing yet. What it makes:
+To build from source with Rust, use a clean checkout of that commit. Check
+`git rev-parse HEAD` against the same SHA. As yourself run
+`cargo build --release --locked`, then `sudo deploy/install.sh`.
+Avoid building beside a running game on a small machine.
 
-| Where | What |
-|---|---|
-| `/opt/otbots` | the program, one folder for each version; the two newest stay |
-| `/srv/otbots/config.toml` | the one settings file |
-| `/srv/otbots/accounts.toml` | the bots' accounts and passwords, private |
-| `/srv/otbots/var` | memories, log, control socket |
-| `/srv/otbots/backups` | copies made by `sudo bots backup`, the five newest |
-| `otbots` | the service, and the user it runs as |
-| `/usr/local/bin/bots` | the command |
+The installer keeps two versions in `/opt/otbots`. It creates the user and
+service `otbots`, the command `bots` and the settings in `/srv/otbots`.
+On first install nothing starts. Moving from another machine?
+[Restore your backup](#back-up-and-restore) before starting.
 
 ## Settings
 
-`sudo nano /srv/otbots/config.toml`. Look at `[server]`: the profile, the ports,
-`world` (what the bots call it) and `data_dir`, the server's data files. The
-bots' user must be able to read those, and the service sees nothing under `/home`;
-nothing is ever written there. The rest
-has good defaults: twenty bots with names, homes and characters, ten of them
-playing at once, who only defend themselves against real players.
+Open the settings with `sudo nano /srv/otbots/config.toml`.
 
-`play` is how many play at once. Which of them that are, they settle among themselves:
-one sleeps, another gets up. To choose yourself, give the others `enabled = false`.
-Each `[[bot]]` can also have hours of its own (`plays = "15:00-01:30"`; outside them it
-goes to sleep, however many you ask for, though it may finish a fight first, or look in
-for a moment right after a start), a `temperament` and a `personality`; the file says how.
+- Under `[server]` set `profile`, `game_port`, `world` and `data_dir`. Keep
+  `world` unchanged when moving or the bots won't find their memories.
+  The user `otbots` needs read access. The service cannot see `/home`.
+- For Canary, `data_dir` holds both `data` and the datapack. With several maps,
+  give the path from there, for example `map_file = "data-example/world/world.otbm"`.
+- **For three bots**, keep just three `[[bot]]` entries. Under `[bots]` set
+  `play = 3` and `max_online = 3`. Check their names and home towns.
+- The example turns on the [dashboard API](api.md) on port 7393. It has no
+  password and shows where everybody is. Keep it local. Set `enabled = false`
+  under `[api]` if unused.
 
-If your server has a page that says how it is doing, as Ardora has, take the `#` away in
-front of `server_health` and put in the address of that page. `server_pause_field` is the
-name of the number in it that says for how long the game stood still. Then they notice when
-the game gets slow, and fewer play. With a wrong address or name nothing is measured, and
-nobody tells you: open the page once and look.
+`play` is the usual number. With `[life_around_players]` enabled, resting bots
+may join above that number, up to `max_online` and the load limit. If you ask
+for zero, none join. By default, fewer play if the load stays high or free
+memory stays below 500 MB for several minutes.
 
-## Accounts, on a new server
+To watch the game too, set `server_health` under `[limits]` to an HTTP URL on
+`localhost` or `127.0.0.1`. Check the page yourself. It must return HTTP 200
+and JSON with a top-level number named by `server_pause_field`, the pause in
+milliseconds. A missing or unreadable value goes unnoticed.
 
-Moving the whole Ardora server with its characters? Its own guide, step 7, has all of
-this in order.
+## Accounts
 
-The game server makes the characters, and the passwords with them, on this
-machine. Nobody has to see them. It makes one for **every** `[[bot]]` in the settings, also
-for those with `enabled = false`: delete the entries you do not want first.
-
-```sh
-sudo bots accounts     # writes the list of characters, and shows the server's command
-sudo ardora new-bots /opt/otbots/new-accounts/list.tsv /opt/otbots/new-accounts/made.json
-sudo bots accounts     # takes the accounts in, deletes the list, checks everything
-```
-
-The middle line is the command of the Ardora server. Another server needs a tool
-of its own that reads the list (account, character, sex, vocation, town, level,
-with tabs between them) and writes JSON:
-`[{"account": "name", "password": "secret", "character": "Old Brannoc"}, ...]`.
-
-If the characters came along from another machine, the middle line is another one:
-new passwords for them, by the names of their accounts on that server. Keep `world`
-in the settings as it was, or the bots do not find their memories.
-
-```sh
-sudo ardora bot-passwords /opt/otbots/new-accounts/made.json ACCOUNT...
-```
-
-If you know the passwords, write the accounts file yourself, mode 600 and owned by
-`otbots`:
+If you know the passwords, create `/srv/otbots/accounts.toml` with owner
+`otbots` and mode 600. Replace the placeholders for each enabled character.
 
 ```toml
-[account."Old Brannoc"]
-login = "account name"
+[account."Character"]
+login = "account"
 password = "password"
 ```
+
+To have the server make the accounts instead, give **every** `[[bot]]` a
+`home` and `vocation`. Even disabled characters go on the list.
+
+1. Run `sudo bots accounts`. It writes `/opt/otbots/new-accounts/list.tsv`
+   with account, character, sex, vocation, town and level separated by tabs.
+2. Use the game server's own tool to make the characters and write a private
+   `made.json` beside the list. It must be an array of objects with the string
+   fields `account`, `password` and `character`. Keep it outside the repository.
+3. Keep other files out of `new-accounts` because import removes that folder.
+   Run `sudo bots accounts` again. It needs every enabled character, creates
+   a new accounts file and checks the settings. It refuses an existing file.
+
+Add later accounts by hand.
 
 ## Every day
 
 ```sh
-sudo bots start          # as many as last time, at first `play` in the settings
-sudo bots start 15       # fifteen
-sudo bots number 8       # change it while they run; they come and go one by one
-sudo bots status         # what each is doing, and why
-sudo bots story          # what they have lived through
-sudo bots stop           # they finish, go somewhere safe and log out: some minutes
+sudo bots check       # read the settings, accounts and game files without logging in
+sudo bots start 3     # log in three, one at a time
+sudo bots status      # what each is doing and why
 ```
 
-Once started they come back by themselves after a restart of the machine.
+Without a number, `sudo bots start` uses `play` at first, then the last number
+requested until `play` changes. Use `sudo bots number 2` to change it while
+they run and `sudo bots story` to see what they have lived through.
 
-- **The server restarts**, daily or for an update: they log out when it is
-  announced, or lose the connection, and come back one at a time, never all at once.
-- **It gets slow**: when the machine or the server is slow for some minutes, about a
-  third of them log off, and they come back when it is quiet again. The limits are
-  under `[limits]`. Set `server_health` there, so that they know how the server does.
-  Once an hour the log says how long one thought takes, usually and at worst, how late
-  the bots' turns came, and what the time went on. It is time on the clock: a machine
-  that is busy with something else makes these numbers larger too.
-- **Disk**: the log is at most 60 MB, the memories fade, and seven daily copies of
-  them are kept in `var/backups`.
+`sudo bots start` enables startup at boot. `sudo bots stop` disables it.
+Recovery after a real reboot is untested.
 
-A dashboard on this machine reads `http://127.0.0.1:7393/v1` ([api.md](api.md)). It
-can only read, and it must not be made reachable from outside: it tells where
-everybody is.
+Stop the bots before stopping the game server. They have three minutes by
+default to reach safety, then try to log out where they stand. Check
+`journalctl -u otbots` for unconfirmed logouts. Those characters may still be
+in the game. Start the bots again when the server is ready.
 
-## Update
-
-```sh
-git pull && cargo build --release && sudo deploy/install.sh
-```
-
-The running bots log out first, a backup is made, and they start again. A version
-that does not accept your settings is not put in use. To go back to the one before:
-
-```sh
-ls /opt/otbots                                      # choose the older folder
-sudo bots stop && sudo ln -sfn FOLDER /opt/otbots/current && sudo bots start
-```
-
-After an update of the **game server**, its data files are new: `sudo bots restart`.
-Better still, stop them before it and start them after.
+If the bots are running, `sudo bots restart` rereads settings and game files.
 
 ## Back up and restore
 
+Each `sudo bots backup` keeps only the five newest archives in
+`/srv/otbots/backups`, so copy older ones elsewhere first. The command prints
+the path. Keep a private copy on another machine. It holds settings, passwords
+and memories. The bots also keep up to seven daily copies of memories alone
+in `/srv/otbots/var/backups`.
+
+For a move, run `sudo bots stop` before the last backup on the old machine
+or the newest memories may be missing. Leave those bots stopped.
+
+Keep the archive to restore outside the five that rotate. Use its full path
+for `FILE`.
+
+**Save the current installation separately first because restore replaces
+settings, accounts and memories, deleting any of those files missing from
+the archive.**
+
 ```sh
-sudo bots backup                 # settings, accounts and memories in one private file
-sudo bots stop && sudo bots restore /srv/otbots/backups/FILE && sudo bots start
+sudo bots stop && sudo bots backup
 ```
 
-The file holds the passwords. Keep a copy on another machine, and keep it private.
+Copy the archive at the printed path elsewhere before restoring.
 
-No such file, only the old folder? Stop the bots there first: while they play, the newest
-memories are not in `memory.sqlite` yet. Then copy `memory.sqlite`, `wardrobe.txt` and
-`online.txt` (how many play) to `/srv/otbots/var`, owned by `otbots` and mode 600.
+```sh
+sudo bots restore FILE
+```
+
+Check the restored paths, `world` and passwords. Run
+`sudo bots check && sudo bots start`.
+
+Only have the old folder? Stop the old bots before copying or you may miss
+their latest memories. On a fresh installation, before first start, copy
+`memory.sqlite`, `wardrobe.txt` and `online.txt` from the old runtime folder
+to `/srv/otbots/var` (owner `otbots`, mode 600). Keep the same `world` and
+character names.
+
+## Update
+
+**Starting a new version can change the memory file, so run `sudo bots backup`
+and copy the archive elsewhere before switching.** Note which version it
+belongs to (`readlink /opt/otbots/current`).
+
+Repeat [Install](#install) with the approved commit. The installer checks the
+new program against your settings. If the service was running, the installer
+stops it, makes a final backup and starts it again. Save that last archive
+too. If stopped, it skips the backup and leaves the bots stopped.
+
+### Go back
+
+The older program may refuse newer memories. Use its matching backup.
+**Restoring it loses everything learned since, so run
+`sudo bots stop && sudo bots backup` and copy that archive elsewhere first.**
+
+Use the previous version's folder name from
+`ls /opt/otbots` for `FOLDER` and the full path to its matching pre-update
+archive for `FILE`.
+
+```sh
+test -x /opt/otbots/FOLDER/otbot && sudo test -f FILE &&
+  sudo ln -sfn /opt/otbots/FOLDER /opt/otbots/current &&
+  sudo bots restore FILE &&
+  sudo bots check && sudo bots start
+```
 
 ## Remove
 
-```sh
-sudo bots remove      # asks first; leaves one last backup in /root
-```
-
-Nothing of the bots stays behind but that backup, and their characters on the server.
+**Removal deletes both installation folders, including all earlier backups,
+so copy the backups elsewhere first.** `sudo bots remove` asks first and
+leaves one last private backup in `/root`. The characters stay on the server.
 
 ## When something is wrong
 
-- `sudo bots check` says what is wrong with the settings.
-- `sudo bots log` shows the log; `journalctl -u otbots` what the service said.
-- *no account for "…"*: that bot is in the settings and not in the accounts file.
-- *trying again*: the server refuses or does not answer; they ask less and less often.
+- Read `sudo bots log` for the bots and `journalctl -u otbots` for the service.
+- *no account for* means an enabled name is missing from the accounts file.
+- *trying again* means a temporary failure. The waits grow with each failure.
+- If the server permanently refuses every bot before its first successful
+  login, the service exits with status 3. Correct the cause and run
+  `sudo bots start` yourself.

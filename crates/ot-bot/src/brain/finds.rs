@@ -7,7 +7,7 @@
 //! and, for a good while, whatever it first saw with a real player in view:
 //! that player may have dropped it, or be about to pick it up.
 
-use super::pack::{Loot, BACK};
+use super::pack::{Loot, Pack, BACK};
 use crate::knowledge::Knowledge;
 use crate::mover::{MoveState, Mover};
 use crate::rng::Rng;
@@ -53,6 +53,7 @@ struct Job {
     at: Position,
     item: Item,
     since: f64,
+    ready_at: f64,
     asked: Option<f64>,
     walked: bool,
 }
@@ -66,7 +67,6 @@ pub struct Finds {
     /// has been on its way back there.
     home: Option<(Position, Option<f64>)>,
     next_look: f64,
-    hands_free_at: f64,
     /// What it took since this was last asked: the item, and how many of it only
     /// because a shop pays for them.
     taken: Vec<(u16, u32)>,
@@ -152,6 +152,7 @@ impl Finds {
         reach: u32,
         come_back: bool,
         hold: bool,
+        pack: &mut Pack,
         mover: &mut Mover,
         rng: &mut Rng,
         now: f64,
@@ -166,12 +167,9 @@ impl Finds {
         if eyes.world.inventory[BACK].is_none() {
             self.job = None;
         } else if self.job.is_none() {
-            self.job = self.choose(eyes, here, reach, now);
-            if self.job.is_some() {
-                self.hands_free_at = now + rng.range(0.4, 1.2);
-                if come_back && self.home.is_none() {
-                    self.home = Some((here, None));
-                }
+            self.job = self.choose(eyes, here, reach, now, rng);
+            if self.job.is_some() && come_back && self.home.is_none() {
+                self.home = Some((here, None));
             }
         }
         let Some(job) = self.job.as_mut() else { return self.go_home(here, mover, now) };
@@ -217,13 +215,14 @@ impl Finds {
             }
             return true;
         }
-        if now < self.hands_free_at || hold || job.asked.is_some() {
+        if now < job.ready_at || hold || job.asked.is_some() || !pack.hands_free(now) {
             return true;
         }
         let (stack, item) = top.expect("it lies there");
         let (from, to) = (Place::Ground { pos: job.at, stack }, Place::Worn(BACK));
         let count = item.count().min(things.pile) as u8;
         out.push(Deed::MoveThing { from, item_id: item.id, to, count });
+        pack.asks(now, rng);
         job.asked = Some(now);
         true
     }
@@ -245,7 +244,7 @@ impl Finds {
     }
 
     /// The nearest thing within reach that may be taken now.
-    fn choose(&self, eyes: &Eyes, here: Position, reach: u32, now: f64) -> Option<Job> {
+    fn choose(&self, eyes: &Eyes, here: Position, reach: u32, now: f64, rng: &mut Rng) -> Option<Job> {
         let near = |at: &Position| at.z == here.z && at.distance(here) <= reach;
         let ripe = self.seen.iter().filter(|((at, _), seen)| seen.not_before <= now && near(at));
         // Only what is still on top there: what lay under it is another matter.
@@ -254,7 +253,8 @@ impl Finds {
             (eyes.free_to_take(*at, &item, here) && !eyes.real_player_near(*at)).then_some((*at, item))
         });
         let (at, item) = lying.min_by_key(|(at, item)| (at.distance(here), at.x, at.y, item.id))?;
-        Some(Job { at, item, since: now, asked: None, walked: false })
+        let ready_at = now + rng.range(0.4, 1.2);
+        Some(Job { at, item, since: now, ready_at, asked: None, walked: false })
     }
 
     /// Back to where it stood, if it left its place. Returns whether it is on its way.
@@ -356,10 +356,34 @@ mod tests {
         let is_bot = |name: &str| name.starts_with("Bot");
         let eyes = Eyes { world, knowledge, loot: &loot, is_bot: &is_bot };
         let (mut mover, mut rng, mut out) = (Mover::default(), Rng::seeded(3), Vec::new());
+        let mut pack = Pack::default();
         for tick in 0..(seconds * 10.0) as u32 {
-            finds.tick(&eyes, 6, false, false, &mut mover, &mut rng, from + f64::from(tick) * 0.1, &mut out);
+            let now = from + f64::from(tick) * 0.1;
+            finds.tick(&eyes, 6, false, false, &mut pack, &mut mover, &mut rng, now, &mut out);
         }
         out
+    }
+
+    #[test]
+    fn a_find_waits_for_free_hands_and_keeps_them_busy_only_when_asked_for() {
+        let (mut world, at) = scene();
+        world.pos = Some(Position::new(102, 100, 7));
+        let knowledge = knowledge(&ROW);
+        let loot = Loot { take: vec!["gold nugget".into()], food: false, worth: None, keep: Vec::new() };
+        let eyes = Eyes { world: &world, knowledge: &knowledge, loot: &loot, is_bot: &|_| false };
+        let (mut finds, mut pack) = (Finds::default(), Pack::default());
+        let (mut mover, mut rng, mut out) = (Mover::default(), Rng::seeded(3), Vec::new());
+        finds.watch(&eyes, &mut rng, 0.0);
+        finds.tick(&eyes, 6, false, false, &mut pack, &mut mover, &mut rng, 21.0, &mut out);
+        pack.asks(23.0, &mut rng);
+        assert!(finds.tick(&eyes, 6, false, false, &mut pack, &mut mover, &mut rng, 23.1, &mut out));
+        assert!(out.is_empty());
+        assert_eq!(pack.last_request(), 23.0);
+        assert!(finds.tick(&eyes, 6, false, false, &mut pack, &mut mover, &mut rng, 26.0, &mut out));
+        let (from, to) = (Place::Ground { pos: at, stack: 1 }, Place::Worn(BACK));
+        assert_eq!(out, [Deed::MoveThing { from, item_id: NUGGET, to, count: 1 }]);
+        assert_eq!(pack.last_request(), 26.0);
+        assert!(!pack.hands_free(26.1));
     }
 
     #[test]

@@ -429,10 +429,15 @@ impl OwnFights {
     }
 }
 
-/// The next monster of this ground to go for: the nearest in sight that nobody
-/// else is at (unless the hunter does not care), that is not one of `given_up`
-/// and does not stand on feared land. What is among `theirs` belongs to a real player,
-/// whoever the hunter is.
+/// Where a blow or shot can land from here, even if the hunter would rather come closer.
+pub fn can_hit(world: &World, here: Position) -> impl Fn(Position) -> bool + '_ {
+    let reach = super::reflexes::fighting_reach(world);
+    move |at| at.z == here.z && here.distance(at) <= reach && (reach == 1 || world.clear_shot(here, at))
+}
+
+/// The nearest monster of this ground, preferring those it can hit already.
+/// None of `given_up`, none on feared land and none somebody else is at (unless the
+/// hunter does not care). What is among `theirs` belongs to a real player, whoever the hunter is.
 pub fn prey(
     world: &World,
     ground: &Ground,
@@ -442,6 +447,7 @@ pub fn prey(
     pushy: bool,
     theirs: &[u32],
 ) -> Option<u32> {
+    let hits = can_hit(world, here);
     let players: Vec<Position> = world
         .visible_creatures()
         .filter(|c| c.kind == CreatureKind::Player && c.id != world.player_id)
@@ -456,7 +462,7 @@ pub fn prey(
         .filter(|c| !feared(fears, c.pos))
         // Somebody is standing next to it: that one is taken.
         .filter(|c| pushy || !players.iter().any(|p| p.z == c.pos.z && p.distance(c.pos) <= 1))
-        .min_by_key(|c| (c.pos.distance(here), c.id))
+        .min_by_key(|c| (!hits(c.pos), c.pos.distance(here), c.id))
         .map(|c| c.id)
 }
 
@@ -842,6 +848,20 @@ pub(crate) mod tests {
         assert_eq!(goes_for(false, true, &[BRUNO], None, bruno), None);
         assert_eq!(goes_for(true, true, &[BRUNO], ana, bruno), bruno, "the one it can beat");
         assert_eq!(goes_for(true, false, &[], None, None), None);
+    }
+
+    #[test]
+    fn a_clear_shot_before_a_nearer_monster_behind_a_wall() {
+        use crate::world::tests::{ROD, WALL};
+        use ot_game::{Item, Report, Slot, Thing};
+        let (mut world, _) = scene(&[(RAT, "Rat", 102, 100, 100), (RAT + 1, "Rat", 100, 103, 100)]);
+        let ground = Ground { monsters: vec![("Rat".into(), 2)], ..ground(100, 8, 1.5, 5) };
+        let here = world.pos.unwrap();
+        world.inventory[Slot::LeftHand] = Some(Item::new(ROD));
+        let pos = Position::new(101, 100, 7);
+        world.apply(Report::TileAdd { pos, stack_pos: 1, thing: Thing::Item(Item::new(WALL)) }, 0.0, &mut Vec::new());
+        assert_eq!(prey(&world, &ground, here, &[], &[], false, &[]), Some(RAT + 1));
+        assert_eq!(prey(&world, &ground, here, &[], &[], false, &[RAT + 1]), Some(RAT), "it can walk round");
     }
 
     #[test]

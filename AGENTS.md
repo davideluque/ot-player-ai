@@ -42,7 +42,7 @@ Bots that play on the Open Tibia server "Ardora" like people. Read this and
 ## Commands
 
 ```sh
-tools/test.sh                                             # every test, side by side; needs no game server
+tools/test.sh                                             # Bash and jq, workspace and doc tests in parallel
 cargo test -p ot-bot --lib hunting                        # one part of it
 cargo clippy --workspace --all-targets -- -D warnings
 cargo fmt --all --check

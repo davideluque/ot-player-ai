@@ -1,5 +1,4 @@
 # The one settings file. Copy to config.toml (git ignores it) and adjust.
-# What is commented out shows the value it has when left out.
 
 [server]
 # Which game the bots play: the profile chooses the version of the wire the
@@ -8,9 +7,8 @@
 #                 "data" and the datapack "data-..."
 #   "tfs-860"     The Forgotten Server; data_dir is its "data" folder
 profile = "canary-860"
-# The only address bots ever connect to. Anything that is not this machine also
-# needs i_have_the_owners_permission = true: bots are only for servers whose
-# owner wants them.
+# Game server. For another machine, get the owner's permission and set
+# i_have_the_owners_permission = true. Optional HTTP checks stay local.
 host = "127.0.0.1"
 game_port = 7172
 # What the bots call this world. They remember friends and enemies under this
@@ -20,35 +18,34 @@ world = "my world"
 # The server's data files, which are only read. After an update of the server,
 # restart the bots.
 data_dir = "/path/to/server"
-# The map, if there is more than one in the data's `world` folder.
-# map_file = "world/world.otbm"
+# With several maps, give the path from data_dir. For Canary include the datapack.
+# map_file = "data-example/world/world.otbm"
 # Hex modulus of the server's RSA key. Leave out for the stock Open Tibia key.
 # rsa_modulus = ""
 
 [bots]
-# How many play at once. `otbot online N` changes it while they run, and is
-# remembered until this number here changes.
+# Usual number. `otbot online N` overrides it until play changes.
+# To start with three, keep three [[bot]] entries and set play and max_online to 3.
 play = 10
 # Never more than this many, whatever is asked for.
 max_online = 20
 # What bots may do to real players: "off" (never strike at one), "defend"
 # (strike back at one who attacks, only while they do) or "full".
 on_real_players = "defend"
-# Whether the few thieves among the bots may take something out of what real players
-# killed: one body, once it is free for everybody, and then nothing for a good while.
+# Let thieves take from real players' kills and ordinary hunters search
+# abandoned bodies of fallen players.
 steal_from_real_players = false
 # The clock the hours under `plays` are written in: this many hours ahead of UTC.
 hours_ahead_of_utc = 0
-# Told to stop, they finish and go somewhere safe for at most this long.
+# Minutes to reach safety before trying to log out where they stand.
 # stop_minutes = 3
 # Seconds between two logins: bots arrive one at a time.
 # login_interval_seconds = 12
-# Their accounts and passwords, in a private file of its own (git ignores it).
+# Private accounts and passwords (mode 600).
 # accounts = "accounts.toml"
 
-# A read-only HTTP API for a dashboard on this machine: what the bots do and
-# see (docs/api.md). It listens on 127.0.0.1 only and must never be made
-# reachable from the internet: whoever reads it knows where everybody is.
+# The dashboard (docs/api.md) has no password and shows everybody's position.
+# Keep it on 127.0.0.1. Set enabled = false if unused.
 [api]
 enabled = true
 port = 7393
@@ -58,8 +55,8 @@ port = 7393
 [limits]
 # max_load_per_processor = 4.0   # programs that want to run, over five minutes
 # min_free_memory_mb = 500
-# A page of the server on this machine that says how it is doing, as JSON, and
-# the number in it that tells for how long the game stood still.
+# HTTP on localhost or 127.0.0.1. The JSON must have a top-level number
+# giving the pause in milliseconds.
 # server_health = "http://127.0.0.1:7180/v1/health"
 # server_pause_field = "longest_pause_ms"
 # max_server_pause_ms = 300
@@ -72,8 +69,7 @@ port = 7393
 [life_around_players]
 # enabled = false
 # players_page = "http://127.0.0.1:7180/v1/players?online=1"
-# So many bots may be in the game for this at once, beside those that play anyway;
-# max_online above holds for all of them together.
+# Extra places above play, still subject to max_online and the load limit.
 # places = 5
 
 # Recordings of how the bots play, for `otbot learn` (docs/learning-format.md).
@@ -90,8 +86,8 @@ port = 7393
 # runtime = "var"         # memories, log, backups, control socket
 
 # --- Who the bots are -------------------------------------------------------
-# One entry each: at most as many as there are accounts. Only name and gender
-# are needed.
+# One entry per character with name and gender. For `otbot accounts list`
+# give each a home and vocation too, even those with enabled = false.
 #   vocation     knight, paladin, sorcerer or druid
 #   home         the city it lives in; left out, one is drawn from its name
 #   plays        when it is awake, such as "15:00-01:30", and never else; left
