@@ -6,6 +6,7 @@
 //! never follows anybody into a place it could not leave on foot.
 
 use super::band::Bands;
+use super::pace::Sight;
 use super::pieces::Surroundings;
 use super::reflexes::Reflexes;
 use super::temperament::People;
@@ -685,7 +686,8 @@ impl Company {
             // Theirs may be the health that matters more.
             let hurt = f64::from(them.health_percent) < scene.defs.heal_below * 100.0;
             if hurt && them.health_percent > 0 && now >= friend.next_potion && them.pos.distance(here) <= 1 {
-                if let Some(potion) = spare_potion(world, scene.potions, carried) {
+                let potion = spare_potion(world, scene.potions, carried);
+                if let Some(potion) = potion.filter(|_| reflexes.ready(Sight::Friend(them.id), world, now)) {
                     out.push(Deed::UseOnCreature { from: Place::Anywhere, item_id: potion, creature_id: them.id });
                     friend.next_potion = now + POTION_PAUSE_SECONDS;
                     people.tell_for_good(format!("gives {name} a potion"), now);
@@ -709,11 +711,12 @@ impl Company {
                 return None;
             }
         }
-        if let Some(id) = foe.filter(|id| !self.theirs.contains(id)) {
-            self.own_fights.begin(id);
-        }
         if let Some(what) = foe.and_then(|id| reflexes.engage(id, &scene.around, mover, now, out)) {
-            if them.is_some() && !std::mem::replace(&mut friend.hunted, true) {
+            let begun = foe.filter(|id| reflexes.target() == Some(*id));
+            if let Some(id) = begun.filter(|id| !self.theirs.contains(id)) {
+                self.own_fights.begin(id);
+            }
+            if them.is_some() && begun.is_some() && !std::mem::replace(&mut friend.hunted, true) {
                 people.hunts_with(&name, now);
             }
             return Some(format!("with {name}: {what}"));

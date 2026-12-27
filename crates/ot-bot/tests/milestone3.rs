@@ -224,7 +224,7 @@ steps = [{ walk_to = "random_spot", radius = 3 }, { wait = [0.3, 0.8] }]
 [plan.go_hunting]
 steps = [
   { walk_to = "hunting_ground" },
-  { hunt = [0.2, 0.3] },
+  { hunt = [0.4, 0.5] },
   { walk_to = "temple" },
   { shop = ["sell", "food"] },
   { wait = [30, 30] },
@@ -388,7 +388,7 @@ async fn a_bot_hunts_on_beside_a_real_player() {
     };
     let sim = Sim::start(config).await;
     let install = Install::new("hunts-on", &sim, &accounts, "");
-    install.use_behavior(&HUNTER.replace("{ hunt = [0.2, 0.3] }", "{ hunt = [5, 5] }"));
+    install.use_behavior(&HUNTER.replace("{ hunt = [0.4, 0.5] }", "{ hunt = [5, 5] }"));
     // They mind their own business, so that every fight is one the bot went for.
     let field = ot_sim::RATS[0];
     for (dx, dy) in [(4, 4), (4, 2), (4, 0), (4, -2), (4, -4), (3, 3), (3, 1), (3, -1), (3, -3)] {
@@ -433,7 +433,7 @@ async fn a_bot_leaves_its_hunting_place_when_a_real_player_asks() {
     };
     let sim = Sim::start(config).await;
     let install = Install::new("asked-away", &sim, &accounts, "");
-    let hunter = HUNTER.replace("{ hunt = [0.2, 0.3] }", "{ hunt = [5, 5] }");
+    let hunter = HUNTER.replace("{ hunt = [0.4, 0.5] }", "{ hunt = [5, 5] }");
     let words = std::fs::read_to_string(common::shipped_behavior().join("company.toml")).unwrap();
     install.use_behavior(&format!("{hunter}\n{words}"));
     let field = ot_sim::RATS[0];
