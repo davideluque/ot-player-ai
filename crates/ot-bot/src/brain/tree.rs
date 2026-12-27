@@ -57,6 +57,10 @@ pub struct Ctx<'a> {
     /// The body's own fighting, which a hunting step borrows.
     pub reflexes: &'a mut Reflexes,
     pub quarrels: &'a mut super::quarrel::Quarrels,
+    /// Whether the bot may begin a fight with a player at all just now.
+    pub begins: bool,
+    /// Players a killer believes it can beat.
+    pub easy: &'a [u32],
     pub rescuer: &'a mut super::rescue::Rescuer,
     pub reflex_defs: &'a ReflexDefs,
     pub pack: &'a mut Pack,
@@ -992,27 +996,23 @@ impl Node {
                     }
                 }
                 // The rare one that picks fights: somebody alone, now and then.
-                // Not while the server has it marked for the last one: that way lies
-                // the red skull.
-                let marked = is_marked(ctx.world);
-                let since = ctx.people.seconds_since_pick(ctx.now);
-                let rested = !marked && since.is_none_or(|since| since > PICK_A_FIGHT_AGAIN_SECONDS);
                 // Or one that has asked somebody to stop, and has had enough of them.
                 let opponent = |name: &str| hunting::opponent(ctx.world, ctx.knowledge, here, name);
                 let there = |name: &str| opponent(name).is_some() && (ctx.fair_game)(name);
                 let enough_of = ctx.quarrels.fights(ctx.now, there).map(str::to_string);
                 let picks = ctx.temper.attacks || enough_of.is_some();
-                if let (None, true, false, true, true) = (&busy_with, looking, hurt, picks, rested) {
+                if let (None, true, false, true, true) = (&busy_with, looking, hurt, picks, ctx.begins) {
                     // Not even one of those goes for a friend.
                     let fair_game = |name: &str| (ctx.fair_game)(name) && !ctx.people.tie(name).good();
                     let victim = match &enough_of {
-                        Some(name) => {
-                            hunting::opponent(ctx.world, ctx.knowledge, here, name).filter(|_| fair_game(name))
-                        }
+                        // A killer looks for an easy win here too.
+                        Some(name) => hunting::opponent(ctx.world, ctx.knowledge, here, name)
+                            .filter(|id| fair_game(name) && (!ctx.temper.attacks || ctx.easy.contains(id))),
                         // What it has with somebody already goes its own way.
                         None => hunting::victim(ctx.world, ctx.knowledge, here, |name| {
                             fair_game(name) && !ctx.quarrels.is_about(name, ctx.now)
-                        }),
+                        })
+                        .filter(|id| ctx.easy.contains(id)),
                     };
                     if let Some(id) = victim {
                         let name = ctx.reflexes.engage(id, &around, ctx.mover, ctx.now, ctx.out);

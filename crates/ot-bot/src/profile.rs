@@ -52,6 +52,7 @@ pub const PROFILES: &[Profile] = &[
 /// what the bots have taken that server to go by from the start; to change one
 /// is to say the server works differently.
 const TFS_860: Rules = Rules {
+    daily_restart: None,
     // The wire reads map descriptions by the same numbers: the two cannot disagree.
     sight: ot_protocol::v860::SIGHT,
     walking: Walking {
@@ -160,6 +161,7 @@ const TFS_860: Rules = Rules {
 /// The rules of Canary with the 8.60 port that Ardora's branch has. What it shares
 /// with the first server is said there; what differs was read in its files.
 const CANARY_860: Rules = Rules {
+    daily_restart: Some((6, 5)),
     // Left out: towns no boat leads back from without a quest done first, and
     // those with nothing around them a bot could hunt.
     cities: &[
@@ -285,6 +287,7 @@ mod tests {
         // Written out a second time on purpose: whoever changes a rule of this
         // server changes it here too, and so says that it was meant.
         let expected = Rules {
+            daily_restart: None,
             cities: &[],
             sight: Sight { view_x: 8, view_y: 6, surface_floor: 7, deepest_floor: 15, tile_things: 10 },
             walking: Walking {
@@ -417,6 +420,15 @@ mod tests {
             assert_eq!((its.with, its.health, its.let_through), (ours.with, ours.health, ours.let_through));
             assert!([8, 20, 50, 100].iter().all(|level| its.cut_at(*level) > 2.0 * ours.cut_at(*level)));
         }
+    }
+
+    #[test]
+    fn the_daily_restart_comes_round_every_day() {
+        let after = |name: &str, clock| Profile::named(name).unwrap().rules().restarts_after(clock);
+        let day = 20_000.0 * 86_400.0;
+        assert_eq!(after("canary-860", day + 6.0 * 3600.0), Some(300.0));
+        assert_eq!(after("canary-860", day + 6.0 * 3600.0 + 301.0), Some(86_399.0));
+        assert_eq!(after("tfs-860", day), None);
     }
 
     #[test]

@@ -28,6 +28,22 @@ const BEFORE_SECONDS: f64 = 10.0;
 /// Against somebody this much stronger nobody begins a fight.
 const FAIR: f64 = 0.85;
 
+/// So long before the daily restart nobody begins a fight. A mark can last a quarter of
+/// an hour, nobody with one can log out, and the server sends everybody home some
+/// minutes ahead.
+const PEACE_BEFORE_RESTART_SECONDS: f64 = 25.0 * 60.0;
+
+/// Whether it is too close to the daily restart to begin a fight.
+pub fn is_too_late(rules: &ot_game::Rules, clock: f64) -> bool {
+    rules.restarts_after(clock).is_some_and(|left| left <= PEACE_BEFORE_RESTART_SECONDS)
+}
+
+/// Whether one that goes for others for the sake of it believes it can beat this one.
+/// The bold ask for less of an edge.
+pub fn looks_easy(odds: &Odds, brave: f64) -> bool {
+    odds.ratio() >= 1.35 - 0.4 * brave
+}
+
 /// What a bot says about it. `{name}` is the other one.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Lines {
@@ -343,6 +359,22 @@ mod tests {
                 }));
             }
         }
+    }
+
+    #[test]
+    fn a_killer_picks_those_it_can_beat_and_the_bold_pick_more_of_them() {
+        assert!(looks_easy(&Odds { their_level: 30.0, ..EVEN }, 0.0));
+        assert!(looks_easy(&EVEN, 1.0) && !looks_easy(&EVEN, 0.0));
+        assert!(!looks_easy(&Odds { their_level: 80.0, ..EVEN }, 1.0));
+        assert!(!looks_easy(&Odds { my_health: 0.4, ..EVEN }, 1.0), "not when it is hurt itself");
+    }
+
+    #[test]
+    fn nobody_begins_a_fight_shortly_before_the_restart() {
+        let rules = crate::profile::Profile::named("canary-860").unwrap().rules();
+        let at = |hour: f64, minute: f64| hour * 3600.0 + minute * 60.0;
+        assert!(!is_too_late(rules, at(5.0, 40.0) - 1.0) && is_too_late(rules, at(5.0, 40.0)));
+        assert!(is_too_late(rules, at(6.0, 4.0)) && !is_too_late(rules, at(6.0, 6.0)));
     }
 
     #[test]
