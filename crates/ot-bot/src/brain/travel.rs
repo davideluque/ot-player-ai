@@ -24,7 +24,7 @@ const ASHORE_TILES: u32 = 8;
 /// Another city has to promise this much more for each kill to be worth a trip.
 const BETTER_HUNTING: f64 = 1.5;
 const HOUR: f64 = 3600.0;
-/// A city it likes as much as this it goes to see again for that alone.
+/// A city it likes as much as this it goes to see again for that alone, where bots can move.
 const LIKES_IT: f64 = 0.2;
 
 /// How the bots travel; from the behavior files. Without it they stay where they are.
@@ -211,7 +211,7 @@ pub fn think(eye: &Eye, rng: &mut Rng) -> Option<Journey> {
             wishes.push((weight, eye.journey(to, Why::Curiosity, "to see a city new to them".into())));
         }
         let liking = eye.cities.liking(&city.name, eye.today);
-        if liking > LIKES_IT {
+        if eye.defs.settle_days.is_some() && liking > LIKES_IT {
             let weight = liking * (0.6 + 0.6 * (1.0 - me.lazy));
             wishes.push((weight, eye.journey(to, Why::Liking, "because they like it there".into())));
         }
@@ -487,6 +487,38 @@ mod tests {
         assert!(!settles(1, &DEFS, 1, 500), "it has only just come");
         assert!(!settles(0, &DEFS, 5, 500), "it is at home");
         assert!(!settles(1, &TravelDefs { settle_days: None, ..DEFS }, 5, 500), "not where nobody moves");
+    }
+
+    #[test]
+    fn it_goes_to_see_again_a_city_it_likes_but_not_where_nobody_moves() {
+        let (knowledge, personality) = (islands(), Personality::default());
+        let mut cities = Cities::default();
+        for _ in 0..20 {
+            cities.feels("Eastport", Of::Hunts, 0.8, 1.0, TODAY);
+        }
+        let voyages = [voyage("Westhaven", "Eastport", 100), voyage("Eastport", "Westhaven", 50)];
+        let thinks = |settle_days: Option<f64>| {
+            let eye = Eye {
+                knowledge: &knowledge,
+                defs: &TravelDefs { settle_days, ..DEFS },
+                owner: 7,
+                city: 0,
+                home: 0,
+                first_home: 0,
+                money: 500,
+                hunter: &hunter(),
+                personality: &personality,
+                voyages: &voyages,
+                friends: &[],
+                cities: &cities,
+                can_hunt: true,
+                wares: &|_| None,
+                today: TODAY,
+            };
+            think(&eye, &mut Rng::seeded(3)).map(|journey| journey.why)
+        };
+        assert_eq!(thinks(Some(4.0)), Some(Why::Liking));
+        assert_eq!(thinks(None), None);
     }
 
     #[test]
