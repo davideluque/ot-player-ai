@@ -751,7 +751,8 @@ impl Brain {
     }
 
     pub fn on_events(&mut self, world: &World, events: &[Event], now: f64) {
-        if std::mem::take(&mut self.pack.stole) {
+        // With its hand in a body that is not its own it is as good as caught.
+        if std::mem::take(&mut self.pack.stole) | self.pack.is_at_anothers_body() {
             self.caught.has_taken(now);
         }
         let bots = Rc::clone(&self.shared.bots);
@@ -859,14 +860,14 @@ impl Brain {
                 continue;
             };
             let there = company::by_name(world, speaker).is_some_and(|c| c.id != world.player_id);
-            let (said, _) = company::without_name(&company::words_of(text), &self.shared.name, &[]);
+            let players =
+                world.visible_creatures().filter(|c| c.kind == CreatureKind::Player && c.id != world.player_id);
+            let others: Vec<String> = players.map(|c| c.name.clone()).collect();
+            let (said, _) = company::without_name(&company::words_of(text), &self.shared.name, &others);
             // "Give that back, Bruno" is Bruno's business.
-            let for_another = world.visible_creatures().any(|c| {
-                c.kind == CreatureKind::Player
-                    && c.id != world.player_id
-                    && !c.name.eq_ignore_ascii_case(speaker)
-                    && company::without_name(&said, &c.name, &[]).1
-            });
+            let for_another = others
+                .iter()
+                .any(|name| !name.eq_ignore_ascii_case(speaker) && company::without_name(&said, name, &[]).1);
             if there && !for_another && caught::complains(&said, &self.behavior.temperaments.thief_lines) {
                 self.caught.hears(speaker, &self.personality, &mut self.rng, now);
             }
