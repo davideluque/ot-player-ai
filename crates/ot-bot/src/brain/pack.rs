@@ -84,6 +84,8 @@ pub struct Supplies {
     pub food: u32,
     /// Potions, of the kinds the heal reflex drinks.
     pub potions: u32,
+    /// Potions that give mana, for a bot that fights with a wand.
+    pub mana_potions: u32,
     /// Arrows or bolts, for a bot that has a bow or crossbow: what it likes to
     /// leave town with, enough for a whole hunt.
     pub ammo: u32,

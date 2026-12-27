@@ -71,6 +71,8 @@ pub enum Errand {
     Sell,
     Food,
     Potions,
+    /// Potions that give mana, for a bot that fights with a wand.
+    Mana,
     /// Arrows or bolts for the bow or crossbow the bot has.
     Ammo,
     /// A quiver, for an archer that has none in a world where bows shoot out of one.
@@ -84,13 +86,14 @@ pub enum Errand {
 }
 
 impl Errand {
-    pub const NAMES: &'static str = "sell, food, potions, quiver, ammo, bag, weapon, gear";
+    pub const NAMES: &'static str = "sell, food, potions, mana, quiver, ammo, bag, weapon, gear";
 
     pub fn parse(name: &str) -> Option<Self> {
         match name {
             "sell" => Some(Errand::Sell),
             "food" => Some(Errand::Food),
             "potions" => Some(Errand::Potions),
+            "mana" => Some(Errand::Mana),
             "quiver" => Some(Errand::Quiver),
             "ammo" => Some(Errand::Ammo),
             "bag" => Some(Errand::Bag),
@@ -319,6 +322,10 @@ struct Wishes<'a> {
     /// The potions of the heal reflex, best first: item and the name it goes by there.
     potion_kinds: Vec<(u16, String)>,
     potions: u32,
+    /// The same for those that give mana.
+    mana_kinds: Vec<(u16, String)>,
+    mana_potions: u32,
+    by_wand: bool,
     /// What the bot's bow or crossbow shoots, and how much of it the bot has.
     ammo_kind: Option<String>,
     /// In this world the bot's bow is of no use without a quiver.
@@ -410,9 +417,8 @@ pub fn worth_a_visit(
         return false;
     }
     let wishes = Wishes::new(world, knowledge, pack, defs, reflex_defs, now);
-    [Errand::Sell, Errand::Food, Errand::Potions, Errand::Weapon, Errand::Quiver, Errand::Ammo, Errand::Gear]
-        .into_iter()
-        .any(|errand| !wishes.shops_for(errand, here).is_empty())
+    let reasons = [Errand::Sell, Errand::Food, Errand::Potions, Errand::Weapon, Errand::Quiver, Errand::Ammo];
+    reasons.into_iter().chain([Errand::Mana, Errand::Gear]).any(|errand| !wishes.shops_for(errand, here).is_empty())
 }
 
 /// It could not get to this shop, where it wanted that: another one, for as long as that.
@@ -597,6 +603,9 @@ impl Shopping {
                                 if let Some((_, name)) = wishes.potion_kinds.iter().find(|(id, _)| *id == item) {
                                     ctx.reflexes.restocked(name);
                                 }
+                                if let Some((_, name)) = wishes.mana_kinds.iter().find(|(id, _)| *id == item) {
+                                    ctx.reflexes.drinks_again(name);
+                                }
                             } else {
                                 ctx.pack.shops.futile.push((errand, now + FUTILE_SECONDS));
                             }
@@ -682,9 +691,11 @@ impl<'a> Wishes<'a> {
         reflex_defs: &ReflexDefs,
         now: f64,
     ) -> Self {
-        let potion_names = reflex_defs.heal.as_ref().map_or(&[][..], |heal| heal.potions.as_slice());
+        let (potion_names, mana_names) =
+            reflex_defs.heal.as_ref().map_or((&[][..], &[][..]), |heal| (&heal.potions[..], &heal.mana_potions[..]));
         let kind = |name: &String| Some((world.item_types().id_of(name)?, name.clone()));
         let potion_kinds: Vec<(u16, String)> = potion_names.iter().filter_map(kind).collect();
+        let mana_kinds: Vec<(u16, String)> = mana_names.iter().filter_map(kind).collect();
         let count =
             |wanted: &dyn Fn(u16) -> bool| pack.at_hand(world).filter(|i| wanted(i.id)).map(|i| i.count()).sum();
         let items = world.item_types();
@@ -710,8 +721,8 @@ impl<'a> Wishes<'a> {
         let proper = |item: u16| calling.is_some() && items.arms(item).map(|arms| arms.kind) == calling;
         let fights_with = pack.fights_with(world);
         let makeshift = weapon.is_some_and(proper) && fights_with.is_some_and(|kind| Some(kind) != calling);
-        let drained = fights_with == Some(ot_data::items::WeaponKind::Wand)
-            && f64::from(stats.mana) < f64::from(stats.max_mana) * DRAINED_SHARE;
+        let by_wand = fights_with == Some(ot_data::items::WeaponKind::Wand);
+        let drained = by_wand && f64::from(stats.mana) < f64::from(stats.max_mana) * DRAINED_SHARE;
         let mut wishes = Self {
             saving: 0,
             makeshift,
@@ -728,6 +739,9 @@ impl<'a> Wishes<'a> {
             food: count(&|id| knowledge.food(id).is_some()),
             potions: count(&|id| potion_kinds.iter().any(|(kind, _)| *kind == id)),
             potion_kinds,
+            mana_potions: count(&|id| mana_kinds.iter().any(|(kind, _)| *kind == id)),
+            mana_kinds,
+            by_wand,
             // What is in the bank pays at a shop as well as what is in the backpack.
             gold: money,
             now,
@@ -795,7 +809,7 @@ impl<'a> Wishes<'a> {
             Errand::Weapon => self.kit.armed != Armed::Ready && self.weapon.is_some(),
             // Nothing heals on an empty stomach (where the rules have it so).
             Errand::Food => self.hurt && self.food == 0 && self.likes(Errand::Food) > 0,
-            Errand::Sell | Errand::Potions | Errand::Gear => false,
+            Errand::Sell | Errand::Potions | Errand::Mana | Errand::Gear => false,
         }
     }
 
@@ -842,6 +856,8 @@ impl<'a> Wishes<'a> {
         match (&self.defs.supplies, errand) {
             (Some(supplies), Errand::Food) => supplies.food,
             (Some(supplies), Errand::Potions) => supplies.potions,
+            // Food first: that brings mana back too, and for less.
+            (Some(supplies), Errand::Mana) if self.by_wand && self.food * 2 >= supplies.food => supplies.mana_potions,
             // Arrows are of no use before there is a quiver for them.
             (_, Errand::Ammo) if self.shoots_from_quiver && !self.has_quiver => 0,
             (Some(supplies), Errand::Ammo) => supplies.ammo,
@@ -875,6 +891,7 @@ impl<'a> Wishes<'a> {
         let has = match errand {
             Errand::Food => self.food,
             Errand::Potions => self.potions,
+            Errand::Mana => self.mana_potions,
             Errand::Ammo => self.ammo,
             Errand::Quiver => u32::from(self.has_quiver),
             Errand::Bag => u32::from(self.kit.bag),
@@ -928,6 +945,7 @@ impl<'a> Wishes<'a> {
             Errand::Sell => ware.pays > 0,
             Errand::Food => ware.charges > 0 && self.knowledge.food(ware.item).is_some(),
             Errand::Potions => ware.charges > 0 && self.is_potion(ware.item),
+            Errand::Mana => ware.charges > 0 && self.mana_kinds.iter().any(|(kind, _)| *kind == ware.item),
             Errand::Ammo => ware.charges > 0 && is_ammo(self.world.item_types(), ware.item, self.ammo_kind.as_deref()),
             Errand::Quiver => ware.charges > 0 && self.is_quiver(ware.item),
             Errand::Bag => ware.charges > 0 && self.is_bag(ware.item),
@@ -957,6 +975,7 @@ impl<'a> Wishes<'a> {
             Errand::Sell => ware.pays > 0 && self.carried.contains(&ware.item) && self.sells(ware.item) > 0,
             Errand::Food
             | Errand::Potions
+            | Errand::Mana
             | Errand::Quiver
             | Errand::Ammo
             | Errand::Bag
@@ -1002,6 +1021,7 @@ impl<'a> Wishes<'a> {
                 }
                 Errand::Food
                 | Errand::Potions
+                | Errand::Mana
                 | Errand::Quiver
                 | Errand::Ammo
                 | Errand::Bag
@@ -1042,7 +1062,8 @@ impl<'a> Wishes<'a> {
                         _ => {
                             let offers: Vec<&ShopOffer> = offers.collect();
                             let had = |id: u16| offers.iter().copied().find(|o| o.item_id == id);
-                            self.potion_kinds.iter().find_map(|(id, _)| had(*id))
+                            let kinds = if *errand == Errand::Mana { &self.mana_kinds } else { &self.potion_kinds };
+                            kinds.iter().find_map(|(id, _)| had(*id))
                         }
                     };
                     // One deal moves only so many: a quiver takes several.
@@ -1101,7 +1122,7 @@ mod tests {
 
     fn defs() -> PackDefs {
         let bag = vec!["backpack".into()];
-        let supplies = Supplies { food: 8, potions: 0, ammo: 100, ammo_least: 40, spend: 0.6, bag };
+        let supplies = Supplies { food: 8, potions: 0, mana_potions: 0, ammo: 100, ammo_least: 40, spend: 0.6, bag };
         let weapons = [("paladin".to_string(), vec!["spear".to_string()])].into();
         PackDefs { supplies: Some(supplies), weapons, ..PackDefs::default() }
     }

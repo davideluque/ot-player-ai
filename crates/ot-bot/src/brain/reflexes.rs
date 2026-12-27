@@ -160,8 +160,9 @@ pub struct Me<'a> {
     pub leaving: bool,
     /// It stays in the safe place it is in, and mends.
     pub stays: bool,
-    /// A mage out of mana that waiting does not bring back: nothing to eat, and no
-    /// money for food.
+    /// It drinks for its mana, hurt or not: a mage out of mana that waiting does not bring
+    /// back (nothing to eat, and no money for food), or one in a fight on a hunt whose mana
+    /// no longer pays for its best healing spell.
     pub parched: bool,
     /// Hurt, and nothing left to heal itself with: one at a time it still fights, no more.
     pub bare: bool,
@@ -549,7 +550,9 @@ impl Reflexes {
         // One for its mana helps where a spell fails for want of nothing else.
         let short_of_mana = !known().any(|s| s.mana <= stats.mana) && known().any(|s| s.mana <= stats.max_mana);
         let potions = heal.potions.iter().filter(|_| bad).map(|name| (name, false));
-        let for_mana = heal.mana_potions.iter().filter(|_| me.parched || (bad && short_of_mana));
+        // A spell that heals in a moment is not kept waiting for a drink.
+        let casts_soon = !unhurt && known().any(|s| s.mana <= stats.mana);
+        let for_mana = heal.mana_potions.iter().filter(|_| (me.parched && !casts_soon) || (bad && short_of_mana));
         for (name, for_mana) in potions.chain(for_mana.map(|name| (name, true))) {
             if self.refused.contains_key(name) {
                 continue;
@@ -1099,6 +1102,36 @@ impl Reflexes {
         self.potions_left = None;
     }
 
+    #[cfg(test)]
+    pub(super) fn refuses_for_tests(&mut self, remedy: &str, until: f64) {
+        self.refused.insert(remedy.into(), until);
+    }
+
+    /// The same for what gives mana.
+    pub fn drinks_again(&mut self, remedy: &str) {
+        self.refused.remove(remedy);
+    }
+
+    /// The mana a mage keeps on a hunt by drinking, if it has something to drink among
+    /// `has`: what the best healing spell it knows costs.
+    pub fn keeps_mana<'a>(
+        &self,
+        defs: &ReflexDefs,
+        around: (&World, &Knowledge),
+        vocation: &str,
+        has: impl Iterator<Item = &'a ot_game::Item>,
+        now: f64,
+    ) -> Option<u32> {
+        let (heal, (world, knowledge)) = (defs.heal.as_ref()?, around);
+        let good = |remedy: &str| self.refused.get(remedy).is_none_or(|until| *until <= now);
+        let kinds = heal.mana_potions.iter().filter(|name| good(name));
+        let kinds: Vec<u16> = kinds.filter_map(|name| world.item_types().id_of(name)).collect();
+        has.into_iter().find(|item| kinds.contains(&item.id))?;
+        let spells = knowledge.healing.iter().filter(|s| s.castable_by(vocation, u32::from(world.stats.level)));
+        let spells = spells.filter(|s| good(&s.words) && s.mana <= world.stats.max_mana);
+        spells.max_by_key(|s| (s.level, s.mana)).map(|s| s.mana)
+    }
+
     /// Whether it has drunk its last potion, and has hardly any mana for a spell. Never of
     /// one that had no potion in the first place: that one knows how to do without.
     pub fn has_nothing_left<'a>(
@@ -1626,6 +1659,33 @@ mod tests {
         assert!(s.heal(druid, 0.0, 5.0).is_empty());
         let sent = s.heal(Me { parched: true, ..druid }, 5.0, 6.5);
         assert_eq!(sent.first().map(|(_, deed)| deed.clone()), Some(drink(id(&s, "mana potion"))));
+    }
+
+    #[test]
+    fn one_that_drinks_for_its_mana_heals_its_wounds_first() {
+        let druid = Me { vocation: "druid", parched: true, ..KNIGHT };
+        let new = |health: u32| {
+            let mut s = Setup::new();
+            s.defs.heal.as_mut().unwrap().mana_potions = vec!["mana potion".into()];
+            let slow = ot_data::Spell { cooldown_ms: 6000, ..spell("exura", 8, 20, "druid") };
+            s.knowledge.healing = vec![slow, spell("exura vita", 8, 90, "druid")];
+            s.health(health, 50, 0.0);
+            s
+        };
+        let first = |s: &mut Setup, from: f64| s.heal(druid, from, from + 1.0).first().map(|(_, deed)| deed.clone());
+        let drink = |s: &Setup, name: &str| {
+            let item_id = s.world.item_types().id_of(name).expect("a test item");
+            Some(Deed::UseOnCreature { from: CARRIED, item_id, creature_id: ME })
+        };
+        let mut s = new(190);
+        assert_eq!(first(&mut s, 0.0), drink(&s, "mana potion"));
+        // Hurt, it says the spell it still has the mana for.
+        let mut s = new(100);
+        assert_eq!(first(&mut s, 0.0), Some(Deed::Say(Speech::Say("exura".into()))));
+        // While that comes back a health potion will do, and nothing for its mana.
+        assert_eq!(first(&mut s, 2.5), drink(&s, "health potion"));
+        s.reflexes.refused.insert("health potion".into(), 600.0);
+        assert_eq!(first(&mut s, 4.8), None);
     }
 
     #[test]
