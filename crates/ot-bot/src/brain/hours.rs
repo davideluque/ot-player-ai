@@ -3,6 +3,8 @@
 //! day and after every restart, and spread around the clock: some sleep while
 //! others play, however many there are.
 
+use std::collections::HashSet;
+
 const HOUR: f64 = 3600.0;
 const DAY: f64 = 24.0 * HOUR;
 /// Steps of this share of a circle never fall together, and leave no large gap
@@ -33,6 +35,12 @@ impl Night {
             bed: share(GOLDEN) * DAY,
             length: (def.shortest + (def.longest - def.shortest) * share(GOLDEN * GOLDEN)) * HOUR,
         }
+    }
+
+    /// The night of the bot of this name among all the `bots` (small letters).
+    pub fn among(bots: &HashSet<String>, name: &str, def: HoursDef) -> Self {
+        let name = name.to_lowercase();
+        Self::of(bots.iter().filter(|other| **other < name).count(), def)
     }
 
     /// The night of a bot that plays between these two times of the day, such as
@@ -77,6 +85,12 @@ mod tests {
             let hours = asleep.count() as f64 / 600.0;
             assert!((5.9..=8.1).contains(&hours), "bot {rank} sleeps {hours} hours a day");
         }
+    }
+
+    #[test]
+    fn a_bot_has_the_night_of_its_place_among_the_names() {
+        let bots = HashSet::from(["ana", "ben", "cyd"].map(String::from));
+        assert_eq!(Night::among(&bots, "Ben", DEF), Night::of(1, DEF));
     }
 
     #[test]
