@@ -42,6 +42,7 @@ chance = 0.40
 helps = 0.15
 fights_back = 0.3
 quarrels = 0.05
+late = 0.01          # see below, at the pushy
 
 # Some push in: they hunt where others hunt already and take their monsters.
 [temperament.pushy]
@@ -49,6 +50,8 @@ chance = 0.14
 takes_monsters = true
 fights_back = 0.6
 quarrels = 0.2
+late = 0.1           # how likely, on any one day, it gets naughty in the last hours before the
+                     # server's daily restart, when it has hunted for hours: then it is like a killer
 
 # Thieves are uncommon: they open the bodies of what others killed.
 [temperament.thief]
@@ -57,6 +60,7 @@ steals = true
 takes_monsters = true
 fights_back = 0.4
 quarrels = 0.08
+late = 0.05
 
 # Killers are rare: now and then they attack a player they meet outside town and believe
 # they can beat. In front of others they wait, and afterwards they hide.
