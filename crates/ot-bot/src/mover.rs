@@ -21,6 +21,8 @@ const NO_WAY_SECONDS: f64 = 6.0;
 const DIRECT_PATIENCE_SECONDS: f64 = 1.5;
 /// Whoever only walks past is out of the way again after this long.
 const HELD_SECONDS: f64 = 1.0;
+/// Looking who stands in the way is another search for one: not oftener than this.
+const LOOK_WHO_SECONDS: f64 = 1.0;
 /// Stepping on the same tile this often within one walk is going in circles.
 const MAX_VISITS: u8 = 4;
 /// Give up after this long, or this many failed steps, without getting anywhere.
@@ -102,6 +104,8 @@ pub struct Mover {
     stuck_since: Option<f64>,
     /// The monster that stands in the only way there.
     held_by: Option<u32>,
+    /// When it looks again who that is.
+    look_who_at: f64,
     last_progress: f64,
     failed_steps: u32,
     /// The passage to another floor the bot has made up its mind to take: choosing
@@ -170,6 +174,7 @@ impl Mover {
             direct_failed: false,
             stuck_since: None,
             held_by: None,
+            look_who_at: 0.0,
             last_progress: 0.0,
             failed_steps: 0,
             via: None,
@@ -559,7 +564,8 @@ impl Mover {
             None => {
                 // Someone may be standing in the way: wait a little before giving up.
                 let since = *self.stuck_since.get_or_insert(now);
-                if now - since > HELD_SECONDS {
+                if now - since > HELD_SECONDS && now >= self.look_who_at {
+                    self.look_who_at = now + LOOK_WHO_SECONDS;
                     let foe = |p: Position| world.creature_at(p).filter(|c| c.kind == CreatureKind::Monster);
                     let past_them = |p: Position| open(p) || (knowledge.allows(p) && foe(p).is_some());
                     let way = find_path(pos, target, target_near, MAX_SEARCH_NODES, diagonal, past_them);
