@@ -265,6 +265,17 @@ impl MovingOn {
         ctx.people.tell(format!("ends the hunt after {minutes:.0} minutes: {why}"), ctx.now);
         *self = MovingOn::default();
     }
+
+    /// How good a hunt it was is part of what the bot makes of the city it was near. To be
+    /// asked before `over`, and not when it was called away.
+    fn leaves_a_feeling(&self, until: Option<f64>, ctx: &mut Ctx) {
+        let ground = ctx.trip.and_then(|i| ctx.knowledge.grounds.get(i)).map(|ground| ground.center);
+        let city = ground.and_then(|at| ctx.knowledge.city_index(at));
+        if let (Some(city), Some(_)) = (city, self.began) {
+            let how = super::settling::hunt_was(share_hunted(self.began, until, ctx.now));
+            ctx.people.lived_through_in(&ctx.knowledge.cities()[city].name, how, 1.0);
+        }
+    }
 }
 
 /// How much of the time from when it began to when it was to end is over at `now`.
@@ -806,6 +817,7 @@ impl Node {
                     };
                     let stats = &ctx.world.stats;
                     let mana = format!(" ({} of {})", stats.mana, stats.max_mana);
+                    moving_on.leaves_a_feeling(*until, ctx);
                     moving_on.over(&format!("{why}{}", if ctx.hunter.spent { &mana } else { "" }), until.take(), ctx);
                     *quiet_since = None;
                     ctx.fights = false;
@@ -1167,6 +1179,7 @@ impl Node {
                     }
                 }
                 if let Some(why) = home {
+                    moving_on.leaves_a_feeling(*until, ctx);
                     moving_on.over(why, until.take(), ctx);
                     *quiet_since = None;
                     ctx.fights = false;

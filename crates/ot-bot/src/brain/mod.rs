@@ -243,6 +243,8 @@ pub struct Brain {
     next_travel_thought: f64,
     /// The city it was in when it last looked.
     in_city: Option<usize>,
+    /// Where it was when it last looked which city that is near.
+    looked_at: Option<Position>,
     /// The one whose monsters the status tells.
     ground_shown: Option<usize>,
     /// The hunting of this trip is done; the bot is on its way home.
@@ -387,6 +389,7 @@ impl Brain {
             journey: None,
             next_travel_thought: 0.0,
             in_city: None,
+            looked_at: None,
             ground_shown: None,
             trip_over: false,
             hunted: 1.0,
@@ -618,6 +621,26 @@ impl Brain {
         self.shared.savings.get()
     }
 
+    /// Notes which city it is in or near: what happens to it there is part of what it makes
+    /// of that city.
+    fn sees_where_it_is(&mut self, world: &World) {
+        if world.pos.is_none() || self.looked_at == world.pos {
+            return;
+        }
+        self.looked_at = world.pos;
+        let knowledge = &self.shared.knowledge;
+        let city = world.pos.and_then(|at| knowledge.city_index(at)).map(|city| knowledge.cities()[city].name.as_str());
+        let mut people = self.shared.people.borrow_mut();
+        if people.in_city.as_deref() != city {
+            people.in_city = city.map(str::to_string);
+        }
+    }
+
+    /// The city the server has it at home in, wherever it lives by now.
+    fn first_home(&self) -> Option<usize> {
+        travel::home_of(&self.shared.knowledge, None, self.shared.home.as_deref(), self.shared.owner)
+    }
+
     /// The city it lives in, when the bots live in cities.
     fn home_city(&self) -> Option<usize> {
         let people = self.shared.people.borrow();
@@ -631,16 +654,17 @@ impl Brain {
         let (Some(here), Some(home)) = (world.pos, self.home_city()) else { return };
         let Some(city) = knowledge.city_index(here) else { return };
         if self.in_city.replace(city) != Some(city) {
-            self.shared.people.borrow_mut().in_city = Some(knowledge.cities()[city].name.clone());
             // What there is to do is another matter here; and a trip that ended
             // in some other way than by boat is over.
             self.can_hunt_known_until = 0.0;
-            if self.journey.as_ref().is_some_and(|journey| journey.to == city) {
-                self.journey = None;
-            }
+        } else if self.journey.as_ref().is_some_and(|journey| journey.to == city) {
+            // Not the moment it comes ashore: whoever sails notes the voyage first.
+            self.journey = None;
         }
+        // Whoever falls wakes up where the server has it at home, wherever it has moved.
+        let from = if city == home { self.first_home().unwrap_or(home) } else { city };
         self.pack.shops.fare_home =
-            if city == home { 0 } else { knowledge.boat(city, home).map_or(0, |(_, fare)| fare) };
+            if from == home { 0 } else { knowledge.boat(from, home).map_or(0, |(_, fare)| fare) };
         let Some(defs) = &self.behavior.travel else {
             self.journey = None;
             return;
@@ -688,6 +712,7 @@ impl Brain {
             owner: self.shared.owner,
             city,
             home,
+            first_home: self.first_home().unwrap_or(home),
             money,
             hunter,
             personality: &self.personality,
@@ -737,6 +762,7 @@ impl Brain {
     }
 
     pub fn on_events(&mut self, world: &World, events: &[Event], now: f64) {
+        self.sees_where_it_is(world);
         let bots = Rc::clone(&self.shared.bots);
         let bots = bots.borrow();
         {
@@ -1594,9 +1620,6 @@ impl Brain {
                     // And after a hunt that was cut short it still wants to hunt.
                     let hunted = std::mem::replace(&mut self.hunted, 1.0);
                     if done == Status::Success {
-                        if goals[cur].satisfies.iter().any(|(need, _)| *need == needs::Need::Hunt) {
-                            people.lived_through(settling::hunt_was(hunted), 1.0);
-                        }
                         for (need, amount) in &goals[cur].satisfies {
                             let share = if *need == needs::Need::Hunt { hunted } else { 1.0 };
                             self.needs.ease(*need, amount * share);

@@ -294,7 +294,12 @@ impl People {
     /// Something good or bad (from 1 to -1) happened in the city it is in, and it matters
     /// so much.
     pub fn lived_through(&mut self, how: f64, weight: f64) {
-        let Some(city) = &self.in_city else { return };
+        if let Some(city) = self.in_city.clone() {
+            self.lived_through_in(&city, how, weight);
+        }
+    }
+
+    pub fn lived_through_in(&mut self, city: &str, how: f64, weight: f64) {
         let fondness = self.cities.feels(city, how, weight, today());
         if let Some(pen) = &self.pen {
             pen.feels(city, fondness);

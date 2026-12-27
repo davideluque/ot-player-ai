@@ -387,6 +387,8 @@ pub fn rename(path: &Path, world: &str, names: &[(String, String)]) -> Result<Ve
     migrate(&mut db).with_context(|| format!("cannot use {}", path.display()))?;
     let known = "SELECT 1 FROM bonds WHERE world = ?1 AND (bot = ?2 OR name = ?3)
         UNION ALL SELECT 1 FROM moments WHERE world = ?1 AND (bot = ?2 OR name = ?3)
+        UNION ALL SELECT 1 FROM voyages WHERE world = ?1 AND bot = ?2
+        UNION ALL SELECT 1 FROM cities WHERE world = ?1 AND bot = ?2
         UNION ALL SELECT 1 FROM diary WHERE world = ?1 AND name = ?3
         UNION ALL SELECT 1 FROM lives WHERE world = ?1 AND name = ?3 LIMIT 1";
     let mut moving = Vec::new();

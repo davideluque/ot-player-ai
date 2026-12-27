@@ -97,6 +97,8 @@ pub struct Eye<'a> {
     pub owner: u32,
     pub city: usize,
     pub home: usize,
+    /// Where it wakes up when it has fallen: the server knows of no move.
+    pub first_home: usize,
     /// All it could pay with, in its pocket and at the bank.
     pub money: u32,
     pub hunter: &'a Hunter,
@@ -159,7 +161,13 @@ impl Eye<'_> {
         let visits: Vec<u64> = came.map(|v| v.at).collect();
         let (cities, owner, personality) = (self.cities, self.owner, self.personality);
         let stay = Stay { cities, owner, city, home, visits: &visits, settle_days, personality, now };
-        stay.stays_for_good(rng) && self.could_live_in(self.city)
+        stay.stays_for_good(rng) && self.could_live_in(self.city) && self.can_come_back()
+    }
+
+    /// Whether it could pay the way here from where it wakes up after a death.
+    fn can_come_back(&self) -> bool {
+        let fare = self.knowledge.boat(self.first_home, self.city).map(|(_, fare)| fare);
+        self.first_home == self.city || fare.is_some_and(|fare| self.money >= fare + self.defs.keep_gold)
     }
 
     fn journey(&self, to: usize, why: Why, reason: String) -> Journey {
@@ -399,6 +407,7 @@ mod tests {
             owner: 7,
             city,
             home: 0,
+            first_home: 0,
             money,
             hunter: &hunter(),
             personality: &personality,
@@ -449,7 +458,7 @@ mod tests {
             cities.feels("Westhaven", -0.6, 1.0, TODAY);
         }
         let there = |hours_ago| voyage("Westhaven", "Eastport", hours_ago);
-        let settles = |city: usize, defs: &TravelDefs, last: u64| {
+        let settles = |city: usize, defs: &TravelDefs, last: u64, money: u32| {
             let voyages = [there(150), there(80), there(last)];
             let eye = Eye {
                 knowledge: &knowledge,
@@ -457,7 +466,8 @@ mod tests {
                 owner: 7,
                 city,
                 home: 0,
-                money: 500,
+                first_home: 0,
+                money,
                 hunter: &hunter(),
                 personality: &personality,
                 voyages: &voyages,
@@ -469,10 +479,11 @@ mod tests {
             };
             (0..20).any(|seed| eye.settles(&mut Rng::seeded(seed)))
         };
-        assert!(settles(1, &DEFS, 5));
-        assert!(!settles(1, &DEFS, 1), "it has only just come");
-        assert!(!settles(0, &DEFS, 5), "it is at home");
-        assert!(!settles(1, &TravelDefs { settle_days: None, ..DEFS }, 5), "not where nobody moves");
+        assert!(settles(1, &DEFS, 5, 500));
+        assert!(!settles(1, &DEFS, 5, 39), "it could not come back after a death");
+        assert!(!settles(1, &DEFS, 1, 500), "it has only just come");
+        assert!(!settles(0, &DEFS, 5, 500), "it is at home");
+        assert!(!settles(1, &TravelDefs { settle_days: None, ..DEFS }, 5, 500), "not where nobody moves");
     }
 
     #[test]

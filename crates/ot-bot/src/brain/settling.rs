@@ -7,7 +7,6 @@
 //! sooner, the patient hardly ever.
 
 use crate::config::Personality;
-use crate::memory::left_of;
 use crate::rng::Rng;
 use std::collections::HashMap;
 
@@ -39,12 +38,10 @@ pub struct Fondness {
 
 impl Fondness {
     fn faded(&self, now: u64) -> (f64, f64) {
-        // `left_of` halves in sixty days.
-        let fade = |what: f64| {
-            let days = now.saturating_sub(self.at) as f64 / DAY as f64;
-            left_of(what, 0, (days * 60.0 / HALF_LIFE_DAYS * DAY as f64) as u64)
-        };
-        (fade(self.sum), fade(self.weight))
+        // To the second: things happen every few minutes, and each time it is counted anew.
+        let days = now.saturating_sub(self.at) as f64 / DAY as f64;
+        let left = 0.5_f64.powf(days / HALF_LIFE_DAYS);
+        (self.sum * left, self.weight * left)
     }
 
     /// Something happened there: `how` good, from -1 to 1, and how much that counts.
@@ -158,6 +155,17 @@ mod tests {
         assert!(fond > 0.5 && sore < fond - 0.25, "{fond} {sore}");
         assert!(cities.liking("Thais", NOW + 60 * DAY) < sore, "what was long ago matters less");
         assert_eq!(cities.liking("Carlin", NOW), 0.0);
+        // A little every ten minutes fades like all at once.
+        let mut often = Cities::default();
+        often.feels("Thais", 1.0, 8.0, NOW);
+        for minutes in 1..=2880 {
+            often.feels("Thais", 0.0, 0.0, NOW + minutes * 600);
+        }
+        let mut once = Cities::default();
+        once.feels("Thais", 1.0, 8.0, NOW);
+        let later = NOW + 20 * DAY;
+        assert!((often.liking("Thais", later) - once.liking("Thais", later)).abs() < 1e-6);
+        assert!((once.liking("Thais", later) - 4.0 / 7.0).abs() < 1e-6, "half of it is left after twenty days");
         assert!(hunt_was(0.0) < 0.0 && hunt_was(1.0) > 0.5);
     }
 
