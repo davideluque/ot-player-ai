@@ -46,6 +46,9 @@ pub struct BotStatus {
     pub died_at: Option<std::time::Instant>,
     #[serde(default)]
     pub died_where: Option<(u16, u16, u8)>,
+    /// In a fight that the server would not let it leave; after the session, whether it was at its end.
+    #[serde(skip)]
+    pub in_a_fight: bool,
     /// Spells cast and potions drunk.
     #[serde(default)]
     pub remedies: u64,
