@@ -275,6 +275,7 @@ impl MovingOn {
         *ctx.hunted = share_hunted(self.began, until, ctx.now);
         let minutes = self.began.map_or(0.0, |began| (ctx.now - began) / 60.0);
         ctx.people.tell(format!("ends the hunt after {minutes:.0} minutes: {why}"), ctx.now);
+        ctx.quarrels.has_left(ctx.rng, ctx.now);
         *self = MovingOn::default();
     }
 }
@@ -883,6 +884,7 @@ impl Node {
                     return Status::Failure;
                 };
                 ctx.fights = true;
+                ctx.quarrels.hunts_on(*ctx.trip, ctx.rng, ctx.now);
                 // There, whatever is waiting for it.
                 let there = here.z == ground.center.z && here.distance(ground.center) <= ground.radius + 2;
                 if there && moving_on.walks.is_some() {
@@ -1050,8 +1052,7 @@ impl Node {
                 }
                 let still_here = |name: &str| super::company::by_name(ctx.world, name).is_some();
                 let rival = ctx.quarrels.leaves(ctx.now, still_here).filter(|_| moving_on.walks.is_none());
-                let rival = rival.map(str::to_string);
-                let leaves = gives_way.then(|| "a real player".to_string()).or_else(|| rival.clone());
+                let leaves = gives_way.then(|| "a real player".to_string()).or_else(|| rival.map(str::to_string));
                 if let (None, Some(loot), false) = (&busy_with, &ctx.pack_defs.loot, overtime || off || bare) {
                     let (world, knowledge) = (ctx.world, ctx.knowledge);
                     // The hands wait while a remedy waits for the server's answer.
@@ -1206,10 +1207,6 @@ impl Node {
                 if home.is_none() && (leaves.is_some() || ctx.now - quiet > QUIET_SECONDS) {
                     if let (Some(whom), true) = (&leaves, gives_way) {
                         ctx.people.tell(format!("leaves the place to {whom}, as asked"), ctx.now);
-                    }
-                    if let Some(rival) = &rival {
-                        // It has left: the next place is not left for the same reason.
-                        ctx.quarrels.has_acted(rival, ctx.rng, ctx.now);
                     }
                     moving_on.beside = None;
                     moving_on.left.extend(*ctx.trip);

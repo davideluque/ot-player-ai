@@ -1285,7 +1285,7 @@ impl Brain {
         };
         self.quarrels.is_at(target.map(|c| (c.id, c.name.as_str())), beside, now);
         let odds_with = |name: &str| company::by_name(world, name).map(|foe| duel::odds(&eye, foe, &people));
-        for name in self.quarrels.thinks_again(odds_with) {
+        for name in self.quarrels.thinks_again(odds_with, now) {
             people.tell_for_good(format!("leaves {name} in peace after all: no chance against them"), now);
         }
         // Whether it may begin a fight with anybody just now.

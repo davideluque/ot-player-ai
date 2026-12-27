@@ -1014,14 +1014,14 @@ impl State {
 
     fn attack(&mut self, id: u32, target: u32) {
         let Some(who) = self.index(id) else { return };
-        let monster = self.index(target).filter(|t| self.players[*t].beast.is_some());
-        match monster {
-            Some(t) => {
-                let event =
-                    SimEvent::Attack { who: self.players[who].name.clone(), target: self.players[t].name.clone() };
-                self.events.push(event);
-                self.players[who].target = Some(target);
-            }
+        let whom = self.index(target);
+        if let Some(t) = whom {
+            let event = SimEvent::Attack { who: self.players[who].name.clone(), target: self.players[t].name.clone() };
+            self.events.push(event);
+        }
+        // Here players cannot be fought, but the asking is on record.
+        match whom.filter(|t| self.players[*t].beast.is_some()) {
+            Some(_) => self.players[who].target = Some(target),
             None => {
                 self.players[who].target = None;
                 if target != 0 {
