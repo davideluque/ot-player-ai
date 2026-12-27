@@ -1401,14 +1401,15 @@ impl Brain {
         let dry = self.spent && mana < MANA_OUT;
         let harmless = kit.armed == pack::Armed::Empty || (hunter.bare_handed && self.out_of_its_depth) || dry;
         let defs = &self.behavior.reflexes;
-        let at_it = blows.len() + self.reflexes.monsters_attacking(defs, world, now).len();
+        let monsters = self.reflexes.monsters_attacking(defs, world, now).len();
+        let at_it = blows.len() + monsters;
         let reaction = self.reflexes.pace.seconds(pace::trouble(reflexes::health_share(world), at_it));
         // A player at it: sized up, and then warned, left, run from or fought.
         let eye = duel::Eye {
             world,
             knowledge: &self.shared.knowledge,
             attackers: &blows,
-            monsters: self.reflexes.monsters_attacking(defs, world, now).len() as u32,
+            monsters: monsters as u32,
             armed: !harmless,
             heals: self.reflexes.potions_left != Some(0) || mana > MANA_OUT,
             brave,
@@ -1474,10 +1475,10 @@ impl Brain {
             self.quarrels.answer(&name, &mood, lines, &mut people, voice, &mut self.rng, now);
         }
         let leaving = self.making_room.is_some();
-        let fights_on =
-            self.reflexes.target().is_some() || !self.reflexes.monsters_attacking(defs, world, now).is_empty();
-        let parched =
-            (self.drained && self.wont_mend) || (fights_on && keeps_mana.is_some_and(|keeps| world.stats.mana < keeps));
+        let thirsty = (self.reflexes.target().is_some() || monsters > 0)
+            && keeps_mana.is_some_and(|keeps| world.stats.mana < keeps)
+            && self.reflexes.stands_a_round(defs, world, &self.shared.knowledge, now);
+        let parched = (self.drained && self.wont_mend) || thirsty;
         // What it came for, or came along for with the one that leads them.
         let grounds = &self.shared.knowledge.grounds;
         let own = self.trip.filter(|_| !self.trip_over);
@@ -2862,15 +2863,15 @@ mod tests {
         assert_eq!(buys(ROD, 8, 90), 0, "a poor one does without");
         // Hungry, with 54 gold to spend after a meal of eight: food comes first.
         assert_eq!(buys(ROD, 0, 196), 0);
-        // What only sells mana potions is no way to go for one with a blade, nor for the hungry.
-        let goes = |arms: u16, ham: u8| {
+        // What only sells mana potions is no way to go for one with a blade.
+        let goes = |arms: u16| {
             let potion = world().item_types().id_of("mana potion").unwrap();
             let (brain, mut world) = beside_a_shop(arms, true, 2000, &[(potion, POTION_PRICE)]);
-            world.inventory[ot_game::Slot::Belt] = Some(ot_game::Item { id: HAM, subtype: Some(ham) });
+            world.inventory[ot_game::Slot::Belt] = Some(ot_game::Item { id: HAM, subtype: Some(8) });
             let (knowledge, defs) = (&brain.shared.knowledge, &brain.behavior);
             shopping::worth_a_visit(&world, knowledge, &brain.pack, &defs.pack, &defs.reflexes, 1.0)
         };
-        assert_eq!((goes(ROD, 4), goes(CLUB, 4), goes(ROD, 3)), (true, false, false));
+        assert_eq!((goes(ROD), goes(CLUB)), (true, false));
         // Wherever the files have it buy the one kind, it buys the other.
         for file in ["hunting.toml", "town.toml"] {
             let text = std::fs::read_to_string(format!("{}/../../behavior/{file}", env!("CARGO_MANIFEST_DIR")));
@@ -2941,6 +2942,20 @@ mod tests {
         crate::world::tests::stand_at(&mut world, Position::new(102, 102, 7));
         appears(&mut world, RAT, "Snake", Position::new(103, 102, 7));
         assert!(!drinks(&mut brain, &mut world, true));
+    }
+
+    #[test]
+    fn a_mage_drinks_for_its_mana_only_with_the_health_for_another_round_of_blows() {
+        // Two snakes at it that take up to 8 each, and no mana for any spell.
+        let drinks_with = |health: u32| {
+            let (mut brain, mut world) = at_the_snakes(5, 5);
+            (world.stats.health, world.stats.max_health) = (health, 20);
+            appears(&mut world, RAT + 1, "Snake", Position::new(140, 101, 7));
+            brain.on_events(&world, &[0, 1].map(|i| Event::AttackedBy { id: RAT + i }), 1.0);
+            drinks(&mut brain, &mut world, false)
+        };
+        assert!(drinks_with(17));
+        assert!(!drinks_with(16), "it may need a health potion next");
     }
 
     #[test]

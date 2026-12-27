@@ -856,8 +856,7 @@ impl<'a> Wishes<'a> {
         match (&self.defs.supplies, errand) {
             (Some(supplies), Errand::Food) => supplies.food,
             (Some(supplies), Errand::Potions) => supplies.potions,
-            // Food first: that brings mana back too, and for less.
-            (Some(supplies), Errand::Mana) if self.by_wand && self.food * 2 >= supplies.food => supplies.mana_potions,
+            (Some(supplies), Errand::Mana) if self.by_wand => supplies.mana_potions,
             // Arrows are of no use before there is a quiver for them.
             (_, Errand::Ammo) if self.shoots_from_quiver && !self.has_quiver => 0,
             (Some(supplies), Errand::Ammo) => supplies.ammo,
@@ -957,6 +956,9 @@ impl<'a> Wishes<'a> {
     /// The shops that would get the errand anywhere, nearest first: not one where
     /// nobody answered a moment ago, nor one that did not have the thing on its list.
     fn shops_for(&self, errand: Errand, here: Position) -> Vec<&'a crate::knowledge::Place> {
+        if errand == Errand::Mana && self.mana_can_wait(here) {
+            return Vec::new();
+        }
         let deals = |place: &crate::knowledge::Place| {
             let mut wares = self.knowledge.wares(&place.name).iter();
             wares.any(|w| self.served_by(errand, w) && !self.memory.is_not_dealt(place.center, errand, w.item))
@@ -964,6 +966,12 @@ impl<'a> Wishes<'a> {
         let mut shops = self.knowledge.shops_with(here, |ware| self.served_by(errand, ware));
         shops.retain(|place| !self.memory.is_shunned(place.center, self.now) && deals(place));
         shops
+    }
+
+    /// Food first, which brings mana back too, and what heals: no money for mana potions
+    /// while there is a shop to go to for one of those.
+    fn mana_can_wait(&self, here: Position) -> bool {
+        [Errand::Food, Errand::Potions].into_iter().any(|errand| !self.shops_for(errand, here).is_empty())
     }
 
     /// Whether going to an NPC with this ware would get the errand anywhere. For
@@ -1005,6 +1013,7 @@ impl<'a> Wishes<'a> {
     fn next_deal(&self, shop: &Shop, todo: &[Errand], visit: &mut Visit) -> Option<(Deed, Asked)> {
         for errand in todo {
             match errand {
+                Errand::Mana if self.world.pos.is_none_or(|here| self.mana_can_wait(here)) => {}
                 Errand::Sell => {
                     let pays = |item: u16| shop.offers.iter().find(|o| o.item_id == item && o.sell_price > 0);
                     let next = shop.sellable.iter().find_map(|(item, there)| {
@@ -1240,10 +1249,19 @@ mod tests {
 
     /// What the bot buys in one visit with this list of errands: (item, how many), deal by deal.
     fn buys(world: &mut World, pack: &Pack, money: u32, todo: &[Errand]) -> Vec<(u16, u32)> {
-        let (town, defs, reflexes) = (town(), defs(), ReflexDefs::default());
-        let (mut visit, mut shop, mut bought) = (a_visit(), window(money), Vec::new());
+        deals(world, pack, window(money), todo, (&town(), &defs(), &ReflexDefs::default()))
+    }
+
+    fn deals(
+        world: &mut World,
+        pack: &Pack,
+        mut shop: Shop,
+        todo: &[Errand],
+        (town, defs, reflexes): (&Knowledge, &PackDefs, &ReflexDefs),
+    ) -> Vec<(u16, u32)> {
+        let (mut visit, mut bought) = (a_visit(), Vec::new());
         for _ in 0..DEALS_A_VISIT {
-            let wishes = Wishes::new(world, &town, pack, &defs, &reflexes, 0.0);
+            let wishes = Wishes::new(world, town, pack, defs, reflexes, 0.0);
             let Some((Deed::ShopBuy { item_id, amount, .. }, Asked::Purchase { cost, .. })) =
                 wishes.next_deal(&shop, todo, &mut visit)
             else {
@@ -1256,6 +1274,60 @@ mod tests {
             bought.push((item_id, u32::from(amount)));
         }
         bought
+    }
+
+    #[test]
+    fn mana_potions_wait_for_food_and_for_what_heals() {
+        use crate::brain::reflexes::Heal;
+        use crate::world::tests::{stand_at, world, OLD_SHOE, ROD};
+        let id = |name: &str| world().item_types().id_of(name).unwrap();
+        let (ham, heals, mana) = (3582, id("health potion"), id("mana potion"));
+        let mut defs = defs();
+        let supplies = defs.supplies.as_mut().unwrap();
+        (supplies.potions, supplies.mana_potions) = (5, 10);
+        let (potions, mana_potions) = (vec!["health potion".into()], vec!["mana potion".into()]);
+        let reflexes = ReflexDefs { heal: Some(Heal { below: 0.6, potions, mana_potions }), ..ReflexDefs::default() };
+        // Whether a mage with 150 gold in the bank walks to a shop with ham and mana potions for
+        // the potions, and what it buys there. The one next door may have what heals.
+        let buys = |food: u8, has: u8, next_door: bool| {
+            let mut town = town();
+            let sells = |item, charges| Ware { item, charges, pays: 0 };
+            town.learn_foods(&[ot_data::foods::Food { item: ham, filling: 30 }]);
+            town.learn_wares("Rashid", vec![sells(ham, 8), sells(mana, 56)]);
+            if next_door {
+                let mut place = town.places.iter().find(|place| place.name == "Rashid").unwrap().clone();
+                (place.name, place.center.x) = ("Naji".into(), place.center.x + 1);
+                town.places.push(place);
+                town.learn_wares("Naji", vec![sells(heals, 50)]);
+            }
+            let mut world = world();
+            stand_at(&mut world, Position::new(102, 102, 7));
+            world.stats.free_capacity = 100_000;
+            world.inventory[Slot::LeftHand] = Some(Item::new(ROD));
+            world.inventory[Slot::Back] = Some(Item::new(OLD_SHOE));
+            let items = [(ham, food), (heals, has)].into_iter().filter(|(_, count)| *count > 0);
+            let items = items.map(|(id, count)| Item { id, subtype: Some(count) }).collect();
+            world.containers.insert(0, crate::world::Container { capacity: 20, items, ..Default::default() });
+            let mut pack = Pack::of("druid").with_open_bag(0);
+            pack.shops.learn_balance(150, 0.0);
+            let offers = [(ham, 8), (mana, 56)].map(|(item_id, buy_price)| ShopOffer {
+                item_id,
+                subtype: 1,
+                name: String::new(),
+                weight: 1,
+                buy_price,
+                sell_price: 0,
+            });
+            let shop = Shop { offers: offers.into(), money: 150, sellable: Vec::new(), updates: 1 };
+            let todo = [Errand::Food, Errand::Potions, Errand::Mana];
+            let here = world.pos.unwrap();
+            let shops = Wishes::new(&world, &town, &pack, &defs, &reflexes, 0.0).shops_for(Errand::Mana, here).len();
+            (shops, deals(&mut world, &pack, shop, &todo, (&town, &defs, &reflexes)))
+        };
+        assert_eq!(buys(4, 0, true), (0, vec![(ham, 4)]), "the rest is for next door");
+        assert_eq!(buys(8, 0, true), (0, vec![]));
+        assert_eq!(buys(8, 5, true), (1, vec![(mana, 1)]));
+        assert_eq!(buys(4, 0, false), (0, vec![(ham, 4), (mana, 1)]), "nobody has what heals");
     }
 
     #[test]

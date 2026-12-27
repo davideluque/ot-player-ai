@@ -208,6 +208,8 @@ pub struct Reflexes {
     /// Not much more, and it has to run: time to heal.
     pressed: bool,
     next_remedy: f64,
+    /// The same for potions: the server has the next one wait, but no spell.
+    next_potion: f64,
     /// When each spell may be said again: some have a long pause of their own.
     ready_at: HashMap<String, f64>,
     /// When the walk to safety was last set out on.
@@ -237,6 +239,8 @@ pub struct Reflexes {
     tried: Option<(String, f64)>,
     /// Whether that was a potion for its mana.
     for_mana: bool,
+    /// The last drink for its mana.
+    sip: Option<Sip>,
     /// Remedies the server refused, and until when they are left alone.
     pub(super) refused: HashMap<String, f64>,
     /// The attack spell last said, and when; and when the next may be.
@@ -248,6 +252,22 @@ pub struct Reflexes {
     brawl: Brawl,
     /// How quick this bot is.
     pub pace: Pace,
+}
+
+/// So many drinks for its mana in a row that changed nothing, and that potion is left alone
+/// for a while.
+const SIPS_IN_VAIN: u32 = 3;
+/// A potion gives more mana than this, and what comes back by itself meanwhile is less.
+const A_SIP: u32 = 20;
+
+/// A drink for its mana: of what, how many of those it had, with how much mana, and how
+/// often in a row it has drunk that and still had both.
+#[derive(Debug)]
+struct Sip {
+    item: u16,
+    left: u32,
+    mana: u32,
+    times: u32,
 }
 
 /// Fighting back against so many monsters in a row, and for so long, is no longer
@@ -462,7 +482,8 @@ impl Reflexes {
             // reads like a refusal of the remedy counts. Too soon passes by itself;
             // the wrong vocation, a missing potion or an unlearnt spell do not.
             if said.contains(lines.too_soon) {
-                self.next_remedy = self.next_remedy.max(now + rules.fights.exhausted_seconds);
+                let clock = if self.for_mana { &mut self.next_potion } else { &mut self.next_remedy };
+                *clock = clock.max(now + rules.fights.exhausted_seconds);
                 self.ready_at.remove(&what);
                 self.tried = None;
             } else if lines.lasting_refusals.iter().any(|phrase| said.contains(phrase)) {
@@ -562,17 +583,52 @@ impl Reflexes {
         let casts_soon = !unhurt && known().any(|s| s.mana <= stats.mana);
         let for_mana = heal.mana_potions.iter().filter(|_| (me.parched && !casts_soon) || (bad && short_of_mana));
         for (name, for_mana) in potions.chain(for_mana.map(|name| (name, true))) {
-            if self.refused.contains_key(name) {
+            if now < self.next_potion || self.refused.contains_key(name) {
                 continue;
             }
             let Some(item_id) = world.item_types().id_of(name) else { continue };
+            if for_mana && self.drank_in_vain(item_id, world) {
+                self.refused.insert(name.clone(), now + REFUSED_SECONDS);
+                continue;
+            }
             let creature_id = world.player_id;
             out.push(Deed::UseOnCreature { from: CARRIED, item_id, creature_id });
             (self.tried, self.for_mana) = (Some((name.clone(), now)), for_mana);
-            self.next_remedy = now + world.rules.fights.potion_seconds + rng.range(0.15, 0.7);
+            let pause = now + rng.range(0.15, 0.7);
+            self.next_potion = pause + world.rules.fights.potion_seconds;
+            // A drink for its mana must not keep it from casting right after.
+            self.next_remedy = if for_mana { pause } else { self.next_potion };
             return Some(format!("healing: {name}"));
         }
         None
+    }
+
+    /// Whether drinking this for its mana has done nothing a few times in a row: it still
+    /// has as many of them, and no more mana. If not, this is one more drink.
+    fn drank_in_vain(&mut self, item: u16, world: &World) -> bool {
+        let bags = world.containers.values().flat_map(|bag| &bag.items);
+        let left = world.inventory.items().chain(bags).filter(|i| i.id == item).map(|i| i.count()).sum();
+        let mana = world.stats.mana;
+        let same = self.sip.take().filter(|sip| (sip.item, sip.left) == (item, left) && mana < sip.mana + A_SIP);
+        let times = same.map_or(0, |sip| sip.times);
+        if times < SIPS_IN_VAIN {
+            self.sip = Some(Sip { item, left, mana, times: times + 1 });
+        }
+        times >= SIPS_IN_VAIN
+    }
+
+    /// Whether it lives through one more round of blows from those at it: so long it has to
+    /// do without a health potion after another one.
+    pub fn stands_a_round(
+        &self,
+        defs: &ReflexDefs,
+        world: &World,
+        knowledge: &crate::knowledge::Knowledge,
+        now: f64,
+    ) -> bool {
+        let foes = self.attackers_now(defs, world, now).into_iter().filter_map(|(id, _)| world.creatures.get(&id));
+        let blows = foes.filter_map(|foe| Some(self.worst_blow(&foe.name, knowledge.beast(&foe.name)?.worst_hit)));
+        blows.sum::<u32>() < world.stats.health
     }
 
     /// Says an attack spell at the monster it is fighting, when it has mana to
@@ -1676,6 +1732,56 @@ mod tests {
         assert!(s.heal(druid, 0.0, 5.0).is_empty());
         let sent = s.heal(Me { parched: true, ..druid }, 5.0, 6.5);
         assert_eq!(sent.first().map(|(_, deed)| deed.clone()), Some(drink(id(&s, "mana potion"))));
+    }
+
+    #[test]
+    fn a_drink_for_its_mana_holds_up_no_spell_only_the_next_potion() {
+        let druid = Me { vocation: "druid", parched: true, ..KNIGHT };
+        let mut s = Setup::new();
+        s.defs.heal.as_mut().unwrap().mana_potions = vec!["mana potion".into()];
+        s.knowledge.healing = vec![spell("exura", 8, 20, "druid")];
+        s.health(122, 50, 0.0);
+        let drunk = s.heal(druid, 0.0, 1.0)[0].0;
+        // The next blow takes it below six tenths.
+        s.health(118, 50, drunk + 0.1);
+        let sent = s.heal(druid, drunk + 0.1, drunk + 0.9);
+        assert_eq!(sent.first().map(|(_, deed)| deed.clone()), Some(Deed::Say(Speech::Say("exura".into()))));
+        // The server has one clock for all potions.
+        let mut s = Setup::new();
+        s.defs.heal.as_mut().unwrap().mana_potions = vec!["mana potion".into()];
+        s.health(122, 0, 0.0);
+        let drunk = s.heal(druid, 0.0, 1.0)[0].0;
+        s.health(118, 0, drunk + 0.1);
+        assert!(s.heal(druid, drunk + 0.1, drunk + 0.9).is_empty());
+        assert!(!s.heal(druid, drunk + 0.9, drunk + 2.0).is_empty());
+    }
+
+    #[test]
+    fn what_it_drinks_for_its_mana_in_vain_is_left_alone_for_a_while() {
+        let druid = Me { vocation: "druid", parched: true, ..KNIGHT };
+        // How many it drinks in half a minute, if each takes one off the pile, or brings so much mana.
+        let drinks = |used: bool, brings: u32| {
+            let mut s = Setup::new();
+            s.defs.heal.as_mut().unwrap().mana_potions = vec!["mana potion".into()];
+            s.knowledge.healing = vec![spell("exura", 8, 20, "druid")];
+            let potion = s.world.item_types().id_of("mana potion").unwrap();
+            let (mut left, mut sips) = (100, 0);
+            for tick in 0..300 {
+                let now = f64::from(tick) * 0.1;
+                s.world.inventory[Slot::Belt] = Some(ot_game::Item { id: potion, subtype: Some(left) });
+                s.health(200, 5 + brings * sips, now);
+                let drunk = s.heal(druid, now, now + 0.05).len() as u32;
+                sips += drunk;
+                left -= if used { drunk as u8 } else { 0 };
+            }
+            let bag: Vec<_> = s.world.inventory.items().cloned().collect();
+            let has = s.reflexes.keeps_mana(&s.defs, (&s.world, &s.knowledge), "druid", bag.iter(), 30.0);
+            (sips, has.is_some())
+        };
+        assert_eq!(drinks(false, 0), (SIPS_IN_VAIN, false), "it has nothing to drink then");
+        assert_eq!(drinks(false, 1), (SIPS_IN_VAIN, false), "so much comes back by itself");
+        assert!(matches!(drinks(true, 0), (15.., true)));
+        assert!(matches!(drinks(false, A_SIP), (5.., _)), "from a pile it does not see");
     }
 
     #[test]
