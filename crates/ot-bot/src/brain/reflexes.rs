@@ -320,6 +320,8 @@ struct Siege {
     /// Since when it has been in safety, and when it last saw one of them.
     sheltered: Option<f64>,
     seen_at: f64,
+    /// Whether it has seen one of them at all since it got there.
+    waited_for: bool,
     /// When it had to run into safety lately.
     flights: Vec<f64>,
 }
@@ -347,14 +349,14 @@ impl Siege {
                 self.chasers.clear();
                 return false;
             }
-            (self.sheltered, self.seen_at) = (Some(now), now);
+            (self.sheltered, self.seen_at, self.waited_for) = (Some(now), now, false);
             self.flights.retain(|at| now - at < FLIGHTS_SECONDS);
             self.flights.push(now);
         }
         // The world remembers creatures that are out of sight.
         let waits = |c: &crate::world::Creature| c.visible && c.pos.z == here.z && c.health_percent > 0;
         if self.chasers.iter().any(|id| world.creatures.get(id).is_some_and(waits)) {
-            self.seen_at = now;
+            (self.seen_at, self.waited_for) = (now, true);
         }
         if now - self.seen_at < UNSEEN_SECONDS || self.gives_up(now) {
             return true;
@@ -363,9 +365,11 @@ impl Siege {
         false
     }
 
-    /// They will not go away while it is here.
+    /// They will not go away while it is here. That it had to run often says nothing when
+    /// none of them came along.
     fn gives_up(&self, now: f64) -> bool {
-        self.sheltered.is_some_and(|since| self.flights.len() >= FLIGHTS || now - since > SIEGE_SECONDS)
+        let again_and_again = self.waited_for && self.flights.len() >= FLIGHTS;
+        self.sheltered.is_some_and(|since| again_and_again || now - since > SIEGE_SECONDS)
     }
 }
 
@@ -1911,6 +1915,26 @@ mod tests {
         }
         assert!(s.reflexes.besieged(1206.0));
         assert_eq!(s.urge(KNIGHT, 1300.0), Some(Urge::Stay), "until it is out of the game");
+    }
+
+    #[test]
+    fn nobody_waits_outside_when_none_of_them_came_along() {
+        let mut s = Setup::with_a_temple();
+        let temple = s.knowledge.home(s.world.pos.unwrap()).expect("a temple");
+        let outside = s.world.pos;
+        for (id, at) in [(RAT, 10.0), (RAT + 1, 200.0), (RAT + 2, 400.0), (RAT + 3, 500.0)] {
+            s.world.pos = outside;
+            s.health(50, 0, at);
+            s.appears(id, "Rat", 101, 100);
+            s.server_says(Report::CreatureSquare { id, mark: Square::Attacking }, at);
+            assert_eq!(s.urge(KNIGHT, at), Some(Urge::Flee { to: temple }));
+            // It gets rid of this one on the way, and is in town long before it.
+            s.world.creatures.remove(&id);
+            s.world.pos = Some(temple);
+            assert_eq!(s.urge(KNIGHT, at + 60.0), Some(Urge::Stay), "a moment, to be sure");
+            assert!(!s.reflexes.besieged(at + 60.0), "nothing keeps it from going out again");
+            assert_eq!(s.urge(KNIGHT, at + 76.0), None);
+        }
     }
 
     #[test]
