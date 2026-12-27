@@ -124,6 +124,8 @@ pub struct Quarrels {
     /// The monster it is fighting, and who has as good a right to it: they were at it
     /// first, or came to the bot's help.
     fight: Option<(u32, Vec<String>)>,
+    /// The hunting ground it is on, by its number.
+    ground: Option<usize>,
 }
 
 impl Quarrels {
@@ -301,8 +303,7 @@ impl Quarrels {
     /// minutes, for an old score too: nobody strikes hours later at one they have made
     /// room for in between.
     pub fn fights(&self, now: f64, there: impl Fn(&str) -> bool) -> Option<&str> {
-        let lately = |quarrel: &Quarrel| quarrel.wrong != Wrong::Before || now - quarrel.last < HOLDS_SECONDS;
-        let still = |name: &str| self.with.get(&name.to_lowercase()).is_some_and(lately);
+        let still = |name: &str| self.with.get(&name.to_lowercase()).is_some_and(|quarrel| quarrel.is_hot(now));
         self.with(Answer::Fights, now, |name| still(name) && there(name))
     }
 
@@ -318,11 +319,13 @@ impl Quarrels {
 
     /// Before the first blow it looks once more: they may have got well meanwhile.
     /// Whom it now leaves in peace.
-    pub fn thinks_again(&mut self, odds_with: impl Fn(&str) -> Option<Odds>) -> Vec<String> {
+    pub fn thinks_again(&mut self, odds_with: impl Fn(&str) -> Option<Odds>, now: f64) -> Vec<String> {
         let mut spared = Vec::new();
-        for quarrel in self.with.values_mut() {
+        for quarrel in self.with.values_mut().filter(|quarrel| quarrel.is_hot(now)) {
+            // An old score is never settled with somebody stronger.
+            let least = if quarrel.wrong == Wrong::Before { 1.0 } else { FAIR * 0.9 };
             if let Some((answer @ Answer::Fights, _)) = &mut quarrel.answer {
-                if odds_with(&quarrel.name).is_some_and(|odds| odds.ratio() < FAIR * 0.9) {
+                if odds_with(&quarrel.name).is_some_and(|odds| odds.ratio() < least) {
                     *answer = Answer::LetsBe;
                     spared.push(quarrel.name.clone());
                 }
@@ -333,6 +336,23 @@ impl Quarrels {
 
     fn is_over(&mut self, name: &str) {
         self.with.remove(&name.to_lowercase());
+    }
+
+    /// Which ground it hunts on. What it left another one for stays behind there.
+    pub fn hunts_on(&mut self, ground: Option<usize>, rng: &mut Rng, now: f64) {
+        if std::mem::replace(&mut self.ground, ground) != ground {
+            self.has_left(rng, now);
+        }
+    }
+
+    /// It is gone from where it was, on to another place or home: whoever it made room for
+    /// has got it.
+    pub fn has_left(&mut self, rng: &mut Rng, now: f64) {
+        let leaves = |quarrel: &&Quarrel| matches!(quarrel.answer, Some((Answer::Leaves, _)));
+        let names: Vec<String> = self.with.values().filter(leaves).map(|quarrel| quarrel.name.clone()).collect();
+        for name in names {
+            self.has_acted(&name, rng, now);
+        }
     }
 
     /// It has gone for them, or left the place to them: with that it is settled, and it
@@ -347,6 +367,11 @@ impl Quarrels {
 }
 
 impl Quarrel {
+    /// Whether a decision to fight still holds: an old score cools down as fast as the rest.
+    fn is_hot(&self, now: f64) -> bool {
+        self.wrong != Wrong::Before || now - self.last < HOLDS_SECONDS
+    }
+
     /// Whether it is still on their mind.
     fn goes_on(&self, now: f64) -> bool {
         let settled = self.wrong == Wrong::Before && self.answer.is_some_and(|(_, until)| now < until);
@@ -357,8 +382,10 @@ impl Quarrel {
 /// An enemy hunts beside it and has done nothing today.
 fn beside_an_enemy(mood: &Mood, odds: Odds, sore: f64, rng: &mut Rng) -> (Answer, String) {
     let ratio = odds.ratio() * rng.range(0.8, 1.25);
-    let willing = mood.temper.quarrels * (0.5 + mood.brave) * sore * ratio.min(1.5);
-    if mood.may_fight && ratio >= 1.0 && rng.chance(willing.min(1.0)) {
+    // It may think less of its chances than they are, but not more.
+    let sure = ratio.min(odds.ratio());
+    let willing = mood.temper.quarrels * (0.5 + mood.brave) * sore * sure.min(1.5);
+    if mood.may_fight && sure >= 1.0 && rng.chance(willing.min(1.0)) {
         return (Answer::Fights, odds.in_words());
     }
     if ratio < FAIR && rng.chance(0.8 - 0.5 * mood.brave) {
@@ -533,6 +560,9 @@ mod tests {
         assert_eq!(beside(1.0, 0.0, EVEN, true)[2], 0, "long forgotten: no reason to fight");
         assert_eq!(beside(1.0, 1.0, EVEN, false)[2], 0, "not while it may not");
         assert_eq!(beside(1.0, 1.0, Odds { their_level: 90.0, ..EVEN }, true)[2], 0, "nor against the stronger");
+        let a_little_stronger = Odds { their_level: 60.0, ..EVEN };
+        assert!((0.9..1.0).contains(&a_little_stronger.ratio()));
+        assert_eq!(beside(1.0, 1.0, a_little_stronger, true)[2], 0, "however it looks to the bot");
         assert!(beside(0.6, 1.0, EVEN, true)[2] > beside(0.05, 1.0, EVEN, true)[2], "by temperament");
     }
 
@@ -578,6 +608,7 @@ mod tests {
             s.quarrels.has_beside("Ana", 1.0, s.now);
             assert_eq!((s.quarrels.fights(s.now, |_| true), s.quarrels.leaves(s.now, |_| true)), (None, None));
         }
+        assert!(s.quarrels.thinks_again(|_| Some(Odds { their_level: 90.0, ..EVEN }), s.now).is_empty());
         assert!(s.people.news().is_empty());
     }
 
@@ -585,12 +616,16 @@ mod tests {
     fn whoever_has_left_a_place_to_an_enemy_does_not_leave_the_next_one_too() {
         let leaves = |seed: u64| {
             let mut s = Scene::new(0.0, seed);
+            s.quarrels.hunts_on(Some(1), &mut s.rng, s.now);
             s.quarrels.has_beside("Ana", 1.0, s.now);
             s.pass(1, None, EVEN, true);
             s.quarrels.leaves(s.now, |_| true).is_some().then_some(s)
         };
         let mut s = (0..20).find_map(leaves).unwrap();
-        s.quarrels.has_acted("Ana", &mut s.rng, s.now);
+        // As long as it is there it means to go; on the next ground that is done.
+        s.quarrels.hunts_on(Some(1), &mut s.rng, s.now);
+        assert_eq!(s.quarrels.leaves(s.now, |_| true), Some("Ana"));
+        s.quarrels.hunts_on(Some(2), &mut s.rng, s.now);
         s.people.news();
         for _ in 0..100 {
             s.quarrels.has_beside("Ana", 1.0, s.now);
@@ -623,8 +658,8 @@ mod tests {
     fn before_the_first_blow_it_looks_again_at_who_is_there_and_how_strong() {
         let mut s = at_the_point_of_blows();
         assert_eq!(s.quarrels.fights(s.now, |name| name != "Ana"), None, "she is not there");
-        assert!(s.quarrels.thinks_again(|_| Some(EVEN)).is_empty());
-        assert_eq!(s.quarrels.thinks_again(|_| Some(Odds { their_level: 90.0, ..EVEN })), ["Ana"]);
+        assert!(s.quarrels.thinks_again(|_| Some(EVEN), s.now).is_empty());
+        assert_eq!(s.quarrels.thinks_again(|_| Some(Odds { their_level: 90.0, ..EVEN }), s.now), ["Ana"]);
         assert_eq!(s.quarrels.fights(s.now, |_| true), None);
     }
 
