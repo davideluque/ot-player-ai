@@ -306,14 +306,14 @@ mod tests {
 
     #[test]
     fn marked_it_goes_out_of_sight_of_strangers_but_not_of_those_it_hunts_with() {
-        let goes = |ours: bool| {
+        let looks_for_a_place = |ours: bool| {
             let mut stage = Stage::new(&[ANA_NEAR]);
             let temper = Temperament { hunts_marked: 0.0, ..stage.temper.clone() };
             assert!(stage.prowl.hides(true, &temper, &mut stage.people, &mut stage.rng, 1.0));
             stage.prowl.hide(&stage.world, &stage.knowledge, |_| ours, &mut stage.mover, &mut stage.rng, 1.0);
-            stage.mover.goal().is_some()
+            stage.prowl.marked.unwrap().chose_at.is_some()
         };
-        assert!(goes(false) && !goes(true));
+        assert!(looks_for_a_place(false) && !looks_for_a_place(true));
     }
 
     #[test]
