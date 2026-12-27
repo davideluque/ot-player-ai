@@ -554,6 +554,14 @@ impl Brain {
         self.mover.tick(world, now, &mut self.rng, out);
     }
 
+    /// Whether it is on its way to where the server lets it out, held by a fight.
+    pub fn walks_out(&self, world: &World) -> bool {
+        let to_safety = self.mover.goal().is_some_and(|goal| self.shared.knowledge.is_safe(goal));
+        to_safety
+            && *self.mover.state() == crate::mover::MoveState::Moving
+            && tree::held_by_a_fight(world, &self.shared.knowledge)
+    }
+
     pub fn knowledge(&self) -> &Knowledge {
         &self.shared.knowledge
     }
@@ -1997,8 +2005,10 @@ mod tests {
             // Pushed out again while it waits for the server: back in.
             brain.leave(&mut Vec::new());
             world.pos = Some(street);
+            assert!(!brain.walks_out(&world));
             brain.survive(&world, 200.0, &mut Vec::new());
             assert!(brain.mover.goal().is_some_and(|to| town.is_safe(to)), "asked: {asked}");
+            assert!(brain.walks_out(&world), "it gets the time for that");
         }
         // Shut out everywhere, it goes on with what it was about, and tries again later.
         let mut lost = brain("[plan.main]\nsteps = [{ wait = [3600, 3600] }]\n");
