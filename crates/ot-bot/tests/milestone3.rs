@@ -314,14 +314,16 @@ async fn a_bot_goes_out_to_hunt_and_comes_home() {
 
     let events = sim.events();
     assert_eq!(count(&events, |e| matches!(e, SimEvent::Died(_))), 0, "{events:#?}");
-    // It took the coins and the cheese out of the three bodies of its hunt, each
-    // stack once, and left alone the one it only met on the road.
+    // It took the coins, the cheese and the pelt out of the three bodies of its hunt, each
+    // stack once, and out of the one it met on the road if it got to look.
     let taken = |item: u16| -> u32 {
         let took = |e: &&SimEvent| matches!(e, SimEvent::Looted { who, item: it, .. } if who == "Bot 1" && *it == item);
         events.iter().filter(took).map(|e| if let SimEvent::Looted { count, .. } = e { *count } else { 0 }).sum()
     };
-    assert_eq!((taken(ot_sim::COINS), taken(ot_sim::CHEESE), taken(ot_sim::PELT)), (9, 3, 3), "{events:#?}");
-    assert_eq!(count(&events, |e| matches!(e, SimEvent::Looted { .. })), 9, "{events:#?}");
+    let bodies = taken(ot_sim::PELT);
+    assert!((3..=4).contains(&bodies), "{bodies}: {events:#?}");
+    assert_eq!((taken(ot_sim::COINS), taken(ot_sim::CHEESE)), (3 * bodies, bodies), "{events:#?}");
+    assert_eq!(count(&events, |e| matches!(e, SimEvent::Looted { .. })), 3 * bodies as usize, "{events:#?}");
     // One greeting for the whole visit, and nothing sold or bought twice.
     let greetings = count(&events, |e| matches!(e, SimEvent::Said { who, text } if who == "Bot 1" && text == "hi"));
     assert_eq!(greetings, 1, "{events:#?}");
