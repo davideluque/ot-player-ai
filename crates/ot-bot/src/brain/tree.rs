@@ -55,8 +55,8 @@ pub struct Ctx<'a> {
     /// for the next tick, so one tick never floods the server with packets.
     pub acted: bool,
     /// The body's own fighting, which a hunting step borrows.
-    /// Where it had no luck lately.
-    pub ran_from: &'a mut Vec<RanFrom>,
+    /// Where it had to run lately, and until when it rather hunts elsewhere.
+    pub ran_from: &'a mut Vec<(Position, f64)>,
     pub reflexes: &'a mut Reflexes,
     pub quarrels: &'a mut super::quarrel::Quarrels,
     /// Whether the bot may begin a fight with a player at all just now.
@@ -370,33 +370,6 @@ pub fn is_on(ground: &crate::knowledge::Ground, here: Position) -> bool {
     here.z == ground.center.z && here.distance(ground.center) <= ground.radius + AROUND_TILES
 }
 
-/// A place the bot had to run from, or that drained it, and until when it rather hunts
-/// elsewhere.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct RanFrom {
-    middle: Position,
-    /// How far around it the monsters live that it met there.
-    radius: u32,
-    pub until: f64,
-}
-
-impl RanFrom {
-    pub fn spot(middle: Position, until: f64) -> Self {
-        RanFrom { middle, radius: 0, until }
-    }
-
-    pub fn ground(ground: &crate::knowledge::Ground, until: f64) -> Self {
-        RanFrom { middle: ground.center, radius: ground.radius, until }
-    }
-
-    /// Whether this ground is there, or so close that the middle of one lies on the other:
-    /// the monsters of one cave make several grounds.
-    pub fn is_at(&self, ground: &crate::knowledge::Ground) -> bool {
-        self.middle.z == ground.center.z
-            && self.middle.distance(ground.center) <= ground.radius.max(self.radius) + super::CROWDED_REACH
-    }
-}
-
 /// For the log: the hunting ground it has chosen, by its middle and what most lives there.
 fn tell_the_ground(ground: &crate::knowledge::Ground, last_resort: bool, ctx: &mut Ctx) {
     let Position { x, y, z } = ground.center;
@@ -409,8 +382,12 @@ fn tell_the_ground(ground: &crate::knowledge::Ground, last_resort: bool, ctx: &m
 /// to run. With nowhere else to go it goes there after all.
 fn rather_not(ctx: &Ctx) -> Vec<usize> {
     let mut grounds = grounds_of_rivals(ctx);
-    let ran_from =
-        |ground: &crate::knowledge::Ground| ctx.ran_from.iter().any(|it| ctx.now < it.until && it.is_at(ground));
+    let ran_from = |ground: &crate::knowledge::Ground| {
+        let near = |place: Position| {
+            place.z == ground.center.z && place.distance(ground.center) <= ground.radius + hunting::NEXT_TO_TILES
+        };
+        ctx.ran_from.iter().any(|(place, until)| ctx.now < *until && near(*place))
+    };
     let bad = ctx.knowledge.grounds.iter().enumerate().filter(|(_, ground)| ran_from(ground));
     grounds.extend(bad.map(|(i, _)| i));
     grounds
@@ -964,8 +941,8 @@ impl Node {
                     let soon = moving_on.began.is_some_and(|began| ctx.now - began < DRAINED_SOON_SECONDS);
                     if let (true, true, Some(ground)) = (ctx.hunter.spent, soon, ground) {
                         let not_before = super::back_at(ctx.now, ctx.personality);
-                        ctx.ran_from.extend(ctx.world.pos.map(|here| RanFrom::spot(here, not_before)));
-                        ctx.ran_from.push(RanFrom::ground(ground, not_before));
+                        let places = ctx.world.pos.into_iter().chain([ground.center]);
+                        ctx.ran_from.extend(places.map(|place| (place, not_before)));
                     }
                     let why = match (beyond_it, ctx.hunter.spent) {
                         (true, _) if !ctx.hunter.bare_handed => "not up to this place any more",
@@ -1644,22 +1621,6 @@ mod tests {
         }
         brain.tick(&world, 28.0, &mut Vec::new());
         assert_eq!(brain.reflexes.target(), None, "it is no longer getting nearer");
-    }
-
-    #[test]
-    fn the_other_half_of_a_cave_is_no_way_out_of_it() {
-        let ground = |x: u16, z: u8, radius: u32| {
-            let ground = crate::brain::hunting::tests::ground(x, 1, 1.0, 10);
-            crate::knowledge::Ground { center: Position::new(x, 100, z), radius, ..ground }
-        };
-        let ran_from = RanFrom::ground(&ground(100, 12, 27), 1800.0);
-        assert!(ran_from.is_at(&ground(100, 12, 27)));
-        assert!(ran_from.is_at(&ground(129, 12, 19)), "its middle lies on the ground it ran from");
-        assert!(!ran_from.is_at(&ground(140, 12, 19)), "further on");
-        assert!(!ran_from.is_at(&ground(129, 11, 19)), "on another floor");
-        // Of a spot on the way nothing is known but where it was.
-        let spot = RanFrom::spot(Position::new(100, 100, 12), 1800.0);
-        assert!(spot.is_at(&ground(127, 12, 19)) && !spot.is_at(&ground(129, 12, 19)));
     }
 
     #[test]
