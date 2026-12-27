@@ -21,6 +21,7 @@ pub mod needs;
 pub mod pace;
 pub mod pack;
 pub mod pieces;
+pub mod prowl;
 pub mod quarrel;
 pub mod quiver;
 pub mod reactions;
@@ -218,6 +219,7 @@ pub struct Brain {
     reflexes: reflexes::Reflexes,
     /// With whom it is at odds over monsters and loot.
     quarrels: quarrel::Quarrels,
+    prowl: prowl::Prowl,
     /// Whose help it has come to.
     rescuer: rescue::Rescuer,
     giving: gifts::Giving,
@@ -366,6 +368,7 @@ impl Brain {
             looking_back: band::LookingBack::default(),
             reflexes: reflexes::Reflexes::at(pace),
             quarrels: quarrel::Quarrels::default(),
+            prowl: prowl::Prowl::default(),
             rescuer: Default::default(),
             giving: Default::default(),
             pack,
@@ -1233,6 +1236,9 @@ impl Brain {
         } else {
             Vec::new()
         };
+        let marked = tree::is_marked(world) || world.conditions.has(ot_game::Condition::ProtectionZoneBlock);
+        let marked = marked && self.temper.attacks;
+        let hides = self.prowl.hides(marked, &self.temper, &mut people, &mut self.rng, now);
         // Somebody goes on taking what is its own: words first, and then it depends.
         for name in self.quarrels.open() {
             let mood = quarrel::Mood {
@@ -1491,6 +1497,8 @@ impl Brain {
                 quarrels: &mut self.quarrels,
                 begins,
                 easy: &easy,
+                prowl: &mut self.prowl,
+                hides,
                 rescuer: &mut self.rescuer,
                 reflex_defs: &self.behavior.reflexes,
                 pack: &mut self.pack,

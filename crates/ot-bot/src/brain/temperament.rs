@@ -34,6 +34,11 @@ pub struct Temperament {
     /// How likely it comes to blows with somebody who goes on taking what is its own
     /// after it has asked them to stop.
     pub quarrels: f64,
+    /// For about how many minutes it follows somebody who is not alone, before it lets
+    /// them go: only of one that attacks.
+    pub follows: f64,
+    /// How likely such a one hunts on with the server's mark on it, instead of hiding.
+    pub hunts_marked: f64,
 }
 
 impl Temperament {
@@ -48,6 +53,8 @@ impl Temperament {
             fights_back: 0.0,
             attacks: false,
             quarrels: 0.0,
+            follows: 0.0,
+            hunts_marked: 0.0,
         }
     }
 }
