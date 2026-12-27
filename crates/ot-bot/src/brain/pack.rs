@@ -688,10 +688,10 @@ impl Pack {
         }
     }
 
-    /// Forgets the monsters that others are fighting, and the bodies of theirs that it
-    /// had an eye on.
+    /// Forgets the monsters that other bots are fighting, and the bodies it had an eye on.
+    /// What is a real player's it remembers, to keep its hands off it.
     pub fn look_away(&mut self) {
-        self.spied.clear();
+        self.spied.retain(|(_, _, theirs)| *theirs);
         let marked = std::mem::take(&mut self.spied_at);
         self.bodies.retain(|(at, _)| !marked.contains(at));
     }
@@ -721,20 +721,18 @@ impl Pack {
         let alive = |id: u32| world.creatures.get(&id).is_some_and(|c| c.health_percent > 0);
         let near = |at: Position| here.z == at.z && here.distance(at) <= BODY_TILES;
         // What it fights itself is its own, and is seen to as its own.
-        self.spied.retain(|(id, _, theirs)| own_target != Some(*id) && (may_rob || !theirs));
+        self.spied.retain(|(id, ..)| own_target != Some(*id));
         let (fallen, standing): (Vec<_>, Vec<_>) = self.spied.drain(..).partition(|(id, ..)| !alive(*id));
         self.spied = standing;
         for (_, at, theirs) in fallen {
             // Only what fell where the bot can see: gone from sight is not dead.
-            if near(at) && world.sees(at) && !(theirs && marked.of_real) {
+            if near(at) && world.sees(at) && !(theirs && (marked.of_real || !may_rob)) {
                 self.bodies.push((at, now + world.rules.things.body_owner_seconds));
                 self.spied_at.push(at);
                 marked.bodies += 1;
                 marked.of_real |= theirs;
             }
         }
-        let may_rob = may_rob && !marked.of_real;
-        self.spied.retain(|(_, _, theirs)| may_rob || !theirs);
         let players: Vec<Position> = world
             .visible_creatures()
             .filter(|c| c.kind == CreatureKind::Player && c.id != world.player_id)
@@ -753,7 +751,7 @@ impl Pack {
                 Some(entry) => (entry.1, entry.2) = (monster.pos, entry.2 || theirs),
                 // Somebody is at it. One blow may be all it takes, so it is
                 // watched from the first moment, not only when nearly down.
-                None if fought && near(monster.pos) && (may_rob || !theirs) => {
+                None if fought && near(monster.pos) => {
                     self.spied.push((monster.id, monster.pos, theirs));
                 }
                 None => {}
@@ -802,6 +800,8 @@ impl Pack {
     ) -> bool {
         let Some(here) = world.pos else { return false };
         self.bodies.retain(|(_, since)| now - since < BODY_SECONDS);
+        // Rotted away: the next that falls there may be its own.
+        self.spied_at.retain(|spied| self.bodies.iter().any(|(at, _)| at == spied));
         if self.job.is_none() {
             // A body that is not the bot's yet (a thief's find) waits its moment.
             let ripe = (0..self.bodies.len()).filter(|i| self.bodies[*i].1 <= now);
@@ -1769,7 +1769,7 @@ pub(crate) mod tests {
         fall(&mut world, RATS..RATS + 4);
         assert_eq!(pack.spy(&world, &knowledge, None, &[], true, 2.0), Marked { bodies: 2, of_real: true });
         assert_eq!((pack.bodies.len(), pack.spied_at.len(), pack.spied.len()), (2, 2, 0));
-        // Two fall later: it has its one, and watches Ana's no more.
+        // Two fall later: it has its one, and keeps its hands off Ana's.
         let (mut world, mut pack) = (scene(), Pack::default());
         pack.spy(&world, &knowledge, None, &[ana], true, 1.0);
         fall(&mut world, RATS..RATS + 1);
@@ -1777,10 +1777,20 @@ pub(crate) mod tests {
         fall(&mut world, RATS..RATS + 3);
         assert_eq!(pack.spy(&world, &knowledge, None, &[ana], false, 3.0), Marked::default());
         assert_eq!(pack.spied.len(), 1, "the other bot's rat");
+        // Nor does hers become the other bot's when she goes and that one comes near.
+        let (mut world, mut pack) = (scene(), Pack::default());
+        pack.spy(&world, &knowledge, None, &[ana], false, 1.0);
+        let bot = Position::new(105, 101, 7);
+        let add = Report::TileAdd { pos: bot, stack_pos: 1, thing: creature(0x1000_0012, "Bot Two", true, 0) };
+        world.apply(add, 1.5, &mut Vec::new());
+        world.creatures.remove(&0x1000_0010).unwrap();
+        pack.spy(&world, &knowledge, None, &[], false, 2.0);
+        fall(&mut world, RATS..RATS + 3);
+        assert_eq!(pack.spy(&world, &knowledge, None, &[], false, 3.0), Marked::default());
         // It may not: nothing of hers, whether she is still in sight or not.
         let (mut world, mut pack) = (scene(), Pack::default());
         pack.spy(&world, &knowledge, None, &[ana], false, 1.0);
-        assert_eq!(pack.spied.len(), 1);
+        assert_eq!(pack.spied.iter().filter(|(_, _, theirs)| *theirs).count(), 3);
         fall(&mut world, RATS..RATS + 4);
         assert_eq!(pack.spy(&world, &knowledge, None, &[], false, 2.0), Marked { bodies: 1, of_real: false });
     }
