@@ -31,6 +31,9 @@ pub struct Temperament {
     pub fights_back: f64,
     /// Attacks players of its own accord.
     pub attacks: bool,
+    /// How likely it comes to blows with somebody who goes on taking what is its own
+    /// after it has asked them to stop.
+    pub quarrels: f64,
 }
 
 impl Temperament {
@@ -44,6 +47,7 @@ impl Temperament {
             steals: false,
             fights_back: 0.0,
             attacks: false,
+            quarrels: 0.0,
         }
     }
 }
@@ -80,6 +84,7 @@ pub struct Temperaments {
     /// Whether thieves take from real players' kills too, or only from other bots'.
     pub steal_from_real_players: bool,
     pub lines: super::duel::Lines,
+    pub quarrel_lines: super::quarrel::Lines,
     pub kinds: Vec<Temperament>,
 }
 
@@ -175,6 +180,8 @@ pub struct People {
     choices: HashMap<(String, &'static str), (bool, f64)>,
     /// When the bot last went for somebody of its own accord, and for whom.
     picked_at: Option<f64>,
+    /// Until when a thief has had enough of what real players leave behind.
+    content_until: f64,
     picked_on: Vec<(String, f64)>,
     /// What happened between the bot and others, in plain words, for the log;
     /// and when each thing was last told, so nothing is told over and over.
@@ -279,6 +286,16 @@ impl People {
     /// How long ago the bot last went for somebody of its own accord.
     pub fn seconds_since_pick(&self, now: f64) -> Option<f64> {
         self.picked_at.map(|at| now + self.session_began - at)
+    }
+
+    /// The bot has an eye on a body of a real player's hunt, and leaves them in peace for so
+    /// many seconds. That holds when it comes back into the game, too.
+    pub fn robs(&mut self, content_for: f64, now: f64) {
+        self.content_until = now + self.session_began + content_for;
+    }
+
+    pub fn is_content(&self, now: f64) -> bool {
+        now + self.session_began < self.content_until
     }
 
     /// Somebody attacked the bot. Not held against those it went for first.
@@ -469,8 +486,20 @@ mod tests {
             real_players: RealPlayers::Off,
             steal_from_real_players: false,
             lines: Default::default(),
+            quarrel_lines: Default::default(),
             kinds: vec![kind("friendly", 0.4), kind("neutral", 0.4), kind("thief", 0.15), kind("killer", 0.05)],
         }
+    }
+
+    #[test]
+    fn a_thief_that_had_its_share_is_content_in_its_next_session_too() {
+        let mut people = People::default();
+        assert!(!people.is_content(0.0));
+        people.robs(600.0, 50.0);
+        assert!(people.is_content(649.0) && !people.is_content(651.0));
+        // It comes back a hundred seconds later, and its clock starts again.
+        people.session_began = 150.0;
+        assert!(people.is_content(0.0) && people.is_content(499.0) && !people.is_content(501.0));
     }
 
     #[test]

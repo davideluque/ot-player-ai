@@ -623,6 +623,7 @@ mod tests {
                    [[bot]]\nname = \"Bo\"\ngender = \"male\"\nlevel = 20\n";
         let config = settings(two).unwrap();
         assert_eq!((config.bots.play(), config.bots.real_players().unwrap()), (1, Some(RealPlayers::Defend)));
+        assert!(!config.bots.steal_from_real_players, "nobody has said so");
         assert!(config.load_bots().unwrap_err().to_string().contains("accounts.toml"));
         accounts("[account.\"Ana\"]\nlogin = \"a1\"\npassword = \"hunter2\"\n");
         let error = config.load_bots().unwrap_err().to_string();

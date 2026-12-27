@@ -88,7 +88,7 @@ impl Odds {
         mine / (strength(self.their_level, self.their_health) * (1.0 + 0.6 * f64::from(self.others)))
     }
 
-    fn in_words(&self) -> String {
+    pub fn in_words(&self) -> String {
         let percent = |share: f64| (share * 100.0).round();
         let mut words = format!(
             "level {:.0} against about {:.0}, health {}% against {}%",
@@ -392,7 +392,7 @@ fn level_of(world: &World, foe: &Creature) -> f64 {
     (mine + world.rules.walking.speeds.levels_between(my_speed, foe.speed)).max(1.0)
 }
 
-fn odds(eye: &Eye, foe: &Creature, people: &People) -> Odds {
+pub fn odds(eye: &Eye, foe: &Creature, people: &People) -> Odds {
     let world = eye.world;
     let friend = |c: &&Creature| {
         c.kind == CreatureKind::Player

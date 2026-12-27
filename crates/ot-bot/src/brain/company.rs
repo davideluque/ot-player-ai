@@ -227,6 +227,8 @@ pub struct Company {
     considered: HashSet<u32>,
     /// A real player has just asked it to leave the place where it hunts.
     asked_away: bool,
+    /// When it last agreed to leave a place.
+    gave_way_at: Option<f64>,
     /// Whom it last told that it goes, and when.
     said_it_goes: Option<(String, f64)>,
     /// Since when it is about to leave the bots it hunts with, because it was asked to.
@@ -377,6 +379,12 @@ impl Company {
         std::mem::take(&mut self.asked_away)
     }
 
+    /// Whether it has agreed to leave a place not long ago: it stays away for so long,
+    /// and picks no fight with anybody either.
+    pub fn gives_way(&self, now: f64, minutes: f64) -> bool {
+        self.gave_way_at.is_some_and(|at| now - at < minutes * 60.0)
+    }
+
     /// Whether this monster is another real player's: its body is not the bot's.
     pub fn is_theirs(&self, id: u32) -> bool {
         self.theirs.contains(&id)
@@ -465,6 +473,7 @@ impl Company {
             let lines = &scene.defs.tongues[tongue];
             people.tell(format!("was asked by {speaker} to leave the place, and goes"), scene.now);
             self.asked_away = true;
+            self.gave_way_at = Some(scene.now);
             if friend {
                 self.part(&lines.bye, "was told they can go", scene, people, voice, rng);
                 return;
@@ -1039,6 +1048,15 @@ mod tests {
         assert_eq!(goes_for(&[], &[]), Some(RAT), "it helps its leader");
         assert_eq!(goes_for(&[], &[RAT]), None, "a real player is at that one");
         assert_eq!(goes_for(&[RAT], &[RAT]), Some(RAT), "it defends itself all the same");
+    }
+
+    #[test]
+    fn whoever_has_agreed_to_leave_picks_no_fight_for_as_long_as_it_stays_away() {
+        let mut company = Company::default();
+        assert!(!company.gives_way(5.0, 20.0));
+        company.gave_way_at = Some(10.0);
+        assert!(company.gives_way(10.0, 20.0) && company.gives_way(1200.0, 20.0));
+        assert!(!company.gives_way(1211.0, 20.0));
     }
 
     #[test]
