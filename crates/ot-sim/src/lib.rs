@@ -525,6 +525,9 @@ struct Beast {
 }
 
 const PLAYER_HEALTH: u32 = 185;
+/// What a player has when the sim starts, and what each death takes away.
+const EXPERIENCE: u32 = 5000;
+const DEATH_COSTS: u32 = 400;
 /// What a dead monster leaves on its tile.
 pub const CORPSE: u16 = 600;
 pub const POTION: u16 = 700;
@@ -566,6 +569,8 @@ struct State {
     bags: Vec<(String, Vec<Item>)>,
     /// What was thrown on the ground, the newest last.
     lying: Vec<(Position, Item)>,
+    /// Who has died, once for each time: they come back in the temple, with less experience.
+    died: Vec<String>,
     /// Who invited whom into a party, and who is in whose: (leader, the other).
     invitations: Vec<(u32, u32)>,
     members: Vec<(u32, u32)>,
@@ -825,7 +830,7 @@ impl State {
                 &|p: Position| state.tile_for(player.id, p, &mut cell.borrow_mut()),
                 player.pos,
             );
-            stats(player.health, player.mana).encode(&mut w);
+            state.stats(me).encode(&mut w);
             ServerMsg::InventorySet { slot: Slot::Back, item: Item::new(BACKPACK) }.encode(&mut w);
             if state.armed {
                 ServerMsg::InventorySet { slot: Slot::RightHand, item: Item::new(SWORD) }.encode(&mut w);
@@ -834,6 +839,35 @@ impl State {
             w.into_bytes()
         });
         self.send(me, payload);
+    }
+
+    fn deaths(&self, name: &str) -> usize {
+        self.died.iter().filter(|who| *who == name).count()
+    }
+
+    fn stats(&self, who: usize) -> ServerMsg {
+        let player = &self.players[who];
+        ServerMsg::Stats(PlayerStats {
+            health: player.health,
+            max_health: PLAYER_HEALTH,
+            free_capacity: 47000,
+            experience: EXPERIENCE.saturating_sub(DEATH_COSTS * self.deaths(&player.name) as u32),
+            level: 8,
+            mana: player.mana.min(u32::from(u16::MAX)) as _,
+            max_mana: 90,
+            soul: 100,
+            stamina_minutes: 2520,
+            ..PlayerStats::default()
+        })
+    }
+
+    /// A player dies and is gone from the world until it logs in again.
+    fn dies(&mut self, who: usize) {
+        let (id, name) = (self.players[who].id, self.players[who].name.clone());
+        self.died.push(name.clone());
+        self.events.push(SimEvent::Died(name));
+        self.send_msg(who, &ServerMsg::Death);
+        self.remove_player(id);
     }
 
     /// Gives a character that is still in the game to a new connection. The old one, if
@@ -1006,20 +1040,6 @@ impl State {
             self.send_msg(viewer, &msg);
         }
     }
-}
-
-fn stats(health: u32, mana: u32) -> ServerMsg {
-    ServerMsg::Stats(PlayerStats {
-        health,
-        max_health: PLAYER_HEALTH,
-        free_capacity: 47000,
-        level: 8,
-        mana: mana.min(u32::from(u16::MAX)) as _,
-        max_mana: 90,
-        soul: 100,
-        stamina_minutes: 2520,
-        ..PlayerStats::default()
-    })
 }
 
 fn points(n: u32) -> String {
@@ -1483,8 +1503,7 @@ impl State {
         }
         player.next_regen = Some(now + Duration::from_secs(1));
         player.health = (player.health + FOOD_HEALS).min(player.max_health);
-        let (health, mana) = (player.health, player.mana);
-        self.send_msg(who, &stats(health, mana));
+        self.send_msg(who, &self.stats(who));
         self.show_health(who);
     }
 
@@ -1492,8 +1511,7 @@ impl State {
         let player = &mut self.players[who];
         let gained = points_healed.min(player.max_health - player.health);
         player.health += gained;
-        let (health, mana) = (player.health, player.mana);
-        self.send_msg(who, &stats(health, mana));
+        self.send_msg(who, &self.stats(who));
         self.show_health(who);
         let text = format!("{words} {gained} hitpoints.");
         self.send_msg(who, &ServerMsg::TextMessage { class: Notice::Status, text });
@@ -1561,12 +1579,10 @@ impl State {
         self.events.push(SimEvent::Hurt { who: self.players[victim].name.clone(), by: by.clone(), damage });
         let text = format!("You lose {} due to an attack by a {by}.", points(damage));
         self.send_msg(victim, &ServerMsg::TextMessage { class: Notice::Status, text });
-        self.send_msg(victim, &stats(health, self.players[victim].mana));
+        self.send_msg(victim, &self.stats(victim));
         self.show_health(victim);
         if health == 0 {
-            self.events.push(SimEvent::Died(self.players[victim].name.clone()));
-            self.send_msg(victim, &ServerMsg::Death);
-            self.remove_player(prey_id);
+            self.dies(victim);
         }
     }
 
@@ -1750,8 +1766,7 @@ impl Sim {
         let mut state = self.state.lock().unwrap();
         if let Some(who) = state.players.iter().position(|p| p.name == name) {
             state.players[who].health = health;
-            let mana = state.players[who].mana;
-            state.send_msg(who, &stats(health, mana));
+            state.send_msg(who, &state.stats(who));
             state.show_health(who);
         }
     }
@@ -1763,6 +1778,30 @@ impl Sim {
         if let Some(who) = state.players.iter().position(|p| p.name == name) {
             state.players[who].tx = None;
             state.players[who].line += 1;
+        }
+    }
+
+    /// From now on the server refuses to let a character out, as in a fight.
+    pub fn refuse_logouts(&self, name: &str) {
+        let mut state = self.state.lock().unwrap();
+        if let Some(player) = state.players.iter_mut().find(|p| p.name == name) {
+            player.logout_refusals_left = u32::MAX;
+        }
+    }
+
+    /// Kills a character, whether anybody is connected to it or not.
+    pub fn kill(&self, name: &str) {
+        let mut state = self.state.lock().unwrap();
+        if let Some(who) = state.players.iter().position(|p| p.name == name) {
+            state.dies(who);
+        }
+    }
+
+    /// Puts a character somewhere else, as a gamemaster would.
+    pub fn carry(&self, name: &str, to: Position) {
+        let mut state = self.state.lock().unwrap();
+        if let Some(id) = state.players.iter().find(|p| p.name == name).map(|p| p.id) {
+            state.teleport(id, to);
         }
     }
 
@@ -1869,8 +1908,9 @@ async fn serve(mut stream: TcpStream, state: Arc<Mutex<State>>, config: Arc<SimC
             },
             (None, Some(account)) => {
                 state.events.push(SimEvent::Login(account.character.clone()));
+                let spawn = if state.deaths(&account.character) > 0 { TEMPLE } else { account.spawn };
                 Ok((
-                    state.add_player(&account.character, account.spawn, config.logout_refusals, Some(tx)),
+                    state.add_player(&account.character, spawn, config.logout_refusals, Some(tx)),
                     0,
                     account.character.clone(),
                 ))
