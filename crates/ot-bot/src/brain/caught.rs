@@ -2,7 +2,7 @@
 //! It knows well that it stole. By its nature it says sorry and lets it be for a good
 //! while, runs off, or gets cheeky and goes on. Asked again, even the cheeky ones go.
 
-use crate::brain::company::meant;
+use crate::brain::company::{meant, words_of};
 use crate::config::Personality;
 use crate::rng::Rng;
 
@@ -55,9 +55,11 @@ pub struct Caught {
 }
 
 /// Whether somebody calls it a thief, in the words of the data files. `said` is without
-/// the bot's own name.
+/// the bot's own name. A phrase with "=" before it counts only when nothing else is said:
+/// "my loot!" is a complaint, "what is my loot worth" is none.
 pub fn complains(said: &[String], lines: &Lines) -> bool {
-    meant(said, &lines.complaints).is_some()
+    let (alone, others): (Vec<_>, Vec<_>) = lines.complaints.iter().cloned().partition(|line| line.starts_with('='));
+    alone.iter().any(|line| words_of(line) == said) || meant(said, &others).is_some()
 }
 
 impl Caught {
@@ -111,7 +113,6 @@ fn decide(personality: &Personality, before: usize, rng: &mut Rng) -> Reply {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::brain::company::words_of;
 
     /// How a thousand of one kind answer: give in, run off, get cheeky.
     fn answers(brave: f64, before: usize) -> [usize; 3] {
@@ -174,11 +175,20 @@ mod tests {
         let behavior = crate::brain::data::Behavior::from_sources(&sources, &[], crate::profile::rules()).unwrap();
         let (lines, bots) = (&behavior.temperaments.thief_lines, &behavior.temperaments.quarrel_lines);
         let heard = |text: &str| complains(&words_of(text), lines);
-        for text in ["hey, that's my loot!", "thief", "give it back", "stop stealing pls", "ladrón", "ese loot es mio"]
-        {
+        for text in [
+            "my loot!",
+            "hey, that's my loot!",
+            "thief",
+            "give it back",
+            "stop stealing pls",
+            "ladrón",
+            "ese loot es mio",
+        ] {
             assert!(heard(text), "{text}");
         }
-        for text in ["hi", "nice loot", "what level are you", "good luck", "where can I sell my loot?"] {
+        for text in
+            ["hi", "nice loot", "what level are you", "good luck", "where can I sell my loot?", "what is my loot worth"]
+        {
             assert!(!heard(text), "{text}");
         }
         assert!(bots.thief.iter().all(|line| heard(&line.replace("{name}", ""))), "what the bots say themselves");

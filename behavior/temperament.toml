@@ -29,7 +29,8 @@ enough = ["last time {name}, stop it", "I said stop", "enough now {name}"]
 # What people say to a thief that has just emptied a body near them, and its answer: it
 # gives in and keeps its hands off for an hour or so, runs off without a word, or gets
 # cheeky and goes on. Bold ones are cheeky more often; asked again, most of them go.
-complaints = ["s my loot", "thats my loot", "is my loot", "was my loot", "hey my loot", "touch my loot", "leave my loot", "s my corpse", "thats my corpse", "was my corpse", "s my body", "thats my body", "was my body", "thief", "stealer", "give that back", "give it back", "stop stealing", "stop looting", "stop taking my loot", "dont steal", "don t steal", "that was mine", "that s mine", "thats mine", "mi loot", "ese loot es mio", "eso es mio", "eso era mio", "ladron", "ladrona", "devuelvemelo", "devuelve eso", "no robes", "deja de robar"]
+# What begins with "=" counts only when that is all they say.
+complaints = ["=my loot", "=my corpse", "=my body", "that s my loot", "it s my loot", "thats my loot", "that is my loot", "this is my loot", "was my loot", "hey my loot", "touch my loot", "leave my loot", "that s my corpse", "thats my corpse", "was my corpse", "that s my body", "thats my body", "was my body", "thief", "stealer", "give that back", "give it back", "stop stealing", "stop looting", "stop taking my loot", "dont steal", "don t steal", "that was mine", "that s mine", "thats mine", "mi loot", "ese loot es mio", "eso es mio", "eso era mio", "ladron", "ladrona", "devuelvemelo", "devuelve eso", "no robes", "deja de robar"]
 sorry = ["sorry", "oh sorry {name}", "sorry, my bad", "ok ok, i stop", "sorry, thought nobody wants it"]
 cheeky = ["finders keepers :)", "too slow {name}", "it was just lying there", "you snooze you lose", "what loot? :)"]
 why = ["why did you attack me", "what was that for {name}?", "what did I do to you?"]
