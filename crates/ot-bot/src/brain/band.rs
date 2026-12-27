@@ -66,8 +66,9 @@ struct Band {
     /// Whose each fallen monster is, by its id.
     turns: Vec<(u32, u32, Instant)>,
     next: usize,
-    /// Bodies that fell to somebody who was busy with another monster.
-    kept: Vec<(u32, Position)>,
+    /// Bodies that fell to somebody who was busy with another monster: whose, where, and
+    /// how many lay there already.
+    kept: Vec<(u32, Position, usize)>,
 }
 
 #[derive(Debug, Default)]
@@ -254,8 +255,9 @@ impl Bands {
     }
 
     /// A monster this bot was fighting fell here: whether its body is for this bot.
-    /// In a band they take turns; what is another's is kept for that one.
-    pub fn mine(&mut self, owner: u32, monster: u32, at: Position) -> bool {
+    /// In a band they take turns; what is another's is kept for that one, with the number
+    /// of bodies that lay there already.
+    pub fn mine(&mut self, owner: u32, monster: u32, at: Position, below: usize) -> bool {
         let Some(band) = self.of(owner).filter(|band| !band.members.is_empty()) else { return true };
         band.turns.retain(|(.., since)| since.elapsed() < TURN_HOLDS);
         if band.turns.iter().any(|(id, ..)| *id == monster) {
@@ -268,18 +270,18 @@ impl Bands {
         band.next += 1;
         band.turns.push((monster, whose, Instant::now()));
         if whose != owner {
-            band.kept.push((whose, at));
+            band.kept.push((whose, at, below));
         }
         whose == owner
     }
 
-    /// The bodies that were kept for this bot.
-    pub fn kept_for(&mut self, owner: u32) -> Vec<Position> {
+    /// The bodies that were kept for this bot: where, and how many lay there already.
+    pub fn kept_for(&mut self, owner: u32) -> Vec<(Position, usize)> {
         let Some(band) = self.of(owner) else { return Vec::new() };
-        let (mine, others) = band.kept.drain(..).partition(|(whose, _)| *whose == owner);
+        let (mine, others) = band.kept.drain(..).partition(|(whose, ..)| *whose == owner);
         band.kept = others;
-        let mine: Vec<(u32, Position)> = mine;
-        mine.into_iter().map(|(_, at)| at).collect()
+        let mine: Vec<(u32, Position, usize)> = mine;
+        mine.into_iter().map(|(_, at, below)| (at, below)).collect()
     }
 }
 
@@ -528,17 +530,17 @@ mod tests {
             bands.report(id, mate(name, 50, true, true));
         }
         let at = Position::new(100, 100, 8);
-        assert!(bands.mine(1, 900, at), "alone, everything is its own");
+        assert!(bands.mine(1, 900, at, 0), "alone, everything is its own");
         bands.begin(1, at, vec![2, 3]);
         assert!(bands.answer(2, true) && !bands.answer(3, false));
         assert!(bands.follows(2) && !bands.follows(3) && bands.leads(1));
         // Both fought the first one; it is the leader's.
-        assert!(bands.mine(1, 901, at));
-        assert!(!bands.mine(2, 901, at));
+        assert!(bands.mine(1, 901, at, 0));
+        assert!(!bands.mine(2, 901, at, 0));
         // The second is the other's, though the leader saw it fall.
-        assert!(!bands.mine(1, 902, at));
+        assert!(!bands.mine(1, 902, at, 1));
         assert_eq!(bands.kept_for(1), []);
-        assert_eq!(bands.kept_for(2), [at]);
+        assert_eq!(bands.kept_for(2), [(at, 1)]);
         assert_eq!(bands.kept_for(2), [], "once");
         assert!(bands.dissolve(1) && !bands.follows(2));
     }

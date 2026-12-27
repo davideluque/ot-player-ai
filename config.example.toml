@@ -34,6 +34,9 @@ max_online = 20
 # What bots may do to real players: "off" (never strike at one), "defend"
 # (strike back at one who attacks, only while they do) or "full".
 on_real_players = "defend"
+# Whether the few thieves among the bots may take something out of what real players
+# killed: one body, once it is free for everybody, and then nothing for a good while.
+steal_from_real_players = false
 # The clock the hours under `plays` are written in: this many hours ahead of UTC.
 hours_ahead_of_utc = 0
 # Told to stop, they finish and go somewhere safe for at most this long.

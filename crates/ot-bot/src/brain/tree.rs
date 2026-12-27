@@ -6,7 +6,7 @@ use super::data::{Action, Behavior, PlanKind, StepDef};
 use super::finds::{Eyes, Finds};
 use super::hunting::{self, Hunter};
 use super::pace::Sight;
-use super::pack::{Armed, Pack, PackDefs};
+use super::pack::{Armed, Look, Pack, PackDefs};
 use super::pieces::{Input, Place, Surroundings, CLAIM_HOLD};
 use super::reflexes::{self, ReflexDefs, Reflexes};
 use super::shopping::{Errand, Shopping};
@@ -101,6 +101,8 @@ pub struct Ctx<'a> {
     pub finds: &'a mut Finds,
     /// Whether a player of this name is one of the program's own bots.
     pub is_bot: &'a dyn Fn(&str) -> bool,
+    /// Whether a thief takes from real players' kills too.
+    pub steals_from_real: bool,
     pub personality: &'a Personality,
     /// How much longer than written the step being run takes for this bot.
     pub stretch: f64,
@@ -910,13 +912,17 @@ impl Node {
                 // Of what it only defends itself against the body is not its own.
                 let own = |target: Option<u32>| target.filter(|id| !theirs.contains(id));
                 ctx.pack.watch(ctx.world, ctx.knowledge, own(ctx.reflexes.target()), ctx.now);
-                if ctx.temper.steals
-                    && real.is_empty()
-                    && ctx.pack.spy(ctx.world, ctx.knowledge, ctx.reflexes.target(), ctx.now) > 0
-                {
-                    ctx.people.tell("has an eye on a body that is not their own".into(), ctx.now);
+                if ctx.temper.steals {
+                    let (world, knowledge, target) = (ctx.world, ctx.knowledge, ctx.reflexes.target());
+                    let look = Look { world, knowledge, target, real: &real, theirs: &theirs };
+                    // Sent away, it has no eye for what others kill any more.
+                    if moving_on.sent_away.is_some() {
+                        ctx.pack.notes_whose(&look, ctx.now);
+                    } else {
+                        ctx.pack.looks_for_bodies(&look, ctx.steals_from_real, ctx.people, ctx.rng, ctx.now);
+                    }
                 }
-                if !real.is_empty() {
+                if !real.is_empty() && !ctx.steals_from_real {
                     ctx.pack.look_away();
                 }
                 let end = *until.get_or_insert_with(|| ctx.now + ctx.rng.range(*min, *max) * 60.0 * ctx.stretch);
@@ -992,6 +998,9 @@ impl Node {
                 moving_on.sent_away =
                     moving_on.sent_away.filter(|(i, _)| Some(*i) == *ctx.trip || (walks && !left(*i)));
                 let gives_way = moving_on.sent_away.is_some_and(|(i, _)| Some(i) == *ctx.trip);
+                if moving_on.sent_away.is_some() {
+                    ctx.pack.hands_off(ctx.out);
+                }
                 let late = moving_on
                     .sent_away
                     .is_some_and(|(_, at)| ctx.now - at > super::nature::goes_within_seconds(ctx.personality.lazy));
