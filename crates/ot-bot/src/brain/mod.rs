@@ -731,7 +731,7 @@ impl Brain {
 
     pub fn on_events(&mut self, world: &World, events: &[Event], now: f64) {
         // With its hand in a body that is not its own it is as good as caught.
-        if std::mem::take(&mut self.pack.stole) | self.pack.is_at_anothers_body() {
+        if std::mem::take(&mut self.pack.stole) | self.pack.is_at_anothers_body(world) {
             self.caught.has_taken(now);
         }
         let bots = Rc::clone(&self.shared.bots);
@@ -1258,6 +1258,10 @@ impl Brain {
             let is_bot = move |name: &str| bots.borrow().contains(&name.to_lowercase());
             let eyes = finds::Eyes { world, knowledge: &self.shared.knowledge, loot, is_bot: &is_bot };
             self.finds.watch(&eyes, &mut self.rng, now);
+            let players_too = self.behavior.temperaments.steal_from_real_players;
+            let (knowledge, is_bot) = (&*self.shared.knowledge, &is_bot);
+            let eyes = bodies::Eyes { world, knowledge, is_bot, curious: 0.0, players_too };
+            self.pack.minds_whose_it_is(&eyes, out);
         }
         // Balanced, and standing its ground: the bot does its own walking in a fight.
         if !std::mem::replace(&mut self.fight_modes_sent, true) {
@@ -1511,6 +1515,8 @@ impl Brain {
         // that hunts does so by itself, and goes further for it.
         if let (Some(loot), false) = (&self.behavior.pack.loot, self.plan_fights || !own_plans) {
             let (knowledge, hold) = (&self.shared.knowledge, self.reflexes.remedy_pending(now));
+            // What it was fighting has just fallen, and nothing else is at it.
+            self.pack.watch(world, knowledge, None, now);
             if self.pack.loot_in_reach(loot, world, knowledge, &mut self.mover, &mut self.rng, hold, now, out) {
                 self.status.activity = "looting".into();
                 self.status.doing = "hunting".into();

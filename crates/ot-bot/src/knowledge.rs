@@ -383,6 +383,8 @@ impl Knowledge {
         let mut enterable: HashSet<Position> = HashSet::new();
         // Ladders and grates: where, which item, and whether it leads up.
         let mut climbs: Vec<(Position, u16, bool)> = Vec::new();
+        // Which items are bodies by their name: looked up once for each kind.
+        let mut bodies: HashMap<u16, bool> = HashMap::new();
         let Map { tiles, towns, .. } = map;
         tiles.each(|xyz, tile| {
             let pos = to_position(xyz);
@@ -392,7 +394,12 @@ impl Knowledge {
             let (mut ground, mut blocked, mut clear) = (false, tile.house_id != 0 || scripted, scripted);
             let (mut door_here, mut solid) = (false, false);
             for item in &tile.items {
-                if items.get(item.id).is_some_and(|t| t.has(flag::PICKUPABLE)) {
+                // What can be picked up, and bodies that are part of the scenery: neither
+                // was left there by anybody.
+                let scenery = *bodies
+                    .entry(item.id)
+                    .or_insert_with(|| rules.things.names_a_body(&items.name(item.id).to_lowercase()));
+                if scenery || items.get(item.id).is_some_and(|t| t.has(flag::PICKUPABLE)) {
                     know.placed.insert((pos, item.id));
                 }
                 let (up, down) = (passages.up.contains(&item.id), passages.down.contains(&item.id));
@@ -1731,6 +1738,7 @@ pub(crate) mod tests {
     pub(crate) const SHUT_DOOR: u16 = 505;
     const LOCKED_DOOR: u16 = 506;
     const OPEN_DOOR: u16 = 507;
+    const OLD_BONES: u16 = 508;
 
     pub(crate) fn passages() -> Passages {
         Passages { up: vec![LADDER], down: vec![GRATE], doors: vec![SHUT_DOOR], open_doors: vec![OPEN_DOOR] }
@@ -1760,6 +1768,7 @@ pub(crate) mod tests {
             },
             ItemType { id: LADDER, ..ItemType::default() },
             ItemType { id: GRATE, ..ItemType::default() },
+            ItemType { id: OLD_BONES, group: ItemGroup::Container, ..ItemType::default() },
             ItemType { id: SHUT_DOOR, flags: solid, kind: ItemKind::Door, ..ItemType::default() },
             ItemType { id: LOCKED_DOOR, flags: solid, kind: ItemKind::Door, ..ItemType::default() },
             ItemType { id: OPEN_DOOR, kind: ItemKind::Door, ..ItemType::default() },
@@ -1830,6 +1839,21 @@ pub(crate) mod tests {
                 map.tiles.insert(xyz, tile);
             }
         }
+    }
+
+    #[test]
+    fn a_body_that_is_part_of_the_scenery_is_known_as_such() {
+        let (mut map, spawns) = town(&["...."]);
+        let mut items = item_types();
+        items.set_name(OLD_BONES, "dead human");
+        let mut tile = MapTile { items: vec![MapItem::new(GROUND)], ..MapTile::default() };
+        tile.items.push(MapItem::new(OLD_BONES));
+        map.tiles.insert((102, 100, 7), tile);
+        let (rules, none) = (crate::profile::rules(), Monsters::default());
+        let know = Knowledge::build(map, &items, &spawns, &none, &passages(), rules, |_| None);
+        assert!(know.is_placed(Position::new(102, 100, 7), OLD_BONES));
+        assert!(!know.is_placed(Position::new(101, 100, 7), OLD_BONES));
+        assert!(!know.is_placed(Position::new(102, 100, 7), GROUND));
     }
 
     pub(crate) fn knowledge(rows: &[&str]) -> Knowledge {

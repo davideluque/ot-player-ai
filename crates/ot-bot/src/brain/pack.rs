@@ -208,6 +208,8 @@ pub struct Pack {
     bodies: Vec<(Position, f64)>,
     /// Those of them that somebody else killed.
     spied_at: Vec<Position>,
+    /// The one of them that just lay there, with nobody about.
+    found: Option<Position>,
     /// Monsters that others are fighting, where each was last seen, and whether a real
     /// player was at it: a thief's list.
     spied: Vec<(u32, Position, bool)>,
@@ -641,6 +643,8 @@ impl Pack {
         let alive = |id: u32| world.creatures.get(&id).is_some_and(|c| c.health_percent > 0);
         if let Some((id, at, drops)) = self.watched {
             if target != Some(id) || !alive(id) {
+                // It may have taken a last step since the bot looked.
+                let at = world.creatures.get(&id).filter(|c| c.health_percent == 0).map_or(at, |c| c.pos);
                 self.watched = None;
                 if !alive(id) {
                     self.lying.is_done_with(at, now);
@@ -680,8 +684,31 @@ impl Pack {
     }
 
     /// It has a body open that somebody else killed.
-    pub fn is_at_anothers_body(&self) -> bool {
-        !self.own_kill && self.job.as_ref().is_some_and(|job| job.open.is_some())
+    pub fn is_at_anothers_body(&self, world: &World) -> bool {
+        // The server may have opened it just now, and the hands not know it yet.
+        let just_opened = |job: &Job| {
+            job.asked.is_some_and(|(number, item, _)| {
+                world.containers.get(&number).is_some_and(|c| c.item.is_some_and(|it| it.id == item))
+            })
+        };
+        !self.own_kill && self.job.as_ref().is_some_and(|job| job.open.is_some() || just_opened(job))
+    }
+
+    /// A body that just lay there is left alone when somebody turns up who looks after it.
+    /// To be called on every step, before anything else is done.
+    pub fn minds_whose_it_is(&mut self, eyes: &super::bodies::Eyes, out: &mut Vec<Deed>) {
+        let Some(at) = self.found else { return };
+        let in_hand = self.job.as_ref().is_some_and(|job| job.at == at);
+        if !in_hand && !self.bodies.iter().any(|(body, _)| *body == at) {
+            self.found = None;
+        } else if super::bodies::is_looked_after(eyes, at) {
+            self.found = None;
+            self.bodies.retain(|(body, _)| *body != at);
+            self.spied_at.retain(|body| *body != at);
+            if in_hand {
+                self.drop_job(out);
+            }
+        }
     }
 
     /// Whether there are bodies it has not looked into yet, or is just looking into.
@@ -719,6 +746,9 @@ impl Pack {
                 self.spied_at.push(at);
                 marked.bodies += 1;
                 marked.of_real |= theirs;
+            } else if theirs {
+                // Nor does it come back for it later.
+                self.lying.is_done_with(at, now);
             }
         }
         let players: Vec<Position> = world
@@ -750,7 +780,14 @@ impl Pack {
 
     /// Keeps an eye on the bodies that lie about, and, if it is `free` to, goes for one that
     /// nobody looks after. Returns whether it has just made up its mind to.
-    pub fn look_about(&mut self, eyes: &super::bodies::Eyes, free: bool, rng: &mut Rng, now: f64) -> bool {
+    pub fn look_about(
+        &mut self,
+        eyes: &super::bodies::Eyes,
+        free: bool,
+        fears: &[(Position, u32)],
+        rng: &mut Rng,
+        now: f64,
+    ) -> bool {
         self.lying.watch(eyes, rng, now);
         let bag = self.bag.and_then(|number| eyes.world.containers.get(&number));
         let room = bag.is_some_and(|bag| bag.items.len() < usize::from(bag.capacity));
@@ -758,8 +795,16 @@ impl Pack {
             return false;
         }
         let Some(at) = self.lying.left_behind(eyes, now) else { return false };
+        // The other bank of a river is a long way round.
+        let here = eyes.world.pos.unwrap_or(at);
+        let way = eyes.knowledge.route_fearing(here, at, 1, 0, fears);
+        if !way.is_some_and(|way| way.len() <= 2 * here.distance(at) as usize + 4) {
+            self.lying.is_done_with(at, now);
+            return false;
+        }
         self.bodies.push((at, now));
         self.spied_at.push(at);
+        self.found = Some(at);
         true
     }
 
