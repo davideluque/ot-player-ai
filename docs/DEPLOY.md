@@ -66,8 +66,16 @@ The middle line is the command of the Ardora server. Another server needs a tool
 of its own that reads the list (account, character, sex, vocation, town, level,
 with tabs between them) and writes JSON: `[{"account", "password", "character"}]`.
 
-If the characters exist already, write the accounts file yourself, mode 600 and
-owned by `otbots`:
+If the characters came along from another machine, the middle line is another one:
+new passwords for them, by the names of their accounts on that server. Keep `world`
+in the settings as it was, or the bots do not find their memories.
+
+```sh
+sudo ardora bot-passwords /opt/otbots/new-accounts/made.json ACCOUNT...
+```
+
+If you know the passwords, write the accounts file yourself, mode 600 and owned by
+`otbots`:
 
 ```toml
 [account."Old Brannoc"]
