@@ -160,8 +160,9 @@ pub struct Me<'a> {
     pub leaving: bool,
     /// It stays in the safe place it is in, and mends.
     pub stays: bool,
-    /// A mage out of mana that waiting does not bring back: nothing to eat, and no
-    /// money for food.
+    /// It drinks for its mana, hurt or not: a mage out of mana that waiting does not bring
+    /// back (nothing to eat, and no money for food), or one in a fight on a hunt whose mana
+    /// no longer pays for its best healing spell.
     pub parched: bool,
     /// Hurt, and nothing left to heal itself with: one at a time it still fights, no more.
     pub bare: bool,
@@ -207,6 +208,8 @@ pub struct Reflexes {
     /// Not much more, and it has to run: time to heal.
     pressed: bool,
     next_remedy: f64,
+    /// The same for potions: the server has the next one wait, but no spell.
+    next_potion: f64,
     /// When each spell may be said again: some have a long pause of their own.
     ready_at: HashMap<String, f64>,
     /// When the walk to safety was last set out on.
@@ -236,8 +239,10 @@ pub struct Reflexes {
     tried: Option<(String, f64)>,
     /// Whether that was a potion for its mana.
     for_mana: bool,
+    /// The last drink for its mana.
+    sip: Option<Sip>,
     /// Remedies the server refused, and until when they are left alone.
-    refused: HashMap<String, f64>,
+    pub(super) refused: HashMap<String, f64>,
     /// The attack spell last said, and when; and when the next may be.
     struck_with: Option<(String, f64)>,
     next_strike: f64,
@@ -247,6 +252,22 @@ pub struct Reflexes {
     brawl: Brawl,
     /// How quick this bot is.
     pub pace: Pace,
+}
+
+/// So many drinks for its mana in a row that changed nothing, and that potion is left alone
+/// for a while.
+const SIPS_IN_VAIN: u32 = 3;
+/// A potion gives more mana than this, and what comes back by itself meanwhile is less.
+const A_SIP: u32 = 20;
+
+/// A drink for its mana: of what, how many of those it had, with how much mana, and how
+/// often in a row it has drunk that and still had both.
+#[derive(Debug)]
+struct Sip {
+    item: u16,
+    left: u32,
+    mana: u32,
+    times: u32,
 }
 
 /// Fighting back against so many monsters in a row, and for so long, is no longer
@@ -461,7 +482,8 @@ impl Reflexes {
             // reads like a refusal of the remedy counts. Too soon passes by itself;
             // the wrong vocation, a missing potion or an unlearnt spell do not.
             if said.contains(lines.too_soon) {
-                self.next_remedy = self.next_remedy.max(now + rules.fights.exhausted_seconds);
+                let clock = if self.for_mana { &mut self.next_potion } else { &mut self.next_remedy };
+                *clock = clock.max(now + rules.fights.exhausted_seconds);
                 self.ready_at.remove(&what);
                 self.tried = None;
             } else if lines.lasting_refusals.iter().any(|phrase| said.contains(phrase)) {
@@ -557,19 +579,56 @@ impl Reflexes {
         // One for its mana helps where a spell fails for want of nothing else.
         let short_of_mana = !known().any(|s| s.mana <= stats.mana) && known().any(|s| s.mana <= stats.max_mana);
         let potions = heal.potions.iter().filter(|_| bad).map(|name| (name, false));
-        let for_mana = heal.mana_potions.iter().filter(|_| me.parched || (bad && short_of_mana));
+        // A spell that heals in a moment is not kept waiting for a drink.
+        let casts_soon = !unhurt && known().any(|s| s.mana <= stats.mana);
+        let for_mana = heal.mana_potions.iter().filter(|_| (me.parched && !casts_soon) || (bad && short_of_mana));
         for (name, for_mana) in potions.chain(for_mana.map(|name| (name, true))) {
-            if self.refused.contains_key(name) {
+            if now < self.next_potion || self.refused.contains_key(name) {
                 continue;
             }
             let Some(item_id) = world.item_types().id_of(name) else { continue };
+            if for_mana && self.drank_in_vain(item_id, world) {
+                self.refused.insert(name.clone(), now + REFUSED_SECONDS);
+                continue;
+            }
             let creature_id = world.player_id;
             out.push(Deed::UseOnCreature { from: CARRIED, item_id, creature_id });
             (self.tried, self.for_mana) = (Some((name.clone(), now)), for_mana);
-            self.next_remedy = now + world.rules.fights.potion_seconds + rng.range(0.15, 0.7);
+            let pause = now + rng.range(0.15, 0.7);
+            self.next_potion = pause + world.rules.fights.potion_seconds;
+            // A drink for its mana must not keep it from casting right after.
+            self.next_remedy = if for_mana { pause } else { self.next_potion };
             return Some(format!("healing: {name}"));
         }
         None
+    }
+
+    /// Whether drinking this for its mana has done nothing a few times in a row: it still
+    /// has as many of them, and no more mana. If not, this is one more drink.
+    fn drank_in_vain(&mut self, item: u16, world: &World) -> bool {
+        let bags = world.containers.values().flat_map(|bag| &bag.items);
+        let left = world.inventory.items().chain(bags).filter(|i| i.id == item).map(|i| i.count()).sum();
+        let mana = world.stats.mana;
+        let same = self.sip.take().filter(|sip| (sip.item, sip.left) == (item, left) && mana < sip.mana + A_SIP);
+        let times = same.map_or(0, |sip| sip.times);
+        if times < SIPS_IN_VAIN {
+            self.sip = Some(Sip { item, left, mana, times: times + 1 });
+        }
+        times >= SIPS_IN_VAIN
+    }
+
+    /// Whether it lives through one more round of blows from those at it: so long it has to
+    /// do without a health potion after another one.
+    pub fn stands_a_round(
+        &self,
+        defs: &ReflexDefs,
+        world: &World,
+        knowledge: &crate::knowledge::Knowledge,
+        now: f64,
+    ) -> bool {
+        let foes = self.attackers_now(defs, world, now).into_iter().filter_map(|(id, _)| world.creatures.get(&id));
+        let blows = foes.filter_map(|foe| Some(self.worst_blow(&foe.name, knowledge.beast(&foe.name)?.worst_hit)));
+        blows.sum::<u32>() < world.stats.health
     }
 
     /// Says an attack spell at the monster it is fighting, when it has mana to
@@ -1116,6 +1175,31 @@ impl Reflexes {
         self.potions_left = None;
     }
 
+    /// The same for what gives mana.
+    pub fn drinks_again(&mut self, remedy: &str) {
+        self.refused.remove(remedy);
+    }
+
+    /// The mana a mage keeps on a hunt by drinking, if it has something to drink among
+    /// `has`: what the best healing spell it knows costs.
+    pub fn keeps_mana<'a>(
+        &self,
+        defs: &ReflexDefs,
+        around: (&World, &crate::knowledge::Knowledge),
+        vocation: &str,
+        has: impl Iterator<Item = &'a ot_game::Item>,
+        now: f64,
+    ) -> Option<u32> {
+        let (heal, (world, knowledge)) = (defs.heal.as_ref()?, around);
+        let good = |remedy: &str| self.refused.get(remedy).is_none_or(|until| *until <= now);
+        let kinds = heal.mana_potions.iter().filter(|name| good(name));
+        let kinds: Vec<u16> = kinds.filter_map(|name| world.item_types().id_of(name)).collect();
+        has.into_iter().find(|item| kinds.contains(&item.id))?;
+        let spells = knowledge.healing.iter().filter(|s| s.castable_by(vocation, u32::from(world.stats.level)));
+        let spells = spells.filter(|s| good(&s.words) && s.mana <= world.stats.max_mana);
+        spells.max_by_key(|s| (s.level, s.mana)).map(|s| s.mana)
+    }
+
     /// Whether it has drunk its last potion, and has hardly any mana for a spell. Never of
     /// one that had no potion in the first place: that one knows how to do without.
     pub fn has_nothing_left<'a>(
@@ -1648,6 +1732,100 @@ mod tests {
         assert!(s.heal(druid, 0.0, 5.0).is_empty());
         let sent = s.heal(Me { parched: true, ..druid }, 5.0, 6.5);
         assert_eq!(sent.first().map(|(_, deed)| deed.clone()), Some(drink(id(&s, "mana potion"))));
+    }
+
+    #[test]
+    fn a_drink_for_its_mana_holds_up_no_spell_only_the_next_potion() {
+        let druid = Me { vocation: "druid", parched: true, ..KNIGHT };
+        let mut s = Setup::new();
+        s.defs.heal.as_mut().unwrap().mana_potions = vec!["mana potion".into()];
+        s.knowledge.healing = vec![spell("exura", 8, 20, "druid")];
+        s.health(122, 50, 0.0);
+        let drunk = s.heal(druid, 0.0, 1.0)[0].0;
+        // The next blow takes it below six tenths.
+        s.health(118, 50, drunk + 0.1);
+        let sent = s.heal(druid, drunk + 0.1, drunk + 0.9);
+        assert_eq!(sent.first().map(|(_, deed)| deed.clone()), Some(Deed::Say(Speech::Say("exura".into()))));
+        // The server has one clock for all potions.
+        let mut s = Setup::new();
+        s.defs.heal.as_mut().unwrap().mana_potions = vec!["mana potion".into()];
+        s.health(122, 0, 0.0);
+        let drunk = s.heal(druid, 0.0, 1.0)[0].0;
+        s.health(118, 0, drunk + 0.1);
+        assert!(s.heal(druid, drunk + 0.1, drunk + 0.9).is_empty());
+        assert!(!s.heal(druid, drunk + 0.9, drunk + 2.0).is_empty());
+    }
+
+    #[test]
+    fn what_it_drinks_for_its_mana_in_vain_is_left_alone_for_a_while() {
+        let druid = Me { vocation: "druid", parched: true, ..KNIGHT };
+        // How many it drinks in half a minute, if each takes one off the pile, or brings so much mana.
+        let drinks = |used: bool, brings: u32| {
+            let mut s = Setup::new();
+            s.defs.heal.as_mut().unwrap().mana_potions = vec!["mana potion".into()];
+            s.knowledge.healing = vec![spell("exura", 8, 20, "druid")];
+            let potion = s.world.item_types().id_of("mana potion").unwrap();
+            let (mut left, mut sips) = (100, 0);
+            for tick in 0..300 {
+                let now = f64::from(tick) * 0.1;
+                s.world.inventory[Slot::Belt] = Some(ot_game::Item { id: potion, subtype: Some(left) });
+                s.health(200, 5 + brings * sips, now);
+                let drunk = s.heal(druid, now, now + 0.05).len() as u32;
+                sips += drunk;
+                left -= if used { drunk as u8 } else { 0 };
+            }
+            let bag: Vec<_> = s.world.inventory.items().cloned().collect();
+            let has = s.reflexes.keeps_mana(&s.defs, (&s.world, &s.knowledge), "druid", bag.iter(), 30.0);
+            (sips, has.is_some())
+        };
+        assert_eq!(drinks(false, 0), (SIPS_IN_VAIN, false), "it has nothing to drink then");
+        assert_eq!(drinks(false, 1), (SIPS_IN_VAIN, false), "so much comes back by itself");
+        assert!(matches!(drinks(true, 0), (15.., true)));
+        assert!(matches!(drinks(false, A_SIP), (5.., _)), "from a pile it does not see");
+    }
+
+    #[test]
+    fn the_mana_a_mage_keeps_is_what_the_best_healing_spell_it_can_say_costs() {
+        let mut s = Setup::new();
+        s.defs.heal.as_mut().unwrap().mana_potions = vec!["mana potion".into()];
+        s.knowledge.healing = vec![spell("exura", 8, 20, "druid"), spell("exura vita", 8, 90, "druid")];
+        s.health(200, 50, 0.0);
+        let bag = [ot_game::Item::new(s.world.item_types().id_of("mana potion").unwrap())];
+        let keeps = |s: &Setup| s.reflexes.keeps_mana(&s.defs, (&s.world, &s.knowledge), "druid", bag.iter(), 1.0);
+        assert_eq!(keeps(&s), Some(90));
+        // One it cannot say yet, or never has the mana for, does not count.
+        s.reflexes.refused.insert("exura vita".into(), 600.0);
+        assert_eq!(keeps(&s), Some(20));
+        s.reflexes.refused.clear();
+        s.world.stats.max_mana = 80;
+        assert_eq!(keeps(&s), Some(20));
+    }
+
+    #[test]
+    fn one_that_drinks_for_its_mana_heals_its_wounds_first() {
+        let druid = Me { vocation: "druid", parched: true, ..KNIGHT };
+        let new = |health: u32| {
+            let mut s = Setup::new();
+            s.defs.heal.as_mut().unwrap().mana_potions = vec!["mana potion".into()];
+            let slow = ot_data::Spell { cooldown_ms: 6000, ..spell("exura", 8, 20, "druid") };
+            s.knowledge.healing = vec![slow, spell("exura vita", 8, 90, "druid")];
+            s.health(health, 50, 0.0);
+            s
+        };
+        let first = |s: &mut Setup, from: f64| s.heal(druid, from, from + 1.0).first().map(|(_, deed)| deed.clone());
+        let drink = |s: &Setup, name: &str| {
+            let item_id = s.world.item_types().id_of(name).expect("a test item");
+            Some(Deed::UseOnCreature { from: CARRIED, item_id, creature_id: ME })
+        };
+        let mut s = new(190);
+        assert_eq!(first(&mut s, 0.0), drink(&s, "mana potion"));
+        // Hurt, it says the spell it still has the mana for.
+        let mut s = new(100);
+        assert_eq!(first(&mut s, 0.0), Some(Deed::Say(Speech::Say("exura".into()))));
+        // While that comes back a health potion will do, and nothing for its mana.
+        assert_eq!(first(&mut s, 2.5), drink(&s, "health potion"));
+        s.reflexes.refused.insert("health potion".into(), 600.0);
+        assert_eq!(first(&mut s, 4.8), None);
     }
 
     #[test]
