@@ -334,9 +334,7 @@ struct Siege {
     /// Since when it has been in safety, and when it last saw one of them.
     sheltered: Option<f64>,
     seen_at: f64,
-    /// Whether it has seen one of them at all since it got there.
-    waited_for: bool,
-    /// When it had to run into safety lately.
+    /// When it had to run into safety lately and one of them came along.
     flights: Vec<f64>,
 }
 
@@ -363,14 +361,16 @@ impl Siege {
                 self.chasers.clear();
                 return false;
             }
-            (self.sheltered, self.seen_at, self.waited_for) = (Some(now), now, false);
+            (self.sheltered, self.seen_at) = (Some(now), now);
             self.flights.retain(|at| now - at < FLIGHTS_SECONDS);
-            self.flights.push(now);
         }
         // The world remembers creatures that are out of sight.
         let waits = |c: &crate::world::Creature| c.visible && c.pos.z == here.z && c.health_percent > 0;
         if self.chasers.iter().any(|id| world.creatures.get(id).is_some_and(waits)) {
-            (self.seen_at, self.waited_for) = (now, true);
+            self.seen_at = now;
+            if self.flights.last().is_none_or(|at| Some(*at) < self.sheltered) {
+                self.flights.push(now);
+            }
         }
         if now - self.seen_at < UNSEEN_SECONDS || self.gives_up(now) {
             return true;
@@ -379,11 +379,9 @@ impl Siege {
         false
     }
 
-    /// They will not go away while it is here. That it had to run often says nothing when
-    /// none of them came along.
+    /// They will not go away while it is here.
     fn gives_up(&self, now: f64) -> bool {
-        let again_and_again = self.waited_for && self.flights.len() >= FLIGHTS;
-        self.sheltered.is_some_and(|since| again_and_again || now - since > SIEGE_SECONDS)
+        self.sheltered.is_some_and(|since| self.flights.len() >= FLIGHTS || now - since > SIEGE_SECONDS)
     }
 }
 
@@ -2059,6 +2057,17 @@ mod tests {
             assert!(!s.reflexes.besieged(at + 60.0), "nothing keeps it from going out again");
             assert_eq!(s.urge(KNIGHT, at + 76.0), None);
         }
+        // Then one does, and does not stay: that is the first.
+        s.world.pos = outside;
+        s.health(50, 0, 590.0);
+        s.appears(BEAR, "Bear", 101, 100);
+        s.server_says(Report::CreatureSquare { id: BEAR, mark: Square::Attacking }, 590.0);
+        assert_eq!(s.urge(KNIGHT, 590.0), Some(Urge::Flee { to: temple }));
+        s.world.pos = Some(temple);
+        assert_eq!(s.urge(KNIGHT, 595.0), Some(Urge::Stay));
+        assert!(!s.reflexes.besieged(595.0));
+        s.world.creatures.remove(&BEAR);
+        assert_eq!(s.urge(KNIGHT, 615.0), None);
     }
 
     #[test]
