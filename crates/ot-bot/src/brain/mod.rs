@@ -1556,7 +1556,7 @@ impl Brain {
         let online = Rc::clone(&self.shared.online);
         let fair_game = move |name: &str| attack_real || online.borrow().contains(&name.to_lowercase());
         let steals_from_real = self.behavior.temperaments.steal_from_real_players;
-        let hands_off = self.shared.people.borrow().keeps_hands_off(now);
+        let hands_off = people.keeps_hands_off(now);
         let bots = Rc::clone(&self.shared.bots);
         let is_bot = move |name: &str| bots.borrow().contains(&name.to_lowercase());
         // Somebody asked it along: that comes before any plan of its own.
