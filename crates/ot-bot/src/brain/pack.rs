@@ -674,6 +674,11 @@ impl Pack {
         }
     }
 
+    /// It has a body open that somebody else killed.
+    pub fn is_at_anothers_body(&self) -> bool {
+        !self.own_kill && self.job.as_ref().is_some_and(|job| job.open.is_some())
+    }
+
     /// Whether there are bodies it has not looked into yet, or is just looking into.
     pub fn has_bodies(&self) -> bool {
         self.job.is_some() || !self.bodies.is_empty()
