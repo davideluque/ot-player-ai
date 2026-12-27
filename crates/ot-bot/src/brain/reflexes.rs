@@ -187,6 +187,9 @@ pub struct Reflexes {
     set_out_at: f64,
     /// Running came to where there is no way on: until then it stands its ground.
     no_way_until: f64,
+    /// Who is after it just now, and whether it has nothing to fight them with.
+    after_it_now: Vec<u32>,
+    harmless: bool,
     /// Where the bot stands on the run, since when, and when it last looked.
     held_up: Option<(Position, f64, f64)>,
     /// Where else it tries to get to while the straight way is closed, and until when.
@@ -672,6 +675,12 @@ impl Reflexes {
     /// Whether a reflex wants the body now, and what for.
     pub fn urge(&mut self, defs: &ReflexDefs, around: &Surroundings, me: Me, now: f64) -> Option<Urge> {
         let attackers = self.attackers_now(defs, around.world, now);
+        self.after_it_now = attackers.iter().map(|(id, _)| *id).collect();
+        self.harmless = me.harmless;
+        if attackers.is_empty() {
+            // The next ones find it with its mind made up anew.
+            self.no_way_until = now;
+        }
         let home = around.world.pos.and_then(|here| around.knowledge.home(here));
         // Nobody boxes with a bow in their hands.
         let outgunned = me.harmless
@@ -745,7 +754,7 @@ impl Reflexes {
                     self.aside_again_at = now + ASIDE_AGAIN_SECONDS;
                 }
                 let held_up = stuck >= HELD_UP_SECONDS && self.aside.is_none();
-                self.cutting = self.in_the_way(around.world, mover, here, held_up, now);
+                self.cutting = self.in_the_way(around.world, mover, here, held_up);
                 if let Some(id) = self.cutting {
                     let name = self.engage(id, around, mover, now, out)?;
                     return Some(format!("cornered, fighting back: {name}"));
@@ -764,7 +773,7 @@ impl Reflexes {
                 }
                 mover.hurry();
                 // Not when nobody hurts it any more, nor to a door that is closed to it.
-                let hunted = self.attackers.values().any(|at| now - at < CALM_AFTER_SECONDS);
+                let hunted = !self.after_it_now.is_empty();
                 let shut_out = around.world.conditions.has(ot_game::Condition::ProtectionZoneBlock)
                     && around.knowledge.is_safe(*to);
                 let desperate = health_share(around.world) < BRAVES_FIRE_SHARE || stuck >= BRAVES_FIRE_SECONDS;
@@ -827,7 +836,7 @@ impl Reflexes {
     /// The monster to cut down when there is no tile left to step on, or none that
     /// leads anywhere (`held_up`): the one it is at already, or the weakest. With nobody
     /// beside it, the nearest of those that shoot at it.
-    fn in_the_way(&self, world: &World, mover: &Mover, here: Position, held_up: bool, now: f64) -> Option<u32> {
+    fn in_the_way(&self, world: &World, mover: &Mover, here: Position, held_up: bool) -> Option<u32> {
         let burns = |p: Position| mover.may_cross(world, p) && world.creature_at(p).is_none();
         let free = |p: Position| world.standable(p) || burns(p);
         if !held_up && ring(here).any(free) {
@@ -840,9 +849,9 @@ impl Reflexes {
         };
         let beside = foes().filter(|c| c.pos.distance(here) == 1);
         let beside = beside.min_by_key(|c| (self.target != Some(c.id), c.health_percent, c.id));
-        let at_it = |id: &u32| self.attackers.get(id).is_some_and(|at| now - at < CALM_AFTER_SECONDS);
+        let walks_there = held_up && !self.harmless;
         let shoots = || {
-            let from_afar = foes().filter(|c| held_up && at_it(&c.id));
+            let from_afar = foes().filter(|c| walks_there && self.after_it_now.contains(&c.id));
             from_afar.min_by_key(|c| (self.target != Some(c.id), c.pos.distance(here), c.id))
         };
         beside.or_else(shoots).map(|c| c.id)
@@ -1583,6 +1592,9 @@ mod tests {
         }
         let until = s.reflexes.no_way_until;
         assert!((now + 7.9..now + 8.1).contains(&until), "from {now} until {until}");
+        s.health(50, 0, now);
+        assert_eq!(s.urge(bare, now), Some(Urge::Flee { to: temple }), "about to die, it runs all the same");
+        s.health(170, 0, now);
         while now < until + 0.2 {
             for id in [RAT, second] {
                 s.server_says(Report::CreatureSquare { id, mark: Square::Attacking }, now);
@@ -1591,6 +1603,13 @@ mod tests {
             assert_eq!(fights, now < until, "at {now}, until {until}");
             now += 0.1;
         }
+        // What was after it has gone: whatever comes next, it looks for a way out first.
+        s.reflexes.no_way_until = now + 60.0;
+        s.urge(bare, now + 30.0);
+        for id in [RAT, second] {
+            s.server_says(Report::CreatureSquare { id, mark: Square::Attacking }, now + 31.0);
+        }
+        assert_eq!(s.urge(bare, now + 31.0), Some(Urge::Flee { to: temple }));
     }
 
     #[test]
@@ -1868,13 +1887,17 @@ mod tests {
         s.appears(RAT, "Rat", here.x + 3, here.y);
         s.appears(RAT + 1, "Rat", here.x + 2, here.y);
         let shot = |s: &mut Setup| s.server_says(Report::CreatureSquare { id: RAT, mark: Square::Attacking }, 1.0);
-        let stands_in_the_way =
-            |s: &Setup, held_up: bool, now: f64| s.reflexes.in_the_way(&s.world, &s.mover, here, held_up, now);
-        assert_eq!(stands_in_the_way(&s, true, 1.5), None, "neither has done anything to it");
+        let stands_in_the_way = |s: &mut Setup, held_up: bool, me: Me, now: f64| {
+            s.urge(me, now);
+            s.reflexes.in_the_way(&s.world, &s.mover, here, held_up)
+        };
+        assert_eq!(stands_in_the_way(&mut s, true, KNIGHT, 0.5), None, "neither has done anything to it");
         shot(&mut s);
-        assert_eq!(stands_in_the_way(&s, true, 1.5), Some(RAT), "not the one that leaves it alone");
-        assert_eq!(stands_in_the_way(&s, false, 1.5), None, "it can still run");
-        assert_eq!(stands_in_the_way(&s, true, 30.0), None, "that was long ago");
+        assert_eq!(stands_in_the_way(&mut s, true, KNIGHT, 1.5), Some(RAT), "not the one that leaves it alone");
+        assert_eq!(stands_in_the_way(&mut s, false, KNIGHT, 1.5), None, "it can still run");
+        let harmless = Me { harmless: true, ..KNIGHT };
+        assert_eq!(stands_in_the_way(&mut s, true, harmless, 1.5), None, "with an empty bow it stays away");
+        assert_eq!(stands_in_the_way(&mut s, true, KNIGHT, 30.0), None, "that was long ago");
     }
 
     #[test]

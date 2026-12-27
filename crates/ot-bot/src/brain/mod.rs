@@ -1411,6 +1411,10 @@ impl Brain {
         if fleeing && !std::mem::replace(&mut self.fleeing, fleeing) {
             // Wherever it was going, it is not going there now.
             self.mover.stop();
+            // With nothing left to heal with, getting rid of them is not enough.
+            if self.bare {
+                self.gets_out = Some(now);
+            }
             self.finds.forget_the_job();
             self.status.flights += u32::from(self.chooser.current.is_some());
             let health = (reflexes::health_share(world) * 100.0).round();
@@ -1444,7 +1448,7 @@ impl Brain {
             self.fled_at = Some(now);
         } else if world.pos.is_some_and(|here| self.shared.knowledge.is_safe(here)) {
             // It got away: whatever goes wrong later has nothing to do with that.
-            (self.fled_at, self.gets_out) = (None, None);
+            self.fled_at = None;
         }
         self.mover.keep_in(self.to_shelter || matches!(urge, Some(reflexes::Urge::Stay)));
         if let Some(urge) = urge {
@@ -1557,7 +1561,8 @@ impl Brain {
         let in_company = company.is_some();
         // With somebody else it goes where they go; alone again, it still wants to get out.
         if in_company {
-            self.gets_out = self.gets_out.map(|_| now);
+            let safe = world.pos.is_some_and(|here| self.shared.knowledge.is_safe(here));
+            self.gets_out = self.gets_out.filter(|_| !safe).map(|_| now);
         }
         let way_out = self.gets_out.filter(|_| !in_company && !self.to_shelter);
         let way_out = way_out.map(|since| tree::way_out(&around, &mut self.mover, since, now));
@@ -2311,7 +2316,9 @@ mod tests {
         // There, it makes plans again.
         world.pos = Some(temple);
         assert!(!walks_out(&mut fled, &world, 41..42) && fled.gets_out.is_none());
+        // Out again, a plan that comes to nothing has nothing to do with that flight.
         world.pos = Some(street);
+        assert!(!walks_out(&mut fled, &world, 43..280), "that is over");
         assert!(!walks_out(&mut after(false), &world, 1..40), "nothing was after it");
         // Shut out after a fight with a player, it does not stand and wait for that to end:
         // its plans go on, and it sets out once it may.
