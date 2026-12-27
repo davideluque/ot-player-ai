@@ -6,7 +6,7 @@ use super::data::{Action, Behavior, PlanKind, StepDef};
 use super::finds::{Eyes, Finds};
 use super::hunting::{self, Hunter};
 use super::pace::Sight;
-use super::pack::{Armed, Pack, PackDefs};
+use super::pack::{Armed, Look, Pack, PackDefs};
 use super::pieces::{Input, Place, Surroundings, CLAIM_HOLD};
 use super::reflexes::{self, ReflexDefs, Reflexes};
 use super::shopping::{Errand, Shopping};
@@ -302,9 +302,6 @@ fn no_company_for_it(ctx: &Ctx, here: Position, already: Option<&str>) -> Option
     let rivals = players.filter(|c| !ctx.hunter.pushy && !open(&c.name) && ctx.people.tie(&c.name).grudge());
     rivals.map(|c| c.name.clone()).max_by_key(|name| already == Some(name.as_str()))
 }
-
-/// So long a thief leaves real players in peace after it had an eye on a body of theirs.
-const CONTENT_SECONDS: (f64, f64) = (20.0 * 60.0, 90.0 * 60.0);
 
 /// Whether the server has marked the bot for a fight with a player.
 pub fn is_marked(world: &World) -> bool {
@@ -902,17 +899,14 @@ impl Node {
                 // Of what it only defends itself against the body is not its own.
                 let own = |target: Option<u32>| target.filter(|id| !theirs.contains(id));
                 ctx.pack.watch(ctx.world, ctx.knowledge, own(ctx.reflexes.target()), ctx.now);
-                // Sent away, it has no eye for what others kill any more.
-                if ctx.steals && moving_on.sent_away.is_none() {
-                    let may_rob = ctx.steals_from_real && !ctx.people.is_content(ctx.now);
-                    let target = ctx.reflexes.target();
-                    let marked = ctx.pack.spy(ctx.world, ctx.knowledge, target, &real, may_rob, ctx.now);
-                    if marked.bodies > 0 && (real.is_empty() || ctx.steals_from_real) {
-                        ctx.people.tell("has an eye on a body that is not their own".into(), ctx.now);
-                    }
-                    if marked.of_real {
-                        let (from, to) = CONTENT_SECONDS;
-                        ctx.people.robs(ctx.rng.range(from, to), ctx.now);
+                if ctx.temper.steals {
+                    let (world, knowledge, target) = (ctx.world, ctx.knowledge, ctx.reflexes.target());
+                    let look = Look { world, knowledge, target, real: &real, theirs: &theirs };
+                    // Sent away or caught, it has no eye for what others kill any more.
+                    if moving_on.sent_away.is_some() || !ctx.steals {
+                        ctx.pack.notes_whose(&look);
+                    } else {
+                        ctx.pack.looks_for_bodies(&look, ctx.steals_from_real, ctx.people, ctx.rng, ctx.now);
                     }
                 }
                 if !real.is_empty() && !ctx.steals_from_real {
