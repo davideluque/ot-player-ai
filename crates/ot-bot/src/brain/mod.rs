@@ -1229,6 +1229,8 @@ impl Brain {
             }
         }
         let (vocation, brave) = (self.shared.vocation.as_str(), self.personality.brave);
+        let bare = self.reflexes.has_nothing_left(&self.behavior.reflexes, world, self.pack.carried(world));
+        let careful = careful || bare;
         // A wand does nothing at all without mana: no standing off with it then.
         let dry = self.spent && mana < MANA_OUT;
         let harmless = kit.armed == pack::Armed::Empty || (hunter.bare_handed && self.out_of_its_depth) || dry;
@@ -1591,6 +1593,7 @@ impl Brain {
                 prowl: &mut self.prowl,
                 hides,
                 rescuer: &mut self.rescuer,
+                bare,
                 reflex_defs: &self.behavior.reflexes,
                 pack: &mut self.pack,
                 pack_defs: &self.behavior.pack,
