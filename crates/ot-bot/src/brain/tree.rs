@@ -99,6 +99,8 @@ pub struct Ctx<'a> {
     pub finds: &'a mut Finds,
     /// Whether a player of this name is one of the program's own bots.
     pub is_bot: &'a dyn Fn(&str) -> bool,
+    /// Whether a thief takes from real players' kills too.
+    pub steals_from_real: bool,
     pub personality: &'a Personality,
     /// How much longer than written the step being run takes for this bot.
     pub stretch: f64,
@@ -287,6 +289,9 @@ fn no_company_for_it(ctx: &Ctx, here: Position) -> Option<String> {
     let rival = players.find(|c| !ctx.hunter.pushy && !open(&c.name) && ctx.people.tie(&c.name).grudge());
     rival.map(|c| c.name.clone())
 }
+
+/// So long a thief leaves real players in peace after it had an eye on a body of theirs.
+const CONTENT_SECONDS: (f64, f64) = (20.0 * 60.0, 90.0 * 60.0);
 
 /// Whether the server has marked the bot for a fight with a player.
 pub fn is_marked(world: &World) -> bool {
@@ -884,13 +889,19 @@ impl Node {
                 // Of what it only defends itself against the body is not its own.
                 let own = |target: Option<u32>| target.filter(|id| !theirs.contains(id));
                 ctx.pack.watch(ctx.world, ctx.knowledge, own(ctx.reflexes.target()), ctx.now);
-                if ctx.temper.steals
-                    && real.is_empty()
-                    && ctx.pack.spy(ctx.world, ctx.knowledge, ctx.reflexes.target(), ctx.now) > 0
-                {
-                    ctx.people.tell("has an eye on a body that is not their own".into(), ctx.now);
+                if ctx.temper.steals && (real.is_empty() || ctx.steals_from_real) {
+                    let may_rob = ctx.steals_from_real && !ctx.people.is_content(ctx.now);
+                    let target = ctx.reflexes.target();
+                    let marked = ctx.pack.spy(ctx.world, ctx.knowledge, target, &real, may_rob, ctx.now);
+                    if marked.bodies > 0 {
+                        ctx.people.tell("has an eye on a body that is not their own".into(), ctx.now);
+                    }
+                    if marked.of_real {
+                        let (from, to) = CONTENT_SECONDS;
+                        ctx.people.robs(ctx.rng.range(from, to), ctx.now);
+                    }
                 }
-                if !real.is_empty() {
+                if !real.is_empty() && !ctx.steals_from_real {
                     ctx.pack.look_away();
                 }
                 let end = *until.get_or_insert_with(|| ctx.now + ctx.rng.range(*min, *max) * 60.0 * ctx.stretch);

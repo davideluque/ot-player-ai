@@ -177,6 +177,14 @@ struct Arming {
     instead_of: Option<Option<u16>>,
 }
 
+/// What a thief has just made out for itself.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Marked {
+    pub bodies: usize,
+    /// One of them is of a real player's hunt.
+    pub of_real: bool,
+}
+
 #[derive(Debug, Default)]
 pub struct Pack {
     /// Who was seen to take something out of the bot's own kill.
@@ -198,8 +206,9 @@ pub struct Pack {
     bodies: Vec<(Position, f64)>,
     /// Those of them that somebody else killed.
     spied_at: Vec<Position>,
-    /// Monsters that others are fighting, and where each was last seen: a thief's list.
-    spied: Vec<(u32, Position)>,
+    /// Monsters that others are fighting, where each was last seen, and whether a real
+    /// player was at it: a thief's list.
+    spied: Vec<(u32, Position, bool)>,
     job: Option<Job>,
     /// Nobody's hands are faster than this.
     hands_free_at: f64,
@@ -664,24 +673,36 @@ impl Pack {
     /// remembers where they fall. The server keeps a fresh body for its killer
     /// for a moment, so the thief gives it as long as the rules say.
     ///
-    /// Returns how many bodies it marked just now.
-    pub fn spy(&mut self, world: &World, knowledge: &Knowledge, own_target: Option<u32>, now: f64) -> usize {
-        let Some(here) = world.pos else { return 0 };
+    /// `real` is where real players stand. Of what they fight it takes nothing, or, if it
+    /// `may_rob` them, one body.
+    pub fn spy(
+        &mut self,
+        world: &World,
+        knowledge: &Knowledge,
+        own_target: Option<u32>,
+        real: &[Position],
+        may_rob: bool,
+        now: f64,
+    ) -> Marked {
+        let mut marked = Marked::default();
+        let Some(here) = world.pos else { return marked };
         let alive = |id: u32| world.creatures.get(&id).is_some_and(|c| c.health_percent > 0);
         let near = |at: Position| here.z == at.z && here.distance(at) <= BODY_TILES;
         // What it fights itself is its own, and is seen to as its own.
-        self.spied.retain(|(id, _)| own_target != Some(*id));
-        let (fallen, standing): (Vec<_>, Vec<_>) = self.spied.drain(..).partition(|(id, _)| !alive(*id));
+        self.spied.retain(|(id, _, theirs)| own_target != Some(*id) && (may_rob || !theirs));
+        let (fallen, standing): (Vec<_>, Vec<_>) = self.spied.drain(..).partition(|(id, ..)| !alive(*id));
         self.spied = standing;
-        let mut marked = 0;
-        for (_, at) in fallen {
+        for (_, at, theirs) in fallen {
             // Only what fell where the bot can see: gone from sight is not dead.
-            if near(at) && world.sees(at) {
+            if near(at) && world.sees(at) && !(theirs && marked.of_real) {
                 self.bodies.push((at, now + world.rules.things.body_owner_seconds));
                 self.spied_at.push(at);
-                marked += 1;
+                marked.bodies += 1;
+                marked.of_real |= theirs;
             }
         }
+        let may_rob = may_rob && !marked.of_real;
+        self.spied.retain(|(_, _, theirs)| may_rob || !theirs);
         let players: Vec<Position> = world
             .visible_creatures()
             .filter(|c| c.kind == CreatureKind::Player && c.id != world.player_id)
@@ -689,17 +710,19 @@ impl Pack {
             .collect();
         for monster in world.visible_creatures().filter(|c| c.kind == CreatureKind::Monster && c.health_percent > 0) {
             // Somebody else is at it: beside it, or within a spear's or an arrow's reach.
-            let fought = players.iter().any(|p| p.z == monster.pos.z && p.distance(monster.pos) <= REACH_TILES);
+            let at_it = |p: &Position| p.z == monster.pos.z && p.distance(monster.pos) <= REACH_TILES;
+            let (fought, theirs) = (players.iter().any(at_it), real.iter().any(at_it));
             let drops = knowledge.beast(&monster.name).is_none_or(|beast| beast.drops);
             if own_target == Some(monster.id) || !drops {
                 continue;
             }
-            match self.spied.iter_mut().find(|(id, _)| *id == monster.id) {
-                Some(entry) => entry.1 = monster.pos,
+            match self.spied.iter_mut().find(|(id, ..)| *id == monster.id) {
+                // Once a real player has been at it, it stays theirs.
+                Some(entry) => (entry.1, entry.2) = (monster.pos, entry.2 || theirs),
                 // Somebody is at it. One blow may be all it takes, so it is
                 // watched from the first moment, not only when nearly down.
-                None if fought && near(monster.pos) => {
-                    self.spied.push((monster.id, monster.pos));
+                None if fought && near(monster.pos) && (may_rob || !theirs) => {
+                    self.spied.push((monster.id, monster.pos, theirs));
                 }
                 None => {}
             }
@@ -1586,19 +1609,74 @@ pub(crate) mod tests {
             Beast { health: 20, worst_hit: 8, hardest: 8, damage_per_second: 2.0, experience: 5, drops: true },
         );
         let mut pack = Pack::default();
-        pack.spy(&world, &knowledge, Some(rat), 2.0);
+        pack.spy(&world, &knowledge, Some(rat), &[], false, 2.0);
         assert!(pack.spied.is_empty(), "its own fight is not spied on");
-        pack.spy(&world, &knowledge, None, 2.0);
-        assert_eq!(pack.spied, [(rat, at)]);
-        pack.spy(&world, &knowledge, Some(rat), 2.2);
+        pack.spy(&world, &knowledge, None, &[], false, 2.0);
+        assert_eq!(pack.spied, [(rat, at, false)]);
+        pack.spy(&world, &knowledge, Some(rat), &[], false, 2.2);
         assert!(pack.spied.is_empty(), "what it has come to fight itself is its own");
-        pack.spy(&world, &knowledge, None, 2.4);
-        assert_eq!(pack.spied, [(rat, at)]);
+        pack.spy(&world, &knowledge, None, &[], false, 2.4);
+        assert_eq!(pack.spied, [(rat, at, false)]);
         // One blow, and it is dead.
         world.apply(Report::CreatureHealth { id: rat, percent: 0 }, 3.0, &mut Vec::new());
-        pack.spy(&world, &knowledge, None, 3.0);
+        pack.spy(&world, &knowledge, None, &[], false, 3.0);
         let owners = world.rules.things.body_owner_seconds;
         assert_eq!(pack.bodies, [(at, 3.0 + owners)], "not before the killer had its turn");
         assert!(pack.spied.is_empty());
+    }
+
+    #[test]
+    fn a_thief_takes_one_body_of_a_real_players_hunt_and_none_if_it_may_not() {
+        use crate::knowledge::Beast;
+        use crate::world::tests::{creature, world};
+        use ot_game::Report;
+        const RATS: u32 = 0x4000_0001;
+        let ana = Position::new(103, 100, 7);
+        let scene = || {
+            let mut world = world();
+            let mut appears = |id: u32, name: &str, x: u16, y: u16| {
+                let pos = Position::new(x, y, 7);
+                let add = Report::TileAdd { pos, stack_pos: 1, thing: creature(id, name, true, 0) };
+                world.apply(add, 0.0, &mut Vec::new());
+            };
+            appears(0x1000_0010, "Ana", ana.x, ana.y);
+            // Three rats at Ana, and one far from her, at a bot.
+            appears(RATS, "Rat", 104, 99);
+            appears(RATS + 1, "Rat", 104, 100);
+            appears(RATS + 2, "Rat", 104, 101);
+            appears(0x1000_0011, "Bot One", 96, 104);
+            appears(RATS + 3, "Rat", 95, 104);
+            world
+        };
+        let mut knowledge = Knowledge::default();
+        let rat = Beast { health: 20, worst_hit: 8, hardest: 8, damage_per_second: 2.0, experience: 5, drops: true };
+        knowledge.add_beast("Rat", rat);
+        let fall = |world: &mut World, ids: std::ops::Range<u32>| {
+            for id in ids {
+                world.apply(Report::CreatureHealth { id, percent: 0 }, 2.0, &mut Vec::new());
+            }
+        };
+        // It may: of all that fall it takes one of Ana's, though she is out of sight by
+        // then, and the other bot's as ever.
+        let (mut world, mut pack) = (scene(), Pack::default());
+        assert_eq!(pack.spy(&world, &knowledge, None, &[ana], true, 1.0), Marked::default());
+        assert_eq!(pack.spied.len(), 4);
+        fall(&mut world, RATS..RATS + 4);
+        assert_eq!(pack.spy(&world, &knowledge, None, &[], true, 2.0), Marked { bodies: 2, of_real: true });
+        assert_eq!((pack.bodies.len(), pack.spied_at.len(), pack.spied.len()), (2, 2, 0));
+        // Two fall later: it has its one, and watches Ana's no more.
+        let (mut world, mut pack) = (scene(), Pack::default());
+        pack.spy(&world, &knowledge, None, &[ana], true, 1.0);
+        fall(&mut world, RATS..RATS + 1);
+        assert_eq!(pack.spy(&world, &knowledge, None, &[ana], true, 2.0), Marked { bodies: 1, of_real: true });
+        fall(&mut world, RATS..RATS + 3);
+        assert_eq!(pack.spy(&world, &knowledge, None, &[ana], false, 3.0), Marked::default());
+        assert_eq!(pack.spied.len(), 1, "the other bot's rat");
+        // It may not: nothing of hers, whether she is still in sight or not.
+        let (mut world, mut pack) = (scene(), Pack::default());
+        pack.spy(&world, &knowledge, None, &[ana], false, 1.0);
+        assert_eq!(pack.spied.len(), 1);
+        fall(&mut world, RATS..RATS + 4);
+        assert_eq!(pack.spy(&world, &knowledge, None, &[], false, 2.0), Marked { bodies: 1, of_real: false });
     }
 }

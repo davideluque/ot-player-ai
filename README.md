@@ -123,6 +123,7 @@ Accounts and passwords are in `accounts.toml`, a private file beside it: `[accou
 - When the server announces a restart they log out, and come back one at a time.
 - It never writes to the server's files or database. It only reads the data folder you point it at.
 - Bots do not begin a fight with a real player unless you say so. What they may do is one switch, `on_real_players` in `config.toml`: `"off"` (never strike at one), `"defend"` (strike back at one who attacks, only while they do) or `"full"` (treat them as bots treat each other, which does let them begin). Among themselves they do fight now and then. The server's own PvP rules apply to them as to anybody.
+- Bots do not take from what a real player killed, unless you say so with `steal_from_real_players = true`. Then the few thieves among them do, one body and seldom.
 - Game files, maps, account names and passwords stay out of git.
 
 ## Development

@@ -110,6 +110,7 @@ fn load_behavior(config: &Config, blocked_words: &[String], rules: &Rules) -> Re
     if let Some(switch) = config.bots.real_players()? {
         behavior.temperaments.real_players = switch;
     }
+    behavior.temperaments.steal_from_real_players = config.bots.steal_from_real_players;
     Ok(behavior)
 }
 

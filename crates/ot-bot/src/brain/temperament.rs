@@ -142,6 +142,8 @@ impl Temperament {
 pub struct Temperaments {
     /// The one switch for real players. Bots still fight each other.
     pub real_players: RealPlayers,
+    /// Whether thieves take from real players' kills too, or only from other bots'.
+    pub steal_from_real_players: bool,
     pub lines: super::duel::Lines,
     pub quarrel_lines: super::quarrel::Lines,
     pub kinds: Vec<Temperament>,
@@ -233,6 +235,8 @@ pub struct People {
     picked_at: Option<f64>,
     /// The server's day by its number, and how many seconds of it the bot has hunted.
     hunted: (i64, f64),
+    /// Until when a thief has had enough of what real players leave behind.
+    content_until: f64,
     picked_on: Vec<(String, f64)>,
     /// What happened between the bot and others, in plain words, for the log;
     /// and when each thing was last told, so nothing is told over and over.
@@ -346,6 +350,16 @@ impl People {
     /// How long ago the bot last went for somebody of its own accord.
     pub fn seconds_since_pick(&self, now: f64) -> Option<f64> {
         self.picked_at.map(|at| now + self.session_began - at)
+    }
+
+    /// The bot has an eye on a body of a real player's hunt, and leaves them in peace for so
+    /// many seconds. That holds when it comes back into the game, too.
+    pub fn robs(&mut self, content_for: f64, now: f64) {
+        self.content_until = now + self.session_began + content_for;
+    }
+
+    pub fn is_content(&self, now: f64) -> bool {
+        now + self.session_began < self.content_until
     }
 
     /// Somebody attacked the bot. Not held against those it went for first.
@@ -550,6 +564,7 @@ mod tests {
         let kind = |name: &str, chance: f64| Temperament { name: name.into(), chance, ..Temperament::neutral() };
         Temperaments {
             real_players: RealPlayers::Off,
+            steal_from_real_players: false,
             lines: Default::default(),
             quarrel_lines: Default::default(),
             kinds: vec![kind("friendly", 0.4), kind("neutral", 0.4), kind("thief", 0.15), kind("killer", 0.05)],
@@ -588,6 +603,17 @@ mod tests {
         let late = |name: &str| behavior.temperaments.kinds.iter().find(|kind| kind.name == name).unwrap().late;
         assert_eq!(late("friendly"), 0.0);
         assert!(late("neutral") < late("thief") && late("thief") <= late("pushy") && late("pushy") <= 0.1);
+    }
+
+    #[test]
+    fn a_thief_that_had_its_share_is_content_in_its_next_session_too() {
+        let mut people = People::default();
+        assert!(!people.is_content(0.0));
+        people.robs(600.0, 50.0);
+        assert!(people.is_content(649.0) && !people.is_content(651.0));
+        // It comes back a hundred seconds later, and its clock starts again.
+        people.session_began = 150.0;
+        assert!(people.is_content(0.0) && people.is_content(499.0) && !people.is_content(501.0));
     }
 
     #[test]
