@@ -1,68 +1,81 @@
 # OpenTibia Player AI
 
-Bots that play on an Open Tibia server like people. They log in as players do, hunt, trade, chat, make friends and go home to sleep, so that the world feels alive.
+Bots that play on an Open Tibia server like people. They hunt, trade, chat,
+make friends and go home to sleep.
 
-**Only for servers whose owner wants them.** The bots connect to the one address in the settings file, which is `127.0.0.1` unless you change it. Do not point them at a server you do not run or have no permission to use.
+**Use them only with the server owner's permission.** They use one game
+address and can ask local HTTP pages about server health and player activity.
+They need no internet or AI service.
 
-There is no AI model in them. Small rule systems drive them, like the characters of an open-world game, and they need no internet.
+To run them beside your server, follow the [installation guide](docs/DEPLOY.md).
 
 ## What they do
 
-- **Hunt** in places that fit their level and courage, alone or in groups of two to four. They heal, run when it gets dangerous, take the loot, and sometimes die.
-- **Live in a town:** shops, the bank, the depot, a place to stand about, their own hours for sleep, and boats to other cities.
-- **Know each other and you:** who helped, who attacked, who hunted along. It lasts over a restart.
-- **Talk** a little, in English and Spanish. Ask one to come hunting and it may say yes.
-- **Hunt beside you.** They stay when you come, leave you your monsters and your loot, and go when you ask: "can you leave please?" In a fight with real players they only defend themselves, and the few thieves among them take nothing from what a real player killed, unless the owner of the server sets it otherwise (`on_real_players` and `steal_from_real_players` in `config.toml`).
+- Hunt alone or in groups of two to four, in places that fit their level and
+  courage. They heal, run from danger and sometimes die.
+- Live in towns, visit shops, the bank and the depot, and take boats to other cities.
+- Remember who helped, attacked or hunted with them, even after a restart.
+- Talk a little English and Spanish. Ask one to come hunting and it may say yes.
+- Hunt beside you. To ask for the place, try "can you leave please?"
+
+By default bots only defend themselves against real players
+(`on_real_players = "defend"`). They leave your kills alone when they recognise
+them, but may loot an abandoned monster they never saw die. Turning on
+`steal_from_real_players` lets thieves take from your kills. It also lets
+ordinary hunters search the abandoned bodies of fallen players.
 
 ## Try it
 
-You need [Rust](https://rustup.rs), a server of your own with its data files, and accounts with characters on it.
+You need [Rust](https://rustup.rs), the server's data files and characters
+with accounts on that server. Start in a fresh checkout.
 
 ```sh
 cargo build --release
-cp config.example.toml config.toml     # the one settings file: the server, how many play, who they are
+cp -n config.example.toml config.toml
 ```
 
-Open `config.toml` and set at least `profile`, `game_port` and `data_dir`, the folder with your server's data files: even `check` reads them. Give the `[[bot]]` entries the names of characters you have, and delete the others.
+Set `profile`, `game_port`, `world` and `data_dir` in `config.toml`.
+Keep one `[[bot]]` per character. [The example](config.example.toml)
+enables the [dashboard API](docs/api.md) on port 7393 without a password.
+Set `enabled = false` under `[api]` if you don't need it.
 
-The accounts go into `accounts.toml` beside it: `[account."Name"]` with `login` and `password`. Git ignores both files. For many characters at once, `otbot accounts list` writes the list of them for a tool of your server, and `otbot accounts take FILE` reads what that tool made (JSON).
+Keep `accounts.toml` beside `config.toml`, mode 600. Give each character a
+section `[account."Character"]` with its name in the heading and quoted
+`login` and `password` values.
+
+For bulk setup, `otbot accounts list` writes a list for your
+[server's tool](docs/DEPLOY.md#accounts). Every character needs a `home` and
+`vocation` for this, even disabled ones. Keep the password JSON outside the
+repository. `otbot accounts take FILE` needs every enabled character and
+refuses an existing accounts file.
 
 ```sh
-./target/release/otbot check     # are the settings right? connects to nothing
-./target/release/otbot start     # log the bots in, one at a time, and keep running
-./target/release/otbot status    # what each bot is doing and why (in another window)
-./target/release/otbot online 8  # so many may play from now on, no restart needed
-./target/release/otbot reload    # read behavior/*.toml again
-./target/release/otbot story     # what they have lived through; with a name, that one's life
-./target/release/otbot dangers 20 # hunting places for about level 20, and the level each needs
-./target/release/otbot stop      # everybody goes somewhere safe and logs out, some minutes
+./target/release/otbot check       # read settings and game files without connecting
+./target/release/otbot start       # log in one by one, or use start --detach
+./target/release/otbot status      # in another terminal
+./target/release/otbot online 3    # change the number while they run
+./target/release/otbot story       # what they have lived through
+./target/release/otbot dangers 20  # hunting places for about level 20
+./target/release/otbot stop
 ```
 
-`start --detach` runs in the background. `stop --now` logs them out where they stand; one in a fight stays in the game until the fight is over. Ctrl-C and `kill` do the same as `stop --now`, so better use `stop`.
+`stop` gives the bots three minutes by default to reach safety and reports
+unconfirmed logouts. `stop --now`, Ctrl-C and SIGTERM skip the walk to safety.
+Characters may stay in the game after the program exits.
 
-More bots than are in the settings? For each new one make an account with a character on your server, add a `[[bot]]` entry and its account, and run `otbot online N` again, no restart needed. Only for more than `max_online` raise that number and restart.
+Add later characters and their accounts by hand. `otbot online N` picks up
+only new names and sets the number up to `max_online`. `otbot reload`
+rereads behaviour files. Restart for changes to `[home]`, general settings
+or existing characters.
 
-**To run them for good beside your server, as a service: [docs/DEPLOY.md](docs/DEPLOY.md).**
+## Working on the bots
 
-## How it is built
+`behavior/*.toml` defines goals, plans, dialogue and many settings. Rust
+supplies the actions and further limits. With Bash and `jq`, `tools/test.sh`
+runs the workspace tests and doc tests in parallel, without a game server.
 
-What the bots do is written in `behavior/*.toml`: goals, plans, lines and every number. The pieces these files name are Rust.
-
-| Crate | What it is |
-|---|---|
-| `crates/ot-game` | the game in neutral words, the same for every version |
-| `crates/ot-protocol` | the 8.60 wire: login and packets |
-| `crates/ot-data` | reads a server's data files: map, items, monsters, shops |
-| `crates/ot-bot` | the `otbot` program |
-| `crates/ot-sim` | a tiny game server for the tests |
-
-`cargo test --workspace` runs everything against that tiny server; no game server is needed.
-
-| To know more | |
-|---|---|
-| [AGENTS.md](AGENTS.md) | working on the code: rules, commands, traps |
-| [docs/STATUS.md](docs/STATUS.md) | where things stand and what comes next |
-| [docs/adding-a-version.md](docs/adding-a-version.md) | another version of the game, or another server |
-| [docs/api.md](docs/api.md) | the read-only HTTP API for a dashboard on the same machine |
-| [docs/learning-format.md](docs/learning-format.md) | recordings of how somebody plays |
-| [docs/THIRD_PARTY.md](docs/THIRD_PARTY.md) | libraries, licenses, and what the code follows closely |
+- [Working rules and code layout](AGENTS.md)
+- [What has been tried and what still goes wrong](docs/STATUS.md)
+- [Adding a version or server](docs/adding-a-version.md)
+- [Recordings](docs/learning-format.md)
+- [Libraries and licences](docs/THIRD_PARTY.md)

@@ -1,40 +1,23 @@
 # The read-only API
 
-What the bots do and see, over HTTP, for a dashboard on the same machine.
-
-- **It only reads.** There is no way to tell a bot anything through it.
-- **It answers this machine only.** It listens on `127.0.0.1`, turns away
-  requests that call it by any other name than `localhost` or `127.0.0.1`, and
-  lets only pages served from this machine read it in a browser. There is no
-  password, so never put it behind a tunnel or a proxy that others can reach:
-  it says where everybody is.
-- **It tells only what the bots themselves see.** Nothing comes from the
-  server's side.
-- **It never slows a bot down.** It has a thread of its own. A reader that is too
-  slow loses messages (and is told so); the bots do not notice.
-- **No chat, no accounts, no passwords.** The names of players a bot sees or
-  remembers are in it, what they say is not.
+A dashboard on the same machine can read what bots see and do. It sees player
+names and positions, but no chat, accounts or passwords. It cannot give orders.
 
 ## Switching it on
 
-In `config.toml`:
+Without `[api]` in `config.toml` the API is off. [The example](../config.example.toml)
+sets `enabled = true` and `port = 7393`, serving `http://127.0.0.1:7393/v1`.
+Set `enabled = false` under `[api]` if unused. Restart after changing it.
 
-```toml
-[api]
-enabled = true
-port = 7373
-```
-
-It is off unless `enabled` is true. It starts and ends with `otbot start`.
+**There is no password. Never expose it through a proxy or tunnel.** It listens
+only on IPv4 `127.0.0.1`. It accepts `localhost`, `127.0.0.1` and `[::1]` as
+`Host` names, with or without a port. Only local browser origins get permission
+to read replies.
 
 ## Building a dashboard without a game
 
-```
-otbot fake          # or: otbot fake 7391
-```
-
-serves the same API on port 7373 with four invented bots that walk about, trade,
-eat and change their minds. It needs no config, no server and no accounts.
+`otbot fake` serves four invented bots on port 7373. Use `otbot fake 7391`
+to choose another port. It needs no settings, server or accounts.
 
 ## The promise
 
@@ -55,9 +38,9 @@ value and has none any more is sent as `null`.
 | Outfit | `{"type": 138, "colours": [78, 69, 58, 76], "addons": 0}`; the colours are head, body, legs, feet; `addons` is 0 to 3 |
 | Named | `{"id": "hang_out", "label": "hang out"}`; `id` is for programs, `label` for people |
 
-Answers are JSON. Anything that is not found is a `404`, any method but `GET` a
-`405`, a foreign name a `403`, more than 64 readers at once a `503`; each with
-`{"error": "why"}`.
+`GET` returns JSON except for the live stream. An accepted `OPTIONS` returns
+an empty `204`. Errors have the form `{"error": "why"}`. More than 64 readers
+get `503`, a foreign host `403`, other methods `405` and unknown paths `404`.
 
 ## `GET /v1`
 
@@ -170,10 +153,10 @@ the game or not.
 | `health`, `max_health`, `mana`, `max_mana` | points |
 | `area` | the town whose surroundings it is in, on whatever floor; left out when no town is near or nothing is known yet |
 | `home`, `city` | the city it lives in, and the one it is in or nearest to; left out where the bots do not live in cities |
-| `journey` | the boat trip it has made up its mind to, also while it waits for a good moment; left out when there is none. `from` and `to` are cities, `why` is `home`, `hunting`, `shopping`, `friend` or `curiosity`, `text` the same in words. Coming ashore is told as an event of the kind `story`: "sailed from Greendale to Port Amber to see a city new to them" |
+| `journey` | planned boat trip, including the wait. `from` and `to` are cities. `why` is `home`, `hunting`, `shopping`, `friend` or `curiosity`. `text` gives the reason in words. Arrival is a `story` event |
 | `place`, `direction`, `outfit` | where it is, which way it looks, what it looks like; the last known ones while it is offline |
 | `online_since` | when it came into the game; left out while it is not in it |
-| `doing` | `goal`: what it is after (left out if nothing); `kind`: `hunting`, `idle`, `shopping` or `walking`; `steps`: its plan down to the step it is at; `text`: the same as a short line; `monsters`: what the hunting ground it is out for is known for, most numerous first, empty when it is not on a hunting trip |
+| `doing` | optional `goal`, `kind` (empty, `hunting`, `idle`, `shopping` or `walking`), current plan `steps`, short `text` and the hunting ground's `monsters`, most numerous first |
 | `why` | why it chose that, as a sentence; may be empty |
 | `scores` | every goal it weighed, its `band` (`casual`, `important` or `urgent`) and the score it got; a goal of a higher band goes first, within a band the highest score usually wins |
 | `needs` | what it feels, each from 0 to 1 |
@@ -182,13 +165,20 @@ the game or not.
 | `carries` | what is in its backpack |
 | `lacks` | what it should not be without and is, in words |
 | `skills` | `fist`, `club`, `sword`, `axe`, `distance`, `shielding`, `fishing`; `percent` is the way to the next level |
-| `people` | whom it remembers, friends first; `kind` is `bot` or `player`; `score` above 0 is a friend, below 0 somebody to be wary of, and fades slowly; `standing` is what the bot calls them: `friend`, `partner` (they hunt together regularly), `rival` or `enemy`, and is left out for anybody else; `helped` (healing and presents count too), `hurt`, `stole` and `killed` count what they did, `hunted` how often the two hunted side by side; `memories` are the last five things there were between the two, the latest first: `what` is `helped`, `healed`, `gave`, `attacked`, `stole`, `killed`, `hunted` (side by side) or `picked_on` (the bot went for them); more may be added, with `at` and, if known, `place`. All of it survives a restart |
-| `counts` | since the program started; `deals` are sales and purchases, `taken` is loot, `remedies` are potions and healing spells |
+| `people` | whom it remembers across restarts. `kind` is `bot` or `player`. Use `standing` for `friend`, `partner`, `rival` or `enemy`. Strangers have no `standing`, even with a positive `score`. [Friendship starts at 2 by default](../behavior/relations.toml). Regular hunting partners take precedence over friends |
+| `counts` | since startup. `meals`, `deals` (trades), `taken` (loot) and `remedies` count attempts, even if the server refuses them |
 | `minutes` | how its time was spent since the program started |
 | `sees` | the ids of the creatures it sees right now, without itself; look them up in `/v1/creatures` |
 
-All of it is zero, empty or left out for a bot that has not been in the game since
-the program started.
+Each person has counts for `helped` (including healing and gifts), `hurt`,
+`stole`, `killed` and `hunted` together. The last five `memories` come newest
+first, with `at` and, if known, `place`. Values of `what` include `helped`,
+`healed`, `gave`, `attacked`, `stole`, `killed`, `hunted` and `picked_on` (the
+bot went for them).
+
+Before first login a bot already has its configured name, sex and vocation,
+a state and time accumulating in `minutes.offline`. While offline it keeps
+the last known position and appearance, but `doing.kind` is empty.
 
 ## `GET /v1/creatures`
 
@@ -245,30 +235,35 @@ the program was started.
 
 | `kind` | What it is |
 | --- | --- |
-| `login`, `logout`, `death` | |
+| `login` | session began |
+| `logout` | session ended. The character may still be in the game |
+| `death` | `at` is when the bot learned of it. For a death discovered on reconnect, `place` is the last known position before the break |
 | `level` | a level gained or lost |
 | `plan` | it takes up something else |
-| `trade` | bought from or sold to an NPC |
-| `loot` | taken out of a body or off the floor |
-| `meal`, `remedy` | ate; drank a potion or cast a healing spell |
-| `gear` | put something on or away |
+| `trade` | tries to buy from or sell to an NPC |
+| `loot` | tries to take something from a body or the floor |
+| `meal`, `remedy` | tries to eat, use a potion or cast a healing spell |
+| `gear` | tries to put something on or away |
 | `story` | anything else worth telling, such as a fight or somebody's help |
 
-`text` follows on the bot's name: "Ana Lind" + "buys 5 spear". `item`, `count` and
-`place` are left out when there are none. `last` is the id of the newest event.
+The bot reports `trade`, `loot`, `meal`, `remedy` and `gear` before the server
+confirms them. Read `text` after the bot's name. `item`, `count` and `place`
+are left out when absent. `last` is the id of the newest event.
 
 ## `GET /v1/stream`
 
-The live stream, as [server-sent events][sse]: `new EventSource(url)` in a
-browser. It stays open and tells what changes, never the whole state.
+Open the [server-sent events][sse] stream with `new EventSource(url)`.
+Buffer messages while fetching `/v1/bots` and `/v1/creatures`, then apply them
+in order. Repeat both reads on reconnect. Steps and creature changes are
+never replayed.
 
-To begin: open the stream, then fetch `/v1/bots` and `/v1/creatures`, then apply
-what the stream has told since. Every message says how things are now, not by how
-much they changed, so it does no harm to apply one that was already in the answer.
+After `hello`, the server replays retained events after `Last-Event-ID` or,
+without that header, `?after=ID`. Browsers send the header on reconnect.
 
-With `?after=ID`, or the `Last-Event-ID` header a browser sends by itself when it
-reconnects, the events missed come first. Steps and creatures that were missed do
-not come again: fetch both answers anew after a reconnect.
+On `reset`, buffer new messages and refresh both snapshots. Fetch
+`/v1/events?after=ID&limit=1000` with the last event ID you processed before
+the gap. Ignore duplicate IDs. Only the newest 1,000 events survive, so older
+history may be lost.
 
 | Event | Data |
 | --- | --- |
@@ -277,7 +272,7 @@ not come again: fetch both answers anew after a reconnect.
 | `steps` | `{"steps": [step, …]}`, see below |
 | `creatures` | who came, changed and went, see below |
 | `event` | something that happened, as in `/v1/events`; the only one with an `id` |
-| `reset` | this reader was too slow and missed something: fetch `/v1/bots` and `/v1/creatures` again |
+| `reset` | this reader fell behind and missed messages |
 
 A line that begins with `:` is a sign of life and means nothing.
 
