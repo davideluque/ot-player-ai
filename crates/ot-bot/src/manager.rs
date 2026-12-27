@@ -720,11 +720,11 @@ async fn run_with(
                     let asleep = |def| Night::among(&setup.bots.borrow(), name, def).left(today() as f64).is_some();
                     keep_hours.borrow().contains(name) || sleep.is_some_and(asleep)
                 };
-                call_off(&people, &setup.knowledge, &roster, &statuses, &keeps_to_its_hours);
+                call_off(&people, &setup.knowledge, &roster, &statuses, keeps_to_its_hours);
                 if roster.called() >= config.life_around_players.places {
                     continue;
                 }
-                let (play, rest) = whereabouts(&setup.knowledge, &roster, &statuses, &keeps_to_its_hours);
+                let (play, rest) = whereabouts(&setup.knowledge, &roster, &statuses, keeps_to_its_hours);
                 // Nothing in the log: it would tell that somebody plays there.
                 if let Some(name) = visitors::who_comes(&people, &play, &rest, &mut rng) {
                     roster.call(name);
