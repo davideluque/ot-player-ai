@@ -58,11 +58,13 @@ takes_monsters = true
 fights_back = 0.4
 quarrels = 0.08
 
-# Killers are rare: now and then they attack a player they meet alone outside town.
+# Killers are rare: now and then they attack a player they meet outside town and believe
+# they can beat. In front of others they wait, and afterwards they hide.
 [temperament.killer]
 chance = 0.02
 attacks = true
 takes_monsters = true
 fights_back = 1.0
 quarrels = 0.6
-
+follows = 4          # for about how many minutes it follows somebody who is not alone
+hunts_marked = 0.05  # how likely it hunts on with the skull, instead of hiding until it is gone

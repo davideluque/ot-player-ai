@@ -359,17 +359,6 @@ pub fn in_trouble(
     found.into_iter().map(|(_, id, name)| (id, name)).collect()
 }
 
-/// Somebody for a killer to go for: a player who is alone in sight, outside any
-/// safe place, and whom the bot may attack (`fair_game` says so by name).
-pub fn victim(world: &World, knowledge: &Knowledge, here: Position, fair_game: impl Fn(&str) -> bool) -> Option<u32> {
-    let mut others = world
-        .visible_creatures()
-        .filter(|c| c.kind == CreatureKind::Player && c.id != world.player_id && c.pos.z == here.z);
-    let (one, more) = (others.next()?, others.next());
-    let open = !knowledge.is_safe(one.pos) && !knowledge.is_safe(here);
-    (more.is_none() && open && one.health_percent > 0 && fair_game(&one.name)).then_some(one.id)
-}
-
 /// The player of this name, where they can be fought.
 pub fn opponent(world: &World, knowledge: &Knowledge, here: Position, name: &str) -> Option<u32> {
     let one = super::company::by_name(world, name)?;
@@ -442,7 +431,7 @@ pub fn prey(
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::knowledge::Threat;
 
@@ -745,7 +734,7 @@ mod tests {
     }
 
     /// The bot at 100,100 on open ground, with whoever is named: (id, name, x, y, health).
-    fn scene(who: &[(u32, &str, u16, u16, u8)]) -> (World, Knowledge) {
+    pub(crate) fn scene(who: &[(u32, &str, u16, u16, u8)]) -> (World, Knowledge) {
         use crate::knowledge::Beast;
         use crate::world::tests::{creature, world};
         use ot_game::Report;
@@ -772,8 +761,8 @@ mod tests {
 
     const RAT: u32 = 0x4000_0001;
     const BEAR: u32 = 0x4000_0002;
-    const ANA: u32 = 0x1000_0010;
-    const BRUNO: u32 = 0x1000_0011;
+    pub(crate) const ANA: u32 = 0x1000_0010;
+    pub(crate) const BRUNO: u32 = 0x1000_0011;
 
     #[test]
     fn those_who_help_see_a_badly_hurt_player_with_a_monster_at_them() {
@@ -794,18 +783,6 @@ mod tests {
         assert_eq!(in_trouble(&world, &knowledge, here, &novice, &[], &[(Position::new(104, 100, 7), 2)]), []);
         // Nor for a monster it could not get to a moment ago.
         assert_eq!(in_trouble(&world, &knowledge, here, &novice, &[RAT], &[]), []);
-    }
-
-    #[test]
-    fn a_killer_goes_only_for_somebody_alone_whom_it_may_attack() {
-        let here = Position::new(100, 100, 7);
-        let (world, knowledge) = scene(&[(ANA, "Ana", 103, 100, 100), (RAT, "Rat", 98, 98, 100)]);
-        assert_eq!(victim(&world, &knowledge, here, |_| true), Some(ANA));
-        assert_eq!(victim(&world, &knowledge, here, |name| name != "Ana"), None, "a real player, with the switch off");
-        let (world, knowledge) = scene(&[(ANA, "Ana", 103, 100, 100), (BRUNO, "Bruno", 97, 100, 100)]);
-        assert_eq!(victim(&world, &knowledge, here, |_| true), None, "not with a witness");
-        let (world, knowledge) = scene(&[(RAT, "Rat", 98, 98, 100)]);
-        assert_eq!(victim(&world, &knowledge, here, |_| true), None);
     }
 
     #[test]

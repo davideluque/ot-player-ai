@@ -21,6 +21,7 @@ pub mod needs;
 pub mod pace;
 pub mod pack;
 pub mod pieces;
+pub mod prowl;
 pub mod quarrel;
 pub mod quiver;
 pub mod reactions;

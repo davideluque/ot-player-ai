@@ -251,6 +251,7 @@ pub struct MovingOn {
     breaks_out: Option<f64>,
     /// Since when it has been catching its breath, with nothing at it.
     rests: Option<f64>,
+    prowl: super::prowl::Prowl,
 }
 
 impl MovingOn {
@@ -881,7 +882,11 @@ impl Node {
                     Some(_) if bitten || ctx.reflexes.target().is_some() => Some(ctx.now),
                     since => since,
                 };
-                let overtime = ctx.now >= end + OVERTIME_SECONDS;
+                // One that goes for others does not show itself with the mark of it.
+                let marked = is_marked(ctx.world) || ctx.world.conditions.has(Condition::ProtectionZoneBlock);
+                let marked = ctx.temper.attacks && marked;
+                let hides = moving_on.prowl.hides(marked, ctx.temper, ctx.people, ctx.rng, ctx.now);
+                let overtime = ctx.now >= end + OVERTIME_SECONDS && !hides;
                 // Asked by a real player to leave, it ends its fight, takes what is its own
                 // and goes. After a while it goes with whatever is still at it, unless that
                 // stands in its way.
@@ -908,7 +913,7 @@ impl Node {
                 // On its way to a ground on another floor it does not hunt on this one.
                 let elsewhere = moving_on.walks.is_some() && here.z != ground.center.z;
                 let stays = moving_on.rests.is_none() && moving_on.sent_away.is_none() && !elsewhere;
-                let looking = ctx.now < end && !hurt && stays;
+                let looking = ctx.now < end && !hurt && stays && !hides;
                 let fears = ctx.mover.fears().to_vec();
                 // What it is fighting and what is at it come first; then the bodies;
                 // then, while there is time, the next one.
@@ -981,7 +986,34 @@ impl Node {
                         ctx.pack.shops.took_to_sell(item, for_a_shop);
                     }
                 }
-                if let (None, true, None) = (&busy_with, looking, &leaves) {
+                if let (None, true, false) = (&busy_with, hides, gives_way) {
+                    moving_on.prowl.hide(ctx.world, ctx.knowledge, ctx.mover, ctx.rng, ctx.now);
+                    busy_with = Some("keeping out of sight".to_string());
+                }
+                // The rare one that picks fights: with somebody it can beat, and unseen.
+                let mut strikes = None;
+                if !(ctx.temper.attacks && ctx.begins && looking && leaves.is_none()) {
+                    moving_on.prowl.forget();
+                } else if busy_with.is_none() {
+                    // Not even one of those goes for a friend. And what it has with
+                    // somebody already goes its own way.
+                    let suits = |c: &crate::world::Creature| {
+                        ctx.easy.contains(&c.id)
+                            && (ctx.fair_game)(&c.name)
+                            && !ctx.people.tie(&c.name).good()
+                            && !ctx.quarrels.is_about(&c.name, ctx.now)
+                    };
+                    let good: Vec<u32> = ctx.world.visible_creatures().filter(|c| suits(c)).map(|c| c.id).collect();
+                    let suits = |c: &crate::world::Creature| good.contains(&c.id);
+                    let (world, knowledge, temper) = (ctx.world, ctx.knowledge, ctx.temper);
+                    let prowl = &mut moving_on.prowl;
+                    match prowl.tick(world, knowledge, temper, suits, ctx.people, ctx.mover, ctx.rng, ctx.now) {
+                        super::prowl::Move::Follows => busy_with = Some("keeping an eye on somebody".to_string()),
+                        super::prowl::Move::Strikes(id) => strikes = Some(id),
+                        super::prowl::Move::Nothing => {}
+                    }
+                }
+                if let (None, true, None, None) = (&busy_with, looking, &leaves, strikes) {
                     let next =
                         |skip: &[u32]| hunting::prey(ctx.world, ground, here, skip, &fears, ctx.hunter.pushy, &theirs);
                     // One or the other escapes its notice as long as there are more.
@@ -995,24 +1027,18 @@ impl Node {
                         }
                     }
                 }
-                // The rare one that picks fights: somebody alone, now and then.
                 // Or one that has asked somebody to stop, and has had enough of them.
                 let opponent = |name: &str| hunting::opponent(ctx.world, ctx.knowledge, here, name);
                 let there = |name: &str| opponent(name).is_some() && (ctx.fair_game)(name);
                 let enough_of = ctx.quarrels.fights(ctx.now, there).map(str::to_string);
-                let picks = ctx.temper.attacks || enough_of.is_some();
+                let picks = strikes.is_some() || enough_of.is_some();
                 if let (None, true, false, true, true) = (&busy_with, looking, hurt, picks, ctx.begins) {
-                    // Not even one of those goes for a friend.
                     let fair_game = |name: &str| (ctx.fair_game)(name) && !ctx.people.tie(name).good();
                     let victim = match &enough_of {
                         // A killer looks for an easy win here too.
                         Some(name) => hunting::opponent(ctx.world, ctx.knowledge, here, name)
                             .filter(|id| fair_game(name) && (!ctx.temper.attacks || ctx.easy.contains(id))),
-                        // What it has with somebody already goes its own way.
-                        None => hunting::victim(ctx.world, ctx.knowledge, here, |name| {
-                            fair_game(name) && !ctx.quarrels.is_about(name, ctx.now)
-                        })
-                        .filter(|id| ctx.easy.contains(id)),
+                        None => strikes,
                     };
                     if let Some(id) = victim {
                         let name = ctx.reflexes.engage(id, &around, ctx.mover, ctx.now, ctx.out);
@@ -1023,6 +1049,7 @@ impl Node {
                             ctx.people.picks_on(&victim.name, ctx.now);
                             ctx.people.tell_for_good(format!("picks a fight: {doing}"), ctx.now);
                             ctx.quarrels.is_over(&victim.name);
+                            moving_on.prowl.forget();
                         }
                     }
                 }
