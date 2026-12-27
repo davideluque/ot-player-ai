@@ -817,6 +817,7 @@ impl Brain {
             let place = ground.map_or(here, |ground| ground.center);
             let hold = std::time::Duration::from_secs_f64(self.behavior.company.stay_away_minutes * 60.0);
             self.shared.claims.borrow_mut().keep_away_from(place, self.shared.owner, hold);
+            self.caught.goes();
         }
         self.hear_complaints(world, events, now);
         self.reflexes.on_events(events, world.rules, now);
