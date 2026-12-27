@@ -805,8 +805,6 @@ impl Reflexes {
         if attackers.is_empty() {
             // The next ones find it with its mind made up anew.
             self.no_way_until = now;
-        }
-        if attackers.is_empty() || !self.harmless {
             self.walked_on_with = None;
         }
         let home = around.world.pos.and_then(|here| around.knowledge.home(here));
@@ -2258,6 +2256,18 @@ mod tests {
         // Until that has cost it a quarter of its health.
         s.health(145, 100, 60.0);
         assert!(runs_at(&mut s, hunter, 2).is_some());
+        // Counted from the beginning, whoever joins them and falls meanwhile.
+        let mut s = beside_a_rat(8, 200);
+        s.knowledge.add_beast("Bear", beast(8));
+        assert_eq!(runs_at(&mut s, hunter, 2), None);
+        s.appears(BEAR, "Bear", 101, 100);
+        s.server_says(Report::CreatureSquare { id: BEAR, mark: Square::Attacking }, 2.0);
+        s.urge(hunter, 2.0);
+        s.world.creatures.remove(&BEAR);
+        s.health(160, 100, 2.5);
+        assert_eq!(s.urge(hunter, 2.5), None);
+        s.health(149, 100, 3.0);
+        assert!(matches!(s.urge(hunter, 3.0), Some(Urge::Flee { .. })));
         // Not with one that can hurt it, nor hurt and with nothing to heal itself, nor with no
         // tile left to step on, nor when it only stands about.
         assert_eq!(runs_at(&mut beside_a_rat(60, 200), hunter, 60), Some(1.0));
