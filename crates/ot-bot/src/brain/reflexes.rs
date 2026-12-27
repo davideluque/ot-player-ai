@@ -718,20 +718,28 @@ impl Reflexes {
             Urge::Flee { to } => {
                 // No way out: whoever stands in it has to fall first.
                 let stuck = self.stuck_for(around.world, here, now);
-                self.aside = self.aside.filter(|(spot, until)| now <= *until && *spot != here);
+                // It sees that all the while, also while it fights for its way out.
+                let sees_it = self.ready(Sight::Danger, around.world, now);
+                if self.aside.is_some_and(|(spot, until)| now > until || spot == here) {
+                    self.aside = None;
+                    // That was no way either: now it fights, for the whole time.
+                    if stuck >= HELD_UP_SECONDS {
+                        self.held_up = Some((here, now - HELD_UP_SECONDS, now));
+                    }
+                }
                 if stuck >= HELD_UP_SECONDS && now >= self.aside_again_at {
                     let spot = way_aside(around.world, here, |p| mover.may_step(p));
                     self.aside = spot.map(|spot| (spot, now + ASIDE_SECONDS));
                     self.aside_again_at = now + ASIDE_AGAIN_SECONDS;
                 }
                 let held_up = stuck >= HELD_UP_SECONDS && self.aside.is_none();
-                self.cutting = self.in_the_way(around.world, here, held_up);
+                self.cutting = self.in_the_way(around.world, mover, here, held_up);
                 if let Some(id) = self.cutting {
                     let name = self.engage(id, around, mover, now, out)?;
                     return Some(format!("cornered, fighting back: {name}"));
                 }
                 // It has to see first that it is time to run. Until then it goes no nearer.
-                if !self.ready(Sight::Danger, around.world, now) {
+                if !sees_it {
                     if self.target.is_some() {
                         mover.stop();
                     }
@@ -794,8 +802,9 @@ impl Reflexes {
 
     /// The monster to cut down when there is no tile left to step on, or none that
     /// leads anywhere (`held_up`): the one it is at already, or the weakest.
-    fn in_the_way(&self, world: &World, here: Position, held_up: bool) -> Option<u32> {
-        let free = |p: Position| world.standable(p) || (world.crossable(p) && world.creature_at(p).is_none());
+    fn in_the_way(&self, world: &World, mover: &Mover, here: Position, held_up: bool) -> Option<u32> {
+        let burns = |p: Position| mover.may_cross(world, p) && world.creature_at(p).is_none();
+        let free = |p: Position| world.standable(p) || burns(p);
         if !held_up && ring(here).any(free) {
             return None;
         }
@@ -975,11 +984,15 @@ fn ring(here: Position) -> impl Iterator<Item = Position> {
 /// from them as may be: over dry ground if there is such a place, else through fire.
 /// `may` says what else speaks against a tile.
 fn way_aside(world: &World, here: Position, may: impl Fn(Position) -> bool) -> Option<Position> {
-    let foes: Vec<Position> = world
-        .visible_creatures()
-        .filter(|c| c.kind == CreatureKind::Monster && c.health_percent > 0 && c.pos.z == here.z)
-        .map(|c| c.pos)
-        .collect();
+    let others = |kind: CreatureKind| -> Vec<Position> {
+        let there = world.visible_creatures().filter(|c| c.id != world.player_id && c.pos.z == here.z);
+        there.filter(|c| c.kind == kind && c.health_percent > 0).map(|c| c.pos).collect()
+    };
+    // With no monster about it is a player it runs from.
+    let mut foes = others(CreatureKind::Monster);
+    if foes.is_empty() {
+        foes = others(CreatureKind::Player);
+    }
     let calm = |p: Position| foes.iter().map(|foe| foe.distance(p)).min().unwrap_or(u32::MAX);
     let best = |open: &dyn Fn(Position) -> bool| {
         let (mut reached, mut next) = (vec![here], 0);
@@ -1756,12 +1769,14 @@ mod tests {
         let temple = s.knowledge.home(s.world.pos.unwrap()).expect("a temple");
         s.appears(RAT, "Rat", 101, 100);
         let spot = way_aside(&s.world, Position::new(100, 100, 7), |p| s.mover.may_step(p)).expect("somewhere to go");
-        let (mut goals, mut fought) = (Vec::new(), false);
+        let (mut goals, mut fought) = (Vec::new(), Vec::new());
         for tenth in 10..=300 {
             let now = f64::from(tenth) / 10.0;
             s.server_says(Report::CreatureSquare { id: RAT, mark: Square::Attacking }, now);
             let doing = s.act(now).0.unwrap();
-            fought |= doing.starts_with("cornered");
+            if doing.starts_with("cornered") {
+                fought.push(now);
+            }
             let goal = s.mover.goal().filter(|_| doing.starts_with("fleeing") || doing.starts_with("keeping away"));
             if goals.last() != Some(&goal) {
                 goals.push(goal);
@@ -1769,7 +1784,10 @@ mod tests {
         }
         let asides = goals.iter().filter(|goal| **goal == Some(spot)).count();
         assert_eq!((asides, goals.contains(&Some(temple))), (1, true), "{goals:?}");
-        assert!(fought, "when that comes to nothing too");
+        // Four seconds, three the other way, and then eight of fighting, all of them.
+        assert!((7.9..8.4).contains(&fought[0]), "{fought:?}");
+        let first = fought.iter().filter(|now| **now < fought[0] + 8.5).count();
+        assert!((78..=83).contains(&first), "{first}: {fought:?}");
     }
 
     #[test]
@@ -1789,6 +1807,10 @@ mod tests {
         let north = |p: Position| p.x == 100 && (97..=100).contains(&p.y);
         assert_eq!(way_aside(&s.world, here, |p| row(p) || north(p)), Some(Position::new(100, 97, 7)));
         assert_eq!(way_aside(&s.world, here, row), Some(Position::new(95, 100, 7)), "through it, if need be");
+        // From a player it runs like that too.
+        let mut s = Setup::new();
+        s.appears(0x1000_0010, "Ana", 101, 100);
+        assert_eq!(way_aside(&s.world, here, row), Some(Position::new(95, 100, 7)));
     }
 
     #[test]

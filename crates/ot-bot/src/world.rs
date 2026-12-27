@@ -715,7 +715,7 @@ pub(crate) mod tests {
             // A teleport by what it is, though its group says ground.
             ItemType { kind: ItemKind::Teleport, ..ground(XML_TELEPORT) },
             ItemType { id: WALL, flags: flag::BLOCK_SOLID | flag::BLOCK_PROJECTILE, ..ItemType::default() },
-            ItemType { id: FIRE, kind: ItemKind::MagicField, ..ItemType::default() },
+            ItemType { id: FIRE, kind: ItemKind::MagicField, flags: flag::BLOCK_PATHFIND, ..ItemType::default() },
             ItemType { id: COIN, ..ItemType::default() },
             ItemType { id: POTION, ..ItemType::default() },
             ItemType { id: MANA_POTION, ..ItemType::default() },
