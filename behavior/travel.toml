@@ -5,13 +5,20 @@
 # and then it has a reason to take a boat to another: hunting that pays better,
 # something no shop here sells, a friend who is there, or that it has never seen
 # the place. It goes only where it could make its living, and with the money for
-# the way back as well; and after a while it goes home.
+# the way back as well; and after a while it goes home. Where it has once moved, `home`
+# in config.toml does not count any more.
 [travel.boats]
 keep_gold = 100            # left over when the way there and back is paid
 stay_hours = [2, 7]        # in another city, before it wants to go home
 home_hours = [3, 12]       # at home, before it wants to see something else
 think_minutes = [5, 20]    # how often it asks itself
 friend_score = 1.0         # somebody it stands this well with is worth a trip
+# A bot comes to like a city: by good hunts and kind people there, and by a taste of its
+# own; an empty hunt, an enemy or a death count against it. One it has been to several
+# times over at least this many days, and likes clearly better than its home, becomes its
+# home, and it stays there for a good while. The patient hardly ever move. Leave it out,
+# and every bot keeps its home for good.
+settle_days = 4
 
 [goal.travel]
 plan = "take_a_boat"

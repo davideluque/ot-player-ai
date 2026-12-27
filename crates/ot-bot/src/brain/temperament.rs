@@ -216,6 +216,9 @@ pub struct People {
     feuds: HashMap<String, f64>,
     /// Where it has sailed, oldest first.
     voyages: Vec<Voyage>,
+    /// How it feels about the cities it knows, and the one it is in or near.
+    cities: super::settling::Cities,
+    pub in_city: Option<String>,
     /// When each thing was last noted, by name and what it was.
     noted: HashMap<(String, &'static str), f64>,
     /// Who was at the bot last, and when.
@@ -263,6 +266,7 @@ impl People {
         }
         people.moments = remembered.moments;
         people.voyages = remembered.voyages;
+        people.cities = super::settling::Cities::remember(remembered.cities);
         people
     }
 
@@ -281,6 +285,29 @@ impl People {
 
     pub fn voyages(&self) -> &[Voyage] {
         &self.voyages
+    }
+
+    pub fn cities(&self) -> &super::settling::Cities {
+        &self.cities
+    }
+
+    /// Something good or bad (from 1 to -1) happened in the city it is in, and it matters
+    /// so much.
+    pub fn lived_through(&mut self, how: f64, weight: f64) {
+        let Some(city) = &self.in_city else { return };
+        let fondness = self.cities.feels(city, how, weight, today());
+        if let Some(pen) = &self.pen {
+            pen.feels(city, fondness);
+        }
+    }
+
+    /// From now on it lives here.
+    pub fn moves_to(&mut self, city: &str, now: f64) {
+        let was = self.cities.moves_to(city, today());
+        if let Some(pen) = &self.pen {
+            pen.feels(city, was);
+        }
+        self.tell_for_good(format!("feels at home in {city} by now, and stays"), now);
     }
 
     /// A new session begins: its clock starts at zero, this one goes on.
@@ -363,6 +390,7 @@ impl People {
 
     /// The bot died. Whoever was at it just then did it.
     pub fn died(&mut self, now: f64) {
+        self.lived_through(-1.0, 3.0);
         let at = now + self.session_began;
         let mut killers: Vec<String> = std::mem::take(&mut self.at_it)
             .into_iter()
@@ -415,6 +443,13 @@ impl People {
         let bond = self.known.entry(name.to_lowercase()).or_default();
         bond.note(what, today());
         let bond = *bond;
+        // Who one meets there is part of what one makes of a city.
+        match what {
+            What::Helped | What::Healed | What::Gave | What::Hunted => self.lived_through(1.0, 1.5),
+            What::Attacked | What::Stole => self.lived_through(-1.0, 1.5),
+            What::Killed => self.lived_through(-1.0, 3.0),
+            What::PickedOn => {}
+        }
         if what == What::Hunted {
             self.hunts.entry(name.to_lowercase()).or_default().push(today());
         }

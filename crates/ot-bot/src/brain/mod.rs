@@ -28,6 +28,7 @@ pub mod reactions;
 pub mod reflexes;
 pub mod relations;
 pub mod rescue;
+pub mod settling;
 pub mod shopping;
 pub mod talk;
 pub mod temperament;
@@ -619,7 +620,9 @@ impl Brain {
 
     /// The city it lives in, when the bots live in cities.
     fn home_city(&self) -> Option<usize> {
-        travel::home_of(&self.shared.knowledge, self.shared.home.as_deref(), self.shared.owner)
+        let people = self.shared.people.borrow();
+        let moved = people.cities().home().map(|(city, _)| city);
+        travel::home_of(&self.shared.knowledge, moved, self.shared.home.as_deref(), self.shared.owner)
     }
 
     /// Now and then, with nothing under way: is there a reason to go elsewhere?
@@ -628,6 +631,7 @@ impl Brain {
         let (Some(here), Some(home)) = (world.pos, self.home_city()) else { return };
         let Some(city) = knowledge.city_index(here) else { return };
         if self.in_city.replace(city) != Some(city) {
+            self.shared.people.borrow_mut().in_city = Some(knowledge.cities()[city].name.clone());
             // What there is to do is another matter here; and a trip that ended
             // in some other way than by boat is over.
             self.can_hunt_known_until = 0.0;
@@ -689,10 +693,17 @@ impl Brain {
             personality: &self.personality,
             voyages: people.voyages(),
             friends: &friends,
+            cities: people.cities(),
             can_hunt: self.can_hunt || self.spent,
             wares: &wares,
             today: (self.clock)() as u64,
         };
+        if eye.settles(&mut self.rng) {
+            drop(people);
+            let name = &knowledge.cities()[city].name;
+            self.shared.people.borrow_mut().moves_to(name, now);
+            return;
+        }
         self.journey = travel::think(&eye, &mut self.rng);
         if let Some(journey) = &self.journey {
             self.notes.push(format!("wants to go to {} {}", knowledge.cities()[journey.to].name, journey.reason));
@@ -1583,6 +1594,9 @@ impl Brain {
                     // And after a hunt that was cut short it still wants to hunt.
                     let hunted = std::mem::replace(&mut self.hunted, 1.0);
                     if done == Status::Success {
+                        if goals[cur].satisfies.iter().any(|(need, _)| *need == needs::Need::Hunt) {
+                            people.lived_through(settling::hunt_was(hunted), 1.0);
+                        }
                         for (need, amount) in &goals[cur].satisfies {
                             let share = if *need == needs::Need::Hunt { hunted } else { 1.0 };
                             self.needs.ease(*need, amount * share);

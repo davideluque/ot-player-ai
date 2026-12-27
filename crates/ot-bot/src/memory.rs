@@ -11,6 +11,7 @@
 //!
 //! [`People`]: crate::brain::temperament::People
 
+use crate::brain::settling::Fondness;
 use crate::log;
 use anyhow::{bail, Context, Result};
 use ot_game::Position;
@@ -40,7 +41,7 @@ const BACKUPS: usize = 7;
 
 /// How the tables have changed over time, oldest first. Never change one that
 /// is there: add the next.
-const MIGRATIONS: [&str; 3] = [
+const MIGRATIONS: [&str; 4] = [
     "
     CREATE TABLE bonds (
         world TEXT NOT NULL, bot TEXT NOT NULL, who TEXT NOT NULL, name TEXT NOT NULL,
@@ -76,6 +77,13 @@ const MIGRATIONS: [&str; 3] = [
         from_city TEXT NOT NULL, to_city TEXT NOT NULL, why TEXT NOT NULL
     );
     CREATE INDEX voyages_of ON voyages (world, bot, at);
+",
+    "
+    CREATE TABLE cities (
+        world TEXT NOT NULL, bot TEXT NOT NULL, city TEXT NOT NULL,
+        sum REAL NOT NULL, weight REAL NOT NULL, at INTEGER NOT NULL, home_since INTEGER,
+        PRIMARY KEY (world, bot, city)
+    ) WITHOUT ROWID;
 ",
 ];
 
@@ -211,6 +219,8 @@ pub struct Remembered {
     pub moments: Vec<Moment>,
     /// Where it has sailed, oldest first.
     pub voyages: Vec<Voyage>,
+    /// How it feels about the cities it knows, and where it has moved.
+    pub cities: Vec<(String, Fondness)>,
     /// What it had in the bank when it last knew.
     pub bank: Option<u32>,
 }
@@ -251,6 +261,11 @@ enum Note {
         bot: String,
         voyage: Voyage,
     },
+    City {
+        bot: String,
+        city: String,
+        fondness: Fondness,
+    },
     /// Everything before this is written; then the thread ends.
     Close,
 }
@@ -265,6 +280,10 @@ pub struct Pen {
 impl Pen {
     pub fn sailed(&self, voyage: &Voyage) {
         let _ = self.notes.send(Note::Voyage { bot: self.bot.clone(), voyage: voyage.clone() });
+    }
+
+    pub fn feels(&self, city: &str, fondness: Fondness) {
+        let _ = self.notes.send(Note::City { bot: self.bot.clone(), city: city.to_string(), fondness });
     }
 
     pub fn write(&self, moment: &Moment, bond: Option<Bond>) {
@@ -393,7 +412,10 @@ pub fn rename(path: &Path, world: &str, names: &[(String, String)]) -> Result<Ve
             let others = format!("UPDATE OR REPLACE {table} SET who = ?3, name = ?4 WHERE world = ?1 AND who = ?2");
             change.execute(&others, params![world, was, is, new])?;
         }
-        change.execute("UPDATE voyages SET bot = ?3 WHERE world = ?1 AND bot = ?2", params![world, was, is])?;
+        for table in ["voyages", "cities"] {
+            let own = format!("UPDATE OR REPLACE {table} SET bot = ?3 WHERE world = ?1 AND bot = ?2");
+            change.execute(&own, params![world, was, is])?;
+        }
         for table in ["diary", "lives"] {
             let own = format!("UPDATE OR REPLACE {table} SET bot = ?3, name = ?4 WHERE world = ?1 AND bot = ?2");
             change.execute(&own, params![world, was, is, new])?;
@@ -520,6 +542,20 @@ fn read(db: &Connection, world: &str, now: u64) -> rusqlite::Result<HashMap<Stri
         let (bot, voyage) = row?;
         all.entry(bot).or_default().voyages.push(voyage);
     }
+    let mut cities = db.prepare("SELECT bot, city, sum, weight, at, home_since FROM cities WHERE world = ?1")?;
+    let rows = cities.query_map([world], |row| {
+        let fondness = Fondness {
+            sum: row.get(2)?,
+            weight: row.get(3)?,
+            at: row.get::<_, i64>(4)? as u64,
+            home_since: row.get::<_, Option<i64>>(5)?.map(|at| at as u64),
+        };
+        Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?, fondness))
+    })?;
+    for row in rows {
+        let (bot, city, fondness) = row?;
+        all.entry(bot).or_default().cities.push((city, fondness));
+    }
     let mut banks = db.prepare("SELECT bot, bank FROM lives WHERE world = ?1 AND bank IS NOT NULL ORDER BY hour")?;
     for row in banks.query_map([world], |row| Ok((row.get::<_, String>(0)?, row.get(1)?)))? {
         let (bot, bank) = row?;
@@ -600,6 +636,11 @@ fn write(db: &Connection, world: &str, note: Note) -> rusqlite::Result<()> {
         Note::Voyage { bot, voyage: Voyage { from, to, why, at } } => db.execute(
             "INSERT INTO voyages (world, bot, at, from_city, to_city, why) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
             params![world, bot, at as i64, from, to, why],
+        ),
+        Note::City { bot, city, fondness: Fondness { sum, weight, at, home_since } } => db.execute(
+            "INSERT OR REPLACE INTO cities (world, bot, city, sum, weight, at, home_since)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+            params![world, bot, city, sum, weight, at as i64, home_since.map(|at| at as i64)],
         ),
         Note::Close => Ok(0),
     }
@@ -718,6 +759,7 @@ mod tests {
         bond.note(What::Helped, now);
         let standing = Standing { level: 9, experience: 5000, gold: 12, bank: Some(3) };
         let voyage = Voyage { from: "Thais".into(), to: "Carlin".into(), why: "friend".into(), at: now };
+        let fond = Fondness { sum: 1.5, weight: 2.0, at: now, home_since: Some(now) };
         {
             let memory = Memory::open(&folder.file(), "w").unwrap();
             for (bot, friend) in [("Bot One", "Bot Two"), ("Bot Two", "Bot One"), ("Bot Two", "Ana")] {
@@ -726,6 +768,7 @@ mod tests {
             memory.diary("Bot One").note("hunted with Bot Two and Bot Twofold", Some("Thais"));
             memory.diary("Bot One").standing(standing);
             memory.of("Bot One").1.unwrap().sailed(&voyage);
+            memory.of("Bot One").1.unwrap().feels("Carlin", fond);
         }
         let names = [("Bot One".to_string(), "Edda Rook".to_string()), ("Bot Two".into(), "Tam Hollis".into())];
         assert_eq!(rename(&folder.file(), "elsewhere", &names).unwrap(), Vec::<String>::new());
@@ -735,6 +778,7 @@ mod tests {
         let memory = Memory::open(&folder.file(), "w").unwrap();
         let friends = |bot: &str| memory.of(bot).0.bonds.into_iter().map(|(name, _)| name).collect::<Vec<_>>();
         assert_eq!(friends("Edda Rook"), ["Tam Hollis"]);
+        assert_eq!(memory.of("Edda Rook").0.cities, [("Carlin".to_string(), fond)], "and still lives there");
         assert_eq!(memory.of("Edda Rook").0.bank, Some(3), "it knows what it has in the bank");
         assert_eq!(friends("Tam Hollis"), ["Ana", "Edda Rook"]);
         assert_eq!(memory.of("Edda Rook").0.moments, [moment(What::Helped, "Tam Hollis", now)]);
