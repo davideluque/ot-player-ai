@@ -238,7 +238,7 @@ pub struct Reflexes {
     /// Whether that was a potion for its mana.
     for_mana: bool,
     /// Remedies the server refused, and until when they are left alone.
-    refused: HashMap<String, f64>,
+    pub(super) refused: HashMap<String, f64>,
     /// The attack spell last said, and when; and when the next may be.
     struck_with: Option<(String, f64)>,
     next_strike: f64,
@@ -1119,11 +1119,6 @@ impl Reflexes {
         self.potions_left = None;
     }
 
-    #[cfg(test)]
-    pub(super) fn refuses_for_tests(&mut self, remedy: &str, until: f64) {
-        self.refused.insert(remedy.into(), until);
-    }
-
     /// The same for what gives mana.
     pub fn drinks_again(&mut self, remedy: &str) {
         self.refused.remove(remedy);
@@ -1681,6 +1676,23 @@ mod tests {
         assert!(s.heal(druid, 0.0, 5.0).is_empty());
         let sent = s.heal(Me { parched: true, ..druid }, 5.0, 6.5);
         assert_eq!(sent.first().map(|(_, deed)| deed.clone()), Some(drink(id(&s, "mana potion"))));
+    }
+
+    #[test]
+    fn the_mana_a_mage_keeps_is_what_the_best_healing_spell_it_can_say_costs() {
+        let mut s = Setup::new();
+        s.defs.heal.as_mut().unwrap().mana_potions = vec!["mana potion".into()];
+        s.knowledge.healing = vec![spell("exura", 8, 20, "druid"), spell("exura vita", 8, 90, "druid")];
+        s.health(200, 50, 0.0);
+        let bag = [ot_game::Item::new(s.world.item_types().id_of("mana potion").unwrap())];
+        let keeps = |s: &Setup| s.reflexes.keeps_mana(&s.defs, (&s.world, &s.knowledge), "druid", bag.iter(), 1.0);
+        assert_eq!(keeps(&s), Some(90));
+        // One it cannot say yet, or never has the mana for, does not count.
+        s.reflexes.refused.insert("exura vita".into(), 600.0);
+        assert_eq!(keeps(&s), Some(20));
+        s.reflexes.refused.clear();
+        s.world.stats.max_mana = 80;
+        assert_eq!(keeps(&s), Some(20));
     }
 
     #[test]

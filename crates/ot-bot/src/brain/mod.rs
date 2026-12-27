@@ -2709,14 +2709,13 @@ mod tests {
         in_town(crate::world::tests::ROD, bag, ham, gold).0
     }
 
-    /// The same for a bot with this in its hand, and how many mana potions it has bought.
-    fn in_town(arms: u16, bag: bool, mut ham: u8, mut gold: u32) -> (Option<(f64, u32)>, u32) {
+    const HAM_PRICE: u32 = 8;
+    const POTION_PRICE: u32 = 56;
+
+    /// A bot in a town whose one shop sells these things for so much, with this in its hand
+    /// and so much gold in the bank. Its last mana potion is just gone.
+    fn beside_a_shop(arms: u16, bag: bool, gold: u32, wares: &[(u16, u32)]) -> (Brain, World) {
         use ot_data::monsters::{Attack, Monster, Monsters};
-        use ot_data::npcs::Ware;
-        use ot_game::report::{ShopOffer, Speak, Voice};
-        const PRICE: u32 = 8;
-        const POTION_PRICE: u32 = 56;
-        const RASHID: u32 = 0x8000_0001;
         let rows = [
             "##############################",
             "#:::::.......................#",
@@ -2731,18 +2730,28 @@ mod tests {
         monsters.add(snake);
         let mut town = crate::knowledge::tests::knowledge_with(&rows, &monsters);
         town.learn_foods(&[ot_data::foods::Food { item: HAM, filling: 30 }]);
-        let potion = world().item_types().id_of("mana potion").unwrap();
-        let sells = |item, charges| Ware { item, charges, pays: 0 };
-        town.learn_wares("Rashid", vec![sells(HAM, PRICE), sells(potion, POTION_PRICE)]);
+        let wares = wares.iter().map(|&(item, charges)| ot_data::npcs::Ware { item, charges, pays: 0 });
+        town.learn_wares("Rashid", wares.collect());
         let (mut brain, mut world) = back_from_a_flight(arms, false);
         brain.shared.knowledge = Rc::new(town);
         brain.mover = Mover::new(Rc::clone(&brain.shared.knowledge));
         brain.pack.shops.learn_balance(gold, 0.0);
+        brain.reflexes.refused.insert("mana potion".into(), 1e9);
         if bag {
             brain.pack = std::mem::take(&mut brain.pack).with_open_bag(0);
             world.inventory[ot_game::Slot::Back] = Some(ot_game::Item::new(crate::world::tests::OLD_SHOE));
             world.containers.insert(0, crate::world::Container { capacity: 20, ..Default::default() });
         }
+        world.stats.free_capacity = 100_000;
+        (brain, world)
+    }
+
+    /// The same for a bot with this in its hand, and how many mana potions it has bought.
+    fn in_town(arms: u16, bag: bool, mut ham: u8, mut gold: u32) -> (Option<(f64, u32)>, u32) {
+        use ot_game::report::{ShopOffer, Speak, Voice};
+        const RASHID: u32 = 0x8000_0001;
+        let potion = world().item_types().id_of("mana potion").unwrap();
+        let (mut brain, mut world) = beside_a_shop(arms, bag, gold, &[(HAM, HAM_PRICE), (potion, POTION_PRICE)]);
         let (mut mana, mut fed_until, mut meals, mut potions) = (60.0, 0.0, 0, 0);
         let mut here = Position::new(105, 102, 7);
         let mut moved = true;
@@ -2766,6 +2775,8 @@ mod tests {
             let mut out = Vec::new();
             brain.tick(&world, now, &mut out);
             if hunts(&brain) {
+                let drinks_again = !brain.reflexes.refused.contains_key("mana potion");
+                assert_eq!(drinks_again, potions > 0);
                 return (Some((now / 60.0, meals)), potions);
             }
             let mut reports = Vec::new();
@@ -2784,7 +2795,7 @@ mod tests {
                             buy_price,
                             sell_price: 0,
                         };
-                        let wares = vec![offer(HAM, "ham", PRICE), offer(potion, "mana potion", POTION_PRICE)];
+                        let wares = vec![offer(HAM, "ham", HAM_PRICE), offer(potion, "mana potion", POTION_PRICE)];
                         reports.push(ot_game::Report::ShopOpen(wares));
                         reports.push(ot_game::Report::ShopGoods { money: gold.into(), sellable: Vec::new() });
                     }
@@ -2806,7 +2817,7 @@ mod tests {
                         }));
                     }
                     Deed::ShopBuy { item_id: HAM, amount, .. } => {
-                        (ham, gold) = (ham + amount, gold.checked_sub(PRICE * u32::from(amount)).unwrap());
+                        (ham, gold) = (ham + amount, gold.checked_sub(HAM_PRICE * u32::from(amount)).unwrap());
                         reports.push(ot_game::Report::ShopGoods { money: gold.into(), sellable: Vec::new() });
                     }
                     Deed::ShopBuy { item_id, amount, .. } if item_id == potion => {
@@ -2851,7 +2862,15 @@ mod tests {
         assert_eq!(buys(ROD, 8, 90), 0, "a poor one does without");
         // Hungry, with 54 gold to spend after a meal of eight: food comes first.
         assert_eq!(buys(ROD, 0, 196), 0);
-        assert_eq!(buys(CLUB, 8, 2000), 0, "a blade needs no mana");
+        // What only sells mana potions is no way to go for one with a blade, nor for the hungry.
+        let goes = |arms: u16, ham: u8| {
+            let potion = world().item_types().id_of("mana potion").unwrap();
+            let (brain, mut world) = beside_a_shop(arms, true, 2000, &[(potion, POTION_PRICE)]);
+            world.inventory[ot_game::Slot::Belt] = Some(ot_game::Item { id: HAM, subtype: Some(ham) });
+            let (knowledge, defs) = (&brain.shared.knowledge, &brain.behavior);
+            shopping::worth_a_visit(&world, knowledge, &brain.pack, &defs.pack, &defs.reflexes, 1.0)
+        };
+        assert_eq!((goes(ROD, 4), goes(CLUB, 4), goes(ROD, 3)), (true, false, false));
         // Wherever the files have it buy the one kind, it buys the other.
         for file in ["hunting.toml", "town.toml"] {
             let text = std::fs::read_to_string(format!("{}/../../behavior/{file}", env!("CARGO_MANIFEST_DIR")));
@@ -2929,7 +2948,7 @@ mod tests {
         let spent = |potions: usize, refused: bool| {
             let (mut brain, mut world) = at_the_snakes(10, potions);
             if refused {
-                brain.reflexes.refuses_for_tests("mana potion", 600.0);
+                brain.reflexes.refused.insert("mana potion".into(), 600.0);
             }
             drinks(&mut brain, &mut world, true);
             brain.spent
