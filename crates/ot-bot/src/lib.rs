@@ -15,6 +15,7 @@ pub mod manager;
 pub mod memory;
 pub mod mover;
 pub mod net;
+pub mod pace;
 pub mod pathfind;
 pub mod pressure;
 pub mod profile;

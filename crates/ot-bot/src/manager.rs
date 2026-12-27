@@ -136,6 +136,7 @@ fn load_setup(config: &Config) -> Result<(Setup, Behavior)> {
         roster: Rc::new(Roster::new(
             roster::remembered(&config.paths.runtime, config.bots.play()).min(config.bots.max_online),
         )),
+        pace: crate::pace::Pace::default(),
         hours_ahead_of_utc: config.bots.hours_ahead_of_utc,
         looks: Rc::new(looks),
         map_id,
@@ -682,6 +683,9 @@ async fn run_with(
                 break;
             }
             _ = clock.tick() => {
+                if let Some(told) = setup.pace.news() {
+                    log::line("otbot", told);
+                }
                 for status in &statuses {
                     let mut status = status.borrow_mut();
                     if !matches!(status.state.as_str(), "online" | "leaving") {
@@ -826,6 +830,9 @@ async fn run_with(
     match &result {
         Ok(()) => control.close("ok: every bot is logged out"),
         Err(error) => control.close(&format!("error: {error:#}")),
+    }
+    if let Some(told) = setup.pace.so_far() {
+        log::line("otbot", told);
     }
     log::line("otbot", "stopped");
     result
