@@ -267,6 +267,8 @@ pub struct Brain {
     fled_at: Option<f64>,
     /// With nothing better to do after a flight it is on its way to safety, since then.
     gets_out: Option<f64>,
+    /// It was walking there a moment ago.
+    walks_out: bool,
     /// Nobody could take its place: it does not go to bed.
     stays_up: bool,
     /// What the bot turned to, and why, since the log last asked.
@@ -397,6 +399,7 @@ impl Brain {
             ran_from: Vec::new(),
             fled_at: None,
             gets_out: None,
+            walks_out: false,
             stays_up: false,
             notes: Vec::new(),
             finds: Default::default(),
@@ -1394,9 +1397,18 @@ impl Brain {
         let way_out = self.gets_out.filter(|_| !in_company && !self.to_shelter);
         let way_out = way_out.map(|since| tree::way_out(&around, &mut self.mover, since, now));
         match way_out {
-            Some(tree::WayOut::Over) => self.gets_out = None,
+            Some(tree::WayOut::Over) => {
+                self.gets_out = None;
+                // Nor does it walk on there on the side, whatever it does next.
+                if std::mem::take(&mut self.walks_out) {
+                    self.mover.stop();
+                }
+            }
             Some(tree::WayOut::To(shelter)) => {
-                // Whatever plan was tried meanwhile gives way to that walk.
+                // Whatever plan was tried meanwhile gives way to that walk, and to what
+                // is at it on the way.
+                self.finds.forget_the_job();
+                self.plan_fights = false;
                 if let Some(cur) = self.chooser.current {
                     self.plans[cur].reset(&mut self.mover, &mut self.voice);
                 }
@@ -1405,6 +1417,7 @@ impl Brain {
             Some(tree::WayOut::Walks | tree::WayOut::Shut) | None => {}
         }
         let gets_out = matches!(way_out, Some(tree::WayOut::Walks | tree::WayOut::To(_)));
+        self.walks_out = gets_out;
         if let Some(doing) = company {
             if self.chooser.current.is_some() {
                 // Whatever it was about is dropped for them.
