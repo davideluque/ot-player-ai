@@ -2903,31 +2903,20 @@ mod tests {
     }
 
     #[test]
-    fn a_cat_that_shuts_it_in_is_fought_when_there_is_no_room_to_make_way() {
-        // The bot stands at the end of a passage one tile wide, and the cat right behind it.
-        let shut_in = |player: bool, safe: bool| {
-            let rows = ["##########", if safe { "#T:::::::#" } else { "#T:::....#" }, "##########"];
-            let mut town = crate::knowledge::tests::knowledge(&rows);
-            let tame =
-                Beast { health: 20, worst_hit: 0, hardest: 0, damage_per_second: 0.0, experience: 0, drops: false };
-            town.add_beast("Cat", tame);
-            let shared = Shared { knowledge: Rc::new(town), ..Shared::default() };
-            let mut brain = brain_with(&format!("[plan.main]\nsteps = [{{ walk_to = \"temple\" }}]\n{RUNS}"), shared);
-            brain.in_the_game_since = Some(-100.0);
-            let mut world = world();
-            crate::world::tests::stand_at(&mut world, Position::new(108, 101, 7));
-            has(&mut world, 200, 100);
-            appears(&mut world, RAT, "Cat", Position::new(107, 101, 7));
+    fn what_never_bites_is_fought_too_when_it_shuts_the_bot_in() {
+        // One before it and one behind it: no room to make way.
+        let fights = |passage: char, player: bool, seconds: std::ops::Range<u32>| {
+            let (mut brain, mut world) = on_the_way_past(&[("Rat", 109), ("Rat", 107)], passage);
+            crate::world::tests::stand_at(&mut world, Position::new(108, 102, 7));
             if player {
-                appears(&mut world, ANA, "Ana", Position::new(105, 101, 7));
+                appears(&mut world, ANA, "Ana", Position::new(111, 101, 7));
             }
-            let attacks = |all: Vec<Deed>| all.contains(&Deed::Attack(RAT));
-            assert!(!attacks(does(&mut brain, &mut world, 1..6)), "first it waits a moment");
-            attacks(does(&mut brain, &mut world, 6..60))
+            does(&mut brain, &mut world, seconds).contains(&Deed::Attack(RAT))
         };
-        assert!(shut_in(false, false));
-        assert!(!shut_in(true, false), "it may be hers");
-        assert!(!shut_in(false, true), "nothing can be done to it in there");
+        assert!(!fights('.', false, 1..6), "first it waits whether they go");
+        assert!(fights('.', false, 1..60));
+        assert!(!fights('.', true, 1..60), "it may be hers");
+        assert!(!fights(':', false, 1..60), "nothing can be done to it in there");
     }
 
     #[test]

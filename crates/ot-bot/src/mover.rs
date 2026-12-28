@@ -631,6 +631,7 @@ impl Mover {
         }
         // It has got through there.
         self.asides = self.asides.filter(|(place, ..)| *place != pos);
+        self.in_vain = self.in_vain.filter(|(place, _)| *place != pos);
         let (dest, near) = self.aside.map_or((dest, near), |spot| (spot, 0));
         if pos.z == dest.z && pos.distance(dest) <= near {
             self.goal = None;

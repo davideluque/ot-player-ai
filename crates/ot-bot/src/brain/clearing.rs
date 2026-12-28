@@ -81,5 +81,5 @@ fn is_up_to(eye: &Eye, foe: &Creature) -> bool {
     names.sort_unstable();
     (bites(foe) || eye.mover.made_way_in_vain(foe.pos, eye.now))
         && !eye.knowledge.is_safe(foe.pos)
-        && hunting::takes_on_all(eye.knowledge, &names, eye.hunter)
+        && (names.is_empty() || hunting::takes_on_all(eye.knowledge, &names, eye.hunter))
 }
