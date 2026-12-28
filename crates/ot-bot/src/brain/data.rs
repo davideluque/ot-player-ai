@@ -870,7 +870,9 @@ impl Behavior {
                             };
                             (company.sociable, company.stay_minutes) =
                                 (pair("sociable", 1.0)?, pair("stay_minutes", 1440.0)?);
+                            company.thinks_seconds = pair("thinks_seconds", 60.0)?;
                             let missing = |key: &str| anyhow!("{at}: `{key}` is missing");
+                            company.stays = f.number_in("stays", 0.0, 1.0)?.ok_or_else(|| missing("stays"))?;
                             company.wait_for_seconds = f
                                 .number_in("wait_for_seconds", 10.0, 3600.0)?
                                 .ok_or_else(|| missing("wait_for_seconds"))?;
@@ -934,6 +936,7 @@ impl Behavior {
                                 },
                                 angry: if entry.get("angry").is_some() { phrases("angry", false)? } else { Vec::new() },
                                 goes: if entry.get("goes").is_some() { phrases("goes", true)? } else { Vec::new() },
+                                stays: phrases("stays", true)?,
                             });
                             f.finish()?;
                         }
