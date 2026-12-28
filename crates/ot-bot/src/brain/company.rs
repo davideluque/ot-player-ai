@@ -29,6 +29,8 @@ const MEANT_TILES: u32 = 4;
 const HEARS_TILES: u32 = 7;
 /// A beginner who only walks past need not have the whole ground.
 const STAYS_SECONDS: f64 = 20.0;
+/// Out of sight for less than this, they are still about.
+const GONE_AFTER_SECONDS: f64 = 60.0;
 /// It does not tell the same people twice within this time that it is going.
 const SAYS_IT_GOES_AGAIN_SECONDS: f64 = 60.0;
 /// It does not chase monsters further than this from the one it goes along with.
@@ -232,8 +234,8 @@ pub struct Company {
     considered: HashSet<u32>,
     /// A real player has just asked it to leave the place where it hunts.
     asked_away: bool,
-    /// Where a beginner has been in sight, and since when.
-    beginner: Option<(Position, f64)>,
+    /// The place where a beginner is about, since when, and when one was last in sight.
+    beginner: Option<(Position, f64, f64)>,
     /// When it last agreed to leave a place.
     gave_way_at: Option<f64>,
     /// Whom it last told that it goes, and when.
@@ -419,10 +421,10 @@ impl Company {
 
     /// On the island a player who stays need not ask.
     pub fn sees_beginner(&mut self, place: Option<Position>, now: f64) {
-        if self.beginner.map(|(at, _)| at) != place {
-            self.beginner = place.map(|at| (at, now));
-        }
-        let Some((_, since)) = self.beginner else { return };
+        let Some(place) = place else { return };
+        let about = self.beginner.filter(|(at, _, seen)| *at == place && now - seen < GONE_AFTER_SECONDS);
+        let since = about.map_or(now, |(_, since, _)| since);
+        self.beginner = Some((place, since, now));
         if now - since >= STAYS_SECONDS && self.gave_way_at.is_none_or(|at| at < since) {
             self.give_way(now);
         }
@@ -766,7 +768,8 @@ impl Company {
         self.theirs = self.own_fights.theirs(world, &real, reflexes.target());
         // Asked to leave, it ends its fight, takes what is its own and goes.
         let ends = |id: &u32| Some(*id) == reflexes.target() || scene.at_me.contains(id);
-        let turn = |id| reflexes.turn(world, id, now).filter(|_| self.beginner.is_none() || ends(&id));
+        let in_sight = self.beginner.is_some_and(|(.., seen)| seen == now);
+        let turn = |id| reflexes.turn(world, id, now).filter(|_| !in_sight || ends(&id));
         let foe = foe(scene, friend, them, here, reflexes.target(), &self.theirs, &turn);
         let foe = foe.filter(|id| self.goes_since.is_none() || ends(id));
         if let Some(since) = self.goes_since {

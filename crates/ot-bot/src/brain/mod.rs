@@ -2539,14 +2539,16 @@ mod tests {
         let visitor = here.offset(-5, 0).unwrap();
         appears(&mut world, ANA, "Visitor", visitor);
         brain.tick(&world, 1.0, &mut out);
+        // Back after more than a minute, she counts anew; after a few seconds she does not.
+        brain.tick(&world, 70.0, &mut out);
         crate::world::tests::stand_at(&mut world, here);
-        brain.tick(&world, 10.0, &mut out);
+        brain.tick(&world, 80.0, &mut out);
         appears(&mut world, ANA, "Visitor", visitor);
-        for now in [11.0, 30.0] {
+        for now in [81.0, 89.0] {
             brain.tick(&world, now, &mut out);
             assert!(brain.plan_fights);
         }
-        brain.tick(&world, 31.0, &mut out);
+        brain.tick(&world, 90.0, &mut out);
         assert!(!brain.plan_fights);
         assert!(brain.shared.claims.borrow().keeps_away_from(here, 0, brain.shared.owner));
         assert_eq!(brain.mover.goal(), brain.shared.knowledge.home(here));
