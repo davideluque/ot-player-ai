@@ -744,6 +744,10 @@ impl Brain {
     fn think_of_travelling(&mut self, world: &World, hunter: &hunting::Hunter, now: f64) {
         let knowledge = Rc::clone(&self.shared.knowledge);
         let (Some(here), Some(home)) = (world.pos, self.home_city()) else { return };
+        // Pushed off the known land it could be anywhere: what it knew before holds.
+        if knowledge.region(here) == 0 {
+            return;
+        }
         let Some(city) = knowledge.city_index(here) else { return };
         if self.in_city.replace(city) != Some(city) {
             // What there is to do is another matter here; and a trip that ended
@@ -761,6 +765,16 @@ impl Brain {
             self.journey = None;
             return;
         };
+        // A beginner can set out as soon as it is old enough.
+        let level = knowledge.rules.beginners.map_or(0, |b| b.level);
+        if beginner && world.stats.level < level {
+            return;
+        }
+        // The hunt that made it old enough ends there, but no later one: the guide may refuse it.
+        let never_thought = self.next_travel_thought == 0.0;
+        if beginner && never_thought && city != home && !self.shared.vocation.is_empty() && self.trip.is_some() {
+            self.trip_over = true;
+        }
         let busy = self.trip.is_some()
             || self.at_a_counter
             || self.company.with().is_some()
@@ -769,14 +783,9 @@ impl Brain {
         if self.journey.is_some() || busy || now < self.next_travel_thought {
             return;
         }
-        // A beginner can set out as soon as it is old enough.
-        if beginner && knowledge.rules.beginners.is_some_and(|b| world.stats.level < b.level) {
-            return;
-        }
         // The first thought is had soon after coming into the game.
-        let first = self.next_travel_thought == 0.0;
         self.next_travel_thought = now + 60.0 * self.rng.range(defs.think_minutes.0, defs.think_minutes.1);
-        if first && !beginner {
+        if never_thought && !beginner {
             self.next_travel_thought = now + 60.0 * self.rng.range(0.5, defs.think_minutes.0.max(1.0));
             return;
         }
@@ -2428,6 +2437,28 @@ mod tests {
         };
         assert!(!heals(3, 0.0));
         assert!(heals(0, 5.0));
+    }
+
+    #[test]
+    fn the_hunt_that_makes_a_beginner_old_enough_is_its_last_on_the_island() {
+        let knowledge = Rc::new(crate::knowledge::tests::with_beginners());
+        let boats = "[travel.boats]\nkeep_gold = 100\nstay_hours = [2, 7]\nhome_hours = [3, 12]\n\
+                     think_minutes = [5, 20]\nfriend_score = 1.0\n[plan.main]\nsteps = [{ wait = 100 }]\n";
+        let ends = |level: u16, home: &str, vocation: &str, thought_at: f64| {
+            let (home, vocation) = (Some(home.to_string()), vocation.to_string());
+            let mut brain =
+                brain_with(boats, Shared { knowledge: Rc::clone(&knowledge), home, vocation, ..Shared::default() });
+            let mut world = world();
+            crate::world::tests::stand_at(&mut world, knowledge.cities()[3].temple);
+            let stats = PlayerStats { health: 200, max_health: 200, level, ..PlayerStats::default() };
+            world.apply(ot_game::Report::Stats(stats), 0.0, &mut Vec::new());
+            (brain.trip, brain.next_travel_thought) = (Some(0), thought_at);
+            brain.think_of_travelling(&world, &hunting::tests::novice(), 10.0);
+            brain.trip_over
+        };
+        assert!(!ends(7, "Eastport", "druid", 0.0) && ends(8, "Eastport", "druid", 0.0));
+        assert!(!ends(8, "Littleport", "druid", 0.0) && !ends(8, "Eastport", "", 0.0), "these stay");
+        assert!(!ends(8, "Eastport", "druid", 5.0), "it has been to the guide in vain and hunts on");
     }
 
     #[test]

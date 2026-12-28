@@ -123,7 +123,7 @@ pub fn parse(source: &str) -> Option<Script> {
         _ => None,
     });
     let wares = wares(source);
-    let kind = if source.contains("parseBank(") {
+    let kind = if source.contains("parseBank(") || source.contains("player:depositMoney(") {
         Some("bank")
     } else if !wares.is_empty() {
         Some("shop")
@@ -195,6 +195,7 @@ mod tests {
     fn a_banker_and_a_sailor_are_known_by_what_they_do() {
         let kind = |body: &str| parse(&format!("{HEAD}{body}")).unwrap().npc.kind;
         assert_eq!(kind("npc:parseBank(message, npc, creature, npcHandler)\n").as_deref(), Some("bank"));
+        assert_eq!(kind("if player:depositMoney(count[playerId]) then\nend\n").as_deref(), Some("bank"), "by itself");
         assert_eq!(kind("npcConfig.flags = {\n\tprofession = \"sailor\",\n}\n").as_deref(), Some("travel"));
         // Many a script calls its NPC a banker that has no bank.
         assert_eq!(kind("npcConfig.flags = {\n\tprofession = \"banker\",\n}\n"), None);

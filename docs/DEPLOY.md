@@ -85,7 +85,8 @@ password = "password"
 ```
 
 To have the server make the accounts instead, give **every** `[[bot]]` a
-`home` and `vocation`. Even disabled characters go on the list.
+`home` and `vocation`. Even disabled characters go on the list. The list is not
+for beginners in Rookgaard: make those by hand on the game server.
 
 1. Run `sudo bots accounts`. It writes `/opt/otbots/new-accounts/list.tsv`
    with account, character, sex, vocation, town and level separated by tabs.
