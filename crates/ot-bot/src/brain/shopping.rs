@@ -58,7 +58,7 @@ const FOOD_IN_NEED: u32 = 2;
 /// Having bought what its money allowed of something, a bot does not walk back
 /// for more of the same for this long, unless it cannot do without.
 const BOUGHT_SECONDS: f64 = 1200.0;
-/// Who greeted an NPC longer ago than this is forgotten.
+/// Who greeted an NPC longer ago than this is forgotten, and so is what an NPC said.
 const GREETED_SECONDS: f64 = 60.0;
 /// How long something a bot needed and could not get at a shop is left alone.
 const NEED_FUTILE_SECONDS: f64 = 600.0;
@@ -119,8 +119,8 @@ pub struct Memory {
     /// What the bot has in the bank, once it has heard or seen it, and when it
     /// last did.
     balance: Option<(u32, f64)>,
-    /// When an NPC last said something to the bot.
-    npc_spoke: Option<(String, f64)>,
+    /// When each NPC last said something to the bot: two may answer one greeting.
+    npc_spoke: Vec<(String, f64)>,
     /// Who near by has said what one greets an NPC with, and when they last did.
     greeted: Vec<(String, f64)>,
     /// Bankers that turned out to keep no account for the bot: a guild's banker,
@@ -170,16 +170,15 @@ impl Memory {
         self.balance.map_or(f64::NEG_INFINITY, |(_, at)| at)
     }
 
-    /// When this NPC last said something to the bot, if it was the last to; long ago if not.
+    /// When this NPC last said something to the bot; long ago if it has not lately.
     pub fn npc_spoke_at(&self, npc: &str) -> f64 {
-        match &self.npc_spoke {
-            Some((name, at)) if name.eq_ignore_ascii_case(npc) => *at,
-            _ => f64::NEG_INFINITY,
-        }
+        let spoke = self.npc_spoke.iter().find(|(name, _)| name.eq_ignore_ascii_case(npc));
+        spoke.map_or(f64::NEG_INFINITY, |(_, at)| *at)
     }
 
     pub fn npc_spoke(&mut self, npc: &str, now: f64) {
-        self.npc_spoke = Some((npc.to_string(), now));
+        self.npc_spoke.retain(|(name, at)| !name.eq_ignore_ascii_case(npc) && now - at < GREETED_SECONDS);
+        self.npc_spoke.push((npc.to_string(), now));
     }
 
     /// When this player near by last greeted an NPC; long ago if never.
@@ -1161,6 +1160,16 @@ mod tests {
 
     fn wants(world: &World) -> (Vec<Errand>, Vec<Errand>) {
         pressing(world, &town(), &Pack::default(), &defs(), &ReflexDefs::default(), 0.0)
+    }
+
+    #[test]
+    fn of_two_who_answer_one_greeting_both_have_answered() {
+        let mut memory = Memory::default();
+        memory.npc_spoke("Cornelia", 10.0);
+        memory.npc_spoke("Imalas", 10.1);
+        assert_eq!([memory.npc_spoke_at("cornelia"), memory.npc_spoke_at("Imalas")], [10.0, 10.1]);
+        memory.npc_spoke("Imalas", 100.0);
+        assert_eq!(memory.npc_spoke_at("Cornelia"), f64::NEG_INFINITY, "that was long ago");
     }
 
     #[test]
