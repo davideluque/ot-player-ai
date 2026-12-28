@@ -128,7 +128,7 @@ pub struct Heal {
 /// Attack spells.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Strike {
-    /// This share of its mana the bot does not spend on them: it heals with that.
+    /// The share of its mana it keeps for healing unless it has to fight its way out.
     pub keep_mana: f64,
 }
 
@@ -687,10 +687,22 @@ impl Reflexes {
         };
         // The crowd around it need not include the one it has targeted.
         let aimed = |s: &Spell| !s.strikes_around() || distance == 1;
+        let level = u32::from(stats.level);
+        let known = |s: &&Spell| s.castable_by(me.vocation, level) && !self.refused.contains_key(&s.words);
+        // To cut its way out it spends down to one healing spell, only on the one in its way.
+        let cornered = self.clearing == Some(foe.id)
+            || (self.cutting == Some(foe.id) && self.gets_nowhere(now))
+            || (distance == 1 && !ring(here).any(|p| world.standable(p)));
+        let keep = if cornered {
+            around.knowledge.healing.iter().filter(known).map(|s| s.mana).fold(reserve, u32::min)
+        } else {
+            reserve
+        };
+        let cost = |s: &Spell| s.mana + if aimed(s) { keep } else { reserve };
         let spells = around.knowledge.strikes.iter();
         let spell = spells
-            .filter(|s| s.castable_by(me.vocation, u32::from(stats.level)) && s.mana + reserve <= stats.mana)
-            .filter(|s| !self.refused.contains_key(&s.words) && reaches(s))
+            .filter(known)
+            .filter(|s| cost(s) <= stats.mana && reaches(s))
             .filter(|s| self.ready_at.get(&s.words).is_none_or(|at| now >= *at))
             .filter(|s| !aimed(s) || !self.dull.spell_in_vain(s, foe, now))
             .max_by_key(|s| (s.level, s.mana))?;
@@ -2742,6 +2754,54 @@ mod tests {
         assert_eq!(s.says(40.0).as_deref(), Some("exori ico"));
         s.world.stats.health = 90;
         assert_eq!(s.says(50.0), None, "healing comes first");
+    }
+
+    #[test]
+    fn penned_in_it_keeps_just_enough_mana_for_one_heal() {
+        let mut s = Setup::casting("exori mort");
+        s.knowledge.healing = vec![spell("exura", 1, 13, "knight"), spell("exura ico", 8, 40, "knight")];
+        s.casts("exori mort", 1.0);
+        s.casts("exori mort", 5.0);
+        s.casts("exori mort", 9.0);
+        s.health(200, 33, 13.0);
+        assert_eq!(s.says(13.0), None, "with room to walk it keeps half");
+        for (i, p) in ring(s.world.pos.unwrap()).enumerate() {
+            if s.world.standable(p) {
+                s.appears(BEAR + i as u32, "Bear", p.x, p.y);
+            }
+        }
+        s.health(200, 32, 14.0);
+        assert_eq!(s.says(14.0), None, "a strike costs 20 and a heal 13");
+        s.health(200, 33, 15.0);
+        assert_eq!(s.says(15.0).as_deref(), Some("exori vis"), "the other spell did nothing");
+    }
+
+    #[test]
+    fn clearing_the_way_it_spends_its_reserve_only_on_the_blocker() {
+        let mut s = Setup::casting("exori mort");
+        s.knowledge.healing = vec![spell("exura", 1, 13, "knight")];
+        s.health(200, 33, 0.0);
+        s.appears(BEAR, "Bear", 101, 101);
+        s.reflexes.clears(Some(BEAR), &s.defs, &mut s.mover, 1.0, &mut Vec::new());
+        assert_eq!(s.says(1.0), None, "it is fighting the rat");
+        s.reflexes.clears(Some(RAT), &s.defs, &mut s.mover, 2.0, &mut Vec::new());
+        assert_eq!(s.says(2.0).as_deref(), Some("exori mort"));
+    }
+
+    #[test]
+    fn when_running_gets_it_nowhere_it_spends_its_reserve_even_with_a_free_tile() {
+        let mut s = Setup::casting("exori mort");
+        s.knowledge.healing = vec![spell("exura", 1, 13, "knight")];
+        s.reflexes.aside_again_at = f64::INFINITY;
+        s.health(50, 33, 0.0);
+        s.server_says(Report::CreatureSquare { id: RAT, mark: Square::Attacking }, 1.0);
+        for second in 1..=5 {
+            s.act(f64::from(second));
+        }
+        assert_eq!(s.reflexes.target(), Some(RAT));
+        assert_eq!(s.says(5.0), None, "healing still comes first");
+        s.health(200, 33, 5.1);
+        assert_eq!(s.says(5.1).as_deref(), Some("exori mort"));
     }
 
     #[test]
