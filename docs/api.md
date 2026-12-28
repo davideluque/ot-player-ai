@@ -146,7 +146,7 @@ the game or not.
 | `id` | its id as a creature, the same as in `/v1/creatures`; left out until it has been in the game, and another one after a new login on some servers |
 | `state` | `waiting` (for its turn to log in), `connecting`, `online`, `leaving`, `offline` or `failed` (it will not try again) |
 | `detail` | why it is in this state, in words; often empty |
-| `vocation` | as the bots file has it, such as `knight`. Empty on the beginners' island or when left out |
+| `vocation` | as the bots file has it, such as `knight`. Empty when left out, and once it has been seen on the beginners' island |
 | `sex` | `female` or `male`, from the bot's own profile |
 | `temperament` | what it is like with others |
 | `level`, `level_percent`, `experience` | `level_percent` is how far it is to the next level, 0 to 100 |

@@ -211,7 +211,7 @@ pub struct Knowledge {
     pub grounds: Vec<Ground>,
     /// The towns the bots live in; none when they live wherever they are.
     cities: Vec<City>,
-    /// The beginners' town, always last so that homes drawn from names stay put.
+    /// The beginners' town, always the last of them.
     beginners: Option<usize>,
     /// Boats that also lead back, and the one-way passages for beginners.
     crossings: Vec<Crossing>,
@@ -1276,6 +1276,10 @@ impl Knowledge {
         let (Some(from), Some(start)) = (self.beginners, self.rules.beginners) else { return found };
         let Some(npc) = self.places.iter().find(|p| p.name.eq_ignore_ascii_case(start.npc)) else { return found };
         let Some(spot) = npc.spots.first() else { return found };
+        // One that nobody gets to on foot sends nobody anywhere.
+        if self.region(spot.pos) != self.region(self.cities[from].temple) {
+            return found;
+        }
         let yes = Reply::Word(self.rules.words.yes.into());
         let mainland = &self.cities[..from];
         for (town, _) in start.towns {

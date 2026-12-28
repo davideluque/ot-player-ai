@@ -20,8 +20,8 @@ pub struct Layers {
 }
 
 /// Steps whose script only shows a hint to somebody on a quest: the way into the
-/// academy of Rookgaard and through its hall, past which the beginners' guide stands.
-const ONLY_A_HINT: [u64; 2] = [50315, 50335];
+/// academy of Rookgaard, through its hall to the beginners' guide and down to the bank.
+const ONLY_A_HINT: [u64; 3] = [50315, 50335, 50336];
 
 fn place(value: &Value) -> Option<Xyz> {
     let number = |key: &str| value.get(key)?.as_u64();
@@ -84,12 +84,15 @@ mod tests {
             {"kind": "item", "attributes": {"text": "Hello"},
              "source": {"mode": "map", "selector": {"itemId": 2000, "part": "item", "position": {"x": 102, "y": 101, "z": 7}}}},
             {"kind": "item", "source": {"mode": "create", "itemId": 4845, "placement": {"position": {"x": 103, "y": 101, "z": 7}}}},
-            {"kind": "item", "attributes": {"aid": 50335},
-             "source": {"mode": "map", "selector": {"itemId": 870, "part": "ground", "position": {"x": 104, "y": 101, "z": 7}}}},
             {"kind": "anchor"}
         ]});
         let mut layers = Layers::default();
         add_layer(&mut layers, &layer).unwrap();
+        for id in [50315, 50335, 50336] {
+            let hint = serde_json::json!({"objects": [{"kind": "item", "attributes": {"aid": id},
+                "source": {"mode": "map", "selector": {"position": {"x": 104, "y": 101, "z": 7}}}}]});
+            add_layer(&mut layers, &hint).unwrap();
+        }
         assert_eq!(layers.scripted, HashSet::from([(100, 101, 7)]), "a text on a sign and a hint harm nobody");
         assert_eq!(layers.added, [((103, 101, 7), 4845)]);
         assert!(add_layer(&mut layers, &serde_json::json!({})).is_err());
