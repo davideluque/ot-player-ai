@@ -1,4 +1,4 @@
-//! What stands in the only way to a hunt and has not struck: many a thrower keeps its
+//! What stands in the only way and has not struck: many a thrower keeps its
 //! distance, and stands there for minutes. The bot fights it for as long as it closes the
 //! way, and no longer.
 
