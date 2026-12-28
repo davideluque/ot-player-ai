@@ -239,8 +239,11 @@ impl Mover {
 
     /// Whether it stands at `pos`, with no step from there under way either.
     pub fn stands(&self, pos: Position, now: f64) -> bool {
-        let under_way = self.pending.as_ref().is_some_and(|step| step.from == pos && now <= step.give_up_at);
-        self.state != MoveState::Moving && !under_way
+        self.state != MoveState::Moving && !self.step_under_way(pos, now)
+    }
+
+    pub(crate) fn step_under_way(&self, pos: Position, now: f64) -> bool {
+        self.pending.as_ref().is_some_and(|step| step.from == pos && now <= step.give_up_at)
     }
 
     pub fn state(&self) -> &MoveState {

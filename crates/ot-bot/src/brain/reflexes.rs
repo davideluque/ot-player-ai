@@ -850,7 +850,7 @@ impl Reflexes {
         }
         self.cutting = None;
         // Out hunting it stands still for other reasons, too.
-        hunts_on || self.stuck_for(around.world, here, now) < HELD_UP_SECONDS
+        hunts_on || self.stuck_for(around.world, here, now) < self.held_up_seconds()
     }
 
     /// Whether the bot walks out of a fight because there is no end to it.
@@ -948,21 +948,24 @@ impl Reflexes {
             Urge::Flee { to } => {
                 // No way out: whoever stands in it has to fall first.
                 let stuck = self.stuck_for(around.world, here, now);
+                let wait = self.held_up_seconds();
+                let waiting = self.pressed && self.cutting.is_none() && mover.step_under_way(here, now);
+                let blocked = stuck >= wait && !waiting;
                 // It sees that all the while, also while it fights for its way out.
                 let sees_it = self.ready(Sight::Danger, around.world, now);
                 if self.aside.is_some_and(|(spot, until)| now > until || spot == here) {
                     self.aside = None;
                     // That was no way either: now it fights, for the whole time.
-                    if stuck >= HELD_UP_SECONDS {
-                        self.held_up = Some((here, now - HELD_UP_SECONDS, now));
+                    if blocked {
+                        self.held_up = Some((here, now - wait, now));
                     }
                 }
-                if stuck >= HELD_UP_SECONDS && now >= self.aside_again_at {
+                if blocked && now >= self.aside_again_at {
                     let spot = way_aside(around.world, here, |p| mover.may_step(p));
                     self.aside = spot.map(|spot| (spot, now + ASIDE_SECONDS));
                     self.aside_again_at = now + ASIDE_AGAIN_SECONDS;
                 }
-                let held_up = stuck >= HELD_UP_SECONDS && self.aside.is_none();
+                let held_up = blocked && self.aside.is_none();
                 self.cutting = self.in_the_way(around.world, mover, here, held_up, now);
                 if let Some(id) = self.cutting {
                     let name = self.engage(id, around, mover, now, out)?;
@@ -1036,6 +1039,14 @@ impl Reflexes {
         }
     }
 
+    fn held_up_seconds(&self) -> f64 {
+        if self.pressed {
+            1.5
+        } else {
+            HELD_UP_SECONDS
+        }
+    }
+
     /// For how long running has got the bot nowhere. Each time one of those in its way has
     /// fallen, it tries to run again first; and now and then anyway, for they do not stand
     /// still either, and some never fall.
@@ -1045,24 +1056,21 @@ impl Reflexes {
         if self.held_up.is_none_or(|(_, _, seen)| now - seen > 1.0) {
             (self.aside, self.refuge, self.refuge_again_at) = (None, None, now);
         }
+        let wait = self.held_up_seconds();
         let since = match self.held_up {
             // A few steps towards the one it fights are no getting away.
-            Some((at, since, seen))
-                if (at == here || self.cutting.is_some()) && now - seen < HELD_UP_SECONDS && !fallen =>
-            {
-                since
-            }
+            Some((at, since, seen)) if (at == here || self.cutting.is_some()) && now - seen < wait && !fallen => since,
             _ => now,
         };
-        let long = now - since >= HELD_UP_SECONDS + CUTS_SECONDS;
-        let since = if long { now - HELD_UP_SECONDS + TRIES_AGAIN_SECONDS } else { since };
+        let long = now - since >= wait + CUTS_SECONDS;
+        let since = if long { now - wait + TRIES_AGAIN_SECONDS } else { since };
         self.held_up = Some((here, since, now));
         now - since
     }
 
     /// Whether running, or walking on, gets it nowhere.
     pub fn gets_nowhere(&self, now: f64) -> bool {
-        self.held_up.is_some_and(|(_, since, seen)| now - seen <= 1.0 && now - since >= HELD_UP_SECONDS)
+        self.held_up.is_some_and(|(_, since, seen)| now - seen <= 1.0 && now - since >= self.held_up_seconds())
     }
 
     /// The monster to cut down when there is no tile left to step on, or none that
@@ -2885,6 +2893,67 @@ mod tests {
         assert!(hurt(&mut s, 80, 85.0) > 0, "it is at another one by now");
         s.reflexes.target = Some(RAT);
         assert_eq!(hurt(&mut s, 70, 85.0), 0, "a wound at last");
+    }
+
+    fn running_from_a_rat(worst_hit: u32) -> Setup {
+        let mut s = Setup { knowledge: crate::knowledge::tests::knowledge(&[".....T::"]), ..Setup::new() };
+        let rat =
+            Beast { health: 20, worst_hit, hardest: worst_hit, damage_per_second: 2.0, experience: 5, drops: true };
+        s.knowledge.add_beast("Rat", rat);
+        s.health(50, 0, 0.0);
+        s.appears(RAT, "Rat", 99, 100);
+        s.server_says(Report::CreatureSquare { id: RAT, mark: Square::Attacking }, 1.0);
+        s
+    }
+
+    #[test]
+    fn pressed_in_a_dead_end_it_fights_sooner() {
+        for (hit, wait) in [(30, 15), (8, 40)] {
+            let mut s = running_from_a_rat(hit);
+            // One free tile, and nowhere to go from there.
+            s.world.tiles.retain(|p, _| p.y == 100 && (99..=101).contains(&p.x));
+            for tenth in 0..=wait {
+                let now = 1.0 + f64::from(tenth) / 10.0;
+                let (_, out) = s.act(now);
+                assert_eq!(s.reflexes.pressed, hit == 30);
+                assert_eq!(out.contains(&Deed::Attack(RAT)), tenth == wait, "hit {hit} at {now}");
+                assert_eq!(s.reflexes.gets_nowhere(now), tenth == wait);
+            }
+        }
+    }
+
+    #[test]
+    fn pressed_it_tries_another_way_as_soon_as_the_slow_step_is_refused() {
+        let mut s = running_from_a_rat(30);
+        s.act(1.0);
+        s.mover.tick(&s.world, 1.0, &mut s.rng, &mut Vec::new());
+        for now in [2.0, 2.5] {
+            s.act(now);
+            assert!(s.reflexes.aside.is_none());
+        }
+        s.mover.on_event(&Event::WalkRefused, 2.6, &mut s.rng);
+        s.act(2.6);
+        assert!(s.reflexes.aside.is_some());
+    }
+
+    #[test]
+    fn pressed_it_waits_for_a_slow_first_step_and_keeps_running() {
+        let mut s = running_from_a_rat(30);
+        s.reflexes.aside_again_at = f64::INFINITY;
+        s.act(1.0);
+        let mut out = Vec::new();
+        s.mover.tick(&s.world, 1.0, &mut s.rng, &mut out);
+        for now in [2.0, 2.5, 2.7] {
+            assert!(s.act(now).0.unwrap().starts_with("fleeing"));
+        }
+        for now in [2.8, 3.8, 4.8, 5.8] {
+            let [Deed::Walk(dir)] = out.as_slice() else { panic!("{out:?}") };
+            s.world.pos = s.world.pos.unwrap().step(*dir);
+            assert!(s.act(now).0.unwrap().starts_with("fleeing"));
+            assert!(!s.reflexes.gets_nowhere(now));
+            out.clear();
+            s.mover.tick(&s.world, now, &mut s.rng, &mut out);
+        }
     }
 
     #[test]
