@@ -50,6 +50,8 @@ const LONG_SESSION: Duration = Duration::from_secs(300);
 /// Cut off in a fight, a character may stand in the game until the server throws out
 /// whoever has done nothing for about 16 minutes.
 const LEFT_IN_A_FIGHT_SECONDS: f64 = 1000.0;
+/// Until then it asks at least this often whether it may come back.
+const STANDING_RETRY_SECONDS: f64 = 20.0;
 /// Nobody is called back from a break before so many seconds, however many bots
 /// are asked for.
 const SHORTEST_BREAK: f64 = 300.0;
@@ -87,9 +89,11 @@ fn may_stand_for(rules: &Rules, in_a_fight: bool) -> Duration {
     Duration::from_secs_f64(if in_a_fight { LEFT_IN_A_FIGHT_SECONDS } else { min_retry_seconds(rules) })
 }
 
-/// The wait after so many failures in a row: twice as long each time.
-fn growing(first: f64, failures: u32) -> f64 {
-    (first * f64::from(1u32 << failures.saturating_sub(1).min(8))).min(MAX_RETRY_SECONDS)
+/// The wait after so many failures in a row: twice as long each time. While its character
+/// `stands` in the game without help, never long.
+fn growing(first: f64, failures: u32, stands: bool) -> f64 {
+    let most = if stands { STANDING_RETRY_SECONDS } else { MAX_RETRY_SECONDS };
+    (first * f64::from(1u32 << failures.saturating_sub(1).min(8))).min(most)
 }
 
 /// How long a clean stop is waited for.
@@ -550,7 +554,7 @@ async fn supervise(
             break;
         }
         failures += 1;
-        let wait = growing(wait, failures) * rng.range(1.0, 1.3);
+        let wait = growing(wait, failures, keep_until.is_some()) * rng.range(1.0, 1.3);
         log::line(&name, format!("{note}; trying again in {wait:.0} s"));
         let why = format!("{note}; trying again");
         let waited = away(wait, &why, &status, &mut stop);
@@ -1048,9 +1052,11 @@ mod tests {
         let (fighter, other) = (first("canary-860", true), first("canary-860", false));
         assert!(other < 10.0 && fighter * 1.3 < other, "whoever was in a fight is at the gate before the others");
         // A server that is down is asked less and less often.
-        let waits = |first| (1..=10).map(|failures| growing(first, failures)).collect::<Vec<_>>();
+        let waits = |first| (1..=10).map(|failures| growing(first, failures, false)).collect::<Vec<_>>();
         assert_eq!(waits(8.0), [8.0, 16.0, 32.0, 64.0, 128.0, 256.0, 512.0, 900.0, 900.0, 900.0]);
         assert_eq!(waits(70.0)[..5], [70.0, 140.0, 280.0, 560.0, 900.0], "as it always was");
+        // While the character stands there without help it goes on asking.
+        assert_eq!([1, 2, 3, 9].map(|failures| growing(8.0, failures, true)), [8.0, 16.0, 20.0, 20.0]);
     }
 
     #[test]
