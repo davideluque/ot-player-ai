@@ -142,11 +142,11 @@ impl Kit {
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Loot {
-    /// Item names, in lower case, that are always taken.
+    /// Item names, in lower case, to take regardless of price.
     pub take: Vec<String>,
-    /// Whether anything edible is taken too.
-    pub food: bool,
-    /// Anything a shop the bot knows pays at least this much for is taken, and
+    /// Food is taken from bodies while the bot carries fewer pieces than this.
+    pub food: u32,
+    /// Anything else a shop the bot knows pays at least this much for is taken, and
     /// sold in town. `None`: nothing is taken to be sold.
     pub worth: Option<u32>,
     /// Item names, in lower case, that are never sold.
@@ -734,9 +734,13 @@ impl Pack {
             Some(_) if held(false) => Armed::Empty,
             _ => Armed::Not,
         };
-        let food = self.at_hand(world).filter(|item| knowledge.food(item.id).is_some()).map(|item| item.count()).sum();
+        let food = self.food_at_hand(world, knowledge);
         let archer = self.shoots(world, |item| self.shops.for_sale(item) > 0).is_some();
         Kit { bag: world.inventory[BACK].is_some(), armed, food, archer }
+    }
+
+    fn food_at_hand(&self, world: &World, knowledge: &Knowledge) -> u32 {
+        self.at_hand(world).filter(|item| knowledge.food(item.id).is_some()).map(Item::count).sum()
     }
 
     /// What is in the backpack, as far as the bot has seen.
@@ -1149,6 +1153,7 @@ impl Pack {
         }
         // Whoever throws spears takes those the monsters had, up to a trip's worth.
         let thrown = self.throws_left(world).is_some_and(|left| left < THROWS_WANTED);
+        let wants_food = self.food_at_hand(world, knowledge) < def.food;
         let hands_free = self.hands_free(now);
         let Some(job) = self.job.as_mut() else { return false };
         let things = &world.rules.things;
@@ -1243,7 +1248,7 @@ impl Pack {
         // What is taken to be kept, and what only because a shop pays for it.
         let kept = |item: &ot_game::Item| {
             let name = world.items().name(item.id).to_lowercase();
-            def.take.contains(&name) || (def.food && knowledge.food(item.id).is_some()) || throws(item)
+            def.take.contains(&name) || knowledge.food(item.id).is_some() || throws(item)
         };
         // Something better than what it wears, unless it has one like it already.
         let bag = self.bag.and_then(|number| world.containers.get(&number)).map_or(&[][..], |bag| &bag.items);
@@ -1257,8 +1262,11 @@ impl Pack {
                 && !better(item)
                 && def.worth.is_some_and(|worth| knowledge.worth(item.id, here) >= worth.max(1))
         };
-        let wanted =
-            |item: &ot_game::Item| !job.stuck.contains(&item.id) && (kept(item) || better(item) || to_sell(item));
+        let wanted = |item: &ot_game::Item| {
+            !job.stuck.contains(&item.id)
+                && (wants_food || knowledge.food(item.id).is_none())
+                && (kept(item) || better(item) || to_sell(item))
+        };
         match body.items.iter().position(wanted) {
             Some(slot) => {
                 let item = body.items[slot];
@@ -1897,7 +1905,7 @@ pub(crate) mod tests {
         let thing = Thing::Item(Item::new(DEAD_RAT));
         world.apply(Report::TileAdd { pos: at, stack_pos: 1, thing }, 0.0, &mut Vec::new());
         let mut pack = Pack { bodies: vec![lies(at, 0.0, Whose::Own)], ..Pack::default() };
-        let loot = Loot { take: vec!["gold nugget".into()], food: false, worth: None, keep: Vec::new() };
+        let loot = Loot { take: vec!["gold nugget".into()], food: 0, worth: None, keep: Vec::new() };
         let (knowledge, mut mover, mut rng) = (Knowledge::default(), Mover::default(), Rng::seeded(1));
         let mut run = |pack: &mut Pack, world: &World, now: f64| {
             let mut out = Vec::new();
@@ -1915,6 +1923,39 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn it_takes_ham_only_while_short_of_food_even_when_a_shop_buys_it() {
+        use crate::knowledge::PlaceKind;
+        use ot_data::npcs::Ware;
+
+        let at = Position::new(102, 102, 7);
+        let mut town = crate::knowledge::tests::knowledge(&["#######", "#..T..#", "#.....#", "#..N..#", "#######"]);
+        town.learn_foods(&[ot_data::foods::Food { item: HAM, filling: 30 }]);
+        let shop = town.places_of(PlaceKind::Shop, at)[0].name.clone();
+        town.learn_wares(&shop, vec![Ware { item: HAM, charges: 0, pays: 20 }]);
+        assert_eq!(town.worth(HAM, at), 20);
+        let takes = |in_bag, worth| {
+            let mut world = World::new(std::rc::Rc::new(items()), crate::profile::rules());
+            world.pos = Some(at);
+            world.inventory[BACK] = Some(Item::new(BACKPACK));
+            world.inventory[BELT] = Some(Item::new(HAM));
+            let bag = vec![Item { id: HAM, subtype: Some(in_bag) }];
+            world.containers.insert(0, Container { items: bag, ..Default::default() });
+            let body = vec![Item::new(HAM), Item::new(COIN)];
+            world.containers.insert(1, Container { items: body, ..Default::default() });
+            let job = Job { at, open: Some(1), ..Job::default() };
+            let mut pack = Pack { job: Some(job), ..Pack::default() }.with_open_bag(0);
+            let loot = Loot { take: vec!["gold coin".into()], food: 12, worth, keep: Vec::new() };
+            let (mut mover, mut rng, mut out) = (Mover::default(), Rng::seeded(1), Vec::new());
+            pack.loot(&loot, &world, &town, &mut mover, &mut rng, false, 1.0, &mut out);
+            out
+        };
+        // One more piece is on the belt.
+        assert!(matches!(takes(10, None)[..], [Deed::MoveThing { item_id: HAM, .. }]));
+        assert!(matches!(takes(11, None)[..], [Deed::MoveThing { item_id: COIN, .. }]));
+        assert!(matches!(takes(12, Some(20))[..], [Deed::MoveThing { item_id: COIN, .. }]));
+    }
+
+    #[test]
     fn whoever_is_drawn_away_from_a_body_opens_it_when_it_is_back() {
         use crate::world::tests::{world, DEAD_RAT};
         use ot_game::{Report, Thing};
@@ -1925,7 +1966,7 @@ pub(crate) mod tests {
             let add = Report::TileAdd { pos: at, stack_pos: 1, thing: Thing::Item(Item::new(DEAD_RAT)) };
             world.apply(add, 0.0, &mut Vec::new());
             let mut pack = Pack { bodies: vec![lies(at, 0.0, Whose::Own)], ..Pack::default() };
-            let loot = Loot { take: Vec::new(), food: false, worth: None, keep: Vec::new() };
+            let loot = Loot { take: Vec::new(), food: 0, worth: None, keep: Vec::new() };
             let (knowledge, mut mover, mut rng) = (Knowledge::default(), Mover::default(), Rng::seeded(1));
             let (mut asked, mut asked_at) = (0, None);
             for tick in 0..290 {
@@ -1997,7 +2038,7 @@ pub(crate) mod tests {
                 world.apply(Report::TileRemove { pos: at, stack_pos: last }, 1.3, &mut Vec::new());
                 pack.watch(&world, &knowledge, None, 1.3);
             }
-            let loot = Loot { take: Vec::new(), food: false, worth: None, keep: Vec::new() };
+            let loot = Loot { take: Vec::new(), food: 0, worth: None, keep: Vec::new() };
             let (mut mover, mut rng, mut out) = (Mover::default(), Rng::seeded(1), Vec::new());
             for tick in 0..20 {
                 let now = 1.4 + f64::from(tick) * 0.1;
@@ -2285,7 +2326,7 @@ pub(crate) mod tests {
             let pile = Pile { there: 2, above: Some(usize::from(!player)) };
             let bodies = vec![Lies { at, since: 0.0, whose, pile }];
             let mut pack = Pack { players_too, free: true, bodies, ..Pack::default() };
-            let loot = Loot { take: Vec::new(), food: false, worth: None, keep: Vec::new() };
+            let loot = Loot { take: Vec::new(), food: 0, worth: None, keep: Vec::new() };
             let (knowledge, mut mover, mut rng) = (Knowledge::default(), Mover::default(), Rng::seeded(1));
             let mut out = Vec::new();
             for tick in 0..20 {
