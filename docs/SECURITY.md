@@ -22,8 +22,8 @@ for a private way to tell.
 
 - The API listens on 127.0.0.1 only; no setting changes that. It can be read, not
   written to. It answers only under this machine's own names, and browsers don't
-  let foreign web pages read the answers. It has no password and tells where every bot is: never make it reachable from
-  elsewhere, by a proxy for example.
+  let foreign web pages read the answers. It has no password and tells where every
+  bot is: never make it reachable from elsewhere, by a proxy for example.
 - `otbot stop`, `status` and `online` go through a socket that only the bots' own
   user can open.
 - Bots connect to this machine only, unless the settings say that the owner of
