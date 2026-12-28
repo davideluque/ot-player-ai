@@ -51,9 +51,9 @@ MIT); unicode-ident 1.0.27 ((MIT OR Apache-2.0) AND Unicode-3.0); wasi 0.11.1
 To list them again: `cargo metadata --format-version 1`, field `license` of each
 package.
 
-Used only by the test run on GitHub, never part of the program or shipped with it:
-the actions `actions/checkout` (MIT), `dtolnay/rust-toolchain` (MIT) and
-`Swatinem/rust-cache` (LGPL-3.0).
+Tests and packaging on GitHub use `actions/checkout` (MIT),
+`dtolnay/rust-toolchain` (MIT) and `Swatinem/rust-cache` (LGPL-3.0). Packaging
+also uses `actions/upload-artifact`. None ship with the program.
 
 ## What follows the game client and the game server
 

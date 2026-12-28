@@ -20,8 +20,8 @@ enemy = -6.0          # and at this one or below, an enemy
 # are on, does not help them and does not greet them. When they meet on a hunt all the
 # same, it mostly hunts on in peace, or leaves the place to them; the diary says which,
 # and why. An old score is settled seldom: while it is fresh, against somebody no
-# stronger, and by temperament (`quarrels` in temperament.toml). What bots may do to
-# real players is said there, and only there.
+# stronger, and by temperament (`quarrels` in temperament.toml). For real players,
+# `on_real_players` and `steal_from_real_players` in config.toml take precedence.
 
 # A friend who is badly hurt, with a monster at them, is helped by any bot that sees
 # it and could take that monster on, in town as well as out hunting, whatever its

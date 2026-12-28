@@ -66,7 +66,7 @@ What stays the same while the program runs.
 
 | Field | Meaning |
 | --- | --- |
-| `map` | an id that changes when the map, or what the bots know of it, does |
+| `map` | an id based on region sizes, place names, kinds and centres, and hunting ground centres |
 | `map_file` | an id of the map file alone: the one to keep pictures of the map under |
 | `floors` | from the highest to the deepest; `ground` is true for the street |
 | `places` | what the bots know by name; `kind` is `temple`, `depot`, `shop`, `bank` or `npc`; the `name` is the town's for a temple or depot, the NPC's otherwise |
@@ -268,7 +268,7 @@ history may be lost.
 | Event | Data |
 | --- | --- |
 | `hello` | first of all: `{"version", "at", "last"}` |
-| `bot` | `name` and those fields of the bot that changed, each whole; not `place` and `direction`, which the steps and creatures tell. At most about two a second for each bot |
+| `bot` | `name` and changed fields, each whole. The first report may include `place` and `direction`. After that, see `steps` and `creatures`. At most about two a second for each bot |
 | `steps` | `{"steps": [step, …]}`, see below |
 | `creatures` | who came, changed and went, see below |
 | `event` | something that happened, as in `/v1/events`; the only one with an `id` |
@@ -278,8 +278,8 @@ A line that begins with `:` is a sign of life and means nothing.
 
 ### `steps`
 
-Every step of the bots and of the creatures they see, gathered for up to a tenth
-of a second. Each step is told once, however many bots saw it.
+Steps from one bot per creature, gathered for up to a tenth of a second.
+If all bots lose sight of a creature, its pending steps are dropped.
 
 ```json
 {"steps": [{"id": 1002, "at": 1798128966828, "ms": 420,

@@ -92,8 +92,8 @@ What the player did:
 | `buy`, `sell` | `item` | `count` | |
 | `leave` | | | Asked to leave the game. |
 
-`heals` is `true` when the spell or the thing gives the player health; a writer
-that does not know leaves it out, and then nothing is learned about healing.
+Bots set `heals` to `true` for healing spells and any item used on themselves,
+including mana potions. Omit it if unknown; then nothing is learned about healing.
 `count` is 1 when it is left out.
 
 An `id` is a number of this file: 0 is the player who is recorded, everybody else
@@ -122,9 +122,9 @@ keep_files = 40   # of all bots together; the oldest go first
 ```
 
 The files are in `recordings` in the runtime folder, readable by their owner only.
-The time the session began and the bot's name are in the name of the file, not in
-the file. They hold no secrets, but they do say where a bot was and when, so they
-stay out of git.
+Each filename gives the file's start time and the bot's name. The header gives
+both file and session start times. Recordings say where a bot was and when,
+so they stay out of git.
 
 A bot never waits for its recording: a thread of its own writes the files. If that
 one cannot keep up, lines are lost and a `gap` says so.
@@ -141,8 +141,10 @@ otbot learn var/recordings/*.jsonl > learned.toml
 needs no config and no server. It prints TOML:
 
 - **habits**: how long pauses are and how often (two seconds or more in which the
-  player neither does anything nor walks), at which share of health it heals, how
-  soon after a kill it takes something out of a body (only where one body lies there), how long it stands
+  player neither does anything nor walks), its share of health when `heals` is
+  `true`, time from a target's death to the next withdrawal from any container
+  (only one target death since the last withdrawal, counting back at most
+  two minutes), how long it stands
   at a place without a step (ten seconds or more, fights left out) and where, how
   long its sessions are and at which hours of the day (UTC). Each measure is given
   as how often it was seen and a `low`, `typical` and `high` value: a tenth of

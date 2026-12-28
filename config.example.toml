@@ -25,7 +25,7 @@ data_dir = "/path/to/server"
 
 [bots]
 # Usual number. `otbot online N` overrides it until play changes.
-# To start with three, keep three [[bot]] entries and set play and max_online to 3.
+# To start with three bots, see Settings in docs/DEPLOY.md.
 play = 10
 # Never more than this many, whatever is asked for.
 max_online = 20
@@ -39,7 +39,7 @@ steal_from_real_players = false
 hours_ahead_of_utc = 0
 # Minutes to reach safety before trying to log out where they stand.
 # stop_minutes = 3
-# Seconds between two logins: bots arrive one at a time.
+# Seconds between new arrivals. Bots add up to 50% to this pause.
 # login_interval_seconds = 12
 # Private accounts and passwords (mode 600).
 # accounts = "accounts.toml"
@@ -90,8 +90,8 @@ port = 7393
 # give each a home and vocation too, even those with enabled = false.
 #   vocation     knight, paladin, sorcerer or druid
 #   home         the city it lives in; left out, one is drawn from its name
-#   plays        when it is awake, such as "15:00-01:30", and never else; left
-#                out, it sleeps when another bot can take its place
+#   plays        usual hours, e.g. "15:00-01:30". Bedtime can run up to 45 minutes
+#                late. Left out, it sleeps when another bot can take its place
 #   temperament  friendly, neutral, pushy, thief or killer; left out, drawn
 #   personality  from 0 to 1 each; 0.5 when left out
 #   level        the level its character is made with on a new server
