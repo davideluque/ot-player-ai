@@ -420,6 +420,11 @@ impl Pack {
         }
     }
 
+    /// Whether something is on its way out of a body, and the server has not answered yet.
+    pub fn is_taking(&self) -> bool {
+        self.job.as_ref().is_some_and(|job| job.moving.is_some())
+    }
+
     /// The pack of a bot of this vocation.
     pub fn of(vocation: &str) -> Self {
         Self { vocation: vocation.to_lowercase(), ..Self::default() }
@@ -1918,8 +1923,13 @@ pub(crate) mod tests {
         let body = Container { item: Some(Item::new(DEAD_RAT)), items: vec![Item::new(NUGGET)], ..Default::default() };
         world.containers.insert(0, body);
         assert!(run(&mut pack, &world, 2.0).is_empty());
+        assert!(!pack.is_taking());
         assert!(matches!(run(&mut pack, &world, 3.0)[..], [Deed::MoveThing { item_id: NUGGET, .. }]));
         assert!(!pack.hands_free(3.1));
+        // Until it is out of the body, or has not come out for too long.
+        assert!(pack.is_taking());
+        run(&mut pack, &world, 3.0 + ANSWER_SECONDS + 0.1);
+        assert!(!pack.is_taking());
     }
 
     #[test]
