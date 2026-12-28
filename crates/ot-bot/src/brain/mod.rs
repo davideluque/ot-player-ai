@@ -2903,6 +2903,34 @@ mod tests {
     }
 
     #[test]
+    fn a_cat_that_shuts_it_in_is_fought_when_there_is_no_room_to_make_way() {
+        // The bot stands at the end of a passage one tile wide, and the cat right behind it.
+        let shut_in = |player: bool, safe: bool| {
+            let rows = ["##########", if safe { "#T:::::::#" } else { "#T:::....#" }, "##########"];
+            let mut town = crate::knowledge::tests::knowledge(&rows);
+            let tame =
+                Beast { health: 20, worst_hit: 0, hardest: 0, damage_per_second: 0.0, experience: 0, drops: false };
+            town.add_beast("Cat", tame);
+            let shared = Shared { knowledge: Rc::new(town), ..Shared::default() };
+            let mut brain = brain_with(&format!("[plan.main]\nsteps = [{{ walk_to = \"temple\" }}]\n{RUNS}"), shared);
+            brain.in_the_game_since = Some(-100.0);
+            let mut world = world();
+            crate::world::tests::stand_at(&mut world, Position::new(108, 101, 7));
+            has(&mut world, 200, 100);
+            appears(&mut world, RAT, "Cat", Position::new(107, 101, 7));
+            if player {
+                appears(&mut world, ANA, "Ana", Position::new(105, 101, 7));
+            }
+            let attacks = |all: Vec<Deed>| all.contains(&Deed::Attack(RAT));
+            assert!(!attacks(does(&mut brain, &mut world, 1..6)), "first it waits a moment");
+            attacks(does(&mut brain, &mut world, 6..60))
+        };
+        assert!(shut_in(false, false));
+        assert!(!shut_in(true, false), "it may be hers");
+        assert!(!shut_in(false, true), "nothing can be done to it in there");
+    }
+
+    #[test]
     fn a_fight_for_the_way_ends_when_the_way_is_open() {
         let (mut brain, mut world) = on_the_way_past(&[("Snake", 109)], '.');
         assert!(does(&mut brain, &mut world, 1..7).contains(&Deed::Attack(RAT)));

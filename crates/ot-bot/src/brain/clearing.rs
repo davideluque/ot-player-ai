@@ -1,6 +1,6 @@
 //! What stands in the only way and has not struck: many a thrower keeps its
 //! distance, and stands there for minutes. The bot fights it for as long as it closes the
-//! way, and no longer.
+//! way, and no longer. A harmless animal only when making way for it was no use.
 
 use ot_game::{CreatureKind, Position};
 
@@ -79,5 +79,7 @@ fn is_up_to(eye: &Eye, foe: &Creature) -> bool {
         .filter(|c| c.kind == CreatureKind::Monster && c.pos.z == foe.pos.z && c.health_percent > 0 && bites(c));
     let mut names: Vec<&str> = around.map(|c| c.name.as_str()).collect();
     names.sort_unstable();
-    bites(foe) && !eye.knowledge.is_safe(foe.pos) && hunting::takes_on_all(eye.knowledge, &names, eye.hunter)
+    (bites(foe) || eye.mover.made_way_in_vain(foe.pos, eye.now))
+        && !eye.knowledge.is_safe(foe.pos)
+        && hunting::takes_on_all(eye.knowledge, &names, eye.hunter)
 }

@@ -125,6 +125,8 @@ pub struct Mover {
     aside: Option<Position>,
     /// The place it last stepped aside for in vain, how often, and when it last did.
     asides: Option<(Position, u32, f64)>,
+    /// Where making way was no use, for want of room or time and again, and when that was.
+    in_vain: Option<(Position, f64)>,
     /// What to say about that in the log.
     stepped_aside: Option<String>,
 }
@@ -167,6 +169,10 @@ pub fn makes_way_for(knowledge: &Knowledge, world: &World, who: &Creature) -> bo
     }
 }
 
+fn same_place(one: Position, other: Position) -> bool {
+    one.z == other.z && one.distance(other) <= SAME_PLACE_TILES
+}
+
 fn step_patience(world: &World, target: Position, dir: Direction) -> f64 {
     let walking = &world.rules.walking;
     let ground = world.ground_speed(target).unwrap_or(walking.usual_ground).max(1);
@@ -207,6 +213,7 @@ impl Mover {
             may_step_aside: false,
             aside: None,
             asides: None,
+            in_vain: None,
             stepped_aside: None,
         }
     }
@@ -289,6 +296,11 @@ impl Mover {
     /// Whoever has the time says so again on every look.
     pub fn may_step_aside(&mut self) {
         self.may_step_aside = true;
+    }
+
+    /// Whether it has made way for who stands there in vain, or had no room to.
+    pub fn made_way_in_vain(&self, at: Position, now: f64) -> bool {
+        self.in_vain.is_some_and(|(place, when)| same_place(place, at) && now - when < ASIDE_AGAIN_SECONDS)
     }
 
     /// That it has just begun to do so, and for whom.
@@ -498,12 +510,15 @@ impl Mover {
         let who = who.and_then(|id| world.creatures.get(&id)).filter(|who| makes_way_for(&self.knowledge, world, who));
         let Some(who) = who else { return false };
         // How often it has done so for this place.
-        let same = |at: Position| at.z == who.pos.z && at.distance(who.pos) <= SAME_PLACE_TILES;
-        let lately = self.asides.filter(|(at, _, last)| same(*at) && now - last < ASIDE_AGAIN_SECONDS);
+        let lately = self.asides.filter(|(at, _, last)| same_place(*at, who.pos) && now - last < ASIDE_AGAIN_SECONDS);
         let (place, times) = lately.map_or((who.pos, 0), |(at, times, _)| (at, times));
         // Not where the map knows another way round.
         let route = self.knowledge.route_fearing(here, dest, near, 0, &[(who.pos, 0)]);
-        if times >= ASIDES || route.is_some_and(|tiles| !tiles.contains(&who.pos)) {
+        if route.is_some_and(|tiles| !tiles.contains(&who.pos)) {
+            return false;
+        }
+        if times >= ASIDES {
+            self.in_vain = Some((who.pos, now));
             return false;
         }
         // Any nearer, whoever comes along would still stand in the way. And not by a long
@@ -528,7 +543,10 @@ impl Mover {
         let off = |p: &Position| p.distance(who.pos).abs_diff(wanted);
         let nearest = seen.iter().map(off).min();
         seen.retain(|p| Some(off(p)) == nearest);
-        let Some(spot) = rng.pick(&seen).copied() else { return false };
+        let Some(spot) = rng.pick(&seen).copied() else {
+            self.in_vain = Some((who.pos, now));
+            return false;
+        };
         let what = if who.kind == CreatureKind::Player { "a player".to_string() } else { who.name.to_lowercase() };
         let which = if self.knowledge.is_door(who.pos) { "doorway" } else { "only way" };
         self.stepped_aside = Some(format!("steps aside, somebody stands in the {which} ({what})"));
