@@ -8,10 +8,13 @@ Bots that play on the Open Tibia server "Ardora" like people. Read this and
 
 - **The repository is public.** No passwords, accounts, addresses, private paths, game
   files, databases or recordings, neither in files nor in issues. CI looks for them.
-- **It should feel like real players around you.** Bots hunt on beside a real player,
-  leave them their monsters, and leave a place only when asked. What they may do to real
-  players in a fight is one switch, `on_real_players`: shipped as "defend", and "full" is
-  up to the owner of the server. When the server is slow, fewer of them play.
+- **It should feel like real players around you.** Bots hunt on beside a real player and
+  leave them their monsters. Asked to leave a hunting place, each bot decides for itself:
+  a careful one goes, a brave one may stay. It takes a moment, as a person would, and
+  answers as it has decided. Staying never starts a fight, and neither does being asked.
+  Keeping away from an enemy is part of that choice. What they may do to real players in
+  a fight is one switch, `on_real_players`: shipped as "defend", and "full" is up to the
+  owner of the server. When the server is slow, fewer of them play.
 - **No AI service and no internet access** for the bots. They know only what a player
   could see, and what is in the server's data files.
 - **Nothing special about one server or version outside its profile**
@@ -58,7 +61,7 @@ cargo run --release --example visit -- CONFIG "Name" say:hi wait:5   # play one 
 
 | Where | What |
 |---|---|
-| `behavior/*.toml` | what the bots do and when: goals, plans, lines, every number |
+| `behavior/*.toml` | what the bots do and when: goals, plans, lines and most numbers; a few limits are in the code |
 | `crates/ot-bot/src/brain/` | the pieces those files name: hunting, reflexes, company, talk |
 | `crates/ot-bot/src/danger.rs`, `knowledge.rs` | what they know of the map, and how hard each place is |
 | `crates/ot-bot/src/profile.rs` | everything special about one server or version |
@@ -72,7 +75,7 @@ cargo run --release --example visit -- CONFIG "Name" say:hi wait:5   # play one 
   know. Copy the folder along with every new build.
 - Stopping bots in a fight leaves their characters in the game for minutes. `otbot stop`
   lets them finish first; `--now` does not.
-- Nothing heals inside a protection zone, nor on an empty stomach.
+- Nothing heals inside a protection zone, and next to nothing on an empty stomach.
 - The server throws out whoever has not walked, turned or spoken for about 16 minutes.
 - Bows shoot only from a quiver in the shield hand on this server.
 - The server plays faster than Tibia. What the bots must know of that is under
