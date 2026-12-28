@@ -1529,9 +1529,9 @@ impl Brain {
         let going = hunting::Hunter { party, ..hunter };
         let ground = ground.filter(|ground| hunter.courage.is_some() && hunting::suits(ground, &going));
         let mut hunts = Cow::Borrowed(ground.map_or(&[][..], |ground| &ground.monsters));
-        // On the way there it does not wait for the first blow of what stands in the only way.
+        // On any errand it does not wait for the first blow of what stands in the only way.
         let mut closes = None;
-        if own.is_some() && !self.fleeing && kit.armed == pack::Armed::Ready {
+        if !self.fleeing && kit.armed == pack::Armed::Ready {
             let (knowledge, mover) = (&self.shared.knowledge, &self.mover);
             let eye = clearing::Eye { world, knowledge, mover, hunter: &going, now };
             let bands = self.shared.bands.borrow();
@@ -2800,6 +2800,26 @@ mod tests {
         assert!(!does.contains(&Deed::Attack(RAT)), "the fire would still be there");
         assert!(!fights(&[("Snake", 109), ("Mystery Beast", 111)], '.'), "it would have both of them at it");
         assert!(fights(&[("Snake", 109), ("Rat", 111)], '.'), "the other one does not count");
+    }
+
+    #[test]
+    fn on_the_way_home_it_clears_the_passage_unless_the_monster_is_somebody_elses() {
+        let fights = |name: &str, player: bool| {
+            let (mut brain, mut world) = on_the_way_past(&[], '.');
+            crate::world::tests::stand_at(&mut world, Position::new(110, 102, 7));
+            brain.trip_over = true;
+            brain.gets_out = Some(0.0);
+            brain.mover.go(Position::new(105, 102, 7), 0, 0.0);
+            appears(&mut world, RAT, name, Position::new(109, 102, 7));
+            if player {
+                appears(&mut world, ANA, "Ana", Position::new(110, 101, 7));
+                world.creatures.get_mut(&RAT).unwrap().health_percent = 60;
+            }
+            does(&mut brain, &mut world, 1..7).contains(&Deed::Attack(RAT))
+        };
+        assert!(fights("Snake", false));
+        assert!(!fights("Mystery Beast", false), "it is too strong");
+        assert!(!fights("Snake", true), "she is fighting it");
     }
 
     #[test]
