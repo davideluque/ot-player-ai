@@ -176,6 +176,12 @@ score = [
 
 [plan.stay_in_town]
 steps = [
+  # At two or three places, not a quarter of an hour on one spot. In seconds, all in
+  # all from 5 to 15 minutes for the least lazy to 12 to 35 for the laziest.
   { walk_to = "hangout" },
-  { idle = [500, 1500], longer_for = "personality.lazy" },   # seconds: from 5 to 15 minutes for the least lazy to 12 to 35 for the laziest
+  { idle = [170, 500], longer_for = "personality.lazy" },
+  { plan = "find_a_place" },
+  { idle = [170, 500], longer_for = "personality.lazy" },
+  { plan = "find_a_place" },
+  { idle = [170, 500], longer_for = "personality.lazy" },
 ]
