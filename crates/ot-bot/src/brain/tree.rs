@@ -59,6 +59,8 @@ pub struct Ctx<'a> {
     pub ran_from: &'a mut Vec<(Position, f64)>,
     pub reflexes: &'a mut Reflexes,
     pub quarrels: &'a mut super::quarrel::Quarrels,
+    /// A real player is in sight on the beginners' island.
+    pub beginner: bool,
     /// Whether the bot may begin a fight with a player at all just now.
     pub begins: bool,
     /// It has drunk its last potion, has no mana for a spell either, and is hurt.
@@ -1091,7 +1093,7 @@ impl Node {
                 // On its way to a ground on another floor it does not hunt on this one.
                 let elsewhere = moving_on.walks.is_some() && here.z != ground.center.z;
                 let stays = moving_on.rests.is_none() && moving_on.sent_away.is_none() && !elsewhere;
-                let looking = ctx.now < end && !hurt && stays && !hides;
+                let looking = ctx.now < end && !hurt && stays && !hides && !ctx.beginner;
                 let fears = ctx.mover.fears().to_vec();
                 // What it is fighting and what is at it come first; then the bodies;
                 // then, while there is time, the next one.

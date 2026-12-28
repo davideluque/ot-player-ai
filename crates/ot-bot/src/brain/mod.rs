@@ -224,11 +224,13 @@ pub struct Shared {
 }
 
 impl Shared {
+    fn on_island(&self, world: &World) -> bool {
+        self.knowledge.beginners().is_some_and(|i| world.pos.and_then(|p| self.knowledge.city_index(p)) == Some(i))
+    }
+
     fn vocation(&self, world: &World) -> &str {
-        if let (Some(start), Some(here)) = (self.knowledge.beginners(), world.pos) {
-            if self.knowledge.city_index(here) == Some(start) {
-                return NO_VOCATION;
-            }
+        if self.on_island(world) {
+            return NO_VOCATION;
         }
         &self.vocation
     }
@@ -740,6 +742,16 @@ impl Brain {
         travel::home_of(&self.shared.knowledge, self.shared.home.as_deref(), self.shared.owner)
     }
 
+    /// Only those who live on the island lose interest in hunting as they grow.
+    fn hunt_share(&self, world: &World) -> f64 {
+        let Some(until) = self.behavior.needs.island_until_level else { return 1.0 };
+        let level = u32::from(world.stats.level);
+        if level <= 1 || !self.shared.on_island(world) || self.home_city() != self.shared.knowledge.beginners() {
+            return 1.0;
+        }
+        f64::from(until.saturating_sub(level)) / f64::from(until)
+    }
+
     /// Now and then, with nothing under way: is there a reason to go elsewhere?
     fn think_of_travelling(&mut self, world: &World, hunter: &hunting::Hunter, now: f64) {
         let knowledge = Rc::clone(&self.shared.knowledge);
@@ -919,7 +931,7 @@ impl Brain {
             patient: self.personality.patient,
             lazy: self.personality.lazy,
             busy: false,
-            spent: self.spent,
+            spent: self.spent || self.hunt_share(world) == 0.0,
             must_leave: self.making_room.is_some(),
             hunts: world.pos.zip(self.hunting_ground()).is_some_and(|(here, ground)| tree::is_on(ground, here)),
             at_me: &[],
@@ -930,11 +942,7 @@ impl Brain {
         self.company.on_events(events, &scene, &mut self.shared.people.borrow_mut(), &mut self.voice, &mut self.rng);
         if let (true, Some(here)) = (self.company.asked_away(), world.pos) {
             let ground = self.hunting_ground().filter(|ground| tree::is_on(ground, here));
-            let place = ground.map_or(here, |ground| ground.center);
-            let hold = std::time::Duration::from_secs_f64(self.behavior.company.stay_away_minutes * 60.0);
-            self.shared.claims.borrow_mut().keep_away_from(place, self.shared.owner, hold);
-            self.caught.goes();
-            self.rescuer.was_asked_away(now);
+            self.leave_place(ground.map_or(here, |ground| ground.center), now);
         }
         self.hear_complaints(world, events, now);
         self.reflexes.on_events(events, world.rules, now);
@@ -1095,6 +1103,13 @@ impl Brain {
         self.shared.knowledge.grounds.get(ground)
     }
 
+    fn leave_place(&mut self, place: Position, now: f64) {
+        let hold = std::time::Duration::from_secs_f64(self.behavior.company.stay_away_minutes * 60.0);
+        self.shared.claims.borrow_mut().keep_away_from(place, self.shared.owner, hold);
+        self.caught.goes();
+        self.rescuer.was_asked_away(now);
+    }
+
     /// The server tells who struck whom. "You lose 12 hitpoints due to an attack
     /// by Ana." names a player who struck the bot (the black square is drawn
     /// only around monsters); "A rat loses 9 hitpoints due to an attack by
@@ -1182,8 +1197,22 @@ impl Brain {
     }
 
     fn live(&mut self, world: &World, now: f64, out: &mut Vec<Deed>) {
-        if world.pos.is_none() {
-            return;
+        let Some(here) = world.pos else { return };
+        let bots = Rc::clone(&self.shared.bots);
+        let is_bot = move |name: &str| bots.borrow().contains(&name.to_lowercase());
+        let mut others = world.visible_creatures().filter(|c| c.kind == CreatureKind::Player && c.pos.z == here.z);
+        let beginner = self.shared.on_island(world) && others.any(|c| c.id != world.player_id && !is_bot(&c.name));
+        let place = match (beginner, self.hunting_ground()) {
+            (true, Some(g)) => tree::is_on(g, here).then_some(g.center),
+            // Following a player it has picked no ground of its own.
+            (true, None) if self.company.with().is_some() || self.company.begins(now) => {
+                self.shared.knowledge.grounds.iter().find(|g| tree::is_on(g, here)).map(|g| g.center)
+            }
+            _ => None,
+        };
+        self.company.sees_beginner(place, now);
+        if let (true, Some(place)) = (self.company.asked_away(), place) {
+            self.leave_place(place, now);
         }
         self.pack.set_vocation(self.shared.vocation(world));
         // Whether it is on its way somewhere: a new plan has yet to set out.
@@ -1288,7 +1317,8 @@ impl Brain {
         };
         // With others, it plans for all of them.
         let hunter = self.shared.bands.borrow().together(self.shared.owner, hunter);
-        self.tell_the_others(world, &kit, now);
+        let hunt_share = self.hunt_share(world);
+        self.tell_the_others(world, &kit, hunt_share > 0.0, now);
         // Going along with somebody, it has no plans of its own.
         let own_plans = self.company.with().is_none();
         if now >= self.next_evaluation || (own_plans && self.chooser.current.is_none()) {
@@ -1385,10 +1415,12 @@ impl Brain {
                 && shopping::mends(world, knowledge, &self.pack, &defs.pack, &defs.reflexes, now);
             let ran_out = kit.armed == pack::Armed::Empty || self.spent || (sets_out && self.gathers_mana);
             let may_hunt = self.trip_over || (self.can_hunt && !self.unload && (!ran_out || self.plan_fights));
+            let mut needs = self.needs.clone();
+            needs.set(needs::Need::Hunt, needs.get(needs::Need::Hunt) * hunt_share);
             let mind = Mind {
                 world,
                 personality: &self.personality,
-                needs: &self.needs,
+                needs: &needs,
                 now,
                 can_hunt: may_hunt && !self.bare,
                 needy: self.needy,
@@ -1449,7 +1481,7 @@ impl Brain {
             self.status.scores = self.chooser.last.clone();
             self.status.reason = self.chooser.reason.clone();
             self.status.goal = self.chooser.current.map(|i| goals[i].name.clone());
-            self.status.needs = needs::Need::ALL.iter().map(|n| (n.name().to_string(), self.needs.get(*n))).collect();
+            self.status.needs = needs::Need::ALL.iter().map(|n| (n.name().to_string(), needs.get(*n))).collect();
             self.status.people = self.shared.people.borrow().summary();
         }
         self.status.activity.clear();
@@ -1462,8 +1494,6 @@ impl Brain {
         // What lies about is noted whatever the bot is doing: a thing dropped
         // while it fought is still known to have been dropped by somebody.
         if let Some(loot) = &self.behavior.pack.loot {
-            let bots = Rc::clone(&self.shared.bots);
-            let is_bot = move |name: &str| bots.borrow().contains(&name.to_lowercase());
             let eyes = finds::Eyes { world, knowledge: &self.shared.knowledge, loot, is_bot: &is_bot };
             self.finds.watch(&eyes, &mut self.rng, now);
             let players_too = self.behavior.temperaments.steal_from_real_players;
@@ -1829,8 +1859,6 @@ impl Brain {
         let fair_game = move |name: &str| attack_real || online.borrow().contains(&name.to_lowercase());
         let steals_from_real = self.behavior.temperaments.steal_from_real_players;
         let hands_off = people.keeps_hands_off(now);
-        let bots = Rc::clone(&self.shared.bots);
-        let is_bot = move |name: &str| bots.borrow().contains(&name.to_lowercase());
         // Somebody asked it along: that comes before any plan of its own.
         let at_me = self.reflexes.monsters_attacking(defs, world, now);
         if let Some(cur) = self.chooser.current.filter(|_| self.company.begins(now) && !self.at_a_counter) {
@@ -1855,7 +1883,11 @@ impl Brain {
                 patient: self.personality.patient,
                 lazy: self.personality.lazy,
                 busy: self.at_a_counter,
-                spent: self.spent || self.bare || (follows && self.unload) || kit.armed == pack::Armed::Empty,
+                spent: self.spent
+                    || self.bare
+                    || (follows && self.unload)
+                    || kit.armed == pack::Armed::Empty
+                    || hunt_share == 0.0,
                 must_leave: self.making_room.is_some(),
                 hunts: false,
                 at_me: &at_me,
@@ -1950,6 +1982,7 @@ impl Brain {
                 ran_from: &mut self.ran_from,
                 reflexes: &mut self.reflexes,
                 quarrels: &mut self.quarrels,
+                beginner,
                 begins,
                 easy: &easy,
                 prowl: &mut self.prowl,
@@ -2251,7 +2284,7 @@ impl Brain {
     }
 
     /// Lets the other bots know how things stand, so that they can ask it along.
-    fn tell_the_others(&self, world: &World, kit: &pack::Kit, now: f64) {
+    fn tell_the_others(&self, world: &World, kit: &pack::Kit, wants_hunts: bool, now: f64) {
         let Some(at) = world.pos else { return };
         let owner = self.shared.owner;
         let busy = self.company.with().is_some()
@@ -2265,6 +2298,7 @@ impl Brain {
         // Just arrived, it has not yet looked at what it has on it.
         let settled = self.in_the_game_since.is_some_and(|since| now - since >= SETTLE_IN_SECONDS + EVALUATE_EVERY);
         let fit = settled
+            && wants_hunts
             && kit.armed == pack::Armed::Ready
             && self.pack.throws_left(world).is_none_or(|left| left >= THROWS_TO_LEAD)
             && !self.spent
@@ -2411,6 +2445,114 @@ mod tests {
     pub(super) fn has(world: &mut World, health: u32, mana: u32) {
         let stats = PlayerStats { health, max_health: 200, mana, max_mana: 100, level: 8, ..PlayerStats::default() };
         world.apply(ot_game::Report::Stats(stats), 0.0, &mut Vec::new());
+    }
+
+    #[test]
+    fn only_at_home_on_the_island_does_it_tire_of_hunting_alone_or_in_company() {
+        use ot_game::{PartyMark, Report};
+        let files = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../behavior");
+        let mut behavior = Behavior::load(&files, &[], crate::profile::rules()).unwrap();
+        behavior.company.sociable = (1.0, 1.0);
+        behavior.pack.savings = None; // or it asks at the bank first
+        let behavior = Rc::new(behavior);
+        let hunts = |lives_there: bool, island, level| {
+            let (mut brain, mut world) = among_snakes(island);
+            let knowledge = &brain.shared.knowledge;
+            let home = if lives_there { knowledge.beginners().unwrap() } else { 0 };
+            brain.shared.home = Some(knowledge.cities()[home].name.clone());
+            brain.set_behavior(Rc::clone(&behavior));
+            brain.in_the_game_since = Some(-100.0);
+            brain.stay_up(true);
+            brain.needs.set(needs::Need::Hunt, 0.8);
+            let here = world.pos.unwrap();
+            world.stats.level = level;
+            appears(&mut world, ANA, "Visitor", here.offset(-2, 0).unwrap());
+            world.apply(Report::CreatureShield { id: ANA, shield: PartyMark::Inviting }, 0.0, &mut Vec::new());
+            let mut out = Vec::new();
+            brain.tick(&world, 1.0, &mut out);
+            let hunt = brain.status.scores.iter().find(|line| line.goal == "hunt").unwrap();
+            let wish = hunt.factors.iter().find(|(name, _)| name == "need.hunt").unwrap().1;
+            brain.tick(&world, 4.0, &mut out);
+            let fit = brain.shared.bands.borrow().mate(brain.shared.owner).unwrap().fit;
+            if brain.company.with().is_some() && island {
+                appears(&mut world, RAT, "Snake", here.offset(-1, 0).unwrap());
+                brain.tick(&world, 5.0, &mut out);
+                assert_eq!(brain.reflexes.target(), None, "it leaves even its companion's snake alone");
+                brain.tick(&world, 25.0, &mut out);
+                assert!(brain.company.with().is_none());
+            }
+            (wish, fit, out.contains(&Deed::PartyJoin(ANA)))
+        };
+        assert_eq!(hunts(true, true, 1), (0.8, true, true));
+        assert_eq!(hunts(true, true, 10), (0.4, true, true));
+        assert_eq!(hunts(true, true, 20), (0.0, false, false));
+        assert_eq!(hunts(true, true, 21), (0.0, false, false));
+        assert_eq!(hunts(false, true, 20), (0.8, true, true));
+        assert_eq!(hunts(true, false, 20), (0.8, true, true));
+    }
+
+    fn among_snakes(island: bool) -> (Brain, World) {
+        let knowledge = Rc::new(crate::knowledge::tests::with_beginners());
+        let city = if island { knowledge.beginners().unwrap() } else { 0 };
+        let ground = knowledge.grounds.iter().position(|g| knowledge.city_index(g.center) == Some(city)).unwrap();
+        let shared = Shared { knowledge: Rc::clone(&knowledge), ..Shared::default() };
+        let mut brain = brain_with("[plan.main]\nsteps = [{ hunt = [10, 10] }]\n", shared);
+        brain.trip = Some(ground);
+        brain.reflexes.pace = Default::default();
+        let mut world = world();
+        crate::world::tests::stand_at(&mut world, knowledge.grounds[ground].center);
+        has(&mut world, 200, 100);
+        world.inventory[ot_game::Slot::LeftHand] = Some(ot_game::Item::new(crate::world::tests::CLUB));
+        (brain, world)
+    }
+
+    #[test]
+    fn beside_a_beginner_it_only_defends_itself_or_finishes_its_fight() {
+        for (island, bot) in [(true, false), (true, true), (false, false)] {
+            let (mut brain, mut world) = among_snakes(island);
+            let here = world.pos.unwrap();
+            appears(&mut world, RAT, "Snake", here.offset(-1, 0).unwrap());
+            appears(&mut world, ANA, "Visitor", here.offset(-5, 0).unwrap());
+            if bot {
+                brain.shared.bots.borrow_mut().insert("visitor".into());
+            }
+            brain.tick(&world, 1.0, &mut Vec::new());
+            assert_eq!(brain.reflexes.target(), (bot || !island).then_some(RAT));
+            brain.on_events(&world, &[Event::AttackedBy { id: RAT }], 2.0);
+            brain.tick(&world, 2.0, &mut Vec::new());
+            assert_eq!(brain.reflexes.target(), Some(RAT));
+        }
+        let (mut brain, mut world) = among_snakes(true);
+        let here = world.pos.unwrap();
+        appears(&mut world, RAT, "Snake", here.offset(-1, 0).unwrap());
+        brain.tick(&world, 1.0, &mut Vec::new());
+        appears(&mut world, ANA, "Visitor", here.offset(-5, 0).unwrap());
+        brain.tick(&world, 2.0, &mut Vec::new());
+        assert_eq!(brain.reflexes.target(), Some(RAT), "it finishes what it began");
+    }
+
+    #[test]
+    fn it_leaves_the_only_ground_to_a_beginner_who_stays_and_goes_home() {
+        let (mut brain, mut world) = among_snakes(true);
+        let here = world.pos.unwrap();
+        let mut out = Vec::new();
+        let visitor = here.offset(-5, 0).unwrap();
+        appears(&mut world, ANA, "Visitor", visitor);
+        brain.tick(&world, 1.0, &mut out);
+        // Back after more than a minute, she counts anew; after a few seconds she does not.
+        brain.tick(&world, 70.0, &mut out);
+        crate::world::tests::stand_at(&mut world, here);
+        brain.tick(&world, 80.0, &mut out);
+        appears(&mut world, ANA, "Visitor", visitor);
+        for now in [81.0, 89.0] {
+            brain.tick(&world, now, &mut out);
+            assert!(brain.plan_fights);
+        }
+        brain.tick(&world, 90.0, &mut out);
+        assert!(!brain.plan_fights);
+        assert!(brain.shared.claims.borrow().keeps_away_from(here, 0, brain.shared.owner));
+        assert_eq!(brain.mover.goal(), brain.shared.knowledge.home(here));
+        assert!(!out.iter().any(|deed| matches!(deed, Deed::Say(_))));
     }
 
     #[test]
