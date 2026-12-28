@@ -337,8 +337,10 @@ async fn a_bot_goes_out_to_hunt_and_comes_home() {
     let purchase = place(|e| matches!(e, SimEvent::Bought { .. }));
     let closing = place(|e| matches!(e, SimEvent::ShopClosed(_)));
     assert!(sale < purchase && purchase < closing, "{events:#?}");
+    // Four pieces came from the rats. How many it has eaten goes by how often it was bitten.
     let SimEvent::Bought { count: pieces, .. } = &events[purchase] else { unreachable!() };
-    assert!((3..=4).contains(pieces), "{pieces} pieces of cheese: {events:#?}");
+    let eaten = count(&events[..purchase], |e| matches!(e, SimEvent::Ate(_))) as u32;
+    assert_eq!(4 + pieces - eaten, 6, "{pieces} bought, {eaten} eaten: {events:#?}");
     assert_eq!(count(&events, |e| matches!(e, SimEvent::ShopClosed(_))), 1, "{events:#?}");
     // One request per rat: the server does the rest.
     let asked = count(&events, |e| matches!(e, SimEvent::Attack { .. }));
