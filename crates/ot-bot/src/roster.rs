@@ -1,18 +1,19 @@
 //! How many bots may be in the game at once, and whose turn it is.
 //!
 //! A bot holds a place from the moment it starts to log in until it is out of
-//! the game again. When every place is taken the others wait their turn, in
-//! the order in which they came to wait. A bot that takes a break gives its
-//! place up, so with more bots than places the names in the game change over
-//! the hours. When fewer may be online than are, the program asks one bot
-//! after another to make room; each finishes what it is doing first.
+//! the game again. Those awake go first, in the order they came to wait.
+//! A bot that takes a break gives its place up, so with more bots than places
+//! the names in the game change over the hours. When fewer may be online than
+//! are, the program asks one bot after another to make room; each finishes
+//! what it is doing first.
 //!
 //! Two things keep more bots out than the number asked for: a limit, set when
 //! the machine or the server is slow, and a rest, when the server is about to
 //! restart or the program is stopping.
 
+use crate::brain::hours::Night;
 use std::cell::{Cell, RefCell};
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 use std::time::{Duration, Instant};
 use tokio::sync::watch;
 
@@ -23,6 +24,8 @@ pub struct Roster {
     rest: Cell<Option<Instant>>,
     holders: RefCell<Vec<String>>,
     queue: RefCell<VecDeque<String>>,
+    nights: RefCell<HashMap<String, Night>>,
+    clock: fn() -> f64,
     leaving: RefCell<Vec<String>>,
     /// Never more than this many, whoever is called.
     most: Cell<usize>,
@@ -46,6 +49,8 @@ impl Roster {
             rest: Cell::new(None),
             holders: RefCell::default(),
             queue: RefCell::default(),
+            nights: RefCell::default(),
+            clock: || crate::wardrobe::today() as f64,
             leaving: RefCell::default(),
             most: Cell::new(usize::MAX),
             called: RefCell::default(),
@@ -266,11 +271,19 @@ impl Roster {
         self.queue.borrow().len()
     }
 
-    /// Whether nobody could take over from a bot that leaves of its own accord:
-    /// nobody waits for a place, and there is not one bot too many. Then nobody
-    /// goes to bed.
+    pub(crate) fn set_nights(&self, nights: HashMap<String, Night>) {
+        self.nights.replace(nights);
+        self.changed();
+    }
+
+    /// A night may begin or end while the bot waits for a place.
+    pub(crate) fn asleep(&self, name: &str) -> bool {
+        self.nights.borrow().get(name).is_some_and(|night| night.left((self.clock)()).is_some())
+    }
+
+    /// Nobody awake waits to take over, and there is not one bot too many.
     pub fn needs_everybody(&self) -> bool {
-        self.waiting() == 0 && self.holders.borrow().len() <= self.room()
+        self.queue.borrow().iter().all(|name| self.asleep(name)) && self.holders.borrow().len() <= self.room()
     }
 
     /// Whether there is a place that nobody is about to take: somebody on a break
@@ -282,20 +295,40 @@ impl Roster {
         self.others_in("") + waiting + coming < self.room()
     }
 
+    /// At the start all the bots join the queue before any takes a place.
+    pub(crate) fn join(&self, name: &str) {
+        let mut queue = self.queue.borrow_mut();
+        if queue.iter().any(|waiting| waiting == name) {
+            return;
+        }
+        if self.is_called(name) {
+            queue.push_front(name.to_string());
+        } else {
+            queue.push_back(name.to_string());
+        }
+    }
+
+    /// A call puts a bot at the front. Otherwise the first awake goes in,
+    /// or the first at all when it is night for everybody who could go in.
+    fn is_next(&self, name: &str) -> bool {
+        let queue = self.queue.borrow();
+        let mut first = None;
+        for waiting in queue.iter().filter(|waiting| self.is_free_for(waiting)) {
+            if self.is_called(waiting) || !self.asleep(waiting) {
+                return waiting == name;
+            }
+            first.get_or_insert(waiting);
+        }
+        first.is_some_and(|waiting| waiting == name)
+    }
+
     /// Waits until it is this bot's turn and there is a place for it, and takes
     /// it. Returns false when `stop` came first.
     pub async fn take_place(&self, name: &str, stop: &mut watch::Receiver<bool>) -> bool {
-        if self.is_called(name) {
-            self.queue.borrow_mut().push_front(name.to_string());
-        } else {
-            self.queue.borrow_mut().push_back(name.to_string());
-        }
+        self.join(name);
         let mut changes = self.changes.subscribe();
         loop {
-            // The first there is a place for: while a character stands in the game without its
-            // bot, that place is free for this bot alone.
-            let next = self.queue.borrow().iter().find(|waiting| self.is_free_for(waiting)).cloned();
-            if next.as_deref() == Some(name) {
+            if self.is_next(name) {
                 self.queue.borrow_mut().retain(|waiting| waiting != name);
                 self.holders.borrow_mut().push(name.to_string());
                 self.changed();
@@ -372,6 +405,58 @@ mod tests {
         for _ in 0..20 {
             tokio::task::yield_now().await;
         }
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn those_awake_come_first_in_the_order_they_waited() {
+        let local = tokio::task::LocalSet::new();
+        local
+            .run_until(async {
+                let mut roster = Roster::new(1);
+                roster.clock = || 3.0 * 3600.0;
+                let night = Night::outside("08:00-22:00", 0.0).unwrap();
+                roster.set_nights(HashMap::from([("Ana".into(), night)]));
+                let roster = Rc::new(roster);
+                let (_stop, stop) = watch::channel(false);
+                // At the start everybody is in line before the first bot takes a place.
+                for name in ["Ana", "Cyd", "Ben"] {
+                    roster.join(name);
+                    let (roster, mut stop) = (Rc::clone(&roster), stop.clone());
+                    tokio::task::spawn_local(async move { roster.take_place(name, &mut stop).await });
+                }
+                settle().await;
+                assert_eq!(roster.holders(), ["Cyd"]);
+                assert!(!roster.needs_everybody(), "Ben is awake too");
+                roster.give_up_place("Cyd");
+                settle().await;
+                assert_eq!(roster.holders(), ["Ben"]);
+                assert!(roster.needs_everybody(), "only Ana waits");
+                // A call still comes first, even if the limit falls to one before Ana comes.
+                roster.join("Dee");
+                assert!(roster.call("Ana"));
+                roster.set_limit(1);
+                roster.give_up_place("Ben");
+                settle().await;
+                assert_eq!(roster.holders(), ["Ana"]);
+            })
+            .await;
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn when_everybody_sleeps_the_first_comes_in_and_stays_up() {
+        let mut roster = Roster::new(1);
+        roster.clock = || 3.0 * 3600.0;
+        let night = Night::of(0, crate::brain::hours::HoursDef { shortest: 7.0, longest: 7.0 });
+        roster.set_nights(HashMap::from([("Ana".into(), night), ("Ben".into(), night)]));
+        roster.join("Ana");
+        roster.join("Ben");
+        assert!(roster.is_next("Ana") && !roster.is_short());
+        let (_stop, mut stop) = watch::channel(false);
+        assert!(roster.take_place("Ana", &mut stop).await);
+        assert_eq!(roster.waiting(), 1);
+        assert!(roster.needs_everybody(), "Ben would only go to bed too");
+        roster.clock = || 12.0 * 3600.0;
+        assert!(!roster.needs_everybody(), "Ben woke up while he waited");
     }
 
     #[tokio::test(flavor = "current_thread")]
