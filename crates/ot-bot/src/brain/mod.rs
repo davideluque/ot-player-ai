@@ -2903,6 +2903,28 @@ mod tests {
     }
 
     #[test]
+    fn what_never_bites_is_fought_too_when_it_shuts_the_bot_in() {
+        // One before it and one behind it: no room to make way.
+        let fights = |player: bool, seconds: std::ops::Range<u32>| {
+            let (mut brain, mut world) = on_the_way_past(&[], '.');
+            crate::world::tests::stand_at(&mut world, Position::new(108, 102, 7));
+            appears(&mut world, RAT, "Rat", Position::new(109, 102, 7));
+            appears(&mut world, RAT + 1, "Rat", Position::new(107, 102, 7));
+            if player {
+                appears(&mut world, ANA, "Ana", Position::new(111, 101, 7));
+            }
+            // Whichever is in the way to where it wants to go by then.
+            let does = does(&mut brain, &mut world, seconds);
+            let fights = [RAT, RAT + 1].iter().any(|id| does.contains(&Deed::Attack(*id)));
+            (fights, format!("{:?}, {does:?}", brain.notes))
+        };
+        assert!(!fights(false, 1..6).0, "first it waits whether they go");
+        let (fought, what) = fights(false, 1..60);
+        assert!(fought, "{what}");
+        assert!(!fights(true, 1..60).0, "it may be hers");
+    }
+
+    #[test]
     fn a_fight_for_the_way_ends_when_the_way_is_open() {
         let (mut brain, mut world) = on_the_way_past(&[("Snake", 109)], '.');
         assert!(does(&mut brain, &mut world, 1..7).contains(&Deed::Attack(RAT)));
