@@ -766,6 +766,11 @@ impl Pack {
         self.bag.is_some_and(|number| world.containers.contains_key(&number))
     }
 
+    pub(super) fn bag_full(&self, world: &World) -> bool {
+        let bag = self.bag.and_then(|number| world.containers.get(&number));
+        bag.is_some_and(|bag| bag.capacity > 0 && bag.items.len() >= usize::from(bag.capacity))
+    }
+
     /// Everything the bot has on it: what it wears or holds, and what is in the
     /// backpack and the quiver. A shop puts what was bought into a free hand or the belt before
     /// it uses the backpack, so food and potions are counted here.
@@ -1179,6 +1184,8 @@ impl Pack {
             return false;
         }
         let wants_food = self.food_at_hand(world, knowledge) < def.food;
+        let bag = self.carried(world);
+        let full = self.bag_full(world);
         let hands_free = self.hands_free(now);
         let Some(job) = self.job.as_mut() else { return false };
         let things = &world.rules.things;
@@ -1276,7 +1283,6 @@ impl Pack {
             def.take.contains(&name) || knowledge.food(item.id).is_some() || throws(item)
         };
         // Something better than what it wears, unless it has one like it already.
-        let bag = self.bag.and_then(|number| world.containers.get(&number)).map_or(&[][..], |bag| &bag.items);
         let better = |item: &ot_game::Item| {
             !self.unwearable.contains(&item.id)
                 && !bag.iter().any(|own| own.id == item.id)
@@ -1287,9 +1293,14 @@ impl Pack {
                 && !better(item)
                 && def.worth.is_some_and(|worth| knowledge.worth(item.id, here) >= worth.max(1))
         };
+        let fits_on_a_pile = |item: &Item| {
+            world.items().get(item.id).is_some_and(|kind| kind.is_stackable())
+                && bag.iter().any(|own| own.id == item.id && own.count() + item.count() <= things.pile)
+        };
         let wanted = |item: &ot_game::Item| {
             !job.stuck.contains(&item.id)
                 && (room || throws(item))
+                && (!full || fits_on_a_pile(item))
                 && (wants_food || knowledge.food(item.id).is_none())
                 && (kept(item) || better(item) || to_sell(item))
         };
@@ -1974,6 +1985,65 @@ pub(crate) mod tests {
                     assert_eq!(busy, free == 1700);
                 }
                 assert_eq!(matches!(out[..], [Deed::UseItem { item_id: DEAD_RAT, .. }]), free == 1700);
+            }
+        }
+    }
+
+    #[test]
+    fn with_a_full_backpack_it_still_opens_its_kill() {
+        use crate::world::tests::{world, DEAD_RAT, NUGGET};
+        use ot_game::{Report, Thing};
+
+        let mut world = world();
+        world.stats.free_capacity = 100_000;
+        let at = Position::new(101, 100, 7);
+        let thing = Thing::Item(Item::new(DEAD_RAT));
+        world.apply(Report::TileAdd { pos: at, stack_pos: 1, thing }, 0.0, &mut Vec::new());
+        let loot = Loot { take: Vec::new(), free_ounces: 17, food: 0, worth: None, keep: Vec::new() };
+        let (knowledge, mut mover, mut rng) = (Knowledge::default(), Mover::default(), Rng::seeded(1));
+        let items = vec![Item::new(NUGGET)];
+        world.containers.insert(1, Container { capacity: 1, items, ..Default::default() });
+        let mut pack = Pack { bodies: vec![lies(at, 0.0, Whose::Own)], ..Pack::default() }.with_open_bag(1);
+        let mut out = Vec::new();
+        for now in [0.0, 1.0] {
+            pack.loot(&loot, &world, &knowledge, &mut mover, &mut rng, false, now, &mut out);
+        }
+        assert!(matches!(out[..], [Deed::UseItem { item_id: DEAD_RAT, .. }]));
+    }
+
+    #[test]
+    fn with_a_full_backpack_it_takes_only_what_fits_on_one_pile() {
+        let at = Position::new(102, 102, 7);
+        let mut world = World::new(std::rc::Rc::new(items()), crate::profile::rules());
+        world.pos = Some(at);
+        world.stats.free_capacity = 100_000;
+        world.inventory[WEAPON_HAND] = Some(Item::new(SPEAR));
+        let take = vec!["gold coin".into(), "sword".into()];
+        let loot = Loot { take, free_ounces: 17, food: 0, worth: None, keep: Vec::new() };
+        let (knowledge, mut mover, mut rng) = (Knowledge::default(), Mover::default(), Rng::seeded(1));
+        let gold = |count| Item { id: COIN, subtype: Some(count) };
+        for first in [gold(61), Item::new(SWORD), Item::new(SPEAR)] {
+            for capacity in [3, 4, 0] {
+                let items = vec![gold(41), gold(40), Item::new(SWORD)];
+                world.containers.insert(0, Container { capacity, items, ..Default::default() });
+                let items = vec![first, gold(60)];
+                world.containers.insert(1, Container { items, ..Default::default() });
+                let job = Job { at, open: Some(1), ..Job::default() };
+                let mut pack = Pack { job: Some(job), ..Pack::of("paladin") }.with_open_bag(0);
+                let mut out = Vec::new();
+                pack.loot(&loot, &world, &knowledge, &mut mover, &mut rng, false, 1.0, &mut out);
+                if capacity == 3 {
+                    assert!(matches!(out[..], [Deed::MoveThing { item_id: COIN, count: 60, .. }]));
+                    world.containers.get_mut(&1).unwrap().items.pop();
+                    world.containers.get_mut(&0).unwrap().items[1] = gold(100);
+                    out.clear();
+                    for now in [2.0, 3.0] {
+                        pack.loot(&loot, &world, &knowledge, &mut mover, &mut rng, false, now, &mut out);
+                    }
+                    assert_eq!(out, [Deed::CloseContainer(1)]);
+                } else {
+                    assert!(matches!(out[..], [Deed::MoveThing { from: Place::Held { index: 0, .. }, .. }]));
+                }
             }
         }
     }
