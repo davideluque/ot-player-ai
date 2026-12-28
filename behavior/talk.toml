@@ -33,7 +33,7 @@ ago = ["earlier today", "yesterday", "the other day", "back then"]
 unsure = ["hm?", "what do you mean?", "no idea, sorry", "dont know {name}", "good question :)"]
 
 [talk.small.language.doing]
-hang_out = "just standing around a bit"
+hang_out = "standing around a bit"
 meet_people = "staying in town for a while"
 rest = "taking a break"
 hunt = "going hunting"
