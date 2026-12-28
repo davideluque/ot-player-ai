@@ -84,9 +84,10 @@ login = "account"
 password = "password"
 ```
 
-To have the server make the accounts instead, give **every** `[[bot]]` a
-`home` and `vocation`. Even disabled characters go on the list. The list is not
-for beginners in Rookgaard: make those by hand on the game server.
+To have the server make the accounts instead, give each `[[bot]]` a `home` and
+`vocation` unless it starts in Rookgaard. Even disabled characters go on the list.
+On `canary-860`, set `level = 1` to start in Rookgaard. Give the bot a `vocation`
+and leave out `home` to move on at level 8, or set `home = "Rookgaard"` to stay.
 
 1. Run `sudo bots accounts`. It writes `/opt/otbots/new-accounts/list.tsv`
    with account, character, sex, vocation, town and level separated by tabs.
