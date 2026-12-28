@@ -12,7 +12,8 @@ full SHA from whoever checked the round. For an existing installation, read
 [Update](#update) first.
 
 On GitHub under Actions → Package, find the run for that commit or choose
-Run workflow. Download `otbots-x86_64.zip` or `otbots-aarch64.zip` to match
+Run workflow. Use only a run that is green as a whole: the packages are there
+before their installation is tried. Download `otbots-x86_64.zip` or `otbots-aarch64.zip` to match
 the machine (`uname -m`).
 
 Unpacking over an old `otbots` can overwrite files, so use a new empty folder

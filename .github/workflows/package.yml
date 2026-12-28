@@ -1,6 +1,7 @@
 # The bots for an x86 or an ARM machine, ready to install: nobody has to build anything
 # beside a running game. By hand under "Actions", "Package", "Run workflow"; the
-# packages then hang on that run.
+# packages then hang on that run. They are good only if the whole run is green: they are
+# there before they are tried.
 name: Package
 
 on:
@@ -105,11 +106,14 @@ jobs:
           sudo tee -a /srv/otbots/look.sh > /dev/null <<'END'
           set -u
           touch /srv/otbots/var/mine && echo "writes its own folder"
-          touch /opt/otbots/x 2>/dev/null || echo "writes nowhere else"
+          touch /opt/otbots/look/x 2>/dev/null || echo "writes nowhere else"
           [ -z "$(ls -A /home 2>/dev/null)" ] && echo "sees no home"
           timeout 5 bash -c 'exec 3<>/dev/tcp/127.0.0.1/8099' 2>/dev/null && echo "reaches this machine"
           timeout 5 bash -c "exec 3<>/dev/tcp/$there/443" 2>/dev/null || echo "reaches no other"
           END
+          # A folder of the bots' own user, who can write there: only the service keeps it out.
+          sudo install -d -o otbots -g otbots /opt/otbots/look
+          sudo runuser -u otbots -- touch /opt/otbots/look/outside
           (python3 -m http.server 8099 --bind 127.0.0.1 > /dev/null 2>&1 &)
           sleep 2
           # From here one can reach it: so it is the service that keeps the bots from it.
