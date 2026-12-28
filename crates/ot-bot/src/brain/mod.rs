@@ -816,6 +816,11 @@ impl Brain {
         crate::api::watch::acquaintances(&self.shared.people.borrow(), &self.shared.bots.borrow())
     }
 
+    /// Whether something is on its way out of a body into its backpack.
+    pub fn is_taking(&self) -> bool {
+        self.pack.is_taking()
+    }
+
     pub fn on_events(&mut self, world: &World, events: &[Event], now: f64) {
         // With its hand in a body that is not its own it is as good as caught.
         if let Some(body) = self.pack.stole.take().or(self.pack.at_anothers_body()) {

@@ -281,6 +281,10 @@ pub async fn run_session(
                         Event::Message { class: Notice::Small, text } if leaving.is_some() => {
                             status.borrow_mut().detail = format!("waiting to log out: {text}");
                         }
+                        // Why nothing came out of the body: "too heavy", say. Now and then it is about a spell.
+                        Event::Message { class: Notice::Small, text } if brain.is_taking() => {
+                            log::line(name, format!("while taking something: {text}"));
+                        }
                         _ => {}
                     }
                 }
