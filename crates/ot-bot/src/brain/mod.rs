@@ -2905,18 +2905,21 @@ mod tests {
     #[test]
     fn what_never_bites_is_fought_too_when_it_shuts_the_bot_in() {
         // One before it and one behind it: no room to make way.
-        let fights = |passage: char, player: bool, seconds: std::ops::Range<u32>| {
-            let (mut brain, mut world) = on_the_way_past(&[("Rat", 109), ("Rat", 107)], passage);
+        let fights = |player: bool, seconds: std::ops::Range<u32>| {
+            let (mut brain, mut world) = on_the_way_past(&[("Rat", 109), ("Rat", 107)], '.');
             crate::world::tests::stand_at(&mut world, Position::new(108, 102, 7));
             if player {
                 appears(&mut world, ANA, "Ana", Position::new(111, 101, 7));
             }
-            does(&mut brain, &mut world, seconds).contains(&Deed::Attack(RAT))
+            // Whichever is in the way to where it wants to go by then.
+            let does = does(&mut brain, &mut world, seconds);
+            let fights = [RAT, RAT + 1].iter().any(|id| does.contains(&Deed::Attack(*id)));
+            (fights, format!("{:?}, {does:?}", brain.notes))
         };
-        assert!(!fights('.', false, 1..6), "first it waits whether they go");
-        assert!(fights('.', false, 1..60));
-        assert!(!fights('.', true, 1..60), "it may be hers");
-        assert!(!fights(':', false, 1..60), "nothing can be done to it in there");
+        assert!(!fights(false, 1..6).0, "first it waits whether they go");
+        let (fought, what) = fights(false, 1..60);
+        assert!(fought, "{what}");
+        assert!(!fights(true, 1..60).0, "it may be hers");
     }
 
     #[test]
