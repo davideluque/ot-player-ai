@@ -54,10 +54,10 @@ The tests run with every pull request.
 
 ## A new version of the wire
 
-0. If it is a version there is, and a server only writes a few messages in
-   another way, it needs no module: `crates/ot-protocol/src/game/dialect.rs`
-   holds everything two servers of 8.60 disagree on. `v860` is made for one of
-   them, and `messages/8.60-canary` holds only the messages that differ.
+0. If only a few messages differ, no new module is needed. For 8.60, see
+   `crates/ot-protocol/src/game/dialect.rs` for message layouts and `server.rs`
+   beside it for Canary-only opcodes. `messages/8.60-canary` holds only the
+   messages that differ.
 1. Make a module for it next to `v860` (or a crate of its own, if it shares
    nothing) and implement `ot_game::Wire`:
 
@@ -150,9 +150,8 @@ lines the server writes that a bot reads ("You are full.", "Your account
 balance is …"), which weapon each vocation fights with. Every field says in
 its comment which rule of the game it is.
 
-A server with other rules gets its own constant; nothing else changes. One
-test pins every value of today's profile, so changing a rule is always a
-visible decision.
+A server with other rules gets its own constant. One test pins every rule
+of the default profile, `tfs-860`.
 
 Not everything a server does is in `Rules` yet. Still written into the bot's
 knowledge of the map, and to be looked at when a server differs there: where

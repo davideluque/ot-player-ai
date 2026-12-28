@@ -56,7 +56,8 @@ Open the settings with `sudo nano /srv/otbots/config.toml`.
   password and shows where everybody is. Keep it local. Set `enabled = false`
   under `[api]` if unused.
 
-`play` is the usual number. With `[life_around_players]` enabled, resting bots
+`play` is the usual number. With `[life_around_players]` enabled
+(`players_page` must be a local HTTP URL), resting bots
 may join above that number, up to `max_online` and the load limit. If you ask
 for zero, none join. By default, fewer play if the load stays high or free
 memory stays below 500 MB for several minutes.
@@ -188,7 +189,8 @@ leaves one last private backup in `/root`. The characters stay on the server.
 
 - Read `sudo bots log` for the bots and `journalctl -u otbots` for the service.
 - *no account for* means an enabled name is missing from the accounts file.
-- *trying again* means a temporary failure. The waits grow with each failure.
+- *trying again* mostly means a temporary failure. The waits grow with each
+  failure, up to a limit.
 - If the server permanently refuses every bot before its first successful
   login, the service exits with status 3. Correct the cause and run
   `sudo bots start` yourself.

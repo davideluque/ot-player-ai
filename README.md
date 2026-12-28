@@ -66,7 +66,8 @@ Characters may stay in the game after the program exits.
 Add later characters and their accounts by hand. `otbot online N` picks up
 only new names and sets the number up to `max_online`. `otbot reload`
 rereads behaviour files. Restart for changes to `[home]`, general settings
-or existing characters.
+or existing characters. After changing `pack.loot.worth`, restart to update
+the expected loot from each hunting ground.
 
 ## Working on the bots
 
