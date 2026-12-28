@@ -87,14 +87,15 @@ port = 7393
 
 # --- Who the bots are -------------------------------------------------------
 # One entry per character with name and gender. For `otbot accounts list`
-# give each a home and vocation too, even those with enabled = false.
+# give all but beginners a home and vocation too, even those with enabled = false.
 #   vocation     knight, paladin, sorcerer or druid
 #   home         the city it lives in; left out, one is drawn from its name
 #   plays        usual hours, e.g. "15:00-01:30". Bedtime can run up to 45 minutes
 #                late. Left out, it sleeps when another bot can take its place
 #   temperament  friendly, neutral, pushy, thief or killer; left out, drawn
 #   personality  from 0 to 1 each; 0.5 when left out
-#   level        the level its character is made with on a new server
+#   level        starting level on a new server, 8 if left out. On "canary-860"
+#                set level = 1 to start in Rookgaard without a vocation
 #   was          its old name, after its character was renamed on the server:
 #                it keeps its memories, its friends and its looks
 #   enabled      false: it stays away

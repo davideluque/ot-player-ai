@@ -4,8 +4,10 @@
 //! private accounts file.
 
 use crate::config::{BotEntry, Config};
+use crate::profile::Profile;
 use anyhow::{bail, Context, Result};
 use ot_data::Sex;
+use ot_game::rules::NO_VOCATION;
 use serde::Deserialize;
 use std::io::Write;
 use std::path::Path;
@@ -22,6 +24,7 @@ pub fn list(config: &Config) -> Result<String> {
     if bots.is_empty() {
         bail!("no bots are listed in the settings file ([[bot]])");
     }
+    let beginners = Profile::named(&config.server.profile)?.rules().beginners;
     let mut logins = std::collections::HashSet::new();
     let mut text = String::new();
     for bot in &bots {
@@ -29,13 +32,20 @@ pub fn list(config: &Config) -> Result<String> {
         if !logins.insert(login.clone()) {
             bail!("two bots would get the account \"{login}\": their names are too much alike");
         }
-        let Some(home) = &bot.home else { bail!("\"{}\" needs a `home`, the town its character begins in", bot.name) };
-        if bot.vocation.is_empty() {
-            bail!("\"{}\" needs a `vocation`", bot.name);
-        }
+        let (vocation, home, level) = match (bot.level, beginners) {
+            (Some(level), Some(start)) if level < u32::from(start.level) => (NO_VOCATION, start.town, 1),
+            _ => {
+                let Some(home) = bot.home.as_deref() else {
+                    bail!("\"{}\" needs a `home`, the town its character begins in", bot.name)
+                };
+                if bot.vocation.is_empty() {
+                    bail!("\"{}\" needs a `vocation`", bot.name);
+                }
+                (bot.vocation.as_str(), home, bot.level.unwrap_or(FIRST_LEVEL))
+            }
+        };
         let sex = if bot.gender == Sex::Female { "female" } else { "male" };
-        let level = bot.level.unwrap_or(FIRST_LEVEL);
-        text.push_str(&format!("{login}\t{}\t{sex}\t{}\t{home}\t{level}\n", bot.name, bot.vocation));
+        text.push_str(&format!("{login}\t{}\t{sex}\t{vocation}\t{home}\t{level}\n", bot.name));
     }
     Ok(text)
 }
@@ -97,12 +107,36 @@ mod tests {
     use super::*;
     use std::os::unix::fs::PermissionsExt;
 
+    fn bot(name: &str, more: &str) -> String {
+        format!("[[bot]]\nname = \"{name}\"\ngender = \"male\"\n{more}\n")
+    }
+
+    #[test]
+    fn beginners_start_at_level_one_without_a_vocation() {
+        let settings = |text: &str| toml::from_str::<Config>(text).unwrap();
+        let mainland = "vocation = \"knight\"\nhome = \"Thais\"";
+        let mover = bot("Bo", "level = 1\nvocation = \"knight\"");
+        let stayer = bot("Old Brannoc", "level = 1\nhome = \"Rookgaard\"");
+        let seven = bot("Seven", &format!("{mainland}\nlevel = 7"));
+        let eight = bot("Eight", &format!("{mainland}\nlevel = 8"));
+        let config = settings(&format!("[server]\nprofile = \"canary-860\"\n{mover}{stayer}{seven}{eight}"));
+        assert_eq!(
+            list(&config).unwrap(),
+            "bo\tBo\tmale\tnone\tRookgaard\t1\n\
+             oldbrannoc\tOld Brannoc\tmale\tnone\tRookgaard\t1\n\
+             seven\tSeven\tmale\tnone\tRookgaard\t1\n\
+             eight\tEight\tmale\tknight\tThais\t8\n"
+        );
+        // The default profile has no beginners' town.
+        assert_eq!(list(&settings(&seven)).unwrap(), "seven\tSeven\tmale\tknight\tThais\t7\n");
+        assert!(list(&settings(&mover)).unwrap_err().to_string().contains("home"));
+    }
+
     #[test]
     fn from_the_settings_to_a_list_and_from_what_was_made_to_the_accounts_file() {
         let dir = std::env::temp_dir().join(format!("otbot-accounts-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
-        let bot = |name: &str, more: &str| format!("[[bot]]\nname = \"{name}\"\ngender = \"male\"\n{more}\n");
         let settings = |text: String| {
             std::fs::write(dir.join("config.toml"), text).unwrap();
             Config::load(&dir.join("config.toml")).unwrap()

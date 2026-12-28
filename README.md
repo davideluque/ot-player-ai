@@ -44,8 +44,8 @@ section `[account."Character"]` with its name in the heading and quoted
 `login` and `password` values.
 
 For bulk setup, `otbot accounts list` writes a list for your
-[server's tool](docs/DEPLOY.md#accounts). Every character needs a `home` and
-`vocation` for this, even disabled ones. Keep the password JSON outside the
+[server's tool](docs/DEPLOY.md#accounts). All characters except beginners need
+a `home` and `vocation`, even disabled ones. Keep the password JSON outside the
 repository. `otbot accounts take FILE` needs every enabled character and
 refuses an existing accounts file.
 
