@@ -212,7 +212,7 @@ pub struct Reflexes {
     asked_at: f64,
     fleeing: bool,
     /// Not much more, and it has to run: time to heal.
-    pressed: bool,
+    pub(super) pressed: bool,
     next_remedy: f64,
     /// The same for potions: the server has the next one wait, but no spell.
     next_potion: f64,

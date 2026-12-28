@@ -118,6 +118,7 @@ fn back_at(now: f64, personality: &Personality) -> f64 {
 }
 
 /// A plan that comes to nothing so soon after a flight leaves the bot among monsters.
+/// For this long it also goes round the place where it ran for its life or died.
 const AFTER_A_FLIGHT_SECONDS: f64 = 300.0;
 /// Within this time of the last flight on it, a plan does not go on after another one: what
 /// it ran from is still on that way.
@@ -301,7 +302,7 @@ pub struct Brain {
     was_at: String,
     /// Asked to make room: since when, and when it means to log off.
     making_room: Option<(f64, Option<f64>)>,
-    /// Where monsters came without end, and until when it goes round there.
+    /// Places to go round on any walk, and until when.
     crowded: Vec<(Position, f64)>,
     /// Where it had to run or was soon out of mana, and where it was going to hunt then,
     /// and until when it rather hunts elsewhere.
@@ -406,7 +407,7 @@ impl Brain {
         if let Some(balance) = shared.savings.get() {
             pack.shops.learn_balance(balance, f64::NEG_INFINITY);
         }
-        Brain {
+        let mut brain = Brain {
             temper,
             mover: Mover::new(Rc::clone(&shared.knowledge)),
             shared,
@@ -489,6 +490,18 @@ impl Brain {
             can_hunt_at_health: (0, false, 0, 1, false),
             voice,
             status,
+        };
+        brain.avoid_death_place(0.0);
+        brain
+    }
+
+    fn avoid_death_place(&mut self, now: f64) {
+        if let (Some(place), Some(ago)) = (self.shared.death_place, self.shared.seconds_since_death) {
+            let until = AFTER_A_FLIGHT_SECONDS - ago;
+            if now < until {
+                self.crowded.push((place, until));
+                self.can_hunt_known_until = now;
+            }
         }
     }
 
@@ -1242,9 +1255,12 @@ impl Brain {
                 self.can_hunt = home.is_some_and(|home| hunting::any(&self.shared.knowledge, home, &hunter));
                 let mut fears = hunting::fears(&self.shared.knowledge, here, &hunter);
                 self.crowded.retain(|(_, until)| now < *until);
-                fears.extend(self.crowded.iter().map(|(place, _)| (*place, CROWDED_REACH)));
-                self.mover.fear(fears);
                 self.can_hunt_known_until = now + if home.is_some() { CAN_HUNT_HOLDS_SECONDS } else { 3.0 };
+                for &(place, until) in &self.crowded {
+                    fears.push((place, CROWDED_REACH));
+                    self.can_hunt_known_until = self.can_hunt_known_until.min(until);
+                }
+                self.mover.fear(fears);
             }
             // With bare hands a bot holds its own only where it would go hunting
             // that way; anywhere wilder it is as good as unarmed.
@@ -1621,7 +1637,8 @@ impl Brain {
             // Wherever it was going, it is not going there now.
             self.mover.stop();
             self.finds.forget_the_job();
-            let health = (reflexes::health_share(world) * 100.0).round();
+            let share = reflexes::health_share(world);
+            let health = (share * 100.0).round();
             let unarmed = match (self.out_of_its_depth, kit.armed) {
                 (true, pack::Armed::Ready) => ", with little left to fight with",
                 (true, _) => ", with nothing to fight with",
@@ -1632,10 +1649,16 @@ impl Brain {
             let ground = self.trip.and_then(|i| self.shared.knowledge.grounds.get(i)).map(|ground| ground.center);
             self.ran_from.retain(|(_, until)| now < *until);
             self.ran_from.extend(world.pos.into_iter().chain(ground).map(|place| (place, until)));
-            if self.reflexes.has_had_enough() {
-                // Neither back there soon, nor through it on the way elsewhere.
-                self.crowded.extend(world.pos.map(|here| (here, now + CROWDED_SECONDS)));
+            // Even in good health it may be a blow or two from death.
+            let enough = self.reflexes.has_had_enough();
+            let danger = self.reflexes.pressed || share < IN_TROUBLE_SHARE;
+            if enough || (!attacking.is_empty() && danger) {
+                let seconds = if enough { CROWDED_SECONDS } else { AFTER_A_FLIGHT_SECONDS };
+                self.crowded.extend(world.pos.map(|here| (here, now + seconds)));
                 self.can_hunt_known_until = now;
+                self.next_evaluation = now;
+            }
+            if enough {
                 self.notes.push(format!("walks away at {health:.0}% of their health: the monsters keep coming"));
             } else {
                 let foes = self.reflexes.after_it(defs, world, now);
@@ -2448,6 +2471,12 @@ mod tests {
         brain.tick(&world, 1.3, &mut Vec::new());
         assert_eq!((brain.fleeing, brain.chooser.current), (true, None), "asked to leave");
 
+        // Even if it loses the rat at once, the resumed walk already knows where it ran from.
+        let (mut brain, mut world) = on_the_run();
+        world.creatures.get_mut(&RAT).unwrap().visible = false;
+        brain.tick(&world, 1.2, &mut Vec::new());
+        assert!(!brain.fleeing && hunting::feared(brain.mover.fears(), world.pos.unwrap()));
+
         // Rid of the rat, it goes on.
         let rid_of_it = || {
             let (mut brain, mut world) = on_the_run();
@@ -2464,6 +2493,76 @@ mod tests {
         assert_eq!(brain.status.flights, 1);
         let (mut brain, mut world) = rid_of_it();
         assert!(bitten(&mut brain, &mut world, RAT, 9.0 + RAN_BEFORE_SECONDS), "that was another one");
+    }
+
+    #[test]
+    fn it_goes_round_where_it_ran_for_its_life_while_there_is_another_way() {
+        use crate::world::tests::{creature, stand_at};
+        let (home, danger, to) = (Position::new(102, 100, 7), Position::new(112, 100, 7), Position::new(123, 100, 7));
+        let after = |streets: usize| {
+            let mut rows = ["..#####################.."; 10];
+            rows[0] = "::T:.....................";
+            rows[9] = ".........................";
+            let knowledge = Rc::new(crate::knowledge::tests::knowledge(&rows[..streets]));
+            let plan = format!("[plan.main]\nsteps = [{{ wait = [500, 600] }}]\n{RUNS}");
+            let mut brain = brain_with(&plan, Shared { knowledge, ..Shared::default() });
+            let mut world = world();
+            stand_at(&mut world, danger);
+            has(&mut world, 200, 100);
+            brain.tick(&world, 1.0, &mut Vec::new());
+            let (pos, thing) = (Position::new(113, 100, 7), creature(RAT, "Rat", true, 0));
+            world.apply(ot_game::Report::TileAdd { pos, stack_pos: 1, thing }, 1.1, &mut Vec::new());
+            has(&mut world, 40, 100);
+            brain.on_events(&world, &[Event::AttackedBy { id: RAT }], 1.1);
+            brain.tick(&world, 1.1, &mut Vec::new());
+            assert!(brain.fleeing);
+            stand_at(&mut world, home);
+            brain.tick(&world, 3.0, &mut Vec::new());
+            brain.tick(&world, 20.0, &mut Vec::new());
+            assert!(!brain.alarmed);
+            assert!(brain.mover.fears().contains(&(danger, CROWDED_REACH)));
+            (brain, world)
+        };
+        let way = |brain: &Brain| {
+            let route = brain.shared.knowledge.route_fearing(home, to, 0, 0, brain.mover.fears()).unwrap();
+            assert_eq!(route.last(), Some(&to));
+            route
+        };
+        let (mut brain, world) = after(10);
+        assert!(way(&brain).iter().all(|p| p.distance(danger) > CROWDED_REACH));
+        assert!(way(&after(1).0).contains(&danger), "the only way through");
+        brain.tick(&world, 299.0, &mut Vec::new());
+        assert!(!way(&brain).contains(&danger));
+        brain.tick(&world, 302.0, &mut Vec::new());
+        assert!(way(&brain).contains(&danger), "the straight way is back");
+    }
+
+    #[test]
+    fn in_full_health_it_only_goes_round_what_can_hurt_it_badly() {
+        let avoids = |worst_hit| {
+            let (mut brain, mut world) = in_the_street("[plan.main]\nsteps = [{ wait = [500, 600] }]\n", worst_hit);
+            world.inventory[ot_game::Slot::LeftHand] = Some(ot_game::Item::new(crate::world::tests::ROD));
+            has(&mut world, 200, 0);
+            brain.tick(&world, 1.1, &mut Vec::new());
+            brain.on_events(&world, &[Event::AttackedBy { id: RAT }], 9.0);
+            brain.tick(&world, 9.0, &mut Vec::new());
+            assert!(brain.fleeing);
+            !brain.crowded.is_empty()
+        };
+        assert!(!avoids(8));
+        assert!(avoids(110));
+    }
+
+    #[test]
+    fn time_away_counts_towards_going_round_where_it_died() {
+        let place = Position::new(112, 100, 7);
+        let shared = Shared { death_place: Some(place), seconds_since_death: Some(120.0), ..Shared::default() };
+        let mut brain = brain_with("[plan.main]\nsteps = [{ wait = [500, 600] }]\n", shared);
+        let world = world();
+        brain.tick(&world, 1.0, &mut Vec::new());
+        assert!(hunting::feared(brain.mover.fears(), place));
+        brain.tick(&world, 181.0, &mut Vec::new());
+        assert!(!hunting::feared(brain.mover.fears(), place));
     }
 
     /// With the behaviour files as they are: an archer has come to its hunting ground, and sees
