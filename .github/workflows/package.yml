@@ -77,6 +77,11 @@ jobs:
           grep -q 'bots\.play' said.txt
           sudo grep -qx 'behavior = "/opt/otbots/current/behavior"' /srv/otbots/config.toml
           diff -r behavior /opt/otbots/current/behavior
+          # Root makes nothing inside the bots' own folder, there or on an update.
+          if grep -nE '^ *(install|mkdir|chown|chmod|cp|mv|ln|touch) .*"\$home/' try/otbots/deploy/install.sh; then exit 1; fi
+          for folder in var backups; do
+            [ "$(sudo stat -c '%U %G %a %F' "/srv/otbots/$folder")" = "otbots otbots 700 directory" ]
+          done
           # It starts and reads the settings; the example's path to the server's files
           # is all that is wrong.
           if sudo bots check > said.txt 2>&1; then cat said.txt; exit 1; fi
