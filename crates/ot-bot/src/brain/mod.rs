@@ -2453,6 +2453,7 @@ mod tests {
         let files = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../behavior");
         let mut behavior = Behavior::load(&files, &[], crate::profile::rules()).unwrap();
         behavior.company.sociable = (1.0, 1.0);
+        behavior.pack.savings = None; // or it asks at the bank first
         let behavior = Rc::new(behavior);
         let hunts = |lives_there: bool, island, level| {
             let (mut brain, mut world) = among_snakes(island);
