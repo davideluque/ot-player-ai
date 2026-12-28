@@ -1317,7 +1317,7 @@ impl Brain {
                 if self.unload && !can && !at_a_counter {
                     self.unload = false;
                     self.unload_again_at = now + UNLOAD_PAUSE_SECONDS;
-                } else if !self.unload && can && now >= self.unload_again_at {
+                } else if !self.unload && can && now >= self.unload_again_at && !self.pack.is_taking() {
                     let heavy = defs.pack.loot.as_ref().is_some_and(|loot| !loot.has_room(world));
                     self.unload = heavy || self.pack.bag_full(world);
                 }
@@ -3175,6 +3175,22 @@ mod tests {
         brain.tick(&world, 1.0, &mut Vec::new());
         assert_eq!(brain.status.goal.as_deref(), Some("bank"));
         assert!(brain.trip.is_none() && !brain.plan_fights);
+    }
+
+    #[test]
+    fn it_remembers_what_it_is_taking_before_it_goes_to_unload() {
+        use pack::tests::SWORD;
+
+        let (mut brain, mut world) = with_gold_to_deposit();
+        world
+            .containers
+            .insert(1, crate::world::Container { items: vec![ot_game::Item::new(SWORD)], ..Default::default() });
+        brain.chooser.current = brain.behavior.goals.iter().position(|g| g.name == "hunt");
+        brain.trip = Some(0);
+        brain.plan_fights = true;
+        brain.pack.takes_since(world.pos.unwrap(), SWORD, 1.0);
+        brain.tick(&world, 1.0, &mut Vec::new());
+        assert!(!brain.unload);
     }
 
     #[test]

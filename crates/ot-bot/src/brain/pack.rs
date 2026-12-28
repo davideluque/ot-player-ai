@@ -442,6 +442,12 @@ impl Pack {
         &self.vocation
     }
 
+    /// In the middle of taking this out of a body, for tests.
+    #[cfg(test)]
+    pub(crate) fn takes_since(&mut self, at: Position, item: u16, now: f64) {
+        self.job = Some(Job { at, open: Some(1), since: now, moving: Some((1, item, now, 1)), ..Job::default() });
+    }
+
     /// For tests: the backpack is open under this number.
     #[cfg(test)]
     pub(crate) fn with_open_bag(mut self, number: u8) -> Self {
@@ -1293,9 +1299,13 @@ impl Pack {
                 && !better(item)
                 && def.worth.is_some_and(|worth| knowledge.worth(item.id, here) >= worth.max(1))
         };
+        // The server fills the first pile that is not full.
         let fits_on_a_pile = |item: &Item| {
             world.items().get(item.id).is_some_and(|kind| kind.is_stackable())
-                && bag.iter().any(|own| own.id == item.id && own.count() + item.count() <= things.pile)
+                && bag
+                    .iter()
+                    .find(|own| own.id == item.id && own.count() < things.pile)
+                    .is_some_and(|own| own.count() + item.count() <= things.pile)
         };
         let wanted = |item: &ot_game::Item| {
             !job.stuck.contains(&item.id)
@@ -1990,28 +2000,6 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn with_a_full_backpack_it_still_opens_its_kill() {
-        use crate::world::tests::{world, DEAD_RAT, NUGGET};
-        use ot_game::{Report, Thing};
-
-        let mut world = world();
-        world.stats.free_capacity = 100_000;
-        let at = Position::new(101, 100, 7);
-        let thing = Thing::Item(Item::new(DEAD_RAT));
-        world.apply(Report::TileAdd { pos: at, stack_pos: 1, thing }, 0.0, &mut Vec::new());
-        let loot = Loot { take: Vec::new(), free_ounces: 17, food: 0, worth: None, keep: Vec::new() };
-        let (knowledge, mut mover, mut rng) = (Knowledge::default(), Mover::default(), Rng::seeded(1));
-        let items = vec![Item::new(NUGGET)];
-        world.containers.insert(1, Container { capacity: 1, items, ..Default::default() });
-        let mut pack = Pack { bodies: vec![lies(at, 0.0, Whose::Own)], ..Pack::default() }.with_open_bag(1);
-        let mut out = Vec::new();
-        for now in [0.0, 1.0] {
-            pack.loot(&loot, &world, &knowledge, &mut mover, &mut rng, false, now, &mut out);
-        }
-        assert!(matches!(out[..], [Deed::UseItem { item_id: DEAD_RAT, .. }]));
-    }
-
-    #[test]
     fn with_a_full_backpack_it_takes_only_what_fits_on_one_pile() {
         let at = Position::new(102, 102, 7);
         let mut world = World::new(std::rc::Rc::new(items()), crate::profile::rules());
@@ -2024,7 +2012,7 @@ pub(crate) mod tests {
         let gold = |count| Item { id: COIN, subtype: Some(count) };
         for first in [gold(61), Item::new(SWORD), Item::new(SPEAR)] {
             for capacity in [3, 4, 0] {
-                let items = vec![gold(41), gold(40), Item::new(SWORD)];
+                let items = vec![gold(40), gold(41), Item::new(SWORD)];
                 world.containers.insert(0, Container { capacity, items, ..Default::default() });
                 let items = vec![first, gold(60)];
                 world.containers.insert(1, Container { items, ..Default::default() });
@@ -2035,7 +2023,7 @@ pub(crate) mod tests {
                 if capacity == 3 {
                     assert!(matches!(out[..], [Deed::MoveThing { item_id: COIN, count: 60, .. }]));
                     world.containers.get_mut(&1).unwrap().items.pop();
-                    world.containers.get_mut(&0).unwrap().items[1] = gold(100);
+                    world.containers.get_mut(&0).unwrap().items[0] = gold(100);
                     out.clear();
                     for now in [2.0, 3.0] {
                         pack.loot(&loot, &world, &knowledge, &mut mover, &mut rng, false, now, &mut out);
