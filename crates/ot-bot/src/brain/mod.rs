@@ -328,6 +328,8 @@ pub struct Brain {
     finds: finds::Finds,
     errand: bool,
     savings: bool,
+    /// Short of room and able to bank or sell something in town.
+    unload: bool,
     /// What a reaction to an event wants sent: it goes out with the next tick.
     outbox: Vec<Deed>,
     /// With nothing but its fists, on ground it would not hunt on that way.
@@ -476,6 +478,7 @@ impl Brain {
             finds: Default::default(),
             errand: false,
             savings: false,
+            unload: false,
             outbox: Vec::new(),
             out_of_its_depth: false,
             dry: false,
@@ -1294,11 +1297,19 @@ impl Brain {
             // for it went with the deal: nobody walks off in the middle of one.
             let at_a_counter = self.at_a_counter;
             self.needy |= at_a_counter && needy_before;
-            self.errand = (at_a_counter && self.errand)
-                || (settled_in
-                    && shopping::worth_a_visit(world, knowledge, &self.pack, &defs.pack, &defs.reflexes, now));
-            self.savings = (at_a_counter && self.savings)
-                || (settled_in && banking::surplus(&self.pack, world, defs.pack.savings) > 0 && bank);
+            let errand = if settled_in {
+                shopping::first_errand(world, knowledge, &self.pack, &defs.pack, &defs.reflexes, now)
+            } else {
+                None
+            };
+            let deposit = settled_in && bank && banking::surplus(&self.pack, world, defs.pack.savings) > 0;
+            self.errand = (at_a_counter && self.errand) || errand.is_some();
+            self.savings = (at_a_counter && self.savings) || deposit;
+            // Buying alone would only make it heavier. With nowhere to unload, hunt on.
+            let sells = errand == Some(shopping::Errand::Sell);
+            self.unload = defs.pack.loot.as_ref().is_some_and(|loot| !loot.has_room(world))
+                && ((deposit && self.chooser.ready_for(goals, pieces::Input::Savings, now))
+                    || (sells && self.chooser.ready_for(goals, pieces::Input::Errand, now)));
             // Food presses only where nothing mends without it: the rules say.
             self.wont_mend = stuck.contains(&shopping::Errand::Food);
             self.status.kit = match (kit.missing(), stuck.is_empty()) {
@@ -1323,7 +1334,7 @@ impl Brain {
                 && mana < MANA_BACK
                 && shopping::mends(world, knowledge, &self.pack, &defs.pack, &defs.reflexes, now);
             let ran_out = kit.armed == pack::Armed::Empty || self.spent || (sets_out && self.gathers_mana);
-            let may_hunt = self.trip_over || (self.can_hunt && (!ran_out || self.plan_fights));
+            let may_hunt = self.trip_over || (self.can_hunt && !self.unload && (!ran_out || self.plan_fights));
             let mind = Mind {
                 world,
                 personality: &self.personality,
@@ -1777,7 +1788,8 @@ impl Brain {
             self.plans[cur].reset(&mut self.mover, &mut self.voice);
         }
         // What has just fallen, before it is decided whether there is anything left to take.
-        if self.behavior.pack.loot.is_some() && self.shared.bands.borrow().follows(self.shared.owner) {
+        let follows = self.shared.bands.borrow().follows(self.shared.owner);
+        if self.behavior.pack.loot.is_some() && follows {
             let target = self.reflexes.target().filter(|id| !self.company.is_theirs(*id));
             self.pack.watch(world, &self.shared.knowledge, target, now);
         }
@@ -1793,7 +1805,7 @@ impl Brain {
                 patient: self.personality.patient,
                 lazy: self.personality.lazy,
                 busy: self.at_a_counter,
-                spent: self.spent || self.bare || kit.armed == pack::Armed::Empty,
+                spent: self.spent || self.bare || (follows && self.unload) || kit.armed == pack::Armed::Empty,
                 must_leave: self.making_room.is_some(),
                 hunts: false,
                 at_me: &at_me,
@@ -2207,6 +2219,7 @@ impl Brain {
             && !self.spent
             && !self.gathers_mana
             && !self.needy
+            && !self.unload
             && self.can_hunt
             && reflexes::health_share(world) >= HEALTH_TO_GO_ALONG;
         let in_front = self.pack.fights_with(world) == Some(ot_data::items::WeaponKind::Melee);
@@ -3037,6 +3050,80 @@ mod tests {
         }
         world.stats.free_capacity = 100_000;
         (brain, world)
+    }
+
+    #[test]
+    fn short_of_room_it_breaks_off_a_hunt_only_for_gold_it_can_deposit() {
+        use crate::knowledge::PlaceKind;
+        use pack::tests::{items, COIN, SWORD};
+
+        let goes = |free, coins, banker| {
+            let (mut brain, mut world) = beside_a_shop(SWORD, true, 0, &[]);
+            if banker {
+                brain.mover = Mover::default();
+                let town = Rc::get_mut(&mut brain.shared.knowledge).unwrap();
+                let shop = town.places.iter_mut().find(|p| p.kind == PlaceKind::Shop).unwrap();
+                shop.kind = PlaceKind::Bank;
+                brain.mover = Mover::new(Rc::clone(&brain.shared.knowledge));
+            }
+            world.set_items_for_tests(Rc::new(items()));
+            let pile = |count| ot_game::Item { id: COIN, subtype: Some(count) };
+            world.containers.get_mut(&0).unwrap().items = vec![pile(100), pile(100), pile(coins)];
+            has(&mut world, 200, 100);
+            world.stats.free_capacity = free;
+            brain.chooser.current = brain.behavior.goals.iter().position(|g| g.name == "hunt");
+            brain.trip = Some(0);
+            brain.plan_fights = true;
+            brain.tick(&world, 1.0, &mut Vec::new());
+            if brain.status.goal.as_deref() == Some("bank") {
+                assert!(brain.trip.is_none() && !brain.plan_fights);
+                assert!(brain.at_a_counter);
+                // A little more room on the way does not send it straight back.
+                world.stats.free_capacity = 3000;
+                brain.tick(&world, 2.0, &mut Vec::new());
+                assert_eq!(brain.status.goal.as_deref(), Some("bank"));
+            }
+            brain.status.goal.take().unwrap()
+        };
+        assert_eq!(goes(2999, 51, true), "bank");
+        assert_eq!(goes(3000, 51, true), "hunt");
+        assert_eq!(goes(2999, 50, true), "hunt", "the bank would take nothing");
+        assert_eq!(goes(2999, 51, false), "hunt", "no banker");
+    }
+
+    #[test]
+    fn short_of_room_it_sets_out_unless_a_shop_can_take_something_off_it() {
+        use crate::world::tests::{CLUB, NUGGET};
+        use ot_data::npcs::Ware;
+
+        let goes = |pays, resting| {
+            let (mut brain, mut world) = beside_a_shop(CLUB, true, 200, &[]);
+            brain.mover = Mover::default();
+            let town = Rc::get_mut(&mut brain.shared.knowledge).unwrap();
+            let food = Ware { item: HAM, charges: HAM_PRICE, pays: 0 };
+            town.learn_wares("Rashid", vec![food, Ware { item: NUGGET, charges: 0, pays }]);
+            brain.mover = Mover::new(Rc::clone(&brain.shared.knowledge));
+            world.containers.get_mut(&0).unwrap().items.push(ot_game::Item::new(NUGGET));
+            brain.pack.shops.took_to_sell(NUGGET, 1);
+            has(&mut world, 200, 100);
+            world.stats.free_capacity = 50;
+            if resting {
+                let shop = brain.behavior.goals.iter().position(|g| g.name == "shop").unwrap();
+                brain.chooser.rests(shop, 60.0);
+            }
+            brain.tick(&world, 1.0, &mut Vec::new());
+            assert!(brain.errand, "it can at least buy food");
+            if brain.status.goal.as_deref() == Some("shop") {
+                assert!(brain.at_a_counter);
+                brain.tick(&world, 2.0, &mut Vec::new());
+                let bands = brain.shared.bands.borrow();
+                assert!(!bands.mate(brain.shared.owner).unwrap().fit, "no invitation to another hunt");
+            }
+            brain.status.goal.take().unwrap()
+        };
+        assert_eq!(goes(20, false), "shop");
+        assert_eq!(goes(0, false), "hunt", "buying alone would only make it heavier");
+        assert_eq!(goes(20, true), "hunt", "it has just been to the shop");
     }
 
     /// The same for a bot with this in its hand, and how many mana potions it has bought.

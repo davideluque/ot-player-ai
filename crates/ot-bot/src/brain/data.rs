@@ -1111,6 +1111,7 @@ impl Behavior {
                                             take.push(name.ok_or_else(wrong)?.to_lowercase());
                                         }
                                     }
+                                    let free_ounces = f.tiles_in("free_ounces", 0, u32::MAX / 100)?.unwrap_or(0);
                                     let food = f.tiles_in("food", 0, 100)?.unwrap_or(0);
                                     let worth = f.tiles_in("worth", 1, 1_000_000)?;
                                     let mut keep = Vec::new();
@@ -1121,7 +1122,7 @@ impl Behavior {
                                             keep.push(name.ok_or_else(wrong)?.to_lowercase());
                                         }
                                     }
-                                    pack.loot = Some(Loot { take, food, worth, keep });
+                                    pack.loot = Some(Loot { take, free_ounces, food, worth, keep });
                                 }
                                 "eat" => {
                                     let wrong =
@@ -1302,6 +1303,14 @@ steps = [{ wait = [1, 3] }, { turn = "random" }, { turn = "north" }, { wait = 2 
         let with = |value: &str| format!("{GOOD}\n[pack.loot]\nfood = {value}");
         assert_eq!(load(&with("12")).unwrap().pack.loot.unwrap().food, 12);
         assert!(load(&with("true")).is_err());
+    }
+
+    #[test]
+    fn room_for_loot_is_in_whole_ounces() {
+        let with = |value: &str| format!("{GOOD}\n[pack.loot]\nfree_ounces = {value}");
+        assert_eq!(load(&with("17")).unwrap().pack.loot.unwrap().free_ounces, 17);
+        assert!(load(&with("-1")).is_err());
+        assert!(load(&with("0.5")).is_err());
     }
 
     #[test]

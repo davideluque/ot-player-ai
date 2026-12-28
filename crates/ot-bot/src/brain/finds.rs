@@ -352,7 +352,7 @@ mod tests {
         seconds: f64,
     ) -> Vec<Deed> {
         let take = take.iter().map(|name| name.to_string()).collect();
-        let loot = Loot { take, food: 0, worth: None, keep: Vec::new() };
+        let loot = Loot { take, free_ounces: 0, food: 0, worth: None, keep: Vec::new() };
         let is_bot = |name: &str| name.starts_with("Bot");
         let eyes = Eyes { world, knowledge, loot: &loot, is_bot: &is_bot };
         let (mut mover, mut rng, mut out) = (Mover::default(), Rng::seeded(3), Vec::new());
@@ -369,7 +369,7 @@ mod tests {
         let (mut world, at) = scene();
         world.pos = Some(Position::new(102, 100, 7));
         let knowledge = knowledge(&ROW);
-        let loot = Loot { take: vec!["gold nugget".into()], food: 0, worth: None, keep: Vec::new() };
+        let loot = Loot { take: vec!["gold nugget".into()], free_ounces: 0, food: 0, worth: None, keep: Vec::new() };
         let eyes = Eyes { world: &world, knowledge: &knowledge, loot: &loot, is_bot: &|_| false };
         let (mut finds, mut pack) = (Finds::default(), Pack::default());
         let (mut mover, mut rng, mut out) = (Mover::default(), Rng::seeded(3), Vec::new());
@@ -426,7 +426,7 @@ mod tests {
         let knowledge = knowledge(&ROW);
         world.pos = Some(Position::new(102, 100, 7));
         arrives(&mut world, 0x1000_0010, "Ana", 104);
-        let loot = Loot { take: vec!["gold nugget".into()], food: 0, worth: None, keep: Vec::new() };
+        let loot = Loot { take: vec!["gold nugget".into()], free_ounces: 0, food: 0, worth: None, keep: Vec::new() };
         let is_bot = |name: &str| name.starts_with("Bot");
         let mut finds = Finds::default();
         finds.watch(
