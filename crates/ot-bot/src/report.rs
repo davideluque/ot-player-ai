@@ -1,0 +1,442 @@
+//! A log to send away. Only the settings and the log are at hand, so no
+//! speaker can be vouched for as an NPC, nor a creature as a known monster.
+
+use crate::config::Config;
+use crate::log;
+use crate::profile::Profile;
+use anyhow::{bail, Result};
+use ot_game::rules::Words;
+use std::collections::BTreeSet;
+use std::time::{SystemTime, UNIX_EPOCH};
+
+pub fn tell(config: &Config, hours: Option<usize>) -> Result<String> {
+    read(config, hours.unwrap_or(12), SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs())
+}
+
+fn read(config: &Config, hours: usize, now: u64) -> Result<String> {
+    if !(1..=168).contains(&hours) {
+        bail!("otbot report takes 1 to 168 hours");
+    }
+    let from = log::moment(now.saturating_sub(hours as u64 * 3600));
+    let until = log::moment(now);
+    let bots: Vec<&str> = config.list.iter().map(|bot| bot.name.as_str()).collect();
+    let words = &Profile::named(&config.server.profile)?.rules().words;
+    let version = env!("CARGO_PKG_VERSION");
+    let mut out = format!("otbot {version}, last {hours} hours, {} bot(s) in the settings\n", bots.len());
+    out.push_str("Real players' names and words are left out.\n");
+    let mut omitted = 0;
+    let mut kinds = BTreeSet::new();
+    for n in (0..=log::PARTS).rev() {
+        let file = if n == 0 { "otbot.log".into() } else { format!("otbot.log.{n}") };
+        let part = match std::fs::read_to_string(config.paths.runtime.join(file)) {
+            Ok(part) => part,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(e) => return Err(e.into()),
+        };
+        for line in part.lines() {
+            let Some((at, rest)) = line.split_at_checked(20) else { continue };
+            if at < from.as_str() || at > until.as_str() || !timestamp(at) {
+                continue;
+            }
+            let Some((who, text)) = rest.strip_prefix(' ').and_then(|s| s.split_once(": ")) else {
+                omitted += 1;
+                continue;
+            };
+            if who == "otbot" || (bots.contains(&who) && name(who)) {
+                if let Some(safe) = clean(text, &bots, words) {
+                    out += &format!("{at} {who}: {safe}\n");
+                    continue;
+                }
+                // Never copy the first word of an unfamiliar line: it may itself be a name.
+                let known = ["cannot", "could", "gets", "gives", "logout", "the", "thinking", "wants", "while"];
+                let first = text.split_whitespace().next();
+                if let Some(kind) = known.into_iter().find(|&word| Some(word) == first) {
+                    kinds.insert(kind);
+                }
+            }
+            omitted += 1;
+        }
+    }
+    out += &format!("{omitted} lines of other kinds were left out");
+    if !kinds.is_empty() {
+        out += &format!(" ({})", kinds.into_iter().collect::<Vec<_>>().join(", "));
+    }
+    Ok(out)
+}
+
+fn timestamp(at: &str) -> bool {
+    at.bytes().zip(b"0000-00-00 00:00:00Z").all(|(c, &want)| match want {
+        b'0' => c.is_ascii_digit(),
+        _ => c == want,
+    })
+}
+
+// Only item and spell names from the game files follow these beginnings.
+// "takes back what ... left lying" is a different matter.
+const GOODS: &[&str] = &[
+    "takes: # ",
+    "eats: ",
+    "casts: ",
+    "uses: ",
+    "puts on: # ",
+    "puts away: # ",
+    "puts on better equipment: ",
+    "picks up: # ",
+    "buys: # ",
+    "sells: # ",
+];
+
+const PLAIN: &[&str] = &[
+    "logged in",
+    "logged out",
+    "logs off to make room",
+    "logs off until what waits outside has gone",
+    "logs off for # minutes",
+    "died",
+    "died while the connection was gone",
+    "died; back in a while; trying again in # s",
+    "lost the connection; trying again in # s",
+    "the server restarts in # minutes: everybody goes home",
+    "behavior files reloaded",
+    "closes the shop's window",
+    "puts on their own outfit again",
+    "goes hunting alone after all",
+    "leaves the others behind",
+    "moves on to another hunting ground",
+    "has an eye on a body that is not their own",
+    "has a look at a body that somebody left behind",
+    "comes out again: the mark is gone",
+    "keeps out of sight with the mark of a fight on them",
+    "hunts on with the mark of a fight on them",
+    "is stuck at #, #, #: # things in a row have led to nothing",
+    "walks away at #% of their health: the monsters keep coming",
+    "runs for it at #% of their health",
+    "runs for it at #% of their health, with little left to fight with",
+    "runs for it at #% of their health, with nothing to fight with",
+    "stopping: logging every bot out",
+    "stop requested: everybody goes somewhere safe and logs out",
+    "stop requested: logging every bot out",
+    "stopped",
+];
+
+// after_it lists players and monsters together, all in lower case.
+const GROUPS: &[(&str, &str)] = &[
+    ("sets out with ", "a player"),
+    ("asks along: ", "a player"),
+    ("runs for it at #% of their health, from ", "somebody"),
+    ("runs for it at #% of their health, with little left to fight with, from ", "somebody"),
+    ("runs for it at #% of their health, with nothing to fight with, from ", "somebody"),
+];
+
+// Each @ stands for one whole name. Both ends must fit, including the reason.
+const NAMED: &[&str] = &[
+    "@ attacked them",
+    "@ killed them",
+    "@ stole from what they killed",
+    "@ came to their help",
+    "was healed by @",
+    "helps @",
+    "gives @ a potion",
+    "takes back what @ left lying",
+    "was asked by @ to leave the place, and goes",
+    "leaves the place to @, as asked",
+    "hunts side by side with @",
+    "died in the company of @",
+    "waits for @",
+    "follows @ again",
+    "finds no way to where @ went",
+    "joins the party of @",
+    "goes along with @",
+    "goes and stands with @",
+    "goes on without @",
+    "does not go along with @",
+    "does not go along with @: there is a grudge between them",
+    "leaves @: they attacked",
+    "leaves @: was told they can go",
+    "leaves @: the hunt together is over",
+    "leaves @: was asked to keep away from there",
+    "leaves @: lost sight of them",
+    "leaves @: has nothing left to go on with",
+    "leaves @: has to go",
+    "leaves @: was asked to leave the place",
+    "now thinks of @ as a friend",
+    "now thinks of @ as a regular hunting partner",
+    "now thinks of @ as a rival",
+    "now thinks of @ as an enemy",
+    "caught stealing by @: runs off",
+    "caught stealing by @: does not care",
+    "caught stealing by @: is sorry, and leaves the bodies of others alone for now",
+    "picks a fight: attacking @",
+    "is done with @: they are dead",
+    "is done with @: safe from them",
+    "is done with @: got away",
+    "is done with @: they let go",
+    "keeps an eye on @, who is not alone",
+    "lets @ go: other things came first",
+    "lets @ go: they are dead",
+    "lets @ go: they are safe",
+    "lets @ go: no easy win any more",
+    "lets @ go: lost sight of them",
+    "lets @ go: they are never alone",
+    "asks @ to stop: kept taking its monsters",
+    "asks @ to stop: took what it had killed",
+    "leaves @ in peace after all: no chance against them",
+    "leaves @ in peace, though they are no friends: each hunts on their own, and this is no time for a fight",
+    "leaves @ in peace, though they are no friends: they are stronger, and do nothing",
+    "leaves @ in peace, though they are no friends: they do nothing, and it came to hunt",
+    "leaves the place to @, who is no friend: does not feel safe beside them",
+    "leaves the place to @, who is no friend: does not want them near",
+    "lets it be with @, who kept taking its monsters: not worth a fight",
+    "lets it be with @, who took what it had killed: not worth a fight",
+    "leaves the place to @, who kept taking its monsters: no chance against them",
+    "leaves the place to @, who took what it had killed: no chance against them",
+    "leaves the place to @, who kept taking its monsters: rather hunts in peace",
+    "leaves the place to @, who took what it had killed: rather hunts in peace",
+];
+
+const DEFENCE: &[&str] = &[
+    "warns @: maybe they stop when asked",
+    "walks away from @: not worth a fight",
+    "walks away from @: does not fight real players",
+    "runs from @: no chance against them",
+    "runs from @: it goes badly",
+    "fights back against @: can take them on",
+];
+
+const ATTACK: &[&str] = &[
+    "settles an old score with @",
+    "has had enough of @, who kept taking its monsters",
+    "has had enough of @, who took what it had killed",
+];
+
+fn name(s: &str) -> bool {
+    !s.is_empty() && s.trim() == s && s.chars().all(|c| c.is_alphanumeric() || matches!(c, ' ' | '-' | '\''))
+}
+
+fn clean(text: &str, bots: &[&str], words: &Words) -> Option<String> {
+    if let Some(heard) = text.strip_prefix("hears ") {
+        let (who, _) = heard.split_once(": ")?;
+        return Some(if bots.contains(&who) { "hears a bot" } else { "hears a player" }.into());
+    }
+    if let Some(said) = text.strip_prefix("says: ") {
+        let business = [words.greeting, words.trade, words.farewell, words.yes, words.balance];
+        let all = format!("{} all", words.deposit);
+        return Some(if business.contains(&said) || said == all { text } else { "says something" }.into());
+    }
+    // The chooser writes only goals and scores. The hunt ends for one of
+    // tree's own reasons, sometimes with a count of the mana left.
+    if GOODS.iter().any(|start| after(text, start).is_some_and(name))
+        || PLAIN.iter().any(|pattern| after(text, pattern) == Some(""))
+        || (text.starts_with("turns to: ") && text.ends_with(')'))
+        || after(text, "ends the hunt after # minutes: ").is_some()
+    {
+        return Some(text.into());
+    }
+    // Shops and banks are data of the server, and so is what lives at a hunting ground.
+    if text.strip_prefix("gets nowhere with ").and_then(|s| s.split_once(": ")).is_some()
+        || after(text, "chooses the hunting ground at #, #, # (").is_some()
+    {
+        return Some(text.into());
+    }
+    // The step it was at may name somebody it was on its way to; the walk only says why not.
+    if let Some((goal, step)) = text.strip_prefix("gives up on ").and_then(|s| s.split_once(" (at: ")) {
+        let walk = step.rsplit_once("; the walk: ").map_or(String::new(), |(_, why)| format!(" (the walk: {why}"));
+        return goal.chars().all(|c| c.is_ascii_lowercase() || c == '_').then(|| format!("gives up on {goal}{walk}"));
+    }
+    if let Some((nowhere, _)) = text.split_once(" and gives up: ").filter(|(s, _)| s.starts_with("gets nowhere for ")) {
+        return Some(format!("{nowhere} and gives up"));
+    }
+    let bot = |who: &str| bots.iter().copied().find(|bot| bot.eq_ignore_ascii_case(who));
+    for &(pattern, other) in GROUPS {
+        if let Some(list) = after(text, pattern) {
+            let mut names = Vec::new();
+            for who in list.split(", ") {
+                if !name(who) {
+                    return None;
+                }
+                names.push(bot(who).unwrap_or(other));
+            }
+            return Some(format!("{}{}", &text[..text.len() - list.len()], names.join(", ")));
+        }
+    }
+    let ways = ["steps aside, somebody stands in the doorway (", "steps aside, somebody stands in the only way ("];
+    for start in ways {
+        if let Some(who) = text.strip_prefix(start).and_then(|s| s.strip_suffix(')')).filter(|s| name(s)) {
+            let who = if who == "a player" { who } else { bot(who).unwrap_or("somebody") };
+            return Some(format!("{start}{who})"));
+        }
+    }
+    let (note, patterns) = if let Some((note, details)) = text.split_once(" (level ") {
+        odds(details.strip_suffix(')')?)?;
+        (note, DEFENCE)
+    } else if let Some((note, details)) = text.split_once(": level ") {
+        odds(details)?;
+        (note, ATTACK)
+    } else {
+        (text, NAMED)
+    };
+    patterns.iter().find_map(|pattern| {
+        let (before, after) = pattern.split_once('@')?;
+        let who = note.strip_prefix(before)?.strip_suffix(after)?;
+        name(who).then(|| format!("{before}{}{after}{}", bot(who).unwrap_or("a player"), &text[note.len()..]))
+    })
+}
+
+// In a pattern a # stands for a whole number.
+fn after<'a>(mut text: &'a str, pattern: &str) -> Option<&'a str> {
+    let mut parts = pattern.split('#');
+    text = text.strip_prefix(parts.next()?)?;
+    for part in parts {
+        let rest = text.trim_start_matches(|c: char| c.is_ascii_digit());
+        if rest == text {
+            return None;
+        }
+        text = rest.strip_prefix(part)?;
+    }
+    Some(text)
+}
+
+// The rest of duel::Odds::in_words after "level ".
+fn odds(text: &str) -> Option<()> {
+    let mut rest = after(text, "# against about #, health #% against #%")?;
+    for extra in [
+        ", # more at them",
+        ", # friend(s) near",
+        ", nothing to fight with",
+        ", nothing to heal with",
+        ", not let into a safe place yet",
+    ] {
+        rest = after(rest, extra).unwrap_or(rest);
+    }
+    (rest == ", no safe place known" || after(rest, ", # steps to safety") == Some("")).then_some(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn report(text: &str) -> Option<String> {
+        clean(text, &["Thorvik Grim"], &crate::profile::rules().words)
+    }
+
+    #[test]
+    fn only_a_whole_bot_name_survives_in_every_place_a_player_can_be_named() {
+        let odds = "level 12 against about 9, health 80% against 90%, 2 friend(s) near, 15 steps to safety";
+        let cases = [(NAMED, String::new()), (DEFENCE, format!(" ({odds})")), (ATTACK, format!(": {odds}"))];
+        for (patterns, tail) in cases {
+            for pattern in patterns {
+                let note = |who| pattern.replace('@', who) + &tail;
+                for player in ["Golden Rat", "Thorvik", "Thorvik Grim Junior"] {
+                    assert_eq!(report(&note(player)), Some(note("a player")), "{pattern}");
+                }
+                assert_eq!(report(&note("Thorvik Grim")), Some(note("Thorvik Grim")), "{pattern}");
+            }
+        }
+        assert_eq!(report("Golden Rat attacked them").unwrap(), "a player attacked them");
+        assert_eq!(report("sets out with Thorvik Grim, Golden Rat").unwrap(), "sets out with Thorvik Grim, a player");
+        let way = "steps aside, somebody stands in the doorway";
+        assert_eq!(report(&format!("{way} (Golden Rat)")).unwrap(), format!("{way} (somebody)"));
+        let runs = "runs for it at 34% of their health, from";
+        let foes = report(&format!("{runs} golden rat, thorvik grim, rat")).unwrap();
+        assert_eq!(foes, format!("{runs} somebody, Thorvik Grim, somebody"));
+        assert_eq!(report("is done with Golden Rat: got away, says hello"), None);
+        assert_eq!(report(&format!("runs from Golden Rat: it goes badly ({odds}, hello)")), None);
+        assert_eq!(report("was asked by Golden Rat to leave the place, and goes: hello"), None);
+    }
+
+    #[test]
+    fn speech_cannot_supply_a_name_a_word_or_a_log_line() {
+        let forged = "hears X: 2026-12-28 10:00:00Z Thorvik Grim: takes: 1 sword";
+        assert_eq!(report(forged).unwrap(), "hears a player");
+        assert_eq!(report("hears Golden Rat: hi").unwrap(), "hears a player");
+        assert_eq!(report("hears Thorvik Grim: Golden Rat").unwrap(), "hears a bot");
+        assert_eq!(report("says: hi Golden Rat").unwrap(), "says something");
+        assert_eq!(report("says: deposit all please").unwrap(), "says something");
+        for said in ["hi", "trade", "yes", "bye", "balance", "deposit all"] {
+            let text = format!("says: {said}");
+            assert_eq!(report(&text), Some(text));
+        }
+    }
+
+    #[test]
+    fn no_free_text_from_travel_gifts_errors_or_an_unfamiliar_entry() {
+        for text in [
+            "wants to go to town to see Golden Rat",
+            "sailed from town to port to see Golden Rat",
+            "got 2 apples from Golden Rat",
+            "gives Golden Rat 2 apples",
+            "while taking something: Golden Rat says hello",
+            "the server refused the login: private account",
+            "logged out: private password",
+            "could not write private/file",
+            "Golden Rat saw somebody",
+        ] {
+            assert_eq!(report(text), None, "{text}");
+        }
+    }
+
+    #[test]
+    fn giving_up_says_why_and_not_whom_it_was_for() {
+        let nowhere = "gets nowhere for 1.0 minutes at 1, 2, 3 and gives up";
+        assert_eq!(report(&format!("{nowhere}: helping Golden Rat")).unwrap(), nowhere);
+        assert_eq!(
+            report("gives up on travel (at: sail > to Thais, to see Golden Rat)").unwrap(),
+            "gives up on travel"
+        );
+        let walk = "the walk: there is no way: from 1, 2, 7 to 3, 4, 7)";
+        let gives_up = format!("gives up on meet_people (at: beside Golden Rat; {walk}");
+        assert_eq!(report(&gives_up).unwrap(), format!("gives up on meet_people ({walk}"));
+        assert_eq!(report("gives up on Golden Rat (at: idle)"), None);
+    }
+
+    #[test]
+    fn ordinary_deeds_are_unchanged() {
+        for deed in [
+            "takes: 1 sword",
+            "uses: health potion",
+            "eats: bread",
+            "casts: exura",
+            "puts on: 1 hat",
+            "puts away: 2 arrows",
+            "picks up: 1 coin",
+            "buys: 3 apples",
+            "sells: 4 spears",
+            "logs off for 30 minutes",
+            "turns to: nothing (nothing is worth doing right now)",
+            "ends the hunt after 20 minutes: time to go",
+            "gets nowhere with Cornelia: there is no way",
+            "chooses the hunting ground at 1, 2, 7 (ghoul)",
+        ] {
+            assert_eq!(report(deed).as_deref(), Some(deed));
+        }
+    }
+
+    #[test]
+    fn only_the_hours_asked_for_across_log_parts_oldest_first() {
+        let dir = std::env::temp_dir().join(format!("otbot-report-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut config: Config = toml::from_str("[[bot]]\nname = 'Thorvik Grim'\ngender = 'male'").unwrap();
+        config.paths.runtime = dir.clone();
+        let now = 1_798_203_909;
+        let entry = |at, text: &str| format!("{} {text}\n", log::moment(at));
+        let first = entry(now - 3600, "Thorvik Grim: logged in");
+        let last = entry(now, "Thorvik Grim: logged out");
+        std::fs::write(dir.join("otbot.log.5"), entry(now - 3601, "otbot: stopped") + &first).unwrap();
+        let middle = entry(now - 60, "otbot: behavior files reloaded");
+        std::fs::write(dir.join("otbot.log.1"), &middle).unwrap();
+        let hidden = entry(now, "Golden Rat: takes: 1 sword")
+            + &entry(now, "Thorvik: logged in")
+            + &entry(now, "Golden Rat")
+            + &entry(now, "Thorvik Grim: Golden Rat whispers hello")
+            + &entry(now, "otbot: cannot write private/file")
+            + &entry(now, "otbot: the API answers on a private address");
+        std::fs::write(dir.join("otbot.log"), hidden + &last + &entry(now + 1, "otbot: stopped")).unwrap();
+        let out = read(&config, 1, now).unwrap();
+        assert!(out.ends_with(&(first + &middle + &last + "6 lines of other kinds were left out (cannot, the)")));
+        assert!(!out.contains("Golden") && !out.contains("private") && !out.contains("hello"), "{out}");
+        assert!(tell(&config, None).unwrap().contains("last 12 hours, 1 bot(s)"));
+        assert!(read(&config, 168, now).unwrap().contains("otbot: stopped"));
+        assert!(tell(&config, Some(169)).is_err() && tell(&config, Some(0)).is_err());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+}

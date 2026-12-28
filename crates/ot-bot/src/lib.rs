@@ -19,6 +19,7 @@ pub mod pace;
 pub mod pathfind;
 pub mod pressure;
 pub mod profile;
+pub mod report;
 pub mod rng;
 pub mod roster;
 pub mod status;

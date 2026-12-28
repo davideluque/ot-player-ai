@@ -12,7 +12,7 @@ use std::path::{Path, PathBuf};
 const PART: u64 = 10 * 1024 * 1024;
 /// So many full parts are kept beside the one being written: `otbot.log.1` is
 /// the newest of them.
-const PARTS: u32 = 5;
+pub(crate) const PARTS: u32 = 5;
 
 struct File {
     path: PathBuf,
@@ -34,11 +34,21 @@ pub fn open(path: &Path) -> std::io::Result<()> {
 
 pub fn line(who: &str, what: impl std::fmt::Display) {
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
-    let line = format!("{} {who}: {what}\n", moment(now));
+    let line = entry(now, who, what);
     let filed = FILE.with(|slot| slot.borrow_mut().as_mut().is_some_and(|file| file.write(&line).is_ok()));
     if !filed || std::io::stderr().is_terminal() {
         eprint!("{line}");
     }
+}
+
+fn entry(now: u64, who: &str, what: impl std::fmt::Display) -> String {
+    // A second line of speech must never look like a new entry to `report`.
+    let mut line = format!("{} {who}: {what}", moment(now));
+    if line.contains(['\n', '\r']) {
+        line = line.replace(['\n', '\r'], " ");
+    }
+    line.push('\n');
+    line
 }
 
 impl File {
@@ -78,7 +88,7 @@ impl File {
 }
 
 /// A moment in seconds since 1970 as "2026-12-25 13:05:09Z".
-fn moment(seconds: u64) -> String {
+pub(crate) fn moment(seconds: u64) -> String {
     let (h, m, s) = ((seconds / 3600) % 24, (seconds / 60) % 60, seconds % 60);
     // Days to a date, counting years from March so that the leap day comes last.
     let days = seconds / 86400 + 719_468;
@@ -95,6 +105,12 @@ fn moment(seconds: u64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn speech_cannot_start_another_log_entry() {
+        let line = entry(0, "Bot", "hears X: hello\r\n1970-01-01 00:00:00Z Bot: takes: 1 sword");
+        assert_eq!(line, "1970-01-01 00:00:00Z Bot: hears X: hello  1970-01-01 00:00:00Z Bot: takes: 1 sword\n");
+    }
 
     #[test]
     fn moments_have_their_date() {
