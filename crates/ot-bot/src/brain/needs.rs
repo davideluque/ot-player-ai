@@ -42,6 +42,7 @@ impl Need {
 pub struct NeedRates {
     pub rise_per_minute: [f64; Need::ALL.len()],
     pub fall_per_minute: [f64; Need::ALL.len()],
+    pub island_until_level: Option<u32>,
 }
 
 /// How long it lasts this time, as a share of what is usual for one like it.

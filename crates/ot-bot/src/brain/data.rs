@@ -680,6 +680,7 @@ impl Behavior {
         let mut talk: Option<super::talk::TalkDefs> = None;
         let mut relations = RelationDefs::default();
         let mut switch_set = false;
+        let mut needs = NeedRates::default();
         let mut rise = [None; Need::ALL.len()];
         let mut fall = [None; Need::ALL.len()];
         for (file, text) in sources {
@@ -709,6 +710,9 @@ impl Behavior {
                             let mut f = Fields::new(entry, at.clone())?;
                             let missing = || anyhow!("{at}: needs `rise_per_minute`");
                             rise[need as usize] = Some(f.number_in("rise_per_minute", 0.0, 60.0)?.ok_or_else(missing)?);
+                            if need == Need::Hunt {
+                                needs.island_until_level = f.tiles_in("island_until_level", 2, u32::from(u16::MAX))?;
+                            }
                             if need != Need::Restless && f.has("fall_per_minute") {
                                 bail!("{at}: this need only rises; goals ease it with `satisfies`");
                             }
@@ -1156,7 +1160,6 @@ impl Behavior {
             bail!("no goals found: the bots would have nothing to do");
         }
         goals.sort_by(|a, b| a.name.cmp(&b.name));
-        let mut needs = NeedRates::default();
         for need in Need::ALL {
             let i = need as usize;
             // A need no goal looks at may go without rates.

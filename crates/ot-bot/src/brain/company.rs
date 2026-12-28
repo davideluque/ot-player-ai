@@ -27,6 +27,8 @@ const KEEP_TILES: u32 = 2;
 const MEANT_TILES: u32 = 4;
 /// What is said is heard this far.
 const HEARS_TILES: u32 = 7;
+/// A beginner who only walks past need not have the whole ground.
+const STAYS_SECONDS: f64 = 20.0;
 /// It does not tell the same people twice within this time that it is going.
 const SAYS_IT_GOES_AGAIN_SECONDS: f64 = 60.0;
 /// It does not chase monsters further than this from the one it goes along with.
@@ -230,6 +232,8 @@ pub struct Company {
     considered: HashSet<u32>,
     /// A real player has just asked it to leave the place where it hunts.
     asked_away: bool,
+    /// Where a beginner has been in sight, and since when.
+    beginner: Option<(Position, f64)>,
     /// When it last agreed to leave a place.
     gave_way_at: Option<f64>,
     /// Whom it last told that it goes, and when.
@@ -413,6 +417,25 @@ impl Company {
         std::mem::take(&mut self.asked_away)
     }
 
+    /// On the island a player who stays need not ask.
+    pub fn sees_beginner(&mut self, place: Option<Position>, now: f64) {
+        if self.beginner.map(|(at, _)| at) != place {
+            self.beginner = place.map(|at| (at, now));
+        }
+        let Some((_, since)) = self.beginner else { return };
+        if now - since >= STAYS_SECONDS && self.gave_way_at.is_none_or(|at| at < since) {
+            self.give_way(now);
+        }
+    }
+
+    fn give_way(&mut self, now: f64) {
+        self.asked_away = true;
+        self.gave_way_at = Some(now);
+        if self.friend.is_some() {
+            self.goes_since.get_or_insert(now);
+        }
+    }
+
     /// Whether it has agreed to leave a place not long ago: it stays away for so long,
     /// and picks no fight with anybody either.
     pub fn gives_way(&self, now: f64, minutes: f64) -> bool {
@@ -506,8 +529,7 @@ impl Company {
         if let Some(tongue) = asks.filter(|_| friend || scene.hunts) {
             let lines = &scene.defs.tongues[tongue];
             people.tell(format!("was asked by {speaker} to leave the place, and goes"), scene.now);
-            self.asked_away = true;
-            self.gave_way_at = Some(scene.now);
+            self.give_way(scene.now);
             if friend {
                 self.part(&lines.bye, "was told they can go", scene, people, voice, rng);
                 return;
@@ -518,10 +540,6 @@ impl Company {
             });
             if !again && say(&lines.goes, speaker, privately, voice, rng, scene.now) {
                 self.said_it_goes = Some((speaker.to_string(), scene.now));
-            }
-            // Whoever hunts there with other bots goes without them.
-            if self.friend.is_some() {
-                self.goes_since.get_or_insert(scene.now);
             }
             return;
         }
@@ -746,10 +764,10 @@ impl Company {
         let real = strangers.filter(|c| !scene.bots.contains(&c.name.to_lowercase()));
         let real: Vec<Position> = real.map(|c| c.pos).collect();
         self.theirs = self.own_fights.theirs(world, &real, reflexes.target());
-        let turn = |id: u32| reflexes.turn(world, id, now);
-        let foe = foe(scene, friend, them, here, reflexes.target(), &self.theirs, &turn);
         // Asked to leave, it ends its fight, takes what is its own and goes.
         let ends = |id: &u32| Some(*id) == reflexes.target() || scene.at_me.contains(id);
+        let turn = |id| reflexes.turn(world, id, now).filter(|_| self.beginner.is_none() || ends(&id));
+        let foe = foe(scene, friend, them, here, reflexes.target(), &self.theirs, &turn);
         let foe = foe.filter(|id| self.goes_since.is_none() || ends(id));
         if let Some(since) = self.goes_since {
             if now - since > nature::goes_within_seconds(scene.lazy) || (foe.is_none() && !scene.bodies_left) {
