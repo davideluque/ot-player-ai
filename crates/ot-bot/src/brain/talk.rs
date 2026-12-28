@@ -25,7 +25,7 @@ const STILL_TALKING_SECONDS: f64 = 45.0;
 const FORGET_TALK_SECONDS: f64 = 600.0;
 /// An answer that is so much overdue is not given any more.
 const TOO_LATE_SECONDS: f64 = 5.0;
-/// Somebody else's name in a line, or a crowd, makes it theirs.
+/// How far the bot looks for somebody else the speaker might mean.
 const ALONE_TILES: u32 = 7;
 const DAY_SECONDS: u64 = 86_400;
 
@@ -81,6 +81,9 @@ pub struct Tongue {
 #[serde(deny_unknown_fields)]
 pub struct Answer {
     pub hear: Vec<String>,
+    /// Only on the beginners' island, where it wins a tie.
+    #[serde(default)]
+    pub beginners: bool,
     /// Only to somebody the bot remembers something of (`true`), or nothing
     /// (`false`). Without it to anybody.
     #[serde(default)]
@@ -147,6 +150,7 @@ const FACTS: [&str; 8] = ["name", "ago", "doing", "level", "vocation", "city", "
 #[derive(Clone, Debug, Default)]
 pub struct Facts {
     pub level: u32,
+    pub on_island: bool,
     pub vocation: Option<String>,
     pub city: Option<String>,
     pub home: Option<String>,
@@ -251,11 +255,23 @@ impl Talker {
         }
         let key = (key, privately);
         let talking = self.talks.get(&key).is_some_and(|talk| now - talk.last < STILL_TALKING_SECONDS);
-        let alone = || {
-            let close = |c: &&crate::world::Creature| c.pos.z == here.z && c.pos.distance(here) <= ALONE_TILES;
-            world.visible_creatures().filter(somebody).filter(close).count() == 1
+        let for_me = || {
+            let Some(at) = pos else { return false };
+            let mut players = world.visible_creatures().filter(somebody).filter(|c| c.pos.z == here.z);
+            if a_bot {
+                return players.filter(|c| c.pos.distance(here) <= ALONE_TILES).count() == 1;
+            }
+            // Among our own bots only the nearest to the speaker answers.
+            let mine = (here.distance(at), me.id);
+            players.all(|c| {
+                if scene.bots.contains(&c.name.to_lowercase()) {
+                    mine < (c.pos.distance(at), c.id)
+                } else {
+                    c.name.eq_ignore_ascii_case(speaker) || c.pos.distance(here) > ALONE_TILES
+                }
+            })
         };
-        if !(named || privately || talking || alone()) || is_order(speaker, &said) {
+        if !(named || privately || talking || for_me()) || is_order(speaker, &said) {
             return;
         }
         // The language they used before goes first: some words mean something in both.
@@ -263,10 +279,10 @@ impl Talker {
         let order = std::iter::once(before).chain((0..defs.tongues.len()).filter(|i| *i != before));
         let known = scene.people.moments_with(speaker).next().is_some();
         let fits = order.filter_map(|i| {
-            let (words, answer) = closest(&defs.tongues.get(i)?.answers, &said, known)?;
+            let (words, answer) = closest(&defs.tongues.get(i)?.answers, &said, known, scene.facts.on_island)?;
             Some((words, i, answer))
         });
-        let heard = longest(fits, |fit| fit.0).map(|(_, i, answer)| (i, answer));
+        let heard = longest(fits, |(words, _, answer)| (*words, answer.beginners)).map(|(_, i, answer)| (i, answer));
         let (tongue, lines) = match heard {
             Some((tongue, answer)) => (tongue, &answer.say),
             // Only a person is told that the bot did not get it.
@@ -369,14 +385,17 @@ impl Talker {
 
 /// The answer to what was said: "good to see you" is no goodbye, whatever "see you"
 /// alone would be, so the longest phrase counts.
-fn closest<'a>(answers: &'a [Answer], said: &[String], known: bool) -> Option<(usize, &'a Answer)> {
-    let for_them = answers.iter().filter(|answer| answer.remembered.is_none_or(|remembered| remembered == known));
-    longest(for_them.filter_map(|answer| Some((meant(said, &answer.hear)?, answer))), |fit| fit.0)
+fn closest<'a>(answers: &'a [Answer], said: &[String], known: bool, on_island: bool) -> Option<(usize, &'a Answer)> {
+    let for_them = answers.iter().filter(|answer| {
+        (!answer.beginners || on_island) && answer.remembered.is_none_or(|remembered| remembered == known)
+    });
+    let fits = for_them.filter_map(|answer| Some((meant(said, &answer.hear)?, answer)));
+    longest(fits, |(words, answer)| (*words, answer.beginners))
 }
 
-/// The one with the most words; of equals the first.
-fn longest<T>(fits: impl Iterator<Item = T>, words: impl Fn(&T) -> usize) -> Option<T> {
-    fits.reduce(|best, next| if words(&next) > words(&best) { next } else { best })
+/// Most words first, then an answer for beginners. Of equals the first.
+fn longest<T>(fits: impl Iterator<Item = T>, rank: impl Fn(&T) -> (usize, bool)) -> Option<T> {
+    fits.reduce(|best, next| if rank(&next) > rank(&best) { next } else { best })
 }
 
 /// One of the lines for which the bot has all the facts, with them filled in.
@@ -545,6 +564,79 @@ mod tests {
     }
 
     #[test]
+    fn only_the_nearest_bot_answers_a_player() {
+        use crate::world::tests::{creature, ME};
+
+        // Me stands at 100, the speaker at 101. At 102 the other bot wins by id.
+        for (x, winner) in [(103, ME), (102, 21)] {
+            for id in [ME, 21] {
+                let mut s = Setup::new();
+                s.facts.on_island = true;
+                let pos = Position::new(x, 100, 7);
+                let thing = creature(21, "Bruno", true, 0);
+                s.world.apply(Report::TileAdd { pos, stack_pos: 1, thing }, 0.0, &mut Vec::new());
+                s.bots = HashSet::from(["me".into(), "bruno".into()]);
+                s.world.player_id = id;
+                s.world.pos = Some(s.world.me().unwrap().pos);
+                s.hears("where can i hunt here?");
+                assert_eq!(s.says(40.0).len(), usize::from(id == winner), "{x}, {id}");
+
+                s.now += STILL_TALKING_SECONDS;
+                let pos = Position::new(100, 101, 7);
+                let thing = creature(22, "Other", true, 0);
+                s.world.apply(Report::TileAdd { pos, stack_pos: 1, thing }, s.now, &mut Vec::new());
+                s.hears("where can i hunt here?");
+                assert!(s.says(40.0).is_empty(), "another player may be meant");
+            }
+        }
+    }
+
+    #[test]
+    fn a_bot_asking_still_needs_a_name_in_a_crowd() {
+        let mut s = Setup::new();
+        let pos = Position::new(103, 100, 7);
+        let thing = crate::world::tests::creature(21, "Bruno", true, 0);
+        s.world.apply(Report::TileAdd { pos, stack_pos: 1, thing }, 0.0, &mut Vec::new());
+        s.bots = HashSet::from(["ana lind".into(), "bruno".into()]);
+        s.hears("where can i hunt here?");
+        assert!(s.says(20.0).is_empty(), "a bot asked");
+    }
+
+    #[test]
+    fn away_from_the_island_only_ordinary_answers_fit() {
+        let mut s = Setup::new();
+        s.hears("where is the bank?");
+        assert!(s.says(40.0).is_empty());
+        s.hears("where can i hunt here?");
+        let said = s.says(40.0);
+        assert!(said.len() == 1 && !said[0].contains("rats"), "{said:?}");
+    }
+
+    #[test]
+    fn on_the_island_directions_win_a_tie_in_either_language() {
+        let mut s = Setup::new();
+        s.facts.on_island = true;
+        for (question, word) in [
+            ("where can i hunt here?", "rats"),
+            ("¿dónde puedo cazar?", "ratas"),
+            ("how do i get a vocation?", "oracle"),
+            ("como salgo de la isla?", "oraculo"),
+            ("bank? gracias", "paulie"), // Even with a match of the same length in the previous language.
+            ("donde esta el banco?", "paulie"),
+            ("where can i sell my armor?", "trade"),
+            ("donde compro armas?", "trade"),
+            ("i'm new", "rats"),
+            ("soy nuevo", "ratas"),
+            ("any quests here?", "vascalir"),
+            ("hay misiones?", "vascalir"),
+        ] {
+            s.hears(question);
+            let said = s.says(40.0);
+            assert!(said.len() == 1 && said[0].contains(word), "{question}: {said:?}");
+        }
+    }
+
+    #[test]
     fn an_answer_that_comes_too_late_is_not_given() {
         let mut s = Setup::new();
         s.hears("how are you?");
@@ -560,7 +652,7 @@ mod tests {
         let mut s = Setup::new();
         let answers = |s: &Setup, known: bool| {
             let said = words_of("do you remember me");
-            closest(&s.defs.tongues[0].answers, &said, known).unwrap().1.say.clone()
+            closest(&s.defs.tongues[0].answers, &said, known, s.facts.on_island).unwrap().1.say.clone()
         };
         s.hears("do you remember me?");
         let said = s.says(12.0)[0].replace("Ana", "{name}");

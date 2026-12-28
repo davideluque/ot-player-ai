@@ -2224,6 +2224,7 @@ impl Brain {
         let sailed = sailed.filter(|v| self.shared.knowledge.beginners().is_none_or(|i| cities[i].name != v.from));
         talk::Facts {
             level: u32::from(world.stats.level),
+            on_island: self.shared.on_island(world),
             vocation: Some(self.vocation(world).to_string()).filter(|v| !v.is_empty()),
             from: sailed.filter(|v| city.as_ref() == Some(&v.to)).map(|v| v.from.clone()),
             city,
