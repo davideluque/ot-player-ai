@@ -96,10 +96,10 @@ impl Eyes<'_> {
         top_of(self.world, at)
     }
 
-    /// Kept for itself, as it would be from a body.
+    /// Kept for itself. The food limit applies only to bodies.
     fn kept(&self, item: &Item) -> bool {
         let name = self.world.items().name(item.id).to_lowercase();
-        self.loot.take.contains(&name) || (self.loot.food && self.knowledge.food(item.id).is_some())
+        self.loot.take.contains(&name) || (self.loot.food > 0 && self.knowledge.food(item.id).is_some())
     }
 
     fn wanted(&self, item: &Item, here: Position) -> bool {
@@ -352,7 +352,7 @@ mod tests {
         seconds: f64,
     ) -> Vec<Deed> {
         let take = take.iter().map(|name| name.to_string()).collect();
-        let loot = Loot { take, food: false, worth: None, keep: Vec::new() };
+        let loot = Loot { take, food: 0, worth: None, keep: Vec::new() };
         let is_bot = |name: &str| name.starts_with("Bot");
         let eyes = Eyes { world, knowledge, loot: &loot, is_bot: &is_bot };
         let (mut mover, mut rng, mut out) = (Mover::default(), Rng::seeded(3), Vec::new());
@@ -369,7 +369,7 @@ mod tests {
         let (mut world, at) = scene();
         world.pos = Some(Position::new(102, 100, 7));
         let knowledge = knowledge(&ROW);
-        let loot = Loot { take: vec!["gold nugget".into()], food: false, worth: None, keep: Vec::new() };
+        let loot = Loot { take: vec!["gold nugget".into()], food: 0, worth: None, keep: Vec::new() };
         let eyes = Eyes { world: &world, knowledge: &knowledge, loot: &loot, is_bot: &|_| false };
         let (mut finds, mut pack) = (Finds::default(), Pack::default());
         let (mut mover, mut rng, mut out) = (Mover::default(), Rng::seeded(3), Vec::new());
@@ -426,7 +426,7 @@ mod tests {
         let knowledge = knowledge(&ROW);
         world.pos = Some(Position::new(102, 100, 7));
         arrives(&mut world, 0x1000_0010, "Ana", 104);
-        let loot = Loot { take: vec!["gold nugget".into()], food: false, worth: None, keep: Vec::new() };
+        let loot = Loot { take: vec!["gold nugget".into()], food: 0, worth: None, keep: Vec::new() };
         let is_bot = |name: &str| name.starts_with("Bot");
         let mut finds = Finds::default();
         finds.watch(
