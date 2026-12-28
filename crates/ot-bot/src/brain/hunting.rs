@@ -291,7 +291,8 @@ pub fn prospects(knowledge: &Knowledge) -> String {
             let steps = |from, to| knowledge.route(from, to, 2, 0).map_or(0, |route| route.len());
             let (there, on) = (steps(temple, boat.stand), steps(boat.ashore, cities[boat.to].temple));
             let (to, price) = (&cities[boat.to].name, boat.price);
-            out += &format!("  boat   to {to:21} {price} gold, {} ({there} steps, then {on})\n", boat.captain);
+            let kind = if knowledge.beginners() == Some(index) { "guide" } else { "boat" };
+            out += &format!("  {kind:6} to {to:21} {price} gold, {} ({there} steps, then {on})\n", boat.captain);
         }
     }
     out
@@ -511,6 +512,13 @@ pub(crate) mod tests {
             pay: 0.0,
             fits: Default::default(),
         }
+    }
+
+    #[test]
+    fn the_way_off_the_island_is_listed_apart_from_the_boats() {
+        let ways = prospects(&crate::knowledge::tests::with_beginners());
+        assert!(ways.contains("boat   to Eastport"));
+        assert!(ways.contains("guide  to Eastport"));
     }
 
     #[test]

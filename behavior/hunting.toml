@@ -66,6 +66,7 @@ bag = ["backpack", "bag"]   # what a bot that lost its backpack buys, the cheape
 # before that. With its fists alone it hunts only what fists can kill. It is
 # also what an archer fights with while it has no money for a quiver.
 [pack.weapons]
+none = ["sabre", "short sword", "axe", "rapier", "hand axe", "dagger"]   # before choosing a vocation
 knight = ["spear"]
 paladin = ["spear"]
 sorcerer = ["wand of vortex", "spear"]

@@ -1059,7 +1059,8 @@ impl Behavior {
                                 "eat" if pack.eat.is_some() => bail!("{at}: this is already set"),
                                 "supplies" if pack.supplies.is_some() => bail!("{at}: this is already set"),
                                 "weapons" => {
-                                    for (vocation, _) in rules.characters.vocations.iter().copied() {
+                                    let names = rules.characters.vocations.iter().map(|&(name, _)| name);
+                                    for vocation in names.chain([ot_game::rules::NO_VOCATION]) {
                                         if !f.has(vocation) {
                                             continue;
                                         }
@@ -1296,6 +1297,14 @@ steps = [{ wait = [1, 3] }, { turn = "random" }, { turn = "north" }, { wait = 2 
         assert!(load(&format!("{GOOD}\n[home.cities]\nnames = []")).is_err());
         assert!(error("[home.town]\nreach = 100").contains("needs `name`"));
         assert!(load("[home.village]\nname = \"Thais\"").is_err());
+    }
+
+    #[test]
+    fn the_weapon_list_for_beginners_is_read_even_on_a_server_without_an_island() {
+        let files = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../behavior");
+        let behavior = Behavior::load(&files, &[], crate::profile::rules()).unwrap();
+        assert_eq!(behavior.pack.weapons["none"], ["sabre", "short sword", "axe", "rapier", "hand axe", "dagger"]);
+        assert!(load(&format!("{GOOD}\n[pack.weapons]\nunknown = [\"sword\"]")).is_err());
     }
 
     #[test]

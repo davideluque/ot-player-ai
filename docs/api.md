@@ -146,14 +146,14 @@ the game or not.
 | `id` | its id as a creature, the same as in `/v1/creatures`; left out until it has been in the game, and another one after a new login on some servers |
 | `state` | `waiting` (for its turn to log in), `connecting`, `online`, `leaving`, `offline` or `failed` (it will not try again) |
 | `detail` | why it is in this state, in words; often empty |
-| `vocation` | as the bots file has it, such as `knight`; may be empty |
+| `vocation` | as the bots file has it, such as `knight`. Empty when left out, and once it has been seen on the beginners' island |
 | `sex` | `female` or `male`, from the bot's own profile |
 | `temperament` | what it is like with others |
 | `level`, `level_percent`, `experience` | `level_percent` is how far it is to the next level, 0 to 100 |
 | `health`, `max_health`, `mana`, `max_mana` | points |
 | `area` | the town whose surroundings it is in, on whatever floor; left out when no town is near or nothing is known yet |
 | `home`, `city` | the city it lives in, and the one it is in or nearest to; left out where the bots do not live in cities |
-| `journey` | planned boat trip, including the wait. `from` and `to` are cities. `why` is `home`, `hunting`, `shopping`, `friend` or `curiosity`. `text` gives the reason in words. Arrival is a `story` event |
+| `journey` | planned trip, including the wait. `from` and `to` are cities. `why` is `grown up` when leaving the beginners' island, otherwise `home`, `hunting`, `shopping`, `friend` or `curiosity`. `text` gives the reason in words. Arrival is a `story` event |
 | `place`, `direction`, `outfit` | where it is, which way it looks, what it looks like; the last known ones while it is offline |
 | `online_since` | when it came into the game; left out while it is not in it |
 | `doing` | optional `goal`, `kind` (empty, `hunting`, `idle`, `shopping` or `walking`), current plan `steps`, short `text` and the hunting ground's `monsters`, most numerous first |

@@ -211,7 +211,9 @@ pub struct Knowledge {
     pub grounds: Vec<Ground>,
     /// The towns the bots live in; none when they live wherever they are.
     cities: Vec<City>,
-    /// The boats between them that also lead back.
+    /// The beginners' town, always the last of them.
+    beginners: Option<usize>,
+    /// Boats that also lead back, and the one-way passages for beginners.
     crossings: Vec<Crossing>,
     /// Where each captain takes people, by lower-case name.
     sails: HashMap<String, Vec<Sail>>,
@@ -257,7 +259,14 @@ pub struct City {
     hunt_reach: u32,
 }
 
-/// A boat from one city to another, as places in `Knowledge::cities`.
+/// What a passenger says after the greeting, one answer at a time.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Reply {
+    Word(String),
+    Vocation,
+}
+
+/// A passage from one city to another, as places in `Knowledge::cities`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Crossing {
     pub from: usize,
@@ -266,8 +275,7 @@ pub struct Crossing {
     /// Where the captain has its place, and where passengers stand.
     pub at: Position,
     pub stand: Position,
-    /// What one asks the captain for.
-    pub word: String,
+    pub replies: Vec<Reply>,
     pub price: u32,
     pub ashore: Position,
 }
@@ -326,6 +334,7 @@ impl Knowledge {
             temples: Vec::new(),
             grounds: Vec::new(),
             cities: Vec::new(),
+            beginners: None,
             crossings: Vec::new(),
             sails: HashMap::new(),
             lands: Vec::new(),
@@ -1206,25 +1215,31 @@ impl Knowledge {
     /// each. Boats between them are used only where others lead back.
     pub fn live_in(&mut self, towns: &[String], reach: u32, hunt_floors: u8, hunt_reach: u32) -> Result<(), String> {
         let temples = || self.places.iter().filter(|p| p.kind == PlaceKind::Temple);
+        let start = self.rules.beginners.and_then(|b| temples().find(|p| p.name.eq_ignore_ascii_case(b.town)));
+        let city = |p: &Place| City { name: p.name.clone(), temple: p.center, reach, hunt_floors, hunt_reach };
         let mut cities = Vec::new();
         for town in towns {
             let Some(temple) = temples().find(|p| p.name.eq_ignore_ascii_case(town)) else {
                 let known: Vec<&str> = temples().map(|p| p.name.as_str()).collect();
                 return Err(format!("the map has no town \"{town}\" with a temple (it has {})", known.join(", ")));
             };
-            cities.push(City { name: temple.name.clone(), temple: temple.center, reach, hunt_floors, hunt_reach });
+            if start.is_none_or(|p| p.name != temple.name) {
+                cities.push(city(temple));
+            }
         }
+        self.beginners = start.map(|_| cities.len());
+        cities.extend(start.map(city));
         self.cities = cities;
         self.crossings = self.find_crossings();
         Ok(())
     }
 
-    /// The boats between the cities, without those one could not come back from.
+    /// Boats with a way back, followed by the passages for beginners.
     fn find_crossings(&self) -> Vec<Crossing> {
         // One comes ashore on a deck, and may be put on the tile beside it.
         let land = |at: Position| around(at, 1).map(|p| self.region(p)).find(|region| *region != 0).unwrap_or(0);
         let city_of = |at: Position, region: u16| {
-            let index = self.city_index(at)?;
+            let index = self.city_index(at).filter(|i| Some(*i) != self.beginners)?;
             let city = &self.cities[index];
             let near = city.temple.distance(at) <= city.reach && region != 0 && self.region(city.temple) == region;
             near.then_some(index)
@@ -1242,7 +1257,7 @@ impl Knowledge {
                     captain: place.name.clone(),
                     at: place.center,
                     stand: spot.pos,
-                    word: sail.word.clone(),
+                    replies: vec![Reply::Word(sail.word.clone()), Reply::Word(self.rules.words.yes.into())],
                     price: sail.price,
                     ashore,
                 });
@@ -1253,10 +1268,34 @@ impl Knowledge {
             let returns = |c: &Crossing| self.fare(&found, c.to, c.from).is_some();
             let kept: Vec<Crossing> = found.iter().filter(|c| returns(c)).cloned().collect();
             if kept.len() == found.len() {
-                return kept;
+                break;
             }
             found = kept;
         }
+        // Only beginners leave for good. They choose their vocation on the way.
+        let (Some(from), Some(start)) = (self.beginners, self.rules.beginners) else { return found };
+        let Some(npc) = self.places.iter().find(|p| p.name.eq_ignore_ascii_case(start.npc)) else { return found };
+        let Some(spot) = npc.spots.first() else { return found };
+        // One that nobody gets to on foot sends nobody anywhere.
+        if self.region(spot.pos) != self.region(self.cities[from].temple) {
+            return found;
+        }
+        let yes = Reply::Word(self.rules.words.yes.into());
+        let mainland = &self.cities[..from];
+        for (town, _) in start.towns {
+            let Some(to) = mainland.iter().position(|c| c.name.eq_ignore_ascii_case(town)) else { continue };
+            found.push(Crossing {
+                from,
+                to,
+                captain: npc.name.clone(),
+                at: npc.center,
+                stand: spot.pos,
+                replies: vec![yes.clone(), Reply::Word(town.to_lowercase()), Reply::Vocation, yes.clone()],
+                price: 0,
+                ashore: self.cities[to].temple,
+            });
+        }
+        found
     }
 
     /// What it costs at least to get from one city to another by these boats.
@@ -1278,6 +1317,10 @@ impl Knowledge {
         &self.cities
     }
 
+    pub fn beginners(&self) -> Option<usize> {
+        self.beginners
+    }
+
     pub fn crossings(&self) -> &[Crossing] {
         &self.crossings
     }
@@ -1295,7 +1338,9 @@ impl Knowledge {
     pub fn city_index(&self, at: Position) -> Option<usize> {
         let region = self.region(at);
         let elsewhere = |city: &City| region != 0 && self.region(city.temple) != region;
+        // Beyond the island the nearest temple may still be its own, across the sea.
         let cities = self.cities.iter().enumerate();
+        let cities = cities.filter(|(i, city)| Some(*i) != self.beginners || city.temple.distance(at) <= city.reach);
         cities.min_by_key(|(_, city)| (elsewhere(city), city.temple.distance(at))).map(|(index, _)| index)
     }
 
@@ -2208,13 +2253,32 @@ pub(crate) mod tests {
     /// Three islands, each a town with snakes to hunt: Westhaven and Eastport,
     /// with a boat both ways, and Farholm, where a boat goes and none leaves.
     pub(crate) fn islands() -> Knowledge {
+        islands_with(crate::profile::rules())
+    }
+
+    pub(crate) fn with_beginners() -> Knowledge {
+        let beginners = ot_game::rules::Beginners {
+            town: "Littleport",
+            npc: "The Guide",
+            level: 8,
+            towns: &[("Westhaven", 75), ("Eastport", 25)],
+        };
+        islands_with(Box::leak(Box::new(Rules { beginners: Some(beginners), ..*crate::profile::rules() })))
+    }
+
+    fn islands_with(rules: &'static Rules) -> Knowledge {
         use ot_data::monsters::{Attack, Monster};
-        let coast = "#".repeat(26 * 3);
-        let shore = "#......................s.#".repeat(3);
-        let middle = "#:T:::.................s.#".repeat(3);
+        let n = if rules.beginners.is_some() { 4 } else { 3 };
+        let coast = "#".repeat(26 * n);
+        let shore = "#......................s.#".repeat(n);
+        let middle = "#:T:::.................s.#".repeat(n);
         let (mut map, mut spawns) = town(&[&coast, &shore, &middle, &shore, &coast]);
-        for (town, name) in map.towns.iter_mut().zip(["Westhaven", "Eastport", "Farholm"]) {
+        for (town, name) in map.towns.iter_mut().zip(["Westhaven", "Eastport", "Farholm", "Littleport"]) {
             town.name = name.into();
+        }
+        if rules.beginners.is_some() {
+            spawns.push(Spawn { name: "The Guide".into(), is_npc: true, pos: (184, 101, 7), radius: 0 });
+            spawns.push(Spawn { name: "Banker".into(), is_npc: true, pos: (197, 101, 7), radius: 0 });
         }
         for (name, x) in [("Captain West", 6), ("Captain East", 32)] {
             spawns.push(Spawn { name: name.into(), is_npc: true, pos: (100 + x, 101, 7), radius: 0 });
@@ -2224,6 +2288,7 @@ pub(crate) mod tests {
         let mut captain = |name: &str, sails| data.npcs.add(name, ot_data::Npc { sails, ..Default::default() });
         captain("Captain West", vec![sail("eastport", 30, 33), sail("farholm", 5, 60), sail("the moon", 1, 900)]);
         captain("Captain East", vec![sail("westhaven", 40, 7)]);
+        data.npcs.add("Banker", ot_data::Npc { kind: Some("bank".into()), ..Default::default() });
         let bite = Attack { name: "melee".into(), interval_ms: 2000, chance: 100, max_damage: 8, ..Attack::default() };
         data.monsters.add(Monster {
             name: "Snake".into(),
@@ -2232,17 +2297,39 @@ pub(crate) mod tests {
             attacks: vec![bite],
             ..Monster::default()
         });
-        let mut k = Knowledge::from_data(&mut data, crate::profile::rules());
+        let mut k = Knowledge::from_data(&mut data, rules);
         k.live_in(&["Westhaven".into(), "Eastport".into(), "Farholm".into()], 30, 0, 30).unwrap();
         k
     }
 
     #[test]
+    fn the_beginners_town_is_added_once_and_only_has_passages_out() {
+        let mut k = with_beginners();
+        assert_eq!(k.beginners(), Some(3));
+        assert_eq!(k.city_index(at(80, 2)), Some(3));
+        assert_eq!(k.city_index(at(76, 2)), Some(2), "the other shore is nearer the island but on foot from Farholm");
+        assert_eq!(k.city_index(at(111, 2)), Some(2), "off the map, beyond the island's reach");
+        let (passage, fare) = k.boat(3, 1).unwrap();
+        assert_eq!((passage.captain.as_str(), passage.ashore, fare), ("The Guide", at(28, 2), 0));
+        assert!(k.boat(1, 3).is_none());
+        k.live_in(&["Littleport".into(), "Eastport".into()], 30, 0, 30).unwrap();
+        assert_eq!(k.cities().iter().map(|c| c.name.as_str()).collect::<Vec<_>>(), ["Eastport", "Littleport"]);
+        assert_eq!(k.crossings().len(), 1);
+        k.live_in(&["Farholm".into()], 30, 0, 30).unwrap();
+        assert_eq!(k.beginners(), Some(1));
+        assert!(k.crossings().is_empty());
+        k.places.retain(|p| p.name != "Littleport");
+        k.live_in(&["Eastport".into()], 30, 0, 30).unwrap();
+        assert_eq!((k.beginners(), k.cities().len()), (None, 1));
+        assert!(k.crossings().is_empty());
+    }
+
+    #[test]
     fn boats_are_known_only_where_others_lead_back() {
         let k = islands();
-        let boats: Vec<(usize, usize, &str, u32)> =
-            k.crossings().iter().map(|c| (c.from, c.to, c.word.as_str(), c.price)).collect();
-        assert_eq!(boats, [(0, 1, "eastport", 30), (1, 0, "westhaven", 40)], "nobody comes back from Farholm");
+        let boats: Vec<_> = k.crossings().iter().map(|c| (c.from, c.to, &c.replies, c.price)).collect();
+        let asks = |town: &str| vec![Reply::Word(town.into()), Reply::Word("yes".into())];
+        assert_eq!(boats, [(0, 1, &asks("eastport"), 30), (1, 0, &asks("westhaven"), 40)]);
         assert_eq!(k.boat(0, 1).map(|(boat, fare)| (boat.captain.as_str(), fare)), Some(("Captain West", 30)));
         assert!(k.boat(0, 2).is_none());
         // Whose land it is goes by what one can walk to, and what there is to

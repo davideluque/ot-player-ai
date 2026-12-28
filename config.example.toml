@@ -98,6 +98,12 @@ port = 7393
 #   was          its old name, after its character was renamed on the server:
 #                it keeps its memories, its friends and its looks
 #   enabled      false: it stays away
+#
+# On "canary-860" a beginner in Rookgaard takes its vocation at level 8.
+# Without a home it chooses Thais, Carlin or Venore there and lives in it from
+# then on; Thais the most often. With home = "Rookgaard" or no vocation to
+# choose, it stays. There is no way back.
+#
 # These twenty are an example that works with the cities of "canary-860".
 
 [[bot]]

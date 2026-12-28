@@ -19,6 +19,10 @@ pub struct Layers {
     pub added: Vec<(Xyz, u16)>,
 }
 
+/// Steps whose script only shows a hint to somebody on a quest: the way into the
+/// academy of Rookgaard, through its hall to the beginners' guide and down to the bank.
+const ONLY_A_HINT: [u64; 3] = [50315, 50335, 50336];
+
 fn place(value: &Value) -> Option<Xyz> {
     let number = |key: &str| value.get(key)?.as_u64();
     Some((number("x")?.try_into().ok()?, number("y")?.try_into().ok()?, number("z")?.try_into().ok()?))
@@ -31,7 +35,9 @@ fn add_layer(layers: &mut Layers, layer: &Value) -> Result<(), DataError> {
         if let Some(at) = source.pointer("/selector/position").and_then(place) {
             let marked = |key: &str| object.pointer(&format!("/attributes/{key}")).is_some();
             let acts = object.get("behaviors").and_then(Value::as_array).is_some_and(|list| !list.is_empty());
-            if marked("aid") || marked("uid") || acts {
+            let hint =
+                object.pointer("/attributes/aid").and_then(Value::as_u64).is_some_and(|id| ONLY_A_HINT.contains(&id));
+            if (marked("aid") && !hint) || marked("uid") || acts {
                 layers.scripted.insert(at);
             }
         }
@@ -82,7 +88,12 @@ mod tests {
         ]});
         let mut layers = Layers::default();
         add_layer(&mut layers, &layer).unwrap();
-        assert_eq!(layers.scripted, HashSet::from([(100, 101, 7)]), "a text on a sign harms nobody");
+        for id in [50315, 50335, 50336] {
+            let hint = serde_json::json!({"objects": [{"kind": "item", "attributes": {"aid": id},
+                "source": {"mode": "map", "selector": {"position": {"x": 104, "y": 101, "z": 7}}}}]});
+            add_layer(&mut layers, &hint).unwrap();
+        }
+        assert_eq!(layers.scripted, HashSet::from([(100, 101, 7)]), "a text on a sign and a hint harm nobody");
         assert_eq!(layers.added, [((103, 101, 7), 4845)]);
         assert!(add_layer(&mut layers, &serde_json::json!({})).is_err());
     }

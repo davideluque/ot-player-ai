@@ -1624,6 +1624,34 @@ mod tests {
     }
 
     #[test]
+    fn a_beginner_buys_a_better_blade_and_armour_when_it_can_afford_them() {
+        use ot_data::items::{Gear, WornOn};
+        const AXE: u16 = 12;
+        const ARMOUR: u16 = 13;
+        let mut types = items();
+        let blade = WornOn::WeaponHand;
+        let gear = [(AXE, blade, 8, "axe"), (SWORD, blade, 14, "sword"), (ARMOUR, WornOn::Body, 4, "")];
+        for (id, on, worth, line) in gear {
+            types.set_gear(id, Gear { on, worth, line: line.into(), level: 0, vocations: vec![] });
+        }
+        types.set_arms(AXE, types.arms(SWORD).unwrap().clone());
+        let mut town = town();
+        let sells = |item, charges| Ware { item, charges, pays: 0 };
+        town.learn_wares("Rashid", vec![sells(SWORD, 25), sells(ARMOUR, 10)]);
+        let mut world = bot(Some(AXE), None, true, 100);
+        world.set_items_for_tests(Rc::new(types));
+        let better = |world: &World, gold| {
+            let mut pack = Pack::of("none").with_open_bag(0);
+            pack.shops.learn_balance(gold, 0.0);
+            Wishes::new(world, &town, &pack, &defs(), &ReflexDefs::default(), 0.0).better
+        };
+        assert_eq!(better(&world, 10), None);
+        assert_eq!(better(&world, 50), Some(SWORD));
+        world.inventory[Slot::LeftHand] = Some(Item::new(SWORD));
+        assert_eq!(better(&world, 50), Some(ARMOUR));
+    }
+
+    #[test]
     fn with_money_to_spare_it_buys_what_improves_it_most() {
         const OLD: u16 = 12;
         const CHAIN: u16 = 13;

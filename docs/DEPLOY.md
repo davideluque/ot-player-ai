@@ -57,6 +57,11 @@ Open the settings with `sudo nano /srv/otbots/config.toml`.
   password and shows where everybody is. Keep it local. Set `enabled = false`
   under `[api]` if unused.
 
+On `canary-860` a beginner in Rookgaard chooses its `vocation` at level 8.
+Leave out `home` and it chooses Thais, Carlin or Venore, Thais the most often,
+and lives there from then on. With `home = "Rookgaard"` or no vocation it stays
+on the island. There is no way back.
+
 `play` is the usual number. With `[life_around_players]` enabled
 (`players_page` must be a local HTTP URL), resting bots
 may join above that number, up to `max_online` and the load limit. If you ask
@@ -80,7 +85,8 @@ password = "password"
 ```
 
 To have the server make the accounts instead, give **every** `[[bot]]` a
-`home` and `vocation`. Even disabled characters go on the list.
+`home` and `vocation`. Even disabled characters go on the list. The list is not
+for beginners in Rookgaard: make those by hand on the game server.
 
 1. Run `sudo bots accounts`. It writes `/opt/otbots/new-accounts/list.tsv`
    with account, character, sex, vocation, town and level separated by tabs.

@@ -91,6 +91,10 @@ impl Banking {
     /// `ask`: go also when there is nothing to deposit, to hear what the account
     /// holds, if the bot does not know.
     pub fn tick(&mut self, ask: bool, ctx: &mut Ctx) -> Status {
+        // Leaving the island costs nothing, and its bank may be out of reach.
+        if !ask && ctx.journey.as_ref().is_some_and(|j| matches!(j.why, super::travel::Why::GrownUp(_))) {
+            return Status::Success;
+        }
         ctx.banking = true;
         let (world, now) = (ctx.world, ctx.now);
         let Some(here) = world.pos else { return Status::Failure };
