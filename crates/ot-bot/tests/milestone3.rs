@@ -232,7 +232,7 @@ steps = [
 
 [pack.loot]
 take = ["gold coin"]
-food = true
+food = 12
 worth = 1
 
 [pack.eat]

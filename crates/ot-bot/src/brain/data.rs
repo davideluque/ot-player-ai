@@ -1111,11 +1111,7 @@ impl Behavior {
                                             take.push(name.ok_or_else(wrong)?.to_lowercase());
                                         }
                                     }
-                                    let food = match f.get("food") {
-                                        None => false,
-                                        Some(Value::Boolean(food)) => *food,
-                                        Some(_) => bail!("{at}: `food` is true or false"),
-                                    };
+                                    let food = f.tiles_in("food", 0, 100)?.unwrap_or(0);
                                     let worth = f.tiles_in("worth", 1, 1_000_000)?;
                                     let mut keep = Vec::new();
                                     if f.has("keep") {
@@ -1299,6 +1295,13 @@ steps = [{ wait = [1, 3] }, { turn = "random" }, { turn = "north" }, { wait = 2 
         assert!(load(&format!("{GOOD}\n[home.cities]\nnames = []")).is_err());
         assert!(error("[home.town]\nreach = 100").contains("needs `name`"));
         assert!(load("[home.village]\nname = \"Thais\"").is_err());
+    }
+
+    #[test]
+    fn loot_food_is_a_count_of_pieces() {
+        let with = |value: &str| format!("{GOOD}\n[pack.loot]\nfood = {value}");
+        assert_eq!(load(&with("12")).unwrap().pack.loot.unwrap().food, 12);
+        assert!(load(&with("true")).is_err());
     }
 
     #[test]
