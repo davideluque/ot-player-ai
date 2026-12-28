@@ -1182,6 +1182,10 @@ mod tests {
         assert_eq!(left("good to see you"), Vec::<String>::new(), "no order to leave");
         assert_eq!(left("nice to see you, come with me"), words_of("come with me"));
         assert_eq!(left("see you"), words_of("see you"));
+        let company = Company::default();
+        let order = |text: &str| company.is_order("Player", &words_of(text), &behavior.company);
+        assert!(!order("help me start") && !order("help me get started") && !order("ayudame a empezar"));
+        assert!(order("help me") && order("ayudame"));
         for tongue in &behavior.company.tongues {
             for line in &tongue.leave {
                 let said = words_of(line);
