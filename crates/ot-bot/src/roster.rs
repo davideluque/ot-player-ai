@@ -13,7 +13,6 @@
 
 use std::cell::{Cell, RefCell};
 use std::collections::VecDeque;
-use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 use tokio::sync::watch;
 
@@ -363,28 +362,6 @@ impl Roster {
     }
 }
 
-/// Where the number is kept from one run of the program to the next.
-pub fn file(runtime: &Path) -> PathBuf {
-    runtime.join("online.txt")
-}
-
-/// The number last asked for, if any; otherwise `play`, the one in the settings.
-/// Whoever changes the settings after asking for a number means the new one.
-pub fn remembered(runtime: &Path, play: usize) -> usize {
-    let text = std::fs::read_to_string(file(runtime)).unwrap_or_default();
-    let mut numbers = text.split_whitespace().map(|word| word.parse::<usize>().ok());
-    match (numbers.next().flatten(), numbers.next().flatten()) {
-        (Some(wanted), Some(of)) if of == play => wanted,
-        _ => play,
-    }
-}
-
-/// Keeps the number asked for, and beside it what the settings said then.
-pub fn remember(runtime: &Path, wanted: usize, play: usize) -> std::io::Result<()> {
-    std::fs::create_dir_all(runtime)?;
-    std::fs::write(file(runtime), format!("{wanted} {play}\n"))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -636,18 +613,5 @@ mod tests {
         let rest = async { roster.rest(soon) };
         let (heard, ()) = tokio::join!(tokio::time::timeout(soon, roster.no_room_for("Ben")), rest);
         assert!(heard.is_ok(), "nor while everybody rests");
-    }
-
-    #[test]
-    fn the_number_is_remembered_until_the_settings_say_another() {
-        let dir = std::env::temp_dir().join(format!("otbot-roster-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        assert_eq!(remembered(&dir, 5), 5, "nothing kept: as many as the config allows");
-        remember(&dir, 3, 5).unwrap();
-        assert_eq!(remembered(&dir, 5), 3);
-        assert_eq!(remembered(&dir, 8), 8, "somebody changed the settings since");
-        std::fs::write(file(&dir), "many").unwrap();
-        assert_eq!(remembered(&dir, 5), 5);
-        let _ = std::fs::remove_dir_all(&dir);
     }
 }

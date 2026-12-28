@@ -5,6 +5,7 @@ use ot_bot::config::Config;
 use ot_bot::control::{self, Command};
 use ot_bot::status::{self, BotStatus};
 use ot_bot::{log, manager};
+use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -29,13 +30,13 @@ otbot: simulated players for Open Tibia servers
 usage: otbot [--config FILE] [--behavior FOLDER] COMMAND
 
   start [N] [--detach]
-                     log the bots in, one at a time, N of them at once;
-                     --detach runs in the background
+                     log the bots in one at a time, up to bots.play
+                     or N for this run. --detach runs in the background
   stop [--now]       every bot goes somewhere safe and logs out, then the program
                      ends: some minutes; --now logs them out where they are
   status [--watch]   what each bot is doing and why (--json for the raw data)
-  online [N]         how many bots may be online at once; with N, change it now
-                     (no restart; it is remembered; bots come and go one at a time)
+  online [N]         how many bots may be online at once. With N, change it
+                     for this run only. Bots come and go one at a time.
   reload             re-read the behavior files without stopping
   check              check the config and behavior files without connecting
   knowledge          what the bots know about the map: places and spots to stand on
@@ -142,9 +143,6 @@ fn run(mut args: Vec<String>) -> Result<()> {
         };
     }
     let mut config = Config::load(&config_path)?;
-    if let Some(folder) = behavior {
-        config.paths.behavior = folder;
-    }
     let runtime =
         tokio::runtime::Builder::new_current_thread().enable_all().build().context("cannot start the runtime")?;
     let local = tokio::task::LocalSet::new();
@@ -152,10 +150,16 @@ fn run(mut args: Vec<String>) -> Result<()> {
         if runtime.block_on(control::send(&config.paths.runtime, Command::Status))?.is_some() {
             bail!("otbot is already running here; to change the number: `otbot online {wanted}`");
         }
-        keep_the_number(&config, wanted)?;
+        start_with(&mut config, wanted)?;
+    }
+    if command == "start" && detach {
+        let args = start_args(&config_path, behavior.as_deref(), wanted);
+        return start_detached(&config.paths.runtime, args, &runtime);
+    }
+    if let Some(folder) = behavior {
+        config.paths.behavior = folder;
     }
     match command.as_str() {
-        "start" if detach => start_detached(&config, &config_path, &runtime),
         "start" => {
             let dir = &config.paths.runtime;
             std::fs::create_dir_all(dir).with_context(|| format!("cannot create {}", dir.display()))?;
@@ -185,7 +189,7 @@ fn run(mut args: Vec<String>) -> Result<()> {
         "online" => match runtime.block_on(control::send(&config.paths.runtime, Command::Online(wanted)))? {
             Some(answer) if answer.starts_with("ok: ") => say(answer.trim_start_matches("ok: ")),
             Some(answer) => Err(anyhow!("{}", answer.trim_start_matches("error: "))),
-            None => online_while_stopped(&config, wanted),
+            None => say(&online_while_stopped(&config, wanted)?),
         },
         "story" => {
             let file = config.paths.runtime.join("memory.sqlite");
@@ -199,29 +203,22 @@ fn run(mut args: Vec<String>) -> Result<()> {
     }
 }
 
-/// `otbot online` with the program not running: the number is kept in its file,
-/// so it can be read and changed all the same.
-fn online_while_stopped(config: &Config, wanted: Option<usize>) -> Result<()> {
-    let most = config.bots.max_online;
-    let Some(wanted) = wanted else {
-        let kept = ot_bot::roster::remembered(&config.paths.runtime, config.bots.play()).min(most);
-        return say(&format!(
-            "otbot is not running. When it starts, {kept} may be online at once (the config file allows up to {most})."
-        ));
-    };
-    keep_the_number(config, wanted)?;
-    say(&format!("otbot is not running. When it starts, {wanted} may be online at once."))
+fn online_while_stopped(config: &Config, wanted: Option<usize>) -> Result<String> {
+    if wanted.is_some() {
+        bail!("otbot is not running. Nothing was changed. Set bots.play in the config file for the next start.");
+    }
+    Ok(format!("otbot is not running. The config file says {} may play at once.", config.bots.play()))
 }
 
-/// Writes down how many are to play, for the program that starts next.
-fn keep_the_number(config: &Config, wanted: usize) -> Result<()> {
+fn start_with(config: &mut Config, wanted: usize) -> Result<()> {
     let most = config.bots.max_online;
     if wanted > most {
         bail!(
             "the config file allows at most {most} online (max_online under [bots]); {wanted} is more than that, so nothing was changed"
         );
     }
-    ot_bot::roster::remember(&config.paths.runtime, wanted, config.bots.play()).context("cannot remember the number")
+    config.bots.play = Some(wanted);
+    Ok(())
 }
 
 fn say(line: &str) -> Result<()> {
@@ -245,9 +242,22 @@ async fn signals() {
     }
 }
 
-fn start_detached(config: &Config, config_path: &Path, runtime: &tokio::runtime::Runtime) -> Result<()> {
+/// The child starts in the same folder, so relative paths mean the same thing.
+fn start_args(config: &Path, behavior: Option<&Path>, wanted: Option<usize>) -> Vec<OsString> {
+    let mut args = vec![OsString::from("--config"), config.as_os_str().to_owned()];
+    if let Some(folder) = behavior {
+        args.push("--behavior".into());
+        args.push(folder.as_os_str().to_owned());
+    }
+    args.push("start".into());
+    if let Some(number) = wanted {
+        args.push(number.to_string().into());
+    }
+    args
+}
+
+fn start_detached(dir: &Path, args: Vec<OsString>, runtime: &tokio::runtime::Runtime) -> Result<()> {
     use std::os::unix::process::CommandExt;
-    let dir = &config.paths.runtime;
     if runtime.block_on(control::send(dir, Command::Status))?.is_some() {
         bail!("otbot is already running here (stop it with `otbot stop`)");
     }
@@ -258,9 +268,7 @@ fn start_detached(config: &Config, config_path: &Path, runtime: &tokio::runtime:
     let words_file =
         std::fs::File::create(&last_words).with_context(|| format!("cannot open {}", last_words.display()))?;
     let mut child = std::process::Command::new(std::env::current_exe().context("cannot find the otbot program")?)
-        .arg("--config")
-        .arg(config_path)
-        .arg("start")
+        .args(args)
         .stdin(std::process::Stdio::null())
         .stdout(words_file.try_clone()?)
         .stderr(words_file)
@@ -330,5 +338,38 @@ async fn show_status(runtime: &Path, watch: bool, json: bool) -> Result<()> {
             return Ok(());
         }
         tokio::time::sleep(Duration::from_secs(1)).await;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn while_stopped_online_reports_the_setting_and_refuses_a_change() {
+        let config: Config = toml::from_str("[bots]\nplay = 3\n").unwrap();
+        let answer = online_while_stopped(&config, None).unwrap();
+        assert!(answer.contains("not running") && answer.contains("3 may play"), "{answer}");
+        let error = online_while_stopped(&config, Some(2)).unwrap_err().to_string();
+        assert!(error.contains("not running") && error.contains("bots.play"), "{error}");
+        assert!(error.contains("Nothing was changed"), "{error}");
+    }
+
+    #[test]
+    fn a_number_at_start_changes_only_this_run_and_keeps_to_the_limit() {
+        let mut config: Config = toml::from_str("[bots]\nplay = 3\nmax_online = 4\n").unwrap();
+        start_with(&mut config, 2).unwrap();
+        assert_eq!(config.bots.play(), 2);
+        assert!(start_with(&mut config, 5).is_err());
+        assert_eq!(config.bots.play(), 2);
+    }
+
+    #[test]
+    fn the_background_program_gets_the_same_paths_and_number() {
+        let config = Path::new("settings/config.toml");
+        let args = start_args(config, Some(Path::new("my behavior")), Some(3));
+        let expected = ["--config", "settings/config.toml", "--behavior", "my behavior", "start", "3"];
+        assert_eq!(args, expected.map(OsString::from));
+        assert_eq!(start_args(config, None, None), ["--config", "settings/config.toml", "start"].map(OsString::from));
     }
 }

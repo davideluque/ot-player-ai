@@ -11,8 +11,8 @@ usage() {
     cat <<'END'
 usage: sudo bots COMMAND
 
-  start [N]     start them, N at once (without N: as many as last time)
-  number [N]    how many play; with N, change it now, without a restart
+  start         start as many as bots.play says in the config file
+  number [N]    how many play at once. With N, change it for this run only
   stop          everybody goes somewhere safe and logs out; some minutes
   restart       stop, then start again
   status        what each bot is doing
@@ -40,9 +40,8 @@ case "$command" in help | --help | -h) usage; exit 0 ;; esac
 case "$command" in
 start)
     is_running && fail "they are running already; for another number: sudo bots number N"
+    [ $# = 0 ] || fail "start takes no number. Set bots.play in the config file, then run sudo bots start"
     program check >/dev/null
-    # What it says about the number is for bots that are running already.
-    [ $# -gt 0 ] && program online "$1" >/dev/null
     # Enabled: after a restart of the machine they come back by themselves.
     systemctl enable --quiet otbots
     systemctl start otbots

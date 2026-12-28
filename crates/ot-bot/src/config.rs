@@ -160,7 +160,7 @@ impl Default for Server {
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields, default)]
 pub struct Bots {
-    /// How many play at once, until `otbot online N` says otherwise. Without it,
+    /// How many play at each start unless given a number. Without this setting,
     /// ten, or as many as `max_online` allows.
     pub play: Option<usize>,
     /// Never more than this many bots online.

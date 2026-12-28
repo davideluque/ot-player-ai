@@ -96,13 +96,13 @@ Add later accounts by hand.
 
 ```sh
 sudo bots check       # read the settings, accounts and game files without logging in
-sudo bots start 3     # log in three, one at a time
+sudo bots start       # log in the number set by play, one at a time
 sudo bots status      # what each is doing and why
 ```
 
-Without a number, `sudo bots start` uses `play` at first, then the last number
-requested until `play` changes. Use `sudo bots number 2` to change it while
-they run and `sudo bots story` to see what they have lived through.
+Each `sudo bots start` uses `play` under `[bots]`. Use `sudo bots number 2`
+to change it for the current run. When stopped, `sudo bots number` shows
+the configured number. Use `sudo bots story` to see what they have lived through.
 
 `sudo bots start` enables startup at boot. `sudo bots stop` disables it.
 Recovery after a real reboot is untested.
@@ -147,7 +147,7 @@ Check the restored paths, `world` and passwords. Run
 
 Only have the old folder? Stop the old bots before copying or you may miss
 their latest memories. On a fresh installation, before first start, copy
-`memory.sqlite`, `wardrobe.txt` and `online.txt` from the old runtime folder
+`memory.sqlite` and `wardrobe.txt` from the old runtime folder
 to `/srv/otbots/var` (owner `otbots`, mode 600). Keep the same `world` and
 character names.
 
