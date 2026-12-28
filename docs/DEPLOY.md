@@ -112,6 +112,10 @@ Each `sudo bots start` uses `play` under `[bots]`. Use `sudo bots number 2`
 to change it for the current run. When stopped, `sudo bots number` shows
 the configured number. Use `sudo bots story` to see what they have lived through.
 
+Run `sudo bots report 12 > bots-report.txt` to make a log you can send to the
+bot developers without sharing real players' names or words.
+Choose 1 to 168 hours, or leave the number out for the last 12 hours.
+
 `sudo bots start` enables startup at boot. `sudo bots stop` disables it.
 Recovery after a real reboot is untested.
 
