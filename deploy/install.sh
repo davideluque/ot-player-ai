@@ -43,7 +43,10 @@ chmod -R u=rwX,go=rX "$new"
 # The settings and the memories: private to the bots' user.
 install -d -m 750 -o otbots -g otbots "$home"
 # In there only that user makes anything, never root.
-runuser -u otbots -- install -d -m 700 "$home/var" "$home/backups"
+runuser -u otbots -- install -d -m 700 "$home/var" "$home/backups" || {
+    rm -rf "$new"
+    fail "something is wrong with the folders in $home; the old version stays in use"
+}
 first=no
 if [ ! -e "$home/config.toml" ]; then
     first=yes
