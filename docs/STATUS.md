@@ -5,7 +5,7 @@
 The owner plans to launch Ardora with three to five bots on a 4 GB machine.
 See [how to start with three](DEPLOY.md#settings) and the
 [order of work in issue #75](https://github.com/davideluque/ot-player-ai/issues/75).
-The version chosen for the owner's server is commit `c91a3dd`: it played the
+The version chosen for the owner's server is commit `45d83c1`: it played the
 last clean round.
 
 The bots play on Canary. We also keep the older `tfs-860` profile and its tests.
@@ -22,11 +22,14 @@ Bots can [record play](learning-format.md#recording-the-bots).
 - **Eight hours (#72).** With 15 bots and one server restart, the program used
   240 MB and never crashed. There were 11 bots online on average, three at
   the lowest point and seven deaths.
-- **Two hours with 15 bots, 28 December.** One died, none twice at the same
-  spot. They fled 73 times (187 in the first such round), 28 of those with more
-  than 80 % of their health. No crash, 242 MB. Free to fight, they
+- **Two hours with 15 bots, twice on 28 December.** One died each time, none
+  twice at the same spot. They retreated from a fight 31 times in the first
+  round and 20 times in the second. No crash, 242 MB. Free to fight, they
   went for a new monster after 0.7 seconds.
-- **Cornered (#184).** In those two hours two mages, penned in with hardly any
+- **Less food (#187).** With at most 12 pieces of food taken along, 19 % of what
+  bots reached for in a body was refused in the second round, 58 % in the first
+  (without two bots that began with full backpacks). Archers can buy spears again.
+- **Cornered (#184).** In the first of these rounds two mages, penned in with hardly any
   mana, killed what stood in their way and got out.
 - **Lost connections (#158).** Five bots were cut off at once, three times.
   After a short cut all were back within 11 seconds. When nobody was let in for
@@ -37,15 +40,14 @@ Bots can [record play](learning-format.md#recording-the-bots).
 
 ## What is not perfect
 
-- Bots collect food without a limit. In the end they can hardly carry
-  anything else: about half of what they reach for in a body is refused, and
-  an archer cannot buy enough spears. Being changed.
-- A bot out of mana or ammunition still flees again and again, also in good
-  health (#118).
+- A bot that can hardly carry any more goes on reaching for loot, and does not
+  see the gold in a bag inside its backpack (#190). Over days every bot that
+  loots gets there.
+- A mage out of mana goes home and runs from every monster on the way, also in
+  good health (#118).
+- Where two shopkeepers stand side by side, a bot may leave without buying (#118).
 - A bot learns only by trying which monsters its weapon or spell cannot hurt
   (#153).
-- A cornered bot under heavy blows waits four seconds before it fights back.
-  Being changed.
 - Fights and thefts between players are rare on purpose. They are tested, but
   no round so far has shown one (#112).
 - An errand that gets nowhere is given up after some minutes. Three failures in
