@@ -196,6 +196,14 @@ impl Chooser {
         (self.current, self.since) = (Some(goal), now);
     }
 
+    /// Whether a goal that acts on this input is off cooldown.
+    pub(super) fn ready_for(&self, goals: &[GoalDef], input: super::pieces::Input, now: f64) -> bool {
+        goals
+            .iter()
+            .zip(&self.resting_until)
+            .any(|(goal, until)| now >= *until && goal.score.iter().any(|factor| factor.input == input))
+    }
+
     /// Not before then does it come back to this one.
     pub fn rests(&mut self, goal: usize, until: f64) {
         self.resting_until[goal] = self.resting_until[goal].max(until);

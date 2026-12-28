@@ -402,8 +402,7 @@ pub fn worth_a_voyage(
     wishes.better_gear(pack, there, wishes.budget(wishes.gold.saturating_sub(fares)))
 }
 
-/// Whether a walk to a shop would do something for the bot right now: one buys
-/// what it carries to sell, or sells what it is short of and can pay for.
+/// Whether a walk to a shop would do something for the bot right now.
 pub fn worth_a_visit(
     world: &World,
     knowledge: &Knowledge,
@@ -412,13 +411,25 @@ pub fn worth_a_visit(
     reflex_defs: &ReflexDefs,
     now: f64,
 ) -> bool {
-    let Some(here) = world.pos else { return false };
+    first_errand(world, knowledge, pack, defs, reflex_defs, now).is_some()
+}
+
+/// Selling comes first so the bot knows whether a visit would lighten its load.
+pub(super) fn first_errand(
+    world: &World,
+    knowledge: &Knowledge,
+    pack: &Pack,
+    defs: &PackDefs,
+    reflex_defs: &ReflexDefs,
+    now: f64,
+) -> Option<Errand> {
+    let here = world.pos?;
     if !pack.knows_its_bag(world) {
-        return false;
+        return None;
     }
     let wishes = Wishes::new(world, knowledge, pack, defs, reflex_defs, now);
     let reasons = [Errand::Sell, Errand::Food, Errand::Potions, Errand::Weapon, Errand::Quiver, Errand::Ammo];
-    reasons.into_iter().chain([Errand::Mana, Errand::Gear]).any(|errand| !wishes.shops_for(errand, here).is_empty())
+    reasons.into_iter().chain([Errand::Mana, Errand::Gear]).find(|errand| !wishes.shops_for(*errand, here).is_empty())
 }
 
 /// It could not get to this shop, where it wanted that: another one, for as long as that.

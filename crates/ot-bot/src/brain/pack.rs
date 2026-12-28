@@ -144,6 +144,8 @@ impl Kit {
 pub struct Loot {
     /// Item names, in lower case, to take regardless of price.
     pub take: Vec<String>,
+    /// Ounces to keep free when taking things from bodies.
+    pub free_ounces: u32,
     /// Food is taken from bodies while the bot carries fewer pieces than this.
     pub food: u32,
     /// Anything else a shop the bot knows pays at least this much for is taken, and
@@ -151,6 +153,12 @@ pub struct Loot {
     pub worth: Option<u32>,
     /// Item names, in lower case, that are never sold.
     pub keep: Vec<String>,
+}
+
+impl Loot {
+    pub fn has_room(&self, world: &World) -> bool {
+        world.stats.free_capacity / 100 >= self.free_ounces
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -1134,6 +1142,20 @@ impl Pack {
         out: &mut Vec<Deed>,
     ) -> bool {
         let Some(here) = world.pos else { return false };
+        if !self.has_bodies() {
+            return false;
+        }
+        let room = def.has_room(world);
+        // Whoever throws spears takes those the monsters had, up to a trip's worth.
+        let thrown = self.throws_left(world).is_some_and(|left| left < THROWS_WANTED);
+        // Let the last move finish so the bot remembers what it took to sell.
+        if !room && !thrown && !self.is_taking() {
+            self.drop_job(out);
+            for body in self.bodies.drain(..) {
+                self.lying.is_done_with(body.at, now);
+            }
+            return false;
+        }
         self.follows_the_piles(world, now);
         if self.job.is_none() {
             // A body that is not the bot's yet (a thief's find) waits its moment.
@@ -1156,8 +1178,6 @@ impl Pack {
         if self.job.is_none() {
             return false;
         }
-        // Whoever throws spears takes those the monsters had, up to a trip's worth.
-        let thrown = self.throws_left(world).is_some_and(|left| left < THROWS_WANTED);
         let wants_food = self.food_at_hand(world, knowledge) < def.food;
         let hands_free = self.hands_free(now);
         let Some(job) = self.job.as_mut() else { return false };
@@ -1269,6 +1289,7 @@ impl Pack {
         };
         let wanted = |item: &ot_game::Item| {
             !job.stuck.contains(&item.id)
+                && (room || throws(item))
                 && (wants_food || knowledge.food(item.id).is_none())
                 && (kept(item) || better(item) || to_sell(item))
         };
@@ -1910,7 +1931,7 @@ pub(crate) mod tests {
         let thing = Thing::Item(Item::new(DEAD_RAT));
         world.apply(Report::TileAdd { pos: at, stack_pos: 1, thing }, 0.0, &mut Vec::new());
         let mut pack = Pack { bodies: vec![lies(at, 0.0, Whose::Own)], ..Pack::default() };
-        let loot = Loot { take: vec!["gold nugget".into()], food: 0, worth: None, keep: Vec::new() };
+        let loot = Loot { take: vec!["gold nugget".into()], free_ounces: 0, food: 0, worth: None, keep: Vec::new() };
         let (knowledge, mut mover, mut rng) = (Knowledge::default(), Mover::default(), Rng::seeded(1));
         let mut run = |pack: &mut Pack, world: &World, now: f64| {
             let mut out = Vec::new();
@@ -1930,6 +1951,71 @@ pub(crate) mod tests {
         assert!(pack.is_taking());
         run(&mut pack, &world, 3.0 + ANSWER_SECONDS + 0.1);
         assert!(!pack.is_taking());
+    }
+
+    #[test]
+    fn short_of_room_it_leaves_bodies_shut_whoever_killed_the_monster() {
+        use crate::world::tests::{world, DEAD_RAT};
+        use ot_game::{Report, Thing};
+
+        let mut world = world();
+        let at = Position::new(101, 100, 7);
+        let thing = Thing::Item(Item::new(DEAD_RAT));
+        world.apply(Report::TileAdd { pos: at, stack_pos: 1, thing }, 0.0, &mut Vec::new());
+        let loot = Loot { take: Vec::new(), free_ounces: 17, food: 0, worth: None, keep: Vec::new() };
+        let (knowledge, mut mover, mut rng) = (Knowledge::default(), Mover::default(), Rng::seeded(1));
+        for whose in [Whose::Own, Whose::Others, Whose::Found] {
+            for free in [1699, 1700] {
+                world.stats.free_capacity = free;
+                let mut pack = Pack { free: true, bodies: vec![lies(at, 0.0, whose)], ..Pack::default() };
+                let mut out = Vec::new();
+                for now in [0.0, 1.0] {
+                    let busy = pack.loot(&loot, &world, &knowledge, &mut mover, &mut rng, false, now, &mut out);
+                    assert_eq!(busy, free == 1700);
+                }
+                assert_eq!(matches!(out[..], [Deed::UseItem { item_id: DEAD_RAT, .. }]), free == 1700);
+            }
+        }
+    }
+
+    #[test]
+    fn short_of_room_it_takes_only_spears_it_still_needs() {
+        let at = Position::new(102, 102, 7);
+        let mut world = World::new(std::rc::Rc::new(items()), crate::profile::rules());
+        world.pos = Some(at);
+        world.stats.free_capacity = 50;
+        let items = vec![Item::new(COIN), Item::new(SPEAR)];
+        world.containers.insert(1, Container { items, ..Default::default() });
+        let loot = Loot { take: vec!["gold coin".into()], free_ounces: 17, food: 0, worth: None, keep: Vec::new() };
+        let (knowledge, mut mover, mut rng) = (Knowledge::default(), Mover::default(), Rng::seeded(1));
+        let mut takes = |count| {
+            world.inventory[WEAPON_HAND] = Some(Item { id: SPEAR, subtype: Some(count) });
+            let mut pack = Pack::of("paladin");
+            pack.job = Some(Job { at, open: Some(1), ..Job::default() });
+            let mut out = Vec::new();
+            pack.loot(&loot, &world, &knowledge, &mut mover, &mut rng, false, 1.0, &mut out);
+            out
+        };
+        assert!(matches!(takes(2)[..], [Deed::MoveThing { item_id: SPEAR, .. }]));
+        assert_eq!(takes(THROWS_WANTED as u8), [Deed::CloseContainer(1)]);
+    }
+
+    #[test]
+    fn the_last_thing_that_fit_is_still_for_sale() {
+        use crate::world::tests::NUGGET;
+        let mut world = crate::world::tests::world();
+        let at = world.pos.unwrap();
+        world.stats.free_capacity = 50;
+        world.containers.insert(1, Container::default());
+        let job = Job { at, open: Some(1), moving: Some((1, NUGGET, 0.0, 1)), ..Job::default() };
+        let mut pack = Pack { job: Some(job), ..Pack::default() };
+        let loot = Loot { take: Vec::new(), free_ounces: 17, food: 0, worth: Some(1), keep: Vec::new() };
+        let (knowledge, mut mover, mut rng) = (Knowledge::default(), Mover::default(), Rng::seeded(1));
+        let mut out = Vec::new();
+        pack.loot(&loot, &world, &knowledge, &mut mover, &mut rng, false, 1.0, &mut out);
+        assert_eq!(pack.shops.for_sale(NUGGET), 1);
+        assert!(!pack.loot(&loot, &world, &knowledge, &mut mover, &mut rng, false, 2.0, &mut out));
+        assert_eq!(out, [Deed::CloseContainer(1)]);
     }
 
     #[test]
@@ -1954,7 +2040,7 @@ pub(crate) mod tests {
             world.containers.insert(1, Container { items: body, ..Default::default() });
             let job = Job { at, open: Some(1), ..Job::default() };
             let mut pack = Pack { job: Some(job), ..Pack::default() }.with_open_bag(0);
-            let loot = Loot { take: vec!["gold coin".into()], food: 12, worth, keep: Vec::new() };
+            let loot = Loot { take: vec!["gold coin".into()], free_ounces: 0, food: 12, worth, keep: Vec::new() };
             let (mut mover, mut rng, mut out) = (Mover::default(), Rng::seeded(1), Vec::new());
             pack.loot(&loot, &world, &town, &mut mover, &mut rng, false, 1.0, &mut out);
             out
@@ -1976,7 +2062,7 @@ pub(crate) mod tests {
             let add = Report::TileAdd { pos: at, stack_pos: 1, thing: Thing::Item(Item::new(DEAD_RAT)) };
             world.apply(add, 0.0, &mut Vec::new());
             let mut pack = Pack { bodies: vec![lies(at, 0.0, Whose::Own)], ..Pack::default() };
-            let loot = Loot { take: Vec::new(), food: 0, worth: None, keep: Vec::new() };
+            let loot = Loot { take: Vec::new(), free_ounces: 0, food: 0, worth: None, keep: Vec::new() };
             let (knowledge, mut mover, mut rng) = (Knowledge::default(), Mover::default(), Rng::seeded(1));
             let (mut asked, mut asked_at) = (0, None);
             for tick in 0..290 {
@@ -2048,7 +2134,7 @@ pub(crate) mod tests {
                 world.apply(Report::TileRemove { pos: at, stack_pos: last }, 1.3, &mut Vec::new());
                 pack.watch(&world, &knowledge, None, 1.3);
             }
-            let loot = Loot { take: Vec::new(), food: 0, worth: None, keep: Vec::new() };
+            let loot = Loot { take: Vec::new(), free_ounces: 0, food: 0, worth: None, keep: Vec::new() };
             let (mut mover, mut rng, mut out) = (Mover::default(), Rng::seeded(1), Vec::new());
             for tick in 0..20 {
                 let now = 1.4 + f64::from(tick) * 0.1;
@@ -2336,7 +2422,7 @@ pub(crate) mod tests {
             let pile = Pile { there: 2, above: Some(usize::from(!player)) };
             let bodies = vec![Lies { at, since: 0.0, whose, pile }];
             let mut pack = Pack { players_too, free: true, bodies, ..Pack::default() };
-            let loot = Loot { take: Vec::new(), food: 0, worth: None, keep: Vec::new() };
+            let loot = Loot { take: Vec::new(), free_ounces: 0, food: 0, worth: None, keep: Vec::new() };
             let (knowledge, mut mover, mut rng) = (Knowledge::default(), Mover::default(), Rng::seeded(1));
             let mut out = Vec::new();
             for tick in 0..20 {
