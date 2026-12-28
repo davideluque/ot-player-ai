@@ -2906,8 +2906,10 @@ mod tests {
     fn what_never_bites_is_fought_too_when_it_shuts_the_bot_in() {
         // One before it and one behind it: no room to make way.
         let fights = |player: bool, seconds: std::ops::Range<u32>| {
-            let (mut brain, mut world) = on_the_way_past(&[("Rat", 109), ("Rat", 107)], '.');
+            let (mut brain, mut world) = on_the_way_past(&[], '.');
             crate::world::tests::stand_at(&mut world, Position::new(108, 102, 7));
+            appears(&mut world, RAT, "Rat", Position::new(109, 102, 7));
+            appears(&mut world, RAT + 1, "Rat", Position::new(107, 102, 7));
             if player {
                 appears(&mut world, ANA, "Ana", Position::new(111, 101, 7));
             }
