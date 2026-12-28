@@ -119,8 +119,9 @@ pub struct Memory {
     /// What the bot has in the bank, once it has heard or seen it, and when it
     /// last did.
     balance: Option<(u32, f64)>,
-    /// When an NPC last said something to the bot.
-    npc_spoke: Option<(String, f64)>,
+    /// When each NPC last said something to the bot, by its name in small letters:
+    /// where two stand close together, both answer the same greeting.
+    npc_spoke: HashMap<String, f64>,
     /// Who near by has said what one greets an NPC with, and when they last did.
     greeted: Vec<(String, f64)>,
     /// Bankers that turned out to keep no account for the bot: a guild's banker,
@@ -172,14 +173,11 @@ impl Memory {
 
     /// When this NPC last said something to the bot, if it was the last to; long ago if not.
     pub fn npc_spoke_at(&self, npc: &str) -> f64 {
-        match &self.npc_spoke {
-            Some((name, at)) if name.eq_ignore_ascii_case(npc) => *at,
-            _ => f64::NEG_INFINITY,
-        }
+        self.npc_spoke.get(&npc.to_lowercase()).copied().unwrap_or(f64::NEG_INFINITY)
     }
 
     pub fn npc_spoke(&mut self, npc: &str, now: f64) {
-        self.npc_spoke = Some((npc.to_string(), now));
+        self.npc_spoke.insert(npc.to_lowercase(), now);
     }
 
     /// When this player near by last greeted an NPC; long ago if never.
@@ -1150,6 +1148,15 @@ mod tests {
 
     fn wants(world: &World) -> (Vec<Errand>, Vec<Errand>) {
         pressing(world, &town(), &Pack::default(), &defs(), &ReflexDefs::default(), 0.0)
+    }
+
+    #[test]
+    fn a_shopkeepers_welcome_counts_even_when_the_neighbour_speaks_after_it() {
+        let mut shops = Memory::default();
+        shops.npc_spoke("Rashid", 1.0);
+        shops.npc_spoke("Naji", 2.0);
+        assert_eq!((shops.npc_spoke_at("rashid"), shops.npc_spoke_at("Naji")), (1.0, 2.0));
+        assert_eq!(shops.npc_spoke_at("Xodet"), f64::NEG_INFINITY, "never said a word");
     }
 
     #[test]
