@@ -13,8 +13,8 @@ const WEAPON_HAND: Slot = Slot::LeftHand;
 /// now. `None` for what is no better, or not for its level or vocation.
 ///
 /// What it holds is replaced only by something of the same kind: its skill is
-/// in axes, or in swords. Something worn whose worth nobody told (boots that
-/// make one faster, say) is left where it is.
+/// in axes, or in swords. Beginners can still change their minds. Something
+/// worn whose worth nobody told (boots that make one faster, say) is left where it is.
 pub fn improves(world: &World, vocation: &str, item: u16) -> Option<(Slot, u32)> {
     let items = world.item_types();
     let gear = items.gear(item)?;
@@ -43,12 +43,14 @@ pub fn improves(world: &World, vocation: &str, item: u16) -> Option<(Slot, u32)>
             over(QUIVER_HAND, &|_| true)
         }
         WornOn::WeaponHand => {
-            worn(WEAPON_HAND)?;
+            let held = worn(WEAPON_HAND)?;
             let hands = two_handed(Item::new(item)) && worn(QUIVER_HAND).is_some();
             if hands {
                 return None;
             }
-            over(WEAPON_HAND, &|old| old.line == gear.line)
+            let melee = |id| items.arms(id).is_some_and(|arms| arms.kind == WeaponKind::Melee);
+            let beginner = vocation == ot_game::rules::NO_VOCATION && melee(item) && melee(held.id);
+            over(WEAPON_HAND, &|old| beginner || old.line == gear.line)
         }
     }
 }
@@ -100,6 +102,7 @@ mod tests {
         types.set_gear(BOOTS, gear(WornOn::Feet, 1, "", 0, ""));
         let arms = |two_handed| ot_data::items::Arms { kind: WeaponKind::Melee, range: 0, ammo: None, two_handed };
         types.set_arms(AXE, arms(false));
+        types.set_arms(SWORD, arms(false));
         types.set_arms(HALBERD, arms(true));
         let mut world = World::new(Rc::new(types), crate::profile::rules());
         world.stats.level = 40;
@@ -122,6 +125,16 @@ mod tests {
         let things = [OLD, HIGH, PLATE].map(Item::new);
         assert_eq!(best(&world, "knight", &[], &things), Some((2, Slot::Armor)));
         assert_eq!(best(&world, "knight", &[PLATE], &things), None, "the server said no before");
+    }
+
+    #[test]
+    fn a_beginner_wears_the_best_of_what_it_finds_even_if_it_means_changing_weapons() {
+        let mut world = world();
+        world.inventory[WEAPON_HAND] = Some(Item::new(AXE));
+        let things = [PLATE, ROBE, SWORD].map(Item::new);
+        assert_eq!(best(&world, "none", &[], &things), Some((2, WEAPON_HAND)));
+        world.inventory[WEAPON_HAND] = Some(Item::new(SWORD));
+        assert_eq!(best(&world, "none", &[], &things), Some((0, Slot::Armor)));
     }
 
     #[test]

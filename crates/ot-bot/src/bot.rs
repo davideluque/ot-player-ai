@@ -361,7 +361,7 @@ pub async fn run_session(
                 s.day.plans_done += seen.1 - counted.1;
                 s.day.flights += seen.2 - counted.2;
                 counted = seen;
-                setup.watches.of(name, |watch| watch.looks(&world, &brain, &s, &entry.vocation));
+                setup.watches.of(name, |watch| watch.looks(&world, &brain, &s));
             }
             _ = stop.changed(), if !stopping => {}
             changed = behavior.changed(), if reloadable => {

@@ -71,8 +71,9 @@ impl Watch {
     }
 
     /// Who the bot is, from the bots file.
-    pub fn is(&mut self, sex: Sex) {
+    pub fn is(&mut self, sex: Sex, vocation: &str) {
         self.bot.sex = Some(sex.name());
+        self.bot.vocation = vocation.to_string();
     }
 
     pub fn happened(&mut self, what: Happening) {
@@ -118,13 +119,14 @@ impl Watch {
     }
 
     /// How the bot itself is doing, now and then while it is in the game.
-    pub fn looks(&mut self, world: &World, brain: &Brain, status: &BotStatus, vocation: &str) {
+    pub fn looks(&mut self, world: &World, brain: &Brain, status: &BotStatus) {
         if !self.afresh && self.looked.is_some_and(|at| at.elapsed() < BOT_EVERY) {
             return;
         }
         self.looked = Some(Instant::now());
         let mut bot = self.bot.clone();
-        self.state(&mut bot, status, vocation);
+        self.state(&mut bot, status);
+        bot.vocation = brain.vocation(world).to_string();
         let me = world.me();
         bot.id = Some(world.player_id).filter(|id| *id != 0).or(bot.id);
         bot.place = world.pos.or(bot.place);
@@ -165,9 +167,9 @@ impl Watch {
     }
 
     /// How a bot is that is not in the game.
-    pub fn away(&mut self, status: &BotStatus, vocation: &str) {
+    pub fn away(&mut self, status: &BotStatus) {
         let mut bot = self.bot.clone();
-        self.state(&mut bot, status, vocation);
+        self.state(&mut bot, status);
         if bot.online_since.take().is_some() {
             self.seen.clear();
             self.happened(Happening::new("logout", "logged out", bot.place));
@@ -179,14 +181,10 @@ impl Watch {
     }
 
     /// What the status knows, in the game or out of it.
-    fn state(&self, bot: &mut Bot, status: &BotStatus, vocation: &str) {
+    fn state(&self, bot: &mut Bot, status: &BotStatus) {
         let mind = &status.mind;
         bot.state = status.state.clone();
         bot.detail = status.detail.clone();
-        // Not everybody who tells how a bot is knows it.
-        if !vocation.is_empty() {
-            bot.vocation = vocation.to_string();
-        }
         bot.temperament = Named::of(&mind.temperament);
         if status.level > 0 {
             (bot.level, bot.health, bot.max_health) = (status.level, status.hp, status.max_hp);
@@ -354,6 +352,31 @@ pub fn floors(levels: impl IntoIterator<Item = u8>) -> Vec<Floor> {
 mod tests {
     use super::*;
     use crate::brain::temperament::People;
+
+    #[test]
+    fn a_vocation_is_shown_only_after_leaving_the_island() {
+        use crate::brain::{data::Behavior, Shared};
+        use crate::rng::Rng;
+        use std::rc::Rc;
+
+        let knowledge = Rc::new(crate::knowledge::tests::with_beginners());
+        let files = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../behavior");
+        let behavior = Behavior::load(&files, &[], knowledge.rules).unwrap();
+        let shared = Shared { knowledge: Rc::clone(&knowledge), vocation: "druid".into(), ..Shared::default() };
+        let brain = Brain::new(Rc::new(behavior), Default::default(), Vec::new(), Rng::seeded(7), shared);
+        let mut world = crate::world::tests::world();
+        let mut watch = Watch::new("Me", Feed::default());
+        let status = BotStatus::default();
+        watch.is(Sex::Female, "druid");
+        world.pos = Some(knowledge.cities()[3].temple);
+        watch.looks(&world, &brain, &status);
+        assert_eq!(watch.bot.vocation, "");
+        watch.away(&status);
+        assert_eq!(watch.bot.vocation, "");
+        world.pos = Some(knowledge.cities()[0].temple);
+        watch.looks(&world, &brain, &status);
+        assert_eq!(watch.bot.vocation, "druid");
+    }
 
     #[test]
     fn a_standing_is_told_only_when_there_is_one() {

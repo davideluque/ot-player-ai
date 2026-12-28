@@ -50,7 +50,7 @@ use crate::world::{Event, World};
 use data::Behavior;
 use goals::{Chooser, ScoreLine};
 use needs::Needs;
-use ot_game::rules::Lines;
+use ot_game::rules::{Lines, NO_VOCATION};
 use ot_game::{CreatureKind, Position};
 use ot_game::{Deed, Stance};
 use pieces::Mind;
@@ -221,6 +221,17 @@ pub struct Shared {
     pub seconds_since_death: Option<f64>,
     /// And where.
     pub death_place: Option<Position>,
+}
+
+impl Shared {
+    fn vocation(&self, world: &World) -> &str {
+        if let (Some(start), Some(here)) = (self.knowledge.beginners(), world.pos) {
+            if self.knowledge.city_index(here) == Some(start) {
+                return NO_VOCATION;
+            }
+        }
+        &self.vocation
+    }
 }
 
 pub struct Brain {
@@ -625,6 +636,7 @@ impl Brain {
     /// For the time between asking to log out and the server letting the bot go:
     /// it does nothing of its own accord, but it does not stand there and die.
     pub fn survive(&mut self, world: &World, now: f64, out: &mut Vec<Deed>) {
+        self.pack.set_vocation(self.shared.vocation(world));
         self.keep_the_peace(world, now, out);
         let around = pieces::Surroundings {
             world,
@@ -632,7 +644,7 @@ impl Brain {
             claims: &self.shared.claims,
             owner: self.shared.owner,
         };
-        let (vocation, brave) = (self.shared.vocation.as_str(), self.personality.brave);
+        let (vocation, brave) = (self.pack.vocation(), self.personality.brave);
         let harmless = self.pack.kit(world, &self.shared.knowledge).armed == pack::Armed::Empty;
         let me = reflexes::Me {
             vocation,
@@ -715,6 +727,14 @@ impl Brain {
         self.shared.savings.get()
     }
 
+    /// What it can tell others of its vocation.
+    pub fn vocation(&self, world: &World) -> &str {
+        match self.shared.vocation(world) {
+            NO_VOCATION => "",
+            vocation => vocation,
+        }
+    }
+
     /// The city it lives in, when the bots live in cities.
     fn home_city(&self) -> Option<usize> {
         travel::home_of(&self.shared.knowledge, self.shared.home.as_deref(), self.shared.owner)
@@ -729,12 +749,14 @@ impl Brain {
             // What there is to do is another matter here; and a trip that ended
             // in some other way than by boat is over.
             self.can_hunt_known_until = 0.0;
-            if self.journey.as_ref().is_some_and(|journey| journey.to == city) {
+            // The passage from the island ends at the temple. Let Sailing tell of it.
+            if self.journey.as_ref().is_some_and(|j| j.to == city && !matches!(j.why, travel::Why::GrownUp(_))) {
                 self.journey = None;
             }
         }
+        let beginner = knowledge.beginners() == Some(city);
         self.pack.shops.fare_home =
-            if city == home { 0 } else { knowledge.boat(city, home).map_or(0, |(_, fare)| fare) };
+            if city == home || beginner { 0 } else { knowledge.boat(city, home).map_or(0, |(_, fare)| fare) };
         let Some(defs) = &self.behavior.travel else {
             self.journey = None;
             return;
@@ -747,10 +769,14 @@ impl Brain {
         if self.journey.is_some() || busy || now < self.next_travel_thought {
             return;
         }
+        // A beginner can set out as soon as it is old enough.
+        if beginner && knowledge.rules.beginners.is_some_and(|b| world.stats.level < b.level) {
+            return;
+        }
         // The first thought is had soon after coming into the game.
         let first = self.next_travel_thought == 0.0;
         self.next_travel_thought = now + 60.0 * self.rng.range(defs.think_minutes.0, defs.think_minutes.1);
-        if first {
+        if first && !beginner {
             self.next_travel_thought = now + 60.0 * self.rng.range(0.5, defs.think_minutes.0.max(1.0));
             return;
         }
@@ -782,6 +808,8 @@ impl Brain {
             owner: self.shared.owner,
             city,
             home,
+            level: world.stats.level,
+            vocation: &self.shared.vocation,
             money,
             hunter,
             personality: &self.personality,
@@ -1148,6 +1176,7 @@ impl Brain {
         if world.pos.is_none() {
             return;
         }
+        self.pack.set_vocation(self.shared.vocation(world));
         // Whether it is on its way somewhere: a new plan has yet to set out.
         let walking = *self.mover.state() == crate::mover::MoveState::Moving;
         self.feels_the_hour(world, now);
@@ -1206,7 +1235,7 @@ impl Brain {
             self.hunting_ground().is_some() && !self.shared.knowledge.is_safe(world.pos.unwrap_or_default());
         let keeps_mana = (by_wand && on_a_hunt).then(|| {
             let (defs, around) = (&self.behavior.reflexes, (world, &*self.shared.knowledge));
-            self.reflexes.keeps_mana(defs, around, &self.shared.vocation, self.pack.at_hand(world), now)
+            self.reflexes.keeps_mana(defs, around, self.pack.vocation(), self.pack.at_hand(world), now)
         });
         let keeps_mana = keeps_mana.flatten();
         // Waiting brings nothing back to one with nothing to eat and no money for
@@ -1224,7 +1253,7 @@ impl Brain {
         // that every scratch does not mean thinking the hunting grounds over.
         let tenth = (world.stats.max_health / 10).max(1);
         let lasting = if self.wont_mend { world.stats.health / tenth * tenth } else { world.stats.max_health };
-        let with = world.rules.characters.fights_with(&self.shared.vocation.to_lowercase());
+        let with = world.rules.characters.fights_with(self.pack.vocation());
         let hunter = hunting::Hunter {
             max_health: lasting,
             level: if self.wont_mend { 0 } else { u32::from(world.stats.level) },
@@ -1459,7 +1488,7 @@ impl Brain {
                 people.hurt(&attacker.name, now);
             }
         }
-        let (vocation, brave) = (self.shared.vocation.as_str(), self.personality.brave);
+        let (vocation, brave) = (self.shared.vocation(world), self.personality.brave);
         let bare = self.bare;
         let careful = careful || bare;
         // A wand does nothing at all without mana: no standing off with it then.
@@ -2150,9 +2179,10 @@ impl Brain {
         let today = (self.clock)() as u64;
         let people = self.shared.people.borrow();
         let sailed = people.voyages().last().filter(|v| today.saturating_sub(v.at) < 86_400 / 2);
+        let sailed = sailed.filter(|v| self.shared.knowledge.beginners().is_none_or(|i| cities[i].name != v.from));
         talk::Facts {
             level: u32::from(world.stats.level),
-            vocation: Some(self.shared.vocation.clone()).filter(|v| !v.is_empty()),
+            vocation: Some(self.vocation(world).to_string()).filter(|v| !v.is_empty()),
             from: sailed.filter(|v| city.as_ref() == Some(&v.to)).map(|v| v.from.clone()),
             city,
             home: self.home_city().map(name),
@@ -2372,6 +2402,32 @@ mod tests {
     pub(super) fn has(world: &mut World, health: u32, mana: u32) {
         let stats = PlayerStats { health, max_health: 200, mana, max_mana: 100, level: 8, ..PlayerStats::default() };
         world.apply(ot_game::Report::Stats(stats), 0.0, &mut Vec::new());
+    }
+
+    #[test]
+    fn a_druid_cannot_heal_by_its_vocation_until_it_leaves_the_island() {
+        let mut knowledge = crate::knowledge::tests::with_beginners();
+        knowledge.healing.push(ot_data::Spell {
+            words: "exura".into(),
+            vocations: vec!["druid".into()],
+            mana: 10,
+            ..Default::default()
+        });
+        let knowledge = Rc::new(knowledge);
+        let shared = Shared { knowledge: Rc::clone(&knowledge), vocation: "druid".into(), ..Shared::default() };
+        let mut brain = brain_with("[reflex.heal]\nbelow = 0.6\n[plan.main]\nsteps = [{ wait = 100 }]\n", shared);
+        let mut world = world();
+        has(&mut world, 100, 100);
+        let mut heals = |city: usize, since: f64| {
+            crate::world::tests::stand_at(&mut world, knowledge.cities()[city].temple);
+            let mut out = Vec::new();
+            for tick in 0..50 {
+                brain.tick(&world, since + f64::from(tick) * 0.1, &mut out);
+            }
+            out.iter().any(|deed| matches!(deed, Deed::Say(speech) if speech.text() == "exura"))
+        };
+        assert!(!heals(3, 0.0));
+        assert!(heals(0, 5.0));
     }
 
     #[test]

@@ -4,12 +4,13 @@
 //!
 //! It sails only where a boat leads back from, where it could earn its living,
 //! and with the money for the way home as well: nobody is to be stranded.
+//! The one passage without a way back is the one off the beginners' island.
 
 use super::counter::{self, Approach, Coming};
 use super::hunting::{self, Hunter};
 use super::tree::{Ctx, Status};
 use crate::config::Personality;
-use crate::knowledge::{Crossing, Knowledge};
+use crate::knowledge::{Crossing, Knowledge, Reply};
 use crate::memory::Voyage;
 use crate::rng::Rng;
 use ot_game::{Deed, Position};
@@ -41,6 +42,7 @@ pub struct TravelDefs {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Why {
+    GrownUp(&'static str),
     Home,
     Hunting,
     Shopping,
@@ -51,6 +53,7 @@ pub enum Why {
 impl Why {
     pub fn name(self) -> &'static str {
         match self {
+            Why::GrownUp(_) => "grown up",
             Why::Home => "home",
             Why::Hunting => "hunting",
             Why::Shopping => "shopping",
@@ -76,7 +79,27 @@ pub struct Journey {
 pub fn home_of(knowledge: &Knowledge, named: Option<&str>, owner: u32) -> Option<usize> {
     let cities = knowledge.cities();
     let named = named.and_then(|name| cities.iter().position(|city| city.name.eq_ignore_ascii_case(name)));
-    named.or_else(|| (!cities.is_empty()).then(|| (owner >> 7) as usize % cities.len()))
+    named.or_else(|| chosen_by_beginners(knowledge, owner)).or_else(|| {
+        let mainland = knowledge.beginners().unwrap_or(cities.len());
+        (mainland > 0).then(|| (owner >> 7) as usize % mainland)
+    })
+}
+
+/// The town a beginner of this name chooses, the same one every time it is asked.
+fn chosen_by_beginners(knowledge: &Knowledge, owner: u32) -> Option<usize> {
+    let from = knowledge.beginners()?;
+    let ways = knowledge.crossings().iter().filter(|way| way.from == from);
+    let weight = |to: usize| {
+        let name = &knowledge.cities()[to].name;
+        knowledge.rules.beginners?.towns.iter().find(|(town, _)| town.eq_ignore_ascii_case(name)).map(|(_, w)| *w)
+    };
+    let towns: Vec<(usize, u32)> = ways.filter_map(|way| Some((way.to, weight(way.to)?))).collect();
+    let mut roll = (owner >> 7) % towns.iter().map(|(_, weight)| weight).sum::<u32>().max(1);
+    towns.into_iter().find_map(|(town, weight)| {
+        let chosen = roll < weight;
+        roll = roll.saturating_sub(weight);
+        chosen.then_some(town)
+    })
 }
 
 /// What a bot weighs when it thinks about going somewhere.
@@ -86,6 +109,9 @@ pub struct Eye<'a> {
     pub owner: u32,
     pub city: usize,
     pub home: usize,
+    /// Its own level and the vocation it means to take, even when hunting in a party.
+    pub level: u16,
+    pub vocation: &'a str,
     /// All it could pay with, in its pocket and at the bank.
     pub money: u32,
     pub hunter: &'a Hunter,
@@ -142,6 +168,16 @@ impl Eye<'_> {
 
 /// Where the bot would like to go now, if anywhere.
 pub fn think(eye: &Eye, rng: &mut Rng) -> Option<Journey> {
+    if eye.knowledge.beginners() == Some(eye.city) {
+        let rules = eye.knowledge.rules;
+        if eye.city == eye.home || eye.level < rules.beginners?.level {
+            return None;
+        }
+        let &(vocation, _) = rules.characters.vocations.iter().find(|(v, _)| v.eq_ignore_ascii_case(eye.vocation))?;
+        let goes_home = eye.knowledge.crossings().iter().any(|way| (way.from, way.to) == (eye.city, eye.home));
+        let to = if goes_home { eye.home } else { chosen_by_beginners(eye.knowledge, eye.owner)? };
+        return Some(eye.journey(to, Why::GrownUp(vocation), format!("to become a {vocation}")));
+    }
     if eye.city != eye.home {
         let stranded = !eye.can_hunt && eye.could_live_in(eye.home);
         let over = eye.stayed(eye.defs.stay_hours) || stranded;
@@ -191,12 +227,11 @@ enum Stage {
     #[default]
     Walking,
     Greet,
-    Ask,
-    Confirm,
+    Talk(usize),
     Aboard,
 }
 
-/// Going aboard: up to the captain, "hi", "carlin", "yes"; and the same again
+/// Up to the NPC, a greeting and one reply to each question. The same again
 /// where the way there takes more than one ship.
 #[derive(Debug, Default)]
 pub struct Sailing {
@@ -251,7 +286,11 @@ impl Sailing {
             ctx.mover.stop();
             let (at, why) = (crate::wardrobe::today(), journey.why.name().to_string());
             ctx.people.sailed(Voyage { from: from.clone(), to: to.clone(), why, at });
-            ctx.people.tell_for_good(format!("sailed from {from} to {to} {}", journey.reason), now);
+            let story = match journey.why {
+                Why::GrownUp(vocation) => format!("left the beginners' island for {to} as a {vocation}"),
+                _ => format!("sailed from {from} to {to} {}", journey.reason),
+            };
+            ctx.people.tell_for_good(story, now);
             *self = Self::default();
             if boat.to != journey.to {
                 return Status::Running;
@@ -289,17 +328,23 @@ impl Sailing {
             Stage::Greet if now >= self.next_at => {
                 ctx.out.push(Deed::Say(words.greet()));
                 self.greetings += 1;
-                (self.stage, self.asked_at) = (Stage::Ask, now);
+                (self.stage, self.asked_at) = (Stage::Talk(0), now);
                 self.next_at = now + ctx.rng.range(1.3, 2.4);
             }
-            Stage::Ask if now >= self.next_at && spoke => {
-                ctx.out.push(Deed::Say(words.to_npc(boat.word.clone())));
-                (self.stage, self.asked_at) = (Stage::Confirm, now);
-                self.next_at = now + ctx.rng.range(1.5, 2.8);
-            }
-            Stage::Confirm if now >= self.next_at && spoke => {
-                ctx.out.push(Deed::Say(words.to_npc(words.yes)));
-                (self.stage, self.asked_at) = (Stage::Aboard, now);
+            Stage::Talk(i) if now >= self.next_at && spoke => {
+                let reply = match (&boat.replies[i], journey.why) {
+                    (Reply::Word(word), _) => word.as_str(),
+                    (Reply::Vocation, Why::GrownUp(vocation)) => vocation,
+                    (Reply::Vocation, _) => return self.give_up(&boat.captain, "no vocation chosen", ctx),
+                };
+                ctx.out.push(Deed::Say(words.to_npc(reply)));
+                self.asked_at = now;
+                if i + 1 == boat.replies.len() {
+                    self.stage = Stage::Aboard;
+                } else {
+                    self.stage = Stage::Talk(i + 1);
+                    self.next_at = now + ctx.rng.range(1.5, 2.8);
+                }
             }
             _ => {}
         }
@@ -316,7 +361,7 @@ mod tests {
     use super::*;
     use crate::brain::data::Behavior;
     use crate::brain::{Brain, Shared};
-    use crate::knowledge::tests::islands;
+    use crate::knowledge::tests::{islands, with_beginners};
     use crate::world::tests::{creature, item_types};
     use crate::world::{Event, World};
     use ot_game::deed::Speech;
@@ -366,6 +411,8 @@ mod tests {
             owner: 7,
             city,
             home: 0,
+            level: 8,
+            vocation: "knight",
             money,
             hunter: &hunter(),
             personality: &personality,
@@ -413,6 +460,48 @@ mod tests {
         let drawn = home_of(&k, None, 12345);
         assert!(drawn.is_some_and(|home| home < 3) && drawn == home_of(&k, None, 12345));
         assert_eq!(home_of(&Knowledge::default(), Some("eastport"), 1), None);
+        let more = with_beginners();
+        assert_eq!(home_of(&more, Some("littleport"), 1), Some(3));
+        // Without a home in the settings it chooses one of those the guide sends it to.
+        let homes = (0..100).map(|i| home_of(&more, None, i << 7).unwrap());
+        let count = homes.fold([0; 4], |mut count, home| {
+            count[home] += 1;
+            count
+        });
+        assert_eq!(count, [75, 25, 0, 0]);
+    }
+
+    #[test]
+    fn beginners_choose_a_vocation_and_go_home_or_to_one_of_the_towns_offered() {
+        let knowledge = with_beginners();
+        let eye = Eye {
+            knowledge: &knowledge,
+            defs: &DEFS,
+            owner: 7,
+            city: 3,
+            home: 0,
+            level: 8,
+            vocation: "Druid",
+            money: 0,
+            hunter: &hunter(),
+            personality: &Personality::default(),
+            voyages: &[],
+            friends: &[],
+            can_hunt: true,
+            wares: &|_| None,
+            today: TODAY,
+        };
+        let mut rng = Rng::seeded(3);
+        assert_eq!(think(&Eye { level: 7, ..eye }, &mut rng), None);
+        assert_eq!(think(&Eye { home: 3, ..eye }, &mut rng), None);
+        assert_eq!(think(&Eye { vocation: "", ..eye }, &mut rng), None);
+        let going = think(&eye, &mut rng).unwrap();
+        assert_eq!((going.from, going.to, going.why), (3, 0, Why::GrownUp("druid")));
+        assert_eq!(going.reason, "to become a druid");
+        let away = Eye { home: 2, ..eye };
+        let first = think(&away, &mut rng).unwrap();
+        assert!(first.to < 2);
+        assert_eq!(think(&away, &mut Rng::seeded(42)), Some(first));
     }
 
     /// Everything a bot standing at `center` sees: plain ground, itself, and a captain.
@@ -433,33 +522,61 @@ mod tests {
         world.apply(Report::MapDescription { center, tiles }, 0.0, &mut Vec::new());
     }
 
-    /// A bot at the captain's, on its way to Eastport. `answers`: whether the
-    /// captain takes it there. What it said, its mind at the end, and the world.
-    fn boards(answers: bool) -> (Vec<Speech>, Brain) {
-        let knowledge = Rc::new(islands());
-        let boat = knowledge.boat(0, 1).unwrap().0.clone();
+    /// A bot on its way to Eastport. `answers`: whether the NPC takes it there.
+    fn boards(knowledge: Knowledge, answers: bool) -> (Vec<Speech>, Brain) {
+        let knowledge = Rc::new(knowledge);
+        let beginner = knowledge.beginners().is_some();
+        let boat = knowledge.boat(knowledge.beginners().unwrap_or(0), 1).unwrap().0.clone();
         let files = [(
             "test".to_string(),
             "[travel.boats]\n[goal.travel]\nplan = \"go\"\nscore = [{ input = \"journey\" }]\n\
-             [plan.go]\nsteps = [{ sail = \"where_it_wants\" }]\n"
+             [plan.go]\nsteps = [{ bank = \"deposit\" }, { sail = \"where_it_wants\" }]\n\
+             [pack.savings]\npocket = 0\nabove = 0\n"
                 .to_string(),
         )];
-        let behavior = Behavior::from_sources(&files, &[], crate::profile::rules()).unwrap();
-        let shared =
-            Shared { knowledge: Rc::clone(&knowledge), home: Some("Westhaven".into()), owner: 7, ..Shared::default() };
+        let behavior = Behavior::from_sources(&files, &[], knowledge.rules).unwrap();
+        let home = if beginner { "Eastport" } else { "Westhaven" };
+        let shared = Shared {
+            knowledge: Rc::clone(&knowledge),
+            home: Some(home.into()),
+            vocation: "druid".into(),
+            owner: 7,
+            ..Shared::default()
+        };
         let mut brain = Brain::new(Rc::new(behavior), Personality::default(), Vec::new(), Rng::seeded(7), shared);
-        brain.journey = Some(Journey { from: 0, to: 1, why: Why::Curiosity, reason: "to see a city".into() });
-        let mut world = World::new(item_types(), crate::profile::rules());
+        let mut items = item_types();
+        let coin = crate::world::tests::NUGGET;
+        Rc::make_mut(&mut items).set_name(coin, "gold coin");
+        let mut world = World::new(items, knowledge.rules);
         world.apply(Report::SelfAppear { player_id: 0x1000_0001, can_report_bugs: false }, 0.0, &mut Vec::new());
         stands_at(&mut world, boat.stand, Some((&boat.captain, boat.at)));
+        if beginner {
+            // Enough to deposit and a bank across town. It goes straight to the guide.
+            world.stats.level = 8;
+            world.inventory[ot_game::Slot::Back] = Some(Item::new(crate::world::tests::OLD_SHOE));
+            world.containers.insert(0, crate::world::Container { items: vec![Item::new(coin)], ..Default::default() });
+            brain.pack = std::mem::take(&mut brain.pack).with_open_bag(0);
+            brain.in_the_game_since = Some(-100.0);
+            assert!(crate::brain::banking::bank(&knowledge, &brain.pack.shops, boat.stand).is_some());
+        } else {
+            brain.journey = Some(Journey { from: 0, to: 1, why: Why::Curiosity, reason: "to see a city".into() });
+        }
         let (mut said, mut out) = (Vec::new(), Vec::new());
         for tick in 0..1200 {
             let now = f64::from(tick) * 0.1;
             brain.tick(&world, now, &mut out);
+            if beginner && tick == 0 {
+                assert!(!brain.at_a_counter, "no stop at the bank");
+                assert_eq!(brain.pack.vocation(), "none");
+                assert_eq!(brain.facts(&world).vocation, None);
+                assert_eq!(brain.whereabouts(world.pos).journey.unwrap().why, "grown up");
+            }
             for deed in out.drain(..) {
                 let Deed::Say(speech) = deed else { continue };
-                if speech.text() == "yes" && answers {
+                if speech.text() == "yes" && said.len() == boat.replies.len() && answers {
                     stands_at(&mut world, boat.ashore, None);
+                    // Even if it thinks of travelling again before Sailing sees the new town.
+                    brain.next_evaluation = now;
                 } else {
                     let speaker = boat.captain.clone();
                     let (class, text) = (Voice::FromNpc, "Aye?".to_string());
@@ -469,12 +586,32 @@ mod tests {
                 said.push(speech);
             }
         }
+        if beginner && answers {
+            assert_eq!(brain.pack.vocation(), "druid");
+            let facts = brain.facts(&world);
+            assert_eq!(facts.vocation.as_deref(), Some("druid"));
+            assert_eq!(facts.from, None, "it did not come by boat");
+        }
         (said, brain)
     }
 
     #[test]
+    fn a_beginner_answers_the_guide_in_order_and_remembers_leaving_the_island() {
+        let (said, mut brain) = boards(with_beginners(), true);
+        assert_eq!(said.iter().map(Speech::text).collect::<Vec<_>>(), ["hi", "yes", "eastport", "druid", "yes"]);
+        assert_eq!(brain.journey, None);
+        assert_eq!(brain.lasting(), ["left the beginners' island for Eastport as a druid"]);
+        let people = brain.shared.people.borrow();
+        let [voyage] = people.voyages() else { panic!("one voyage: {:?}", people.voyages()) };
+        assert_eq!(
+            (voyage.from.as_str(), voyage.to.as_str(), voyage.why.as_str()),
+            ("Littleport", "Eastport", "grown up")
+        );
+    }
+
+    #[test]
     fn a_bot_asks_the_captain_and_remembers_where_it_sailed_and_why() {
-        let (said, mut brain) = boards(true);
+        let (said, mut brain) = boards(islands(), true);
         assert_eq!(said.iter().map(Speech::text).collect::<Vec<_>>(), ["hi", "eastport", "yes"]);
         assert_eq!(brain.journey, None);
         assert_eq!(brain.lasting(), ["sailed from Westhaven to Eastport to see a city"]);
@@ -488,7 +625,7 @@ mod tests {
 
     #[test]
     fn a_bot_the_captain_does_not_take_gives_up_after_a_few_tries() {
-        let (said, brain) = boards(false);
+        let (said, brain) = boards(islands(), false);
         assert_eq!(said.iter().filter(|speech| speech.text() == "yes").count(), usize::from(counter::GREETINGS));
         assert_eq!(brain.journey, None);
         assert!(brain.shared.people.borrow().voyages().is_empty());

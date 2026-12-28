@@ -442,7 +442,7 @@ async fn supervise(
         } else if let Some(until) = arrival {
             gate.failed(until);
         }
-        setup.watches.of(&name, |watch| watch.away(&status.borrow(), &entry.vocation));
+        setup.watches.of(&name, |watch| watch.away(&status.borrow()));
         if forgotten(back_soon, status.borrow().online_seconds, began.elapsed()) {
             failures = 0;
         }
@@ -669,8 +669,8 @@ async fn run_with(
         }
         let status =
             Rc::new(RefCell::new(BotStatus { name: name.clone(), state: "waiting".into(), ..Default::default() }));
-        setup.watches.of(&name, |watch| watch.is(entry.gender));
-        setup.watches.of(&name, |watch| watch.away(&status.borrow(), &entry.vocation));
+        setup.watches.of(&name, |watch| watch.is(entry.gender, &entry.vocation));
+        setup.watches.of(&name, |watch| watch.away(&status.borrow()));
         let task = supervise(
             Rc::clone(&setup),
             entry,
@@ -751,7 +751,7 @@ async fn run_with(
                     let mut status = status.borrow_mut();
                     if !matches!(status.state.as_str(), "online" | "leaving") {
                         status.day.add("offline", OUT_OF_THE_GAME_TICK.as_secs_f64());
-                        setup.watches.of(&status.name, |watch| watch.away(&status, ""));
+                        setup.watches.of(&status.name, |watch| watch.away(&status));
                     }
                 }
             }

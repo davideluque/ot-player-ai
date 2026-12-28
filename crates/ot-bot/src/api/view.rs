@@ -175,7 +175,7 @@ pub struct Whereabouts {
     pub home: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub city: Option<String>,
-    /// The boat trip it has made up its mind to.
+    /// The trip it has made up its mind to.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub journey: Option<JourneyView>,
 }
@@ -184,7 +184,7 @@ pub struct Whereabouts {
 pub struct JourneyView {
     pub from: String,
     pub to: String,
-    /// "home", "hunting", "shopping", "friend" or "curiosity".
+    /// "grown up", "home", "hunting", "shopping", "friend" or "curiosity".
     pub why: &'static str,
     /// The same in words: "to see Ana Lind".
     pub text: String,

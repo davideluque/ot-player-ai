@@ -442,6 +442,13 @@ impl Pack {
         &self.vocation
     }
 
+    pub fn set_vocation(&mut self, vocation: &str) {
+        if !self.vocation.eq_ignore_ascii_case(vocation) {
+            self.vocation = vocation.to_lowercase();
+            self.unwearable.clear();
+        }
+    }
+
     /// In the middle of taking this out of a body, for tests.
     #[cfg(test)]
     pub(crate) fn takes_since(&mut self, at: Position, item: u16, now: f64) {
@@ -1766,6 +1773,20 @@ pub(crate) mod tests {
         let arrows = Item { id: ARROW, subtype: Some(50) };
         world.containers.insert(0, bag(vec![Item::new(BOW), Item::new(QUIVER), arrows]));
         assert_eq!(throws(&pack, &world), None, "arrows again: the bow");
+    }
+
+    #[test]
+    fn a_beginner_can_throw_spears_but_prefers_a_blade_until_it_becomes_a_mage() {
+        let mut world = World::new(std::rc::Rc::new(items()), crate::profile::rules());
+        world.inventory[WEAPON_HAND] = Some(Item::new(SPEAR));
+        let mut pack = Pack::of("none").with_open_bag(0);
+        assert_eq!(pack.fights_with(&world), Some(WeaponKind::Distance));
+        let items = vec![Item::new(SWORD), Item::new(WAND)];
+        world.containers.insert(0, Container { items, ..Default::default() });
+        assert_eq!(pack.fights_with(&world), Some(WeaponKind::Melee));
+        pack.refused(WAND);
+        pack.set_vocation("Druid");
+        assert_eq!(pack.fights_with(&world), Some(WeaponKind::Wand));
     }
 
     #[test]

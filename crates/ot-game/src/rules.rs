@@ -25,8 +25,19 @@ pub struct Rules {
     /// depot, a bank, shops, something to hunt and a boat that leads back.
     /// Empty where the bots keep to one town.
     pub cities: &'static [&'static str],
+    pub beginners: Option<Beginners>,
     /// When the server restarts every day, as hour and minute in UTC, if it does.
     pub daily_restart: Option<(u32, u32)>,
+}
+
+/// Where new characters start, and who sends them on to choose a vocation.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Beginners {
+    pub town: &'static str,
+    pub npc: &'static str,
+    pub level: u16,
+    /// The towns one is sent to, and how many of a hundred beginners choose each.
+    pub towns: &'static [(&'static str, u32)],
 }
 
 impl Rules {
@@ -379,9 +390,15 @@ pub struct Characters {
     pub last_colour: u8,
 }
 
+/// A beginner has no vocation yet. An empty name means the vocation is unknown.
+pub const NO_VOCATION: &str = "none";
+
 impl Characters {
     /// What a character of this vocation (in small letters) fights with by choice.
     pub fn fights_with(&self, vocation: &str) -> Option<FightsWith> {
+        if vocation == NO_VOCATION {
+            return Some(FightsWith::Melee);
+        }
         self.vocations.iter().find(|(name, _)| *name == vocation).map(|(_, with)| *with)
     }
 }
