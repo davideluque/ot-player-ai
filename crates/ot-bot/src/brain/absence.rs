@@ -41,6 +41,7 @@ impl Brain {
     pub fn died_unseen(&mut self, last: &Seen, now: f64) {
         self.shared.seconds_since_death = Some(last.at.elapsed().as_secs_f64() - now);
         self.shared.death_place = Some(last.pos);
+        self.avoid_death_place(now);
     }
 }
 
@@ -90,5 +91,8 @@ mod tests {
         assert_eq!(brain.shared.death_place, Some(ot_sim::TELEPORT_TO));
         // Before this session began.
         assert!((30.0..35.0).contains(&brain.shared.seconds_since_death.unwrap()));
+        let &[(place, until)] = brain.crowded.as_slice() else { panic!("it walks straight back") };
+        assert_eq!(place, last.pos);
+        assert!((265.0..=270.0).contains(&until));
     }
 }
