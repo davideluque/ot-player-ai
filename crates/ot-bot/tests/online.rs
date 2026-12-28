@@ -1,13 +1,11 @@
 //! `otbot online N` against the simulated server: the number of bots in the
-//! game follows the number asked for, one bot at a time, without a restart,
-//! and the number is still there for the next start. Before the server restarts
-//! everybody leaves by themselves.
+//! game follows the number asked for, one bot at a time, for this run alone.
+//! Before the server restarts everybody leaves by themselves.
 
 mod common;
 
 use common::{account, count, sim_with, with_manager, Install};
 use ot_bot::control::{self, Command};
-use ot_bot::roster;
 use ot_sim::SimEvent;
 use std::time::Duration;
 
@@ -39,7 +37,7 @@ async fn the_number_online_follows_what_is_asked_for_one_bot_at_a_time() {
         sim.wait_for("the second goes", Duration::from_secs(120), |e| logouts(e) >= 2).await;
         tokio::time::sleep(Duration::from_secs(8)).await;
         assert_eq!(sim.online().len(), 2, "and no more than were asked to");
-        assert_eq!(roster::remembered(&runtime, 4), 2, "kept for the next start");
+        assert!(!runtime.join("online.txt").exists());
 
         // More: one of those waiting comes back in.
         let answer = ask(Command::Online(Some(3))).await;
@@ -51,8 +49,8 @@ async fn the_number_online_follows_what_is_asked_for_one_bot_at_a_time() {
         // More than the config file allows is refused, and says where the limit is.
         let answer = ask(Command::Online(Some(9))).await;
         assert!(answer.starts_with("error") && answer.contains("max_online"), "{answer}");
-        // More than there are bots: as many as there are come in, and it says what to do.
-        assert_eq!(roster::remembered(&runtime, 4), 3);
+        let answer = ask(Command::Online(None)).await;
+        assert!(answer.contains("3 may be online at once"), "{answer}");
 
         assert_eq!(ask(Command::Stop).await, "ok: every bot is logged out");
     })

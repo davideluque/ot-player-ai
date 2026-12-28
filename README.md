@@ -63,11 +63,16 @@ refuses an existing accounts file.
 unconfirmed logouts. `stop --now`, Ctrl-C and SIGTERM skip the walk to safety.
 Characters may stay in the game after the program exits.
 
-Add later characters and their accounts by hand. `otbot online N` picks up
-only new names and sets the number up to `max_online`. `otbot reload`
-rereads behaviour files. Restart for changes to `[home]`, general settings
-or existing characters. After changing `pack.loot.worth`, restart to update
-the expected loot from each hunting ground.
+Each `otbot start` uses `bots.play` from the config file. `otbot start N`
+chooses a number for one run, including with `--detach`. When the program
+is stopped, `otbot online` shows the configured number.
+
+Add later characters and their accounts by hand. While the program runs,
+`otbot online N` picks up only new names and changes the number for this run,
+up to `max_online`. `otbot reload` rereads behaviour files.
+Restart for changes to `[home]`, general settings or existing characters.
+After changing `pack.loot.worth`, restart to update the expected loot from
+each hunting ground.
 
 ## Working on the bots
 

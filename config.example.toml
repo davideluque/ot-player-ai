@@ -24,7 +24,7 @@ data_dir = "/path/to/server"
 # rsa_modulus = ""
 
 [bots]
-# Usual number. `otbot online N` overrides it until play changes.
+# Number at each start. `otbot start N` and `otbot online N` change it for one run.
 # To start with three bots, see Settings in docs/DEPLOY.md.
 play = 10
 # Never more than this many, whatever is asked for.

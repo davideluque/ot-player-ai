@@ -16,7 +16,7 @@ use crate::log;
 use crate::memory::Memory;
 use crate::net::WaitList;
 use crate::rng::Rng;
-use crate::roster::{self, Roster};
+use crate::roster::Roster;
 use crate::status::BotStatus;
 use crate::visitors::{self, Whereabouts};
 use crate::wardrobe::{today, Wardrobe};
@@ -137,9 +137,7 @@ fn load_setup(config: &Config) -> Result<(Setup, Behavior)> {
         bots: Rc::new(RefCell::new(config.load_bots()?.iter().map(|b| b.name.to_lowercase()).collect())),
         online: Rc::default(),
         wardrobe: Rc::new(RefCell::new(Wardrobe::load(&config.paths.runtime.join("wardrobe.txt")))),
-        roster: Rc::new(Roster::new(
-            roster::remembered(&config.paths.runtime, config.bots.play()).min(config.bots.max_online),
-        )),
+        roster: Rc::new(Roster::new(config.bots.play())),
         pace: crate::pace::Pace::default(),
         hours_ahead_of_utc: config.bots.hours_ahead_of_utc,
         looks: Rc::new(looks),
@@ -839,9 +837,6 @@ async fn run_with(
                         }
                     }
                     let before = roster.wanted();
-                    if let Err(error) = roster::remember(&config.paths.runtime, wanted, config.bots.play()) {
-                        log::line("otbot", format!("cannot write {}: {error}", roster::file(&config.paths.runtime).display()));
-                    }
                     roster.set_wanted(wanted);
                     log::line("otbot", format!("{wanted} may be online now (it was {before})"));
                     for name in &joined {
@@ -1197,6 +1192,20 @@ mod tests {
         (sim, dir, config)
     }
 
+    #[tokio::test(flavor = "current_thread")]
+    async fn a_start_uses_play_even_with_a_number_left_from_an_earlier_run() {
+        let (_sim, dir, mut config) = install("start-number", 4, 1).await;
+        config.bots.play = Some(3);
+        std::fs::create_dir_all(&config.paths.runtime).unwrap();
+        let old = config.paths.runtime.join("online.txt");
+        std::fs::write(&old, "15 3\n").unwrap();
+
+        let (setup, _) = load_setup(&config).unwrap();
+        assert_eq!(setup.roster.wanted(), 3);
+        assert_eq!(std::fs::read_to_string(old).unwrap(), "15 3\n");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
     /// What a run needs, by the rules of the simulated server but for the one thing.
     fn setup_that_hands_over(config: &Config) -> (Setup, Behavior) {
         let (mut setup, behavior) = load_setup(config).unwrap();
@@ -1389,6 +1398,7 @@ mod tests {
             status_says(&runtime, "; trying again").await;
             let answer = control::send(&runtime, Command::Online(Some(0))).await.unwrap().unwrap_or_default();
             assert!(answer.starts_with("ok"), "{answer}");
+            assert!(!runtime.join("online.txt").exists());
             status_says(&runtime, "waiting for a free place (0 may be online)").await;
             // Longer than it would have waited.
             tokio::time::sleep(Duration::from_secs_f64(BACK_SECONDS * 1.3 + 2.0)).await;

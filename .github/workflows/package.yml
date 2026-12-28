@@ -43,6 +43,8 @@ jobs:
           sudo try/otbots/deploy/install.sh
           sudo systemd-analyze verify /etc/systemd/system/otbots.service
           sudo bots --help
+          if sudo bots start 3 > said.txt 2>&1; then cat said.txt; exit 1; fi
+          grep -q 'bots\.play' said.txt
           sudo grep -qx 'behavior = "/opt/otbots/current/behavior"' /srv/otbots/config.toml
           diff -r behavior /opt/otbots/current/behavior
           # It starts and reads the settings; the example's path to the server's files

@@ -11,14 +11,13 @@ const SETTINGS: &str = "config.toml";
 const MEMORY: &str = "memory.sqlite";
 
 /// What there is to keep beside the settings: its name in the copy, and its place.
-fn things(config: &Config) -> [(&'static str, PathBuf); 5] {
+fn things(config: &Config) -> [(&'static str, PathBuf); 4] {
     let own = |name: &str| config.paths.runtime.join(name);
     [
         ("accounts.toml", config.bots.accounts.clone()),
         ("bots.toml", config.bots.file.clone()),
         (MEMORY, own(MEMORY)),
         ("wardrobe.txt", own("wardrobe.txt")),
-        ("online.txt", own("online.txt")),
     ]
 }
 
@@ -111,22 +110,26 @@ mod tests {
         std::fs::write(&settings, text).unwrap();
         std::fs::write(dir.join("private/logins.toml"), "# secret").unwrap();
         std::fs::create_dir_all(dir.join("run")).unwrap();
+        let old = dir.join("run/online.txt");
+        std::fs::write(&old, "15 3").unwrap();
         drop(crate::memory::Memory::open(&dir.join("run/memory.sqlite"), "w").unwrap());
         let config = Config::load(&settings).unwrap();
         let kept = dir.join("kept");
         make(&config, &kept).unwrap();
+        assert!(!kept.join("online.txt").exists());
         assert!(make(&config, &kept).is_err(), "one copy is not written over another");
         assert_eq!(std::fs::read_to_string(kept.join("accounts.toml")).unwrap(), "# secret");
 
-        // Everything is lost, and a number asked for since must not stay.
+        // The settings and memories are lost, and the wardrobe was added since.
         std::fs::remove_file(dir.join("private/logins.toml")).unwrap();
         std::fs::remove_file(dir.join("run/memory.sqlite")).unwrap();
         std::fs::write(&settings, "broken").unwrap();
-        std::fs::write(dir.join("run/online.txt"), "0 10").unwrap();
+        std::fs::write(dir.join("run/wardrobe.txt"), "new").unwrap();
         restore(&settings, &kept).unwrap();
         assert_eq!(std::fs::read_to_string(&settings).unwrap(), text);
         assert_eq!(std::fs::read_to_string(dir.join("private/logins.toml")).unwrap(), "# secret");
-        assert!(dir.join("run/memory.sqlite").exists() && !dir.join("run/online.txt").exists());
+        assert!(dir.join("run/memory.sqlite").exists() && !dir.join("run/wardrobe.txt").exists());
+        assert_eq!(std::fs::read_to_string(old).unwrap(), "15 3");
 
         // What is no copy changes nothing.
         std::fs::write(kept.join("memory.sqlite"), "no database").unwrap();
