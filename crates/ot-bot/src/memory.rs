@@ -444,7 +444,8 @@ pub fn rename(path: &Path, world: &str, names: &[(String, String)]) -> Result<Ve
             change.execute(&others, params![world, was, is, new])?;
         }
         change.execute("UPDATE voyages SET bot = ?3 WHERE world = ?1 AND bot = ?2", params![world, was, is])?;
-        change.execute("UPDATE OR REPLACE hunts SET bot = ?3 WHERE world = ?1 AND bot = ?2", params![world, was, is])?;
+        change
+            .execute("UPDATE OR REPLACE hunts SET bot = ?3 WHERE world = ?1 AND bot = ?2", params![world, was, is])?;
         for table in ["diary", "lives"] {
             let own = format!("UPDATE OR REPLACE {table} SET bot = ?3, name = ?4 WHERE world = ?1 AND bot = ?2");
             change.execute(&own, params![world, was, is, new])?;

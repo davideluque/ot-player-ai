@@ -983,7 +983,8 @@ impl Behavior {
                             }
                             let mut f = Fields::new(entry, at.clone())?;
                             let missing = |key: &str| anyhow!("{at}: needs `{key}`");
-                            let after_death = f.tiles_in("after_death", 2, 100)?.ok_or_else(|| missing("after_death"))?;
+                            let after_death =
+                                f.tiles_in("after_death", 2, 100)?.ok_or_else(|| missing("after_death"))?;
                             hunt_memory = Some(super::hunting::MemoryDef {
                                 after_death,
                                 after_flight: f
