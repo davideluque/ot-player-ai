@@ -312,10 +312,10 @@ struct Visit {
 }
 
 /// Two traders can answer one greeting, and the window has no name on it: it is somebody
-/// else's when most of what this one deals in is missing. A thing or two both may have.
+/// else's when half of what this one deals in is missing. A thing or two both may have.
 fn wrong_window(wares: &[Ware], shop: &Shop) -> bool {
     let there = |ware: &&Ware| shop.offers.iter().any(|offer| offer.item_id == ware.item);
-    2 * wares.iter().filter(there).count() < wares.len()
+    !wares.is_empty() && 2 * wares.iter().filter(there).count() <= wares.len()
 }
 
 /// A spot within earshot of this trader and of no other.
@@ -640,6 +640,7 @@ impl Shopping {
                     visit.approach = Approach::set_out(spot, 0, ctx.mover, now);
                     visit.stage = Stage::Walking;
                 } else {
+                    ctx.out.push(Deed::Say(words.to_npc(words.farewell)));
                     (over, why) = (true, "another trader answered");
                 }
             }
