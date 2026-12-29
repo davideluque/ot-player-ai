@@ -188,8 +188,8 @@ pub struct Scene<'a> {
 #[derive(Default)]
 pub struct Partners {
     last: HashMap<String, (String, u64)>,
-    /// Who took on the question a player has just asked: two bots near them may be out
-    /// of each other's sight.
+    /// Who took on the question a player has just asked, and until when nobody else does:
+    /// two bots near them may be out of each other's sight.
     takes: HashMap<String, (String, u64)>,
 }
 
@@ -204,13 +204,14 @@ impl Partners {
         (clock < at + STILL_TALKING_SECONDS as u64).then_some(bot)
     }
 
-    fn takes(&mut self, bot: &str, player: String, clock: u64) {
-        self.takes.retain(|_, (_, at)| clock < *at + SAME_QUESTION_SECONDS);
-        self.takes.insert(player, (bot.to_string(), clock));
+    fn takes(&mut self, bot: &str, player: String, clock: u64, until_said: f64) {
+        self.takes.retain(|_, (_, until)| clock < *until);
+        let until = clock + SAME_QUESTION_SECONDS.max(until_said.ceil() as u64);
+        self.takes.insert(player, (bot.to_string(), until));
     }
 
     fn taken_by_another(&self, bot: &str, player: &str, clock: u64) -> bool {
-        self.takes.get(player).is_some_and(|(by, at)| by != bot && clock < at + SAME_QUESTION_SECONDS)
+        self.takes.get(player).is_some_and(|(by, until)| by != bot && clock < *until)
     }
 }
 
@@ -369,9 +370,6 @@ impl Talker {
         }
         if let Some(text) = pick(lines, &defs.tongues[tongue], speaker, None, scene.facts, rng) {
             let mut due = now + rng.range(defs.delay.0, defs.delay.1);
-            if !a_bot && !privately {
-                scene.partners.borrow_mut().takes(&me.name, speaker.to_lowercase(), scene.clock);
-            }
             if public_help {
                 // Keep listening while typing. A reply never given starts no talk.
                 due += Voice::typing_seconds(&text, rng);
@@ -380,6 +378,10 @@ impl Talker {
                 if !a_bot && !privately {
                     scene.partners.borrow_mut().talks(&me.name, speaker.to_lowercase(), scene.clock);
                 }
+            }
+            if !a_bot && !privately {
+                // Asked twice before the answer is there, it is still the same question.
+                scene.partners.borrow_mut().takes(&me.name, speaker.to_lowercase(), scene.clock, due - now);
             }
             self.pending = Some(Pending { to: speaker.to_string(), privately, public_help, text, due });
         }
@@ -822,13 +824,14 @@ mod tests {
     fn of_two_bots_out_of_each_others_sight_one_answers() {
         let mut s = Setup::new();
         s.facts.on_island = true;
-        s.partners.borrow_mut().takes("Bruno", "ana lind".into(), NOW);
+        s.partners.borrow_mut().takes("Bruno", "ana lind".into(), NOW, 0.0);
         s.hears("where is the bank?");
         assert!(s.says(40.0).is_empty(), "Bruno has just taken that on");
         s.hears("where is the bank?");
         assert!(s.partners.borrow().taken_by_another("Bruno", "ana lind", NOW + s.now as u64));
         assert_eq!(s.says(40.0).len(), 1, "that is another question");
-        s.partners.borrow_mut().takes("Bruno", "ana lind".into(), NOW + s.now as u64);
+        s.partners.borrow_mut().takes("Bruno", "ana lind".into(), NOW + s.now as u64, 6.5);
+        assert!(s.partners.borrow().taken_by_another("Me", "ana lind", NOW + s.now as u64 + 6), "not said yet");
         s.hears("where is the bank Me?");
         assert_eq!(s.says(40.0).len(), 1, "asked by name");
     }
