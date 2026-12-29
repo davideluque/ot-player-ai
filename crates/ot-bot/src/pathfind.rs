@@ -37,12 +37,25 @@ pub fn find_path_with(
     if start.z != goal.z {
         return None;
     }
-    let diagonal_cost = STRAIGHT_COST * diagonal_steps;
     let done = |p: Position| p.distance(goal) <= near;
-    if done(start) {
-        return Some(Vec::new());
-    }
     let heuristic = |p: Position| p.distance(goal).saturating_sub(near) * STRAIGHT_COST;
+    search(start, max_nodes, diagonal_steps, walkable, dislike, done, heuristic).map(|(_, path)| path)
+}
+
+/// With no particular destination, a zero estimate finds the nearest tile that will do.
+pub(crate) fn search(
+    start: Position,
+    max_nodes: usize,
+    diagonal_steps: u32,
+    walkable: impl Fn(Position) -> bool,
+    dislike: impl Fn(Position) -> u32,
+    done: impl Fn(Position) -> bool,
+    heuristic: impl Fn(Position) -> u32,
+) -> Option<(Position, Vec<Direction>)> {
+    if done(start) {
+        return Some((start, Vec::new()));
+    }
+    let diagonal_cost = STRAIGHT_COST * diagonal_steps;
     let mut open = BinaryHeap::new();
     let mut best: HashMap<Position, (u32, Option<(Position, Direction)>)> = HashMap::new();
     best.insert(start, (0, None));
@@ -60,7 +73,7 @@ pub fn find_path_with(
                 at = *prev;
             }
             path.reverse();
-            return Some(path);
+            return Some((pos, path));
         }
         visited += 1;
         if visited > max_nodes {

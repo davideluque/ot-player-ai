@@ -8,7 +8,7 @@ use crate::pathfind::{find_path, find_path_with, STRAIGHT_COST};
 use crate::rng::Rng;
 use crate::world::{Creature, Entry, Event, World};
 use ot_game::Deed;
-use ot_game::{CreatureKind, Direction, Place, Position, Sight};
+use ot_game::{Condition, CreatureKind, Direction, Place, Position, Sight};
 use std::collections::HashMap;
 use std::rc::Rc;
 
@@ -94,6 +94,8 @@ pub struct Mover {
     paused_until: f64,
     /// It goes through fire where there is no other way, with the next step only.
     braves_fire: bool,
+    /// Where it turned to avoid a fire, for the flight reflex.
+    refuge: Option<Position>,
     /// The fires it went through, and until when not again.
     burnt: HashMap<Position, f64>,
     /// Land to keep out of on the way: a tile and how far from it.
@@ -197,6 +199,7 @@ impl Mover {
             next_step_at: 0.0,
             paused_until: 0.0,
             braves_fire: false,
+            refuge: None,
             burnt: HashMap::new(),
             fears: Vec::new(),
             visits: HashMap::new(),
@@ -273,6 +276,7 @@ impl Mover {
 
     /// Walk to within `near` tiles of `dest`.
     pub fn go(&mut self, dest: Position, near: u32, now: f64) {
+        self.refuge = None;
         self.goal = Some((dest, near));
         self.state = MoveState::Moving;
         (self.stuck_since, self.held_up) = (None, None);
@@ -338,6 +342,10 @@ impl Mover {
         self.braves_fire = true;
     }
 
+    pub fn take_refuge(&mut self) -> Option<Position> {
+        self.refuge.take()
+    }
+
     /// Whether nothing the bot sees or not speaks against this tile: neither the map nor a
     /// step there that was refused a moment ago.
     pub fn may_step(&self, pos: Position) -> bool {
@@ -346,7 +354,11 @@ impl Mover {
 
     /// Whether it would go through the fire on this tile, if there is one.
     pub fn may_cross(&self, world: &World, pos: Position) -> bool {
-        world.crossable(pos) && self.may_step(pos) && !self.burnt.contains_key(&pos)
+        world.crossable(pos) && self.may_enter(world, pos) && !self.burnt.contains_key(&pos)
+    }
+
+    fn may_enter(&self, world: &World, pos: Position) -> bool {
+        self.may_step(pos) && !(world.conditions.has(Condition::ProtectionZoneBlock) && self.knowledge.is_safe(pos))
     }
 
     /// From now on, whether a walk ends where the next step would leave safety.
@@ -355,7 +367,17 @@ impl Mover {
     }
 
     fn open(&self, world: &World, pos: Position) -> bool {
-        (world.walkable(pos) || shut_door(&self.knowledge, world, pos).is_some()) && self.may_step(pos)
+        (world.walkable(pos) || shut_door(&self.knowledge, world, pos).is_some()) && self.may_enter(world, pos)
+    }
+
+    /// Before crossing fire, look beyond sight for dry ground all the way to safety.
+    fn dry_refuge(&self, world: &World, here: Position) -> Option<(Position, Vec<Direction>)> {
+        if world.conditions.has(Condition::ProtectionZoneBlock) || !self.knowledge.is_safe(self.goal()?) {
+            return None;
+        }
+        let dry = |p| if world.sees(p) { self.open(world, p) } else { !here.is_adjacent(p) && self.may_step(p) };
+        let safe = |p| self.knowledge.is_safe(p) && (!world.sees(p) || world.standable(p));
+        crate::pathfind::search(here, MAX_SEARCH_NODES, world.rules.walking.diagonal_steps, dry, |_| 0, safe, |_| 0)
     }
 
     /// The monster but for which there would be a way in sight to within `to.1` tiles of
@@ -408,6 +430,7 @@ impl Mover {
     }
 
     pub fn stop(&mut self) {
+        self.refuge = None;
         self.route = None;
         self.goal = None;
         self.state = MoveState::Idle;
@@ -699,16 +722,23 @@ impl Mover {
         let diagonal = world.rules.walking.diagonal_steps;
         let round =
             careful.then(|| find_path(pos, target, target_near, MAX_SEARCH_NODES, diagonal, |p| open(p) && !feared(p)));
-        let path = round.flatten().or_else(|| find_path(pos, target, target_near, MAX_SEARCH_NODES, diagonal, open));
+        let mut path =
+            round.flatten().or_else(|| find_path(pos, target, target_near, MAX_SEARCH_NODES, diagonal, open));
         let burns = |p: Position| !world.walkable(p) && self.may_cross(world, p);
         // Without a fire in sight the same search would end the same way.
-        let path = path.or_else(|| {
-            let some = braves_fire && world.tiles.keys().any(|p| p.z == pos.z && burns(*p));
-            let or_burning = |p: Position| open(p) || burns(p);
-            let dislike = |p: Position| if burns(p) { FIRE_STEPS * STRAIGHT_COST } else { 0 };
-            let search = || find_path_with(pos, target, target_near, MAX_SEARCH_NODES, diagonal, or_burning, dislike);
-            some.then(search).flatten()
-        });
+        if path.is_none() && braves_fire && world.tiles.keys().any(|p| p.z == pos.z && burns(*p)) {
+            if let Some((at, dry)) = self.dry_refuge(world, pos) {
+                if self.goal() != Some(at) {
+                    self.go(at, 0, now);
+                    self.refuge = Some(at);
+                }
+                path = Some(dry);
+            } else {
+                let or_burning = |p: Position| open(p) || burns(p);
+                let dislike = |p: Position| if burns(p) { FIRE_STEPS * STRAIGHT_COST } else { 0 };
+                path = find_path_with(pos, target, target_near, MAX_SEARCH_NODES, diagonal, or_burning, dislike);
+            }
+        }
         match path.as_deref() {
             Some([first, ..]) => {
                 (self.stuck_since, self.held_up) = (None, None);
