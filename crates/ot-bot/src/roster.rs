@@ -636,6 +636,32 @@ mod tests {
     }
 
     #[tokio::test(flavor = "current_thread")]
+    async fn a_bot_waiting_to_reconnect_counts_only_once() {
+        let roster = Roster::new(2);
+        roster.set_most(3);
+        let (_stop, mut stop) = watch::channel(false);
+        assert!(roster.take_place("Ana", &mut stop).await);
+        roster.left_the_game("Ana", Some(Duration::from_secs(60)));
+        roster.give_up_place("Ana");
+        roster.join("Ana");
+        assert!(roster.is_short());
+        roster.join("Ben");
+        assert!(!roster.is_short());
+    }
+
+    #[test]
+    fn a_call_that_is_taken_back_leaves_the_break_alone() {
+        let roster = Roster::new(1);
+        roster.set_most(2);
+        roster.takes_a_break("Ana");
+        assert!(roster.call("Ana") && roster.is_on_its_way("Ana"));
+        roster.call_off("Ana");
+        assert!(!roster.is_on_its_way("Ana"));
+        assert_eq!(roster.may_be_called(), ["Ana"]);
+        assert!(roster.call("Ana"));
+    }
+
+    #[tokio::test(flavor = "current_thread")]
     async fn whoever_waits_to_log_in_counts_those_that_have_yet_to_leave() {
         // Three have a place, Ana has been asked to leave but is still in a fight, and Cyd is
         // not in yet. Then only two may play.

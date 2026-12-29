@@ -1206,6 +1206,112 @@ mod tests {
         (sim, dir, config)
     }
 
+    /// Let each bot log off in turn. Hold it at the login gate when it takes a place again.
+    async fn hour_off(test: &str, bots: u16, play: usize) -> (Rc<Roster>, watch::Sender<bool>) {
+        let (_sim, dir, mut config) = install(test, bots, 1).await;
+        config.bots.play = Some(play);
+        let file = config.paths.behavior.join("test.toml");
+        let plan = std::fs::read_to_string(&file).unwrap().replace("idle = [5, 5]", "offline = [60, 60]");
+        std::fs::write(file, plan).unwrap();
+        let (setup, behavior) = load_setup(&config).unwrap();
+        let setup = Rc::new(setup);
+        let (_behavior, behavior) = watch::channel(Rc::new(behavior));
+        let (stop, stopping) = watch::channel(false);
+        for entry in load_entries(&config).unwrap() {
+            let name = entry.name.clone();
+            let gate = Rc::new(LoginGate::new(Duration::from_secs(7200)));
+            let status = Rc::new(RefCell::new(BotStatus { name: name.clone(), ..Default::default() }));
+            let life = supervise(Rc::clone(&setup), entry, gate, behavior.clone(), status, stopping.clone());
+            tokio::task::spawn_local(life);
+            until("taking a break", || setup.roster.may_be_called().contains(&name)).await;
+        }
+        let _ = std::fs::remove_dir_all(dir);
+        tokio::time::pause();
+        (Rc::clone(&setup.roster), stop)
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn with_two_of_three_playing_an_hour_off_lasts_an_hour() {
+        tokio::task::LocalSet::new()
+            .run_until(async {
+                let (roster, stop) = hour_off("hour-off", 1, 3).await;
+                for name in ["Ana", "Ben"] {
+                    assert!(roster.take_place(name, &mut stop.subscribe()).await);
+                }
+                tokio::time::sleep(Duration::from_secs(59 * 60)).await;
+                assert_eq!(roster.holders(), ["Ana", "Ben"]);
+                tokio::time::sleep(Duration::from_secs(120)).await;
+                assert_eq!(roster.holders(), ["Ana", "Ben", "Bot 1"]);
+            })
+            .await;
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn after_some_quiet_minutes_the_longest_away_come_back_one_at_a_time() {
+        tokio::task::LocalSet::new()
+            .run_until(async {
+                let (roster, _stop) = hour_off("quiet", 3, 3).await;
+                roster.set_limit(0);
+                tokio::time::sleep(Duration::from_secs(600)).await;
+                roster.set_limit(3);
+                tokio::time::sleep(Duration::from_secs(120)).await;
+                assert!(roster.holders().is_empty(), "time under the limit does not count");
+                let mut first = None;
+                for tick in 1..=240 {
+                    tokio::time::sleep(Duration::from_secs(5)).await;
+                    match roster.holders().len() {
+                        0 => continue,
+                        1 => {
+                            assert_eq!(roster.holders(), ["Bot 1"]);
+                            first.get_or_insert(tick);
+                        }
+                        _ => {
+                            assert!(tick - first.unwrap() >= 6, "at least half a minute apart");
+                            break;
+                        }
+                    }
+                }
+                assert_eq!(roster.holders(), ["Bot 1", "Bot 2"]);
+                tokio::time::sleep(Duration::from_secs(900)).await;
+                assert_eq!(roster.holders().len(), 2, "enough now");
+            })
+            .await;
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn raising_the_number_calls_somebody_back_soon() {
+        tokio::task::LocalSet::new()
+            .run_until(async {
+                let (roster, stop) = hour_off("raise", 2, 2).await;
+                assert!(roster.take_place("Ana", &mut stop.subscribe()).await);
+                assert!(roster.take_place("Ben", &mut stop.subscribe()).await);
+                tokio::time::sleep(Duration::from_secs(600)).await;
+                roster.set_wanted(3);
+                tokio::time::sleep(Duration::from_secs(15)).await;
+                assert_eq!(roster.holders().len(), 3);
+                roster.give_up_place("Ana");
+                tokio::time::sleep(Duration::from_secs(600)).await;
+                assert_eq!(roster.holders().len(), 2, "the request was met already");
+            })
+            .await;
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn a_call_by_name_still_brings_that_bot_back_after_five_minutes() {
+        tokio::task::LocalSet::new()
+            .run_until(async {
+                let (roster, stop) = hour_off("by-name", 2, 1).await;
+                roster.set_most(2);
+                assert!(roster.take_place("Ana", &mut stop.subscribe()).await);
+                assert!(roster.call("Bot 2"));
+                tokio::time::sleep(Duration::from_secs(280)).await;
+                assert!(roster.is_on_its_way("Bot 2"));
+                tokio::time::sleep(Duration::from_secs(40)).await;
+                assert_eq!(roster.holders(), ["Ana", "Bot 2"]);
+            })
+            .await;
+    }
+
     #[tokio::test(flavor = "current_thread")]
     async fn a_start_uses_play_even_with_a_number_left_from_an_earlier_run() {
         let (_sim, dir, mut config) = install("start-number", 4, 1).await;
