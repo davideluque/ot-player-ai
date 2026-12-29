@@ -4,23 +4,29 @@
 //!
 //!     cargo run --example visit -- config.toml "Character Name" goto:1000,996 wait:20 say:"hi all" wait:10
 //!
-//! Actions: `goto:X,Y[,NEAR]` (same floor), `to:X,Y,Z[,NEAR]` (any floor), `say:TEXT`, `wait:SECONDS`, `who` (players in view),
-//! `approach:NAME` (walk straight at a player in view), `attack:NAME` (the nearest
-//! creature of that name; `attack:nobody` stops), `strike:NAME,SECONDS`
-//! (wait for a player, attack for so long, then stop), `invite:NAME` (into a party), `disband` (leave it), `log:on` / `log:off` (print what the server sends, map aside).
+//! Actions: `goto:X,Y[,NEAR]` (same floor), `to:X,Y,Z[,NEAR]` (any floor), `say:TEXT`, `wait:SECONDS`, `who`,
+//! `until:NAME,SECONDS` (wait for a player), `follow:NAME,SECONDS` (stay close), `approach:NAME` (walk at them),
+//! `attack:NAME` (the nearest of that name, `attack:nobody` stops), `strike:NAME,SECONDS` (wait, attack, stop),
+//! `hunt:SECONDS` (chase monsters, back off below 40% health), `loot` (look in the nearest body within seven
+//! tiles and take the coins), `loot:other` (only a monster seen dying that we never attacked),
+//! `invite:NAME` (into a party), `disband` (leave it), `log:on` / `log:off` (print server reports, map aside).
+//! Speech, server lines, invitations, attacks, blocked walks and death always show.
 
 use anyhow::{anyhow, Result};
+use ot_bot::brain::reflexes::Reflexes;
 use ot_bot::config::Config;
 use ot_bot::knowledge::Knowledge;
 use ot_bot::mover::{MoveState, Mover};
 use ot_bot::net::{Connection, Credentials, Layout};
+use ot_bot::pathfind::find_path;
 use ot_bot::profile::Profile;
 use ot_bot::rng::Rng;
 use ot_bot::world::{Entry, Event, World};
-use ot_data::{ItemTypes, Source};
+use ot_data::{ItemGroup, ItemTypes, Source};
 use ot_game::deed::{Speech, Stance};
-use ot_game::{CreatureKind, Direction, Place, Position, Slot};
+use ot_game::{CreatureKind, Direction, PartyMark, Place, Position, Slot};
 use ot_game::{Deed, Report};
+use std::collections::HashSet;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
@@ -31,6 +37,13 @@ struct Player {
     rng: Rng,
     items: Rc<ItemTypes>,
     start: Instant,
+    reflexes: Reflexes,
+    attackers: HashSet<u32>,
+    attacked: HashSet<u32>,
+    others: HashSet<Position>,
+    target: Option<u32>,
+    step: Option<Position>,
+    stuck: Option<f64>,
     /// Print what the server sends, the map aside.
     log: bool,
 }
@@ -38,6 +51,45 @@ struct Player {
 impl Player {
     fn now(&self) -> f64 {
         self.start.elapsed().as_secs_f64()
+    }
+
+    async fn attack(&mut self, id: u32) -> Result<()> {
+        self.target = (id != 0).then_some(id);
+        if id != 0 {
+            self.attacked.insert(id);
+        }
+        self.conn.send(&Deed::Attack(id)).await
+    }
+
+    fn watch_walk(&mut self, now: f64) {
+        let world = &self.world;
+        let Some(here) = world.pos else { return };
+        let foe = self.target.and_then(|id| world.creatures.get(&id));
+        let chase = foe.filter(|c| c.visible && c.pos.z == here.z && c.health_percent > 0 && c.pos.distance(here) > 1);
+        let goal = self.mover.errand().or_else(|| chase.map(|c| (c.pos, 1)));
+        let Some((to, near)) = goal.or_else(|| self.step.map(|p| (p, 0))) else {
+            self.stuck = None;
+            return;
+        };
+        let since = self.stuck.get_or_insert(now);
+        let occupied = |pos| world.creature_at(pos).filter(|c| c.id != world.player_id);
+        let exact = (near == 0).then_some(to).and_then(occupied);
+        let there = exact.filter(|c| c.last_moved >= now || here.distance(to) <= 2);
+        let mut who = self.step.and_then(occupied).or(there);
+        if who.is_none() && now - *since > 5.0 {
+            // Look along the way we would take if everybody stepped aside.
+            let (to, near) = self.mover.held_up().unwrap_or((to, near));
+            let diagonal = world.rules.walking.diagonal_steps;
+            let path = find_path(here, to, near, world.tiles.len(), diagonal, |p| world.walkable_when_left(p));
+            let mut at = here;
+            let steps = path.into_iter().flatten().filter_map(|dir| at.step(dir).inspect(|next| at = *next));
+            who = steps.filter_map(occupied).find(|c| c.blocks_path);
+        }
+        if since.is_finite() && (who.is_some() || now - *since > 5.0) {
+            let (name, pos) = who.map_or(("unknown", here), |c| (c.name.as_str(), c.pos));
+            println!("{now:7.1}  blocked by {name} at {pos}");
+            *since = f64::INFINITY;
+        }
     }
 
     /// Lives for `time`, or until the walk under way is over when `walking`.
@@ -48,6 +100,7 @@ impl Player {
         let layout = Layout(&items);
         while Instant::now() < until && !(walking && *self.mover.state() != MoveState::Moving) {
             tokio::select! {
+                _ = tokio::time::sleep_until(until.into()) => break,
                 heard = self.conn.recv(&layout) => {
                     let parsed = heard?.ok_or_else(|| anyhow!("the server closed the connection"))?;
                     let (now, mut events) = (self.now(), Vec::new());
@@ -56,6 +109,11 @@ impl Player {
                         if msg == Report::Ping {
                             self.conn.send(&Deed::Ping).await?;
                         }
+                        if let Report::CreatureShield { id, shield: PartyMark::Inviting } = msg {
+                            if let Some(c) = self.world.creatures.get(&id) {
+                                println!("{now:7.1}  {} invites me to a party", c.name);
+                            }
+                        }
                         if self.log && worth_printing(&msg) {
                             let text: String = format!("{msg:?}").chars().take(260).collect();
                             println!("{now:7.1}  << {text}");
@@ -63,27 +121,114 @@ impl Player {
                         self.world.apply(msg, now, &mut events);
                     }
                     self.world.end_frame(&mut events);
-                    // After a death the server sends nothing more.
-                    if events.iter().any(|event| matches!(event, Event::Died)) {
-                        return Err(anyhow!("{now:.1}: the character died"));
-                    }
+                    self.watch_walk(now);
+                    self.reflexes.on_events(&events, self.world.rules, now);
+                    self.others.retain(|p| self.world.tiles.contains_key(p));
                     for event in &events {
-                        if let Event::Heard { speaker, text, .. } = event {
-                            println!("{now:7.1}  {speaker}: {text}");
+                        match event {
+                            Event::Heard { speaker, text, .. } => println!("{now:7.1}  {speaker}: {text}"),
+                            Event::Message { text, .. } => println!("{now:7.1}  {text}"),
+                            Event::SelfMoved { .. } => (self.step, self.stuck) = (None, None),
+                            Event::WalkRefused => self.step = None,
+                            Event::TargetLost => self.target = None,
+                            Event::CreatureHealth { id, new: 0, .. } => {
+                                if let Some(c) = self.world.creatures.get(id) {
+                                    self.others.remove(&c.pos);
+                                    if c.kind == CreatureKind::Monster && !self.attacked.contains(id) {
+                                        self.others.insert(c.pos);
+                                    } else if self.attacked.contains(id) {
+                                        println!("{now:7.1}  {} died at {}", c.name, c.pos);
+                                    }
+                                }
+                            }
+                            _ => {}
                         }
                         self.mover.on_event(event, now, &mut self.rng);
+                    }
+                    if self.world.dead {
+                        return Err(anyhow!("{now:.1}: the character died"));
                     }
                 }
                 _ = tick.tick() => {
                     let (now, mut out) = (self.now(), Vec::new());
+                    self.watch_walk(now);
                     self.mover.tick(&self.world, now, &mut self.rng, &mut out);
                     for msg in out {
+                        if let Deed::Walk(dir) = msg {
+                            self.step = self.world.pos.and_then(|p| p.step(dir));
+                        }
                         self.conn.send(&msg).await?;
                     }
                 }
             }
+            let now = self.now();
+            let attacking: HashSet<_> = self.reflexes.players_attacking(&self.world, now).into_iter().collect();
+            for id in self.attackers.symmetric_difference(&attacking) {
+                if let Some(c) = self.world.creatures.get(id) {
+                    let what = if attacking.contains(id) { "attacks me" } else { "no longer seen attacking me" };
+                    println!("{now:7.1}  {} {what}", c.name);
+                }
+            }
+            self.attackers = attacking;
         }
         Ok(())
+    }
+
+    fn body(&self, pos: Position, other: bool) -> Option<(u8, u16)> {
+        let things = self.world.rules.things;
+        self.world.tiles.get(&pos)?.iter().enumerate().find_map(|(stack, entry)| {
+            let Entry::Item(item) = entry else { return None };
+            if self.items.get(item.id)?.group != ItemGroup::Container {
+                return None;
+            }
+            let name = self.items.name(item.id).to_lowercase();
+            let theirs = self.others.contains(&pos) && !things.is_a_players_body(&name);
+            (things.names_a_body(&name) && (!other || theirs)).then_some((stack as u8, item.id))
+        })
+    }
+
+    async fn loot(&mut self, other: bool) -> Result<()> {
+        let here = self.world.pos.ok_or_else(|| anyhow!("not in the game"))?;
+        let nearby = self.world.tiles.keys().copied().filter(|p| p.z == here.z && p.distance(here) <= 7);
+        let Some(pos) = nearby.filter(|p| self.body(*p, other).is_some()).min_by_key(|p| p.distance(here)) else {
+            println!("{:7.1}  no body nearby", self.now());
+            return Ok(());
+        };
+        let things = self.world.rules.things;
+        self.mover.go(pos, things.reach, self.now());
+        self.live(Duration::from_secs(15), true).await?;
+        self.mover.stop();
+        let reached = self.world.pos.is_some_and(|p| p.z == pos.z && p.distance(pos) <= things.reach);
+        let Some((stack, item_id)) = self.body(pos, other).filter(|_| reached) else {
+            println!("{:7.1}  cannot reach the body at {pos}", self.now());
+            return Ok(());
+        };
+        let Some(index) = (0..things.containers).find(|i| !self.world.containers.contains_key(i)) else {
+            println!("{:7.1}  no free container", self.now());
+            return Ok(());
+        };
+        println!("{:7.1}  opening {} at {pos}", self.now(), self.items.name(item_id));
+        self.conn.send(&Deed::UseItem { at: Place::Ground { pos, stack }, item_id, index }).await?;
+        self.live(Duration::from_millis(600), false).await?;
+        let Some(body) = self.world.containers.get(&index) else {
+            println!("{:7.1}  did not open", self.now());
+            return Ok(());
+        };
+        println!("{:7.1}  {} holds {} stacks", self.now(), body.name, body.items.len());
+        // Take from the end so the slots still to come keep their numbers.
+        let items = body.items.clone();
+        for (slot, item) in items.iter().enumerate().rev() {
+            let name = self.items.name(item.id);
+            println!("{:7.1}    [{slot}] {name} x{}", self.now(), item.count());
+            if things.coin(&name.to_lowercase()) > 0 {
+                let from = Place::Held { container: index, index: slot as u8 };
+                let to = Place::Worn(Slot::Back);
+                let count = item.count().min(things.pile) as u8;
+                self.conn.send(&Deed::MoveThing { from, item_id: item.id, to, count }).await?;
+                self.live(Duration::from_millis(600), false).await?;
+            }
+        }
+        self.conn.send(&Deed::CloseContainer(index)).await
     }
 
     fn who(&self) {
@@ -158,6 +303,13 @@ async fn main() -> Result<()> {
         rng: Rng::from_entropy(),
         items,
         start: Instant::now(),
+        reflexes: Reflexes::default(),
+        attackers: HashSet::new(),
+        attacked: HashSet::new(),
+        others: HashSet::new(),
+        target: None,
+        step: None,
+        stuck: None,
         log: false,
     };
     player.live(Duration::from_secs(2), false).await?;
@@ -196,6 +348,33 @@ async fn main() -> Result<()> {
                 player.live(Duration::from_millis(300), false).await?;
             }
             "wait" => player.live(Duration::from_secs_f64(rest.parse()?), false).await?,
+            "loot" if rest.is_empty() || rest == "other" => player.loot(rest == "other").await?,
+            "until" | "follow" => {
+                let (name, seconds) = rest.split_once(',').ok_or_else(|| anyhow!("{verb}:NAME,SECONDS"))?;
+                let until = player.now() + seconds.parse::<f64>()?;
+                while player.now() < until {
+                    let here = player.world.pos.ok_or_else(|| anyhow!("not in the game"))?;
+                    let found = player.world.visible_creatures().find(|c| {
+                        c.kind == CreatureKind::Player
+                            && c.id != player.world.player_id
+                            && c.pos.z == here.z
+                            && c.name.eq_ignore_ascii_case(name)
+                    });
+                    if verb == "until" && found.is_some() {
+                        break;
+                    }
+                    let goal = found.map(|c| c.pos).filter(|pos| pos.distance(here) > 2);
+                    if player.mover.goal() != goal {
+                        match goal {
+                            Some(pos) => player.mover.go(pos, 1, player.now()),
+                            None => player.mover.stop(),
+                        }
+                    }
+                    let wait = (until - player.now()).clamp(0.0, 0.2);
+                    player.live(Duration::from_secs_f64(wait), false).await?;
+                }
+                player.mover.stop();
+            }
             "who" => {}
             "log" => player.log = rest == "on",
             // ambush:NAME,SECONDS waits for a player to come into view and goes
@@ -222,42 +401,57 @@ async fn main() -> Result<()> {
                             .conn
                             .send(&Deed::FightModes { fight: Stance::Balanced, chase: true, secure: false })
                             .await?;
-                        player.conn.send(&Deed::Attack(id)).await?;
+                        player.attack(id).await?;
                     }
                     None => println!("{:7.1}  {who} never came", player.now()),
                 }
             }
-            // hunt:SECONDS goes for the nearest monster in view, again and again,
-            // and never opens a body: for trying what bots do with what others kill.
             "hunt" => {
                 let until = player.now() + rest.parse::<f64>()?;
-                let mut target: Option<u32> = None;
+                if player.target.is_some() {
+                    player.attack(0).await?;
+                }
                 player.conn.send(&Deed::FightModes { fight: Stance::Balanced, chase: true, secure: true }).await?;
-                while player.now() < until {
+                loop {
                     let here = player.world.pos.ok_or_else(|| anyhow!("not in the game"))?;
-                    let alive = target.is_some_and(|id| {
-                        player.world.creatures.get(&id).is_some_and(|c| c.visible && c.health_percent > 0)
-                    });
-                    if !alive {
-                        if let Some(id) = target.take() {
-                            println!("{:7.1}  it is dead (id {id:#x}), at about {},{}", player.now(), here.x, here.y);
-                        }
-                        let monsters = player.world.visible_creatures().filter(|c| {
-                            c.kind == ot_game::CreatureKind::Monster && c.pos.z == here.z && c.health_percent > 0
-                        });
-                        if let Some(next) = monsters.min_by_key(|c| c.pos.distance(here)) {
-                            println!(
-                                "{:7.1}  going for a {} at {},{}",
-                                player.now(),
-                                next.name,
-                                next.pos.x,
-                                next.pos.y
-                            );
-                            target = Some(next.id);
-                            player.conn.send(&Deed::Attack(next.id)).await?;
-                        }
+                    let stats = player.world.stats;
+                    let hurt = u64::from(stats.health) * 5 < u64::from(stats.max_health) * 2;
+                    if !hurt && player.now() >= until {
+                        player.attack(0).await?;
+                        break;
                     }
-                    player.live(Duration::from_millis(500), false).await?;
+                    let monsters = player
+                        .world
+                        .visible_creatures()
+                        .filter(|c| c.kind == CreatureKind::Monster && c.pos.z == here.z && c.health_percent > 0);
+                    if hurt {
+                        let foe = monsters.min_by_key(|c| (Some(c.id) != player.target, c.pos.distance(here)));
+                        let away = foe.and_then(|c| {
+                            let steps = Direction::ALL.into_iter().filter_map(|dir| here.step(dir));
+                            let farther = |p: &Position| p.distance(c.pos) > here.distance(c.pos);
+                            steps.filter(farther).find(|p| player.world.walkable(*p))
+                        });
+                        println!("{:7.1}  below 40% health, breaking off and backing away", player.now());
+                        player.attack(0).await?;
+                        if let Some(pos) = away {
+                            player.mover.go(pos, 0, player.now());
+                            player.live(Duration::from_secs(3), true).await?;
+                            player.mover.stop();
+                        }
+                        break;
+                    }
+                    let next = monsters.min_by_key(|c| {
+                        let busy = player.world.visible_creatures().any(|p| {
+                            p.kind == CreatureKind::Player && p.id != player.world.player_id && p.pos.is_adjacent(c.pos)
+                        });
+                        (busy, Some(c.id) != player.target, c.pos.distance(here))
+                    });
+                    if let Some(c) = next.filter(|c| Some(c.id) != player.target) {
+                        println!("{:7.1}  going for a {} at {}", player.now(), c.name, c.pos);
+                        player.attack(c.id).await?;
+                    }
+                    let wait = (until - player.now()).clamp(0.0, 0.2);
+                    player.live(Duration::from_secs_f64(wait), false).await?;
                 }
             }
             // invite:NAME asks a player into the test player's party; disband: leaves it.
@@ -287,9 +481,9 @@ async fn main() -> Result<()> {
                     Some((id, at, secure)) => {
                         println!("{:7.1}  attacking {rest} (id {id:#x}) at {},{}", player.now(), at.x, at.y);
                         player.conn.send(&Deed::FightModes { fight: Stance::Balanced, chase: true, secure }).await?;
-                        player.conn.send(&Deed::Attack(id)).await?;
+                        player.attack(id).await?;
                     }
-                    None if wanted == "nobody" => player.conn.send(&Deed::Attack(0)).await?,
+                    None if wanted == "nobody" => player.attack(0).await?,
                     None => println!("{:7.1}  no {rest} in view", player.now()),
                 }
             }
@@ -306,12 +500,12 @@ async fn main() -> Result<()> {
                         println!("{:7.1}  strikes at {name}", player.now());
                         let modes = Deed::FightModes { fight: Stance::Balanced, chase: true, secure: false };
                         player.conn.send(&modes).await?;
-                        player.conn.send(&Deed::Attack(id)).await?;
+                        player.attack(id).await?;
                         (on, since) = (Some(id), since.or(Some(player.now())));
                     }
                     player.live(Duration::from_millis(200), false).await?;
                 }
-                player.conn.send(&Deed::Attack(0)).await?;
+                player.attack(0).await?;
                 println!("{:7.1}  stops, health {}", player.now(), player.world.stats.health);
                 for _ in 0..12 {
                     player.live(Duration::from_secs(2), false).await?;
@@ -556,9 +750,11 @@ async fn main() -> Result<()> {
                     target.y
                 );
                 for _ in 0..4 {
+                    player.step = player.world.pos.and_then(|p| p.step(dir));
                     player.conn.send(&Deed::Walk(dir)).await?;
                     player.live(Duration::from_millis(450), false).await?;
                 }
+                player.step = None;
                 let after = player.world.visible_creatures().find(|c| c.name == rest).map(|c| c.pos);
                 println!("{:7.1}  {rest} is now at {:?}", player.now(), after.map(|p| (p.x, p.y)));
             }
@@ -569,7 +765,10 @@ async fn main() -> Result<()> {
     // A fight keeps a character in the game; ask a few times before giving up.
     for _ in 0..15 {
         player.conn.send(&Deed::Logout).await?;
-        if player.live(Duration::from_secs(4), false).await.is_err() {
+        if let Err(error) = player.live(Duration::from_secs(4), false).await {
+            if player.world.dead {
+                return Err(error);
+            }
             println!("{:7.1}  logged out", player.now());
             return Ok(());
         }
