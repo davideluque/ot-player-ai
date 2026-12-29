@@ -1956,7 +1956,9 @@ impl Brain {
                 let hold = self.reflexes.remedy_pending(now);
                 self.pack.watch(world, knowledge, target.filter(|id| !self.company.is_theirs(*id)), now);
                 let (mover, rng) = (&mut self.mover, &mut self.rng);
-                if target.is_some() || !at_me.is_empty() {
+                let beside = self.company.with().and_then(|name| company::by_name(world, name));
+                let together = beside.is_some_and(|c| c.pos.z == here.z && c.pos.distance(here) <= band::BEHIND_TILES);
+                if target.is_some() || !at_me.is_empty() || !together {
                     self.pack.loot_in_reach(loot, world, knowledge, mover, rng, hold, now, out);
                     company
                 } else if self.pack.loot(loot, world, knowledge, mover, rng, hold, now, out) {
@@ -2020,6 +2022,7 @@ impl Brain {
                 claims: &self.shared.claims,
                 bands: &self.shared.bands,
                 company: &self.behavior.company,
+                waiting_for_band: self.looking_back.waiting(),
                 owner: self.shared.owner,
                 out,
                 trail: vec![goals[cur].name.clone()],
@@ -2184,6 +2187,7 @@ impl Brain {
             self.mover.keep_in(true);
         }
         self.mover.tick(world, now, &mut self.rng, out);
+        self.looking_back.resume(&mut self.mover, now);
         self.voice.tick(now, out);
     }
 }
@@ -2399,6 +2403,7 @@ impl Brain {
         let owner = self.shared.owner;
         if !self.shared.bands.borrow().leads(owner) {
             if self.band_goal.take().is_some() {
+                self.looking_back = band::LookingBack::default();
                 self.company.leave_party_soon(now);
             }
             return;
@@ -2412,12 +2417,12 @@ impl Brain {
         if self.trip.is_none() && !self.trip_over {
             return;
         }
-        let (wait, lost) = self.looking_back.tick(&mut self.shared.bands.borrow_mut(), owner, world, now);
+        // Clear the doorway or landing first.
+        let clear = world.pos.is_some_and(|here| !self.shared.knowledge.is_door_or_landing(here));
+        let mover = (clear && self.reflexes.target().is_none()).then_some(&mut self.mover);
+        let lost = self.looking_back.tick(&mut self.shared.bands.borrow_mut(), owner, world, mover, now);
         for name in lost {
             self.notes.push(format!("goes on without {name}").into());
-        }
-        if wait && self.reflexes.target().is_none() {
-            self.mover.pause(now + 0.5);
         }
     }
 }

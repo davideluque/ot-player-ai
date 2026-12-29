@@ -46,6 +46,7 @@ pub struct Ctx<'a> {
     /// Which bots hunt together, and how one asks another.
     pub bands: &'a RefCell<super::band::Bands>,
     pub company: &'a super::company::CompanyDefs,
+    pub waiting_for_band: bool,
     /// This bot, to the other bots of the program.
     pub owner: u32,
     pub out: &'a mut Vec<Deed>,
@@ -1098,7 +1099,7 @@ impl Node {
                 // On its way to a ground on another floor it does not hunt on this one.
                 let elsewhere = moving_on.walks.is_some() && here.z != ground.center.z;
                 let stays = moving_on.rests.is_none() && moving_on.sent_away.is_none() && !elsewhere;
-                let looking = ctx.now < end && !hurt && stays && !hides && !ctx.beginner;
+                let looking = ctx.now < end && !hurt && stays && !hides && !ctx.beginner && !ctx.waiting_for_band;
                 let fears = ctx.mover.fears().to_vec();
                 // What it is fighting and what is at it come first; then the bodies;
                 // then, while there is time, the next one.
