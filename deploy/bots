@@ -107,11 +107,9 @@ restore)
     folder="$home/backups/restoring"
     as_bots rm -rf "$folder"
     as_bots mkdir -m 700 "$folder"
-    # What lies in the bots' own folder is opened by their user, not by root.
-    case "$(cd "$(dirname "$1")" && pwd -P)/" in
-    "$(cd "$home" && pwd -P)"/*) as_bots cat "$1" ;;
-    *) cat "$1" ;;
-    esac | as_bots tar -C "$folder" --strip-components=1 -xzf -
+    # Root opens the file itself, never one that a link leads to.
+    (cd -- "$(dirname -- "$1")" && dd iflag=nofollow bs=1M status=none if="./$(basename -- "$1")") |
+        as_bots tar -C "$folder" --strip-components=1 -xzf -
     program restore "$folder" >/dev/null
     as_bots rm -rf "$folder"
     echo "everything is as it was in $1; start them with: sudo bots start"
