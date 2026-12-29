@@ -384,7 +384,12 @@ const IN_TROUBLE_SHARE: f64 = 0.5;
 /// `lines` has the words the server of this game puts it in.
 fn blow<'a>(lines: &Lines, text: &'a str) -> Option<(&'a str, &'a str)> {
     let (lost, by) = lines.blow_by.iter().find_map(|by| text.split_once(by))?;
-    let (who, _) = lost.split_once(lines.blow_lost)?;
+    let (who, rest) = lost.split_once(lines.blow_lost)?;
+    // A character may be called what the server calls the bot: "You loses 9 hitpoints".
+    let mut rest = rest.chars();
+    if who == lines.you && !(rest.next() == Some(' ') && rest.next().is_some_and(|c| c.is_ascii_digit())) {
+        return None;
+    }
     Some((who, by.split('.').next()?.trim()))
 }
 
@@ -2432,6 +2437,8 @@ mod tests {
         assert_eq!(blow("You lose 3 mana due to an attack by Ana. (Prey Damage Reduction -5%)"), Some(("You", "Ana")));
         assert_eq!(blow("A rat loses 9 hitpoints due to an attack by Bruno."), Some(("A rat", "Bruno")));
         assert_eq!(blow("You lose 12 hitpoints due to your own attack."), None);
+        assert_eq!(blow("You loses 9 hitpoints due to an attack by Bruno."), None);
+        assert_eq!(blow("You lose loses 9 hitpoints due to an attack by Bruno."), None);
         assert_eq!(blow("You lose 12 hitpoints."), None);
     }
 
