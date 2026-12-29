@@ -16,6 +16,7 @@ use anyhow::{bail, Result};
 use ot_game::deed::Speech;
 use ot_game::CreatureKind;
 use serde::Deserialize;
+use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 
 /// So long after the last word between them, a line without a name is still meant
@@ -166,6 +167,7 @@ pub struct Scene<'a> {
     /// Lower-case names of this program's own bots.
     pub bots: &'a HashSet<String>,
     pub people: &'a People,
+    pub partners: &'a RefCell<Partners>,
     pub facts: &'a Facts,
     /// 0 to 1.
     pub social: f64,
@@ -174,6 +176,23 @@ pub struct Scene<'a> {
     pub now: f64,
     /// Seconds since 1970.
     pub clock: u64,
+}
+
+/// Which of this program's bots last talked with a real player before everybody, and
+/// when, by the player's lower-case name: that one goes on, so that not all answer.
+#[derive(Default)]
+pub struct Partners(HashMap<String, (String, u64)>);
+
+impl Partners {
+    fn talks(&mut self, bot: &str, player: String, clock: u64) {
+        self.0.retain(|_, (_, at)| clock < *at + STILL_TALKING_SECONDS as u64);
+        self.0.insert(player, (bot.to_string(), clock));
+    }
+
+    fn of(&self, player: &str, clock: u64) -> Option<&str> {
+        let (bot, at) = self.0.get(player)?;
+        (clock < at + STILL_TALKING_SECONDS as u64).then_some(bot)
+    }
 }
 
 struct Talk {
@@ -254,9 +273,21 @@ impl Talker {
             return;
         }
         let key = (key, privately);
-        let talking = self.talks.get(&key).is_some_and(|talk| now - talk.last < STILL_TALKING_SECONDS);
+        let mut talking = self.talks.get(&key).is_some_and(|talk| now - talk.last < STILL_TALKING_SECONDS);
+        let mut for_another_bot = false;
+        if !a_bot && !privately {
+            // Whichever bot they talked with last goes on, as long as it is there to do so.
+            let partners = scene.partners.borrow();
+            let partner = partners.of(&key.0, scene.clock);
+            talking = partner == Some(me.name.as_str());
+            let there = |c: &crate::world::Creature| {
+                Some(c.name.as_str()) == partner
+                    && pos.is_some_and(|p| c.pos.z == p.z && c.pos.distance(p) <= defs.within)
+            };
+            for_another_bot = !talking && world.visible_creatures().filter(somebody).any(there);
+        }
         let for_me = || {
-            let Some(at) = pos else { return false };
+            let Some(at) = pos.filter(|_| !for_another_bot) else { return false };
             let mut players = world.visible_creatures().filter(somebody).filter(|c| c.pos.z == here.z);
             if a_bot {
                 return players.filter(|c| c.pos.distance(here) <= ALONE_TILES).count() == 1;
@@ -302,6 +333,9 @@ impl Talker {
         }
         if let Some(text) = pick(lines, &defs.tongues[tongue], speaker, None, scene.facts, rng) {
             talk.answers += 1;
+            if !a_bot && !privately {
+                scene.partners.borrow_mut().talks(&me.name, speaker.to_lowercase(), scene.clock);
+            }
             let due = now + rng.range(defs.delay.0, defs.delay.1);
             self.pending = Some(Pending { to: speaker.to_string(), privately, text, due });
         }
@@ -378,6 +412,9 @@ impl Talker {
         let Some(text) = text else { return };
         if voice.say(Speech::Say(text), now, rng) {
             self.began.insert(key.clone(), now);
+            if let Some(me) = world.me().filter(|_| !scene.bots.contains(&key)) {
+                scene.partners.borrow_mut().talks(&me.name, key.clone(), scene.clock);
+            }
             self.talks.entry((key, false)).or_insert(Talk { tongue, answers: 0, last: now }).last = now;
         }
     }
@@ -448,6 +485,7 @@ mod tests {
         rng: Rng,
         bots: HashSet<String>,
         people: People,
+        partners: RefCell<Partners>,
         facts: Facts,
         still: bool,
         now: f64,
@@ -474,6 +512,7 @@ mod tests {
                 rng: Rng::seeded(3),
                 bots: HashSet::new(),
                 people: People::default(),
+                partners: RefCell::default(),
                 facts: Facts { level: 28, city: Some("Thais".into()), ..Facts::default() },
                 still: false,
                 now: 0.0,
@@ -485,7 +524,16 @@ mod tests {
             let class = ot_game::Voice::Say;
             let event = Event::Heard { speaker: "Ana Lind".into(), class, text: text.into(), pos, channel: None };
             let order = |_: &str, said: &[String]| meant(said, &["join us".into()]).is_some();
-            let scene = scene(&self.world, &self.defs, &self.bots, &self.people, &self.facts, self.still, self.now);
+            let scene = scene(
+                &self.world,
+                &self.defs,
+                &self.bots,
+                &self.people,
+                &self.partners,
+                &self.facts,
+                self.still,
+                self.now,
+            );
             self.talker.on_events(&[event], &scene, &order, &mut self.rng);
         }
 
@@ -494,7 +542,16 @@ mod tests {
             let (mut out, until) = (Vec::new(), self.now + seconds);
             while self.now < until {
                 self.now += 0.1;
-                let scene = scene(&self.world, &self.defs, &self.bots, &self.people, &self.facts, self.still, self.now);
+                let scene = scene(
+                    &self.world,
+                    &self.defs,
+                    &self.bots,
+                    &self.people,
+                    &self.partners,
+                    &self.facts,
+                    self.still,
+                    self.now,
+                );
                 self.talker.tick(&scene, &mut self.voice, &mut self.rng);
                 self.voice.tick(self.now, &mut out);
             }
@@ -509,11 +566,12 @@ mod tests {
         defs: &'a TalkDefs,
         bots: &'a HashSet<String>,
         people: &'a People,
+        partners: &'a RefCell<Partners>,
         facts: &'a Facts,
         still: bool,
         now: f64,
     ) -> Scene<'a> {
-        Scene { world, defs, bots, people, facts, social: 0.5, still, now, clock: NOW }
+        Scene { world, defs, bots, people, partners, facts, social: 0.5, still, now, clock: NOW + now as u64 }
     }
 
     #[test]
@@ -589,6 +647,44 @@ mod tests {
                 assert!(s.says(40.0).is_empty(), "another player may be meant");
             }
         }
+    }
+
+    #[test]
+    fn whoever_talked_with_a_player_last_goes_on_and_the_others_keep_out_of_it() {
+        // Ana stands at 101, Me at 100. Bruno, another bot, is nearer by his number at 102.
+        let with_bruno = |x: u16| {
+            let mut s = Setup::new();
+            let thing = crate::world::tests::creature(21, "Bruno", true, 0);
+            s.world.apply(Report::TileAdd { pos: Position::new(x, 100, 7), stack_pos: 1, thing }, 0.0, &mut Vec::new());
+            s.bots = HashSet::from(["me".into(), "bruno".into()]);
+            s.facts.on_island = true;
+            s
+        };
+        let mut s = with_bruno(102);
+        s.hears("where is the bank?");
+        assert!(s.says(40.0).is_empty(), "nobody has talked with her, and Bruno is nearer");
+        s.hears("where is the bank Me?");
+        assert_eq!(s.says(40.0).len(), 1, "asked by name");
+        s.hears("where can i hunt here?");
+        assert_eq!(s.says(40.0).len(), 1, "she talks with Me now");
+
+        let mut s = with_bruno(103);
+        s.hears("where is the bank?");
+        assert_eq!(s.says(40.0).len(), 1, "Me is nearer");
+        s.partners.borrow_mut().talks("Bruno", "ana lind".into(), NOW + s.now as u64);
+        s.hears("where can i hunt here?");
+        assert!(s.says(40.0).is_empty(), "Me has talked with her too, but Bruno did last");
+        s.hears("where can i hunt here Me?");
+        assert_eq!(s.says(40.0).len(), 1, "asked by name");
+
+        let mut s = with_bruno(103);
+        s.partners.borrow_mut().talks("Carla", "ana lind".into(), NOW);
+        s.hears("where is the bank?");
+        assert_eq!(s.says(40.0).len(), 1, "Carla is not there any more");
+        s.partners.borrow_mut().talks("Bruno", "ana lind".into(), NOW + s.now as u64);
+        s.now += STILL_TALKING_SECONDS + 1.0;
+        s.hears("how do i leave the island?");
+        assert_eq!(s.says(40.0).len(), 1, "that was a while ago");
     }
 
     #[test]
