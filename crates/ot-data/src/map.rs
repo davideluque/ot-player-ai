@@ -180,6 +180,20 @@ impl Tiles {
         found.map(|index| self.list[index].flags |= flags as u8).is_ok()
     }
 
+    /// Marks every tile bearing one of these items without unpacking the map.
+    pub(crate) fn mark_items(&mut self, items: &[u16], flags: u32) {
+        if items.is_empty() {
+            return;
+        }
+        for tile in &mut self.list {
+            let start = tile.start as usize;
+            let ids = &self.ids[start..start + usize::from(tile.count)];
+            if ids.iter().any(|id| items.contains(id)) {
+                tile.flags |= flags as u8;
+            }
+        }
+    }
+
     /// Shows every tile, floor by floor, row by row. The quick way through a large map.
     pub fn each(&self, mut see: impl FnMut(Xyz, &MapTile)) {
         let mut tile = MapTile::default();
