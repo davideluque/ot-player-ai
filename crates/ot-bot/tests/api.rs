@@ -143,14 +143,21 @@ fn readers_that_take_nothing_cost_the_bots_nothing() {
 #[test]
 fn what_happened_is_still_known_after_a_restart() {
     let file = std::env::temp_dir().join(format!("otbot-api-{}.jsonl", std::process::id()));
-    let _ = std::fs::remove_file(&file);
+    let old = serde_json::json!({"id": 1, "at": 1, "bot": "Ana Lind", "kind": "story", "text": "waits for Bea"});
+    std::fs::write(&file, format!("{old}\n")).unwrap();
     let (feed, address) = api::open(0, Some(file.clone())).unwrap();
     // The API ends with the program that feeds it, so somebody has to stay.
     let mut fake = Fake::new(feed, 3);
     fake.begin();
-    let before = wait_for(address, "/v1/events", |a| a["last"].as_u64() >= Some(8));
+    let before = wait_for(address, "/v1/events", |a| a["last"].as_u64() >= Some(9));
+    assert_eq!(before["events"][0], old);
+    let plan = &before["events"][1];
+    assert_eq!(plan["kind"], "plan");
+    assert_eq!(plan["topic"], get(address, "/v1/bots/Ana%20Lind")["bot"]["doing"]["goal"]);
+    assert!(plan["detail"].as_str().unwrap().starts_with("turns to: "));
+    assert!(!plan["text"].as_str().unwrap().contains('_'));
     let (_feed, address) = api::open(0, Some(file.clone())).unwrap();
-    let after = wait_for(address, "/v1/events", |a| a["last"].as_u64() >= Some(8));
+    let after = wait_for(address, "/v1/events", |a| a["last"].as_u64() >= Some(9));
     assert_eq!(before["events"], after["events"]);
     std::fs::remove_file(&file).unwrap();
 }

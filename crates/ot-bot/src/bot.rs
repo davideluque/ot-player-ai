@@ -408,10 +408,9 @@ pub async fn run_session(
         for what in brain.lasting() {
             diary.note(&what, area(&world));
         }
-        for what in brain.news() {
-            let kind = if what.starts_with("turns to: ") { "plan" } else { "story" };
-            tell(Happening::new(kind, what.as_str(), world.pos));
-            log::line(name, what);
+        for story in brain.stories() {
+            log::line(name, &story.log);
+            tell(story.at(world.pos));
         }
         for msg in out.drain(..) {
             recording.did(&msg, &world, &setup.knowledge);

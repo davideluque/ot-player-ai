@@ -12,6 +12,7 @@
 
 use super::duel::Odds;
 use super::temperament::{People, Temperament};
+use crate::api::stories::{Story, Topic};
 use crate::rng::Rng;
 use crate::voice::Voice;
 use ot_game::deed::Speech;
@@ -84,6 +85,15 @@ pub enum Answer {
     LetsBe,
     Leaves,
     Fights,
+}
+
+impl Answer {
+    fn story(self, text: String, why: &str) -> Story {
+        match self {
+            Self::Fights => Story::attack(text, why),
+            _ => Topic::Fight.story(format!("{text}: {why}")),
+        }
+    }
 }
 
 #[derive(Debug)]
@@ -266,7 +276,7 @@ impl Quarrels {
                 Answer::Leaves => format!("leaves the place to {name}, who is no friend"),
                 Answer::Fights => format!("settles an old score with {name}"),
             };
-            people.tell_for_good(format!("{does}: {why}"), now);
+            people.tell_for_good(answer.story(does, &why), now);
             return;
         }
         // Once, and mostly a second time.
@@ -300,7 +310,8 @@ impl Quarrels {
             Answer::Leaves => "leaves the place to",
             Answer::Fights => "has had enough of",
         };
-        people.tell_for_good(format!("{does} {name}, who {}: {why}", quarrel.wrong.in_words()), now);
+        let text = format!("{does} {name}, who {}", quarrel.wrong.in_words());
+        people.tell_for_good(answer.story(text, &why), now);
     }
 
     /// Whom it has made up its mind to go for, among those who are `there`. That holds for

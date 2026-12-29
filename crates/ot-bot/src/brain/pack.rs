@@ -1027,7 +1027,7 @@ impl Pack {
     pub fn looks_for_bodies(&mut self, look: &Look, robs_real: bool, people: &mut People, rng: &mut Rng, now: f64) {
         let marked = self.spy(look, robs_real && !people.is_content(now), now);
         if marked.bodies > 0 {
-            people.tell("has an eye on a body that is not their own".into(), now);
+            people.tell("has an eye on a body that is not their own", now);
         }
         if marked.of_real {
             people.robs(rng.range(CONTENT_SECONDS.0, CONTENT_SECONDS.1), now);

@@ -5,6 +5,7 @@
 //! the reason can be found.
 
 use super::{nature, shopping, Brain};
+use crate::api::stories::Story;
 use crate::config::Personality;
 use crate::rng::Rng;
 use crate::world::World;
@@ -333,10 +334,20 @@ impl Brain {
         let with = self.company.with().into_iter().chain(self.rescuer.whom());
         let doing = without_players(world, with, &self.status.activity);
         let place = format!("{}, {}, {}", here.x, here.y, here.z);
-        self.notes.push(format!("gets nowhere for {minutes:.1} minutes at {place} and gives up: {doing}"));
+        let log = format!("gets nowhere for {minutes:.1} minutes at {place} and gives up: {doing}");
+        let town = self.shared.knowledge.area(here);
+        let story = match stuck.what {
+            What::Fight { .. } => Story::stuck_in_fight(false, town, log),
+            What::Flight { .. } => Story::stuck_in_fight(true, town, log),
+            What::Errand => {
+                let goal = self.chooser.current.map(|i| self.behavior.goals[i].name.as_str());
+                Story::stuck_on(goal, town, log)
+            }
+        };
+        self.notes.push(story);
         if stuck.tries >= TRIES {
             let told = format!("is stuck at {place}: {} things in a row have led to nothing", stuck.tries);
-            self.notes.push(told.clone());
+            self.notes.push(Story::stuck(stuck.tries, town, told.clone()));
             self.status.stuck = told;
         }
 
@@ -684,7 +695,7 @@ mod tests {
             world.apply(Report::CreatureHealth { id: RAT, percent }, now, &mut events);
             brain.on_events(world, &events, now);
             brain.tick(world, now, &mut Vec::new());
-            let said = brain.notes.drain(..).find(|note| note.starts_with("gets nowhere"));
+            let said = brain.notes.drain(..).map(|note| note.log).find(|note| note.starts_with("gets nowhere"));
             said.map(|said| (half / 2, said))
         })
     }
@@ -758,7 +769,7 @@ mod tests {
                 brain.tick(&world, f64::from(second), &mut Vec::new());
                 assert!(!brain.plans[0].is_after_something(), "{step}");
             }
-            assert!(!brain.notes.iter().any(|note| note.starts_with("gets nowhere")), "{step}: {:?}", brain.notes);
+            assert!(!brain.notes.iter().any(|note| note.log.starts_with("gets nowhere")), "{step}: {:?}", brain.notes);
         }
         // Nor are waiting for friends and being in bed; and a boat that does not come has a
         // rule of its own.

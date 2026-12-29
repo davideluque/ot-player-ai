@@ -2,6 +2,7 @@
 //! and tried without a game server. They live on an invented patch of land and
 //! do a little of everything the API can tell of. Everybody here is made up.
 
+use super::stories::Story;
 use super::view::{Acquaintance, Bot, Counts, Day, Doing, Happening, Look, Named, Need, PlaceView, Score};
 use super::view::{JourneyView, Recollection, Seen, SkillView, Step, Thing, Whereabouts, WorldView};
 use super::{model::Note, now_ms, watch::floors, Feed};
@@ -196,6 +197,7 @@ impl Fake {
         ];
         let (goal, kind, step, why) = plans[self.rng.index(plans.len())];
         let bot = &mut self.bots[i];
+        let what = Story::plan(Some(goal), why).at(bot.place);
         let goal = Named::of(goal);
         bot.why = why.into();
         bot.scores = plans
@@ -213,7 +215,6 @@ impl Fake {
             goal: Some(goal),
             monsters: if kind == "hunting" { vec!["Wolf".into(), "Snake".into()] } else { Vec::new() },
         };
-        let what = Happening::new("plan", format!("turns to: {}", bot.doing.text), bot.place);
         self.happened(i, what);
     }
 
@@ -278,7 +279,7 @@ impl Fake {
 
     fn something(&mut self, i: usize) {
         let place = self.bots[i].place;
-        let what = match self.rng.index(5) {
+        let what = match self.rng.index(6) {
             0 => return self.decide(i),
             1 => {
                 self.bots[i].counts.meals += 1;
@@ -293,7 +294,8 @@ impl Fake {
                 self.bots[i].counts.taken += 1;
                 Happening::new("loot", "takes 7 gold coin", place).with("gold coin", 7)
             }
-            _ => Happening::new("story", "Edda Stone came to their help", place),
+            4 => Story::ground(at(4, 3), Some("wolf"), self.bots[i].area.as_deref(), false).at(place),
+            _ => Story::helped("Edda Stone").at(place),
         };
         self.happened(i, what);
     }

@@ -9,6 +9,7 @@
 use super::counter::{self, Approach, Coming};
 use super::hunting::{self, Hunter};
 use super::tree::{Ctx, Status};
+use crate::api::stories::Topic;
 use crate::config::Personality;
 use crate::knowledge::{Crossing, Knowledge, Reply};
 use crate::memory::Voyage;
@@ -250,7 +251,7 @@ impl Sailing {
     }
 
     fn give_up(&mut self, captain: &str, why: &str, ctx: &mut Ctx) -> Status {
-        ctx.people.tell(format!("gets no passage from {captain}: {why}"), ctx.now);
+        ctx.people.tell(Topic::Travel.failed(format!("gets no passage from {captain}"), why), ctx.now);
         *self = Self::default();
         ctx.mover.stop();
         *ctx.journey = None;
@@ -286,10 +287,11 @@ impl Sailing {
             ctx.mover.stop();
             let (at, why) = (crate::wardrobe::today(), journey.why.name().to_string());
             ctx.people.sailed(Voyage { from: from.clone(), to: to.clone(), why, at });
-            let story = match journey.why {
-                Why::GrownUp(vocation) => format!("left the beginners' island for {to} as a {vocation}"),
-                _ => format!("sailed from {from} to {to} {}", journey.reason),
+            let (now_verb, past, trip) = match journey.why {
+                Why::GrownUp(vocation) => ("leaves", "left", format!("the beginners' island for {to} as a {vocation}")),
+                _ => ("sails", "sailed", format!("from {from} to {to} {}", journey.reason)),
             };
+            let story = Topic::Travel.story(format!("{now_verb} {trip}")).in_log(format!("{past} {trip}"));
             ctx.people.tell_for_good(story, now);
             *self = Self::default();
             if boat.to != journey.to {

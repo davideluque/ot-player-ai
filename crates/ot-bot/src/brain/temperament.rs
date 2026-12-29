@@ -10,6 +10,7 @@
 //! it (see `relations`).
 
 use super::relations::{RelationDefs, Tie};
+use crate::api::stories::{Story, Topic};
 use crate::memory::{Bond, Moment, Pen, Remembered, Voyage, What};
 use crate::rng::Rng;
 use crate::wardrobe::today;
@@ -243,7 +244,7 @@ pub struct People {
     picked_on: Vec<(String, f64)>,
     /// What happened between the bot and others, in plain words, for the log;
     /// and when each thing was last told, so nothing is told over and over.
-    news: Vec<String>,
+    news: Vec<Story>,
     /// Those of them that belong in the bot's diary.
     lasting: Vec<String>,
     told: HashMap<String, f64>,
@@ -301,31 +302,41 @@ impl People {
 
     /// Somebody came to the bot's help.
     pub fn helped(&mut self, name: &str, now: f64) {
-        self.befell(name, What::Helped, format!("{name} came to their help"), now);
+        self.befell(name, What::Helped, Story::helped(name), now);
     }
 
     /// Somebody gave the bot a potion, or cast a healing spell on it.
     pub fn healed(&mut self, name: &str, now: f64) {
-        self.befell(name, What::Healed, format!("was healed by {name}"), now);
+        self.befell(
+            name,
+            What::Healed,
+            Topic::Help.story(format!("is healed by {name}")).in_log(format!("was healed by {name}")),
+            now,
+        );
     }
 
     /// Somebody gave the bot something to keep.
     pub fn given(&mut self, name: &str, what: &str, now: f64) {
-        self.befell(name, What::Gave, format!("got {what} from {name}"), now);
+        self.befell(
+            name,
+            What::Gave,
+            Topic::Help.story(format!("gets {what} from {name}")).in_log(format!("got {what} from {name}")),
+            now,
+        );
     }
 
     /// They are out hunting side by side.
     pub fn hunts_with(&mut self, name: &str, now: f64) {
-        self.befell(name, What::Hunted, format!("hunts side by side with {name}"), now);
+        self.befell(name, What::Hunted, Topic::Hunt.story(format!("hunts side by side with {name}")), now);
     }
 
     /// Notes it, tells it, and says so when it makes them somebody else to the bot.
-    fn befell(&mut self, name: &str, what: What, told: String, now: f64) {
+    fn befell(&mut self, name: &str, what: What, story: Story, now: f64) {
         let before = self.standing(name).tie;
         if !self.note(name, what, now) {
             return;
         }
-        self.tell_for_good(told, now);
+        self.tell_for_good(story, now);
         let tie = self.standing(name).tie;
         if tie != before && tie != Tie::Stranger {
             self.tell_for_good(format!("now thinks of {name} as {}", tie.in_words()), now);
@@ -382,12 +393,22 @@ impl People {
             return;
         }
         self.at_it.insert(name.to_string(), at);
-        self.befell(name, What::Attacked, format!("{name} attacked them"), now);
+        self.befell(
+            name,
+            What::Attacked,
+            Topic::Fight.story(format!("is attacked by {name}")).in_log(format!("{name} attacked them")),
+            now,
+        );
     }
 
     /// Somebody took something out of the body of what the bot had killed.
     pub fn stole(&mut self, name: &str, now: f64) {
-        self.befell(name, What::Stole, format!("{name} stole from what they killed"), now);
+        self.befell(
+            name,
+            What::Stole,
+            Story::from(format!("loses loot to {name}")).in_log(format!("{name} stole from what they killed")),
+            now,
+        );
     }
 
     /// The bot died. Whoever was at it just then did it.
@@ -400,25 +421,31 @@ impl People {
             .collect();
         killers.sort();
         for name in killers {
-            self.befell(&name, What::Killed, format!("{name} killed them"), now);
+            self.befell(
+                &name,
+                What::Killed,
+                Topic::Fight.story(format!("is killed by {name}")).in_log(format!("{name} killed them")),
+                now,
+            );
         }
     }
 
     /// Something for the log, once in a while at most.
-    pub fn tell(&mut self, what: String, now: f64) {
+    pub fn tell(&mut self, what: impl Into<Story>, now: f64) {
+        let what = what.into();
         let at = now + self.session_began;
         self.told.retain(|_, told| at - *told < NOTE_AGAIN_SECONDS);
-        if !self.told.contains_key(&what) {
-            self.told.insert(what.clone(), at);
+        if !self.told.contains_key(&what.log) {
+            self.told.insert(what.log.clone(), at);
             self.news.push(what);
         }
     }
 
     /// The same, for what the bot will still know in a month: it goes into its diary.
-    pub fn tell_for_good(&mut self, what: String, now: f64) {
+    pub fn tell_for_good(&mut self, what: impl Into<Story>, now: f64) {
         let before = self.news.len();
         self.tell(what, now);
-        self.lasting.extend(self.news[before..].iter().cloned());
+        self.lasting.extend(self.news[before..].iter().map(|story| story.log.clone()));
     }
 
     /// What there is for the diary since the last time this was asked.
@@ -428,6 +455,10 @@ impl People {
 
     /// What there is to tell since the last time this was asked.
     pub fn news(&mut self) -> Vec<String> {
+        self.stories().into_iter().map(|story| story.log).collect()
+    }
+
+    pub(crate) fn stories(&mut self) -> Vec<Story> {
         std::mem::take(&mut self.news)
     }
 

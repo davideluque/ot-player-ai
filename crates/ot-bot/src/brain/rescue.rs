@@ -14,6 +14,7 @@ use super::pieces::Surroundings;
 use super::reflexes::Reflexes;
 use super::temperament::People;
 use super::tree;
+use crate::api::stories::Topic;
 use crate::mover::{MoveState, Mover};
 use crate::rng::Rng;
 use ot_game::{CreatureKind, Deed, Item, Place, Position};
@@ -137,7 +138,7 @@ impl Rescuer {
             let found = self.find(eye, people, rng);
             self.current = found.map(|(monster, name)| Rescue { monster, name, since: now, asked_away_at: None });
             if let Some(name) = self.whom() {
-                people.tell_for_good(format!("helps {name}"), now);
+                people.tell_for_good(Topic::Help.story(format!("helps {name}")), now);
             }
         }
         let Rescue { monster, name, .. } = self.current.clone()?;
@@ -179,6 +180,6 @@ impl Rescuer {
         }
         out.push(Deed::UseOnCreature { from: Place::Anywhere, item_id, creature_id: friend.id });
         self.next_potion = now + POTION_PAUSE_SECONDS;
-        people.tell_for_good(format!("gives {} a potion", friend.name), now);
+        people.tell_for_good(Topic::Help.story(format!("gives {} a potion", friend.name)), now);
     }
 }
