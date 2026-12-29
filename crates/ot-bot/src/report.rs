@@ -139,6 +139,7 @@ const NAMED: &[&str] = &[
     "gives @ a potion",
     "takes back what @ left lying",
     "was asked by @ to leave the place, and goes",
+    "was asked by @ to leave the place, and stays",
     "leaves the place to @, as asked",
     "hunts side by side with @",
     "died in the company of @",
