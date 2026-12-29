@@ -4,7 +4,7 @@
 //! Forgotten Server.
 
 use crate::passages::Passages;
-use crate::{tfs, DataError};
+use crate::{tfs, DataError, ItemTypes};
 use std::path::Path;
 
 /// The items `items.xml` gives the type "ladder".
@@ -31,6 +31,40 @@ pub fn ladders(items_xml: &str) -> Result<Vec<u16>, DataError> {
 fn registered(script: &str) -> Vec<u16> {
     let calls = script.lines().filter_map(|line| line.trim().split_once(":id(")).map(|(_, rest)| rest);
     calls.flat_map(|rest| rest.split([',', ')'])).filter_map(|word| word.trim().parse().ok()).collect()
+}
+
+/// A step-in script can move the player again after the usual change of floor.
+/// Such stairs are marked by item id, without anything on the individual tile.
+pub(super) fn scripted_stairs(dir: &Path, items: &ItemTypes, stairs: &mut Vec<u16>) -> Result<(), DataError> {
+    let folder = dir.join("scripts/movements");
+    if !folder.exists() {
+        return Ok(());
+    }
+    tfs::monsters::each_script(&folder, |source| {
+        let Some(source) = source else { return };
+        let mut event = None;
+        let mut moves = false;
+        let mut ids = Vec::new();
+        for line in source.lines() {
+            let line = line.split("--").next().unwrap_or_default().trim();
+            if let Some(function) = line.strip_prefix("function ") {
+                event = function.split_once(".onStepIn(").map(|(name, _)| name);
+                moves = false;
+                ids.clear();
+            }
+            let Some(name) = event else { continue };
+            moves |= line.starts_with("player:teleportTo(") || line.starts_with("creature:teleportTo(");
+            let Some(call) = line.strip_prefix(name) else { continue };
+            if call.starts_with(":id(") {
+                ids.extend(registered(line));
+            } else if call.starts_with(":register(") {
+                if moves {
+                    stairs.extend(ids.iter().copied().filter(|id| items.get(*id).is_some_and(|t| t.floor != 0)));
+                }
+                event = None;
+            }
+        }
+    })
 }
 
 pub fn load(data: &Path, items_xml: &str) -> Result<Passages, DataError> {
