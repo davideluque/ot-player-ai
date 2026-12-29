@@ -2,7 +2,9 @@
 #
 # A bot answers simple questions when it is called by name, spoken to in private,
 # in the middle of a talk, or when nobody else can be meant; in the language it was
-# asked in. Standing about in town it now and then says something to somebody near,
+# asked in. When only our bots are near a player, the nearest answers, using
+# `beginners = true` lines only on the island and preferring them there in a tie.
+# Standing about in town it now and then says something to somebody near,
 # first of all to a friend, and first of all about what they went through together.
 # Orders ("come", "wait", "help") are in company.toml, hellos in town.toml.
 #
@@ -31,7 +33,7 @@ ago = ["earlier today", "yesterday", "the other day", "back then"]
 unsure = ["hm?", "what do you mean?", "no idea, sorry", "dont know {name}", "good question :)"]
 
 [talk.small.language.doing]
-hang_out = "just standing around a bit"
+hang_out = "standing around a bit"
 meet_people = "staying in town for a while"
 rest = "taking a break"
 hunt = "going hunting"
@@ -81,6 +83,71 @@ say = ["sorry, need it myself", "i am poor too :)", "no sorry", "try hunting {na
 [[talk.small.language.answer]]
 hear = ["where can i hunt", "where to hunt", "good place to hunt", "where do you hunt", "best hunt"]
 say = ["around {city}, there is enough here", "depends on your level", "i like it around {home}", "ask at the depot, people know"]
+
+[[talk.small.language.answer]]
+beginners = true
+hear = [
+  "where can i hunt", "where to hunt", "where do i hunt", "where should i hunt", "where do you hunt",
+  "good place to hunt", "best hunt", "where are the rats", "where are rats", "where can i find rats",
+  "where do i find rats", "where are the sewers", "rats", "how do i get experience", "get experience", "gain experience",
+  "how do i get exp", "how do i get xp", "how to get xp", "where to get xp", "how do i level up", "how to level up",
+]
+say = [
+  "rats in the sewers, grate just north of the temple. try the caves outside the village when youre stronger",
+  "go a bit north of the temple, down the grate for sewer rats. later try the caves outside the village",
+  "try rats in the sewers. grate a bit north of the temple, caves outside the village when youre stronger",
+]
+
+[[talk.small.language.answer]]
+beginners = true
+hear = [
+  "how do i leave", "how can i leave", "how to leave", "leave the island", "get off the island", "leave this island",
+  "where is the oracle", "wheres the oracle", "where s the oracle", "find the oracle", "oracle",
+  "get to the mainland", "go to the mainland", "get to mainland", "go to mainland", "go to main", "mainland",
+  "get a vocation", "choose a vocation", "pick a vocation", "get my vocation", "get a voc",
+]
+say = [
+  "lvl 8 or up? oracle upstairs in the academy north of the temple. pick a town and a vocation, no going back",
+  "at 8 go north of the temple to the academy, oracle upstairs. it asks for town and vocation, no way back",
+  "oracle from lvl 8, upstairs in the academy just north of the temple. choose town and vocation, cant go back",
+]
+
+[[talk.small.language.answer]]
+beginners = true
+hear = ["where is the bank", "wheres the bank", "where s the bank", "is there a bank", "find the bank", "a bank", "bank", "where is paulie"]
+say = ["paulie runs the bank under the academy", "under the academy, look for paulie", "bank? paulie, below the academy"]
+
+[[talk.small.language.answer]]
+beginners = true
+hear = [
+  "where to buy", "where can i buy", "where do i buy", "where to sell", "where can i sell", "where do i sell",
+  "who buys", "who sells", "where are the shops", "where is the shop", "a shop", "shop", "shops",
+  "weapon", "weapons", "armor", "armour", "buy a weapon", "sell my loot", "buy armor", "buy armour",
+  "weapon shop", "armor shop", "armour shop", "get a weapon", "get armor", "get armour",
+]
+say = [
+  "try lee'delle, obi or dixi in the village. say hi then ask for a trade",
+  "obi, dixi and lee'delle are in the village. say hi, ask for a trade",
+  "in the village, lee'delle, dixi or obi. hi first then ask for a trade",
+]
+
+[[talk.small.language.answer]]
+beginners = true
+hear = [
+  "what to do", "what do i do", "what should i do", "where do i start", "how do i start", "how to start",
+  "how do i play", "i am new", "i m new", "im new", "new here", "first time here", "help me start",
+  "help me get started", "any tips", "any advice",
+]
+say = [
+  "hey :) start with rats, then see the oracle at lvl 8",
+  "hi there, rats first and at 8 go talk to the oracle",
+  "hey, new here? try rats till level 8 then the oracle :)",
+]
+
+[[talk.small.language.answer]]
+beginners = true
+hear = ["quest", "quests", "any quests", "a quest", "find quests", "get quests", "who gives quests", "where are the quests", "any missions"]
+say = ["vascalir in the village has some", "ask vascalir in the village for quests", "yeah, vascalir has quests in the village"]
 
 [[talk.small.language.answer]]
 hear = ["are you a bot", "are you bot", "are you real", "you a bot", "r u bot", "are u a bot", "bot", "are you human", "are you an npc"]
@@ -198,6 +265,70 @@ say = ["perdon, lo necesito yo", "yo tambien estoy pobre :)", "no, perdon"]
 [[talk.small.language.answer]]
 hear = ["donde puedo cazar", "donde cazar", "donde cazas", "buen lugar para cazar"]
 say = ["cerca de {city} hay bastante", "depende de tu nivel", "a mi me gusta cerca de {home}"]
+
+[[talk.small.language.answer]]
+beginners = true
+hear = [
+  "donde puedo cazar", "donde cazar", "donde cazo", "donde cazas", "buen lugar para cazar", "donde levear",
+  "donde estan las ratas", "donde hay ratas", "donde encuentro ratas", "donde estan las alcantarillas", "ratas",
+  "como gano experiencia", "como ganar experiencia", "como consigo experiencia", "como ganar exp",
+  "como subo de nivel", "como subir de nivel", "donde subir de nivel", "como levear",
+]
+say = [
+  "ratas en las alcantarillas, rejilla un poco al norte del templo. ya mas fuerte, cuevas fuera del pueblo",
+  "hay ratas en las alcantarillas, baja por la rejilla al norte del templo. luego las cuevas fuera del pueblo",
+  "un poco al norte del templo hay una rejilla, abajo hay ratas en las alcantarillas. luego cuevas fuera del pueblo",
+]
+
+[[talk.small.language.answer]]
+beginners = true
+hear = [
+  "como salgo", "salir de la isla", "como me voy de aqui", "salir de aqui", "irme de la isla", "salgo de la isla",
+  "donde esta el oraculo", "donde queda el oraculo", "donde esta el oracle", "oraculo", "el oracle",
+  "ir al continente", "llegar al continente", "voy al continente", "ir a main", "voy a main", "paso a main",
+  "como consigo vocacion", "tener vocacion", "una vocacion", "elegir vocacion", "elijo mi vocacion", "elijo vocacion",
+]
+say = [
+  "desde nivel 8, oraculo arriba en la academia al norte del templo. eliges ciudad y vocacion, no hay vuelta",
+  "al 8 ve a la academia al norte del templo, arriba el oraculo te pide ciudad y vocacion. no puedes volver",
+  "oraculo desde el 8, arriba en la academia al norte del templo. eliges ciudad y vocacion y ya no vuelves",
+]
+
+[[talk.small.language.answer]]
+beginners = true
+hear = ["donde esta el banco", "donde queda el banco", "hay banco", "un banco", "el banco", "banco", "donde esta paulie"]
+say = ["paulie esta debajo de la academia", "el banco esta bajo la academia, busca a paulie", "debajo de la academia, con paulie"]
+
+[[talk.small.language.answer]]
+beginners = true
+hear = [
+  "donde comprar", "donde compro", "donde puedo comprar", "donde vender", "donde vendo", "donde puedo vender",
+  "quien compra", "quien vende", "donde estan las tiendas", "donde hay tiendas", "una tienda", "tienda", "tiendas",
+  "arma", "armas", "armadura", "armaduras", "vender loot", "comprar armas", "comprar armadura", "tienda de armas",
+]
+say = [
+  "en el pueblo, lee'delle, obi o dixi. diles hi y luego trade",
+  "prueba con obi, dixi o lee'delle en el pueblo. primero hi y despues trade",
+  "lee'delle, dixi y obi estan en el pueblo. pide trade despues de decir hi",
+]
+
+[[talk.small.language.answer]]
+beginners = true
+hear = [
+  "que hago", "que hay que hacer", "que debo hacer", "que puedo hacer", "que hacer", "por donde empiezo",
+  "como empiezo", "como empezar", "como se juega", "soy nuevo", "soy nueva", "primera vez aqui",
+  "ayudame a empezar", "algun consejo", "consejos",
+]
+say = [
+  "hola :) empieza con ratas y al nivel 8 ve al oraculo",
+  "buenas, primero ratas y luego al 8 habla con el oraculo",
+  "hey, que tal? caza ratas hasta el 8 y luego al oraculo :)",
+]
+
+[[talk.small.language.answer]]
+beginners = true
+hear = ["mision", "misiones", "hay misiones", "alguna mision", "quien da misiones", "donde hay misiones", "hay quests", "alguna quest", "quien da quests"]
+say = ["vascalir en el pueblo tiene algunas", "pregunta por misiones a vascalir en el pueblo", "si, vascalir tiene misiones en el pueblo"]
 
 [[talk.small.language.answer]]
 hear = ["eres un bot", "eres bot", "eres real", "eres humano", "eres humana", "eres un npc"]

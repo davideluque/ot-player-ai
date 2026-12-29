@@ -84,5 +84,6 @@ runs the workspace tests and doc tests in parallel, without a game server.
 - [Working rules and code layout](AGENTS.md)
 - [What has been tried and what still goes wrong](docs/STATUS.md)
 - [Adding a version or server](docs/adding-a-version.md)
+- [Security](docs/SECURITY.md)
 - [Recordings](docs/learning-format.md)
 - [Libraries and licences](docs/THIRD_PARTY.md)

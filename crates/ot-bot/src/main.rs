@@ -43,6 +43,7 @@ usage: otbot [--config FILE] [--behavior FOLDER] COMMAND
   dangers [LEVEL]    the hunting places of every city: what lives there, from which level
                      one is up to it, the way there; with a level, what is near it
   story [BOT]        what the bots have lived through lately; with a name, that one's life
+  report [HOURS]     log without players' names or words (1 to 168 hours, default 12)
   learn FILE...      what recordings of how somebody plays come to: habits and routes, as
                      TOML; needs no config and no server (see [learning] for recording)
   backup FOLDER      a copy of the settings, accounts and memories in a new folder,
@@ -110,7 +111,7 @@ fn run(mut args: Vec<String>) -> Result<()> {
     }
     // These take a number, or nothing.
     let wanted = match (command.as_str(), args.first()) {
-        ("online" | "start" | "dangers", Some(number)) => {
+        ("online" | "start" | "dangers" | "report", Some(number)) => {
             let wanted: usize = number
                 .parse()
                 .map_err(|_| anyhow!("`otbot {command}` takes a whole number, such as `otbot {command} 8`"))?;
@@ -196,6 +197,7 @@ fn run(mut args: Vec<String>) -> Result<()> {
             let lines = ot_bot::brain::data::Behavior::relations(&config.paths.behavior)?;
             say(ot_bot::story::tell(&file, &config.world(), of_whom.as_deref(), &lines)?.trim_end())
         }
+        "report" => say(&ot_bot::report::tell(&config, wanted)?),
         "check" => say(&manager::check(&config)?),
         "knowledge" => say(manager::knowledge(&config)?.trim_end()),
         "dangers" => say(manager::dangers(&config, wanted)?.trim_end()),

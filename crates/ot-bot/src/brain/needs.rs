@@ -43,6 +43,7 @@ pub struct NeedRates {
     pub rise_per_minute: [f64; Need::ALL.len()],
     pub fall_per_minute: [f64; Need::ALL.len()],
     pub island_until_level: Option<u32>,
+    pub island_hunt_floor: f64,
 }
 
 /// How long it lasts this time, as a share of what is usual for one like it.
@@ -80,7 +81,7 @@ impl Needs {
     }
 
     /// Advances the needs by `seconds`.
-    pub fn update(&mut self, seconds: f64, walking: bool, rates: &NeedRates, personality: &Personality) {
+    pub fn update(&mut self, seconds: f64, walking: bool, rates: &NeedRates, personality: &Personality, hunt_by: f64) {
         let minutes = seconds / 60.0;
         let i = Need::Restless as usize;
         // A lazy bot gets restless slowly and has enough of walking quickly.
@@ -93,7 +94,7 @@ impl Needs {
         let i = Need::Errands as usize;
         self.values[i] = (self.values[i] + rates.rise_per_minute[i] * minutes).clamp(0.0, 1.0);
         let i = Need::Hunt as usize;
-        let rise = rates.rise_per_minute[i] * (0.5 + personality.brave);
+        let rise = rates.rise_per_minute[i] * (0.5 + personality.brave) * hunt_by;
         self.values[i] = (self.values[i] + rise * minutes).clamp(0.0, 1.0);
         let i = Need::Tired as usize;
         let rise = rates.rise_per_minute[i] * (0.6 + 0.8 * personality.lazy) / self.lasts;
@@ -115,7 +116,7 @@ mod tests {
             .map(|_| {
                 let mut needs = Needs::new(&mut rng);
                 let tires = |needs: &mut Needs| {
-                    needs.update(60.0, false, &rates, &Personality::default());
+                    needs.update(60.0, false, &rates, &Personality::default(), 1.0);
                     needs.get(Need::Tired) > 0.7
                 };
                 (1..1000).find(|_| tires(&mut needs)).unwrap()

@@ -82,6 +82,8 @@ pub struct Ctx<'a> {
     pub trip_over: &'a mut bool,
     /// How much of the time it meant to hunt it really hunted, from 0 to 1.
     pub hunted: &'a mut f64,
+    /// Older villagers go out for only part of the usual time.
+    pub hunt_pace: f64,
     /// This trip is a crazy one.
     pub daring: &'a mut bool,
     /// The boat trip it has made up its mind to.
@@ -995,7 +997,10 @@ impl Node {
                 if !real.is_empty() && !ctx.steals_from_real {
                     ctx.pack.look_away();
                 }
-                let end = *until.get_or_insert_with(|| ctx.now + ctx.rng.range(*min, *max) * 60.0 * ctx.stretch);
+                let end = *until.get_or_insert_with(|| {
+                    let seconds = ctx.rng.range(*min, *max) * 60.0 * ctx.stretch;
+                    ctx.now + seconds * ctx.hunt_pace
+                });
                 let around =
                     Surroundings { world: ctx.world, knowledge: ctx.knowledge, claims: ctx.claims, owner: ctx.owner };
                 // What it is fighting; else what is at it; else, while there is time,

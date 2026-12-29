@@ -17,6 +17,7 @@ usage: sudo bots COMMAND
   restart       stop, then start again
   status        what each bot is doing
   story [NAME]  what they have lived through lately
+  report [HOURS] log without players' names or words (1 to 168 hours, default 12)
   log           the log, as it is written (Ctrl-C ends it)
   check         look the settings over without starting anything
   accounts      the steps to accounts for the bots on a new server
@@ -60,6 +61,7 @@ restart)
     ;;
 status) program status "$@" ;;
 story) program story "$@" ;;
+report) program report "$@" ;;
 log) exec runuser -u otbots -- tail -n 50 -F "$home/var/otbot.log" ;;
 check) program check ;;
 accounts)

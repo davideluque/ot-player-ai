@@ -96,9 +96,9 @@ async fn several_bots_arrive_one_at_a_time_and_stop_together() {
             .await;
         assert!(started.elapsed() >= Duration::from_millis(1900), "logins are spaced by the configured interval");
         sim.wait_for("everyone moving", Duration::from_secs(90), |e| {
-            ["Bot 1", "Bot 2", "Bot 3"]
-                .iter()
-                .all(|name| e.iter().any(|e| matches!(e, SimEvent::Step { who, .. } if who == name)))
+            // Which three come depends on the hour: whose night it is waits.
+            let mut came = e.iter().filter_map(|e| if let SimEvent::Login(name) = e { Some(name) } else { None });
+            came.all(|name| e.iter().any(|e| matches!(e, SimEvent::Step { who, .. } if who == name)))
         })
         .await;
         // A second program in the same folder is refused.
@@ -117,7 +117,6 @@ async fn several_bots_arrive_one_at_a_time_and_stop_together() {
     assert_eq!(count(&events, |e| matches!(e, SimEvent::Login(_))), 3);
     assert_eq!(count(&events, |e| matches!(e, SimEvent::Logout(_))), 3);
     assert_eq!(count(&events, |e| matches!(e, SimEvent::Dropped(_))), 0);
-    assert!(!events.iter().any(|e| matches!(e, SimEvent::Login(name) if name == "Bot 4")));
     assert_eq!(count(&events, |e| matches!(e, SimEvent::Teleported(_))), 0);
     // Bots bump into each other now and then, but a refused step is never repeated blindly.
     let refused = count(&events, |e| matches!(e, SimEvent::StepRefused { .. }));

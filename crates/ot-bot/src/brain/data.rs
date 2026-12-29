@@ -712,6 +712,7 @@ impl Behavior {
                             rise[need as usize] = Some(f.number_in("rise_per_minute", 0.0, 60.0)?.ok_or_else(missing)?);
                             if need == Need::Hunt {
                                 needs.island_until_level = f.tiles_in("island_until_level", 2, u32::from(u16::MAX))?;
+                                needs.island_hunt_floor = f.number_in("island_hunt_floor", 0.0, 1.0)?.unwrap_or(0.0);
                             }
                             if need != Need::Restless && f.has("fall_per_minute") {
                                 bail!("{at}: this need only rises; goals ease it with `satisfies`");

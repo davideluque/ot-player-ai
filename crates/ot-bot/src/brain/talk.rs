@@ -16,6 +16,7 @@ use anyhow::{bail, Result};
 use ot_game::deed::Speech;
 use ot_game::CreatureKind;
 use serde::Deserialize;
+use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 
 /// So long after the last word between them, a line without a name is still meant
@@ -25,7 +26,7 @@ const STILL_TALKING_SECONDS: f64 = 45.0;
 const FORGET_TALK_SECONDS: f64 = 600.0;
 /// An answer that is so much overdue is not given any more.
 const TOO_LATE_SECONDS: f64 = 5.0;
-/// Somebody else's name in a line, or a crowd, makes it theirs.
+/// How far the bot looks for somebody else the speaker might mean.
 const ALONE_TILES: u32 = 7;
 const DAY_SECONDS: u64 = 86_400;
 
@@ -81,6 +82,9 @@ pub struct Tongue {
 #[serde(deny_unknown_fields)]
 pub struct Answer {
     pub hear: Vec<String>,
+    /// Only on the beginners' island, where it wins a tie.
+    #[serde(default)]
+    pub beginners: bool,
     /// Only to somebody the bot remembers something of (`true`), or nothing
     /// (`false`). Without it to anybody.
     #[serde(default)]
@@ -147,6 +151,7 @@ const FACTS: [&str; 8] = ["name", "ago", "doing", "level", "vocation", "city", "
 #[derive(Clone, Debug, Default)]
 pub struct Facts {
     pub level: u32,
+    pub on_island: bool,
     pub vocation: Option<String>,
     pub city: Option<String>,
     pub home: Option<String>,
@@ -162,6 +167,7 @@ pub struct Scene<'a> {
     /// Lower-case names of this program's own bots.
     pub bots: &'a HashSet<String>,
     pub people: &'a People,
+    pub partners: &'a RefCell<Partners>,
     pub facts: &'a Facts,
     /// 0 to 1.
     pub social: f64,
@@ -170,6 +176,23 @@ pub struct Scene<'a> {
     pub now: f64,
     /// Seconds since 1970.
     pub clock: u64,
+}
+
+/// Which of this program's bots last talked with a real player before everybody, and
+/// when, by the player's lower-case name: that one goes on, so that not all answer.
+#[derive(Default)]
+pub struct Partners(HashMap<String, (String, u64)>);
+
+impl Partners {
+    fn talks(&mut self, bot: &str, player: String, clock: u64) {
+        self.0.retain(|_, (_, at)| clock < *at + STILL_TALKING_SECONDS as u64);
+        self.0.insert(player, (bot.to_string(), clock));
+    }
+
+    fn of(&self, player: &str, clock: u64) -> Option<&str> {
+        let (bot, at) = self.0.get(player)?;
+        (clock < at + STILL_TALKING_SECONDS as u64).then_some(bot)
+    }
 }
 
 struct Talk {
@@ -250,12 +273,36 @@ impl Talker {
             return;
         }
         let key = (key, privately);
-        let talking = self.talks.get(&key).is_some_and(|talk| now - talk.last < STILL_TALKING_SECONDS);
-        let alone = || {
-            let close = |c: &&crate::world::Creature| c.pos.z == here.z && c.pos.distance(here) <= ALONE_TILES;
-            world.visible_creatures().filter(somebody).filter(close).count() == 1
+        let mut talking = self.talks.get(&key).is_some_and(|talk| now - talk.last < STILL_TALKING_SECONDS);
+        let mut for_another_bot = false;
+        if !a_bot && !privately {
+            // Whichever bot they talked with last goes on, as long as it is there to do so.
+            let partners = scene.partners.borrow();
+            let partner = partners.of(&key.0, scene.clock);
+            talking = partner == Some(me.name.as_str());
+            let there = |c: &crate::world::Creature| {
+                Some(c.name.as_str()) == partner
+                    && pos.is_some_and(|p| c.pos.z == p.z && c.pos.distance(p) <= defs.within)
+            };
+            for_another_bot = !talking && world.visible_creatures().filter(somebody).any(there);
+        }
+        let for_me = || {
+            let Some(at) = pos.filter(|_| !for_another_bot) else { return false };
+            let mut players = world.visible_creatures().filter(somebody).filter(|c| c.pos.z == here.z);
+            if a_bot {
+                return players.filter(|c| c.pos.distance(here) <= ALONE_TILES).count() == 1;
+            }
+            // Among our own bots only the nearest to the speaker answers.
+            let mine = (here.distance(at), me.id);
+            players.all(|c| {
+                if scene.bots.contains(&c.name.to_lowercase()) {
+                    mine < (c.pos.distance(at), c.id)
+                } else {
+                    c.name.eq_ignore_ascii_case(speaker) || c.pos.distance(here) > ALONE_TILES
+                }
+            })
         };
-        if !(named || privately || talking || alone()) || is_order(speaker, &said) {
+        if !(named || privately || talking || for_me()) || is_order(speaker, &said) {
             return;
         }
         // The language they used before goes first: some words mean something in both.
@@ -263,10 +310,10 @@ impl Talker {
         let order = std::iter::once(before).chain((0..defs.tongues.len()).filter(|i| *i != before));
         let known = scene.people.moments_with(speaker).next().is_some();
         let fits = order.filter_map(|i| {
-            let (words, answer) = closest(&defs.tongues.get(i)?.answers, &said, known)?;
+            let (words, answer) = closest(&defs.tongues.get(i)?.answers, &said, known, scene.facts.on_island)?;
             Some((words, i, answer))
         });
-        let heard = longest(fits, |fit| fit.0).map(|(_, i, answer)| (i, answer));
+        let heard = longest(fits, |(words, _, answer)| (*words, answer.beginners)).map(|(_, i, answer)| (i, answer));
         let (tongue, lines) = match heard {
             Some((tongue, answer)) => (tongue, &answer.say),
             // Only a person is told that the bot did not get it.
@@ -286,6 +333,9 @@ impl Talker {
         }
         if let Some(text) = pick(lines, &defs.tongues[tongue], speaker, None, scene.facts, rng) {
             talk.answers += 1;
+            if !a_bot && !privately {
+                scene.partners.borrow_mut().talks(&me.name, speaker.to_lowercase(), scene.clock);
+            }
             let due = now + rng.range(defs.delay.0, defs.delay.1);
             self.pending = Some(Pending { to: speaker.to_string(), privately, text, due });
         }
@@ -362,6 +412,9 @@ impl Talker {
         let Some(text) = text else { return };
         if voice.say(Speech::Say(text), now, rng) {
             self.began.insert(key.clone(), now);
+            if let Some(me) = world.me().filter(|_| !scene.bots.contains(&key)) {
+                scene.partners.borrow_mut().talks(&me.name, key.clone(), scene.clock);
+            }
             self.talks.entry((key, false)).or_insert(Talk { tongue, answers: 0, last: now }).last = now;
         }
     }
@@ -369,14 +422,17 @@ impl Talker {
 
 /// The answer to what was said: "good to see you" is no goodbye, whatever "see you"
 /// alone would be, so the longest phrase counts.
-fn closest<'a>(answers: &'a [Answer], said: &[String], known: bool) -> Option<(usize, &'a Answer)> {
-    let for_them = answers.iter().filter(|answer| answer.remembered.is_none_or(|remembered| remembered == known));
-    longest(for_them.filter_map(|answer| Some((meant(said, &answer.hear)?, answer))), |fit| fit.0)
+fn closest<'a>(answers: &'a [Answer], said: &[String], known: bool, on_island: bool) -> Option<(usize, &'a Answer)> {
+    let for_them = answers.iter().filter(|answer| {
+        (!answer.beginners || on_island) && answer.remembered.is_none_or(|remembered| remembered == known)
+    });
+    let fits = for_them.filter_map(|answer| Some((meant(said, &answer.hear)?, answer)));
+    longest(fits, |(words, answer)| (*words, answer.beginners))
 }
 
-/// The one with the most words; of equals the first.
-fn longest<T>(fits: impl Iterator<Item = T>, words: impl Fn(&T) -> usize) -> Option<T> {
-    fits.reduce(|best, next| if words(&next) > words(&best) { next } else { best })
+/// Most words first, then an answer for beginners. Of equals the first.
+fn longest<T>(fits: impl Iterator<Item = T>, rank: impl Fn(&T) -> (usize, bool)) -> Option<T> {
+    fits.reduce(|best, next| if rank(&next) > rank(&best) { next } else { best })
 }
 
 /// One of the lines for which the bot has all the facts, with them filled in.
@@ -429,6 +485,7 @@ mod tests {
         rng: Rng,
         bots: HashSet<String>,
         people: People,
+        partners: RefCell<Partners>,
         facts: Facts,
         still: bool,
         now: f64,
@@ -455,6 +512,7 @@ mod tests {
                 rng: Rng::seeded(3),
                 bots: HashSet::new(),
                 people: People::default(),
+                partners: RefCell::default(),
                 facts: Facts { level: 28, city: Some("Thais".into()), ..Facts::default() },
                 still: false,
                 now: 0.0,
@@ -466,7 +524,16 @@ mod tests {
             let class = ot_game::Voice::Say;
             let event = Event::Heard { speaker: "Ana Lind".into(), class, text: text.into(), pos, channel: None };
             let order = |_: &str, said: &[String]| meant(said, &["join us".into()]).is_some();
-            let scene = scene(&self.world, &self.defs, &self.bots, &self.people, &self.facts, self.still, self.now);
+            let scene = scene(
+                &self.world,
+                &self.defs,
+                &self.bots,
+                &self.people,
+                &self.partners,
+                &self.facts,
+                self.still,
+                self.now,
+            );
             self.talker.on_events(&[event], &scene, &order, &mut self.rng);
         }
 
@@ -475,7 +542,16 @@ mod tests {
             let (mut out, until) = (Vec::new(), self.now + seconds);
             while self.now < until {
                 self.now += 0.1;
-                let scene = scene(&self.world, &self.defs, &self.bots, &self.people, &self.facts, self.still, self.now);
+                let scene = scene(
+                    &self.world,
+                    &self.defs,
+                    &self.bots,
+                    &self.people,
+                    &self.partners,
+                    &self.facts,
+                    self.still,
+                    self.now,
+                );
                 self.talker.tick(&scene, &mut self.voice, &mut self.rng);
                 self.voice.tick(self.now, &mut out);
             }
@@ -490,11 +566,26 @@ mod tests {
         defs: &'a TalkDefs,
         bots: &'a HashSet<String>,
         people: &'a People,
+        partners: &'a RefCell<Partners>,
         facts: &'a Facts,
         still: bool,
         now: f64,
     ) -> Scene<'a> {
-        Scene { world, defs, bots, people, facts, social: 0.5, still, now, clock: NOW }
+        Scene { world, defs, bots, people, partners, facts, social: 0.5, still, now, clock: NOW + now as u64 }
+    }
+
+    #[test]
+    fn saying_what_it_is_doing_never_doubles_a_word() {
+        for tongue in Setup::new().defs.tongues {
+            let said = tongue.answers.iter().map(|a| &a.say).chain(tongue.openers.iter().map(|o| &o.say));
+            for line in said.chain([&tongue.unsure]).flatten().filter(|line| line.contains("{doing}")) {
+                for doing in tongue.doing.values() {
+                    let text = line.replace("{doing}", doing);
+                    let words: Vec<_> = text.split_whitespace().collect();
+                    assert!(words.windows(2).all(|pair| !pair[0].eq_ignore_ascii_case(pair[1])), "{text}");
+                }
+            }
+        }
     }
 
     #[test]
@@ -545,6 +636,117 @@ mod tests {
     }
 
     #[test]
+    fn only_the_nearest_bot_answers_a_player() {
+        use crate::world::tests::{creature, ME};
+
+        // Me stands at 100, the speaker at 101. At 102 the other bot wins by id.
+        for (x, winner) in [(103, ME), (102, 21)] {
+            for id in [ME, 21] {
+                let mut s = Setup::new();
+                s.facts.on_island = true;
+                let pos = Position::new(x, 100, 7);
+                let thing = creature(21, "Bruno", true, 0);
+                s.world.apply(Report::TileAdd { pos, stack_pos: 1, thing }, 0.0, &mut Vec::new());
+                s.bots = HashSet::from(["me".into(), "bruno".into()]);
+                s.world.player_id = id;
+                s.world.pos = Some(s.world.me().unwrap().pos);
+                s.hears("where can i hunt here?");
+                assert_eq!(s.says(40.0).len(), usize::from(id == winner), "{x}, {id}");
+
+                s.now += STILL_TALKING_SECONDS;
+                let pos = Position::new(100, 101, 7);
+                let thing = creature(22, "Other", true, 0);
+                s.world.apply(Report::TileAdd { pos, stack_pos: 1, thing }, s.now, &mut Vec::new());
+                s.hears("where can i hunt here?");
+                assert!(s.says(40.0).is_empty(), "another player may be meant");
+            }
+        }
+    }
+
+    #[test]
+    fn whoever_talked_with_a_player_last_goes_on_and_the_others_keep_out_of_it() {
+        // Ana stands at 101, Me at 100. Bruno, another bot, is nearer by his number at 102.
+        let with_bruno = |x: u16| {
+            let mut s = Setup::new();
+            let thing = crate::world::tests::creature(21, "Bruno", true, 0);
+            s.world.apply(Report::TileAdd { pos: Position::new(x, 100, 7), stack_pos: 1, thing }, 0.0, &mut Vec::new());
+            s.bots = HashSet::from(["me".into(), "bruno".into()]);
+            s.facts.on_island = true;
+            s
+        };
+        let mut s = with_bruno(102);
+        s.hears("where is the bank?");
+        assert!(s.says(40.0).is_empty(), "nobody has talked with her, and Bruno is nearer");
+        s.hears("where is the bank Me?");
+        assert_eq!(s.says(40.0).len(), 1, "asked by name");
+        s.hears("where can i hunt here?");
+        assert_eq!(s.says(40.0).len(), 1, "she talks with Me now");
+
+        let mut s = with_bruno(103);
+        s.hears("where is the bank?");
+        assert_eq!(s.says(40.0).len(), 1, "Me is nearer");
+        s.partners.borrow_mut().talks("Bruno", "ana lind".into(), NOW + s.now as u64);
+        s.hears("where can i hunt here?");
+        assert!(s.says(40.0).is_empty(), "Me has talked with her too, but Bruno did last");
+        s.hears("where can i hunt here Me?");
+        assert_eq!(s.says(40.0).len(), 1, "asked by name");
+
+        let mut s = with_bruno(103);
+        s.partners.borrow_mut().talks("Carla", "ana lind".into(), NOW);
+        s.hears("where is the bank?");
+        assert_eq!(s.says(40.0).len(), 1, "Carla is not there any more");
+        s.partners.borrow_mut().talks("Bruno", "ana lind".into(), NOW + s.now as u64);
+        s.now += STILL_TALKING_SECONDS + 1.0;
+        s.hears("how do i leave the island?");
+        assert_eq!(s.says(40.0).len(), 1, "that was a while ago");
+    }
+
+    #[test]
+    fn a_bot_asking_still_needs_a_name_in_a_crowd() {
+        let mut s = Setup::new();
+        let pos = Position::new(103, 100, 7);
+        let thing = crate::world::tests::creature(21, "Bruno", true, 0);
+        s.world.apply(Report::TileAdd { pos, stack_pos: 1, thing }, 0.0, &mut Vec::new());
+        s.bots = HashSet::from(["ana lind".into(), "bruno".into()]);
+        s.hears("where can i hunt here?");
+        assert!(s.says(20.0).is_empty(), "a bot asked");
+    }
+
+    #[test]
+    fn away_from_the_island_only_ordinary_answers_fit() {
+        let mut s = Setup::new();
+        s.hears("where is the bank?");
+        assert!(s.says(40.0).is_empty());
+        s.hears("where can i hunt here?");
+        let said = s.says(40.0);
+        assert!(said.len() == 1 && !said[0].contains("rats"), "{said:?}");
+    }
+
+    #[test]
+    fn on_the_island_directions_win_a_tie_in_either_language() {
+        let mut s = Setup::new();
+        s.facts.on_island = true;
+        for (question, word) in [
+            ("where can i hunt here?", "rats"),
+            ("¿dónde puedo cazar?", "ratas"),
+            ("how do i get a vocation?", "oracle"),
+            ("como salgo de la isla?", "oraculo"),
+            ("bank? gracias", "paulie"), // Even with a match of the same length in the previous language.
+            ("donde esta el banco?", "paulie"),
+            ("where can i sell my armor?", "trade"),
+            ("donde compro armas?", "trade"),
+            ("i'm new", "rats"),
+            ("soy nuevo", "ratas"),
+            ("any quests here?", "vascalir"),
+            ("hay misiones?", "vascalir"),
+        ] {
+            s.hears(question);
+            let said = s.says(40.0);
+            assert!(said.len() == 1 && said[0].contains(word), "{question}: {said:?}");
+        }
+    }
+
+    #[test]
     fn an_answer_that_comes_too_late_is_not_given() {
         let mut s = Setup::new();
         s.hears("how are you?");
@@ -560,7 +762,7 @@ mod tests {
         let mut s = Setup::new();
         let answers = |s: &Setup, known: bool| {
             let said = words_of("do you remember me");
-            closest(&s.defs.tongues[0].answers, &said, known).unwrap().1.say.clone()
+            closest(&s.defs.tongues[0].answers, &said, known, s.facts.on_island).unwrap().1.say.clone()
         };
         s.hears("do you remember me?");
         let said = s.says(12.0)[0].replace("Ana", "{name}");
