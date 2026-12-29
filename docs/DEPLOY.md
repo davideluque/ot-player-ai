@@ -64,7 +64,7 @@ and lives there from then on. With `home = "Rookgaard"` or no vocation it stays
 on the island. There is no way back.
 
 `play` is the usual number. Bots normally take their full breaks. If fewer
-than two thirds play for several minutes, they come back early one at a
+than three quarters play for several minutes, they come back early one at a
 time, longest away first. `sudo bots number N` asks for that many now:
 whoever has been away for five minutes comes back, unless it is asleep.
 
