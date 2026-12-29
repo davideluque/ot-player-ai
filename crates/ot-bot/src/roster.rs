@@ -7,15 +7,16 @@
 //! are, the program asks one bot after another to make room; each finishes
 //! what it is doing first.
 //!
-//! Two things keep more bots out than the number asked for: a limit, set when
-//! the machine or the server is slow, and a rest, when the server is about to
-//! restart or the program is stopping.
+//! A few places can stay empty during breaks. A slow machine or server can
+//! lower the limit further. Everybody rests before a restart or a stop.
 
 use crate::brain::hours::Night;
+use crate::rng::Rng;
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, VecDeque};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 use tokio::sync::watch;
+use tokio::time::Instant;
 
 pub struct Roster {
     wanted: Cell<usize>,
@@ -32,8 +33,12 @@ pub struct Roster {
     /// Those called into the game beside the number asked for, from the call until they
     /// are out of it again. Each has a place of its own.
     called: RefCell<Vec<String>>,
-    /// Those on a break that may be called back from it.
+    /// Those on a break, longest away first.
     on_break: RefCell<Vec<String>>,
+    /// A higher number was asked for and has yet to be met.
+    raised_at: Cell<Option<Instant>>,
+    /// When the next break may end early if too few are still playing.
+    next_return: Cell<Option<Instant>>,
     /// Characters whose connection is gone and that may stand in the game until then. Kept
     /// only where bots are called.
     standing: RefCell<Vec<(String, Instant)>>,
@@ -55,6 +60,8 @@ impl Roster {
             most: Cell::new(usize::MAX),
             called: RefCell::default(),
             on_break: RefCell::default(),
+            raised_at: Cell::new(None),
+            next_return: Cell::new(None),
             standing: RefCell::default(),
             changes: watch::channel(0).0,
         }
@@ -79,6 +86,7 @@ impl Roster {
     /// much time has gone by.
     pub fn rest(&self, time: Duration) {
         self.rest.set(Some(Instant::now() + time));
+        self.next_return.set(None);
         for name in self.holders() {
             self.ask_to_leave(&name);
         }
@@ -237,10 +245,15 @@ impl Roster {
 
     pub fn break_is_over(&self, name: &str) {
         self.on_break.borrow_mut().retain(|other| other != name);
+        // Even if this one came back on its own, give the next one time.
+        self.next_return.set(None);
     }
 
     pub fn set_wanted(&self, wanted: usize) {
-        self.wanted.set(wanted);
+        let before = self.wanted.replace(wanted);
+        if wanted != before {
+            self.raised_at.set((wanted > before).then(Instant::now));
+        }
         if wanted == 0 {
             // Nor does anybody come later that was called before.
             let mut called = self.called.borrow().clone();
@@ -286,13 +299,49 @@ impl Roster {
         self.queue.borrow().iter().all(|name| self.asleep(name)) && self.holders.borrow().len() <= self.room()
     }
 
-    /// Whether there is a place that nobody is about to take: somebody on a break
-    /// may as well come back.
-    pub fn is_short(&self) -> bool {
+    /// How many are in the game or about to go in.
+    fn expected(&self) -> usize {
         // Who has been called from a break counts as good as there.
         let waiting = self.queue.borrow().iter().filter(|name| !self.stands(name)).count();
         let coming = self.called.borrow().iter().filter(|name| self.on_break.borrow().contains(name)).count();
-        self.others_in("") + waiting + coming < self.room()
+        self.others_in("") + waiting + coming
+    }
+
+    /// Whether there is a place that nobody is about to take.
+    pub fn is_short(&self) -> bool {
+        self.expected() < self.room()
+    }
+
+    fn too_few(&self) -> bool {
+        let usual = self.wanted().min(self.room());
+        self.expected() < usual - usual / 3
+    }
+
+    /// Asked every few seconds after the first five minutes of a break.
+    pub(crate) fn come_back(&self, name: &str, since: Instant, rng: &mut Rng) -> bool {
+        if self.is_on_its_way(name) {
+            return true;
+        }
+        if self.asleep(name) {
+            return false;
+        }
+        if self.raised_at.get().is_some_and(|at| at >= since) && self.is_short() {
+            return true;
+        }
+        if !self.too_few() {
+            return false;
+        }
+        let away = self.on_break.borrow();
+        let first = away.iter().find(|other| !self.is_called(other) && !self.asleep(other));
+        if first.is_none_or(|first| first != name) {
+            return false;
+        }
+        let now = Instant::now();
+        if let Some(at) = self.next_return.get() {
+            return now >= at;
+        }
+        self.next_return.set(Some(now + Duration::from_secs_f64(rng.range(150.0, 270.0))));
+        false
     }
 
     /// At the start all the bots join the queue before any takes a place.
@@ -391,6 +440,12 @@ impl Roster {
     }
 
     fn changed(&self) {
+        if self.raised_at.get().is_some() && !self.is_short() {
+            self.raised_at.set(None);
+        }
+        if self.next_return.get().is_some() && !self.too_few() {
+            self.next_return.set(None);
+        }
         self.changes.send_modify(|count| *count += 1);
     }
 }

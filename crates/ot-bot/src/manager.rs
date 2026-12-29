@@ -52,8 +52,8 @@ const LONG_SESSION: Duration = Duration::from_secs(300);
 const LEFT_IN_A_FIGHT_SECONDS: f64 = 1000.0;
 /// Until then it asks at least this often whether it may come back.
 const STANDING_RETRY_SECONDS: f64 = 20.0;
-/// Nobody is called back from a break before so many seconds, however many bots
-/// are asked for.
+/// A call by name or a higher number can end a break this soon. A quiet
+/// evening has to last a few more minutes.
 const SHORTEST_BREAK: f64 = 300.0;
 /// A bot that has played before is refused for good: more likely the server has
 /// trouble than the bot has a wrong password. So seldom, trying again harms nobody.
@@ -305,7 +305,7 @@ async fn away_unless(
     why: &str,
     status: &Rc<RefCell<BotStatus>>,
     stop: &mut watch::Receiver<bool>,
-    called: impl Fn(f64) -> bool,
+    mut called: impl FnMut(f64) -> bool,
 ) -> bool {
     let mut left = seconds.max(0.0);
     while left > 0.0 && !called(seconds - left) {
@@ -372,13 +372,8 @@ async fn supervise(
     let people = Rc::new(RefCell::new(People::remember(remembered, pen)));
     // After the server's waiting list the bot asks again when told to, not in turn.
     let mut in_queue = false;
-    // Whoever asks for a number of bots gets that number: with a place free and
-    // nobody waiting for it, a break ends early. Hours that the settings give a bot
-    // are kept whatever happens.
+    // Hours that the settings give a bot are kept whatever happens.
     let keeps_hours = entry.plays.is_some();
-    let called = |away: f64| {
-        away >= SHORTEST_BREAK && !keeps_hours && (setup.roster.is_on_its_way(&name) || setup.roster.is_short())
-    };
     // Whether the bot holds one of the places for bots in the game.
     let mut has_place = false;
     loop {
@@ -482,6 +477,9 @@ async fn supervise(
             };
             break;
         }
+        let since = tokio::time::Instant::now();
+        let called =
+            |away: f64| away >= SHORTEST_BREAK && !keeps_hours && setup.roster.come_back(&name, since, &mut rng);
         let (note, wait) = match outcome {
             Ok(SessionEnd::LoggedOut) => {
                 let_out = true;
@@ -493,7 +491,7 @@ async fn supervise(
                 log::line(&name, "logged out");
                 continue;
             }
-            // Away of its own accord: no failure, and back when it said.
+            // Away of its own accord, usually for as long as it said.
             Ok(SessionEnd::Break(seconds)) => {
                 failures = 0;
                 log::line(&name, "logged out");

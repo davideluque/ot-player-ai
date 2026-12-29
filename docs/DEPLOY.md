@@ -63,7 +63,12 @@ Leave out `home` and it chooses Thais, Carlin or Venore, Thais the most often,
 and lives there from then on. With `home = "Rookgaard"` or no vocation it stays
 on the island. There is no way back.
 
-`play` is the usual number. With `[life_around_players]` enabled
+`play` is the usual number. Bots normally take their full breaks. If fewer
+than two thirds play for several minutes, they come back early one at a
+time, longest away first. Raising the number with `sudo bots number N`
+can bring them back after five minutes away.
+
+With `[life_around_players]` enabled
 (`players_page` must be a local HTTP URL), resting bots
 may join above that number, up to `max_online` and the load limit. If you ask
 for zero, none join. By default, fewer play if the load stays high or free
