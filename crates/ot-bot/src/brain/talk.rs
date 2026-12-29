@@ -22,6 +22,8 @@ use std::collections::{HashMap, HashSet};
 /// So long after the last word between them, a line without a name is still meant
 /// for the other one.
 const STILL_TALKING_SECONDS: f64 = 45.0;
+/// Every bot near a player hears the same question within this time.
+const SAME_QUESTION_SECONDS: u64 = 3;
 /// After this long, a talk that went on for too many lines may begin again.
 const FORGET_TALK_SECONDS: f64 = 600.0;
 /// An answer that is so much overdue is not given any more.
@@ -184,17 +186,32 @@ pub struct Scene<'a> {
 /// Which of this program's bots last talked with a real player before everybody, and
 /// when, by the player's lower-case name: that one goes on, so that not all answer.
 #[derive(Default)]
-pub struct Partners(HashMap<String, (String, u64)>);
+pub struct Partners {
+    last: HashMap<String, (String, u64)>,
+    /// Who took on the question a player has just asked, and until when nobody else does:
+    /// two bots near them may be out of each other's sight.
+    takes: HashMap<String, (String, u64)>,
+}
 
 impl Partners {
     fn talks(&mut self, bot: &str, player: String, clock: u64) {
-        self.0.retain(|_, (_, at)| clock < *at + STILL_TALKING_SECONDS as u64);
-        self.0.insert(player, (bot.to_string(), clock));
+        self.last.retain(|_, (_, at)| clock < *at + STILL_TALKING_SECONDS as u64);
+        self.last.insert(player, (bot.to_string(), clock));
     }
 
     fn of(&self, player: &str, clock: u64) -> Option<&str> {
-        let (bot, at) = self.0.get(player)?;
+        let (bot, at) = self.last.get(player)?;
         (clock < at + STILL_TALKING_SECONDS as u64).then_some(bot)
+    }
+
+    fn takes(&mut self, bot: &str, player: String, clock: u64, until_said: f64) {
+        self.takes.retain(|_, (_, until)| clock < *until);
+        let until = clock + SAME_QUESTION_SECONDS.max(until_said.ceil() as u64);
+        self.takes.insert(player, (bot.to_string(), until));
+    }
+
+    fn taken_by_another(&self, bot: &str, player: &str, clock: u64) -> bool {
+        self.takes.get(player).is_some_and(|(by, until)| by != bot && clock < *until)
     }
 }
 
@@ -331,6 +348,9 @@ impl Talker {
         if !(named || privately || talking || for_me()) {
             return;
         }
+        if !(named || privately || a_bot) && scene.partners.borrow().taken_by_another(&me.name, &key.0, scene.clock) {
+            return;
+        }
         let (tongue, lines) = match heard {
             Some((tongue, answer)) => (tongue, &answer.say),
             // Only a person is told that the bot did not get it.
@@ -358,6 +378,10 @@ impl Talker {
                 if !a_bot && !privately {
                     scene.partners.borrow_mut().talks(&me.name, speaker.to_lowercase(), scene.clock);
                 }
+            }
+            if !a_bot && !privately {
+                // Asked twice before the answer is there, it is still the same question.
+                scene.partners.borrow_mut().takes(&me.name, speaker.to_lowercase(), scene.clock, due - now);
             }
             self.pending = Some(Pending { to: speaker.to_string(), privately, public_help, text, due });
         }
@@ -794,6 +818,22 @@ mod tests {
         s.now += STILL_TALKING_SECONDS + 1.0;
         s.hears("how do i leave the island?");
         assert_eq!(s.says(40.0).len(), 1, "that was a while ago");
+    }
+
+    #[test]
+    fn of_two_bots_out_of_each_others_sight_one_answers() {
+        let mut s = Setup::new();
+        s.facts.on_island = true;
+        s.partners.borrow_mut().takes("Bruno", "ana lind".into(), NOW, 0.0);
+        s.hears("where is the bank?");
+        assert!(s.says(40.0).is_empty(), "Bruno has just taken that on");
+        s.hears("where is the bank?");
+        assert!(s.partners.borrow().taken_by_another("Bruno", "ana lind", NOW + s.now as u64));
+        assert_eq!(s.says(40.0).len(), 1, "that is another question");
+        s.partners.borrow_mut().takes("Bruno", "ana lind".into(), NOW + s.now as u64, 6.5);
+        assert!(s.partners.borrow().taken_by_another("Me", "ana lind", NOW + s.now as u64 + 6), "not said yet");
+        s.hears("where is the bank Me?");
+        assert_eq!(s.says(40.0).len(), 1, "asked by name");
     }
 
     #[test]
