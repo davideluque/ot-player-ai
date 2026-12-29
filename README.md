@@ -13,6 +13,9 @@ To run them beside your server, follow the [installation guide](docs/DEPLOY.md).
 
 - Hunt alone or in groups of two to four, in places that fit their level and
   courage. They heal, run from danger and sometimes die.
+- On the mainland each bot remembers where it earned good experience and gold.
+  After dying or running for its life it waits a few levels before going back.
+  With no other choice it tries the place where that happened longest ago.
 - Live in towns, visit shops, the bank and the depot, and take boats to other cities.
 - Remember who helped, attacked or hunted with them, even after a restart.
 - Talk a little English and Spanish. Ask one to come hunting and it may say yes.

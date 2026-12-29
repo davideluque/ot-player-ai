@@ -126,6 +126,13 @@ crazy = 2.0          # they dare this share of their level then
 crazy_from = 0.9     # those at least this brave (0 to 1): about one bot in ten
 crazy_chance = 0.15  # each time they go hunting
 
+# Off the beginners' island, the bravest wait half as many levels.
+[hunt.memory]
+after_death = 4   # levels to gain before going back after a death
+after_flight = 2  # levels to gain after running for its life
+latest = 0.25     # share of the new hunt in the average for this ground
+weight = 0.12     # at most this much more or less for what the bot earned here
+
 # Where a real player hunts they hunt on, as other players do. They never go for the
 # monster that player is fighting, nor for what that player has killed.
 # On the beginners' island they start no fight in sight of a real player and leave

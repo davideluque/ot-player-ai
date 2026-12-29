@@ -41,6 +41,7 @@ impl Brain {
     pub fn died_unseen(&mut self, last: &Seen, now: f64) {
         self.shared.seconds_since_death = Some(last.at.elapsed().as_secs_f64() - now);
         self.shared.death_place = Some(last.pos);
+        self.died_at(last.pos, last.level, crate::wardrobe::today().saturating_sub(last.at.elapsed().as_secs()));
         self.avoid_death_place(now);
     }
 }

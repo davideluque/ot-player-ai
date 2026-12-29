@@ -218,6 +218,14 @@ among them too and goes on from there. With no vocation to choose, or the
 island itself for a home, it stays. There is no way back.
 At home on the island the wish to hunt fades with level until `island_until_level` in
 `behavior/hunting.toml`. All bots there leave the ground to a real player who stays in sight.
+They neither learn from hunts there nor use past hunts to choose a ground there.
+
+On the mainland, `[hunt.memory]` in the same file sets how many levels a bot
+waits after a death or a flight for its life. The brave return sooner. Running
+out of mana or arrows adds no wait in levels. The bot compares its experience
+and gold per minute with its own average. A good ground gets a small advantage.
+Sharing the monsters counts for more. The log and dashboard say “went well
+there last time” when past hunts helped the choice.
 
 `otbot knowledge` then also shows how far it is from each temple to every depot,
 shop and bank there, and what the boats cost. Which hunting places are for whom
