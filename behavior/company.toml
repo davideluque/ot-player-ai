@@ -9,7 +9,9 @@ sociable = [0.5, 1.0]        # how likely the shyest and the most outgoing say y
 stay_minutes = [60, 120]     # then it has to go; longer for the patient
 wait_for_seconds = 120       # out of sight for this long, and it goes its own way
 hunt_together = 4            # so many bots at most go on one hunt
-stay_away_minutes = 20       # so long a bot keeps away from a hunting place that a real player asked it to leave
+stays = 0.8                  # chance of staying rises evenly from zero at brave = 0.5 to this at 1. On the island all go
+thinks_seconds = [2.0, 7.0]  # before typing the answer and acting on it
+stay_away_minutes = 20       # how long the answer holds. One that goes stays away. Neither starts fights or steals
 heal_below = 0.4             # of the other's health: it gives them a potion, when it has some to spare. The
                              # sociable do sooner, those who keep to themselves later
 
@@ -32,15 +34,16 @@ lost = ["where are you?", "i lost you"]
 no_way = ["i dont know the way there", "i cant go there"]
 never = ["no", "not with you", "no, i remember you {name}"]   # to one it holds a grudge against (relations.toml)
 bye = ["bye", "bye {name}", "thanks, bye", "was fun, bye", "see you {name}"]
-# A real player wants the hunting place for themselves. "Go away" sends a bot away wherever
-# it stands in the line. What begins with "=" does only when that is all they say, but for
-# the words under `polite` and `angry`: "please go" sends it away, "please go left" does not.
-# By name only that one goes, else everyone who hears it.
+# A real player wants the hunting place for themselves. "Go away" counts wherever it stands
+# in the line. What begins with "=" counts only when that is all they say, apart from the
+# words under `polite` and `angry`. "Please go" counts, "please go left" does not.
+# By name only that bot decides, otherwise each one who hears it decides for itself.
 go_away = ["=leave", "=please go", "=go please", "=go pls", "=pls go", "=can you go", "=could you go", "go away", "go somewhere else", "leave me alone", "leave us alone", "=leave here", "leave this place", "leave this spot", "leave the spot", "leave this cave", "=get out", "get out of here", "=get lost", "=this is my spot", "=this is our spot", "=this is my place", "=this is my cave", "=this is my respawn", "=this is my spawn", "=it s my spot", "=its my spot", "=my spot", "=my cave", "=my respawn", "=my spawn", "=i am hunting here", "=i m hunting here", "=im hunting here", "=we are hunting here", "=i hunt here", "=i was here first", "=i was hunting here", "=this spot is taken", "=spot taken", "=i need this spot", "=can i have this spot", "=can i have the spot", "hunt somewhere else", "go hunt somewhere else", "find another spot", "find another place", "=i want to hunt alone", "=i want to be alone"]
 not_you = ["dont", "don t", "not", "never", "lets", "let s", "i", "we", "they", "he", "she", "will", "ll", "i can", "we can", "i could", "we could", "i should", "we should", "i must", "we must", "want to", "wanna", "have to", "need to", "going to", "gonna", "how to", "did you", "do you"]   # right before it: then somebody else goes, or nobody
 polite = ["please", "pls", "plz", "hey", "hi", "hello", "sorry", "thanks", "thx", "ty", "ok", "bro", "man", "mate", "dude", "friend", "now", "can", "could", "would", "you", "guys", "and", "so", "alone"]
 angry = ["thief", "you thief", "you are a thief", "you re a thief", "youre a thief", "stealer", "noob", "idiot", "my loot", "my corpse", "my body", "that s my loot", "thats my loot", "that is my loot", "this is my loot", "it s my loot", "that was my loot", "touch my loot", "that s my corpse", "thats my corpse", "that was my corpse", "that s my body", "thats my body", "that was my body", "leave my loot", "leave my corpse", "leave my body", "leave the loot", "leave the corpse", "leave the body", "give that back", "give it back", "stop stealing", "stop looting", "stop stealing my loot", "stop taking my loot", "dont steal", "don t steal", "dont touch my loot", "don t touch my loot", "that was mine", "that s mine", "thats mine"]   # may stand around it as well, in any language, but "leave my loot" sends nobody away
 goes = ["ok", "ok, sorry", "sure, all yours", "ok, i go somewhere else", "np, good luck", "oh sorry, i leave"]
+stays = ["there is enough for both of us", "we can share", "i'll take this side", "i was here too, i stay", "just a few more for me", "nah, i'll stay a bit"]
 ask = ["want to hunt together? i am at the depot", "lets hunt? meet me at the depot", "hunt with me? i wait at the depot"]
 must_go = ["i have to go now, bye", "need to go now, was fun", "i go home now, bye {name}"]
 
@@ -66,5 +69,6 @@ not_you = ["por que", "el", "ella"]
 polite = ["por favor", "porfa", "porfavor", "hola", "oye", "ey", "perdon", "perdona", "gracias", "ok", "ahora", "ya", "amigo", "amiga", "tio", "tia", "y", "en paz"]
 angry = ["ladron", "ladrona", "eres un ladron", "eres una ladrona", "mi loot", "es mi loot", "ese es mi loot", "ese loot es mio", "ese loot era mio", "eso es mio", "eso era mio", "devuelvemelo", "devuelve eso", "no robes", "no me robes", "deja de robar", "deja de robarme", "deja mi loot", "deja el loot"]
 goes = ["ok", "ok, perdon", "claro, todo tuyo", "vale, me voy", "perdon, ya me voy", "dale, suerte"]
+stays = ["hay para los dos", "cabemos los dos", "yo me quedo de este lado", "yo tambien estaba aqui, me quedo", "unos cuantos mas y ya", "no, me quedo un rato"]
 ask = ["cazamos juntos? estoy en el depot", "vamos a cazar? te espero en el depot"]
 must_go = ["me tengo que ir, chao", "ya me voy a casa, chao {name}"]

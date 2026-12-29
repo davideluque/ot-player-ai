@@ -12,6 +12,10 @@ on:
 permissions:
   contents: read
 
+# What a pull request builds is only tried here, and its name says so.
+env:
+  TRIAL: ${{ github.event_name == 'pull_request' && '-trial-do-not-install' || '' }}
+
 jobs:
   package:
     strategy:
@@ -26,8 +30,11 @@ jobs:
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
+      # Other people's steps by their exact commit, so that they stay what they are.
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
+        with:
+          toolchain: stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
       - run: cargo build --release --locked -p ot-bot
       - name: Pack
         run: |
@@ -39,7 +46,7 @@ jobs:
           sha256sum "$PACKAGE.tar.gz" | tee "$PACKAGE.tar.gz.sha256"
       - uses: actions/upload-artifact@v4
         with:
-          name: ${{ env.PACKAGE }}
+          name: ${{ env.PACKAGE }}${{ env.TRIAL }}
           path: ${{ env.PACKAGE }}.tar.gz*
           retention-days: 90
 
@@ -64,7 +71,7 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
         with:
-          name: ${{ env.PACKAGE }}
+          name: ${{ env.PACKAGE }}${{ env.TRIAL }}
       - run: sha256sum -c "$PACKAGE.tar.gz.sha256"
       - name: Install it as on a real machine
         run: |

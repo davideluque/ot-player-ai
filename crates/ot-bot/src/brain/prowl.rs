@@ -173,7 +173,7 @@ impl Prowl {
     ) -> bool {
         if !is_marked {
             if self.marked.take().is_some_and(|marked| marked.cares) {
-                people.tell_for_good("comes out again: the mark is gone".into(), now);
+                people.tell_for_good("comes out again: the mark is gone", now);
             }
             return false;
         }

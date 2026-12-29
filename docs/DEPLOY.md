@@ -12,7 +12,8 @@ full SHA from whoever checked the round. For an existing installation, read
 [Update](#update) first.
 
 On GitHub under Actions → Package, find the run for that commit or choose
-Run workflow. Use only a run that is green as a whole: the packages are there
+Run workflow. Use only a run that was started by hand, never one of a pull
+request, and that is green as a whole: the packages are there
 before their installation is tried. Download `otbots-x86_64.zip` or `otbots-aarch64.zip` to match
 the machine (`uname -m`).
 
@@ -44,7 +45,7 @@ On first install nothing starts. Moving from another machine?
 
 ## Settings
 
-Open the settings with `sudo nano /srv/otbots/config.toml`.
+Open the settings with `sudo -u otbots nano /srv/otbots/config.toml`.
 
 - Under `[server]` set `profile`, `game_port`, `world` and `data_dir`. Keep
   `world` unchanged when moving or the bots won't find their memories.

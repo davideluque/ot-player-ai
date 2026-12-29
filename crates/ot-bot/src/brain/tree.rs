@@ -12,6 +12,7 @@ use super::reflexes::{self, ReflexDefs, Reflexes};
 use super::shopping::{Errand, Shopping};
 use super::temperament::{People, Temperament};
 use super::travel::{Journey, Sailing};
+use crate::api::stories::{Story, Topic};
 use crate::config::Personality;
 use crate::knowledge::{Claims, Knowledge};
 use crate::mover::{MoveState, Mover};
@@ -106,8 +107,8 @@ pub struct Ctx<'a> {
     pub finds: &'a mut Finds,
     /// Whether a player of this name is one of the program's own bots.
     pub is_bot: &'a dyn Fn(&str) -> bool,
-    /// Whether it takes from the bodies of what others killed, just now.
-    pub steals: bool,
+    /// Whether it must leave the bodies of others alone just now.
+    pub hands_off: bool,
     /// Whether a thief takes from real players' kills too.
     pub steals_from_real: bool,
     pub personality: &'a Personality,
@@ -319,7 +320,7 @@ impl MovingOn {
     fn over(&mut self, why: &str, until: Option<f64>, ctx: &mut Ctx) {
         *ctx.hunted = share_hunted(self.began, until, ctx.now);
         let minutes = self.began.map_or(0.0, |began| (ctx.now - began) / 60.0);
-        ctx.people.tell(format!("ends the hunt after {minutes:.0} minutes: {why}"), ctx.now);
+        ctx.people.tell(Topic::Hunt.story(format!("ends the hunt after {minutes:.0} minutes: {why}")), ctx.now);
         ctx.quarrels.has_left(ctx.rng, ctx.now);
         *self = MovingOn::default();
     }
@@ -383,10 +384,10 @@ fn past(ctx: &Ctx) -> hunting::Past {
 
 /// For the log: the hunting ground it has chosen, by its middle and what most lives there.
 fn tell_the_ground(ground: &crate::knowledge::Ground, past: &hunting::Past, last_resort: bool, ctx: &mut Ctx) {
-    let Position { x, y, z } = ground.center;
-    let most = ground.monsters.first().map_or(String::new(), |(name, _)| format!(" ({})", name.to_lowercase()));
+    let monster = ground.monsters.first().map(|(name, _)| name.as_str());
+    let town = ctx.knowledge.area(ground.center);
     let why = past.reason(ground.center, last_resort || hunting::near_death(ground, &ctx.hunter));
-    ctx.people.tell(format!("chooses the hunting ground at {x}, {y}, {z}{most}{why}"), ctx.now);
+    ctx.people.tell(Story::ground(ground.center, monster, town, why), ctx.now);
 }
 
 /// The grounds it would rather avoid: beside a rival, where it has just had to run,
@@ -998,7 +999,7 @@ impl Node {
                 let own = |target: Option<u32>| target.filter(|id| !theirs.contains(id));
                 ctx.pack.watch(ctx.world, ctx.knowledge, own(ctx.reflexes.target()), ctx.now);
                 // Sent away or caught, it has no eye for what others kill any more.
-                if ctx.temper.steals && ctx.steals && moving_on.sent_away.is_none() {
+                if ctx.temper.steals && !ctx.hands_off && moving_on.sent_away.is_none() {
                     let (world, knowledge, target) = (ctx.world, ctx.knowledge, ctx.reflexes.target());
                     let look = Look { world, knowledge, target, real: &real, theirs: &theirs };
                     ctx.pack.looks_for_bodies(&look, ctx.steals_from_real, ctx.people, ctx.rng, ctx.now);
@@ -1170,18 +1171,17 @@ impl Node {
                 let rival = ctx.quarrels.leaves(ctx.now, still_here).filter(|_| moving_on.walks.is_none());
                 let leaves = gives_way.then(|| "a real player".to_string()).or_else(|| rival.map(str::to_string));
                 if ctx.pack_defs.loot.is_some() {
-                    let sorry = ctx.people.keeps_hands_off(ctx.now);
                     let players_too = ctx.steals_from_real;
                     let (world, knowledge, is_bot) = (ctx.world, ctx.knowledge, ctx.is_bot);
                     let eyes = super::bodies::Eyes { world, knowledge, is_bot, curious: 0.0, players_too };
-                    let time = busy_with.is_none() && looking && !bitten && leaves.is_none() && !sorry;
+                    let time = busy_with.is_none() && looking && !bitten && leaves.is_none() && !ctx.hands_off;
                     if ctx.pack.has_time(time, world, ctx.out) && busy_with.is_none() {
                         ctx.mover.stop();
                     }
                     if ctx.pack.look_about(&eyes, &fears, ctx.now) {
                         // Wherever it was strolling to can wait.
                         ctx.mover.stop();
-                        ctx.people.tell("has a look at a body that somebody left behind".into(), ctx.now);
+                        ctx.people.tell("has a look at a body that somebody left behind", ctx.now);
                     }
                 }
                 if let (None, Some(loot), false) = (&busy_with, &ctx.pack_defs.loot, overtime || off || bare) {
@@ -1331,7 +1331,7 @@ impl Node {
                 }
                 // Only this one was asked: those who came with it are on their own now.
                 if gives_way && ctx.bands.borrow_mut().dissolve(ctx.owner) {
-                    ctx.people.tell("leaves the others behind".into(), ctx.now);
+                    ctx.people.tell("leaves the others behind", ctx.now);
                 }
                 // Nothing left to fight here: on to another ground while there is
                 // time for one, and home when there is none.
@@ -1371,7 +1371,7 @@ impl Node {
                             ctx.claims.borrow_mut().claim(next.center, ctx.owner, CLAIM_HOLD);
                             ctx.claims.borrow_mut().hunts_at(next.center, ctx.owner, ctx.hunter.party, CLAIM_HOLD);
                             ctx.mover.go(next.center, next.radius.min(3) + 1, ctx.now);
-                            ctx.people.tell("moves on to another hunting ground".into(), ctx.now);
+                            ctx.people.tell(Topic::Hunt.story("moves on to another hunting ground"), ctx.now);
                             tell_the_ground(next, &past, not_there.contains(&i), ctx);
                             moving_on.walks = Some(1);
                             *quiet_since = None;
