@@ -1845,6 +1845,68 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_paladin_keeps_its_shield_until_there_is_room_for_both_spear_and_shield() {
+        use ot_data::items::{Gear, WornOn};
+
+        let mut types = items_with_quivers();
+        let shield = Gear { on: WornOn::Shield, worth: 10, line: String::new(), level: 0, vocations: vec![] };
+        types.set_gear(SHIELD, shield);
+        let mut world = World::new(std::rc::Rc::new(types), crate::profile::rules());
+        world.inventory[BACK] = Some(Item::new(BACKPACK));
+        world.inventory[WEAPON_HAND] = Some(Item::new(SPEAR));
+        world.inventory[QUIVER_HAND] = Some(Item::new(SHIELD));
+        let arrows = Item { id: ARROW, subtype: Some(100) };
+        let items = vec![Item::new(HAM), Item::new(BOW), Item::new(QUIVER), arrows, arrows, arrows];
+        let bag = Container { item: Some(Item::new(BACKPACK)), capacity: 7, items, ..Default::default() };
+        world.containers.insert(0, bag);
+        let (mut pack, mut rng) = (Pack::of("paladin").with_open_bag(0), Rng::seeded(1));
+        let mut run = |world: &mut World, start| {
+            let mut moves = Vec::new();
+            for tick in start..start + 240 {
+                let mut out = Vec::new();
+                pack.tick(world, f64::from(tick) * 0.25, &mut rng, &mut out);
+                for deed in out {
+                    match deed {
+                        Deed::UseItem { item_id: QUIVER, index, .. } => {
+                            let open = Container { item: Some(Item::new(QUIVER)), capacity: 4, ..Default::default() };
+                            world.containers.insert(index, open);
+                        }
+                        Deed::MoveThing { item_id, from, to, .. } => {
+                            moves.push(item_id);
+                            let bag = &mut world.containers.get_mut(&0).unwrap().items;
+                            if let (ARROW, Place::Held { index, .. }, Place::Worn(QUIVER_HAND)) = (item_id, from, to) {
+                                let pile = bag.remove(usize::from(index));
+                                world.containers.get_mut(&1).unwrap().items.push(pile);
+                            } else {
+                                carry_out(&deed, &mut world.inventory, bag);
+                                if item_id == QUIVER && to == Place::Worn(BACK) {
+                                    world.containers.remove(&1);
+                                }
+                            }
+                        }
+                        _ => panic!("{deed:?}"),
+                    }
+                }
+            }
+            moves
+        };
+        let hands = |world: &World| [WEAPON_HAND, QUIVER_HAND].map(|slot| world.inventory[slot].map(|i| i.id));
+        // One free place holds the shield, but then where would the spear go?
+        let moves = run(&mut world, 1);
+        assert!(moves.is_empty(), "{moves:?}");
+        assert_eq!(hands(&world), [Some(SPEAR), Some(SHIELD)]);
+        // After a meal there is room for both.
+        world.containers.get_mut(&0).unwrap().items.remove(0);
+        assert_eq!(run(&mut world, 241), [SHIELD, SPEAR, BOW, QUIVER, ARROW, ARROW, ARROW]);
+        assert_eq!(hands(&world), [Some(BOW), Some(QUIVER)]);
+        assert_eq!(world.containers[&1].items, [arrows; 3]);
+        // Out of arrows, back to the spear and shield.
+        world.containers.get_mut(&1).unwrap().items.clear();
+        assert_eq!(run(&mut world, 481), [BOW, SPEAR, QUIVER, SHIELD]);
+        assert_eq!(hands(&world), [Some(SPEAR), Some(SHIELD)]);
+    }
+
+    #[test]
     fn a_quiver_put_away_empty_is_not_taken_for_a_full_one() {
         let mut world = World::new(std::rc::Rc::new(items_with_quivers()), crate::profile::rules());
         world.inventory[BACK] = Some(Item::new(BACKPACK));
