@@ -398,7 +398,7 @@ pub fn gather(state: &mut Gathering, minutes: f64, ctx: &mut Ctx) -> Status {
     ctx.bands.borrow_mut().set_out(ctx.owner);
     if joined == 0 {
         ctx.bands.borrow_mut().dissolve(ctx.owner);
-        ctx.people.tell("goes hunting alone after all".into(), ctx.now);
+        ctx.people.tell("goes hunting alone after all", ctx.now);
         return Status::Success;
     }
     ctx.out.push(Deed::PartySharedExperience(true));
@@ -419,7 +419,7 @@ pub fn part(started: &mut bool, ctx: &mut Ctx) -> Status {
     }
     *started = false;
     ctx.bands.borrow_mut().dissolve(ctx.owner);
-    ctx.people.tell("is home with the others, who go their own ways".into(), ctx.now);
+    ctx.people.tell("is home with the others, who go their own ways", ctx.now);
     Status::Success
 }
 

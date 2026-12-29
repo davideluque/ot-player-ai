@@ -321,6 +321,65 @@ mod tests {
     }
 
     #[test]
+    fn stories_keep_steps_coordinates_and_scores_out_of_the_text() {
+        use crate::api::stories::{assert_plain, Story};
+        let lines = [
+            "goes hunting alone after all",
+            "is home with the others, who go their own ways",
+            "leaves the others behind",
+            "moves on to another hunting ground",
+            "has an eye on a body that is not their own",
+            "has a look at a body that somebody left behind",
+            "comes out again: the mark is gone",
+            "keeps out of sight with the mark of a fight on them",
+            "hunts on with the mark of a fight on them",
+            "puts on their own outfit again",
+            "chooses an outfit: Citizen",
+            "changes its outfit: Hunter",
+            "finds no female outfit in the outfit window, and changes nothing",
+            "puts on better equipment: sword instead of its axe",
+            "steps aside, somebody stands in the doorway (a player)",
+            "steps aside, somebody stands in the only way (cat)",
+            "wants to go to town to see Ana",
+            "gets no passage from Sam: it took too long",
+            "sails from town to port to see Ana",
+            "leaves the beginners' island for town as a druid",
+            "asks Sam again: the window closed",
+            "gets nowhere with Sam: there is no way",
+            "learns that Sam keeps no account for them",
+            "gives Ana 2 apples",
+            "sets out for something far too strong: 3 dragon, 1 snake",
+            "ends the hunt after 20 minutes: out of mana (2 of 100)",
+            "logs off until what waits outside has gone",
+            "feels like trouble: it is late, and they have hunted for 3 hours",
+            "is their old self again",
+            "walks away at 60% of their health: the monsters keep coming",
+            "runs for it at 34% of their health",
+        ];
+        let groups = GROUPS.iter().map(|(start, _)| start.replace('#', "34") + "Ana, Bea");
+        let named = NAMED.iter().map(|pattern| pattern.replace('@', "Ana"));
+        for line in lines.into_iter().map(String::from).chain(groups).chain(named) {
+            let story = Story::from(line).at(None);
+            assert_plain(&story.text);
+            assert!(story.detail.is_none());
+        }
+        let odds = "level 12 against about 9, health 80% against 90%, 2 friend(s) near, 15 steps to safety";
+        for pattern in DEFENCE.iter().chain(ATTACK) {
+            let text = pattern.replace('@', "Thorvik Grim");
+            let story = if DEFENCE.contains(pattern) {
+                Story::defence(text.clone(), odds)
+            } else {
+                Story::attack(text.clone(), odds)
+            };
+            assert_eq!(report(&story.log).as_deref(), Some(story.log.as_str()));
+            let event = story.at(None);
+            assert_eq!(event.text, text);
+            assert_plain(&event.text);
+            assert!(event.detail.unwrap().contains(odds));
+        }
+    }
+
+    #[test]
     fn only_a_whole_bot_name_survives_in_every_place_a_player_can_be_named() {
         let odds = "level 12 against about 9, health 80% against 90%, 2 friend(s) near, 15 steps to safety";
         let cases = [(NAMED, String::new()), (DEFENCE, format!(" ({odds})")), (ATTACK, format!(": {odds}"))];

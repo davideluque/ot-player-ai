@@ -251,10 +251,14 @@ pub struct Bot {
 #[derive(Clone, Debug, Default, PartialEq, Serialize)]
 pub struct Happening {
     /// "login", "logout", "death", "level", "trade", "loot", "meal", "remedy",
-    /// "gear" or "story".
+    /// "gear", "plan" or "story".
     pub kind: &'static str,
     /// In words, without the bot's name: "buys 7 spear".
     pub text: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub detail: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub topic: Option<Named>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub item: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]

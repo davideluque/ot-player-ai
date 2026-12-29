@@ -16,6 +16,7 @@ use super::counter::{self, Approach, Coming};
 use super::pack::{Armed, Kit, Pack, PackDefs};
 use super::reflexes::ReflexDefs;
 use super::tree::{Ctx, Status};
+use crate::api::stories::Topic;
 use crate::knowledge::Knowledge;
 use crate::world::{Shop, World};
 use ot_data::npcs::Ware;
@@ -585,7 +586,7 @@ impl Shopping {
             Stage::Deal => match (&world.shop, visit.pending.take()) {
                 // The window went away in the middle of it: a player asks again.
                 (None, _) if visit.greetings < counter::GREETINGS => {
-                    ctx.people.tell(format!("asks {} again: the window closed", visit.npc), now);
+                    ctx.people.tell(Topic::Trade.story(format!("asks {} again: the window closed", visit.npc)), now);
                     visit.approach.again();
                     visit.stage = Stage::Walking;
                 }
@@ -679,7 +680,7 @@ impl Shopping {
                 self.todo.retain(|errand| *errand == Errand::Sell || !wares.iter().any(|w| wishes.kind(*errand, w)));
             } else {
                 // Nobody there, or no answer: another shop may do, this one not for a while.
-                ctx.people.tell(format!("gets nowhere with {}: {why}", visit.npc), now);
+                ctx.people.tell(Topic::Trade.failed(format!("gets nowhere with {}", visit.npc), why), now);
                 ctx.pack.shops.shunned.push((visit.shop, now + SHUN_SECONDS));
             }
             self.visit = None;

@@ -220,6 +220,24 @@ the program was started.
   "last": 9,
   "events": [
     {
+      "id": 7,
+      "at": 1798128960400,
+      "bot": "Ana Lind",
+      "kind": "plan",
+      "text": "wants to hunt now",
+      "topic": { "id": "hunt", "label": "hunt" },
+      "detail": "turns to: hunt (chose hunt 0.70 (need.hunt 0.70) over hang_out 0.45)"
+    },
+    {
+      "id": 8,
+      "at": 1798128961200,
+      "bot": "Ana Lind",
+      "kind": "story",
+      "text": "hunts cyclops near Greendale",
+      "topic": { "id": "hunt", "label": "hunt" },
+      "detail": "chooses the hunting ground at 1004, 1003, 7 (cyclops)"
+    },
+    {
       "id": 9,
       "at": 1798128966500,
       "bot": "Ana Lind",
@@ -249,6 +267,19 @@ the program was started.
 The bot reports `trade`, `loot`, `meal`, `remedy` and `gear` before the server
 confirms them. Read `text` after the bot's name. `item`, `count` and `place`
 are left out when absent. `last` is the id of the newest event.
+
+For a `story` or `plan`, `text` says what the character does in plain words.
+A hunting ground uses the nearby town's name when the map has one.
+Two fields are optional.
+
+- `detail` gives the exact log line when it says more, such as where a walk
+  failed or how the bot scored its choices.
+- `topic` has an `id` to filter by and a `label` to show. Stories can be about
+  `hunt`, `fight`, `help`, `trade` or `travel`. More topics may appear.
+  A plan uses the chosen goal, as in `doing.goal`. A story without a topic
+  and a plan without a goal leave it out.
+
+Older events keep their original text and have neither field.
 
 ## `GET /v1/stream`
 

@@ -8,6 +8,7 @@
 
 use super::nature;
 use super::temperament::{People, Temperament};
+use crate::api::stories::Story;
 use crate::knowledge::Knowledge;
 use crate::rng::Rng;
 use crate::voice::Voice;
@@ -340,7 +341,8 @@ impl Duels {
                     Choice::Run => "runs from",
                     Choice::FightBack => "fights back against",
                 };
-                people.tell_for_good(format!("{does} {}: {why} ({})", duel.name, odds.in_words()), now);
+                let text = format!("{does} {}: {why}", duel.name);
+                people.tell_for_good(Story::defence(text, &odds.in_words()), now);
                 match choice {
                     Choice::Warn => {
                         duel.warned_at = Some(say(&eye.lines.warn, &duel.name, rng));

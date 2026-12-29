@@ -41,6 +41,7 @@ pub mod temperament;
 pub mod travel;
 pub mod tree;
 
+use crate::api::stories::{Story, Topic};
 use crate::config::Personality;
 use crate::knowledge::{Claims, Knowledge};
 use crate::mover::Mover;
@@ -341,7 +342,7 @@ pub struct Brain {
     /// Nobody could take its place: it does not go to bed.
     stays_up: bool,
     /// What the bot turned to, and why, since the log last asked.
-    notes: Vec<String>,
+    notes: Vec<Story>,
     finds: finds::Finds,
     errand: bool,
     savings: bool,
@@ -857,7 +858,11 @@ impl Brain {
         };
         self.journey = travel::think(&eye, &mut self.rng);
         if let Some(journey) = &self.journey {
-            self.notes.push(format!("wants to go to {} {}", knowledge.cities()[journey.to].name, journey.reason));
+            self.notes.push(Topic::Travel.story(format!(
+                "wants to go to {} {}",
+                knowledge.cities()[journey.to].name,
+                journey.reason
+            )));
         }
     }
 
@@ -1052,21 +1057,23 @@ impl Brain {
             );
         }
         let told = format!("caught stealing by {name}: {does}");
-        self.shared.people.borrow_mut().tell_for_good(told, now);
+        let story = Story::from(format!("is {told}")).in_log(told);
+        self.shared.people.borrow_mut().tell_for_good(story, now);
     }
 
-    /// One thinking step: update needs, choose a goal if it is time, advance its plan,
-    /// then move and speak.
-    /// What happened between the bot and others since this was last asked, in
-    /// plain words: for the log.
     /// What belongs in the bot's diary, since the last time this was asked.
     pub fn lasting(&mut self) -> Vec<String> {
         self.shared.people.borrow_mut().lasting()
     }
 
+    /// The lines for the log alone.
     pub fn news(&mut self) -> Vec<String> {
+        self.stories().into_iter().map(|story| story.log).collect()
+    }
+
+    pub(crate) fn stories(&mut self) -> Vec<Story> {
         let mut news = std::mem::take(&mut self.notes);
-        news.extend(self.shared.people.borrow_mut().news());
+        news.extend(self.shared.people.borrow_mut().stories());
         news
     }
 
@@ -1223,7 +1230,7 @@ impl Brain {
             self.naughty = naughty;
             self.temper = if naughty { nature.turned_naughty() } else { nature };
             self.notes.push(if naughty {
-                format!("feels like trouble: it is late, and they have hunted for {:.0} hours", hunted / 3600.0)
+                format!("feels like trouble: it is late, and they have hunted for {:.0} hours", hunted / 3600.0).into()
             } else {
                 "is their old self again".into()
             });
@@ -1468,8 +1475,8 @@ impl Brain {
             };
             let chosen = if own_plans { self.chooser.evaluate(goals, &mind, &mut self.rng) } else { None };
             if let Some(chosen) = chosen {
-                let what = chosen.map_or("nothing", |i| goals[i].name.as_str());
-                self.notes.push(format!("turns to: {what} ({})", self.chooser.reason));
+                let goal = chosen.map(|i| goals[i].name.as_str());
+                self.notes.push(Story::plan(goal, &self.chooser.reason));
                 if let Some(old) = before {
                     self.status.changes_of_mind += 1;
                     self.finds.forget_the_job();
@@ -1791,11 +1798,14 @@ impl Brain {
                 self.next_evaluation = now;
             }
             if enough {
-                self.notes.push(format!("walks away at {health:.0}% of their health: the monsters keep coming"));
+                self.notes.push(
+                    Topic::Fight.story(format!("walks away at {health:.0}% of their health: the monsters keep coming")),
+                );
             } else {
                 let foes = self.reflexes.after_it(defs, world, now);
                 let from = if foes.is_empty() { String::new() } else { format!(", from {foes}") };
-                self.notes.push(format!("runs for it at {health:.0}% of their health{unarmed}{from}"));
+                self.notes
+                    .push(Topic::Fight.story(format!("runs for it at {health:.0}% of their health{unarmed}{from}")));
             }
             let again = |(goal, at): (usize, f64)| Some(goal) == self.chooser.current && now - at < RAN_BEFORE_SECONDS;
             self.keeps_its_plan = goes_on && !self.ran_on.is_some_and(again);
@@ -1836,7 +1846,7 @@ impl Brain {
         if urge.is_none() && at_ease {
             self.mover.may_step_aside();
         }
-        self.notes.extend(self.mover.stepped_aside());
+        self.notes.extend(self.mover.stepped_aside().map(Story::from));
         if let Some(urge) = urge {
             close_a_stray_shop(world, &mut self.shop_closed_at, now, out);
             let doing = self.reflexes.act(&urge, &around, &mut self.mover, now, out);
@@ -2072,8 +2082,11 @@ impl Brain {
                     // For the log: what it was at when the plan came to nothing.
                     if done == Status::Failure {
                         let (goal, step) = (&goals[cur].name, &self.was_at);
-                        let walk = self.mover.trouble().map(|why| format!("; the walk: {why}")).unwrap_or_default();
-                        self.notes.push(format!("gives up on {goal} (at: {step}{walk})"));
+                        let failure = match self.mover.state() {
+                            crate::mover::MoveState::Failed(why) => Some(*why),
+                            _ => None,
+                        };
+                        self.notes.push(Story::gives_up(goal, step, self.mover.trouble(), failure));
                         let just_fled = self.fled_at.is_some_and(|at| now - at < AFTER_A_FLIGHT_SECONDS);
                         if just_fled && !world.pos.is_some_and(|here| self.shared.knowledge.is_safe(here)) {
                             self.mover.stop();
@@ -2401,7 +2414,7 @@ impl Brain {
         }
         let (wait, lost) = self.looking_back.tick(&mut self.shared.bands.borrow_mut(), owner, world, now);
         for name in lost {
-            self.notes.push(format!("goes on without {name}"));
+            self.notes.push(format!("goes on without {name}").into());
         }
         if wait && self.reflexes.target().is_none() {
             self.mover.pause(now + 0.5);
@@ -3147,9 +3160,14 @@ mod tests {
             let (mut brain, _, _) = out_hunting_after(prepare);
             let ground = brain.shared.knowledge.grounds[brain.trip.unwrap()].center;
             let first = format!("chooses the hunting ground at {}, {}, {} (snake)", ground.x, ground.y, ground.z);
-            let notes = brain.news();
-            let note = notes.iter().find_map(|note| note.strip_prefix(first.as_str()));
-            note.unwrap_or_else(|| panic!("no word of it: {notes:?}")).to_string()
+            let story =
+                brain.stories().into_iter().find(|story| story.log.starts_with(first.as_str())).expect("the hunt");
+            let why = story.log[first.len()..].to_string();
+            let town = brain.shared.knowledge.area(ground).unwrap();
+            let event = story.at(None);
+            assert_eq!(event.text, format!("hunts snake near {town}{why}"));
+            assert_eq!(event.detail, Some(format!("{first}{why}")));
+            why
         };
         assert_eq!(told(|_| ()), "");
         let ran_from_all = |brain: &mut Brain| {
@@ -3340,7 +3358,7 @@ mod tests {
                 appears(&mut world, ANA, "Ana", Position::new(110, 101, 7));
             }
             let fights = does(&mut brain, &mut world, 1..14).contains(&Deed::Attack(RAT));
-            (fights, brain.notes.iter().any(|note| note.starts_with("steps aside")))
+            (fights, brain.notes.iter().any(|note| note.log.starts_with("steps aside")))
         };
         assert_eq!(does("Snake", false), (true, false));
         assert_eq!(does("Snake", true), (false, true));
@@ -3352,7 +3370,7 @@ mod tests {
             self::does(&mut brain, &mut world, second..second + 1);
         }
         assert_eq!(brain.reflexes.target(), Some(RAT + 1));
-        assert!(!brain.notes.iter().any(|note| note.starts_with("steps aside")), "{:?}", brain.notes);
+        assert!(!brain.notes.iter().any(|note| note.log.starts_with("steps aside")), "{:?}", brain.notes);
     }
 
     #[test]
@@ -4002,7 +4020,7 @@ mod tests {
                 does(&mut brain, &mut world, second..second + 1);
                 furthest = furthest.max(108 - world.pos.unwrap().x);
             }
-            let says = brain.notes.iter().any(|note| note == "steps aside, somebody stands in the only way (cat)");
+            let says = brain.notes.iter().any(|note| note.log == "steps aside, somebody stands in the only way (cat)");
             assert!(!says || furthest == 3, "it says so, and went {furthest}");
             says
         };

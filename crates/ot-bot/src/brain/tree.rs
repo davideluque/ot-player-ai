@@ -12,6 +12,7 @@ use super::reflexes::{self, ReflexDefs, Reflexes};
 use super::shopping::{Errand, Shopping};
 use super::temperament::{People, Temperament};
 use super::travel::{Journey, Sailing};
+use crate::api::stories::{Story, Topic};
 use crate::config::Personality;
 use crate::knowledge::{Claims, Knowledge};
 use crate::mover::{MoveState, Mover};
@@ -318,7 +319,7 @@ impl MovingOn {
     fn over(&mut self, why: &str, until: Option<f64>, ctx: &mut Ctx) {
         *ctx.hunted = share_hunted(self.began, until, ctx.now);
         let minutes = self.began.map_or(0.0, |began| (ctx.now - began) / 60.0);
-        ctx.people.tell(format!("ends the hunt after {minutes:.0} minutes: {why}"), ctx.now);
+        ctx.people.tell(Topic::Hunt.story(format!("ends the hunt after {minutes:.0} minutes: {why}")), ctx.now);
         ctx.quarrels.has_left(ctx.rng, ctx.now);
         *self = MovingOn::default();
     }
@@ -376,10 +377,9 @@ pub fn is_on(ground: &crate::knowledge::Ground, here: Position) -> bool {
 
 /// For the log: the hunting ground it has chosen, by its middle and what most lives there.
 fn tell_the_ground(ground: &crate::knowledge::Ground, last_resort: bool, ctx: &mut Ctx) {
-    let Position { x, y, z } = ground.center;
-    let most = ground.monsters.first().map_or(String::new(), |(name, _)| format!(" ({})", name.to_lowercase()));
-    let why = if last_resort { ", with nowhere else to go" } else { "" };
-    ctx.people.tell(format!("chooses the hunting ground at {x}, {y}, {z}{most}{why}"), ctx.now);
+    let monster = ground.monsters.first().map(|(name, _)| name.as_str());
+    let town = ctx.knowledge.area(ground.center);
+    ctx.people.tell(Story::ground(ground.center, monster, town, last_resort), ctx.now);
 }
 
 /// The grounds it would rather avoid: beside a rival, where it has just had to run,
@@ -1171,7 +1171,7 @@ impl Node {
                     if ctx.pack.look_about(&eyes, &fears, ctx.now) {
                         // Wherever it was strolling to can wait.
                         ctx.mover.stop();
-                        ctx.people.tell("has a look at a body that somebody left behind".into(), ctx.now);
+                        ctx.people.tell("has a look at a body that somebody left behind", ctx.now);
                     }
                 }
                 if let (None, Some(loot), false) = (&busy_with, &ctx.pack_defs.loot, overtime || off || bare) {
@@ -1321,7 +1321,7 @@ impl Node {
                 }
                 // Only this one was asked: those who came with it are on their own now.
                 if gives_way && ctx.bands.borrow_mut().dissolve(ctx.owner) {
-                    ctx.people.tell("leaves the others behind".into(), ctx.now);
+                    ctx.people.tell("leaves the others behind", ctx.now);
                 }
                 // Nothing left to fight here: on to another ground while there is
                 // time for one, and home when there is none.
@@ -1360,7 +1360,7 @@ impl Node {
                             ctx.claims.borrow_mut().claim(next.center, ctx.owner, CLAIM_HOLD);
                             ctx.claims.borrow_mut().hunts_at(next.center, ctx.owner, ctx.hunter.party, CLAIM_HOLD);
                             ctx.mover.go(next.center, next.radius.min(3) + 1, ctx.now);
-                            ctx.people.tell("moves on to another hunting ground".into(), ctx.now);
+                            ctx.people.tell(Topic::Hunt.story("moves on to another hunting ground"), ctx.now);
                             tell_the_ground(next, not_there.contains(&i), ctx);
                             moving_on.walks = Some(1);
                             *quiet_since = None;

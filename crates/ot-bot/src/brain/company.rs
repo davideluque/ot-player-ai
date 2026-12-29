@@ -11,6 +11,7 @@ use super::pace::Sight;
 use super::pieces::Surroundings;
 use super::reflexes::Reflexes;
 use super::temperament::People;
+use crate::api::stories::{Story, Topic};
 use crate::knowledge::Knowledge;
 use crate::mover::{MoveState, Mover};
 use crate::rng::Rng;
@@ -521,7 +522,8 @@ impl Company {
             }
             if matches!(event, Event::Died) {
                 if let Some(friend) = self.friend.take() {
-                    people.tell_for_good(format!("died in the company of {}", friend.name), scene.now);
+                    let with = format!("in the company of {}", friend.name);
+                    people.tell_for_good(Story::from(format!("dies {with}")).in_log(format!("died {with}")), scene.now);
                 }
                 self.asked = None;
             }
@@ -579,7 +581,7 @@ impl Company {
             let place = scene.ground.unwrap_or(me.pos);
             if friend {
                 self.decision = None;
-                people.tell(format!("was asked by {speaker} to leave the place, and goes"), scene.now);
+                people.tell(Story::asked_to_leave(speaker, "goes"), scene.now);
                 self.give_way(place, scene.now);
                 self.part(&lines.bye, "was told they can go", scene, people, voice, rng);
                 return;
@@ -597,7 +599,7 @@ impl Company {
                 let chance = scene.defs.stays * (2.0 * scene.brave - 1.0).max(0.0);
                 let stays = chance > 0.0 && rng.chance(chance);
                 let does = if stays { "stays" } else { "goes" };
-                people.tell(format!("was asked by {speaker} to leave the place, and {does}"), scene.now);
+                people.tell(Story::asked_to_leave(speaker, does), scene.now);
                 (stays, None)
             };
             let words = if stays { &lines.stays } else { &lines.goes };
@@ -817,7 +819,7 @@ impl Company {
                 if let Some(potion) = potion.filter(|_| reflexes.ready(Sight::Friend(them.id), world, now)) {
                     out.push(Deed::UseOnCreature { from: Place::Anywhere, item_id: potion, creature_id: them.id });
                     friend.next_potion = now + POTION_PAUSE_SECONDS;
-                    people.tell_for_good(format!("gives {name} a potion"), now);
+                    people.tell_for_good(Topic::Help.story(format!("gives {name} a potion")), now);
                 }
             }
         }

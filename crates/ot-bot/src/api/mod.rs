@@ -10,6 +10,7 @@
 pub mod fake;
 pub mod http;
 pub mod model;
+pub mod stories;
 pub mod view;
 pub mod watch;
 

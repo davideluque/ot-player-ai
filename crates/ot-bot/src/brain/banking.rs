@@ -12,6 +12,7 @@ use super::pack::Pack;
 use super::shopping::gold;
 use super::shopping::Memory;
 use super::tree::{Ctx, Status};
+use crate::api::stories::Topic;
 use crate::knowledge::{Knowledge, Place, PlaceKind};
 use ot_game::rules::Lines;
 use ot_game::Deed;
@@ -83,7 +84,7 @@ impl Banking {
     }
 
     fn give_up(&mut self, why: &str, ctx: &mut Ctx) -> Status {
-        ctx.people.tell(format!("gets nowhere with {}: {why}", self.npc), ctx.now);
+        ctx.people.tell(Topic::Trade.failed(format!("gets nowhere with {}", self.npc), why), ctx.now);
         *self = Self::default();
         Status::Success
     }
@@ -176,7 +177,10 @@ impl Banking {
                     // banker, say). Nothing is handed to it, and it is not asked again.
                     _ if !told => {
                         ctx.pack.shops.learn_it_is_no_bank(self.at.unwrap_or(here));
-                        ctx.people.tell(format!("learns that {} keeps no account for them", self.npc), now);
+                        ctx.people.tell(
+                            Topic::Trade.story(format!("learns that {} keeps no account for them", self.npc)),
+                            now,
+                        );
                         self.stage = Stage::Leave;
                     }
                     0 => self.stage = Stage::Leave,
