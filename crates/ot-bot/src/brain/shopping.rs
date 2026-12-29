@@ -316,7 +316,7 @@ fn wrong_window(wares: &[Ware], shop: &Shop) -> bool {
     !wares.is_empty() && !shop.offers.iter().any(|offer| wares.iter().any(|ware| ware.item == offer.item_id))
 }
 
-/// Another spot within earshot, preferably out of earshot of every other trader.
+/// A spot within earshot of this trader and of no other.
 fn another_spot(ctx: &Ctx, here: Position, npc: Position) -> Option<Position> {
     let world = ctx.world;
     let hears = world.rules.talk.npc_hears;
@@ -327,17 +327,14 @@ fn another_spot(ctx: &Ctx, here: Position, npc: Position) -> Option<Position> {
         .map(|c| c.pos)
         .collect();
     let walk = |pos| world.walkable(pos) && ctx.mover.may_step(pos);
-    let find = |alone: bool| {
-        let suits = |pos: Position| {
-            pos != here
-                && pos.distance(npc) <= hears
-                && world.standable(pos)
-                && (!alone || others.iter().all(|other| pos.distance(*other) > hears))
-        };
-        let diagonal = world.rules.walking.diagonal_steps;
-        crate::pathfind::search(here, world.tiles.len(), diagonal, walk, |_| 0, suits, |_| 0).map(|(pos, _)| pos)
+    let suits = |pos: Position| {
+        pos != here
+            && pos.distance(npc) <= hears
+            && world.standable(pos)
+            && others.iter().all(|other| pos.distance(*other) > hears)
     };
-    find(true).or_else(|| find(false))
+    let diagonal = world.rules.walking.diagonal_steps;
+    crate::pathfind::search(here, world.tiles.len(), diagonal, walk, |_| 0, suits, |_| 0).map(|(pos, _)| pos)
 }
 
 #[derive(Debug, Default)]
@@ -630,6 +627,8 @@ impl Shopping {
                 let retry = npc_at.filter(|_| visit.greetings < counter::GREETINGS);
                 if let Some(spot) = retry.and_then(|at| another_spot(ctx, here, at)) {
                     ctx.out.push(Deed::ShopClose);
+                    // Closing the window ends no talk, and in the middle of one nobody greets back.
+                    ctx.out.push(Deed::Say(words.to_npc(words.farewell)));
                     visit.pending = None;
                     visit.approach = Approach::set_out(spot, 0, ctx.mover, now);
                     visit.stage = Stage::Walking;
@@ -1179,7 +1178,7 @@ pub fn gold(world: &World, carried: &[ot_game::Item]) -> u32 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::brain::pack::tests::{items, ARROW, BACKPACK, BOW, COIN, HAM, SPEAR, SWORD};
+    use crate::brain::pack::tests::{items, ARROW, BACKPACK, BOW, COIN, HAM, SHIELD, SPEAR, SWORD};
     use crate::brain::pack::{Loot, Supplies};
     use ot_game::{Item, Slot};
     use std::rc::Rc;
@@ -1262,7 +1261,7 @@ mod tests {
             let items = vec![Item::new(ARMOUR), Item::new(CLUB)];
             world.containers.insert(0, crate::world::Container { capacity: 20, items, ..Default::default() });
             let mut here = smith.offset(0, 1).unwrap();
-            let mut greetings = 0;
+            let (mut greetings, mut talking) = (0, false);
             let mut last = None;
             for tick in 1..240 {
                 let now = f64::from(tick) * 0.25;
@@ -1290,11 +1289,13 @@ mod tests {
                             assert_ne!(last.replace(here), Some(here));
                             assert!(smith.distance(here) <= world.rules.talk.npc_hears);
                             greetings += 1;
+                            assert!(!std::mem::replace(&mut talking, true), "it would not greet back");
                             brain.pack.shops.npc_spoke("Smith", now + 0.1);
                             if both {
                                 brain.pack.shops.npc_spoke("Blades", now + 0.1);
                             }
                         }
+                        Deed::Say(words) if words.text() == world.rules.words.farewell => talking = false,
                         Deed::Say(words) if words.text() == world.rules.words.trade => {
                             assert_eq!(brain.pack.shops.balance(), None);
                             let mut open = |item_id| {
@@ -1326,7 +1327,7 @@ mod tests {
                 }
             }
             let memory = &brain.pack.shops;
-            assert_eq!(greetings, if always_wrong { counter::GREETINGS } else { 2 });
+            assert_eq!(greetings, if always_wrong { 1 } else { 2 });
             assert_eq!(memory.is_shunned(smith, 60.0), always_wrong);
             assert_eq!(memory.for_sale(ARMOUR), u32::from(always_wrong));
             assert_eq!(memory.for_sale(CLUB), 1);
@@ -1581,6 +1582,15 @@ mod tests {
             assert_eq!(pack.shops.for_sale(item), 0, "item {item}");
         }
         assert_eq!(pack.shops.for_sale(SWORD), 1, "it holds one like it");
+
+        // Out of arrows it throws spears, and the bow waits in the backpack; so does the
+        // shield while both hands are full.
+        let (mut world, pack) = paladin(SPEAR, 0, &[(BOW, 1), (SHIELD, 1), (SHIELD, 1)]);
+        world.inventory[Slot::Belt] = None;
+        world.inventory[Slot::Back] = Some(Item::new(22));
+        town.learn_wares(&a_visit().npc, [BOW, SHIELD].map(|item| Ware { item, charges: 0, pays: 20 }).into());
+        pack.count_sales(&loot, &world, &town);
+        assert_eq!([BOW, SHIELD].map(|item| pack.shops.for_sale(item)), [0, 1]);
     }
 
     #[test]

@@ -104,7 +104,10 @@ impl Eyes<'_> {
 
     fn wanted(&self, item: &Item, here: Position, pack: &Pack) -> bool {
         let pickupable = self.world.items().get(item.id).is_some_and(|kind| kind.has(flag::PICKUPABLE));
-        pickupable && (self.kept(item) || pack.to_sell(self.loot, self.world, self.knowledge, here, item.id))
+        pickupable
+            && (self.kept(item)
+                || pack.is_better(self.world, item.id)
+                || pack.to_sell(self.loot, self.world, self.knowledge, here, item.id))
     }
 
     /// Not what the map put there, not from where a bot may not walk or cannot
@@ -180,7 +183,8 @@ impl Finds {
             if job.asked.is_some() {
                 let left = top.filter(|(_, item)| item.id == job.item.id).map_or(0, |(_, item)| item.count());
                 let got = job.item.count().saturating_sub(left);
-                let for_a_shop = if eyes.kept(&job.item) { 0 } else { got };
+                let sells = pack.to_sell(eyes.loot, eyes.world, eyes.knowledge, here, job.item.id);
+                let for_a_shop = if sells { got } else { 0 };
                 self.taken.push((job.item.id, for_a_shop));
             }
             self.seen.remove(&key);
