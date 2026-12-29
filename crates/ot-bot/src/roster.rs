@@ -311,8 +311,7 @@ impl Roster {
     }
 
     fn too_few(&self) -> bool {
-        let usual = self.wanted().min(self.room());
-        self.expected() < usual - usual / 3
+        self.expected() < least(self.wanted().min(self.room()))
     }
 
     /// Asked every few seconds after the first five minutes of a break.
@@ -447,6 +446,11 @@ impl Roster {
         }
         self.changes.send_modify(|count| *count += 1);
     }
+}
+
+/// With fewer than this of the usual number, somebody comes back sooner than it said.
+fn least(usual: usize) -> usize {
+    usual * 3 / 4
 }
 
 #[cfg(test)]
@@ -701,6 +705,11 @@ mod tests {
         assert!(roster.is_short());
         roster.join("Ben");
         assert!(!roster.is_short());
+    }
+
+    #[test]
+    fn a_few_may_be_missing_and_one_alone_takes_its_whole_break() {
+        assert_eq!([1, 2, 3, 10, 15].map(least), [0, 1, 2, 7, 11]);
     }
 
     #[test]

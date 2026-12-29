@@ -112,7 +112,8 @@ score = [
 steps = [
   { plan = "find_a_place" },
   { idle = [20, 90] },
-  { offline = [15, 75], longer_for = "personality.lazy" },   # minutes
+  # Minutes. With sessions of about two hours, four out of five are in the game.
+  { offline = [10, 45], longer_for = "personality.lazy" },
 ]
 
 # --- The night ----------------------------------------------------------------
