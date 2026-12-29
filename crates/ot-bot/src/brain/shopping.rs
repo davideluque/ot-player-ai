@@ -311,9 +311,11 @@ struct Visit {
     done: bool,
 }
 
-/// Two traders can answer one greeting. The window has no name on it.
+/// Two traders can answer one greeting, and the window has no name on it: it is somebody
+/// else's when most of what this one deals in is missing. A thing or two both may have.
 fn wrong_window(wares: &[Ware], shop: &Shop) -> bool {
-    !wares.is_empty() && !shop.offers.iter().any(|offer| wares.iter().any(|ware| ware.item == offer.item_id))
+    let there = |ware: &&Ware| shop.offers.iter().any(|offer| offer.item_id == ware.item);
+    2 * wares.iter().filter(there).count() < wares.len()
 }
 
 /// A spot within earshot of this trader and of no other.
@@ -1250,9 +1252,10 @@ mod tests {
             let smith = dealer.center;
             // North of the smith, the other dealer can hear the whole room.
             let neighbour = if always_wrong { smith.offset(0, -1) } else { smith.offset(1, 0) }.unwrap();
-            let buys = |item| vec![Ware { item, charges: 0, pays: 20 }];
-            town.learn_wares("Smith", buys(ARMOUR));
-            town.learn_wares("Blades", buys(CLUB));
+            let buys = |item| Ware { item, charges: 0, pays: 20 };
+            // Both deal in the club.
+            town.learn_wares("Smith", vec![buys(ARMOUR), buys(CLUB), buys(OLD_SHOE)]);
+            town.learn_wares("Blades", vec![buys(CLUB)]);
             let plan = "[plan.main]\nsteps = [{ shop = [\"sell\"] }]\n[pack.loot]\nworth = 20";
             let mut brain = brain_with(plan, Shared { knowledge: Rc::new(town), ..Shared::default() });
             brain.in_the_game_since = Some(-100.0);
@@ -1307,8 +1310,8 @@ mod tests {
                         Deed::Say(words) if words.text() == world.rules.words.trade => {
                             assert_eq!(brain.pack.shops.balance(), None);
                             asked_at = now;
-                            let mut open = |item_id| {
-                                let offer = ShopOffer {
+                            let mut open = |items: &[u16]| {
+                                let offer = |item_id| ShopOffer {
                                     item_id,
                                     subtype: 1,
                                     name: String::new(),
@@ -1316,13 +1319,14 @@ mod tests {
                                     buy_price: 0,
                                     sell_price: 20,
                                 };
-                                world.apply(Report::ShopOpen(vec![offer]), now, &mut events);
-                                let goods = Report::ShopGoods { money: 0, sellable: vec![(item_id, 1)] };
+                                let offers = items.iter().map(|item| offer(*item)).collect();
+                                world.apply(Report::ShopOpen(offers), now, &mut events);
+                                let goods = Report::ShopGoods { money: 0, sellable: vec![(items[0], 1)] };
                                 world.apply(goods, now, &mut events);
                             };
-                            open(ARMOUR);
+                            open(&[ARMOUR, CLUB, OLD_SHOE]);
                             if both {
-                                open(CLUB);
+                                open(&[CLUB]);
                             }
                         }
                         Deed::ShopClose => world.apply(Report::ShopClose, now, &mut events),
