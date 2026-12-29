@@ -946,6 +946,12 @@ impl Reflexes {
         let here = around.world.pos?;
         match urge {
             Urge::Flee { to } => {
+                let shut_out = around.world.conditions.has(ot_game::Condition::ProtectionZoneBlock);
+                let closed = |p| shut_out && around.knowledge.is_safe(p);
+                if mover.goal().is_some_and(closed) {
+                    mover.stop();
+                }
+                let away = |mover: &Mover| way_aside(around.world, here, |p| mover.may_step(p) && !closed(p));
                 // No way out: whoever stands in it has to fall first.
                 let stuck = self.stuck_for(around.world, here, now);
                 let wait = self.held_up_seconds();
@@ -953,7 +959,7 @@ impl Reflexes {
                 let blocked = stuck >= wait && !waiting;
                 // It sees that all the while, also while it fights for its way out.
                 let sees_it = self.ready(Sight::Danger, around.world, now);
-                if self.aside.is_some_and(|(spot, until)| now > until || spot == here) {
+                if self.aside.is_some_and(|(spot, until)| now > until || spot == here || closed(spot)) {
                     self.aside = None;
                     // That was no way either: now it fights, for the whole time.
                     if blocked {
@@ -961,7 +967,7 @@ impl Reflexes {
                     }
                 }
                 if blocked && now >= self.aside_again_at {
-                    let spot = way_aside(around.world, here, |p| mover.may_step(p));
+                    let spot = away(mover);
                     self.aside = spot.map(|spot| (spot, now + ASIDE_SECONDS));
                     self.aside_again_at = now + ASIDE_AGAIN_SECONDS;
                 }
@@ -978,14 +984,19 @@ impl Reflexes {
                     }
                     return Some("about to run".into());
                 }
-                let shut_out = around.world.conditions.has(ot_game::Condition::ProtectionZoneBlock);
+                if let Some(at) = mover.take_refuge() {
+                    self.refuge = Some((at, now + REFUGE_HOLDS));
+                }
                 if self.refuge.is_some_and(|(at, _)| mover.no_way_to(at)) {
                     // No way there after all: the temple, and no looking back for a while.
                     (self.refuge, self.refuge_again_at) = (None, now + REFUGE_HOLDS);
                 }
-                self.refuge = self
-                    .refuge
-                    .filter(|(at, until)| now < *until && !shut_out && at.z == here.z && around.world.standable(*at));
+                self.refuge = self.refuge.filter(|(at, until)| {
+                    now < *until
+                        && !shut_out
+                        && at.z == here.z
+                        && (!around.world.sees(*at) || around.world.standable(*at))
+                });
                 if self.refuge.is_none() && !shut_out && now >= self.refuge_again_at {
                     let (safe, roomy) = (|p| around.knowledge.is_safe(p), |p| around.knowledge.standable(p));
                     let found = refuge_in_sight(around.world, here, safe, roomy, |p| mover.may_step(p));
@@ -993,32 +1004,38 @@ impl Reflexes {
                     self.refuge_again_at = now + REFUGE_SECONDS;
                 }
                 let near_by = self.refuge.map(|(at, _)| at).filter(|_| self.aside.is_none());
-                let to = &self.aside.map(|(spot, _)| spot).or(near_by).unwrap_or(*to);
                 // Running is not fighting: let go of the monster and of the walk to it.
                 if self.target.is_some() {
                     self.stand_down(mover, out);
                 }
                 mover.hurry();
-                // Not when nobody hurts it any more, nor to a door that is closed to it.
+                // With the temple shut, keep away from the monsters until it opens.
+                let to = self.aside.map(|(spot, _)| spot).or(near_by).or_else(|| {
+                    if closed(*to) {
+                        mover.goal().or_else(|| away(mover))
+                    } else {
+                        Some(*to)
+                    }
+                });
+                let Some(to) = to else { return Some("nowhere to run".into()) };
                 let hunted = !self.after_it_now.is_empty();
-                let shut_out = shut_out && around.knowledge.is_safe(*to);
                 let desperate = health_share(around.world) < BRAVES_FIRE_SHARE || stuck >= BRAVES_FIRE_SECONDS;
-                if desperate && hunted && !shut_out {
+                if desperate && hunted {
                     mover.braves_fire();
                 }
                 if self.aside.is_none() && matches!(mover.state(), MoveState::Failed(_)) {
                     self.no_way_until = now + CUTS_SECONDS;
                 }
-                let elsewhere = mover.goal().is_some_and(|goal| goal != *to);
+                let elsewhere = mover.goal().is_some_and(|goal| goal != to);
                 if (*mover.state() != MoveState::Moving || elsewhere) && now - self.set_out_at >= SET_OUT_AGAIN_SECONDS
                 {
                     // Close to the temple and still not safe: right onto it.
-                    let near = u32::from(near_by.is_none() && here.distance(*to) > 2);
-                    mover.go(*to, near, now);
+                    let near = u32::from(near_by.is_none() && here.distance(to) > 2);
+                    mover.go(to, near, now);
                     self.set_out_at = now;
                 }
                 let percent = (health_share(around.world) * 100.0).round();
-                let safe = around.knowledge.is_safe(*to);
+                let safe = around.knowledge.is_safe(to);
                 let what = match (safe, near_by) {
                     (true, Some(_)) => "fleeing to the nearest safe place",
                     (true, None) => "fleeing to the temple",
@@ -2907,6 +2924,43 @@ mod tests {
     }
 
     #[test]
+    fn before_crossing_fire_it_looks_for_a_dry_way_to_safety_beyond_sight() {
+        use crate::knowledge::tests::knowledge;
+        use ot_game::Direction;
+        let runs = |end: &str| {
+            let mut s = running_from_a_rat(8);
+            let rows = [".....T::", ".", ".", ".", ".", ".", ".", ".", ".", end];
+            s.knowledge = knowledge(&rows);
+            s.mover = Mover::new(std::rc::Rc::new(knowledge(&rows)));
+            let fire = Position::new(101, 100, 7);
+            let thing = ot_game::Thing::Item(Item { id: crate::world::tests::FIRE, subtype: None });
+            s.server_says(Report::TileAdd { pos: fire, stack_pos: 1, thing }, 1.0);
+            s.act(1.0);
+            let mut out = Vec::new();
+            s.mover.tick(&s.world, 1.0, &mut s.rng, &mut out);
+            s.act(2.0);
+            (out, s.mover.goal())
+        };
+        assert_eq!(runs(":L"), (vec![Deed::Walk(Direction::South)], Some(Position::new(100, 109, 7))));
+        assert_eq!(runs(".."), (vec![Deed::Walk(Direction::East)], Some(Position::new(105, 100, 7))));
+    }
+
+    #[test]
+    fn it_stops_on_the_way_to_a_temple_that_will_no_longer_let_it_in() {
+        let mut s = running_from_a_rat(8);
+        s.world.tiles.retain(|p, _| p.y == 100 && (99..=102).contains(&p.x));
+        let temple = s.knowledge.home(s.world.pos.unwrap()).unwrap();
+        s.act(1.0);
+        assert_eq!(s.mover.goal(), Some(temple));
+        s.world.conditions = ot_game::Conditions::NONE.with(ot_game::Condition::ProtectionZoneBlock);
+        s.act(1.1);
+        assert_eq!(s.mover.goal(), None, "no other way out");
+        s.world.conditions = ot_game::Conditions::NONE;
+        s.act(2.0);
+        assert_eq!(s.mover.goal(), Some(temple));
+    }
+
+    #[test]
     fn pressed_in_a_dead_end_it_fights_sooner() {
         for (hit, wait) in [(30, 15), (8, 40)] {
             let mut s = running_from_a_rat(hit);
@@ -3081,7 +3135,8 @@ mod tests {
         assert!(runs_to(&mut s, 5.5).is_some_and(|goal| goal == other));
         // It does not let anybody in who has just fought with a player.
         s.world.conditions = ot_game::Conditions::NONE.with(ot_game::Condition::ProtectionZoneBlock);
-        assert_eq!(runs_to(&mut s, 7.0), Some(temple));
+        let away = runs_to(&mut s, 7.0).expect("a way away from the rat");
+        assert!(!s.knowledge.is_safe(away) && away.distance(s.world.creatures[&RAT].pos) > 1);
         s.world.conditions = ot_game::Conditions::NONE;
         let safe = |p: Position| p == depot;
         assert_eq!(refuge_in_sight(&s.world, here, safe, all, all), Some(depot));
