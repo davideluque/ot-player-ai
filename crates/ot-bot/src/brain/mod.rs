@@ -190,6 +190,8 @@ pub struct Shared {
     pub claims: Rc<RefCell<Claims>>,
     /// Which of them hunt together.
     pub bands: Rc<RefCell<band::Bands>>,
+    /// Which of them talks with which real player.
+    pub partners: Rc<RefCell<talk::Partners>>,
     /// Lower-case names of all the bots this program runs.
     pub bots: Rc<RefCell<HashSet<String>>>,
     /// Those of them that are in the game right now, by this program's hand:
@@ -915,8 +917,18 @@ impl Brain {
                 let facts = self.facts(world);
                 let clock = (self.clock)() as u64;
                 let (social, people) = (self.personality.social, &*people);
-                let scene =
-                    talk::Scene { world, defs, bots: &bots, people, facts: &facts, social, still: false, now, clock };
+                let scene = talk::Scene {
+                    world,
+                    defs,
+                    bots: &bots,
+                    people,
+                    partners: &self.shared.partners,
+                    facts: &facts,
+                    social,
+                    still: false,
+                    now,
+                    clock,
+                };
                 let (company, orders) = (&self.company, &self.behavior.company);
                 // Nor does a thief that is told off make small talk about it.
                 let is_order = |speaker: &str, said: &[String]| {
@@ -2106,7 +2118,18 @@ impl Brain {
             let greets = self.reactions.tick(&self.behavior.reactions, &scene, &mut self.voice, &mut self.rng, out);
             let talks = self.behavior.talk.as_ref().zip(about_me.as_ref()).and_then(|(defs, (facts, still))| {
                 let (social, people, clock) = (self.personality.social, &*people, (self.clock)() as u64);
-                let scene = talk::Scene { world, defs, bots: &bots, people, facts, social, still: *still, now, clock };
+                let scene = talk::Scene {
+                    world,
+                    defs,
+                    bots: &bots,
+                    people,
+                    partners: &self.shared.partners,
+                    facts,
+                    social,
+                    still: *still,
+                    now,
+                    clock,
+                };
                 self.talker.tick(&scene, &mut self.voice, &mut self.rng)
             });
             greets.into_iter().chain(talks).reduce(f64::max)
