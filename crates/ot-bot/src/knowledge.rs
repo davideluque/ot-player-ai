@@ -540,6 +540,11 @@ impl Knowledge {
         self.flags(pos) & bit::DOOR != 0
     }
 
+    /// Others need this tile to come through a door or onto this floor.
+    pub fn is_door_or_landing(&self, pos: Position) -> bool {
+        self.flags(pos) & (bit::DOOR | bit::TOP) != 0
+    }
+
     /// Whether this item is a closed door that opens for whoever uses it.
     pub fn opens(&self, item: u16) -> bool {
         self.doors.contains(&item)
@@ -969,7 +974,7 @@ impl Knowledge {
             for dir in Direction::CARDINAL {
                 let Some(pos) = locker.step(dir) else { continue };
                 // Not in a doorway, nor where others come up the stairs.
-                if self.walkable(pos) && self.flags(pos) & (bit::DOOR | bit::TOP) == 0 {
+                if self.walkable(pos) && !self.is_door_or_landing(pos) {
                     let spot = Spot { pos, face: Some(dir.opposite()) };
                     depots.entry((depot_id, pos.z, self.region(pos))).or_default().push(spot);
                 }
