@@ -623,7 +623,12 @@ impl Shopping {
                     }
                 }
             }
-            Stage::Deal if world.shop.as_ref().is_some_and(|shop| wrong_window(knowledge.wares(&visit.npc), shop)) => {
+            // Not before it has looked down the list: the right window may still come, and an
+            // NPC that has just been asked does not hear a goodbye.
+            Stage::Deal
+                if now >= visit.next_at
+                    && world.shop.as_ref().is_some_and(|shop| wrong_window(knowledge.wares(&visit.npc), shop)) =>
+            {
                 let retry = npc_at.filter(|_| visit.greetings < counter::GREETINGS);
                 if let Some(spot) = retry.and_then(|at| another_spot(ctx, here, at)) {
                     ctx.out.push(Deed::ShopClose);
@@ -1261,7 +1266,7 @@ mod tests {
             let items = vec![Item::new(ARMOUR), Item::new(CLUB)];
             world.containers.insert(0, crate::world::Container { capacity: 20, items, ..Default::default() });
             let mut here = smith.offset(0, 1).unwrap();
-            let (mut greetings, mut talking) = (0, false);
+            let (mut greetings, mut talking, mut asked_at) = (0, false, 0.0);
             let mut last = None;
             for tick in 1..240 {
                 let now = f64::from(tick) * 0.25;
@@ -1295,9 +1300,13 @@ mod tests {
                                 brain.pack.shops.npc_spoke("Blades", now + 0.1);
                             }
                         }
-                        Deed::Say(words) if words.text() == world.rules.words.farewell => talking = false,
+                        Deed::Say(words) if words.text() == world.rules.words.farewell => {
+                            assert!(now - asked_at >= 1.0, "it looks at the list first");
+                            talking = false;
+                        }
                         Deed::Say(words) if words.text() == world.rules.words.trade => {
                             assert_eq!(brain.pack.shops.balance(), None);
+                            asked_at = now;
                             let mut open = |item_id| {
                                 let offer = ShopOffer {
                                     item_id,
