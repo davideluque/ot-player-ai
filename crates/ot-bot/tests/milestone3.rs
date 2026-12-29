@@ -463,7 +463,8 @@ async fn a_bot_leaves_its_hunting_place_when_a_real_player_asks() {
         }
         let said = lines(&sim.events());
         sim.puppet_say(ana, "Hey, this is my spot, can you leave please?");
-        sim.wait_for("an answer", Duration::from_secs(12), |e| lines(e) > said).await;
+        // Up to seven seconds to think, then time to type.
+        sim.wait_for("an answer", Duration::from_secs(19), |e| lines(e) > said).await;
         let mut gone = false;
         for _ in 0..300 {
             tokio::time::sleep(Duration::from_millis(100)).await;

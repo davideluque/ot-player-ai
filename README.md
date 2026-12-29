@@ -16,7 +16,8 @@ To run them beside your server, follow the [installation guide](docs/DEPLOY.md).
 - Live in towns, visit shops, the bank and the depot, and take boats to other cities.
 - Remember who helped, attacked or hunted with them, even after a restart.
 - Talk a little English and Spanish. Ask one to come hunting and it may say yes.
-- Hunt beside you. To ask for the place, try "can you leave please?"
+- Hunt beside you. Ask "can you leave please?" and each one decides for itself:
+  careful ones go, brave ones may stay. Asking never starts a fight.
 
 By default bots only defend themselves against real players
 (`on_real_players = "defend"`). They leave your kills alone when they recognise

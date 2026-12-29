@@ -942,6 +942,7 @@ impl Brain {
                 self.talker.on_events(events, &scene, &is_order, &mut self.rng);
             }
         }
+        let ground = self.hunting_ground().filter(|g| world.pos.is_some_and(|here| tree::is_on(g, here)));
         let scene = company::Scene {
             around: pieces::Surroundings {
                 world,
@@ -958,16 +959,16 @@ impl Brain {
             busy: false,
             spent: self.spent || self.hunt_share(world).0 == 0.0,
             must_leave: self.making_room.is_some(),
-            hunts: world.pos.zip(self.hunting_ground()).is_some_and(|(here, ground)| tree::is_on(ground, here)),
+            ground: ground.map(|g| g.center),
+            brave: if self.shared.on_island(world) { 0.0 } else { self.personality.brave },
             at_me: &[],
             bodies_left: false,
             potions: &[],
             now,
         };
         self.company.on_events(events, &scene, &mut self.shared.people.borrow_mut(), &mut self.voice, &mut self.rng);
-        if let (true, Some(here)) = (self.company.asked_away(), world.pos) {
-            let ground = self.hunting_ground().filter(|ground| tree::is_on(ground, here));
-            self.leave_place(ground.map_or(here, |ground| ground.center), now);
+        if let Some(place) = self.company.asked_away() {
+            self.leave_place(place, now);
         }
         self.hear_complaints(world, events, now);
         self.reflexes.on_events(events, world.rules, now);
@@ -1016,7 +1017,7 @@ impl Brain {
                 world.visible_creatures().filter(|c| c.kind == CreatureKind::Player && c.id != world.player_id);
             let others: Vec<String> = players.map(|c| c.name.clone()).collect();
             let me = &self.shared.name;
-            // Whoever wants it gone gets that, and no answer besides.
+            // A request to leave gets only the answer about the place.
             if !there || company::sends_away(text, me, &self.behavior.company) {
                 continue;
             }
@@ -1128,6 +1129,14 @@ impl Brain {
         self.shared.knowledge.grounds.get(ground)
     }
 
+    fn answer_place(&mut self, now: f64, out: &mut Vec<Deed>) {
+        let minutes = self.behavior.company.stay_away_minutes;
+        self.company.answer_place(&mut self.voice, &mut self.rng, minutes, now, out);
+        if let Some(place) = self.company.asked_away() {
+            self.leave_place(place, now);
+        }
+    }
+
     fn leave_place(&mut self, place: Position, now: f64) {
         let hold = std::time::Duration::from_secs_f64(self.behavior.company.stay_away_minutes * 60.0);
         self.shared.claims.borrow_mut().keep_away_from(place, self.shared.owner, hold);
@@ -1236,8 +1245,10 @@ impl Brain {
             _ => None,
         };
         self.company.sees_beginner(place, now);
-        if let (true, Some(place)) = (self.company.asked_away(), place) {
-            self.leave_place(place, now);
+        self.answer_place(now, out);
+        let gives_way = self.company.gives_way(now, self.behavior.company.stay_away_minutes);
+        if gives_way {
+            self.pack.hands_off(out);
         }
         self.pack.set_vocation(self.shared.vocation(world));
         // Whether it is on its way somewhere: a new plan has yet to set out.
@@ -1518,10 +1529,11 @@ impl Brain {
         }
         // What lies about is noted whatever the bot is doing: a thing dropped
         // while it fought is still known to have been dropped by somebody.
+        let steals_from_real = self.behavior.temperaments.steal_from_real_players && !gives_way;
         if let Some(loot) = &self.behavior.pack.loot {
             let eyes = finds::Eyes { world, knowledge: &self.shared.knowledge, loot, is_bot: &is_bot };
             self.finds.watch(&eyes, &mut self.rng, now);
-            let players_too = self.behavior.temperaments.steal_from_real_players;
+            let players_too = steals_from_real;
             let (knowledge, is_bot) = (&*self.shared.knowledge, &is_bot);
             let curious = bodies::curiosity(self.personality.greedy);
             let eyes = bodies::Eyes { world, knowledge, is_bot, curious, players_too };
@@ -1605,8 +1617,7 @@ impl Brain {
         let begins = {
             let rested = people.seconds_since_pick(now).is_none_or(|since| since > tree::PICK_A_FIGHT_AGAIN_SECONDS);
             // Not while the server has it marked for the last one: that way lies the red skull.
-            // And nobody goes for the one it has just said yes to.
-            let gives_way = self.company.gives_way(now, self.behavior.company.stay_away_minutes);
+            // Nor does it pick a fight after a request to leave, whatever the answer.
             let too_late = quarrel::is_too_late(world.rules, (self.clock)());
             rested && !gives_way && !tree::is_marked(world) && !too_late
         };
@@ -1882,8 +1893,7 @@ impl Brain {
         let attack_real = self.behavior.temperaments.real_players == RealPlayers::Full;
         let online = Rc::clone(&self.shared.online);
         let fair_game = move |name: &str| attack_real || online.borrow().contains(&name.to_lowercase());
-        let steals_from_real = self.behavior.temperaments.steal_from_real_players;
-        let hands_off = people.keeps_hands_off(now);
+        let hands_off = gives_way || people.keeps_hands_off(now);
         // Somebody asked it along: that comes before any plan of its own.
         let at_me = self.reflexes.monsters_attacking(defs, world, now);
         if let Some(cur) = self.chooser.current.filter(|_| self.company.begins(now) && !self.at_a_counter) {
@@ -1914,7 +1924,8 @@ impl Brain {
                     || kit.armed == pack::Armed::Empty
                     || hunt_share == 0.0,
                 must_leave: self.making_room.is_some(),
-                hunts: false,
+                ground: None,
+                brave,
                 at_me: &at_me,
                 bodies_left: self.pack.has_bodies(),
                 potions: defs.heal.as_ref().map_or(&[], |heal| heal.potions.as_slice()),
@@ -2032,7 +2043,7 @@ impl Brain {
                 banking: false,
                 finds: &mut self.finds,
                 is_bot: &is_bot,
-                steals: self.temper.steals && !hands_off,
+                hands_off,
                 steals_from_real,
                 personality: &self.personality,
                 stretch: 1.0,
@@ -2558,7 +2569,8 @@ mod tests {
         let city = if island { knowledge.beginners().unwrap() } else { 0 };
         let ground = knowledge.grounds.iter().position(|g| knowledge.city_index(g.center) == Some(city)).unwrap();
         let shared = Shared { knowledge: Rc::clone(&knowledge), ..Shared::default() };
-        let mut brain = brain_with("[plan.main]\nsteps = [{ hunt = [10, 10] }]\n", shared);
+        let words = include_str!("../../../../behavior/company.toml");
+        let mut brain = brain_with(&format!("[plan.main]\nsteps = [{{ hunt = [10, 10] }}]\n{words}"), shared);
         brain.trip = Some(ground);
         brain.reflexes.pace = Default::default();
         let mut world = world();
@@ -2566,6 +2578,156 @@ mod tests {
         has(&mut world, 200, 100);
         world.inventory[ot_game::Slot::LeftHand] = Some(ot_game::Item::new(crate::world::tests::CLUB));
         (brain, world)
+    }
+
+    fn asks_for_place(brain: &mut Brain, world: &World, speaker: &str, text: &str, now: f64) {
+        let request = Event::Heard {
+            speaker: speaker.into(),
+            class: ot_game::Voice::Say,
+            text: text.into(),
+            pos: world.pos.unwrap().offset(-1, 0),
+            channel: None,
+        };
+        brain.on_events(world, &[request], now);
+    }
+
+    #[test]
+    fn the_careful_and_everyone_on_the_island_go_only_after_answering() {
+        for (island, brave) in [(false, 0.1), (false, 0.5), (true, 1.0)] {
+            let (mut brain, world) = among_snakes(island);
+            let here = world.pos.unwrap();
+            brain.personality.brave = brave;
+            brain.rng = Rng::seeded(2);
+            Rc::make_mut(&mut brain.behavior).company.thinks_seconds = (5.0, 5.0);
+            let mut out = Vec::new();
+            asks_for_place(&mut brain, &world, "Visitor", "please go", 1.0);
+            asks_for_place(&mut brain, &world, "Another", "vete", 4.0);
+            let gone = |brain: &Brain| brain.shared.claims.borrow().keeps_away_from(here, 0, brain.shared.owner);
+            brain.tick(&world, 5.9, &mut out);
+            assert!(brain.voice.is_idle() && brain.plan_fights && !gone(&brain));
+            brain.tick(&world, 6.0, &mut out);
+            let said = brain.voice.done_at().expect("it is typing");
+            assert!(said > 6.0);
+            brain.tick(&world, said - 0.1, &mut out);
+            assert!(brain.plan_fights && !gone(&brain));
+            assert!(!out.iter().any(|deed| matches!(deed, Deed::Say(_))));
+            brain.tick(&world, said, &mut out);
+            assert!(gone(&brain) && !brain.plan_fights);
+            assert!(brain.voice.is_idle(), "only one answer");
+            let goes = &brain.behavior.company.tongues[0].goes;
+            assert!(out.iter().any(|d| matches!(d, Deed::Say(s) if goes.iter().any(|line| line == s.text()))));
+            assert!(brain.news().iter().any(|line| line == "was asked by Visitor to leave the place, and goes"));
+        }
+    }
+
+    #[test]
+    fn it_ignores_another_bot_but_keeps_its_word_in_a_fight_even_when_the_line_is_dropped() {
+        let (mut brain, mut world) = among_snakes(false);
+        let here = world.pos.unwrap();
+        brain.shared.bots.borrow_mut().insert("bot two".into());
+        asks_for_place(&mut brain, &world, "Bot Two", "please go", 1.0);
+        assert!(!brain.company.gives_way(1.0, 20.0));
+        appears(&mut world, RAT, "Snake", here.offset(-1, 0).unwrap());
+        let mut out = Vec::new();
+        brain.tick(&world, 1.0, &mut out);
+        assert_eq!(brain.reflexes.target(), Some(RAT));
+        asks_for_place(&mut brain, &world, "Visitor", "please go", 2.0);
+        for line in ["hi", "yes"] {
+            assert!(brain.voice.say_typed(ot_game::Speech::Say(line.into()), 9.0));
+        }
+        brain.tick(&world, 9.0, &mut out);
+        assert!(brain.shared.claims.borrow().keeps_away_from(here, 0, brain.shared.owner));
+        assert_eq!(brain.reflexes.target(), Some(RAT), "it finishes its fight");
+    }
+
+    #[test]
+    fn halfway_from_careful_to_bravest_it_stays_half_as_often() {
+        let stays = |brave, seed| {
+            let (mut brain, world) = among_snakes(false);
+            brain.personality.brave = brave;
+            brain.rng = Rng::seeded(seed);
+            asks_for_place(&mut brain, &world, "Visitor", "please go", 1.0);
+            brain.news().iter().any(|line| line.ends_with("and stays"))
+        };
+        // The first draws are about 0.26, 0.70 and 0.82. The chances are 0.4 and 0.8.
+        assert!(stays(0.75, 4) && !stays(0.75, 1));
+        assert!(stays(1.0, 1) && !stays(1.0, 8));
+    }
+
+    #[test]
+    fn a_brave_one_stays_hunts_on_and_gives_the_same_answer_to_somebody_else() {
+        let (mut brain, mut world) = among_snakes(false);
+        let (here, trip) = (world.pos.unwrap(), brain.trip);
+        brain.personality.brave = 1.0;
+        brain.rng = Rng::seeded(1);
+        let mut out = Vec::new();
+        asks_for_place(&mut brain, &world, "Visitor", "please go", 1.0);
+        brain.tick(&world, 8.0, &mut out);
+        brain.tick(&world, 18.0, &mut out);
+        assert!(brain.news().iter().any(|line| line == "was asked by Visitor to leave the place, and stays"));
+        appears(&mut world, RAT, "Snake", here.offset(-1, 0).unwrap());
+        brain.tick(&world, 19.0, &mut out);
+        assert_eq!((brain.trip, brain.reflexes.target()), (trip, Some(RAT)));
+        assert!(!brain.shared.claims.borrow().keeps_away_from(here, 0, brain.shared.owner));
+        // A fresh decision would go the other way.
+        brain.personality.brave = 0.0;
+        asks_for_place(&mut brain, &world, "Another", "vete", 20.0);
+        brain.tick(&world, 40.0, &mut out);
+        assert_eq!(out.iter().filter(|d| matches!(d, Deed::Say(_))).count(), 1);
+        asks_for_place(&mut brain, &world, "Another", "vete", 80.0);
+        assert!(brain.voice.is_idle());
+        brain.tick(&world, 87.0, &mut out);
+        brain.tick(&world, 97.0, &mut out);
+        let said: Vec<_> =
+            out.iter().filter_map(|d| if let Deed::Say(s) = d { Some(s.text()) } else { None }).collect();
+        assert_eq!(said.len(), 2);
+        for (tongue, text) in brain.behavior.company.tongues.iter().zip(said) {
+            assert!(tongue.stays.iter().any(|line| line == text), "{text}");
+        }
+        assert!(!brain.company.gives_way(1219.0, 20.0));
+        asks_for_place(&mut brain, &world, "Another", "vete", 1219.0);
+        assert!(brain.news().iter().any(|line| line == "was asked by Another to leave the place, and goes"));
+    }
+
+    #[test]
+    fn even_a_killer_and_thief_neither_attacks_nor_takes_the_players_kill_while_thinking_or_staying() {
+        for asked in [false, true] {
+            let (mut brain, mut world) = among_snakes(false);
+            let here = world.pos.unwrap();
+            appears(&mut world, ANA, "Visitor", here.offset(-2, 0).unwrap());
+            appears(&mut world, RAT, "Rat", here.offset(-3, 0).unwrap());
+            let rules = &mut Rc::make_mut(&mut brain.behavior).temperaments;
+            rules.real_players = RealPlayers::Full;
+            rules.steal_from_real_players = true;
+            brain.temper.attacks = true;
+            brain.temper.steals = true;
+            brain.personality.brave = 1.0;
+            brain.rng = Rng::seeded(2);
+            if asked {
+                asks_for_place(&mut brain, &world, "Visitor", "please go", 1.0);
+            }
+            let mut out = Vec::new();
+            brain.tick(&world, 1.0, &mut out);
+            world.apply(ot_game::Report::CreatureHealth { id: RAT, percent: 0 }, 2.0, &mut Vec::new());
+            brain.tick(&world, 2.0, &mut out);
+            assert_eq!(brain.pack.has_bodies(), !asked);
+            if !asked {
+                // Even a body it had already marked is left alone at once.
+                asks_for_place(&mut brain, &world, "Visitor", "please go", 3.0);
+                brain.tick(&world, 3.0, &mut out);
+                assert!(!brain.pack.has_bodies());
+            } else {
+                brain.tick(&world, 8.0, &mut out);
+                brain.tick(&world, 19.0, &mut out);
+                assert!(brain.plan_fights);
+                appears(&mut world, RAT + 1, "Rat", here.offset(-3, 0).unwrap());
+                brain.tick(&world, 20.0, &mut out);
+                world.apply(ot_game::Report::CreatureHealth { id: RAT + 1, percent: 0 }, 21.0, &mut Vec::new());
+                brain.tick(&world, 21.0, &mut out);
+                assert!(!brain.pack.has_bodies());
+            }
+            assert_eq!(out.contains(&Deed::Attack(ANA)), !asked);
+        }
     }
 
     #[test]
@@ -3970,21 +4132,19 @@ mod tests {
     fn helps_ana_when_asked_to_leave(asked_at: Option<u32>) -> Vec<u32> {
         let (mut brain, world) = beside_ana_in_trouble(100);
         let mut helps = Vec::new();
+        let mut now = 5000.0;
         for second in 0..200 {
-            let now = 5000.0 + f64::from(second);
             if asked_at == Some(second) {
-                let please_go = Event::Heard {
-                    speaker: "Bruno".into(),
-                    class: ot_game::Voice::Say,
-                    text: "please go".into(),
-                    pos: Some(Position::new(101, 100, 7)),
-                    channel: None,
-                };
-                brain.on_events(&world, &[please_go], now);
+                asks_for_place(&mut brain, &world, "Bruno", "please go", now);
+                // Count its thirty seconds from the answer, after thinking and typing.
+                brain.answer_place(now + 7.0, &mut Vec::new());
+                now += 15.0;
+                brain.answer_place(now, &mut Vec::new());
             }
             if helps_a_friend(&mut brain, &world, now) {
                 helps.push(second);
             }
+            now += 1.0;
         }
         helps
     }

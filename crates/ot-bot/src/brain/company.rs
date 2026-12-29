@@ -31,7 +31,7 @@ const HEARS_TILES: u32 = 7;
 const STAYS_SECONDS: f64 = 20.0;
 /// Out of sight for less than this, they are still about.
 const GONE_AFTER_SECONDS: f64 = 60.0;
-/// It does not tell the same people twice within this time that it is going.
+/// It does not repeat its answer within this time, whoever asks.
 const SAYS_IT_GOES_AGAIN_SECONDS: f64 = 60.0;
 /// It does not chase monsters further than this from the one it goes along with.
 const FIGHT_TILES: u32 = 6;
@@ -99,6 +99,7 @@ pub struct Tongue {
     /// What else an angry one says beside it. May be empty.
     pub angry: Vec<String>,
     pub goes: Vec<String>,
+    pub stays: Vec<String>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -110,7 +111,9 @@ pub struct CompanyDefs {
     pub heal_below: f64,
     /// How many bots hunt together at most.
     pub band_most: usize,
-    /// So long it keeps away from a hunting place that somebody asked it to leave.
+    /// How likely the bravest stays, how long it thinks, and how long the answer holds.
+    pub stays: f64,
+    pub thinks_seconds: (f64, f64),
     pub stay_away_minutes: f64,
     /// None: the bots go along with nobody.
     pub tongues: Vec<Tongue>,
@@ -124,6 +127,8 @@ impl Default for CompanyDefs {
             wait_for_seconds: 120.0,
             heal_below: 0.4,
             band_most: 4,
+            stays: 0.8,
+            thinks_seconds: (2.0, 7.0),
             stay_away_minutes: 20.0,
             tongues: Vec::new(),
         }
@@ -148,8 +153,9 @@ pub struct Scene<'a> {
     pub spent: bool,
     /// It is about to log off.
     pub must_leave: bool,
-    /// It is out hunting, at the place it came for.
-    pub hunts: bool,
+    /// The ground it came for, if it is there.
+    pub ground: Option<Position>,
+    pub brave: f64,
     /// The monsters that are at the bot itself.
     pub at_me: &'a [u32],
     /// There are bodies it has not looked into yet.
@@ -222,6 +228,16 @@ struct Friend {
     next_potion: f64,
 }
 
+/// One answer for the whole hunting place, whoever asks.
+struct Decision {
+    place: Position,
+    stays: bool,
+    reply: Option<Speech>,
+    answer_at: f64,
+    /// Set once it has answered.
+    until: Option<f64>,
+}
+
 #[derive(Default)]
 pub struct Company {
     asked: Option<Asked>,
@@ -232,14 +248,13 @@ pub struct Company {
     parted: bool,
     /// Invitations already thought about, by who sent them.
     considered: HashSet<u32>,
-    /// A real player has just asked it to leave the place where it hunts.
-    asked_away: bool,
+    /// Where it has just agreed to give way.
+    asked_away: Option<Position>,
     /// The place where a beginner is about, since when, and when one was last in sight.
     beginner: Option<(Position, f64, f64)>,
     /// When it last agreed to leave a place.
     gave_way_at: Option<f64>,
-    /// Whom it last told that it goes, and when.
-    said_it_goes: Option<(String, f64)>,
+    decision: Option<Decision>,
     /// Since when it is about to leave the bots it hunts with, because it was asked to.
     goes_since: Option<f64>,
     /// Which fights are the bot's own, and which monsters are other real players'.
@@ -363,7 +378,7 @@ fn asks_to_go(said: &[String], tongues: &[Tongue]) -> Option<usize> {
     })
 }
 
-/// Whether this line sends the bot away: no hello, whatever it begins with.
+/// Whether this line asks the bot to leave: no hello, whatever it begins with.
 pub fn sends_away(text: &str, me: &str, defs: &CompanyDefs) -> bool {
     let (said, _) = without_name(&words_of(text), me, &[]);
     asks_to_go(&without_kindness(&said, defs), &defs.tongues).is_some()
@@ -414,9 +429,39 @@ impl Company {
         })
     }
 
-    /// Whether a real player has just asked the bot to leave the place: told once.
-    pub fn asked_away(&mut self) -> bool {
-        std::mem::take(&mut self.asked_away)
+    /// The place it has just agreed to leave, told once.
+    pub fn asked_away(&mut self) -> Option<Position> {
+        self.asked_away.take()
+    }
+
+    /// Even in a fight, or if the player has gone, it acts on its answer.
+    pub fn answer_place(&mut self, voice: &mut Voice, rng: &mut Rng, minutes: f64, now: f64, out: &mut Vec<Deed>) {
+        let Some(choice) = &mut self.decision else { return };
+        if now < choice.answer_at {
+            return;
+        }
+        if let Some(reply) = choice.reply.take() {
+            if voice.say(reply, now, rng) {
+                choice.answer_at = voice.done_at().unwrap_or(now);
+                return;
+            }
+        } else if choice.until.is_none() {
+            // A late tick may only have sent the line ahead of this one.
+            voice.tick(now, out);
+            if !voice.is_idle() {
+                return;
+            }
+        }
+        // Repeating the answer gives it no more time.
+        if choice.until.is_some() {
+            return;
+        }
+        choice.answer_at = now;
+        choice.until = Some(now + minutes * 60.0);
+        if !choice.stays {
+            let place = choice.place;
+            self.give_way(place, now);
+        }
     }
 
     /// On the island a player who stays need not ask.
@@ -425,23 +470,24 @@ impl Company {
         let about = self.beginner.filter(|(at, _, seen)| *at == place && now - seen < GONE_AFTER_SECONDS);
         let since = about.map_or(now, |(_, since, _)| since);
         self.beginner = Some((place, since, now));
-        if now - since >= STAYS_SECONDS && self.gave_way_at.is_none_or(|at| at < since) {
-            self.give_way(now);
+        let thinking = self.decision.as_ref().is_some_and(|choice| choice.until.is_none());
+        if !thinking && now - since >= STAYS_SECONDS && self.gave_way_at.is_none_or(|at| at < since) {
+            self.give_way(place, now);
         }
     }
 
-    fn give_way(&mut self, now: f64) {
-        self.asked_away = true;
+    fn give_way(&mut self, place: Position, now: f64) {
+        self.asked_away = Some(place);
         self.gave_way_at = Some(now);
         if self.friend.is_some() {
             self.goes_since.get_or_insert(now);
         }
     }
 
-    /// Whether it has agreed to leave a place not long ago: it stays away for so long,
-    /// and picks no fight with anybody either.
+    /// From the moment it is asked, neither a fight nor a theft, even if it stays.
     pub fn gives_way(&self, now: f64, minutes: f64) -> bool {
         self.gave_way_at.is_some_and(|at| now - at < minutes * 60.0)
+            || self.decision.as_ref().is_some_and(|choice| choice.until.is_none_or(|until| now < until))
     }
 
     /// Whether this monster is another real player's: its body is not the bot's.
@@ -521,28 +567,44 @@ impl Company {
         if !named && !privately && others.iter().any(others_name) {
             return;
         }
-        // A real player wants the place for themselves. With no name all go who hear it,
-        // also from just out of sight.
+        // With no name each bot that hears the request decides for itself, even when
+        // the player is just out of sight.
         let known = by_name(world, speaker);
         let player = known.is_some() || !world.visible_creatures().any(|c| c.name.eq_ignore_ascii_case(speaker));
         let from = pos.or(known.map(|c| c.pos));
         let hears = from.is_some_and(|at| at.z == me.pos.z && at.distance(me.pos) <= HEARS_TILES);
         let asks = asks_to_go(&said, &scene.defs.tongues).filter(|_| player && (named || privately || friend || hears));
-        if let Some(tongue) = asks.filter(|_| friend || scene.hunts) {
+        if let Some(tongue) = asks.filter(|_| friend || scene.ground.is_some()) {
             let lines = &scene.defs.tongues[tongue];
-            people.tell(format!("was asked by {speaker} to leave the place, and goes"), scene.now);
-            self.give_way(scene.now);
+            let place = scene.ground.unwrap_or(me.pos);
             if friend {
+                self.decision = None;
+                people.tell(format!("was asked by {speaker} to leave the place, and goes"), scene.now);
+                self.give_way(place, scene.now);
                 self.part(&lines.bye, "was told they can go", scene, people, voice, rng);
                 return;
             }
-            // Asked again while it is on its way, it says nothing more.
-            let again = self.said_it_goes.as_ref().is_some_and(|(to, at)| {
-                to.eq_ignore_ascii_case(speaker) && scene.now - at < SAYS_IT_GOES_AGAIN_SECONDS
-            });
-            if !again && say(&lines.goes, speaker, privately, voice, rng, scene.now) {
-                self.said_it_goes = Some((speaker.to_string(), scene.now));
-            }
+            let before = self
+                .decision
+                .as_ref()
+                .filter(|choice| choice.until.is_none_or(|until| choice.place == place && scene.now < until));
+            let (stays, until) = if let Some(choice) = before {
+                if choice.until.is_none() || scene.now - choice.answer_at < SAYS_IT_GOES_AGAIN_SECONDS {
+                    return;
+                }
+                (choice.stays, choice.until)
+            } else {
+                let chance = scene.defs.stays * (2.0 * scene.brave - 1.0).max(0.0);
+                let stays = chance > 0.0 && rng.chance(chance);
+                let does = if stays { "stays" } else { "goes" };
+                people.tell(format!("was asked by {speaker} to leave the place, and {does}"), scene.now);
+                (stays, None)
+            };
+            let words = if stays { &lines.stays } else { &lines.goes };
+            let (least, most) = scene.defs.thinks_seconds;
+            let answer_at = scene.now + rng.range(least, most);
+            let reply = reply(words, speaker, privately, voice, rng);
+            self.decision = Some(Decision { place, stays, reply, answer_at, until });
             return;
         }
         let said = without_anger(&said, scene.defs);
@@ -970,13 +1032,14 @@ impl Company {
 /// Picks one of the lines and says it, to everybody around or to one alone.
 /// Whether there was something to say, and the bot is about to say it.
 pub fn say(lines: &[String], to: &str, privately: bool, voice: &mut Voice, rng: &mut Rng, now: f64) -> bool {
+    reply(lines, to, privately, voice, rng).is_some_and(|speech| voice.say(speech, now, rng))
+}
+
+fn reply(lines: &[String], to: &str, privately: bool, voice: &Voice, rng: &mut Rng) -> Option<Speech> {
     let lines: Vec<String> = lines.iter().map(|line| line.replace("{name}", first_name(to))).collect();
     let lines: Vec<String> = lines.into_iter().filter(|line| voice.allowed(line)).collect();
-    if let Some(text) = rng.pick(&lines).cloned() {
-        let speech = if privately { Speech::Private { to: to.to_string(), text } } else { Speech::Say(text) };
-        return voice.say(speech, now, rng);
-    }
-    false
+    let text = rng.pick(&lines).cloned()?;
+    Some(if privately { Speech::Private { to: to.to_string(), text } } else { Speech::Say(text) })
 }
 
 /// The passage somebody seen last at `at` must have taken: where it comes out.
@@ -1105,7 +1168,8 @@ mod tests {
                 busy: false,
                 spent: false,
                 must_leave: false,
-                hunts: true,
+                ground: Some(here),
+                brave: 0.5,
                 at_me,
                 bodies_left: false,
                 potions: &[],
@@ -1178,6 +1242,8 @@ mod tests {
         )
         .unwrap();
         assert_eq!(behavior.company.tongues.len(), 2);
+        assert_eq!(behavior.company.stays, 0.8);
+        assert_eq!(behavior.company.thinks_seconds, (2.0, 7.0));
         let left = |text: &str| without_kindness(&words_of(text), &behavior.company);
         assert_eq!(left("good to see you"), Vec::<String>::new(), "no order to leave");
         assert_eq!(left("nice to see you, come with me"), words_of("come with me"));
@@ -1187,6 +1253,12 @@ mod tests {
         assert!(!order("help me start") && !order("help me get started") && !order("ayudame a empezar"));
         assert!(order("help me") && order("ayudame"));
         for tongue in &behavior.company.tongues {
+            assert_eq!(tongue.stays.len(), 6);
+            for line in &tongue.stays {
+                let said = left(line);
+                assert_eq!(asks_to_go(&said, &behavior.company.tongues), None, "{line}");
+                assert!(behavior.company.tongues.iter().all(|other| !means(&said, &other.leave)), "{line}");
+            }
             for line in &tongue.leave {
                 let said = words_of(line);
                 assert!(!means(&said, &tongue.wait) && !means(&said, &tongue.follow), "{line}");

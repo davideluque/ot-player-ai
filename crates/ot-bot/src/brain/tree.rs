@@ -105,8 +105,8 @@ pub struct Ctx<'a> {
     pub finds: &'a mut Finds,
     /// Whether a player of this name is one of the program's own bots.
     pub is_bot: &'a dyn Fn(&str) -> bool,
-    /// Whether it takes from the bodies of what others killed, just now.
-    pub steals: bool,
+    /// Whether it must leave the bodies of others alone just now.
+    pub hands_off: bool,
     /// Whether a thief takes from real players' kills too.
     pub steals_from_real: bool,
     pub personality: &'a Personality,
@@ -989,7 +989,7 @@ impl Node {
                 let own = |target: Option<u32>| target.filter(|id| !theirs.contains(id));
                 ctx.pack.watch(ctx.world, ctx.knowledge, own(ctx.reflexes.target()), ctx.now);
                 // Sent away or caught, it has no eye for what others kill any more.
-                if ctx.temper.steals && ctx.steals && moving_on.sent_away.is_none() {
+                if ctx.temper.steals && !ctx.hands_off && moving_on.sent_away.is_none() {
                     let (world, knowledge, target) = (ctx.world, ctx.knowledge, ctx.reflexes.target());
                     let look = Look { world, knowledge, target, real: &real, theirs: &theirs };
                     ctx.pack.looks_for_bodies(&look, ctx.steals_from_real, ctx.people, ctx.rng, ctx.now);
@@ -1161,11 +1161,10 @@ impl Node {
                 let rival = ctx.quarrels.leaves(ctx.now, still_here).filter(|_| moving_on.walks.is_none());
                 let leaves = gives_way.then(|| "a real player".to_string()).or_else(|| rival.map(str::to_string));
                 if ctx.pack_defs.loot.is_some() {
-                    let sorry = ctx.people.keeps_hands_off(ctx.now);
                     let players_too = ctx.steals_from_real;
                     let (world, knowledge, is_bot) = (ctx.world, ctx.knowledge, ctx.is_bot);
                     let eyes = super::bodies::Eyes { world, knowledge, is_bot, curious: 0.0, players_too };
-                    let time = busy_with.is_none() && looking && !bitten && leaves.is_none() && !sorry;
+                    let time = busy_with.is_none() && looking && !bitten && leaves.is_none() && !ctx.hands_off;
                     if ctx.pack.has_time(time, world, ctx.out) && busy_with.is_none() {
                         ctx.mover.stop();
                     }

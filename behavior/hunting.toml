@@ -128,8 +128,9 @@ crazy_chance = 0.15  # each time they go hunting
 
 # Where a real player hunts they hunt on, as other players do. They never go for the
 # monster that player is fighting, nor for what that player has killed.
-# On the beginners' island they start no fight in sight of a real player and leave
-# the ground to them if they are about for 20 seconds.
+# Asked to leave, each decides for itself (company.toml). On the beginners' island
+# they all go and start no fight in sight of a real player. After 20 seconds in
+# sight they give way even without being asked.
 
 [need.hunt]
 rise_per_minute = 0.06  # for a bot of middling courage; the brave want out sooner

@@ -217,7 +217,8 @@ drawn from its name by the numbers beside them. One with another home chooses
 among them too and goes on from there. With no vocation to choose, or the
 island itself for a home, it stays. There is no way back.
 At home on the island the wish to hunt fades with level until `island_until_level` in
-`behavior/hunting.toml`. All bots there leave the ground to a real player who stays in sight.
+`behavior/hunting.toml`. All bots there leave the ground to a real player who asks
+or stays in sight, however brave the bot is.
 
 `otbot knowledge` then also shows how far it is from each temple to every depot,
 shop and bank there, and what the boats cost. Which hunting places are for whom
