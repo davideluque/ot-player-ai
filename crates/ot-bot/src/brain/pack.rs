@@ -407,7 +407,7 @@ impl Pack {
                 Event::Died => {
                     let balance = self.shops.balance();
                     let sales = std::mem::take(&mut self.shops.sales);
-                    sales.borrow_mut().items.clear();
+                    *sales.borrow_mut() = Default::default();
                     *self = Self::of(&self.vocation);
                     self.shops.sales = sales;
                     if let Some(balance) = balance {
@@ -782,6 +782,13 @@ impl Pack {
         self.bag.is_some_and(|number| world.containers.contains_key(&number))
     }
 
+    /// Something better than what it wears, unless it has one like it already.
+    pub(super) fn is_better(&self, world: &World, item: u16) -> bool {
+        !self.refuses(item)
+            && !self.carried(world).iter().any(|own| own.id == item)
+            && gear::improves(world, &self.vocation, item).is_some()
+    }
+
     /// What the bot would take from a body just to sell. The second of what it wears is:
     /// a shop never gets the piece it has on.
     pub(super) fn to_sell(&self, def: &Loot, world: &World, knowledge: &Knowledge, here: Position, item: u16) -> bool {
@@ -836,6 +843,20 @@ impl Pack {
                 *counts.entry(item.id).or_insert(0) += item.count();
             }
         }
+        // One of each it may only have put away: the bow of an archer out of arrows, the
+        // shield of somebody with both hands full.
+        let items = world.item_types();
+        let kind = |item: u16| items.arms(item).map(|arms| arms.kind);
+        let archer = prefers(world.rules, &self.vocation) == Some(WeaponKind::Distance);
+        let bare = !world.inventory.items().any(|worn| kind(worn.id) == Some(WeaponKind::Shield));
+        for (item, count) in &mut counts {
+            if (archer && kind(*item) == Some(WeaponKind::Distance))
+                || (bare && kind(*item) == Some(WeaponKind::Shield))
+            {
+                *count -= 1;
+            }
+        }
+        counts.retain(|_, count| *count > 0);
         let mut sales = self.shops.sales.borrow_mut();
         // Some of it may have been picked up while settling in.
         sales.items.extend(counts);
@@ -1361,12 +1382,6 @@ impl Pack {
             let name = world.items().name(item.id).to_lowercase();
             def.take.contains(&name) || knowledge.food(item.id).is_some() || throws(item)
         };
-        // Something better than what it wears, unless it has one like it already.
-        let better = |item: &ot_game::Item| {
-            !self.unwearable.contains(&item.id)
-                && !bag.iter().any(|own| own.id == item.id)
-                && gear::improves(world, &self.vocation, item.id).is_some()
-        };
         // The server fills the first pile that is not full.
         let fits = |item: &Item| {
             if !full {
@@ -1388,7 +1403,7 @@ impl Pack {
             {
                 return None;
             }
-            if kept(item) || better(item) {
+            if kept(item) || self.is_better(world, item.id) {
                 return Some((slot, count, 0));
             }
             self.to_sell(def, world, knowledge, here, item.id).then_some((slot, count, count))
@@ -1657,7 +1672,7 @@ pub(crate) mod tests {
     pub(crate) const SWORD: u16 = 1;
     pub(crate) const BOW: u16 = 2;
     pub(crate) const ARROW: u16 = 3;
-    const SHIELD: u16 = 4;
+    pub(crate) const SHIELD: u16 = 4;
     pub(crate) const HAM: u16 = 5;
     pub(crate) const COIN: u16 = 6;
     const PLATINUM: u16 = 10;
