@@ -1,9 +1,9 @@
 # Small talk, without an AI model: every line is written here.
 #
 # A bot answers simple questions when it is called by name, spoken to in private,
-# in the middle of a talk, or when nobody else can be meant; in the language it was
-# asked in. When only our bots are near a player, the nearest answers, using
-# `beginners = true` lines only on the island and preferring them there in a tie.
+# in the middle of a talk, or when nobody else can be meant. With `game = true`
+# the nearest bot also answers in a crowd, unless another player answers first.
+# `beginners = true` lines fit only on the island and win a tie there.
 # Standing about in town it now and then says something to somebody near,
 # first of all to a friend, and first of all about what they went through together.
 # Orders ("come", "wait", "help") are in company.toml, hellos in town.toml.
@@ -81,10 +81,12 @@ hear = ["do you have money", "give me money", "give me gold", "give me gp", "som
 say = ["sorry, need it myself", "i am poor too :)", "no sorry", "try hunting {name}"]
 
 [[talk.small.language.answer]]
+game = true
 hear = ["where can i hunt", "where to hunt", "good place to hunt", "where do you hunt", "best hunt"]
 say = ["around {city}, there is enough here", "depends on your level", "i like it around {home}", "ask at the depot, people know"]
 
 [[talk.small.language.answer]]
+game = true
 beginners = true
 hear = [
   "where can i hunt", "where to hunt", "where do i hunt", "where should i hunt", "where do you hunt",
@@ -99,6 +101,7 @@ say = [
 ]
 
 [[talk.small.language.answer]]
+game = true
 beginners = true
 hear = [
   "how do i leave", "how can i leave", "how to leave", "leave the island", "get off the island", "leave this island",
@@ -113,11 +116,13 @@ say = [
 ]
 
 [[talk.small.language.answer]]
+game = true
 beginners = true
 hear = ["where is the bank", "wheres the bank", "where s the bank", "is there a bank", "find the bank", "a bank", "bank", "where is paulie"]
 say = ["paulie runs the bank under the academy", "under the academy, look for paulie", "bank? paulie, below the academy"]
 
 [[talk.small.language.answer]]
+game = true
 beginners = true
 hear = [
   "where to buy", "where can i buy", "where do i buy", "where to sell", "where can i sell", "where do i sell",
@@ -132,6 +137,7 @@ say = [
 ]
 
 [[talk.small.language.answer]]
+game = true
 beginners = true
 hear = [
   "what to do", "what do i do", "what should i do", "where do i start", "how do i start", "how to start",
@@ -145,6 +151,7 @@ say = [
 ]
 
 [[talk.small.language.answer]]
+game = true
 beginners = true
 hear = ["quest", "quests", "any quests", "a quest", "find quests", "get quests", "who gives quests", "where are the quests", "any missions"]
 say = ["vascalir in the village has some", "ask vascalir in the village for quests", "yeah, vascalir has quests in the village"]
@@ -263,10 +270,12 @@ hear = ["dame dinero", "dame oro", "tienes dinero", "me das oro", "regalame", "a
 say = ["perdon, lo necesito yo", "yo tambien estoy pobre :)", "no, perdon"]
 
 [[talk.small.language.answer]]
+game = true
 hear = ["donde puedo cazar", "donde cazar", "donde cazas", "buen lugar para cazar"]
 say = ["cerca de {city} hay bastante", "depende de tu nivel", "a mi me gusta cerca de {home}"]
 
 [[talk.small.language.answer]]
+game = true
 beginners = true
 hear = [
   "donde puedo cazar", "donde cazar", "donde cazo", "donde cazas", "buen lugar para cazar", "donde levear",
@@ -281,6 +290,7 @@ say = [
 ]
 
 [[talk.small.language.answer]]
+game = true
 beginners = true
 hear = [
   "como salgo", "salir de la isla", "como me voy de aqui", "salir de aqui", "irme de la isla", "salgo de la isla",
@@ -295,11 +305,13 @@ say = [
 ]
 
 [[talk.small.language.answer]]
+game = true
 beginners = true
 hear = ["donde esta el banco", "donde queda el banco", "hay banco", "un banco", "el banco", "banco", "donde esta paulie"]
 say = ["paulie esta debajo de la academia", "el banco esta bajo la academia, busca a paulie", "debajo de la academia, con paulie"]
 
 [[talk.small.language.answer]]
+game = true
 beginners = true
 hear = [
   "donde comprar", "donde compro", "donde puedo comprar", "donde vender", "donde vendo", "donde puedo vender",
@@ -313,6 +325,7 @@ say = [
 ]
 
 [[talk.small.language.answer]]
+game = true
 beginners = true
 hear = [
   "que hago", "que hay que hacer", "que debo hacer", "que puedo hacer", "que hacer", "por donde empiezo",
@@ -326,6 +339,7 @@ say = [
 ]
 
 [[talk.small.language.answer]]
+game = true
 beginners = true
 hear = ["mision", "misiones", "hay misiones", "alguna mision", "quien da misiones", "donde hay misiones", "hay quests", "alguna quest", "quien da quests"]
 say = ["vascalir en el pueblo tiene algunas", "pregunta por misiones a vascalir en el pueblo", "si, vascalir tiene misiones en el pueblo"]
