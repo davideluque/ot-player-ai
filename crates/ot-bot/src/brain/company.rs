@@ -880,7 +880,13 @@ impl Company {
                 // Keep the exit as the destination after crossing. Turning straight
                 // back would put the two on opposite floors again.
                 let seen = friend.seen;
-                let to = *friend.went.get_or_insert_with(|| passage(scene.around.knowledge, seen).unwrap_or(seen));
+                let to = *friend.went.get_or_insert_with(|| {
+                    if here.z == seen.z {
+                        passage(scene.around.knowledge, seen).unwrap_or(seen)
+                    } else {
+                        seen
+                    }
+                });
                 (to, if to == seen && to.z != here.z { KEEP_TILES } else { 0 })
             }
         };

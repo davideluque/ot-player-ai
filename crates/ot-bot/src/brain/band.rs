@@ -394,7 +394,12 @@ pub fn gather(state: &mut Gathering, minutes: f64, ctx: &mut Ctx) -> Status {
         let stranded = band.is_some_and(|band| ctx.mover.no_way_to(band.meet));
         (bands.members(ctx.owner), waiting, stranded)
     };
-    if stranded {
+    // No answer is an answer too, after a while.
+    let waiting = waiting && ctx.now - since < ANSWER_SECONDS;
+    let near = |at: Position| at.z == here.z && at.distance(here) <= MEET_TILES;
+    let seen = members.iter().filter_map(|(_, name)| company::by_name(ctx.world, name));
+    let nearby = seen.filter(|them| near(them.pos)).count();
+    if stranded && nearby == 0 {
         ctx.voice.cancel_queued();
         for (_, name) in &members {
             company::say(&lines.no_way, name, true, ctx.voice, ctx.rng, ctx.now);
@@ -404,6 +409,9 @@ pub fn gather(state: &mut Gathering, minutes: f64, ctx: &mut Ctx) -> Status {
         *state = Gathering::default();
         return Status::Success;
     }
+    if !waiting && nearby > 0 && nearby == members.len() {
+        ctx.mover.stop();
+    }
     let walking = *ctx.mover.state() == MoveState::Moving;
     let mut joined = 0;
     for (id, name) in &members {
@@ -412,9 +420,8 @@ pub fn gather(state: &mut Gathering, minutes: f64, ctx: &mut Ctx) -> Status {
             joined += 1;
             continue;
         }
-        let near = them.pos.z == here.z && them.pos.distance(here) <= MEET_TILES;
         let lately = state.invited.iter().any(|(who, at)| who == id && ctx.now - at < INVITE_AGAIN_SECONDS);
-        if near && !walking && !lately {
+        if near(them.pos) && !walking && !lately {
             if them.party_shield != PartyMark::Invited {
                 ctx.out.push(Deed::PartyInvite(them.id));
             }
@@ -422,8 +429,6 @@ pub fn gather(state: &mut Gathering, minutes: f64, ctx: &mut Ctx) -> Status {
             state.invited.push((*id, ctx.now));
         }
     }
-    // No answer is an answer too, after a while.
-    let waiting = waiting && ctx.now - since < ANSWER_SECONDS;
     let complete = !waiting && joined == members.len();
     if !complete && ctx.now - since < minutes * 60.0 {
         ctx.activity =
