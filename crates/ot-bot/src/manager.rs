@@ -19,12 +19,12 @@ use crate::rng::Rng;
 use crate::roster::Roster;
 use crate::status::BotStatus;
 use crate::visitors::{self, Whereabouts};
-use crate::wardrobe::{today, Wardrobe};
+use crate::wardrobe::Wardrobe;
 use anyhow::{anyhow, bail, Context, Result};
 use ot_data::{GameData, Source};
 use ot_game::{Position, Rules};
 use std::cell::RefCell;
-use std::collections::HashSet;
+use std::collections::HashMap;
 use std::future::Future;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
@@ -658,16 +658,17 @@ async fn run_with(
     let gate = Rc::new(LoginGate::new(Duration::from_secs_f64(config.bots.login_interval_seconds)));
     let mut statuses: Vec<Rc<RefCell<BotStatus>>> = Vec::new();
     // Those whose hours the settings say come and go by those alone.
-    let keep_hours: Rc<RefCell<HashSet<String>>> = Rc::default();
+    let keep_hours = RefCell::new(HashMap::new());
     let (done_tx, mut done_rx) = mpsc::unbounded_channel::<(String, Farewell)>();
     let mut names: Vec<String> = Vec::new();
     let mut farewells: Vec<(String, Farewell)> = Vec::new();
     // Starts a bot's life in the program: it waits its turn for a place by itself.
-    let start = |entry: BotEntry| -> Rc<RefCell<BotStatus>> {
+    let start = |entry: BotEntry| -> Result<Rc<RefCell<BotStatus>>> {
         let name = entry.name.clone();
-        if entry.plays.is_some() {
-            keep_hours.borrow_mut().insert(name.clone());
+        if let Some(night) = entry.night(setup.hours_ahead_of_utc)? {
+            keep_hours.borrow_mut().insert(name.clone(), night);
         }
+        roster.join(&name);
         let status =
             Rc::new(RefCell::new(BotStatus { name: name.clone(), state: "waiting".into(), ..Default::default() }));
         setup.watches.of(&name, |watch| watch.is(entry.gender, &entry.vocation));
@@ -685,12 +686,24 @@ async fn run_with(
             let farewell = task.await;
             let _ = done.send((name, farewell));
         });
-        status
+        Ok(status)
+    };
+    // A new name can change the others' places in the list, and with them their nights.
+    let set_nights = |names: &[String]| {
+        let mut nights = keep_hours.borrow().clone();
+        if let Some(def) = behavior_rx.borrow().sleep {
+            let bots = setup.bots.borrow();
+            for name in names {
+                nights.entry(name.clone()).or_insert_with(|| Night::among(&bots, name, def));
+            }
+        }
+        roster.set_nights(nights);
     };
     for entry in entries {
         names.push(entry.name.clone());
-        statuses.push(start(entry));
+        statuses.push(start(entry)?);
     }
+    set_nights(&names);
     let mut rng = Rng::from_entropy();
     // When the next bot may be asked to make room: one at a time.
     let mut next_farewell = Instant::now();
@@ -781,11 +794,7 @@ async fn run_with(
                 }
             }
             Some(people) = people_rx.recv(), if stopping_since.is_none() && stops_at.is_none() => {
-                let sleep = behavior_tx.borrow().sleep;
-                let keeps_to_its_hours = |name: &str| {
-                    let asleep = |def| Night::among(&setup.bots.borrow(), name, def).left(today() as f64).is_some();
-                    keep_hours.borrow().contains(name) || sleep.is_some_and(asleep)
-                };
+                let keeps_to_its_hours = |name: &str| keep_hours.borrow().contains_key(name) || roster.asleep(name);
                 call_off(&people, &setup.knowledge, &roster, &statuses, keeps_to_its_hours);
                 if roster.called() >= config.life_around_players.places {
                     continue;
@@ -805,6 +814,7 @@ async fn run_with(
                     Ok(new) => {
                         let moved = new.home != home;
                         behavior_tx.send_replace(Rc::new(new));
+                        set_nights(&names);
                         log::line("otbot", "behavior files reloaded");
                         let answer = if moved { "ok: reloaded, but [home] only counts after a restart" } else { "ok: reloaded" };
                         request.reply(answer.into());
@@ -829,13 +839,16 @@ async fn run_with(
                                 setup.bots.borrow_mut().insert(entry.name.to_lowercase());
                                 names.push(entry.name.clone());
                                 joined.push(entry.name.clone());
-                                statuses.push(start(entry));
+                                statuses.push(start(entry)?);
                             }
                         }
                         Err(error) => {
                             request.reply(format!("error: {error:#}; nothing was changed"));
                             continue;
                         }
+                    }
+                    if !joined.is_empty() {
+                        set_nights(&names);
                     }
                     let before = roster.wanted();
                     roster.set_wanted(wanted);
@@ -1204,6 +1217,22 @@ mod tests {
         let (setup, _) = load_setup(&config).unwrap();
         assert_eq!(setup.roster.wanted(), 3);
         assert_eq!(std::fs::read_to_string(old).unwrap(), "15 3\n");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn the_first_login_respects_the_hours_in_the_settings() {
+        let (sim, dir, mut config) = install("first-awake", 2, 1).await;
+        config.bots.play = Some(1);
+        // Noon on the clock the hours are written in. The first bot plays in the evening.
+        config.bots.hours_ahead_of_utc = 12.0 - (crate::wardrobe::today() % 86400) as f64 / 3600.0;
+        let file = &config.bots.file;
+        let bots = std::fs::read_to_string(file).unwrap();
+        std::fs::write(file, bots.replacen("[[bot]]", "[[bot]]\nplays = \"16:00-20:00\"", 1)).unwrap();
+        let login = sim.wait_for("the first login", Duration::from_secs(30), |events| logins(events) == 1);
+        tokio::task::LocalSet::new().run_until(run(config, login)).await.unwrap();
+        let first = sim.events().into_iter().find(|event| matches!(event, SimEvent::Login(_)));
+        assert_eq!(first, Some(SimEvent::Login("Bot 2".into())));
         let _ = std::fs::remove_dir_all(dir);
     }
 

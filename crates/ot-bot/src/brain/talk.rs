@@ -575,6 +575,20 @@ mod tests {
     }
 
     #[test]
+    fn saying_what_it_is_doing_never_doubles_a_word() {
+        for tongue in Setup::new().defs.tongues {
+            let said = tongue.answers.iter().map(|a| &a.say).chain(tongue.openers.iter().map(|o| &o.say));
+            for line in said.chain([&tongue.unsure]).flatten().filter(|line| line.contains("{doing}")) {
+                for doing in tongue.doing.values() {
+                    let text = line.replace("{doing}", doing);
+                    let words: Vec<_> = text.split_whitespace().collect();
+                    assert!(words.windows(2).all(|pair| !pair[0].eq_ignore_ascii_case(pair[1])), "{text}");
+                }
+            }
+        }
+    }
+
+    #[test]
     fn a_question_is_answered_in_its_language_with_what_is_true() {
         let mut s = Setup::new();
         s.hears("what level are you?");
