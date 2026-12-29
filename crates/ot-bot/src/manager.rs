@@ -1290,6 +1290,14 @@ mod tests {
                 roster.give_up_place("Ana");
                 tokio::time::sleep(Duration::from_secs(600)).await;
                 assert_eq!(roster.holders().len(), 2, "the request was met already");
+                // The same number again is a request too, and a slow machine only puts it off.
+                roster.set_limit(2);
+                roster.set_wanted(3);
+                tokio::time::sleep(Duration::from_secs(15)).await;
+                assert_eq!(roster.holders().len(), 2);
+                roster.set_limit(3);
+                tokio::time::sleep(Duration::from_secs(15)).await;
+                assert_eq!(roster.holders().len(), 3);
             })
             .await;
     }

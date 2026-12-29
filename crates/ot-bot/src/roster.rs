@@ -35,8 +35,8 @@ pub struct Roster {
     called: RefCell<Vec<String>>,
     /// Those on a break, longest away first.
     on_break: RefCell<Vec<String>>,
-    /// A higher number was asked for and has yet to be met.
-    raised_at: Cell<Option<Instant>>,
+    /// Somebody asked for a number, and it has yet to be met.
+    asked_at: Cell<Option<Instant>>,
     /// When the next break may end early if too few are still playing.
     next_return: Cell<Option<Instant>>,
     /// Characters whose connection is gone and that may stand in the game until then. Kept
@@ -60,7 +60,7 @@ impl Roster {
             most: Cell::new(usize::MAX),
             called: RefCell::default(),
             on_break: RefCell::default(),
-            raised_at: Cell::new(None),
+            asked_at: Cell::new(None),
             next_return: Cell::new(None),
             standing: RefCell::default(),
             changes: watch::channel(0).0,
@@ -250,10 +250,8 @@ impl Roster {
     }
 
     pub fn set_wanted(&self, wanted: usize) {
-        let before = self.wanted.replace(wanted);
-        if wanted != before {
-            self.raised_at.set((wanted > before).then(Instant::now));
-        }
+        self.wanted.set(wanted);
+        self.asked_at.set(Some(Instant::now()));
         if wanted == 0 {
             // Nor does anybody come later that was called before.
             let mut called = self.called.borrow().clone();
@@ -325,7 +323,7 @@ impl Roster {
         if self.asleep(name) {
             return false;
         }
-        if self.raised_at.get().is_some_and(|at| at >= since) && self.is_short() {
+        if self.asked_at.get().is_some_and(|at| at >= since) && self.is_short() {
             return true;
         }
         if !self.too_few() {
@@ -440,8 +438,9 @@ impl Roster {
     }
 
     fn changed(&self) {
-        if self.raised_at.get().is_some() && !self.is_short() {
-            self.raised_at.set(None);
+        // Fewer may play while the machine is slow: the number still holds after that.
+        if self.asked_at.get().is_some() && self.expected() >= self.asked_for() {
+            self.asked_at.set(None);
         }
         if self.next_return.get().is_some() && !self.too_few() {
             self.next_return.set(None);

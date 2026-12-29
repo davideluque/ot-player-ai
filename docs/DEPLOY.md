@@ -65,8 +65,8 @@ on the island. There is no way back.
 
 `play` is the usual number. Bots normally take their full breaks. If fewer
 than two thirds play for several minutes, they come back early one at a
-time, longest away first. Raising the number with `sudo bots number N`
-can bring them back after five minutes away.
+time, longest away first. `sudo bots number N` asks for that many now:
+whoever has been away for five minutes comes back, unless it is asleep.
 
 With `[life_around_players]` enabled
 (`players_page` must be a local HTTP URL), resting bots
