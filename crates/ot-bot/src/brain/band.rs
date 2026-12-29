@@ -702,6 +702,41 @@ mod tests {
     }
 
     #[test]
+    fn a_follower_that_steps_back_up_goes_down_again_to_its_leader() {
+        use crate::knowledge::tests::{on, storeys, HOUSE};
+        use crate::world::tests::{creature, stand_at};
+        let mut world = world();
+        let above = on(4, 1, 6);
+        let below = on(4, 3, 7);
+        stand_at(&mut world, above);
+        let mut brain = invited(&world, below);
+        brain.shared.knowledge = Rc::new(storeys(&HOUSE));
+        brain.mover = Mover::new(Rc::clone(&brain.shared.knowledge));
+        brain.tick(&world, 3.0, &mut Vec::new());
+        brain.shared.bands.borrow_mut().set_out(1);
+
+        let pos = on(5, 2, 7);
+        let thing = creature(0x1000_0002, "A", true, 0);
+        let leader = ot_game::Report::TileAdd { pos, stack_pos: 1, thing };
+        stand_at(&mut world, below);
+        brain.on_events(&world, &[crate::world::Event::SelfMoved { from: above, to: below }], 4.0);
+        world.apply(leader.clone(), 4.0, &mut Vec::new());
+        brain.tick(&world, 4.0, &mut Vec::new());
+        assert_eq!(brain.status.activity, "with A: at their side");
+
+        stand_at(&mut world, above);
+        let mut out = Vec::new();
+        brain.tick(&world, 5.0, &mut out);
+        assert_eq!(brain.mover.goal(), Some(pos));
+        assert!(out.contains(&Deed::Walk(ot_game::Direction::South)));
+        stand_at(&mut world, below);
+        world.apply(leader, 6.0, &mut Vec::new());
+        brain.tick(&world, 6.0, &mut Vec::new());
+        assert_eq!(brain.status.activity, "with A: at their side");
+        assert_eq!(brain.mover.goal(), None);
+    }
+
+    #[test]
     fn one_that_cannot_reach_the_meeting_says_so_and_lets_the_others_go() {
         use ot_game::deed::Speech;
         let world = world();
@@ -716,6 +751,40 @@ mod tests {
         assert!(out.contains(&Deed::Say(Speech::Private { to: "A".into(), text: "no way".into() })));
         assert!(!brain.shared.bands.borrow().follows(owner));
         assert!(brain.company.with().is_none());
+    }
+
+    #[test]
+    fn the_leader_invites_the_one_blocking_the_doorway() {
+        use crate::world::tests::{creature, CLUB};
+        for failed in [false, true] {
+            let mut brain = brain("[plan.main]\nsteps = [{ gather = 4 }, { wait = [300, 300] }]");
+            let ask = company::Tongue { ask: vec!["hunt together?".into()], ..Default::default() };
+            Rc::make_mut(&mut brain.behavior).company.tongues.push(ask);
+            brain.shared.knowledge = Rc::new(crate::knowledge::tests::knowledge(&[".o....L"]));
+            brain.mover = Mover::new(Rc::clone(&brain.shared.knowledge));
+            let mut world = world();
+            world.inventory[ot_game::Slot::LeftHand] = Some(ot_game::Item::new(CLUB));
+            crate::brain::tests::has(&mut world, 200, 100);
+            let id = 0x1000_0002;
+            let pos = world.pos.unwrap().offset(1, 0).unwrap();
+            let thing = creature(id, "B", true, 0);
+            world.apply(ot_game::Report::TileAdd { pos, stack_pos: 1, thing }, 0.0, &mut Vec::new());
+            brain.shared.bands.borrow_mut().report(2, mate("B", 8, true, true));
+            brain.tick(&world, 1.0, &mut Vec::new());
+            brain.can_hunt = true;
+            brain.tick(&world, 18.0, &mut Vec::new());
+            assert!(brain.shared.bands.borrow_mut().answer(2, true));
+            assert_eq!(brain.mover.goal(), world.pos.unwrap().offset(5, 0));
+            if failed {
+                brain.mover.fail_for_tests("somebody stands in a doorway");
+            }
+            brain.last_step = 18.0;
+            let mut out = Vec::new();
+            brain.tick(&world, 19.0, &mut out);
+            assert!(out.contains(&Deed::PartyInvite(id)));
+            assert_eq!(brain.mover.goal(), None);
+            assert!(!brain.news().iter().any(|line| line == "cannot reach the meeting"));
+        }
     }
 
     #[test]
