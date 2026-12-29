@@ -1431,7 +1431,7 @@ mod tests {
                         assert_eq!(item_id, SPEAR);
                         money -= 5 * u32::from(amount);
                         world.containers.get_mut(&0).unwrap().items.push(Item { id: item_id, subtype: Some(amount) });
-                        world.apply(Report::ShopGoods { money, sellable: vec![] }, now, &mut events);
+                        world.apply(Report::ShopGoods { money: money.into(), sellable: vec![] }, now, &mut events);
                     }
                     Deed::MoveThing { from: Place::Held { container, index }, to: Place::Worn(slot), .. } => {
                         world.inventory[slot] =
