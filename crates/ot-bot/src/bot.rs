@@ -131,6 +131,7 @@ pub async fn run_session(
     behavior: &mut watch::Receiver<Rc<Behavior>>,
     status: &Rc<RefCell<BotStatus>>,
     (people, savings): (&Rc<RefCell<People>>, &Rc<std::cell::Cell<Option<u32>>>),
+    sales: Rc<RefCell<crate::brain::shopping::Sales>>,
     stop: &mut watch::Receiver<bool>,
 ) -> Result<SessionEnd> {
     let name = entry.name.as_str();
@@ -156,6 +157,7 @@ pub async fn run_session(
         online: Rc::clone(&setup.online),
         people: Rc::clone(people),
         savings: Rc::clone(savings),
+        sales,
         wardrobe: Rc::clone(&setup.wardrobe),
         figure: crate::wardrobe::Figure { sex: Some(entry.gender), looks: Rc::clone(&setup.looks) },
         owner,

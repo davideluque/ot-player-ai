@@ -369,6 +369,7 @@ async fn supervise(
     // What it has in the bank, as far as it knows: likewise. Without it a bot far
     // from home would think it cannot pay the way back.
     let savings = Rc::new(std::cell::Cell::new(remembered.bank));
+    let sales = Rc::default();
     let people = Rc::new(RefCell::new(People::remember(remembered, pen)));
     // After the server's waiting list the bot asks again when told to, not in turn.
     let mut in_queue = false;
@@ -425,7 +426,9 @@ async fn supervise(
         }
         let began = Instant::now();
         let logins = status.borrow().logins;
-        let outcome = bot::run_session(&setup, &entry, &mut behavior, &status, (&people, &savings), &mut stop).await;
+        let memory = (&people, &savings);
+        let outcome =
+            bot::run_session(&setup, &entry, &mut behavior, &status, memory, Rc::clone(&sales), &mut stop).await;
         let was_online = status.borrow().logins > logins;
         let lost_line = was_online && matches!(&outcome, Err(_) | Ok(SessionEnd::ConnectionLost));
         let back_soon = lost_line && rules.fights.hands_over;
@@ -1476,7 +1479,15 @@ mod tests {
             let (mut stop, savings) = (self.stop.subscribe(), Rc::default());
             let logins = self.status.borrow().logins;
             let memory = (&self.people, &savings);
-            let session = bot::run_session(&self.setup, &self.entry, &mut behavior, &self.status, memory, &mut stop);
+            let session = bot::run_session(
+                &self.setup,
+                &self.entry,
+                &mut behavior,
+                &self.status,
+                memory,
+                Rc::default(),
+                &mut stop,
+            );
             let happens = async {
                 until("the bot in the game", || self.status.borrow().logins > logins).await;
                 happens.await;

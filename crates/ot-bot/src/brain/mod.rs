@@ -202,6 +202,8 @@ pub struct Shared {
     pub people: Rc<RefCell<temperament::People>>,
     /// What this bot has in the bank, as far as it knows. Likewise.
     pub savings: Rc<std::cell::Cell<Option<u32>>>,
+    /// Loot set aside for shops, from one login to the next.
+    pub sales: Rc<RefCell<shopping::Sales>>,
     /// What each bot wears, from one run of the program to the next.
     pub wardrobe: Rc<RefCell<crate::wardrobe::Wardrobe>>,
     /// Whether this bot is a woman or a man, and whose looks are whose.
@@ -441,6 +443,7 @@ impl Brain {
         let pace = pace::Pace::of(&personality, rng.clone().next_u64());
         let nowhere = nowhere::Nowhere::of(&personality, rng.clone().next_u64());
         let mut pack = pack::Pack::of(&shared.vocation);
+        pack.shops.sales = Rc::clone(&shared.sales);
         pack.band = Some((Rc::clone(&shared.bands), shared.owner));
         if let Some(balance) = shared.savings.get() {
             pack.shops.learn_balance(balance, f64::NEG_INFINITY);
@@ -1376,6 +1379,9 @@ impl Brain {
         let kit = if now - arrived < SETTLE_IN_SECONDS {
             pack::Kit { bag: true, armed: pack::Armed::Ready, food: 1, archer: false }
         } else {
+            if let Some(loot) = &behavior.pack.loot {
+                self.pack.count_sales(loot, world, &self.shared.knowledge);
+            }
             self.pack.kit(world, &self.shared.knowledge)
         };
         // Mana is to a wand what arrows are to a bow, and what a mage heals itself
@@ -1612,7 +1618,7 @@ impl Brain {
         let steals_from_real = self.behavior.temperaments.steal_from_real_players && !gives_way;
         if let Some(loot) = &self.behavior.pack.loot {
             let eyes = finds::Eyes { world, knowledge: &self.shared.knowledge, loot, is_bot: &is_bot };
-            self.finds.watch(&eyes, &mut self.rng, now);
+            self.finds.watch(&eyes, &self.pack, &mut self.rng, now);
             let players_too = steals_from_real;
             let (knowledge, is_bot) = (&*self.shared.knowledge, &is_bot);
             let curious = bodies::curiosity(self.personality.greedy);
@@ -2555,7 +2561,7 @@ mod tests {
         brain_with(plans, Shared::default())
     }
 
-    fn brain_with(plans: &str, shared: Shared) -> Brain {
+    pub(super) fn brain_with(plans: &str, shared: Shared) -> Brain {
         let text = format!("[need.restless]\nrise_per_minute = 1\nfall_per_minute = 1\n[goal.go]\nplan = \"main\"\nscore = [{{ input = \"always\" }}]\n{plans}");
         let behavior =
             Behavior::from_sources(&[("test.toml".to_string(), text)], &[], crate::profile::rules()).unwrap();
@@ -3722,6 +3728,49 @@ mod tests {
         }
         world.stats.free_capacity = 100_000;
         (brain, world)
+    }
+
+    #[test]
+    fn after_starting_up_it_counts_the_armour_in_the_bag_once() {
+        use crate::knowledge::PlaceKind;
+        use ot_data::npcs::Ware;
+        use ot_game::{Item, Slot};
+
+        let (chain, rope) = (21, 22);
+        let mut world = world();
+        let mut items = world.items().clone();
+        items.set_name(chain, "chain armor");
+        items.set_name(rope, "rope");
+        let potion = items.id_of("mana potion").unwrap();
+        world.set_items_for_tests(Rc::new(items));
+        let here = Position::new(102, 102, 7);
+        crate::world::tests::stand_at(&mut world, here);
+        let mut town = crate::knowledge::tests::knowledge(&["#######", "#..T..#", "#.....#", "#..N..#", "#######"]);
+        let dealer = town.places_of(PlaceKind::Shop, here)[0].name.clone();
+        town.learn_wares(&dealer, [chain, rope, potion].map(|item| Ware { item, charges: 0, pays: 20 }).into());
+        let shared = Shared { knowledge: Rc::new(town), ..Shared::default() };
+        let plan = "[plan.main]\nsteps = [{ wait = 600 }]\n[pack.loot]\nworth = 20\nkeep = [\"rope\"]\n\
+                    [reflex.heal]\nbelow = 0.5\nmana_potions = [\"mana potion\"]";
+        let mut brain = brain_with(plan, shared.clone());
+        has(&mut world, 200, 100);
+        world.inventory[Slot::Back] = Some(Item::new(crate::world::tests::OLD_SHOE));
+        let items = [chain, rope, chain, potion].map(Item::new).into();
+        world.containers.insert(0, crate::world::Container { capacity: 20, items, ..Default::default() });
+        brain.pack = std::mem::take(&mut brain.pack).with_open_bag(0);
+        brain.tick(&world, 1.0, &mut Vec::new());
+        assert_eq!(brain.pack.shops.for_sale(chain), 0);
+        brain.tick(&world, 1.0 + SETTLE_IN_SECONDS, &mut Vec::new());
+        assert_eq!([chain, rope, potion].map(|item| brain.pack.shops.for_sale(item)), [2, 0, 0]);
+        brain.pack.shops.no_longer_for_sale(chain);
+        brain.tick(&world, 20.0, &mut Vec::new());
+        assert_eq!(brain.pack.shops.for_sale(chain), 1);
+        // A new connection in the same run keeps the count.
+        drop(brain);
+        let mut back = brain_with(plan, shared);
+        back.pack = std::mem::take(&mut back.pack).with_open_bag(0);
+        back.in_the_game_since = Some(-100.0);
+        back.tick(&world, 1.0, &mut Vec::new());
+        assert_eq!(back.pack.shops.for_sale(chain), 1);
     }
 
     #[test]
