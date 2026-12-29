@@ -646,7 +646,7 @@ impl Pack {
         let Some((number, bag)) = self.bag.and_then(|number| Some((number, world.containers.get(&number)?))) else {
             return;
         };
-        let room = bag.items.len() < usize::from(bag.capacity);
+        let free = usize::from(bag.capacity).saturating_sub(bag.items.len());
         let prefers = prefers(world.rules, &self.vocation);
         let pile = world.rules.things.pile;
         let step = arming(
@@ -654,7 +654,7 @@ impl Pack {
             &world.inventory,
             number,
             &bag.items,
-            room,
+            free,
             self.quiver(world),
             &self.unwearable,
             prefers,
@@ -1581,12 +1581,13 @@ fn arming(
     inventory: &Inventory,
     number: u8,
     bag: &[Item],
-    room: bool,
+    free: usize,
     quiver: Option<&Container>,
     refused: &[u16],
     prefers: Option<WeaponKind>,
     pile: u32,
 ) -> Option<(Deed, Option<Slot>)> {
+    let room = free > 0;
     let stow = |slot: Slot, item: Item| {
         let (from, to, count) = (Place::Worn(slot), Place::Worn(BACK), item.count().min(pile) as u8);
         room.then_some((Deed::MoveThing { from, item_id: item.id, to, count }, None))
@@ -1619,7 +1620,12 @@ fn arming(
             }
             choice.arms.two_handed || *slot == WEAPON_HAND || arms(item).is_some_and(|a| a.two_handed || fights(a.kind))
         };
-        return match HANDS.iter().filter_map(held).find(in_the_way) {
+        // If only the shield fits, the spear stays in hand and the shield goes straight back on.
+        let mut blocked = HANDS.iter().filter_map(held).filter(in_the_way);
+        if blocked.clone().count() > free {
+            return None;
+        }
+        return match blocked.next() {
             Some((slot, item)) => stow(slot, item),
             None => Some(wear(index, WEAPON_HAND)),
         };
@@ -1726,7 +1732,8 @@ pub(crate) mod tests {
         prefers: Option<WeaponKind>,
     ) -> Option<(Deed, Option<Slot>)> {
         let pile = crate::profile::rules().things.pile;
-        super::arming(items, inventory, number, bag, room, None, refused, prefers, pile)
+        let free = if room { HANDS.len() } else { 0 };
+        super::arming(items, inventory, number, bag, free, None, refused, prefers, pile)
     }
 
     /// Does what the server would do with the move, so the next can be asked for.
@@ -1792,7 +1799,7 @@ pub(crate) mod tests {
         let pile = crate::profile::rules().things.pile;
         let of = |id, count| Item { id, subtype: Some(count) };
         let next = |inventory: &Inventory, bag: &[Item], open: Option<&Container>| {
-            super::arming(&items, inventory, 0, bag, true, open, &[], archer, pile)
+            super::arming(&items, inventory, 0, bag, HANDS.len(), open, &[], archer, pile)
         };
         let from_bag = |index, item_id, to, count| {
             let from = Place::Held { container: 0, index };
