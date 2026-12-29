@@ -104,6 +104,46 @@ fn reads_both_folders_of_a_server() {
 }
 
 #[test]
+fn stairs_that_send_a_player_back_are_scripted_even_without_a_mark_on_the_map() {
+    let dir = server("stairs");
+    let folder = dir.join("data-town/scripts/movements/town");
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::write(
+        folder.join("stairs.lua"),
+        br#"local back = MoveEvent()
+function back.onStepIn(creature, item, position, fromPosition)
+    creature:teleportTo(fromPosition)
+    return true
+end
+back:type("stepin")
+back:id(700, 1948)
+back:register()
+
+local hint = MoveEvent()
+function hint.onStepIn(creature, item, position, fromPosition)
+    -- creature:teleportTo(fromPosition)
+    return true
+end
+hint:id(410)
+hint:register()
+"#,
+    )
+    .unwrap();
+    let folders = Folders::find(&Source { dir: &dir, map_file: Path::new("") }).unwrap();
+    // Give the ground and the item added by the layer the same change of floor.
+    let items = ItemTypes::from_types([410, 1948].map(|id| crate::ItemType {
+        id,
+        floor_change: true,
+        floor: crate::items::floor::NORTH,
+        ..Default::default()
+    }));
+    let (map, _) = read_map(&folders, &items).unwrap();
+    std::fs::remove_dir_all(dir).unwrap();
+    let flags = |x| map.tiles.get(&(x, 100, 7)).unwrap().flags;
+    assert_eq!([100, 101, 102].map(flags), [0, tile_flag::SCRIPTED, tile_flag::SCRIPTED]);
+}
+
+#[test]
 fn whatever_is_missing_or_empty_is_an_error_that_names_it() {
     for (file, empty) in [
         ("data/items/appearances.dat", ""),

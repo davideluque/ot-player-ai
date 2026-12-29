@@ -129,6 +129,11 @@ pub fn read_map(folders: &Folders, items: &ItemTypes) -> Result<(Map, String), D
     for at in &layers.scripted {
         map.tiles.mark(at, tile_flag::SCRIPTED);
     }
+    let mut stairs = Vec::new();
+    for dir in [&folders.data, &folders.pack] {
+        passages::scripted_stairs(dir, items, &mut stairs)?;
+    }
+    map.tiles.mark_items(&stairs, tile_flag::SCRIPTED);
     Ok((map, id))
 }
 
