@@ -133,7 +133,8 @@ crazy_chance = 0.15  # each time they go hunting
 
 [need.hunt]
 rise_per_minute = 0.06  # for a bot of middling courage; the brave want out sooner
-island_until_level = 20  # at home on the beginners' island the wish fades to nothing by this level
+island_until_level = 20  # from here on villagers make short trips and take longer to want another
+island_hunt_floor = 0.47  # just enough for the draw even against the laziest hang_out (0.85 × 0.55)
 
 [goal.hunt]
 plan = "go_hunting"

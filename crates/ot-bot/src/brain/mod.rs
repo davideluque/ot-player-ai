@@ -190,6 +190,8 @@ pub struct Shared {
     pub claims: Rc<RefCell<Claims>>,
     /// Which of them hunt together.
     pub bands: Rc<RefCell<band::Bands>>,
+    /// Which of them talks with which real player.
+    pub partners: Rc<RefCell<talk::Partners>>,
     /// Lower-case names of all the bots this program runs.
     pub bots: Rc<RefCell<HashSet<String>>>,
     /// Those of them that are in the game right now, by this program's hand:
@@ -742,14 +744,22 @@ impl Brain {
         travel::home_of(&self.shared.knowledge, self.shared.home.as_deref(), self.shared.owner)
     }
 
-    /// Only those who live on the island lose interest in hunting as they grow.
-    fn hunt_share(&self, world: &World) -> f64 {
-        let Some(until) = self.behavior.needs.island_until_level else { return 1.0 };
+    /// The share of the wish that counts in the draw, then the share of the usual
+    /// hunting time and of the rate at which the wish returns.
+    fn hunt_share(&self, world: &World) -> (f64, f64) {
+        let rates = &self.behavior.needs;
+        let Some(until) = rates.island_until_level else { return (1.0, 1.0) };
         let level = u32::from(world.stats.level);
         if level <= 1 || !self.shared.on_island(world) || self.home_city() != self.shared.knowledge.beginners() {
-            return 1.0;
+            return (1.0, 1.0);
         }
-        f64::from(until.saturating_sub(level)) / f64::from(until)
+        // A full wish still gets nearly half the draws against hanging out. At three tenths
+        // of the usual pace a middling villager hunts for about 13 minutes and rests for 50.
+        if level >= until {
+            return (rates.island_hunt_floor, 0.3);
+        }
+        let share = f64::from(until - level) / f64::from(until);
+        (share.max(rates.island_hunt_floor), 1.0)
     }
 
     /// Now and then, with nothing under way: is there a reason to go elsewhere?
@@ -907,8 +917,18 @@ impl Brain {
                 let facts = self.facts(world);
                 let clock = (self.clock)() as u64;
                 let (social, people) = (self.personality.social, &*people);
-                let scene =
-                    talk::Scene { world, defs, bots: &bots, people, facts: &facts, social, still: false, now, clock };
+                let scene = talk::Scene {
+                    world,
+                    defs,
+                    bots: &bots,
+                    people,
+                    partners: &self.shared.partners,
+                    facts: &facts,
+                    social,
+                    still: false,
+                    now,
+                    clock,
+                };
                 let (company, orders) = (&self.company, &self.behavior.company);
                 // Nor does a thief that is told off make small talk about it.
                 let is_order = |speaker: &str, said: &[String]| {
@@ -931,7 +951,7 @@ impl Brain {
             patient: self.personality.patient,
             lazy: self.personality.lazy,
             busy: false,
-            spent: self.spent || self.hunt_share(world) == 0.0,
+            spent: self.spent || self.hunt_share(world).0 == 0.0,
             must_leave: self.making_room.is_some(),
             hunts: world.pos.zip(self.hunting_ground()).is_some_and(|(here, ground)| tree::is_on(ground, here)),
             at_me: &[],
@@ -1247,7 +1267,8 @@ impl Brain {
         let elapsed = self.last_tick.map_or(0.0, |t| (now - t).clamp(0.0, 5.0));
         self.last_tick = Some(now);
         let on_the_move = now - self.last_step < ON_THE_MOVE_SECONDS;
-        self.needs.update(elapsed, on_the_move, &self.behavior.needs, &self.personality);
+        let (hunt_share, hunt_pace) = self.hunt_share(world);
+        self.needs.update(elapsed, on_the_move, &self.behavior.needs, &self.personality, hunt_pace);
 
         let behavior = Rc::clone(&self.behavior);
         let goals = &behavior.goals;
@@ -1317,7 +1338,6 @@ impl Brain {
         };
         // With others, it plans for all of them.
         let hunter = self.shared.bands.borrow().together(self.shared.owner, hunter);
-        let hunt_share = self.hunt_share(world);
         self.tell_the_others(world, &kit, hunt_share > 0.0, now);
         // Going along with somebody, it has no plans of its own.
         let own_plans = self.company.with().is_none();
@@ -1995,6 +2015,7 @@ impl Brain {
                 hunter,
                 trip: &mut self.trip,
                 trip_over: &mut self.trip_over,
+                hunt_pace,
                 hunted: &mut self.hunted,
                 daring: &mut self.daring,
                 journey: &mut self.journey,
@@ -2097,7 +2118,18 @@ impl Brain {
             let greets = self.reactions.tick(&self.behavior.reactions, &scene, &mut self.voice, &mut self.rng, out);
             let talks = self.behavior.talk.as_ref().zip(about_me.as_ref()).and_then(|(defs, (facts, still))| {
                 let (social, people, clock) = (self.personality.social, &*people, (self.clock)() as u64);
-                let scene = talk::Scene { world, defs, bots: &bots, people, facts, social, still: *still, now, clock };
+                let scene = talk::Scene {
+                    world,
+                    defs,
+                    bots: &bots,
+                    people,
+                    partners: &self.shared.partners,
+                    facts,
+                    social,
+                    still: *still,
+                    now,
+                    clock,
+                };
                 self.talker.tick(&scene, &mut self.voice, &mut self.rng)
             });
             greets.into_iter().chain(talks).reduce(f64::max)
@@ -2486,10 +2518,32 @@ mod tests {
         };
         assert_eq!(hunts(true, true, 1), (0.8, true, true));
         assert_eq!(hunts(true, true, 10), (0.4, true, true));
-        assert_eq!(hunts(true, true, 20), (0.0, false, false));
-        assert_eq!(hunts(true, true, 21), (0.0, false, false));
+        assert_eq!(hunts(true, true, 20), (0.8 * 0.47, true, true));
+        assert_eq!(hunts(true, true, 21), (0.8 * 0.47, true, true));
+        assert_eq!(hunts(true, true, 100), (0.8 * 0.47, true, true));
         assert_eq!(hunts(false, true, 20), (0.8, true, true));
         assert_eq!(hunts(true, false, 20), (0.8, true, true));
+    }
+
+    #[test]
+    fn an_older_villager_hunts_briefly_and_wants_to_go_back_slowly() {
+        let (mut brain, mut world) = among_snakes(true);
+        let knowledge = &brain.shared.knowledge;
+        brain.shared.home = Some(knowledge.cities()[knowledge.beginners().unwrap()].name.clone());
+        let files = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../behavior");
+        let rates = Behavior::load(&files, &[], crate::profile::rules()).unwrap().needs;
+        Rc::make_mut(&mut brain.behavior).needs = rates;
+        world.stats.level = 20;
+        brain.needs.set(needs::Need::Hunt, 0.1);
+        let mut out = Vec::new();
+        brain.tick(&world, 1.0, &mut out);
+        brain.tick(&world, 6.0, &mut out);
+        let rise = brain.needs.get(needs::Need::Hunt) - 0.1;
+        assert!((0.001..0.002).contains(&rise), "in five seconds: {rise}");
+        assert!(brain.plan_fights);
+        // The ten minutes among the snakes have become three.
+        brain.tick(&world, 182.0, &mut out);
+        assert!(!brain.plan_fights);
     }
 
     fn among_snakes(island: bool) -> (Brain, World) {
