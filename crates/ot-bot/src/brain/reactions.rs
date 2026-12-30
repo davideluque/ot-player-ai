@@ -10,7 +10,7 @@ use super::relations::Tie;
 use crate::config::Personality;
 use crate::rng::Rng;
 use crate::voice::Voice;
-use crate::world::{Event, World};
+use crate::world::{Creature, Event, World};
 use ot_game::deed::Speech;
 use ot_game::Deed;
 use ot_game::{CreatureKind, Direction, Position};
@@ -234,6 +234,9 @@ impl Reactions {
     ) -> Option<f64> {
         let (Some(me), Some(here)) = (scene.world.me(), scene.world.pos) else { return None };
         let now = scene.now;
+        let can_greet = |other: &Creature| {
+            other.health_percent > 0 && !super::hunting::is_badly_hurt(other, scene.personality.social)
+        };
         if now >= self.next_look {
             self.next_look = now + LOOK_EVERY_SECONDS;
             self.forget_the_old(defs, now);
@@ -243,6 +246,7 @@ impl Reactions {
                     .visible_creatures()
                     .filter(|c| c.kind == CreatureKind::Player && c.id != me.id)
                     .filter(|c| c.pos.z == here.z && c.pos.distance(here) <= def.within)
+                    .filter(|c| can_greet(c))
                     .map(|c| (c.id, c.name.clone(), c.pos))
                     .collect();
                 for (id, name, at) in near {
@@ -281,15 +285,20 @@ impl Reactions {
         self.pending = waiting;
         for mut pending in due {
             let Some(def) = defs.get(pending.reaction) else { continue };
-            // Too soon after the last one: say nothing rather than chatter.
-            if self.last_used.get(&def.name).is_some_and(|t| now - t < def.cooldown_seconds) {
-                continue;
-            }
             // The other one walked off in the meantime. Once the bot is typing, or was
             // called by name, being in sight is enough.
-            let Some(other) = scene.world.visible_creatures().find(|c| c.id == pending.person_id) else { continue };
+            let Some(other) = scene.world.creatures.get(&pending.person_id).filter(|c| c.visible) else { continue };
             let committed = pending.named || pending.line.is_some();
             if other.pos.z != here.z || (!committed && other.pos.distance(here) > def.within + 3) {
+                continue;
+            }
+            // Keep the greeting here until it can be said, so we can still check their health.
+            if !can_greet(other) || (pending.line.is_some() && !voice.can_say_now(now)) {
+                self.pending.push(pending);
+                continue;
+            }
+            // Too soon after the last one: say nothing rather than chatter.
+            if self.last_used.get(&def.name).is_some_and(|t| now - t < def.cooldown_seconds) {
                 continue;
             }
             let person = pending.person.to_lowercase();
@@ -325,7 +334,12 @@ impl Reactions {
             }
             self.linger_until = now + rng.range(0.6, 1.6);
         }
-        let busy = self.pending.iter().filter(|p| p.named || p.line.is_some()).map(|p| p.due + 0.3);
+        let busy = self
+            .pending
+            .iter()
+            .filter(|p| p.named || p.line.is_some())
+            .filter(|p| scene.world.creatures.get(&p.person_id).is_some_and(can_greet))
+            .map(|p| p.due + 0.3);
         busy.chain((self.linger_until > now).then_some(self.linger_until)).reduce(f64::max)
     }
 }
