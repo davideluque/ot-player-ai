@@ -305,8 +305,9 @@ struct Visit {
     /// Items already offered for sale here, and errands already bought for.
     sold: Vec<u16>,
     tried: Vec<Errand>,
-    // Deliveries can land outside the open backpack. Never order them twice.
-    ammo_left: Option<u32>,
+    // The kind it chose, and how many are still to be ordered. Deliveries can
+    // land outside the open backpack: never order them twice.
+    ammo: Option<(u16, u32)>,
     /// What may still be spent here; settled when the first purchase is thought of.
     allowance: Option<u32>,
     pending: Option<Pending>,
@@ -563,7 +564,7 @@ impl Shopping {
                             deals: 0,
                             sold: Vec::new(),
                             tried: Vec::new(),
-                            ammo_left: None,
+                            ammo: None,
                             allowance: None,
                             pending: None,
                             done: false,
@@ -1165,7 +1166,7 @@ impl<'a> Wishes<'a> {
                     };
                     let mut missing = self.short_of(*errand);
                     if *errand == Errand::Ammo {
-                        missing = missing.min(visit.ammo_left.unwrap_or(missing));
+                        missing = missing.min(visit.ammo.map_or(missing, |(_, left)| left));
                     }
                     let amount = |o: &ShopOffer| self.affordable(*errand, o, allowance, missing);
                     let offers = shop.offers.iter().filter(|o| amount(o) > 0);
@@ -1203,7 +1204,8 @@ impl<'a> Wishes<'a> {
                                 .supplies
                                 .as_ref()
                                 .is_some_and(|s| u32::from(self.world.stats.level) >= s.ammo_upgrade_level);
-                            offers.filter(|o| self.ammo_offer(o.item_id, o.buy_price)).min_by_key(|o| {
+                            let same = |o: &&ShopOffer| visit.ammo.is_none_or(|(kind, _)| kind == o.item_id);
+                            offers.filter(same).filter(|o| self.ammo_offer(o.item_id, o.buy_price)).min_by_key(|o| {
                                 // Only pay extra if the whole refill fits this visit's allowance.
                                 let attack = if upgrade && missing <= allowance / o.buy_price {
                                     self.world.item_types().arms(o.item_id).map_or(0, |a| a.attack)
@@ -1220,9 +1222,9 @@ impl<'a> Wishes<'a> {
                     };
                     // One deal moves only so many: a quiver takes several.
                     if *errand == Errand::Ammo {
-                        visit.ammo_left = offer.map(|o| missing - amount(o));
+                        visit.ammo = offer.map(|o| (o.item_id, missing - amount(o)));
                     }
-                    if *errand != Errand::Ammo || visit.ammo_left.unwrap_or(0) == 0 {
+                    if *errand != Errand::Ammo || visit.ammo.is_none_or(|(_, left)| left == 0) {
                         visit.tried.push(*errand);
                     }
                     if let Some(offer) = offer {
@@ -1609,7 +1611,7 @@ mod tests {
             deals: 0,
             sold: Vec::new(),
             tried: Vec::new(),
-            ammo_left: None,
+            ammo: None,
             allowance: None,
             pending: None,
             done: false,
