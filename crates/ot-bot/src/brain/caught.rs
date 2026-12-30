@@ -4,6 +4,7 @@
 
 use crate::brain::company::{meant, without_name, words_of};
 use crate::config::Personality;
+use crate::day::talks::{Line, Outcome, Reply as Answer};
 use crate::rng::Rng;
 
 /// A complaint so long after it took something is about that.
@@ -56,6 +57,15 @@ struct Theft {
     settled: bool,
 }
 
+#[derive(Debug)]
+struct Pending {
+    body: u64,
+    name: String,
+    reply: Reply,
+    due: f64,
+    answer: Option<Answer>,
+}
+
 #[derive(Debug, Default)]
 pub struct Caught {
     /// It is no thief: it took the body for left behind, and is sorry.
@@ -65,7 +75,7 @@ pub struct Caught {
     /// Who has complained, by lower-case name, and when.
     complaints: Vec<(String, f64)>,
     /// What it is about to answer: about which body, to whom, and when.
-    replies: Vec<(u64, String, Reply, f64)>,
+    replies: Vec<Pending>,
 }
 
 /// Whether somebody calls it a thief, in the words of the data files. `said` is without
@@ -117,8 +127,22 @@ impl Caught {
     /// one and complains again gets another. What is still to be said about the theft before
     /// has nothing to do with it.
     pub fn hears(&mut self, name: &str, personality: &Personality, rng: &mut Rng, now: f64) {
+        self.complaint(name, personality, rng, now, None);
+    }
+
+    pub(super) fn complaint(
+        &mut self,
+        name: &str,
+        personality: &Personality,
+        rng: &mut Rng,
+        now: f64,
+        line: Option<&Line>,
+    ) {
+        if let Some(line) = line {
+            line.reason(Outcome::Order);
+        }
         let who = name.to_lowercase();
-        let waits = |body: u64| self.replies.iter().any(|(about, ..)| *about == body);
+        let waits = |body: u64| self.replies.iter().any(|p| p.body == body);
         let open = |theft: &&Theft| {
             !theft.settled && theft.cheeky_to.as_ref().is_none_or(|to| *to == who) && !waits(theft.body)
         };
@@ -130,7 +154,9 @@ impl Caught {
         let before = self.complaints.iter().filter(|(other, _)| *other == who).count();
         self.complaints.push((who, now));
         let reply = if self.honest { Reply::GivesIn } else { decide(personality, before, rng) };
-        self.replies.push((body, name.to_string(), reply, now + rng.range(THINKS_SECONDS.0, THINKS_SECONDS.1)));
+        let due = now + rng.range(THINKS_SECONDS.0, THINKS_SECONDS.1);
+        let answer = line.map(|line| line.expecting(false));
+        self.replies.push(Pending { body, name: name.into(), reply, due, answer });
     }
 
     /// It was asked to leave, and goes: that is its answer to everything.
@@ -143,8 +169,12 @@ impl Caught {
 
     /// What it does about a complaint, once it has thought about it.
     pub fn answers(&mut self, now: f64) -> Option<(String, Reply)> {
-        let due = self.replies.iter().position(|(.., at)| now >= *at)?;
-        let (body, name, reply, _) = self.replies.remove(due);
+        self.answer_to(now).map(|(name, reply, _)| (name, reply))
+    }
+
+    pub(super) fn answer_to(&mut self, now: f64) -> Option<(String, Reply, Option<Answer>)> {
+        let due = self.replies.iter().position(|p| now >= p.due)?;
+        let Pending { body, name, reply, answer, .. } = self.replies.remove(due);
         if let Some(theft) = self.theft.as_mut().filter(|theft| theft.body == body) {
             // Answered for, unless they insist.
             if reply == Reply::Cheeky && theft.cheeky_to.is_none() {
@@ -153,7 +183,7 @@ impl Caught {
                 theft.settled = true;
             }
         }
-        Some((name, reply))
+        Some((name, reply, answer))
     }
 }
 

@@ -124,7 +124,11 @@ Choose 1 to 168 hours, or leave the number out for the last 12 hours.
 
 At startup and every 15 minutes, the bots write a summary of the last 24 hours
 to `report.txt` in the runtime folder. Keep it and its running totals in
-`report.json` private. Both files can contain players' names from fights and deaths.
+`report.json` private. Both files can contain players' names from fights, deaths
+and conversations. The first count under TALKS WITH PLAYERS is the number of
+directed lines that no bot answered within 15 seconds. The other counts are per
+listening bot. Asking what the player meant counts as a reply. Topics come from
+the behavior files. Neither file includes what players said.
 
 `sudo bots start` enables startup at boot. `sudo bots stop` disables it.
 Recovery after a real reboot is untested.

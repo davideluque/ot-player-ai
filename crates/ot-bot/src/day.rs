@@ -1,6 +1,8 @@
 //! The owner's last day. Only the facts below go into either file. In particular
 //! no sentence from the game, the log or a bot's status is ever copied.
 
+pub(crate) mod talks;
+
 use crate::brain::duel::{Choice, End};
 use crate::brain::tree::Reason;
 use crate::knowledge::{Knowledge, PlaceKind};
@@ -76,6 +78,7 @@ impl Reason {
 
 #[derive(Clone, Debug)]
 pub(crate) enum Fact {
+    Talk(talks::Line),
     Fault(Fault),
     GaveUp(String, Reason),
     Unanswered(Fault, KnownNpc),
@@ -240,6 +243,8 @@ struct Sums {
     killers: BTreeMap<String, u64>,
     fights: u64,
     bot_fights: u64,
+    #[serde(default)]
+    talks: talks::Talks,
     health: Hour,
     bots: BTreeMap<String, Bot>,
 }
@@ -269,6 +274,7 @@ impl Book {
 #[derive(Default)]
 pub(crate) struct Day {
     book: Book,
+    exchanges: Vec<talks::Exchange>,
     bots: Rc<RefCell<HashSet<String>>>,
     started: u64,
     // These are counters since this start. Never subtract yesterday's process.
@@ -330,6 +336,7 @@ impl Day {
     }
 
     pub(crate) fn count(&mut self, now: u64, statuses: &[Rc<RefCell<BotStatus>>]) {
+        self.settle(now);
         for status in statuses {
             let status = status.borrow();
             let Tally { hunting, shopping, idle, walking, offline, .. } = status.day;
@@ -361,6 +368,7 @@ impl Day {
 
     pub(crate) fn record(&mut self, now: u64, bot: &str, place: Option<Position>, fact: Fact) {
         let (kind, other) = match fact {
+            Fact::Talk(line) => return self.heard(now, bot, line),
             Fact::GaveUp(goal, reason) => {
                 let pairs = &mut self.sums(now).gave_up;
                 if let Some(pair) = pairs.iter_mut().find(|p| p.goal == goal && p.reason == reason) {
@@ -522,6 +530,7 @@ struct Run {
 impl Book {
     fn text(&self, run: &Run, now: u64, memory_kib: Option<u64>) -> String {
         let from = now.saturating_sub(DAY);
+        let mut talks = talks::Talks::default();
         let mut hours = BTreeMap::<u64, Hour>::new();
         let mut bots = BTreeMap::<&str, Bot>::new();
         let mut faults = BTreeMap::<Fault, Count>::new();
@@ -538,6 +547,7 @@ impl Book {
             nobody = nobody.saturating_add(sums.nobody);
             fights = fights.saturating_add(sums.fights);
             bot_fights = bot_fights.saturating_add(sums.bot_fights);
+            talks.add(&sums.talks);
             hours.entry(at).or_default().add(&sums.health);
             for (bot, totals) in &sums.bots {
                 bots.entry(bot).or_default().add(totals);
@@ -611,6 +621,8 @@ impl Book {
         }
         line(format!("{} more fights", fights.saturating_add(bot_fights).saturating_sub(shown)));
 
+        talks.write(&mut line);
+
         line("BY HOUR UTC  online low/average  load per processor".into());
         for (at, hour) in hours.iter().rev() {
             let average = |sum: f64, n: u64| if n == 0 { "?".into() } else { format!("{:.2}", sum / n as f64) };
@@ -667,10 +679,9 @@ fn read(path: &Path) -> io::Result<Book> {
     let mut bytes = Vec::new();
     fs::File::open(path)?.take(MAX_SAVED).read_to_end(&mut bytes)?;
     let book: Book = serde_json::from_slice(&bytes)?;
-    let bad_hour = book
-        .hours
-        .iter()
-        .any(|(&at, parts)| at % HOUR != 0 || parts.len() > 5 || parts.iter().any(|s| s.through / HOUR != at / HOUR));
+    let bad_hour = book.hours.iter().any(|(&at, parts)| {
+        at % HOUR != 0 || parts.len() > 5 || parts.iter().any(|s| s.through / HOUR != at / HOUR || !s.talks.valid())
+    });
     let too_many = book.fights.len() > FIGHTS || book.bot_fights.len() > FIGHTS;
     if book.version != FORMAT || book.hours.len() > 25 || bad_hour || too_many {
         return Err(io::ErrorKind::InvalidData.into());
@@ -710,7 +721,7 @@ impl Writer {
             loop {
                 let now = today();
                 day.borrow_mut().prune(now);
-                let book = day.borrow().book.clone();
+                let book = day.borrow().snapshot(now);
                 let dir = dir.clone();
                 let written = tokio::task::spawn_blocking(move || -> io::Result<()> {
                     let text = book.text(&run, now, memory_kib());
@@ -753,7 +764,7 @@ pub(crate) fn from_facts(facts: Vec<Fact>) -> String {
     for fact in facts {
         day.record(100, "Bot", None, fact);
     }
-    day.book.text(&Run { version: "test", started: 0, health_page: false }, 100, None)
+    day.snapshot(120).text(&Run { version: "test", started: 0, health_page: false }, 120, None)
 }
 
 #[cfg(test)]
