@@ -2165,9 +2165,10 @@ pub(crate) mod tests {
         let mut world = World::new(std::rc::Rc::new(items()), crate::profile::rules());
         world.pos = Some(at);
         world.stats.free_capacity = 100_000;
-        let take = vec!["gold coin".into(), "sword".into()];
-        let loot = Loot { take, free_ounces: 17, food: 0, worth: None, keep: Vec::new() };
-        let (knowledge, mut mover, mut rng) = (Knowledge::default(), Mover::default(), Rng::seeded(1));
+        let take = vec!["gold coin".into(), "platinum coin".into(), "sword".into()];
+        let loot = Loot { take, free_ounces: 17, food: 12, worth: None, keep: Vec::new() };
+        let (mut knowledge, mut mover, mut rng) = (Knowledge::default(), Mover::default(), Rng::seeded(1));
+        knowledge.learn_foods(&[ot_data::foods::Food { item: HAM, filling: 30 }]);
         let gold = |count| Item { id: COIN, subtype: Some(count) };
         let mut takes = |carried: &[Item], body: &[Item]| {
             world.containers.insert(0, Container { capacity: 3, items: carried.to_vec(), ..Default::default() });
@@ -2187,6 +2188,10 @@ pub(crate) mod tests {
         assert_eq!(takes(&[sword, gold(100)], &[sword, gold(5)]), Some(COIN), "no more fit on that pile");
         assert_eq!(takes(&[sword, gold(40)], &[sword, gold(5)]), Some(SWORD), "the coins have their place");
         assert_eq!(takes(&[sword, sword], &[sword]), None);
+        assert_eq!(takes(&[sword, sword], &[sword, Item::new(PLATINUM)]), Some(PLATINUM));
+        let ham = Item::new(HAM);
+        assert_eq!(takes(&[sword, sword], &[ham]), Some(HAM), "with nothing to eat that comes first");
+        assert_eq!(takes(&[sword, ham], &[ham, gold(5)]), Some(COIN), "it has something to eat");
     }
 
     #[test]
