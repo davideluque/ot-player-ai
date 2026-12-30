@@ -817,11 +817,10 @@ impl<'a, 'p> Wishes<'a, 'p> {
                 continue;
             }
             let held = count(&|id| id == s.rune_id);
-            if held > 0 {
+            if held > r.count / 2 {
                 stocked[spare as usize] = true;
                 runes.retain(|&(_, _, other)| other != spare);
-            }
-            if held <= r.count / 2 {
+            } else {
                 runes.push((s.rune_id, r.count - held, spare));
             }
         }
@@ -1190,6 +1189,7 @@ impl<'a, 'p> Wishes<'a, 'p> {
         let shops = &self.pack.shops;
         if self.runes.is_empty()
             || !self.pack.knows_its_bag(self.world)
+            || self.pack.bag_full(self.world)
             || shops.has_bought(Errand::Runes, self.now)
             || shops.is_futile(Errand::Runes, self.now)
         {
@@ -1818,6 +1818,8 @@ mod tests {
         assert_eq!(buy("druid", 45, 15, 8100, &[]), [(11, 5), (14, 30)]);
         assert_eq!(buy("druid", 40, 4, 2100, &[(13, 10)]), [(13, 10)]);
         assert!(buy("druid", 40, 4, 9100, &[(13, 11)]).is_empty());
+        // A rest of a kind that costs too much today does not keep it from another.
+        assert_eq!(buy("druid", 40, 4, 3100, &[(13, 1)]), [(14, 30)]);
     }
 
     #[test]

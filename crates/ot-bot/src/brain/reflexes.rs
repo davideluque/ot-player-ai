@@ -25,6 +25,12 @@ use ot_game::{CreatureKind, Place, Position, Rules, Slot};
 use ot_game::{Deed, Stance};
 use std::collections::{HashMap, HashSet};
 
+/// A bot in worse shape than this keeps the turn for a potion instead of a rune.
+const RUNE_HEALTH: f64 = 0.7;
+/// Somebody in sight with less than this may need a potion from it.
+const FRIEND_HURT_PERCENT: u8 = 50;
+/// A monster that shrugs off this much of a rune is not worth one.
+const RESISTANT_PERCENT: i32 = 50;
 /// Asking the server again for a target it did not take is not done faster than this.
 const ASK_AGAIN_SECONDS: f64 = 1.0;
 /// An attacker counts for this long after its last blow when no reflex says otherwise.
@@ -787,10 +793,17 @@ impl Reflexes {
             .filter(|s| !aimed(s) || !self.dull.spell_in_vain(s, foe, now))
             .max_by_key(|s| (s.level, s.mana));
         let rune = || {
-            if now < self.next_potion || me.parched || stats.max_health == 0 || health_share(world) < 0.7 {
+            if now < self.next_potion || me.parched || stats.max_health == 0 || health_share(world) < RUNE_HEALTH {
                 return None;
             }
+            // The next potion has to wait for the rune: its own, and that for somebody beside it.
             let knowledge = around.knowledge;
+            let hurt = |c: &crate::world::Creature| {
+                c.kind == CreatureKind::Player && c.id != world.player_id && c.health_percent < FRIEND_HURT_PERCENT
+            };
+            if !self.stands_a_round(defs, world, knowledge, now) || world.visible_creatures().any(hurt) {
+                return None;
+            }
             let health = u64::from(knowledge.beast(&foe.name)?.health) * u64::from(foe.health_percent);
             let elements = knowledge.elements.get(&foe.name.to_lowercase());
             strike.runes.iter().find_map(|r| {
@@ -805,7 +818,7 @@ impl Reflexes {
                 }
                 let s = r.usable(world, &knowledge.runes, me.vocation)?;
                 let resistance = elements.and_then(|e| e.get(&s.damage)).copied().unwrap_or(0);
-                if resistance >= 50 || !reaches(s) || self.refused.contains_key(&s.name) {
+                if resistance >= RESISTANT_PERCENT || !reaches(s) || self.refused.contains_key(&s.name) {
                     return None;
                 }
                 let ready = self.ready_at.get(&s.name).is_none_or(|at| now >= *at);
@@ -2865,6 +2878,22 @@ mod tests {
         assert!(s.attack(3.0).is_empty());
         s.world.stats.health = 140;
         assert_eq!(s.attack(4.0).len(), 1);
+    }
+
+    #[test]
+    fn no_rune_when_it_or_somebody_beside_it_may_need_the_next_potion() {
+        let mut s = Setup::with_rune(100);
+        let beast = Beast { health: 100, worst_hit: 300, hardest: 300, ..*s.knowledge.beast("Rat").unwrap() };
+        s.knowledge.add_beast("Rat", beast);
+        s.reflexes.struck_by(RAT, 1.0);
+        assert!(s.attack(1.0).is_empty(), "one more round could kill it");
+        let mut s = Setup::with_rune(100);
+        let mut friend = s.world.creatures[&RAT].clone();
+        (friend.id, friend.kind, friend.health_percent) = (77, CreatureKind::Player, 49);
+        s.world.creatures.insert(77, friend);
+        assert!(s.attack(1.0).is_empty());
+        s.world.creatures.get_mut(&77).unwrap().health_percent = 50;
+        assert_eq!(s.attack(2.0).len(), 1);
     }
 
     #[test]
