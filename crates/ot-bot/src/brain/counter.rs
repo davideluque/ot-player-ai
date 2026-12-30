@@ -77,6 +77,9 @@ impl Approach {
         if state == MoveState::Moving {
             return Coming::OnTheWay;
         }
+        if self.dest.1 == 0 && !self.is_there(here) && self.walks == 0 {
+            return Coming::Never("it could not reach the other spot");
+        }
         let Some(at) = npc else {
             return match state {
                 // Something else stopped it on the way: on it goes.
@@ -104,7 +107,9 @@ impl Approach {
         let far = at.distance(here);
         // On the edge of its hearing one step of the NPC is enough to be missed:
         // a step closer first, where there is room for one.
-        if far < hears || (far == hears && self.walks > 0) {
+        // A spot chosen to avoid another trader may be right on that edge.
+        let exact = self.dest == (here, 0);
+        if far < hears || (far == hears && (self.walks > 0 || exact)) {
             self.strolled_at = None;
             let first = self.queued_at.unwrap_or(now);
             if now - first < PATIENCE_SECONDS && somebody_is_served(memory, world, at, now) {
