@@ -22,7 +22,7 @@ To run them beside your server, follow the [installation guide](docs/DEPLOY.md).
 - Hunt beside you. Ask "can you leave please?" and each one decides for itself:
   careful ones go, brave ones may stay. Asking never starts a fight.
 
-By default bots only defend themselves against real players
+By default bots defend themselves and their friends against real players
 (`on_real_players = "defend"`). They leave your kills alone when they recognise
 them, but may loot an abandoned monster they never saw die. Turning on
 `steal_from_real_players` lets thieves take from your kills. It also lets

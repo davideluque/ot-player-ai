@@ -1807,7 +1807,12 @@ impl Claims {
     }
 
     pub fn keeps_away_from(&self, center: Position, tiles: u32, owner: u32) -> bool {
-        let near = |pos: Position| pos.z == center.z && pos.distance(center) <= tiles;
+        self.keeps_away_but_for(None, center, tiles, owner)
+    }
+
+    /// The same, with one place that does not count.
+    pub fn keeps_away_but_for(&self, one: Option<Position>, center: Position, tiles: u32, owner: u32) -> bool {
+        let near = |pos: Position| Some(pos) != one && pos.z == center.z && pos.distance(center) <= tiles;
         self.kept_away_from.iter().any(|(pos, by, until)| *by == owner && *until > Instant::now() && near(*pos))
     }
 

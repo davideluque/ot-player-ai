@@ -78,6 +78,7 @@ struct Band {
 pub struct Bands {
     mates: HashMap<u32, (Mate, Instant)>,
     bands: Vec<Band>,
+    pub(super) calls: Vec<super::friends::Call>,
     /// What they have thrown each other to pick up.
     pub gifts: Gifts,
 }
@@ -90,6 +91,7 @@ impl Bands {
     /// The bot left the game, one way or the other.
     pub fn gone(&mut self, owner: u32) {
         self.mates.remove(&owner);
+        self.calls.retain_mut(|call| call.stays(owner));
         self.gifts.gone(owner);
         self.dissolve(owner);
         self.leave(owner);

@@ -885,7 +885,8 @@ impl Behavior {
                                     let lines: Option<Vec<String>> = f.list(key)?.iter().map(line).collect();
                                     let lines = lines.ok_or_else(|| anyhow!("{at}: `{key}` is a list of lines"))?;
                                     for line in &lines {
-                                        check_line(&line.replace("{name}", "x")).with_context(|| at.clone())?;
+                                        let plain = line.replace("{name}", "x").replace("{place}", "x");
+                                        check_line(&plain).with_context(|| at.clone())?;
                                     }
                                     Ok(lines)
                                 };
@@ -896,7 +897,8 @@ impl Behavior {
                                 let (mine, thief, enough) = (if_any("mine")?, if_any("thief")?, if_any("enough")?);
                                 let complaints = if_any("complaints")?;
                                 let (sorry, cheeky) = (if_any("sorry")?, if_any("cheeky")?);
-                                temperaments.lines = super::duel::Lines { warn, help, why };
+                                let coming = if_any("coming")?;
+                                temperaments.lines = super::duel::Lines { warn, help, coming, why };
                                 temperaments.quarrel_lines = super::quarrel::Lines { mine, thief, enough };
                                 temperaments.thief_lines = super::caught::Lines { complaints, sorry, cheeky };
                                 f.finish()?;

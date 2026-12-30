@@ -20,7 +20,11 @@ use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 
 /// Below this share of the attacker's strength there is no point in fighting.
-const HOPELESS: f64 = 0.65;
+pub(super) const HOPELESS: f64 = 0.65;
+/// With this much in hand even a friendly player usually answers a second blow.
+const CLEAR_EDGE: f64 = 1.4;
+/// A player who can take this share of full health in one blow is at least a match.
+const HARD_BLOW: f64 = 0.2;
 /// A fight that has come to this is lost: time to run after all.
 const GOING_BADLY: f64 = 0.45;
 /// Who has not landed a blow for this long has let go, and is let go of. Blows
@@ -30,7 +34,7 @@ const GOING_BADLY: f64 = 0.45;
 pub const LET_GO_SECONDS: f64 = 6.0;
 /// A bot on the run whose attacker is out of sight goes on for this long.
 const RUN_ON_SECONDS: f64 = 12.0;
-/// Whom it has dealt with, a bot knows for this long: no second warning.
+/// How long a bot remembers having warned someone.
 const KNOWN_SECONDS: f64 = 600.0;
 /// In safety a bot catches its breath for at least the first many seconds, and
 /// until it is well and they are gone, but no longer than the second.
@@ -49,6 +53,7 @@ const FRIEND_COUNTS: f64 = 0.6;
 pub struct Lines {
     pub warn: Vec<String>,
     pub help: Vec<String>,
+    pub coming: Vec<String>,
     pub why: Vec<String>,
 }
 
@@ -89,6 +94,16 @@ impl End {
     }
 }
 
+/// Enough for the next few turns matters more than a full backpack.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Supplies {
+    pub runes: u32,
+    pub health: u32,
+    pub mana: u32,
+    /// Only for those who fight with magic.
+    pub mana_left: Option<f64>,
+}
+
 /// Two sides, as the bot sees them.
 #[derive(Clone, Copy, Debug)]
 pub struct Odds {
@@ -102,6 +117,9 @@ pub struct Odds {
     /// Whether it has something to fight with, and something to heal with.
     pub armed: bool,
     pub heals: bool,
+    pub supplies: Supplies,
+    /// The hardest blow felt from this player, as a share of full health.
+    pub blow: f64,
     /// Steps to where nobody can be attacked.
     pub to_safety: Option<u32>,
     /// It struck a player, and no safe place lets it in for now.
@@ -109,13 +127,35 @@ pub struct Odds {
 }
 
 impl Odds {
+    /// Speed can lie. Insist on a level lead and a known, light blow as well.
+    pub(super) fn clear_edge(&self) -> bool {
+        self.my_level >= 1.25 * self.their_level
+            && self.blow > 0.0
+            && self.blow < HARD_BLOW
+            && self.ratio() >= CLEAR_EDGE
+    }
+
     /// The bot's strength against theirs: 1 is an even fight.
     pub fn ratio(&self) -> f64 {
+        self.with_help(f64::from(self.friends) * self.my_level)
+    }
+
+    /// When friends answer a call they can say how strong they really are.
+    pub(super) fn with_help(&self, levels: f64) -> f64 {
         let strength = |level: f64, health: f64| level.max(1.0) * (0.3 + 0.7 * health);
         let mut mine = strength(self.my_level, self.my_health);
         mine *= if self.heals { 1.15 } else { 0.9 };
         mine *= if self.armed { 1.0 } else { 0.4 };
-        mine += f64::from(self.friends) * FRIEND_COUNTS * self.my_level;
+        let supplies = self.supplies;
+        let few = |count: u32| f64::from(count.min(5)) / 5.0;
+        mine *= 1.0 + 0.12 * few(supplies.runes) + 0.08 * few(supplies.health) + 0.05 * few(supplies.mana);
+        if let Some(left) = supplies.mana_left {
+            // A drink can make up for a nearly empty bar.
+            mine *= 0.6 + 0.4 * (left + 0.5 * few(supplies.mana)).min(1.0);
+        }
+        // A hit for a quarter of full health makes them a quarter more dangerous.
+        mine /= 1.0 + self.blow;
+        mine += levels * FRIEND_COUNTS;
         mine / (strength(self.their_level, self.their_health) * (1.0 + 0.6 * f64::from(self.others)))
     }
 
@@ -163,12 +203,31 @@ pub struct Nature {
 
 /// Makes up its mind. `misjudged` is how far off the bot is about the odds: 1 is
 /// right. `warned`: it has asked them to stop already.
-pub fn decide(odds: &Odds, nature: Nature, warned: bool, misjudged: f64, rng: &mut Rng) -> (Choice, &'static str) {
+pub fn decide(
+    odds: &Odds,
+    nature: Nature,
+    warned: bool,
+    went_on: bool,
+    misjudged: f64,
+    rng: &mut Rng,
+) -> (Choice, &'static str) {
+    // A clear advantage is easy to see. Courage shades nine in ten by up to one in ten.
+    if nature.may_fight && odds.clear_edge() {
+        // The second blow often lands before it has said a word.
+        if !went_on || !warned {
+            return (Choice::Warn, "maybe they stop when asked");
+        }
+        return if rng.chance(0.8 + 0.2 * nature.brave) {
+            (Choice::FightBack, "much stronger")
+        } else {
+            (Choice::WalkAway, "not worth a fight")
+        };
+    }
     let ratio = odds.ratio() * misjudged;
     if ratio < HOPELESS {
         return (Choice::Run, "no chance against them");
     }
-    if !warned && !rng.chance(nature.fights_back * 0.8) {
+    if !went_on || (!warned && !rng.chance(nature.fights_back * 0.8)) {
         return (Choice::Warn, "maybe they stop when asked");
     }
     // Braver ones hit back sooner, and everybody does when it looks easy.
@@ -200,7 +259,6 @@ struct Duel {
 struct Past {
     at: f64,
     warned: bool,
-    called_for_help: bool,
     asked_why: bool,
 }
 
@@ -221,6 +279,8 @@ pub struct Eye<'a> {
     pub monsters: u32,
     pub armed: bool,
     pub heals: bool,
+    pub supplies: Supplies,
+    pub reflexes: &'a super::reflexes::Reflexes,
     pub brave: f64,
     /// Whoever is patient gives a warning longer to work.
     pub patient: f64,
@@ -236,6 +296,8 @@ pub struct Eye<'a> {
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Advice {
     pub fights: Option<u32>,
+    /// Their next blow counts as the first again.
+    pub stopped: Option<u32>,
     pub runs: bool,
     /// Where to, when it is not to safety.
     pub away: Option<Position>,
@@ -251,18 +313,23 @@ pub struct Duels {
 }
 
 impl Duels {
+    pub(super) fn needs_help(&self) -> Option<u32> {
+        let duel = self.current.as_ref()?;
+        (duel.decided && matches!(duel.choice, Choice::FightBack | Choice::Run)).then_some(duel.id)
+    }
+
     pub fn tick(
         &mut self,
         eye: &Eye,
         may_fight: impl Fn(&str) -> bool,
         people: &mut People,
-        voice: &mut Voice,
+        (voice, out): (&mut Voice, &mut Vec<ot_game::Deed>),
         rng: &mut Rng,
         now: f64,
     ) -> Advice {
         let world = eye.world;
         let Some(here) = world.pos else { return Advice::default() };
-        let safe = eye.knowledge.is_safe(here);
+        let safe = eye.knowledge.is_safe(here) || world.conditions.has(Condition::InProtectionZone);
         self.past.retain(|_, past| now - past.at < KNOWN_SECONDS);
         if let Some(refuge) = self.refuge.filter(|_| self.current.is_none() && safe) {
             let gone = world.creatures.get(&refuge.from).is_none_or(|c| !c.visible || c.pos.z != here.z);
@@ -278,6 +345,9 @@ impl Duels {
             let fresh = |(_, at): &&(u32, f64)| !safe && now - at <= LET_GO_SECONDS;
             let Some((id, _)) = eye.attackers.first().filter(fresh) else { return Advice::default() };
             let Some(foe) = world.creatures.get(id) else { return Advice::default() };
+            if !foe.visible || foe.pos.z != here.z || eye.knowledge.is_safe(foe.pos) || foe.health_percent == 0 {
+                return Advice::default();
+            }
             people.facts.push(Fact::Attacked(foe.name.clone()));
             self.current = Some(Duel {
                 id: *id,
@@ -311,10 +381,14 @@ impl Duels {
         };
         // How it ends.
         let away = matches!(duel.choice, Choice::Run | Choice::WalkAway) && duel.decided;
-        let over = if foe.is_some_and(|foe| foe.health_percent == 0) {
+        let over = if world.dead {
+            Some(End::Died)
+        } else if foe.is_some_and(|foe| foe.health_percent == 0) {
             Some(End::TheyDied)
         } else if safe {
             Some(End::Safe)
+        } else if foe.is_some_and(|c| eye.knowledge.is_safe(c.pos)) || (!away && foe.is_none()) {
+            Some(End::Escaped)
         } else if away {
             match struck_at {
                 _ if now - duel.seen_at > RUN_ON_SECONDS => Some(End::Escaped),
@@ -335,24 +409,27 @@ impl Duels {
                     self.refuge = Some(Refuge { from: duel.id, since: now });
                 }
             }
+            let stopped = (how == End::TheyStopped).then_some(duel.id);
             self.current = None;
-            return Advice { stays: self.refuge.is_some(), ..Advice::default() };
+            return Advice { stopped, stays: self.refuge.is_some(), ..Advice::default() };
         }
         if now < duel.acts_at {
             return Advice::default();
         }
         if let Some(foe) = foe {
             let odds = odds(eye, foe, people);
+            let allowed = may_fight(&duel.name);
+            let went_on = eye.reflexes.went_on(duel.id);
             let waits = nature::warning_seconds(eye.patient);
             let fresh = match duel.choice {
                 _ if !duel.decided => true,
+                Choice::Warn if allowed && went_on && odds.clear_edge() => duel.warned_at.is_some_and(|at| now >= at),
                 // They were asked to stop, and went on.
                 Choice::Warn => duel
                     .warned_at
                     .is_some_and(|at| now - at > waits && struck_at.is_some_and(|blow| blow > at + waits / 2.0)),
                 _ => false,
             };
-            let allowed = may_fight(&duel.name);
             let decision = if duel.decided && duel.choice == Choice::FightBack && !allowed {
                 Some((Choice::WalkAway, "does not fight real players"))
             } else if duel.decided
@@ -362,12 +439,11 @@ impl Duels {
                 Some((Choice::Run, "it goes badly"))
             } else if fresh {
                 let nature = Nature { brave: eye.brave, fights_back: eye.temper.fights_back, may_fight: allowed };
-                Some(decide(&odds, nature, duel.warned_at.is_some(), duel.misjudged, rng))
+                Some(decide(&odds, nature, duel.warned_at.is_some(), went_on, duel.misjudged, rng))
             } else {
                 None
             };
             if let Some((choice, why)) = decision {
-                (duel.choice, duel.decided) = (choice, true);
                 let does = match choice {
                     Choice::Warn => "warns",
                     Choice::WalkAway => "walks away from",
@@ -382,13 +458,15 @@ impl Duels {
                         duel.warned_at = Some(say(&eye.lines.warn, &duel.name, rng));
                         past.warned = true;
                     }
-                    Choice::Run if !std::mem::replace(&mut past.called_for_help, true) => {
-                        say(&eye.lines.help, &duel.name, rng);
-                    }
                     _ => {
-                        say(&[], &duel.name, rng);
+                        // The voice normally speaks at the end of the turn. Let the warning out before the attack.
+                        if choice == Choice::FightBack && duel.decided && duel.choice == Choice::Warn {
+                            voice.tick(now, out);
+                        }
+                        voice.cancel_queued();
                     }
                 }
+                (duel.choice, duel.decided) = (choice, true);
             }
         }
         match duel.choice {
@@ -426,12 +504,15 @@ pub fn way_out(knowledge: &Knowledge, here: Position, foe: Position, rng: &mut R
     calm.or_else(|| spots.iter().max_by_key(farthest)).copied()
 }
 
-/// How high somebody is, going by how much faster or slower than the bot they
-/// walk. A spell that makes them faster makes them look higher.
-fn level_of(world: &World, foe: &Creature) -> f64 {
+/// Our own haste or boots can exaggerate the gap. Use the higher estimate
+/// from our speed and a new character's. Below that speed assume a slow spell.
+fn level_of(world: &World, foe: &Creature, blow: f64) -> f64 {
     let mine = f64::from(world.stats.level);
-    let my_speed = world.me().map_or(world.rules.walking.usual_speed, |me| me.speed);
-    (mine + world.rules.walking.speeds.levels_between(my_speed, foe.speed)).max(1.0)
+    let walking = &world.rules.walking;
+    let my_speed = world.me().map_or(walking.usual_speed, |me| me.speed);
+    let usual = 1.0 + walking.speeds.levels_between(walking.usual_speed, foe.speed);
+    let least = if foe.speed < walking.usual_speed || blow >= HARD_BLOW { mine } else { 1.0 };
+    usual.max(mine + walking.speeds.levels_between(my_speed, foe.speed)).max(least)
 }
 
 pub fn odds(eye: &Eye, foe: &Creature, people: &People) -> Odds {
@@ -444,15 +525,21 @@ pub fn odds(eye: &Eye, foe: &Creature, people: &People) -> Odds {
             && people.standing(&c.name).score > 0.0
     };
     let here = world.pos.unwrap_or_default();
+    let blow = match world.stats.max_health {
+        0 => 0.0,
+        max => f64::from(eye.reflexes.hardest_from(&foe.name)) / f64::from(max),
+    };
     Odds {
         my_level: f64::from(world.stats.level),
         my_health: super::reflexes::health_share(world),
-        their_level: level_of(world, foe),
+        their_level: level_of(world, foe, blow),
         their_health: f64::from(foe.health_percent) / 100.0,
         others: eye.monsters + eye.attackers.iter().filter(|(id, _)| *id != foe.id).count() as u32,
         friends: world.visible_creatures().filter(friend).count() as u32,
         armed: eye.armed,
         heals: eye.heals,
+        supplies: eye.supplies,
+        blow,
         to_safety: eye.knowledge.home(here).map(|home| home.distance(here)),
         shut_out: shut_out(world),
     }
@@ -471,6 +558,8 @@ mod tests {
         friends: 0,
         armed: true,
         heals: true,
+        supplies: crate::brain::duel::Supplies { runes: 0, health: 0, mana: 0, mana_left: None },
+        blow: 0.0,
         to_safety: Some(20),
         shut_out: false,
     };
@@ -482,9 +571,64 @@ mod tests {
         let mut counts = [0; 4];
         for _ in 0..1000 {
             let misjudged = rng.range(0.8, 1.25);
-            counts[decide(&odds, nature, warned, misjudged, &mut rng).0 as usize] += 1;
+            counts[decide(&odds, nature, warned, true, misjudged, &mut rng).0 as usize] += 1;
         }
         counts
+    }
+
+    #[test]
+    fn with_a_clear_edge_even_the_friendly_usually_fight_a_repeated_attacker() {
+        let friendly = Nature { fights_back: 0.2, ..CALM };
+        for level in [63.0, 100.0] {
+            let odds = Odds { my_level: level, blow: 0.02, ..EVEN };
+            assert_eq!(choices(odds, friendly, false)[0], 1000, "first a word");
+            let [warn, _, run, fight] = choices(odds, friendly, true);
+            assert_eq!((warn, run), (0, 0));
+            assert!((860..940).contains(&fight), "{fight}");
+            assert_eq!(choices(odds, Nature { brave: 1.0, ..friendly }, true)[3], 1000);
+        }
+    }
+
+    #[test]
+    fn supplies_cannot_make_up_a_level_lead_nor_can_speed_alone_prove_one() {
+        let odds = Odds { my_level: 60.0, their_level: 40.0, blow: 0.06, ..EVEN };
+        assert!(odds.clear_edge());
+        let supplies = Supplies { runes: 5, health: 5, mana: 5, mana_left: None };
+        let equal = Odds { their_level: 60.0, supplies, blow: 0.01, ..odds };
+        assert!(equal.ratio() > CLEAR_EDGE);
+        assert!(!equal.clear_edge());
+        assert!(!Odds { their_level: 49.0, ..equal }.clear_edge());
+        for blow in [0.0, 0.3] {
+            assert!(!Odds { their_level: 1.0, blow, ..odds }.clear_edge());
+        }
+    }
+
+    #[test]
+    fn haste_a_slow_spell_or_a_hard_hit_can_give_the_wrong_impression() {
+        let mut world = Scene::new(1.0).world;
+        world.stats.level = 60;
+        let me = world.player_id;
+        world.creatures.get_mut(&me).unwrap().speed = 438;
+        world.creatures.get_mut(&ANA).unwrap().speed = 338;
+        assert_eq!(level_of(&world, &world.creatures[&ANA], 0.05), 60.0);
+        world.creatures.get_mut(&ANA).unwrap().speed = 220;
+        assert_eq!(level_of(&world, &world.creatures[&ANA], 0.2), 60.0);
+        world.creatures.get_mut(&ANA).unwrap().speed = 100;
+        assert_eq!(level_of(&world, &world.creatures[&ANA], 0.05), 60.0);
+    }
+
+    #[test]
+    fn it_counts_what_it_can_spend_and_how_hard_they_hit() {
+        let ratio = |supplies| Odds { supplies, ..EVEN }.ratio();
+        for supplies in [
+            Supplies { runes: 3, ..Default::default() },
+            Supplies { health: 3, ..Default::default() },
+            Supplies { mana: 3, ..Default::default() },
+        ] {
+            assert!(ratio(supplies) > EVEN.ratio());
+        }
+        assert!(ratio(Supplies { mana_left: Some(0.1), ..Default::default() }) < EVEN.ratio());
+        assert!(Odds { blow: 0.4, ..EVEN }.ratio() < EVEN.ratio());
     }
 
     #[test]
@@ -494,6 +638,15 @@ mod tests {
         assert_eq!(choices(odds, killer, false), [0, 0, 1000, 0]);
         // With no weapon even a weaker one is too much.
         assert_eq!(choices(Odds { armed: false, their_level: 45.0, ..EVEN }, killer, true)[2], 1000);
+    }
+
+    #[test]
+    fn even_a_hothead_warns_after_one_blow_from_an_equal() {
+        let hothead = Nature { brave: 1.0, fights_back: 1.0, may_fight: true };
+        let mut rng = Rng::seeded(5);
+        for warned in [false, true] {
+            assert_eq!(decide(&EVEN, hothead, warned, false, 1.0, &mut rng).0, Choice::Warn);
+        }
     }
 
     #[test]
@@ -530,10 +683,10 @@ mod tests {
         knowledge: Knowledge,
         temper: Temperament,
         duels: Duels,
+        reflexes: super::super::reflexes::Reflexes,
         people: People,
         voice: Voice,
         rng: Rng,
-        struck_at: Option<f64>,
         now: f64,
         said: Vec<String>,
         warning: &'static str,
@@ -556,10 +709,10 @@ mod tests {
                 knowledge: crate::knowledge::tests::knowledge(&rows),
                 temper: Temperament { fights_back, ..Temperament::neutral() },
                 duels: Duels::default(),
+                reflexes: Default::default(),
                 people: People::default(),
                 voice: Voice::new(Vec::new(), &crate::profile::rules().talk),
                 rng: Rng::seeded(4),
-                struck_at: None,
                 now: 0.0,
                 said: Vec::new(),
                 warning: "stop {name}",
@@ -569,16 +722,14 @@ mod tests {
 
         /// Lets the time pass, with or without blows; the last advice.
         fn pass(&mut self, seconds: f64, blows: bool) -> Advice {
-            let lines =
-                Lines { warn: vec![self.warning.into()], help: vec!["help".into()], why: vec!["why {name}".into()] };
+            let lines = Lines { warn: vec![self.warning.into()], why: vec!["why {name}".into()], ..Default::default() };
             let mut advice = Advice::default();
             for _ in 0..(seconds * 10.0) as u32 {
                 self.now += 0.1;
                 if blows {
-                    self.struck_at = Some(self.now);
+                    self.reflexes.struck_by(ANA, self.now);
                 }
-                let attackers: Vec<_> =
-                    self.struck_at.filter(|at| self.now - at < 16.0).map(|at| (ANA, at)).into_iter().collect();
+                let attackers = self.reflexes.blows_of_players(&self.world, self.now);
                 let eye = Eye {
                     world: &self.world,
                     knowledge: &self.knowledge,
@@ -586,6 +737,8 @@ mod tests {
                     monsters: 0,
                     armed: true,
                     heals: true,
+                    supplies: Supplies::default(),
+                    reflexes: &self.reflexes,
                     brave: 1.0,
                     patient: self.patient,
                     reaction: 0.4,
@@ -593,8 +746,12 @@ mod tests {
                     temper: &self.temper,
                     lines: &lines,
                 };
-                advice = self.duels.tick(&eye, |_| true, &mut self.people, &mut self.voice, &mut self.rng, self.now);
                 let mut out = Vec::new();
+                let speech = (&mut self.voice, &mut out);
+                advice = self.duels.tick(&eye, |_| true, &mut self.people, speech, &mut self.rng, self.now);
+                if let Some(id) = advice.stopped {
+                    self.reflexes.they_stopped(id);
+                }
                 self.voice.tick(self.now, &mut out);
                 self.said.extend(out.into_iter().filter_map(|deed| match deed {
                     ot_game::Deed::Say(speech) => Some(speech.text().to_string()),
@@ -672,6 +829,16 @@ mod tests {
         assert_eq!(s.pass(5.0, false).fights, Some(ANA), "a blow may miss");
         assert_eq!(s.pass(1.5, false), Advice::default(), "she has stopped: so does the bot");
         assert_eq!(s.pass(3.0, false), Advice::default());
+    }
+
+    #[test]
+    fn it_does_not_roll_again_but_runs_when_the_odds_collapse() {
+        let mut s = Scene::new(1.0);
+        assert_eq!(s.pass(8.0, true).fights, Some(ANA));
+        s.temper.fights_back = 0.0;
+        assert_eq!(s.pass(30.0, true).fights, Some(ANA));
+        s.world.stats.health = 1;
+        assert!(s.pass(0.1, true).runs);
     }
 
     #[test]
