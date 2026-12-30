@@ -177,7 +177,7 @@ fn equipment(item: &roxmltree::Node, arms: Option<&mut Arms>) -> Option<Gear> {
     let vocations = find(&script, "vocation").unwrap_or_default();
     let vocations = vocations.split(',').filter_map(|v| v.split(';').next()).map(|v| v.trim().to_string());
     let vocations = vocations.filter(|v| !v.is_empty()).collect();
-    (worth > 0).then(|| Gear { on, worth, line, level, vocations })
+    (worth > 0).then_some(Gear { on, worth, line, level, vocations })
 }
 
 pub fn from_otb(bytes: &[u8]) -> Result<ItemTypes, DataError> {
