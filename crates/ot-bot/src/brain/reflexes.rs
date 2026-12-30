@@ -39,11 +39,9 @@ const CALM_AFTER_SECONDS: f64 = 8.0;
 const MENDING_BELOW: f64 = 0.9;
 /// A remedy the server refused is not tried again for this long.
 const REFUSED_SECONDS: f64 = 600.0;
-/// From this much mana on a healing spell does more than a health potion: `exura gran` is
-/// the first. Badly hurt, a bot drinks for one of those before it says a weaker one.
+/// From this much mana on a mage's healing spell does as much as a health potion or more:
+/// `exura gran` is the first. Badly hurt, it drinks for one of those before it says a weaker one.
 const STRONG_SPELL_MANA: u32 = 70;
-/// And only for one that is ready again by the time the mana is there.
-const READY_SOON_SECONDS: f64 = 5.0;
 /// Those who fight from afar stand this far off at most, whatever the weapon reaches.
 const STAND_OFF: u32 = 4;
 /// A foe that takes no harm for this long is closed in on by a step: something
@@ -645,9 +643,9 @@ impl Reflexes {
             healing
                 .filter(|s| s.castable_by(me.vocation, u32::from(stats.level)) && !self.refused.contains_key(&s.words))
         };
+        let mage = matches!(me.vocation.to_lowercase().as_str(), "sorcerer" | "druid");
         let strong = known()
-            .filter(|s| s.mana >= STRONG_SPELL_MANA && s.mana <= stats.max_mana)
-            .filter(|s| self.ready_at.get(&s.words).is_none_or(|at| *at < now + READY_SOON_SECONDS))
+            .filter(|s| mage && s.mana >= STRONG_SPELL_MANA && s.mana <= stats.max_mana)
             .max_by_key(|s| (s.level, s.mana));
         let drinks_for_strong = bad && strong.is_some_and(|s| s.mana > stats.mana);
         // For that it need not wait until it may heal itself again.
@@ -2043,7 +2041,7 @@ mod tests {
     fn badly_hurt_it_drinks_for_the_better_spell_and_casts_between_drinks() {
         use crate::world::tests::MANA_POTION;
         let drink = Deed::UseOnCreature { from: CARRIED, item_id: MANA_POTION, creature_id: ME };
-        for vocation in ["sorcerer", "knight", "paladin"] {
+        for vocation in ["sorcerer", "druid"] {
             let mut s = short_of_the_better_spell(vocation);
             let me = Me { vocation, carried: &[Item::new(MANA_POTION)], ..KNIGHT };
             assert_eq!(s.heal(me, 0.0, 0.0)[0].1, drink);
@@ -2078,32 +2076,30 @@ mod tests {
     }
 
     #[test]
-    fn it_does_not_drink_for_a_strong_spell_that_has_to_rest_for_minutes() {
-        let mut s = short_of_the_better_spell("knight");
-        s.reflexes.ready_at.insert("great".into(), 300.0);
-        assert_eq!(s.heal(KNIGHT, 0.0, 1.0), [(0.0, Deed::Say(Speech::Say("small".into())))]);
-    }
-
-    #[test]
     fn it_keeps_the_small_spell_when_a_drink_would_not_help() {
-        let new = || short_of_the_better_spell("knight");
+        let new = || short_of_the_better_spell("sorcerer");
+        let mage = Me { vocation: "sorcerer", ..KNIGHT };
         let casts = |mut s: Setup, me| {
             assert_eq!(s.heal(me, 0.0, 1.0), [(0.0, Deed::Say(Speech::Say("small".into())))]);
         };
-        casts(new(), Me { carried: &[], ..KNIGHT });
+        casts(new(), Me { carried: &[], ..mage });
         let mut s = new();
         s.reflexes.refused.insert("mana potion".into(), 60.0);
-        casts(s, KNIGHT);
+        casts(s, mage);
         let mut s = new();
         s.reflexes.refused.insert("great".into(), 60.0);
-        casts(s, KNIGHT);
+        casts(s, mage);
         let mut s = new();
         s.world.stats.max_mana = 80;
-        casts(s, KNIGHT);
+        casts(s, mage);
         // On the run it mends smaller wounds too, without spending a potion.
         let mut s = new();
         s.health(140, 10, 0.0);
-        casts(s, Me { runs: true, ..KNIGHT });
+        casts(s, Me { runs: true, ..mage });
+        // A knight's or a paladin's own spells do less than a potion.
+        for vocation in ["knight", "paladin"] {
+            casts(short_of_the_better_spell(vocation), Me { vocation, ..KNIGHT });
+        }
     }
 
     #[test]
