@@ -1,7 +1,7 @@
 //! A hearing follows a reply through thinking, typing and the voice queue.
 //! Only the sums go to disk. A bot can reconsider or drop a line at any stage.
 
-use super::{name, Book, Day, DAY, HOUR};
+use super::{Book, Day, DAY, HOUR};
 use crate::brain::{reactions::ReactionDef, talk::Answer};
 use serde::{Deserialize, Serialize};
 use std::cell::Cell;
@@ -78,7 +78,7 @@ pub(crate) struct Line {
 impl Line {
     pub(crate) fn new(player: &str, public: Option<u64>, direct: bool, now: f64) -> Self {
         Self {
-            player: name(player),
+            player: super::player(player, false),
             public,
             direct,
             topic: None,
@@ -271,13 +271,15 @@ impl Talks {
         for (reason, label) in REASONS {
             line(format!("{label} {}", count(reason)));
         }
-        for (topic, n) in &self.topics {
-            line(format!("topic {} {n}", super::plain(topic, 150)));
+        let mut topics: Vec<_> = self.topics.iter().collect();
+        topics.sort_by_key(|(_, &n)| std::cmp::Reverse(n));
+        for (topic, n) in topics.into_iter().take(10) {
+            line(format!("topic {} {n}", super::plain(topic, 60)));
         }
         let mut players: Vec<_> = self.players.iter().collect();
         players.sort_by_key(|(_, counts)| std::cmp::Reverse(counts.heard));
         for (player, counts) in players.iter().take(10) {
-            line(format!("player {}  heard {}  answered {}", name(player), counts.heard, counts.answered));
+            line(format!("player {player}  heard {}  answered {}", counts.heard, counts.answered));
         }
         let others = players.iter().skip(10).fold(self.others, |n, (_, counts)| n.saturating_add(counts.heard));
         if others != 0 {
@@ -338,8 +340,8 @@ mod tests {
             day.count(at + 30, &[]);
             assert!(day.exchanges.is_empty());
             let talks = &day.book.hours[&0][0].talks;
-            assert_eq!(talks.players["Ana"].heard, 2);
-            assert_eq!(talks.players["Ana"].answered, u64::from(delay.is_some()));
+            assert_eq!(talks.players["\"Ana\""].heard, 2);
+            assert_eq!(talks.players["\"Ana\""].answered, u64::from(delay.is_some()));
             assert_eq!(talks.unanswered, u64::from(delay != Some(15.0)));
             let report = day.book.text(&RUN, at + 30, None);
             assert!(!report.contains("unprint") && !serde_json::to_string(&day.book).unwrap().contains("unprint"));
@@ -365,7 +367,11 @@ mod tests {
         day.count(116, &[]);
         let talks = &day.book.hours[&0][0].talks;
         assert_eq!(talks.unanswered, 4);
-        assert_eq!(talks.players["Ana"].heard, 8);
+        assert_eq!(talks.players["\"Ana\""].heard, 8);
+    }
+
+    fn visitor(n: u8) -> String {
+        format!("Player {}{}", char::from(b'A' + n / 26), char::from(b'A' + n % 26))
     }
 
     #[test]
@@ -374,7 +380,7 @@ mod tests {
         let world = world();
         for i in 0..45 {
             let event = Event::Heard {
-                speaker: format!("Player{i:02}"),
+                speaker: visitor(i),
                 class: Voice::Private,
                 text: "unprintablesentinel more private words".into(),
                 pos: None,
@@ -384,7 +390,7 @@ mod tests {
             day.record(100, "One", None, Fact::Talk(lines.into_values().next().unwrap()));
         }
         day.count(116, &[]);
-        day.record(HOUR, "One", None, Fact::Talk(Line::new("Player44", None, true, 0.0)));
+        day.record(HOUR, "One", None, Fact::Talk(Line::new(&visitor(44), None, true, 0.0)));
         let book = day.snapshot(HOUR + 16);
         let saved = serde_json::to_string(&book).unwrap();
         let book: Book = serde_json::from_str(&saved).unwrap();
@@ -393,10 +399,11 @@ mod tests {
             assert!(!output.contains("unprint") && !output.contains("private words"));
         }
         let first = &book.hours[&0][0].talks;
+        let last = super::super::player(&visitor(44), false);
         assert_eq!(first.players.len(), 40);
         assert_eq!(first.others, 5);
-        assert!(!first.players.contains_key("Player44"));
-        assert_eq!(book.hours[&HOUR][0].talks.players["Player44"].heard, 1);
+        assert!(!first.players.contains_key(&last));
+        assert_eq!(book.hours[&HOUR][0].talks.players[&last].heard, 1);
         assert!(report.contains("heard 46  answered 0"));
         assert_eq!(report.lines().filter(|l| l.starts_with("player ")).count(), 10);
         assert!(report.contains("Other hearings 36"));

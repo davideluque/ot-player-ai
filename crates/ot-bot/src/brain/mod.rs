@@ -1051,7 +1051,7 @@ impl Brain {
                 // The first blow may have killed it before it had a turn.
                 people.facts.push(Fact::Attacked(name.clone()));
             }
-            people.facts.push(Fact::Died(recent.map(|(_, _, name)| name)));
+            people.facts.push(Fact::Died(recent.map(|(_, kind, name)| (kind, name))));
         }
     }
 
@@ -4341,7 +4341,7 @@ mod tests {
             brain.voice.tick(30.0, &mut out);
             let report = crate::day::from_facts(facts);
             let answered = u64::from(!cancel);
-            assert!(report.contains(&format!("player Ana  heard 1  answered {answered}")), "{report}");
+            assert!(report.contains(&format!("player \"Ana\"  heard 1  answered {answered}")), "{report}");
         }
     }
 
@@ -4359,7 +4359,7 @@ mod tests {
         brain.voice.tick(8.0, &mut out);
         let facts = std::mem::take(&mut brain.shared.people.borrow_mut().facts);
         let report = crate::day::from_facts(facts);
-        assert!(report.contains("player Ana  heard 1  answered 1"), "{report}");
+        assert!(report.contains("player \"Ana\"  heard 1  answered 1"), "{report}");
         assert!(report.contains("within 15 seconds  0"));
     }
 
@@ -4385,7 +4385,7 @@ mod tests {
         assert!(report.contains("heard 2  answered 1"), "{report}");
         assert!(report.contains("silent by character 1"));
         assert!(report.contains("topic what level 1"));
-        assert!(report.contains("player Ana  heard 2  answered 1"));
+        assert!(report.contains("player \"Ana\"  heard 2  answered 1"));
     }
 
     #[test]
@@ -4405,8 +4405,8 @@ mod tests {
         let facts = std::mem::take(&mut brain.shared.people.borrow_mut().facts);
         let report = crate::day::from_facts(facts);
         assert!(report.contains("heard 1  answered 0"), "{report}");
-        assert!(report.contains("player Unseen  heard 1  answered 0"));
-        assert!(!report.contains("player Ana"));
+        assert!(report.contains("player \"Unseen\"  heard 1  answered 0"));
+        assert!(!report.contains("player \"Ana\""));
         assert!(!report.contains("unprintable"));
     }
 
@@ -4425,7 +4425,7 @@ mod tests {
         brain.on_events(&world, &[Event::Message { class: Notice::Event, text }, Event::Died], 4.0);
         let facts = std::mem::take(&mut brain.shared.people.borrow_mut().facts);
         let report = crate::day::from_facts(facts);
-        assert!(report.contains(&format!("vs {foe}  other began")), "{report}");
+        assert!(report.contains(&format!("vs \"{foe}\"  other began")), "{report}");
         assert!(report.contains("killed by Rat"));
         assert!(!report.contains(words));
     }

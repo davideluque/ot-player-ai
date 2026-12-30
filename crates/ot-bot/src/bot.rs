@@ -144,6 +144,7 @@ pub async fn run_session(
     let mut conn = Connection::login(&setup.address, &credentials, setup.profile.wire(), &setup.server_key).await?;
     log::line(name, "logged in");
     setup.online.borrow_mut().insert(name.to_lowercase());
+    setup.day.borrow_mut().logged_in();
     let _in_the_game = InTheGame(&setup.online, name.to_lowercase());
 
     let rules = setup.profile.rules();
@@ -360,8 +361,9 @@ pub async fn run_session(
                 if now >= next_look && world.stats.level > 0 && !died {
                     next_look = now + 1.0;
                     let mut day = setup.day.borrow_mut();
-                    day.kit(today(), name, brain.kit_for_report(&world));
-                    day.target(name, brain.target(&world));
+                    let at = today();
+                    day.kit(at, name, brain.kit_for_report(&world));
+                    day.target(at, name, brain.target(&world));
                 }
                 // Not before it has looked into its backpack.
                 if now >= standing_at + STANDING_SECONDS && world.stats.level > 0 {
