@@ -66,6 +66,8 @@ fn wares(source: &str) -> Vec<Ware> {
     let mut wares = Vec::new();
     for (key, value) in lua_table::assignments(source, "npcConfig") {
         if let ("shop", Value::Table(shop)) = (key.as_str(), &value) {
+            // A second list takes the place of the first.
+            wares.clear();
             goods(shop, &mut wares);
         }
     }
