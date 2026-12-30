@@ -196,7 +196,7 @@ pub async fn run_session(
         s.set("online", "");
         s.logins += 1;
         // What the last session left there says nothing about this one.
-        (s.online_seconds, s.in_a_fight) = (0, false);
+        (s.online_seconds, s.in_a_fight, s.fighting_or_fleeing) = (0, false, false);
     }
 
     let tell = |what: Happening| setup.watches.of(name, |watch| watch.happened(what));
@@ -538,6 +538,7 @@ fn update_status(status: &Rc<RefCell<BotStatus>>, world: &World, brain: &Brain, 
     s.holds = held.map(in_words).collect::<Vec<_>>().join(", ");
     s.online_seconds = started.elapsed().as_secs();
     s.desyncs = world.desyncs;
+    s.fighting_or_fleeing = brain.fighting_or_fleeing();
     s.mind = brain.status.clone();
 }
 

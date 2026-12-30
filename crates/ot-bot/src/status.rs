@@ -49,6 +49,9 @@ pub struct BotStatus {
     /// In a fight that the server would not let it leave; after the session, whether it was at its end.
     #[serde(skip)]
     pub in_a_fight: bool,
+    /// It may already be fighting or running before the server shows crossed swords.
+    #[serde(skip)]
+    pub fighting_or_fleeing: bool,
     /// What it saw of its character last, until it has died or the server has let it out.
     #[serde(skip)]
     pub seen: Option<crate::brain::absence::Seen>,

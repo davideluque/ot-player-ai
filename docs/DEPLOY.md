@@ -63,16 +63,21 @@ Leave out `home` and it chooses Thais, Carlin or Venore, Thais the most often,
 and lives there from then on. With `home = "Rookgaard"` or no vocation it stays
 on the island. There is no way back.
 
-`play` is the usual number. Bots normally take their full breaks. If fewer
-than three quarters play for several minutes, they come back early one at a
-time, longest away first. `sudo bots number N` asks for that many now:
-whoever has been away for five minutes comes back, unless it is asleep.
+`play` sets the number of bot places. Breaks can leave some empty. If fewer
+than three quarters play for several minutes, bots come back early one at a
+time, longest away first.
 
-With `[life_around_players]` enabled
-(`players_page` must be a local HTTP URL), resting bots
-may join above that number, up to `max_online` and the load limit. If you ask
-for zero, none join. By default, fewer play if the load stays high or free
-memory stays below 500 MB for several minutes.
+With `enabled = true` and a local HTTP `players_page` under `[life_around_players]`,
+`play` counts bots and people together. Each person takes one bot place down
+to `fewest` under `[bots]` (a third of `play`, rounded up). The limit moves one
+place every two minutes. It rises only after ten minutes at the lower player
+count. If the page fails, the last count holds for ten minutes, then drops to
+zero. A resting bot near a player's level and city may get the next free place.
+
+High load, low memory or long pauses can cut the limit below `fewest` or a
+number set by hand. With `life_around_players` on, the program halves the
+places after two checks in a row with less than half the minimum free memory
+or more than twice the pause limit. Bots still finish safely.
 
 To watch the game too, set `server_health` under `[limits]` to an HTTP URL on
 `localhost` or `127.0.0.1`. Check the page yourself. It must return HTTP 200
@@ -116,12 +121,14 @@ enabled character without an account keeps all of them from starting.
 ```sh
 sudo bots check       # read the settings, accounts and game files without logging in
 sudo bots start       # log in the number set by play, one at a time
-sudo bots status      # what each is doing and why
+sudo bots status      # how many are in, how many may play and why, then each bot
 ```
 
 Each `sudo bots start` uses `play` under `[bots]`. Use `sudo bots number 2`
-to change it for the current run. When stopped, `sudo bots number` shows
-the configured number. Use `sudo bots story` to see what they have lived through.
+to fix the number of bots until restart, regardless of how many people play.
+Awake bots can then come back after five minutes on a break. When stopped,
+`sudo bots number` shows the configured number. Use `sudo bots story` to see
+what they have lived through.
 
 Run `sudo bots report 12 > bots-report.txt` to make a log you can send to the
 bot developers without sharing real players' names or words.

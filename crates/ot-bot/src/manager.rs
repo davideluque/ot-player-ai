@@ -16,6 +16,7 @@ use crate::learning::record::Recorder;
 use crate::log;
 use crate::memory::Memory;
 use crate::net::WaitList;
+use crate::pressure;
 use crate::rng::Rng;
 use crate::roster::Roster;
 use crate::status::BotStatus;
@@ -126,6 +127,10 @@ fn load_setup(config: &Config) -> Result<(Setup, Behavior)> {
     // The map is big, and all the bots need of it is in what they now know: only
     // the items and the chat filter are kept.
     let GameData { items, blocked_words, looks, map_id, .. } = data;
+    let mut roster = Roster::new(config.bots.play());
+    if config.life_around_players.enabled {
+        roster = roster.with_players();
+    }
     let setup = Setup {
         address: config.game_address(),
         profile,
@@ -139,7 +144,7 @@ fn load_setup(config: &Config) -> Result<(Setup, Behavior)> {
         bots: Rc::new(RefCell::new(config.load_bots()?.iter().map(|b| b.name.to_lowercase()).collect())),
         online: Rc::default(),
         wardrobe: Rc::new(RefCell::new(Wardrobe::load(&config.paths.runtime.join("wardrobe.txt")))),
-        roster: Rc::new(Roster::new(config.bots.play())),
+        roster: Rc::new(roster),
         pace: crate::pace::Pace::default(),
         hours_ahead_of_utc: config.bots.hours_ahead_of_utc,
         looks: Rc::new(looks),
@@ -387,11 +392,13 @@ async fn supervise(
             in_queue = false;
         }
         if !has_place {
-            let wanted = setup.roster.wanted();
             let why = if setup.roster.is_resting() {
                 "waiting until everybody may come back".to_string()
+            } else if setup.roster.players_enabled() {
+                // The number may change many times while this bot waits.
+                "waiting for a free place".to_string()
             } else {
-                format!("waiting for a free place ({} may be online)", wanted.min(setup.roster.limit()))
+                format!("waiting for a free place ({} may be online)", setup.roster.room())
             };
             status.borrow_mut().set("offline", why);
             if !setup.roster.take_place(&name, &mut stop).await {
@@ -719,7 +726,7 @@ async fn run_with(
     set_nights(&names);
     let mut rng = Rng::from_entropy();
     // When the next bot may be asked to make room: one at a time.
-    let mut next_farewell = Instant::now();
+    let mut next_farewell = tokio::time::Instant::now();
     let mut look = tokio::time::interval(Duration::from_secs(2));
     let day = Rc::clone(&setup.day);
     day.borrow_mut().count(started, &statuses);
@@ -728,21 +735,16 @@ async fn run_with(
     let period = Duration::from_secs(day::EVERY);
     let mut report = tokio::time::interval_at(tokio::time::Instant::now() + period, period);
     report.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-    let (totals, online) = (Rc::clone(&day), Rc::clone(&setup.online));
-    let record = move |look| totals.borrow_mut().look(today(), online.borrow().len(), look);
-    let pressure = crate::pressure::watch_with(config.limits.clone(), Rc::clone(&roster), record);
-    let watching = tokio::task::spawn_local(pressure);
-    // Where people play, for as long as the settings want to know. This end stays open
-    // when nobody looks, so that nothing ever arrives.
-    let (people_tx, mut people_rx) = mpsc::unbounded_channel::<Vec<Whereabouts>>();
-    let looking = config.life_around_players.enabled.then(|| {
-        roster.set_most(config.bots.max_online);
-        let cities: Vec<String> = setup.knowledge.cities().iter().map(|city| city.name.clone()).collect();
-        if cities.is_empty() {
-            log::line("otbot", "[life_around_players] does nothing: the bots know no city by name here");
-        }
+    let mut judge = pressure::Judge::default();
+    let (seen, mut readings) = mpsc::unbounded_channel();
+    let watching = tokio::task::spawn_local(pressure::watch(config.limits.clone(), seen));
+    let mut people = Vec::new();
+    let (people_tx, mut people_rx) = mpsc::unbounded_channel();
+    let mut looking = config.life_around_players.enabled.then(|| {
+        let cities = setup.knowledge.cities().iter().map(|city| city.name.clone()).collect();
+        let attendance = visitors::Attendance::new(config.bots.play(), config.bots.fewest());
         let (settings, bots) = (config.life_around_players.clone(), Rc::clone(&setup.bots));
-        tokio::task::spawn_local(visitors::watch(settings, bots, cities, people_tx.clone()))
+        tokio::task::spawn_local(visitors::watch(settings, bots, cities, attendance, people_tx))
     });
     // Told to stop: until this moment everybody may finish and go somewhere safe.
     let mut stops_at: Option<Instant> = None;
@@ -798,6 +800,13 @@ async fn run_with(
                 }
                 day.borrow_mut().count(today(), &statuses);
             }
+            Some(seen) = readings.recv() => {
+                day.borrow_mut().look(today(), setup.online.borrow().len(), seen);
+                if judge.look(seen, &config.limits, &roster) && stopping_since.is_none() {
+                    make_room(&roster, &statuses, &setup.knowledge, &people, roster.too_many());
+                    next_farewell = tokio::time::Instant::now();
+                }
+            }
             // More are in the game than may be: one of them is asked to make room.
             _ = look.tick(), if stopping_since.is_none() => {
                 roster.forget_the_gone();
@@ -813,31 +822,38 @@ async fn run_with(
                 if stops_at.is_none() && roster.wake() {
                     log::line("otbot", "the rest is over: the bots come back, one at a time");
                 }
-                if roster.too_many() > 0 && Instant::now() >= next_farewell {
-                    if let Some(name) = who_makes_room(&roster, &statuses) {
-                        log::line("otbot", format!("{name} is asked to make room"));
-                        roster.ask_to_leave(&name);
-                        let pause = config.bots.login_interval_seconds * rng.range(1.5, 4.0);
-                        next_farewell = Instant::now() + Duration::from_secs_f64(pause);
-                    }
+                if tokio::time::Instant::now() >= next_farewell
+                    && make_room(&roster, &statuses, &setup.knowledge, &people, 1)
+                {
+                    let pause = if looking.is_some() && roster.target() <= roster.limit() {
+                        visitors::ONE_PLACE
+                    } else {
+                        Duration::from_secs_f64(config.bots.login_interval_seconds * rng.range(1.5, 4.0))
+                    };
+                    next_farewell = tokio::time::Instant::now() + pause;
                 }
             }
-            Some(people) = people_rx.recv(), if stopping_since.is_none() && stops_at.is_none() => {
+            Some((seen, places)) = people_rx.recv(),
+                if looking.is_some() && stopping_since.is_none() && stops_at.is_none() => {
+                roster.count_people(seen.count, places);
+                people = seen.near;
                 let keeps_to_its_hours = |name: &str| keep_hours.borrow().contains_key(name) || roster.asleep(name);
                 call_off(&people, &setup.knowledge, &roster, &statuses, keeps_to_its_hours);
-                if roster.called() >= config.life_around_players.places {
-                    continue;
-                }
                 let (play, rest) = whereabouts(&setup.knowledge, &roster, &statuses, keeps_to_its_hours);
-                // Nothing in the log: it would tell that somebody plays there.
                 if let Some(name) = visitors::who_comes(&people, &play, &rest, &mut rng) {
                     roster.call(name);
                 }
             }
             Some(request) = control.next() => match request.command {
-                Command::Status => {
+                Command::Status | Command::StatusText => {
                     let all: Vec<BotStatus> = statuses.iter().map(|s| s.borrow().clone()).collect();
-                    request.reply(serde_json::to_string(&all).context("status")?);
+                    let answer = if request.command == Command::StatusText {
+                        let summary = format!("{} in the game, {}", online_count(&statuses), roster.allowance());
+                        serde_json::to_string(&format!("{summary}\n{}", crate::status::render(&all)))
+                    } else {
+                        serde_json::to_string(&all)
+                    };
+                    request.reply(answer.context("status")?);
                 }
                 Command::Reload => match load_behavior(&config, &setup.blocked_words, rules) {
                     Ok(new) => {
@@ -879,9 +895,13 @@ async fn run_with(
                     if !joined.is_empty() {
                         set_nights(&names);
                     }
-                    let before = roster.wanted();
+                    let before = roster.target();
+                    if let Some(task) = looking.take() {
+                        task.abort();
+                        people.clear();
+                        next_farewell = tokio::time::Instant::now();
+                    }
                     roster.set_wanted(wanted);
-                    log::line("otbot", format!("{wanted} may be online now (it was {before})"));
                     for name in &joined {
                         log::line("otbot", format!("{name} is new in the list and joins"));
                     }
@@ -985,24 +1005,49 @@ fn call_off(
         let there = place_of(knowledge, &status);
         let wanted = there.is_some_and(|there| people.iter().any(|one| one.suits(&there)));
         if !wanted || keeps_hours(&status.name) {
-            roster.call_off(&status.name);
+            roster.call_off();
         }
     }
 }
 
-/// The bot to ask when fewer may be online: one that has a place and has not been
-/// asked yet. First one that is not in the game yet; then rather one standing about in
-/// town than one out hunting, and of those the one that has been in the game longest.
-fn who_makes_room(roster: &Roster, statuses: &[Rc<RefCell<BotStatus>>]) -> Option<String> {
+/// Ask up to `many` bots to finish and leave. Those still waiting to log in
+/// go first. Leave people some company, and give fighters time to get clear.
+fn make_room(
+    roster: &Roster,
+    statuses: &[Rc<RefCell<BotStatus>>],
+    knowledge: &Knowledge,
+    people: &[Whereabouts],
+    many: usize,
+) -> bool {
+    let count = many.min(roster.too_many());
+    if count == 0 {
+        return false;
+    }
     let holders = roster.holders();
-    let candidates = statuses.iter().map(|status| status.borrow()).filter(|status| {
-        matches!(status.state.as_str(), "online" | "offline" | "waiting")
-            && holders.contains(&status.name)
-            && !roster.asked_to_leave(&status.name)
+    let around_players = roster.players_enabled();
+    let mut candidates: Vec<_> = statuses
+        .iter()
+        .map(|status| status.borrow())
+        .filter(|status| {
+            matches!(status.state.as_str(), "online" | "offline" | "waiting")
+                && (!around_players || (!status.in_a_fight && !status.fighting_or_fleeing))
+                && holders.contains(&status.name)
+                && !roster.asked_to_leave(&status.name)
+        })
+        .collect();
+    candidates.sort_by_cached_key(|status| {
+        let far = !people.is_empty()
+            && place_of(knowledge, status).is_some_and(|at| people.iter().all(|one| one.city != at.city));
+        let quiet = status.mind.doing != "hunting";
+        let resting = status.mind.doing == "idle" || (quiet && !status.near_monsters);
+        (status.state != "online", far, around_players && resting, quiet, status.online_seconds)
     });
-    let best = candidates
-        .max_by_key(|status| (status.state != "online", status.mind.doing != "hunting", status.online_seconds));
-    best.map(|status| status.name.clone())
+    let asked = !candidates.is_empty();
+    for status in candidates.into_iter().rev().take(count) {
+        log::line("otbot", format!("{} is asked to make room", status.name));
+        roster.ask_to_leave(&status.name);
+    }
+    asked
 }
 
 fn online_count(statuses: &[Rc<RefCell<BotStatus>>]) -> usize {
@@ -1014,7 +1059,7 @@ fn online_now(config: &Config, roster: &Roster, statuses: &[Rc<RefCell<BotStatus
     let (online, bots) = (online_count(statuses), statuses.len());
     format!(
         "ok: {} may be online at once; {} in the game now. {} in {}; the config file allows up to {} (max_online).",
-        roster.wanted(),
+        roster.room(),
         if online == 1 { "1 is".to_string() } else { format!("{online} are") },
         if bots == 1 { "1 bot is".to_string() } else { format!("{bots} bots are") },
         config.where_the_bots_are().display(),
@@ -1041,7 +1086,9 @@ fn online_changed(
     joined: &[String],
 ) -> String {
     let (wanted, bots, online) = (roster.wanted(), statuses.len(), online_count(statuses));
-    let mut answer = if wanted == before {
+    let mut answer = if roster.room() < wanted {
+        format!("ok: {wanted} for this run, {}.", roster.allowance())
+    } else if wanted == before {
         format!("ok: {wanted} may be online at once, as before.")
     } else {
         format!("ok: {wanted} may be online at once now (it was {before}).")
@@ -1146,9 +1193,48 @@ mod tests {
             statuses.push(Rc::new(RefCell::new(status)));
         }
         statuses[0].borrow_mut().online_seconds = 500;
-        assert_eq!(who_makes_room(&roster, &statuses).as_deref(), Some("Ben"));
+        let land = crate::knowledge::tests::islands();
+        roster.set_wanted(1);
+        assert!(make_room(&roster, &statuses, &land, &[], 1));
+        assert!(roster.asked_to_leave("Ben") && !roster.asked_to_leave("Ana"));
         roster.give_up_place("Ben");
-        assert_eq!(who_makes_room(&roster, &statuses).as_deref(), Some("Ana"), "Ben holds no place any more");
+        assert!(make_room(&roster, &statuses, &land, &[], 1));
+        assert!(roster.asked_to_leave("Ana"), "Ben holds no place any more");
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn leave_people_company_and_never_ask_a_bot_that_is_fighting_or_running() {
+        let land = crate::knowledge::tests::islands();
+        let roster = Roster::new(4).with_players();
+        let (_stop, mut stop) = watch::channel(false);
+        let mut statuses = Vec::new();
+        for (name, x) in [("Near", 102), ("Far", 128), ("Fighting", 128), ("Running", 128)] {
+            assert!(roster.take_place(name, &mut stop).await);
+            let status = BotStatus {
+                name: name.into(),
+                state: "online".into(),
+                pos: Some((x, 102, 7)),
+                online_seconds: if name == "Near" { 500 } else { 10 },
+                in_a_fight: name == "Fighting",
+                fighting_or_fleeing: name == "Running",
+                ..Default::default()
+            };
+            statuses.push(Rc::new(RefCell::new(status)));
+        }
+        let people = [Whereabouts { city: 0, level: 100 }];
+        roster.count_people(1, 3);
+        assert!(make_room(&roster, &statuses, &land, &people, 1));
+        assert!(roster.asked_to_leave("Far") && !roster.asked_to_leave("Near"));
+        roster.count_people(0, 4);
+        assert!(!roster.asked_to_leave("Far"));
+        roster.set_limit(1, "only 100 MB of memory are free");
+        assert!(make_room(&roster, &statuses, &land, &people, roster.too_many()));
+        assert!(roster.asked_to_leave("Far") && roster.asked_to_leave("Near"), "both asked at once");
+        assert!(!roster.asked_to_leave("Fighting") && !roster.asked_to_leave("Running"));
+        assert!(!make_room(&roster, &statuses, &land, &people, 1));
+        statuses[2].borrow_mut().in_a_fight = false;
+        assert!(make_room(&roster, &statuses, &land, &people, 1));
+        assert!(roster.asked_to_leave("Fighting"));
     }
 
     #[tokio::test(flavor = "current_thread")]
@@ -1162,8 +1248,7 @@ mod tests {
             "###########",
         ]);
         land.live_in(&["Testville".into()], 50, 0, 50).unwrap();
-        let roster = Roster::new(1);
-        roster.set_most(3);
+        let roster = Roster::new(2).with_players();
         let (_stop, mut stop) = watch::channel(false);
         assert!(roster.take_place("Ana", &mut stop).await);
         let mut statuses = Vec::new();
@@ -1191,20 +1276,13 @@ mod tests {
         assert!(!look(&[somebody(300)], ""), "nobody near its level is there any more");
         assert!(roster.call("Cyd") && !look(&[], ""), "nor anybody at all");
         assert!(roster.call("Cyd") && !look(&[somebody(25)], "Cyd"), "its night has begun");
-        // One that waits for its turn to log in gives its place up.
+        // A call ends when the bot takes a regular place. It keeps it even
+        // when the people it came for have gone.
         assert!(roster.call("Cyd"));
         roster.break_is_over("Cyd");
         assert!(roster.take_place("Cyd", &mut stop).await);
         statuses[2].borrow_mut().state = "waiting".into();
-        assert!(roster.has_room_for("Cyd") && !look(&[], "") && !roster.has_room_for("Cyd"));
-        roster.give_up_place("Cyd");
-        // Once it is in the game it stays for as long as it likes.
-        roster.takes_a_break("Cyd");
-        assert!(roster.call("Cyd"));
-        roster.break_is_over("Cyd");
-        assert!(roster.take_place("Cyd", &mut stop).await);
-        statuses[2].borrow_mut().state = "online".into();
-        assert!(look(&[], "") && roster.has_room_for("Cyd"));
+        assert!(!look(&[], "") && roster.has_room_for("Cyd"));
     }
 
     /// The simulated server with these many characters, which hands them over; and a folder
@@ -1282,9 +1360,9 @@ mod tests {
         tokio::task::LocalSet::new()
             .run_until(async {
                 let (roster, _stop) = hour_off("quiet", 3, 3).await;
-                roster.set_limit(0);
+                roster.set_limit(0, "test");
                 tokio::time::sleep(Duration::from_secs(600)).await;
-                roster.set_limit(3);
+                roster.set_limit(3, "test");
                 tokio::time::sleep(Duration::from_secs(120)).await;
                 assert!(roster.holders().is_empty(), "time under the limit does not count");
                 let mut first = None;
@@ -1324,11 +1402,11 @@ mod tests {
                 tokio::time::sleep(Duration::from_secs(600)).await;
                 assert_eq!(roster.holders().len(), 2, "the request was met already");
                 // The same number again is a request too, and a slow machine only puts it off.
-                roster.set_limit(2);
+                roster.set_limit(2, "test");
                 roster.set_wanted(3);
                 tokio::time::sleep(Duration::from_secs(15)).await;
                 assert_eq!(roster.holders().len(), 2);
-                roster.set_limit(3);
+                roster.set_limit(3, "test");
                 tokio::time::sleep(Duration::from_secs(15)).await;
                 assert_eq!(roster.holders().len(), 3);
             })
@@ -1339,12 +1417,11 @@ mod tests {
     async fn a_call_by_name_still_brings_that_bot_back_after_five_minutes() {
         tokio::task::LocalSet::new()
             .run_until(async {
-                let (roster, stop) = hour_off("by-name", 2, 1).await;
-                roster.set_most(2);
+                let (roster, stop) = hour_off("by-name", 2, 2).await;
                 assert!(roster.take_place("Ana", &mut stop.subscribe()).await);
                 assert!(roster.call("Bot 2"));
                 tokio::time::sleep(Duration::from_secs(280)).await;
-                assert!(roster.is_on_its_way("Bot 2"));
+                assert!(roster.is_called("Bot 2"));
                 tokio::time::sleep(Duration::from_secs(40)).await;
                 assert_eq!(roster.holders(), ["Ana", "Bot 2"]);
             })
@@ -1494,6 +1571,45 @@ mod tests {
             assert!(began.elapsed() < Duration::from_secs(60), "never \"{words}\": {answer}");
             tokio::time::sleep(Duration::from_millis(50)).await;
         }
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn status_counts_people_without_a_known_city_and_a_fixed_number_ignores_them() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let (_sim, dir, mut config) = install("people", 1, 1).await;
+        let server = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        config.bots.play = Some(3);
+        config.life_around_players.enabled = true;
+        config.life_around_players.players_page = format!("http://{}/players", server.local_addr().unwrap());
+        let runtime = config.paths.runtime.clone();
+        let test = async {
+            let running = tokio::task::spawn_local(run(config, std::future::pending()));
+            let (mut stream, _) = server.accept().await.unwrap();
+            let mut request = [0; 512];
+            assert!(stream.read(&mut request).await.unwrap() > 0);
+            let page = r#"{"players":[{"name":"Bot 1"},{"name":"Visitor"}]}"#;
+            stream.write_all(format!("HTTP/1.0 200 OK\r\n\r\n{page}").as_bytes()).await.unwrap();
+            drop(stream);
+            status_says(&runtime, "\"state\":\"online\"").await;
+            let status = || async {
+                let answer = control::send(&runtime, Command::StatusText).await.unwrap().unwrap();
+                serde_json::from_str::<String>(&answer).unwrap()
+            };
+            let mut text = status().await;
+            while !text.contains("1 person online") {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+                text = status().await;
+            }
+            assert_eq!(text.lines().next(), Some("1 in the game, 3 allowed: 3 to play, 1 person online"));
+            assert!(!text.contains("Visitor"));
+            control::send(&runtime, Command::Online(Some(3))).await.unwrap();
+            assert_eq!(status().await.lines().next(), Some("1 in the game, 3 allowed: 3 for this run"));
+            control::send(&runtime, Command::StopNow).await.unwrap();
+            running.await.unwrap().unwrap();
+        };
+        tokio::time::timeout(Duration::from_secs(60), tokio::task::LocalSet::new().run_until(test)).await.unwrap();
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[tokio::test(flavor = "current_thread")]

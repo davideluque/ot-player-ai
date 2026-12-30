@@ -6,16 +6,14 @@
 //! settings name it.
 
 use crate::config::Limits;
-use crate::log;
 use crate::roster::Roster;
-use std::rc::Rc;
 use std::time::Duration;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 
 const LOOK_EVERY: Duration = Duration::from_secs(30);
-/// So many looks in a row must be bad before anybody has to go: a save, or a
-/// program that starts, makes one bad look and no more.
+/// A single save or a program starting up should not send anybody home.
+const SEVERE_LOOKS: u32 = 2;
 const BAD_LOOKS: u32 = 5;
 /// And so many must be good before some come back.
 const GOOD_LOOKS: u32 = 20;
@@ -37,73 +35,84 @@ pub struct Look {
 }
 
 impl Look {
-    /// What is wrong, in words, if anything is.
-    fn trouble(&self, limits: &Limits) -> Option<String> {
-        if let Some(pause) = self.server_pause_ms.filter(|pause| *pause > limits.max_server_pause_ms) {
-            return Some(format!("the server stood still for {pause:.0} ms"));
+    /// Say what caused a cut, giving the most serious trouble first.
+    fn trouble(&self, limits: &Limits) -> Option<(String, bool)> {
+        let pause = self.server_pause_ms.filter(|pause| *pause > limits.max_server_pause_ms);
+        let free = self.free_memory_mb.filter(|free| *free < limits.min_free_memory_mb);
+        let short = free.is_some_and(|mb| mb < limits.min_free_memory_mb.div_ceil(2));
+        if let Some(pause) = pause {
+            let long = pause > 2.0 * limits.max_server_pause_ms;
+            if long || !short {
+                return Some((format!("the server stood still for {pause:.0} ms"), long));
+            }
         }
-        if let Some(free) = self.free_memory_mb.filter(|free| *free < limits.min_free_memory_mb) {
-            return Some(format!("only {free} MB of memory are free"));
+        if let Some(free) = free {
+            return Some((format!("only {free} MB of memory are free"), short));
         }
         let load = self.load_per_processor.filter(|load| *load > limits.max_load_per_processor)?;
-        Some(format!("{load:.1} programs wait for each processor"))
+        Some((format!("{load:.1} programs wait for each processor"), false))
     }
 }
 
-/// Counts good and bad looks, and says how many bots may play.
+/// Counts consecutive looks. Only a severe shortage calls for several
+/// departures at once.
 #[derive(Default)]
-struct Judge {
+pub(crate) struct Judge {
     bad: u32,
+    severe: u32,
     good: u32,
 }
 
 impl Judge {
-    /// The new limit, when there is to be one: `wanted` are to play, those called into the
-    /// game beside the number asked for among them, so many `could`, and `limit` may at the
-    /// moment.
-    fn look(&mut self, trouble: bool, wanted: usize, could: usize, limit: usize) -> Option<usize> {
-        if trouble {
-            (self.bad, self.good) = (self.bad + 1, 0);
-        } else {
-            (self.bad, self.good) = (0, self.good + 1);
-        }
-        let now = wanted.min(limit);
-        if self.bad >= BAD_LOOKS {
+    /// True when all the bots over the new limit should be asked at once.
+    pub fn look(&mut self, seen: Look, limits: &Limits, roster: &Roster) -> bool {
+        let Some((why, severe)) = seen.trouble(limits) else {
             self.bad = 0;
-            return (now > 1).then(|| ((now as f64 * STAY) as usize).max(1));
+            self.severe = 0;
+            self.good += 1;
+            // Keep lifting the limit even when people occupy those places.
+            if self.good >= GOOD_LOOKS && roster.limit() < roster.wanted() {
+                self.good = 0;
+                let more = roster.limit().saturating_add(COME_BACK);
+                if more >= roster.wanted() {
+                    roster.set_limit(usize::MAX, "the server is well again");
+                } else {
+                    roster.set_limit(more, "the server is recovering");
+                }
+            }
+            return false;
+        };
+
+        self.good = 0;
+        self.bad += 1;
+        self.severe = if severe && roster.players_enabled() { self.severe + 1 } else { 0 };
+        let hurry = self.severe >= SEVERE_LOOKS;
+        if !hurry && self.bad < BAD_LOOKS {
+            return false;
         }
-        // Also when nobody misses the places now, but somebody may be called later.
-        if self.good >= GOOD_LOOKS && limit < could {
-            self.good = 0;
-            let more = limit + COME_BACK;
-            return Some(if more >= wanted { usize::MAX } else { more });
+        self.bad = 0;
+        if hurry {
+            self.severe = 0;
         }
-        None
+        let now = roster.target().min(roster.limit());
+        if now <= 1 {
+            return false;
+        }
+        let stay = if hurry { now / 2 } else { (now as f64 * STAY) as usize };
+        roster.set_limit(stay, &why);
+        hurry
     }
 }
 
-/// Watches for as long as the program runs.
-pub async fn watch(limits: Limits, roster: Rc<Roster>) {
-    watch_with(limits, roster, |_| {}).await;
-}
-
-pub(crate) async fn watch_with(limits: Limits, roster: Rc<Roster>, mut report: impl FnMut(Look)) {
-    let mut judge = Judge::default();
+/// Watches for as long as the program runs. A slow page never holds up the manager.
+pub(crate) async fn watch(limits: Limits, seen: tokio::sync::mpsc::UnboundedSender<Look>) {
     let mut every = tokio::time::interval(LOOK_EVERY);
     every.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     loop {
         every.tick().await;
-        let seen = look(&limits).await;
-        report(seen);
-        let trouble = seen.trouble(&limits);
-        let (wanted, could) = (roster.asked_for(), roster.could_play());
-        let Some(limit) = judge.look(trouble.is_some(), wanted, could, roster.limit()) else { continue };
-        match trouble {
-            Some(trouble) => log::line("otbot", format!("{trouble}: only {limit} play until it is better")),
-            None if limit == usize::MAX => log::line("otbot", "all is well again: everybody may play"),
-            None => log::line("otbot", format!("it is better: {limit} may play")),
+        if seen.send(look(&limits).await).is_err() {
+            return;
         }
-        roster.set_limit(limit);
     }
 }
 
@@ -180,12 +189,13 @@ mod tests {
     #[test]
     fn fewer_play_only_when_it_stays_slow_and_they_come_back_little_by_little() {
         let mut judge = Judge::default();
-        let mut limit = usize::MAX;
+        let roster = Roster::new(15);
         let mut look = |trouble: bool, times: u32| {
+            let seen = Look { load_per_processor: trouble.then_some(9.0), ..Look::default() };
             for _ in 0..times {
-                limit = judge.look(trouble, 15, 15, limit).unwrap_or(limit);
+                assert!(!judge.look(seen, &Limits::default(), &roster));
             }
-            limit
+            roster.limit()
         };
         assert_eq!(look(true, BAD_LOOKS - 1), usize::MAX, "a short peak is no trouble");
         assert_eq!(look(false, 1), usize::MAX);
@@ -195,10 +205,63 @@ mod tests {
         assert_eq!(look(false, GOOD_LOOKS), 3);
         assert_eq!(look(false, 5 * GOOD_LOOKS), 13);
         assert_eq!(look(false, GOOD_LOOKS), usize::MAX);
-        assert_eq!(judge.look(false, 2, 5, usize::MAX), None);
-        let mut lifted = |could: usize| (0..2 * GOOD_LOOKS).find_map(|_| judge.look(false, 2, could, 2));
-        assert_eq!(lifted(2), None, "where nobody is called, nobody misses those places");
-        assert_eq!(lifted(5), Some(usize::MAX), "those who were called have gone, and others may come");
+    }
+
+    #[test]
+    fn two_severe_looks_halve_the_places_even_below_fewest() {
+        let mut judge = Judge::default();
+        let roster = Roster::new(12).with_players();
+        roster.count_people(20, 4);
+        let mut look = |pause, free| {
+            let seen = Look { server_pause_ms: Some(pause), free_memory_mb: Some(free), ..Look::default() };
+            judge.look(seen, &Limits::default(), &roster)
+        };
+        assert!(!look(640.0, 500));
+        assert!(!look(600.0, 250), "exactly twice and exactly half are ordinary trouble");
+        assert!(!look(640.0, 500));
+        assert_eq!(roster.room(), 4);
+        assert!(look(640.0, 500));
+        assert_eq!(roster.allowance(), "2 allowed: the server stood still for 640 ms");
+        roster.set_wanted(8);
+        assert_eq!(roster.room(), 2, "a fixed number still yields to pressure");
+        assert!(!look(310.0, 249));
+        assert!(look(310.0, 249));
+        assert_eq!(roster.allowance(), "1 allowed: only 249 MB of memory are free");
+        for _ in 0..GOOD_LOOKS {
+            assert!(!look(20.0, 500));
+        }
+        assert_eq!(roster.room(), 3);
+    }
+
+    #[test]
+    fn pressure_lifts_two_places_at_a_time_even_while_people_fill_them() {
+        let roster = Roster::new(12).with_players();
+        roster.set_limit(2, "only 100 MB of memory are free");
+        roster.count_people(10, 4);
+        let mut judge = Judge::default();
+        for _ in 0..GOOD_LOOKS {
+            judge.look(Look::default(), &Limits::default(), &roster);
+        }
+        assert_eq!(roster.limit(), 4);
+        roster.count_people(7, 5);
+        assert_eq!(roster.room(), 4);
+        for _ in 0..GOOD_LOOKS {
+            judge.look(Look::default(), &Limits::default(), &roster);
+        }
+        assert_eq!(roster.room(), 5);
+    }
+
+    #[test]
+    fn without_the_players_page_even_a_long_pause_takes_five_looks() {
+        let roster = Roster::new(10);
+        let mut judge = Judge::default();
+        let seen = Look { server_pause_ms: Some(900.0), ..Look::default() };
+        for _ in 0..BAD_LOOKS - 1 {
+            assert!(!judge.look(seen, &Limits::default(), &roster));
+            assert_eq!(roster.room(), 10);
+        }
+        assert!(!judge.look(seen, &Limits::default(), &roster));
+        assert_eq!(roster.room(), 7);
     }
 
     #[test]
@@ -207,7 +270,7 @@ mod tests {
         assert_eq!(Look::default().trouble(&limits), None, "what cannot be seen is no trouble");
         let fine = Look { load_per_processor: Some(1.0), free_memory_mb: Some(4000), server_pause_ms: Some(20.0) };
         assert_eq!(fine.trouble(&limits), None);
-        assert!(Look { server_pause_ms: Some(900.0), ..fine }.trouble(&limits).unwrap().contains("900 ms"));
+        assert!(Look { server_pause_ms: Some(900.0), ..fine }.trouble(&limits).unwrap().0.contains("900 ms"));
         assert!(Look { free_memory_mb: Some(100), ..fine }.trouble(&limits).is_some());
         assert!(Look { load_per_processor: Some(9.0), ..fine }.trouble(&limits).is_some());
         assert_eq!(first_load("8.82 7.26 6.18 3/900 1234\n"), Some(7.26));

@@ -39,24 +39,13 @@ pub struct Config {
     pub source: PathBuf,
 }
 
-/// Where people play, a bot near their level that is resting there comes back a little
-/// sooner (see `visitors.rs`). A known limit: it appears where it logged out, and that may
-/// be in sight of the very player it comes for, as the page does not say where they stand.
-#[derive(Debug, Clone, Deserialize)]
+/// Count people towards `play` and give bots near them a turn sooner.
+#[derive(Debug, Clone, Default, Deserialize)]
 #[serde(deny_unknown_fields, default)]
 pub struct LifeAroundPlayers {
     pub enabled: bool,
     /// The server's page on this machine that says who is online.
     pub players_page: String,
-    /// So many bots may be in the game for this at once, beside the number that plays
-    /// anyway. `bots.max_online` holds for all of them together.
-    pub places: usize,
-}
-
-impl Default for LifeAroundPlayers {
-    fn default() -> Self {
-        Self { enabled: false, players_page: String::new(), places: 5 }
-    }
 }
 
 /// Recordings of how the bots play, for `otbot learn`.
@@ -163,6 +152,8 @@ pub struct Bots {
     /// How many play at each start unless given a number. Without this setting,
     /// ten, or as many as `max_online` allows.
     pub play: Option<usize>,
+    /// How many bot places to keep even when many people play.
+    pub fewest: Option<usize>,
     /// Never more than this many bots online.
     pub max_online: usize,
     /// "off", "defend" or "full": what bots may do to real players. Without it
@@ -188,6 +179,7 @@ impl Default for Bots {
     fn default() -> Self {
         Self {
             play: None,
+            fewest: None,
             max_online: 20,
             on_real_players: None,
             steal_from_real_players: false,
@@ -210,6 +202,10 @@ impl Bots {
     /// How many play at once by the settings.
     pub fn play(&self) -> usize {
         self.play.unwrap_or(USUALLY_PLAY).min(self.max_online)
+    }
+
+    pub fn fewest(&self) -> usize {
+        self.fewest.unwrap_or_else(|| self.play().div_ceil(3))
     }
 
     /// What bots may do to real players, if the settings say.
@@ -405,6 +401,9 @@ impl Config {
         if let Some(play) = self.bots.play.filter(|play| *play > self.bots.max_online) {
             bail!("bots.play is {play}, more than bots.max_online allows ({})", self.bots.max_online);
         }
+        if self.bots.fewest() > self.bots.play() {
+            bail!("bots.fewest cannot be more than bots.play");
+        }
         self.bots.real_players()?;
         if !(-12.0..=14.0).contains(&self.bots.hours_ahead_of_utc) {
             bail!("bots.hours_ahead_of_utc must be between -12 and 14");
@@ -592,6 +591,17 @@ mod tests {
         assert_eq!((config.bots.play(), config.bots.max_online), (10, 20));
         assert!(config.is_local_host() && !config.learning.record);
         assert_eq!(config.game_address(), "127.0.0.1:7172");
+    }
+
+    #[test]
+    fn a_third_of_the_places_are_kept_for_bots_unless_the_settings_say() {
+        let bots = |lines: &str| parse(&format!("[bots]\n{lines}")).unwrap().bots;
+        assert_eq!(bots("").fewest(), 4);
+        assert_eq!(bots("max_online = 3").fewest(), 1);
+        assert_eq!(bots("play = 0").fewest(), 0);
+        assert_eq!(bots("play = 7\nfewest = 2").fewest(), 2);
+        assert!(parse("[bots]\nplay = 3\nfewest = 4").is_err());
+        assert!(parse("[life_around_players]\nplaces = 1").is_err());
     }
 
     #[test]

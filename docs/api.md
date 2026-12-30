@@ -74,7 +74,8 @@ What stays the same while the program runs.
 ## `GET /v1/bots`
 
 `{"at": time, "bots": [bot, …]}`, ordered by name: every bot the program runs, in
-the game or not.
+the game or not. For the current limit and why it changed, see `otbot status`.
+The optional [players page](DEPLOY.md#settings) comes from the game server.
 
 ## `GET /v1/bots/{name or id}`
 

@@ -754,6 +754,10 @@ impl Brain {
         }
     }
 
+    pub(crate) fn fighting_or_fleeing(&self) -> bool {
+        self.fleeing || self.walks_out || self.reflexes.target().is_some()
+    }
+
     pub(crate) fn target<'a>(&self, world: &'a World) -> Option<&'a crate::world::Creature> {
         world.creatures.get(&self.reflexes.target()?)
     }
