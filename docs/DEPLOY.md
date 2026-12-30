@@ -101,10 +101,13 @@ and leave out `home` to move on at level 8, or set `home = "Rookgaard"` to stay.
    `made.json` beside the list. It must be an array of objects with the string
    fields `account`, `password` and `character`. Keep it outside the repository.
 3. Keep other files out of `new-accounts` because import removes that folder.
-   Run `sudo bots accounts` again. It needs every enabled character, creates
-   a new accounts file and checks the settings. It refuses an existing file.
+   Run `sudo bots accounts` again. It needs every enabled character, puts them
+   into the accounts file and checks the settings. It never replaces an account.
 
-Add later accounts by hand.
+For more characters later, add their `[[bot]]` entries and run the same steps
+again. The list then holds only those without an account, and what is in the
+accounts file stays as it is. Raise `max_online` and `play` if they are all to
+play at once, then restart the bots.
 
 ## Every day
 
