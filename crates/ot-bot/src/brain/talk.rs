@@ -865,7 +865,7 @@ mod tests {
     #[test]
     fn a_person_who_talks_to_it_gets_a_word_also_for_what_it_cannot_make_out() {
         let mut s = Setup::new();
-        s.defs.nods = 1.0;
+        (s.defs.nods, s.defs.answers) = (1.0, 40);
         let (english, spanish) = (s.defs.tongues[0].clone(), s.defs.tongues[1].clone());
         s.hears("i found a dragon shield yesterday");
         assert!(s.says(12.0).is_empty(), "nobody has talked to it yet");

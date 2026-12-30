@@ -4417,7 +4417,9 @@ mod tests {
             behavior.reactions = defs.reactions.into_iter().filter(|d| d.on == reactions::Trigger::Greeted).collect();
             let mut spells = ot_data::Spells::default();
             spells.add(ot_data::Spell { words: "exura sio".into(), ..Default::default() });
-            Rc::get_mut(&mut brain.shared.knowledge).unwrap().learn_spells(&spells);
+            let mut knowledge = Knowledge::default();
+            knowledge.learn_spells(&spells);
+            brain.shared.knowledge = Rc::new(knowledge);
             asks_for_place(&mut brain, &world, "Ana", text, 1.1);
             let mut out = Vec::new();
             for tick in 12..250 {
