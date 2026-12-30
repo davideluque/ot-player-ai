@@ -260,6 +260,8 @@ pub struct Reflexes {
     attackers: HashMap<u32, f64>,
     /// When the server last told of a blow by each player.
     last_told: HashMap<u32, f64>,
+    /// When it last burnt, bled or was poisoned.
+    lingered_at: Option<f64>,
     /// The one that closes its way, and the target it has only for that.
     clearing: Option<u32>,
     begun: Option<u32>,
@@ -736,7 +738,7 @@ impl Reflexes {
         let fresh = |(id, at)| id == foe.id && now - at <= LET_GO_SECONDS;
         me.fights == Some(foe.id)
             // It may be the burn that still hurts, and not they.
-            && !world.conditions.lingers()
+            && !self.lingers(world.conditions, now)
             && self.catch_off == Some(foe.id)
             && !self.fleeing
             && !me.runs
@@ -1038,6 +1040,9 @@ impl Reflexes {
 
     /// Whether a reflex wants the body now, and what for.
     pub fn urge(&mut self, defs: &ReflexDefs, around: &Surroundings, me: Me, now: f64) -> Option<Urge> {
+        if around.world.conditions.lingers() {
+            self.lingered_at = Some(now);
+        }
         let attackers = self.attackers_now(defs, around.world, now);
         self.after_it_now = attackers.iter().map(|(id, _)| *id).collect();
         let in_vain = |id: &u32| self.in_vain(around.world, *id, now);
@@ -1370,12 +1375,17 @@ impl Reflexes {
         self.attackers.insert(id, now + PLAYER_BLOW_LINGERS_SECONDS);
     }
 
+    /// Whether something goes on hurting it, or did a moment ago: the last of it may be told of late.
+    fn lingers(&self, conditions: Conditions, now: f64) -> bool {
+        conditions.lingers() || self.lingered_at.is_some_and(|at| now - at <= LET_GO_SECONDS)
+    }
+
     /// The server tells of a burn or a poison in the words of a blow, long after the one who
     /// brought it has stopped. So while the bot has such a thing, only blows that come
     /// quicker than that one after the other say that somebody still strikes.
     pub fn told_of_blow(&mut self, id: u32, conditions: Conditions, now: f64) {
         let before = self.last_told.insert(id, now);
-        if !conditions.lingers() || before.is_some_and(|at| now - at < TICK_SECONDS) {
+        if !self.lingers(conditions, now) || before.is_some_and(|at| now - at < TICK_SECONDS) {
             self.struck_by(id, now);
         }
     }
@@ -1656,8 +1666,9 @@ pub(crate) fn health_share(world: &World) -> f64 {
     }
 }
 
-/// Burns, curses and poison hurt again after three seconds or more; bleeding after two.
-const TICK_SECONDS: f64 = 2.5;
+/// Nothing that goes on hurting does so more often than this: bleeding every two seconds, burns
+/// every three. Who strikes does it quicker.
+const TICK_SECONDS: f64 = 1.8;
 /// A player's blow is told of only when it lands: it is held to be going on
 /// for this much longer than a monster's.
 const PLAYER_BLOW_LINGERS_SECONDS: f64 = 8.0;
@@ -3046,20 +3057,24 @@ mod tests {
     #[test]
     fn a_burn_that_goes_on_is_not_somebody_who_goes_on_striking() {
         let burning = Conditions::NONE.with(ot_game::Condition::Burning);
-        for (every, strikes) in [(3.0, false), (2.0, true)] {
+        for (every, strikes) in [(3.0, false), (2.0, false), (0.8, true)] {
             let mut s = duel(100);
-            s.world.conditions = burning;
-            for n in 1..=5 {
-                let now = 1.0 + f64::from(n) * every;
+            let mut now = 1.0;
+            // The last of it is told of when the burn is over already.
+            for conditions in [burning; 9].into_iter().chain([Conditions::NONE]) {
+                now += every;
+                s.world.conditions = conditions;
                 s.server_says(Report::CreatureSquare { id: ANA, mark: Square::Attacking }, now);
-                s.reflexes.told_of_blow(ANA, burning, now);
+                s.reflexes.told_of_blow(ANA, conditions, now);
+                s.urge(DEFENDING, now);
                 assert!(s.attack_as(DEFENDING, now).is_empty(), "no spell while it cannot tell");
             }
-            let now = 1.0 + 5.0 * every;
             let last = s.reflexes.blows_of_players(&s.world, now).first().map_or(0.0, |&(_, at)| at);
             assert_eq!(now - last <= LET_GO_SECONDS, strikes, "every {every} seconds");
-            s.world.conditions = Conditions::NONE;
-            assert_eq!(s.attack_as(DEFENDING, now).is_empty(), !strikes);
+            now += LET_GO_SECONDS;
+            assert!(s.attack_as(DEFENDING, now + 0.1).is_empty());
+            s.reflexes.told_of_blow(ANA, Conditions::NONE, now + 0.2);
+            assert_eq!(s.attack_as(DEFENDING, now + 0.3).len(), 1);
         }
     }
 
