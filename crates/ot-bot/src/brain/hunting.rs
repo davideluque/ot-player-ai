@@ -7,11 +7,11 @@
 //! On the mainland it also remembers its own hunts there.
 
 use crate::danger::Fits;
-use crate::knowledge::{Claims, Ground, Knowledge, PlaceKind, WILD_MARGIN};
+use crate::knowledge::{walking_distance, Claims, Ground, Knowledge, PlaceKind, Prey, WILD_MARGIN};
 use crate::memory::Hunts;
 use crate::rng::Rng;
 use crate::world::World;
-use ot_game::rules::FightsWith;
+use ot_game::rules::{FightsWith, Walking};
 use ot_game::{CreatureKind, Position};
 use std::collections::HashMap;
 
@@ -43,6 +43,10 @@ const NEAR_TILES: u32 = 120;
 pub const NEXT_TO_TILES: u32 = 20;
 /// Time to loot and reach the next monster, even when one blow is enough.
 const BETWEEN_KILLS: f64 = 3.0;
+/// Midpoint of the 25 to 60 minutes in go_hunting (behavior/hunting.toml).
+const HUNT_MINUTES: f64 = 42.5;
+/// Allow half as many steps again for bends in the road and slower diagonals.
+const DETOUR: f64 = 1.5;
 /// Whoever died lately dares only this share of the level it dared before.
 const SHAKEN: f64 = 0.75;
 
@@ -96,6 +100,8 @@ struct Rating {
     /// The last mishap it has yet to outgrow.
     avoid: Option<u64>,
     bonus: f64,
+    /// What is left when the weapon in hand cannot hurt some of the monsters.
+    prey: Option<Prey>,
 }
 
 impl Past {
@@ -129,7 +135,7 @@ impl Past {
             let bonus = def.weight * Hunts::fresh(h.earned_at, now) * gain / hunter.party.max(1) as f64;
             let avoid = death.max(flight);
             if avoid.is_some() || bonus != 0.0 {
-                ratings.insert(center, Rating { avoid, bonus });
+                ratings.insert(center, Rating { avoid, bonus, prey: None });
             }
         }
         Self { ratings, recent: Recent::default() }
@@ -137,6 +143,10 @@ impl Past {
 
     fn rating(&self, center: Position) -> Rating {
         self.ratings.get(&center).copied().unwrap_or_default()
+    }
+
+    pub(super) fn limit_prey(&mut self, center: Position, prey: Prey) {
+        self.ratings.entry(center).or_default().prey = Some(prey);
     }
 
     pub fn reason(&self, center: Position, last_resort: bool) -> &'static str {
@@ -223,9 +233,9 @@ pub struct Hunter {
 /// What a kill there is worth to this bot. Experience and gold are measured in
 /// different things, so they are multiplied, each with its weight: twice the gold
 /// counts the same whether a ground pays little or much.
-fn gain(ground: &Ground, hunter: &Hunter) -> f64 {
+fn gain(prey: Prey, hunter: &Hunter) -> f64 {
     let gold = hunter.wants_gold.clamp(0.0, 1.0);
-    f64::from(ground.experience.max(1)).powf(1.0 - gold) * (1.0 + ground.pay.max(0.0)).powf(gold)
+    f64::from(prey.experience.max(1)).powf(1.0 - gold) * (1.0 + prey.pay.max(0.0)).powf(gold)
 }
 
 /// How much gold counts for a bot that owns this much, in its pocket and at the
@@ -247,16 +257,18 @@ impl Hunter {
 
 /// A party strikes together and shares its kills. Other hunters share only
 /// what comes back on the ground.
-fn kills_per_minute(ground: &Ground, hunter: &Hunter, others: usize) -> f64 {
+fn kills_per_minute(prey: Prey, hunter: &Hunter, others: usize) -> f64 {
     let party = hunter.party.max(1);
-    let fight = (ground.average_health / hunter.damage_per_second()).max(hunter.turn_seconds);
+    let fight = (prey.average_health / hunter.damage_per_second()).max(hunter.turn_seconds);
     let kills = 60.0 / (fight + BETWEEN_KILLS) / party as f64;
-    kills.min(ground.returns_per_minute / (party + others) as f64)
+    kills.min(prey.returns_per_minute / (party + others) as f64)
 }
 
-fn worth(ground: &Ground, hunter: &Hunter, from: Position, others: usize) -> f64 {
-    let walk = 1.0 + f64::from(ground.center.distance(from)) / 60.0;
-    gain(ground, hunter) * kills_per_minute(ground, hunter, others) / walk
+fn worth(prey: Prey, hunter: &Hunter, others: usize, distance: u32, walking: Walking) -> f64 {
+    let step = walking.step_seconds(walking.usual_ground, walking.usual_speed, false);
+    let round_trip = 2.0 * f64::from(distance) * DETOUR * step / 60.0;
+    let per_minute = gain(prey, hunter) * kills_per_minute(prey, hunter, others);
+    per_minute * HUNT_MINUTES / (HUNT_MINUTES + round_trip)
 }
 
 /// What an armed fighter of this health is guessed to take off a monster each
@@ -399,7 +411,7 @@ fn best_first(mut grounds: Vec<(f64, &Ground)>) -> impl Iterator<Item = &Ground>
 /// hunt. Whether there is a way to it is not looked into.
 pub fn promise(knowledge: &Knowledge, from: Position, hunter: &Hunter) -> f64 {
     let grounds = candidates(knowledge, from, hunter).filter(|g| !near_death(g, hunter));
-    grounds.map(|ground| gain(ground, hunter)).fold(0.0, f64::max)
+    grounds.map(|ground| gain(ground.prey(), hunter)).fold(0.0, f64::max)
 }
 
 /// The way to the places of each town, and the boats: what `otbot knowledge` prints for bots that live in cities.
@@ -455,7 +467,8 @@ pub fn hunts(knowledge: &Knowledge, courage: Option<Courage>) -> String {
                     wants_gold: wants_gold(2000, 0.5, level),
                 };
                 let fears = fears(knowledge, from, &hunter);
-                let grounds = candidates(knowledge, from, &hunter).map(|g| (worth(g, &hunter, from, 0), g));
+                let score = |g: &Ground| worth(g.prey(), &hunter, 0, walking_distance(from, g.center), rules.walking);
+                let grounds = candidates(knowledge, from, &hunter).map(|g| (score(g), g));
                 let best = best_first(grounds.collect());
                 out += &format!("  {name} level {level}\n");
                 let mut choices = open(knowledge, from, best, &fears).take(5).peekable();
@@ -463,12 +476,15 @@ pub fn hunts(knowledge: &Knowledge, courage: Option<Courage>) -> String {
                     out += "    nowhere to hunt\n";
                 }
                 for ground in choices {
-                    let kills = kills_per_minute(ground, &hunter, 0);
-                    let xp = f64::from(ground.experience) * kills;
-                    let gold = ground.pay * kills;
+                    let prey = ground.prey();
+                    let kills = kills_per_minute(prey, &hunter, 0);
+                    let xp = f64::from(prey.experience) * kills;
+                    let gold = prey.pay * kills;
                     let c = ground.center;
                     out += &format!(
-                        "    {xp:.1} exp/min, {gold:.1} gold/min  {} at {},{},{}\n",
+                        "    {} tiles, worth {:.2}  {xp:.1} exp/min, {gold:.1} gold/min  {} at {},{},{}\n",
+                        c.distance(from),
+                        score(ground),
                         ground.describe(),
                         c.x,
                         c.y,
@@ -507,6 +523,10 @@ pub fn pick(
             continue;
         }
         let rating = past.rating(ground.center);
+        let prey = rating.prey.unwrap_or_else(|| ground.prey());
+        if prey.returns_per_minute == 0.0 {
+            continue;
+        }
         if rating.avoid.is_some() || near_death(ground, hunter) {
             // Try an ordinary trip and the grounds set aside for now before going back.
             if !hunter.daring && not.is_empty() {
@@ -516,7 +536,8 @@ pub fn pick(
         }
         // More to gain is better, a long walk is worse, and no two days are the same.
         let others = if hunter.pushy { 0 } else { claims.hunters_near(ground.center, NEXT_TO_TILES, owner) };
-        let worth = worth(ground, hunter, from, others) * rng.range(0.6, 1.4);
+        let distance = walking_distance(from, ground.center);
+        let worth = worth(prey, hunter, others, distance, knowledge.rules.walking) * rng.range(0.6, 1.4);
         worth_it.push((worth * (1.0 + rating.bonus) * past.recent.pull(ground), ground));
     }
     // The way there must not lead past something that does not suit.
@@ -702,10 +723,7 @@ pub(crate) mod tests {
                 lingering: false,
                 pack: [(50, dps); 3],
             }),
-            average_health: 50.0,
-            returns_per_minute: 3.0,
-            experience,
-            pay: 0.0,
+            by_kind: vec![Prey { average_health: 50.0, returns_per_minute: 3.0, experience, pay: 0.0 }],
             fits: Default::default(),
         }
     }
@@ -871,15 +889,35 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn twice_the_yield_pays_for_a_walk_of_120_tiles() {
+        assert!(score(120, 20) > score(10, 10));
+    }
+
+    #[test]
+    fn for_the_same_yield_the_shorter_walk_wins() {
+        assert!(score(10, 10) > score(120, 10));
+    }
+
+    #[test]
+    fn a_very_long_walk_can_cost_more_than_the_extra_yield() {
+        assert!(score(1500, 20) < score(10, 10));
+    }
+
+    fn score(tiles: u32, experience: u32) -> f64 {
+        let prey = ground(100, 8, 1.5, experience).prey();
+        worth(prey, &novice(), 0, tiles, crate::profile::rules().walking)
+    }
+
+    #[test]
     fn the_report_orders_five_reachable_hunts_for_each_level_and_vocation() {
         let row = format!("::T:::{}", "..........s".repeat(6));
         let mut k = crate::knowledge::tests::knowledge_with(&[&row], &bestiary());
         assert_eq!(k.grounds.len(), 6);
         for g in &mut k.grounds {
-            g.pay = 3.0;
+            g.by_kind[0].pay = 3.0;
         }
         // The last place is far away but returns three times as much.
-        k.grounds[5].returns_per_minute = 3.0;
+        k.grounds[5].by_kind[0].returns_per_minute = 3.0;
         let report = hunts(&k, None);
         assert_eq!(report, hunts(&k, None));
         assert!(report.contains("Testville"));
@@ -889,6 +927,7 @@ pub(crate) mod tests {
                 let (_, rows) = report.split_once(&heading).unwrap();
                 let top: Vec<_> = rows.lines().take_while(|line| line.starts_with("    ")).collect();
                 assert_eq!(top.len(), 5);
+                assert!(top[0].contains("69 tiles") && top[0].contains("worth"));
                 assert!(top[0].contains("30.0 exp/min, 9.0 gold/min  1 snake at 171,100,7"));
                 assert!(top[1].contains("10.0 exp/min, 3.0 gold/min  1 snake at 116,100,7"));
             }
@@ -1056,9 +1095,9 @@ pub(crate) mod tests {
         };
         let stock = |g: &mut Ground, count, health, experience| {
             g.monsters[0].1 = count;
-            g.returns_per_minute = f64::from(count);
-            g.average_health = health;
-            g.experience = experience;
+            g.by_kind[0].returns_per_minute = f64::from(count);
+            g.by_kind[0].average_health = health;
+            g.by_kind[0].experience = experience;
         };
         stock(&mut k.grounds[0], 3, 100.0, 50);
         stock(&mut k.grounds[1], 12, 800.0, 100);
@@ -1072,24 +1111,24 @@ pub(crate) mod tests {
     #[test]
     fn the_hunter_and_the_ground_each_set_a_limit() {
         let hunter = Hunter { max_health: 1000, turn_seconds: 2.0, ..novice() };
-        let mut g = ground(0, 8, 1.5, 10);
-        let rate = |g: &Ground, others| kills_per_minute(g, &hunter, others);
-        assert_eq!(rate(&g, 0), 3.0);
-        assert_eq!(rate(&g, 1), 1.5, "two share what comes back");
+        let mut g = ground(0, 8, 1.5, 10).prey();
+        let rate = |g: Prey, others| kills_per_minute(g, &hunter, others);
+        assert_eq!(rate(g, 0), 3.0);
+        assert_eq!(rate(g, 1), 1.5, "two share what comes back");
         g.returns_per_minute = 60.0;
-        assert_eq!(rate(&g, 0), 12.0, "one turn and three seconds to the next");
-        assert_eq!(rate(&g, 1), 12.0, "enough for both");
+        assert_eq!(rate(g, 0), 12.0, "one turn and three seconds to the next");
+        assert_eq!(rate(g, 1), 12.0, "enough for both");
         g.average_health = 600.0;
-        assert_eq!(rate(&g, 0), 4.0);
+        assert_eq!(rate(g, 0), 4.0);
         let pair = Hunter { party: 2, helped_by: 50.0, hits_harder: 2.0, ..hunter };
-        assert_eq!(kills_per_minute(&g, &pair, 0), 5.0, "three seconds fighting, three walking, split two ways");
-        assert!(kills_per_minute(&g, &Hunter { bare_handed: true, ..hunter }, 0) < 1.0);
+        assert_eq!(kills_per_minute(g, &pair, 0), 5.0, "three seconds fighting, three walking, split two ways");
+        assert!(kills_per_minute(g, &Hunter { bare_handed: true, ..hunter }, 0) < 1.0);
     }
 
     #[test]
     fn it_tires_of_the_monster_even_in_another_cave_then_wants_it_again() {
         let (mut k, home) = two_equal_grounds();
-        k.grounds[0].experience = 14;
+        k.grounds[0].by_kind[0].experience = 14;
         k.grounds[1].monsters[0].0 = "Worm".into();
         let choose = |past: &Past, skip: &[usize]| {
             pick(&k, &Claims::default(), 1, home, &novice(), past, &mut Rng::seeded(3), skip)
@@ -1121,11 +1160,11 @@ pub(crate) mod tests {
 
     #[test]
     fn the_poor_hunt_for_gold_and_the_rich_for_experience() {
-        let trolls = Ground { pay: 12.0, ..ground(0, 15, 4.0, 20) };
-        let snakes = Ground { pay: 0.0, ..ground(0, 15, 4.0, 40) };
+        let trolls = Prey { pay: 12.0, experience: 20, ..Prey::default() };
+        let snakes = Prey { experience: 40, ..Prey::default() };
         let better = |owns| {
             let hunter = Hunter { wants_gold: wants_gold(owns, 0.5, 8), ..novice() };
-            gain(&trolls, &hunter) > gain(&snakes, &hunter)
+            gain(trolls, &hunter) > gain(snakes, &hunter)
         };
         assert!(better(0) && better(300));
         assert!(!better(5000));

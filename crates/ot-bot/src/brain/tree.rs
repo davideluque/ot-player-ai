@@ -421,8 +421,9 @@ fn tell_the_ground(ground: &crate::knowledge::Ground, past: &hunting::Past, last
 
 /// The grounds it would rather avoid: beside a rival, where it has just had to run,
 /// or where its weapon does nothing to at least half the monsters. With nowhere else
-/// to go it goes there after all.
-fn rather_not(ctx: &Ctx) -> Vec<usize> {
+/// to go it tries them after all if there is anything it can hurt.
+fn weigh_grounds(ctx: &Ctx) -> (hunting::Past, Vec<usize>) {
+    let mut past = past(ctx);
     let mut grounds = grounds_of_rivals(ctx);
     let ran_from = |ground: &crate::knowledge::Ground| {
         let near = |place: Position| {
@@ -430,14 +431,17 @@ fn rather_not(ctx: &Ctx) -> Vec<usize> {
         };
         ctx.ran_from.iter().any(|(place, until)| ctx.now < *until && near(*place))
     };
-    let in_vain = |ground: &crate::knowledge::Ground| {
-        let known = |name: &str| ctx.reflexes.dull.does_nothing_to(ctx.world, name, ctx.now);
+    let known = |name: &str| ctx.reflexes.dull.does_nothing_to(ctx.world, name, ctx.now);
+    for (i, ground) in ctx.knowledge.grounds.iter().enumerate() {
         let unhurt: u32 = ground.monsters.iter().filter(|(name, _)| known(name)).map(|(_, n)| n).sum();
-        unhurt > 0 && unhurt >= ground.count().div_ceil(2)
-    };
-    let bad = ctx.knowledge.grounds.iter().enumerate().filter(|(_, ground)| ran_from(ground) || in_vain(ground));
-    grounds.extend(bad.map(|(i, _)| i));
-    grounds
+        if unhurt > 0 {
+            past.limit_prey(ground.center, ground.prey_where(|name| !known(name)));
+        }
+        if ran_from(ground) || (unhurt > 0 && unhurt >= ground.count().div_ceil(2)) {
+            grounds.push(i);
+        }
+    }
+    (past, grounds)
 }
 
 /// A hunt that has used up a mage's mana sooner than this counts against its ground.
@@ -891,8 +895,7 @@ impl Node {
                     // The ground is chosen once for the trip: an interruption on the
                     // way does not change the bot's mind.
                     if ctx.trip.is_none() {
-                        let past = past(ctx);
-                        let rivals = rather_not(ctx);
+                        let (past, rivals) = weigh_grounds(ctx);
                         let claims = ctx.claims.borrow();
                         *ctx.daring = hunting::goes_crazy(&ctx.hunter, ctx.rng);
                         if *ctx.daring {
@@ -938,8 +941,7 @@ impl Node {
                 if ground.is_some_and(|g| was_asked_away(ctx, g) || lost_heart(g)) {
                     ctx.mover.stop();
                     *started = false;
-                    let past = past(ctx);
-                    let not_there = rather_not(ctx);
+                    let (past, not_there) = weigh_grounds(ctx);
                     let claims = ctx.claims.borrow();
                     let mut pick = |not: &[usize]| {
                         hunting::pick(ctx.knowledge, &claims, ctx.owner, here, &ctx.hunter, &past, ctx.rng, not)
@@ -1375,8 +1377,7 @@ impl Node {
                     }
                     moving_on.beside = None;
                     moving_on.left.extend(*ctx.trip);
-                    let past = past(ctx);
-                    let not_there = rather_not(ctx);
+                    let (past, not_there) = weigh_grounds(ctx);
                     moving_on.left.extend(&not_there);
                     let time_left = end - ctx.now > MOVE_ON_SECONDS;
                     let mut choose = |left: &[usize]| {
@@ -1589,32 +1590,36 @@ mod tests {
 
     #[test]
     fn it_hunts_elsewhere_if_its_weapon_does_nothing_to_half_the_monsters() {
-        let chosen = |weapon, rats, alone: bool| {
+        use ot_data::monsters::Monster;
+        let mut monsters = ot_data::Monsters::default();
+        for (name, experience) in [("Snake", 5), ("Rat", 100), ("Mystery Beast", 100)] {
+            monsters.add(Monster { name: name.into(), health: 4, experience, ..Monster::default() });
+        }
+        let chosen = |weapon, near: &str, far: usize| {
             let mut brain = brain("[plan.main]\nsteps = [{ walk_to = \"hunting_ground\" }]\n");
+            brain.shared.savings.set(Some(3000)); // hunting for experience
             let mut world = crate::world::tests::world();
             has(&mut world, 200, 100);
             world.inventory[Slot::LeftHand] = Some(Item::new(weapon));
             brain.reflexes.does_nothing_for_tests(ROD, "rat");
-            brain.reflexes.does_nothing_for_tests(ROD, "wasp");
-            // With at least twice as many monsters, the nearer ground would always win.
-            let mut knowledge = crate::knowledge::tests::knowledge(&["....................."]);
-            let mut near = ground(108, 8, 1.5, 5);
-            near.monsters = vec![("Snake".into(), 4), ("Rat".into(), rats), ("Wasp".into(), 1)];
-            knowledge.grounds.push(near);
-            if !alone {
-                knowledge.grounds.push(ground(120, 8, 1.5, 5));
-            }
+            brain.reflexes.does_nothing_for_tests(ROD, "mystery beast");
+            let row = format!("......{near}............{}", "s".repeat(far));
+            let knowledge = crate::knowledge::tests::knowledge_with(&[&row], &monsters);
             brain.shared.knowledge = std::rc::Rc::new(knowledge);
             brain.tick(&world, 1.0, &mut Vec::new());
             let last_resort = brain.news().iter().any(|line| line.ends_with(", with nowhere else to go"));
             (brain.trip, last_resort)
         };
-        assert_eq!(chosen(ROD, 3, false), (Some(1), false), "four out of eight");
-        assert_eq!(chosen(ROD, 4, false), (Some(1), false), "five out of nine");
-        assert_eq!(chosen(CLUB, 3, false), (Some(0), false));
-        assert_eq!(chosen(ROD, 3, true), (Some(0), true));
-        assert_eq!(chosen(ROD, 2, false), (Some(0), false), "three out of seven");
-        assert_eq!(chosen(ROD, 1, false), (Some(0), false), "two out of six");
+        assert_eq!(chosen(ROD, "ssssrrrx", 1), (Some(1), false), "four out of eight");
+        assert_eq!(chosen(ROD, "ssssrrrrx", 1), (Some(1), false), "five out of nine");
+        assert_eq!(chosen(CLUB, "ssssrrrx", 1), (Some(0), false));
+        assert_eq!(chosen(ROD, "ssssrrrx", 0), (Some(0), true));
+        assert_eq!(chosen(ROD, "ssssrrx", 1), (Some(0), false), "three out of seven");
+        assert_eq!(chosen(ROD, "ssssrx", 1), (Some(0), false), "two out of six");
+        // Even below half, only the club can earn the extra experience.
+        assert_eq!(chosen(ROD, "ssssrrx", 12), (Some(1), false));
+        assert_eq!(chosen(CLUB, "ssssrrx", 12), (Some(0), false));
+        assert_eq!(chosen(ROD, "rrx", 0), (None, false));
     }
 
     /// A hunter at 100,100 has just gone for the rat on the other side of a wall.

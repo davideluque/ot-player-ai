@@ -209,7 +209,7 @@ pub fn map(knowledge: &Knowledge, level: Option<u32>) -> String {
     let temples = temples(knowledge);
     let mut cities: Vec<Vec<Entry>> = temples.iter().map(|_| Vec::new()).collect();
     let mut no_way = 0;
-    for ground in knowledge.grounds.iter().filter(|g| g.experience > 0 && thinkable(g, rules.fighters, level)) {
+    for ground in knowledge.grounds.iter().filter(|g| g.prey().experience > 0 && thinkable(g, rules.fighters, level)) {
         // On foot there and back: temples of the same land only.
         let on_foot = |temple: Position| ground.region != 0 && knowledge.region(temple) == ground.region;
         let near = temples.iter().enumerate().map(|(city, (_, temple))| (temple.distance(ground.center), city));
@@ -242,6 +242,7 @@ pub fn map(knowledge: &Knowledge, level: Option<u32>) -> String {
             };
             let past = worst.map_or(String::new(), |(who, needs)| format!(", past {who} ({})", shown(needs)));
             let c = ground.center;
+            let prey = ground.prey();
             out += &format!(
                 "  {}; 2/3/4 together {}: {} at {},{},{}, {steps} steps{floors}{past}; {} exp and {:.0} gold each\n",
                 alone.join(", "),
@@ -250,8 +251,8 @@ pub fn map(knowledge: &Knowledge, level: Option<u32>) -> String {
                 c.x,
                 c.y,
                 c.z,
-                ground.experience,
-                ground.pay.max(0.0),
+                prey.experience,
+                prey.pay.max(0.0),
             );
         }
     }

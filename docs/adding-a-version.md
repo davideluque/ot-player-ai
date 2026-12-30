@@ -236,7 +236,9 @@ shop and bank there, and what the boats cost. Which hunting places are for whom
 `otbot hunts` shows the five best reachable grounds from each temple for each
 vocation at levels 20, 40, 60, 80, 100 and 150. It assumes a solo hunter with
 2,000 gold, middling courage and greed, no past hunts and no competition.
-The walk counts in the ranking. The rates are for time on the ground, before
-expenses. A kill takes at least one turn, plus three seconds to loot and move
+The distance is in tiles as the crow flies. Worth combines experience and gold
+per minute over a 42.5-minute hunt plus the walk there and back. The separate
+rates are for time on the ground, before expenses.
+A kill takes at least one turn, plus three seconds to loot and move
 on. Each spawn can supply only as many monsters as come back in a minute.
 Without a time on the map, the estimate is one per minute.
