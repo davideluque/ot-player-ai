@@ -17,7 +17,7 @@ use super::tree;
 use crate::api::stories::Topic;
 use crate::mover::{MoveState, Mover};
 use crate::rng::Rng;
-use ot_game::{CreatureKind, Deed, Item, Place, Position};
+use ot_game::{CreatureKind, Deed, Place, Position};
 
 /// A rescue that takes longer than this has come to nothing.
 const RESCUE_SECONDS: f64 = 60.0;
@@ -40,8 +40,8 @@ pub struct Eye<'a> {
     /// 0 to 1: the sociable see sooner that somebody needs help.
     pub social: f64,
     /// The healing potions it knows how to use, by name, and what it carries.
-    pub potions: &'a [String],
-    pub carried: &'a [Item],
+    pub potions: &'a [super::reflexes::Potion],
+    pub pack: &'a super::pack::Pack,
     /// Below this share of their health a friend is given a potion.
     pub heal_below: f64,
     /// Asked to leave, it has so many seconds for a rescue it is in the middle of.
@@ -174,7 +174,7 @@ impl Rescuer {
                 && !people.in_a_feud(&c.name, now)
         });
         let Some(friend) = friend else { return };
-        let Some(item_id) = spare_potion(world, eye.potions, eye.carried) else { return };
+        let Some(item_id) = spare_potion(world, eye.potions, eye.pack) else { return };
         if !reflexes.ready(Sight::Friend(friend.id), world, now) {
             return;
         }

@@ -15,6 +15,7 @@ use super::band::Bands;
 use super::company;
 use super::finds::top_of;
 use super::pack::{Pack, PackDefs, BACK};
+use super::reflexes::Potion;
 use super::temperament::People;
 use crate::knowledge::Knowledge;
 use crate::mover::{MoveState, Mover};
@@ -73,17 +74,22 @@ pub struct Short {
 
 impl Short {
     /// What the bot is short of: less than half of what it likes to have on it.
-    pub fn of(world: &World, knowledge: &Knowledge, pack: &Pack, defs: &PackDefs, potions: &[String]) -> Self {
+    pub fn of(world: &World, knowledge: &Knowledge, pack: &Pack, defs: &PackDefs, potions: &[Potion]) -> Self {
         let (Some(likes), true) = (&defs.supplies, pack.knows_its_bag(world)) else { return Self::default() };
         let lacks = |likes: u32, has: u32| if has * 2 < likes { likes - has } else { 0 };
         let count = |wanted: &dyn Fn(&Item) -> bool| pack.at_hand(world).filter(|i| wanted(i)).map(Item::count).sum();
+        let usable = |item: &Item| {
+            potions.iter().any(|p| {
+                p.fits(pack.vocation(), world.stats.level) && world.item_types().id_of(&p.name) == Some(item.id)
+            })
+        };
         let ammo = pack.shoots(world, |item| pack.shops.for_sale(item) > 0).map(|kind| {
-            let few = lacks(likes.ammo, count(&|item| shot_as(world, item).as_deref() == Some(&kind)));
+            let few = lacks(likes.ammo, pack.shots(world, &kind));
             (kind, few)
         });
         Self {
             food: lacks(likes.food, count(&|item| knowledge.food(item.id).is_some())),
-            potions: lacks(likes.potions, count(&|item| is_potion(world, item, potions))),
+            potions: lacks(likes.potions, count(&usable)),
             ammo: ammo.filter(|(_, few)| *few > 0),
             in_need: false,
         }
@@ -94,14 +100,18 @@ impl Short {
     }
 }
 
-fn is_potion(world: &World, item: &Item, potions: &[String]) -> bool {
-    potions.iter().any(|name| world.item_types().id_of(name) == Some(item.id))
+fn is_potion(world: &World, item: &Item, potions: &[Potion]) -> bool {
+    // We don't know the recipient's level or vocation.
+    potions.iter().any(|p| p.for_anyone() && world.item_types().id_of(&p.name) == Some(item.id))
 }
 
-/// What kind of ammunition this is, if it is any.
-fn shot_as(world: &World, item: &Item) -> Option<String> {
-    let arms = world.item_types().arms(item.id).filter(|arms| arms.kind == WeaponKind::Ammunition)?;
-    arms.ammo.clone()
+/// Give only shots the friend could use even at the lowest level.
+fn spare_shot(pack: &Pack, world: &World, item: &Item, kind: &str) -> bool {
+    world
+        .item_types()
+        .arms(item.id)
+        .is_some_and(|a| a.kind == WeaponKind::Ammunition && a.level == 0 && a.ammo.as_deref() == Some(kind))
+        && pack.can_use(world, item.id)
 }
 
 /// Something in the backpack that a friend is `short` of and the bot can spare:
@@ -121,7 +131,7 @@ fn spare(scene: &Scene, pack: &Pack, short: &Short) -> Option<(Place, Item, u32)
         let (kind, few) = short.ammo.as_ref()?;
         // One who shoots the same needs every one of them.
         let own = pack.shoots(world, |item| pack.shops.for_sale(item) > 0);
-        (own.as_ref() != Some(kind)).then(|| offer(&|item| shot_as(world, item).as_ref() == Some(kind), 0, *few))?
+        (own.as_ref() != Some(kind)).then(|| offer(&|item| spare_shot(pack, world, item, kind), 0, *few))?
     };
     // Food first for the hungry: nothing mends without it.
     let first = food().filter(|_| short.in_need);
@@ -189,7 +199,7 @@ pub struct Scene<'a> {
     pub bands: &'a RefCell<Bands>,
     pub owner: u32,
     pub defs: &'a GiftDefs,
-    pub potions: &'a [String],
+    pub potions: &'a [Potion],
     /// Lower-case names of this program's own bots.
     pub bots: &'a HashSet<String>,
     /// It stands about in town, with nothing under way.
