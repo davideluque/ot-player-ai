@@ -450,6 +450,8 @@ say = ["hey"]
         /// A very sociable bot, so that `chance = 1` means always.
         personality: Personality,
         said: Vec<String>,
+        /// With whom it has exchanged hellos.
+        met: std::cell::RefCell<Vec<(String, bool)>>,
         /// Until when the bot wants to stand still, as of the last tick.
         standing: Option<f64>,
     }
@@ -469,6 +471,7 @@ say = ["hey"]
                 ties: Vec::new(),
                 personality: Personality { social: 0.5, ..Personality::default() },
                 said: Vec::new(),
+                met: Default::default(),
                 standing: None,
             }
         }
@@ -490,8 +493,9 @@ say = ["hey"]
             };
             let tie =
                 |name: &str| self.ties.iter().find(|(who, _)| *who == name).map_or(Tie::Stranger, |(_, tie)| *tie);
+            let met = |name: &str, named| self.met.borrow_mut().push((name.to_lowercase(), named));
             let (world, personality, bots) = (&self.world, &self.personality, &self.bots);
-            let scene = Scene { world, personality, bots, tie: &tie, met: &|_, _| (), now };
+            let scene = Scene { world, personality, bots, tie: &tie, met: &met, now };
             let events = [event];
             let mut heard = crate::brain::talk::listen(&events, world, &Default::default(), bots, 5, now);
             self.reactions.listening(&self.defs, events.iter().enumerate(), &scene, &mut self.rng, &mut heard);
@@ -503,10 +507,11 @@ say = ["hey"]
             let mut now = from;
             let tie =
                 |name: &str| self.ties.iter().find(|(who, _)| *who == name).map_or(Tie::Stranger, |(_, tie)| *tie);
+            let met = |name: &str, named| self.met.borrow_mut().push((name.to_lowercase(), named));
             let (world, personality, bots) = (&self.world, &self.personality, &self.bots);
             while now < to {
                 let mut out = Vec::new();
-                let scene = Scene { world, personality, bots, tie: &tie, met: &|_, _| (), now };
+                let scene = Scene { world, personality, bots, tie: &tie, met: &met, now };
                 self.standing = self.reactions.tick(&self.defs, &scene, &mut self.voice, &mut self.rng, &mut out);
                 self.voice.tick(now, &mut out);
                 for msg in out {
@@ -531,6 +536,19 @@ say = ["hey"]
         // Still there a while later, or back again: no second hello.
         s.run(30.0, 600.0);
         assert_eq!(s.said.len(), 1);
+    }
+
+    #[test]
+    fn a_hello_counts_once_both_have_said_it() {
+        let mut s = Setup::new();
+        s.personality.social = 1.0;
+        s.arrives(7, "Ana Lind", 102, 100);
+        s.run(0.0, 30.0);
+        assert_eq!(s.said, ["hi Ana"]);
+        assert!(s.met.borrow().is_empty(), "she has not said a word");
+        s.hears("Ana Lind", "hi", 30.0);
+        s.hears("Ana Lind", "hi me", 31.0);
+        assert_eq!(s.met.take(), [("ana lind".to_string(), false), ("ana lind".to_string(), true)]);
     }
 
     #[test]
