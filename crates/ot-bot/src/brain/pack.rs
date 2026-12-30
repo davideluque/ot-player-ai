@@ -458,6 +458,13 @@ impl Pack {
         self.job = Some(Job { at, open: Some(1), since: now, moving: Some((1, item, now, 1)), ..Job::default() });
     }
 
+    #[cfg(test)]
+    pub(crate) fn with_a_body(mut self, at: Position, own: bool) -> Self {
+        let whose = if own { Whose::Own } else { Whose::Others };
+        self.bodies.push(Lies { at, since: 0.0, whose, pile: Pile::default() });
+        self
+    }
+
     /// For tests: the backpack is open under this number.
     #[cfg(test)]
     pub(crate) fn with_open_bag(mut self, number: u8) -> Self {

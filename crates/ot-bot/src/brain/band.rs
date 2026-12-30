@@ -674,7 +674,9 @@ mod tests {
         // A fight, or what it left behind, takes the legs before it gets there.
         mover.go(body, 1, 85.0);
         back.resume(&mut mover, 85.0);
-        back.tick(&mut bands, 1, &world, Some(&mut mover), 90.0);
+        back.tick(&mut bands, 1, &world, Some(&mut mover), 85.1);
+        assert_eq!(mover.goal(), Some(body), "nobody is pulled back and forth");
+        back.tick(&mut bands, 1, &world, Some(&mut mover), 96.0);
         assert_eq!(mover.goal(), Some(pos), "and then it goes back all the same");
     }
 
@@ -696,6 +698,13 @@ mod tests {
         world.pos = here.offset(1, 0);
         brain.lead(&world, 1.2);
         assert!(brain.mover.pauses(1.2));
+        // Only for what it is about to loot does it not wait.
+        for (now, hunts, own, waits) in [(3.0, false, true, true), (5.0, true, false, true), (7.0, true, true, false)] {
+            brain.plan_fights = hunts;
+            brain.pack = crate::brain::pack::Pack::default().with_a_body(here, own);
+            brain.lead(&world, now);
+            assert_eq!(brain.mover.pauses(now), waits, "hunts {hunts}, its own {own}");
+        }
     }
 
     fn invited(world: &World, meet: Position) -> Brain {
