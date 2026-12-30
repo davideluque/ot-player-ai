@@ -7,15 +7,16 @@
 //! are, the program asks one bot after another to make room; each finishes
 //! what it is doing first.
 //!
-//! Two things keep more bots out than the number asked for: a limit, set when
-//! the machine or the server is slow, and a rest, when the server is about to
-//! restart or the program is stopping.
+//! A few places can stay empty during breaks. A slow machine or server can
+//! lower the limit further. Everybody rests before a restart or a stop.
 
 use crate::brain::hours::Night;
+use crate::rng::Rng;
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, VecDeque};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 use tokio::sync::watch;
+use tokio::time::Instant;
 
 pub struct Roster {
     wanted: Cell<usize>,
@@ -32,8 +33,12 @@ pub struct Roster {
     /// Those called into the game beside the number asked for, from the call until they
     /// are out of it again. Each has a place of its own.
     called: RefCell<Vec<String>>,
-    /// Those on a break that may be called back from it.
+    /// Those on a break, longest away first.
     on_break: RefCell<Vec<String>>,
+    /// Somebody asked for a number, and it has yet to be met.
+    asked_at: Cell<Option<Instant>>,
+    /// When the next break may end early if too few are still playing.
+    next_return: Cell<Option<Instant>>,
     /// Characters whose connection is gone and that may stand in the game until then. Kept
     /// only where bots are called.
     standing: RefCell<Vec<(String, Instant)>>,
@@ -55,6 +60,8 @@ impl Roster {
             most: Cell::new(usize::MAX),
             called: RefCell::default(),
             on_break: RefCell::default(),
+            asked_at: Cell::new(None),
+            next_return: Cell::new(None),
             standing: RefCell::default(),
             changes: watch::channel(0).0,
         }
@@ -79,6 +86,7 @@ impl Roster {
     /// much time has gone by.
     pub fn rest(&self, time: Duration) {
         self.rest.set(Some(Instant::now() + time));
+        self.next_return.set(None);
         for name in self.holders() {
             self.ask_to_leave(&name);
         }
@@ -237,10 +245,13 @@ impl Roster {
 
     pub fn break_is_over(&self, name: &str) {
         self.on_break.borrow_mut().retain(|other| other != name);
+        // Even if this one came back on its own, give the next one time.
+        self.next_return.set(None);
     }
 
     pub fn set_wanted(&self, wanted: usize) {
         self.wanted.set(wanted);
+        self.asked_at.set(Some(Instant::now()));
         if wanted == 0 {
             // Nor does anybody come later that was called before.
             let mut called = self.called.borrow().clone();
@@ -286,13 +297,48 @@ impl Roster {
         self.queue.borrow().iter().all(|name| self.asleep(name)) && self.holders.borrow().len() <= self.room()
     }
 
-    /// Whether there is a place that nobody is about to take: somebody on a break
-    /// may as well come back.
-    pub fn is_short(&self) -> bool {
+    /// How many are in the game or about to go in.
+    fn expected(&self) -> usize {
         // Who has been called from a break counts as good as there.
         let waiting = self.queue.borrow().iter().filter(|name| !self.stands(name)).count();
         let coming = self.called.borrow().iter().filter(|name| self.on_break.borrow().contains(name)).count();
-        self.others_in("") + waiting + coming < self.room()
+        self.others_in("") + waiting + coming
+    }
+
+    /// Whether there is a place that nobody is about to take.
+    pub fn is_short(&self) -> bool {
+        self.expected() < self.room()
+    }
+
+    fn too_few(&self) -> bool {
+        self.expected() < least(self.wanted().min(self.room()))
+    }
+
+    /// Asked every few seconds after the first five minutes of a break.
+    pub(crate) fn come_back(&self, name: &str, since: Instant, rng: &mut Rng) -> bool {
+        if self.is_on_its_way(name) {
+            return true;
+        }
+        if self.asleep(name) {
+            return false;
+        }
+        if self.asked_at.get().is_some_and(|at| at >= since) && self.is_short() {
+            return true;
+        }
+        if !self.too_few() {
+            return false;
+        }
+        let away = self.on_break.borrow();
+        let first = away.iter().find(|other| !self.is_called(other) && !self.asleep(other));
+        if first.is_none_or(|first| first != name) {
+            return false;
+        }
+        let now = Instant::now();
+        if let Some(at) = self.next_return.get() {
+            return now >= at;
+        }
+        self.next_return.set(Some(now + Duration::from_secs_f64(rng.range(150.0, 270.0))));
+        false
     }
 
     /// At the start all the bots join the queue before any takes a place.
@@ -391,8 +437,20 @@ impl Roster {
     }
 
     fn changed(&self) {
+        // Fewer may play while the machine is slow: the number still holds after that.
+        if self.asked_at.get().is_some() && self.expected() >= self.asked_for() {
+            self.asked_at.set(None);
+        }
+        if self.next_return.get().is_some() && !self.too_few() {
+            self.next_return.set(None);
+        }
         self.changes.send_modify(|count| *count += 1);
     }
+}
+
+/// With fewer than this of the usual number, somebody comes back sooner than it said.
+fn least(usual: usize) -> usize {
+    usual * 3 / 4
 }
 
 #[cfg(test)]
@@ -633,6 +691,37 @@ mod tests {
         roster.left_the_game("Xen", None);
         roster.give_up_place("Xen");
         assert!(!roster.is_called("Xen") && roster.call("Yan"));
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn a_bot_waiting_to_reconnect_counts_only_once() {
+        let roster = Roster::new(2);
+        roster.set_most(3);
+        let (_stop, mut stop) = watch::channel(false);
+        assert!(roster.take_place("Ana", &mut stop).await);
+        roster.left_the_game("Ana", Some(Duration::from_secs(60)));
+        roster.give_up_place("Ana");
+        roster.join("Ana");
+        assert!(roster.is_short());
+        roster.join("Ben");
+        assert!(!roster.is_short());
+    }
+
+    #[test]
+    fn a_few_may_be_missing_and_one_alone_takes_its_whole_break() {
+        assert_eq!([1, 2, 3, 10, 15].map(least), [0, 1, 2, 7, 11]);
+    }
+
+    #[test]
+    fn a_call_that_is_taken_back_leaves_the_break_alone() {
+        let roster = Roster::new(1);
+        roster.set_most(2);
+        roster.takes_a_break("Ana");
+        assert!(roster.call("Ana") && roster.is_on_its_way("Ana"));
+        roster.call_off("Ana");
+        assert!(!roster.is_on_its_way("Ana"));
+        assert_eq!(roster.may_be_called(), ["Ana"]);
+        assert!(roster.call("Ana"));
     }
 
     #[tokio::test(flavor = "current_thread")]
