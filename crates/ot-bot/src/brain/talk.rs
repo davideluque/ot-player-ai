@@ -60,6 +60,8 @@ pub struct TalkDefs {
     /// then sets it right.
     pub slips: f64,
     pub corrects: f64,
+    /// How likely it has a word for a remark it cannot make out.
+    pub nods: f64,
     /// The languages, the usual one first.
     #[serde(default, rename = "language")]
     pub tongues: Vec<Tongue>,
@@ -77,6 +79,12 @@ pub struct Tongue {
     /// To a question, by name or in the middle of a talk, that it cannot make out.
     #[serde(default)]
     pub unsure: Vec<String>,
+    /// How a question begins. Few players type the question mark.
+    #[serde(default)]
+    pub asks: Vec<String>,
+    /// To any other line of that kind it cannot make out.
+    #[serde(default)]
+    pub nods: Vec<String>,
     #[serde(default, rename = "answer")]
     pub answers: Vec<Answer>,
     #[serde(default, rename = "word")]
@@ -116,7 +124,7 @@ impl TalkDefs {
         if !ordered(self.look_seconds) || !ordered(self.delay) || self.look_seconds.0 < 1.0 {
             bail!("`look_seconds` and `delay` are [least, most] in seconds");
         }
-        let chances = [self.friends, self.strangers, self.bots, self.shared_past, self.slips, self.corrects];
+        let chances = [self.friends, self.strangers, self.bots, self.shared_past, self.slips, self.corrects, self.nods];
         if chances.iter().any(|chance| !(0.0..=1.0).contains(chance)) {
             bail!("chances are between 0 and 1");
         }
@@ -125,7 +133,7 @@ impl TalkDefs {
         }
         for tongue in &self.tongues {
             let said = tongue.answers.iter().map(|a| &a.say).chain(tongue.openers.iter().map(|o| &o.say));
-            for line in said.chain([&tongue.unsure]).flatten() {
+            for line in said.chain([&tongue.unsure, &tongue.nods]).flatten() {
                 if line.trim().is_empty() || line.chars().count() > longest {
                     bail!("{}: a line must have between 1 and {longest} characters", tongue.name);
                 }
@@ -470,13 +478,23 @@ impl Talker {
         if !(named || privately || a_bot) && scene.partners.borrow().taken_by_another(&me.name, &key.0, scene.clock) {
             return reason(Outcome::Elsewhere);
         }
-        let (tongue, lines) = match heard {
-            Some((tongue, answer)) => (tongue, &answer.say),
+        let asks =
+            |tongue: &Tongue| text.contains('?') || tongue.asks.iter().any(|begin| said.starts_with(&words_of(begin)));
+        let (tongue, lines, asks_back) = match heard {
+            Some((tongue, answer)) => (tongue, &answer.say, false),
             // Only a person is told that the bot did not get it.
-            None if !a_bot && (named || privately || talking) && text.contains('?') => match defs.tongues.get(before) {
-                Some(tongue) => (before, &tongue.unsure),
-                None => return,
-            },
+            None if !a_bot && (named || privately || talking) => {
+                let Some(tongue) = defs.tongues.get(before) else { return };
+                let company =
+                    |name: &String| !name.eq_ignore_ascii_case(speaker) && !scene.bots.contains(&name.to_lowercase());
+                if asks(tongue) {
+                    (before, &tongue.unsure, true)
+                } else if (named || privately || !others.iter().any(company)) && rng.chance(defs.nods) {
+                    (before, &tongue.nods, false)
+                } else {
+                    return;
+                }
+            }
             None => return,
         };
         let talk = self.talks.entry(key).or_insert(Talk { tongue, answers: 0, last: now });
@@ -502,7 +520,7 @@ impl Talker {
                 // Asked twice before the answer is there, it is still the same question.
                 scene.partners.borrow_mut().takes(&me.name, speaker.to_lowercase(), scene.clock, due - now);
             }
-            let reply = line.map(|line| line.expecting(heard.is_none()));
+            let reply = line.map(|line| line.expecting(asks_back));
             self.pending = Some(Pending { reply, to: speaker.to_string(), privately, public_help, text, due });
         } else if heard.is_some() {
             reason(Outcome::Silent);
@@ -778,7 +796,7 @@ mod tests {
     fn saying_what_it_is_doing_never_doubles_a_word() {
         for tongue in Setup::new().defs.tongues {
             let said = tongue.answers.iter().map(|a| &a.say).chain(tongue.openers.iter().map(|o| &o.say));
-            for line in said.chain([&tongue.unsure]).flatten().filter(|line| line.contains("{doing}")) {
+            for line in said.chain([&tongue.unsure, &tongue.nods]).flatten().filter(|line| line.contains("{doing}")) {
                 for doing in tongue.doing.values() {
                     let text = line.replace("{doing}", doing);
                     let words: Vec<_> = text.split_whitespace().collect();
@@ -803,6 +821,32 @@ mod tests {
         s.hears("cuantos dragones caben en una casa?");
         let said = s.says(12.0);
         assert!(said.len() == 1 && s.defs.tongues[1].unsure.contains(&said[0].replace("Ana", "{name}")), "{said:?}");
+    }
+
+    #[test]
+    fn a_person_who_talks_to_it_gets_a_word_also_for_what_it_cannot_make_out() {
+        let mut s = Setup::new();
+        s.defs.nods = 1.0;
+        let english = s.defs.tongues[0].clone();
+        s.hears("i found a dragon shield yesterday");
+        assert!(s.says(12.0).is_empty(), "nobody has talked to it yet");
+        s.hears("what level?");
+        assert_eq!(s.says(12.0).len(), 1);
+        for (text, lines) in [
+            ("i found a dragon shield yesterday", &english.nods),
+            ("what do you think of that", &english.unsure),
+            ("Me it was huge", &english.nods),
+        ] {
+            s.hears(text);
+            let said = s.says(12.0);
+            assert!(said.len() == 1 && lines.contains(&said[0].replace("Ana", "{name}")), "{text}: {said:?}");
+        }
+        // With another player there it may be meant for them.
+        s.another_player();
+        s.hears("it was huge");
+        assert!(s.says(12.0).is_empty());
+        s.hears("Me it was huge");
+        assert_eq!(s.says(12.0).len(), 1);
     }
 
     #[test]
