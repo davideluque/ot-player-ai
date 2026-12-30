@@ -1,9 +1,8 @@
-//! The server's spells, read from its spell scripts (`data/scripts/spells`).
+//! The server's spells and runes, read from `scripts/spells` and `scripts/runes`.
 //!
 //! A spell script is a program, and this does not run it. It only picks out the
 //! plain facts the script states about its spell, each on a line of its own:
-//! `spell:words("exura")`, `spell:level(8)`, `spell:mana(20)`. What a spell does
-//! when cast stays unknown; its group ("healing", "attack", "support") says enough.
+//! `spell:words("exura")`, `spell:level(8)`, `spell:mana(20)`.
 
 use super::lua_table::{parse_value, Value};
 use crate::spells::{Spell, Spells};
@@ -22,16 +21,24 @@ fn blank(rune: bool) -> Spell {
     }
 }
 
+pub(super) fn element(name: &str) -> Option<String> {
+    Some(name.trim().strip_prefix("COMBAT_")?.trim_end_matches("DAMAGE").to_lowercase())
+}
+
 /// Every spell a script file registers.
 pub fn parse_all(source: &str) -> Vec<Spell> {
     let mut open: Vec<(String, Spell)> = Vec::new();
     let mut done: Vec<Spell> = Vec::new();
     // What the script's effect is made of, said once for the whole file.
     let mut restores_health = false;
+    let mut damage = None;
     let (mut areas, mut directed) = (Vec::new(), false);
     let mut cures: Vec<String> = Vec::new();
     for line in source.lines() {
         let line = line.trim();
+        if let Some((_, kind)) = line.split_once("COMBAT_PARAM_TYPE,") {
+            damage = kind.split_once(')').and_then(|(name, _)| element(name));
+        }
         if line.contains("COMBAT_PARAM_TYPE") && line.contains("COMBAT_HEALING") {
             restores_health = true;
         }
@@ -73,6 +80,8 @@ pub fn parse_all(source: &str) -> Vec<Spell> {
         };
         match (method, text, number, flag) {
             ("name", Some(t), _, _) => spell.name = t,
+            ("runeId", _, Some(n), _) => spell.rune_id = u16::try_from(n).unwrap_or(0),
+            ("allowFarUse", _, _, Some(b)) => spell.far_use = b,
             ("words", Some(t), _, _) => spell.words = t,
             ("group", Some(t), _, _) => spell.group = t.to_lowercase(),
             ("level", _, Some(n), _) => spell.level = n,
@@ -99,6 +108,14 @@ pub fn parse_all(source: &str) -> Vec<Spell> {
         }
     }
     for spell in &mut done {
+        spell.damage = damage.clone().unwrap_or_default();
+        if spell.rune {
+            spell.at_the_target = spell.need_target
+                && areas.is_empty()
+                && !source.contains("setArea")
+                && !source.contains("COMBAT_PARAM_CREATEITEM")
+                && !source.contains("addCondition");
+        }
         spell.restores_health = restores_health;
         spell.around_the_caster = areas == ["AREA_SQUARE1X1"] && !directed;
         spell.cures = cures.clone();
@@ -124,11 +141,10 @@ fn arguments(text: &str) -> Vec<Value> {
     parts.into_iter().filter_map(|part| parse_value(part.trim())).collect()
 }
 
-/// Reads every `.lua` file under `dir`, folders included. A server without
-/// this folder has no spells that are known here.
+/// Reads the spell folder and the optional rune folder beside it.
 pub fn load(dir: &Path) -> Result<Spells, DataError> {
     let mut spells = Spells::default();
-    let mut folders = vec![dir.to_path_buf()];
+    let mut folders = vec![dir.with_file_name("runes"), dir.to_path_buf()];
     let mut first = true;
     while let Some(folder) = folders.pop() {
         let entries = match std::fs::read_dir(&folder) {
@@ -224,6 +240,25 @@ spell:register()
         let spells = parse_all(source);
         assert!(!spells[0].heals_the_caster());
         assert_eq!(spells[0].cures, ["poison"]);
+    }
+
+    #[test]
+    fn an_area_field_or_condition_is_never_a_single_hit_even_with_a_target() {
+        for effect in [
+            "combat:setArea(createCombatArea(AREA_CIRCLE3X3))",
+            "combat:setParameter(COMBAT_PARAM_CREATEITEM, 42)",
+            "combat:addCondition(burn)",
+        ] {
+            let script = format!(
+                r#"combat:setParameter(COMBAT_PARAM_TYPE, COMBAT_FIREDAMAGE)
+{effect}
+local rune = Spell("rune")
+rune:group("attack")
+rune:needTarget(true)
+rune:register()"#
+            );
+            assert!(!parse_all(&script)[0].strikes_one());
+        }
     }
 
     #[test]

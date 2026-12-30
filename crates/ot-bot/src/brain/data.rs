@@ -8,7 +8,7 @@ use super::needs::{Need, NeedRates};
 use super::pack::{Eat, Loot, PackDefs, Supplies};
 use super::pieces::{Curve, Input, Place};
 use super::reactions::{ReactionDef, Trigger};
-use super::reflexes::{FightBack, Flee, Heal, Potion, ReflexDefs, Strike};
+use super::reflexes::{FightBack, Flee, Heal, Potion, ReflexDefs, Rune, RuneKind, Strike};
 use super::relations::{RelationDefs, Tie};
 use super::shopping::Errand;
 use super::temperament::{RealPlayers, Temperament, Temperaments};
@@ -255,6 +255,44 @@ impl<'a> Fields<'a> {
             .collect()
     }
 
+    fn vocations(&mut self, rules: &Rules) -> Result<Vec<String>> {
+        let vocations = self.names("vocations")?;
+        for vocation in &vocations {
+            if !rules.characters.vocations.iter().any(|&(v, _)| v == vocation.as_str()) {
+                bail!("{}: unknown vocation `{vocation}`", self.at);
+            }
+        }
+        Ok(vocations)
+    }
+
+    fn runes(&mut self, rules: &Rules) -> Result<Vec<Rune>> {
+        let mut runes = Vec::new();
+        for entry in self.list("runes")? {
+            let at = format!("{}.runes", self.at);
+            let mut fields = Fields::new(entry, at.clone())?;
+            let name = fields.required_text("name")?.trim().to_lowercase();
+            let vocations = fields.vocations(rules)?;
+            if vocations.iter().any(|v| rules.characters.fights_with(v) == Some(ot_game::rules::FightsWith::Melee)) {
+                bail!("{at}: melee vocations do not carry attack runes");
+            }
+            if name.is_empty() || vocations.is_empty() {
+                bail!("{at}: a rune needs a name and vocations");
+            }
+            let count =
+                fields.tiles_in("count", 1, rules.things.deal)?.ok_or_else(|| anyhow!("{at}: missing count"))?;
+            let health = fields.tiles_in("health", 1, u32::MAX)?.ok_or_else(|| anyhow!("{at}: missing health"))?;
+            let kind = match fields.required_text("kind")? {
+                "ordinary" => RuneKind::Ordinary,
+                "strong" => RuneKind::Strong,
+                "spare" => RuneKind::Spare,
+                other => bail!("{at}: unknown rune kind `{other}`"),
+            };
+            fields.finish()?;
+            runes.push(Rune { name, vocations, count, health, kind });
+        }
+        Ok(runes)
+    }
+
     fn potions(&mut self, key: &'static str, rules: &Rules) -> Result<Vec<Potion>> {
         if !self.has(key) {
             return Ok(Vec::new());
@@ -268,12 +306,7 @@ impl<'a> Fields<'a> {
                 bail!("{at}: a potion needs a name");
             }
             let level = fields.tiles_in("level", 0, u16::MAX.into())?.ok_or_else(|| anyhow!("{at}: missing level"))?;
-            let vocations = fields.names("vocations")?;
-            for vocation in &vocations {
-                if !rules.characters.vocations.iter().any(|&(v, _)| v == vocation.as_str()) {
-                    bail!("{at}: unknown vocation `{vocation}`");
-                }
-            }
+            let vocations = fields.vocations(rules)?;
             fields.finish()?;
             potions.push(Potion { name, level: level as u16, vocations });
         }
@@ -788,7 +821,7 @@ impl Behavior {
                                 "strike" => {
                                     let missing = || anyhow!("{at}: needs `keep_mana`, a share of full mana");
                                     let keep_mana = f.number_in("keep_mana", 0.0, 1.0)?.ok_or_else(missing)?;
-                                    reflexes.strike = Some(Strike { keep_mana });
+                                    reflexes.strike = Some(Strike { keep_mana, runes: f.runes(rules)? });
                                 }
                                 "flee" => {
                                     let missing = || anyhow!("{at}: needs `below`, a share of full health");
@@ -1203,6 +1236,9 @@ impl Behavior {
         // Keep both kinds of potion, even where a shop would buy them.
         if let (Some(loot), Some(heal)) = (&mut pack.loot, &reflexes.heal) {
             loot.keep.extend(heal.potions.iter().chain(&heal.mana_potions).map(|p| p.name.clone()));
+        }
+        if let (Some(loot), Some(strike)) = (&mut pack.loot, &reflexes.strike) {
+            loot.keep.extend(strike.runes.iter().map(|r| r.name.clone()));
         }
         goals.sort_by(|a, b| a.name.cmp(&b.name));
         for need in Need::ALL {

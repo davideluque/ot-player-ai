@@ -25,6 +25,12 @@ use ot_game::{CreatureKind, Place, Position, Rules, Slot};
 use ot_game::{Deed, Stance};
 use std::collections::{HashMap, HashSet};
 
+/// A bot in worse shape than this keeps the turn for a potion instead of a rune.
+const RUNE_HEALTH: f64 = 0.7;
+/// Somebody in sight with less than this may need a potion from it.
+const FRIEND_HURT_PERCENT: u8 = 50;
+/// A monster that shrugs off this much of a rune is not worth one.
+const RESISTANT_PERCENT: i32 = 50;
 /// Asking the server again for a target it did not take is not done faster than this.
 const ASK_AGAIN_SECONDS: f64 = 1.0;
 /// An attacker counts for this long after its last blow when no reflex says otherwise.
@@ -155,6 +161,37 @@ pub struct Heal {
 pub struct Strike {
     /// The share of its mana it keeps for healing unless it has to fight its way out.
     pub keep_mana: f64,
+    pub runes: Vec<Rune>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RuneKind {
+    Ordinary,
+    Strong,
+    Spare,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Rune {
+    pub name: String,
+    pub vocations: Vec<String>,
+    pub count: u32,
+    pub health: u32,
+    pub kind: RuneKind,
+}
+
+impl Rune {
+    pub fn usable<'a>(&self, world: &World, runes: &'a [Spell], vocation: &str) -> Option<&'a Spell> {
+        if !self.vocations.iter().any(|v| v == vocation) {
+            return None;
+        }
+        runes.iter().find(|s| {
+            s.name.eq_ignore_ascii_case(&self.name)
+                && s.level <= u32::from(world.stats.level)
+                && s.magic_level <= u32::from(world.stats.magic_level)
+                && (s.vocations.is_empty() || s.vocations.iter().any(|v| v == vocation))
+        })
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -723,9 +760,16 @@ impl Reflexes {
         let among_them = on_this_floor().filter(beside).count() >= 2 && alone;
         let among_them = among_them && self.ready(Sight::Crowd, world, now);
         let clear = distance <= 1 || world.clear_shot(here, foe.pos);
-        let reaches = |s: &Spell| match s.strikes_around() {
-            true => among_them,
-            false => distance <= s.range.max(1) && clear,
+        let reaches = |s: &Spell| {
+            if s.rune {
+                let (x, y) = if s.far_use { world.rules.fights.rune_range } else { (1, 1) };
+                let near = here.x.abs_diff(foe.pos.x) <= x && here.y.abs_diff(foe.pos.y) <= y;
+                clear && near && (s.range == 0 || distance <= s.range)
+            } else if s.strikes_around() {
+                among_them
+            } else {
+                distance <= s.range.max(1) && clear
+            }
         };
         // The crowd around it need not include the one it has targeted.
         let aimed = |s: &Spell| !s.strikes_around() || distance == 1;
@@ -747,17 +791,58 @@ impl Reflexes {
             .filter(|s| cost(s) <= stats.mana && reaches(s))
             .filter(|s| self.ready_at.get(&s.words).is_none_or(|at| now >= *at))
             .filter(|s| !aimed(s) || !self.dull.spell_in_vain(s, foe, now))
-            .max_by_key(|s| (s.level, s.mana))?;
-        out.push(Deed::Say(Speech::Say(spell.words.clone())));
-        if aimed(spell) {
-            self.dull.casts(world, spell, foe, alone, now);
-        }
-        self.struck_with = Some((spell.words.clone(), now));
-        self.ready_at.insert(spell.words.clone(), now + world.rules.fights.spell_seconds(spell.cooldown_ms));
-        let pause = world.rules.fights.group_seconds(spell.group_cooldown_ms);
+            .max_by_key(|s| (s.level, s.mana));
+        let rune = || {
+            if now < self.next_potion || me.parched || stats.max_health == 0 || health_share(world) < RUNE_HEALTH {
+                return None;
+            }
+            // The next potion has to wait for the rune: its own, and that for somebody beside it.
+            let knowledge = around.knowledge;
+            let hurt = |c: &crate::world::Creature| {
+                c.kind == CreatureKind::Player && c.id != world.player_id && c.health_percent < FRIEND_HURT_PERCENT
+            };
+            if !self.stands_a_round(defs, world, knowledge, now) || world.visible_creatures().any(hurt) {
+                return None;
+            }
+            let health = u64::from(knowledge.beast(&foe.name)?.health) * u64::from(foe.health_percent);
+            let elements = knowledge.elements.get(&foe.name.to_lowercase());
+            strike.runes.iter().find_map(|r| {
+                // Prefer the spare to any spell and a strong rune to a cheap single hit. Otherwise say the spell.
+                let better = spell.is_none_or(|s| match r.kind {
+                    RuneKind::Spare => true,
+                    RuneKind::Strong => s.strikes_one() && s.mana <= 20,
+                    RuneKind::Ordinary => false,
+                });
+                if !better || health < u64::from(r.health) * 100 {
+                    return None;
+                }
+                let s = r.usable(world, &knowledge.runes, me.vocation)?;
+                let resistance = elements.and_then(|e| e.get(&s.damage)).copied().unwrap_or(0);
+                if resistance >= RESISTANT_PERCENT || !reaches(s) || self.refused.contains_key(&s.name) {
+                    return None;
+                }
+                let ready = self.ready_at.get(&s.name).is_none_or(|at| now >= *at);
+                (ready && world.inventory.items().chain(me.carried).any(|i| i.id == s.rune_id)).then_some(s)
+            })
+        };
+        let (attack, name) = if let Some(s) = rune() {
+            out.push(Deed::UseOnCreature { from: CARRIED, item_id: s.rune_id, creature_id: foe.id });
+            self.next_potion = now + world.rules.fights.potion_seconds;
+            (s, &s.name)
+        } else {
+            let s = spell?;
+            out.push(Deed::Say(Speech::Say(s.words.clone())));
+            if aimed(s) {
+                self.dull.casts(world, s, foe, alone, now);
+            }
+            (s, &s.words)
+        };
+        self.struck_with = Some((name.clone(), now));
+        self.ready_at.insert(name.clone(), now + world.rules.fights.spell_seconds(attack.cooldown_ms));
+        let pause = world.rules.fights.group_seconds(attack.group_cooldown_ms);
         // People press the key when they think of it, not when the clock says so.
         self.next_strike = now + pause + rng.range(0.2, 2.5);
-        Some(spell.words.clone())
+        Some(name.clone())
     }
 
     /// The names of all that are after the bot now, for its log.
@@ -1614,7 +1699,7 @@ mod tests {
                     fight_back: Some(FightBack { calm_after_seconds: 8.0 }),
                     heal: Some(Heal { below: 0.6, potions: vec!["health potion".into()], mana_potions: Vec::new() }),
                     flee: Some(Flee { below: 0.3, careful_minutes: 30.0 }),
-                    strike: Some(Strike { keep_mana: 0.5 }),
+                    strike: Some(Strike { keep_mana: 0.5, runes: Vec::new() }),
                 },
                 knowledge: Knowledge::default(),
                 claims: RefCell::new(Claims::default()),
@@ -2710,6 +2795,44 @@ mod tests {
             s
         }
 
+        fn with_rune(health: u32) -> Self {
+            let mut s = Self::casting("exori mort");
+            s.world.stats.mana = 0;
+            s.world.inventory[BELT] = Some(Item::new(401));
+            let beast = Beast { health, worst_hit: 1, hardest: 1, damage_per_second: 1.0, experience: 1, drops: false };
+            s.knowledge.add_beast("Rat", beast);
+            s.knowledge.runes.push(Spell {
+                rune: true,
+                rune_id: 401,
+                name: "bolt rune".into(),
+                damage: "fire".into(),
+                far_use: true,
+                cooldown_ms: 2000,
+                group_cooldown_ms: 2000,
+                ..Spell::default()
+            });
+            s.defs.strike.as_mut().unwrap().runes.push(Rune {
+                name: "bolt rune".into(),
+                vocations: vec!["druid".into()],
+                count: 20,
+                health: 100,
+                kind: RuneKind::Ordinary,
+            });
+            s
+        }
+
+        fn attack(&mut self, now: f64) -> Vec<Deed> {
+            self.attack_as(Me { vocation: "druid", ..KNIGHT }, now)
+        }
+
+        fn attack_as(&mut self, me: Me, now: f64) -> Vec<Deed> {
+            let around =
+                Surroundings { world: &self.world, knowledge: &self.knowledge, claims: &self.claims, owner: ME };
+            let mut out = Vec::new();
+            self.reflexes.strike(&self.defs, &around, me, &mut self.rng, now, &mut out);
+            out
+        }
+
         fn says(&mut self, now: f64) -> Option<String> {
             let around =
                 Surroundings { world: &self.world, knowledge: &self.knowledge, claims: &self.claims, owner: ME };
@@ -2721,6 +2844,100 @@ mod tests {
             assert_eq!(self.says(now).as_deref(), Some(words));
             self.health(200, 80, now);
         }
+    }
+
+    #[test]
+    fn one_rune_or_one_spell_and_a_refusal_pauses_the_rune() {
+        let shot = Deed::UseOnCreature { from: CARRIED, item_id: 401, creature_id: RAT };
+        let mut s = Setup::with_rune(100);
+        assert_eq!(s.attack(1.0), std::slice::from_ref(&shot));
+        assert!(s.attack(1.1).is_empty());
+        s.text(Notice::Small, "Sorry, not possible.", 1.2);
+        assert!(s.attack(10.0).is_empty());
+        assert_eq!(s.attack(700.0), std::slice::from_ref(&shot));
+        let mut s = Setup::with_rune(100);
+        s.world.stats.mana = 100;
+        assert_eq!(s.attack(1.0), [Deed::Say(Speech::Say("exori mort".into()))]);
+        s.defs.strike.as_mut().unwrap().runes[0].kind = RuneKind::Strong;
+        assert_eq!(s.attack(10.0), [shot]);
+        s.knowledge.strikes[1].mana = 45;
+        assert_eq!(s.attack(20.0), [Deed::Say(Speech::Say("exori mort".into()))]);
+    }
+
+    #[test]
+    fn saves_runes_on_small_wounded_and_resistant_monsters_and_when_hurt() {
+        assert!(Setup::with_rune(99).attack(1.0).is_empty());
+        let mut s = Setup::with_rune(200);
+        s.world.creatures.get_mut(&RAT).unwrap().health_percent = 49;
+        assert!(s.attack(1.0).is_empty());
+        s.world.creatures.get_mut(&RAT).unwrap().health_percent = 50;
+        s.knowledge.elements.insert("rat".into(), [("fire".into(), 50)].into());
+        assert!(s.attack(2.0).is_empty());
+        s.knowledge.elements.clear();
+        s.world.stats.health = 139;
+        assert!(s.attack(3.0).is_empty());
+        s.world.stats.health = 140;
+        assert_eq!(s.attack(4.0).len(), 1);
+    }
+
+    #[test]
+    fn no_rune_when_it_or_somebody_beside_it_may_need_the_next_potion() {
+        let mut s = Setup::with_rune(100);
+        let beast = Beast { health: 100, worst_hit: 300, hardest: 300, ..*s.knowledge.beast("Rat").unwrap() };
+        s.knowledge.add_beast("Rat", beast);
+        s.reflexes.struck_by(RAT, 1.0);
+        assert!(s.attack(1.0).is_empty(), "one more round could kill it");
+        let mut s = Setup::with_rune(100);
+        let mut friend = s.world.creatures[&RAT].clone();
+        (friend.id, friend.kind, friend.health_percent) = (77, CreatureKind::Player, 49);
+        s.world.creatures.insert(77, friend);
+        assert!(s.attack(1.0).is_empty());
+        s.world.creatures.get_mut(&77).unwrap().health_percent = 50;
+        assert_eq!(s.attack(2.0).len(), 1);
+    }
+
+    #[test]
+    fn a_rune_waits_for_a_clear_shot_and_for_mana_potions() {
+        let mut s = Setup::with_rune(200);
+        let thirsty = Me { vocation: "druid", parched: true, ..KNIGHT };
+        assert!(s.attack_as(thirsty, 1.0).is_empty());
+        s.knowledge.runes[0].vocations = vec!["paladin".into()];
+        assert!(s.attack(2.0).is_empty());
+        s.knowledge.runes[0].vocations.clear();
+        s.world.creatures.get_mut(&RAT).unwrap().pos.x = 108;
+        assert!(s.attack(3.0).is_empty());
+        s.world.creatures.get_mut(&RAT).unwrap().pos.x = 102;
+        let between = Position::new(101, 100, 7);
+        s.world.tiles.remove(&between);
+        assert!(s.attack(4.0).is_empty());
+        s.world.tiles.insert(between, Vec::new());
+        assert_eq!(s.attack(5.0).len(), 1);
+    }
+
+    #[test]
+    fn no_rune_even_on_a_player_it_has_decided_to_fight() {
+        let mut s = Setup::with_rune(500);
+        s.world.creatures.get_mut(&RAT).unwrap().kind = CreatureKind::Player;
+        let fighting = Me { vocation: "druid", fights: Some(RAT), ..KNIGHT };
+        assert!(s.attack_as(fighting, 1.0).is_empty());
+    }
+
+    #[test]
+    fn runes_and_potions_wait_for_each_other_but_healing_spells_are_free() {
+        let mut s = Setup::with_rune(100);
+        assert_eq!(s.attack(1.0).len(), 1);
+        s.health(90, 0, 1.1);
+        assert!(s.heal(KNIGHT, 1.1, 1.99).is_empty());
+        assert_eq!(s.heal(KNIGHT, 2.0, 2.0).len(), 1);
+        let mut s = Setup::with_rune(100);
+        s.health(90, 0, 0.9);
+        assert_eq!(s.heal(KNIGHT, 1.0, 1.0).len(), 1);
+        s.health(200, 0, 1.1);
+        assert!(s.attack(1.9).is_empty());
+        assert_eq!(s.attack(3.0).len(), 1);
+        s.knowledge.healing.push(spell("exura", 8, 20, "knight"));
+        s.health(90, 50, 3.1);
+        assert!(matches!(s.heal(KNIGHT, 3.1, 3.1).as_slice(), [(_, Deed::Say(_))]));
     }
 
     #[test]
