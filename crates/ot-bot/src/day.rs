@@ -818,6 +818,8 @@ impl Writer {
         let version = option_env!("GIT_SHA")
             .or(option_env!("GITHUB_SHA"))
             .filter(|s| (7..=64).contains(&s.len()) && s.bytes().all(|b| b.is_ascii_hexdigit()))
+            // Enough to find it by. Whoever passes the report on takes long words for secrets.
+            .map(|s| &s[..s.len().min(12)])
             .unwrap_or(env!("CARGO_PKG_VERSION"));
         let run = Run { version, started, health_page };
         let (send, mut receive) = tokio::sync::watch::channel(());
