@@ -653,7 +653,7 @@ impl Pack {
         let Some((number, bag)) = self.bag.and_then(|number| Some((number, world.containers.get(&number)?))) else {
             return;
         };
-        let room = bag.items.len() < usize::from(bag.capacity);
+        let free = usize::from(bag.capacity).saturating_sub(bag.items.len());
         let prefers = prefers(world.rules, &self.vocation);
         let pile = world.rules.things.pile;
         let step = arming(
@@ -661,7 +661,7 @@ impl Pack {
             &world.inventory,
             number,
             &bag.items,
-            room,
+            free,
             self.quiver(world),
             &self.unwearable,
             prefers,
@@ -1607,12 +1607,13 @@ fn arming(
     inventory: &Inventory,
     number: u8,
     bag: &[Item],
-    room: bool,
+    free: usize,
     quiver: Option<&Container>,
     refused: &[u16],
     prefers: Option<WeaponKind>,
     pile: u32,
 ) -> Option<(Deed, Option<Slot>)> {
+    let room = free > 0;
     let stow = |slot: Slot, item: Item| {
         let (from, to, count) = (Place::Worn(slot), Place::Worn(BACK), item.count().min(pile) as u8);
         room.then_some((Deed::MoveThing { from, item_id: item.id, to, count }, None))
@@ -1645,7 +1646,12 @@ fn arming(
             }
             choice.arms.two_handed || *slot == WEAPON_HAND || arms(item).is_some_and(|a| a.two_handed || fights(a.kind))
         };
-        return match HANDS.iter().filter_map(held).find(in_the_way) {
+        // If only the shield fits, the spear stays in hand and the shield goes straight back on.
+        let mut blocked = HANDS.iter().filter_map(held).filter(in_the_way);
+        if blocked.clone().count() > free {
+            return None;
+        }
+        return match blocked.next() {
             Some((slot, item)) => stow(slot, item),
             None => Some(wear(index, WEAPON_HAND)),
         };
@@ -1752,7 +1758,8 @@ pub(crate) mod tests {
         prefers: Option<WeaponKind>,
     ) -> Option<(Deed, Option<Slot>)> {
         let pile = crate::profile::rules().things.pile;
-        super::arming(items, inventory, number, bag, room, None, refused, prefers, pile)
+        let free = if room { HANDS.len() } else { 0 };
+        super::arming(items, inventory, number, bag, free, None, refused, prefers, pile)
     }
 
     /// Does what the server would do with the move, so the next can be asked for.
@@ -1818,7 +1825,7 @@ pub(crate) mod tests {
         let pile = crate::profile::rules().things.pile;
         let of = |id, count| Item { id, subtype: Some(count) };
         let next = |inventory: &Inventory, bag: &[Item], open: Option<&Container>| {
-            super::arming(&items, inventory, 0, bag, true, open, &[], archer, pile)
+            super::arming(&items, inventory, 0, bag, HANDS.len(), open, &[], archer, pile)
         };
         let from_bag = |index, item_id, to, count| {
             let from = Place::Held { container: 0, index };
@@ -1868,6 +1875,68 @@ pub(crate) mod tests {
         let bag = [Item::new(BOW), Item::new(SHIELD)];
         let (stow, _) = next(&inventory, &bag, Some(&quiver(vec![]))).unwrap();
         assert!(matches!(stow, Deed::MoveThing { from: Place::Worn(QUIVER_HAND), item_id: QUIVER, .. }));
+    }
+
+    #[test]
+    fn a_paladin_keeps_its_shield_until_there_is_room_for_both_spear_and_shield() {
+        use ot_data::items::{Gear, WornOn};
+
+        let mut types = items_with_quivers();
+        let shield = Gear { on: WornOn::Shield, worth: 10, line: String::new(), level: 0, vocations: vec![] };
+        types.set_gear(SHIELD, shield);
+        let mut world = World::new(std::rc::Rc::new(types), crate::profile::rules());
+        world.inventory[BACK] = Some(Item::new(BACKPACK));
+        world.inventory[WEAPON_HAND] = Some(Item::new(SPEAR));
+        world.inventory[QUIVER_HAND] = Some(Item::new(SHIELD));
+        let arrows = Item { id: ARROW, subtype: Some(100) };
+        let items = vec![Item::new(HAM), Item::new(BOW), Item::new(QUIVER), arrows, arrows, arrows];
+        let bag = Container { item: Some(Item::new(BACKPACK)), capacity: 7, items, ..Default::default() };
+        world.containers.insert(0, bag);
+        let (mut pack, mut rng) = (Pack::of("paladin").with_open_bag(0), Rng::seeded(1));
+        let mut run = |world: &mut World, start| {
+            let mut moves = Vec::new();
+            for tick in start..start + 240 {
+                let mut out = Vec::new();
+                pack.tick(world, f64::from(tick) * 0.25, &mut rng, &mut out);
+                for deed in out {
+                    match deed {
+                        Deed::UseItem { item_id: QUIVER, index, .. } => {
+                            let open = Container { item: Some(Item::new(QUIVER)), capacity: 4, ..Default::default() };
+                            world.containers.insert(index, open);
+                        }
+                        Deed::MoveThing { item_id, from, to, .. } => {
+                            moves.push(item_id);
+                            let bag = &mut world.containers.get_mut(&0).unwrap().items;
+                            if let (ARROW, Place::Held { index, .. }, Place::Worn(QUIVER_HAND)) = (item_id, from, to) {
+                                let pile = bag.remove(usize::from(index));
+                                world.containers.get_mut(&1).unwrap().items.push(pile);
+                            } else {
+                                carry_out(&deed, &mut world.inventory, bag);
+                                if item_id == QUIVER && to == Place::Worn(BACK) {
+                                    world.containers.remove(&1);
+                                }
+                            }
+                        }
+                        _ => panic!("{deed:?}"),
+                    }
+                }
+            }
+            moves
+        };
+        let hands = |world: &World| [WEAPON_HAND, QUIVER_HAND].map(|slot| world.inventory[slot].map(|i| i.id));
+        // One free place holds the shield, but then where would the spear go?
+        let moves = run(&mut world, 1);
+        assert!(moves.is_empty(), "{moves:?}");
+        assert_eq!(hands(&world), [Some(SPEAR), Some(SHIELD)]);
+        // After a meal there is room for both.
+        world.containers.get_mut(&0).unwrap().items.remove(0);
+        assert_eq!(run(&mut world, 241), [SHIELD, SPEAR, BOW, QUIVER, ARROW, ARROW, ARROW]);
+        assert_eq!(hands(&world), [Some(BOW), Some(QUIVER)]);
+        assert_eq!(world.containers[&1].items, [arrows; 3]);
+        // Out of arrows, back to the spear and shield.
+        world.containers.get_mut(&1).unwrap().items.clear();
+        assert_eq!(run(&mut world, 481), [BOW, SPEAR, QUIVER, SHIELD]);
+        assert_eq!(hands(&world), [Some(SPEAR), Some(SHIELD)]);
     }
 
     #[test]

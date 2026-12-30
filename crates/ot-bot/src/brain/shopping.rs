@@ -329,14 +329,18 @@ fn another_spot(ctx: &Ctx, here: Position, npc: Position) -> Option<Position> {
         .map(|c| c.pos)
         .collect();
     let walk = |pos| world.walkable(pos) && ctx.mover.may_step(pos);
-    let suits = |pos: Position| {
-        pos != here
-            && pos.distance(npc) <= hears
-            && world.standable(pos)
-            && others.iter().all(|other| pos.distance(*other) > hears)
-    };
     let diagonal = world.rules.walking.diagonal_steps;
-    crate::pathfind::search(here, world.tiles.len(), diagonal, walk, |_| 0, suits, |_| 0).map(|(pos, _)| pos)
+    let nearest = |margin: u32| {
+        let suits = |pos: Position| {
+            pos != here
+                && pos.distance(npc) + margin <= hears
+                && world.standable(pos)
+                && others.iter().all(|other| pos.distance(*other) > hears + margin)
+        };
+        crate::pathfind::search(here, world.tiles.len(), diagonal, walk, |_| 0, suits, |_| 0).map(|(pos, _)| pos)
+    };
+    // Leave each trader a step to stroll if there is room.
+    nearest(1).or_else(|| nearest(0))
 }
 
 #[derive(Debug, Default)]
@@ -1346,6 +1350,106 @@ mod tests {
             assert_eq!(memory.for_sale(ARMOUR), u32::from(always_wrong));
             assert_eq!(memory.for_sale(CLUB), 1);
         }
+    }
+
+    #[test]
+    fn a_paladin_buys_spears_even_when_both_traders_stroll_a_step() {
+        use crate::brain::{tests::brain_with, Shared};
+        use crate::world::tests::{creature, stand_at, world, GROUND};
+        use ot_game::{Place, Report};
+
+        let mut town = crate::knowledge::tests::knowledge(&[
+            "###########",
+            "#....T....#",
+            "#....N....#",
+            "#.........#",
+            "#.........#",
+            "###########",
+        ]);
+        let dealer = town.places.iter_mut().find(|p| p.kind == crate::knowledge::PlaceKind::Shop).unwrap();
+        dealer.name = "Smith".into();
+        dealer.spots.clear();
+        let counter = dealer.center;
+        town.learn_wares("Smith", vec![Ware { item: SPEAR, charges: 5, pays: 0 }]);
+        town.learn_wares("Cook", vec![Ware { item: HAM, charges: 8, pays: 0 }]);
+        let plan = "[plan.main]\nsteps = [{ shop = [\"weapon\"] }]\n[pack.weapons]\npaladin = [\"spear\"]";
+        let shared = Shared { knowledge: Rc::new(town), vocation: "paladin".into(), ..Shared::default() };
+        let mut brain = brain_with(plan, shared);
+        brain.in_the_game_since = Some(-100.0);
+        brain.pack = std::mem::take(&mut brain.pack).with_open_bag(0);
+        let mut money = 33_000;
+        brain.pack.shops.learn_balance(money, 0.0);
+        let mut world = world();
+        let mut types = items();
+        types.add(world.items().get(GROUND).unwrap().clone());
+        world.set_items_for_tests(Rc::new(types));
+        crate::brain::tests::has(&mut world, 200, 100);
+        world.stats.free_capacity = 100_000;
+        world.inventory[Slot::Back] = Some(Item::new(BACKPACK));
+        world.containers.insert(0, crate::world::Container { capacity: 20, ..Default::default() });
+
+        let mut here = counter.offset(0, 2).unwrap();
+        let (mut smith, mut greetings) = (counter, Vec::new());
+        for tick in 1..240 {
+            let now = f64::from(tick) * 0.25;
+            let cook = smith.offset(-3, 0).unwrap();
+            let mut events = Vec::new();
+            world.begin_frame();
+            stand_at(&mut world, here);
+            for (id, name, pos) in [(0x8000_0001, "Smith", smith), (0x8000_0002, "Cook", cook)] {
+                let thing = creature(id, name, true, 0);
+                world.apply(Report::TileAdd { pos, stack_pos: 1, thing }, now, &mut events);
+            }
+            world.end_frame(&mut events);
+            brain.on_events(&world, &events, now);
+            let mut out = Vec::new();
+            brain.tick(&world, now, &mut out);
+            let hears = world.rules.talk.npc_hears;
+            for deed in out {
+                match deed {
+                    Deed::Walk(dir) => here = here.step(dir).unwrap(),
+                    Deed::Say(words) if words.text() == world.rules.words.greeting => {
+                        greetings.push(here);
+                        for (name, pos) in [("Smith", smith), ("Cook", cook)] {
+                            if pos.distance(here) <= hears {
+                                brain.pack.shops.npc_spoke(name, now + 0.1);
+                            }
+                        }
+                    }
+                    Deed::Say(words) if words.text() == world.rules.words.trade => {
+                        for (item, pos) in [(SPEAR, smith), (HAM, cook)] {
+                            if pos.distance(here) <= hears {
+                                let mut shop = window(money);
+                                shop.offers.retain(|offer| offer.item_id == item);
+                                world.shop = Some(shop);
+                            }
+                        }
+                        smith = counter;
+                    }
+                    Deed::ShopClose => world.shop = None,
+                    Deed::Say(words) if words.text() == world.rules.words.farewell => {
+                        // Both stroll a step while the customer walks to the next spot.
+                        smith = counter.offset(1, -1).unwrap();
+                    }
+                    Deed::ShopBuy { item_id, amount, .. } => {
+                        assert_eq!(item_id, SPEAR);
+                        money -= 5 * u32::from(amount);
+                        world.containers.get_mut(&0).unwrap().items.push(Item { id: item_id, subtype: Some(amount) });
+                        world.apply(Report::ShopGoods { money: money.into(), sellable: vec![] }, now, &mut events);
+                    }
+                    Deed::MoveThing { from: Place::Held { container, index }, to: Place::Worn(slot), .. } => {
+                        world.inventory[slot] =
+                            Some(world.containers.get_mut(&container).unwrap().items.remove(index.into()));
+                    }
+                    _ => {}
+                }
+            }
+            if world.inventory[Slot::LeftHand].is_some() {
+                break;
+            }
+        }
+        assert_eq!(world.inventory[Slot::LeftHand].map(|item| item.id), Some(SPEAR), "{greetings:?}");
+        assert_eq!(greetings, [counter.offset(0, 2).unwrap(), counter.offset(2, 2).unwrap()]);
     }
 
     #[test]
