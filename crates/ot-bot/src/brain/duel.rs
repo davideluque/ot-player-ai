@@ -34,7 +34,7 @@ const GOING_BADLY: f64 = 0.45;
 pub const LET_GO_SECONDS: f64 = 6.0;
 /// A bot on the run whose attacker is out of sight goes on for this long.
 const RUN_ON_SECONDS: f64 = 12.0;
-/// Whom it has dealt with, a bot knows for this long: no second warning.
+/// How long a bot remembers having warned someone.
 const KNOWN_SECONDS: f64 = 600.0;
 /// In safety a bot catches its breath for at least the first many seconds, and
 /// until it is well and they are gone, but no longer than the second.
@@ -226,7 +226,7 @@ pub fn decide(
     if ratio < HOPELESS {
         return (Choice::Run, "no chance against them");
     }
-    if !warned && !rng.chance(nature.fights_back * 0.8) {
+    if !went_on || (!warned && !rng.chance(nature.fights_back * 0.8)) {
         return (Choice::Warn, "maybe they stop when asked");
     }
     // Braver ones hit back sooner, and everybody does when it looks easy.
@@ -295,6 +295,8 @@ pub struct Eye<'a> {
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Advice {
     pub fights: Option<u32>,
+    /// Their next blow counts as the first again.
+    pub stopped: Option<u32>,
     pub runs: bool,
     /// Where to, when it is not to safety.
     pub away: Option<Position>,
@@ -320,7 +322,7 @@ impl Duels {
         eye: &Eye,
         may_fight: impl Fn(&str) -> bool,
         people: &mut People,
-        voice: &mut Voice,
+        (voice, out): (&mut Voice, &mut Vec<ot_game::Deed>),
         rng: &mut Rng,
         now: f64,
     ) -> Advice {
@@ -406,8 +408,9 @@ impl Duels {
                     self.refuge = Some(Refuge { from: duel.id, since: now });
                 }
             }
+            let stopped = (how == End::TheyStopped).then_some(duel.id);
             self.current = None;
-            return Advice { stays: self.refuge.is_some(), ..Advice::default() };
+            return Advice { stopped, stays: self.refuge.is_some(), ..Advice::default() };
         }
         if now < duel.acts_at {
             return Advice::default();
@@ -419,7 +422,7 @@ impl Duels {
             let waits = nature::warning_seconds(eye.patient);
             let fresh = match duel.choice {
                 _ if !duel.decided => true,
-                Choice::Warn if allowed && went_on && odds.clear_edge() => true,
+                Choice::Warn if allowed && went_on && odds.clear_edge() => duel.warned_at.is_some_and(|at| now >= at),
                 // They were asked to stop, and went on.
                 Choice::Warn => duel
                     .warned_at
@@ -440,7 +443,6 @@ impl Duels {
                 None
             };
             if let Some((choice, why)) = decision {
-                (duel.choice, duel.decided) = (choice, true);
                 let does = match choice {
                     Choice::Warn => "warns",
                     Choice::WalkAway => "walks away from",
@@ -456,9 +458,14 @@ impl Duels {
                         past.warned = true;
                     }
                     _ => {
-                        say(&[], &duel.name, rng);
+                        // The voice normally speaks at the end of the turn. Let the warning out before the attack.
+                        if choice == Choice::FightBack && duel.decided && duel.choice == Choice::Warn {
+                            voice.tick(now, out);
+                        }
+                        voice.cancel_queued();
                     }
                 }
+                (duel.choice, duel.decided) = (choice, true);
             }
         }
         match duel.choice {
@@ -632,6 +639,15 @@ mod tests {
     }
 
     #[test]
+    fn even_a_hothead_warns_after_one_blow_from_an_equal() {
+        let hothead = Nature { brave: 1.0, fights_back: 1.0, may_fight: true };
+        let mut rng = Rng::seeded(5);
+        for warned in [false, true] {
+            assert_eq!(decide(&EVEN, hothead, warned, false, 1.0, &mut rng).0, Choice::Warn);
+        }
+    }
+
+    #[test]
     fn against_an_equal_most_warn_first_and_not_all_decide_alike() {
         let [warn, away, run, fight] = choices(EVEN, CALM, false);
         assert!(warn > 600 && run == 0 && away > 50 && fight > 30, "{warn} {away} {run} {fight}");
@@ -665,10 +681,10 @@ mod tests {
         knowledge: Knowledge,
         temper: Temperament,
         duels: Duels,
+        reflexes: super::super::reflexes::Reflexes,
         people: People,
         voice: Voice,
         rng: Rng,
-        struck_at: Option<f64>,
         now: f64,
         said: Vec<String>,
         warning: &'static str,
@@ -691,10 +707,10 @@ mod tests {
                 knowledge: crate::knowledge::tests::knowledge(&rows),
                 temper: Temperament { fights_back, ..Temperament::neutral() },
                 duels: Duels::default(),
+                reflexes: Default::default(),
                 people: People::default(),
                 voice: Voice::new(Vec::new(), &crate::profile::rules().talk),
                 rng: Rng::seeded(4),
-                struck_at: None,
                 now: 0.0,
                 said: Vec::new(),
                 warning: "stop {name}",
@@ -709,10 +725,9 @@ mod tests {
             for _ in 0..(seconds * 10.0) as u32 {
                 self.now += 0.1;
                 if blows {
-                    self.struck_at = Some(self.now);
+                    self.reflexes.struck_by(ANA, self.now);
                 }
-                let attackers: Vec<_> =
-                    self.struck_at.filter(|at| self.now - at < 16.0).map(|at| (ANA, at)).into_iter().collect();
+                let attackers = self.reflexes.blows_of_players(&self.world, self.now);
                 let eye = Eye {
                     world: &self.world,
                     knowledge: &self.knowledge,
@@ -721,7 +736,7 @@ mod tests {
                     armed: true,
                     heals: true,
                     supplies: Supplies::default(),
-                    reflexes: &super::super::reflexes::Reflexes::default(),
+                    reflexes: &self.reflexes,
                     brave: 1.0,
                     patient: self.patient,
                     reaction: 0.4,
@@ -729,8 +744,12 @@ mod tests {
                     temper: &self.temper,
                     lines: &lines,
                 };
-                advice = self.duels.tick(&eye, |_| true, &mut self.people, &mut self.voice, &mut self.rng, self.now);
                 let mut out = Vec::new();
+                let speech = (&mut self.voice, &mut out);
+                advice = self.duels.tick(&eye, |_| true, &mut self.people, speech, &mut self.rng, self.now);
+                if let Some(id) = advice.stopped {
+                    self.reflexes.they_stopped(id);
+                }
                 self.voice.tick(self.now, &mut out);
                 self.said.extend(out.into_iter().filter_map(|deed| match deed {
                     ot_game::Deed::Say(speech) => Some(speech.text().to_string()),

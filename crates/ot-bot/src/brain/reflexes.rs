@@ -1455,6 +1455,10 @@ impl Reflexes {
         self.player_blows.get(&id).is_some_and(|&(_, repeated)| repeated)
     }
 
+    pub(super) fn they_stopped(&mut self, id: u32) {
+        self.player_blows.remove(&id);
+    }
+
     /// A map change can take a player out of sight without a removal notice.
     pub(super) fn let_go(&mut self, world: &World, knowledge: &crate::knowledge::Knowledge, here: Position) {
         let safe = knowledge.is_safe(here) || world.conditions.has(ot_game::Condition::InProtectionZone);

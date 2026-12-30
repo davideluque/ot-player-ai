@@ -205,7 +205,7 @@ impl Brain {
         &mut self,
         world: &World,
         people: &mut People,
-        request: Option<(&Creature, Odds, f64)>,
+        request: Option<(&Creature, Odds, f64, bool)>,
         busy: bool,
         now: f64,
         out: &mut Vec<Deed>,
@@ -215,7 +215,7 @@ impl Brain {
         let shared = self.shared.bands.clone();
         let mut bands = shared.borrow_mut();
         bands.calls.retain(|call| {
-            if call.owner != owner || request.is_some_and(|(foe, _, _)| foe.id == call.foe) {
+            if call.owner != owner || request.is_some_and(|(foe, ..)| foe.id == call.foe) {
                 return true;
             }
             self.notes.push(format!("ends the call for help against {}", call.name).into());
@@ -226,13 +226,13 @@ impl Brain {
             }
             false
         });
-        if let Some((foe, odds, last)) = request {
+        if let Some((foe, odds, last, runs)) = request {
             let until = Instant::now() + Duration::from_secs_f64((LET_GO_SECONDS - (now - last)).max(0.0));
             if let Some(call) = bands.calls.iter_mut().find(|c| c.owner == owner) {
                 call.until = until;
                 call.odds = odds;
                 call.invite(self, now, out);
-            } else {
+            } else if runs || !odds.clear_edge() {
                 let mut ids = bands.called(owner, |name| {
                     name != foe.name
                         && (people.tie(name).good()
@@ -328,6 +328,7 @@ why = ["why"]
             let mut brain = brain_with(PLANS, shared);
             brain.reflexes.pace = Default::default();
             brain.personality.brave = 1.0;
+            brain.personality.patient = 0.0;
             brain.temper.fights_back = 1.0;
             let mut world = world();
             has(&mut world, 200, 100);
@@ -473,6 +474,20 @@ why = ["why"]
     }
 
     #[test]
+    fn a_stray_blow_counts_as_another_only_if_the_attacker_got_away() {
+        for escaped in [false, true] {
+            let (mut caller, _) = group(0);
+            fight(&mut caller, &mut [], 12);
+            assert!(caller.brain.reflexes.went_on(ANA));
+            caller.world.creatures.get_mut(&ANA).unwrap().visible = !escaped;
+            caller.tick(19.0);
+            caller.world.creatures.get_mut(&ANA).unwrap().visible = true;
+            caller.hit("Ana", 20.0);
+            assert_eq!(caller.brain.reflexes.went_on(ANA), escaped);
+        }
+    }
+
+    #[test]
     fn permission_is_checked_at_both_ends_and_again_during_the_fight() {
         for who in ["caller", "friend", "reload", "full"] {
             let (mut caller, mut friends) = group(1);
@@ -522,7 +537,7 @@ why = ["why"]
     #[test]
     fn a_friend_walks_to_the_call_and_attacks_only_after_seeing_the_attacker() {
         let (mut caller, mut friends) = group(1);
-        let rows = ["................", ".............:T:", "................"];
+        let rows = ["................", "............::T:", "................"];
         let town = Rc::new(crate::knowledge::tests::knowledge(&rows));
         caller.brain.shared.knowledge = town.clone();
         let p = &mut friends[0];
@@ -548,15 +563,52 @@ why = ["why"]
         panic!("no walk to the call");
     }
 
-    #[test]
-    fn a_clear_edge_means_a_warning_then_immediate_defence_without_calling_anyone() {
-        let (mut caller, mut friends) = group(1);
+    fn level_lead(caller: &mut Player) {
         caller.world.stats.level = 60;
         let me = caller.world.player_id;
         caller.world.creatures.get_mut(&me).unwrap().speed = 338;
         let ana = caller.world.creatures.get_mut(&ANA).unwrap();
         ana.speed = 298;
         ana.health_percent = 100;
+    }
+
+    #[test]
+    fn gaining_a_clear_edge_does_not_end_an_open_call() {
+        let (mut caller, mut friends) = group(1);
+        level_lead(&mut caller);
+        caller.world.stats.health = 120;
+        fight(&mut caller, &mut friends, 15);
+        let bands = caller.brain.shared.bands.clone();
+        assert!(bands.borrow().calls.first().is_some_and(|call| !call.odds.clear_edge()));
+        caller.world.stats.health = 200;
+        caller.hit("Ana", 15.25);
+        caller.tick(15.25);
+        assert!(bands.borrow().calls.first().is_some_and(|call| call.odds.clear_edge()));
+        caller.tick(22.0);
+        assert!(bands.borrow().calls.is_empty());
+    }
+
+    #[test]
+    fn a_second_blow_while_typing_leaves_time_for_the_warning_and_no_more() {
+        let (mut caller, _) = group(0);
+        level_lead(&mut caller);
+        caller.hit("Ana", 0.1);
+        caller.tick(0.1);
+        caller.tick(1.0);
+        let due = caller.brain.voice.done_at().unwrap();
+        caller.hit("Ana", 1.1);
+        caller.tick(1.1);
+        assert_eq!(caller.when(Deed::Attack(ANA)), None);
+        caller.tick(due);
+        let actions: Vec<_> =
+            caller.sent.into_iter().filter(|(_, d)| matches!(d, Deed::Say(_) | Deed::Attack(_))).collect();
+        assert_eq!(actions, [(due, Deed::Say(Speech::Say("stop".into()))), (due, Deed::Attack(ANA))]);
+    }
+
+    #[test]
+    fn a_clear_edge_means_a_warning_then_immediate_defence_without_calling_anyone() {
+        let (mut caller, mut friends) = group(1);
+        level_lead(&mut caller);
         caller.hit("Ana", 0.1);
         for i in 1..=15 {
             caller.tick(f64::from(i) / 4.0);
@@ -812,6 +864,7 @@ why = ["why"]
         friend.hit("Ben", 12.2);
         friend.tick(12.2);
         assert_eq!(friend.brain.reflexes.target(), None);
+        friend.hit("Ben", 13.2);
         friend.tick(14.0);
         assert_eq!(friend.brain.reflexes.target(), Some(BEN));
         assert_eq!(friend.brain.shared.people.borrow().standing("Ben").hurt, 1);

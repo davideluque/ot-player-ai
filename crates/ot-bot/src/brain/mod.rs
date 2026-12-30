@@ -1719,8 +1719,8 @@ impl Brain {
         let may_defend = self.behavior.temperaments.real_players != RealPlayers::Off;
         let online = Rc::clone(&self.shared.online);
         let may_fight = |name: &str| may_defend || online.borrow().contains(&name.to_lowercase());
-        let advice = self.duels.tick(&eye, may_fight, &mut people, &mut self.voice, &mut self.rng, now);
-        let duel::Advice { fights, runs, away, stays } = advice;
+        let advice = self.duels.tick(&eye, may_fight, &mut people, (&mut self.voice, out), &mut self.rng, now);
+        let duel::Advice { fights, stopped, runs, away, stays } = advice;
         // What it is fighting, and who was at that before it.
         let monster = |c: &&crate::world::Creature| c.kind == CreatureKind::Monster;
         let target = self.reflexes.target().and_then(|id| world.creatures.get(&id)).filter(monster);
@@ -1775,14 +1775,16 @@ impl Brain {
             let odds = duel::odds(&eye, foe, &people);
             let calls = self.reflexes.went_on(id)
                 && now - last <= duel::LET_GO_SECONDS
-                && (runs || !odds.clear_edge())
                 && may_fight(&foe.name)
                 && !people.picked_on(&foe.name, now)
                 && !people.helped_against(&foe.name, *last)
                 && !self.shared.on_island(world)
                 && !tree::keeps_away_from(&around, here);
-            calls.then_some((foe, odds, *last))
+            calls.then_some((foe, odds, *last, runs))
         });
+        if let Some(id) = stopped {
+            self.reflexes.they_stopped(id);
+        }
         let busy = world.dead
             || runs
             || stays
