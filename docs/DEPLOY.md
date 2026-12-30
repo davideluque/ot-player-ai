@@ -153,7 +153,12 @@ If the bots are running, `sudo bots restart` rereads settings and game files.
 Each `sudo bots backup` keeps only the five newest archives in
 `/srv/otbots/backups`, so copy older ones elsewhere first. The command prints
 the path. Keep a private copy on another machine. It holds settings, passwords
-and memories. The bots also keep up to seven daily copies of memories alone
+and memories. The memory file includes one row per bot and hunting ground,
+keyed by world, bot and the centre of the ground. It keeps the level and date
+of the last death and flight, and the average experience and gold per minute.
+Each memory loses half its weight in 60 days.
+
+The bots also keep up to seven daily copies of memories alone
 in `/srv/otbots/var/backups`.
 
 For a move, run `sudo bots stop` before the last backup on the old machine

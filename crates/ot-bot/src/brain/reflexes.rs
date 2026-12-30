@@ -279,6 +279,8 @@ pub struct Reflexes {
     fleeing: bool,
     /// Not much more, and it has to run: time to heal.
     pub(super) pressed: bool,
+    /// Low health or a blow it may not survive would alone make it run.
+    pub(super) runs_for_life: bool,
     next_remedy: f64,
     /// The same for potions: the server has the next one wait, but no spell.
     next_potion: f64,
@@ -914,6 +916,7 @@ impl Reflexes {
         now: f64,
     ) -> bool {
         self.pressed = false;
+        self.runs_for_life = false;
         let (Some(flee), Some(here)) = (&defs.flee, around.world.pos) else { return false };
         if attackers.is_empty() || around.knowledge.is_safe(here) {
             return false;
@@ -953,7 +956,8 @@ impl Reflexes {
         // Two that can hardly hurt it are not. More may well get all round it.
         let two_weak_ones = attackers.len() == 2 && self.hardly_hurt(around, attackers);
         let too_many = me.bare && several && !two_weak_ones;
-        health_share(around.world) < limit || deadly || chased || too_many
+        self.runs_for_life = health_share(around.world) < limit || deadly;
+        self.runs_for_life || chased || too_many
     }
 
     /// Whether these can hardly hurt it, as well as it is now: see `HARDLY_HURTS`.
