@@ -25,7 +25,7 @@ use ot_bot::rng::Rng;
 use ot_bot::world::{Entry, Event, World};
 use ot_data::{ItemGroup, ItemTypes, Source};
 use ot_game::deed::{Speech, Stance};
-use ot_game::{CreatureKind, Direction, PartyMark, Place, Position, Slot};
+use ot_game::{CreatureKind, Direction, PartyMark, Place, Position, Skull, Slot};
 use ot_game::{Deed, Report};
 use std::collections::{HashSet, VecDeque};
 use std::rc::Rc;
@@ -234,6 +234,9 @@ impl Player {
 
     fn who(&self) {
         let Some(here) = self.world.pos else { return };
+        if let Some(skull) = self.world.me().map(|me| me.skull).filter(|skull| *skull != Skull::None) {
+            println!("{:7.1}  has a skull: {skull:?}", self.now());
+        }
         let mut seen: Vec<String> = self
             .world
             .visible_creatures()
