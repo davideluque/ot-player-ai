@@ -2,7 +2,6 @@
 
 use super::{company, reflexes, Brain, Story, World, IN_TROUBLE_SHARE};
 use crate::pathfind::find_path;
-use ot_game::rules::FightsWith;
 use ot_game::{Condition, CreatureKind, Position, Skull};
 
 pub(super) enum Decision {
@@ -40,6 +39,8 @@ impl Brain {
                     || c.health_percent == 0
                     || company::in_a_party(c.party_shield)
                     || c.pos.z != here.z
+                    // Nobody strikes from a protection zone, and shelter may lie right there.
+                    || self.shared.knowledge.is_safe(c.pos)
                     || blows.iter().any(|&(id, _)| id == c.id)
                     || self.shared.bots.borrow().contains(&name)
                     || self.goes_along_with(&c.name)
@@ -60,15 +61,10 @@ impl Brain {
         if nearby.is_empty() || !blows.is_empty() {
             return false;
         }
-        // The client has no level for the stranger. Judge the bot against the
-        // ground on its own, without counting on help from its companions.
-        let ground = self.ground_here(here, now);
-        let with = world.rules.characters.fights_with(self.shared.vocation(world)).unwrap_or(FightsWith::Melee);
-        let needed = ground.and_then(|g| g.fits.level(with, 1));
-        let weak = needed.is_some_and(|level| u32::from(world.stats.level) < level);
-        let place = ground.map(|g| g.center);
+        // The game does not tell the stranger's level.
+        let place = self.ground_here(here, now).map(|g| g.center);
         let hurt = reflexes::health_share(world) < IN_TROUBLE_SHARE;
-        let stays = self.personality.brave > 0.5 && !weak && !hurt && nearby.len() == 1;
+        let stays = self.personality.brave > 0.5 && !hurt && nearby.len() == 1;
         let (least, most) = self.behavior.company.skull_seconds;
         let mut watching = false;
         let mut leaves = None;
@@ -83,7 +79,8 @@ impl Brain {
                     leaves = Some(colour);
                 }
             }
-            watching |= matches!(choice, Decision::Watching);
+            // One that left keeps an eye on them too, should they come after it.
+            watching |= !matches!(choice, Decision::Thinking(_));
         }
         if let Some(colour) = leaves {
             self.shared.people.borrow_mut().tell_for_good(Story::leaves_skull(colour), now);

@@ -2070,7 +2070,9 @@ impl Brain {
                 // Whatever plan was tried meanwhile gives way to that walk, and to what
                 // is at it on the way.
                 self.finds.forget_the_job();
-                self.plan_fights = false;
+                if std::mem::take(&mut self.plan_fights) {
+                    self.reflexes.disengage(out);
+                }
                 if let Some(cur) = self.chooser.current {
                     self.plans[cur].reset(&mut self.mover, &mut self.voice);
                 }
@@ -2762,8 +2764,8 @@ mod tests {
     }
 
     #[test]
-    fn a_brave_hunter_stays_unless_hurt_outmatched_or_outnumbered() {
-        for why in ["fit", "hurt", "weak", "two"] {
+    fn a_brave_hunter_stays_unless_hurt_or_outnumbered() {
+        for why in ["fit", "hurt", "two"] {
             let (mut brain, mut world) = beside_ana(1.0);
             Rc::make_mut(&mut brain.behavior).temperaments.real_players = RealPlayers::Full;
             brain.temper.attacks = true;
@@ -2775,10 +2777,8 @@ mod tests {
             }
             let mut out = Vec::new();
             brain.tick(&world, 1.0, &mut out);
-            match why {
-                "hurt" => has(&mut world, 60, 100),
-                "weak" => world.stats.level = 1,
-                _ => {}
+            if why == "hurt" {
+                has(&mut world, 60, 100);
             }
             brain.tick(&world, 6.0, &mut out);
             assert_eq!(gave_up(&brain, &world), why != "fit", "{why}");
@@ -2790,19 +2790,21 @@ mod tests {
 
     #[test]
     fn a_skull_changes_nothing_while_defending_against_that_player() {
-        let attacked = |mark| {
-            let (mut brain, mut world) = beside_ana(0.1);
-            Rc::make_mut(&mut brain.behavior).temperaments.real_players = RealPlayers::Off;
+        let struck = |mark| {
+            let (mut brain, mut world) = beside_ana(1.0);
+            Rc::make_mut(&mut brain.behavior).temperaments.real_players = RealPlayers::Defend;
             skull(&mut world, mark);
             let mut out = Vec::new();
-            for now in [1.0, 3.0, 6.0] {
-                brain.reflexes.struck_by(ANA, now);
+            for tick in 0..24 {
+                let now = 1.0 + f64::from(tick) * 0.5;
+                let text = "You lose 12 hitpoints due to an attack by Ana.".to_string();
+                brain.on_events(&world, &[Event::Message { class: Notice::Event, text }], now);
                 brain.tick(&world, now, &mut out);
             }
-            assert!(!gave_up(&brain, &world) && !out.contains(&Deed::Attack(ANA)));
+            assert!(!gave_up(&brain, &world) && out.contains(&Deed::Attack(ANA)), "{out:?}");
             out
         };
-        assert_eq!(attacked(Skull::Red), attacked(Skull::None));
+        assert_eq!(struck(Skull::Red), struck(Skull::None));
     }
 
     #[test]
@@ -2840,6 +2842,23 @@ mod tests {
             brain.tick(&world, 8.1, &mut out);
             assert_eq!(brain.fleeing, !gone);
             assert!(!out.contains(&Deed::Attack(ANA)));
+        }
+    }
+
+    #[test]
+    fn a_skull_inside_the_depot_scares_nobody_in_the_street() {
+        let (mut brain, mut world) = in_the_street("[plan.main]\nsteps = [{ wait = 500 }]\n", 8);
+        brain.personality.brave = 0.1;
+        let street = world.creatures[&ANA].pos;
+        let depot = Position::new(104, 103, 7);
+        assert!(brain.shared.knowledge.is_safe(depot) && !brain.shared.knowledge.is_safe(street));
+        skull(&mut world, Skull::Red);
+        let mut out = Vec::new();
+        for (pos, from, leaves) in [(depot, 2.0, false), (street, 8.0, true)] {
+            world.creatures.get_mut(&ANA).unwrap().pos = pos;
+            brain.tick(&world, from, &mut out);
+            brain.tick(&world, from + 5.1, &mut out);
+            assert_eq!(brain.gets_out.is_some(), leaves);
         }
     }
 

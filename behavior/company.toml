@@ -12,7 +12,7 @@ hunt_together = 4            # so many bots at most go on one hunt
 stays = 0.8                  # chance of staying rises evenly from zero at brave = 0.5 to this at 1. On the island all go
 thinks_seconds = [2.0, 7.0]  # before typing the answer and acting on it
 skull_seconds = [1.5, 5.0]   # before deciding whether to leave because of a white, red or black skull
-stay_away_minutes = 20       # how long an answer holds, a ground is avoided and the same player cannot scare it off again
+stay_away_minutes = 20       # how long an answer holds, a ground is avoided and the same skull does not scare it again. Neither starts fights or steals
 heal_below = 0.4             # of the other's health: it gives them a potion, when it has some to spare. The
                              # sociable do sooner, those who keep to themselves later
 
