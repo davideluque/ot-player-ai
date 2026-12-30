@@ -22,6 +22,7 @@ pub struct Monster {
     pub target_distance: u32,
     pub armor: u32,
     pub defense: u32,
+    pub elements: HashMap<String, i32>,
     pub attacks: Vec<Attack>,
     pub loot: Vec<Loot>,
 }

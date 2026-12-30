@@ -39,6 +39,15 @@ pub fn parse_named(source: &str, name: Option<&str>) -> Option<Monster> {
         target_distance: flag_number("targetDistance").unwrap_or(1).max(1),
         armor: defense_number("armor"),
         defense: defense_number("defense"),
+        elements: get("elements")
+            .and_then(Value::as_table)
+            .into_iter()
+            .flat_map(Table::rows)
+            .filter_map(|row| {
+                let Value::Name(kind) = row.get("type")? else { return None };
+                Some((super::spells::element(kind)?, row.number("percent")? as i32))
+            })
+            .collect(),
         attacks: get("attacks")
             .and_then(Value::as_table)
             .map(|t| t.rows().filter_map(attack).collect())

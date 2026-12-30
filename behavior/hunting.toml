@@ -33,6 +33,15 @@ mana_potions = [
 # no other player in sight.
 [reflex.strike]
 keep_mana = 0.5 # of full mana is left for healing
+# Best first. Carry one kind plus a spare for hard fights. Health is the monster's remaining HP.
+runes = [
+  { name = "sudden death rune", vocations = ["sorcerer", "druid"], count = 5, health = 500, kind = "spare" },
+  { name = "holy missile rune", vocations = ["paladin"], count = 20, health = 150, kind = "ordinary" },
+  { name = "fireball rune", vocations = ["sorcerer", "druid"], count = 20, health = 200, kind = "strong" },
+  { name = "icicle rune", vocations = ["sorcerer", "druid"], count = 20, health = 200, kind = "strong" },
+  { name = "heavy magic missile rune", vocations = ["sorcerer", "druid"], count = 30, health = 100, kind = "ordinary" },
+  { name = "stalagmite rune", vocations = ["sorcerer", "druid"], count = 30, health = 100, kind = "ordinary" },
+]
 
 # Attacked and badly hurt, or attacked by something that could kill it in two
 # blows, a bot runs for the temple. Brave bots run later, timid ones sooner. On a
@@ -115,7 +124,7 @@ score = [
 [plan.get_what_is_missing]
 steps = [
   { bank = "ask" },
-  { shop = ["bag", "weapon", "quiver", "ammo", "food", "potions", "mana"] },
+  { shop = ["bag", "weapon", "quiver", "ammo", "food", "potions", "mana", "runes"] },
 ]
 
 [pack.eat]
@@ -168,13 +177,13 @@ score = [
 
 [plan.go_hunting]
 steps = [
-  { shop = ["food", "potions", "weapon", "quiver", "ammo", "mana"] },   # only when it is short of them and can pay
+  { shop = ["food", "potions", "weapon", "quiver", "ammo", "mana", "runes"] },
   { gather = 4 },   # looks for company for half a minute, then gives those it asks up to 4 minutes to meet
   { walk_to = "hunting_ground" },
   { hunt = [25, 60], longer_for = "personality.patient" },   # minutes; less when nothing is left to fight
   { part = "at_the_depot" },      # with others: home together first
   { wait = [1, 4] },
-  { shop = ["sell", "food", "potions", "weapon", "quiver", "ammo", "mana", "gear"] },
+  { shop = ["sell", "food", "potions", "weapon", "quiver", "ammo", "mana", "gear", "runes"] },
   { bank = "deposit" },        # what it does not need on it
 ]
 
