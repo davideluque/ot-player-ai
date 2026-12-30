@@ -519,13 +519,15 @@ impl LookingBack {
     ) -> Vec<String> {
         let mut lost = Vec::new();
         let members = bands.members(owner);
+        // In a fight an archer keeps its distance and is not behind.
+        let near = if mover.is_some() { BEHIND_TILES } else { company::FIGHT_TILES };
         self.companions.retain(|id, _| members.iter().any(|(member, _)| member == id));
         for (id, name) in members {
             let companion = self.companions.entry(id).or_default();
             let seen = company::by_name(world, &name);
             if let Some(them) = seen {
                 companion.last = Some(them.pos);
-                if world.pos.is_some_and(|me| me.z == them.pos.z && me.distance(them.pos) <= BEHIND_TILES) {
+                if world.pos.is_some_and(|me| me.z == them.pos.z && me.distance(them.pos) <= near) {
                     companion.behind_since = None;
                     companion.fetched = false;
                     continue;
@@ -540,7 +542,6 @@ impl LookingBack {
                 // Never go back down the stairs after somebody coming up.
                 let last = companion.last.filter(|at| world.pos.is_some_and(|here| here.z == at.z));
                 if let (Some(at), Some(walk)) = (last, mover.as_deref_mut()) {
-                    companion.fetched = true;
                     self.fetching = Some(Fetch { who: id, at, onward: walk.errand() });
                     walk.go(at, 1, now);
                 }
@@ -559,8 +560,12 @@ impl LookingBack {
         if walking && self.companions.get(&fetch.who).is_some_and(|c| c.behind_since.is_some()) {
             return;
         }
-        let arrived = matches!(mover.state(), MoveState::Arrived(at) if *at == fetch.at);
-        if walking || arrived || mover.no_way_to(fetch.at) {
+        // Once is enough, but not if a fight took the legs on the way.
+        let over = matches!(mover.state(), MoveState::Arrived(at) if *at == fetch.at) || mover.no_way_to(fetch.at);
+        if let Some(companion) = self.companions.get_mut(&fetch.who) {
+            companion.fetched |= over;
+        }
+        if walking || over {
             if let Some((to, near)) = fetch.onward {
                 mover.go(to, near, now);
             } else {
