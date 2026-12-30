@@ -35,7 +35,7 @@ const GONE_AFTER_SECONDS: f64 = 60.0;
 /// It does not repeat its answer within this time, whoever asks.
 const SAYS_IT_GOES_AGAIN_SECONDS: f64 = 60.0;
 /// It does not chase monsters further than this from the one it goes along with.
-const FIGHT_TILES: u32 = 6;
+pub(super) const FIGHT_TILES: u32 = 6;
 /// A blow of theirs says for this long what they are fighting.
 const THEIR_FIGHT_SECONDS: f64 = 5.0;
 /// Out of sight for this long, it asks where they are.
@@ -208,18 +208,17 @@ struct Friend {
     until: f64,
     /// Told to wait: where.
     waits_at: Option<Position>,
-    /// Where they were seen last, and where last on the floor the bot is on.
+    /// Where they were seen last.
     seen: Position,
     seen_at: f64,
-    last_here: Position,
     asked_where: bool,
     said_no_way: bool,
     /// They have fought something together: this is a hunt.
     hunted: bool,
     /// Walks to them that came to nothing, one after the other.
     failed: u32,
-    /// The spot they left the floor from, and where the passage there comes out.
-    went: Option<(Position, Option<Position>)>,
+    /// Where to look until they come back into sight.
+    went: Option<Position>,
     walk_again_at: f64,
     /// The walk under way is one to them, not a step aside.
     walks: bool,
@@ -775,9 +774,7 @@ impl Company {
         if let Some(them) = them {
             (friend.seen, friend.seen_at) = (them.pos, now);
             friend.asked_where = false;
-            if them.pos.z == here.z {
-                friend.last_here = them.pos;
-            }
+            friend.went = (them.pos.z != here.z).then_some(them.pos);
             if reflexes.players_attacking(world, now).contains(&them.id) {
                 self.part(&[], "they attacked", scene, people, voice, rng);
                 return None;
@@ -868,28 +865,35 @@ impl Company {
         }
         // Where to: up to them; or, when they are gone, to where they were last
         // seen, or through the passage by which they left.
-        let (to, near) = match them {
-            Some(them) if them.pos.distance(here) <= KEEP_TILES => {
+        let meeting = scene.bands.borrow().meeting(scene.around.owner);
+        let (to, near) = match (them, meeting) {
+            (Some(them), _) if them.pos.distance(here) <= KEEP_TILES => {
                 (friend.said_no_way, friend.failed) = (false, 0);
                 if std::mem::take(&mut friend.walks) {
                     mover.stop();
                 }
                 return Some(format!("with {name}: at their side"));
             }
-            Some(them) => (them.pos, KEEP_TILES),
-            None if friend.seen.z != here.z => (friend.seen, KEEP_TILES),
-            None => {
-                let left_from = friend.last_here;
-                if friend.went.is_none_or(|(from, _)| from != left_from) {
-                    friend.went = Some((left_from, passage(scene.around.knowledge, left_from)));
-                }
-                (friend.went.and_then(|(_, out)| out).unwrap_or(left_from), 0)
+            (Some(them), _) => (them.pos, KEEP_TILES),
+            (None, Some(meet)) => (meet, KEEP_TILES),
+            (None, _) => {
+                // Keep the exit as the destination after crossing. Turning straight
+                // back would put the two on opposite floors again.
+                let seen = friend.seen;
+                let to = *friend.went.get_or_insert_with(|| {
+                    if here.z == seen.z {
+                        passage(scene.around.knowledge, seen).unwrap_or(seen)
+                    } else {
+                        seen
+                    }
+                });
+                (to, if to == seen && to.z != here.z { KEEP_TILES } else { 0 })
             }
         };
         if gone_for > ASK_WHERE_SECONDS && !std::mem::replace(&mut friend.asked_where, true) {
             say(&lines.lost, &name, true, voice, rng, now);
         }
-        if matches!(mover.state(), MoveState::Failed(_)) {
+        if friend.walks && matches!(mover.state(), MoveState::Failed(_)) {
             friend.walk_again_at = now + WALK_AGAIN_SECONDS;
             mover.stop();
             friend.failed += 1;
@@ -897,6 +901,10 @@ impl Company {
             if friend.failed >= WALKS_TO_GIVE_UP && !std::mem::replace(&mut friend.said_no_way, true) {
                 say(&lines.no_way, &name, true, voice, rng, now);
                 people.tell(format!("finds no way to where {name} went"), now);
+                if meeting.is_some() {
+                    self.part(&[], "cannot reach the meeting", scene, people, voice, rng);
+                    return None;
+                }
             }
         }
         let there = here.z == to.z && here.distance(to) <= near;
@@ -1014,7 +1022,6 @@ impl Company {
                     seen: there,
                     // The walk to where they meet takes its time.
                     seen_at: if asked.meet.is_some() { now + MEET_SECONDS } else { now },
-                    last_here: there,
                     asked_where: false,
                     said_no_way: false,
                     hunted: false,
@@ -1146,7 +1153,6 @@ mod tests {
             waits_at: None,
             seen: here,
             seen_at: 0.0,
-            last_here: here,
             asked_where: false,
             said_no_way: false,
             hunted: false,
