@@ -384,6 +384,7 @@ mod tests {
             in_front: false,
             level: 10,
             max_health: 100,
+            hunt_cut: 10.0,
             brave: 0.5,
             at,
             fit: false,

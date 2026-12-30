@@ -473,7 +473,6 @@ mod tests {
             "gets nowhere with Cornelia: there is no way",
             "chooses the hunting ground at 1, 2, 7 (ghoul)",
             "chooses the hunting ground at 1, 2, 7 (ghoul), tired of giant rat",
-            "chooses the hunting ground at 1, 2, 7 (ghoul), pays best",
         ] {
             assert_eq!(report(deed).as_deref(), Some(deed));
         }

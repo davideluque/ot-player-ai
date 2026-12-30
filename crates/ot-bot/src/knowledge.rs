@@ -1164,8 +1164,8 @@ impl Knowledge {
                 let spawn = members[*i].1;
                 let (count, returns) = counts.entry(&spawn.name).or_default();
                 *count += 1;
-                // With no time on the map, reckon on one return a minute.
-                *returns += 60.0 / f64::from(spawn.respawn_seconds.unwrap_or(60));
+                // With no time on the map, assume a minute before adjusting for the server.
+                *returns += 60.0 * self.rules.fights.respawn_rate / f64::from(spawn.respawn_seconds.unwrap_or(60));
             }
             let mut threat = Some(Threat::default());
             let mut fiercest: Vec<(u32, f64)> = Vec::new();
@@ -2222,6 +2222,18 @@ pub(crate) mod tests {
         assert_eq!(g.prey().returns_per_minute, 2.0 + 0.5 + 1.0, "one minute when the map says nothing");
         let snakes = g.prey_where(|name| name != "Rat");
         assert_eq!(snakes, Prey { average_health: 15.0, returns_per_minute: 2.5, experience: 5, pay: 0.0 });
+    }
+
+    #[test]
+    fn the_servers_pace_applies_once_to_each_return() {
+        let (map, mut spawns) = town(&["T...ssr"]);
+        spawns[0].respawn_seconds = Some(30);
+        spawns[1].respawn_seconds = Some(120);
+        let rules = crate::profile::Profile::named("canary-860").unwrap().rules();
+        let k = Knowledge::build(map, &item_types(), &spawns, &Monsters::default(), &passages(), rules, |_| None);
+        let ground = &k.grounds[0];
+        assert_eq!(ground.prey_where(|name| name == "Snake").returns_per_minute, 7.5);
+        assert_eq!(ground.prey().returns_per_minute, 10.5);
     }
 
     #[test]

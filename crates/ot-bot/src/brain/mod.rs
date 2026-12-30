@@ -60,7 +60,7 @@ use pieces::Mind;
 use serde::{Deserialize, Serialize};
 use std::borrow::Cow;
 use std::cell::RefCell;
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 use temperament::RealPlayers;
 use tree::{Ctx, Node, Reason, Status};
@@ -252,7 +252,8 @@ struct Visit {
     began: f64,
     before: crate::memory::Standing,
     last: crate::memory::Standing,
-    prey: BTreeMap<String, u32>,
+    /// When experience rises without a visible fight, go by the most numerous kind.
+    fallback: Option<String>,
 }
 
 pub struct Brain {
@@ -308,6 +309,7 @@ pub struct Brain {
     trip: Option<usize>,
     /// One trip can take in several grounds.
     visit: Option<Visit>,
+    trip_prey: HashSet<String>,
     /// Death ends the session. It can cost a level even after a flight has ended the visit.
     level_alive: u16,
     /// The boat trip it has made up its mind to, and when it next thinks about one.
@@ -497,6 +499,7 @@ impl Brain {
             reflex_shown_until: 0.0,
             trip: None,
             visit: None,
+            trip_prey: HashSet::new(),
             level_alive: 0,
             journey: None,
             next_travel_thought: 0.0,
@@ -1049,9 +1052,10 @@ impl Brain {
         }
         // Count only the bot's own targets, before losing sight of one clears the target.
         if let (Some(foe), Some(visit)) = (self.target(world), &mut self.visit) {
-            let fell = |e: &Event| matches!(e, Event::CreatureHealth { id, new: 0, .. } if *id == foe.id);
-            if foe.kind == CreatureKind::Monster && events.iter().any(fell) {
-                *visit.prey.entry(foe.name.to_lowercase()).or_default() += 1;
+            let hurt = |e: &Event| matches!(e, Event::CreatureHealth { id, old, new } if *id == foe.id && new < old);
+            if foe.kind == CreatureKind::Monster && events.iter().any(hurt) {
+                self.trip_prey.insert(foe.name.to_lowercase());
+                visit.fallback = None;
             }
         }
         let died = events.contains(&Event::Died);
@@ -1284,36 +1288,48 @@ impl Brain {
 
     fn track_hunt(&mut self, world: &World, now: f64) {
         let ground = self.hunting_ground().filter(|_| !self.fleeing && self.behavior.hunt_memory.is_some());
-        let center = ground.map(|g| g.center);
-        if self.visit.as_ref().map(|v| v.center) == center {
+        let Some(ground) = ground else {
+            self.finish_visit(world, now);
+            return;
+        };
+        let center = ground.center;
+        if self.visit.as_ref().is_some_and(|v| v.center == center) {
             self.update_visit(world);
             return;
         }
-        let arrived = ground.filter(|g| world.pos.is_some_and(|here| tree::is_on(g, here)));
-        // If no last blow is seen, go by the most numerous kind on the ground.
-        let main = arrived.and_then(|g| g.monsters.first()).map(|(name, _)| name.to_lowercase());
-        self.finish_visit(world, now);
-        if let (Some(center), Some(kind)) = (center, main.filter(|_| !self.shared.on_island(world))) {
-            let prey = BTreeMap::from([(kind, 0)]);
+        let arrived = world.pos.is_some_and(|here| tree::is_on(ground, here)) && !self.shared.on_island(world);
+        let main = ground.monsters.first().filter(|_| arrived).map(|(name, _)| name.to_lowercase());
+        self.record_visit(world, now);
+        if let Some(kind) = main {
             let before = self.standing(world);
-            self.visit = Some(Visit { center, began: now, before, last: before, prey });
+            self.visit = Some(Visit { center, began: now, before, last: before, fallback: Some(kind) });
         }
     }
 
+    /// The last visit ends the trip. It may already be over if the bot was between grounds.
     pub(crate) fn finish_visit(&mut self, world: &World, now: f64) {
+        self.record_visit(world, now);
+        if !self.trip_prey.is_empty() {
+            let prey = std::mem::take(&mut self.trip_prey);
+            if let Some(def) = self.behavior.hunt_memory {
+                self.shared.people.borrow_mut().recent_prey.hunted(prey, def);
+            }
+        }
+    }
+
+    fn record_visit(&mut self, world: &World, now: f64) {
         self.update_visit(world);
         let (Some(visit), Some(def)) = (self.visit.take(), self.behavior.hunt_memory) else { return };
+        if visit.last.experience > visit.before.experience {
+            self.trip_prey.extend(visit.fallback);
+        }
         let minutes = (now - visit.began) / 60.0;
         if minutes < def.min_minutes {
             return;
         }
         let experience = visit.last.experience.saturating_sub(visit.before.experience) as f64 / minutes;
         let gold = f64::from(visit.last.gold.saturating_sub(visit.before.gold)) / minutes;
-        let mut people = self.shared.people.borrow_mut();
-        if let Some((kind, _)) = visit.prey.into_iter().max_by_key(|(_, kills)| *kills) {
-            people.recent_prey.hunted(kind, def);
-        }
-        people.hunted_at(visit.center, |h| {
+        self.shared.people.borrow_mut().hunted_at(visit.center, |h| {
             h.earned(experience, gold, def.latest, crate::wardrobe::today());
         });
     }
@@ -1533,11 +1549,13 @@ impl Brain {
         // that every scratch does not mean thinking the hunting grounds over.
         let tenth = (world.stats.max_health / 10).max(1);
         let lasting = if self.wont_mend { world.stats.health / tenth * tenth } else { world.stats.max_health };
+        let level = u32::from(world.stats.level);
         let with = world.rules.characters.fights_with(self.pack.vocation());
+        let with = with.unwrap_or(ot_game::rules::FightsWith::Melee);
         let hunter = hunting::Hunter {
             max_health: lasting,
-            level: if self.wont_mend { 0 } else { u32::from(world.stats.level) },
-            with: with.unwrap_or(ot_game::rules::FightsWith::Melee),
+            level: if self.wont_mend { 0 } else { level },
+            with,
             party: 1,
             courage: self.behavior.courage,
             daring: self.daring && self.trip.is_some(),
@@ -1552,15 +1570,17 @@ impl Brain {
             turn_seconds: world.rules.fights.turn_seconds,
             hits_harder: world.rules.fights.hits_harder,
             helped_by: 0.0,
+            hunt_cut: hunting::armed_cut(world.rules, with, level, lasting),
+            walk_cost: hunting::walk_cost(world.rules.walking, level, behavior.hunt_minutes),
             wants_gold: hunting::wants_gold(
                 shopping::gold(world, self.pack.carried(world)).saturating_add(self.savings().unwrap_or(0)),
                 self.personality.greedy,
-                u32::from(world.stats.level),
+                level,
             ),
         };
         // With others, it plans for all of them.
+        self.tell_the_others(world, &kit, hunt_share > 0.0, hunter.hunt_damage(), now);
         let hunter = self.shared.bands.borrow().together(self.shared.owner, hunter);
-        self.tell_the_others(world, &kit, hunt_share > 0.0, now);
         // Going along with somebody, it has no plans of its own.
         let own_plans = self.company.with().is_none();
         if now >= self.next_evaluation || (own_plans && self.chooser.current.is_none()) {
@@ -2574,7 +2594,7 @@ impl Brain {
     }
 
     /// Lets the other bots know how things stand, so that they can ask it along.
-    fn tell_the_others(&self, world: &World, kit: &pack::Kit, wants_hunts: bool, now: f64) {
+    fn tell_the_others(&self, world: &World, kit: &pack::Kit, wants_hunts: bool, hunt_cut: f64, now: f64) {
         let Some(at) = world.pos else { return };
         let owner = self.shared.owner;
         let busy = self.company.with().is_some()
@@ -2603,6 +2623,7 @@ impl Brain {
             in_front,
             level: u32::from(world.stats.level),
             max_health: world.stats.max_health,
+            hunt_cut,
             brave: self.personality.brave,
             at,
             fit,
@@ -3570,7 +3591,31 @@ mod tests {
             world.apply(ot_game::Report::CreatureHealth { id, percent: 0 }, 2.0, &mut events);
         }
         brain.on_events(&world, &events, 2.0);
-        assert_eq!(brain.visit.as_ref().unwrap().prey, BTreeMap::from([("snake".into(), 1)]));
+        assert_eq!(brain.trip_prey, HashSet::from(["snake".into()]));
+    }
+
+    #[test]
+    fn a_short_fight_counts_even_without_a_kill_but_an_empty_cave_does_not() {
+        let (mut brain, mut world) = among_snakes(false);
+        Rc::make_mut(&mut brain.behavior).hunt_memory = Some(hunting::tests::MEMORY);
+        let ground = brain.trip.unwrap();
+        let pull = |b: &Brain| b.shared.people.borrow().recent_prey.pull(&b.shared.knowledge.grounds[ground]);
+        brain.track_hunt(&world, 0.0);
+        brain.trip_over = true;
+        brain.track_hunt(&world, 300.0);
+        assert_eq!(pull(&brain), 1.0);
+
+        brain.trip_over = false;
+        let here = world.pos.unwrap();
+        appears(&mut world, RAT, "Snake", here.offset(-1, 0).unwrap());
+        brain.tick(&world, 301.0, &mut Vec::new());
+        assert_eq!(brain.reflexes.target(), Some(RAT));
+        let mut events = Vec::new();
+        world.apply(ot_game::Report::CreatureHealth { id: RAT, percent: 80 }, 302.0, &mut events);
+        brain.on_events(&world, &events, 302.0);
+        brain.trip_over = true;
+        brain.track_hunt(&world, 303.0);
+        assert_eq!(pull(&brain), 0.875);
     }
 
     #[test]
@@ -3601,7 +3646,7 @@ mod tests {
         let hunts = people.grounds();
         assert_eq!((hunts[&first].experience, hunts[&first].gold), (30.0, 5.0));
         assert_eq!((hunts[&second].experience, hunts[&second].gold), (8.0, 0.0));
-        assert_eq!(people.recent_prey.pull(&brain.shared.knowledge.grounds[next]), 0.75, "both hunts were snakes");
+        assert_eq!(people.recent_prey.pull(&brain.shared.knowledge.grounds[next]), 0.875, "two visits on one trip");
     }
 
     #[test]
@@ -3638,7 +3683,7 @@ mod tests {
     }
 
     #[test]
-    fn a_short_hunt_on_the_mainland_leaves_only_the_memory_of_the_death() {
+    fn a_short_hunt_on_the_mainland_counts_for_boredom_and_death_but_not_earnings() {
         for island in [false, true] {
             let (mut brain, mut world) = among_snakes(island);
             Rc::make_mut(&mut brain.behavior).hunt_memory = Some(hunting::tests::MEMORY);
@@ -3646,7 +3691,7 @@ mod tests {
             world.stats.experience += 300;
             brain.on_events(&world, &[Event::Died], 121.0);
             let people = brain.shared.people.borrow();
-            assert_eq!(people.recent_prey.pull(&brain.shared.knowledge.grounds[0]), 1.0);
+            assert_eq!(people.recent_prey.pull(&brain.shared.knowledge.grounds[0]), if island { 1.0 } else { 0.875 });
             if island {
                 assert!(people.grounds().is_empty());
             } else {
@@ -3785,7 +3830,7 @@ mod tests {
             assert_eq!(event.detail, Some(format!("{first}{why}")));
             why
         };
-        assert_eq!(told(|_| ()), ", pays best");
+        assert_eq!(told(|_| ()), "");
         let ran_from_all = |brain: &mut Brain| {
             let knowledge = Rc::clone(&brain.shared.knowledge);
             brain.ran_from = knowledge.grounds.iter().map(|ground| (ground.center, 9999.0)).collect();

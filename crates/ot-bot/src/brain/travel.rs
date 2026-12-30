@@ -381,23 +381,7 @@ mod tests {
     const TODAY: u64 = 1_800_000_000;
 
     fn hunter() -> Hunter {
-        Hunter {
-            max_health: 185,
-            brave: 0.5,
-            died_at: None,
-            pushy: false,
-            bare_handed: false,
-            spent: false,
-            turn_seconds: 2.0,
-            hits_harder: 1.0,
-            helped_by: 0.0,
-            wants_gold: 0.0,
-            level: 8,
-            with: ot_game::rules::FightsWith::Melee,
-            party: 1,
-            courage: None,
-            daring: false,
-        }
+        crate::brain::hunting::tests::novice()
     }
 
     fn voyage(from: &str, to: &str, hours_ago: u64) -> Voyage {

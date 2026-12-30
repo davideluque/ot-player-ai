@@ -271,9 +271,9 @@ are left out when absent. `last` is the id of the newest event.
 For a `story` or `plan`, `text` says what the character does in plain words.
 A hunting ground uses the nearby town's name when the map has one.
 When the bot gives a reason, both `text` and `detail` end with it. The
-[reasons](adding-a-version.md) are “with nowhere else to go”, “tired of”
-followed by the other ground's main monster, “went well there last time”
-and “pays best”.
+[reasons](adding-a-version.md) are “with nowhere else to go”, “went well
+there last time” and “tired of” followed by the monster that made the
+other ground lose the most appeal.
 Two fields are optional.
 
 - `detail` gives the exact log line when it says more, such as where a walk

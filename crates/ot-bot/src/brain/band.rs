@@ -43,6 +43,7 @@ pub struct Mate {
     pub in_front: bool,
     pub level: u32,
     pub max_health: u32,
+    pub hunt_cut: f64,
     pub brave: f64,
     pub at: Position,
     /// In good health and with all it needs.
@@ -255,6 +256,7 @@ impl Bands {
             hunter.brave = hunter.brave.min(mate.brave);
             hunter.level = hunter.level.min(mate.level);
             hunter.party += 1;
+            hunter.hunt_cut += mate.hunt_cut;
             strike += hunting::cut(mate.max_health);
         }
         if !members.is_empty() {
@@ -597,6 +599,7 @@ mod tests {
             in_front,
             level,
             max_health: level * 10,
+            hunt_cut: f64::from(level),
             brave: 0.5,
             at,
             fit: free,
@@ -927,21 +930,11 @@ mod tests {
         let hunter = Hunter {
             max_health: 600,
             brave: 0.9,
-            died_at: None,
-            pushy: false,
-            bare_handed: false,
-            spent: false,
-            turn_seconds: 2.0,
-            hits_harder: 1.0,
-            helped_by: 0.0,
-            wants_gold: 0.0,
-            level: 8,
-            with: ot_game::rules::FightsWith::Melee,
-            party: 1,
-            courage: None,
-            daring: false,
+            level: 60,
+            hunt_cut: 90.0,
+            hits_harder: 2.5,
+            ..hunting::tests::novice()
         };
-        let hunter = Hunter { level: 60, ..hunter };
         let both = bands.together(1, hunter);
         assert_eq!((both.max_health, both.brave, both.level, both.party), (450, 0.5, 45, 2));
         assert_eq!((bands.goes_with(1), bands.goes_with(2)), (None, Some((None, 2))));
@@ -950,6 +943,7 @@ mod tests {
         assert!(!bands.together(1, Hunter { daring: true, ..hunter }).daring, "nobody takes others on a crazy trip");
         // 600 and 450 health: 30 and 22.5 a second, of which 22.5 are the weakest's own.
         assert_eq!(both.helped_by, 30.0);
+        assert_eq!(both.hunt_damage(), 135.0, "both fighters already include the server's pace");
         assert_eq!(bands.together(2, hunter).helped_by, 0.0, "who goes along plans nothing");
     }
 }

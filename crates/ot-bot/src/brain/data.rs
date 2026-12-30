@@ -150,6 +150,8 @@ pub struct Behavior {
     /// happen to them.
     pub courage: Option<super::hunting::Courage>,
     pub hunt_memory: Option<super::hunting::MemoryDef>,
+    /// Midpoint of the hunting step, in minutes on the ground.
+    pub hunt_minutes: Option<f64>,
     /// `None`: they take no boats.
     pub travel: Option<super::travel::TravelDefs>,
 }
@@ -1280,6 +1282,10 @@ impl Behavior {
             }
         }
         reactions.sort_by(|a, b| a.name.cmp(&b.name));
+        let hunt_minutes = plans.values().flat_map(|plan| &plan.steps).find_map(|step| match step.action {
+            Action::Hunt { min, max } => Some((min + max) / 2.0),
+            _ => None,
+        });
         let behavior = Behavior {
             temperaments,
             goals,
@@ -1296,6 +1302,7 @@ impl Behavior {
             talk,
             courage,
             hunt_memory,
+            hunt_minutes,
             travel,
         };
         behavior.check_references()?;
@@ -1447,6 +1454,12 @@ steps = [{ wait = [1, 3] }, { turn = "random" }, { turn = "north" }, { wait = 2 
         assert!(error(&with(some)).contains("needs `crazy_from`"));
         assert!(error(&with("timid = 0.7\nusual = 1")).contains("needs `brave`"));
         assert!(error(&with("timid = 1.2\nusual = 1\nbrave = 1.3")).contains("the timid dare no more"));
+    }
+
+    #[test]
+    fn the_usual_hunt_lasts_halfway_between_the_two_limits() {
+        let data = format!("{GOOD}\n[plan.out]\nsteps = [{{ hunt = [2, 8] }}]");
+        assert_eq!(load(&data).unwrap().hunt_minutes, Some(5.0));
     }
 
     #[test]
