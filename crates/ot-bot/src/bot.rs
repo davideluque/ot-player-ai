@@ -410,6 +410,7 @@ pub async fn run_session(
             // The plan that ends in a break is carried through when the break begins.
             let made_room = setup.roster.asked_to_leave(name);
             status.borrow_mut().day.plans_done += u32::from(away.is_some() && !made_room);
+            brain.finish_visit(&world, now);
             brain.leave(&mut out);
             out.push(Deed::Logout);
             match away {

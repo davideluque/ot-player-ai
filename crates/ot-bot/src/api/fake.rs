@@ -294,7 +294,7 @@ impl Fake {
                 self.bots[i].counts.taken += 1;
                 Happening::new("loot", "takes 7 gold coin", place).with("gold coin", 7)
             }
-            4 => Story::ground(at(4, 3), Some("wolf"), self.bots[i].area.as_deref(), false).at(place),
+            4 => Story::ground(at(4, 3), Some("wolf"), self.bots[i].area.as_deref(), "").at(place),
             _ => Story::helped("Edda Stone").at(place),
         };
         self.happened(i, what);

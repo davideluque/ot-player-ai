@@ -149,6 +149,7 @@ pub struct Behavior {
     /// How hard the places are that they go to. `None`: only where hardly anything can
     /// happen to them.
     pub courage: Option<super::hunting::Courage>,
+    pub hunt_memory: Option<super::hunting::MemoryDef>,
     /// `None`: they take no boats.
     pub travel: Option<super::travel::TravelDefs>,
 }
@@ -746,6 +747,7 @@ impl Behavior {
         let mut home: Option<HomeDef> = None;
         let mut travel = None;
         let mut courage = None;
+        let mut hunt_memory = None;
         let mut sleep = None;
         let mut temperaments = Temperaments::default();
         let mut company = super::company::CompanyDefs::default();
@@ -1043,6 +1045,27 @@ impl Behavior {
                             });
                             f.finish()?;
                         }
+                        "hunt" if name == "memory" => {
+                            if hunt_memory.is_some() {
+                                bail!("{at}: there is one section [hunt.memory]");
+                            }
+                            let mut f = Fields::new(entry, at.clone())?;
+                            let missing = |key: &str| anyhow!("{at}: needs `{key}`");
+                            let after_death =
+                                f.tiles_in("after_death", 2, 100)?.ok_or_else(|| missing("after_death"))?;
+                            hunt_memory = Some(super::hunting::MemoryDef {
+                                after_death,
+                                after_flight: f
+                                    .tiles_in("after_flight", 1, after_death - 1)?
+                                    .ok_or_else(|| missing("after_flight"))?,
+                                min_minutes: f
+                                    .number_in("min_minutes", 1.0, 1440.0)?
+                                    .ok_or_else(|| missing("min_minutes"))?,
+                                latest: f.number_in("latest", 0.01, 0.99)?.ok_or_else(|| missing("latest"))?,
+                                weight: f.number_in("weight", 0.0, 0.15)?.ok_or_else(|| missing("weight"))?,
+                            });
+                            f.finish()?;
+                        }
                         "hunt" => {
                             let mut f = Fields::new(entry, at.clone())?;
                             if name != "courage" || courage.is_some() {
@@ -1270,6 +1293,7 @@ impl Behavior {
             relations,
             talk,
             courage,
+            hunt_memory,
             travel,
         };
         behavior.check_references()?;

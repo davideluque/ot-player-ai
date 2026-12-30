@@ -1,5 +1,4 @@
-//! What the bots remember of others, from one run of the program to the next:
-//! how they stand with somebody, and what that somebody did, when and where.
+//! What the bots remember of people, journeys and hunting grounds across restarts.
 //!
 //! The bots think with what is in RAM ([`People`]); every change is handed to a
 //! thread of its own, which writes it to one SQLite file beside the program's
@@ -40,7 +39,7 @@ const BACKUPS: usize = 7;
 
 /// How the tables have changed over time, oldest first. Never change one that
 /// is there: add the next.
-const MIGRATIONS: [&str; 4] = [
+const MIGRATIONS: [&str; 5] = [
     "
     CREATE TABLE bonds (
         world TEXT NOT NULL, bot TEXT NOT NULL, who TEXT NOT NULL, name TEXT NOT NULL,
@@ -97,6 +96,14 @@ const MIGRATIONS: [&str; 4] = [
                 0, 0, 0, 1)
         ON CONFLICT (world, bot, hour) DO UPDATE SET deaths = deaths + 1;
     END;
+",
+    "
+    CREATE TABLE hunts (
+        world TEXT NOT NULL, bot TEXT NOT NULL, x INTEGER NOT NULL, y INTEGER NOT NULL, z INTEGER NOT NULL,
+        died_level INTEGER NOT NULL, died_at INTEGER NOT NULL, ran_level INTEGER NOT NULL, ran_at INTEGER NOT NULL,
+        experience REAL NOT NULL, gold REAL NOT NULL, earned_at INTEGER NOT NULL,
+        PRIMARY KEY (world, bot, x, y, z)
+    ) WITHOUT ROWID;
 ",
 ];
 
@@ -223,6 +230,37 @@ pub fn left_of(score: f64, scored_at: u64, now: u64) -> f64 {
     score * 0.5_f64.powf(days / HALF_LIFE_DAYS)
 }
 
+/// One bot's hunts at one ground. Dates are seconds since 1970, zero for never.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Hunts {
+    pub died_level: u16,
+    pub died_at: u64,
+    pub ran_level: u16,
+    pub ran_at: u64,
+    /// What it gained per minute.
+    pub experience: f64,
+    pub gold: f64,
+    pub earned_at: u64,
+}
+
+impl Hunts {
+    pub fn fresh(at: u64, now: u64) -> f64 {
+        let left = left_of(1.0, at, now);
+        if at == 0 || left < FORGOTTEN {
+            0.0
+        } else {
+            left
+        }
+    }
+
+    pub fn earned(&mut self, experience: f64, gold: f64, weight: f64, now: u64) {
+        let old = (1.0 - weight) * Self::fresh(self.earned_at, now);
+        self.experience = old * self.experience + (1.0 - old) * experience;
+        self.gold = old * self.gold + (1.0 - old) * gold;
+        self.earned_at = now;
+    }
+}
+
 /// What one bot takes along from the last run of the program.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Remembered {
@@ -232,6 +270,8 @@ pub struct Remembered {
     pub moments: Vec<Moment>,
     /// Where it has sailed, oldest first.
     pub voyages: Vec<Voyage>,
+    /// By the centre of the ground, which stays the same when the map is read again.
+    pub grounds: HashMap<Position, Hunts>,
     /// What it had in the bank when it last knew.
     pub bank: Option<u32>,
 }
@@ -272,6 +312,11 @@ enum Note {
         bot: String,
         voyage: Voyage,
     },
+    Hunts {
+        bot: String,
+        center: Position,
+        hunts: Hunts,
+    },
     /// Everything before this is written; then the thread ends.
     Close,
 }
@@ -284,6 +329,10 @@ pub struct Pen {
 }
 
 impl Pen {
+    pub fn hunted(&self, center: Position, hunts: Hunts) {
+        let _ = self.notes.send(Note::Hunts { bot: self.bot.clone(), center, hunts });
+    }
+
     pub fn sailed(&self, voyage: &Voyage) {
         let _ = self.notes.send(Note::Voyage { bot: self.bot.clone(), voyage: voyage.clone() });
     }
@@ -390,6 +439,7 @@ pub fn rename(path: &Path, world: &str, names: &[(String, String)]) -> Result<Ve
     let known = "SELECT 1 FROM bonds WHERE world = ?1 AND (bot = ?2 OR name = ?3)
         UNION ALL SELECT 1 FROM moments WHERE world = ?1 AND (bot = ?2 OR name = ?3)
         UNION ALL SELECT 1 FROM diary WHERE world = ?1 AND name = ?3
+        UNION ALL SELECT 1 FROM hunts WHERE world = ?1 AND bot = ?2
         UNION ALL SELECT 1 FROM lives WHERE world = ?1 AND name = ?3 LIMIT 1";
     let mut moving = Vec::new();
     for (old, new) in names.iter().filter(|(old, new)| old != new) {
@@ -415,6 +465,8 @@ pub fn rename(path: &Path, world: &str, names: &[(String, String)]) -> Result<Ve
             change.execute(&others, params![world, was, is, new])?;
         }
         change.execute("UPDATE voyages SET bot = ?3 WHERE world = ?1 AND bot = ?2", params![world, was, is])?;
+        change
+            .execute("UPDATE OR REPLACE hunts SET bot = ?3 WHERE world = ?1 AND bot = ?2", params![world, was, is])?;
         for table in ["diary", "lives"] {
             let own = format!("UPDATE OR REPLACE {table} SET bot = ?3, name = ?4 WHERE world = ?1 AND bot = ?2");
             change.execute(&own, params![world, was, is, new])?;
@@ -541,6 +593,29 @@ fn read(db: &Connection, world: &str, now: u64) -> rusqlite::Result<HashMap<Stri
         let (bot, voyage) = row?;
         all.entry(bot).or_default().voyages.push(voyage);
     }
+    let mut hunts = db.prepare(
+        "SELECT bot, x, y, z, died_level, died_at, ran_level, ran_at, experience, gold, earned_at
+         FROM hunts WHERE world = ?1",
+    )?;
+    let rows = hunts.query_map([world], |row| {
+        let center = Position::new(row.get(1)?, row.get(2)?, row.get(3)?);
+        let hunts = Hunts {
+            died_level: row.get(4)?,
+            died_at: row.get::<_, i64>(5)? as u64,
+            ran_level: row.get(6)?,
+            ran_at: row.get::<_, i64>(7)? as u64,
+            experience: row.get(8)?,
+            gold: row.get(9)?,
+            earned_at: row.get::<_, i64>(10)? as u64,
+        };
+        Ok((row.get::<_, String>(0)?, center, hunts))
+    })?;
+    for row in rows {
+        let (bot, center, hunts) = row?;
+        if Hunts::fresh(hunts.died_at.max(hunts.ran_at).max(hunts.earned_at), now) > 0.0 {
+            all.entry(bot).or_default().grounds.insert(center, hunts);
+        }
+    }
     let mut banks = db.prepare("SELECT bot, bank FROM lives WHERE world = ?1 AND bank IS NOT NULL ORDER BY hour")?;
     for row in banks.query_map([world], |row| Ok((row.get::<_, String>(0)?, row.get(1)?)))? {
         let (bot, bank) = row?;
@@ -623,6 +698,25 @@ fn write(db: &Connection, world: &str, note: Note) -> rusqlite::Result<()> {
             "INSERT INTO voyages (world, bot, at, from_city, to_city, why) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
             params![world, bot, at as i64, from, to, why],
         ),
+        Note::Hunts { bot, center, hunts } => db.execute(
+            "INSERT OR REPLACE INTO hunts
+             (world, bot, x, y, z, died_level, died_at, ran_level, ran_at, experience, gold, earned_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
+            params![
+                world,
+                bot,
+                center.x,
+                center.y,
+                center.z,
+                hunts.died_level,
+                hunts.died_at as i64,
+                hunts.ran_level,
+                hunts.ran_at as i64,
+                hunts.experience,
+                hunts.gold,
+                hunts.earned_at as i64
+            ],
+        ),
         Note::Close => Ok(0),
     }
     .map(|_| ())
@@ -655,7 +749,8 @@ pub fn check(path: &Path) -> Result<()> {
 /// `memory-20812.sqlite` in the folder `backups` beside the file: the number is
 /// the day, counted from 1970, so that the names sort by age.
 fn back_up(db: &Connection, path: &Path, now: u64) -> Result<()> {
-    let anything = "SELECT 1 FROM moments UNION ALL SELECT 1 FROM diary UNION ALL SELECT 1 FROM lives LIMIT 1";
+    let anything = "SELECT 1 FROM moments UNION ALL SELECT 1 FROM diary UNION ALL SELECT 1 FROM lives
+        UNION ALL SELECT 1 FROM hunts LIMIT 1";
     let empty = db.query_row(anything, [], |_| Ok(())).optional()?.is_none();
     if empty {
         return Ok(());
@@ -730,6 +825,56 @@ mod tests {
         };
         assert_eq!(Memory::open(&folder.file(), "here").unwrap().of("mira").0, expected);
         assert_eq!(Memory::open(&folder.file(), "there").unwrap().of("mira").0, Remembered::default());
+    }
+
+    #[test]
+    fn adding_hunts_keeps_the_rows_from_version_four() {
+        let folder = Folder::new("version-four");
+        let file = folder.file();
+        {
+            let db = Connection::open(&file).unwrap();
+            db.execute_batch(&MIGRATIONS[..4].concat()).unwrap();
+            db.execute_batch(
+                "PRAGMA user_version = 4;
+                 INSERT INTO lives VALUES ('here', 'mira', 'Mira', 1, 9, 5000, 12, 42, 3);
+                 INSERT INTO voyages VALUES (1, 'here', 'mira', 100, 'Westhaven', 'Eastport', 'hunt');",
+            )
+            .unwrap();
+        }
+        let remembered = Memory::open(&file, "here").unwrap().of("Mira").0;
+        assert_eq!(remembered.bank, Some(42));
+        let voyage = Voyage { from: "Westhaven".into(), to: "Eastport".into(), why: "hunt".into(), at: 100 };
+        assert_eq!(remembered.voyages, [voyage]);
+        assert!(remembered.grounds.is_empty());
+        let db = Connection::open(&file).unwrap();
+        let version: usize = db.query_row("PRAGMA user_version", [], |row| row.get(0)).unwrap();
+        assert_eq!(version, 5);
+    }
+
+    #[test]
+    fn one_bots_hunts_survive_a_restart_and_fade_separately() {
+        let folder = Folder::new("hunts");
+        let center = Position::new(100, 200, 7);
+        let now = crate::wardrobe::today();
+        let mut hunts = Hunts { died_level: 12, died_at: now - 60 * DAY, ..Hunts::default() };
+        {
+            let memory = Memory::open(&folder.file(), "here").unwrap();
+            let pen = memory.of("Mira").1.unwrap();
+            hunts.earned(100.0, 40.0, 0.25, now);
+            pen.hunted(center, hunts);
+            hunts.earned(200.0, 20.0, 0.25, now);
+            (hunts.ran_level, hunts.ran_at) = (14, now);
+            pen.hunted(center, hunts);
+        }
+        let memory = Memory::open(&folder.file(), "here").unwrap();
+        let grounds = memory.of("mira").0.grounds;
+        assert_eq!(grounds, HashMap::from([(center, hunts)]));
+        assert_eq!((hunts.experience, hunts.gold), (125.0, 35.0));
+        assert_eq!(Hunts::fresh(hunts.died_at, now), 0.5);
+        assert_eq!(Hunts::fresh(hunts.earned_at, now), 1.0);
+        assert!(memory.of("Bo").0.grounds.is_empty());
+        drop(memory);
+        assert!(Memory::open(&folder.file(), "there").unwrap().of("Mira").0.grounds.is_empty());
     }
 
     #[test]
