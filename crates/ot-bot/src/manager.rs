@@ -10,6 +10,7 @@ use crate::brain::temperament::People;
 use crate::config::{BotEntry, Config};
 use crate::control::{self, Command};
 use crate::danger;
+use crate::day::{self, Day, Fact, Fault};
 use crate::knowledge::Knowledge;
 use crate::learning::record::Recorder;
 use crate::log;
@@ -19,7 +20,7 @@ use crate::rng::Rng;
 use crate::roster::Roster;
 use crate::status::BotStatus;
 use crate::visitors::{self, Whereabouts};
-use crate::wardrobe::Wardrobe;
+use crate::wardrobe::{today, Wardrobe};
 use anyhow::{anyhow, bail, Context, Result};
 use ot_data::{GameData, Source};
 use ot_game::{Position, Rules};
@@ -52,8 +53,8 @@ const LONG_SESSION: Duration = Duration::from_secs(300);
 const LEFT_IN_A_FIGHT_SECONDS: f64 = 1000.0;
 /// Until then it asks at least this often whether it may come back.
 const STANDING_RETRY_SECONDS: f64 = 20.0;
-/// Nobody is called back from a break before so many seconds, however many bots
-/// are asked for.
+/// A call by name or a higher number can end a break this soon. A quiet
+/// evening has to last a few more minutes.
 const SHORTEST_BREAK: f64 = 300.0;
 /// A bot that has played before is refused for good: more likely the server has
 /// trouble than the bot has a wrong password. So seldom, trying again harms nobody.
@@ -145,6 +146,7 @@ fn load_setup(config: &Config) -> Result<(Setup, Behavior)> {
         map_id,
         memory: Memory::default(),
         watches: Watches::default(),
+        day: Rc::default(),
         recorder: Recorder::default(),
     };
     Ok((setup, behavior))
@@ -305,7 +307,7 @@ async fn away_unless(
     why: &str,
     status: &Rc<RefCell<BotStatus>>,
     stop: &mut watch::Receiver<bool>,
-    called: impl Fn(f64) -> bool,
+    mut called: impl FnMut(f64) -> bool,
 ) -> bool {
     let mut left = seconds.max(0.0);
     while left > 0.0 && !called(seconds - left) {
@@ -369,16 +371,12 @@ async fn supervise(
     // What it has in the bank, as far as it knows: likewise. Without it a bot far
     // from home would think it cannot pay the way back.
     let savings = Rc::new(std::cell::Cell::new(remembered.bank));
+    let sales = Rc::default();
     let people = Rc::new(RefCell::new(People::remember(remembered, pen)));
     // After the server's waiting list the bot asks again when told to, not in turn.
     let mut in_queue = false;
-    // Whoever asks for a number of bots gets that number: with a place free and
-    // nobody waiting for it, a break ends early. Hours that the settings give a bot
-    // are kept whatever happens.
+    // Hours that the settings give a bot are kept whatever happens.
     let keeps_hours = entry.plays.is_some();
-    let called = |away: f64| {
-        away >= SHORTEST_BREAK && !keeps_hours && (setup.roster.is_on_its_way(&name) || setup.roster.is_short())
-    };
     // Whether the bot holds one of the places for bots in the game.
     let mut has_place = false;
     loop {
@@ -425,11 +423,21 @@ async fn supervise(
         }
         let began = Instant::now();
         let logins = status.borrow().logins;
-        let outcome = bot::run_session(&setup, &entry, &mut behavior, &status, (&people, &savings), &mut stop).await;
+        let memory = (&people, &savings);
+        let outcome =
+            bot::run_session(&setup, &entry, &mut behavior, &status, memory, Rc::clone(&sales), &mut stop).await;
         let was_online = status.borrow().logins > logins;
         let lost_line = was_online && matches!(&outcome, Err(_) | Ok(SessionEnd::ConnectionLost));
         let back_soon = lost_line && rules.fights.hands_over;
         if was_online {
+            let mut day = setup.day.borrow_mut();
+            if lost_line {
+                let at = status.borrow().pos.map(|(x, y, z)| Position::new(x, y, z));
+                day.record(today(), &name, at, Fact::Fault(Fault::Lost));
+                day.finish(today(), &name, crate::brain::duel::End::LostConnection);
+            } else {
+                day.finish(today(), &name, crate::brain::duel::End::LoggedOut);
+            }
             let in_a_fight = status.borrow().in_a_fight;
             let doubtful = matches!(
                 &outcome,
@@ -482,6 +490,9 @@ async fn supervise(
             };
             break;
         }
+        let since = tokio::time::Instant::now();
+        let called =
+            |away: f64| away >= SHORTEST_BREAK && !keeps_hours && setup.roster.come_back(&name, since, &mut rng);
         let (note, wait) = match outcome {
             Ok(SessionEnd::LoggedOut) => {
                 let_out = true;
@@ -493,7 +504,7 @@ async fn supervise(
                 log::line(&name, "logged out");
                 continue;
             }
-            // Away of its own accord: no failure, and back when it said.
+            // Away of its own accord, usually for as long as it said.
             Ok(SessionEnd::Break(seconds)) => {
                 failures = 0;
                 log::line(&name, "logged out");
@@ -636,6 +647,8 @@ async fn run_with(
         setup.watches.world(&setup.knowledge, &setup.map_id);
         opened = Some(address);
     }
+    let started = today();
+    setup.day.replace(Day::load(&config.paths.runtime, started, Rc::clone(&setup.bots)));
     let setup = Rc::new(setup);
     let roster = Rc::clone(&setup.roster);
     log::line(
@@ -708,7 +721,17 @@ async fn run_with(
     // When the next bot may be asked to make room: one at a time.
     let mut next_farewell = Instant::now();
     let mut look = tokio::time::interval(Duration::from_secs(2));
-    let watching = tokio::task::spawn_local(crate::pressure::watch(config.limits.clone(), Rc::clone(&roster)));
+    let day = Rc::clone(&setup.day);
+    day.borrow_mut().count(started, &statuses);
+    let health = !config.limits.server_health.is_empty();
+    let reports = day::Writer::new(config.paths.runtime.clone(), Rc::clone(&day), started, health);
+    let period = Duration::from_secs(day::EVERY);
+    let mut report = tokio::time::interval_at(tokio::time::Instant::now() + period, period);
+    report.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    let (totals, online) = (Rc::clone(&day), Rc::clone(&setup.online));
+    let record = move |look| totals.borrow_mut().look(today(), online.borrow().len(), look);
+    let pressure = crate::pressure::watch_with(config.limits.clone(), Rc::clone(&roster), record);
+    let watching = tokio::task::spawn_local(pressure);
     // Where people play, for as long as the settings want to know. This end stays open
     // when nobody looks, so that nothing ever arrives.
     let (people_tx, mut people_rx) = mpsc::unbounded_channel::<Vec<Whereabouts>>();
@@ -748,6 +771,7 @@ async fn run_with(
                 }
                 if stopping_since.is_none() {
                     // Nobody asked to stop: every bot gave up.
+                    day.borrow_mut().nobody(today());
                     let why: Vec<String> = statuses.iter().map(|s| format!("{}: {}", s.borrow().name, s.borrow().detail)).collect();
                     result = Err(NobodyGetsIn(why.join("; ")).into());
                 }
@@ -756,6 +780,10 @@ async fn run_with(
             _ = tokio::time::sleep(patience), if stopping_since.is_some() => {
                 // Leaving this function drops the connections of whoever is left.
                 break;
+            }
+            _ = report.tick() => {
+                day.borrow_mut().count(today(), &statuses);
+                reports.write();
             }
             _ = clock.tick() => {
                 if let Some(told) = setup.pace.news() {
@@ -768,6 +796,7 @@ async fn run_with(
                         setup.watches.of(&status.name, |watch| watch.away(&status));
                     }
                 }
+                day.borrow_mut().count(today(), &statuses);
             }
             // More are in the game than may be: one of them is asked to make room.
             _ = look.tick(), if stopping_since.is_none() => {
@@ -881,6 +910,8 @@ async fn run_with(
         }
     }
     watching.abort();
+    day.borrow_mut().count(today(), &statuses);
+    reports.stop().await;
     if let Some(looking) = looking {
         looking.abort();
     }
@@ -1206,6 +1237,137 @@ mod tests {
         (sim, dir, config)
     }
 
+    /// Let each bot log off in turn. Hold it at the login gate when it takes a place again.
+    async fn hour_off(test: &str, bots: u16, play: usize) -> (Rc<Roster>, watch::Sender<bool>) {
+        let (_sim, dir, mut config) = install(test, bots, 1).await;
+        config.bots.play = Some(play);
+        let file = config.paths.behavior.join("test.toml");
+        let plan = std::fs::read_to_string(&file).unwrap().replace("idle = [5, 5]", "offline = [60, 60]");
+        std::fs::write(file, plan).unwrap();
+        let (setup, behavior) = load_setup(&config).unwrap();
+        let setup = Rc::new(setup);
+        let (_behavior, behavior) = watch::channel(Rc::new(behavior));
+        let (stop, stopping) = watch::channel(false);
+        for entry in load_entries(&config).unwrap() {
+            let name = entry.name.clone();
+            let gate = Rc::new(LoginGate::new(Duration::from_secs(7200)));
+            let status = Rc::new(RefCell::new(BotStatus { name: name.clone(), ..Default::default() }));
+            let life = supervise(Rc::clone(&setup), entry, gate, behavior.clone(), status, stopping.clone());
+            tokio::task::spawn_local(life);
+            until("taking a break", || setup.roster.may_be_called().contains(&name)).await;
+        }
+        let _ = std::fs::remove_dir_all(dir);
+        tokio::time::pause();
+        (Rc::clone(&setup.roster), stop)
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn with_two_of_three_playing_an_hour_off_lasts_an_hour() {
+        tokio::task::LocalSet::new()
+            .run_until(async {
+                let (roster, stop) = hour_off("hour-off", 1, 3).await;
+                for name in ["Ana", "Ben"] {
+                    assert!(roster.take_place(name, &mut stop.subscribe()).await);
+                }
+                tokio::time::sleep(Duration::from_secs(59 * 60)).await;
+                assert_eq!(roster.holders(), ["Ana", "Ben"]);
+                tokio::time::sleep(Duration::from_secs(120)).await;
+                assert_eq!(roster.holders(), ["Ana", "Ben", "Bot 1"]);
+            })
+            .await;
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn after_some_quiet_minutes_the_longest_away_come_back_one_at_a_time() {
+        tokio::task::LocalSet::new()
+            .run_until(async {
+                let (roster, _stop) = hour_off("quiet", 3, 3).await;
+                roster.set_limit(0);
+                tokio::time::sleep(Duration::from_secs(600)).await;
+                roster.set_limit(3);
+                tokio::time::sleep(Duration::from_secs(120)).await;
+                assert!(roster.holders().is_empty(), "time under the limit does not count");
+                let mut first = None;
+                for tick in 1..=240 {
+                    tokio::time::sleep(Duration::from_secs(5)).await;
+                    match roster.holders().len() {
+                        0 => continue,
+                        1 => {
+                            assert_eq!(roster.holders(), ["Bot 1"]);
+                            first.get_or_insert(tick);
+                        }
+                        _ => {
+                            assert!(tick - first.unwrap() >= 6, "at least half a minute apart");
+                            break;
+                        }
+                    }
+                }
+                assert_eq!(roster.holders(), ["Bot 1", "Bot 2"]);
+                tokio::time::sleep(Duration::from_secs(900)).await;
+                assert_eq!(roster.holders().len(), 2, "enough now");
+            })
+            .await;
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn raising_the_number_calls_somebody_back_soon() {
+        tokio::task::LocalSet::new()
+            .run_until(async {
+                let (roster, stop) = hour_off("raise", 2, 2).await;
+                assert!(roster.take_place("Ana", &mut stop.subscribe()).await);
+                assert!(roster.take_place("Ben", &mut stop.subscribe()).await);
+                tokio::time::sleep(Duration::from_secs(600)).await;
+                roster.set_wanted(3);
+                tokio::time::sleep(Duration::from_secs(15)).await;
+                assert_eq!(roster.holders().len(), 3);
+                roster.give_up_place("Ana");
+                tokio::time::sleep(Duration::from_secs(600)).await;
+                assert_eq!(roster.holders().len(), 2, "the request was met already");
+                // The same number again is a request too, and a slow machine only puts it off.
+                roster.set_limit(2);
+                roster.set_wanted(3);
+                tokio::time::sleep(Duration::from_secs(15)).await;
+                assert_eq!(roster.holders().len(), 2);
+                roster.set_limit(3);
+                tokio::time::sleep(Duration::from_secs(15)).await;
+                assert_eq!(roster.holders().len(), 3);
+            })
+            .await;
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn a_call_by_name_still_brings_that_bot_back_after_five_minutes() {
+        tokio::task::LocalSet::new()
+            .run_until(async {
+                let (roster, stop) = hour_off("by-name", 2, 1).await;
+                roster.set_most(2);
+                assert!(roster.take_place("Ana", &mut stop.subscribe()).await);
+                assert!(roster.call("Bot 2"));
+                tokio::time::sleep(Duration::from_secs(280)).await;
+                assert!(roster.is_on_its_way("Bot 2"));
+                tokio::time::sleep(Duration::from_secs(40)).await;
+                assert_eq!(roster.holders(), ["Ana", "Bot 2"]);
+            })
+            .await;
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn the_report_survives_an_early_refusal_with_the_api_off() {
+        let (_sim, dir, mut config) = install("report-refusal", 1, 1).await;
+        config.api.enabled = false;
+        let runtime = config.paths.runtime.clone();
+        let file = &config.bots.file;
+        let bots = std::fs::read_to_string(file).unwrap();
+        std::fs::write(file, bots.replace("Bot 1", "Bot 2")).unwrap();
+        let result = tokio::task::LocalSet::new().run_until(run(config, std::future::pending())).await;
+        assert!(result.unwrap_err().is::<NobodyGetsIn>());
+        let report = std::fs::read_to_string(runtime.join("report.txt")).unwrap();
+        assert!(report.contains("nobody gets in 1"));
+        assert!(report.contains("Refused by the server in this time 1  Bot 2"));
+        assert!(runtime.join("report.json").is_file());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
     #[tokio::test(flavor = "current_thread")]
     async fn a_start_uses_play_even_with_a_number_left_from_an_earlier_run() {
         let (_sim, dir, mut config) = install("start-number", 4, 1).await;
@@ -1476,7 +1638,15 @@ mod tests {
             let (mut stop, savings) = (self.stop.subscribe(), Rc::default());
             let logins = self.status.borrow().logins;
             let memory = (&self.people, &savings);
-            let session = bot::run_session(&self.setup, &self.entry, &mut behavior, &self.status, memory, &mut stop);
+            let session = bot::run_session(
+                &self.setup,
+                &self.entry,
+                &mut behavior,
+                &self.status,
+                memory,
+                Rc::default(),
+                &mut stop,
+            );
             let happens = async {
                 until("the bot in the game", || self.status.borrow().logins > logins).await;
                 happens.await;

@@ -4,9 +4,11 @@
 //! answer. This is for the next one, which nobody has thought of. It writes a line about it, so that
 //! the reason can be found.
 
+use super::tree::Reason;
 use super::{nature, shopping, Brain};
 use crate::api::stories::Story;
 use crate::config::Personality;
+use crate::day::{Fact, Fault};
 use crate::rng::Rng;
 use crate::world::World;
 use ot_game::{CreatureKind, Position};
@@ -336,20 +338,29 @@ impl Brain {
         let place = format!("{}, {}, {}", here.x, here.y, here.z);
         let log = format!("gets nowhere for {minutes:.1} minutes at {place} and gives up: {doing}");
         let town = self.shared.knowledge.area(here);
-        let story = match stuck.what {
-            What::Fight { .. } => Story::stuck_in_fight(false, town, log),
-            What::Flight { .. } => Story::stuck_in_fight(true, town, log),
-            What::Errand => {
-                let goal = self.chooser.current.map(|i| self.behavior.goals[i].name.as_str());
-                Story::stuck_on(goal, town, log)
-            }
+        // A plan begun during a fight, or set aside to run, did nothing wrong.
+        let blameless = match stuck.what {
+            What::Fight { began, .. } => self.chooser.since() > began,
+            What::Flight { .. } => true,
+            What::Errand => false,
+        };
+        let plan = self.chooser.current.filter(|_| !blameless);
+        let goal = plan.map(|i| self.behavior.goals[i].name.as_str());
+        let (story, reason) = match stuck.what {
+            What::Fight { .. } => (Story::stuck_in_fight(false, town, log), Reason::FightStalled),
+            What::Flight { .. } => (Story::stuck_in_fight(true, town, log), Reason::EscapeStalled),
+            What::Errand => (Story::stuck_on(goal, town, log), Reason::ErrandStalled),
         };
         self.notes.push(story);
+        let mut people = self.shared.people.borrow_mut();
+        people.facts.push(Fact::GaveUp(goal.unwrap_or("no goal").into(), reason));
         if stuck.tries >= TRIES {
+            people.facts.push(Fact::Fault(Fault::Stuck));
             let told = format!("is stuck at {place}: {} things in a row have led to nothing", stuck.tries);
             self.notes.push(Story::stuck(stuck.tries, town, told.clone()));
             self.status.stuck = told;
         }
+        drop(people);
 
         // Neither that one, ...
         if let What::Fight { id, .. } = stuck.what {
@@ -381,17 +392,8 @@ impl Brain {
         if foe.is_none() || matches!(stuck.what, What::Fight { .. }) {
             self.reflexes.stand_down(&mut self.mover, out);
         }
-        // ... nor that again, unless it has only begun with it since. While it ran it was not at
-        // its plan, and may not even have begun with it.
-        let blameless = match stuck.what {
-            What::Fight { began, .. } => self.chooser.since() > began,
-            What::Flight { .. } => true,
-            What::Errand => false,
-        };
-        if blameless {
-            return;
-        }
-        if let Some(cur) = self.chooser.current {
+        // ... nor that plan again.
+        if let Some(cur) = plan {
             let ground = self.trip.and_then(|i| self.shared.knowledge.grounds.get(i));
             self.ran_from.extend(ground.map(|ground| (ground.center, until)));
             self.finds.forget_the_job();
@@ -734,10 +736,21 @@ mod tests {
             let (mut brain, world) = in_the_street(TWO_THINGS, 8);
             brain.chooser.turned_for_tests(0, 1.0);
             let stuck = Stuck { seconds: 200.0, what, tries: 1 };
+            brain.status.activity = "private words in the activity".into();
             brain.does_something_else(&world, &stuck, world.pos.unwrap(), 300.0, &mut Vec::new());
+            let facts = std::mem::take(&mut brain.shared.people.borrow_mut().facts);
+            let report = crate::day::from_facts(facts);
+            let expected = match what {
+                What::Errand => "gave up go (errand stalled) 1",
+                What::Flight { .. } => "gave up no goal (escape stalled) 1",
+                What::Fight { .. } => "gave up go (fight stalled) 1",
+            };
+            assert!(report.contains(expected), "{report}");
+            assert!(!report.contains("private words"));
             brain.chooser.current.is_none()
         };
         assert!(gives_up(What::Errand));
+        assert!(gives_up(What::Fight { id: RAT, began: 2.0 }));
         assert!(!gives_up(What::Flight { fought: false }) && !gives_up(What::Flight { fought: true }));
     }
 

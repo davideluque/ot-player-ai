@@ -15,7 +15,7 @@ use super::travel::{Journey, Sailing};
 use crate::api::stories::{Story, Topic};
 use crate::config::Personality;
 use crate::knowledge::{Claims, Knowledge};
-use crate::mover::{MoveState, Mover};
+use crate::mover::{MoveState, Mover, WalkFailure};
 use crate::rng::Rng;
 use crate::voice::Voice;
 use crate::world::{Creature, World};
@@ -24,14 +24,40 @@ use ot_game::Deed;
 use ot_game::{Condition, CreatureKind, Direction, Position, Skull};
 use std::cell::RefCell;
 
+/// What stopped the step. The activity a bot describes can contain names
+/// and may still be about an earlier step.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, serde::Serialize, serde::Deserialize)]
+pub enum Reason {
+    Walk(WalkFailure),
+    WalkInterrupted,
+    NoDestination,
+    LeftDestination,
+    NoGround,
+    NoPosition,
+    NoPassage,
+    NoBoat,
+    CannotSpeak,
+    NoAlternative,
+    ErrandStalled,
+    FightStalled,
+    EscapeStalled,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Status {
     Running,
     Success,
-    Failure,
+    Failure(Reason),
     /// The step was not tried: it is cooling down or lost its roll. A sequence moves
     /// on as if it had succeeded; a `first_of` looks at its next step.
     Skipped,
+}
+
+fn walk_failed(mover: &Mover) -> Status {
+    Status::Failure(match mover.state() {
+        MoveState::Failed(why) => Reason::Walk(*why),
+        _ => Reason::WalkInterrupted,
+    })
 }
 
 /// What a running plan may read and touch.
@@ -46,6 +72,7 @@ pub struct Ctx<'a> {
     /// Which bots hunt together, and how one asks another.
     pub bands: &'a RefCell<super::band::Bands>,
     pub company: &'a super::company::CompanyDefs,
+    pub waiting_for_band: bool,
     /// This bot, to the other bots of the program.
     pub owner: u32,
     pub out: &'a mut Vec<Deed>,
@@ -653,9 +680,9 @@ impl Node {
                     match children[*at].tick(ctx) {
                         Status::Success | Status::Skipped => *at += 1,
                         Status::Running => return Status::Running,
-                        Status::Failure => {
+                        failed @ Status::Failure(_) => {
                             *at = 0;
-                            return Status::Failure;
+                            return failed;
                         }
                     }
                     if ctx.acted && *at < children.len() {
@@ -666,9 +693,14 @@ impl Node {
                 Status::Success
             }
             Kind::FirstOf { children, at } => {
+                let mut reason = Reason::NoAlternative;
                 while *at < children.len() {
                     match children[*at].tick(ctx) {
-                        Status::Failure | Status::Skipped => *at += 1,
+                        Status::Failure(why) => {
+                            reason = why;
+                            *at += 1;
+                        }
+                        Status::Skipped => *at += 1,
                         Status::Running => return Status::Running,
                         Status::Success => {
                             *at = 0;
@@ -678,7 +710,7 @@ impl Node {
                 }
                 // Nothing could be done.
                 *at = 0;
-                Status::Failure
+                Status::Failure(reason)
             }
             Kind::OneOf { children, chosen } => {
                 let index = *chosen.get_or_insert_with(|| ctx.rng.index(children.len()));
@@ -762,9 +794,9 @@ impl Node {
             }
             Kind::Say { lines, queued } => {
                 if !*queued {
-                    let Some(line) = ctx.rng.pick(lines).cloned() else { return Status::Failure };
+                    let Some(line) = ctx.rng.pick(lines).cloned() else { return Status::Failure(Reason::CannotSpeak) };
                     if !ctx.voice.say(Speech::Say(line), ctx.now, ctx.rng) {
-                        return Status::Failure;
+                        return Status::Failure(Reason::CannotSpeak);
                     }
                     *queued = true;
                 }
@@ -800,7 +832,7 @@ impl Node {
                     });
                     *to_a_friend = beside.is_some();
                     let Some(found) = beside.or_else(|| place.find(&around, ctx.rng)) else {
-                        return Status::Failure;
+                        return Status::Failure(Reason::NoDestination);
                     };
                     ctx.mover.go(found.pos, *near, ctx.now);
                     *face = found.face;
@@ -814,7 +846,7 @@ impl Node {
                         // been pushed or teleported since.
                         let there = ctx.world.pos.is_some_and(|pos| pos.z == dest.z && pos.distance(*dest) <= *near);
                         if !there {
-                            return Status::Failure;
+                            return Status::Failure(Reason::LeftDestination);
                         }
                         // At a counter or a locker one looks at it.
                         if let Some(dir) =
@@ -833,7 +865,7 @@ impl Node {
                             return Status::Running;
                         }
                         *no_friend = false;
-                        Status::Failure
+                        walk_failed(ctx.mover)
                     }
                 }
             }
@@ -849,7 +881,7 @@ impl Node {
             Kind::Gather { minutes, state } => super::band::gather(state, *minutes, ctx),
             Kind::Part { started } => super::band::part(started, ctx),
             Kind::WalkToGround { started } => {
-                let Some(here) = ctx.world.pos else { return Status::Failure };
+                let Some(here) = ctx.world.pos else { return Status::Failure(Reason::NoPosition) };
                 if *ctx.trip_over {
                     return Status::Success;
                 }
@@ -890,7 +922,7 @@ impl Node {
                         }
                     }
                     let Some(ground) = ctx.trip.and_then(|i| ctx.knowledge.grounds.get(i)) else {
-                        return Status::Failure;
+                        return Status::Failure(Reason::NoGround);
                     };
                     ctx.claims.borrow_mut().claim(ground.center, ctx.owner, CLAIM_HOLD);
                     ctx.claims.borrow_mut().hunts_at(ground.center, ctx.owner, ctx.hunter.party, CLAIM_HOLD);
@@ -916,7 +948,7 @@ impl Node {
                     if let Some((i, ground)) = ctx.trip.and_then(|i| Some((i, ctx.knowledge.grounds.get(i)?))) {
                         tell_the_ground(ground, &past, not_there.contains(&i), ctx);
                     }
-                    return if ctx.trip.is_some() { Status::Running } else { Status::Failure };
+                    return if ctx.trip.is_some() { Status::Running } else { Status::Failure(Reason::NoGround) };
                 }
                 match ctx.mover.state() {
                     MoveState::Moving => Status::Running,
@@ -931,7 +963,7 @@ impl Node {
                             ctx.claims.borrow_mut().found_no_way_to(ground.center, ctx.owner, NO_WAY_HOLD);
                         }
                         *ctx.trip = None;
-                        Status::Failure
+                        walk_failed(ctx.mover)
                     }
                 }
             }
@@ -980,9 +1012,9 @@ impl Node {
                     *ctx.trip_over = true;
                     return Status::Success;
                 }
-                let (Some(here), Some(ground)) = (ctx.world.pos, ctx.trip.and_then(|i| ctx.knowledge.grounds.get(i)))
-                else {
-                    return Status::Failure;
+                let Some(here) = ctx.world.pos else { return Status::Failure(Reason::NoPosition) };
+                let Some(ground) = ctx.trip.and_then(|i| ctx.knowledge.grounds.get(i)) else {
+                    return Status::Failure(Reason::NoGround);
                 };
                 ctx.fights = true;
                 ctx.quarrels.hunts_on(*ctx.trip, ctx.rng, ctx.now);
@@ -1108,7 +1140,7 @@ impl Node {
                 // On its way to a ground on another floor it does not hunt on this one.
                 let elsewhere = moving_on.walks.is_some() && here.z != ground.center.z;
                 let stays = moving_on.rests.is_none() && moving_on.sent_away.is_none() && !elsewhere;
-                let looking = ctx.now < end && !hurt && stays && !hides && !ctx.beginner;
+                let looking = ctx.now < end && !hurt && stays && !hides && !ctx.beginner && !ctx.waiting_for_band;
                 let fears = ctx.mover.fears().to_vec();
                 // What it is fighting and what is at it come first; then the bodies;
                 // then, while there is time, the next one.
@@ -1142,7 +1174,7 @@ impl Node {
                     strangers: Some(ctx.temper.helps),
                     social: ctx.personality.social,
                     potions: ctx.reflex_defs.heal.as_ref().map_or(&[], |heal| heal.potions.as_slice()),
-                    carried: ctx.pack.carried(ctx.world),
+                    pack: ctx.pack,
                     heal_below: ctx.company.heal_below,
                     leaves_within: super::nature::goes_within_seconds(ctx.personality.lazy),
                     now: ctx.now,

@@ -63,7 +63,12 @@ Leave out `home` and it chooses Thais, Carlin or Venore, Thais the most often,
 and lives there from then on. With `home = "Rookgaard"` or no vocation it stays
 on the island. There is no way back.
 
-`play` is the usual number. With `[life_around_players]` enabled
+`play` is the usual number. Bots normally take their full breaks. If fewer
+than three quarters play for several minutes, they come back early one at a
+time, longest away first. `sudo bots number N` asks for that many now:
+whoever has been away for five minutes comes back, unless it is asleep.
+
+With `[life_around_players]` enabled
 (`players_page` must be a local HTTP URL), resting bots
 may join above that number, up to `max_online` and the load limit. If you ask
 for zero, none join. By default, fewer play if the load stays high or free
@@ -96,10 +101,15 @@ and leave out `home` to move on at level 8, or set `home = "Rookgaard"` to stay.
    `made.json` beside the list. It must be an array of objects with the string
    fields `account`, `password` and `character`. Keep it outside the repository.
 3. Keep other files out of `new-accounts` because import removes that folder.
-   Run `sudo bots accounts` again. It needs every enabled character, creates
-   a new accounts file and checks the settings. It refuses an existing file.
+   Run `sudo bots accounts` again. It needs every enabled character, puts them
+   into the accounts file and checks the settings. It never replaces an account.
 
-Add later accounts by hand.
+For more characters later, add their `[[bot]]` entries with `enabled = false`
+and run the same steps again. The list then holds only those without an account;
+look through it, only the new names should be there. What is in the accounts file
+stays as it is. Then take out `enabled = false`, raise `max_online` and `play` if
+they are all to play at once, run `sudo bots check` and restart the bots. An
+enabled character without an account keeps all of them from starting.
 
 ## Every day
 
@@ -116,6 +126,17 @@ the configured number. Use `sudo bots story` to see what they have lived through
 Run `sudo bots report 12 > bots-report.txt` to make a log you can send to the
 bot developers without sharing real players' names or words.
 Choose 1 to 168 hours, or leave the number out for the last 12 hours.
+
+At startup and every 15 minutes, the bots write a summary of the last 24 hours
+to `report.txt` in the runtime folder. Keep it and its running totals in
+`report.json` private. A service that shows `report.txt` reads it as the bots' own
+user, with a limit on time and size, and says when it is old: a stopped program
+leaves its last report behind. Both files can contain players' names from fights, deaths
+and conversations. TALKS WITH PLAYERS counts lines meant for a bot and how many
+went unanswered for 15 seconds. Each line counts once here and in the topic and
+player lists, even if several bots heard it. The reasons are per listening bot.
+Asking what the player meant, or a short word such as "hm", counts as a reply. Players are ranked by lines
+meant for a bot. Neither file includes what players said.
 
 `sudo bots start` enables startup at boot. `sudo bots stop` disables it.
 Recovery after a real reboot is untested.

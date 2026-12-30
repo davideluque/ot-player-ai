@@ -13,13 +13,14 @@ use crate::knowledge::Knowledge;
 use crate::mover::{MoveState, Mover};
 use crate::rng::Rng;
 use crate::world::{Container, Entry, Event, Inventory, World};
-use ot_data::items::{flag, ItemGroup};
+use ot_data::items::{flag, ItemGroup, ItemKind};
 use ot_data::{Arms, ItemTypes, WeaponKind};
 use ot_game::report::{Notice, Voice};
 use ot_game::rules::FightsWith;
 use ot_game::Deed;
 use ot_game::{CreatureKind, Item, Place, Position, Rules, Slot};
 use std::collections::HashMap;
+use std::sync::Arc;
 
 /// So long a thief leaves real players in peace after it had an eye on a body of theirs.
 const CONTENT_SECONDS: (f64, f64) = (20.0 * 60.0, 90.0 * 60.0);
@@ -92,6 +93,9 @@ pub struct Supplies {
     /// The fewest worth buying for: with money for less than brings its quiver
     /// to this, an archer buys none and fights with something that lasts.
     pub ammo_least: u32,
+    pub ammo_price: u32,
+    pub ammo_upgrade_level: u32,
+    pub area_ammo: Arc<[String]>,
     /// The share of the money at hand that one visit to a shop may cost.
     pub spend: f64,
     /// What a bot without a backpack buys to carry its things in: names, the
@@ -255,10 +259,10 @@ struct Job {
     asked: Option<(u8, u16, f64)>,
     /// The body is open under this number.
     open: Option<u8>,
-    /// What is on its way into the backpack: how full the body was, the item,
+    /// What is on its way into the backpack: how many of it were in the body, the item,
     /// since when, and how many of it are meant for a shop.
-    moving: Option<(usize, u16, f64, u32)>,
-    /// Things that would not come out.
+    moving: Option<(u32, u16, f64, u32)>,
+    /// Things left alone after a failed or partial move.
     stuck: Vec<u16>,
     /// How many things were in it when the bot last looked.
     held: Option<usize>,
@@ -378,6 +382,7 @@ pub struct Pack {
     next_change: f64,
     /// What the server would not let the bot put on: not for its level or vocation.
     unwearable: Vec<u16>,
+    area_ammo: Arc<[String]>,
     /// The bot's vocation, in small letters, and so the kind of weapon it
     /// would rather fight with.
     vocation: String,
@@ -406,7 +411,10 @@ impl Pack {
                 // What is in the bank outlives the bot; the rest it must look at anew.
                 Event::Died => {
                     let balance = self.shops.balance();
+                    let sales = std::mem::take(&mut self.shops.sales);
+                    *sales.borrow_mut() = Default::default();
                     *self = Self::of(&self.vocation);
+                    self.shops.sales = sales;
                     if let Some(balance) = balance {
                         self.shops.learn_balance(balance, f64::NEG_INFINITY);
                     }
@@ -455,6 +463,13 @@ impl Pack {
         self.job = Some(Job { at, open: Some(1), since: now, moving: Some((1, item, now, 1)), ..Job::default() });
     }
 
+    #[cfg(test)]
+    pub(crate) fn with_a_body(mut self, at: Position, own: bool) -> Self {
+        let whose = if own { Whose::Own } else { Whose::Others };
+        self.bodies.push(Lies { at, since: 0.0, whose, pile: Pile::default() });
+        self
+    }
+
     /// For tests: the backpack is open under this number.
     #[cfg(test)]
     pub(crate) fn with_open_bag(mut self, number: u8) -> Self {
@@ -475,6 +490,22 @@ impl Pack {
     /// Whether the server would not let the bot put this on.
     pub fn refuses(&self, item: u16) -> bool {
         self.unwearable.contains(&item)
+    }
+
+    pub fn set_supplies(&mut self, defs: &PackDefs) {
+        self.area_ammo = defs.supplies.as_ref().map(|s| Arc::clone(&s.area_ammo)).unwrap_or_default();
+    }
+
+    pub(super) fn can_use(&self, world: &World, item: u16) -> bool {
+        if self.refuses(item) {
+            return false;
+        }
+        let Some(arms) = world.item_types().arms(item) else { return true };
+        let ammo = arms.kind == WeaponKind::Ammunition;
+        if (ammo || thrown(arms)) && arms.level > u32::from(world.stats.level) {
+            return false;
+        }
+        !ammo || !self.area_ammo.iter().any(|name| name.eq_ignore_ascii_case(world.items().name(item)))
     }
 
     /// Keeps the backpack open: that is how the bot knows what it carries.
@@ -589,9 +620,21 @@ impl Pack {
 
     /// What is in the quiver, as far as the bot knows: in one it put away is still what
     /// was in it. `None` for one it has not looked into yet.
-    fn quiver<'a>(&'a self, world: &'a World) -> Option<&'a Container> {
+    pub(super) fn quiver<'a>(&'a self, world: &'a World) -> Option<&'a Container> {
         let put_away = || quiver::worn(world.item_types(), &world.inventory).is_none();
         quiver::open(world).or_else(|| self.last_quiver.as_ref().filter(|_| put_away()))
+    }
+
+    /// A purchase can land inside the stowed quiver. Wear it and look again.
+    pub(super) fn bought_ammo(&mut self, world: &World) {
+        if quiver::worn(world.item_types(), &world.inventory).is_none() {
+            self.last_quiver = None;
+        }
+    }
+
+    /// A new quiver is empty: no need to look.
+    pub(super) fn bought_quiver(&mut self) {
+        self.last_quiver = Some(Container::default());
     }
 
     /// Whether the bot has a quiver it may use, worn or in the backpack.
@@ -643,19 +686,21 @@ impl Pack {
         let Some((number, bag)) = self.bag.and_then(|number| Some((number, world.containers.get(&number)?))) else {
             return;
         };
-        let room = bag.items.len() < usize::from(bag.capacity);
+        let free = usize::from(bag.capacity).saturating_sub(bag.items.len());
         let prefers = prefers(world.rules, &self.vocation);
         let pile = world.rules.things.pile;
+        let fighting = self.watched.is_some_and(|foe| world.creatures.contains_key(&foe.id));
         let step = arming(
             world.item_types(),
             &world.inventory,
             number,
             &bag.items,
-            room,
+            free,
             self.quiver(world),
-            &self.unwearable,
+            &|id| self.can_use(world, id),
             prefers,
             pile,
+            fighting,
         );
         // What came to nothing waits a while; anything else need not.
         let waits = |item: u16| now < self.no_arming_until && self.in_vain.0 == item;
@@ -672,7 +717,7 @@ impl Pack {
         }
         // Better equipment, between two fights: dropped onto the old piece, which
         // the server puts where the new one was.
-        if self.watched.is_some_and(|foe| world.creatures.contains_key(&foe.id)) {
+        if fighting {
             return;
         }
         if let Some((index, slot)) = gear::best(world, &self.vocation, &self.unwearable, &bag.items) {
@@ -693,13 +738,23 @@ impl Pack {
         }
     }
 
+    /// Count a put-away quiver from the last look inside it, just as when choosing a bow.
+    pub fn shots(&self, world: &World, kind: &str) -> u32 {
+        let quiver = self.quiver(world).filter(|_| self.has_quiver(world));
+        let arrows = quiver.into_iter().flat_map(|open| &open.items);
+        let fits = |item: &&Item| {
+            world.item_types().arms(item.id).is_some_and(|arms| is_ammo(arms, kind)) && self.can_use(world, item.id)
+        };
+        world.inventory.items().chain(self.carried(world)).chain(arrows).filter(fits).map(Item::count).sum()
+    }
+
     /// What the bot's bow or crossbow shoots ("arrow", "bolt"), for a bot that
     /// would fight with one. Things in `not_these` places of the backpack are
     /// left out of the reckoning (what is only carried to be sold).
     pub fn shoots(&self, world: &World, for_sale: impl Fn(u16) -> bool) -> Option<String> {
         let own: Vec<Item> = self.carried(world).iter().copied().filter(|item| !for_sale(item.id)).collect();
         let (items, prefers) = (world.item_types(), prefers(world.rules, &self.vocation));
-        let choice = weapon(items, &world.inventory, &own, self.quiver(world), &self.unwearable, prefers);
+        let choice = weapon(items, &world.inventory, &own, self.quiver(world), &|id| self.can_use(world, id), prefers);
         if let Some(kind) = choice.and_then(|choice| choice.arms.ammo.clone()) {
             return Some(kind);
         }
@@ -715,7 +770,8 @@ impl Pack {
     pub fn fights_with(&self, world: &World) -> Option<WeaponKind> {
         let own: Vec<Item> = self.carried(world).iter().copied().filter(|i| self.shops.for_sale(i.id) == 0).collect();
         let prefers = prefers(world.rules, &self.vocation);
-        let choice = weapon(world.item_types(), &world.inventory, &own, self.quiver(world), &self.unwearable, prefers)?;
+        let can_use = |id| self.can_use(world, id);
+        let choice = weapon(world.item_types(), &world.inventory, &own, self.quiver(world), &can_use, prefers)?;
         choice.loaded.then_some(choice.arms.kind)
     }
 
@@ -729,12 +785,15 @@ impl Pack {
             &world.inventory,
             &own,
             self.quiver(world),
-            &self.unwearable,
+            &|id| self.can_use(world, id),
             prefers(world.rules, &self.vocation),
         )?;
-        let thrown = |arms: &ot_data::items::Arms| arms.kind == WeaponKind::Distance && arms.ammo.is_none();
-        let left = || world.inventory.items().chain(&own).filter(|item| items.arms(item.id).is_some_and(thrown));
-        (choice.loaded && thrown(choice.arms)).then(|| left().map(Item::count).sum())
+        let left = world
+            .inventory
+            .items()
+            .chain(&own)
+            .filter(|item| items.arms(item.id).is_some_and(thrown) && self.can_use(world, item.id));
+        (choice.loaded && thrown(choice.arms)).then(|| left.map(Item::count).sum())
     }
 
     /// What the bot has of the things it should not be without.
@@ -749,7 +808,7 @@ impl Pack {
             &world.inventory,
             &own,
             self.quiver(world),
-            &self.unwearable,
+            &|id| self.can_use(world, id),
             prefers(world.rules, &self.vocation),
         );
         let held = |loaded: bool| all.iter().any(|(_, w)| w.carried.is_none() && w.loaded == loaded);
@@ -779,9 +838,96 @@ impl Pack {
         self.bag.is_some_and(|number| world.containers.contains_key(&number))
     }
 
+    /// Something better than what it wears, unless it has one like it already.
+    pub(super) fn is_better(&self, world: &World, item: u16) -> bool {
+        !self.refuses(item)
+            && !self.carried(world).iter().any(|own| own.id == item)
+            && gear::improves(world, &self.vocation, item).is_some()
+    }
+
+    /// What the bot would take from a body just to sell. The second of what it wears is:
+    /// a shop never gets the piece it has on.
+    pub(super) fn to_sell(&self, def: &Loot, world: &World, knowledge: &Knowledge, here: Position, item: u16) -> bool {
+        let Some(worth) = def.worth else { return false };
+        let items = world.item_types();
+        let name = items.name(item).to_lowercase();
+        if def.take.contains(&name)
+            || def.keep.contains(&name)
+            || knowledge.food(item).is_some()
+            || world.rules.things.coin(&name) > 0
+            || items.get(item).is_some_and(|t| t.group == ItemGroup::Container || t.kind == ItemKind::Container)
+            || (!self.refuses(item) && gear::improves(world, &self.vocation, item).is_some())
+        {
+            return false;
+        }
+        if let Some(arms) = items.arms(item) {
+            if arms.kind == WeaponKind::Quiver || (arms.kind == WeaponKind::Distance && arms.ammo.is_none()) {
+                return false;
+            }
+            if arms.kind == WeaponKind::Ammunition {
+                let shoots = self.shoots(world, |id| self.shops.for_sale(id) > 0);
+                if shoots.is_some_and(|kind| is_ammo(arms, &kind)) {
+                    return false;
+                }
+            }
+            if fights(arms.kind) {
+                let bag = self.carried(world);
+                let prefers = prefers(world.rules, &self.vocation);
+                let can_use = |id| self.can_use(world, id);
+                let chosen = weapon(items, &world.inventory, bag, self.quiver(world), &can_use, prefers);
+                if chosen.and_then(|w| w.carried).is_some_and(|i| bag[i].id == item) {
+                    return false;
+                }
+            }
+        }
+        self.shops.has_buyer(knowledge, here, item, worth)
+    }
+
+    /// Count what was already here at startup, once the open bag is up to date.
+    pub(super) fn count_sales(&self, def: &Loot, world: &World, knowledge: &Knowledge) {
+        if self.shops.sales.borrow().counted || !self.knows_its_bag(world) || self.is_taking() || self.arming.is_some()
+        {
+            return;
+        }
+        let Some(here) = world.pos else { return };
+        // Out of reach of every shop it cannot tell yet.
+        if knowledge.shops_with(here, |ware| ware.pays > 0).is_empty() {
+            return;
+        }
+        let mut counts = HashMap::new();
+        for item in self.carried(world) {
+            if self.to_sell(def, world, knowledge, here, item.id) {
+                *counts.entry(item.id).or_insert(0) += item.count();
+            }
+        }
+        // One of each it may only have put away: the bow of an archer out of arrows, the
+        // shield of somebody with both hands full.
+        let items = world.item_types();
+        let kind = |item: u16| items.arms(item).map(|arms| arms.kind);
+        let archer = prefers(world.rules, &self.vocation) == Some(WeaponKind::Distance);
+        let bare = !world.inventory.items().any(|worn| kind(worn.id) == Some(WeaponKind::Shield));
+        for (item, count) in &mut counts {
+            if (archer && kind(*item) == Some(WeaponKind::Distance))
+                || (bare && kind(*item) == Some(WeaponKind::Shield))
+            {
+                *count -= 1;
+            }
+        }
+        counts.retain(|_, count| *count > 0);
+        let mut sales = self.shops.sales.borrow_mut();
+        // Some of it may have been picked up while settling in.
+        sales.items.extend(counts);
+        sales.counted = true;
+    }
+
     pub(super) fn bag_full(&self, world: &World) -> bool {
-        let bag = self.bag.and_then(|number| world.containers.get(&number));
-        bag.is_some_and(|bag| bag.capacity > 0 && bag.items.len() >= usize::from(bag.capacity))
+        self.free_places(world) == 0
+    }
+
+    /// As many as anybody could want while the bot does not know how large its backpack is.
+    pub(super) fn free_places(&self, world: &World) -> usize {
+        let bag = self.bag.and_then(|number| world.containers.get(&number)).filter(|bag| bag.capacity > 0);
+        bag.map_or(usize::MAX, |bag| usize::from(bag.capacity).saturating_sub(bag.items.len()))
     }
 
     /// Everything the bot has on it: what it wears or holds, and what is in the
@@ -1022,6 +1168,10 @@ impl Pack {
         self.job.is_some() || !self.bodies.is_empty()
     }
 
+    pub fn has_bodies_of_its_own(&self) -> bool {
+        self.job.is_some() || self.bodies.iter().any(|lies| lies.whose.is_its_own())
+    }
+
     /// For thieves: has an eye on what others kill. From real players it takes something
     /// only if it `robs_real` ones, and after one body it is content for a good while.
     pub fn looks_for_bodies(&mut self, look: &Look, robs_real: bool, people: &mut People, rng: &mut Rng, now: f64) {
@@ -1165,9 +1315,9 @@ impl Pack {
         }
         let room = def.has_room(world);
         // Whoever throws spears takes those the monsters had, up to a trip's worth.
-        let thrown = self.throws_left(world).is_some_and(|left| left < THROWS_WANTED);
+        let needs_throws = self.throws_left(world).is_some_and(|left| left < THROWS_WANTED);
         // Let the last move finish so the bot remembers what it took to sell.
-        if !room && !thrown && !self.is_taking() {
+        if !room && !needs_throws && !self.is_taking() {
             self.drop_job(out);
             for body in self.bodies.drain(..) {
                 self.lying.is_done_with(body.at, now);
@@ -1196,9 +1346,10 @@ impl Pack {
         if self.job.is_none() {
             return false;
         }
-        let wants_food = self.food_at_hand(world, knowledge) < def.food;
+        let food = self.food_at_hand(world, knowledge);
+        let wants_food = food < def.food;
         let bag = self.carried(world);
-        let full = self.bag_full(world);
+        let places = self.free_places(world);
         let hands_free = self.hands_free(now);
         let Some(job) = self.job.as_mut() else { return false };
         let things = &world.rules.things;
@@ -1272,9 +1423,12 @@ impl Pack {
             }
         }
         job.held = Some(body.items.len());
+        // A partial move leaves just as many slots in the body.
+        let left = |id| body.items.iter().filter(|item| item.id == id).map(Item::count).sum::<u32>();
         if let Some((before, item, since, to_sell)) = job.moving {
-            if body.items.len() < before {
-                self.shops.took_to_sell(item, to_sell);
+            let taken = before.saturating_sub(left(item));
+            if taken > 0 {
+                self.shops.took_to_sell(item, to_sell.min(taken));
                 if !job.whose.is_its_own() {
                     self.stole = Some(self.body);
                 }
@@ -1286,52 +1440,63 @@ impl Pack {
             }
             return true;
         }
-        let throws = |item: &ot_game::Item| {
-            let arms = world.item_types().arms(item.id);
-            thrown && arms.is_some_and(|a| a.kind == WeaponKind::Distance && a.ammo.is_none())
-        };
+        let throwable = |item: &Item| world.item_types().arms(item.id).is_some_and(thrown);
+        let throws = |item: &Item| needs_throws && throwable(item);
         // What is taken to be kept, and what only because a shop pays for it.
         let kept = |item: &ot_game::Item| {
             let name = world.items().name(item.id).to_lowercase();
             def.take.contains(&name) || knowledge.food(item.id).is_some() || throws(item)
         };
-        // Something better than what it wears, unless it has one like it already.
-        let better = |item: &ot_game::Item| {
-            !self.unwearable.contains(&item.id)
-                && !bag.iter().any(|own| own.id == item.id)
-                && gear::improves(world, &self.vocation, item.id).is_some()
-        };
-        let to_sell = |item: &ot_game::Item| {
-            !kept(item)
-                && !better(item)
-                && def.worth.is_some_and(|worth| knowledge.worth(item.id, here) >= worth.max(1))
+        // The last free place is for coins, unless gold has one: with it gone, that all stays
+        // behind. Only what the bot is better off with may have it too.
+        let coin = |item: &Item| things.coin(&world.items().name(item.id).to_lowercase());
+        let spare = usize::from(!bag.iter().any(|own| coin(own) == 1 && own.count() < things.pile));
+        let matters = |item: &Item| {
+            let starving = food == 0 && knowledge.food(item.id).is_some();
+            coin(item) > 0 || throws(item) || starving || self.is_better(world, item.id)
         };
         // The server fills the first pile that is not full.
-        let fits_on_a_pile = |item: &Item| {
-            world.items().get(item.id).is_some_and(|kind| kind.is_stackable())
-                && bag
-                    .iter()
-                    .find(|own| own.id == item.id && own.count() < things.pile)
-                    .is_some_and(|own| own.count() + item.count() <= things.pile)
+        let fits = |item: &Item| {
+            let left_free = if matters(item) { 0 } else { spare };
+            if places > left_free {
+                return item.count().min(things.pile);
+            }
+            if !world.items().get(item.id).is_some_and(|kind| kind.is_stackable()) {
+                return 0;
+            }
+            bag.iter()
+                .find(|own| own.id == item.id && own.count() < things.pile)
+                .map_or(0, |own| item.count().min(things.pile - own.count()))
         };
-        let wanted = |item: &ot_game::Item| {
-            !job.stuck.contains(&item.id)
-                && (room || throws(item))
-                && (!full || fits_on_a_pile(item))
-                && (wants_food || knowledge.food(item.id).is_none())
-                && (kept(item) || better(item) || to_sell(item))
-        };
-        match body.items.iter().position(wanted) {
-            Some(slot) => {
+        let wanted = body.items.iter().enumerate().find_map(|(slot, item)| {
+            if throwable(item) && !self.can_use(world, item.id) {
+                return None;
+            }
+            let count = fits(item);
+            if count == 0
+                || self.job.as_ref()?.stuck.contains(&item.id)
+                || !(room || throws(item))
+                || (!wants_food && knowledge.food(item.id).is_some())
+            {
+                return None;
+            }
+            if kept(item) || self.is_better(world, item.id) {
+                return Some((slot, count, 0));
+            }
+            self.to_sell(def, world, knowledge, here, item.id).then_some((slot, count, count))
+        });
+        match (wanted, self.job.as_mut()) {
+            (Some((slot, count, for_a_shop)), Some(job)) => {
                 let item = body.items[slot];
-                let for_a_shop = if to_sell(&item) { item.count().min(things.pile) } else { 0 };
                 let from = Place::Held { container: number, index: slot as u8 };
-                let count = item.count().min(things.pile) as u8;
-                out.push(Deed::MoveThing { from, item_id: item.id, to: Place::Worn(BACK), count });
-                job.moving = Some((body.items.len(), item.id, now, for_a_shop));
+                out.push(Deed::MoveThing { from, item_id: item.id, to: Place::Worn(BACK), count: count as u8 });
+                if count < item.count() {
+                    job.stuck.push(item.id);
+                }
+                job.moving = Some((left(item.id), item.id, now, for_a_shop));
                 self.asks_and_waits(now, pause(rng));
             }
-            None => {
+            _ => {
                 out.push(Deed::CloseContainer(number));
                 self.job = None;
                 self.hands_free_at = now + pause(rng);
@@ -1405,7 +1570,7 @@ pub fn prefers(rules: &Rules, vocation: &str) -> Option<WeaponKind> {
 /// use at once before a bow with nothing to shoot, its vocation's kind before
 /// another, and what is in its hand before what is in the backpack. An archer
 /// takes the bow it has arrows for before a spear. `None` for a bot with
-/// nothing of the kind. `refused` are things the server would not let it put on.
+/// nothing of the kind.
 pub struct Weapon<'a> {
     /// Where in the backpack it lies; `None` when it is in a hand.
     pub carried: Option<usize>,
@@ -1414,6 +1579,8 @@ pub struct Weapon<'a> {
     pub loaded: bool,
 }
 
+type WeaponRank = (u32, u32, bool);
+
 /// Everything the bot could fight with, each with what it is worth to it:
 /// what is in its hands first, then the backpack in its order.
 fn weapons<'a>(
@@ -1421,10 +1588,10 @@ fn weapons<'a>(
     inventory: &Inventory,
     bag: &[Item],
     quiver: Option<&Container>,
-    refused: &[u16],
+    can_use: &dyn Fn(u16) -> bool,
     prefers: Option<WeaponKind>,
-) -> Vec<(u32, Weapon<'a>)> {
-    let arms = |item: &Item| items.arms(item.id).filter(|_| !refused.contains(&item.id));
+) -> Vec<(WeaponRank, Weapon<'a>)> {
+    let arms = |item: &Item| items.arms(item.id).filter(|_| can_use(item.id));
     let held = || HANDS.iter().filter_map(|slot| inventory[*slot].as_ref());
     let everything = || bag.iter().chain(held()).chain(inventory[BELT].iter());
     let loaded = |weapon: &Arms| match weapon.ammo.as_deref() {
@@ -1442,10 +1609,11 @@ fn weapons<'a>(
     let fights = |item: &Item| arms(item).filter(|a| fights(a.kind));
     let worth = |weapon: &Weapon| {
         let archer = prefers == Some(WeaponKind::Distance) && weapon.arms.ammo.is_some();
-        (u32::from(weapon.loaded) * 100)
-            + (u32::from(weapon.carried.is_none()) * 10)
-            + (u32::from(prefers == Some(weapon.arms.kind)) * 20)
-            + (u32::from(archer) * 15)
+        let priority =
+            u32::from(weapon.loaded) * 100 + u32::from(prefers == Some(weapon.arms.kind)) * 20 + u32::from(archer) * 15;
+        // A loaded bow still comes first. Between spears, take the stronger pile.
+        let spear = prefers == Some(WeaponKind::Distance) && thrown(weapon.arms);
+        (priority, if spear { weapon.arms.attack + weapon.arms.elemental } else { 0 }, weapon.carried.is_none())
     };
     let in_hand = held().filter_map(fights).map(|arms| Weapon { carried: None, arms, loaded: loaded(arms) });
     let in_bag = bag.iter().enumerate().filter_map(|(index, item)| {
@@ -1460,13 +1628,13 @@ pub fn weapon<'a>(
     inventory: &Inventory,
     bag: &[Item],
     quiver: Option<&Container>,
-    refused: &[u16],
+    can_use: &dyn Fn(u16) -> bool,
     prefers: Option<WeaponKind>,
 ) -> Option<Weapon<'a>> {
     // The first of the best: nobody swaps one blade for another like it.
-    weapons(items, inventory, bag, quiver, refused, prefers)
+    weapons(items, inventory, bag, quiver, can_use, prefers)
         .into_iter()
-        .fold(None, |best: Option<(u32, Weapon)>, next| match best {
+        .fold(None, |best: Option<(WeaponRank, Weapon)>, next| match best {
             Some(best) if best.0 >= next.0 => Some(best),
             _ => Some(next),
         })
@@ -1476,6 +1644,10 @@ pub fn weapon<'a>(
 /// Whether this is something to fight with, in a hand.
 pub fn fights(kind: WeaponKind) -> bool {
     matches!(kind, WeaponKind::Melee | WeaponKind::Wand | WeaponKind::Distance)
+}
+
+fn thrown(arms: &Arms) -> bool {
+    arms.kind == WeaponKind::Distance && arms.ammo.is_none()
 }
 
 fn is_ammo(arms: &Arms, kind: &str) -> bool {
@@ -1493,12 +1665,14 @@ fn arming(
     inventory: &Inventory,
     number: u8,
     bag: &[Item],
-    room: bool,
+    free: usize,
     quiver: Option<&Container>,
-    refused: &[u16],
+    can_use: &dyn Fn(u16) -> bool,
     prefers: Option<WeaponKind>,
     pile: u32,
+    fighting: bool,
 ) -> Option<(Deed, Option<Slot>)> {
+    let room = free > 0;
     let stow = |slot: Slot, item: Item| {
         let (from, to, count) = (Place::Worn(slot), Place::Worn(BACK), item.count().min(pile) as u8);
         room.then_some((Deed::MoveThing { from, item_id: item.id, to, count }, None))
@@ -1515,13 +1689,18 @@ fn arming(
     if let Some(item) = inventory[BELT].filter(|item| room && arms(item).is_some_and(|a| fights(a.kind))) {
         return stow(BELT, item);
     }
-    let Some(choice) = weapon(items, inventory, bag, quiver, refused, prefers).filter(|choice| choice.loaded) else {
+    let Some(choice) = weapon(items, inventory, bag, quiver, can_use, prefers).filter(|choice| choice.loaded) else {
         // Nothing to fight with: a bow without arrows is not held like a club.
         let empty = |(_, item): &(Slot, Item)| arms(item).is_some_and(|a| fights(a.kind) && a.ammo.is_some());
         let (slot, item) = HANDS.iter().filter_map(held).find(empty)?;
         return stow(slot, item);
     };
     if let Some(index) = choice.carried {
+        // Keep throwing until the fight ends or the pile in hand runs out.
+        let in_use = |(_, item): (Slot, Item)| can_use(item.id) && arms(&item).is_some_and(thrown);
+        if fighting && thrown(choice.arms) && HANDS.iter().filter_map(held).any(in_use) {
+            return None;
+        }
         // Hands in the way go first: another weapon, a shield where a bow needs
         // both hands, arrows the shop put there.
         let in_the_way = |(slot, item): &(Slot, Item)| {
@@ -1531,26 +1710,30 @@ fn arming(
             }
             choice.arms.two_handed || *slot == WEAPON_HAND || arms(item).is_some_and(|a| a.two_handed || fights(a.kind))
         };
-        return match HANDS.iter().filter_map(held).find(in_the_way) {
+        // If only the shield fits, the spear stays in hand and the shield goes straight back on.
+        let mut blocked = HANDS.iter().filter_map(held).filter(in_the_way);
+        if blocked.clone().count() > free {
+            return None;
+        }
+        return match blocked.next() {
             Some((slot, item)) => stow(slot, item),
             None => Some(wear(index, WEAPON_HAND)),
         };
     }
     let Some(kind) = choice.arms.ammo.as_deref() else {
         // Nothing to shoot with a spear: the quiver makes room for a shield.
-        let shield =
-            |item: &Item| !refused.contains(&item.id) && arms(item).is_some_and(|a| a.kind == WeaponKind::Shield);
+        let shield = |item: &Item| can_use(item.id) && arms(item).is_some_and(|a| a.kind == WeaponKind::Shield);
         let quiver = inventory[QUIVER_HAND].filter(|item| is_quiver(items, item.id))?;
         return (!choice.arms.two_handed && bag.iter().any(shield)).then(|| stow(QUIVER_HAND, quiver)).flatten();
     };
-    let ammo = |item: &Item| !refused.contains(&item.id) && items.arms(item.id).is_some_and(|a| is_ammo(a, kind));
+    let ammo = |item: &Item| can_use(item.id) && items.arms(item.id).is_some_and(|a| is_ammo(a, kind));
     let spare = bag.iter().position(ammo);
     if items.has_quivers() {
         if let Some((slot, item)) = HANDS.iter().filter_map(held).find(|(_, item)| ammo(item)) {
             return stow(slot, item);
         }
         let Some((slot, _)) = quiver::worn(items, inventory) else {
-            let own = |item: &Item| is_quiver(items, item.id) && !refused.contains(&item.id);
+            let own = |item: &Item| is_quiver(items, item.id) && can_use(item.id);
             let index = bag.iter().position(own)?;
             return match inventory[QUIVER_HAND] {
                 Some(item) => stow(QUIVER_HAND, item),
@@ -1584,7 +1767,7 @@ pub(crate) mod tests {
     pub(crate) const SWORD: u16 = 1;
     pub(crate) const BOW: u16 = 2;
     pub(crate) const ARROW: u16 = 3;
-    const SHIELD: u16 = 4;
+    pub(crate) const SHIELD: u16 = 4;
     pub(crate) const HAM: u16 = 5;
     pub(crate) const COIN: u16 = 6;
     const PLATINUM: u16 = 10;
@@ -1616,6 +1799,9 @@ pub(crate) mod tests {
             range,
             ammo: ammo.map(str::to_string),
             two_handed,
+            level: 0,
+            attack: 0,
+            elemental: 0,
         };
         items.set_arms(SWORD, arms(WeaponKind::Melee, 0, None, false));
         items.set_arms(BOW, arms(WeaponKind::Distance, 6, Some("arrow"), true));
@@ -1638,11 +1824,12 @@ pub(crate) mod tests {
         prefers: Option<WeaponKind>,
     ) -> Option<(Deed, Option<Slot>)> {
         let pile = crate::profile::rules().things.pile;
-        super::arming(items, inventory, number, bag, room, None, refused, prefers, pile)
+        let free = if room { HANDS.len() } else { 0 };
+        super::arming(items, inventory, number, bag, free, None, &|id| !refused.contains(&id), prefers, pile, false)
     }
 
     /// Does what the server would do with the move, so the next can be asked for.
-    fn carry_out(step: &Deed, inventory: &mut Inventory, bag: &mut Vec<Item>) {
+    pub(crate) fn carry_out(step: &Deed, inventory: &mut Inventory, bag: &mut Vec<Item>) {
         let Deed::MoveThing { from, to, .. } = step else { panic!("{step:?}") };
         let item = match *from {
             Place::Held { index, .. } => bag.remove(usize::from(index)),
@@ -1653,6 +1840,47 @@ pub(crate) mod tests {
             Place::Worn(BACK) => bag.insert(0, item),
             Place::Worn(slot) => assert!(inventory[slot].replace(item).is_none(), "the slot was taken"),
             _ => panic!("{step:?}"),
+        }
+    }
+
+    #[test]
+    fn a_looted_spear_waits_for_the_fight_to_end_unless_the_hand_is_empty() {
+        use crate::world::tests::{creature, world};
+        let mut world = world();
+        let rat = 0x4000_0001;
+        let add = ot_game::Report::TileAdd {
+            pos: Position::new(101, 100, 7),
+            stack_pos: 1,
+            thing: creature(rat, "Rat", true, 0),
+        };
+        world.apply(add, 0.0, &mut Vec::new());
+        let mut types = items();
+        let arms = types.arms(SPEAR).unwrap().clone();
+        types.set_arms(11, Arms { level: 25, attack: 35, ..arms });
+        world.set_items_for_tests(std::rc::Rc::new(types));
+        world.stats.level = 25;
+        let mut rng = Rng::seeded(1);
+        for empty in [true, false] {
+            world.inventory[WEAPON_HAND] = (!empty).then(|| Item::new(SPEAR));
+            let items = vec![Item::new(11)];
+            world.containers.insert(0, Container { capacity: 20, items, ..Default::default() });
+            let mut pack = Pack::of("paladin").with_open_bag(0);
+            pack.watch(&world, &Knowledge::default(), Some(rat), 0.0);
+            let mut moves = Vec::new();
+            for tick in 1..10 {
+                if tick == 2 && !empty {
+                    world.creatures.remove(&rat);
+                }
+                let mut out = Vec::new();
+                pack.arm(&world, f64::from(tick), &mut rng, &mut out);
+                for step in out {
+                    moves.push(tick);
+                    carry_out(&step, &mut world.inventory, &mut world.containers.get_mut(&0).unwrap().items);
+                }
+            }
+            assert_eq!(moves[0], if empty { 1 } else { 2 });
+            assert_eq!(moves.len(), if empty { 1 } else { 2 });
+            assert_eq!(world.inventory[WEAPON_HAND], Some(Item::new(11)));
         }
     }
 
@@ -1679,22 +1907,46 @@ pub(crate) mod tests {
         assert_eq!(bag.iter().map(|item| item.id).collect::<Vec<_>>(), [HAM, SHIELD, HAM]);
     }
 
-    const QUIVER: u16 = 10;
+    pub(crate) const QUIVER: u16 = 10;
     const BOLT: u16 = 11;
 
     /// The items of a world where bows shoot out of a quiver.
-    fn items_with_quivers() -> ItemTypes {
+    pub(crate) fn items_with_quivers() -> ItemTypes {
         let mut items = items();
         let stackable = ot_data::items::flag::STACKABLE;
         items.add(ot_data::ItemType { id: QUIVER, ..Default::default() });
         items.shoot_out_of_quivers();
         items.add(ot_data::ItemType { id: BOLT, flags: stackable, ..Default::default() });
-        let arms =
-            |kind, ammo: Option<&str>| Arms { kind, range: 0, ammo: ammo.map(str::to_string), two_handed: false };
+        let arms = |kind, ammo: Option<&str>| Arms {
+            kind,
+            range: 0,
+            ammo: ammo.map(str::to_string),
+            two_handed: false,
+            level: 0,
+            attack: 0,
+            elemental: 0,
+        };
         items.set_arms(QUIVER, arms(WeaponKind::Quiver, None));
         // Another arrow, for all the bow knows.
         items.set_arms(BOLT, arms(WeaponKind::Ammunition, Some("arrow")));
         items
+    }
+
+    #[test]
+    fn the_bow_skips_a_pile_above_the_archers_level() {
+        let mut types = items_with_quivers();
+        let mut high = types.arms(BOLT).unwrap().clone();
+        high.level = 40;
+        types.set_arms(BOLT, high);
+        let mut world = World::new(std::rc::Rc::new(types), crate::profile::rules());
+        world.stats.level = 25;
+        world.inventory[WEAPON_HAND] = Some(Item::new(BOW));
+        world.inventory[QUIVER_HAND] = Some(Item::new(QUIVER));
+        let items = vec![Item::new(BOLT), Item::new(ARROW)];
+        world.containers.insert(1, Container { item: Some(Item::new(QUIVER)), items, ..Default::default() });
+        let pack = Pack::of("paladin");
+        assert_eq!(pack.fights_with(&world), Some(WeaponKind::Distance));
+        assert_eq!(pack.shots(&world, "arrow"), 1);
     }
 
     #[test]
@@ -1704,7 +1956,7 @@ pub(crate) mod tests {
         let pile = crate::profile::rules().things.pile;
         let of = |id, count| Item { id, subtype: Some(count) };
         let next = |inventory: &Inventory, bag: &[Item], open: Option<&Container>| {
-            super::arming(&items, inventory, 0, bag, true, open, &[], archer, pile)
+            super::arming(&items, inventory, 0, bag, HANDS.len(), open, &|_| true, archer, pile, false)
         };
         let from_bag = |index, item_id, to, count| {
             let from = Place::Held { container: 0, index };
@@ -1757,6 +2009,68 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_paladin_keeps_its_shield_until_there_is_room_for_both_spear_and_shield() {
+        use ot_data::items::{Gear, WornOn};
+
+        let mut types = items_with_quivers();
+        let shield = Gear { on: WornOn::Shield, worth: 10, line: String::new(), level: 0, vocations: vec![] };
+        types.set_gear(SHIELD, shield);
+        let mut world = World::new(std::rc::Rc::new(types), crate::profile::rules());
+        world.inventory[BACK] = Some(Item::new(BACKPACK));
+        world.inventory[WEAPON_HAND] = Some(Item::new(SPEAR));
+        world.inventory[QUIVER_HAND] = Some(Item::new(SHIELD));
+        let arrows = Item { id: ARROW, subtype: Some(100) };
+        let items = vec![Item::new(HAM), Item::new(BOW), Item::new(QUIVER), arrows, arrows, arrows];
+        let bag = Container { item: Some(Item::new(BACKPACK)), capacity: 7, items, ..Default::default() };
+        world.containers.insert(0, bag);
+        let (mut pack, mut rng) = (Pack::of("paladin").with_open_bag(0), Rng::seeded(1));
+        let mut run = |world: &mut World, start| {
+            let mut moves = Vec::new();
+            for tick in start..start + 240 {
+                let mut out = Vec::new();
+                pack.tick(world, f64::from(tick) * 0.25, &mut rng, &mut out);
+                for deed in out {
+                    match deed {
+                        Deed::UseItem { item_id: QUIVER, index, .. } => {
+                            let open = Container { item: Some(Item::new(QUIVER)), capacity: 4, ..Default::default() };
+                            world.containers.insert(index, open);
+                        }
+                        Deed::MoveThing { item_id, from, to, .. } => {
+                            moves.push(item_id);
+                            let bag = &mut world.containers.get_mut(&0).unwrap().items;
+                            if let (ARROW, Place::Held { index, .. }, Place::Worn(QUIVER_HAND)) = (item_id, from, to) {
+                                let pile = bag.remove(usize::from(index));
+                                world.containers.get_mut(&1).unwrap().items.push(pile);
+                            } else {
+                                carry_out(&deed, &mut world.inventory, bag);
+                                if item_id == QUIVER && to == Place::Worn(BACK) {
+                                    world.containers.remove(&1);
+                                }
+                            }
+                        }
+                        _ => panic!("{deed:?}"),
+                    }
+                }
+            }
+            moves
+        };
+        let hands = |world: &World| [WEAPON_HAND, QUIVER_HAND].map(|slot| world.inventory[slot].map(|i| i.id));
+        // One free place holds the shield, but then where would the spear go?
+        let moves = run(&mut world, 1);
+        assert!(moves.is_empty(), "{moves:?}");
+        assert_eq!(hands(&world), [Some(SPEAR), Some(SHIELD)]);
+        // After a meal there is room for both.
+        world.containers.get_mut(&0).unwrap().items.remove(0);
+        assert_eq!(run(&mut world, 241), [SHIELD, SPEAR, BOW, QUIVER, ARROW, ARROW, ARROW]);
+        assert_eq!(hands(&world), [Some(BOW), Some(QUIVER)]);
+        assert_eq!(world.containers[&1].items, [arrows; 3]);
+        // Out of arrows, back to the spear and shield.
+        world.containers.get_mut(&1).unwrap().items.clear();
+        assert_eq!(run(&mut world, 481), [BOW, SPEAR, QUIVER, SHIELD]);
+        assert_eq!(hands(&world), [Some(SPEAR), Some(SHIELD)]);
+    }
+
+    #[test]
     fn a_quiver_put_away_empty_is_not_taken_for_a_full_one() {
         let mut world = World::new(std::rc::Rc::new(items_with_quivers()), crate::profile::rules());
         world.inventory[BACK] = Some(Item::new(BACKPACK));
@@ -1773,6 +2087,8 @@ pub(crate) mod tests {
         let arrows = Item { id: ARROW, subtype: Some(50) };
         world.containers.insert(0, bag(vec![Item::new(BOW), Item::new(QUIVER), arrows]));
         assert_eq!(throws(&pack, &world), None, "arrows again: the bow");
+        pack.last_quiver = Some(bag(vec![arrows]));
+        assert_eq!(pack.shots(&world, "arrow"), 100, "both in the backpack and in the stowed quiver");
     }
 
     #[test]
@@ -2043,7 +2359,12 @@ pub(crate) mod tests {
                 pack.loot(&loot, &world, &knowledge, &mut mover, &mut rng, false, 1.0, &mut out);
                 if capacity == 3 {
                     assert!(matches!(out[..], [Deed::MoveThing { item_id: COIN, count: 60, .. }]));
-                    world.containers.get_mut(&1).unwrap().items.pop();
+                    let body = &mut world.containers.get_mut(&1).unwrap().items;
+                    if first.id == COIN {
+                        body[0] = gold(1);
+                    } else {
+                        body.pop();
+                    }
                     world.containers.get_mut(&0).unwrap().items[0] = gold(100);
                     out.clear();
                     for now in [2.0, 3.0] {
@@ -2058,12 +2379,77 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn the_last_free_place_is_for_coins() {
+        let at = Position::new(102, 102, 7);
+        let mut world = World::new(std::rc::Rc::new(items()), crate::profile::rules());
+        world.pos = Some(at);
+        world.stats.free_capacity = 100_000;
+        let take = vec!["gold coin".into(), "platinum coin".into(), "sword".into()];
+        let loot = Loot { take, free_ounces: 17, food: 12, worth: None, keep: Vec::new() };
+        let (mut knowledge, mut mover, mut rng) = (Knowledge::default(), Mover::default(), Rng::seeded(1));
+        knowledge.learn_foods(&[ot_data::foods::Food { item: HAM, filling: 30 }]);
+        let gold = |count| Item { id: COIN, subtype: Some(count) };
+        let mut takes = |carried: &[Item], body: &[Item]| {
+            world.containers.insert(0, Container { capacity: 3, items: carried.to_vec(), ..Default::default() });
+            world.containers.insert(1, Container { items: body.to_vec(), ..Default::default() });
+            let job = Job { at, open: Some(1), ..Job::default() };
+            let mut pack = Pack { job: Some(job), ..Pack::default() }.with_open_bag(0);
+            let mut out = Vec::new();
+            pack.loot(&loot, &world, &knowledge, &mut mover, &mut rng, false, 1.0, &mut out);
+            match out[..] {
+                [Deed::MoveThing { item_id, .. }] => Some(item_id),
+                _ => None,
+            }
+        };
+        let sword = Item::new(SWORD);
+        assert_eq!(takes(&[sword], &[sword, gold(5)]), Some(SWORD), "two places");
+        assert_eq!(takes(&[sword, sword], &[sword, gold(5)]), Some(COIN), "one place, and no coins yet");
+        assert_eq!(takes(&[sword, gold(100)], &[sword, gold(5)]), Some(COIN), "no more fit on that pile");
+        assert_eq!(takes(&[sword, gold(40)], &[sword, gold(5)]), Some(SWORD), "the coins have their place");
+        assert_eq!(takes(&[sword, sword], &[sword]), None);
+        assert_eq!(takes(&[sword, sword], &[sword, Item::new(PLATINUM)]), Some(PLATINUM));
+        let ham = Item::new(HAM);
+        assert_eq!(takes(&[sword, sword], &[ham]), Some(HAM), "with nothing to eat that comes first");
+        assert_eq!(takes(&[sword, ham], &[ham, gold(5)]), Some(COIN), "it has something to eat");
+    }
+
+    #[test]
+    fn it_tops_up_the_first_pile_and_leaves_the_rest_in_the_body() {
+        let at = Position::new(102, 102, 7);
+        let mut world = World::new(std::rc::Rc::new(items()), crate::profile::rules());
+        world.pos = Some(at);
+        let gold = |count| Item { id: COIN, subtype: Some(count) };
+        let items = vec![gold(100), gold(98), gold(40)];
+        world.containers.insert(0, Container { capacity: 3, items, ..Default::default() });
+        world.containers.insert(1, Container { items: vec![gold(14)], ..Default::default() });
+        let job = Job { at, open: Some(1), ..Job::default() };
+        let mut pack = Pack { job: Some(job), ..Pack::default() }.with_open_bag(0);
+        let loot = Loot { take: vec!["gold coin".into()], free_ounces: 0, food: 0, worth: None, keep: Vec::new() };
+        let (knowledge, mut mover, mut rng) = (Knowledge::default(), Mover::default(), Rng::seeded(1));
+        let mut out = Vec::new();
+        pack.loot(&loot, &world, &knowledge, &mut mover, &mut rng, false, 1.0, &mut out);
+        assert!(matches!(out[..], [Deed::MoveThing { item_id: COIN, count: 2, .. }]));
+        world.containers.get_mut(&0).unwrap().items[1] = gold(100);
+        world.containers.get_mut(&1).unwrap().items[0] = gold(12);
+        out.clear();
+        for now in [2.0, 3.0, 4.0] {
+            pack.loot(&loot, &world, &knowledge, &mut mover, &mut rng, false, now, &mut out);
+            assert!(!pack.is_taking());
+        }
+        assert_eq!(out, [Deed::CloseContainer(1)]);
+    }
+
+    #[test]
     fn short_of_room_it_takes_only_spears_it_still_needs() {
         let at = Position::new(102, 102, 7);
         let mut world = World::new(std::rc::Rc::new(items()), crate::profile::rules());
         world.pos = Some(at);
         world.stats.free_capacity = 50;
-        let items = vec![Item::new(COIN), Item::new(SPEAR)];
+        let mut types = world.items().clone();
+        let arms = types.arms(SPEAR).unwrap().clone();
+        types.set_arms(11, Arms { level: 25, ..arms });
+        world.set_items_for_tests(std::rc::Rc::new(types));
+        let items = vec![Item::new(COIN), Item::new(11), Item::new(SPEAR)];
         world.containers.insert(1, Container { items, ..Default::default() });
         let loot = Loot { take: vec!["gold coin".into()], free_ounces: 17, food: 0, worth: None, keep: Vec::new() };
         let (knowledge, mut mover, mut rng) = (Knowledge::default(), Mover::default(), Rng::seeded(1));
@@ -2383,7 +2769,7 @@ pub(crate) mod tests {
         assert_eq!(settle(&mut inventory, &mut bag, archer), 1);
         assert_eq!((inventory[Slot::RightHand], inventory[Slot::LeftHand]), (None, None));
         let types = items();
-        let none = weapon(&types, &inventory, &bag, None, &[], archer);
+        let none = weapon(&types, &inventory, &bag, None, &|_| true, archer);
         assert!(none.is_some_and(|bow| !bow.loaded && bow.carried.is_some()), "all it has is the empty bow");
         // A sword it finds is better than fists.
         bag.push(Item::new(SWORD));

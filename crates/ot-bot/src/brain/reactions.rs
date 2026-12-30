@@ -5,12 +5,14 @@
 //!
 //! What can trigger a reaction is decided here; the lines and numbers are data.
 
-use super::company::first_name;
+use super::company::{self, first_name};
 use super::relations::Tie;
+use super::talk::Hearings;
 use crate::config::Personality;
+use crate::day::talks::{Outcome, Reply};
 use crate::rng::Rng;
 use crate::voice::Voice;
-use crate::world::{Event, World};
+use crate::world::{Creature, Event, World};
 use ot_game::deed::Speech;
 use ot_game::Deed;
 use ot_game::{CreatureKind, Direction, Position};
@@ -67,6 +69,7 @@ pub struct ReactionDef {
 }
 
 struct Pending {
+    replies: Vec<Reply>,
     reaction: usize,
     person: String,
     person_id: u32,
@@ -127,6 +130,11 @@ fn is_hello(text: &str, words: &[String]) -> bool {
     })
 }
 
+/// Whether the reactions see to this line: a hello.
+pub(super) fn greets(defs: &[ReactionDef], text: &str) -> bool {
+    defs.iter().any(|def| def.on == Trigger::Greeted && is_hello(text, &def.words))
+}
+
 impl Reactions {
     fn chance(def: &ReactionDef, person: &str, person_at: Position, scene: &Scene) -> f64 {
         let base = if scene.bots.contains(&person.to_lowercase()) { def.chance_for_bots } else { def.chance };
@@ -160,9 +168,20 @@ impl Reactions {
     }
 
     pub fn on_events(&mut self, defs: &[ReactionDef], events: &[Event], scene: &Scene, rng: &mut Rng) {
+        self.listening(defs, events.iter().enumerate(), scene, rng, &mut Hearings::new());
+    }
+
+    pub(super) fn listening<'a>(
+        &mut self,
+        defs: &[ReactionDef],
+        events: impl Iterator<Item = (usize, &'a Event)>,
+        scene: &Scene,
+        rng: &mut Rng,
+        hearings: &mut Hearings,
+    ) {
         let (Some(me), Some(here)) = (scene.world.me(), scene.world.pos) else { return };
         let now = scene.now;
-        for event in events {
+        for (i, event) in events {
             let Event::Heard { speaker, class, text, pos: Some(pos), .. } = event else { continue };
             if *class != ot_game::Voice::Say || speaker.eq_ignore_ascii_case(&me.name) {
                 continue;
@@ -177,6 +196,7 @@ impl Reactions {
             let (other_id, other_pos) = (other.id, other.pos);
             // One hello is one hello, however many reactions listen for it.
             let mut counted = false;
+            let mut hearing = hearings.get_mut(&i);
             for (index, def) in defs.iter().enumerate().filter(|(_, d)| d.on == Trigger::Greeted) {
                 if !is_hello(text, &def.words) || !is_for(def, (scene.tie)(speaker), defs) {
                     continue;
@@ -187,9 +207,18 @@ impl Reactions {
                 if pos.z != here.z || pos.distance(here) > def.within {
                     continue;
                 }
+                if let Some(line) = hearing.as_deref_mut() {
+                    line.greeting(def);
+                }
                 let key = speaker.to_lowercase();
                 // Their hello answers the bot's own.
                 if self.greeted.get(&key).is_some_and(|t| now - t < ANSWER_WINDOW_SECONDS) {
+                    // "hi, what level?" asks for more than that.
+                    let said = company::without_name(&words_of(text), &me.name, &[]).0;
+                    let bare = def.words.iter().any(|hello| words_of(hello) == said);
+                    if let Some(line) = hearing.as_deref_mut().filter(|_| bare) {
+                        line.no_reply_expected();
+                    }
                     continue;
                 }
                 let named = words_of(text).contains(&first_name(&me.name).to_lowercase());
@@ -200,11 +229,15 @@ impl Reactions {
                 // Already about to say something to them: that will do for an answer.
                 if let Some(pending) = self.pending.iter_mut().find(|p| p.person_id == other_id) {
                     pending.named |= named;
+                    if let Some(line) = hearing.take() {
+                        pending.replies.push(line.expecting(false));
+                    }
                     continue;
                 }
                 if named || rng.chance(Self::chance(def, speaker, other_pos, scene)) {
                     let due = now + rng.range(def.delay.0, def.delay.1);
                     self.pending.push(Pending {
+                        replies: hearing.take().map(|line| line.expecting(false)).into_iter().collect(),
                         reaction: index,
                         person: speaker.clone(),
                         person_id: other_id,
@@ -234,6 +267,9 @@ impl Reactions {
     ) -> Option<f64> {
         let (Some(me), Some(here)) = (scene.world.me(), scene.world.pos) else { return None };
         let now = scene.now;
+        let can_greet = |other: &Creature| {
+            other.health_percent > 0 && !super::hunting::is_badly_hurt(other, scene.personality.social)
+        };
         if now >= self.next_look {
             self.next_look = now + LOOK_EVERY_SECONDS;
             self.forget_the_old(defs, now);
@@ -243,6 +279,7 @@ impl Reactions {
                     .visible_creatures()
                     .filter(|c| c.kind == CreatureKind::Player && c.id != me.id)
                     .filter(|c| c.pos.z == here.z && c.pos.distance(here) <= def.within)
+                    .filter(|c| can_greet(c))
                     .map(|c| (c.id, c.name.clone(), c.pos))
                     .collect();
                 for (id, name, at) in near {
@@ -257,6 +294,7 @@ impl Reactions {
                     if rng.chance(Self::chance(def, &name, at, scene)) {
                         let due = now + rng.range(def.delay.0, def.delay.1);
                         self.pending.push(Pending {
+                            replies: Vec::new(),
                             reaction: index,
                             person: name,
                             person_id: id,
@@ -281,26 +319,39 @@ impl Reactions {
         self.pending = waiting;
         for mut pending in due {
             let Some(def) = defs.get(pending.reaction) else { continue };
-            // Too soon after the last one: say nothing rather than chatter.
-            if self.last_used.get(&def.name).is_some_and(|t| now - t < def.cooldown_seconds) {
-                continue;
-            }
             // The other one walked off in the meantime. Once the bot is typing, or was
             // called by name, being in sight is enough.
-            let Some(other) = scene.world.visible_creatures().find(|c| c.id == pending.person_id) else { continue };
+            let Some(other) = scene.world.creatures.get(&pending.person_id).filter(|c| c.visible) else { continue };
             let committed = pending.named || pending.line.is_some();
             if other.pos.z != here.z || (!committed && other.pos.distance(here) > def.within + 3) {
+                continue;
+            }
+            // Keep the greeting here until it can be said, so we can still check their health.
+            if !can_greet(other) || (pending.line.is_some() && !voice.can_say_now(now)) {
+                self.pending.push(pending);
+                continue;
+            }
+            let silent = || {
+                for reply in &pending.replies {
+                    reply.missed(Outcome::Silent);
+                }
+            };
+            // Too soon after the last one: say nothing rather than chatter.
+            if self.last_used.get(&def.name).is_some_and(|t| now - t < def.cooldown_seconds) {
+                silent();
                 continue;
             }
             let person = pending.person.to_lowercase();
             // One hello per person is enough, whatever set it off.
             if self.greeted.get(&person).is_some_and(|t| now - t < ANSWER_WINDOW_SECONDS) {
+                silent();
                 continue;
             }
             // Others said hello first: mostly leave it at that. This is asked twice,
             // before typing and before sending, because others type at the same time.
             let others = self.hellos.iter().filter(|(t, who)| *t >= pending.created && *who != person).count();
             if !pending.named && (others >= 2 || (others == 1 && rng.chance(0.7))) {
+                silent();
                 continue;
             }
             let Some(line) = pending.line.take() else {
@@ -314,7 +365,7 @@ impl Reactions {
                 self.pending.push(pending);
                 continue;
             };
-            if !voice.say_typed(Speech::Say(line), now) {
+            if !voice.answering(pending.replies, |v| v.say_typed(Speech::Say(line), now)) {
                 continue;
             }
             self.last_used.insert(def.name.clone(), now);
@@ -325,7 +376,12 @@ impl Reactions {
             }
             self.linger_until = now + rng.range(0.6, 1.6);
         }
-        let busy = self.pending.iter().filter(|p| p.named || p.line.is_some()).map(|p| p.due + 0.3);
+        let busy = self
+            .pending
+            .iter()
+            .filter(|p| p.named || p.line.is_some())
+            .filter(|p| scene.world.creatures.get(&p.person_id).is_some_and(can_greet))
+            .map(|p| p.due + 0.3);
         busy.chain((self.linger_until > now).then_some(self.linger_until)).reduce(f64::max)
     }
 }
@@ -417,7 +473,7 @@ say = ["hey"]
             self.world.apply(add, 0.0, &mut Vec::new());
         }
 
-        fn hears(&mut self, speaker: &str, text: &str, now: f64) {
+        fn hears(&mut self, speaker: &str, text: &str, now: f64) -> Hearings {
             let pos = self.world.visible_creatures().find(|c| c.name == speaker).map(|c| c.pos);
             let event = Event::Heard {
                 speaker: speaker.into(),
@@ -430,7 +486,10 @@ say = ["hey"]
                 |name: &str| self.ties.iter().find(|(who, _)| *who == name).map_or(Tie::Stranger, |(_, tie)| *tie);
             let (world, personality, bots) = (&self.world, &self.personality, &self.bots);
             let scene = Scene { world, personality, bots, tie: &tie, now };
-            self.reactions.on_events(&self.defs, &[event], &scene, &mut self.rng);
+            let events = [event];
+            let mut heard = crate::brain::talk::listen(&events, world, &Default::default(), bots, 5, now);
+            self.reactions.listening(&self.defs, events.iter().enumerate(), &scene, &mut self.rng, &mut heard);
+            heard
         }
 
         /// Runs from `from` to `to` in tenths of a second and collects what was said.
@@ -469,6 +528,46 @@ say = ["hey"]
     }
 
     #[test]
+    fn a_badly_hurt_newcomer_is_greeted_once_when_better() {
+        let mut s = Setup::new();
+        s.arrives(7, "Ana Lind", 102, 100);
+        s.world.apply(Report::CreatureHealth { id: 7, percent: 45 }, 0.0, &mut Vec::new());
+        s.run(0.0, 10.0);
+        assert!(s.said.is_empty(), "{:?}", s.said);
+        s.world.apply(Report::CreatureHealth { id: 7, percent: 80 }, 10.0, &mut Vec::new());
+        s.run(10.0, 120.0);
+        assert_eq!(s.said, ["hi Ana"]);
+    }
+
+    #[test]
+    fn even_a_hello_by_name_waits_until_the_other_bot_is_better() {
+        let mut s = Setup::new();
+        s.arrives(7, "Botty McBot", 102, 100);
+        s.world.apply(Report::CreatureHealth { id: 7, percent: 5 }, 0.0, &mut Vec::new());
+        s.hears("Botty McBot", "hi me", 0.0);
+        s.run(0.0, 10.0);
+        assert!(s.said.is_empty(), "{:?}", s.said);
+        assert_eq!(s.standing, None);
+        s.world.apply(Report::CreatureHealth { id: 7, percent: 80 }, 10.0, &mut Vec::new());
+        s.run(10.0, 30.0);
+        assert_eq!(s.said, ["hey"]);
+    }
+
+    #[test]
+    fn a_hello_waits_if_someone_gets_hurt_while_the_bot_types() {
+        let mut s = Setup::new();
+        s.arrives(7, "Ana Lind", 102, 100);
+        s.run(0.0, 2.1);
+        assert!(s.reactions.pending[0].line.is_some());
+        s.world.apply(Report::CreatureHealth { id: 7, percent: 5 }, 2.1, &mut Vec::new());
+        s.run(2.1, 10.0);
+        assert!(s.said.is_empty(), "{:?}", s.said);
+        s.world.apply(Report::CreatureHealth { id: 7, percent: 80 }, 10.0, &mut Vec::new());
+        s.run(10.0, 30.0);
+        assert_eq!(s.said, ["hi Ana"]);
+    }
+
+    #[test]
     fn someone_far_away_or_one_of_the_programs_own_bots_is_not_greeted() {
         let mut s = Setup::new();
         s.personality.social = 1.0;
@@ -486,7 +585,19 @@ say = ["hey"]
         s.run(0.0, 10.0);
         assert_eq!(s.said, ["hi Ana"]);
         // Ana answers. That is the end of it, not the start of a ping-pong.
-        s.hears("Ana Lind", "hi", 11.0);
+        let heard = s.hears("Ana Lind", "hi", 11.0);
+        let report = crate::day::from_facts(heard.into_values().map(crate::day::Fact::Talk).collect());
+        assert!(report.contains("Lines meant for a bot 0 ") && report.contains("heard 1 "));
+        // A question after the hello still wants an answer, and so does a hello to somebody else.
+        let mut two = Setup::new();
+        two.world.creatures.get_mut(&two.world.player_id).unwrap().name = "Two Toes".into();
+        two.arrives(7, "Ana Lind", 102, 100);
+        for text in ["hi, what level?", "hi Two"] {
+            let facts = |heard: Hearings| heard.into_values().map(crate::day::Fact::Talk).collect();
+            let both =
+                [("One", facts(s.hears("Ana Lind", text, 11.5))), ("Two", facts(two.hears("Ana Lind", text, 11.5)))];
+            assert!(crate::day::from_bots(both).contains("Lines meant for a bot 1 "), "{text}");
+        }
         s.run(11.0, 40.0);
         assert_eq!(s.said.len(), 1);
         // Much later she says hello again, and gets an answer.

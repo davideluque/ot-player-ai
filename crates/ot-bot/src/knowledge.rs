@@ -231,6 +231,8 @@ pub struct Knowledge {
     pub healing: Vec<Spell>,
     /// What strikes the creature one is fighting, or whoever stands around one.
     pub strikes: Vec<Spell>,
+    pub runes: Vec<Spell>,
+    pub(crate) elements: HashMap<String, HashMap<String, i32>>,
     /// What players say to cast a spell, in lower case: not talk.
     spell_words: HashSet<String>,
     /// Monsters by lower-case name.
@@ -344,6 +346,8 @@ impl Knowledge {
             doors: HashSet::new(),
             healing: Vec::new(),
             strikes: Vec::new(),
+            runes: Vec::new(),
+            elements: HashMap::new(),
             spell_words: HashSet::new(),
             beasts: HashMap::new(),
             kinds: Vec::new(),
@@ -540,6 +544,11 @@ impl Knowledge {
         self.flags(pos) & bit::DOOR != 0
     }
 
+    /// Others need this tile to come through a door or onto this floor.
+    pub fn is_door_or_landing(&self, pos: Position) -> bool {
+        self.flags(pos) & (bit::DOOR | bit::TOP) != 0
+    }
+
     /// Whether this item is a closed door that opens for whoever uses it.
     pub fn opens(&self, item: u16) -> bool {
         self.doors.contains(&item)
@@ -551,11 +560,17 @@ impl Knowledge {
     }
 
     pub fn learn_spells(&mut self, spells: &Spells) {
-        let said = spells.iter().filter(|s| !s.rune && !s.words.is_empty() && !s.words.starts_with('#'));
+        let said = spells.iter().filter(|s| !s.words.is_empty() && !s.words.starts_with('#'));
         self.spell_words = said.map(|s| s.words.to_lowercase()).collect();
         self.healing = spells.iter().filter(|s| s.heals_the_caster() && !s.need_learn).cloned().collect();
-        let strikes = |s: &&Spell| (s.strikes_one() || s.strikes_around()) && !s.rune && !s.need_learn;
+        let strikes = |s: &&Spell| (s.strikes_one() || s.strikes_around()) && !s.need_learn;
         self.strikes = spells.iter().filter(strikes).cloned().collect();
+        self.runes = spells
+            .runes
+            .iter()
+            .filter(|s| s.strikes_one() && s.need_target && s.rune_id != 0 && !s.damage.is_empty() && !s.need_learn)
+            .cloned()
+            .collect();
     }
 
     pub fn learn_foods(&mut self, foods: &[ot_data::foods::Food]) {
@@ -969,7 +984,7 @@ impl Knowledge {
             for dir in Direction::CARDINAL {
                 let Some(pos) = locker.step(dir) else { continue };
                 // Not in a doorway, nor where others come up the stairs.
-                if self.walkable(pos) && self.flags(pos) & (bit::DOOR | bit::TOP) == 0 {
+                if self.walkable(pos) && !self.is_door_or_landing(pos) {
                     let spot = Spot { pos, face: Some(dir.opposite()) };
                     depots.entry((depot_id, pos.z, self.region(pos))).or_default().push(spot);
                 }
@@ -1031,6 +1046,7 @@ impl Knowledge {
                 drops: !monster.loot.is_empty(),
             };
             self.add_beast(&monster.name, beast);
+            self.elements.insert(monster.name.to_lowercase(), monster.elements.clone());
         }
         // Where each monster starts, moved onto the nearest walkable tile.
         let mut members: Vec<(Position, &str)> = Vec::new();

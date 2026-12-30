@@ -426,7 +426,7 @@ pub fn pick(
     knowledge.grounds.iter().position(|g| std::ptr::eq(g, chosen))
 }
 
-fn is_badly_hurt(them: &crate::world::Creature, social: f64) -> bool {
+pub(super) fn is_badly_hurt(them: &crate::world::Creature, social: f64) -> bool {
     let below = super::nature::sees_need_below(HURT_SHARE, social) * 100.0;
     them.health_percent > 0 && f64::from(them.health_percent) <= below
 }

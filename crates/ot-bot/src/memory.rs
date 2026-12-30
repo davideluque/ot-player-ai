@@ -39,7 +39,7 @@ const BACKUPS: usize = 7;
 
 /// How the tables have changed over time, oldest first. Never change one that
 /// is there: add the next.
-const MIGRATIONS: [&str; 4] = [
+const MIGRATIONS: [&str; 5] = [
     "
     CREATE TABLE bonds (
         world TEXT NOT NULL, bot TEXT NOT NULL, who TEXT NOT NULL, name TEXT NOT NULL,
@@ -75,6 +75,27 @@ const MIGRATIONS: [&str; 4] = [
         from_city TEXT NOT NULL, to_city TEXT NOT NULL, why TEXT NOT NULL
     );
     CREATE INDEX voyages_of ON voyages (world, bot, at);
+",
+    "
+    ALTER TABLE lives ADD COLUMN deaths INTEGER NOT NULL DEFAULT 0;
+
+    -- Keep the count in the last hour. Before the first standing, use hour -1.
+    -- The diary says 'died' once, even when several attackers are named.
+    INSERT INTO lives (world, bot, name, hour, level, experience, gold, deaths)
+    SELECT d.world, d.bot, d.name,
+           COALESCE((SELECT MAX(hour) FROM lives WHERE world = d.world AND bot = d.bot), -1),
+           0, 0, 0, COUNT(*)
+    FROM diary AS d WHERE d.what = 'died' GROUP BY d.world, d.bot
+    ON CONFLICT (world, bot, hour) DO UPDATE SET deaths = excluded.deaths;
+
+    CREATE TRIGGER count_death AFTER INSERT ON diary WHEN NEW.what = 'died'
+    BEGIN
+        INSERT INTO lives (world, bot, name, hour, level, experience, gold, deaths)
+        VALUES (NEW.world, NEW.bot, NEW.name,
+                COALESCE((SELECT MAX(hour) FROM lives WHERE world = NEW.world AND bot = NEW.bot), -1),
+                0, 0, 0, 1)
+        ON CONFLICT (world, bot, hour) DO UPDATE SET deaths = deaths + 1;
+    END;
 ",
     "
     CREATE TABLE hunts (
@@ -668,8 +689,9 @@ fn write(db: &Connection, world: &str, note: Note) -> rusqlite::Result<()> {
             params![world, name.to_lowercase(), name, at as i64, what, area],
         ),
         Note::Life { name, at, standing: Standing { level, experience, gold, bank } } => db.execute(
-            "INSERT OR REPLACE INTO lives (world, bot, name, hour, level, experience, gold, bank)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+            "INSERT OR REPLACE INTO lives (world, bot, name, hour, level, experience, gold, bank, deaths)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8,
+                     COALESCE((SELECT deaths FROM lives WHERE world = ?1 AND bot = ?2 ORDER BY hour DESC LIMIT 1), 0))",
             params![world, name.to_lowercase(), name, (at / HOUR) as i64, level, experience as i64, gold, bank],
         ),
         Note::Voyage { bot, voyage: Voyage { from, to, why, at } } => db.execute(
@@ -897,6 +919,25 @@ mod tests {
         bond.note(What::Killed, 0);
         assert_eq!(bond.score(0), 1.0);
         assert!(What::ALL.iter().all(|what| What::parse(what.name()) == Some(*what)));
+    }
+
+    #[test]
+    fn the_story_counts_a_death_after_the_diary_has_forgotten_it() {
+        let folder = Folder::new("deaths");
+        let file = folder.file();
+        {
+            let memory = Memory::open(&file, "here").unwrap();
+            let diary = memory.diary("Bot One");
+            let standing = Standing { level: 9, experience: 5000, gold: 12, bank: None };
+            diary.standing(standing);
+            diary.note("died", None);
+            diary.standing(standing);
+        }
+        let db = Connection::open(&file).unwrap();
+        tidy(&db, crate::wardrobe::today() + 200 * DAY).unwrap();
+        let story = crate::story::tell(&file, "here", Some("Bot One"), &Default::default()).unwrap();
+        assert!(!story.contains("Bot One died"), "{story}");
+        assert!(story.contains("died once"), "{story}");
     }
 
     #[test]

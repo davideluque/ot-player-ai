@@ -8,10 +8,13 @@
 use super::band::Bands;
 use super::nature;
 use super::pace::Sight;
+use super::pack::Pack;
 use super::pieces::Surroundings;
 use super::reflexes::Reflexes;
+use super::talk::Hearings;
 use super::temperament::People;
 use crate::api::stories::{Story, Topic};
+use crate::day::talks::{Line, Outcome, Reply};
 use crate::knowledge::Knowledge;
 use crate::mover::{MoveState, Mover};
 use crate::rng::Rng;
@@ -27,7 +30,7 @@ const KEEP_TILES: u32 = 2;
 /// Somebody who asks without a name means the only one this close to them.
 const MEANT_TILES: u32 = 4;
 /// What is said is heard this far.
-const HEARS_TILES: u32 = 7;
+pub(super) const HEARS_TILES: u32 = 7;
 /// A beginner who only walks past need not have the whole ground.
 const STAYS_SECONDS: f64 = 20.0;
 /// Out of sight for less than this, they are still about.
@@ -35,7 +38,7 @@ const GONE_AFTER_SECONDS: f64 = 60.0;
 /// It does not repeat its answer within this time, whoever asks.
 const SAYS_IT_GOES_AGAIN_SECONDS: f64 = 60.0;
 /// It does not chase monsters further than this from the one it goes along with.
-const FIGHT_TILES: u32 = 6;
+pub(super) const FIGHT_TILES: u32 = 6;
 /// A blow of theirs says for this long what they are fighting.
 const THEIR_FIGHT_SECONDS: f64 = 5.0;
 /// Out of sight for this long, it asks where they are.
@@ -162,7 +165,7 @@ pub struct Scene<'a> {
     /// There are bodies it has not looked into yet.
     pub bodies_left: bool,
     /// The healing potions it knows how to use, by name.
-    pub potions: &'a [String],
+    pub potions: &'a [super::reflexes::Potion],
     pub now: f64,
 }
 
@@ -184,6 +187,7 @@ enum Verdict {
 
 #[derive(Clone, Debug)]
 struct Asked {
+    replies: Vec<Reply>,
     name: String,
     /// The one whose party to join, if that is how they asked.
     party: Option<u32>,
@@ -208,18 +212,17 @@ struct Friend {
     until: f64,
     /// Told to wait: where.
     waits_at: Option<Position>,
-    /// Where they were seen last, and where last on the floor the bot is on.
+    /// Where they were seen last.
     seen: Position,
     seen_at: f64,
-    last_here: Position,
     asked_where: bool,
     said_no_way: bool,
     /// They have fought something together: this is a hunt.
     hunted: bool,
     /// Walks to them that came to nothing, one after the other.
     failed: u32,
-    /// The spot they left the floor from, and where the passage there comes out.
-    went: Option<(Position, Option<Position>)>,
+    /// Where to look until they come back into sight.
+    went: Option<Position>,
     walk_again_at: f64,
     /// The walk under way is one to them, not a step aside.
     walks: bool,
@@ -231,6 +234,7 @@ struct Friend {
 
 /// One answer for the whole hunting place, whoever asks.
 struct Decision {
+    hearing: Option<Reply>,
     place: Position,
     stays: bool,
     reply: Option<Speech>,
@@ -442,7 +446,7 @@ impl Company {
             return;
         }
         if let Some(reply) = choice.reply.take() {
-            if voice.say(reply, now, rng) {
+            if voice.answering(choice.hearing.take(), |v| v.say(reply, now, rng)) {
                 choice.answer_at = voice.done_at().unwrap_or(now);
                 return;
             }
@@ -516,9 +520,24 @@ impl Company {
         voice: &mut Voice,
         rng: &mut Rng,
     ) {
-        for event in events {
+        self.listening(events, scene, people, voice, rng, &mut Hearings::new());
+    }
+
+    pub(super) fn listening(
+        &mut self,
+        events: &[Event],
+        scene: &Scene,
+        people: &mut People,
+        voice: &mut Voice,
+        rng: &mut Rng,
+        hearings: &mut Hearings,
+    ) {
+        for (i, event) in events.iter().enumerate() {
             if let Event::Heard { speaker, class, text, pos, .. } = event {
-                self.hear(speaker, *class, text, *pos, scene, people, voice, rng);
+                let line = hearings.get_mut(&i);
+                voice.answering(line.as_deref().map(Line::link), |voice| {
+                    self.hear(speaker, *class, text, *pos, scene, people, voice, rng, line);
+                });
             }
             if matches!(event, Event::Died) {
                 if let Some(friend) = self.friend.take() {
@@ -541,6 +560,7 @@ impl Company {
         people: &mut People,
         voice: &mut Voice,
         rng: &mut Rng,
+        mut line: Option<&mut Line>,
     ) {
         use ot_game::Voice as Way;
         let world = scene.around.world;
@@ -576,6 +596,9 @@ impl Company {
         let from = pos.or(known.map(|c| c.pos));
         let hears = from.is_some_and(|at| at.z == me.pos.z && at.distance(me.pos) <= HEARS_TILES);
         let asks = asks_to_go(&said, &scene.defs.tongues).filter(|_| player && (named || privately || friend || hears));
+        if let (Some(_), Some(line)) = (asks, line.as_deref_mut()) {
+            line.request("asks to leave");
+        }
         if let Some(tongue) = asks.filter(|_| friend || scene.ground.is_some()) {
             let lines = &scene.defs.tongues[tongue];
             let place = scene.ground.unwrap_or(me.pos);
@@ -592,6 +615,9 @@ impl Company {
                 .filter(|choice| choice.until.is_none_or(|until| choice.place == place && scene.now < until));
             let (stays, until) = if let Some(choice) = before {
                 if choice.until.is_none() || scene.now - choice.answer_at < SAYS_IT_GOES_AGAIN_SECONDS {
+                    if let Some(line) = line {
+                        line.reason(if choice.until.is_none() { Outcome::Busy } else { Outcome::Silent });
+                    }
                     return;
                 }
                 (choice.stays, choice.until)
@@ -606,7 +632,15 @@ impl Company {
             let (least, most) = scene.defs.thinks_seconds;
             let answer_at = scene.now + rng.range(least, most);
             let reply = reply(words, speaker, privately, voice, rng);
-            self.decision = Some(Decision { place, stays, reply, answer_at, until });
+            let hearing = line.and_then(|line| {
+                if reply.is_some() {
+                    Some(line.expecting(false))
+                } else {
+                    line.reason(Outcome::Silent);
+                    None
+                }
+            });
+            self.decision = Some(Decision { hearing, place, stays, reply, answer_at, until });
             return;
         }
         let said = without_anger(&said, scene.defs);
@@ -634,6 +668,13 @@ impl Company {
         let first = tongues.get(before).and_then(|tongue| Some((before, order(tongue)?)));
         let any = || tongues.iter().enumerate().find_map(|(i, tongue)| Some((i, order(tongue)?)));
         let Some((tongue, order)) = first.or_else(any) else { return };
+        if let Some(line) = line.as_deref_mut() {
+            match order {
+                Order::Come => line.request("asks to hunt together"),
+                Order::Leave => line.request("ends the company"),
+                _ => line.reason(Outcome::Order),
+            }
+        }
         if order == Order::Come {
             let there = by_name(world, speaker);
             // Without a name it must be clear who is meant.
@@ -643,6 +684,15 @@ impl Company {
             });
             if named || privately || alone {
                 self.consider(speaker, None, None, tongue, privately, scene, people, rng);
+                if let (Some(line), Some(asked)) = (line, &mut self.asked) {
+                    if asked.name.eq_ignore_ascii_case(speaker) {
+                        asked.replies.push(line.expecting(false));
+                    } else {
+                        line.reason(Outcome::Busy);
+                    }
+                }
+            } else if let Some(line) = line {
+                line.reason(Outcome::Elsewhere);
             }
             return;
         }
@@ -707,6 +757,7 @@ impl Company {
             Verdict::No
         };
         self.asked = Some(Asked {
+            replies: Vec::new(),
             name: name.to_string(),
             party,
             meet,
@@ -756,7 +807,7 @@ impl Company {
         voice: &mut Voice,
         reflexes: &mut Reflexes,
         mover: &mut Mover,
-        carried: &[ot_game::Item],
+        pack: &Pack,
         rng: &mut Rng,
         out: &mut Vec<Deed>,
     ) -> Option<String> {
@@ -775,9 +826,7 @@ impl Company {
         if let Some(them) = them {
             (friend.seen, friend.seen_at) = (them.pos, now);
             friend.asked_where = false;
-            if them.pos.z == here.z {
-                friend.last_here = them.pos;
-            }
+            friend.went = (them.pos.z != here.z).then_some(them.pos);
             if reflexes.players_attacking(world, now).contains(&them.id) {
                 self.part(&[], "they attacked", scene, people, voice, rng);
                 return None;
@@ -815,7 +864,7 @@ impl Company {
             let below = nature::sees_need_below(scene.defs.heal_below, scene.social);
             let hurt = f64::from(them.health_percent) < below * 100.0;
             if hurt && them.health_percent > 0 && now >= friend.next_potion && them.pos.distance(here) <= 1 {
-                let potion = spare_potion(world, scene.potions, carried);
+                let potion = spare_potion(world, scene.potions, pack);
                 if let Some(potion) = potion.filter(|_| reflexes.ready(Sight::Friend(them.id), world, now)) {
                     out.push(Deed::UseOnCreature { from: Place::Anywhere, item_id: potion, creature_id: them.id });
                     friend.next_potion = now + POTION_PAUSE_SECONDS;
@@ -868,28 +917,35 @@ impl Company {
         }
         // Where to: up to them; or, when they are gone, to where they were last
         // seen, or through the passage by which they left.
-        let (to, near) = match them {
-            Some(them) if them.pos.distance(here) <= KEEP_TILES => {
+        let meeting = scene.bands.borrow().meeting(scene.around.owner);
+        let (to, near) = match (them, meeting) {
+            (Some(them), _) if them.pos.distance(here) <= KEEP_TILES => {
                 (friend.said_no_way, friend.failed) = (false, 0);
                 if std::mem::take(&mut friend.walks) {
                     mover.stop();
                 }
                 return Some(format!("with {name}: at their side"));
             }
-            Some(them) => (them.pos, KEEP_TILES),
-            None if friend.seen.z != here.z => (friend.seen, KEEP_TILES),
-            None => {
-                let left_from = friend.last_here;
-                if friend.went.is_none_or(|(from, _)| from != left_from) {
-                    friend.went = Some((left_from, passage(scene.around.knowledge, left_from)));
-                }
-                (friend.went.and_then(|(_, out)| out).unwrap_or(left_from), 0)
+            (Some(them), _) => (them.pos, KEEP_TILES),
+            (None, Some(meet)) => (meet, KEEP_TILES),
+            (None, _) => {
+                // Keep the exit as the destination after crossing. Turning straight
+                // back would put the two on opposite floors again.
+                let seen = friend.seen;
+                let to = *friend.went.get_or_insert_with(|| {
+                    if here.z == seen.z {
+                        passage(scene.around.knowledge, seen).unwrap_or(seen)
+                    } else {
+                        seen
+                    }
+                });
+                (to, if to == seen && to.z != here.z { KEEP_TILES } else { 0 })
             }
         };
         if gone_for > ASK_WHERE_SECONDS && !std::mem::replace(&mut friend.asked_where, true) {
             say(&lines.lost, &name, true, voice, rng, now);
         }
-        if matches!(mover.state(), MoveState::Failed(_)) {
+        if friend.walks && matches!(mover.state(), MoveState::Failed(_)) {
             friend.walk_again_at = now + WALK_AGAIN_SECONDS;
             mover.stop();
             friend.failed += 1;
@@ -897,6 +953,10 @@ impl Company {
             if friend.failed >= WALKS_TO_GIVE_UP && !std::mem::replace(&mut friend.said_no_way, true) {
                 say(&lines.no_way, &name, true, voice, rng, now);
                 people.tell(format!("finds no way to where {name} went"), now);
+                if meeting.is_some() {
+                    self.part(&[], "cannot reach the meeting", scene, people, voice, rng);
+                    return None;
+                }
             }
         }
         let there = here.z == to.z && here.distance(to) <= near;
@@ -959,7 +1019,7 @@ impl Company {
         if asked.verdict == Verdict::Yes && scene.busy {
             // What it is in the middle of comes first, but not for ever.
             if !std::mem::replace(&mut asked.said_later, true) {
-                say(&lines.later, &name, privately, voice, rng, now);
+                voice.answering(asked.replies.clone(), |v| say(&lines.later, &name, privately, v, rng, now));
             }
             if now - asked.asked_at > LATER_SECONDS {
                 if asked.meet.is_some() {
@@ -977,15 +1037,23 @@ impl Company {
                 return;
             }
         }
+        let respond = |words: &[String], private| {
+            if words.is_empty() {
+                for reply in &asked.replies {
+                    reply.missed(if asked.grudge { Outcome::Grudge } else { Outcome::Silent });
+                }
+            }
+            voice.answering(asked.replies, |v| say(words, &name, private, v, rng, now));
+        };
         match asked.verdict {
             Verdict::Taken => {
                 let with = self.with().map(first_name).unwrap_or("somebody").to_string();
                 let lines: Vec<String> = lines.taken.iter().map(|line| line.replace("{name}", &with)).collect();
-                say(&lines, &name, privately, voice, rng, now);
+                respond(&lines, privately);
             }
             Verdict::No => {
                 let cold = asked.grudge && !lines.never.is_empty();
-                say(if cold { &lines.never } else { &lines.no }, &name, privately, voice, rng, now);
+                respond(if cold { &lines.never } else { &lines.no }, privately);
                 let why = if asked.grudge { ": there is a grudge between them" } else { "" };
                 people.tell(format!("does not go along with {name}{why}"), now);
             }
@@ -993,10 +1061,10 @@ impl Company {
                 let there = by_name(scene.around.world, &name).map(|them| them.pos).or(asked.meet);
                 let Some(there) = there else {
                     // Asked from afar: it cannot know where they are.
-                    say(&lines.lost, &name, true, voice, rng, now);
+                    respond(&lines.lost, true);
                     return;
                 };
-                say(&lines.yes, &name, privately, voice, rng, now);
+                respond(&lines.yes, privately);
                 if let Some(id) = asked.party {
                     out.push(Deed::PartyJoin(id));
                 }
@@ -1014,7 +1082,6 @@ impl Company {
                     seen: there,
                     // The walk to where they meet takes its time.
                     seen_at: if asked.meet.is_some() { now + MEET_SECONDS } else { now },
-                    last_here: there,
                     asked_where: false,
                     said_no_way: false,
                     hunted: false,
@@ -1101,14 +1168,19 @@ fn foe(
     candidates.into_iter().flatten().min_by_key(|c| turn(c.id)).map(|c| c.id)
 }
 
-/// A potion to give away, when there are more than the bot wants for itself.
-pub fn spare_potion(world: &World, names: &[String], carried: &[ot_game::Item]) -> Option<u16> {
-    names.iter().find_map(|name| {
-        let id = world.item_types().id_of(name)?;
-        let count: u32 =
-            carried.iter().filter(|item| item.id == id).map(|item| u32::from(item.subtype.unwrap_or(1))).sum();
-        (count > OWN_POTIONS).then_some(id)
-    })
+/// The helper uses the potion. Keep a reserve across all kinds it can use.
+pub fn spare_potion(world: &World, kinds: &[super::reflexes::Potion], pack: &Pack) -> Option<u16> {
+    let mut total = 0;
+    let mut weakest = None;
+    for potion in kinds.iter().filter(|p| p.fits(pack.vocation(), world.stats.level)) {
+        let Some(id) = world.item_types().id_of(&potion.name) else { continue };
+        let count: u32 = pack.at_hand(world).filter(|item| item.id == id).map(ot_game::Item::count).sum();
+        if count > 0 {
+            total += count;
+            weakest = Some(id); // strongest first in the list
+        }
+    }
+    weakest.filter(|_| total > OWN_POTIONS)
 }
 
 #[cfg(test)]
@@ -1117,6 +1189,28 @@ mod tests {
 
     fn phrases(list: &[&str]) -> Vec<String> {
         list.iter().map(|line| line.to_string()).collect()
+    }
+
+    #[test]
+    fn a_knight_helps_with_great_potions_but_spends_a_weaker_one_first() {
+        use crate::world::tests::{world, POTION};
+        use ot_game::{Item, Slot};
+        let files = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../behavior");
+        let defs = crate::brain::data::Behavior::load(&files, &[], crate::profile::rules()).unwrap();
+        let potions = &defs.reflexes.heal.unwrap().potions;
+        let mut world = world();
+        let mut items = world.items().clone();
+        items.set_name(11, "great health potion");
+        world.set_items_for_tests(std::rc::Rc::new(items));
+        world.stats.level = 80;
+        let knight = Pack::of("knight");
+        world.inventory[Slot::Belt] = Some(Item { id: 11, subtype: Some(4) });
+        assert_eq!(spare_potion(&world, potions, &knight), Some(11));
+        assert_eq!(spare_potion(&world, potions, &Pack::of("paladin")), None);
+        world.inventory[Slot::Belt] = Some(Item { id: 11, subtype: Some(3) });
+        assert_eq!(spare_potion(&world, potions, &knight), None);
+        world.inventory[Slot::LeftHand] = Some(Item::new(POTION));
+        assert_eq!(spare_potion(&world, potions, &knight), Some(POTION));
     }
 
     #[test]
@@ -1146,7 +1240,6 @@ mod tests {
             waits_at: None,
             seen: here,
             seen_at: 0.0,
-            last_here: here,
             asked_where: false,
             said_no_way: false,
             hunted: false,

@@ -77,6 +77,9 @@ impl Approach {
         if state == MoveState::Moving {
             return Coming::OnTheWay;
         }
+        if self.dest.1 == 0 && !self.is_there(here) && self.walks == 0 {
+            return Coming::Never("it could not reach the other spot");
+        }
         let Some(at) = npc else {
             return match state {
                 // Something else stopped it on the way: on it goes.
@@ -90,7 +93,7 @@ impl Approach {
                     mover.go(self.dest.0, self.dest.1, now);
                     Coming::OnTheWay
                 }
-                MoveState::Failed(why) => Coming::Never(why),
+                MoveState::Failed(why) => Coming::Never(why.words()),
                 // It had to make way for somebody, and is back in a moment.
                 _ if self.setbacks < SETBACKS && !self.is_there(here) => {
                     self.setbacks += 1;
@@ -104,7 +107,9 @@ impl Approach {
         let far = at.distance(here);
         // On the edge of its hearing one step of the NPC is enough to be missed:
         // a step closer first, where there is room for one.
-        if far < hears || (far == hears && self.walks > 0) {
+        // A spot chosen to avoid another trader may be right on that edge.
+        let exact = self.dest == (here, 0);
+        if far < hears || (far == hears && (self.walks > 0 || exact)) {
             self.strolled_at = None;
             let first = self.queued_at.unwrap_or(now);
             if now - first < PATIENCE_SECONDS && somebody_is_served(memory, world, at, now) {
@@ -262,11 +267,11 @@ mod tests {
         let mut approach = Approach::set_out(Position::new(500, 500, 7), 1, &mut mover, 0.0);
         let memory = Memory::default();
         for _ in 0..SETBACKS {
-            mover.fail_for_tests("not getting anywhere");
+            mover.fail_for_tests(crate::mover::WalkFailure::NoProgress);
             assert_eq!(approach.tick(None, &world, &memory, &mut mover, 1.0), Coming::OnTheWay);
             assert_eq!(*mover.state(), MoveState::Moving, "it is on its way again");
         }
-        mover.fail_for_tests("not getting anywhere");
+        mover.fail_for_tests(crate::mover::WalkFailure::NoProgress);
         assert_eq!(approach.tick(None, &world, &memory, &mut mover, 2.0), Coming::Never("not getting anywhere"));
     }
 }

@@ -20,7 +20,7 @@ usage: sudo bots COMMAND
   report [HOURS] log without players' names or words (1 to 168 hours, default 12)
   log           the log, as it is written (Ctrl-C ends it)
   check         look the settings over without starting anything
-  accounts      the steps to accounts for the bots on a new server
+  accounts      the steps to accounts for bots that have none yet
   backup        a copy of settings, accounts and memories in /srv/otbots/backups
   restore FILE  put such a copy back; the bots must be stopped
   remove        take the bots off this machine, after a last backup
@@ -81,7 +81,8 @@ accounts)
         echo "  1. make them with the game server's own command, which makes the passwords:"
         echo "       sudo ardora new-bots $list $made"
         echo "     Are they there already, on a server that moved? Then new passwords for them,"
-        echo "     with the names of their accounts on that server:"
+        echo "     with the names of their accounts on that server. Only for those in this list,"
+        echo "     never for a bot that plays already: it could not log in any more."
         echo "       sudo ardora bot-passwords $made ACCOUNT..."
         echo "  2. run this again: sudo bots accounts"
     fi

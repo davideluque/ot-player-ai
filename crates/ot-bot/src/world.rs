@@ -710,8 +710,8 @@ pub(crate) mod tests {
     const XML_TELEPORT: u16 = 516;
     pub(crate) const FIRE: u16 = 2120;
     const COIN: u16 = 3031;
-    const POTION: u16 = 266;
-    const MANA_POTION: u16 = 791;
+    pub(crate) const POTION: u16 = 266;
+    pub(crate) const MANA_POTION: u16 = 791;
     pub(crate) const WALL: u16 = 1000;
     /// Two things one can pick up: one worth having, one not.
     pub(crate) const NUGGET: u16 = 3040;
@@ -764,7 +764,15 @@ pub(crate) mod tests {
         for (id, name) in names {
             types.set_name(id, name);
         }
-        let arms = |kind, range| ot_data::Arms { kind, range, ammo: None, two_handed: false };
+        let arms = |kind, range| ot_data::Arms {
+            kind,
+            range,
+            ammo: None,
+            two_handed: false,
+            level: 0,
+            attack: 0,
+            elemental: 0,
+        };
         types.set_arms(ROD, arms(ot_data::WeaponKind::Wand, 3));
         types.set_arms(CLUB, arms(ot_data::WeaponKind::Melee, 0));
         let shoots = |kind, range| ot_data::Arms { ammo: Some("arrow".into()), ..arms(kind, range) };

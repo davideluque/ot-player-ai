@@ -3,7 +3,7 @@
 //! takes what the server's own tool made of it, passwords included, into the
 //! private accounts file.
 
-use crate::config::{BotEntry, Config};
+use crate::config::{AccountsFile, BotEntry, Config};
 use crate::profile::Profile;
 use anyhow::{bail, Context, Result};
 use ot_data::Sex;
@@ -17,12 +17,25 @@ const FIRST_LEVEL: u32 = 8;
 /// An account's name is at most this long.
 const LONGEST_LOGIN: usize = 20;
 
-/// One line for each bot: account, character, sex, vocation, town and level,
-/// with tabs between them. No password is in it.
+/// One line for each bot without an account: account, character, sex, vocation, town
+/// and level, with tabs between them. No password is in it.
 pub fn list(config: &Config) -> Result<String> {
-    let bots = config.who()?;
+    let mut bots = config.who()?;
     if bots.is_empty() {
         bail!("no bots are listed in the settings file ([[bot]])");
+    }
+    if let Some((_, there)) = config.accounts_there()? {
+        bots.retain(|bot| there.of(&bot.name).is_none());
+        if bots.is_empty() {
+            bail!("every bot of the settings file has its account");
+        }
+        if let Some(bot) = bots.iter().find(|bot| there.has_login(&login(bot))) {
+            bail!(
+                "\"{}\" would get the account \"{}\", which another bot has: choose another name",
+                bot.name,
+                login(bot)
+            );
+        }
     }
     let beginners = Profile::named(&config.server.profile)?.rules().beginners;
     let mut logins = std::collections::HashSet::new();
@@ -64,8 +77,8 @@ struct Made {
     character: String,
 }
 
-/// Writes the accounts file from what the server's tool made. An accounts file
-/// that is there already is not touched.
+/// Puts what the server's tool made into the accounts file. What is in there already
+/// stays word for word: an account it holds is never replaced.
 pub fn take(config: &Config, made: &Path) -> Result<String> {
     let text = if made == Path::new("-") {
         std::io::read_to_string(std::io::stdin()).context("cannot read standard input")?
@@ -75,13 +88,26 @@ pub fn take(config: &Config, made: &Path) -> Result<String> {
     // A parser's own message could quote a password.
     let made_here: Vec<Made> = serde_json::from_str(&text)
         .map_err(|_| anyhow::anyhow!("{} is not a list of account, password and character", made.display()))?;
+    let path = &config.bots.accounts;
+    let there = config.accounts_there()?;
+    if let Some((_, there)) = &there {
+        for one in &made_here {
+            if there.of(&one.character).is_some() || there.has_login(&one.account) {
+                bail!("{} has an account for \"{}\" already; nothing was changed", path.display(), one.character);
+            }
+        }
+    }
     for bot in config.who()? {
-        if bot.enabled && !made_here.iter().any(|one| one.character.eq_ignore_ascii_case(&bot.name)) {
+        let known = there.as_ref().is_some_and(|(_, there)| there.of(&bot.name).is_some());
+        if bot.enabled && !known && !made_here.iter().any(|one| one.character.eq_ignore_ascii_case(&bot.name)) {
             bail!("{} has no account for \"{}\"", made.display(), bot.name);
         }
     }
     let quoted = |text: &str| toml::Value::String(text.to_string()).to_string();
-    let mut accounts = String::from("# The bots' accounts. Private: never in git, never shown to anybody.\n");
+    let mut accounts = match there {
+        Some((text, _)) => text.trim_end().to_string() + "\n",
+        None => String::from("# The bots' accounts. Private: never in git, never shown to anybody.\n"),
+    };
     for one in &made_here {
         accounts.push_str(&format!(
             "\n[account.{}]\nlogin = {}\npassword = {}\n",
@@ -90,16 +116,27 @@ pub fn take(config: &Config, made: &Path) -> Result<String> {
             quoted(&one.password)
         ));
     }
-    let path = &config.bots.accounts;
+    if !AccountsFile::is_valid(&accounts) {
+        bail!("{} names a character twice; nothing was changed", made.display());
+    }
+    // Beside it first: whatever goes wrong, the old file is whole.
+    let mut half = path.clone().into_os_string();
+    half.push(".new");
+    let half = Path::new(&half);
     use std::os::unix::fs::OpenOptionsExt;
     let mut file = std::fs::OpenOptions::new()
         .write(true)
         .create_new(true)
         .mode(0o600)
-        .open(path)
-        .with_context(|| format!("cannot make {} (is there one already? move it away first)", path.display()))?;
-    file.write_all(accounts.as_bytes()).with_context(|| format!("cannot write {}", path.display()))?;
-    Ok(format!("{} accounts are in {} now; the file they came from can be deleted", made_here.len(), path.display()))
+        .open(half)
+        .with_context(|| format!("cannot make {} (left from an earlier try? delete it)", half.display()))?;
+    let written =
+        file.write_all(accounts.as_bytes()).and_then(|()| file.sync_all()).and_then(|()| std::fs::rename(half, path));
+    if written.is_err() {
+        let _ = std::fs::remove_file(half);
+    }
+    written.with_context(|| format!("cannot write {}", path.display()))?;
+    Ok(format!("{} accounts were added to {}; the file they came from can be deleted", made_here.len(), path.display()))
 }
 
 #[cfg(test)]
@@ -168,7 +205,34 @@ mod tests {
         assert_eq!((bots[0].password.as_str(), bots[1].password.as_str()), ("a\"b\\c'd", "p"));
         let mode = std::fs::metadata(dir.join("accounts.toml")).unwrap().permissions().mode();
         assert_eq!(mode & 0o777, 0o600);
-        assert!(take(&config, &made).is_err(), "an accounts file is never written over");
+        // Two of the three are there already. The third comes along, and nothing else changes.
+        let before = std::fs::read_to_string(dir.join("accounts.toml")).unwrap();
+        assert!(list(&config).unwrap_err().to_string().contains("has its account"));
+        let config = settings(bot("Old Brannoc", whole) + &bot("Bo", whole) + &bot("Cy", whole));
+        assert_eq!(list(&config).unwrap(), "cy\tCy\tmale\tknight\tAb'Dendriel\t8\n");
+        assert!(take(&config, &made).unwrap_err().to_string().contains("already"), "never another password");
+        let alike = settings(bot("Old Brannoc", whole) + &bot("Bo", whole) + &bot("X", whole));
+        assert!(list(&alike).unwrap_err().to_string().contains("another bot has"), "Bo has the account x");
+        let config = settings(bot("Old Brannoc", whole) + &bot("Bo", whole) + &bot("Cy", whole));
+        let third = |account: &str, character: &str| {
+            format!("[{{\"account\": \"{account}\", \"password\": \"q\", \"character\": \"{character}\"}}]")
+        };
+        for (account, character) in [("X", "Cy"), ("cy", "bo"), ("cy", "Dee")] {
+            std::fs::write(&made, third(account, character)).unwrap();
+            assert!(take(&config, &made).is_err(), "{account} {character}");
+            assert_eq!(std::fs::read_to_string(dir.join("accounts.toml")).unwrap(), before);
+        }
+        let twice = third("cy", "Cy").replace(']', &third("cz", "Cy").replacen('[', ",", 1));
+        std::fs::write(&made, twice).unwrap();
+        assert!(take(&config, &made).unwrap_err().to_string().contains("twice"));
+        std::fs::write(&made, third("cy", "Cy")).unwrap();
+        take(&config, &made).unwrap();
+        assert!(std::fs::read_to_string(dir.join("accounts.toml")).unwrap().starts_with(&before));
+        let bots = config.load_bots().unwrap();
+        assert_eq!((bots[0].password.as_str(), bots[2].password.as_str()), ("a\"b\\c'd", "q"));
+        let mode = std::fs::metadata(dir.join("accounts.toml")).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o600);
+        assert!(!dir.join("accounts.toml.new").exists());
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }
