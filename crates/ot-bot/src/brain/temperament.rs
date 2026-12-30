@@ -70,7 +70,7 @@ pub enum RealPlayers {
     /// Never strike at one, not even at one who attacks.
     #[default]
     Off,
-    /// Strike back at one who attacks, for as long as they do; never begin.
+    /// Defend themselves and friends while the attacker keeps fighting.
     Defend,
     /// Treat them as bots treat each other.
     Full,

@@ -26,6 +26,15 @@ use ot_game::{Conditions, CreatureKind, Place, Position, Rules, Skull, Slot};
 use ot_game::{Deed, Stance};
 use std::collections::{HashMap, HashSet};
 
+pub(super) fn marked_foe(foe: &Creature) -> bool {
+    !super::company::in_a_party(foe.party_shield)
+        && matches!(foe.skull, Skull::Yellow | Skull::White | Skull::Red | Skull::Black)
+}
+
+fn direct(s: &Spell) -> bool {
+    s.strikes_one() && s.need_target && s.direct_hit
+}
+
 /// A bot in worse shape than this keeps the turn for a potion instead of a rune.
 const RUNE_HEALTH: f64 = 0.7;
 /// Somebody in sight with less than this may need a potion from it.
@@ -213,7 +222,7 @@ pub struct Me<'a> {
     pub brave: f64,
     /// It died not long ago, or has nothing left to heal itself with: it runs sooner.
     pub careful: bool,
-    /// A player who attacked the bot and whom it has made up its mind to fight.
+    /// A player it decided to fight in defence of itself or a friend.
     pub fights: Option<u32>,
     /// It has nothing to fight with, such as a bow without arrows or a wand without mana.
     pub harmless: bool,
@@ -246,6 +255,9 @@ pub struct Me<'a> {
 pub enum Urge {
     /// To stay where it is, for that is a safe place.
     Stay,
+    Help {
+        at: Position,
+    },
     Flee {
         to: Position,
     },
@@ -258,6 +270,10 @@ pub enum Urge {
 pub struct Reflexes {
     /// Who struck at the bot, and when last.
     attackers: HashMap<u32, f64>,
+    /// Players who went on after the first blow.
+    repeated: HashSet<u32>,
+    /// Only while answering a friend's live call. Never recorded as a blow at us.
+    pub(super) helping: Option<u32>,
     /// When the server last told of a blow by each player.
     last_told: HashMap<u32, f64>,
     /// When it last burnt, bled or was poisoned.
@@ -479,7 +495,7 @@ impl Reflexes {
         self.dull.settle(now);
         for event in events {
             match event {
-                Event::AttackedBy { id } => {
+                Event::AttackedBy { id } if self.helping != Some(*id) => {
                     // A player's blow that landed counts for longer than this.
                     let at = self.attackers.entry(*id).or_insert(now);
                     *at = at.max(now);
@@ -494,7 +510,7 @@ impl Reflexes {
                     self.dull.is_wounded(*id, self.target == Some(*id), rules.fights.turn_seconds, now)
                 }
                 Event::CreatureGone { id } => {
-                    self.attackers.remove(id);
+                    self.forget_player(*id);
                     self.dull.is_gone(*id);
                     if self.target == Some(*id) {
                         (self.target, self.aim) = (None, None);
@@ -509,6 +525,7 @@ impl Reflexes {
                 Event::Died => {
                     self.dull.interrupted(now);
                     self.attackers.clear();
+                    self.repeated.clear();
                     self.clearing = None;
                     // It wakes up with less on it: what it knew of blows is no use.
                     (self.blows_from, self.hardest) = Default::default();
@@ -732,6 +749,49 @@ impl Reflexes {
         blows.sum::<u32>() < world.stats.health
     }
 
+    pub(super) fn hardest_from(&self, name: &str) -> u32 {
+        self.hardest.get(&name.to_lowercase()).copied().unwrap_or(0)
+    }
+
+    pub(super) fn supplies(
+        &self,
+        defs: &ReflexDefs,
+        around: &Surroundings,
+        pack: &super::pack::Pack,
+        mana_left: Option<f64>,
+        now: f64,
+    ) -> super::duel::Supplies {
+        let world = around.world;
+        let vocation = pack.vocation();
+        let usable = |name: &str| self.refused.get(name).is_none_or(|until| *until <= now);
+        let potions = |kinds: &[Potion]| {
+            pack.at_hand(world)
+                .filter(|item| {
+                    let name = world.items().name(item.id);
+                    kinds.iter().any(|p| {
+                        p.name.eq_ignore_ascii_case(name) && p.fits(vocation, world.stats.level) && usable(&p.name)
+                    })
+                })
+                .map(ot_game::Item::count)
+                .sum()
+        };
+        let mut supplies = super::duel::Supplies { mana_left, ..Default::default() };
+        if let Some(heal) = &defs.heal {
+            supplies.health = potions(&heal.potions);
+            supplies.mana = potions(&heal.mana_potions);
+        }
+        if let Some(strike) = &defs.strike {
+            for rune in &strike.runes {
+                let Some(s) = rune.usable(world, &around.knowledge.runes, vocation) else { continue };
+                if direct(s) && usable(&s.name) {
+                    let items = world.inventory.items().chain(pack.carried(world));
+                    supplies.runes += items.filter(|i| i.id == s.rune_id).map(ot_game::Item::count).sum::<u32>();
+                }
+            }
+        }
+        supplies
+    }
+
     /// A mark alone never makes an enemy. Without one a blow may count as starting a fight.
     fn may_answer(&self, around: &Surroundings, me: Me, foe: &Creature, now: f64) -> bool {
         let world = around.world;
@@ -746,9 +806,8 @@ impl Reflexes {
             && !me.leaving
             && !around.knowledge.is_safe(foe.pos)
             && !world.conditions.has(ot_game::Condition::InProtectionZone)
-            && !super::company::in_a_party(foe.party_shield)
-            && matches!(foe.skull, Skull::Yellow | Skull::White | Skull::Red | Skull::Black)
-            && self.blows_of_players(world, now).into_iter().any(fresh)
+            && marked_foe(foe)
+            && (self.helping == Some(foe.id) || self.blows_of_players(world, now).into_iter().any(fresh))
     }
 
     /// Casts at its target, or shoots a rune. Returns the words or the rune's name.
@@ -796,7 +855,7 @@ impl Reflexes {
         let among_them = among_them && self.ready(Sight::Crowd, world, now);
         let clear = distance <= 1 || world.clear_shot(here, foe.pos);
         let reaches = |s: &Spell| {
-            if player && !(s.strikes_one() && s.need_target && s.direct_hit) {
+            if player && !direct(s) {
                 return false;
             }
             if s.rune {
@@ -1220,6 +1279,13 @@ impl Reflexes {
                 };
                 Some(format!("{what}: health {percent}%"))
             }
+            Urge::Help { at } => {
+                if mover.goal() != Some(*at) || *mover.state() != MoveState::Moving {
+                    mover.hurry();
+                    mover.go(*at, 1, now);
+                }
+                Some("going to help a friend".into())
+            }
             // The walk to the temple goes on to its end: off the doorstep.
             Urge::Stay => Some("catching its breath in safety".into()),
             Urge::Fight { id } => {
@@ -1372,7 +1438,36 @@ impl Reflexes {
     /// A player's blow landed on the bot. The server tells only of the blows
     /// that land, so one counts for longer than a monster's.
     pub fn struck_by(&mut self, id: u32, now: f64) {
-        self.attackers.insert(id, now + PLAYER_BLOW_LINGERS_SECONDS);
+        let at = now + PLAYER_BLOW_LINGERS_SECONDS;
+        if let Some(last) = self.attackers.insert(id, at) {
+            if at - last > LET_GO_SECONDS {
+                self.repeated.remove(&id);
+            } else if at > last {
+                // A single hit can produce several notices together.
+                self.repeated.insert(id);
+            }
+        }
+    }
+
+    pub(super) fn went_on(&self, id: u32) -> bool {
+        self.repeated.contains(&id)
+    }
+
+    /// A map change can take a player out of sight without a removal notice.
+    pub(super) fn let_go(&mut self, world: &World, knowledge: &crate::knowledge::Knowledge, here: Position) {
+        let safe = knowledge.is_safe(here) || world.conditions.has(ot_game::Condition::InProtectionZone);
+        self.attackers.retain(|id, _| {
+            let Some(c) = world.creatures.get(id) else { return false };
+            c.kind != CreatureKind::Player
+                || (!safe && c.visible && c.pos.z == here.z && c.health_percent > 0 && !knowledge.is_safe(c.pos))
+        });
+        self.repeated.retain(|id| self.attackers.contains_key(id));
+    }
+
+    fn forget_player(&mut self, id: u32) {
+        self.attackers.remove(&id);
+        self.repeated.remove(&id);
+        self.last_told.remove(&id);
     }
 
     /// Whether something goes on hurting it, or did a moment ago: the last of it may be told of late.
@@ -3008,6 +3103,48 @@ mod tests {
         rune.direct_hit = true;
         s.defs.strike.as_mut().unwrap().runes[0].vocations = vec!["paladin".into()];
         s
+    }
+
+    #[test]
+    fn only_usable_direct_runes_and_drinks_count() {
+        use crate::world::tests::{MANA_POTION, POTION};
+        let mut s = duel(100);
+        s.world.inventory[Slot::LeftHand] = Some(Item { id: POTION, subtype: Some(4) });
+        s.world.inventory[Slot::RightHand] = Some(Item::new(MANA_POTION));
+        s.defs.heal.as_mut().unwrap().mana_potions.push("mana potion".into());
+        let count = |s: &Setup, vocation| {
+            let around = Surroundings { world: &s.world, knowledge: &s.knowledge, claims: &s.claims, owner: ME };
+            let pack = crate::brain::pack::Pack::of(vocation);
+            s.reflexes.supplies(&s.defs, &around, &pack, None, 1.0)
+        };
+        let has = count(&s, "paladin");
+        assert_eq!((has.runes, has.health, has.mana), (1, 4, 1));
+        assert_eq!(count(&s, "knight").runes, 0);
+        s.knowledge.runes[0].direct_hit = false;
+        s.defs.heal.as_mut().unwrap().potions[0].level = 80;
+        s.world.inventory[Slot::RightHand] = None;
+        let has = count(&s, "paladin");
+        assert_eq!((has.runes, has.health, has.mana), (0, 0, 0));
+    }
+
+    #[test]
+    fn helping_allows_only_direct_magic_at_that_one_player_without_inventing_a_blow() {
+        for mana in [0, 100] {
+            let mut s = duel(mana);
+            s.reflexes.attackers.clear();
+            s.appears(ANA + 1, "Ben", 101, 101);
+            s.reflexes.helping = Some(ANA + 1);
+            assert!(s.attack_as(DEFENDING, 1.0).is_empty());
+            s.reflexes.helping = Some(ANA);
+            s.knowledge.strikes[0].direct_hit = false;
+            s.knowledge.runes[0].direct_hit = false;
+            assert!(s.attack_as(DEFENDING, 1.0).is_empty());
+            s.knowledge.strikes[0].direct_hit = true;
+            s.knowledge.runes[0].direct_hit = true;
+            let expected = if mana == 0 { SHOT } else { Deed::Say(Speech::Say("exori con".into())) };
+            assert_eq!(s.attack_as(DEFENDING, 1.0), [expected]);
+            assert!(s.reflexes.blows_of_players(&s.world, 1.0).is_empty());
+        }
     }
 
     #[test]

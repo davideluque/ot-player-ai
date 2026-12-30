@@ -31,7 +31,7 @@ play = 10
 # Never more than this many, whatever is asked for.
 max_online = 20
 # What bots may do to real players: "off" (never strike at one), "defend"
-# (strike back at one who attacks, only while they do) or "full".
+# (defend themselves and friends while the attacker keeps fighting) or "full".
 on_real_players = "defend"
 # Let thieves take from real players' kills and ordinary hunters search
 # abandoned bodies of fallen players.

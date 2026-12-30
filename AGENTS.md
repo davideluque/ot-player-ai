@@ -14,7 +14,9 @@ Bots that play on the Open Tibia server "Ardora" like people. Read this and
   answers as it has decided. Staying never starts a fight, and neither does being asked.
   Keeping away from an enemy is part of that choice. What they may do to real players in
   a fight is one switch, `on_real_players`: shipped as "defend", and "full" is up to the
-  owner of the server. When the server is slow, fewer of them play.
+  owner of the server. A clearly stronger bot usually fights back while the attacker keeps
+  at it. Under "defend", if the attacker struck first and keeps hitting, up to three friends
+  may come and fight that attacker alone. When the server is slow, fewer of them play.
 - **No AI service and no internet access** for the bots. They know only what a player
   could see, and what is in the server's data files.
 - **Nothing special about one server or version outside its profile**
