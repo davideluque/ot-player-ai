@@ -162,7 +162,7 @@ pub struct Scene<'a> {
     /// There are bodies it has not looked into yet.
     pub bodies_left: bool,
     /// The healing potions it knows how to use, by name.
-    pub potions: &'a [String],
+    pub potions: &'a [super::reflexes::Potion],
     pub now: f64,
 }
 
@@ -1109,9 +1109,9 @@ fn foe(
 }
 
 /// A potion to give away, when there are more than the bot wants for itself.
-pub fn spare_potion(world: &World, names: &[String], carried: &[ot_game::Item]) -> Option<u16> {
-    names.iter().find_map(|name| {
-        let id = world.item_types().id_of(name)?;
+pub fn spare_potion(world: &World, kinds: &[super::reflexes::Potion], carried: &[ot_game::Item]) -> Option<u16> {
+    kinds.iter().filter(|p| p.for_anyone()).find_map(|p| {
+        let id = world.item_types().id_of(&p.name)?;
         let count: u32 =
             carried.iter().filter(|item| item.id == id).map(|item| u32::from(item.subtype.unwrap_or(1))).sum();
         (count > OWN_POTIONS).then_some(id)

@@ -105,6 +105,7 @@ fn quick_fights(mana: u32, potions: u32) -> SimConfig {
         fight_turn: Duration::from_millis(400),
         mana,
         potions,
+        bags: vec![("Bot 1".into(), vec![Item::new(ot_sim::POTION); potions as usize])],
         ..SimConfig::default()
     }
 }
@@ -127,7 +128,7 @@ calm_after_seconds = 4
 
 [reflex.heal]
 below = 0.8
-potions = ["health potion"]
+potions = [{ name = "health potion", level = 0, vocations = [] }]
 "#;
     // Mana for one spell; after that, potions.
     let (sim, install) = bot_with_reflexes("m3-heal", reflexes, quick_fights(50, 5)).await;

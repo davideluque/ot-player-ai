@@ -108,7 +108,8 @@ pub fn apply_xml(types: &mut ItemTypes, xml: &str) -> Result<usize, DataError> {
                 _ => {}
             }
         }
-        let gear = gear(&node);
+        let mut arms = weapon.map(|kind| Arms { kind, range, ammo, two_handed, level: 0, attack: 0 });
+        let gear = equipment(&node, arms.as_mut());
         let name = node.attribute("name").unwrap_or("");
         for id in from..=to {
             let Some(item) = types.get_mut(id) else { continue };
@@ -122,8 +123,8 @@ pub fn apply_xml(types: &mut ItemTypes, xml: &str) -> Result<usize, DataError> {
             if let Some(gear) = &gear {
                 types.set_gear(id, gear.clone());
             }
-            if let Some(kind) = weapon {
-                types.set_arms(id, Arms { kind, range, ammo: ammo.clone(), two_handed });
+            if let Some(arms) = &arms {
+                types.set_arms(id, arms.clone());
             }
             described += 1;
         }
@@ -133,7 +134,7 @@ pub fn apply_xml(types: &mut ItemTypes, xml: &str) -> Result<usize, DataError> {
 
 /// What the item is worth as equipment, from its own values and from what its
 /// `script` says about who may wear it.
-fn gear(item: &roxmltree::Node) -> Option<Gear> {
+fn equipment(item: &roxmltree::Node, arms: Option<&mut Arms>) -> Option<Gear> {
     let values = |of: &roxmltree::Node| -> Vec<(String, String)> {
         let attributes = of.children().filter(|n| n.has_tag_name("attribute"));
         let pair = |n: roxmltree::Node| {
@@ -148,12 +149,16 @@ fn gear(item: &roxmltree::Node) -> Option<Gear> {
     let number =
         |list: &[(String, String)], key: &str| find(list, key).and_then(|v| v.parse::<u32>().ok()).unwrap_or(0);
     let weapon = find(&own, "weapontype").unwrap_or_default();
+    let level = number(&script, "level");
+    let mut attack = 0;
+    if let Some(arms) = arms {
+        let element = ["elementfire", "elementice", "elementearth", "elementenergy", "elementdeath", "elementholy"];
+        attack = number(&own, "attack") + element.iter().map(|key| number(&own, key)).sum::<u32>();
+        arms.level = level;
+        arms.attack = attack;
+    }
     let (on, worth, line) = match weapon.as_str() {
-        "sword" | "axe" | "club" => {
-            let element = ["elementfire", "elementice", "elementearth", "elementenergy", "elementdeath", "elementholy"];
-            let extra: u32 = element.iter().map(|key| number(&own, key)).sum();
-            (WornOn::WeaponHand, number(&own, "attack") + extra, weapon)
-        }
+        "sword" | "axe" | "club" => (WornOn::WeaponHand, attack, weapon),
         "wand" => (WornOn::WeaponHand, number(&script, "fromdamage") + number(&script, "todamage"), weapon),
         "shield" => (WornOn::Shield, number(&own, "defense"), String::new()),
         "" => {
@@ -172,7 +177,7 @@ fn gear(item: &roxmltree::Node) -> Option<Gear> {
     let vocations = find(&script, "vocation").unwrap_or_default();
     let vocations = vocations.split(',').filter_map(|v| v.split(';').next()).map(|v| v.trim().to_string());
     let vocations = vocations.filter(|v| !v.is_empty()).collect();
-    (worth > 0).then(|| Gear { on, worth, line, level: number(&script, "level"), vocations })
+    (worth > 0).then(|| Gear { on, worth, line, level, vocations })
 }
 
 pub fn from_otb(bytes: &[u8]) -> Result<ItemTypes, DataError> {
@@ -366,6 +371,9 @@ mod tests {
 	<item id="517" name="arrow">
 		<attribute key="weaponType" value="ammunition" />
 		<attribute key="ammotype" value="arrow" />
+		<attribute key="attack" value="27" />
+		<attribute key="elementEarth" value="21" />
+		<attribute key="script" value="weapon"><attribute key="level" value="70" /></attribute>
 	</item>
 </items>"#,
         )
@@ -379,9 +387,18 @@ mod tests {
         // That there are quivers does not mean that bows need them.
         assert_eq!(types.arms(2120).map(|arms| arms.kind), Some(WeaponKind::Quiver));
         assert!(!types.has_quivers());
-        let bow = Arms { kind: WeaponKind::Distance, range: 6, ammo: Some("arrow".into()), two_handed: true };
+        let bow = Arms {
+            kind: WeaponKind::Distance,
+            range: 6,
+            ammo: Some("arrow".into()),
+            two_handed: true,
+            level: 0,
+            attack: 0,
+        };
         assert_eq!(types.arms(516), Some(&bow), "what a script says inside does not count");
         assert_eq!(types.arms(517).map(|arms| arms.kind), Some(WeaponKind::Ammunition));
+        let arrow = types.arms(517).unwrap();
+        assert_eq!((arrow.level, arrow.attack), (70, 48));
         assert_eq!(types.arms(293), None);
         assert!(types.get(293).unwrap().floor_change);
         assert_eq!(types.get(293).unwrap().floor, floor::DOWN);

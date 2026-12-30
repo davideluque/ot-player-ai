@@ -8,7 +8,7 @@ use super::needs::{Need, NeedRates};
 use super::pack::{Eat, Loot, PackDefs, Supplies};
 use super::pieces::{Curve, Input, Place};
 use super::reactions::{ReactionDef, Trigger};
-use super::reflexes::{FightBack, Flee, Heal, ReflexDefs, Strike};
+use super::reflexes::{FightBack, Flee, Heal, Potion, ReflexDefs, Strike};
 use super::relations::{RelationDefs, Tie};
 use super::shopping::Errand;
 use super::temperament::{RealPlayers, Temperament, Temperaments};
@@ -239,6 +239,45 @@ impl<'a> Fields<'a> {
             None => bail!("{}: `{key}` is missing", self.at),
             Some(v) => v.as_array().map(Vec::as_slice).ok_or_else(|| anyhow!("{}: `{key}` must be a list", self.at)),
         }
+    }
+
+    fn names(&mut self, key: &'static str) -> Result<Vec<String>> {
+        self.list(key)?
+            .iter()
+            .map(|value| {
+                value
+                    .as_str()
+                    .map(str::trim)
+                    .filter(|name| !name.is_empty())
+                    .map(str::to_lowercase)
+                    .ok_or_else(|| anyhow!("{}: `{key}` must be a list of names", self.at))
+            })
+            .collect()
+    }
+
+    fn potions(&mut self, key: &'static str, rules: &Rules) -> Result<Vec<Potion>> {
+        if !self.has(key) {
+            return Ok(Vec::new());
+        }
+        let mut potions = Vec::new();
+        for entry in self.list(key)? {
+            let at = format!("{}.{key}", self.at);
+            let mut fields = Fields::new(entry, at.clone())?;
+            let name = fields.required_text("name")?.trim().to_lowercase();
+            if name.is_empty() {
+                bail!("{at}: a potion needs a name");
+            }
+            let level = fields.tiles_in("level", 0, u16::MAX.into())?.ok_or_else(|| anyhow!("{at}: missing level"))?;
+            let vocations = fields.names("vocations")?;
+            for vocation in &vocations {
+                if !rules.characters.vocations.iter().any(|&(v, _)| v == vocation.as_str()) {
+                    bail!("{at}: unknown vocation `{vocation}`");
+                }
+            }
+            fields.finish()?;
+            potions.push(Potion { name, level: level as u16, vocations });
+        }
+        Ok(potions)
     }
 
     fn finish(self) -> Result<()> {
@@ -742,16 +781,8 @@ impl Behavior {
                                 "heal" => {
                                     let missing = || anyhow!("{at}: needs `below`, a share of full health");
                                     let below = f.number_in("below", 0.05, 0.95)?.ok_or_else(missing)?;
-                                    let mut names = |key: &'static str| -> Result<Vec<String>> {
-                                        let mut names = Vec::new();
-                                        for potion in if f.has(key) { f.list(key)? } else { Default::default() } {
-                                            let name = potion.as_str().map(str::trim).filter(|name| !name.is_empty());
-                                            let wrong = || anyhow!("{at}: `{key}` must be a list of item names");
-                                            names.push(name.ok_or_else(wrong)?.to_string());
-                                        }
-                                        Ok(names)
-                                    };
-                                    let (potions, mana_potions) = (names("potions")?, names("mana_potions")?);
+                                    let potions = f.potions("potions", rules)?;
+                                    let mana_potions = f.potions("mana_potions", rules)?;
                                     reflexes.heal = Some(Heal { below, potions, mana_potions });
                                 }
                                 "strike" => {
@@ -1100,16 +1131,22 @@ impl Behavior {
                                         bail!("{at}: `ammo_least` must not be more than `ammo`");
                                     }
                                     let spend = f.number_in("spend", 0.0, 1.0)?.unwrap_or(0.5);
-                                    let mut bag = Vec::new();
-                                    if f.has("bag") {
-                                        for item in f.list("bag")? {
-                                            let name = item.as_str().map(str::trim).filter(|name| !name.is_empty());
-                                            let wrong = || anyhow!("{at}: `bag` must be a list of item names");
-                                            bag.push(name.ok_or_else(wrong)?.to_lowercase());
-                                        }
-                                    }
-                                    pack.supplies =
-                                        Some(Supplies { food, potions, mana_potions, ammo, ammo_least, spend, bag });
+                                    let ammo_price = f.tiles_in("ammo_price", 1, 1000)?.unwrap_or(12);
+                                    let ammo_upgrade_level = f.tiles_in("ammo_upgrade_level", 0, 65535)?.unwrap_or(25);
+                                    let area_ammo = if f.has("area_ammo") { f.names("area_ammo")? } else { Vec::new() };
+                                    let bag = if f.has("bag") { f.names("bag")? } else { Vec::new() };
+                                    pack.supplies = Some(Supplies {
+                                        food,
+                                        potions,
+                                        mana_potions,
+                                        ammo,
+                                        ammo_least,
+                                        ammo_price,
+                                        ammo_upgrade_level,
+                                        area_ammo,
+                                        spend,
+                                        bag,
+                                    });
                                 }
                                 "loot" => {
                                     let mut take = Vec::new();
@@ -1165,7 +1202,7 @@ impl Behavior {
         }
         // Keep both kinds of potion, even where a shop would buy them.
         if let (Some(loot), Some(heal)) = (&mut pack.loot, &reflexes.heal) {
-            loot.keep.extend(heal.potions.iter().chain(&heal.mana_potions).map(|name| name.to_lowercase()));
+            loot.keep.extend(heal.potions.iter().chain(&heal.mana_potions).map(|p| p.name.clone()));
         }
         goals.sort_by(|a, b| a.name.cmp(&b.name));
         for need in Need::ALL {

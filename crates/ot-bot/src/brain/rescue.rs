@@ -40,7 +40,7 @@ pub struct Eye<'a> {
     /// 0 to 1: the sociable see sooner that somebody needs help.
     pub social: f64,
     /// The healing potions it knows how to use, by name, and what it carries.
-    pub potions: &'a [String],
+    pub potions: &'a [super::reflexes::Potion],
     pub carried: &'a [Item],
     /// Below this share of their health a friend is given a potion.
     pub heal_below: f64,

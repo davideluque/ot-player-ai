@@ -156,6 +156,10 @@ pub struct Arms {
     /// What it shoots ("arrow", "bolt"), or for ammunition, what it is.
     pub ammo: Option<String>,
     pub two_handed: bool,
+    /// Minimum level given by the weapon script, or zero.
+    pub level: u32,
+    /// Physical and elemental attack together.
+    pub attack: u32,
 }
 
 /// Where a piece of equipment is worn.
@@ -319,7 +323,14 @@ mod tests {
         let mut types = ItemTypes::from_types([7, 8, 9].map(|id| ItemType { id, ..ItemType::default() }));
         types.set_name(8, "Bow");
         types.set_name(9, "bow");
-        let bow = Arms { kind: WeaponKind::Distance, range: 6, ammo: Some("arrow".into()), two_handed: true };
+        let bow = Arms {
+            kind: WeaponKind::Distance,
+            range: 6,
+            ammo: Some("arrow".into()),
+            two_handed: true,
+            level: 0,
+            attack: 0,
+        };
         types.set_arms(8, bow.clone());
         assert_eq!(types.id_of("BOW"), Some(8), "the lowest id of those that share the name");
         assert_eq!((types.name(8), types.name(7)), ("Bow", ""));

@@ -116,13 +116,38 @@ pub struct FightBack {
 }
 
 #[derive(Clone, Debug, PartialEq)]
+pub struct Potion {
+    pub name: String,
+    pub level: u16,
+    pub vocations: Vec<String>,
+}
+
+impl Potion {
+    pub fn fits(&self, vocation: &str, level: u16) -> bool {
+        level >= self.level
+            && (self.vocations.is_empty() || self.vocations.iter().any(|v| v.eq_ignore_ascii_case(vocation)))
+    }
+
+    pub fn for_anyone(&self) -> bool {
+        self.level == 0 && self.vocations.is_empty()
+    }
+}
+
+#[cfg(test)]
+impl From<&str> for Potion {
+    fn from(name: &str) -> Self {
+        Self { name: name.into(), level: 0, vocations: Vec::new() }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
 pub struct Heal {
     /// Heal when health is below this share of full health.
     pub below: f64,
-    /// Names of potions to drink when no spell can be cast, best first.
-    pub potions: Vec<String>,
-    /// Names of potions that give mana, to pay for a healing spell with.
-    pub mana_potions: Vec<String>,
+    /// Potions to drink when no spell can be cast, best first.
+    pub potions: Vec<Potion>,
+    /// Potions that give mana, to pay for a healing spell with.
+    pub mana_potions: Vec<Potion>,
 }
 
 /// Attack spells.
@@ -144,6 +169,7 @@ pub struct Flee {
 /// Whom the reflexes act for.
 #[derive(Clone, Copy, Debug)]
 pub struct Me<'a> {
+    pub carried: &'a [ot_game::Item],
     pub vocation: &'a str,
     /// 0 to 1.
     pub brave: f64,
@@ -593,12 +619,29 @@ impl Reflexes {
         let bad = health_share(world) < heal.below;
         // One for its mana helps where a spell fails for want of nothing else.
         let short_of_mana = !known().any(|s| s.mana <= stats.mana) && known().any(|s| s.mana <= stats.max_mana);
-        let potions = heal.potions.iter().filter(|_| bad).map(|name| (name, false));
+        if now < self.next_potion {
+            return None;
+        }
         // A spell that heals in a moment is not kept waiting for a drink.
         let casts_soon = !unhurt && known().any(|s| s.mana <= stats.mana);
-        let for_mana = heal.mana_potions.iter().filter(|_| (me.parched && !casts_soon) || (bad && short_of_mana));
-        for (name, for_mana) in potions.chain(for_mana.map(|name| (name, true))) {
-            if now < self.next_potion || self.refused.contains_key(name) {
+        let thirsty = (me.parched && !casts_soon) || (bad && short_of_mana);
+        let health = heal.potions.iter().filter(|_| bad).map(|p| (p, false));
+        let mana = heal.mana_potions.iter().filter(|_| thirsty).map(|p| (p, true));
+        let mut drinks: Vec<_> = health.chain(mana).filter(|(p, _)| p.fits(me.vocation, stats.level)).collect();
+        // Keep health first. Save stronger bottles until the wound is bad enough to flee.
+        if health_share(world) >= defs.flee.as_ref().map_or(heal.below, |flee| flee.below) {
+            drinks.sort_by_key(|(p, mana)| (*mana, p.level));
+        }
+        // What it sees goes first. An ordinary one may lie in a bag it has not looked into.
+        let items = world.item_types();
+        let seen = |p: &Potion| {
+            items.id_of(&p.name).is_some_and(|id| world.inventory.items().chain(me.carried).any(|i| i.id == id))
+        };
+        drinks.retain(|(p, _)| p.level == 0 || seen(p));
+        drinks.sort_by_key(|(p, _)| !seen(p));
+        for (potion, for_mana) in drinks {
+            let name = &potion.name;
+            if self.refused.contains_key(name) {
                 continue;
             }
             let Some(item_id) = world.item_types().id_of(name) else { continue };
@@ -1261,8 +1304,8 @@ impl Reflexes {
     ) -> Option<u32> {
         let (heal, (world, knowledge)) = (defs.heal.as_ref()?, around);
         let good = |remedy: &str| self.refused.get(remedy).is_none_or(|until| *until <= now);
-        let kinds = heal.mana_potions.iter().filter(|name| good(name));
-        let kinds: Vec<u16> = kinds.filter_map(|name| world.item_types().id_of(name)).collect();
+        let kinds = heal.mana_potions.iter().filter(|p| p.fits(vocation, world.stats.level) && good(&p.name));
+        let kinds: Vec<u16> = kinds.filter_map(|p| world.item_types().id_of(&p.name)).collect();
         has.into_iter().find(|item| kinds.contains(&item.id))?;
         let spells = knowledge.healing.iter().filter(|s| s.castable_by(vocation, u32::from(world.stats.level)));
         let spells = spells.filter(|s| good(&s.words) && s.mana <= world.stats.max_mana);
@@ -1275,16 +1318,31 @@ impl Reflexes {
         &self,
         defs: &ReflexDefs,
         world: &World,
+        vocation: &str,
+        at_hand: impl Iterator<Item = &'a ot_game::Item>,
+    ) -> bool {
+        let (mana, most) = (f64::from(world.stats.mana), f64::from(world.stats.max_mana));
+        mana <= HARDLY_ANY_MANA * most && self.out_of_potions(defs, world, vocation, at_hand)
+    }
+
+    /// The server's "last" refers to one kind. Another pile may still serve.
+    pub fn out_of_potions<'a>(
+        &self,
+        defs: &ReflexDefs,
+        world: &World,
+        vocation: &str,
         mut at_hand: impl Iterator<Item = &'a ot_game::Item>,
     ) -> bool {
         let potions = defs.heal.as_ref().map_or(&[][..], |heal| &heal.potions);
-        let one_more = at_hand.any(|item| {
-            let name = world.items().name(item.id);
-            let good = |potion: &&String| !self.refused.contains_key(potion.as_str());
-            potions.iter().filter(good).any(|potion| potion.eq_ignore_ascii_case(name))
-        });
-        let (mana, most) = (f64::from(world.stats.mana), f64::from(world.stats.max_mana));
-        self.potions_left == Some(0) && !one_more && mana <= HARDLY_ANY_MANA * most
+        self.potions_left == Some(0)
+            && !at_hand.any(|item| {
+                let name = world.items().name(item.id);
+                potions.iter().any(|p| {
+                    p.name.eq_ignore_ascii_case(name)
+                        && p.fits(vocation, world.stats.level)
+                        && !self.refused.contains_key(&p.name)
+                })
+            })
     }
 
     /// Whether a remedy was tried so lately that the server's next small line
@@ -1517,6 +1575,10 @@ mod tests {
     const RAT: u32 = 0x4000_0001;
     const BEAR: u32 = 0x4000_0002;
     const KNIGHT: Me = Me {
+        carried: &[
+            Item { id: crate::world::tests::POTION, subtype: None },
+            Item { id: crate::world::tests::MANA_POTION, subtype: None },
+        ],
         vocation: "knight",
         brave: 0.5,
         careful: false,
@@ -1769,6 +1831,43 @@ mod tests {
     }
 
     #[test]
+    fn saves_the_strongest_usable_bottle_for_a_bad_wound() {
+        use crate::world::tests::{MANA_POTION, POTION};
+        let files = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../behavior");
+        let defs = crate::brain::data::Behavior::load(&files, &[], crate::profile::rules()).unwrap().reflexes;
+        let drink = |vocation: &str, level, health, ids: &[u16]| {
+            let mut s = Setup::new();
+            s.defs = defs.clone();
+            let mut types = s.world.items().clone();
+            types.set_name(11, "strong health potion");
+            types.set_name(12, "great health potion");
+            types.set_name(13, "great spirit potion");
+            types.set_name(14, "great mana potion");
+            s.world.set_items_for_tests(std::rc::Rc::new(types));
+            s.health(health, 0, 0.0);
+            s.world.stats.level = level;
+            let bottles: Vec<_> = ids.iter().copied().map(Item::new).collect();
+            let me = Me { vocation, carried: &bottles, parched: true, ..KNIGHT };
+            s.heal(me, 0.0, 1.0).into_iter().find_map(|(_, deed)| match deed {
+                Deed::UseOnCreature { item_id, .. } => Some(item_id),
+                _ => None,
+            })
+        };
+        let mixed = &[POTION, 11, 12, 13];
+        assert_eq!(drink("knight", 80, 110, mixed), Some(POTION));
+        assert_eq!(drink("knight", 80, 40, mixed), Some(12));
+        assert_eq!(drink("paladin", 80, 40, mixed), Some(13));
+        assert_eq!(drink("paladin", 79, 40, mixed), Some(11));
+        assert_eq!(drink("knight", 49, 40, &[11, 12, MANA_POTION]), Some(MANA_POTION));
+        // Nothing it may drink is in sight: perhaps there is an ordinary one all the same.
+        assert_eq!(drink("druid", 80, 40, &[11, 12, 13]), Some(POTION));
+        assert_eq!(drink("knight", 80, 40, &[]), Some(POTION));
+        assert_eq!(drink("druid", 80, 40, &[MANA_POTION, 14]), Some(14));
+        assert_eq!(drink("sorcerer", 80, 200, &[MANA_POTION, 14]), Some(MANA_POTION));
+        assert_eq!(drink("sorcerer", 80, 200, &[14]), Some(14));
+    }
+
+    #[test]
     fn drinks_what_gives_mana_to_pay_for_a_spell_and_when_waiting_brings_none_back() {
         let druid = Me { vocation: "druid", ..KNIGHT };
         let new = || {
@@ -1923,16 +2022,16 @@ mod tests {
         assert!(s.heal(KNIGHT, 3.0, 9.0).is_empty(), "none left, and it knows");
         // Without mana that is the end of it, unless there is another kind in the bag.
         (s.world.stats.mana, s.world.stats.max_mana) = (5, 100);
-        assert!(s.reflexes.has_nothing_left(&s.defs, &s.world, [].iter()));
+        assert!(s.reflexes.has_nothing_left(&s.defs, &s.world, "knight", [].iter()));
         let carried = [Item::new(potion)];
-        assert!(s.reflexes.has_nothing_left(&s.defs, &s.world, carried.iter()), "one it cannot drink is none");
+        assert!(s.reflexes.has_nothing_left(&s.defs, &s.world, "knight", carried.iter()), "it cannot drink it");
         s.reflexes.refused.clear();
-        assert!(!s.reflexes.has_nothing_left(&s.defs, &s.world, carried.iter()));
+        assert!(!s.reflexes.has_nothing_left(&s.defs, &s.world, "knight", carried.iter()));
         s.world.stats.mana = 60;
-        assert!(!s.reflexes.has_nothing_left(&s.defs, &s.world, [].iter()), "it can still cast");
+        assert!(!s.reflexes.has_nothing_left(&s.defs, &s.world, "knight", [].iter()), "it can still cast");
         s.world.stats.mana = 5;
         s.reflexes.restocked("health potion");
-        assert!(!s.reflexes.has_nothing_left(&s.defs, &s.world, [].iter()), "it has been to the shop");
+        assert!(!s.reflexes.has_nothing_left(&s.defs, &s.world, "knight", [].iter()), "it has been to the shop");
 
         // A spell the server refuses for good is not said again and again.
         let mut s = Setup::new();
@@ -3321,8 +3420,14 @@ mod tests {
         for (id, name) in (1..).zip(["sword", "wand", "bow", "arrow", "bolt"]) {
             items.set_name(id, name);
         }
-        let arms =
-            |kind, range, ammo: Option<&str>| Arms { kind, range, ammo: ammo.map(str::to_string), two_handed: false };
+        let arms = |kind, range, ammo: Option<&str>| Arms {
+            kind,
+            range,
+            ammo: ammo.map(str::to_string),
+            two_handed: false,
+            level: 0,
+            attack: 0,
+        };
         items.set_arms(1, arms(WeaponKind::Melee, 0, None));
         items.set_arms(2, arms(WeaponKind::Wand, 3, None));
         items.set_arms(3, arms(WeaponKind::Distance, 6, Some("arrow")));
