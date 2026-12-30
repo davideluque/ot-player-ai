@@ -192,6 +192,16 @@ mod tests {
     }
 
     #[test]
+    fn the_last_of_two_shops_in_one_script_is_the_one_it_has() {
+        let script = parse(&format!(
+            "{HEAD}npcConfig.shop = {{\n\t{{ itemName = \"vial\", clientId = 2874, sell = 5 }},\n}}\n\
+             npcConfig.shop = {{\n\t{{ itemName = \"ham\", clientId = 3582, buy = 8 }},\n}}\n"
+        ))
+        .unwrap();
+        assert_eq!(script.npc.wares, [Ware { item: 3582, charges: 8, pays: 0 }]);
+    }
+
+    #[test]
     fn a_banker_and_a_sailor_are_known_by_what_they_do() {
         let kind = |body: &str| parse(&format!("{HEAD}{body}")).unwrap().npc.kind;
         assert_eq!(kind("npc:parseBank(message, npc, creature, npcHandler)\n").as_deref(), Some("bank"));
