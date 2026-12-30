@@ -31,8 +31,32 @@ fn server(test: &str) -> PathBuf {
         b"local spell = Spell(\"instant\")\nspell:words(\"exura\")\nspell:register()\n",
     );
     write(
+        "data/scripts/runes/bolt.lua",
+        br#"combat:setParameter(COMBAT_PARAM_TYPE, COMBAT_HOLYDAMAGE)
+local rune = Spell("rune")
+rune:id(12)
+rune:runeId(456)
+rune:name("bolt rune")
+rune:group("attack")
+rune:level(27)
+rune:magicLevel(4)
+rune:vocation("paladin;true", "royal paladin;true")
+rune:allowFarUse(true)
+rune:needTarget(true)
+rune:cooldown(2 * 1000)
+rune:groupCooldown(1000)
+rune:register()"#,
+    );
+    write(
         "data-town/monster/mammals/rat.lua",
-        b"local mType = Game.createMonsterType(\"Rat\")\nlocal monster = {}\nmonster.maxHealth = 20\n",
+        br#"local mType = Game.createMonsterType("Rat")
+local monster = {}
+monster.maxHealth = 20
+monster.elements = {
+    { type = COMBAT_HOLYDAMAGE, percent = 50 },
+    { type = COMBAT_ICEDAMAGE, percent = -10 },
+    { type = COMBAT_LIFEDRAIN, percent = 100 },
+}"#,
     );
     write(
         "data-town/monster/nostalgia/old_rat.lua",
@@ -80,7 +104,15 @@ fn reads_both_folders_of_a_server() {
     let data = read(&dir).unwrap();
     std::fs::remove_dir_all(&dir).unwrap();
     assert_eq!((data.items.len(), data.items.name(3582)), (3, "ham"));
-    assert_eq!(data.monsters.get("rat").map(|rat| rat.health), Some(20));
+    let rat = data.monsters.get("rat").unwrap();
+    assert_eq!((rat.health, rat.elements["holy"], rat.elements["ice"]), (20, 50, -10));
+    assert_eq!(rat.elements["lifedrain"], 100);
+    let [rune] = data.spells.runes.as_slice() else { panic!("expected one rune") };
+    assert_eq!((rune.rune_id, rune.level, rune.magic_level), (456, 27, 4));
+    assert_eq!(rune.vocations, ["paladin", "royal paladin"]);
+    assert_eq!((rune.cooldown_ms, rune.group_cooldown_ms), (2000, 1000));
+    assert!(rune.need_target && rune.far_use && rune.strikes_one());
+    assert_eq!(rune.damage, "holy");
     assert_eq!((data.passages.up.as_slice(), data.passages.down.as_slice()), (&[1948][..], &[435][..]));
     assert_eq!((data.passages.doors.as_slice(), data.passages.open_doors.as_slice()), (&[2][..], &[3][..]));
     assert_eq!((data.foods.len(), data.spells.iter().count(), data.looks.len()), (1, 1, 1));

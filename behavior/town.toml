@@ -80,7 +80,7 @@ score = [
 
 [plan.visit_shop]
 steps = [
-  { shop = ["sell", "food", "potions", "weapon", "quiver", "ammo", "mana", "gear"] },
+  { shop = ["sell", "food", "potions", "weapon", "quiver", "ammo", "mana", "gear", "runes"] },
 ]
 
 [plan.visit_bank]

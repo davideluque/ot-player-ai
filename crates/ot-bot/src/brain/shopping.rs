@@ -13,7 +13,7 @@
 
 use super::counter::{self, Approach, Coming};
 use super::pack::{Armed, Kit, Pack, PackDefs};
-use super::reflexes::{Potion, ReflexDefs};
+use super::reflexes::{Potion, ReflexDefs, RuneKind};
 use super::tree::{Ctx, Reason, Status};
 use crate::api::stories::Topic;
 use crate::day::{Fact, Fault};
@@ -84,10 +84,11 @@ pub enum Errand {
     Weapon,
     /// Something better than what it wears, for a bot that has the money.
     Gear,
+    Runes,
 }
 
 impl Errand {
-    pub const NAMES: &'static str = "sell, food, potions, mana, quiver, ammo, bag, weapon, gear";
+    pub const NAMES: &'static str = "sell, food, potions, mana, quiver, ammo, bag, weapon, gear, runes";
 
     pub fn parse(name: &str) -> Option<Self> {
         match name {
@@ -100,6 +101,7 @@ impl Errand {
             "bag" => Some(Errand::Bag),
             "weapon" => Some(Errand::Weapon),
             "gear" => Some(Errand::Gear),
+            "runes" => Some(Errand::Runes),
             _ => None,
         }
     }
@@ -308,6 +310,8 @@ struct Visit {
     // The kind it chose, and how many are still to be ordered. Deliveries can
     // land outside the open backpack: never order them twice.
     ammo: Option<(u16, u32)>,
+    /// Whether the first order was the spare, and what is left for the other kind.
+    runes: Option<(bool, u32)>,
     /// What may still be spent here; settled when the first purchase is thought of.
     allowance: Option<u32>,
     pending: Option<Pending>,
@@ -376,6 +380,8 @@ struct Wishes<'a, 'p> {
     potions: u32,
     /// The same for those that give mana.
     mana_kinds: Vec<(u16, u16)>,
+    /// Item, missing count and whether it is the spare.
+    runes: Vec<(u16, u32, bool)>,
     mana_potions: u32,
     by_wand: bool,
     /// What the bot's bow or crossbow shoots, and how much of it the bot has.
@@ -539,8 +545,17 @@ impl Shopping {
             // The next errand that is worth a walk, and who to see about it.
             while let Some(errand) = self.todo.first().copied() {
                 let wishes = Wishes::of(ctx);
-                let shops = wishes.shops_for(errand, here);
-                match shops.into_iter().find(|place| !self.visited.contains(&place.center)) {
+                let mut shops = wishes.shops_for(errand, here);
+                if errand == Errand::Runes {
+                    let city = knowledge.city_index(here);
+                    shops.retain(|p| {
+                        p.center.distance(here) <= earshot
+                            || (!self.visited.is_empty() && city.is_some() && knowledge.city_index(p.center) == city)
+                    });
+                } else {
+                    shops.retain(|p| !self.visited.contains(&p.center));
+                }
+                match shops.into_iter().next() {
                     Some(place) => {
                         // Where customers stand: an NPC behind a counter cannot
                         // be walked up to. One of the nearest few, not always the same.
@@ -562,6 +577,7 @@ impl Shopping {
                             sold: Vec::new(),
                             tried: Vec::new(),
                             ammo: None,
+                            runes: None,
                             allowance: None,
                             pending: None,
                             done: false,
@@ -684,7 +700,7 @@ impl Shopping {
                                 let name = world.items().name(item).to_lowercase();
                                 match errand {
                                     Errand::Potions => ctx.reflexes.restocked(&name),
-                                    Errand::Mana => ctx.reflexes.drinks_again(&name),
+                                    Errand::Mana | Errand::Runes => ctx.reflexes.drinks_again(&name),
                                     Errand::Ammo => ctx.pack.bought_ammo(world),
                                     Errand::Quiver => ctx.pack.bought_quiver(),
                                     _ => {}
@@ -747,6 +763,9 @@ impl Shopping {
             if world.shop.is_some() {
                 ctx.out.push(Deed::ShopClose);
             }
+            if self.todo.first() == Some(&Errand::Runes) {
+                self.todo.remove(0);
+            }
             if visit.done {
                 // What this NPC could do for the bot is done. Selling goes on
                 // elsewhere while something is left that another shop takes.
@@ -789,6 +808,23 @@ impl<'a, 'p> Wishes<'a, 'p> {
         let mana_kinds: Vec<(u16, u16)> = mana_names.iter().filter_map(kind).collect();
         let count =
             |wanted: &dyn Fn(u16) -> bool| pack.at_hand(world).filter(|i| wanted(i.id)).map(|i| i.count()).sum();
+        let mut runes = Vec::new();
+        let mut stocked = [false; 2];
+        for r in reflex_defs.strike.iter().flat_map(|s| &s.runes) {
+            let Some(s) = r.usable(world, &knowledge.runes, pack.vocation()) else { continue };
+            let spare = r.kind == RuneKind::Spare;
+            if stocked[spare as usize] {
+                continue;
+            }
+            let held = count(&|id| id == s.rune_id);
+            if held > 0 {
+                stocked[spare as usize] = true;
+                runes.retain(|&(_, _, other)| other != spare);
+            }
+            if held <= r.count / 2 {
+                runes.push((s.rune_id, r.count - held, spare));
+            }
+        }
         let items = world.item_types();
         // For the weapon the bot would fight with, not for one it means to sell.
         let ammo_kind = pack.shoots(world, |item| pack.shops.for_sale(item) > 0);
@@ -840,6 +876,7 @@ impl<'a, 'p> Wishes<'a, 'p> {
             potion_kinds,
             mana_potions: count(&|id| mana_kinds.iter().any(|(kind, _)| *kind == id)),
             mana_kinds,
+            runes,
             by_wand,
             // What is in the bank pays at a shop as well as what is in the backpack.
             gold: money,
@@ -909,7 +946,7 @@ impl<'a, 'p> Wishes<'a, 'p> {
             Errand::Weapon => self.kit.armed != Armed::Ready && self.weapon.is_some(),
             // Nothing heals on an empty stomach (where the rules have it so).
             Errand::Food => self.hurt && self.food == 0 && self.likes(Errand::Food) > 0,
-            Errand::Sell | Errand::Potions | Errand::Mana | Errand::Gear => false,
+            Errand::Sell | Errand::Potions | Errand::Mana | Errand::Gear | Errand::Runes => false,
         }
     }
 
@@ -1010,7 +1047,7 @@ impl<'a, 'p> Wishes<'a, 'p> {
             Errand::Weapon if self.kit.armed == Armed::Ready && self.weapons > 0 => self.weapons,
             Errand::Weapon if self.kit.armed == Armed::Ready => self.likes(Errand::Weapon),
             Errand::Weapon => 0,
-            Errand::Sell | Errand::Gear => 0,
+            Errand::Sell | Errand::Gear | Errand::Runes => 0,
         };
         self.likes(errand).saturating_sub(has)
     }
@@ -1076,6 +1113,7 @@ impl<'a, 'p> Wishes<'a, 'p> {
             Errand::Bag => ware.charges > 0 && self.is_bag(ware.item),
             Errand::Weapon => ware.charges > 0 && (self.weapon == Some(ware.item) || self.throws.contains(&ware.item)),
             Errand::Gear => ware.charges > 0 && self.better == Some(ware.item),
+            Errand::Runes => false,
         }
     }
 
@@ -1085,11 +1123,18 @@ impl<'a, 'p> Wishes<'a, 'p> {
         if errand == Errand::Mana && self.mana_can_wait(here) {
             return Vec::new();
         }
+        let budget = if errand == Errand::Runes { self.rune_budget(self.gold) } else { 0 };
+        let serves = |w: &Ware| match errand {
+            Errand::Runes => {
+                w.charges > 0 && self.runes.iter().any(|&(id, n, _)| id == w.item && n <= budget / w.charges)
+            }
+            _ => self.served_by(errand, w),
+        };
         let deals = |place: &crate::knowledge::Place| {
             let mut wares = self.knowledge.wares(&place.name).iter();
-            wares.any(|w| self.served_by(errand, w) && !self.pack.shops.is_not_dealt(place.center, errand, w.item))
+            wares.any(|w| serves(w) && !self.pack.shops.is_not_dealt(place.center, errand, w.item))
         };
-        let mut shops = self.knowledge.shops_with(here, |ware| self.served_by(errand, ware));
+        let mut shops = self.knowledge.shops_with(here, serves);
         shops.retain(|place| !self.pack.shops.is_shunned(place.center, self.now) && deals(place));
         shops
     }
@@ -1106,6 +1151,7 @@ impl<'a, 'p> Wishes<'a, 'p> {
     /// for sooner, and with all its money.
     fn served_by(&self, errand: Errand, ware: &Ware) -> bool {
         match errand {
+            Errand::Runes => false,
             Errand::Sell => {
                 ware.pays > 0
                     && self.pack.carried(self.world).iter().any(|item| item.id == ware.item)
@@ -1139,10 +1185,58 @@ impl<'a, 'p> Wishes<'a, 'p> {
         }
     }
 
+    fn rune_budget(&self, money: u32) -> u32 {
+        let Some(here) = self.world.pos else { return 0 };
+        let shops = &self.pack.shops;
+        if self.runes.is_empty()
+            || !self.pack.knows_its_bag(self.world)
+            || shops.has_bought(Errand::Runes, self.now)
+            || shops.is_futile(Errand::Runes, self.now)
+        {
+            return 0;
+        }
+        let first = [
+            Errand::Food,
+            Errand::Potions,
+            Errand::Mana,
+            Errand::Weapon,
+            Errand::Quiver,
+            Errand::Ammo,
+            Errand::Bag,
+            Errand::Gear,
+        ];
+        if first.into_iter().any(|e| !self.shops_for(e, here).is_empty()) {
+            return 0;
+        }
+        money.saturating_sub(self.saving) / 10
+    }
+
+    fn buy_runes(&self, shop: &Shop, visit: &mut Visit) -> Option<(Deed, Asked)> {
+        let budget = visit.runes.map_or_else(|| self.rune_budget(shop.money), |(_, left)| left);
+        let budget = budget.min(visit.allowance.unwrap_or_else(|| self.budget(shop.money)));
+        if budget == 0 || self.pack.shops.is_futile(Errand::Runes, self.now) {
+            return None;
+        }
+        for &(id, n, spare) in &self.runes {
+            if visit.runes.is_some_and(|(ordered, _)| ordered == spare) {
+                continue;
+            }
+            let offer = shop.offers.iter().find(|o| o.item_id == id && o.buy_price > 0);
+            let Some(offer) = offer else { continue };
+            if self.affordable(Errand::Runes, offer, budget, n) == n {
+                let left = if visit.runes.is_some() { 0 } else { budget - n * offer.buy_price };
+                visit.runes = Some((spare, left));
+                return Some(purchase(Errand::Runes, offer, n));
+            }
+        }
+        None
+    }
+
     /// The next thing to do in the open shop: one sale or one purchase.
     fn next_deal(&self, shop: &Shop, todo: &[Errand], visit: &mut Visit) -> Option<(Deed, Asked)> {
         for errand in todo {
             match errand {
+                Errand::Runes => return self.buy_runes(shop, visit),
                 Errand::Mana if self.world.pos.is_none_or(|here| self.mana_can_wait(here)) => {}
                 // Finish a refill already started, but look inside before starting another.
                 Errand::Ammo if visit.ammo.is_none() && self.unseen_quiver() => {}
@@ -1242,13 +1336,7 @@ impl<'a, 'p> Wishes<'a, 'p> {
                         visit.tried.push(*errand);
                     }
                     if let Some(offer) = offer {
-                        let amount = amount(offer);
-                        let (item_id, subtype) = (offer.item_id, offer.subtype);
-                        let (ignore_capacity, with_backpack) = (false, false);
-                        let request =
-                            Deed::ShopBuy { item_id, subtype, amount: amount as u8, ignore_capacity, with_backpack };
-                        let cost = amount * offer.buy_price;
-                        return Some((request, Asked::Purchase { errand: *errand, item: item_id, cost }));
+                        return Some(purchase(*errand, offer, amount(offer)));
                     }
                 }
                 _ => {}
@@ -1256,6 +1344,14 @@ impl<'a, 'p> Wishes<'a, 'p> {
         }
         None
     }
+}
+
+fn purchase(errand: Errand, offer: &ShopOffer, amount: u32) -> (Deed, Asked) {
+    let (item_id, subtype) = (offer.item_id, offer.subtype);
+    let request =
+        Deed::ShopBuy { item_id, subtype, amount: amount as u8, ignore_capacity: false, with_backpack: false };
+    let cost = amount * offer.buy_price;
+    (request, Asked::Purchase { errand, item: item_id, cost })
 }
 
 /// The coins the bot has on it, in gold: in the backpack and in its slots.
@@ -1626,6 +1722,7 @@ mod tests {
             sold: Vec::new(),
             tried: Vec::new(),
             ammo: None,
+            runes: None,
             allowance: None,
             pending: None,
             done: false,
@@ -1668,6 +1765,99 @@ mod tests {
 
     fn offer(item_id: u16, buy_price: u32) -> ShopOffer {
         ShopOffer { item_id, subtype: 1, name: String::new(), weight: 1, buy_price, sell_price: 0 }
+    }
+
+    fn rune_shop() -> (Knowledge, Shop) {
+        let mut town = town();
+        let mut shop = window(10_000);
+        shop.offers.clear();
+        let mut wares = Vec::new();
+        for (id, name, level, magic_level, price) in [
+            (11, "sudden death rune", 45, 15, 100),
+            (12, "holy missile rune", 27, 4, 10),
+            (13, "fireball rune", 27, 4, 20),
+            (14, "heavy magic missile rune", 25, 3, 10),
+        ] {
+            town.runes.push(ot_data::Spell {
+                rune_id: id,
+                name: name.into(),
+                level,
+                magic_level,
+                ..Default::default()
+            });
+            shop.offers.push(offer(id, price));
+            wares.push(Ware { item: id, charges: price, pays: 0 });
+        }
+        town.learn_wares("Rashid", wares);
+        (town, shop)
+    }
+
+    #[test]
+    fn buys_one_kind_plus_a_spare_with_a_tenth_of_what_is_left() {
+        let behavior = behavior();
+        let (town, shop) = rune_shop();
+        let buy = |vocation: &str, level, magic_level, money, old: &[(u16, u8)]| {
+            let (mut world, _) = paladin(SWORD, 0, old);
+            world.stats.level = level;
+            world.stats.magic_level = magic_level;
+            let mut pack = Pack::of(vocation).with_open_bag(0);
+            pack.shops.fare_home = 100;
+            let mut shop = shop.clone();
+            shop.money = money;
+            deals(&mut world, &pack, shop, &[Errand::Runes], (&town, &behavior.pack, &behavior.reflexes))
+        };
+        assert!(buy("knight", 80, 20, 10_000, &[]).is_empty());
+        assert!(buy("druid", 24, 20, 10_000, &[]).is_empty());
+        assert!(buy("paladin", 40, 3, 10_000, &[]).is_empty());
+        assert!(buy("druid", 40, 4, 3099, &[]).is_empty());
+        assert_eq!(buy("paladin", 27, 4, 2100, &[]), [(12, 20)]);
+        assert_eq!(buy("sorcerer", 25, 4, 10_000, &[]), [(14, 30)]);
+        assert_eq!(buy("druid", 40, 4, 3100, &[]), [(14, 30)]);
+        assert_eq!(buy("druid", 45, 14, 9100, &[]), [(13, 20)]);
+        assert_eq!(buy("druid", 45, 15, 9100, &[]), [(11, 5), (13, 20)]);
+        assert_eq!(buy("druid", 45, 15, 8100, &[]), [(11, 5), (14, 30)]);
+        assert_eq!(buy("druid", 40, 4, 2100, &[(13, 10)]), [(13, 10)]);
+        assert!(buy("druid", 40, 4, 9100, &[(13, 11)]).is_empty());
+    }
+
+    #[test]
+    fn leaves_the_money_for_food_even_when_the_rune_shop_is_open() {
+        let behavior = behavior();
+        let (mut town, shop) = rune_shop();
+        let (mut world, mut pack) = paladin(SWORD, 0, &[]);
+        world.stats.level = 40;
+        world.stats.magic_level = 4;
+        pack.shops.learn_balance(shop.money, 0.0);
+        town.learn_wares("Rashid", vec![Ware { item: HAM, charges: 8, pays: 0 }]);
+        let wishes = Wishes::new(&world, &town, &pack, &behavior.pack, &behavior.reflexes, 0.0);
+        assert!(wishes.next_deal(&shop, &[Errand::Runes], &mut a_visit()).is_none());
+    }
+
+    #[test]
+    fn counts_worn_runes_keeps_them_and_never_reorders_an_unseen_delivery() {
+        let behavior = behavior();
+        let (town, shop) = rune_shop();
+        let (mut world, mut pack) = paladin(SWORD, 0, &[(12, 6)]);
+        world.stats.level = 40;
+        world.stats.magic_level = 4;
+        world.inventory[Slot::Belt] = Some(Item { id: 12, subtype: Some(4) });
+        let mut types = items();
+        types.set_name(12, "holy missile rune");
+        world.set_items_for_tests(Rc::new(types));
+        pack.shops.took_to_sell(12, 6);
+        pack.shops.learn_balance(shop.money, 0.0);
+        let mut visit = a_visit();
+        let wishes = Wishes::new(&world, &town, &pack, &behavior.pack, &behavior.reflexes, 0.0);
+        assert_eq!(wishes.sells(12), 0);
+        assert!(!worth_a_visit(&world, &town, &pack, &behavior.pack, &behavior.reflexes, 0.0));
+        assert_eq!(wishes.shops_for(Errand::Runes, world.pos.unwrap()).len(), 1);
+        let todo = [Errand::Runes];
+        let (order, _) = wishes.next_deal(&shop, &todo, &mut visit).unwrap();
+        assert!(matches!(order, Deed::ShopBuy { item_id: 12, amount: 10, .. }));
+        assert!(wishes.next_deal(&shop, &todo, &mut visit).is_none());
+        pack.shops.bought.push((Errand::Runes, BOUGHT_SECONDS));
+        let next = Wishes::new(&world, &town, &pack, &behavior.pack, &behavior.reflexes, 1.0);
+        assert!(next.next_deal(&shop, &todo, &mut a_visit()).is_none());
     }
 
     #[test]

@@ -1,6 +1,4 @@
-//! The spells of a game: what a player says to cast each one, what it costs and
-//! who may cast it. What a spell does when cast stays unknown; its group
-//! ("healing", "attack", "support") says enough.
+//! The game's spoken spells and runes, who may cast them and what they cost.
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Spell {
@@ -33,6 +31,9 @@ pub struct Spell {
     pub cooldown_ms: u32,
     pub group_cooldown_ms: u32,
     pub rune: bool,
+    pub rune_id: u16,
+    pub far_use: bool,
+    pub damage: String,
     /// Its script works a healing: the group alone also holds cures and blessings.
     pub restores_health: bool,
     /// The conditions it takes away, in lower case: "poison", "paralyze", ...
@@ -68,11 +69,16 @@ impl Spell {
 #[derive(Clone, Debug, Default)]
 pub struct Spells {
     list: Vec<Spell>,
+    pub runes: Vec<Spell>,
 }
 
 impl Spells {
     pub fn add(&mut self, spell: Spell) {
-        self.list.push(spell);
+        if spell.rune {
+            self.runes.push(spell);
+        } else {
+            self.list.push(spell);
+        }
     }
 
     pub fn iter(&self) -> impl Iterator<Item = &Spell> {

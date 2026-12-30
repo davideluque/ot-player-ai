@@ -450,6 +450,7 @@ pub async fn run_session(
                     status.borrow_mut().lines_said += 1;
                 }
                 Deed::ShopClose => log::line(name, "closes the shop's window"),
+                Deed::UseOnCreature { item_id, .. } if setup.knowledge.runes.iter().any(|s| s.rune_id == *item_id) => {}
                 Deed::UseOnCreature { item_id, .. } => {
                     let item = setup.items.name(*item_id);
                     log::line(name, format!("uses: {item}"));
