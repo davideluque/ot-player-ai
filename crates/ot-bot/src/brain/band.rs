@@ -7,13 +7,13 @@
 //! What is agreed between them is kept here, for all the bots of the program; what
 //! they see of each other they see in the game.
 
-use super::company::{self, CompanyDefs};
+use super::company;
 use super::gifts::{Gifts, Short};
 use super::hunting::{self, Hunter};
 use super::relations::Tie;
 use super::tree::{Ctx, Status};
 use crate::knowledge::PlaceKind;
-use crate::mover::MoveState;
+use crate::mover::{MoveState, Mover};
 use ot_game::{Deed, PartyMark, Position};
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
@@ -25,6 +25,8 @@ const ASK_TILES: u32 = 100;
 const LEVEL_SHARE: f64 = 2.0 / 3.0;
 /// They have met when everybody is this close to the leader.
 const MEET_TILES: u32 = 6;
+/// Give others time to finish shopping or settle in.
+const LOOK_FOR_SECONDS: f64 = 30.0;
 const INVITE_AGAIN_SECONDS: f64 = 8.0;
 /// One who is at a counter answers when the deal is done.
 const ANSWER_SECONDS: f64 = 100.0;
@@ -58,6 +60,7 @@ struct Band {
     leader: u32,
     /// Where they meet.
     meet: Position,
+    gathering: bool,
     /// Asked, and no answer yet.
     asked: Vec<u32>,
     members: Vec<u32>,
@@ -169,7 +172,7 @@ impl Bands {
     fn begin(&mut self, leader: u32, meet: Position, asked: Vec<u32>) {
         self.dissolve(leader);
         let (members, turns, kept) = (Vec::new(), Vec::new(), Vec::new());
-        self.bands.push(Band { leader, meet, asked, members, ground: None, turns, next: 0, kept });
+        self.bands.push(Band { leader, meet, gathering: true, asked, members, ground: None, turns, next: 0, kept });
     }
 
     /// Who asks this bot along, if somebody does, and where they are to meet.
@@ -192,7 +195,13 @@ impl Bands {
     fn set_out(&mut self, leader: u32) {
         if let Some(band) = self.bands.iter_mut().find(|band| band.leader == leader) {
             band.asked.clear();
+            band.gathering = false;
         }
+    }
+
+    /// Once they set out, losing sight of the leader never sends a bot back to town.
+    pub fn meeting(&self, owner: u32) -> Option<Position> {
+        self.bands.iter().find(|band| band.gathering && band.members.contains(&owner)).map(|band| band.meet)
     }
 
     pub fn leave(&mut self, owner: u32) {
@@ -305,13 +314,15 @@ fn in_order_of_asking(mut willing: Vec<(u32, Mate)>, stands: impl Fn(&str) -> (f
 /// Where a leader is with getting its band together.
 #[derive(Debug, Default)]
 pub struct Gathering {
+    /// Where to meet and when to stop looking for company.
+    looking: Option<(Position, f64)>,
     since: Option<f64>,
     invited: Vec<(u32, f64)>,
 }
 
 impl Gathering {
     pub fn under_way(&self) -> bool {
-        self.since.is_some()
+        self.looking.is_some() || self.since.is_some()
     }
 }
 
@@ -323,25 +334,46 @@ pub fn gather(state: &mut Gathering, minutes: f64, ctx: &mut Ctx) -> Status {
         return Status::Success;
     }
     let Some(here) = ctx.world.pos else { return Status::Success };
+    let Some(lines) = ctx.company.tongues.first().filter(|_| ctx.company.band_most > 1) else {
+        return Status::Success;
+    };
     let Some(since) = state.since else {
+        let meet = if let Some((meet, until)) = state.looking {
+            if ctx.now >= until || ctx.mover.no_way_to(meet) {
+                state.looking = None;
+                ctx.mover.stop();
+                return Status::Success;
+            }
+            meet
+        } else {
+            let depots = ctx.knowledge.places_of(PlaceKind::Depot, here);
+            let Some(depot) = depots.first() else { return Status::Success };
+            depot.center
+        };
         // Somebody was quicker and asks this bot along: it hears them out.
         if ctx.bands.borrow().question(ctx.owner).is_some() {
+            state.looking.get_or_insert((meet, ctx.now + LOOK_FOR_SECONDS));
             ctx.activity = format!("{} > somebody has a question", ctx.trail.join(" > "));
             return Status::Running;
         }
-        let meet = ctx.knowledge.places_of(PlaceKind::Depot, here).into_iter().map(|place| place.center);
-        let Some(meet) = meet.min_by_key(|at| at.distance(here)) else { return Status::Success };
         let willing = ctx.bands.borrow().willing(ctx.owner);
         let mut willing = in_order_of_asking(willing, |name| {
             let standing = ctx.people.standing(name);
             (standing.score, standing.tie)
         });
         willing.truncate(ctx.company.band_most.saturating_sub(1));
+        // A line the voice could not queue will never get an answer.
+        willing.retain(|(_, mate)| company::say(&lines.ask, &mate.name, true, ctx.voice, ctx.rng, ctx.now));
         if willing.is_empty() {
-            return Status::Success;
-        }
-        for (_, mate) in &willing {
-            company::say(&ctx.company.first().ask, &mate.name, true, ctx.voice, ctx.rng, ctx.now);
+            if state.looking.is_none() {
+                if here.distance(meet) > ASK_TILES {
+                    return Status::Success;
+                }
+                state.looking = Some((meet, ctx.now + LOOK_FOR_SECONDS));
+                ctx.mover.go(meet, 2, ctx.now);
+            }
+            ctx.activity = format!("{} > looking for company", ctx.trail.join(" > "));
+            return Status::Running;
         }
         let called = |mate: &Mate| match ctx.people.tie(&mate.name) {
             tie if tie.good() => format!("{} ({})", mate.name, tie.in_words()),
@@ -350,14 +382,36 @@ pub fn gather(state: &mut Gathering, minutes: f64, ctx: &mut Ctx) -> Status {
         let names: Vec<String> = willing.iter().map(|(_, mate)| called(mate)).collect();
         ctx.people.tell(format!("asks along: {}", names.join(", ")), ctx.now);
         ctx.bands.borrow_mut().begin(ctx.owner, meet, willing.iter().map(|(id, _)| *id).collect());
+        state.looking = None;
         ctx.mover.go(meet, 2, ctx.now);
         state.since = Some(ctx.now);
         return Status::Running;
     };
-    let (members, waiting) = {
+    let (members, waiting, stranded) = {
         let bands = ctx.bands.borrow();
-        (bands.members(ctx.owner), bands.led_by(ctx.owner).is_some_and(|band| !band.asked.is_empty()))
+        let band = bands.led_by(ctx.owner);
+        let waiting = band.is_some_and(|band| !band.asked.is_empty());
+        let stranded = band.is_some_and(|band| ctx.mover.no_way_to(band.meet));
+        (bands.members(ctx.owner), waiting, stranded)
     };
+    // No answer is an answer too, after a while.
+    let waiting = waiting && ctx.now - since < ANSWER_SECONDS;
+    let near = |at: Position| at.z == here.z && at.distance(here) <= MEET_TILES;
+    let seen = members.iter().filter_map(|(_, name)| company::by_name(ctx.world, name));
+    let nearby = seen.filter(|them| near(them.pos)).count();
+    if stranded && nearby == 0 {
+        ctx.voice.cancel_queued();
+        for (_, name) in &members {
+            company::say(&lines.no_way, name, true, ctx.voice, ctx.rng, ctx.now);
+        }
+        ctx.bands.borrow_mut().dissolve(ctx.owner);
+        ctx.people.tell("cannot reach the meeting", ctx.now);
+        *state = Gathering::default();
+        return Status::Success;
+    }
+    if !waiting && nearby > 0 && nearby == members.len() {
+        ctx.mover.stop();
+    }
     let walking = *ctx.mover.state() == MoveState::Moving;
     let mut joined = 0;
     for (id, name) in &members {
@@ -366,9 +420,8 @@ pub fn gather(state: &mut Gathering, minutes: f64, ctx: &mut Ctx) -> Status {
             joined += 1;
             continue;
         }
-        let near = them.pos.z == here.z && them.pos.distance(here) <= MEET_TILES;
         let lately = state.invited.iter().any(|(who, at)| who == id && ctx.now - at < INVITE_AGAIN_SECONDS);
-        if near && !walking && !lately {
+        if near(them.pos) && !walking && !lately {
             if them.party_shield != PartyMark::Invited {
                 ctx.out.push(Deed::PartyInvite(them.id));
             }
@@ -376,8 +429,6 @@ pub fn gather(state: &mut Gathering, minutes: f64, ctx: &mut Ctx) -> Status {
             state.invited.push((*id, ctx.now));
         }
     }
-    // No answer is an answer too, after a while.
-    let waiting = waiting && ctx.now - since < ANSWER_SECONDS;
     let complete = !waiting && joined == members.len();
     if !complete && ctx.now - since < minutes * 60.0 {
         ctx.activity =
@@ -423,60 +474,109 @@ pub fn part(started: &mut bool, ctx: &mut Ctx) -> Status {
     Status::Success
 }
 
-/// A leader looks back: it stands still while somebody is behind, and goes on
-/// without those who do not turn up.
+/// What the leader last saw of one companion.
 #[derive(Debug, Default)]
-pub struct LookingBack {
-    behind_since: HashMap<u32, f64>,
+struct Companion {
+    last: Option<Position>,
+    behind_since: Option<f64>,
+    fetched: bool,
 }
 
-/// Further off than this, or out of sight, somebody is behind.
-const BEHIND_TILES: u32 = 6;
-/// A few steps are nothing to wait for.
-const BEHIND_SECONDS: f64 = 2.0;
+#[derive(Debug)]
+struct Fetch {
+    who: u32,
+    at: Position,
+    onward: Option<(Position, u32)>,
+}
+
+/// A leader waits for those behind and goes back once for somebody it lost.
+#[derive(Debug, Default)]
+pub struct LookingBack {
+    companions: HashMap<u32, Companion>,
+    fetching: Option<Fetch>,
+}
+
+/// Leave room on the screen for a step already under way.
+pub(super) const BEHIND_TILES: u32 = 4;
+/// Give them a moment to come through a door or up the stairs.
+const GO_BACK_AFTER: f64 = 2.0;
 /// This long the others are waited for.
 const WAIT_FOR_SECONDS: f64 = 60.0;
 
 impl LookingBack {
-    /// Whether to stand still for the others right now, and who was given up on.
+    pub fn waiting(&self) -> bool {
+        self.companions.values().any(|c| c.behind_since.is_some())
+    }
+
+    /// Keep track even in a fight. Only a leader free to wait lends its mover.
     pub fn tick(
         &mut self,
         bands: &mut Bands,
         owner: u32,
         world: &crate::world::World,
+        mut mover: Option<&mut Mover>,
         now: f64,
-    ) -> (bool, Vec<String>) {
-        let (mut wait, mut lost) = (false, Vec::new());
+    ) -> Vec<String> {
+        let mut lost = Vec::new();
         let members = bands.members(owner);
-        self.behind_since.retain(|id, _| members.iter().any(|(member, _)| member == id));
+        self.companions.retain(|id, _| members.iter().any(|(member, _)| member == id));
         for (id, name) in members {
-            let near = |at: Position| world.pos.is_some_and(|me| me.z == at.z && me.distance(at) <= BEHIND_TILES);
-            if company::by_name(world, &name).is_some_and(|them| near(them.pos)) {
-                self.behind_since.remove(&id);
-                continue;
+            let companion = self.companions.entry(id).or_default();
+            let seen = company::by_name(world, &name);
+            if let Some(them) = seen {
+                companion.last = Some(them.pos);
+                if world.pos.is_some_and(|me| me.z == them.pos.z && me.distance(them.pos) <= BEHIND_TILES) {
+                    companion.behind_since = None;
+                    companion.fetched = false;
+                    continue;
+                }
             }
-            let behind_for = now - *self.behind_since.entry(id).or_insert(now);
+            let behind_for = now - *companion.behind_since.get_or_insert(now);
             if behind_for > WAIT_FOR_SECONDS {
+                self.companions.remove(&id);
                 bands.leave(id);
                 lost.push(name);
-            } else {
-                wait |= behind_for > BEHIND_SECONDS;
+            } else if seen.is_none() && behind_for >= GO_BACK_AFTER && !companion.fetched && self.fetching.is_none() {
+                // Never go back down the stairs after somebody coming up.
+                let last = companion.last.filter(|at| world.pos.is_some_and(|here| here.z == at.z));
+                if let (Some(at), Some(walk)) = (last, mover.as_deref_mut()) {
+                    companion.fetched = true;
+                    self.fetching = Some(Fetch { who: id, at, onward: walk.errand() });
+                    walk.go(at, 1, now);
+                }
             }
         }
-        (wait, lost)
+        if let Some(mover) = mover.filter(|_| self.waiting() && self.fetching.is_none()) {
+            mover.pause(now + 0.5);
+        }
+        lost
     }
-}
 
-impl CompanyDefs {
-    /// The language the bots speak among themselves: the first in the file.
-    pub fn first(&self) -> company::Tongue {
-        self.tongues.first().cloned().unwrap_or_default()
+    /// Resume the original walk before the plan sees the end of the detour.
+    pub fn resume(&mut self, mover: &mut Mover, now: f64) {
+        let Some(fetch) = &self.fetching else { return };
+        let walking = mover.goal() == Some(fetch.at);
+        if walking && self.companions.get(&fetch.who).is_some_and(|c| c.behind_since.is_some()) {
+            return;
+        }
+        let arrived = matches!(mover.state(), MoveState::Arrived(at) if *at == fetch.at);
+        if walking || arrived || mover.no_way_to(fetch.at) {
+            if let Some((to, near)) = fetch.onward {
+                mover.go(to, near, now);
+            } else {
+                mover.stop();
+            }
+        }
+        self.fetching = None;
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::brain::{tests::brain, Brain};
+    use crate::world::{tests::world, World};
+    use std::rc::Rc;
 
     fn mate(name: &str, level: u32, in_front: bool, free: bool) -> Mate {
         let at = Position::new(100, 100, 7);
@@ -496,6 +596,225 @@ mod tests {
 
     fn names(bands: &Bands, owner: u32) -> Vec<String> {
         bands.willing(owner).into_iter().map(|(_, mate)| mate.name).collect()
+    }
+
+    #[test]
+    fn a_leader_waits_while_the_other_can_still_see_it() {
+        use crate::world::tests::creature;
+        let mut world = world();
+        let here = world.pos.unwrap();
+        let mut bands = Bands::default();
+        bands.report(2, mate("B", 50, true, true));
+        bands.begin(1, here, vec![2]);
+        bands.answer(2, true);
+        let mut back = LookingBack::default();
+        let id = 0x1000_0002;
+        let pos = here.offset(0, 5).unwrap();
+        let add = ot_game::Report::TileAdd { pos, stack_pos: 1, thing: creature(id, "B", true, 0) };
+        world.apply(add, 0.0, &mut Vec::new());
+        let mut mover = Mover::default();
+        let ground = here.offset(0, -30).unwrap();
+        mover.go(ground, 3, 0.0);
+        back.tick(&mut bands, 1, &world, Some(&mut mover), 1.0);
+        assert!(mover.pauses(1.0));
+        world.creatures.get_mut(&id).unwrap().pos = here.offset(0, 2).unwrap();
+        back.tick(&mut bands, 1, &world, Some(&mut mover), 2.0);
+        assert!(!mover.pauses(2.0));
+        world.creatures.get_mut(&id).unwrap().visible = false;
+        back.tick(&mut bands, 1, &world, Some(&mut mover), 3.0);
+        assert!(mover.pauses(3.0));
+        back.tick(&mut bands, 1, &world, None, 6.0);
+        assert_eq!(mover.goal(), Some(ground), "a fight comes first");
+        back.tick(&mut bands, 1, &world, Some(&mut mover), 7.0);
+        assert_eq!(mover.goal(), here.offset(0, 2), "where it last saw the other");
+        mover.arrive_for_tests();
+        back.resume(&mut mover, 8.0);
+        // A glimpse at the edge of the screen does not start another search.
+        let other = world.creatures.get_mut(&id).unwrap();
+        (other.visible, other.pos) = (true, pos);
+        back.tick(&mut bands, 1, &world, Some(&mut mover), 9.0);
+        world.creatures.get_mut(&id).unwrap().visible = false;
+        back.tick(&mut bands, 1, &world, Some(&mut mover), 62.0);
+        assert!(mover.pauses(62.0));
+        assert_eq!(mover.errand(), Some((ground, 3)), "it goes back only once");
+        let lost = back.tick(&mut bands, 1, &world, Some(&mut mover), 64.0);
+        assert!(!back.waiting() && !bands.follows(2));
+        assert_eq!(lost, ["B"]);
+    }
+
+    #[test]
+    fn the_leader_clears_the_door_before_waiting() {
+        let mut brain = brain("[plan.main]\nsteps = [{ wait = [300, 300] }]");
+        let mut world = world();
+        let here = world.pos.unwrap();
+        brain.shared.knowledge = Rc::new(crate::knowledge::tests::knowledge(&["D...."]));
+        brain.chooser.current = Some(0);
+        brain.trip = Some(0);
+        let mut bands = brain.shared.bands.borrow_mut();
+        bands.report(2, mate("B", 50, true, true));
+        bands.begin(brain.shared.owner, here, vec![2]);
+        bands.answer(2, true);
+        drop(bands);
+        brain.lead(&world, 1.0);
+        assert!(!brain.mover.pauses(1.0));
+        world.pos = here.offset(1, 0);
+        brain.lead(&world, 1.2);
+        assert!(brain.mover.pauses(1.2));
+    }
+
+    fn invited(world: &World, meet: Position) -> Brain {
+        let mut brain = brain("[plan.main]\nsteps = [{ wait = [300, 300] }]");
+        let owner = brain.shared.owner;
+        let defs = &mut Rc::make_mut(&mut brain.behavior).company;
+        defs.sociable = (1.0, 1.0);
+        defs.tongues.push(company::Tongue { no_way: vec!["no way".into()], ..Default::default() });
+        brain.shared.bands.borrow_mut().report(1, mate("A", 50, true, true));
+        brain.shared.bands.borrow_mut().begin(1, meet, vec![owner]);
+        let ask = crate::world::Event::Heard {
+            speaker: "A".into(),
+            class: ot_game::Voice::Private,
+            text: "hunt together?".into(),
+            pos: None,
+            channel: None,
+        };
+        brain.on_events(world, &[ask], 0.0);
+        brain
+    }
+
+    #[test]
+    fn after_following_upstairs_it_does_not_turn_straight_back() {
+        use crate::knowledge::tests::{on, storeys, HOUSE};
+        use crate::world::tests::{creature, stand_at};
+        let mut world = world();
+        let here = on(2, 2, 7);
+        stand_at(&mut world, here);
+        let pos = on(3, 2, 7);
+        let thing = creature(0x1000_0002, "A", true, 0);
+        world.apply(ot_game::Report::TileAdd { pos, stack_pos: 1, thing }, 0.0, &mut Vec::new());
+        let mut brain = invited(&world, here);
+        brain.shared.knowledge = Rc::new(storeys(&HOUSE));
+        brain.mover = Mover::new(Rc::clone(&brain.shared.knowledge));
+        brain.tick(&world, 3.0, &mut Vec::new());
+        brain.shared.bands.borrow_mut().set_out(1);
+        world.apply(ot_game::Report::TileRemove { pos, stack_pos: 1 }, 4.0, &mut Vec::new());
+        brain.tick(&world, 4.0, &mut Vec::new());
+        let landing = on(4, 1, 6);
+        assert_eq!(brain.mover.goal(), Some(landing));
+        stand_at(&mut world, landing);
+        brain.tick(&world, 5.0, &mut Vec::new());
+        assert_eq!(brain.mover.goal(), None);
+        assert!(brain.company.with().is_some());
+    }
+
+    #[test]
+    fn a_follower_that_steps_back_up_goes_down_again_to_its_leader() {
+        use crate::knowledge::tests::{on, storeys, HOUSE};
+        use crate::world::tests::{creature, stand_at};
+        let mut world = world();
+        let above = on(4, 1, 6);
+        let below = on(4, 3, 7);
+        stand_at(&mut world, above);
+        let mut brain = invited(&world, below);
+        brain.shared.knowledge = Rc::new(storeys(&HOUSE));
+        brain.mover = Mover::new(Rc::clone(&brain.shared.knowledge));
+        brain.tick(&world, 3.0, &mut Vec::new());
+        brain.shared.bands.borrow_mut().set_out(1);
+
+        let pos = on(5, 2, 7);
+        let thing = creature(0x1000_0002, "A", true, 0);
+        let leader = ot_game::Report::TileAdd { pos, stack_pos: 1, thing };
+        stand_at(&mut world, below);
+        brain.on_events(&world, &[crate::world::Event::SelfMoved { from: above, to: below }], 4.0);
+        world.apply(leader.clone(), 4.0, &mut Vec::new());
+        brain.tick(&world, 4.0, &mut Vec::new());
+        assert_eq!(brain.status.activity, "with A: at their side");
+
+        stand_at(&mut world, above);
+        let mut out = Vec::new();
+        brain.tick(&world, 5.0, &mut out);
+        assert_eq!(brain.mover.goal(), Some(pos));
+        assert!(out.contains(&Deed::Walk(ot_game::Direction::South)));
+        stand_at(&mut world, below);
+        world.apply(leader, 6.0, &mut Vec::new());
+        brain.tick(&world, 6.0, &mut Vec::new());
+        assert_eq!(brain.status.activity, "with A: at their side");
+        assert_eq!(brain.mover.goal(), None);
+    }
+
+    #[test]
+    fn one_that_cannot_reach_the_meeting_says_so_and_lets_the_others_go() {
+        use ot_game::deed::Speech;
+        let world = world();
+        let mut brain = invited(&world, world.pos.unwrap().offset(40, 0).unwrap());
+        let owner = brain.shared.owner;
+        let mut out = Vec::new();
+        brain.tick(&world, 3.0, &mut out);
+        assert!(brain.shared.bands.borrow().follows(owner));
+        for second in 4..20 {
+            brain.tick(&world, f64::from(second), &mut out);
+        }
+        assert!(out.contains(&Deed::Say(Speech::Private { to: "A".into(), text: "no way".into() })));
+        assert!(!brain.shared.bands.borrow().follows(owner));
+        assert!(brain.company.with().is_none());
+    }
+
+    #[test]
+    fn the_leader_invites_the_one_blocking_the_doorway() {
+        use crate::world::tests::{creature, CLUB};
+        for failed in [false, true] {
+            let mut brain = brain("[plan.main]\nsteps = [{ gather = 4 }, { wait = [300, 300] }]");
+            let ask = company::Tongue { ask: vec!["hunt together?".into()], ..Default::default() };
+            Rc::make_mut(&mut brain.behavior).company.tongues.push(ask);
+            brain.shared.knowledge = Rc::new(crate::knowledge::tests::knowledge(&[".o....L"]));
+            brain.mover = Mover::new(Rc::clone(&brain.shared.knowledge));
+            let mut world = world();
+            world.inventory[ot_game::Slot::LeftHand] = Some(ot_game::Item::new(CLUB));
+            crate::brain::tests::has(&mut world, 200, 100);
+            let id = 0x1000_0002;
+            let pos = world.pos.unwrap().offset(1, 0).unwrap();
+            let thing = creature(id, "B", true, 0);
+            world.apply(ot_game::Report::TileAdd { pos, stack_pos: 1, thing }, 0.0, &mut Vec::new());
+            brain.shared.bands.borrow_mut().report(2, mate("B", 8, true, true));
+            brain.tick(&world, 1.0, &mut Vec::new());
+            brain.can_hunt = true;
+            brain.tick(&world, 18.0, &mut Vec::new());
+            assert!(brain.shared.bands.borrow_mut().answer(2, true));
+            assert_eq!(brain.mover.goal(), world.pos.unwrap().offset(5, 0));
+            if failed {
+                brain.mover.fail_for_tests("somebody stands in a doorway");
+            }
+            brain.last_step = 18.0;
+            let mut out = Vec::new();
+            brain.tick(&world, 19.0, &mut out);
+            assert!(out.contains(&Deed::PartyInvite(id)));
+            assert_eq!(brain.mover.goal(), None);
+            assert!(!brain.news().iter().any(|line| line == "cannot reach the meeting"));
+        }
+    }
+
+    #[test]
+    fn it_looks_again_for_company_but_goes_alone_after_half_a_minute() {
+        let looks = |ready: bool| {
+            let plans = "[plan.main]\nsteps = [{ gather = 4 }, { wait = [300, 300] }]";
+            let mut brain = brain(plans);
+            let ask = company::Tongue { ask: vec!["hunt together?".into()], ..Default::default() };
+            Rc::make_mut(&mut brain.behavior).company.tongues.push(ask);
+            brain.shared.knowledge = Rc::new(crate::knowledge::tests::knowledge(&["...L", "...."]));
+            let mut world = world();
+            world.inventory[ot_game::Slot::LeftHand] = Some(ot_game::Item::new(crate::world::tests::CLUB));
+            crate::brain::tests::has(&mut world, 200, 100);
+            brain.shared.bands.borrow_mut().report(2, mate("B", 8, true, true));
+            brain.tick(&world, 1.0, &mut Vec::new());
+            assert!(brain.status.activity.contains("gather"));
+            assert!(brain.shared.bands.borrow().question(2).is_none());
+            brain.can_hunt = ready;
+            brain.tick(&world, 18.0, &mut Vec::new());
+            assert_eq!(brain.shared.bands.borrow().question(2).is_some(), ready);
+            brain.tick(&world, 31.0, &mut Vec::new());
+            brain.status.activity.contains("gather")
+        };
+        assert!(looks(true), "it waits for the answer");
+        assert!(!looks(false), "nobody was ready");
     }
 
     #[test]
