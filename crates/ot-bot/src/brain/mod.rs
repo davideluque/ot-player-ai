@@ -1066,6 +1066,7 @@ impl Brain {
             self.mover.on_event(event, now, &mut self.rng);
         }
         if events.contains(&Event::Died) {
+            self.shared.bands.borrow_mut().calls.retain_mut(|call| call.stays(self.shared.owner));
             let recent = self.last_blow.take().filter(|(at, ..)| now - at < temperament::KILLED_WITHIN_SECONDS);
             let mut people = self.shared.people.borrow_mut();
             if let Some((_, CreatureKind::Player, name)) = &recent {
@@ -1252,11 +1253,6 @@ impl Brain {
         self.company.struck(by, who, now);
         let player = other(by).filter(|c| c.name == by);
         if who == world.rules.lines.you {
-            // A reply to our help belongs to that fight. It starts neither a
-            // second call nor a grudge. Other players are judged as usual.
-            if player.is_some_and(|c| self.reflexes.helping == Some(c.id)) {
-                return;
-            }
             // Only a name seen in the game, never words from a message.
             let monster = || {
                 world
@@ -1264,6 +1260,10 @@ impl Brain {
                     .find(|c| c.kind == CreatureKind::Monster && c.name.eq_ignore_ascii_case(without_article(by)))
             };
             self.last_blow = player.or_else(monster).map(|c| (now, c.kind, c.name.clone()));
+            // A reply to our help belongs to that fight, even if it kills us.
+            if player.is_some_and(|c| self.reflexes.helping == Some(c.id)) {
+                return;
+            }
         }
         // By the name as it is written: "a bear" is a bear, whatever players are called.
         let Some(player) = player else { return };
@@ -1672,9 +1672,9 @@ impl Brain {
         // that way, if such a player may be fought at all.
         let people = Rc::clone(&self.shared.people);
         let mut people = people.borrow_mut();
-        for (id, _) in &blows {
+        for (id, last) in &blows {
             if let Some(attacker) = world.creatures.get(id) {
-                people.hurt(&attacker.name, now);
+                people.hurt(&attacker.name, *last);
             }
         }
         let brave = self.personality.brave;
@@ -1772,13 +1772,16 @@ impl Brain {
         let request = self.duels.needs_help().and_then(|id| {
             let (_, last) = blows.iter().find(|(who, _)| *who == id)?;
             let foe = world.creatures.get(&id)?;
+            let odds = duel::odds(&eye, foe, &people);
             let calls = self.reflexes.went_on(id)
                 && now - last <= duel::LET_GO_SECONDS
+                && (runs || !odds.clear_edge())
                 && may_fight(&foe.name)
                 && !people.picked_on(&foe.name, now)
+                && !people.helped_against(&foe.name, *last)
                 && !self.shared.on_island(world)
                 && !tree::keeps_away_from(&around, here);
-            calls.then(|| (foe, duel::odds(&eye, foe, &people), *last))
+            calls.then_some((foe, odds, *last))
         });
         let busy = world.dead
             || runs
@@ -1788,7 +1791,7 @@ impl Brain {
             || kit.armed != pack::Armed::Ready
             || self.rescuer.whom().is_some()
             || self.reflexes.target().is_some_and(|id| self.reflexes.helping != Some(id));
-        let help = self.friends(world, &people, request, busy, now, out);
+        let help = self.friends(world, &mut people, request, busy, now, out);
         let helping = match help {
             Some(reflexes::Urge::Fight { id }) => Some(id),
             _ => None,

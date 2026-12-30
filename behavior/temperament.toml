@@ -21,8 +21,8 @@ on_real_players = "defend"
 [players.says]
 warn = ["hey stop", "stop it {name}", "what are you doing", "leave me alone", "stop attacking me"]
 # Private messages. {place} adds the hunting ground or town when known.
-help = ["help{place}, {name} is after me", "{name} is hitting me{place}, come quick", "help me out{place} pls"]
-coming = ["omw", "coming", "on my way", "hang on"]
+help = ["help{place}, {name} is after me", "{name} is hitting me{place}, hurry", "help me out{place} pls"]
+coming = ["omw", "be right there", "on my way", "hang on"]
 # To somebody who keeps hitting the monster it is fighting, or empties the body of what
 # it killed: first one of these, and when it goes on, that it has had enough.
 mine = ["that one is mine", "hey {name}, that's my monster", "please leave my monsters alone"]

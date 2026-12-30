@@ -270,8 +270,8 @@ pub enum Urge {
 pub struct Reflexes {
     /// Who struck at the bot, and when last.
     attackers: HashMap<u32, f64>,
-    /// Players who went on after the first blow.
-    repeated: HashSet<u32>,
+    /// Last distinct player blow and whether they went on. This alone never gives us a target.
+    player_blows: HashMap<u32, (f64, bool)>,
     /// Only while answering a friend's live call. Never recorded as a blow at us.
     pub(super) helping: Option<u32>,
     /// When the server last told of a blow by each player.
@@ -525,7 +525,7 @@ impl Reflexes {
                 Event::Died => {
                     self.dull.interrupted(now);
                     self.attackers.clear();
-                    self.repeated.clear();
+                    self.player_blows.clear();
                     self.clearing = None;
                     // It wakes up with less on it: what it knew of blows is no use.
                     (self.blows_from, self.hardest) = Default::default();
@@ -1438,19 +1438,21 @@ impl Reflexes {
     /// A player's blow landed on the bot. The server tells only of the blows
     /// that land, so one counts for longer than a monster's.
     pub fn struck_by(&mut self, id: u32, now: f64) {
-        let at = now + PLAYER_BLOW_LINGERS_SECONDS;
-        if let Some(last) = self.attackers.insert(id, at) {
-            if at - last > LET_GO_SECONDS {
-                self.repeated.remove(&id);
-            } else if at > last {
-                // A single hit can produce several notices together.
-                self.repeated.insert(id);
+        // A change of floor ends the fight, but we remember a persistent attacker for a minute.
+        self.player_blows.retain(|_, (last, _)| now - *last < 60.0);
+        let mut repeated = false;
+        if let Some(&(last, went_on)) = self.player_blows.get(&id) {
+            if now - last < 0.5 {
+                return; // Several notices of the same blow.
             }
+            repeated = went_on || now - last <= LET_GO_SECONDS;
         }
+        self.player_blows.insert(id, (now, repeated));
+        self.attackers.insert(id, now + PLAYER_BLOW_LINGERS_SECONDS);
     }
 
     pub(super) fn went_on(&self, id: u32) -> bool {
-        self.repeated.contains(&id)
+        self.player_blows.get(&id).is_some_and(|&(_, repeated)| repeated)
     }
 
     /// A map change can take a player out of sight without a removal notice.
@@ -1461,12 +1463,10 @@ impl Reflexes {
             c.kind != CreatureKind::Player
                 || (!safe && c.visible && c.pos.z == here.z && c.health_percent > 0 && !knowledge.is_safe(c.pos))
         });
-        self.repeated.retain(|id| self.attackers.contains_key(id));
     }
 
     fn forget_player(&mut self, id: u32) {
         self.attackers.remove(&id);
-        self.repeated.remove(&id);
         self.last_told.remove(&id);
     }
 
@@ -3181,6 +3181,7 @@ mod tests {
         for mana in [0, 100] {
             let mut s = duel(mana);
             s.reflexes.attackers.clear();
+            s.reflexes.player_blows.clear();
             assert!(s.attack_as(DEFENDING, 1.0).is_empty());
             s.reflexes.struck_by(ANA, 1.0);
             let end = 1.0 + LET_GO_SECONDS;
@@ -3188,6 +3189,38 @@ mod tests {
             assert!(s.attack_as(DEFENDING, end + 0.1).is_empty());
             s.reflexes.struck_by(ANA, end + 0.2);
             assert_eq!(s.attack_as(DEFENDING, end + 0.3).len(), 1);
+        }
+    }
+
+    #[test]
+    fn notices_of_one_blow_do_not_count_as_a_second_blow() {
+        let mut r = Reflexes::default();
+        r.struck_by(ANA, 1.0);
+        r.struck_by(ANA, 1.01);
+        r.struck_by(ANA, 1.49);
+        assert!(!r.went_on(ANA));
+        r.struck_by(ANA, 1.5);
+        assert!(r.went_on(ANA));
+    }
+
+    #[test]
+    fn losing_sight_ends_the_fight_but_a_new_blow_within_a_minute_is_no_accident() {
+        for gone in [false, true] {
+            let mut s = duel(100);
+            s.reflexes.struck_by(ANA, 2.0);
+            let here = s.world.pos.unwrap();
+            if gone {
+                s.reflexes.on_events(&[Event::CreatureGone { id: ANA }], s.world.rules, 2.1);
+            } else {
+                s.world.creatures.get_mut(&ANA).unwrap().pos.z -= 1;
+                s.reflexes.let_go(&s.world, &s.knowledge, here);
+                s.world.creatures.get_mut(&ANA).unwrap().pos.z = here.z;
+            }
+            assert!(s.reflexes.blows_of_players(&s.world, 2.2).is_empty());
+            s.reflexes.struck_by(ANA, 61.0);
+            assert!(s.reflexes.went_on(ANA));
+            s.reflexes.struck_by(ANA, 122.0);
+            assert!(!s.reflexes.went_on(ANA));
         }
     }
 

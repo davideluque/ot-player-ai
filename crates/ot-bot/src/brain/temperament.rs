@@ -242,6 +242,8 @@ pub struct People {
     /// Until when a thief that was told off keeps its hands off what others killed.
     hands_off_until: f64,
     picked_on: Vec<(String, f64)>,
+    /// Whose return blows count as self-defence after we helped a friend, and until when.
+    helped_against: HashMap<String, f64>,
     /// What happened between the bot and others, in plain words, for the log;
     /// and when each thing was last told, so nothing is told over and over.
     news: Vec<Story>,
@@ -394,9 +396,19 @@ impl People {
         self.picked_on.iter().any(|(who, since)| *who == name_lower && at - since < PICKED_ON_SECONDS)
     }
 
+    pub(super) fn helps_against(&mut self, name: &str, now: f64) {
+        let at = now + self.session_began;
+        self.helped_against.retain(|_, until| at < *until);
+        self.helped_against.insert(name.to_lowercase(), at + 600.0);
+    }
+
+    pub(super) fn helped_against(&self, name: &str, now: f64) -> bool {
+        self.helped_against.get(&name.to_lowercase()).is_some_and(|until| now + self.session_began < *until)
+    }
+
     /// Somebody attacked the bot. Not held against those it went for first.
     pub fn hurt(&mut self, name: &str, now: f64) {
-        if self.picked_on(name, now) {
+        if self.picked_on(name, now) || self.helped_against(name, now) {
             return;
         }
         self.at_it.insert(name.to_string(), now + self.session_began);
@@ -647,11 +659,12 @@ mod tests {
     }
 
     #[test]
-    fn as_shipped_a_friendly_bot_stays_friendly_at_any_hour() {
+    fn shipped_lines_pass_the_filter_and_a_friendly_bot_stays_friendly_at_any_hour() {
         let shipped = include_str!("../../../../behavior/temperament.toml").to_string();
         let small = "[goal.rest]\nplan = \"rest\"\nscore = [{ input = \"always\" }]\n[plan.rest]\nsteps = [{ wait = [1, 2] }]\n";
         let sources = [("temperament.toml".into(), shipped), ("rest.toml".into(), small.into())];
-        let behavior = crate::brain::data::Behavior::from_sources(&sources, &[], crate::profile::rules()).unwrap();
+        let blocked = ["com".into(), "www".into()];
+        let behavior = crate::brain::data::Behavior::from_sources(&sources, &blocked, crate::profile::rules()).unwrap();
         let late = |name: &str| behavior.temperaments.kinds.iter().find(|kind| kind.name == name).unwrap().late;
         assert_eq!(late("friendly"), 0.0);
         assert!(late("neutral") < late("thief") && late("thief") <= late("pushy") && late("pushy") <= 0.1);

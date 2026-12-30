@@ -21,8 +21,10 @@ use std::collections::HashMap;
 
 /// Below this share of the attacker's strength there is no point in fighting.
 pub(super) const HOPELESS: f64 = 0.65;
-/// With this much in hand even a friendly player usually hits back at once.
+/// With this much in hand even a friendly player usually answers a second blow.
 const CLEAR_EDGE: f64 = 1.4;
+/// A player who can take this share of full health in one blow is at least a match.
+const HARD_BLOW: f64 = 0.2;
 /// A fight that has come to this is lost: time to run after all.
 const GOING_BADLY: f64 = 0.45;
 /// Who has not landed a blow for this long has let go, and is let go of. Blows
@@ -125,6 +127,14 @@ pub struct Odds {
 }
 
 impl Odds {
+    /// Speed can lie. Insist on a level lead and a known, light blow as well.
+    pub(super) fn clear_edge(&self) -> bool {
+        self.my_level >= 1.25 * self.their_level
+            && self.blow > 0.0
+            && self.blow < HARD_BLOW
+            && self.ratio() >= CLEAR_EDGE
+    }
+
     /// The bot's strength against theirs: 1 is an even fight.
     pub fn ratio(&self) -> f64 {
         self.with_help(f64::from(self.friends) * self.my_level)
@@ -193,17 +203,26 @@ pub struct Nature {
 
 /// Makes up its mind. `misjudged` is how far off the bot is about the odds: 1 is
 /// right. `warned`: it has asked them to stop already.
-pub fn decide(odds: &Odds, nature: Nature, warned: bool, misjudged: f64, rng: &mut Rng) -> (Choice, &'static str) {
+pub fn decide(
+    odds: &Odds,
+    nature: Nature,
+    warned: bool,
+    went_on: bool,
+    misjudged: f64,
+    rng: &mut Rng,
+) -> (Choice, &'static str) {
     // A clear advantage is easy to see. Courage shades nine in ten by up to one in ten.
-    let ratio = odds.ratio();
-    if ratio >= CLEAR_EDGE && nature.may_fight {
-        return if rng.chance(0.8 + 0.2 * nature.brave) {
+    if nature.may_fight && odds.clear_edge() {
+        if !went_on {
+            return (Choice::Warn, "maybe they stop when asked");
+        }
+        return if warned || rng.chance(0.8 + 0.2 * nature.brave) {
             (Choice::FightBack, "much stronger")
         } else {
             (Choice::WalkAway, "not worth a fight")
         };
     }
-    let ratio = ratio * misjudged;
+    let ratio = odds.ratio() * misjudged;
     if ratio < HOPELESS {
         return (Choice::Run, "no chance against them");
     }
@@ -395,16 +414,18 @@ impl Duels {
         }
         if let Some(foe) = foe {
             let odds = odds(eye, foe, people);
+            let allowed = may_fight(&duel.name);
+            let went_on = eye.reflexes.went_on(duel.id);
             let waits = nature::warning_seconds(eye.patient);
             let fresh = match duel.choice {
                 _ if !duel.decided => true,
+                Choice::Warn if allowed && went_on && odds.clear_edge() => true,
                 // They were asked to stop, and went on.
                 Choice::Warn => duel
                     .warned_at
                     .is_some_and(|at| now - at > waits && struck_at.is_some_and(|blow| blow > at + waits / 2.0)),
                 _ => false,
             };
-            let allowed = may_fight(&duel.name);
             let decision = if duel.decided && duel.choice == Choice::FightBack && !allowed {
                 Some((Choice::WalkAway, "does not fight real players"))
             } else if duel.decided
@@ -414,7 +435,7 @@ impl Duels {
                 Some((Choice::Run, "it goes badly"))
             } else if fresh {
                 let nature = Nature { brave: eye.brave, fights_back: eye.temper.fights_back, may_fight: allowed };
-                Some(decide(&odds, nature, duel.warned_at.is_some(), duel.misjudged, rng))
+                Some(decide(&odds, nature, duel.warned_at.is_some(), went_on, duel.misjudged, rng))
             } else {
                 None
             };
@@ -475,12 +496,15 @@ pub fn way_out(knowledge: &Knowledge, here: Position, foe: Position, rng: &mut R
     calm.or_else(|| spots.iter().max_by_key(farthest)).copied()
 }
 
-/// How high somebody is, going by how much faster or slower than the bot they
-/// walk. A spell that makes them faster makes them look higher.
-fn level_of(world: &World, foe: &Creature) -> f64 {
+/// Our own haste or boots can exaggerate the gap. Use the higher estimate
+/// from our speed and a new character's. Below that speed assume a slow spell.
+fn level_of(world: &World, foe: &Creature, blow: f64) -> f64 {
     let mine = f64::from(world.stats.level);
-    let my_speed = world.me().map_or(world.rules.walking.usual_speed, |me| me.speed);
-    (mine + world.rules.walking.speeds.levels_between(my_speed, foe.speed)).max(1.0)
+    let walking = &world.rules.walking;
+    let my_speed = world.me().map_or(walking.usual_speed, |me| me.speed);
+    let usual = 1.0 + walking.speeds.levels_between(walking.usual_speed, foe.speed);
+    let least = if foe.speed < walking.usual_speed || blow >= HARD_BLOW { mine } else { 1.0 };
+    usual.max(mine + walking.speeds.levels_between(my_speed, foe.speed)).max(least)
 }
 
 pub fn odds(eye: &Eye, foe: &Creature, people: &People) -> Odds {
@@ -493,20 +517,21 @@ pub fn odds(eye: &Eye, foe: &Creature, people: &People) -> Odds {
             && people.standing(&c.name).score > 0.0
     };
     let here = world.pos.unwrap_or_default();
+    let blow = match world.stats.max_health {
+        0 => 0.0,
+        max => f64::from(eye.reflexes.hardest_from(&foe.name)) / f64::from(max),
+    };
     Odds {
         my_level: f64::from(world.stats.level),
         my_health: super::reflexes::health_share(world),
-        their_level: level_of(world, foe),
+        their_level: level_of(world, foe, blow),
         their_health: f64::from(foe.health_percent) / 100.0,
         others: eye.monsters + eye.attackers.iter().filter(|(id, _)| *id != foe.id).count() as u32,
         friends: world.visible_creatures().filter(friend).count() as u32,
         armed: eye.armed,
         heals: eye.heals,
         supplies: eye.supplies,
-        blow: match world.stats.max_health {
-            0 => 0.0,
-            max => f64::from(eye.reflexes.hardest_from(&foe.name)) / f64::from(max),
-        },
+        blow,
         to_safety: eye.knowledge.home(here).map(|home| home.distance(here)),
         shut_out: shut_out(world),
     }
@@ -538,21 +563,49 @@ mod tests {
         let mut counts = [0; 4];
         for _ in 0..1000 {
             let misjudged = rng.range(0.8, 1.25);
-            counts[decide(&odds, nature, warned, misjudged, &mut rng).0 as usize] += 1;
+            counts[decide(&odds, nature, warned, true, misjudged, &mut rng).0 as usize] += 1;
         }
         counts
     }
 
     #[test]
-    fn with_a_clear_edge_even_the_friendly_usually_fight_without_warning() {
+    fn with_a_clear_edge_even_the_friendly_usually_fight_a_repeated_attacker() {
         let friendly = Nature { fights_back: 0.2, ..CALM };
-        for level in [61.0, 100.0] {
-            let odds = Odds { my_level: level, ..EVEN };
+        for level in [63.0, 100.0] {
+            let odds = Odds { my_level: level, blow: 0.02, ..EVEN };
             let [warn, _, run, fight] = choices(odds, friendly, false);
             assert_eq!((warn, run), (0, 0));
             assert!((860..940).contains(&fight), "{fight}");
             assert_eq!(choices(odds, Nature { brave: 1.0, ..friendly }, false)[3], 1000);
         }
+    }
+
+    #[test]
+    fn supplies_cannot_make_up_a_level_lead_nor_can_speed_alone_prove_one() {
+        let odds = Odds { my_level: 60.0, their_level: 40.0, blow: 0.06, ..EVEN };
+        assert!(odds.clear_edge());
+        let supplies = Supplies { runes: 5, health: 5, mana: 5, mana_left: None };
+        let equal = Odds { their_level: 60.0, supplies, blow: 0.01, ..odds };
+        assert!(equal.ratio() > CLEAR_EDGE);
+        assert!(!equal.clear_edge());
+        assert!(!Odds { their_level: 49.0, ..equal }.clear_edge());
+        for blow in [0.0, 0.3] {
+            assert!(!Odds { their_level: 1.0, blow, ..odds }.clear_edge());
+        }
+    }
+
+    #[test]
+    fn haste_a_slow_spell_or_a_hard_hit_can_give_the_wrong_impression() {
+        let mut world = Scene::new(1.0).world;
+        world.stats.level = 60;
+        let me = world.player_id;
+        world.creatures.get_mut(&me).unwrap().speed = 438;
+        world.creatures.get_mut(&ANA).unwrap().speed = 338;
+        assert_eq!(level_of(&world, &world.creatures[&ANA], 0.05), 60.0);
+        world.creatures.get_mut(&ANA).unwrap().speed = 220;
+        assert_eq!(level_of(&world, &world.creatures[&ANA], 0.2), 60.0);
+        world.creatures.get_mut(&ANA).unwrap().speed = 100;
+        assert_eq!(level_of(&world, &world.creatures[&ANA], 0.05), 60.0);
     }
 
     #[test]

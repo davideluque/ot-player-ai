@@ -39,7 +39,7 @@ struct Friend {
 enum Reply {
     Waiting,
     Asked,
-    Thinking(f64),
+    Thinking { at: f64, until: f64 },
     Coming { since: f64, seen: bool, level: u16 },
     Done,
 }
@@ -78,7 +78,7 @@ impl Call {
         &mut self,
         brain: &mut Brain,
         world: &World,
-        people: &People,
+        people: &mut People,
         busy: bool,
         full: bool,
         now: f64,
@@ -90,11 +90,12 @@ impl Call {
         let (since, seen) = match reply {
             Reply::Waiting | Reply::Done => return None,
             Reply::Asked => {
-                self.friends[i].reply = Reply::Thinking(now + brain.rng.range(1.5, 5.0));
+                let at = now + brain.rng.range(1.5, 5.0);
+                self.friends[i].reply = Reply::Thinking { at, until: now + 20.0 };
                 return None;
             }
-            Reply::Thinking(at) if now < at => return None,
-            Reply::Thinking(_) => (now, false),
+            Reply::Thinking { at, .. } if now < at => return None,
+            Reply::Thinking { .. } => (now, false),
             Reply::Coming { since, seen, .. } => (since, seen),
         };
         let coming = matches!(reply, Reply::Coming { .. });
@@ -116,7 +117,12 @@ impl Call {
             Some("will not strike this player")
         } else if brain.shared.on_island(world) {
             Some("on the beginners' island")
+        } else if matches!(reply, Reply::Thinking { until, .. } if now >= until) {
+            Some("took too long to answer")
         } else if busy || brain.fleeing || brain.at_a_counter || world.shop.is_some() || brain.making_room.is_some() {
+            if !coming {
+                return None; // It may still finish the monster at hand in time.
+            }
             Some("busy or in trouble")
         } else if seen && safe {
             Some("back in safety")
@@ -184,6 +190,7 @@ impl Call {
         }
         self.friends[i].reply = Reply::Coming { since, seen: foe.is_some() && !safe, level };
         if foe.is_some() && !safe {
+            people.helps_against(&self.name, now);
             Some(Urge::Fight { id: self.foe })
         } else {
             Some(Urge::Help { at: self.at })
@@ -197,7 +204,7 @@ impl Brain {
     pub(super) fn friends(
         &mut self,
         world: &World,
-        people: &People,
+        people: &mut People,
         request: Option<(&Creature, Odds, f64)>,
         busy: bool,
         now: f64,
@@ -213,7 +220,7 @@ impl Brain {
             }
             self.notes.push(format!("ends the call for help against {}", call.name).into());
             for friend in &call.friends {
-                if matches!(friend.reply, Reply::Waiting | Reply::Asked | Reply::Thinking(_)) {
+                if matches!(friend.reply, Reply::Waiting | Reply::Asked | Reply::Thinking { .. }) {
                     self.notes.push(format!("{} did not come: the fight ended first", friend.name).into());
                 }
             }
@@ -284,7 +291,7 @@ impl Brain {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::brain::tests::{brain_with, has};
+    use crate::brain::tests::{brain_with, has, RAT};
     use crate::brain::{band::Bands, Shared};
     use crate::world::tests::{creature, stand_at, world, CLUB};
     use crate::world::Event;
@@ -519,14 +526,17 @@ why = ["why"]
         let town = Rc::new(crate::knowledge::tests::knowledge(&rows));
         caller.brain.shared.knowledge = town.clone();
         let p = &mut friends[0];
+        p.brain.mover = crate::mover::Mover::new(town.clone());
         p.brain.shared.knowledge = town;
         stand_at(&mut p.world, Position::new(110, 101, 7));
+        assert!(!p.world.creatures[&ANA].visible);
         for n in 1..=48 {
             let at = f64::from(n) / 4.0;
             caller.hit("Ana", at);
             caller.tick(at);
             p.tick(at);
             if p.brain.mover.goal() == caller.world.pos {
+                assert!(p.sent.iter().any(|(_, d)| matches!(d, Deed::Walk(_))));
                 assert!(p.when(Deed::Attack(ANA)).is_none());
                 assert!(caller.messages().any(|(_, _, text)| text.contains("Testville")));
                 p.stands(100);
@@ -536,6 +546,79 @@ why = ["why"]
             }
         }
         panic!("no walk to the call");
+    }
+
+    #[test]
+    fn a_clear_edge_means_a_warning_then_immediate_defence_without_calling_anyone() {
+        let (mut caller, mut friends) = group(1);
+        caller.world.stats.level = 60;
+        let me = caller.world.player_id;
+        caller.world.creatures.get_mut(&me).unwrap().speed = 338;
+        let ana = caller.world.creatures.get_mut(&ANA).unwrap();
+        ana.speed = 298;
+        ana.health_percent = 100;
+        caller.hit("Ana", 0.1);
+        for i in 1..=15 {
+            caller.tick(f64::from(i) / 4.0);
+        }
+        assert!(caller.when(Deed::Say(Speech::Say("stop".into()))).is_some());
+        assert_eq!(caller.when(Deed::Attack(ANA)), None);
+        for i in 16..=40 {
+            let now = f64::from(i) / 4.0;
+            caller.hit("Ana", now);
+            caller.tick(now);
+            friends[0].tick(now);
+        }
+        assert_eq!(caller.when(Deed::Attack(ANA)), Some(4.0));
+        assert!(caller.brain.shared.bands.borrow().calls.is_empty());
+        assert!(caller.messages().next().is_none());
+    }
+
+    #[test]
+    fn the_call_lasts_by_the_callers_clock_even_when_the_friend_logged_in_much_earlier() {
+        let (mut caller, mut friends) = group(1);
+        let friend = &mut friends[0];
+        for i in 1..=48 {
+            let now = f64::from(i) / 4.0;
+            caller.hit("Ana", now);
+            caller.tick(now);
+            friend.tick(3600.0 + now);
+        }
+        assert_eq!(friend.brain.reflexes.target(), Some(ANA));
+        caller.tick(19.0);
+        friend.tick(3619.0);
+        assert_eq!(friend.when(Deed::Attack(0)), Some(3619.0));
+    }
+
+    #[test]
+    fn a_friend_finishes_a_rat_then_comes_if_there_is_still_time() {
+        for seconds in [12, 35] {
+            let (mut caller, mut friends) = group(1);
+            let p = &mut friends[0];
+            let thing = creature(RAT, "Rat", true, 0);
+            let pos = Position::new(99, 101, 7);
+            p.world.apply(Report::TileAdd { pos, stack_pos: 1, thing }, 0.0, &mut Vec::new());
+            for i in 1..=seconds * 4 {
+                let now = f64::from(i) / 4.0;
+                caller.hit("Ana", now);
+                caller.tick(now);
+                p.brain.on_events(&p.world, &[Event::AttackedBy { id: RAT }], now);
+                p.tick(now);
+            }
+            assert!(caller.messages().next().is_some());
+            assert_eq!(p.brain.reflexes.target(), Some(RAT));
+            assert_eq!(p.when(Deed::Attack(ANA)), None);
+            p.world.creatures.get_mut(&RAT).unwrap().health_percent = 0;
+            let end = f64::from(seconds);
+            p.brain.on_events(&p.world, &[Event::CreatureGone { id: RAT }], end);
+            for i in 1..=8 {
+                let now = end + f64::from(i) / 4.0;
+                caller.hit("Ana", now);
+                caller.tick(now);
+                p.tick(now);
+            }
+            assert_eq!(p.when(Deed::Attack(ANA)).is_some(), seconds == 12);
+        }
     }
 
     #[test]
@@ -573,13 +656,98 @@ why = ["why"]
                     Duration::from_secs(60),
                 ),
             }
-            fight(&mut caller, &mut friends, 12);
+            fight(&mut caller, &mut friends, 35);
             let p = &mut friends[0];
             assert!(caller.messages().next().is_some());
             assert!(p.messages().next().is_none(), "{reason}");
             assert!(p.when(Deed::Attack(ANA)).is_none(), "{reason}");
             assert!(p.brain.news().iter().any(|line| line.contains("does not come")), "{reason}");
         }
+    }
+
+    #[test]
+    fn losing_the_caller_ends_the_fight_for_every_helper() {
+        for how in ["death", "logout", "drop"] {
+            let (mut caller, mut friends) = group(3);
+            fight(&mut caller, &mut friends, 25);
+            match how {
+                "death" => caller.brain.on_events(&caller.world, &[Event::Died], 25.1),
+                "logout" => caller.brain.leave(&mut Vec::new()),
+                _ => drop(caller),
+            }
+            for p in &mut friends {
+                assert_eq!(p.brain.reflexes.target(), Some(ANA));
+                p.tick(25.25);
+                assert_eq!(p.when(Deed::Attack(0)), Some(25.25), "{how}");
+                assert_eq!(p.brain.reflexes.target(), None);
+            }
+        }
+    }
+
+    #[test]
+    fn a_helper_stops_in_safety_or_when_led_more_than_nine_tiles_from_the_call() {
+        for safe in [false, true] {
+            let (mut caller, mut friends) = group(1);
+            fight(&mut caller, &mut friends, 12);
+            let p = &mut friends[0];
+            p.stands(108);
+            p.tick(12.25);
+            assert_eq!(p.brain.reflexes.target(), Some(ANA));
+            if safe {
+                p.world.conditions = p.world.conditions.with(Condition::InProtectionZone);
+            } else {
+                p.stands(109);
+            }
+            p.tick(12.5);
+            assert_eq!(p.when(Deed::Attack(0)), Some(12.5));
+            assert_eq!(p.brain.mover.goal(), None);
+            p.world.conditions = Default::default();
+            p.stands(100);
+            p.tick(13.0);
+            assert_eq!(p.brain.reflexes.target(), None);
+        }
+    }
+
+    #[test]
+    fn a_helpers_killer_is_known_even_during_the_call() {
+        let (mut caller, mut friends) = group(1);
+        fight(&mut caller, &mut friends, 12);
+        let p = &mut friends[0];
+        assert_eq!(p.brain.reflexes.target(), Some(ANA));
+        p.hit("Ana", 12.1);
+        p.brain.on_events(&p.world, &[Event::Died], 12.2);
+        let people = p.brain.shared.people.borrow();
+        let last = people.facts.last();
+        assert!(matches!(last, Some(crate::day::Fact::Died(Some((CreatureKind::Player, name)))) if name == "Ana"));
+        assert_eq!(people.standing("Ana").hurt, 0);
+    }
+
+    #[test]
+    fn after_the_call_a_helper_can_defend_itself_without_a_grudge_or_another_call() {
+        let (mut caller, mut friends) = group(1);
+        fight(&mut caller, &mut friends, 12);
+        let p = &mut friends[0];
+        assert_eq!(p.brain.reflexes.target(), Some(ANA));
+        caller.brain.leave(&mut Vec::new());
+        p.tick(12.25);
+        assert_eq!(p.brain.reflexes.target(), None);
+        p.sent.clear();
+        // Ana returns with another creature id.
+        p.world.creatures.get_mut(&ANA).unwrap().visible = false;
+        p.world.creatures.get_mut(&BEN).unwrap().name = "Ana".into();
+        for i in 1..=60 {
+            let now = 13.0 + f64::from(i) / 4.0;
+            p.hit("Ana", now);
+            p.tick(now);
+            assert!(p.brain.shared.bands.borrow().calls.is_empty());
+        }
+        assert!(p.when(Deed::Attack(BEN)).is_some());
+        p.hit("Ana", 611.0);
+        p.tick(612.5);
+        assert_eq!(p.brain.shared.people.borrow().standing("Ana").hurt, 0);
+        p.hit("Ana", 613.0);
+        p.tick(613.0);
+        assert_eq!(p.brain.shared.people.borrow().standing("Ana").hurt, 1);
     }
 
     #[test]
