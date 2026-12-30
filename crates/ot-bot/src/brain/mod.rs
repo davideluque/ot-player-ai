@@ -4802,8 +4802,9 @@ runes = [{ name = "bolt rune", vocations = ["paladin"], count = 5, health = 500,
             match spared {
                 "began" => brain.shared.people.borrow_mut().picks_on("Ana", 0.0),
                 "friend" => {
-                    for at in [0.0, 2000.0, 4000.0] {
-                        brain.shared.people.borrow_mut().helped("Ana", at);
+                    // An old one: a single blow does not end that.
+                    for n in 0..8 {
+                        brain.shared.people.borrow_mut().helped("Ana", f64::from(n) * 2000.0);
                     }
                     assert!(brain.goes_along_with("Ana"));
                 }
@@ -4813,7 +4814,7 @@ runes = [{ name = "bolt rune", vocations = ["paladin"], count = 5, health = 500,
                 let mut out = Vec::new();
                 for tick in 0..40 {
                     let now = from + f64::from(tick) * 0.5;
-                    // A friend slips once. One who goes on is none any more.
+                    // They slip once. One who goes on is no friend any more.
                     if hits && (spared != "friend" || tick == 0) {
                         let note = if spared == "reflected" { "  (damage reflection)" } else { "" };
                         let text = format!("You lose 12 hitpoints due to an attack by Ana.{note}");
