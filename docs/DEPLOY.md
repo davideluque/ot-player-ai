@@ -104,10 +104,12 @@ and leave out `home` to move on at level 8, or set `home = "Rookgaard"` to stay.
    Run `sudo bots accounts` again. It needs every enabled character, puts them
    into the accounts file and checks the settings. It never replaces an account.
 
-For more characters later, add their `[[bot]]` entries and run the same steps
-again. The list then holds only those without an account, and what is in the
-accounts file stays as it is. Raise `max_online` and `play` if they are all to
-play at once, then restart the bots.
+For more characters later, add their `[[bot]]` entries with `enabled = false`
+and run the same steps again. The list then holds only those without an account;
+look through it, only the new names should be there. What is in the accounts file
+stays as it is. Then take out `enabled = false`, raise `max_online` and `play` if
+they are all to play at once, run `sudo bots check` and restart the bots. An
+enabled character without an account keeps all of them from starting.
 
 ## Every day
 

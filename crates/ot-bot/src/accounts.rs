@@ -29,6 +29,13 @@ pub fn list(config: &Config) -> Result<String> {
         if bots.is_empty() {
             bail!("every bot of the settings file has its account");
         }
+        if let Some(bot) = bots.iter().find(|bot| there.has_login(&login(bot))) {
+            bail!(
+                "\"{}\" would get the account \"{}\", which another bot has: choose another name",
+                bot.name,
+                login(bot)
+            );
+        }
     }
     let beginners = Profile::named(&config.server.profile)?.rules().beginners;
     let mut logins = std::collections::HashSet::new();
@@ -204,6 +211,9 @@ mod tests {
         let config = settings(bot("Old Brannoc", whole) + &bot("Bo", whole) + &bot("Cy", whole));
         assert_eq!(list(&config).unwrap(), "cy\tCy\tmale\tknight\tAb'Dendriel\t8\n");
         assert!(take(&config, &made).unwrap_err().to_string().contains("already"), "never another password");
+        let alike = settings(bot("Old Brannoc", whole) + &bot("Bo", whole) + &bot("X", whole));
+        assert!(list(&alike).unwrap_err().to_string().contains("another bot has"), "Bo has the account x");
+        let config = settings(bot("Old Brannoc", whole) + &bot("Bo", whole) + &bot("Cy", whole));
         let third = |account: &str, character: &str| {
             format!("[{{\"account\": \"{account}\", \"password\": \"q\", \"character\": \"{character}\"}}]")
         };

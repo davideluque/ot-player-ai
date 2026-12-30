@@ -81,7 +81,8 @@ accounts)
         echo "  1. make them with the game server's own command, which makes the passwords:"
         echo "       sudo ardora new-bots $list $made"
         echo "     Are they there already, on a server that moved? Then new passwords for them,"
-        echo "     with the names of their accounts on that server:"
+        echo "     with the names of their accounts on that server. Only for those in this list,"
+        echo "     never for a bot that plays already: it could not log in any more."
         echo "       sudo ardora bot-passwords $made ACCOUNT..."
         echo "  2. run this again: sudo bots accounts"
     fi
