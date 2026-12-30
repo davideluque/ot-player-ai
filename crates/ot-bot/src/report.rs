@@ -102,6 +102,10 @@ const PLAIN: &[&str] = &[
     "puts on their own outfit again",
     "goes hunting alone after all",
     "leaves the others behind",
+    "leaves the place to a real player",
+    "leaves because of a player with a white skull",
+    "leaves because of a player with a red skull",
+    "leaves because of a player with a black skull",
     "moves on to another hunting ground",
     "has an eye on a body that is not their own",
     "has a look at a body that somebody left behind",
@@ -140,7 +144,6 @@ const NAMED: &[&str] = &[
     "takes back what @ left lying",
     "was asked by @ to leave the place, and goes",
     "was asked by @ to leave the place, and stays",
-    "leaves the place to @, as asked",
     "hunts side by side with @",
     "died in the company of @",
     "waits for @",
@@ -159,7 +162,7 @@ const NAMED: &[&str] = &[
     "leaves @: lost sight of them",
     "leaves @: has nothing left to go on with",
     "leaves @: has to go",
-    "leaves @: was asked to leave the place",
+    "leaves @: is leaving the place",
     "now thinks of @ as a friend",
     "now thinks of @ as a regular hunting partner",
     "now thinks of @ as a rival",
@@ -452,6 +455,9 @@ mod tests {
     #[test]
     fn ordinary_deeds_are_unchanged() {
         for deed in [
+            "leaves because of a player with a white skull",
+            "leaves because of a player with a red skull",
+            "leaves because of a player with a black skull",
             "takes: 1 sword",
             "uses: health potion",
             "eats: bread",

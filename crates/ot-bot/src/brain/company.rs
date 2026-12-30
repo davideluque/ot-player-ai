@@ -118,6 +118,7 @@ pub struct CompanyDefs {
     /// How likely the bravest stays, how long it thinks, and how long the answer holds.
     pub stays: f64,
     pub thinks_seconds: (f64, f64),
+    pub skull_seconds: (f64, f64),
     pub stay_away_minutes: f64,
     /// None: the bots go along with nobody.
     pub tongues: Vec<Tongue>,
@@ -133,6 +134,7 @@ impl Default for CompanyDefs {
             band_most: 4,
             stays: 0.8,
             thinks_seconds: (2.0, 7.0),
+            skull_seconds: (1.5, 5.0),
             stay_away_minutes: 20.0,
             tongues: Vec::new(),
         }
@@ -481,7 +483,7 @@ impl Company {
         }
     }
 
-    fn give_way(&mut self, place: Position, now: f64) {
+    pub(super) fn give_way(&mut self, place: Position, now: f64) {
         self.asked_away = Some(place);
         self.gave_way_at = Some(now);
         if self.friend.is_some() {
@@ -887,7 +889,7 @@ impl Company {
         let foe = foe.filter(|id| self.goes_since.is_none() || ends(id));
         if let Some(since) = self.goes_since {
             if now - since > nature::goes_within_seconds(scene.lazy) || (foe.is_none() && !scene.bodies_left) {
-                self.part(&[], "was asked to leave the place", scene, people, voice, rng);
+                self.part(&[], "is leaving the place", scene, people, voice, rng);
                 return None;
             }
         }
@@ -1339,6 +1341,7 @@ mod tests {
         assert_eq!(behavior.company.tongues.len(), 2);
         assert_eq!(behavior.company.stays, 0.8);
         assert_eq!(behavior.company.thinks_seconds, (2.0, 7.0));
+        assert_eq!(behavior.company.skull_seconds, (1.5, 5.0));
         let left = |text: &str| without_kindness(&words_of(text), &behavior.company);
         assert_eq!(left("good to see you"), Vec::<String>::new(), "no order to leave");
         assert_eq!(left("nice to see you, come with me"), words_of("come with me"));
