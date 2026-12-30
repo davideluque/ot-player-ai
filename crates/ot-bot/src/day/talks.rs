@@ -32,8 +32,8 @@ const REASONS: [(Outcome, &str); 9] = [
     (Outcome::Unknown, "not understood"),
     (Outcome::AskedBack, "asked back"),
     (Outcome::Enough, "talked enough"),
-    (Outcome::Late, "too late"),
-    (Outcome::Silent, "silent by character"),
+    (Outcome::Late, "answer planned but not said"),
+    (Outcome::Silent, "chose not to answer"),
     (Outcome::Order, "order or request without a reply"),
 ];
 
@@ -66,11 +66,20 @@ impl Reply {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Address {
+    Unclear,
+    Bot,
+    // A reply to a hello or words at an NPC's counter. Another bot
+    // overhearing the same line cannot turn it into a new question.
+    NoReply,
+}
+
 #[derive(Clone, Debug)]
 pub(crate) struct Line {
     player: String,
     public: Option<u64>,
-    direct: bool,
+    address: Address,
     topic: Option<String>,
     reply: Reply,
 }
@@ -80,7 +89,7 @@ impl Line {
         Self {
             player: super::player(player, false),
             public,
-            direct,
+            address: if direct { Address::Bot } else { Address::Unclear },
             topic: None,
             reply: Reply {
                 heard: now,
@@ -96,7 +105,22 @@ impl Line {
     }
 
     pub(crate) fn matched(&mut self, answer: &Answer) {
-        self.topic = answer.name.as_ref().or_else(|| answer.hear.first()).cloned();
+        self.topic = answer.hear.first().cloned();
+    }
+
+    pub(crate) fn request(&mut self, topic: &'static str) {
+        self.topic = Some(topic.into());
+        self.reason(Outcome::Order);
+    }
+
+    pub(crate) fn no_reply_expected(&mut self) {
+        self.address = Address::NoReply;
+    }
+
+    pub(crate) fn in_conversation(&mut self) {
+        if self.address == Address::Unclear {
+            self.address = Address::Bot;
+        }
     }
 
     pub(crate) fn reason(&self, reason: Outcome) {
@@ -147,22 +171,42 @@ impl Exchange {
         let Some(parts) = book.hours.get_mut(&(self.at - self.at % HOUR)) else { return };
         let Some(part) = parts.iter_mut().find(|p| p.through >= self.at) else { return };
         let talks = &mut part.talks;
-        let mut direct = false;
-        let mut answered = false;
         let elapsed = now.saturating_sub(self.at);
+        let mut on_time = false;
+        let mut answered = false;
         for listener in &self.listeners {
             let line = &listener.line;
-            direct |= line.direct;
-            let lag = listener.at.saturating_sub(self.at) as f64;
-            answered |= line.reply.result.get().after.is_some_and(|delay| lag + delay <= WINDOW as f64);
+            let result = line.reply.result.get();
+            if let Some(delay) = result.after {
+                answered = true;
+                let lag = listener.at.saturating_sub(self.at) as f64;
+                on_time |= lag + delay <= WINDOW as f64;
+            }
             // Do not report a bot still typing at the time of a write as late.
             if elapsed >= WINDOW || !line.waiting() {
-                talks.note(line);
+                add(&mut talks.outcomes, result.outcome, 1);
             }
         }
-        if direct && !answered && elapsed >= WINDOW {
-            talks.unanswered = talks.unanswered.saturating_add(1);
+
+        let heard = |address| self.listeners.iter().any(|l| l.line.address == address);
+        let direct = heard(Address::Bot) && !heard(Address::NoReply);
+        let lines = &mut talks.lines;
+        if direct && !on_time && elapsed >= WINDOW {
+            lines.unanswered = lines.unanswered.saturating_add(1);
         }
+        // Listeners can know different topics. Prefer the one addressed,
+        // then the one that spoke, and count just one topic for the line.
+        let topic = self
+            .listeners
+            .iter()
+            .map(|l| &l.line)
+            .filter(|l| l.topic.is_some())
+            .max_by_key(|l| (l.address == Address::Bot, l.reply.result.get().after.is_some()))
+            .and_then(|l| l.topic.as_ref());
+        if let Some(topic) = topic {
+            add(&mut lines.topics, topic.clone(), 1);
+        }
+        lines.note(&self.listeners[0].line.player, direct, answered);
     }
 }
 
@@ -203,21 +247,30 @@ impl Day {
 
 #[derive(Clone, Default, Serialize, Deserialize)]
 struct Player {
-    heard: u64,
+    lines: u64,
+    directed: u64,
     answered: u64,
 }
 
 impl Player {
     fn add(&mut self, other: &Self) {
-        self.heard = self.heard.saturating_add(other.heard);
+        self.lines = self.lines.saturating_add(other.lines);
+        self.directed = self.directed.saturating_add(other.directed);
         self.answered = self.answered.saturating_add(other.answered);
     }
 }
 
 #[derive(Clone, Default, Serialize, Deserialize)]
 pub(super) struct Talks {
-    unanswered: u64,
     outcomes: BTreeMap<Outcome, u64>,
+    // Once per line, however many bots heard it. The outcomes are per bot.
+    lines: Lines,
+}
+
+#[derive(Clone, Default, Serialize, Deserialize)]
+struct Lines {
+    directed: u64,
+    unanswered: u64,
     topics: BTreeMap<String, u64>,
     players: BTreeMap<String, Player>,
     others: u64,
@@ -228,36 +281,36 @@ fn add<K: Ord>(counts: &mut BTreeMap<K, u64>, key: K, n: u64) {
     *count = count.saturating_add(n);
 }
 
-impl Talks {
-    pub(super) fn valid(&self) -> bool {
-        self.players.len() <= PLAYERS
-    }
-
-    fn note(&mut self, line: &Line) {
-        let outcome = line.reply.result.get().outcome;
-        add(&mut self.outcomes, outcome, 1);
-        if let Some(topic) = &line.topic {
-            add(&mut self.topics, topic.clone(), 1);
-        }
-        if self.players.len() < PLAYERS || self.players.contains_key(&line.player) {
-            let answered = u64::from(matches!(outcome, Outcome::Answered | Outcome::AskedBack));
-            self.players.entry(line.player.clone()).or_default().add(&Player { heard: 1, answered });
+impl Lines {
+    fn note(&mut self, player: &str, direct: bool, answered: bool) {
+        let counts = Player { lines: 1, directed: u64::from(direct), answered: u64::from(answered) };
+        self.directed = self.directed.saturating_add(counts.directed);
+        if self.players.len() < PLAYERS || self.players.contains_key(player) {
+            self.players.entry(player.into()).or_default().add(&counts);
         } else {
             self.others = self.others.saturating_add(1);
         }
     }
+}
+
+impl Talks {
+    pub(super) fn valid(&self) -> bool {
+        self.lines.players.len() <= PLAYERS
+    }
 
     pub(super) fn add(&mut self, part: &Self) {
-        self.unanswered = self.unanswered.saturating_add(part.unanswered);
-        self.others = self.others.saturating_add(part.others);
         for (&outcome, &n) in &part.outcomes {
             add(&mut self.outcomes, outcome, n);
         }
+        let (sum, part) = (&mut self.lines, &part.lines);
+        sum.directed = sum.directed.saturating_add(part.directed);
+        sum.unanswered = sum.unanswered.saturating_add(part.unanswered);
+        sum.others = sum.others.saturating_add(part.others);
         for (topic, &n) in &part.topics {
-            add(&mut self.topics, topic.clone(), n);
+            add(&mut sum.topics, topic.clone(), n);
         }
         for (name, counts) in &part.players {
-            self.players.entry(name.clone()).or_default().add(counts);
+            sum.players.entry(name.clone()).or_default().add(counts);
         }
     }
 
@@ -266,24 +319,33 @@ impl Talks {
         let heard = self.outcomes.values().copied().fold(0u64, u64::saturating_add);
         let answered = count(Outcome::Answered).saturating_add(count(Outcome::AskedBack));
         line("TALKS WITH PLAYERS".into());
-        line(format!("Directed lines no bot answered within {WINDOW} seconds  {}", self.unanswered));
-        line(format!("Per bot  heard {heard}  answered {answered}  no reply {}", heard.saturating_sub(answered)));
+        line(format!(
+            "Lines meant for a bot {}  nobody answered within {WINDOW} seconds {}",
+            self.lines.directed, self.lines.unanswered
+        ));
+        line(format!(
+            "Outcomes per bot  heard {heard}  answered {answered}  no reply {}",
+            heard.saturating_sub(answered)
+        ));
         for (reason, label) in REASONS {
             line(format!("{label} {}", count(reason)));
         }
-        let mut topics: Vec<_> = self.topics.iter().collect();
+        let mut topics: Vec<_> = self.lines.topics.iter().collect();
         topics.sort_by_key(|(_, &n)| std::cmp::Reverse(n));
         for (topic, n) in topics.into_iter().take(10) {
             line(format!("topic {} {n}", super::plain(topic, 60)));
         }
-        let mut players: Vec<_> = self.players.iter().collect();
-        players.sort_by_key(|(_, counts)| std::cmp::Reverse(counts.heard));
+        let mut players: Vec<_> = self.lines.players.iter().collect();
+        players.sort_by_key(|(_, counts)| std::cmp::Reverse((counts.directed, counts.lines)));
         for (player, counts) in players.iter().take(10) {
-            line(format!("player {player}  heard {}  answered {}", counts.heard, counts.answered));
+            line(format!(
+                "player {player}  lines {}  meant for a bot {}  answered {}",
+                counts.lines, counts.directed, counts.answered
+            ));
         }
-        let others = players.iter().skip(10).fold(self.others, |n, (_, counts)| n.saturating_add(counts.heard));
+        let others = players.iter().skip(10).fold(self.lines.others, |n, (_, counts)| n.saturating_add(counts.lines));
         if others != 0 {
-            line(format!("Other hearings {others}"));
+            line(format!("Other lines {others}"));
         }
     }
 }
@@ -321,17 +383,17 @@ mod tests {
                     channel: None,
                 };
                 let bots = ["one".into(), "two".into()].into();
-                crate::brain::talk::listen(&[event], &world, &bots, 5, 0.0).remove(&0).unwrap()
+                crate::brain::talk::listen(&[event], &world, &Default::default(), &bots, 5, 0.0).remove(&0).unwrap()
             };
             let one = heard("One", "Two");
             let two = heard("Two", "One");
-            assert!(one.direct && !two.direct);
+            assert_eq!((one.address, two.address), (Address::Bot, Address::Unclear));
             let reply = two.expecting(false);
             day.record(at, "One", None, Fact::Talk(one));
             day.record(at + 1, "Two", None, Fact::Talk(two));
             assert_eq!(day.exchanges.len(), 1);
             let early = day.snapshot(at + 14);
-            assert_eq!(early.hours[&0][0].talks.unanswered, 0);
+            assert_eq!(early.hours[&0][0].talks.lines.unanswered, 0);
             if let Some(after) = delay {
                 reply.sent(after - 1.0);
             }
@@ -339,16 +401,17 @@ mod tests {
             day.count(at + 16, &[]);
             day.count(at + 30, &[]);
             assert!(day.exchanges.is_empty());
-            let talks = &day.book.hours[&0][0].talks;
-            assert_eq!(talks.players["\"Ana\""].heard, 2);
+            let talks = &day.book.hours[&0][0].talks.lines;
+            assert_eq!(talks.players["\"Ana\""].lines, 1);
             assert_eq!(talks.players["\"Ana\""].answered, u64::from(delay.is_some()));
             assert_eq!(talks.unanswered, u64::from(delay != Some(15.0)));
             let report = day.book.text(&RUN, at + 30, None);
             assert!(!report.contains("unprint") && !serde_json::to_string(&day.book).unwrap().contains("unprint"));
             let (_, after) = report.split_once("TALKS WITH PLAYERS\n").unwrap();
-            assert!(
-                after.starts_with(&format!("Directed lines no bot answered within 15 seconds  {}\n", talks.unanswered))
-            );
+            assert!(after.starts_with(&format!(
+                "Lines meant for a bot 1  nobody answered within 15 seconds {}\n",
+                talks.unanswered
+            )));
             assert!(after.contains("BY HOUR UTC"));
             assert!(day.book.text(&RUN, at + DAY + 1, None).contains("heard 0  answered 0"));
         }
@@ -365,9 +428,20 @@ mod tests {
             day.record(100, bot, None, Fact::Talk(Line::new("Ana", None, true, 0.0)));
         }
         day.count(116, &[]);
-        let talks = &day.book.hours[&0][0].talks;
+        let talks = &day.book.hours[&0][0].talks.lines;
         assert_eq!(talks.unanswered, 4);
-        assert_eq!(talks.players["\"Ana\""].heard, 8);
+        assert_eq!(talks.players["\"Ana\""].lines, 5);
+    }
+
+    #[test]
+    fn directed_lines_rank_before_more_overheard_lines() {
+        let mut day = Day::default();
+        for player in ["Ana", "Ana", "Bo"] {
+            day.record(100, "Bot", None, Fact::Talk(Line::new(player, Some(1), player == "Bo", 0.0)));
+        }
+        let text = day.snapshot(120).text(&RUN, 120, None);
+        let first = text.lines().find(|line| line.starts_with("player ")).unwrap();
+        assert_eq!(first, "player \"Bo\"  lines 1  meant for a bot 1  answered 0");
     }
 
     fn visitor(n: u8) -> String {
@@ -386,7 +460,7 @@ mod tests {
                 pos: None,
                 channel: None,
             };
-            let lines = crate::brain::talk::listen(&[event], &world, &Default::default(), 5, 0.0);
+            let lines = crate::brain::talk::listen(&[event], &world, &Default::default(), &Default::default(), 5, 0.0);
             day.record(100, "One", None, Fact::Talk(lines.into_values().next().unwrap()));
         }
         day.count(116, &[]);
@@ -398,14 +472,14 @@ mod tests {
         for output in [&report, &saved] {
             assert!(!output.contains("unprint") && !output.contains("private words"));
         }
-        let first = &book.hours[&0][0].talks;
+        let first = &book.hours[&0][0].talks.lines;
         let last = super::super::player(&visitor(44), false);
         assert_eq!(first.players.len(), 40);
         assert_eq!(first.others, 5);
         assert!(!first.players.contains_key(&last));
-        assert_eq!(book.hours[&HOUR][0].talks.players[&last].heard, 1);
+        assert_eq!(book.hours[&HOUR][0].talks.lines.players[&last].lines, 1);
         assert!(report.contains("heard 46  answered 0"));
         assert_eq!(report.lines().filter(|l| l.starts_with("player ")).count(), 10);
-        assert!(report.contains("Other hearings 36"));
+        assert!(report.contains("Other lines 36"));
     }
 }

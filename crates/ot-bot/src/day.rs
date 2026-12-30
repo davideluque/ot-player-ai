@@ -857,9 +857,16 @@ impl Writer {
 
 #[cfg(test)]
 pub(crate) fn from_facts(facts: Vec<Fact>) -> String {
+    from_bots([("Bot", facts)])
+}
+
+#[cfg(test)]
+pub(crate) fn from_bots<'a>(heard: impl IntoIterator<Item = (&'a str, Vec<Fact>)>) -> String {
     let mut day = Day::default();
-    for fact in facts {
-        day.record(100, "Bot", None, fact);
+    for (bot, facts) in heard {
+        for fact in facts {
+            day.record(100, bot, None, fact);
+        }
     }
     day.snapshot(120).text(&Run { version: "test", started: 0, health_page: false }, 120, None)
 }
@@ -893,6 +900,17 @@ mod tests {
     fn even_a_bad_day_fits_and_the_important_parts_come_first() {
         let mut day = Day::default();
         day.start(RUN.started);
+        for n in 0..40 {
+            let mut line = talks::Line::new(&opponent(n), None, true, 0.0);
+            line.matched(&crate::brain::talk::Answer {
+                hear: vec![format!("question {n} {}", "x".repeat(80))],
+                say: Vec::new(),
+                game: false,
+                beginners: false,
+                remembered: None,
+            });
+            day.record(NOON - 20, "Bot 01", HERE, Fact::Talk(line));
+        }
         for n in 0..30 {
             day.count(NOON, &[status(&format!("Bot {n:02}"), 8)]);
         }
@@ -911,6 +929,9 @@ mod tests {
         let text = day.book.text(&RUN, NOON, Some(1234));
         check(&text);
         assert_eq!(text.matches(" level ").count(), 30);
+        assert!(text.contains("Lines meant for a bot 40  nobody answered within 15 seconds 40"));
+        assert_eq!(text.lines().filter(|l| l.starts_with("topic ")).count(), 10);
+        assert_eq!(text.lines().filter(|l| l.starts_with("player ")).count(), 10);
         assert!(text.contains("killed by Rat"));
         assert!(text.contains("stuck 10000  2026-12-30 12:00:00 UTC Bot 01 at 1,2,3"));
         assert!(text.contains("85 more fights"));
@@ -930,7 +951,16 @@ mod tests {
         assert!(text.len() > 15_799);
         assert!(!text.contains("never print this reason"));
         let mut rest = text.as_str();
-        let parts = ["abcdef0", "1234 KiB", "FAULTS", "stuck 10000", "FIGHTS WITH PLAYERS", "Mate JJ", "BY HOUR"];
+        let parts = [
+            "abcdef0",
+            "1234 KiB",
+            "FAULTS",
+            "stuck 10000",
+            "FIGHTS WITH PLAYERS",
+            "Mate JJ",
+            "TALKS WITH PLAYERS",
+            "BY HOUR",
+        ];
         for part in parts {
             rest = rest.split_once(part).unwrap().1;
         }

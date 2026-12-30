@@ -919,14 +919,18 @@ impl Brain {
     }
 
     pub fn on_events(&mut self, world: &World, events: &[Event], now: f64) {
+        let within = self.behavior.talk.as_ref().map_or(company::HEARS_TILES, |defs| defs.within);
+        let hearings = talk::listen(events, world, &self.shared.knowledge, &self.shared.bots.borrow(), within, now);
+        self.handle_events(world, events, now, hearings);
+    }
+
+    fn handle_events(&mut self, world: &World, events: &[Event], now: f64, mut hearings: talk::Hearings) {
         // With its hand in a body that is not its own it is as good as caught.
         if let Some(body) = self.pack.stole.take().or(self.pack.at_anothers_body()) {
             self.caught.has_taken(body, now);
         }
         let bots = Rc::clone(&self.shared.bots);
         let bots = bots.borrow();
-        let within = self.behavior.talk.as_ref().map_or(company::HEARS_TILES, |defs| defs.within);
-        let mut hearings = talk::listen(events, world, &bots, within, now);
         {
             let people = self.shared.people.borrow();
             let tie = |name: &str| people.tie(name);
@@ -998,7 +1002,7 @@ impl Brain {
             &mut self.shared.people.borrow_mut(),
             &mut self.voice,
             &mut self.rng,
-            &hearings,
+            &mut hearings,
         );
         if let Some(place) = self.company.asked_away() {
             self.leave_place(place, now);
@@ -4340,8 +4344,12 @@ mod tests {
             brain.voice.tick(14.0, &mut out);
             brain.voice.tick(30.0, &mut out);
             let report = crate::day::from_facts(facts);
+            assert!(report.contains("topic asks to leave 1"));
             let answered = u64::from(!cancel);
-            assert!(report.contains(&format!("player \"Ana\"  heard 1  answered {answered}")), "{report}");
+            assert!(
+                report.contains(&format!("player \"Ana\"  lines 1  meant for a bot 1  answered {answered}")),
+                "{report}"
+            );
         }
     }
 
@@ -4359,8 +4367,8 @@ mod tests {
         brain.voice.tick(8.0, &mut out);
         let facts = std::mem::take(&mut brain.shared.people.borrow_mut().facts);
         let report = crate::day::from_facts(facts);
-        assert!(report.contains("player \"Ana\"  heard 1  answered 1"), "{report}");
-        assert!(report.contains("within 15 seconds  0"));
+        assert!(report.contains("player \"Ana\"  lines 1  meant for a bot 1  answered 1"), "{report}");
+        assert!(report.contains("within 15 seconds 0"));
     }
 
     #[test]
@@ -4383,9 +4391,34 @@ mod tests {
         assert!(out.iter().any(|d| matches!(d, Deed::Say(_))));
         let report = crate::day::from_facts(std::mem::take(&mut brain.shared.people.borrow_mut().facts));
         assert!(report.contains("heard 2  answered 1"), "{report}");
-        assert!(report.contains("silent by character 1"));
+        assert!(report.contains("chose not to answer 1"));
         assert!(report.contains("topic what level 1"));
-        assert!(report.contains("player \"Ana\"  heard 2  answered 1"));
+        assert!(report.contains("player \"Ana\"  lines 2  meant for a bot 2  answered 1"));
+    }
+
+    #[test]
+    fn counting_through_all_the_handlers_leaves_the_same_next_draw() {
+        let run = |count| {
+            let (mut brain, world) = in_the_street("[plan.main]\nsteps = [{ wait = [50, 60] }]\n", 1);
+            let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../behavior");
+            brain.behavior = Rc::new(Behavior::load(&dir, &[], crate::profile::rules()).unwrap());
+            let events = ["hi", "what level?", "join us"].map(|text| Event::Heard {
+                speaker: "Ana".into(),
+                class: ot_game::Voice::Say,
+                text: text.into(),
+                pos: world.pos,
+                channel: None,
+            });
+            if count {
+                brain.on_events(&world, &events, 1.1);
+                let facts = std::mem::take(&mut brain.shared.people.borrow_mut().facts);
+                assert!(crate::day::from_facts(facts).contains("topic asks to hunt together 1"));
+            } else {
+                brain.handle_events(&world, &events, 1.1, talk::Hearings::new());
+            }
+            brain.rng.next_u64()
+        };
+        assert_eq!(run(true), run(false));
     }
 
     #[test]
@@ -4405,7 +4438,7 @@ mod tests {
         let facts = std::mem::take(&mut brain.shared.people.borrow_mut().facts);
         let report = crate::day::from_facts(facts);
         assert!(report.contains("heard 1  answered 0"), "{report}");
-        assert!(report.contains("player \"Unseen\"  heard 1  answered 0"));
+        assert!(report.contains("player \"Unseen\"  lines 1  meant for a bot 1  answered 0"));
         assert!(!report.contains("player \"Ana\""));
         assert!(!report.contains("unprintable"));
     }

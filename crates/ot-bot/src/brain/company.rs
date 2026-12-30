@@ -519,7 +519,7 @@ impl Company {
         voice: &mut Voice,
         rng: &mut Rng,
     ) {
-        self.listening(events, scene, people, voice, rng, &Hearings::new());
+        self.listening(events, scene, people, voice, rng, &mut Hearings::new());
     }
 
     pub(super) fn listening(
@@ -529,12 +529,12 @@ impl Company {
         people: &mut People,
         voice: &mut Voice,
         rng: &mut Rng,
-        hearings: &Hearings,
+        hearings: &mut Hearings,
     ) {
         for (i, event) in events.iter().enumerate() {
             if let Event::Heard { speaker, class, text, pos, .. } = event {
-                let line = hearings.get(&i);
-                voice.answering(line.map(Line::link), |voice| {
+                let line = hearings.get_mut(&i);
+                voice.answering(line.as_deref().map(Line::link), |voice| {
                     self.hear(speaker, *class, text, *pos, scene, people, voice, rng, line);
                 });
             }
@@ -559,7 +559,7 @@ impl Company {
         people: &mut People,
         voice: &mut Voice,
         rng: &mut Rng,
-        line: Option<&Line>,
+        mut line: Option<&mut Line>,
     ) {
         use ot_game::Voice as Way;
         let world = scene.around.world;
@@ -595,10 +595,8 @@ impl Company {
         let from = pos.or(known.map(|c| c.pos));
         let hears = from.is_some_and(|at| at.z == me.pos.z && at.distance(me.pos) <= HEARS_TILES);
         let asks = asks_to_go(&said, &scene.defs.tongues).filter(|_| player && (named || privately || friend || hears));
-        if asks.is_some() {
-            if let Some(line) = line {
-                line.reason(Outcome::Order);
-            }
+        if let (Some(_), Some(line)) = (asks, line.as_deref_mut()) {
+            line.request("asks to leave");
         }
         if let Some(tongue) = asks.filter(|_| friend || scene.ground.is_some()) {
             let lines = &scene.defs.tongues[tongue];
@@ -669,8 +667,12 @@ impl Company {
         let first = tongues.get(before).and_then(|tongue| Some((before, order(tongue)?)));
         let any = || tongues.iter().enumerate().find_map(|(i, tongue)| Some((i, order(tongue)?)));
         let Some((tongue, order)) = first.or_else(any) else { return };
-        if let Some(line) = line {
-            line.reason(Outcome::Order);
+        if let Some(line) = line.as_deref_mut() {
+            match order {
+                Order::Come => line.request("asks to hunt together"),
+                Order::Leave => line.request("asks to leave"),
+                _ => line.reason(Outcome::Order),
+            }
         }
         if order == Order::Come {
             let there = by_name(world, speaker);

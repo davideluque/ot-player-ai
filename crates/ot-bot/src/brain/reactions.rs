@@ -208,6 +208,9 @@ impl Reactions {
                 let key = speaker.to_lowercase();
                 // Their hello answers the bot's own.
                 if self.greeted.get(&key).is_some_and(|t| now - t < ANSWER_WINDOW_SECONDS) {
+                    if let Some(line) = hearing.as_deref_mut() {
+                        line.no_reply_expected();
+                    }
                     continue;
                 }
                 let named = words_of(text).contains(&first_name(&me.name).to_lowercase());
@@ -462,7 +465,7 @@ say = ["hey"]
             self.world.apply(add, 0.0, &mut Vec::new());
         }
 
-        fn hears(&mut self, speaker: &str, text: &str, now: f64) {
+        fn hears(&mut self, speaker: &str, text: &str, now: f64) -> Hearings {
             let pos = self.world.visible_creatures().find(|c| c.name == speaker).map(|c| c.pos);
             let event = Event::Heard {
                 speaker: speaker.into(),
@@ -475,7 +478,10 @@ say = ["hey"]
                 |name: &str| self.ties.iter().find(|(who, _)| *who == name).map_or(Tie::Stranger, |(_, tie)| *tie);
             let (world, personality, bots) = (&self.world, &self.personality, &self.bots);
             let scene = Scene { world, personality, bots, tie: &tie, now };
-            self.reactions.on_events(&self.defs, &[event], &scene, &mut self.rng);
+            let events = [event];
+            let mut heard = crate::brain::talk::listen(&events, world, &Default::default(), bots, 5, now);
+            self.reactions.listening(&self.defs, events.iter().enumerate(), &scene, &mut self.rng, &mut heard);
+            heard
         }
 
         /// Runs from `from` to `to` in tenths of a second and collects what was said.
@@ -571,7 +577,9 @@ say = ["hey"]
         s.run(0.0, 10.0);
         assert_eq!(s.said, ["hi Ana"]);
         // Ana answers. That is the end of it, not the start of a ping-pong.
-        s.hears("Ana Lind", "hi", 11.0);
+        let heard = s.hears("Ana Lind", "hi", 11.0);
+        let report = crate::day::from_facts(heard.into_values().map(crate::day::Fact::Talk).collect());
+        assert!(report.contains("Lines meant for a bot 0 ") && report.contains("heard 1 "));
         s.run(11.0, 40.0);
         assert_eq!(s.said.len(), 1);
         // Much later she says hello again, and gets an answer.
