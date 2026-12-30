@@ -12,8 +12,8 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 
 const LOOK_EVERY: Duration = Duration::from_secs(30);
-/// A single save or a program starting up should not send anybody home.
-const SEVERE_LOOKS: u32 = 2;
+/// The server can show the same pause for a minute, or two looks.
+const SEVERE_LOOKS: u32 = 3;
 const BAD_LOOKS: u32 = 5;
 /// And so many must be good before some come back.
 const GOOD_LOOKS: u32 = 20;
@@ -66,6 +66,10 @@ pub(crate) struct Judge {
 impl Judge {
     /// True when all the bots over the new limit should be asked at once.
     pub fn look(&mut self, seen: Look, limits: &Limits, roster: &Roster) -> bool {
+        if roster.is_resting() {
+            *self = Self::default();
+            return false;
+        }
         let Some((why, severe)) = seen.trouble(limits) else {
             self.bad = 0;
             self.severe = 0;
@@ -86,19 +90,24 @@ impl Judge {
         self.good = 0;
         self.bad += 1;
         self.severe = if severe && roster.players_enabled() { self.severe + 1 } else { 0 };
-        let hurry = self.severe >= SEVERE_LOOKS;
+        let hurry = self.severe >= SEVERE_LOOKS && roster.holding() > 1;
         if !hurry && self.bad < BAD_LOOKS {
             return false;
         }
         self.bad = 0;
-        if hurry {
+        let stay = if hurry {
             self.severe = 0;
-        }
-        let now = roster.target().min(roster.limit());
-        if now <= 1 {
+            if roster.anybody_leaving() {
+                return false;
+            }
+            roster.holding() / 2
+        } else {
+            (roster.room() as f64 * STAY) as usize
+        };
+        // Keep the last bot and never raise a lower limit.
+        if stay == 0 || stay >= roster.room() {
             return false;
         }
-        let stay = if hurry { now / 2 } else { (now as f64 * STAY) as usize };
         roster.set_limit(stay, &why);
         hurry
     }
@@ -208,23 +217,50 @@ mod tests {
     }
 
     #[test]
-    fn two_severe_looks_halve_the_places_even_below_fewest() {
+    fn ordinary_trouble_still_cuts_the_allowed_places_even_when_some_are_empty() {
+        let roster = Roster::new(12).with_players(4);
+        roster.count_people(2, 10);
         let mut judge = Judge::default();
-        let roster = Roster::new(12).with_players();
-        roster.count_people(20, 4);
+        let seen = Look { server_pause_ms: Some(400.0), ..Look::default() };
+        for _ in 0..BAD_LOOKS {
+            assert!(!judge.look(seen, &Limits::default(), &roster));
+        }
+        assert_eq!(roster.room(), 7);
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn three_severe_looks_halve_the_holders_and_wait_for_them_to_leave() {
+        let roster = Roster::new(12).with_players(4);
+        roster.count_people(2, 10);
+        let (_stop, mut stop) = tokio::sync::watch::channel(false);
+        for name in ["Ana", "Ben", "Cyd", "Dee", "Eve", "Fay"] {
+            assert!(roster.take_place(name, &mut stop).await);
+        }
+        let mut judge = Judge::default();
         let mut look = |pause, free| {
             let seen = Look { server_pause_ms: Some(pause), free_memory_mb: Some(free), ..Look::default() };
             judge.look(seen, &Limits::default(), &roster)
         };
-        assert!(!look(640.0, 500));
+        assert!(!look(640.0, 500) && !look(640.0, 500), "one save seen twice");
+        assert_eq!(roster.room(), 10);
         assert!(!look(600.0, 250), "exactly twice and exactly half are ordinary trouble");
-        assert!(!look(640.0, 500));
-        assert_eq!(roster.room(), 4);
+        assert!(!look(20.0, 500));
+        assert!(!look(640.0, 500) && !look(640.0, 500));
         assert!(look(640.0, 500));
-        assert_eq!(roster.allowance(), "2 allowed: the server stood still for 640 ms");
+        assert_eq!(roster.allowance(), "3 allowed: the server stood still for 640 ms");
+        for name in ["Ana", "Ben", "Cyd"] {
+            roster.ask_to_leave(name);
+        }
+        roster.give_up_place("Ana");
+        for _ in 0..3 {
+            assert!(!look(310.0, 249));
+        }
+        assert_eq!(roster.room(), 3, "Ben and Cyd are still leaving");
+        roster.give_up_place("Ben");
+        roster.give_up_place("Cyd");
         roster.set_wanted(8);
-        assert_eq!(roster.room(), 2, "a fixed number still yields to pressure");
-        assert!(!look(310.0, 249));
+        assert_eq!(roster.room(), 3, "a fixed number still yields to pressure");
+        assert!(!look(310.0, 249) && !look(310.0, 249));
         assert!(look(310.0, 249));
         assert_eq!(roster.allowance(), "1 allowed: only 249 MB of memory are free");
         for _ in 0..GOOD_LOOKS {
@@ -234,8 +270,32 @@ mod tests {
     }
 
     #[test]
+    fn a_restart_forgets_bad_looks_and_neither_cuts_nor_recovers_during_the_rest() {
+        let roster = Roster::new(10);
+        let mut judge = Judge::default();
+        let mut look = |bad: bool, times| {
+            let seen = Look { load_per_processor: bad.then_some(9.0), ..Look::default() };
+            for _ in 0..times {
+                judge.look(seen, &Limits::default(), &roster);
+            }
+            roster.limit()
+        };
+        assert_eq!(look(true, BAD_LOOKS - 1), usize::MAX);
+        roster.rest(Duration::ZERO);
+        assert_eq!(look(true, BAD_LOOKS), usize::MAX);
+        assert!(roster.wake());
+        assert_eq!(look(true, 1), usize::MAX);
+        assert_eq!(look(true, BAD_LOOKS - 1), 7);
+        roster.rest(Duration::ZERO);
+        assert_eq!(look(false, GOOD_LOOKS), 7);
+        assert!(roster.wake());
+        assert_eq!(look(false, GOOD_LOOKS - 1), 7);
+        assert_eq!(look(false, 1), 9);
+    }
+
+    #[test]
     fn pressure_lifts_two_places_at_a_time_even_while_people_fill_them() {
-        let roster = Roster::new(12).with_players();
+        let roster = Roster::new(12).with_players(4);
         roster.set_limit(2, "only 100 MB of memory are free");
         roster.count_people(10, 4);
         let mut judge = Judge::default();

@@ -65,7 +65,8 @@ port = 7393
 # max_server_pause_ms = 300
 
 # Off by default. Check the local page once a minute. Each person takes one
-# bot place. A resting bot near their level and city may get the next turn.
+# bot place. The first answer sets the number, then it changes one place
+# every two minutes. Bots waiting for a turn come before those on a break.
 # `otbot online N` fixes the number of bots until restart. Load limits still apply.
 [life_around_players]
 # enabled = false

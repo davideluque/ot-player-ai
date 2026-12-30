@@ -69,15 +69,18 @@ time, longest away first.
 
 With `enabled = true` and a local HTTP `players_page` under `[life_around_players]`,
 `play` counts bots and people together. Each person takes one bot place down
-to `fewest` under `[bots]` (a third of `play`, rounded up). The limit moves one
-place every two minutes. It rises only after ten minutes at the lower player
-count. If the page fails, the last count holds for ten minutes, then drops to
-zero. A resting bot near a player's level and city may get the next free place.
+to `fewest` under `[bots]` (a third of `play`, rounded up). At startup only
+`fewest` may play until the first answer or one minute passes. The first
+answer sets the limit at once. After that it moves one place every two
+minutes. For departures it uses the current player count. For returns it
+uses the highest count in the last ten minutes. If the page fails, the last
+count holds for ten minutes, then drops to zero. A bot near a player's level
+and city may get the next turn.
 
 High load, low memory or long pauses can cut the limit below `fewest` or a
-number set by hand. With `life_around_players` on, the program halves the
-places after two checks in a row with less than half the minimum free memory
-or more than twice the pause limit. Bots still finish safely.
+number set by hand. With `life_around_players` on, three checks in a row
+with less than half the minimum free memory or more than twice the pause
+limit send half the bots holding places home together. They still finish safely.
 
 To watch the game too, set `server_health` under `[limits]` to an HTTP URL on
 `localhost` or `127.0.0.1`. Check the page yourself. It must return HTTP 200

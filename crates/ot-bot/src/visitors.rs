@@ -2,6 +2,7 @@
 //! give a resting bot near their level and city a turn sooner.
 
 use crate::config::LifeAroundPlayers;
+use crate::log;
 use crate::pressure;
 use crate::rng::Rng;
 use std::cell::RefCell;
@@ -12,7 +13,7 @@ use tokio::sync::mpsc;
 use tokio::time::Instant;
 
 /// The server hears from its players about once a minute.
-const LOOK_EVERY: Duration = Duration::from_secs(60);
+pub(crate) const LOOK_EVERY: Duration = Duration::from_secs(60);
 pub(crate) const ONE_PLACE: Duration = Duration::from_secs(2 * 60);
 const BEFORE_RETURN: Duration = Duration::from_secs(10 * 60);
 const KEEP_COUNT: Duration = Duration::from_secs(10 * 60);
@@ -49,48 +50,70 @@ pub struct Attendance {
     play: usize,
     fewest: usize,
     count: usize,
-    last_answer: Option<Instant>,
-    allowed: usize,
-    next_change: Option<Instant>,
+    last_answer: Instant,
+    missing: bool,
+    /// Previous counts and when each ended.
+    recent: Vec<(Instant, usize)>,
+    allowed: Option<usize>,
+    next_change: Instant,
 }
 
 impl Attendance {
     pub fn new(play: usize, fewest: usize) -> Self {
-        Self { play, fewest, count: 0, last_answer: None, allowed: play, next_change: None }
+        let now = Instant::now();
+        Self {
+            play,
+            fewest,
+            count: 0,
+            last_answer: now,
+            missing: false,
+            recent: Vec::new(),
+            allowed: None,
+            next_change: now,
+        }
     }
 
-    fn look(&mut self, now: Instant, answer: Option<People>) -> (People, usize) {
-        let people = match answer {
-            Some(people) => {
-                self.last_answer = Some(now);
-                people
+    fn look(&mut self, now: Instant, answer: Option<People>) -> Option<(People, usize)> {
+        let people = if let Some(people) = answer {
+            self.last_answer = now;
+            if self.missing {
+                log::line("otbot", "the players page answers again");
+                self.missing = false;
             }
-            None if self.last_answer.is_some_and(|at| now - at < KEEP_COUNT) => {
-                People { count: self.count, near: Vec::new() }
+            people
+        } else {
+            if !self.missing && now - self.last_answer >= KEEP_COUNT {
+                log::line("otbot", "no answer from the players page for ten minutes, counting nobody");
+                self.missing = true;
             }
-            None => People::default(),
+            // Until the first answer the manager handles the one-minute wait.
+            self.allowed?;
+            People { count: if self.missing { 0 } else { self.count }, near: Vec::new() }
         };
+
         let places = |count| self.play.saturating_sub(count).max(self.fewest);
         let target = places(people.count);
-        let before = places(self.count);
-        // More arrivals do not put off a departure already due.
-        if target == self.allowed {
-            self.next_change = None;
-        } else if target < self.allowed && before >= self.allowed {
-            self.next_change = Some(now + ONE_PLACE);
-        } else if target > self.allowed && people.count != self.count {
-            self.next_change = Some(now + BEFORE_RETURN);
-        }
-        if self.next_change.is_some_and(|at| now >= at) {
-            if target < self.allowed {
-                self.allowed -= 1;
-            } else {
-                self.allowed += 1;
+        let allowed = self.allowed.get_or_insert(target);
+        if people.count != self.count {
+            self.recent.push((now, self.count));
+            if target < *allowed && places(self.count) >= *allowed {
+                self.next_change = now + ONE_PLACE;
             }
-            self.next_change = (self.allowed != target).then_some(now + ONE_PLACE);
+            self.count = people.count;
         }
-        self.count = people.count;
-        (people, self.allowed)
+        self.recent.retain(|(until, _)| now - *until < BEFORE_RETURN);
+        // Arrivals count at once. For returns use the busiest moment of the
+        // last ten minutes, so each departure has its own wait.
+        let most = self.recent.iter().fold(self.count, |most, &(_, count)| most.max(count));
+        if now >= self.next_change && (*allowed > target || *allowed < places(most)) {
+            if *allowed > target {
+                *allowed -= 1;
+            } else {
+                *allowed += 1;
+            }
+            self.next_change = now + ONE_PLACE;
+        }
+        Some((people, *allowed))
     }
 }
 
@@ -109,8 +132,10 @@ pub async fn watch(
         let now = every.tick().await;
         let body = pressure::ask(&host, &page).await;
         let answer = body.and_then(|body| read(&body, &bots.borrow(), &cities));
-        if seen.send(attendance.look(now, answer)).is_err() {
-            return;
+        if let Some(update) = attendance.look(now, answer) {
+            if seen.send(update).is_err() {
+                return;
+            }
         }
     }
 }
@@ -130,7 +155,8 @@ fn read(body: &str, bots: &HashSet<String>, cities: &[String]) -> Option<People>
     };
     let mut people = People::default();
     for player in players {
-        if !bots.contains(&player.get("name")?.as_str()?.to_lowercase()) {
+        let Some(name) = player.get("name").and_then(|name| name.as_str()) else { continue };
+        if !name.is_empty() && !bots.contains(&name.to_lowercase()) {
             people.count += 1;
             people.near.extend(whereabouts(player));
         }
@@ -165,64 +191,82 @@ mod tests {
         Whereabouts { city, level }
     }
 
-    #[test]
-    fn one_place_every_two_minutes_and_ten_quiet_minutes_before_any_come_back() {
+    fn places(play: usize, fewest: usize) -> impl FnMut(u64, usize) -> usize {
         let start = Instant::now();
-        let mut attendance = Attendance::new(6, 2);
-        let mut allowed = |minute: u64, count| {
-            attendance.look(start + Duration::from_secs(minute * 60), Some(People { count, near: Vec::new() })).1
-        };
-        assert_eq!(allowed(0, 1), 6);
-        assert_eq!(allowed(1, 3), 6);
+        let mut attendance = Attendance::new(play, fewest);
+        move |minute, count| {
+            let people = People { count, near: Vec::new() };
+            attendance.look(start + Duration::from_secs(minute * 60), Some(people)).unwrap().1
+        }
+    }
+
+    #[test]
+    fn the_first_answer_sets_the_number_and_later_arrivals_take_one_place_every_two_minutes() {
+        let mut allowed = places(6, 2);
+        assert_eq!(allowed(0, 1), 5);
+        assert_eq!(allowed(1, 3), 5);
         assert_eq!(allowed(2, 4), 5);
-        assert_eq!(allowed(3, 10), 5);
+        assert_eq!(allowed(3, 10), 4);
         assert_eq!(allowed(4, 10), 4);
-        assert_eq!(allowed(6, 10), 3);
-        assert_eq!(allowed(8, 10), 2);
-        assert_eq!(allowed(10, 10), 2, "even a full world keeps a few places");
-        assert_eq!(allowed(11, 0), 2);
-        assert_eq!(allowed(12, 10), 2, "somebody logged straight back in");
-        assert_eq!(allowed(13, 1), 2);
-        assert_eq!(allowed(22, 1), 2);
-        assert_eq!(allowed(23, 1), 3);
-        assert_eq!(allowed(24, 1), 3);
-        assert_eq!(allowed(25, 1), 4);
-        assert_eq!(allowed(27, 1), 5);
-        assert_eq!(allowed(29, 1), 5);
-        assert_eq!(allowed(30, 0), 5);
-        assert_eq!(allowed(31, 4), 5);
-        assert_eq!(allowed(33, 4), 4, "no wait for a return that is no longer wanted");
+        assert_eq!(allowed(5, 10), 3);
+        assert_eq!(allowed(7, 10), 2);
+        assert_eq!(allowed(9, 10), 2);
+        assert_eq!(places(6, 2)(0, 20), 2);
+    }
+
+    #[test]
+    fn when_one_person_leaves_every_eight_minutes_each_place_comes_back_ten_minutes_later() {
+        let mut allowed = places(10, 3);
+        for minute in 0u64..=34 {
+            let count = 4 - (minute / 8).min(3) as usize;
+            let back = [18, 26, 34].into_iter().filter(|at| minute >= *at).count();
+            assert_eq!(allowed(minute, count), 6 + back, "minute {minute}");
+        }
+    }
+
+    #[test]
+    fn one_person_comes_and_goes_every_five_minutes_while_two_stay() {
+        let mut allowed = places(10, 3);
+        for minute in 0..30 {
+            let count = if minute % 10 < 5 { 3 } else { 2 };
+            assert_eq!(allowed(minute, count), 7, "minute {minute}");
+        }
+        assert_eq!(allowed(35, 2), 8);
+        assert_eq!(allowed(36, 0), 8);
+        assert_eq!(allowed(46, 0), 9);
+        assert_eq!(allowed(47, 0), 9);
+        assert_eq!(allowed(48, 0), 10);
     }
 
     #[test]
     fn a_short_visit_changes_nothing_and_a_longer_one_can_take_the_last_place() {
-        let start = Instant::now();
-        let mut attendance = Attendance::new(1, 0);
-        let mut places = |minute: u64, count| {
-            let page = People { count, near: Vec::new() };
-            attendance.look(start + Duration::from_secs(minute * 60), Some(page)).1
-        };
-        assert_eq!(places(0, 1), 1);
-        assert_eq!(places(1, 0), 1);
-        assert_eq!(places(2, 1), 1);
-        assert_eq!(places(3, 1), 1);
-        assert_eq!(places(4, 1), 0);
-        assert_eq!(places(5, 0), 0);
-        assert_eq!(places(15, 0), 1);
+        let mut allowed = places(1, 0);
+        assert_eq!(allowed(0, 0), 1);
+        assert_eq!(allowed(1, 1), 1);
+        assert_eq!(allowed(2, 0), 1);
+        assert_eq!(allowed(3, 1), 1);
+        assert_eq!(allowed(4, 1), 1);
+        assert_eq!(allowed(5, 1), 0);
+        assert_eq!(allowed(6, 0), 0);
+        assert_eq!(allowed(16, 0), 1);
     }
 
     #[test]
     fn a_missing_page_keeps_the_count_for_ten_minutes() {
         let mut attendance = Attendance::new(3, 1);
         let start = Instant::now();
-        let mut look = |minute: u64, page| attendance.look(start + Duration::from_secs(minute * 60), page);
-        let one = People { count: 1, near: vec![at(0, 12)] };
-        assert_eq!(look(0, Some(one)).1, 3);
-        assert_eq!(look(2, None).1, 2);
-        assert_eq!(look(9, None), (People { count: 1, near: vec![] }, 2));
-        assert_eq!(look(10, None), (People::default(), 2));
-        assert_eq!(look(19, None).1, 2);
-        assert_eq!(look(20, None).1, 3);
+        let minute = |n: u64| start + Duration::from_secs(n * 60);
+        let one = || People { count: 1, near: vec![at(0, 12)] };
+        assert_eq!(attendance.look(start, None), None);
+        assert_eq!(attendance.look(minute(2), Some(one())), Some((one(), 2)));
+        assert_eq!(attendance.look(minute(11), None), Some((People { count: 1, near: vec![] }, 2)));
+        assert!(!attendance.missing);
+        assert_eq!(attendance.look(minute(12), None), Some((People::default(), 2)));
+        assert!(attendance.missing);
+        assert_eq!(attendance.look(minute(21), None), Some((People::default(), 2)));
+        assert_eq!(attendance.look(minute(22), None), Some((People::default(), 3)));
+        assert_eq!(attendance.look(minute(23), Some(one())), Some((one(), 3)));
+        assert!(!attendance.missing);
     }
 
     #[test]
@@ -233,6 +277,7 @@ mod tests {
             {"name": "Ana", "level": 12, "position": {"near": "west of Carlin"}},
             {"name": "Bot One", "level": 30, "position": {"near": "Thais"}},
             {"name": "Ben", "level": 40, "position": null},
+            {"level": 33, "position": {"near": "Thais"}},
             {"name": "Cyd", "level": 55, "position": {"near": "Port Hope, underground"}},
             {"name": "Dee", "level": 9, "position": {"near": "somewhere else"}},
             {"name": "Eve", "position": {"near": "Thais"}}

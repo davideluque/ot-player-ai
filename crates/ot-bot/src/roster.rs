@@ -19,11 +19,18 @@ use std::time::Duration;
 use tokio::sync::watch;
 use tokio::time::Instant;
 
+#[derive(Clone, Copy)]
+enum Number {
+    Start,
+    People { count: usize, places: usize },
+    Fixed(usize),
+}
+
 pub struct Roster {
-    wanted: Cell<usize>,
-    /// People online and the places left for bots as the number catches up.
-    people: Cell<Option<(usize, usize)>>,
-    fixed: Cell<bool>,
+    play: usize,
+    /// Set only with life_around_players, including after a manual change.
+    fewest: Option<usize>,
+    number: Cell<Number>,
     limit: Cell<usize>,
     trouble: RefCell<String>,
     /// Nobody plays before this moment.
@@ -51,9 +58,9 @@ pub struct Roster {
 impl Roster {
     pub fn new(wanted: usize) -> Self {
         Self {
-            wanted: Cell::new(wanted),
-            people: Cell::new(None),
-            fixed: Cell::new(false),
+            play: wanted,
+            fewest: None,
+            number: Cell::new(Number::Start),
             limit: Cell::new(usize::MAX),
             trouble: RefCell::default(),
             rest: Cell::new(None),
@@ -71,34 +78,46 @@ impl Roster {
         }
     }
 
-    pub fn with_players(self) -> Self {
-        self.people.set(Some((0, self.wanted())));
+    pub fn with_players(mut self, fewest: usize) -> Self {
+        self.fewest = Some(fewest);
         self
     }
 
-    /// The switch also controls how quickly bots leave under pressure,
-    /// even after `online N` fixes the number for this run.
     pub fn players_enabled(&self) -> bool {
-        self.people.get().is_some()
+        self.fewest.is_some()
+    }
+
+    pub fn waiting_for_people(&self) -> bool {
+        self.players_enabled() && matches!(self.number.get(), Number::Start)
+    }
+
+    /// Meet the server's limit first, even if people need more places.
+    pub fn making_room_for_people(&self) -> bool {
+        matches!(self.number.get(), Number::People { .. }) && self.staying() <= self.limit()
     }
 
     /// The number set at the start or by the last `online N`.
     pub fn wanted(&self) -> usize {
-        self.wanted.get()
+        match self.number.get() {
+            Number::Fixed(wanted) => wanted,
+            _ => self.play,
+        }
     }
 
     /// How many bot places we want before allowing for a slow server.
     pub fn target(&self) -> usize {
-        self.people.get().map_or(self.wanted(), |(_, places)| places)
+        match self.number.get() {
+            Number::Start => self.fewest.unwrap_or(self.play),
+            Number::People { places, .. } => places,
+            Number::Fixed(wanted) => wanted,
+        }
     }
 
     pub fn count_people(&self, count: usize, places: usize) {
-        if self.players_enabled() && !self.fixed.get() {
+        if self.players_enabled() && !matches!(self.number.get(), Number::Fixed(_)) {
             let before = self.room();
-            self.people.set(Some((count, places)));
-            if before != self.room() {
-                self.number_changed(before, None);
-            }
+            self.number.set(Number::People { count, places });
+            self.number_changed(before);
         }
     }
 
@@ -110,24 +129,38 @@ impl Roster {
         let before = self.room();
         self.limit.set(limit);
         self.trouble.replace(why.to_string());
-        self.number_changed(before, Some(why));
+        if self.room() != before {
+            log::line("otbot", format!("{} allowed: {why}", self.room()));
+        }
+        self.reconsider();
     }
 
     pub fn allowance(&self) -> String {
-        let wanted = self.wanted();
-        let why = if self.is_resting() {
-            "everybody rests".into()
-        } else if self.limit() < self.target() {
-            self.trouble.borrow().clone()
-        } else if self.fixed.get() {
-            format!("{wanted} for this run")
-        } else if let Some((count, _)) = self.people.get() {
-            let people = if count == 1 { "person" } else { "people" };
-            format!("{wanted} to play, {count} {people} online")
-        } else {
-            format!("{wanted} to play")
-        };
-        format!("{} allowed: {why}", self.room())
+        let room = self.room();
+        if self.is_resting() {
+            return "0 allowed: everybody rests".into();
+        }
+        if self.limit() <= self.target() {
+            return format!("{room} allowed: {}", self.trouble.borrow());
+        }
+        match self.number.get() {
+            Number::Start if self.players_enabled() => format!("{room} allowed: waiting for the players page"),
+            Number::Start => format!("{room} allowed: {} to play", self.play),
+            Number::Fixed(wanted) => format!("{room} allowed: {wanted} for this run"),
+            Number::People { count, places } => {
+                let fewest = self.fewest.unwrap_or(0);
+                let target = self.play.saturating_sub(count).max(fewest);
+                let note = if places != target {
+                    format!(", on the way to {target}")
+                } else if places == fewest {
+                    ", the fewest".into()
+                } else {
+                    String::new()
+                };
+                let people = if count == 1 { "person" } else { "people" };
+                format!("{room} allowed{note}: {} to play, {count} {people} online", self.play)
+            }
+        }
     }
 
     /// Everybody leaves now, all at once, and nobody comes back before this
@@ -140,7 +173,7 @@ impl Roster {
         for name in self.holders() {
             self.ask_to_leave(&name);
         }
-        self.number_changed(before, None);
+        self.number_changed(before);
     }
 
     pub fn is_resting(&self) -> bool {
@@ -153,7 +186,7 @@ impl Roster {
         let over = self.rest.get().is_some_and(|until| Instant::now() >= until);
         if over {
             self.rest.set(None);
-            self.number_changed(0, None);
+            self.number_changed(0);
         }
         over
     }
@@ -206,10 +239,11 @@ impl Roster {
     /// Pick who goes first when a place opens. A bot still on a break
     /// keeps nobody else waiting.
     pub fn call(&self, name: &str) -> bool {
-        if self.room() == 0 || self.called.borrow().is_some() {
+        let choices = self.may_be_called();
+        if self.room() == 0 || choices.iter().any(|other| self.is_called(other)) {
             return false;
         }
-        if !self.may_be_called().iter().any(|other| other == name) {
+        if !choices.iter().any(|other| other == name) {
             return false;
         }
         self.called.replace(Some(name.to_string()));
@@ -226,9 +260,14 @@ impl Roster {
         self.changed();
     }
 
-    /// Who is out of the game and could come: those who wait, and those on a break.
+    /// Only call somebody off a break when nobody awake is waiting.
     pub fn may_be_called(&self) -> Vec<String> {
-        self.queue.borrow().iter().chain(self.on_break.borrow().iter()).cloned().collect()
+        let awake: Vec<_> = self.queue.borrow().iter().filter(|name| !self.asleep(name)).cloned().collect();
+        if awake.is_empty() {
+            self.on_break.borrow().clone()
+        } else {
+            awake
+        }
     }
 
     pub fn takes_a_break(&self, name: &str) {
@@ -242,35 +281,37 @@ impl Roster {
     }
 
     pub fn set_wanted(&self, wanted: usize) {
-        let before = self.room();
-        self.wanted.set(wanted);
-        self.fixed.set(true);
-        if self.players_enabled() {
-            self.people.set(Some((0, wanted)));
-        }
+        self.number.set(Number::Fixed(wanted));
         self.called.replace(None);
         self.asked_at.set(Some(Instant::now()));
-        self.number_changed(before, None);
+        self.reconsider();
     }
 
-    fn number_changed(&self, before: usize, why: Option<&str>) {
-        let wanted = self.room();
-        if wanted != before {
-            let line = why.map_or_else(|| self.allowance(), |why| format!("{wanted} allowed: {why}"));
-            log::line("otbot", line);
+    fn number_changed(&self, before: usize) {
+        if self.room() != before {
+            log::line("otbot", self.allowance());
+            self.reconsider();
         }
-        // Those asked to leave for a smaller number may stay for a bigger one.
-        let room = wanted.saturating_sub(self.holders.borrow().len() - self.leaving.borrow().len());
-        let mut leaving = self.leaving.borrow_mut();
-        let keep = leaving.len().saturating_sub(room);
-        leaving.truncate(keep);
-        drop(leaving);
+    }
+
+    // Those asked to leave for a smaller number may stay for a bigger one.
+    fn reconsider(&self) {
+        let excess = self.holding().saturating_sub(self.room());
+        self.leaving.borrow_mut().truncate(excess);
         self.changed();
     }
 
     /// Who holds a place: logging in, or in the game.
     pub fn holders(&self) -> Vec<String> {
         self.holders.borrow().clone()
+    }
+
+    pub fn holding(&self) -> usize {
+        self.holders.borrow().len()
+    }
+
+    pub fn anybody_leaving(&self) -> bool {
+        !self.leaving.borrow().is_empty()
     }
 
     /// How many wait for a place.
@@ -342,6 +383,10 @@ impl Roster {
             return;
         }
         queue.push_back(name.to_string());
+        // A call made before this one joined must not keep the queue waiting.
+        if !self.asleep(name) && self.on_break.borrow().iter().any(|other| self.is_called(other)) {
+            self.called.replace(None);
+        }
     }
 
     /// A call puts a bot at the front. Otherwise the first awake goes in,
@@ -400,9 +445,13 @@ impl Roster {
         self.changed();
     }
 
+    fn staying(&self) -> usize {
+        self.holding() - self.leaving.borrow().len()
+    }
+
     /// How many more hold a place than may, not counting those already asked to go.
     pub fn too_many(&self) -> usize {
-        (self.holders.borrow().len() - self.leaving.borrow().len()).saturating_sub(self.room())
+        self.staying().saturating_sub(self.room())
     }
 
     pub fn ask_to_leave(&self, name: &str) {
@@ -484,7 +533,8 @@ mod tests {
                 settle().await;
                 assert_eq!(roster.holders(), ["Ben"]);
                 assert!(roster.needs_everybody(), "only Ana waits");
-                // A call still comes first, even if the limit falls to one before Ana comes.
+                // Ana can be called once she wakes up.
+                roster.set_nights(HashMap::new());
                 roster.join("Dee");
                 assert!(roster.call("Ana"));
                 roster.set_limit(1, "test");
@@ -508,8 +558,11 @@ mod tests {
         assert!(roster.take_place("Ana", &mut stop).await);
         assert_eq!(roster.waiting(), 1);
         assert!(roster.needs_everybody(), "Ben would only go to bed too");
+        roster.takes_a_break("Cyd");
+        assert!(roster.call("Cyd"), "only Ben waits and he is asleep");
         roster.clock = || 12.0 * 3600.0;
         assert!(!roster.needs_everybody(), "Ben woke up while he waited");
+        assert!(roster.call("Ben") && !roster.is_called("Cyd"));
     }
 
     #[tokio::test(flavor = "current_thread")]
@@ -586,13 +639,14 @@ mod tests {
 
     #[tokio::test(flavor = "current_thread")]
     async fn a_call_changes_the_order_without_adding_a_place() {
-        let roster = Roster::new(1).with_players();
+        let roster = Roster::new(1).with_players(1);
         let (_stop, mut stop) = watch::channel(false);
         assert!(roster.take_place("Ana", &mut stop).await);
         roster.join("Ben");
         roster.join("Cyd");
         roster.takes_a_break("Dee");
-        assert_eq!(roster.may_be_called(), ["Ben", "Cyd", "Dee"]);
+        assert_eq!(roster.may_be_called(), ["Ben", "Cyd"]);
+        assert!(!roster.call("Dee"), "somebody awake is waiting");
         assert!(!roster.call("Ana") && !roster.call("Eve"));
         assert!(roster.call("Cyd") && !roster.call("Ben"));
         assert_eq!(roster.room(), 1);
@@ -601,7 +655,7 @@ mod tests {
         assert!(!roster.is_next("Ben"));
         assert!(roster.take_place("Cyd", &mut stop).await);
         assert!(!roster.is_called("Cyd"));
-        assert!(roster.call("Dee"));
+        assert!(!roster.call("Dee"));
         assert!(!roster.come_back("Dee", Instant::now(), &mut Rng::seeded(1)), "full");
         roster.give_up_place("Cyd");
         assert!(roster.is_next("Ben"), "Dee is still on her break");
@@ -612,7 +666,13 @@ mod tests {
         let off = Roster::new(40);
         off.count_people(10, 30);
         assert_eq!(off.allowance(), "40 allowed: 40 to play");
-        let roster = Roster::new(40).with_players();
+        let roster = Roster::new(40).with_players(14);
+        assert_eq!(roster.room(), 14);
+        assert!(roster.waiting_for_people());
+        roster.count_people(35, 14);
+        assert_eq!(roster.allowance(), "14 allowed, the fewest: 40 to play, 35 people online");
+        roster.count_people(10, 28);
+        assert_eq!(roster.allowance(), "28 allowed, on the way to 30: 40 to play, 10 people online");
         roster.count_people(10, 30);
         assert_eq!(roster.allowance(), "30 allowed: 40 to play, 10 people online");
         roster.set_wanted(30);
@@ -625,7 +685,8 @@ mod tests {
 
     #[tokio::test(flavor = "current_thread")]
     async fn a_change_for_people_does_not_call_bots_off_their_breaks() {
-        let roster = Roster::new(3).with_players();
+        let roster = Roster::new(3).with_players(1);
+        roster.count_people(0, 3);
         let (_stop, mut stop) = watch::channel(false);
         for name in ["Ana", "Ben"] {
             assert!(roster.take_place(name, &mut stop).await);
@@ -644,7 +705,7 @@ mod tests {
     #[tokio::test(flavor = "current_thread")]
     async fn a_character_without_a_connection_counts_until_it_is_out_of_the_game() {
         let minute = Some(Duration::from_secs(60));
-        let roster = Roster::new(2).with_players();
+        let roster = Roster::new(2).with_players(2);
         let (_stop, mut stop) = watch::channel(false);
         assert!(roster.take_place("Ana", &mut stop).await);
         roster.takes_a_break("Yan");
@@ -673,12 +734,12 @@ mod tests {
         assert!(roster.is_free_for("Ben"));
         roster.left_the_game("Xen", None);
         roster.give_up_place("Xen");
-        assert!(!roster.is_called("Xen") && roster.call("Yan"));
+        assert!(!roster.is_called("Xen") && !roster.call("Yan"), "Ben still waits");
     }
 
     #[tokio::test(flavor = "current_thread")]
     async fn a_bot_waiting_to_reconnect_counts_only_once() {
-        let roster = Roster::new(2).with_players();
+        let roster = Roster::new(2).with_players(2);
         let (_stop, mut stop) = watch::channel(false);
         assert!(roster.take_place("Ana", &mut stop).await);
         roster.left_the_game("Ana", Some(Duration::from_secs(60)));
@@ -692,6 +753,17 @@ mod tests {
     #[test]
     fn a_few_may_be_missing_and_one_alone_takes_its_whole_break() {
         assert_eq!([1, 2, 3, 10, 15].map(least), [0, 1, 2, 7, 11]);
+    }
+
+    #[test]
+    fn a_call_from_a_break_gives_way_when_somebody_joins_the_queue() {
+        let roster = Roster::new(1);
+        roster.takes_a_break("Ana");
+        assert!(roster.call("Ana"));
+        roster.join("Ben");
+        roster.join("Cyd");
+        assert!(!roster.is_called("Ana"));
+        assert!(roster.call("Cyd") && roster.is_next("Cyd"));
     }
 
     #[test]
@@ -710,7 +782,7 @@ mod tests {
         // Three have a place, Ana has been asked to leave but is still in a fight, and Cyd is
         // not in yet. Then only two may play.
         let (_stop, mut stop) = watch::channel(false);
-        for roster in [Roster::new(3), Roster::new(3).with_players()] {
+        for roster in [Roster::new(3), Roster::new(3).with_players(3)] {
             for name in ["Ana", "Ben", "Cyd"] {
                 assert!(roster.take_place(name, &mut stop).await);
             }
