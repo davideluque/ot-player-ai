@@ -60,6 +60,7 @@ refuses an existing accounts file.
 ./target/release/otbot online 3    # change the number while they run
 ./target/release/otbot story       # what they have lived through
 ./target/release/otbot dangers 20  # hunting places for about level 20
+./target/release/otbot hunts       # best five from each city by level and vocation, exp and gold per minute
 ./target/release/otbot stop
 ```
 

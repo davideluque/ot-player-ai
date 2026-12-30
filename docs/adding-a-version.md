@@ -225,9 +225,18 @@ On the mainland, `[hunt.memory]` in the same file sets how many levels a bot
 waits after a death or a flight for its life. The brave return sooner. Running
 out of mana or arrows adds no wait in levels. The bot compares its experience
 and gold per minute with its own average. A good ground gets a small advantage.
-Sharing the monsters counts for more. The log and dashboard say “went well
-there last time” when past hunts helped the choice.
+The log and dashboard say “went well there last time” when past hunts helped
+the choice. A bot also remembers the main prey of its last few hunts until the
+program stops. Hunting other monsters makes the old ones tempting again.
 
 `otbot knowledge` then also shows how far it is from each temple to every depot,
 shop and bank there, and what the boats cost. Which hunting places are for whom
 `otbot dangers` shows.
+
+`otbot hunts` shows the five best reachable grounds from each temple for each
+vocation at levels 20, 40, 60, 80, 100 and 150. It assumes a solo hunter with
+2,000 gold, middling courage and greed, no past hunts and no competition.
+The walk counts in the ranking. The rates are for time on the ground, before
+expenses. A kill takes at least one turn, plus three seconds to loot and move
+on. Each spawn can supply only as many monsters as come back in a minute.
+Without a time on the map, the estimate is one per minute.

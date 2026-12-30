@@ -160,6 +160,10 @@ after_flight = 2  # levels to gain after running for its life
 min_minutes = 5   # shorter hunts say nothing about what the ground earns
 latest = 0.25     # share of the new hunt in the average for this ground
 weight = 0.12     # at most this much more or less for what the bot earned here
+# Each of the last four hunts makes its main prey a little less tempting.
+# Four hunts of the same kind halve its pull. Four others wear that off.
+recent_hunts = 4
+boredom = 0.5     # most of its pull a monster can lose, forgotten on restart
 
 # Where a real player hunts they hunt on, as other players do. They never go for the
 # monster that player is fighting, nor for what that player has killed.

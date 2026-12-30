@@ -162,6 +162,9 @@ pub struct Ground {
     /// The worst to expect there. `None` when one of the monsters is not in the
     /// server's files: nobody knows what it does, so nobody should go.
     pub threat: Option<Threat>,
+    /// Average health per kill, and how many monsters come back each minute.
+    pub average_health: f64,
+    pub returns_per_minute: f64,
     /// Experience for a kill, on average over the monsters there.
     pub experience: u32,
     /// What a kill brings in gold, likewise: coins, and what a shop pays for the rest.
@@ -1049,7 +1052,7 @@ impl Knowledge {
             self.elements.insert(monster.name.to_lowercase(), monster.elements.clone());
         }
         // Where each monster starts, moved onto the nearest walkable tile.
-        let mut members: Vec<(Position, &str)> = Vec::new();
+        let mut members = Vec::new();
         for spawn in spawns.iter().filter(|s| !s.is_npc) {
             let at = to_position(spawn.pos);
             let near = (0..=2u32).find_map(|ring| {
@@ -1057,11 +1060,12 @@ impl Knowledge {
                 tiles.next()
             });
             if let Some(pos) = near.filter(|p| !self.is_safe(*p)) {
-                members.push((pos, spawn.name.as_str()));
+                members.push((pos, spawn));
             }
         }
         let mut kinds: HashMap<&str, u16> = HashMap::new();
-        for (home, name) in &members {
+        for (home, spawn) in &members {
+            let name = spawn.name.as_str();
             let kind = *kinds.entry(name).or_insert_with(|| {
                 let alone = |monster| {
                     let foe = danger::Foe::of(monster);
@@ -1080,7 +1084,7 @@ impl Knowledge {
                 }
             }
         }
-        members.sort_by_key(|(pos, name)| (self.region(*pos), *pos, *name));
+        members.sort_by_key(|&(pos, spawn)| (self.region(pos), pos, spawn.name.as_str()));
         // Single-link clustering: a monster joins the ground of any neighbour.
         let mut group: Vec<usize> = (0..members.len()).collect();
         fn root(group: &mut [usize], mut i: usize) -> usize {
@@ -1117,17 +1121,23 @@ impl Knowledge {
             let middle = Position::new((sx / n) as u16, (sy / n) as u16, positions[0].z);
             let center = *positions.iter().min_by_key(|p| (p.distance(middle), **p)).expect("a cluster has members");
             let mut counts: BTreeMap<&str, u32> = BTreeMap::new();
+            let mut returns_per_minute = 0.0;
             for i in indexes {
-                *counts.entry(members[*i].1).or_default() += 1;
+                let spawn = members[*i].1;
+                *counts.entry(&spawn.name).or_default() += 1;
+                // With no time on the map, reckon on one return a minute.
+                returns_per_minute += 60.0 / f64::from(spawn.respawn_seconds.unwrap_or(60));
             }
             let mut threat = Some(Threat::default());
             // What is known of it, also when one kind among them is not.
             let gains = counts.iter().filter_map(|(name, count)| Some(monsters.get(name)?.experience * count));
             let experience: u32 = gains.sum();
+            let mut health = 0.0;
             let mut fiercest: Vec<(u32, f64)> = Vec::new();
             for (name, count) in &counts {
                 match (monsters.get(name), &mut threat) {
                     (Some(m), Some(t)) => {
+                        health += f64::from(m.health) * f64::from(*count);
                         let of_this_kind = (*count as usize).min(AT_ONCE);
                         fiercest.extend(std::iter::repeat_n((m.health, m.damage_per_second()), of_this_kind));
                         t.health = t.health.max(m.health);
@@ -1156,6 +1166,8 @@ impl Knowledge {
                 radius: positions.iter().map(|p| p.distance(center)).max().unwrap_or(0),
                 monsters: kinds,
                 threat,
+                average_health: health / f64::from(n),
+                returns_per_minute,
                 experience: experience / n,
                 pay: 0.0,
                 fits,
@@ -1904,6 +1916,10 @@ pub(crate) mod tests {
         Knowledge::build(map, &item_types(), &spawns, &Monsters::default(), &passages(), rules, |_| Some("sell".into()))
     }
 
+    fn spawn(name: &str, pos: ot_data::map::Xyz, is_npc: bool, radius: u16) -> Spawn {
+        Spawn { name: name.into(), is_npc, pos, radius, respawn_seconds: None }
+    }
+
     fn draw(map: &mut Map, spawns: &mut Vec<Spawn>, z: u8, rows: &[&str]) {
         for (y, row) in rows.iter().enumerate() {
             for (x, c) in row.chars().enumerate() {
@@ -1928,16 +1944,16 @@ pub(crate) mod tests {
                         tile.flags = tile_flag::PROTECTION_ZONE;
                         map.towns.push(Town { id: 1, name: "Testville".into(), temple: xyz });
                     }
-                    'N' => spawns.push(Spawn { name: "Rashid".into(), is_npc: true, pos: xyz, radius: 1 }),
-                    'B' => spawns.push(Spawn { name: "Banker".into(), is_npc: true, pos: xyz, radius: 0 }),
-                    'g' => spawns.push(Spawn { name: "Guild Banker".into(), is_npc: true, pos: xyz, radius: 0 }),
+                    'N' => spawns.push(spawn("Rashid", xyz, true, 1)),
+                    'B' => spawns.push(spawn("Banker", xyz, true, 0)),
+                    'g' => spawns.push(spawn("Guild Banker", xyz, true, 0)),
                     's' | 'r' | 'x' => {
                         let name = match c {
                             's' => "Snake",
                             'r' => "Rat",
                             _ => "Mystery Beast",
                         };
-                        spawns.push(Spawn { name: name.into(), is_npc: false, pos: xyz, radius: 3 });
+                        spawns.push(spawn(name, xyz, false, 3));
                     }
                     _ => {}
                 }
@@ -2148,6 +2164,23 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_mixed_ground_counts_each_monsters_health_and_own_time_to_return() {
+        use ot_data::monsters::Monster;
+        let (map, mut spawns) = town(&["T...ssr"]);
+        spawns[0].respawn_seconds = Some(30);
+        spawns[1].respawn_seconds = Some(120);
+        let mut monsters = Monsters::default();
+        for (name, health) in [("Snake", 15), ("Rat", 90)] {
+            monsters.add(Monster { name: name.into(), health, ..Monster::default() });
+        }
+        let rules = crate::profile::rules();
+        let k = Knowledge::build(map, &item_types(), &spawns, &monsters, &passages(), rules, |_| None);
+        let g = &k.grounds[0];
+        assert_eq!(g.average_health, 40.0);
+        assert_eq!(g.returns_per_minute, 2.0 + 0.5 + 1.0, "one minute when the map says nothing");
+    }
+
+    #[test]
     fn groups_monsters_into_hunting_grounds_and_rates_them() {
         use ot_data::monsters::{Attack, Loot, LootItem, Monster};
         let rows = [
@@ -2238,6 +2271,12 @@ pub(crate) mod tests {
         k.price_grounds(&rich, &items, Some(20));
         assert_eq!(k.grounds_from(temple)[0].pay, 2.5, "half the bodies hold five coins, and nobody buys skins");
         assert_eq!(k.grounds_from(temple)[1].pay, 0.0);
+        let mut market = knowledge_with(&["::T:::..N..........s"], &rich);
+        market.learn_wares("Rashid", vec![Ware { item: 9002, charges: 0, pays: 20 }]);
+        market.price_grounds(&rich, &items, Some(20));
+        assert_eq!(market.grounds[0].pay, 22.5, "the skin at the local shop plus the coins");
+        market.price_grounds(&rich, &items, Some(21));
+        assert_eq!(market.grounds[0].pay, 2.5, "the skin is left behind");
     }
 
     #[test]
@@ -2293,11 +2332,11 @@ pub(crate) mod tests {
             town.name = name.into();
         }
         if rules.beginners.is_some() {
-            spawns.push(Spawn { name: "The Guide".into(), is_npc: true, pos: (184, 101, 7), radius: 0 });
-            spawns.push(Spawn { name: "Banker".into(), is_npc: true, pos: (197, 101, 7), radius: 0 });
+            spawns.push(spawn("The Guide", (184, 101, 7), true, 0));
+            spawns.push(spawn("Banker", (197, 101, 7), true, 0));
         }
         for (name, x) in [("Captain West", 6), ("Captain East", 32)] {
-            spawns.push(Spawn { name: name.into(), is_npc: true, pos: (100 + x, 101, 7), radius: 0 });
+            spawns.push(spawn(name, (100 + x, 101, 7), true, 0));
         }
         let mut data = GameData { items: item_types(), map, spawns, passages: passages(), ..GameData::default() };
         let sail = |word: &str, price, x: u16| Sail { word: word.into(), price, to: (100 + x, 103, 7) };

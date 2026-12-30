@@ -1062,6 +1062,8 @@ impl Behavior {
                                     .ok_or_else(|| missing("min_minutes"))?,
                                 latest: f.number_in("latest", 0.01, 0.99)?.ok_or_else(|| missing("latest"))?,
                                 weight: f.number_in("weight", 0.0, 0.15)?.ok_or_else(|| missing("weight"))?,
+                                recent_hunts: f.tiles_in("recent_hunts", 1, 32)?.unwrap_or(4) as usize,
+                                boredom: f.number_in("boredom", 0.0, 0.5)?.unwrap_or(0.5),
                             });
                             f.finish()?;
                         }
@@ -1444,6 +1446,16 @@ steps = [{ wait = [1, 3] }, { turn = "random" }, { turn = "north" }, { wait = 2 
         assert!(error(&with(some)).contains("needs `crazy_from`"));
         assert!(error(&with("timid = 0.7\nusual = 1")).contains("needs `brave`"));
         assert!(error(&with("timid = 1.2\nusual = 1\nbrave = 1.3")).contains("the timid dare no more"));
+    }
+
+    #[test]
+    fn boredom_can_never_rule_a_hunt_out() {
+        let memory = "[hunt.memory]\nafter_death = 4\nafter_flight = 2\nmin_minutes = 5\nlatest = 0.25\nweight = 0.12";
+        let with = |line: &str| format!("{GOOD}\n{memory}\n{line}");
+        let def = load(&with("recent_hunts = 3\nboredom = 0.4")).unwrap().hunt_memory.unwrap();
+        assert_eq!((def.recent_hunts, def.boredom), (3, 0.4));
+        assert!(error(&with("recent_hunts = 0")).contains("recent_hunts"));
+        assert!(error(&with("boredom = 1")).contains("boredom"));
     }
 
     #[test]

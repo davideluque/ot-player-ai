@@ -191,17 +191,22 @@ fn shown(level: Option<u32>) -> String {
     level.map_or("?".into(), |level| level.to_string())
 }
 
-/// What `otbot dangers` prints: every ground with something to gain, once, under
-/// the nearest city there is a way from, as the crow flies, the easiest first.
-pub fn map(knowledge: &Knowledge, level: Option<u32>) -> String {
-    let rules = knowledge.rules;
-    let Some(front) = rules.fighters.first().map(|fighter| fighter.with) else { return String::new() };
+pub(crate) fn temples(knowledge: &Knowledge) -> Vec<(&str, Position)> {
     let mut temples: Vec<(&str, Position)> =
         knowledge.cities().iter().map(|city| (city.name.as_str(), city.temple)).collect();
     if temples.is_empty() {
         let places = knowledge.places.iter().filter(|place| place.kind == crate::knowledge::PlaceKind::Temple);
         temples = places.map(|place| (place.name.as_str(), place.center)).collect();
     }
+    temples
+}
+
+/// What `otbot dangers` prints: every ground with something to gain, once, under
+/// the nearest city there is a way from, as the crow flies, the easiest first.
+pub fn map(knowledge: &Knowledge, level: Option<u32>) -> String {
+    let rules = knowledge.rules;
+    let Some(front) = rules.fighters.first().map(|fighter| fighter.with) else { return String::new() };
+    let temples = temples(knowledge);
     let mut cities: Vec<Vec<Entry>> = temples.iter().map(|_| Vec::new()).collect();
     let mut no_way = 0;
     for ground in knowledge.grounds.iter().filter(|g| g.experience > 0 && thinkable(g, rules.fighters, level)) {

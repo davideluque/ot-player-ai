@@ -406,7 +406,9 @@ pub fn is_on(ground: &crate::knowledge::Ground, here: Position) -> bool {
 fn past(ctx: &Ctx) -> hunting::Past {
     let Some(def) = ctx.hunt_memory else { return hunting::Past::default() };
     let own = Hunter { level: u32::from(ctx.world.stats.level), brave: ctx.personality.brave, ..ctx.hunter };
-    hunting::Past::of(ctx.people.grounds(), def, &own, crate::wardrobe::today())
+    let mut past = hunting::Past::of(ctx.people.grounds(), def, &own, crate::wardrobe::today());
+    past.recent = ctx.people.recent_prey.clone();
+    past
 }
 
 /// For the log: the hunting ground it has chosen, by its middle and what most lives there.
