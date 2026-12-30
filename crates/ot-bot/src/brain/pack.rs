@@ -458,6 +458,13 @@ impl Pack {
         self.job = Some(Job { at, open: Some(1), since: now, moving: Some((1, item, now, 1)), ..Job::default() });
     }
 
+    #[cfg(test)]
+    pub(crate) fn with_a_body(mut self, at: Position, own: bool) -> Self {
+        let whose = if own { Whose::Own } else { Whose::Others };
+        self.bodies.push(Lies { at, since: 0.0, whose, pile: Pile::default() });
+        self
+    }
+
     /// For tests: the backpack is open under this number.
     #[cfg(test)]
     pub(crate) fn with_open_bag(mut self, number: u8) -> Self {
@@ -1109,6 +1116,10 @@ impl Pack {
     /// Whether there are bodies it has not looked into yet, or is just looking into.
     pub fn has_bodies(&self) -> bool {
         self.job.is_some() || !self.bodies.is_empty()
+    }
+
+    pub fn has_bodies_of_its_own(&self) -> bool {
+        self.job.is_some() || self.bodies.iter().any(|lies| lies.whose.is_its_own())
     }
 
     /// For thieves: has an eye on what others kill. From real players it takes something

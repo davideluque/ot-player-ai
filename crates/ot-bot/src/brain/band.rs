@@ -479,7 +479,8 @@ pub fn part(started: &mut bool, ctx: &mut Ctx) -> Status {
 struct Companion {
     last: Option<Position>,
     behind_since: Option<f64>,
-    fetched: bool,
+    /// Not to be gone back for before this.
+    fetch_from: f64,
 }
 
 #[derive(Debug)]
@@ -500,6 +501,8 @@ pub struct LookingBack {
 pub(super) const BEHIND_TILES: u32 = 4;
 /// Give them a moment to come through a door or up the stairs.
 const GO_BACK_AFTER: f64 = 2.0;
+/// Something else took the legs on the way back: then not before this.
+const GO_BACK_AGAIN_AFTER: f64 = 10.0;
 /// This long the others are waited for.
 const WAIT_FOR_SECONDS: f64 = 60.0;
 
@@ -529,7 +532,7 @@ impl LookingBack {
                 companion.last = Some(them.pos);
                 if world.pos.is_some_and(|me| me.z == them.pos.z && me.distance(them.pos) <= near) {
                     companion.behind_since = None;
-                    companion.fetched = false;
+                    companion.fetch_from = 0.0;
                     continue;
                 }
             }
@@ -538,7 +541,11 @@ impl LookingBack {
                 self.companions.remove(&id);
                 bands.leave(id);
                 lost.push(name);
-            } else if seen.is_none() && behind_for >= GO_BACK_AFTER && !companion.fetched && self.fetching.is_none() {
+            } else if seen.is_none()
+                && behind_for >= GO_BACK_AFTER
+                && now >= companion.fetch_from
+                && self.fetching.is_none()
+            {
                 // Never go back down the stairs after somebody coming up.
                 let last = companion.last.filter(|at| world.pos.is_some_and(|here| here.z == at.z));
                 if let (Some(at), Some(walk)) = (last, mover.as_deref_mut()) {
@@ -563,7 +570,7 @@ impl LookingBack {
         // Once is enough, but not if a fight took the legs on the way.
         let over = matches!(mover.state(), MoveState::Arrived(at) if *at == fetch.at) || mover.no_way_to(fetch.at);
         if let Some(companion) = self.companions.get_mut(&fetch.who) {
-            companion.fetched |= over;
+            companion.fetch_from = if over { f64::INFINITY } else { now + GO_BACK_AGAIN_AFTER };
         }
         if walking || over {
             if let Some((to, near)) = fetch.onward {
@@ -674,7 +681,9 @@ mod tests {
         // A fight, or what it left behind, takes the legs before it gets there.
         mover.go(body, 1, 85.0);
         back.resume(&mut mover, 85.0);
-        back.tick(&mut bands, 1, &world, Some(&mut mover), 90.0);
+        back.tick(&mut bands, 1, &world, Some(&mut mover), 85.1);
+        assert_eq!(mover.goal(), Some(body), "nobody is pulled back and forth");
+        back.tick(&mut bands, 1, &world, Some(&mut mover), 96.0);
         assert_eq!(mover.goal(), Some(pos), "and then it goes back all the same");
     }
 
@@ -696,6 +705,13 @@ mod tests {
         world.pos = here.offset(1, 0);
         brain.lead(&world, 1.2);
         assert!(brain.mover.pauses(1.2));
+        // Only for what it is about to loot does it not wait.
+        for (now, hunts, own, waits) in [(3.0, false, true, true), (5.0, true, false, true), (7.0, true, true, false)] {
+            brain.plan_fights = hunts;
+            brain.pack = crate::brain::pack::Pack::default().with_a_body(here, own);
+            brain.lead(&world, now);
+            assert_eq!(brain.mover.pauses(now), waits, "hunts {hunts}, its own {own}");
+        }
     }
 
     fn invited(world: &World, meet: Position) -> Brain {
