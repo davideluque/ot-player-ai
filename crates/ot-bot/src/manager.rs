@@ -1672,9 +1672,9 @@ mod tests {
         let shutdown = async {
             until("the first login", || online.borrow().len() == 1).await;
             tokio::time::pause();
-            tokio::time::sleep(Duration::from_secs(55)).await;
+            tokio::time::sleep(Duration::from_secs(40)).await;
             assert_eq!(roster.room(), 1);
-            tokio::time::sleep(Duration::from_secs(6)).await;
+            tokio::time::sleep(Duration::from_secs(25)).await;
             assert_eq!(roster.room(), 3);
             tokio::time::resume();
         };
@@ -1686,10 +1686,10 @@ mod tests {
     async fn the_manager_asks_half_at_once_on_the_third_severe_look() {
         with_four_bots("quick-cut", async |_, roster, page| {
             page.set(r#"{"players":[],"longest_pause_ms":640}"#);
-            tokio::time::sleep(Duration::from_secs(65)).await;
-            assert_eq!(roster.room(), 4, "the first two looks may be the same save");
+            let since = tokio::time::Instant::now();
             let cut = until("the third bad look", || roster.room() == 2);
-            tokio::time::timeout(Duration::from_secs(35), cut).await.unwrap();
+            tokio::time::timeout(Duration::from_secs(100), cut).await.unwrap();
+            assert!(since.elapsed() >= Duration::from_secs(59), "the first two looks may be the same save");
             assert_eq!(roster.holding(), 4);
             assert_eq!(roster.too_many(), 0, "both must already have been asked");
         })

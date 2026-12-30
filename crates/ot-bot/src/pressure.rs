@@ -89,7 +89,10 @@ impl Judge {
 
         self.good = 0;
         self.bad += 1;
-        self.severe = if severe && roster.players_enabled() { self.severe + 1 } else { 0 };
+        // A quick cut must have been met before the next one. Until then the
+        // ordinary cut goes on, should somebody never get out.
+        let met = roster.holding() <= roster.limit();
+        self.severe = if severe && met && roster.players_enabled() { self.severe + 1 } else { 0 };
         let hurry = self.severe >= SEVERE_LOOKS && roster.holding() > 1;
         if !hurry && self.bad < BAD_LOOKS {
             return false;
@@ -97,10 +100,7 @@ impl Judge {
         self.bad = 0;
         let stay = if hurry {
             self.severe = 0;
-            if roster.anybody_leaving() {
-                return false;
-            }
-            roster.holding() / 2
+            roster.holding().min(roster.room()) / 2
         } else {
             (roster.room() as f64 * STAY) as usize
         };
@@ -258,6 +258,7 @@ mod tests {
         assert_eq!(roster.room(), 3, "Ben and Cyd are still leaving");
         roster.give_up_place("Ben");
         roster.give_up_place("Cyd");
+        assert!(!look(20.0, 500));
         roster.set_wanted(8);
         assert_eq!(roster.room(), 3, "a fixed number still yields to pressure");
         assert!(!look(310.0, 249) && !look(310.0, 249));
@@ -267,6 +268,39 @@ mod tests {
             assert!(!look(20.0, 500));
         }
         assert_eq!(roster.room(), 3);
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn one_that_never_gets_out_does_not_hold_back_the_ordinary_cut() {
+        let roster = Roster::new(8).with_players(2);
+        roster.count_people(0, 8);
+        let (_stop, mut stop) = tokio::sync::watch::channel(false);
+        for n in 0..8 {
+            assert!(roster.take_place(&format!("Bot {n}"), &mut stop).await);
+        }
+        let mut judge = Judge::default();
+        let mut rooms = Vec::new();
+        for _ in 0..8 {
+            let seen = Look { server_pause_ms: Some(700.0), ..Look::default() };
+            judge.look(seen, &Limits::default(), &roster);
+            rooms.push(roster.room());
+        }
+        assert_eq!(rooms, [8, 8, 4, 4, 4, 4, 4, 2], "half at the third look, 30% five looks later");
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn a_quick_cut_goes_below_what_people_leave_free_already() {
+        let roster = Roster::new(12).with_players(4);
+        roster.count_people(0, 12);
+        let (_stop, mut stop) = tokio::sync::watch::channel(false);
+        for n in 0..12 {
+            assert!(roster.take_place(&format!("Bot {n}"), &mut stop).await);
+        }
+        roster.count_people(8, 4);
+        let mut judge = Judge::default();
+        let seen = Look { server_pause_ms: Some(700.0), ..Look::default() };
+        let quick: Vec<_> = (0..3).map(|_| judge.look(seen, &Limits::default(), &roster)).collect();
+        assert_eq!((quick, roster.room()), (vec![false, false, true], 2));
     }
 
     #[test]

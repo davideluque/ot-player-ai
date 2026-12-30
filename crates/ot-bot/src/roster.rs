@@ -140,7 +140,7 @@ impl Roster {
         if self.is_resting() {
             return "0 allowed: everybody rests".into();
         }
-        if self.limit() <= self.target() {
+        if self.limit() < self.target() {
             return format!("{room} allowed: {}", self.trouble.borrow());
         }
         match self.number.get() {
@@ -308,10 +308,6 @@ impl Roster {
 
     pub fn holding(&self) -> usize {
         self.holders.borrow().len()
-    }
-
-    pub fn anybody_leaving(&self) -> bool {
-        !self.leaving.borrow().is_empty()
     }
 
     /// How many wait for a place.
