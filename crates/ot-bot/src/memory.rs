@@ -779,6 +779,25 @@ mod tests {
     }
 
     #[test]
+    fn the_story_counts_a_death_after_the_diary_has_forgotten_it() {
+        let folder = Folder::new("deaths");
+        let file = folder.file();
+        {
+            let memory = Memory::open(&file, "here").unwrap();
+            let diary = memory.diary("Bot One");
+            let standing = Standing { level: 9, experience: 5000, gold: 12, bank: None };
+            diary.standing(standing);
+            diary.note("died", None);
+            diary.standing(standing);
+        }
+        let db = Connection::open(&file).unwrap();
+        tidy(&db, crate::wardrobe::today() + 200 * DAY).unwrap();
+        let story = crate::story::tell(&file, "here", Some("Bot One"), &Default::default()).unwrap();
+        assert!(!story.contains("Bot One died"), "{story}");
+        assert!(story.contains("died once"), "{story}");
+    }
+
+    #[test]
     fn details_go_after_half_a_year_and_a_copy_is_made_every_day() {
         let folder = Folder::new("tidy");
         let now = crate::wardrobe::today();
