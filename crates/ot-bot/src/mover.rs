@@ -51,7 +51,36 @@ pub enum MoveState {
     Moving,
     /// The bot got within reach of this destination.
     Arrived(Position),
-    Failed(&'static str),
+    Failed(WalkFailure),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, serde::Serialize, serde::Deserialize)]
+pub enum WalkFailure {
+    MissingPassage,
+    NoProgress,
+    Circles,
+    Occupied,
+    UnknownWay,
+    NoRoute,
+    Lost,
+    Doorway,
+    NoWay,
+}
+
+impl WalkFailure {
+    pub(crate) fn words(self) -> &'static str {
+        match self {
+            Self::MissingPassage => "what led there is gone",
+            Self::NoProgress => "not getting anywhere",
+            Self::Circles => "going in circles",
+            Self::Occupied => "someone is standing there",
+            Self::UnknownWay => "no way there that the bot knows of",
+            Self::NoRoute => "no route",
+            Self::Lost => "lost the way",
+            Self::Doorway => "somebody stands in a doorway",
+            Self::NoWay => "there is no way",
+        }
+    }
 }
 
 /// A way across the map, further than the bot can see, from what it knows.
@@ -421,7 +450,7 @@ impl Mover {
     /// Forget the goal. The step already under way finishes on the server.
     /// As if the walk were over: tests of what comes after one.
     #[cfg(test)]
-    pub(crate) fn fail_for_tests(&mut self, why: &'static str) {
+    pub(crate) fn fail_for_tests(&mut self, why: WalkFailure) {
         self.fail(why);
     }
 
@@ -451,7 +480,7 @@ impl Mover {
         near: u32,
         sight: &Sight,
         rng: &mut Rng,
-    ) -> Result<(Position, u32), &'static str> {
+    ) -> Result<(Position, u32), WalkFailure> {
         if within(sight, pos, dest, 1) && !self.direct_failed {
             self.route = None;
             return Ok((dest, near));
@@ -468,11 +497,11 @@ impl Mover {
             let points = self
                 .knowledge
                 .route_fearing(pos, dest, near, rng.next_u64(), &self.fears)
-                .ok_or("no way there that the bot knows of")?;
+                .ok_or(WalkFailure::UnknownWay)?;
             self.route = Some(Route { dest, points, cursor: 0 });
         }
-        let route = self.route.as_mut().ok_or("no route")?;
-        let index = ahead(route).ok_or("lost the way")?;
+        let route = self.route.as_mut().ok_or(WalkFailure::NoRoute)?;
+        let index = ahead(route).ok_or(WalkFailure::Lost)?;
         route.cursor = index;
         // The end of the route is in sight: from here it is the destination that counts.
         if index + 1 == route.points.len() {
@@ -501,7 +530,7 @@ impl Mover {
                 let pile = world.tiles.get(&link.at);
                 let found = pile.and_then(|pile| pile.iter().position(|e| matches!(e, Entry::Item(i) if i.id == item)));
                 let Some(stack) = found.and_then(|i| u8::try_from(i).ok()) else {
-                    return self.fail("what led there is gone");
+                    return self.fail(WalkFailure::MissingPassage);
                 };
                 out.push(Deed::UseItem { at: Place::Ground { pos: link.at, stack }, item_id: item, index: 0 });
                 // Counted as a step that failed until the bot finds itself elsewhere.
@@ -585,10 +614,10 @@ impl Mover {
     pub fn trouble(&self) -> Option<String> {
         let (MoveState::Failed(why), Some((at, dest))) = (&self.state, self.lost_at) else { return None };
         let spot = |p: Position| format!("{},{},{}", p.x, p.y, p.z);
-        Some(format!("{why}: from {} to {}", spot(at), spot(dest)))
+        Some(format!("{}: from {} to {}", why.words(), spot(at), spot(dest)))
     }
 
-    fn fail(&mut self, why: &'static str) {
+    fn fail(&mut self, why: WalkFailure) {
         if let Some(to) = self.goal() {
             self.failed_to.truncate(FAILED_WALKS - 1);
             self.failed_to.insert(0, to);
@@ -667,18 +696,18 @@ impl Mover {
         // A step the server keeps refusing for a reason the bot cannot see must not
         // be retried for ever.
         if self.failed_steps >= MAX_FAILED_STEPS || now - self.last_progress > NO_PROGRESS_SECONDS {
-            return self.fail("not getting anywhere");
+            return self.fail(WalkFailure::NoProgress);
         }
         if self.visits.get(&pos).is_some_and(|n| *n >= MAX_VISITS) {
             self.went_in_circles = true;
-            return self.fail("going in circles");
+            return self.fail(WalkFailure::Circles);
         }
         if now < self.next_step_at || now < self.paused_until {
             return;
         }
         // Nobody walks onto the exact tile someone else is standing on.
         if near == 0 && pos.distance(dest) <= 2 && world.creature_at(dest).is_some_and(|c| c.id != world.player_id) {
-            return self.fail("someone is standing there");
+            return self.fail(WalkFailure::Occupied);
         }
         // Another floor, or a part of this one that only stairs lead to: first to
         // the passage that leads there.
@@ -691,7 +720,7 @@ impl Mover {
                 Way::Through(link) => Some(link),
                 // In plain sight the eyes may know better than the map.
                 Way::None if within(&world.rules.sight, pos, dest, 1) => None,
-                Way::None => return self.fail("no way there that the bot knows of"),
+                Way::None => return self.fail(WalkFailure::UnknownWay),
             },
         };
         if via != self.via {
@@ -797,7 +826,7 @@ impl Mover {
                     let someone = world
                         .visible_creatures()
                         .any(|c| c.id != world.player_id && c.blocks_path && knowledge.is_door(c.pos));
-                    self.fail(if someone { "somebody stands in a doorway" } else { "there is no way" });
+                    self.fail(if someone { WalkFailure::Doorway } else { WalkFailure::NoWay });
                 } else {
                     self.next_step_at = now + rng.range(0.4, 1.0);
                 }
@@ -1018,7 +1047,7 @@ mod tests {
     #[test]
     fn it_steps_aside_for_who_follows_it_into_the_only_door_and_gets_out() {
         let out = MoveState::Arrived(Position::new(115, 107, 7));
-        let shut = MoveState::Failed("somebody stands in a doorway");
+        let shut = MoveState::Failed(WalkFailure::Doorway);
         let ends =
             |id: u32, name: &str, has_time: bool| ShutIn { follows: true, has_time, ..ShutIn::shop(id, name) }.ends();
         let told = |who: &str| vec![format!("steps aside, somebody stands in the doorway ({who})")];
@@ -1035,7 +1064,7 @@ mod tests {
     fn it_steps_aside_three_times_for_one_place_and_then_not_for_ten_minutes() {
         let mut shop = ShutIn::shop(DOG, "Dog");
         let (ended, _, went) = shop.ends();
-        assert_eq!((ended, went), (MoveState::Failed("somebody stands in a doorway"), vec![3, 4, 5]));
+        assert_eq!((ended, went), (MoveState::Failed(WalkFailure::Doorway), vec![3, 4, 5]));
         // It is sent there again and again.
         let last = shop.now;
         while shop.now < last + 700.0 {
@@ -1494,7 +1523,7 @@ mod tests {
             mover.on_event(&Event::SelfMoved { from, to: here }, f64::from(n), &mut rng);
             mover.tick(&world, f64::from(n) + 0.5, &mut rng, &mut Vec::new());
         }
-        assert_eq!(*mover.state(), MoveState::Failed("going in circles"));
+        assert_eq!(*mover.state(), MoveState::Failed(WalkFailure::Circles));
         assert!(mover.went_in_circles);
     }
 
@@ -1549,7 +1578,7 @@ mod tests {
             }
             now += 0.1;
         }
-        assert_eq!(*mover.state(), MoveState::Failed("not getting anywhere"));
+        assert_eq!(*mover.state(), MoveState::Failed(WalkFailure::NoProgress));
         assert_eq!(sent as u32, MAX_FAILED_STEPS);
     }
 

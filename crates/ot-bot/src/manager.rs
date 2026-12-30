@@ -648,7 +648,7 @@ async fn run_with(
         opened = Some(address);
     }
     let started = today();
-    setup.day.replace(Day::load(&config.paths.runtime, started));
+    setup.day.replace(Day::load(&config.paths.runtime, started, Rc::clone(&setup.bots)));
     let setup = Rc::new(setup);
     let roster = Rc::clone(&setup.roster);
     log::line(

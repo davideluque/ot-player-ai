@@ -43,7 +43,7 @@ pub mod tree;
 
 use crate::api::stories::{Story, Topic};
 use crate::config::Personality;
-use crate::day::{Fact, Fault, Kit};
+use crate::day::{Fact, Kit};
 use crate::knowledge::{Claims, Knowledge};
 use crate::mover::Mover;
 use crate::rng::Rng;
@@ -62,7 +62,7 @@ use std::cell::RefCell;
 use std::collections::HashSet;
 use std::rc::Rc;
 use temperament::RealPlayers;
-use tree::{Ctx, Node, Status};
+use tree::{Ctx, Node, Reason, Status};
 
 /// "A rat" is a rat.
 fn without_article(name: &str) -> &str {
@@ -2132,14 +2132,14 @@ impl Brain {
                 done => {
                     (self.trip, self.trip_over) = (None, false);
                     // For the log: what it was at when the plan came to nothing.
-                    if done == Status::Failure {
+                    if let Status::Failure(reason) = done {
                         let (goal, step) = (&goals[cur].name, &self.was_at);
-                        let failure = match self.mover.state() {
-                            crate::mover::MoveState::Failed(why) => Some(*why),
-                            _ => None,
+                        let (walk, failure) = match reason {
+                            Reason::Walk(why) => (self.mover.trouble(), Some(why.words())),
+                            _ => (None, None),
                         };
-                        self.notes.push(Story::gives_up(goal, step, self.mover.trouble(), failure));
-                        people.facts.push(Fact::Fault(Fault::GaveUp));
+                        self.notes.push(Story::gives_up(goal, step, walk, failure));
+                        people.facts.push(Fact::GaveUp(goal.clone(), reason));
                         let just_fled = self.fled_at.is_some_and(|at| now - at < AFTER_A_FLIGHT_SECONDS);
                         if just_fled && !world.pos.is_some_and(|here| self.shared.knowledge.is_safe(here)) {
                             self.mover.stop();
@@ -2155,7 +2155,7 @@ impl Brain {
                             self.needs.ease(*need, amount * share);
                         }
                     }
-                    self.chooser.finished(goals, done == Status::Failure, now);
+                    self.chooser.finished(goals, matches!(done, Status::Failure(_)), now);
                     self.finds.forget_the_job();
                     self.status.plans_done += u32::from(done == Status::Success);
                 }
@@ -2945,6 +2945,24 @@ mod tests {
         }
         let at = fights.iter().position(|fights| *fights).expect("it does not just stand there");
         assert!((38..46).contains(&at) && fights[at..].iter().all(|fights| *fights), "{at}: {fights:?}");
+    }
+
+    #[test]
+    fn a_failed_walk_reports_the_goal_and_obstacle_without_the_activity() {
+        use crate::mover::WalkFailure;
+
+        let mut facts = Vec::new();
+        for why in [WalkFailure::Doorway, WalkFailure::Circles] {
+            let (mut brain, world) = in_the_street("[plan.main]\nsteps = [{ walk_to = \"temple\" }]\n", 8);
+            brain.was_at = "private words from the last step".into();
+            brain.mover.fail_for_tests(why);
+            brain.tick(&world, 1.1, &mut Vec::new());
+            facts.append(&mut brain.shared.people.borrow_mut().facts);
+        }
+        let report = crate::day::from_facts(facts);
+        assert!(report.contains("gave up go (doorway blocked) 1"), "{report}");
+        assert!(report.contains("gave up go (going in circles) 1"), "{report}");
+        assert!(!report.contains("private words"));
     }
 
     #[test]
@@ -4583,7 +4601,7 @@ mod tests {
         while let Some(to) = lost.mover.goal() {
             assert!(!tried.contains(&to), "{to:?} twice");
             tried.push(to);
-            lost.mover.fail_for_tests("no way");
+            lost.mover.fail_for_tests(crate::mover::WalkFailure::NoWay);
             lost.make_room(&world, 1.0);
         }
         assert!(tried.len() > 1, "{tried:?}");

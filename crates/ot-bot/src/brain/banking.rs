@@ -11,7 +11,7 @@ use super::counter::{self, Approach, Coming};
 use super::pack::Pack;
 use super::shopping::gold;
 use super::shopping::Memory;
-use super::tree::{Ctx, Status};
+use super::tree::{Ctx, Reason, Status};
 use crate::api::stories::Topic;
 use crate::day::{Fact, Fault};
 use crate::knowledge::{Knowledge, Place, PlaceKind};
@@ -99,7 +99,7 @@ impl Banking {
         }
         ctx.banking = true;
         let (world, now) = (ctx.world, ctx.now);
-        let Some(here) = world.pos else { return Status::Failure };
+        let Some(here) = world.pos else { return Status::Failure(Reason::NoPosition) };
         // A bot talks to a banker from where the banker hears it, in the game's words.
         let (earshot, words) = (world.rules.talk.npc_hears, &world.rules.words);
         let savings = ctx.pack_defs.savings;
@@ -143,7 +143,8 @@ impl Banking {
                 return Status::Running;
             }
             // Nothing is asked of, and nothing confirmed to, somebody who does not answer.
-            ctx.people.facts.push(Fact::Fault(Fault::Banker));
+            let fault = Fact::unanswered(ctx.knowledge, Fault::Banker, self.at, &self.npc);
+            ctx.people.facts.push(fault);
             return self.give_up("it does not answer", ctx);
         }
         match self.stage {

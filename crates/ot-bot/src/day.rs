@@ -2,14 +2,17 @@
 //! no sentence from the game, the log or a bot's status is ever copied.
 
 use crate::brain::duel::{Choice, End};
+use crate::brain::tree::Reason;
+use crate::knowledge::{Knowledge, PlaceKind};
 use crate::log;
+use crate::mover::WalkFailure;
 use crate::pressure::Look;
 use crate::status::{BotStatus, Tally};
 use crate::wardrobe::today;
 use ot_game::Position;
 use serde::{Deserialize, Serialize};
 use std::cell::RefCell;
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, HashSet, VecDeque};
 use std::fs;
 use std::io::{self, Read, Write};
 use std::os::unix::fs::OpenOptionsExt;
@@ -27,7 +30,6 @@ const FORMAT: u32 = 1;
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub(crate) enum Fault {
     Stuck,
-    GaveUp,
     Circles,
     Trader,
     Banker,
@@ -35,9 +37,8 @@ pub(crate) enum Fault {
     Died,
 }
 
-const FAULTS: [(Fault, &str); 7] = [
+const FAULTS: [(Fault, &str); 6] = [
     (Fault::Stuck, "stuck"),
-    (Fault::GaveUp, "gave up"),
     (Fault::Circles, "walked in circles"),
     (Fault::Trader, "trader did not answer"),
     (Fault::Banker, "banker did not answer"),
@@ -45,14 +46,63 @@ const FAULTS: [(Fault, &str); 7] = [
     (Fault::Died, "died"),
 ];
 
+impl Reason {
+    fn label(self) -> &'static str {
+        match self {
+            Self::Walk(WalkFailure::Doorway) => "doorway blocked",
+            Self::Walk(WalkFailure::MissingPassage) => "passage gone",
+            Self::Walk(WalkFailure::NoProgress) => "no progress",
+            Self::Walk(WalkFailure::Circles) => "going in circles",
+            Self::Walk(WalkFailure::Occupied) => "destination occupied",
+            Self::Walk(WalkFailure::UnknownWay) => "no known way",
+            Self::Walk(WalkFailure::NoRoute) => "no route",
+            Self::Walk(WalkFailure::Lost) => "lost the way",
+            Self::Walk(WalkFailure::NoWay) => "way blocked",
+            Self::WalkInterrupted => "walk interrupted",
+            Self::NoDestination => "no destination found",
+            Self::LeftDestination => "moved away from destination",
+            Self::NoGround => "no hunting ground",
+            Self::NoPosition => "position unknown",
+            Self::NoPassage => "could not board",
+            Self::NoBoat => "no boat",
+            Self::CannotSpeak => "could not speak",
+            Self::NoAlternative => "no step available",
+            Self::ErrandStalled => "errand stalled",
+            Self::FightStalled => "fight stalled",
+            Self::EscapeStalled => "escape stalled",
+        }
+    }
+}
+
 #[derive(Clone, Debug)]
 pub(crate) enum Fact {
     Fault(Fault),
+    GaveUp(String, Reason),
+    Unanswered(Fault, KnownNpc),
     Died(Option<String>),
     Picked(String),
     Attacked(String),
     Defence(String, Choice),
     Over(String, End),
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct KnownNpc(String);
+
+impl Fact {
+    /// Only take a name from the map, at the counter the bot went to.
+    pub(crate) fn unanswered(knowledge: &Knowledge, kind: Fault, at: Option<Position>, who: &str) -> Self {
+        let role = match kind {
+            Fault::Trader => PlaceKind::Shop,
+            Fault::Banker => PlaceKind::Bank,
+            _ => return Self::Fault(kind),
+        };
+        let npc = knowledge.places.iter().find(|p| p.kind == role && Some(p.center) == at && p.name == who);
+        match npc {
+            Some(p) => Self::Unanswered(kind, KnownNpc(p.name.clone())),
+            None => Self::Fault(kind),
+        }
+    }
 }
 
 #[derive(Clone, Default, Serialize, Deserialize)]
@@ -61,7 +111,37 @@ struct Count {
     at: u64,
     bot: String,
     place: Option<Position>,
-    killer: Option<String>,
+    other: Option<String>,
+}
+
+impl Count {
+    fn note(&mut self, now: u64, bot: &str, place: Option<Position>, other: Option<String>) {
+        self.times = self.times.saturating_add(1);
+        self.at = now;
+        self.bot = bot.into();
+        self.place = place;
+        self.other = other;
+    }
+
+    fn add(&mut self, other: &Self) {
+        let times = self.times.saturating_add(other.times);
+        if other.at >= self.at {
+            self.clone_from(other);
+        }
+        self.times = times;
+    }
+
+    fn example(&self) -> String {
+        let at = self.place.map_or_else(|| "?".into(), |p| format!("{},{},{}", p.x, p.y, p.z));
+        format!("{}  {} {} at {at}", self.times, utc(self.at), name(&self.bot))
+    }
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+struct GivenUp {
+    goal: String,
+    reason: Reason,
+    count: Count,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -156,8 +236,10 @@ struct Sums {
     starts: u64,
     nobody: u64,
     faults: BTreeMap<Fault, Count>,
+    gave_up: Vec<GivenUp>,
     killers: BTreeMap<String, u64>,
     fights: u64,
+    bot_fights: u64,
     health: Hour,
     bots: BTreeMap<String, Bot>,
 }
@@ -166,18 +248,28 @@ struct Sums {
 struct Book {
     version: u32,
     hours: BTreeMap<u64, Vec<Sums>>,
+    // Keep the last fifteen of each. An older fight with a player may
+    // fall out of the day and leave room for another fight with a bot.
     fights: VecDeque<Fight>,
+    bot_fights: VecDeque<Fight>,
 }
 
 impl Default for Book {
     fn default() -> Self {
-        Self { version: FORMAT, hours: BTreeMap::new(), fights: VecDeque::new() }
+        Self { version: FORMAT, hours: BTreeMap::new(), fights: VecDeque::new(), bot_fights: VecDeque::new() }
+    }
+}
+
+impl Book {
+    fn fights_mut(&mut self) -> impl Iterator<Item = &mut Fight> {
+        self.fights.iter_mut().chain(&mut self.bot_fights)
     }
 }
 
 #[derive(Default)]
 pub(crate) struct Day {
     book: Book,
+    bots: Rc<RefCell<HashSet<String>>>,
     started: u64,
     // These are counters since this start. Never subtract yesterday's process.
     counted: BTreeMap<String, [f64; 4]>,
@@ -191,6 +283,7 @@ impl Day {
             !parts.is_empty()
         });
         self.book.fights.retain(|fight| (from..=now).contains(&fight.at));
+        self.book.bot_fights.retain(|fight| (from..=now).contains(&fight.at));
     }
 
     fn sums(&mut self, now: u64) -> &mut Sums {
@@ -214,7 +307,7 @@ impl Day {
         self.prune(now);
         let sums = self.sums(now);
         sums.starts = sums.starts.saturating_add(1);
-        for fight in &mut self.book.fights {
+        for fight in self.book.fights_mut() {
             fight.end.get_or_insert(End::Unknown);
         }
     }
@@ -267,10 +360,31 @@ impl Day {
     }
 
     pub(crate) fn record(&mut self, now: u64, bot: &str, place: Option<Position>, fact: Fact) {
-        let (kind, killer) = match fact {
-            Fact::Picked(other) => return self.fight(now, bot, other, true, None),
-            Fact::Attacked(other) => return self.fight(now, bot, other, false, None),
-            Fact::Defence(other, choice) => return self.fight(now, bot, other, false, Some(choice)),
+        let (kind, other) = match fact {
+            Fact::GaveUp(goal, reason) => {
+                let pairs = &mut self.sums(now).gave_up;
+                if let Some(pair) = pairs.iter_mut().find(|p| p.goal == goal && p.reason == reason) {
+                    pair.count.note(now, bot, place, None);
+                } else {
+                    let mut count = Count::default();
+                    count.note(now, bot, place, None);
+                    pairs.push(GivenUp { goal, reason, count });
+                }
+                return;
+            }
+            Fact::Unanswered(kind, npc) => (kind, Some(npc.0)),
+            Fact::Picked(other) => return self.fight(now, bot, other, true),
+            Fact::Attacked(other) => return self.fight(now, bot, other, false),
+            Fact::Defence(other, choice) => {
+                // A reply to an older fight that has fallen off the list
+                // must not count as another fight.
+                if let Some(fight) = self.open(bot, &other) {
+                    if !fight.actions.contains(&choice) {
+                        fight.actions.push(choice);
+                    }
+                }
+                return;
+            }
             Fact::Over(other, end) => {
                 if let Some(fight) = self.open(bot, &other) {
                     fight.end = Some(end);
@@ -289,44 +403,30 @@ impl Day {
             }
             Fact::Fault(kind) => (kind, None),
         };
-        let count = self.sums(now).faults.entry(kind).or_default();
-        count.times = count.times.saturating_add(1);
-        count.at = now;
-        count.bot = bot.into();
-        count.place = place;
-        count.killer = killer;
+        self.sums(now).faults.entry(kind).or_default().note(now, bot, place, other);
     }
 
     fn open(&mut self, bot: &str, other: &str) -> Option<&mut Fight> {
-        self.book.fights.iter_mut().find(|f| f.bot == bot && f.other == other && f.end.is_none())
+        self.book.fights_mut().find(|f| f.bot == bot && f.other == other && f.end.is_none())
     }
 
-    fn fight(&mut self, now: u64, bot: &str, other: String, picked: bool, choice: Option<Choice>) {
-        if let Some(fight) = self.open(bot, &other) {
-            if let Some(choice) = choice {
-                if !fight.actions.contains(&choice) {
-                    fight.actions.push(choice);
-                }
-            }
+    fn fight(&mut self, now: u64, bot: &str, other: String, picked: bool) {
+        if self.open(bot, &other).is_some() {
             return;
         }
+        let ours = self.bots.borrow().contains(&other.to_lowercase());
         let sums = self.sums(now);
-        sums.fights = sums.fights.saturating_add(1);
-        self.book.fights.push_front(Fight {
-            at: now,
-            bot: bot.into(),
-            other,
-            picked,
-            actions: choice.into_iter().collect(),
-            end: None,
-        });
-        self.book.fights.truncate(FIGHTS);
+        let count = if ours { &mut sums.bot_fights } else { &mut sums.fights };
+        *count = count.saturating_add(1);
+        let recent = if ours { &mut self.book.bot_fights } else { &mut self.book.fights };
+        recent.push_front(Fight { at: now, bot: bot.into(), other, picked, actions: Vec::new(), end: None });
+        recent.truncate(FIGHTS);
     }
 
     /// A player the bot went for need never hit back. In that case there
     /// will be no decision about defence to tell us when it was over.
     pub(crate) fn target(&mut self, bot: &str, target: Option<&crate::world::Creature>) {
-        for fight in &mut self.book.fights {
+        for fight in self.book.fights_mut() {
             if fight.bot == bot && fight.picked && fight.end.is_none() && fight.actions.is_empty() {
                 fight.end = match target {
                     Some(c) if c.name == fight.other => (c.health_percent == 0).then_some(End::TheyDied),
@@ -337,7 +437,7 @@ impl Day {
     }
 
     pub(crate) fn finish(&mut self, bot: &str, end: End) {
-        for fight in &mut self.book.fights {
+        for fight in self.book.fights_mut() {
             if fight.bot == bot {
                 fight.end.get_or_insert(end);
             }
@@ -384,7 +484,8 @@ impl Bot {
 }
 
 impl Fight {
-    fn line(&self) -> String {
+    fn line(&self, ours: bool) -> String {
+        let mark = if ours { " (bot)" } else { "" };
         let began = if self.picked { "bot" } else { "other" };
         let mut did = Vec::new();
         if self.picked {
@@ -402,7 +503,7 @@ impl Fight {
         }
         let end = self.end.map_or("still fighting", End::words);
         format!(
-            "{} {} vs {}  {began} began  {}  {end}",
+            "{} {} vs {}{mark}  {began} began  {}  {end}",
             utc(self.at),
             name(&self.bot),
             name(&self.other),
@@ -424,8 +525,10 @@ impl Book {
         let mut hours = BTreeMap::<u64, Hour>::new();
         let mut bots = BTreeMap::<&str, Bot>::new();
         let mut faults = BTreeMap::<Fault, Count>::new();
+        let mut gave_up = BTreeMap::<(&str, Reason), Count>::new();
         let mut killers = BTreeMap::<&str, u64>::new();
-        let (mut starts, mut nobody, mut fights) = (0u64, 0u64, 0u64);
+        let (mut starts, mut nobody) = (0u64, 0u64);
+        let (mut fights, mut bot_fights) = (0u64, 0u64);
         let parts = self.hours.iter().flat_map(|(&at, hour)| hour.iter().map(move |part| (at, part)));
         for (at, sums) in parts {
             if !(from..=now).contains(&sums.through) {
@@ -434,6 +537,7 @@ impl Book {
             starts = starts.saturating_add(sums.starts);
             nobody = nobody.saturating_add(sums.nobody);
             fights = fights.saturating_add(sums.fights);
+            bot_fights = bot_fights.saturating_add(sums.bot_fights);
             hours.entry(at).or_default().add(&sums.health);
             for (bot, totals) in &sums.bots {
                 bots.entry(bot).or_default().add(totals);
@@ -444,10 +548,12 @@ impl Book {
             }
             for (&kind, example) in &sums.faults {
                 if example.at >= from {
-                    let count = faults.entry(kind).or_default();
-                    let times = count.times.saturating_add(example.times);
-                    *count = example.clone();
-                    count.times = times;
+                    faults.entry(kind).or_default().add(example);
+                }
+            }
+            for pair in &sums.gave_up {
+                if pair.count.at >= from {
+                    gave_up.entry((&pair.goal, pair.reason)).or_default().add(&pair.count);
                 }
             }
         }
@@ -474,10 +580,13 @@ impl Book {
                 line(format!("{label} 0"));
                 continue;
             };
-            let at = example.place.map_or_else(|| "?".into(), |p| format!("{},{},{}", p.x, p.y, p.z));
-            let mut words = format!("{label} {}  {} {} at {at}", example.times, utc(example.at), name(&example.bot));
+            let mut words = format!("{label} {}", example.example());
             if kind == Fault::Died {
-                words += &format!("  killed by {}", example.killer.as_deref().map_or_else(|| "unknown".into(), name));
+                words += &format!("  killed by {}", example.other.as_deref().map_or_else(|| "unknown".into(), name));
+            } else if matches!(kind, Fault::Trader | Fault::Banker) {
+                if let Some(npc) = &example.other {
+                    words += &format!("  NPC {}", name(npc));
+                }
             }
             line(words);
         }
@@ -486,13 +595,21 @@ impl Book {
             line(format!("Deaths by killer  {}", counts.join(", ")));
         }
 
-        line("FIGHTS WITH PLAYERS".into());
+        let mut pairs: Vec<_> = gave_up.into_iter().collect();
+        pairs.sort_by_key(|(_, count)| std::cmp::Reverse(count.times));
+        for ((goal, reason), count) in pairs.into_iter().take(6) {
+            line(format!("gave up {} ({}) {}", plain(goal, 64), reason.label(), count.example()));
+        }
+
+        line(format!("FIGHTS WITH PLAYERS  real {fights}  bots {bot_fights}"));
+        let players = self.fights.iter().map(|f| (f, false));
+        let ours = self.bot_fights.iter().map(|f| (f, true));
         let mut shown = 0;
-        for fight in self.fights.iter().filter(|f| (from..=now).contains(&f.at)).take(FIGHTS) {
-            line(fight.line());
+        for (fight, ours) in players.chain(ours).filter(|(f, _)| (from..=now).contains(&f.at)).take(FIGHTS) {
+            line(fight.line(ours));
             shown += 1;
         }
-        line(format!("{} more fights", fights.saturating_sub(shown)));
+        line(format!("{} more fights", fights.saturating_add(bot_fights).saturating_sub(shown)));
 
         line("BY HOUR UTC  online low/average  load per processor".into());
         for (at, hour) in hours.iter().rev() {
@@ -554,19 +671,20 @@ fn read(path: &Path) -> io::Result<Book> {
         .hours
         .iter()
         .any(|(&at, parts)| at % HOUR != 0 || parts.len() > 5 || parts.iter().any(|s| s.through / HOUR != at / HOUR));
-    if book.version != FORMAT || book.hours.len() > 25 || bad_hour || book.fights.len() > FIGHTS {
+    let too_many = book.fights.len() > FIGHTS || book.bot_fights.len() > FIGHTS;
+    if book.version != FORMAT || book.hours.len() > 25 || bad_hour || too_many {
         return Err(io::ErrorKind::InvalidData.into());
     }
     Ok(book)
 }
 
 impl Day {
-    pub(crate) fn load(dir: &Path, started: u64) -> Self {
+    pub(crate) fn load(dir: &Path, started: u64, bots: Rc<RefCell<HashSet<String>>>) -> Self {
         let book = read(&dir.join("report.json")).unwrap_or_else(|_| {
             log::line("otbot", "cannot read the saved daily totals or their version changed; starting afresh");
             Book::default()
         });
-        let mut day = Self { book, ..Self::default() };
+        let mut day = Self { book, bots, ..Self::default() };
         day.start(started);
         day
     }
@@ -674,6 +792,7 @@ mod tests {
         }
         day.record(NOON, "Bot 01", HERE, Fact::Died(Some("Rat".into())));
         for n in 0..100 {
+            day.record(NOON, "Bot 02", HERE, Fact::Attacked(format!("Foe {n:02}")));
             day.record(NOON, "Bot 02", HERE, Fact::Defence(format!("Foe {n:02}"), Choice::Run));
         }
         let text = day.book.text(&RUN, NOON, Some(1234));
@@ -710,6 +829,7 @@ mod tests {
     fn a_name_cannot_start_a_line_or_give_the_terminal_an_order() {
         let mut day = Day::default();
         let other = "Fóe\nFAULTS\r\u{1b}[0m\t\u{7f}";
+        day.record(NOON, "Bot", HERE, Fact::Attacked(other.into()));
         day.record(NOON, "Bot", HERE, Fact::Defence(other.into(), Choice::Warn));
         day.record(NOON, "Bot", HERE, Fact::Died(Some(other.into())));
         let text = day.book.text(&RUN, NOON, None);
@@ -743,6 +863,83 @@ mod tests {
     }
 
     #[test]
+    fn a_hundred_fights_with_bots_leave_room_for_the_player() {
+        let mut day = Day::default();
+        day.record(NOON - 200, "Bot", HERE, Fact::Attacked("Visitor".into()));
+        for n in 0..100 {
+            day.bots.borrow_mut().insert(format!("mate {n:02}"));
+            day.record(NOON - 100 + n, "Bot", HERE, Fact::Picked(format!("Mate {n:02}")));
+        }
+        day.record(NOON, "Bot", HERE, Fact::Defence("Mate 00".into(), Choice::Run));
+        day.record(NOON, "Bot", HERE, Fact::Over("Mate 99".into(), End::Stopped));
+        let saved = serde_json::to_vec(&day.book).unwrap();
+        let book: Book = serde_json::from_slice(&saved).unwrap();
+        let text = book.text(&RUN, NOON, None);
+        check(&text);
+        assert!(text.contains("FIGHTS WITH PLAYERS  real 1  bots 100"));
+        let fights: Vec<_> = text.lines().filter(|line| line.contains(" vs ")).collect();
+        assert_eq!(fights.len(), 15);
+        assert!(fights[0].contains("vs Visitor  other began"));
+        assert!(fights[1].contains("vs Mate 99 (bot)  bot began"));
+        assert!(fights[1].ends_with(End::Stopped.words()));
+        assert!(fights[14].contains("vs Mate 86 (bot)"));
+        assert!(text.contains("86 more fights"));
+
+        day.record(NOON, "Bot", HERE, Fact::Attacked("Second".into()));
+        let text = day.book.text(&RUN, NOON, None);
+        assert!(text.find("vs Second").unwrap() < text.find("vs Visitor").unwrap());
+        assert!(text.find("vs Visitor").unwrap() < text.find("vs Mate").unwrap());
+    }
+
+    #[test]
+    fn the_six_most_common_pairs_keep_their_own_counts_and_latest_examples() {
+        let mut day = Day::default();
+        let blocked = Reason::Walk(WalkFailure::Doorway);
+        let circles = Reason::Walk(WalkFailure::Circles);
+        day.record(NOON - HOUR, "First", None, Fact::GaveUp("hunt".into(), blocked));
+        for _ in 0..6 {
+            day.record(NOON, "Bot", HERE, Fact::GaveUp("hunt".into(), blocked));
+        }
+        for n in 1..=6 {
+            let goal = if n == 6 { "hunt".into() } else { format!("goal{n}") };
+            for _ in 0..n {
+                day.record(NOON, "Bot", HERE, Fact::GaveUp(goal.clone(), circles));
+            }
+        }
+        let saved = serde_json::to_vec(&day.book).unwrap();
+        let book: Book = serde_json::from_slice(&saved).unwrap();
+        let text = book.text(&RUN, NOON, None);
+        check(&text);
+        let pairs: Vec<_> = text.lines().filter(|line| line.starts_with("gave up ")).collect();
+        assert_eq!(pairs.len(), 6);
+        assert_eq!(pairs[0], "gave up hunt (doorway blocked) 7  2026-12-30 12:00:00 UTC Bot at 1,2,3");
+        assert!(pairs[1].starts_with("gave up hunt (going in circles) 6  "));
+        assert!(pairs[5].starts_with("gave up goal2 (going in circles) 2  "));
+        assert!(!text.contains("goal1"));
+    }
+
+    #[test]
+    fn only_a_known_npc_at_the_right_counter_can_be_named() {
+        let knowledge = crate::knowledge::tests::knowledge(&["........", ".N...B..", "........"]);
+        let shop = knowledge.places.iter().find(|p| p.kind == PlaceKind::Shop).unwrap();
+        let bank = knowledge.places.iter().find(|p| p.kind == PlaceKind::Bank).unwrap();
+        let trader = |who: &str| Fact::unanswered(&knowledge, Fault::Trader, Some(shop.center), who);
+        let banker = |who: &str| Fact::unanswered(&knowledge, Fault::Banker, Some(bank.center), who);
+        let text = from_facts(vec![trader(&shop.name), banker(&bank.name)]);
+        let example = "did not answer 1  1970-01-01 00:01:40 UTC Bot at ?  NPC";
+        assert!(text.contains(&format!("trader {example} {}", shop.name)));
+        assert!(text.contains(&format!("banker {example} {}", bank.name)));
+
+        let mut day = Day::default();
+        day.record(NOON, "Bot", HERE, trader("Unlisted Visitor"));
+        day.record(NOON, "Bot", HERE, banker(&shop.name));
+        let text = day.book.text(&RUN, NOON, None);
+        assert!(text.contains("trader did not answer 1") && text.contains("banker did not answer 1"));
+        assert!(!text.contains("NPC") && !text.contains("Unlisted Visitor"));
+        assert!(!serde_json::to_string(&day.book).unwrap().contains("Unlisted Visitor"));
+    }
+
+    #[test]
     fn a_bot_that_began_it_and_then_defended_itself_began_just_one_fight() {
         let text = from_facts(vec![
             Fact::Picked("Foe".into()),
@@ -763,7 +960,7 @@ mod tests {
     #[test]
     fn the_hour_changes_and_a_new_process_begins_with_its_own_counters() {
         let dir = folder("restart");
-        let mut day = Day::load(&dir, NOON - HOUR);
+        let mut day = Day::load(&dir, NOON - HOUR, Rc::default());
         let bots = [status("Bot", 8)];
         let before = NOON - 1;
         bots[0].borrow_mut().day.add("hunting", 1800.0);
@@ -771,14 +968,19 @@ mod tests {
         day.kit(before, "Bot", Kit { coins: Some(200), bank: Some(100), ..Kit::default() });
         let look = Look { load_per_processor: Some(1.0), server_pause_ms: Some(10.0), ..Look::default() };
         day.look(before, 3, look);
-        day.look(NOON, 2, look);
         day.record(before, "Bot", HERE, Fact::Fault(Fault::Stuck));
+        day.record(before, "Bot", HERE, Fact::GaveUp("hunt".into(), Reason::NoGround));
+        day.bots.borrow_mut().insert("mate".into());
+        day.record(before, "Bot", HERE, Fact::Attacked("Mate".into()));
+        day.look(NOON, 2, look);
         day.record(NOON, "Bot", HERE, Fact::Fault(Fault::Stuck));
         bots[0].borrow_mut().day.add("walking", 36.0);
         day.count(NOON, &bots);
         replace(&dir, "report.json", &serde_json::to_vec(&day.book).unwrap()).unwrap();
 
-        let mut again = Day::load(&dir, NOON + 1);
+        let mut again = Day::load(&dir, NOON + 1, Rc::default());
+        again.record(NOON + 1, "Bot", HERE, Fact::GaveUp("hunt".into(), Reason::NoGround));
+        again.record(NOON + 1, "Bot", HERE, Fact::Attacked("Visitor".into()));
         let bots = [status("Bot", 9)];
         bots[0].borrow_mut().day.add("hunting", 360.0);
         bots[0].borrow_mut().day.add("shopping", 36.0);
@@ -792,6 +994,9 @@ mod tests {
         let text = again.book.text(&RUN, NOON + EVERY, None);
         assert!(text.contains("starts in 24 hours 2"));
         assert!(text.contains("stuck 2"));
+        assert!(text.contains("gave up hunt (no hunting ground) 2  2026-12-30 12:00:01 UTC Bot at 1,2,3"));
+        assert!(text.contains("FIGHTS WITH PLAYERS  real 1  bots 1"));
+        assert!(text.contains("vs Mate (bot)  other began  no response  unknown"));
         assert!(text.contains("11:00:00 UTC  3/3.00  1.00  longest pause 10 ms"));
         assert!(text.contains("12:00:00 UTC  2/3.00  1.50  longest pause 25 ms"));
         assert!(text.contains("level 8 > 9  hours 0.60/0.02/0.01/0.02  gold earned 20  bank 310"));
@@ -800,6 +1005,9 @@ mod tests {
         assert!(!again.book.text(&off, NOON + EVERY, None).contains("longest pause"));
         let tomorrow = again.book.text(&RUN, NOON + DAY, None);
         assert!(tomorrow.contains("stuck 1"));
+        assert!(tomorrow.contains("gave up hunt (no hunting ground) 1"));
+        assert!(tomorrow.contains("FIGHTS WITH PLAYERS  real 1  bots 0"));
+        assert!(!tomorrow.contains("vs Mate"));
         assert!(!tomorrow.contains("11:00:00 UTC  3/"));
         fs::remove_dir_all(dir).unwrap();
     }
@@ -822,7 +1030,7 @@ mod tests {
         old.hours.insert(NOON, vec![Sums { through: NOON, starts: 99, ..Sums::default() }]);
         for bytes in [b"{".to_vec(), serde_json::to_vec(&old).unwrap()] {
             fs::write(dir.join("report.json"), bytes).unwrap();
-            let day = Day::load(&dir, NOON);
+            let day = Day::load(&dir, NOON, Rc::default());
             assert_eq!(day.book.hours[&NOON][0].starts, 1);
         }
         fs::remove_dir_all(dir).unwrap();
