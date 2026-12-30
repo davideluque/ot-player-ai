@@ -35,7 +35,7 @@ const GONE_AFTER_SECONDS: f64 = 60.0;
 /// It does not repeat its answer within this time, whoever asks.
 const SAYS_IT_GOES_AGAIN_SECONDS: f64 = 60.0;
 /// It does not chase monsters further than this from the one it goes along with.
-const FIGHT_TILES: u32 = 6;
+pub(super) const FIGHT_TILES: u32 = 6;
 /// A blow of theirs says for this long what they are fighting.
 const THEIR_FIGHT_SECONDS: f64 = 5.0;
 /// Out of sight for this long, it asks where they are.

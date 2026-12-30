@@ -519,13 +519,15 @@ impl LookingBack {
     ) -> Vec<String> {
         let mut lost = Vec::new();
         let members = bands.members(owner);
+        // In a fight an archer keeps its distance and is not behind.
+        let near = if mover.is_some() { BEHIND_TILES } else { company::FIGHT_TILES };
         self.companions.retain(|id, _| members.iter().any(|(member, _)| member == id));
         for (id, name) in members {
             let companion = self.companions.entry(id).or_default();
             let seen = company::by_name(world, &name);
             if let Some(them) = seen {
                 companion.last = Some(them.pos);
-                if world.pos.is_some_and(|me| me.z == them.pos.z && me.distance(them.pos) <= BEHIND_TILES) {
+                if world.pos.is_some_and(|me| me.z == them.pos.z && me.distance(them.pos) <= near) {
                     companion.behind_since = None;
                     companion.fetched = false;
                     continue;
@@ -540,7 +542,6 @@ impl LookingBack {
                 // Never go back down the stairs after somebody coming up.
                 let last = companion.last.filter(|at| world.pos.is_some_and(|here| here.z == at.z));
                 if let (Some(at), Some(walk)) = (last, mover.as_deref_mut()) {
-                    companion.fetched = true;
                     self.fetching = Some(Fetch { who: id, at, onward: walk.errand() });
                     walk.go(at, 1, now);
                 }
@@ -559,8 +560,12 @@ impl LookingBack {
         if walking && self.companions.get(&fetch.who).is_some_and(|c| c.behind_since.is_some()) {
             return;
         }
-        let arrived = matches!(mover.state(), MoveState::Arrived(at) if *at == fetch.at);
-        if walking || arrived || mover.no_way_to(fetch.at) {
+        // Once is enough, but not if a fight took the legs on the way.
+        let over = matches!(mover.state(), MoveState::Arrived(at) if *at == fetch.at) || mover.no_way_to(fetch.at);
+        if let Some(companion) = self.companions.get_mut(&fetch.who) {
+            companion.fetched |= over;
+        }
+        if walking || over {
             if let Some((to, near)) = fetch.onward {
                 mover.go(to, near, now);
             } else {
@@ -640,6 +645,37 @@ mod tests {
         let lost = back.tick(&mut bands, 1, &world, Some(&mut mover), 64.0);
         assert!(!back.waiting() && !bands.follows(2));
         assert_eq!(lost, ["B"]);
+    }
+
+    #[test]
+    fn a_leader_neither_loses_the_archer_in_a_long_fight_nor_forgets_to_go_back_after_one() {
+        use crate::world::tests::creature;
+        let mut world = world();
+        let here = world.pos.unwrap();
+        let mut bands = Bands::default();
+        bands.report(2, mate("B", 50, true, true));
+        bands.begin(1, here, vec![2]);
+        bands.answer(2, true);
+        let mut back = LookingBack::default();
+        let id = 0x1000_0002;
+        let pos = here.offset(0, 6).unwrap();
+        let add = ot_game::Report::TileAdd { pos, stack_pos: 1, thing: creature(id, "B", true, 0) };
+        world.apply(add, 0.0, &mut Vec::new());
+        for now in [1.0, 40.0, 80.0] {
+            assert!(back.tick(&mut bands, 1, &world, None, now).is_empty(), "it shoots from there");
+        }
+        let mut mover = Mover::default();
+        let (ground, body) = (here.offset(0, -30).unwrap(), here.offset(3, 0).unwrap());
+        mover.go(ground, 3, 80.0);
+        world.creatures.get_mut(&id).unwrap().visible = false;
+        back.tick(&mut bands, 1, &world, Some(&mut mover), 81.0);
+        back.tick(&mut bands, 1, &world, Some(&mut mover), 84.0);
+        assert_eq!(mover.goal(), Some(pos));
+        // A fight, or what it left behind, takes the legs before it gets there.
+        mover.go(body, 1, 85.0);
+        back.resume(&mut mover, 85.0);
+        back.tick(&mut bands, 1, &world, Some(&mut mover), 90.0);
+        assert_eq!(mover.goal(), Some(pos), "and then it goes back all the same");
     }
 
     #[test]
