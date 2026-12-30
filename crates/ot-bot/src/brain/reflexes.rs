@@ -2837,11 +2837,11 @@ mod tests {
     fn one_rune_or_one_spell_and_a_refusal_pauses_the_rune() {
         let shot = Deed::UseOnCreature { from: CARRIED, item_id: 401, creature_id: RAT };
         let mut s = Setup::with_rune(100);
-        assert_eq!(s.attack(1.0), [shot.clone()]);
+        assert_eq!(s.attack(1.0), std::slice::from_ref(&shot));
         assert!(s.attack(1.1).is_empty());
         s.text(Notice::Small, "Sorry, not possible.", 1.2);
         assert!(s.attack(10.0).is_empty());
-        assert_eq!(s.attack(700.0), [shot.clone()]);
+        assert_eq!(s.attack(700.0), std::slice::from_ref(&shot));
         let mut s = Setup::with_rune(100);
         s.world.stats.mana = 100;
         assert_eq!(s.attack(1.0), [Deed::Say(Speech::Say("exori mort".into()))]);
