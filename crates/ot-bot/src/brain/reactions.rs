@@ -469,6 +469,46 @@ say = ["hey"]
     }
 
     #[test]
+    fn a_badly_hurt_newcomer_is_greeted_once_when_better() {
+        let mut s = Setup::new();
+        s.arrives(7, "Ana Lind", 102, 100);
+        s.world.apply(Report::CreatureHealth { id: 7, percent: 45 }, 0.0, &mut Vec::new());
+        s.run(0.0, 10.0);
+        assert!(s.said.is_empty(), "{:?}", s.said);
+        s.world.apply(Report::CreatureHealth { id: 7, percent: 80 }, 10.0, &mut Vec::new());
+        s.run(10.0, 120.0);
+        assert_eq!(s.said, ["hi Ana"]);
+    }
+
+    #[test]
+    fn even_a_hello_by_name_waits_until_the_other_bot_is_better() {
+        let mut s = Setup::new();
+        s.arrives(7, "Botty McBot", 102, 100);
+        s.world.apply(Report::CreatureHealth { id: 7, percent: 5 }, 0.0, &mut Vec::new());
+        s.hears("Botty McBot", "hi me", 0.0);
+        s.run(0.0, 10.0);
+        assert!(s.said.is_empty(), "{:?}", s.said);
+        assert_eq!(s.standing, None);
+        s.world.apply(Report::CreatureHealth { id: 7, percent: 80 }, 10.0, &mut Vec::new());
+        s.run(10.0, 30.0);
+        assert_eq!(s.said, ["hey"]);
+    }
+
+    #[test]
+    fn a_hello_waits_if_someone_gets_hurt_while_the_bot_types() {
+        let mut s = Setup::new();
+        s.arrives(7, "Ana Lind", 102, 100);
+        s.run(0.0, 2.1);
+        assert!(s.reactions.pending[0].line.is_some());
+        s.world.apply(Report::CreatureHealth { id: 7, percent: 5 }, 2.1, &mut Vec::new());
+        s.run(2.1, 10.0);
+        assert!(s.said.is_empty(), "{:?}", s.said);
+        s.world.apply(Report::CreatureHealth { id: 7, percent: 80 }, 10.0, &mut Vec::new());
+        s.run(10.0, 30.0);
+        assert_eq!(s.said, ["hi Ana"]);
+    }
+
+    #[test]
     fn someone_far_away_or_one_of_the_programs_own_bots_is_not_greeted() {
         let mut s = Setup::new();
         s.personality.social = 1.0;
