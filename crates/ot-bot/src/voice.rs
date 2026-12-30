@@ -1,6 +1,7 @@
 //! The voice channel: the only place that sends speech. It types at a human pace, keeps
 //! well under the server's mute limit and refuses to pile up lines.
 
+use crate::day::talks::Reply;
 use crate::rng::Rng;
 use ot_game::deed::Speech;
 use ot_game::rules::Talk;
@@ -13,8 +14,20 @@ use std::collections::VecDeque;
 const MIN_GAP_SECONDS: f64 = 3.0;
 const MAX_QUEUED: usize = 2;
 
+struct Queued {
+    speech: Speech,
+    due: f64,
+    replies: Vec<Reply>,
+}
+
+impl Queued {
+    fn new(speech: Speech, due: f64) -> Self {
+        Self { speech, due, replies: Vec::new() }
+    }
+}
+
 pub struct Voice {
-    queue: VecDeque<(Speech, f64)>,
+    queue: VecDeque<Queued>,
     last_sent: f64,
     /// Lower-case fragments the server's word filter blocks.
     banned: Vec<String>,
@@ -63,20 +76,20 @@ impl Voice {
             return false;
         }
         let typing = Self::typing_seconds(text, rng);
-        let due = self.queue.back().map_or(now, |(_, due)| *due).max(now) + typing;
+        let due = self.queue.back().map_or(now, |line| line.due).max(now) + typing;
         let slip = match &speech {
             // An NPC would not make it out.
             Speech::Say(text) if rng.chance(self.slips.0) => slip(text, rng).filter(|(line, _)| self.allowed(line)),
             _ => None,
         };
         let Some((line, word)) = slip else {
-            self.queue.push_back((speech, due));
+            self.queue.push_back(Queued::new(speech, due));
             return true;
         };
-        self.queue.push_back((Speech::Say(line), due));
+        self.queue.push_back(Queued::new(Speech::Say(line), due));
         let right = format!("*{word}");
         if self.queue.len() < MAX_QUEUED && rng.chance(self.slips.1) && self.allowed(&right) {
-            self.queue.push_back((Speech::Say(right), due + rng.range(1.0, 2.5)));
+            self.queue.push_back(Queued::new(Speech::Say(right), due + rng.range(1.0, 2.5)));
         }
         true
     }
@@ -92,8 +105,24 @@ impl Voice {
         if self.queue.len() >= MAX_QUEUED || !self.allowed(speech.text()) {
             return false;
         }
-        self.queue.push_back((speech, now));
+        self.queue.push_back(Queued::new(speech, now));
         true
+    }
+
+    /// Tie the hearing to the first line actually queued by this handler.
+    /// A spelling correction is never a second answer. Cancelling the queue
+    /// drops the link without marking the answer as sent.
+    pub(crate) fn answering<T>(
+        &mut self,
+        replies: impl IntoIterator<Item = Reply>,
+        say: impl FnOnce(&mut Self) -> T,
+    ) -> T {
+        let next = self.queue.len();
+        let result = say(self);
+        if let Some(line) = self.queue.get_mut(next) {
+            line.replies.extend(replies);
+        }
+        result
     }
 
     /// Drops lines not said yet: the plan that wanted them was abandoned.
@@ -103,7 +132,7 @@ impl Voice {
 
     /// When the last line it is typing will have been said, with the pauses between lines.
     pub fn done_at(&self) -> Option<f64> {
-        let said_at = |last: f64, &(_, due): &(Speech, f64)| due.max(last + MIN_GAP_SECONDS);
+        let said_at = |last: f64, line: &Queued| line.due.max(last + MIN_GAP_SECONDS);
         (!self.queue.is_empty()).then(|| self.queue.iter().fold(self.last_sent, said_at))
     }
 
@@ -116,12 +145,13 @@ impl Voice {
     }
 
     pub fn tick(&mut self, now: f64, out: &mut Vec<Deed>) {
-        if let Some((_, due)) = self.queue.front() {
-            if now >= *due && now - self.last_sent >= MIN_GAP_SECONDS {
-                let (speech, _) = self.queue.pop_front().unwrap();
-                out.push(Deed::Say(speech));
-                self.last_sent = now;
+        let gap = now - self.last_sent >= MIN_GAP_SECONDS;
+        if let Some(Queued { speech, replies, .. }) = self.queue.pop_front_if(|line| gap && now >= line.due) {
+            for reply in replies {
+                reply.sent(now);
             }
+            out.push(Deed::Say(speech));
+            self.last_sent = now;
         }
     }
 }
