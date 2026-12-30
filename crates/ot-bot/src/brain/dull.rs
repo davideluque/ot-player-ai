@@ -82,7 +82,7 @@ pub struct Dull {
 }
 
 /// The weapon in the bot's hands, and of which kind.
-fn weapon(world: &World) -> Option<(u16, WeaponKind)> {
+pub(super) fn weapon(world: &World) -> Option<(u16, WeaponKind)> {
     let held = HANDS.iter().filter_map(|slot| world.inventory[*slot].as_ref());
     let mut arms = held.filter_map(|item| Some((item.id, world.item_types().arms(item.id)?.kind)));
     arms.find(|(_, kind)| super::pack::fights(*kind))

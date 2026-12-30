@@ -6,11 +6,13 @@ use crate::brain::data::Behavior;
 use crate::brain::temperament::People;
 use crate::brain::{tree, Brain, Shared};
 use crate::config::BotEntry;
+use crate::day::{Day, Fact, Fault};
 use crate::knowledge::{Claims, Knowledge};
 use crate::log;
 use crate::net::{Connection, Credentials, Layout, Refused};
 use crate::rng::Rng;
 use crate::status::BotStatus;
+use crate::wardrobe::today;
 use crate::world::{Event, World};
 use anyhow::Result;
 use ot_data::ItemTypes;
@@ -90,6 +92,8 @@ pub struct Setup {
     pub looks: Rc<std::collections::HashMap<u16, ot_data::Sex>>,
     /// Where what the bots do and see is told, for the API.
     pub watches: crate::api::watch::Watches,
+    /// The daily report also works without the API.
+    pub(crate) day: Rc<RefCell<Day>>,
     /// Where how the bots play is recorded, if it is at all.
     pub recorder: crate::learning::record::Recorder,
 }
@@ -140,6 +144,7 @@ pub async fn run_session(
     let mut conn = Connection::login(&setup.address, &credentials, setup.profile.wire(), &setup.server_key).await?;
     log::line(name, "logged in");
     setup.online.borrow_mut().insert(name.to_lowercase());
+    setup.day.borrow_mut().logged_in();
     let _in_the_game = InTheGame(&setup.online, name.to_lowercase());
 
     let rules = setup.profile.rules();
@@ -209,6 +214,7 @@ pub async fn run_session(
         s.seen = None;
     };
     let mut standing_at = 0.0f64;
+    let mut next_look = 0.0;
     let mut recording = setup.recorder.of(name);
 
     let layout = Layout(&setup.items);
@@ -299,6 +305,7 @@ pub async fn run_session(
                     if let Some(last) = last.filter(|last| last.died_before(&seen, &setup.knowledge)) {
                         log::line(name, "died while the connection was gone");
                         write_down_a_death(last.at, Some(last.pos));
+                        setup.day.borrow_mut().record(today(), name, Some(last.pos), Fact::Died(None));
                         brain.died_unseen(&last, now);
                     }
                     status.borrow_mut().seen = Some(seen);
@@ -351,6 +358,13 @@ pub async fn run_session(
                     None => {}
                 }
                 update_status(status, &world, &brain, started);
+                if now >= next_look && world.stats.level > 0 && !died {
+                    next_look = now + 1.0;
+                    let mut day = setup.day.borrow_mut();
+                    let at = today();
+                    day.kit(at, name, brain.kit_for_report(&world));
+                    day.target(at, name, brain.target(&world));
+                }
                 // Not before it has looked into its backpack.
                 if now >= standing_at + STANDING_SECONDS && world.stats.level > 0 {
                     standing_at = now;
@@ -406,6 +420,12 @@ pub async fn run_session(
                 }
                 None => status.borrow_mut().set("leaving", ""),
             }
+        }
+        if std::mem::take(&mut brain.mover.went_in_circles) {
+            people.borrow_mut().facts.push(Fact::Fault(Fault::Circles));
+        }
+        for fact in std::mem::take(&mut people.borrow_mut().facts) {
+            setup.day.borrow_mut().record(today(), name, world.pos, fact);
         }
         for what in brain.lasting() {
             diary.note(&what, area(&world));

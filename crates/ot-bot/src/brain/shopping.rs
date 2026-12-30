@@ -14,8 +14,9 @@
 use super::counter::{self, Approach, Coming};
 use super::pack::{Armed, Kit, Pack, PackDefs};
 use super::reflexes::ReflexDefs;
-use super::tree::{Ctx, Status};
+use super::tree::{Ctx, Reason, Status};
 use crate::api::stories::Topic;
+use crate::day::{Fact, Fault};
 use crate::knowledge::Knowledge;
 use crate::world::{Shop, World};
 use ot_data::npcs::Ware;
@@ -509,7 +510,7 @@ impl Shopping {
 
     pub fn tick(&mut self, errands: &[Errand], ctx: &mut Ctx) -> Status {
         let (world, knowledge, now) = (ctx.world, ctx.knowledge, ctx.now);
-        let Some(here) = world.pos else { return Status::Failure };
+        let Some(here) = world.pos else { return Status::Failure(Reason::NoPosition) };
         // How far off an NPC hears a player, and what one says to it.
         let (earshot, words) = (world.rules.talk.npc_hears, &world.rules.words);
         if !self.started {
@@ -625,6 +626,8 @@ impl Shopping {
                         visit.approach.again();
                         visit.stage = Stage::Walking;
                     } else {
+                        let fault = Fact::unanswered(knowledge, Fault::Trader, Some(visit.shop), &visit.npc);
+                        ctx.people.facts.push(fault);
                         (over, why) = (true, if *asked { "it shows no wares" } else { "it does not greet back" });
                     }
                 }

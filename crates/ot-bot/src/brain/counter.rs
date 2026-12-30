@@ -93,7 +93,7 @@ impl Approach {
                     mover.go(self.dest.0, self.dest.1, now);
                     Coming::OnTheWay
                 }
-                MoveState::Failed(why) => Coming::Never(why),
+                MoveState::Failed(why) => Coming::Never(why.words()),
                 // It had to make way for somebody, and is back in a moment.
                 _ if self.setbacks < SETBACKS && !self.is_there(here) => {
                     self.setbacks += 1;
@@ -267,11 +267,11 @@ mod tests {
         let mut approach = Approach::set_out(Position::new(500, 500, 7), 1, &mut mover, 0.0);
         let memory = Memory::default();
         for _ in 0..SETBACKS {
-            mover.fail_for_tests("not getting anywhere");
+            mover.fail_for_tests(crate::mover::WalkFailure::NoProgress);
             assert_eq!(approach.tick(None, &world, &memory, &mut mover, 1.0), Coming::OnTheWay);
             assert_eq!(*mover.state(), MoveState::Moving, "it is on its way again");
         }
-        mover.fail_for_tests("not getting anywhere");
+        mover.fail_for_tests(crate::mover::WalkFailure::NoProgress);
         assert_eq!(approach.tick(None, &world, &memory, &mut mover, 2.0), Coming::Never("not getting anywhere"));
     }
 }

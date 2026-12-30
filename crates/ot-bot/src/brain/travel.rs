@@ -8,7 +8,7 @@
 
 use super::counter::{self, Approach, Coming};
 use super::hunting::{self, Hunter};
-use super::tree::{Ctx, Status};
+use super::tree::{Ctx, Reason, Status};
 use crate::api::stories::Topic;
 use crate::config::Personality;
 use crate::knowledge::{Crossing, Knowledge, Reply};
@@ -255,7 +255,7 @@ impl Sailing {
         *self = Self::default();
         ctx.mover.stop();
         *ctx.journey = None;
-        Status::Failure
+        Status::Failure(Reason::NoPassage)
     }
 
     pub fn tick(&mut self, ctx: &mut Ctx) -> Status {
@@ -269,7 +269,7 @@ impl Sailing {
             };
             let Some((boat, _)) = knowledge.boat(city, journey.to) else {
                 *ctx.journey = None;
-                return Status::Failure;
+                return Status::Failure(Reason::NoBoat);
             };
             *self = Self {
                 boat: Some(boat.clone()),

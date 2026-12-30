@@ -875,7 +875,7 @@ impl Pack {
     }
 
     /// As many as anybody could want while the bot does not know how large its backpack is.
-    fn free_places(&self, world: &World) -> usize {
+    pub(super) fn free_places(&self, world: &World) -> usize {
         let bag = self.bag.and_then(|number| world.containers.get(&number)).filter(|bag| bag.capacity > 0);
         bag.map_or(usize::MAX, |bag| usize::from(bag.capacity).saturating_sub(bag.items.len()))
     }

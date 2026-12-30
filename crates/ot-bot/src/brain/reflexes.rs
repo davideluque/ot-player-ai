@@ -2168,7 +2168,7 @@ mod tests {
         let mut now = 1.6;
         while s.reflexes.no_way_until <= now && now < 5.0 {
             now += 0.1;
-            s.mover.fail_for_tests("there is no way");
+            s.mover.fail_for_tests(crate::mover::WalkFailure::NoWay);
             s.act(now);
         }
         let until = s.reflexes.no_way_until;
@@ -3128,7 +3128,7 @@ mod tests {
         s.world.pos = Some(past);
         assert_eq!(runs_to(&mut s, 2.5), Some(depot));
         // There is no way after all: the temple then, and not back again at once.
-        s.mover.fail_for_tests("there is no way");
+        s.mover.fail_for_tests(crate::mover::WalkFailure::NoWay);
         assert_eq!(runs_to(&mut s, 4.0), Some(temple));
         s.reflexes.refuge_again_at = 0.0;
         s.reflexes.held_up = None;
@@ -3192,7 +3192,7 @@ mod tests {
         assert_eq!(runs(&mut s, 1.0), Some(east));
         // A walk to somewhere else fails: it still keeps to the one it has chosen.
         s.mover.go(Position::new(101, 101, 7), 0, 2.4);
-        s.mover.fail_for_tests("there is no way");
+        s.mover.fail_for_tests(crate::mover::WalkFailure::NoWay);
         assert_eq!(runs(&mut s, 2.5), Some(east));
         // Seconds later it has to run again, from somewhere else.
         s.world.pos = Some(Position::new(101, 102, 7));

@@ -833,7 +833,7 @@ mod tests {
             assert!(brain.shared.bands.borrow_mut().answer(2, true));
             assert_eq!(brain.mover.goal(), world.pos.unwrap().offset(5, 0));
             if failed {
-                brain.mover.fail_for_tests("somebody stands in a doorway");
+                brain.mover.fail_for_tests(crate::mover::WalkFailure::Doorway);
             }
             brain.last_step = 18.0;
             let mut out = Vec::new();
