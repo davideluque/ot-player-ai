@@ -1,6 +1,8 @@
 //! The owner's last day. Only the facts below go into either file. In particular
 //! no sentence from the game, the log or a bot's status is ever copied.
 
+pub(crate) mod talks;
+
 use crate::brain::duel::{Choice, End};
 use crate::brain::tree::Reason;
 use crate::knowledge::{Knowledge, PlaceKind};
@@ -77,6 +79,7 @@ impl Reason {
 
 #[derive(Clone, Debug)]
 pub(crate) enum Fact {
+    Talk(talks::Line),
     Fault(Fault),
     GaveUp(String, Reason),
     Unanswered(Fault, KnownNpc),
@@ -242,6 +245,8 @@ struct Sums {
     killers: BTreeMap<String, u64>,
     fights: u64,
     bot_fights: u64,
+    #[serde(default)]
+    talks: talks::Talks,
     health: Hour,
     bots: BTreeMap<String, Bot>,
 }
@@ -271,6 +276,7 @@ impl Book {
 #[derive(Default)]
 pub(crate) struct Day {
     book: Book,
+    exchanges: Vec<talks::Exchange>,
     bots: Rc<RefCell<HashSet<String>>>,
     started: u64,
     seen_online: bool,
@@ -341,6 +347,7 @@ impl Day {
     }
 
     pub(crate) fn count(&mut self, now: u64, statuses: &[Rc<RefCell<BotStatus>>]) {
+        self.settle(now);
         for status in statuses {
             let status = status.borrow();
             let Tally { hunting, shopping, idle, walking, offline, .. } = status.day;
@@ -372,6 +379,7 @@ impl Day {
 
     pub(crate) fn record(&mut self, now: u64, bot: &str, place: Option<Position>, fact: Fact) {
         let (kind, other) = match fact {
+            Fact::Talk(line) => return self.heard(now, bot, line),
             Fact::GaveUp(goal, reason) => {
                 let pairs = &mut self.sums(now).gave_up;
                 if let Some(pair) = pairs.iter_mut().find(|p| p.goal == goal && p.reason == reason) {
@@ -590,6 +598,7 @@ struct Run {
 impl Book {
     fn text(&self, run: &Run, now: u64, memory_kib: Option<u64>) -> String {
         let from = now.saturating_sub(DAY);
+        let mut talks = talks::Talks::default();
         let mut hours = BTreeMap::<u64, Hour>::new();
         let mut bots = BTreeMap::<&str, Bot>::new();
         let mut faults = BTreeMap::<Fault, Count>::new();
@@ -606,6 +615,7 @@ impl Book {
             nobody = nobody.saturating_add(sums.nobody);
             fights = fights.saturating_add(sums.fights);
             bot_fights = bot_fights.saturating_add(sums.bot_fights);
+            talks.add(&sums.talks);
             hours.entry(at).or_default().add(&sums.health);
             for (bot, totals) in &sums.bots {
                 bots.entry(bot).or_default().add(totals);
@@ -615,12 +625,12 @@ impl Book {
                 *times = times.saturating_add(*deaths);
             }
             for (&kind, example) in &sums.faults {
-                if example.at >= from {
+                if (from..=now).contains(&example.at) {
                     faults.entry(kind).or_default().add(example);
                 }
             }
             for pair in &sums.gave_up {
-                if pair.count.at >= from {
+                if (from..=now).contains(&pair.count.at) {
                     gave_up.entry((&pair.goal, pair.reason)).or_default().add(&pair.count);
                 }
             }
@@ -690,6 +700,8 @@ impl Book {
         }
         line(format!("{} more fights", fights.saturating_add(bot_fights).saturating_sub(shown)));
 
+        talks.write(&mut line);
+
         line("BY HOUR UTC  online low/average  load per processor".into());
         for (at, hour) in hours.iter().rev() {
             let average = |sum: f64, n: u64| if n == 0 { "?".into() } else { format!("{:.2}", sum / n as f64) };
@@ -753,10 +765,9 @@ fn read(path: &Path) -> io::Result<Book> {
     let mut bytes = Vec::new();
     fs::File::open(path)?.take(MAX_SAVED).read_to_end(&mut bytes)?;
     let book: Book = serde_json::from_slice(&bytes)?;
-    let bad_hour = book
-        .hours
-        .iter()
-        .any(|(&at, parts)| at % HOUR != 0 || parts.len() > 5 || parts.iter().any(|s| s.through / HOUR != at / HOUR));
+    let bad_hour = book.hours.iter().any(|(&at, parts)| {
+        at % HOUR != 0 || parts.len() > 5 || parts.iter().any(|s| s.through / HOUR != at / HOUR || !s.talks.valid())
+    });
     let too_many = book.fights.len() > FIGHTS || book.bot_fights.len() > FIGHTS;
     if book.version != FORMAT || book.hours.len() > 25 || bad_hour || too_many {
         return Err(io::ErrorKind::InvalidData.into());
@@ -807,6 +818,8 @@ impl Writer {
         let version = option_env!("GIT_SHA")
             .or(option_env!("GITHUB_SHA"))
             .filter(|s| (7..=64).contains(&s.len()) && s.bytes().all(|b| b.is_ascii_hexdigit()))
+            // Enough to find it by. Whoever passes the report on takes long words for secrets.
+            .map(|s| &s[..s.len().min(12)])
             .unwrap_or(env!("CARGO_PKG_VERSION"));
         let run = Run { version, started, health_page };
         let (send, mut receive) = tokio::sync::watch::channel(());
@@ -815,7 +828,7 @@ impl Writer {
             loop {
                 let now = today();
                 day.borrow_mut().prune(now);
-                let book = day.borrow().book.clone();
+                let book = day.borrow().snapshot(now);
                 write_report(dir.clone(), book, run, now, &mut failed).await;
                 if receive.changed().await.is_err() {
                     break;
@@ -844,11 +857,18 @@ impl Writer {
 
 #[cfg(test)]
 pub(crate) fn from_facts(facts: Vec<Fact>) -> String {
+    from_bots([("Bot", facts)])
+}
+
+#[cfg(test)]
+pub(crate) fn from_bots<'a>(heard: impl IntoIterator<Item = (&'a str, Vec<Fact>)>) -> String {
     let mut day = Day::default();
-    for fact in facts {
-        day.record(100, "Bot", None, fact);
+    for (bot, facts) in heard {
+        for fact in facts {
+            day.record(100, bot, None, fact);
+        }
     }
-    day.book.text(&Run { version: "test", started: 0, health_page: false }, 100, None)
+    day.snapshot(120).text(&Run { version: "test", started: 0, health_page: false }, 120, None)
 }
 
 #[cfg(test)]
@@ -880,6 +900,17 @@ mod tests {
     fn even_a_bad_day_fits_and_the_important_parts_come_first() {
         let mut day = Day::default();
         day.start(RUN.started);
+        for n in 0..40 {
+            let mut line = talks::Line::new(&opponent(n), None, true, 0.0);
+            line.matched(&crate::brain::talk::Answer {
+                hear: vec![format!("question {n} {}", "x".repeat(80))],
+                say: Vec::new(),
+                game: false,
+                beginners: false,
+                remembered: None,
+            });
+            day.record(NOON - 20, "Bot 01", HERE, Fact::Talk(line));
+        }
         for n in 0..30 {
             day.count(NOON, &[status(&format!("Bot {n:02}"), 8)]);
         }
@@ -898,6 +929,9 @@ mod tests {
         let text = day.book.text(&RUN, NOON, Some(1234));
         check(&text);
         assert_eq!(text.matches(" level ").count(), 30);
+        assert!(text.contains("Lines meant for a bot 40  no bot answered within 15 seconds 40"));
+        assert_eq!(text.lines().filter(|l| l.starts_with("topic ")).count(), 10);
+        assert_eq!(text.lines().filter(|l| l.starts_with("player ")).count(), 10);
         assert!(text.contains("killed by Rat"));
         assert!(text.contains("stuck 10000  2026-12-30 12:00:00 UTC Bot 01 at 1,2,3"));
         assert!(text.contains("85 more fights"));
@@ -917,7 +951,16 @@ mod tests {
         assert!(text.len() > 15_799);
         assert!(!text.contains("never print this reason"));
         let mut rest = text.as_str();
-        let parts = ["abcdef0", "1234 KiB", "FAULTS", "stuck 10000", "FIGHTS WITH PLAYERS", "Mate JJ", "BY HOUR"];
+        let parts = [
+            "abcdef0",
+            "1234 KiB",
+            "FAULTS",
+            "stuck 10000",
+            "FIGHTS WITH PLAYERS",
+            "Mate JJ",
+            "TALKS WITH PLAYERS",
+            "BY HOUR",
+        ];
         for part in parts {
             rest = rest.split_once(part).unwrap().1;
         }
