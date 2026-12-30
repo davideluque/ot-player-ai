@@ -864,8 +864,13 @@ impl Pack {
     }
 
     pub(super) fn bag_full(&self, world: &World) -> bool {
-        let bag = self.bag.and_then(|number| world.containers.get(&number));
-        bag.is_some_and(|bag| bag.capacity > 0 && bag.items.len() >= usize::from(bag.capacity))
+        self.free_places(world) == 0
+    }
+
+    /// As many as anybody could want while the bot does not know how large its backpack is.
+    fn free_places(&self, world: &World) -> usize {
+        let bag = self.bag.and_then(|number| world.containers.get(&number)).filter(|bag| bag.capacity > 0);
+        bag.map_or(usize::MAX, |bag| usize::from(bag.capacity).saturating_sub(bag.items.len()))
     }
 
     /// Everything the bot has on it: what it wears or holds, and what is in the
@@ -1280,9 +1285,10 @@ impl Pack {
         if self.job.is_none() {
             return false;
         }
-        let wants_food = self.food_at_hand(world, knowledge) < def.food;
+        let food = self.food_at_hand(world, knowledge);
+        let wants_food = food < def.food;
         let bag = self.carried(world);
-        let full = self.bag_full(world);
+        let places = self.free_places(world);
         let hands_free = self.hands_free(now);
         let Some(job) = self.job.as_mut() else { return false };
         let things = &world.rules.things;
@@ -1382,9 +1388,18 @@ impl Pack {
             let name = world.items().name(item.id).to_lowercase();
             def.take.contains(&name) || knowledge.food(item.id).is_some() || throws(item)
         };
+        // The last free place is for coins, unless gold has one: with it gone, that all stays
+        // behind. Only what the bot is better off with may have it too.
+        let coin = |item: &Item| things.coin(&world.items().name(item.id).to_lowercase());
+        let spare = usize::from(!bag.iter().any(|own| coin(own) == 1 && own.count() < things.pile));
+        let matters = |item: &Item| {
+            let starving = food == 0 && knowledge.food(item.id).is_some();
+            coin(item) > 0 || throws(item) || starving || self.is_better(world, item.id)
+        };
         // The server fills the first pile that is not full.
         let fits = |item: &Item| {
-            if !full {
+            let left_free = if matters(item) { 0 } else { spare };
+            if places > left_free {
                 return item.count().min(things.pile);
             }
             if !world.items().get(item.id).is_some_and(|kind| kind.is_stackable()) {
@@ -2148,6 +2163,41 @@ pub(crate) mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn the_last_free_place_is_for_coins() {
+        let at = Position::new(102, 102, 7);
+        let mut world = World::new(std::rc::Rc::new(items()), crate::profile::rules());
+        world.pos = Some(at);
+        world.stats.free_capacity = 100_000;
+        let take = vec!["gold coin".into(), "platinum coin".into(), "sword".into()];
+        let loot = Loot { take, free_ounces: 17, food: 12, worth: None, keep: Vec::new() };
+        let (mut knowledge, mut mover, mut rng) = (Knowledge::default(), Mover::default(), Rng::seeded(1));
+        knowledge.learn_foods(&[ot_data::foods::Food { item: HAM, filling: 30 }]);
+        let gold = |count| Item { id: COIN, subtype: Some(count) };
+        let mut takes = |carried: &[Item], body: &[Item]| {
+            world.containers.insert(0, Container { capacity: 3, items: carried.to_vec(), ..Default::default() });
+            world.containers.insert(1, Container { items: body.to_vec(), ..Default::default() });
+            let job = Job { at, open: Some(1), ..Job::default() };
+            let mut pack = Pack { job: Some(job), ..Pack::default() }.with_open_bag(0);
+            let mut out = Vec::new();
+            pack.loot(&loot, &world, &knowledge, &mut mover, &mut rng, false, 1.0, &mut out);
+            match out[..] {
+                [Deed::MoveThing { item_id, .. }] => Some(item_id),
+                _ => None,
+            }
+        };
+        let sword = Item::new(SWORD);
+        assert_eq!(takes(&[sword], &[sword, gold(5)]), Some(SWORD), "two places");
+        assert_eq!(takes(&[sword, sword], &[sword, gold(5)]), Some(COIN), "one place, and no coins yet");
+        assert_eq!(takes(&[sword, gold(100)], &[sword, gold(5)]), Some(COIN), "no more fit on that pile");
+        assert_eq!(takes(&[sword, gold(40)], &[sword, gold(5)]), Some(SWORD), "the coins have their place");
+        assert_eq!(takes(&[sword, sword], &[sword]), None);
+        assert_eq!(takes(&[sword, sword], &[sword, Item::new(PLATINUM)]), Some(PLATINUM));
+        let ham = Item::new(HAM);
+        assert_eq!(takes(&[sword, sword], &[ham]), Some(HAM), "with nothing to eat that comes first");
+        assert_eq!(takes(&[sword, ham], &[ham, gold(5)]), Some(COIN), "it has something to eat");
     }
 
     #[test]
