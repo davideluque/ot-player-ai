@@ -1868,7 +1868,7 @@ impl Brain {
                 && !people.picked_on(&foe.name, now)
                 && !people.helped_against(&foe.name, *last)
                 && !self.shared.on_island(world)
-                && !tree::keeps_away_from(&around, here);
+                && !tree::keeps_away_but_for(self.left_because_of(&foe.name), &around, here);
             calls.then_some((foe, odds, *last, runs))
         });
         if let Some(id) = stopped {
@@ -1877,12 +1877,13 @@ impl Brain {
         let busy = world.dead
             || runs
             || stays
-            || at_it > 0
+            || !blows.is_empty()
             || harmless
             || kit.armed != pack::Armed::Ready
-            || self.rescuer.whom().is_some()
-            || self.reflexes.target().is_some_and(|id| self.reflexes.helping != Some(id));
-        let help = self.friends(world, &mut people, request, busy, now, out);
+            || self.rescuer.whom().is_some();
+        // Monsters come first, for whoever helps as for whoever is struck.
+        let held_up = monsters > 0 || self.reflexes.target().is_some_and(|id| self.reflexes.helping != Some(id));
+        let help = self.friends(world, &mut people, request, busy, now, out).filter(|_| !held_up);
         let helping = match help {
             Some(reflexes::Urge::Fight { id }) => Some(id),
             _ => None,

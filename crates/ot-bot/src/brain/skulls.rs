@@ -7,7 +7,11 @@ use ot_game::{Condition, CreatureKind, Position, Skull};
 pub(super) enum Decision {
     Thinking(f64),
     Watching,
-    Left(f64),
+    /// Until when, and the place it left.
+    Left {
+        until: f64,
+        place: Position,
+    },
 }
 
 fn within_reach(world: &World, here: Position, from: Position) -> bool {
@@ -20,6 +24,14 @@ fn within_reach(world: &World, here: Position, from: Position) -> bool {
 }
 
 impl Brain {
+    /// The place it left because of this player's skull. No request to leave: that one counts for more.
+    pub(super) fn left_because_of(&self, name: &str) -> Option<Position> {
+        match self.skulls.get(&name.to_lowercase()) {
+            Some(Decision::Left { place, .. }) => Some(*place),
+            _ => None,
+        }
+    }
+
     /// Look again every turn: somebody standing still can acquire a skull.
     /// Returns whether to run sooner from a fight.
     pub(super) fn sees_skulls(&mut self, world: &World, here: Position, blows: &[(u32, f64)], now: f64) -> bool {
@@ -44,6 +56,8 @@ impl Brain {
                     || blows.iter().any(|&(id, _)| id == c.id)
                     || self.shared.bots.borrow().contains(&name)
                     || self.goes_along_with(&c.name)
+                    // It said yes to a friend: whoever they strike at is no reason to go.
+                    || self.shared.bands.borrow().helps_against(self.shared.owner, &c.name)
                 {
                     continue;
                 }
@@ -55,7 +69,7 @@ impl Brain {
         }
         // The name survives a change of creature id. Only leaving outlasts the meeting.
         self.skulls.retain(|name, choice| {
-            matches!(choice, Decision::Left(until) if now < *until) || nearby.iter().any(|(who, _)| who == name)
+            matches!(choice, Decision::Left { until, .. } if now < *until) || nearby.iter().any(|(who, _)| who == name)
         });
         // While defending itself it leaves the decision and the flight to the duel.
         if nearby.is_empty() || !blows.is_empty() {
@@ -75,7 +89,8 @@ impl Brain {
                 if stays {
                     *choice = Decision::Watching;
                 } else {
-                    *choice = Decision::Left(now + self.behavior.company.stay_away_minutes * 60.0);
+                    let until = now + self.behavior.company.stay_away_minutes * 60.0;
+                    *choice = Decision::Left { until, place: place.unwrap_or(here) };
                     leaves = Some(colour);
                 }
             }
@@ -85,7 +100,7 @@ impl Brain {
         if let Some(colour) = leaves {
             self.shared.people.borrow_mut().tell_for_good(Story::leaves_skull(colour), now);
             if place.is_some() || self.company.with().is_some() {
-                self.company.give_way(place.unwrap_or(here), now);
+                self.company.leaves(place.unwrap_or(here), now);
             }
             if place.is_none() || hurt {
                 self.gets_out = Some(now);

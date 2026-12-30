@@ -44,6 +44,13 @@ enum Reply {
     Done,
 }
 
+impl super::band::Bands {
+    pub(super) fn helps_against(&self, owner: u32, name: &str) -> bool {
+        let coming = |f: &Friend| f.owner == owner && matches!(f.reply, Reply::Coming { .. });
+        self.calls.iter().any(|call| call.name.eq_ignore_ascii_case(name) && call.friends.iter().any(coming))
+    }
+}
+
 impl Call {
     pub(super) fn stays(&mut self, owner: u32) -> bool {
         self.friends.retain(|f| f.owner != owner);
@@ -106,7 +113,10 @@ impl Call {
         let speed = world.me().map_or(walking.usual_speed, |me| me.speed).max(1);
         let steps = f64::from(here.distance(self.at));
         let far = steps * walking.step_seconds(walking.usual_ground, speed, false) > WALK_SECONDS;
-        let skull = brain.skulls.get(&self.name.to_lowercase());
+        // The attacker's own skull keeps no friend away, nor does the place left
+        // because of it. Another killer does, and so does a request to leave.
+        let name = self.name.to_lowercase();
+        let left = brain.left_because_of(&name);
         let forbidden = brain.behavior.temperaments.real_players == RealPlayers::Off && !brain.may_fight(&self.name);
         let safe = knowledge.is_safe(here) || world.conditions.has(Condition::InProtectionZone);
         let mut why = if Instant::now() >= self.until {
@@ -121,7 +131,7 @@ impl Call {
             Some("took too long to answer")
         } else if busy || brain.fleeing || brain.at_a_counter || world.shop.is_some() || brain.making_room.is_some() {
             if !coming {
-                return None; // It may still finish the monster at hand in time.
+                return None; // It may still be free in time.
             }
             Some("busy or in trouble")
         } else if seen && safe {
@@ -129,11 +139,11 @@ impl Call {
         } else if health_share(world) < HEALTH_TO_GO_ALONG {
             Some("hurt")
         } else if brain.company.gives_way(now, brain.behavior.company.stay_away_minutes)
-            || tree::keeps_away_from(&around, self.at)
-            || foe.is_some_and(|c| tree::keeps_away_from(&around, c.pos))
+            || tree::keeps_away_but_for(left, &around, self.at)
+            || foe.is_some_and(|c| tree::keeps_away_but_for(left, &around, c.pos))
         {
             Some("asked to leave")
-        } else if brain.skulls.values().any(|d| matches!(d, skulls::Decision::Left(_))) {
+        } else if brain.skulls.iter().any(|(who, d)| *who != name && matches!(d, skulls::Decision::Left { .. })) {
             Some("keeping away from a killer")
         } else if here.z != self.at.z || far || (!seen && now - since > WALK_SECONDS) || brain.mover.no_way_to(self.at)
         {
@@ -153,13 +163,6 @@ impl Call {
         } else {
             None
         };
-        if why.is_none() && matches!(skull, Some(skulls::Decision::Thinking(_))) {
-            if coming {
-                brain.mover.stop();
-                return Some(Urge::Stay);
-            }
-            return None;
-        }
         let level = world.stats.level;
         if why.is_none() && !coming {
             // Count only those actually coming, including this bot if it says yes.
@@ -659,34 +662,33 @@ why = ["why"]
     }
 
     #[test]
-    fn a_friend_finishes_a_rat_then_comes_if_there_is_still_time() {
-        for seconds in [12, 35] {
-            let (mut caller, mut friends) = group(1);
-            let p = &mut friends[0];
+    fn a_friend_finishes_the_rats_at_it_first_and_then_goes_on_helping() {
+        let (mut caller, mut friends) = group(1);
+        let p = &mut friends[0];
+        let mut now = 0.0;
+        for round in 1..=2 {
             let thing = creature(RAT, "Rat", true, 0);
             let pos = Position::new(99, 101, 7);
-            p.world.apply(Report::TileAdd { pos, stack_pos: 1, thing }, 0.0, &mut Vec::new());
-            for i in 1..=seconds * 4 {
-                let now = f64::from(i) / 4.0;
-                caller.hit("Ana", now);
-                caller.tick(now);
-                p.brain.on_events(&p.world, &[Event::AttackedBy { id: RAT }], now);
-                p.tick(now);
+            p.world.apply(Report::TileAdd { pos, stack_pos: 1, thing }, now, &mut Vec::new());
+            for with_rat in [true, false] {
+                for _ in 0..48 {
+                    now += 0.25;
+                    caller.hit("Ana", now);
+                    caller.tick(now);
+                    if with_rat {
+                        p.brain.on_events(&p.world, &[Event::AttackedBy { id: RAT }], now);
+                    }
+                    p.tick(now);
+                }
+                let target = if with_rat { RAT } else { ANA };
+                assert_eq!(p.brain.reflexes.target(), Some(target), "round {round}");
+                if with_rat {
+                    p.world.creatures.remove(&RAT);
+                    p.brain.on_events(&p.world, &[Event::CreatureGone { id: RAT }], now);
+                }
             }
-            assert!(caller.messages().next().is_some());
-            assert_eq!(p.brain.reflexes.target(), Some(RAT));
-            assert_eq!(p.when(Deed::Attack(ANA)), None);
-            p.world.creatures.get_mut(&RAT).unwrap().health_percent = 0;
-            let end = f64::from(seconds);
-            p.brain.on_events(&p.world, &[Event::CreatureGone { id: RAT }], end);
-            for i in 1..=8 {
-                let now = end + f64::from(i) / 4.0;
-                caller.hit("Ana", now);
-                caller.tick(now);
-                p.tick(now);
-            }
-            assert_eq!(p.when(Deed::Attack(ANA)).is_some(), seconds == 12);
         }
+        assert_eq!(p.messages().count(), 1, "it says once that it comes");
     }
 
     #[test]
@@ -704,8 +706,8 @@ why = ["why"]
     }
 
     #[test]
-    fn a_call_does_not_override_distance_health_a_trade_a_skull_or_a_request_to_leave() {
-        for reason in ["far", "hurt", "trade", "skull", "unmarked", "leave"] {
+    fn a_call_does_not_override_distance_health_a_trade_another_killer_or_a_request_to_leave() {
+        for reason in ["far", "hurt", "trade", "skull", "unmarked", "leave", "both"] {
             let (mut caller, mut friends) = group(1);
             let p = &mut friends[0];
             match reason {
@@ -713,11 +715,16 @@ why = ["why"]
                 "hurt" => p.world.stats.health = 80,
                 "trade" => p.world.shop = Some(Default::default()),
                 "skull" => {
-                    p.world.creatures.get_mut(&ANA).unwrap().skull = Skull::Red;
+                    p.world.creatures.get_mut(&BEN).unwrap().skull = Skull::Red;
                     p.brain.personality.brave = 0.4;
                     Rc::make_mut(&mut p.brain.behavior).company.skull_seconds = (0.1, 0.2);
                 }
                 "unmarked" => p.world.creatures.get_mut(&ANA).unwrap().skull = Skull::None,
+                "both" => {
+                    p.world.creatures.get_mut(&ANA).unwrap().skull = Skull::White;
+                    p.brain.personality.brave = 0.4;
+                    p.brain.company.give_way(Position::new(500, 101, 7), 0.0);
+                }
                 _ => p.brain.shared.claims.borrow_mut().keep_away_from(
                     caller.world.pos.unwrap(),
                     p.brain.shared.owner,
@@ -730,6 +737,53 @@ why = ["why"]
             assert!(p.messages().next().is_none(), "{reason}");
             assert!(p.when(Deed::Attack(ANA)).is_none(), "{reason}");
             assert!(p.brain.news().iter().any(|line| line.contains("does not come")), "{reason}");
+        }
+    }
+
+    #[test]
+    fn a_friend_who_left_because_of_the_attackers_skull_comes_when_called() {
+        for (brave, seconds) in [(0.4, (0.1, 0.2)), (0.4, (12.0, 12.5)), (1.0, (0.1, 0.2))] {
+            let (mut caller, mut friends) = group(1);
+            let p = &mut friends[0];
+            p.world.creatures.get_mut(&ANA).unwrap().skull = Skull::White;
+            p.brain.personality.brave = brave;
+            p.likes("Bot 0");
+            Rc::make_mut(&mut p.brain.behavior).company.skull_seconds = seconds;
+            fight(&mut caller, &mut friends, 35);
+            let p = &mut friends[0];
+            assert!(p.when(Deed::Attack(ANA)).is_some(), "{brave} {seconds:?}: {:?}", p.brain.news());
+            assert_eq!(p.when(Deed::Attack(BEN)), None);
+            assert_eq!(p.brain.reflexes.target(), Some(ANA), "and stays to the end");
+        }
+    }
+
+    #[test]
+    fn a_struck_bot_calls_even_where_it_was_leaving_because_of_that_skull_but_not_after_a_request() {
+        for asked in [false, true] {
+            let (mut caller, mut friends) = group(1);
+            caller.world.creatures.get_mut(&ANA).unwrap().skull = Skull::White;
+            caller.brain.personality.brave = 0.4;
+            Rc::make_mut(&mut caller.brain.behavior).company.skull_seconds = (0.1, 0.2);
+            for tick in 1..=8 {
+                caller.tick(f64::from(tick) / 8.0);
+            }
+            let here = caller.world.pos.unwrap();
+            assert_eq!(caller.brain.left_because_of("Ana"), Some(here));
+            if asked {
+                let near = here.offset(1, 0).unwrap();
+                let (claims, minute) = (&caller.brain.shared.claims, Duration::from_secs(60));
+                claims.borrow_mut().keep_away_from(near, caller.brain.shared.owner, minute);
+            }
+            caller.brain.personality.brave = 1.0;
+            for tick in 5..=100 {
+                let now = f64::from(tick) / 4.0;
+                if tick % 4 == 1 {
+                    caller.hit("Ana", now);
+                }
+                caller.tick(now);
+                friends[0].tick(now);
+            }
+            assert_eq!(caller.messages().next().is_some(), !asked);
         }
     }
 
