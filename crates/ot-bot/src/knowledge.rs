@@ -175,8 +175,10 @@ pub struct Ground {
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Prey {
-    /// Average health per kill, and how many monsters come back each minute.
+    /// Monsters already there at the start of a trip.
+    pub count: u32,
     pub average_health: f64,
+    /// Returns per minute, discounted for time in sight of the hunter.
     pub returns_per_minute: f64,
     /// Experience for a kill, on average over the monsters there.
     pub experience: u32,
@@ -218,20 +220,19 @@ impl Ground {
     /// Only the kinds the weapon can hurt contribute kills. All still count for danger.
     pub(crate) fn prey_where(&self, hurts: impl Fn(&str) -> bool) -> Prey {
         let mut prey = Prey::default();
-        let mut count = 0u32;
         for ((name, n), kind) in self.monsters.iter().zip(&self.by_kind) {
             if hurts(name) {
-                count += n;
+                prey.count += n;
                 prey.returns_per_minute += kind.returns_per_minute;
                 prey.average_health += kind.average_health * f64::from(*n);
                 prey.experience += kind.experience * n;
                 prey.pay += kind.pay * f64::from(*n);
             }
         }
-        if count > 0 {
-            prey.average_health /= f64::from(count);
-            prey.experience /= count;
-            prey.pay /= f64::from(count);
+        if prey.count > 0 {
+            prey.average_health /= f64::from(prey.count);
+            prey.experience /= prey.count;
+            prey.pay /= f64::from(prey.count);
         }
         prey
     }
@@ -1137,11 +1138,17 @@ impl Knowledge {
         // a large world has tens of thousands of monsters, too many to try them all.
         let square = |pos: Position| (pos.x / GROUND_LINK as u16, pos.y / GROUND_LINK as u16);
         let mut grid: HashMap<(u16, u8, u16, u16), Vec<usize>> = HashMap::new();
+        // The view fits within GROUND_LINK, so we already visit every pair in sight.
+        // Each spot also sees itself.
+        let sight = self.rules.sight;
+        let mut seen_from = vec![1u32; members.len()];
         for (b, (pos, _)) in members.iter().enumerate() {
             let ((x, y), region) = (square(*pos), self.region(*pos));
             for (nx, ny) in (0..9).map(|i| ((x + i % 3).wrapping_sub(1), (y + i / 3).wrapping_sub(1))) {
                 for &a in grid.get(&(region, pos.z, nx, ny)).into_iter().flatten() {
                     if members[a].0.distance(*pos) <= GROUND_LINK {
+                        seen_from[a] += u32::from(sight.can_see(*pos, members[a].0));
+                        seen_from[b] += u32::from(sight.can_see(members[a].0, *pos));
                         let (ra, rb) = (root(&mut group, a), root(&mut group, b));
                         group[ra.max(rb)] = ra.min(rb);
                     }
@@ -1164,8 +1171,12 @@ impl Knowledge {
                 let spawn = members[*i].1;
                 let (count, returns) = counts.entry(&spawn.name).or_default();
                 *count += 1;
+                // A monster cannot return while the hunter sees its spot. Assume
+                // the hunter spends equal time at each spot on the ground.
+                let unseen = f64::from(n - seen_from[*i]) / f64::from(n);
                 // With no time on the map, assume a minute before adjusting for the server.
-                *returns += 60.0 * self.rules.fights.respawn_rate / f64::from(spawn.respawn_seconds.unwrap_or(60));
+                let seconds = f64::from(spawn.respawn_seconds.unwrap_or(60));
+                *returns += unseen * 60.0 * self.rules.fights.respawn_rate / seconds;
             }
             let mut threat = Some(Threat::default());
             let mut fiercest: Vec<(u32, f64)> = Vec::new();
@@ -1173,6 +1184,7 @@ impl Knowledge {
             for (&name, &(count, returns_per_minute)) in &counts {
                 let monster = monsters.get(name);
                 let prey = Prey {
+                    count,
                     average_health: monster.map_or(0.0, |m| f64::from(m.health)),
                     experience: monster.map_or(0, |m| m.experience),
                     returns_per_minute,
@@ -2205,9 +2217,9 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn a_mixed_ground_counts_each_monsters_health_and_own_time_to_return() {
+    fn in_a_long_cave_only_the_far_end_is_out_of_sight() {
         use ot_data::monsters::Monster;
-        let (map, mut spawns) = town(&["T...ssr"]);
+        let (map, mut spawns) = town(&["T...s.......s.......r"]);
         spawns[0].respawn_seconds = Some(30);
         spawns[1].respawn_seconds = Some(120);
         let mut monsters = Monsters::default();
@@ -2219,21 +2231,25 @@ pub(crate) mod tests {
         let g = &mut k.grounds[0];
         g.by_kind[1].pay = 50.0;
         assert_eq!(g.prey().average_health, 40.0);
-        assert_eq!(g.prey().returns_per_minute, 2.0 + 0.5 + 1.0, "one minute when the map says nothing");
+        // Each end is hidden from one of the three spots. The middle snake is always in sight.
+        assert_eq!(g.prey().returns_per_minute, (2.0 + 1.0) / 3.0, "one minute when the map says nothing");
         let snakes = g.prey_where(|name| name != "Rat");
-        assert_eq!(snakes, Prey { average_health: 15.0, returns_per_minute: 2.5, experience: 5, pay: 0.0 });
+        assert_eq!(
+            snakes,
+            Prey { count: 2, average_health: 15.0, returns_per_minute: 2.0 / 3.0, experience: 5, pay: 0.0 }
+        );
     }
 
     #[test]
     fn the_servers_pace_applies_once_to_each_return() {
-        let (map, mut spawns) = town(&["T...ssr"]);
+        let (map, mut spawns) = town(&["T...s.......r.......s"]);
         spawns[0].respawn_seconds = Some(30);
-        spawns[1].respawn_seconds = Some(120);
+        spawns[2].respawn_seconds = Some(120);
         let rules = crate::profile::Profile::named("canary-860").unwrap().rules();
         let k = Knowledge::build(map, &item_types(), &spawns, &Monsters::default(), &passages(), rules, |_| None);
         let ground = &k.grounds[0];
-        assert_eq!(ground.prey_where(|name| name == "Snake").returns_per_minute, 7.5);
-        assert_eq!(ground.prey().returns_per_minute, 10.5);
+        assert_eq!(ground.prey_where(|name| name == "Snake").returns_per_minute, 7.5 / 3.0);
+        assert_eq!(ground.prey().returns_per_minute, 7.5 / 3.0);
     }
 
     #[test]

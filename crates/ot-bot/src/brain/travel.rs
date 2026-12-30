@@ -123,6 +123,8 @@ pub struct Eye<'a> {
     pub friends: &'a [(String, f64, usize)],
     /// There is somewhere to hunt where it is.
     pub can_hunt: bool,
+    /// What the weapon in hand can hurt.
+    pub hurts: &'a dyn Fn(&str) -> bool,
     /// What a shop in that city has for it that none here has.
     pub wares: &'a dyn Fn(usize) -> Option<String>,
     /// In seconds since 1970.
@@ -159,7 +161,7 @@ impl Eye<'_> {
     }
 
     fn could_live_in(&self, city: usize) -> bool {
-        hunting::any(self.knowledge, self.knowledge.cities()[city].temple, self.hunter)
+        hunting::any(self.knowledge, self.knowledge.cities()[city].temple, self.hunter, self.hurts)
     }
 
     fn journey(&self, to: usize, why: Why, reason: String) -> Journey {
@@ -405,6 +407,7 @@ mod tests {
             voyages,
             friends,
             can_hunt: true,
+            hurts: &|_| true,
             wares: &|_| None,
             today: TODAY,
         };
@@ -474,6 +477,7 @@ mod tests {
             voyages: &[],
             friends: &[],
             can_hunt: true,
+            hurts: &|_| true,
             wares: &|_| None,
             today: TODAY,
         };

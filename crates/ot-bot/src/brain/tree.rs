@@ -1608,10 +1608,11 @@ mod tests {
             world.inventory[Slot::LeftHand] = Some(Item::new(weapon));
             brain.reflexes.does_nothing_for_tests(ROD, "rat");
             brain.reflexes.does_nothing_for_tests(ROD, "mystery beast");
-            let row = format!("......{near}............{}", "s".repeat(far));
+            let row = format!("::T:::{near}............{}", "s".repeat(far));
             let knowledge = crate::knowledge::tests::knowledge_with(&[&row], &monsters);
             brain.shared.knowledge = std::rc::Rc::new(knowledge);
             brain.tick(&world, 1.0, &mut Vec::new());
+            assert_eq!(brain.can_hunt, brain.trip.is_some(), "weapon {weapon}, near {near}, far {far}");
             let last_resort = brain.news().iter().any(|line| line.ends_with(", with nowhere else to go"));
             (brain.trip, last_resort)
         };
@@ -1624,6 +1625,7 @@ mod tests {
         // Even below half, only the club can earn the extra experience.
         assert_eq!(chosen(ROD, "ssssrrx", 12), (Some(1), false));
         assert_eq!(chosen(CLUB, "ssssrrx", 12), (Some(0), false));
+        assert_eq!(chosen(ROD, "rrx", 1), (Some(1), false));
         assert_eq!(chosen(ROD, "rrx", 0), (None, false));
     }
 

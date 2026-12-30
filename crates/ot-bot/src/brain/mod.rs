@@ -901,6 +901,7 @@ impl Brain {
             voyages: people.voyages(),
             friends: &friends,
             can_hunt: self.can_hunt || self.spent,
+            hurts: &|name| !self.reflexes.dull.does_nothing_to(world, name, now),
             wares: &wares,
             today: (self.clock)() as u64,
         };
@@ -1571,6 +1572,7 @@ impl Brain {
             hits_harder: world.rules.fights.hits_harder,
             helped_by: 0.0,
             hunt_cut: hunting::armed_cut(world.rules, with, level, lasting),
+            hunt_minutes: behavior.hunt_minutes,
             walk_cost: hunting::walk_cost(world.rules.walking, level, behavior.hunt_minutes),
             wants_gold: hunting::wants_gold(
                 shopping::gold(world, self.pack.carried(world)).saturating_add(self.savings().unwrap_or(0)),
@@ -1594,7 +1596,8 @@ impl Brain {
                 // Standing somewhere the map does not know as land (pushed onto
                 // something odd, or just arrived), there is no telling: ask again soon.
                 let home = self.shared.knowledge.home(here);
-                self.can_hunt = home.is_some_and(|home| hunting::any(&self.shared.knowledge, home, &hunter));
+                let hurts = |name: &str| !self.reflexes.dull.does_nothing_to(world, name, now);
+                self.can_hunt = home.is_some_and(|home| hunting::any(&self.shared.knowledge, home, &hunter, hurts));
                 let mut fears = hunting::fears(&self.shared.knowledge, here, &hunter);
                 self.crowded.retain(|(_, until)| now < *until);
                 self.can_hunt_known_until = now + if home.is_some() { CAN_HUNT_HOLDS_SECONDS } else { 3.0 };
