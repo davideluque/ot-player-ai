@@ -79,9 +79,12 @@ pub struct Tongue {
     /// To a question, by name or in the middle of a talk, that it cannot make out.
     #[serde(default)]
     pub unsure: Vec<String>,
-    /// How a question begins, with its first or second word. Few players type the question mark.
+    /// How a question begins. Few players type the question mark.
     #[serde(default)]
     pub asks: Vec<String>,
+    /// A word that may stand before that: "so where is it".
+    #[serde(default)]
+    pub leads: Vec<String>,
     /// To any other line of that kind it cannot make out.
     #[serde(default)]
     pub nods: Vec<String>,
@@ -489,19 +492,27 @@ impl Talker {
             Some((tongue, answer)) => (tongue, &answer.say),
             // Only a person is told that the bot did not get it.
             None if !a_bot && (named || privately || talking) => {
-                let begins = |rest: &[String]| {
-                    let asks = |tongue: &Tongue| tongue.asks.iter().any(|begin| rest.starts_with(&words_of(begin)));
-                    std::iter::once(before)
-                        .chain(0..defs.tongues.len())
-                        .find(|i| defs.tongues.get(*i).is_some_and(asks))
+                let asks = |tongue: &Tongue| {
+                    let said = match said.split_first() {
+                        Some((first, rest)) if tongue.leads.contains(first) => rest,
+                        _ => &said[..],
+                    };
+                    tongue.asks.iter().any(|begin| said.starts_with(&words_of(begin)))
                 };
+                let mut order = std::iter::once(before).chain(0..defs.tongues.len());
+                let begun = order.find(|i| defs.tongues.get(*i).is_some_and(asks));
+                if begun.is_none() && super::reactions::greets(scene.reactions, text) {
+                    return;
+                }
                 let marked = text.contains('?');
-                let asked = begins(&said).or_else(|| begins(said.get(1..)?)).or(marked.then_some(before));
+                let asked = begun.or(marked.then_some(before));
                 let Some(tongue) = defs.tongues.get(asked.unwrap_or(before)) else { return };
-                // Without the question mark it may be a hello, or meant for somebody beside them.
+                // Without the question mark it may be meant for somebody beside them. To an NPC
+                // one says keywords, no questions.
                 let beside = |c: &crate::world::Creature| match c.kind {
                     CreatureKind::Npc => {
-                        pos.is_some_and(|at| c.pos.z == at.z && c.pos.distance(at) <= world.rules.talk.npc_hears)
+                        asked.is_none()
+                            && pos.is_some_and(|at| c.pos.z == at.z && c.pos.distance(at) <= world.rules.talk.npc_hears)
                     }
                     _ => {
                         somebody(&c)
@@ -509,9 +520,8 @@ impl Talker {
                             && !scene.bots.contains(&c.name.to_lowercase())
                     }
                 };
-                let for_it = named || privately || !world.visible_creatures().any(beside);
-                if !marked && (!for_it || super::reactions::greets(scene.reactions, text)) {
-                    return;
+                if !(marked || named || privately) && world.visible_creatures().any(beside) {
+                    return reason(Outcome::Elsewhere);
                 }
                 if asked.is_none() {
                     // These words leave room for real answers.
@@ -875,8 +885,10 @@ mod tests {
             ("i found a dragon shield yesterday", &english.nods),
             ("what do you think of that", &english.unsure),
             ("so where is my old shield", &english.unsure),
+            ("i could use a better sword", &english.nods),
             ("Me it was huge", &english.nods),
             ("cuantos dragones caben en una casa", &spanish.unsure),
+            ("creo que si", &spanish.nods),
         ] {
             s.hears(text);
             let said = s.says(12.0);
@@ -915,6 +927,8 @@ mod tests {
         s.world.creatures.insert(npc.id, npc);
         s.hears("deposit all");
         assert!(s.says(12.0).is_empty());
+        s.hears("what do you think of that");
+        assert_eq!(s.says(12.0).len(), 1);
         s.hears("what level?");
         assert_eq!(s.says(12.0).len(), 1);
     }
@@ -1015,8 +1029,7 @@ mod tests {
         facts.extend(s.listen_to("Ana Lind", "unfamiliarprivatephrase", true));
         let report = crate::day::from_facts(facts);
         assert!(report.contains("Lines meant for a bot 2  no bot answered within 15 seconds 1"), "{report}");
-        assert!(report.contains("meant for somebody else 1"));
-        assert!(report.contains("not understood 1"));
+        assert!(report.contains("meant for somebody else 2"));
     }
 
     #[test]

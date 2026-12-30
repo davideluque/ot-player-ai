@@ -4407,7 +4407,7 @@ mod tests {
 
     #[test]
     fn a_hello_gets_one_line_and_a_spell_none() {
-        for (text, lines) in [("hi Me", 1), ("exura sio \"Me", 0), ("Me it was huge", 1)] {
+        for (text, lines) in [("hi Me", 1), ("hi Me?", 1), ("exura sio \"Me", 0), ("Me it was huge", 1)] {
             let (mut brain, world) = in_the_street("[plan.main]\nsteps = [{ wait = [50, 60] }]\n", 1);
             let files = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../behavior");
             let defs = Behavior::load(&files, &[], crate::profile::rules()).unwrap();
