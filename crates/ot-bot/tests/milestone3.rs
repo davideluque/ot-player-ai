@@ -120,6 +120,45 @@ fn beside_the_bot(sim: &Sim) -> Position {
 }
 
 #[tokio::test(flavor = "current_thread")]
+async fn an_attack_spell_names_the_monster_without_counting_as_healing() {
+    let reflexes = "[reflex.fight_back]\n[reflex.strike]\nkeep_mana = 0.5\nrunes = []";
+    let (sim, install) = bot_with_reflexes("m3-strike", reflexes, quick_fights(90, 0)).await;
+    let spell = r#"local spell = Spell("instant")
+spell:words("exori vis")
+spell:group("attack")
+spell:needTarget(true)
+spell:mana(20)
+spell:register()
+"#;
+    std::fs::write(install.dir.join("data/scripts/spells/strike.lua"), spell).unwrap();
+    let config = install.config();
+    let runtime = &config.paths.runtime;
+    std::fs::create_dir_all(runtime).unwrap();
+    let log = runtime.join("otbot.log");
+    ot_bot::log::open(&log).unwrap();
+    with_manager(&install, async {
+        sim.wait_for("the bot", Duration::from_secs(20), |events| {
+            events.iter().any(|e| matches!(e, SimEvent::Step { .. }))
+        })
+        .await;
+        sim.add_monster("Dragon", beside_the_bot(&sim), 200, 3);
+        // The sim only recognises its healing spell, so these words arrive as speech.
+        sim.wait_for("the attack spell", Duration::from_secs(20), |events| {
+            events.iter().any(|e| matches!(e, SimEvent::Said { text, .. } if text == "exori vis"))
+        })
+        .await;
+        let answer = control::send(runtime, Command::Status).await.unwrap().unwrap();
+        let bots: Vec<BotStatus> = serde_json::from_str(&answer).unwrap();
+        assert_eq!((bots[0].remedies, bots[0].lines_said), (0, 0));
+    })
+    .await
+    .unwrap();
+    let lines = std::fs::read_to_string(log).unwrap();
+    assert!(lines.lines().any(|line| line.ends_with("Bot 1: strikes: exori vis at Dragon")), "{lines}");
+    assert!(!ot_bot::report::tell(&config, None).unwrap().contains("exori vis"));
+}
+
+#[tokio::test(flavor = "current_thread")]
 async fn a_hurt_bot_heals_itself_with_a_spell_and_then_with_potions() {
     let reflexes = r#"
 [reflex.fight_back]
