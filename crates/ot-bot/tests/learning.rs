@@ -43,7 +43,7 @@ calm_after_seconds = 4
 
 [reflex.heal]
 below = 0.95
-potions = ["health potion"]
+potions = [{ name = "health potion", level = 0, vocations = [] }]
 "#;
 
 fn recordings(install: &Install) -> Vec<PathBuf> {
