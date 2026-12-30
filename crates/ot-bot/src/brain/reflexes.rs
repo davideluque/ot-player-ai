@@ -11,6 +11,7 @@
 //! starts over when the alarm has passed. The numbers come from the `[reflex.*]`
 //! sections of the behavior files.
 
+use super::duel::LET_GO_SECONDS;
 use super::dull::Dull;
 use super::pace::{self, Pace, Sight};
 use super::pieces::Surroundings;
@@ -21,7 +22,7 @@ use ot_data::spells::Spell;
 use ot_data::{Arms, ItemTypes, WeaponKind};
 use ot_game::deed::Speech;
 use ot_game::report::Notice;
-use ot_game::{CreatureKind, Place, Position, Rules, Slot};
+use ot_game::{Conditions, CreatureKind, Place, Position, Rules, Skull, Slot};
 use ot_game::{Deed, Stance};
 use std::collections::{HashMap, HashSet};
 
@@ -260,6 +261,10 @@ pub enum Urge {
 pub struct Reflexes {
     /// Who struck at the bot, and when last.
     attackers: HashMap<u32, f64>,
+    /// When the server last told of a blow by each player.
+    last_told: HashMap<u32, f64>,
+    /// When it last burnt, bled or was poisoned.
+    lingered_at: Option<f64>,
     /// The one that closes its way, and the target it has only for that.
     clearing: Option<u32>,
     begun: Option<u32>,
@@ -271,8 +276,8 @@ pub struct Reflexes {
     hardest: HashMap<String, u32>,
     /// How the fight from afar is going.
     aim: Option<Aim>,
-    /// The safety catch against attacking players is off.
-    catch_off: bool,
+    /// The player for whom the safety catch is off.
+    catch_off: Option<u32>,
     /// The creature the server was last asked to attack, and when.
     target: Option<u32>,
     asked_at: f64,
@@ -480,7 +485,9 @@ impl Reflexes {
         for event in events {
             match event {
                 Event::AttackedBy { id } => {
-                    self.attackers.insert(*id, now);
+                    // A player's blow that landed counts for longer than this.
+                    let at = self.attackers.entry(*id).or_insert(now);
+                    *at = at.max(now);
                     *self.struck.entry(*id).or_default() += 1;
                 }
                 Event::ManaSpent { amount } => self.dull.spent(*amount, now),
@@ -739,8 +746,26 @@ impl Reflexes {
         blows.sum::<u32>() < world.stats.health
     }
 
-    /// Says an attack spell at the monster it is fighting, when it has mana to
-    /// spare. Returns the words.
+    /// A mark alone never makes an enemy. Without one a blow may count as starting a fight.
+    fn may_answer(&self, around: &Surroundings, me: Me, foe: &Creature, now: f64) -> bool {
+        let world = around.world;
+        let fresh = |(id, at)| id == foe.id && now - at <= LET_GO_SECONDS;
+        me.fights == Some(foe.id)
+            // It may be the burn that still hurts, and not they.
+            && !self.lingers(world.conditions, now)
+            && self.catch_off == Some(foe.id)
+            && !self.fleeing
+            && !me.runs
+            && !me.stays
+            && !me.leaving
+            && !around.knowledge.is_safe(foe.pos)
+            && !world.conditions.has(ot_game::Condition::InProtectionZone)
+            && !super::company::in_a_party(foe.party_shield)
+            && matches!(foe.skull, Skull::Yellow | Skull::White | Skull::Red | Skull::Black)
+            && self.blows_of_players(world, now).into_iter().any(fresh)
+    }
+
+    /// Casts at its target, or shoots a rune. Returns the words or the rune's name.
     ///
     /// What strikes all around the bot it says only among two monsters or more,
     /// and never with another player in sight: it would strike them too.
@@ -758,9 +783,19 @@ impl Reflexes {
         let (world, stats) = (around.world, &around.world.stats);
         let here = world.pos?;
         let foe = world.creatures.get(&self.target?).filter(|c| c.visible)?;
-        let fights = foe.kind == CreatureKind::Monster && foe.health_percent > 0 && foe.pos.z == here.z;
-        let hurt = defs.heal.as_ref().is_some_and(|heal| health_share(world) < heal.below);
-        if world.dead || !fights || hurt || now < self.next_strike || around.knowledge.is_safe(here) {
+        if world.dead || foe.health_percent == 0 || foe.pos.z != here.z || now < self.next_strike {
+            return None;
+        }
+        let player = match foe.kind {
+            CreatureKind::Monster => false,
+            CreatureKind::Player if self.may_answer(around, me, foe, now) => true,
+            _ => return None,
+        };
+        let hurt = defs.heal.as_ref().is_some_and(|heal| {
+            let below = if player { self.heals_below(heal, me) } else { heal.below };
+            health_share(world) < below
+        });
+        if hurt || around.knowledge.is_safe(here) {
             return None;
         }
         self.refused.retain(|_, until| *until > now);
@@ -775,6 +810,9 @@ impl Reflexes {
         let among_them = among_them && self.ready(Sight::Crowd, world, now);
         let clear = distance <= 1 || world.clear_shot(here, foe.pos);
         let reaches = |s: &Spell| {
+            if player && !(s.strikes_one() && s.need_target && s.direct_hit) {
+                return false;
+            }
             if s.rune {
                 let (x, y) = if s.far_use { world.rules.fights.rune_range } else { (1, 1) };
                 let near = here.x.abs_diff(foe.pos.x) <= x && here.y.abs_diff(foe.pos.y) <= y;
@@ -793,7 +831,7 @@ impl Reflexes {
         let cornered = self.clearing == Some(foe.id)
             || (self.cutting == Some(foe.id) && self.gets_nowhere(now))
             || (distance == 1 && !ring(here).any(|p| world.standable(p)));
-        let keep = if cornered {
+        let keep = if cornered && !player {
             around.knowledge.healing.iter().filter(known).map(|s| s.mana).fold(reserve, u32::min)
         } else {
             reserve
@@ -804,19 +842,32 @@ impl Reflexes {
             .filter(known)
             .filter(|s| cost(s) <= stats.mana && reaches(s))
             .filter(|s| self.ready_at.get(&s.words).is_none_or(|at| now >= *at))
-            .filter(|s| !aimed(s) || !self.dull.spell_in_vain(s, foe, now))
+            .filter(|s| player || !aimed(s) || !self.dull.spell_in_vain(s, foe, now))
             .max_by_key(|s| (s.level, s.mana));
         let rune = || {
             if now < self.next_potion || me.parched || stats.max_health == 0 || health_share(world) < RUNE_HEALTH {
                 return None;
             }
-            // The next potion has to wait for the rune: its own, and that for somebody beside it.
+            // While hunting, save the next potion for somebody hurt beside it, too.
             let knowledge = around.knowledge;
             let hurt = |c: &crate::world::Creature| {
                 c.kind == CreatureKind::Player && c.id != world.player_id && c.health_percent < FRIEND_HURT_PERCENT
             };
-            if !self.stands_a_round(defs, world, knowledge, now) || world.visible_creatures().any(hurt) {
+            if !self.stands_a_round(defs, world, knowledge, now) || (!player && world.visible_creatures().any(hurt)) {
                 return None;
+            }
+            let usable = |r: &Rune| {
+                let s = r.usable(world, &knowledge.runes, me.vocation)?;
+                let ready = self.ready_at.get(&s.name).is_none_or(|at| now >= *at);
+                let carried = || world.inventory.items().chain(me.carried).any(|i| i.id == s.rune_id);
+                (ready && reaches(s) && !self.refused.contains_key(&s.name) && carried()).then_some(s)
+            };
+            if player {
+                // Listed best first. Otherwise try a spell, then the cheaper end of the list.
+                if self.pressed || health_share(world) <= 0.75 || foe.health_percent <= 20 {
+                    return strike.runes.iter().find_map(usable);
+                }
+                return if spell.is_none() { strike.runes.iter().rev().find_map(usable) } else { None };
             }
             let health = u64::from(knowledge.beast(&foe.name)?.health) * u64::from(foe.health_percent);
             let elements = knowledge.elements.get(&foe.name.to_lowercase());
@@ -830,13 +881,9 @@ impl Reflexes {
                 if !better || health < u64::from(r.health) * 100 {
                     return None;
                 }
-                let s = r.usable(world, &knowledge.runes, me.vocation)?;
+                let s = usable(r)?;
                 let resistance = elements.and_then(|e| e.get(&s.damage)).copied().unwrap_or(0);
-                if resistance >= RESISTANT_PERCENT || !reaches(s) || self.refused.contains_key(&s.name) {
-                    return None;
-                }
-                let ready = self.ready_at.get(&s.name).is_none_or(|at| now >= *at);
-                (ready && world.inventory.items().chain(me.carried).any(|i| i.id == s.rune_id)).then_some(s)
+                (resistance < RESISTANT_PERCENT).then_some(s)
             })
         };
         let (attack, name) = if let Some(s) = rune() {
@@ -846,7 +893,7 @@ impl Reflexes {
         } else {
             let s = spell?;
             out.push(Deed::Say(Speech::Say(s.words.clone())));
-            if aimed(s) {
+            if !player && aimed(s) {
                 self.dull.casts(world, s, foe, alone, now);
             }
             (s, &s.words)
@@ -1009,6 +1056,9 @@ impl Reflexes {
 
     /// Whether a reflex wants the body now, and what for.
     pub fn urge(&mut self, defs: &ReflexDefs, around: &Surroundings, me: Me, now: f64) -> Option<Urge> {
+        if around.world.conditions.lingers() {
+            self.lingered_at = Some(now);
+        }
         let attackers = self.attackers_now(defs, around.world, now);
         self.after_it_now = attackers.iter().map(|(id, _)| *id).collect();
         let in_vain = |id: &u32| self.in_vain(around.world, *id, now);
@@ -1289,7 +1339,7 @@ impl Reflexes {
         if self.target != Some(id) && now - self.asked_at >= ASK_AGAIN_SECONDS {
             // The client's safety catch is on against hitting players by accident:
             // off for the one fight that is meant, and only as that fight begins.
-            if foe.kind == CreatureKind::Player && !std::mem::replace(&mut self.catch_off, true) {
+            if foe.kind == CreatureKind::Player && self.catch_off.replace(id).is_none() {
                 out.push(Deed::FightModes { fight: Stance::Balanced, chase: false, secure: false });
             }
             out.push(Deed::Attack(id));
@@ -1341,6 +1391,21 @@ impl Reflexes {
         self.attackers.insert(id, now + PLAYER_BLOW_LINGERS_SECONDS);
     }
 
+    /// Whether something goes on hurting it, or did a moment ago: the last of it may be told of late.
+    fn lingers(&self, conditions: Conditions, now: f64) -> bool {
+        conditions.lingers() || self.lingered_at.is_some_and(|at| now - at <= LET_GO_SECONDS)
+    }
+
+    /// The server tells of a burn or a poison in the words of a blow, long after the one who
+    /// brought it has stopped. So while the bot has such a thing, only blows that come
+    /// quicker than that one after the other say that somebody still strikes.
+    pub fn told_of_blow(&mut self, id: u32, conditions: Conditions, now: f64) {
+        let before = self.last_told.insert(id, now);
+        if !self.lingers(conditions, now) || before.is_some_and(|at| now - at < TICK_SECONDS) {
+            self.struck_by(id, now);
+        }
+    }
+
     /// Nobody the bot may not fight stays its target, however it came to that
     /// (a plan, a reload that turned the switch off, an answer of the server
     /// taken for another); and the safety catch is on whenever no player is fought.
@@ -1349,12 +1414,12 @@ impl Reflexes {
         let at_a_player = target.is_some_and(|c| c.kind == CreatureKind::Player);
         let forbidden = target.is_some_and(|c| c.kind == CreatureKind::Player && !may_fight(&c.name));
         let at_a_monster = target.is_some_and(|c| c.kind == CreatureKind::Monster);
-        if forbidden || (self.catch_off && !at_a_player) {
+        if forbidden || (self.catch_off.is_some() && !at_a_player) {
             if !at_a_monster {
                 (self.target, self.aim) = (None, None);
                 out.push(Deed::Attack(0));
             }
-            if std::mem::take(&mut self.catch_off) {
+            if self.catch_off.take().is_some() {
                 out.push(Deed::FightModes { fight: Stance::Balanced, chase: false, secure: true });
             }
         }
@@ -1523,7 +1588,7 @@ impl Reflexes {
         // With the catch off the server may hold a player the bot no longer
         // knows of as its target (the server's answers are not told apart):
         // then the attack is called off whatever the bot believes.
-        let catch_was_off = std::mem::take(&mut self.catch_off);
+        let catch_was_off = self.catch_off.take().is_some();
         if catch_was_off {
             out.push(Deed::FightModes { fight: Stance::Balanced, chase: false, secure: true });
         }
@@ -1617,6 +1682,9 @@ pub(crate) fn health_share(world: &World) -> f64 {
     }
 }
 
+/// Nothing that goes on hurting does so more often than this: bleeding every two seconds, burns
+/// every three. Who strikes does it quicker.
+const TICK_SECONDS: f64 = 1.8;
 /// A player's blow is told of only when it lands: it is held to be going on
 /// for this much longer than a monster's.
 const PLAYER_BLOW_LINGERS_SECONDS: f64 = 8.0;
@@ -3011,12 +3079,206 @@ mod tests {
         assert_eq!(s.attack(5.0).len(), 1);
     }
 
-    #[test]
-    fn no_rune_even_on_a_player_it_has_decided_to_fight() {
+    const ANA: u32 = ME + 1;
+    const DEFENDING: Me = Me { vocation: "paladin", fights: Some(ANA), ..KNIGHT };
+    const SHOT: Deed = Deed::UseOnCreature { from: CARRIED, item_id: 401, creature_id: ANA };
+
+    fn duel(mana: u32) -> Setup {
         let mut s = Setup::with_rune(500);
+        s.world.apply(Report::TileRemove { pos: Position::new(101, 100, 7), stack_pos: 1 }, 0.0, &mut Vec::new());
+        s.appears(ANA, "Ana", 101, 100);
+        s.world.creatures.get_mut(&ANA).unwrap().skull = Skull::White;
+        s.world.stats.mana = mana;
+        s.reflexes.target = Some(ANA);
+        s.reflexes.catch_off = Some(ANA);
+        s.reflexes.struck_by(ANA, 1.0);
+        // The stronger spell also works in a direction if the target vanishes.
+        let spell = &mut s.knowledge.strikes[0];
+        spell.words = "exori con".into();
+        spell.need_target = true;
+        spell.direct_hit = true;
+        let rune = &mut s.knowledge.runes[0];
+        rune.group = "attack".into();
+        rune.aggressive = true;
+        rune.at_the_target = true;
+        rune.need_target = true;
+        rune.direct_hit = true;
+        s.defs.strike.as_mut().unwrap().runes[0].vocations = vec!["paladin".into()];
+        s
+    }
+
+    #[test]
+    fn monster_rules_still_apply_to_the_monster_alone() {
+        let mut s = Setup::with_rune(500);
+        s.world.stats.mana = 100;
+        // A spell that can fall back to a direction is still used on a monster.
+        assert_eq!(s.attack(1.0), [Deed::Say(Speech::Say("exori mort".into()))]);
+        // Even a player whose name is in the monster book needs a lawful duel.
         s.world.creatures.get_mut(&RAT).unwrap().kind = CreatureKind::Player;
-        let fighting = Me { vocation: "druid", fights: Some(RAT), ..KNIGHT };
-        assert!(s.attack_as(fighting, 1.0).is_empty());
+        let me = Me { vocation: "druid", fights: Some(RAT), ..KNIGHT };
+        assert!(s.attack_as(me, 10.0).is_empty());
+        s.world.stats.mana = 0;
+        assert!(s.attack_as(me, 10.0).is_empty());
+    }
+
+    #[test]
+    fn answers_only_the_attacker_even_with_a_hurt_bystander_beside_them() {
+        let mut s = duel(100);
+        s.appears(ANA + 1, "Ben", 101, 101);
+        s.world.creatures.get_mut(&(ANA + 1)).unwrap().health_percent = 10;
+        assert_eq!(s.attack_as(DEFENDING, 1.0), [Deed::Say(Speech::Say("exori con".into()))]);
+        s.reflexes.ready_at.insert("exori con".into(), 10.0);
+        assert_eq!(s.attack_as(DEFENDING, 6.0), [SHOT]);
+        assert_eq!(duel(69).attack_as(DEFENDING, 1.0), [SHOT], "keeps mana for healing");
+        let mut s = duel(100);
+        s.reflexes.target = Some(ANA + 1);
+        s.appears(ANA + 1, "Ben", 101, 101);
+        assert!(s.attack_as(DEFENDING, 1.0).is_empty());
+    }
+
+    #[test]
+    fn a_duel_and_an_open_catch_are_not_enough_without_a_recent_blow() {
+        for mana in [0, 100] {
+            let mut s = duel(mana);
+            s.reflexes.attackers.clear();
+            assert!(s.attack_as(DEFENDING, 1.0).is_empty());
+            s.reflexes.struck_by(ANA, 1.0);
+            let end = 1.0 + LET_GO_SECONDS;
+            assert_eq!(s.reflexes.players_attacking(&s.world, end + 0.1), [ANA]);
+            assert!(s.attack_as(DEFENDING, end + 0.1).is_empty());
+            s.reflexes.struck_by(ANA, end + 0.2);
+            assert_eq!(s.attack_as(DEFENDING, end + 0.3).len(), 1);
+        }
+    }
+
+    #[test]
+    fn a_burn_that_goes_on_is_not_somebody_who_goes_on_striking() {
+        let burning = Conditions::NONE.with(ot_game::Condition::Burning);
+        for (every, strikes) in [(3.0, false), (2.0, false), (0.8, true)] {
+            let mut s = duel(100);
+            let mut now = 1.0;
+            // The last of it is told of when the burn is over already.
+            for conditions in [burning; 9].into_iter().chain([Conditions::NONE]) {
+                now += every;
+                s.world.conditions = conditions;
+                s.server_says(Report::CreatureSquare { id: ANA, mark: Square::Attacking }, now);
+                s.reflexes.told_of_blow(ANA, conditions, now);
+                s.urge(DEFENDING, now);
+                assert!(s.attack_as(DEFENDING, now).is_empty(), "no spell while it cannot tell");
+            }
+            let last = s.reflexes.blows_of_players(&s.world, now).first().map_or(0.0, |&(_, at)| at);
+            assert_eq!(now - last <= LET_GO_SECONDS, strikes, "every {every} seconds");
+            now += LET_GO_SECONDS;
+            assert!(s.attack_as(DEFENDING, now + 0.1).is_empty());
+            s.reflexes.told_of_blow(ANA, Conditions::NONE, now + 0.2);
+            assert_eq!(s.attack_as(DEFENDING, now + 0.3).len(), 1);
+        }
+    }
+
+    #[test]
+    fn neither_spell_nor_rune_without_the_same_lawful_fight() {
+        for mana in [0, 100] {
+            let mut s = duel(mana);
+            for me in [
+                Me { fights: None, ..DEFENDING },
+                Me { fights: Some(ANA + 1), ..DEFENDING },
+                Me { runs: true, ..DEFENDING },
+                Me { leaving: true, ..DEFENDING },
+            ] {
+                assert!(s.attack_as(me, 1.0).is_empty());
+            }
+            for catch in [None, Some(ANA + 1)] {
+                s.reflexes.catch_off = catch;
+                assert!(s.attack_as(DEFENDING, 1.0).is_empty());
+            }
+            s.reflexes.catch_off = Some(ANA);
+            s.world.creatures.get_mut(&ANA).unwrap().skull = Skull::None;
+            assert!(s.attack_as(DEFENDING, 1.0).is_empty());
+            s.world.creatures.get_mut(&ANA).unwrap().skull = Skull::Yellow;
+            s.world.creatures.get_mut(&ANA).unwrap().party_shield = ot_game::PartyMark::Member;
+            assert!(s.attack_as(DEFENDING, 1.0).is_empty());
+            s.world.creatures.get_mut(&ANA).unwrap().party_shield = ot_game::PartyMark::None;
+            s.world.conditions = s.world.conditions.with(ot_game::Condition::InProtectionZone);
+            assert!(s.attack_as(DEFENDING, 1.0).is_empty());
+            s.world.conditions = Default::default();
+            assert_eq!(s.attack_as(DEFENDING, 1.0).len(), 1);
+        }
+    }
+
+    #[test]
+    fn even_alone_with_the_attacker_it_never_uses_an_indirect_spell_or_rune() {
+        let mut s = duel(100);
+        s.knowledge.strikes[0].direct_hit = false;
+        s.knowledge.runes[0].direct_hit = false;
+        assert!(s.attack_as(DEFENDING, 1.0).is_empty());
+        s.knowledge.strikes[0].at_the_target = false;
+        s.knowledge.strikes[0].around_the_caster = true;
+        assert!(s.attack_as(DEFENDING, 1.0).is_empty());
+        s.knowledge.runes[0].direct_hit = true;
+        assert_eq!(s.attack_as(DEFENDING, 1.0), [SHOT]);
+    }
+
+    #[test]
+    fn only_in_trouble_or_near_the_end_does_a_rune_come_before_a_spell() {
+        let cheap = Deed::UseOnCreature { from: CARRIED, item_id: 402, creature_id: ANA };
+        for (health, mana, theirs, expected) in [
+            (200, 100, 21, Deed::Say(Speech::Say("exori con".into()))),
+            (200, 100, 20, SHOT),
+            (150, 100, 100, SHOT),
+            (200, 0, 100, cheap),
+        ] {
+            let mut s = duel(mana);
+            s.world.stats.health = health;
+            s.world.creatures.get_mut(&ANA).unwrap().health_percent = theirs;
+            let runes = &mut s.defs.strike.as_mut().unwrap().runes;
+            runes.push(Rune { name: "cheap rune".into(), ..runes[0].clone() });
+            runes[0].kind = RuneKind::Spare;
+            let spells = &mut s.knowledge.runes;
+            spells.push(Spell { name: "cheap rune".into(), rune_id: 402, ..spells[0].clone() });
+            s.world.inventory[Slot::RightHand] = Some(Item::new(402));
+            assert_eq!(s.attack_as(DEFENDING, 1.0), [expected]);
+        }
+    }
+
+    #[test]
+    fn answering_still_needs_a_clear_shot_and_a_round_to_spare_for_a_rune() {
+        let mut s = duel(100);
+        s.world.creatures.get_mut(&ANA).unwrap().pos.x = 108;
+        assert!(s.attack_as(DEFENDING, 1.0).is_empty());
+        s.world.creatures.get_mut(&ANA).unwrap().pos.x = 102;
+        let between = Position::new(101, 100, 7);
+        let tile = s.world.tiles.remove(&between).unwrap();
+        assert!(s.attack_as(DEFENDING, 1.0).is_empty());
+        s.world.tiles.insert(between, tile);
+        s.world.stats.mana = 0;
+        s.world.stats.health = 139;
+        assert!(s.attack_as(DEFENDING, 1.0).is_empty());
+        s.world.stats.health = 200;
+        s.appears(RAT, "Rat", 100, 101);
+        let beast = Beast { worst_hit: 200, ..*s.knowledge.beast("Rat").unwrap() };
+        s.knowledge.add_beast("Rat", beast);
+        s.reflexes.struck_by(RAT, 1.0);
+        assert!(s.attack_as(DEFENDING, 1.0).is_empty());
+        s.reflexes.attackers.remove(&RAT);
+        assert_eq!(s.attack_as(DEFENDING, 1.0), [SHOT]);
+    }
+
+    #[test]
+    fn a_duel_does_not_take_the_turn_for_a_potion() {
+        use crate::world::tests::{MANA_POTION, POTION};
+        for (health, parched, item_id) in [(90, false, POTION), (200, true, MANA_POTION)] {
+            let mut s = duel(0);
+            s.defs.heal.as_mut().unwrap().mana_potions.push("mana potion".into());
+            let me = Me { parched, ..DEFENDING };
+            s.health(health, 0, 1.0);
+            assert!(s.attack_as(me, 1.0).is_empty());
+            let drink = Deed::UseOnCreature { from: CARRIED, item_id, creature_id: ME };
+            assert_eq!(s.heal(me, 1.0, 1.0), [(1.0, drink)]);
+            s.health(200, 0, 1.1);
+            assert!(s.attack_as(DEFENDING, 1.1).is_empty());
+            // The drink came a moment late, as with people: up to 0.7 seconds.
+            assert_eq!(s.attack_as(DEFENDING, 2.8), [SHOT]);
+        }
     }
 
     #[test]

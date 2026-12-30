@@ -1198,9 +1198,12 @@ impl Brain {
 
     /// One it hunts with, or a friend.
     fn goes_along_with(&self, name: &str) -> bool {
+        self.hunts_beside(name) || self.shared.people.borrow().tie(name).good()
+    }
+
+    fn hunts_beside(&self, name: &str) -> bool {
         self.company.with().is_some_and(|with| with.eq_ignore_ascii_case(name))
             || self.shared.bands.borrow().hunts_beside(self.shared.owner, name)
-            || self.shared.people.borrow().tie(name).good()
     }
 
     fn names_of_attackers(&self, world: &World, now: f64) -> Vec<String> {
@@ -1350,7 +1353,9 @@ impl Brain {
         let mine = self.reflexes.target().into_iter().chain(at_me).filter_map(|id| world.creatures.get(&id));
         let mut mine = mine.filter(|c| c.kind == CreatureKind::Monster).map(|c| c.name.to_lowercase());
         if who == world.rules.lines.you {
-            self.reflexes.struck_by(player.id, now);
+            if !text.contains(world.rules.lines.blow_came_back) {
+                self.reflexes.told_of_blow(player.id, world.conditions, now);
+            }
         } else if reflexes::health_share(world) < IN_TROUBLE_SHARE
             && mine.any(|mine| who.to_lowercase().ends_with(&mine))
         {
@@ -1904,8 +1909,27 @@ impl Brain {
         } else {
             self.reflexes.heal(defs, &around, me, &mut self.rng, now, out)
         };
+        // A plan that fights of its own accord sees to the monsters at it itself.
+        // A player it has made up its mind to fight is not the plan's business.
+        let monster = |id: &u32| world.creatures.get(id).is_none_or(|c| c.kind != CreatureKind::Player);
+        let urge = match self.reflexes.urge(defs, &around, me, now) {
+            Some(reflexes::Urge::Fight { id }) if (self.plan_fights || !own_plans) && monster(&id) => None,
+            urge => urge,
+        };
         if remedy.is_none() && !asked_lately && !self.reflexes.remedy_pending(now) {
-            self.reflexes.strike(defs, &around, me, &mut self.rng, now, out);
+            // Never in a fight the bot started itself, nor at a friend, who hardly meant it.
+            let lawful =
+                |name: &str| !people.picked_on(name, now) && !people.tie(name).good() && !self.hunts_beside(name);
+            let fights = fights.filter(|&id| {
+                urge == Some(reflexes::Urge::Fight { id }) && world.creatures.get(&id).is_some_and(|c| lawful(&c.name))
+            });
+            let attack = self.reflexes.strike(defs, &around, reflexes::Me { fights, ..me }, &mut self.rng, now, out);
+            if let Some(what) = attack {
+                if let Some(foe) = self.target(world).filter(|c| c.kind == CreatureKind::Player) {
+                    let log = format!("answers {} with {what}", foe.name);
+                    self.notes.push(Topic::Fight.story(format!("fights back with {what}")).in_log(log));
+                }
+            }
         }
         if let Some(remedy) = remedy {
             self.status.reflex = remedy;
@@ -1923,13 +1947,6 @@ impl Brain {
                 }
             }
         }
-        // A plan that fights of its own accord sees to the monsters at it itself.
-        // A player it has made up its mind to fight is not the plan's business.
-        let monster = |id: &u32| world.creatures.get(id).is_none_or(|c| c.kind != CreatureKind::Player);
-        let urge = match self.reflexes.urge(defs, &around, me, now) {
-            Some(reflexes::Urge::Fight { id }) if (self.plan_fights || !own_plans) && monster(&id) => None,
-            urge => urge,
-        };
         // What waits outside goes away sooner when nobody is there.
         if self.reflexes.besieged(now)
             && self.break_for.is_none()
@@ -5028,6 +5045,92 @@ mod tests {
         };
         assert_eq!(blamed("a bear"), 0);
         assert_eq!(blamed("A Bear"), 1);
+    }
+
+    #[test]
+    fn attack_magic_follows_the_duel_and_never_opens_one_even_under_full() {
+        let plans = r#"
+[plan.main]
+steps = [{ wait = [50, 60] }]
+[reflex.fight_back]
+calm_after_seconds = 8
+[reflex.strike]
+keep_mana = 0.5
+runes = [{ name = "bolt rune", vocations = ["paladin"], count = 5, health = 500, kind = "ordinary" }]
+"#;
+        let spell = ot_data::Spell {
+            group: "attack".into(),
+            aggressive: true,
+            at_the_target: true,
+            need_target: true,
+            direct_hit: true,
+            damage: "physical".into(),
+            words: "exori con".into(),
+            cooldown_ms: 60000,
+            ..Default::default()
+        };
+        let mut knowledge = Knowledge::default();
+        knowledge.strikes.push(spell.clone());
+        knowledge.runes.push(ot_data::Spell { name: "bolt rune".into(), rune: true, rune_id: 401, ..spell });
+        let knowledge = Rc::new(knowledge);
+        let mut world = world();
+        has(&mut world, 200, 100);
+        world.inventory[reflexes::BELT] = Some(ot_game::Item::new(401));
+        appears(&mut world, ANA, "Ana", Position::new(101, 100, 7));
+        skull(&mut world, Skull::Yellow);
+        let cast = Deed::Say(ot_game::Speech::Say("exori con".into()));
+        let shot = |d: &Deed| matches!(d, Deed::UseOnCreature { item_id: 401, creature_id: ANA, .. });
+        for (setting, willing, spared) in [
+            (RealPlayers::Off, true, ""),
+            (RealPlayers::Defend, false, ""),
+            (RealPlayers::Defend, true, ""),
+            (RealPlayers::Defend, true, "friend"),
+            (RealPlayers::Defend, true, "reflected"),
+            (RealPlayers::Full, true, ""),
+            (RealPlayers::Full, true, "began"),
+        ] {
+            let shared = Shared { knowledge: Rc::clone(&knowledge), vocation: "paladin".into(), ..Shared::default() };
+            let mut brain = brain_with(plans, shared);
+            Rc::make_mut(&mut brain.behavior).temperaments.real_players = setting;
+            brain.temper.fights_back = if willing { 1.0 } else { 0.0 };
+            brain.personality.brave = 1.0;
+            match spared {
+                "began" => brain.shared.people.borrow_mut().picks_on("Ana", 0.0),
+                "friend" => {
+                    // An old one: a single blow does not end that.
+                    for n in 0..8 {
+                        brain.shared.people.borrow_mut().helped("Ana", f64::from(n) * 2000.0);
+                    }
+                    assert!(brain.goes_along_with("Ana"));
+                }
+                _ => {}
+            }
+            let mut pass = |from, hits| {
+                let mut out = Vec::new();
+                for tick in 0..40 {
+                    let now = from + f64::from(tick) * 0.5;
+                    // They slip once. One who goes on is no friend any more.
+                    if hits && (spared != "friend" || tick == 0) {
+                        let note = if spared == "reflected" { "  (damage reflection)" } else { "" };
+                        let text = format!("You lose 12 hitpoints due to an attack by Ana.{note}");
+                        brain.on_events(&world, &[Event::Message { class: Notice::Event, text }], now);
+                    }
+                    brain.tick(&world, now, &mut out);
+                }
+                out
+            };
+            let quiet = pass(1.0, false);
+            assert!(!quiet.contains(&cast) && !quiet.iter().any(shot));
+            let out = pass(21.0, true);
+            let answers = setting != RealPlayers::Off && willing && spared.is_empty();
+            assert_eq!(out.contains(&cast), answers, "{setting:?} {spared} {out:?}");
+            assert_eq!(out.iter().any(shot), answers, "{setting:?} {spared} {out:?}");
+            let quiet = pass(41.0 + duel::LET_GO_SECONDS, false);
+            assert!(!quiet.contains(&cast) && !quiet.iter().any(shot));
+            let log = brain.news();
+            assert_eq!(log.iter().any(|line| line == "answers Ana with exori con"), answers);
+            assert_eq!(log.iter().any(|line| line == "answers Ana with bolt rune"), answers);
+        }
     }
 
     #[test]
