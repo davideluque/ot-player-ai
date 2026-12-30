@@ -30,7 +30,7 @@ const REASONS: [(Outcome, &str); 9] = [
     (Outcome::Busy, "busy answering something else"),
     (Outcome::Elsewhere, "meant for somebody else"),
     (Outcome::Unknown, "not understood"),
-    (Outcome::AskedBack, "asked back"),
+    (Outcome::AskedBack, "asked back, or only a word"),
     (Outcome::Enough, "talked enough"),
     (Outcome::Late, "answer planned but not said"),
     (Outcome::Silent, "chose not to answer"),

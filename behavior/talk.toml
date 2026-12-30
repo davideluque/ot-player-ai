@@ -32,8 +32,8 @@ nods = 0.7                 # how likely it has a word for a remark to it that it
 name = "english"
 ago = ["earlier today", "yesterday", "the other day", "back then"]
 unsure = ["hm?", "what do you mean?", "no idea, sorry", "dont know {name}", "good question :)"]
-asks = ["what", "whats", "where", "wheres", "when", "why", "who", "whos", "how", "which", "do you", "do u", "did you", "did u", "are you", "are u", "r u", "can you", "can u", "have you", "is there", "is it"]
-nods = ["haha", "hehe", "lol", "hm", ":)", "oh", "really?"]   # nothing that could pass for a yes
+asks = ["what", "whats", "where", "wheres", "why", "who", "whos", "how", "which", "can i", "could", "would you", "will you", "do you", "do u", "did you", "did u", "are you", "are u", "r u", "can you", "can u", "have you", "is there", "is it"]
+nods = ["hm", "hmm", "oh"]   # nothing that could pass for a yes, or for laughing at them
 
 [talk.small.language.doing]
 hang_out = "standing around a bit"
@@ -224,8 +224,8 @@ say = [
 name = "spanish"
 ago = ["hoy", "ayer", "el otro dia", "aquella vez"]
 unsure = ["eh?", "que quieres decir?", "ni idea, perdon", "no se {name}", "buena pregunta :)"]
-asks = ["que", "donde", "cuando", "por que", "quien", "como", "cual", "cuanto", "cuantos", "tienes", "puedes", "sabes", "hay", "eres"]
-nods = ["jaja", "jeje", "mmm", ":)", "ah", "en serio?"]
+asks = ["que", "donde", "por que", "quien", "como", "cual", "cuanto", "cuantos", "tienes", "puedo", "puedes", "podrias", "quieres", "sabes", "eres"]
+nods = ["mmm", "ah", "vaya"]
 
 [talk.small.language.doing]
 hang_out = "aqui parado un rato"

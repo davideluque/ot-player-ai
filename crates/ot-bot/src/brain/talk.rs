@@ -79,7 +79,7 @@ pub struct Tongue {
     /// To a question, by name or in the middle of a talk, that it cannot make out.
     #[serde(default)]
     pub unsure: Vec<String>,
-    /// How a question begins. Few players type the question mark.
+    /// How a question begins, with its first or second word. Few players type the question mark.
     #[serde(default)]
     pub asks: Vec<String>,
     /// To any other line of that kind it cannot make out.
@@ -153,7 +153,8 @@ impl TalkDefs {
                     bail!("{}: nothing in the memory is called \"{about}\"", tongue.name);
                 }
             }
-            if tongue.answers.iter().any(|a| a.hear.iter().any(|phrase| words_of(phrase).is_empty())) {
+            let mut phrases = tongue.answers.iter().flat_map(|a| &a.hear).chain(&tongue.asks);
+            if phrases.any(|phrase| words_of(phrase).is_empty()) {
                 bail!("{}: a phrase to listen for has no letters", tongue.name);
             }
         }
@@ -184,6 +185,8 @@ pub struct Scene<'a> {
     pub bots: &'a HashSet<String>,
     pub people: &'a People,
     pub partners: &'a RefCell<Partners>,
+    /// Hellos are not for small talk.
+    pub reactions: &'a [super::reactions::ReactionDef],
     pub facts: &'a Facts,
     /// 0 to 1.
     pub social: f64,
@@ -247,6 +250,12 @@ fn to_npc(world: &World, at: ot_game::Position, text: &str) -> bool {
             .any(|c| c.kind == CreatureKind::Npc && c.pos.z == at.z && c.pos.distance(at) <= world.rules.talk.npc_hears)
 }
 
+/// Whether the words are a spell. A parameter follows a space, never just a prefix of a word.
+pub(super) fn is_cast(text: &str, knowledge: &Knowledge) -> bool {
+    let words = text.trim();
+    knowledge.is_spell(words) || words.match_indices(' ').any(|(end, _)| knowledge.is_spell(&words[..end]))
+}
+
 pub(crate) fn listen(
     events: &[Event],
     world: &World,
@@ -273,9 +282,7 @@ pub(crate) fn listen(
             if *class != ot_game::Voice::Say || at.z != here.z || at.distance(here) > within {
                 continue;
             }
-            // A parameter follows a space, never just a prefix of a word.
-            let words = text.trim();
-            if knowledge.is_spell(words) || words.match_indices(' ').any(|(end, _)| knowledge.is_spell(&words[..end])) {
+            if is_cast(text, knowledge) {
                 continue;
             }
             let players = || world.visible_creatures().filter(|c| c.kind == CreatureKind::Player && c.id != me.id);
@@ -350,18 +357,18 @@ impl Talker {
         is_order: &dyn Fn(&str, &[String]) -> bool,
         rng: &mut Rng,
     ) {
-        self.listening(events, scene, is_order, rng, &mut Hearings::new());
+        self.listening(events.iter().enumerate(), scene, is_order, rng, &mut Hearings::new());
     }
 
-    pub(super) fn listening(
+    pub(super) fn listening<'a>(
         &mut self,
-        events: &[Event],
+        events: impl Iterator<Item = (usize, &'a Event)>,
         scene: &Scene,
         is_order: &dyn Fn(&str, &[String]) -> bool,
         rng: &mut Rng,
         hearings: &mut Hearings,
     ) {
-        for (i, event) in events.iter().enumerate() {
+        for (i, event) in events {
             let Event::Heard { speaker, class, text, pos, .. } = event else { continue };
             let privately = *class == ot_game::Voice::Private;
             if privately || *class == ot_game::Voice::Say {
@@ -478,22 +485,42 @@ impl Talker {
         if !(named || privately || a_bot) && scene.partners.borrow().taken_by_another(&me.name, &key.0, scene.clock) {
             return reason(Outcome::Elsewhere);
         }
-        let asks =
-            |tongue: &Tongue| text.contains('?') || tongue.asks.iter().any(|begin| said.starts_with(&words_of(begin)));
-        let (tongue, lines, asks_back) = match heard {
-            Some((tongue, answer)) => (tongue, &answer.say, false),
+        let (tongue, lines) = match heard {
+            Some((tongue, answer)) => (tongue, &answer.say),
             // Only a person is told that the bot did not get it.
             None if !a_bot && (named || privately || talking) => {
-                let Some(tongue) = defs.tongues.get(before) else { return };
-                let company =
-                    |name: &String| !name.eq_ignore_ascii_case(speaker) && !scene.bots.contains(&name.to_lowercase());
-                if asks(tongue) {
-                    (before, &tongue.unsure, true)
-                } else if (named || privately || !others.iter().any(company)) && rng.chance(defs.nods) {
-                    (before, &tongue.nods, false)
-                } else {
+                let begins = |rest: &[String]| {
+                    let asks = |tongue: &Tongue| tongue.asks.iter().any(|begin| rest.starts_with(&words_of(begin)));
+                    std::iter::once(before)
+                        .chain(0..defs.tongues.len())
+                        .find(|i| defs.tongues.get(*i).is_some_and(asks))
+                };
+                let marked = text.contains('?');
+                let asked = begins(&said).or_else(|| begins(said.get(1..)?)).or(marked.then_some(before));
+                let Some(tongue) = defs.tongues.get(asked.unwrap_or(before)) else { return };
+                // Without the question mark it may be a hello, or meant for somebody beside them.
+                let beside = |c: &crate::world::Creature| match c.kind {
+                    CreatureKind::Npc => {
+                        pos.is_some_and(|at| c.pos.z == at.z && c.pos.distance(at) <= world.rules.talk.npc_hears)
+                    }
+                    _ => {
+                        somebody(&c)
+                            && !c.name.eq_ignore_ascii_case(speaker)
+                            && !scene.bots.contains(&c.name.to_lowercase())
+                    }
+                };
+                let for_it = named || privately || !world.visible_creatures().any(beside);
+                if !marked && (!for_it || super::reactions::greets(scene.reactions, text)) {
                     return;
                 }
+                if asked.is_none() {
+                    // These words leave room for real answers.
+                    let talk = self.talks.get(&key).filter(|talk| now - talk.last <= FORGET_TALK_SECONDS);
+                    if talk.is_some_and(|talk| talk.answers * 2 >= defs.answers) || !rng.chance(defs.nods) {
+                        return;
+                    }
+                }
+                (asked.unwrap_or(before), if asked.is_some() { &tongue.unsure } else { &tongue.nods })
             }
             None => return,
         };
@@ -520,7 +547,7 @@ impl Talker {
                 // Asked twice before the answer is there, it is still the same question.
                 scene.partners.borrow_mut().takes(&me.name, speaker.to_lowercase(), scene.clock, due - now);
             }
-            let reply = line.map(|line| line.expecting(asks_back));
+            let reply = line.map(|line| line.expecting(heard.is_none()));
             self.pending = Some(Pending { reply, to: speaker.to_string(), privately, public_help, text, due });
         } else if heard.is_some() {
             reason(Outcome::Silent);
@@ -751,7 +778,7 @@ mod tests {
             }
             let events = [event];
             let mut lines = listen(&events, &self.world, &Knowledge::default(), &self.bots, self.defs.within, self.now);
-            self.talker.listening(&events, &scene, &order, &mut self.rng, &mut lines);
+            self.talker.listening(events.iter().enumerate(), &scene, &order, &mut self.rng, &mut lines);
             lines.into_values().map(crate::day::Fact::Talk).collect()
         }
 
@@ -789,7 +816,19 @@ mod tests {
         still: bool,
         now: f64,
     ) -> Scene<'a> {
-        Scene { world, defs, bots, people, partners, facts, social: 0.5, still, now, clock: NOW + now as u64 }
+        Scene {
+            world,
+            defs,
+            bots,
+            people,
+            partners,
+            reactions: &[],
+            facts,
+            social: 0.5,
+            still,
+            now,
+            clock: NOW + now as u64,
+        }
     }
 
     #[test]
@@ -827,7 +866,7 @@ mod tests {
     fn a_person_who_talks_to_it_gets_a_word_also_for_what_it_cannot_make_out() {
         let mut s = Setup::new();
         s.defs.nods = 1.0;
-        let english = s.defs.tongues[0].clone();
+        let (english, spanish) = (s.defs.tongues[0].clone(), s.defs.tongues[1].clone());
         s.hears("i found a dragon shield yesterday");
         assert!(s.says(12.0).is_empty(), "nobody has talked to it yet");
         s.hears("what level?");
@@ -835,7 +874,9 @@ mod tests {
         for (text, lines) in [
             ("i found a dragon shield yesterday", &english.nods),
             ("what do you think of that", &english.unsure),
+            ("so where is my old shield", &english.unsure),
             ("Me it was huge", &english.nods),
+            ("cuantos dragones caben en una casa", &spanish.unsure),
         ] {
             s.hears(text);
             let said = s.says(12.0);
@@ -846,6 +887,35 @@ mod tests {
         s.hears("it was huge");
         assert!(s.says(12.0).is_empty());
         s.hears("Me it was huge");
+        assert_eq!(s.says(12.0).len(), 1);
+    }
+
+    #[test]
+    fn words_for_what_it_cannot_make_out_leave_room_for_real_answers() {
+        let mut s = Setup::new();
+        s.defs.nods = 1.0;
+        let mut said = 0;
+        for _ in 0..20 {
+            s.hears("Me it was huge");
+            said += s.says(12.0).len();
+        }
+        assert_eq!(said, s.defs.answers as usize / 2);
+        s.hears("what level?");
+        assert_eq!(s.says(12.0).len(), 1);
+    }
+
+    #[test]
+    fn what_is_said_beside_an_npc_gets_no_word() {
+        let mut s = Setup::new();
+        s.defs.nods = 1.0;
+        s.hears("what level?");
+        assert_eq!(s.says(12.0).len(), 1);
+        let mut npc = s.world.creatures[&20].clone();
+        (npc.id, npc.name, npc.kind) = (0x8000_0001, "Naji".into(), CreatureKind::Npc);
+        s.world.creatures.insert(npc.id, npc);
+        s.hears("deposit all");
+        assert!(s.says(12.0).is_empty());
+        s.hears("what level?");
         assert_eq!(s.says(12.0).len(), 1);
     }
 
@@ -877,7 +947,7 @@ mod tests {
             "busy answering something else",
             "meant for somebody else",
             "not understood",
-            "asked back",
+            "asked back, or only a word",
             "talked enough",
             "answer planned but not said",
             "order or request without a reply",
