@@ -135,7 +135,7 @@ leaves its last report behind. Both files can contain players' names from fights
 and conversations. TALKS WITH PLAYERS counts lines meant for a bot and how many
 went unanswered for 15 seconds. Each line counts once here and in the topic and
 player lists, even if several bots heard it. The reasons are per listening bot.
-Asking what the player meant counts as a reply. Players are ranked by lines
+Asking what the player meant, or a short word such as "hm", counts as a reply. Players are ranked by lines
 meant for a bot. Neither file includes what players said.
 
 `sudo bots start` enables startup at boot. `sudo bots stop` disables it.
