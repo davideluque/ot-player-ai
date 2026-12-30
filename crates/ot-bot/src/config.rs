@@ -225,14 +225,28 @@ impl Bots {
 /// The accounts file: `[account."Name of the bot"]`, with `login` and `password`.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct AccountsFile {
+pub(crate) struct AccountsFile {
     #[serde(default)]
     account: BTreeMap<String, Account>,
 }
 
+impl AccountsFile {
+    pub fn of(&self, bot: &str) -> Option<&Account> {
+        self.account.iter().find(|(name, _)| name.eq_ignore_ascii_case(bot)).map(|(_, own)| own)
+    }
+
+    pub fn has_login(&self, login: &str) -> bool {
+        self.account.values().any(|own| own.login.eq_ignore_ascii_case(login))
+    }
+
+    pub fn is_valid(text: &str) -> bool {
+        toml::from_str::<Self>(text).is_ok()
+    }
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Account {
+pub(crate) struct Account {
     login: String,
     password: String,
 }
@@ -469,11 +483,15 @@ impl Config {
         Ok(Config::load(&self.source)?.list)
     }
 
-    fn listed(&self) -> Result<Vec<BotEntry>> {
-        let mut bots = self.who()?;
+    /// The accounts file as it stands on the disk, and what is in it; nothing if there is none.
+    pub(crate) fn accounts_there(&self) -> Result<Option<(String, AccountsFile)>> {
         let path = &self.bots.accounts;
-        let text = std::fs::read_to_string(path)
-            .with_context(|| format!("cannot read {}, the file with the bots' accounts", path.display()))?;
+        let text = match std::fs::read_to_string(path) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            read => {
+                read.with_context(|| format!("cannot read {}, the file with the bots' accounts", path.display()))?
+            }
+        };
         // As below: only the place of a mistake, never the words around it.
         let accounts: AccountsFile = toml::from_str(&text).map_err(|e| {
             anyhow::anyhow!(
@@ -482,6 +500,15 @@ impl Config {
                 line_of(&text, &e)
             )
         })?;
+        Ok(Some((text, accounts)))
+    }
+
+    fn listed(&self) -> Result<Vec<BotEntry>> {
+        let mut bots = self.who()?;
+        let path = &self.bots.accounts;
+        let Some((_, accounts)) = self.accounts_there()? else {
+            bail!("cannot read {}, the file with the bots' accounts: there is none", path.display())
+        };
         for bot in &mut bots {
             if !bot.account.is_empty() || !bot.password.is_empty() {
                 bail!(
@@ -491,9 +518,8 @@ impl Config {
                     path.display()
                 );
             }
-            let own = accounts.account.iter().find(|(name, _)| name.eq_ignore_ascii_case(&bot.name));
-            match own {
-                Some((_, own)) => (bot.account, bot.password) = (own.login.clone(), own.password.clone()),
+            match accounts.of(&bot.name) {
+                Some(own) => (bot.account, bot.password) = (own.login.clone(), own.password.clone()),
                 None if bot.enabled => bail!("{} has no account for \"{}\"", path.display(), bot.name),
                 None => {}
             }

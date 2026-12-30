@@ -11,7 +11,7 @@
 
 use super::relations::{RelationDefs, Tie};
 use crate::api::stories::{Story, Topic};
-use crate::memory::{Bond, Moment, Pen, Remembered, Voyage, What};
+use crate::memory::{Bond, Hunts, Moment, Pen, Remembered, Voyage, What};
 use crate::rng::Rng;
 use crate::wardrobe::today;
 use ot_game::Position;
@@ -222,6 +222,7 @@ pub struct People {
     feuds: HashMap<String, f64>,
     /// Where it has sailed, oldest first.
     voyages: Vec<Voyage>,
+    grounds: HashMap<Position, Hunts>,
     /// When each thing was last noted, by name and what it was.
     noted: HashMap<(String, &'static str), f64>,
     /// Who was at the bot last, and when.
@@ -277,7 +278,20 @@ impl People {
         }
         people.moments = remembered.moments;
         people.voyages = remembered.voyages;
+        people.grounds = remembered.grounds;
         people
+    }
+
+    pub fn grounds(&self) -> &HashMap<Position, Hunts> {
+        &self.grounds
+    }
+
+    pub fn hunted_at(&mut self, center: Position, note: impl FnOnce(&mut Hunts)) {
+        let hunts = self.grounds.entry(center).or_default();
+        note(hunts);
+        if let Some(pen) = &self.pen {
+            pen.hunted(center, *hunts);
+        }
     }
 
     /// Where the lines are, from the behavior files.

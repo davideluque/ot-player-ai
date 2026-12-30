@@ -118,11 +118,11 @@ impl Story {
         Self { topic, kind: "plan", ..Self::from(text).detail(log) }
     }
 
-    pub(crate) fn ground(at: Position, monster: Option<&str>, town: Option<&str>, last_resort: bool) -> Self {
+    /// `why` follows the rest of the sentence, or is empty.
+    pub(crate) fn ground(at: Position, monster: Option<&str>, town: Option<&str>, why: &str) -> Self {
         let Position { x, y, z } = at;
         let most = monster.map(str::to_lowercase);
         let what = most.as_ref().map_or(String::new(), |name| format!(" ({name})"));
-        let why = if last_resort { ", with nowhere else to go" } else { "" };
         let hunt = most.map_or("goes hunting".into(), |name| format!("hunts {name}"));
         Topic::Hunt
             .story(format!("{hunt}{}{why}", near(town)))
@@ -236,7 +236,7 @@ mod tests {
     #[test]
     fn the_ground_has_a_name_only_where_the_map_has_one() {
         let at = Position::new(1, 2, 7);
-        let hunt = Story::ground(at, Some("Cyclops"), Some("Testville"), false).at(None);
+        let hunt = Story::ground(at, Some("Cyclops"), Some("Testville"), "").at(None);
         assert_eq!(
             serde_json::to_value(hunt).unwrap(),
             json!({
@@ -245,13 +245,13 @@ mod tests {
                 "detail": "chooses the hunting ground at 1, 2, 7 (cyclops)"
             })
         );
-        let other = Story::ground(at, Some("Ghoul"), None, true).at(None);
+        let other = Story::ground(at, Some("Ghoul"), None, ", with nowhere else to go").at(None);
         assert_eq!(other.text, "hunts ghoul, with nowhere else to go");
         assert_eq!(
             other.detail.as_deref(),
             Some("chooses the hunting ground at 1, 2, 7 (ghoul), with nowhere else to go")
         );
-        assert_eq!(Story::ground(at, None, None, false).at(None).text, "goes hunting");
+        assert_eq!(Story::ground(at, None, None, "").at(None).text, "goes hunting");
     }
 
     #[test]
