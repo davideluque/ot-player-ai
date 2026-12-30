@@ -2151,6 +2151,36 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn the_last_free_place_is_for_coins() {
+        let at = Position::new(102, 102, 7);
+        let mut world = World::new(std::rc::Rc::new(items()), crate::profile::rules());
+        world.pos = Some(at);
+        world.stats.free_capacity = 100_000;
+        let take = vec!["gold coin".into(), "sword".into()];
+        let loot = Loot { take, free_ounces: 17, food: 0, worth: None, keep: Vec::new() };
+        let (knowledge, mut mover, mut rng) = (Knowledge::default(), Mover::default(), Rng::seeded(1));
+        let gold = |count| Item { id: COIN, subtype: Some(count) };
+        let mut takes = |carried: &[Item], body: &[Item]| {
+            world.containers.insert(0, Container { capacity: 3, items: carried.to_vec(), ..Default::default() });
+            world.containers.insert(1, Container { items: body.to_vec(), ..Default::default() });
+            let job = Job { at, open: Some(1), ..Job::default() };
+            let mut pack = Pack { job: Some(job), ..Pack::default() }.with_open_bag(0);
+            let mut out = Vec::new();
+            pack.loot(&loot, &world, &knowledge, &mut mover, &mut rng, false, 1.0, &mut out);
+            match out[..] {
+                [Deed::MoveThing { item_id, .. }] => Some(item_id),
+                _ => None,
+            }
+        };
+        let sword = Item::new(SWORD);
+        assert_eq!(takes(&[sword], &[sword, gold(5)]), Some(SWORD), "two places");
+        assert_eq!(takes(&[sword, sword], &[sword, gold(5)]), Some(COIN), "one place, and no coins yet");
+        assert_eq!(takes(&[sword, gold(100)], &[sword, gold(5)]), Some(COIN), "no more fit on that pile");
+        assert_eq!(takes(&[sword, gold(40)], &[sword, gold(5)]), Some(SWORD), "the coins have their place");
+        assert_eq!(takes(&[sword, sword], &[sword]), None);
+    }
+
+    #[test]
     fn it_tops_up_the_first_pile_and_leaves_the_rest_in_the_body() {
         let at = Position::new(102, 102, 7);
         let mut world = World::new(std::rc::Rc::new(items()), crate::profile::rules());
