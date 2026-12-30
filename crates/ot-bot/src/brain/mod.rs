@@ -2803,7 +2803,10 @@ mod tests {
     fn a_skull_changes_nothing_while_defending_against_that_player() {
         let struck = |mark| {
             let (mut brain, mut world) = beside_ana(1.0);
-            Rc::make_mut(&mut brain.behavior).temperaments.real_players = RealPlayers::Defend;
+            let behavior = Rc::make_mut(&mut brain.behavior);
+            behavior.temperaments.real_players = RealPlayers::Defend;
+            behavior.reflexes.fight_back = Some(reflexes::FightBack { calm_after_seconds: 4.0 });
+            brain.temper.fights_back = 1.0;
             skull(&mut world, mark);
             let mut out = Vec::new();
             for tick in 0..24 {
@@ -2812,7 +2815,8 @@ mod tests {
                 brain.on_events(&world, &[Event::Message { class: Notice::Event, text }], now);
                 brain.tick(&world, now, &mut out);
             }
-            assert!(!gave_up(&brain, &world) && out.contains(&Deed::Attack(ANA)), "{out:?}");
+            assert!(!gave_up(&brain, &world));
+            assert!(out.contains(&Deed::Attack(ANA)), "{:?} {out:?}", brain.lasting());
             out
         };
         assert_eq!(struck(Skull::Red), struck(Skull::None));
