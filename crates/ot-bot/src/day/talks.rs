@@ -1,7 +1,7 @@
 //! A hearing follows a reply through thinking, typing and the voice queue.
 //! Only the sums go to disk. A bot can reconsider or drop a line at any stage.
 
-use super::{Book, Day, DAY, HOUR};
+use super::{Book, Day, HOUR};
 use crate::brain::{reactions::ReactionDef, talk::Answer};
 use serde::{Deserialize, Serialize};
 use std::cell::Cell;
@@ -9,6 +9,9 @@ use std::collections::BTreeMap;
 use std::rc::Rc;
 
 const WINDOW: u64 = 15;
+/// An answer still planned after this many seconds is not waited for any more. The longest
+/// a bot puts one off is a minute and a half.
+const LONGEST_WAIT: u64 = 600;
 const PLAYERS: usize = 40;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
@@ -227,7 +230,7 @@ impl Day {
     pub(super) fn settle(&mut self, now: u64) {
         self.exchanges.retain(|exchange| {
             let age = now.saturating_sub(exchange.at);
-            if age <= WINDOW || (age < DAY && exchange.listeners.iter().any(|l| l.line.waiting())) {
+            if age <= WINDOW || (age < LONGEST_WAIT && exchange.listeners.iter().any(|l| l.line.waiting())) {
                 return true;
             }
             exchange.count(&mut self.book, now);
@@ -414,7 +417,7 @@ mod tests {
                 talks.unanswered
             )));
             assert!(after.contains("BY HOUR UTC"));
-            assert!(day.book.text(&RUN, at + DAY + 1, None).contains("heard 0  answered 0"));
+            assert!(day.book.text(&RUN, at + super::super::DAY + 1, None).contains("heard 0  answered 0"));
         }
     }
 

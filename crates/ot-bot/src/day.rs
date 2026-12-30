@@ -625,12 +625,12 @@ impl Book {
                 *times = times.saturating_add(*deaths);
             }
             for (&kind, example) in &sums.faults {
-                if example.at >= from {
+                if (from..=now).contains(&example.at) {
                     faults.entry(kind).or_default().add(example);
                 }
             }
             for pair in &sums.gave_up {
-                if pair.count.at >= from {
+                if (from..=now).contains(&pair.count.at) {
                     gave_up.entry((&pair.goal, pair.reason)).or_default().add(&pair.count);
                 }
             }
