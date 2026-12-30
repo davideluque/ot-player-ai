@@ -1552,11 +1552,11 @@ impl Brain {
         let lasting = if self.wont_mend { world.stats.health / tenth * tenth } else { world.stats.max_health };
         let level = u32::from(world.stats.level);
         let with = world.rules.characters.fights_with(self.pack.vocation());
-        let with = with.unwrap_or(ot_game::rules::FightsWith::Melee);
+        let style = with.unwrap_or(ot_game::rules::FightsWith::Melee);
         let hunter = hunting::Hunter {
             max_health: lasting,
             level: if self.wont_mend { 0 } else { level },
-            with,
+            with: style,
             party: 1,
             courage: self.behavior.courage,
             daring: self.daring && self.trip.is_some(),
@@ -1571,7 +1571,7 @@ impl Brain {
             turn_seconds: world.rules.fights.turn_seconds,
             hits_harder: world.rules.fights.hits_harder,
             helped_by: 0.0,
-            hunt_cut: hunting::armed_cut(world.rules, with, level, lasting),
+            hunt_cut: hunting::armed_cut(world.rules, style, level, lasting),
             hunt_minutes: behavior.hunt_minutes,
             walk_cost: hunting::walk_cost(world.rules.walking, level, behavior.hunt_minutes),
             wants_gold: hunting::wants_gold(
