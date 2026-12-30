@@ -127,6 +127,7 @@ pub struct Fights {
     pub turn_seconds: f64,
     /// A potion can be drunk once in this many seconds.
     pub potion_seconds: f64,
+    pub rune_range: (u16, u16),
     /// Told it is exhausted, a character can do nothing of the kind for this
     /// many seconds.
     pub exhausted_seconds: f64,

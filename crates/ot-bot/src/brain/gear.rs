@@ -100,7 +100,15 @@ mod tests {
         types.set_gear(HALBERD, gear(WornOn::WeaponHand, 35, "axe", 0, ""));
         types.set_gear(SHIELD, gear(WornOn::Shield, 21, "", 0, ""));
         types.set_gear(BOOTS, gear(WornOn::Feet, 1, "", 0, ""));
-        let arms = |two_handed| ot_data::items::Arms { kind: WeaponKind::Melee, range: 0, ammo: None, two_handed };
+        let arms = |two_handed| ot_data::items::Arms {
+            kind: WeaponKind::Melee,
+            range: 0,
+            ammo: None,
+            two_handed,
+            level: 0,
+            attack: 0,
+            elemental: 0,
+        };
         types.set_arms(AXE, arms(false));
         types.set_arms(SWORD, arms(false));
         types.set_arms(HALBERD, arms(true));

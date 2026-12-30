@@ -433,6 +433,7 @@ impl Brain {
         let pace = pace::Pace::of(&personality, rng.clone().next_u64());
         let nowhere = nowhere::Nowhere::of(&personality, rng.clone().next_u64());
         let mut pack = pack::Pack::of(&shared.vocation);
+        pack.set_supplies(&behavior.pack);
         pack.shops.sales = Rc::clone(&shared.sales);
         pack.band = Some((Rc::clone(&shared.bands), shared.owner));
         if let Some(balance) = shared.savings.get() {
@@ -555,6 +556,7 @@ impl Brain {
         self.shared.people.borrow_mut().forget_choices();
         self.shared.people.borrow_mut().draw_the_lines(&behavior.relations);
         self.voice.slips(talk::slips(&behavior));
+        self.pack.set_supplies(&behavior.pack);
         self.behavior = behavior;
         self.reactions.forget_pending();
         self.talker.forget_pending();
@@ -663,6 +665,7 @@ impl Brain {
         let (vocation, brave) = (self.pack.vocation(), self.personality.brave);
         let harmless = self.pack.kit(world, &self.shared.knowledge).armed == pack::Armed::Empty;
         let me = reflexes::Me {
+            carried: self.pack.carried(world),
             vocation,
             brave,
             careful: false,
@@ -962,6 +965,7 @@ impl Brain {
                     bots: &bots,
                     people,
                     partners: &self.shared.partners,
+                    reactions: &self.behavior.reactions,
                     facts: &facts,
                     social,
                     still: false,
@@ -973,7 +977,14 @@ impl Brain {
                 let is_order = |speaker: &str, said: &[String]| {
                     company.is_order(speaker, said, orders) || (guilty && caught::complains(said, thief_lines))
                 };
-                self.talker.listening(events, &scene, &is_order, &mut self.rng, &mut hearings);
+                let cast = |event: &Event| match event {
+                    Event::Heard { class: ot_game::Voice::Say, text, .. } => {
+                        talk::is_cast(text, &self.shared.knowledge)
+                    }
+                    _ => false,
+                };
+                let spoken = events.iter().enumerate().filter(|(_, event)| !cast(event));
+                self.talker.listening(spoken, &scene, &is_order, &mut self.rng, &mut hearings);
             }
         }
         let ground = self.hunting_ground().filter(|g| world.pos.is_some_and(|here| tree::is_on(g, here)));
@@ -1396,8 +1407,12 @@ impl Brain {
         self.spent = self.drained && by_wand && !self.wont_mend;
         // Who has nothing to heal with and has lost blood: home. Not when waiting there
         // mends nothing either.
-        self.bare = self.reflexes.has_nothing_left(&self.behavior.reflexes, world, self.pack.at_hand(world))
-            && reflexes::health_share(world) < tree::BARE_SHARE
+        self.bare = self.reflexes.has_nothing_left(
+            &self.behavior.reflexes,
+            world,
+            self.pack.vocation(),
+            self.pack.at_hand(world),
+        ) && reflexes::health_share(world) < tree::BARE_SHARE
             && !self.wont_mend;
         // Health that is not coming back is all the health there is: in tenths, so
         // that every scratch does not mean thinking the hunting grounds over.
@@ -1659,7 +1674,7 @@ impl Brain {
             attackers: &blows,
             monsters: monsters as u32,
             armed: !harmless,
-            heals: self.reflexes.potions_left != Some(0) || mana > MANA_OUT,
+            heals: mana > MANA_OUT || !self.reflexes.out_of_potions(defs, world, vocation, self.pack.at_hand(world)),
             brave,
             patient: self.personality.patient,
             reaction,
@@ -1769,6 +1784,7 @@ impl Brain {
             self.turned_at = now;
         }
         let me = reflexes::Me {
+            carried: self.pack.carried(world),
             vocation,
             brave,
             careful,
@@ -2009,9 +2025,8 @@ impl Brain {
                 potions: defs.heal.as_ref().map_or(&[], |heal| heal.potions.as_slice()),
                 now,
             };
-            let carried = self.pack.carried(world);
             let (voice, mover, reflexes) = (&mut self.voice, &mut self.mover, &mut self.reflexes);
-            self.company.tick(&scene, &mut people, voice, reflexes, mover, carried, &mut self.rng, out)
+            self.company.tick(&scene, &mut people, voice, reflexes, mover, &self.pack, &mut self.rng, out)
         };
         if leaves && self.company.with().is_none() {
             // Its time is up: whatever still lies here stays here.
@@ -2225,6 +2240,7 @@ impl Brain {
                     bots: &bots,
                     people,
                     partners: &self.shared.partners,
+                    reactions: &self.behavior.reactions,
                     facts,
                     social,
                     still: *still,
@@ -2321,7 +2337,7 @@ impl Brain {
                 strangers: None,
                 social: self.personality.social,
                 potions: behavior.reflexes.heal.as_ref().map_or(&[], |heal| heal.potions.as_slice()),
-                carried: self.pack.carried(world),
+                pack: &self.pack,
                 heal_below: behavior.company.heal_below,
                 leaves_within: nature::goes_within_seconds(self.personality.lazy),
                 now,
@@ -3639,6 +3655,10 @@ mod tests {
         let wares = wares.iter().map(|&(item, charges)| ot_data::npcs::Ware { item, charges, pays: 0 });
         town.learn_wares("Rashid", wares.collect());
         let (mut brain, mut world) = back_from_a_flight(arms, false);
+        if arms == crate::world::tests::ROD {
+            brain.shared.vocation = "druid".into();
+            brain.pack.set_vocation("druid");
+        }
         brain.shared.knowledge = Rc::new(town);
         brain.mover = Mover::new(Rc::clone(&brain.shared.knowledge));
         brain.pack.shops.learn_balance(gold, 0.0);
@@ -3672,7 +3692,7 @@ mod tests {
         town.learn_wares(&dealer, [chain, rope, potion].map(|item| Ware { item, charges: 0, pays: 20 }).into());
         let shared = Shared { knowledge: Rc::new(town), ..Shared::default() };
         let plan = "[plan.main]\nsteps = [{ wait = 600 }]\n[pack.loot]\nworth = 20\nkeep = [\"rope\"]\n\
-                    [reflex.heal]\nbelow = 0.5\nmana_potions = [\"mana potion\"]";
+                    [reflex.heal]\nbelow = 0.5\nmana_potions = [{ name = \"mana potion\", level = 0, vocations = [] }]";
         let mut brain = brain_with(plan, shared.clone());
         has(&mut world, 200, 100);
         world.inventory[Slot::Back] = Some(Item::new(crate::world::tests::OLD_SHOE));
@@ -4398,6 +4418,30 @@ mod tests {
         assert!(report.contains("chose not to answer 1"));
         assert!(report.contains("topic what level 1"));
         assert!(report.contains("player \"Ana\"  lines 2  meant for a bot 2  answered 1"));
+    }
+
+    #[test]
+    fn a_hello_gets_one_line_and_a_spell_none() {
+        for (text, lines) in [("hi Me", 1), ("hi Me?", 1), ("exura sio \"Me", 0), ("Me it was huge", 1)] {
+            let (mut brain, world) = in_the_street("[plan.main]\nsteps = [{ wait = [50, 60] }]\n", 1);
+            let files = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../behavior");
+            let defs = Behavior::load(&files, &[], crate::profile::rules()).unwrap();
+            let behavior = Rc::make_mut(&mut brain.behavior);
+            behavior.talk = defs.talk;
+            behavior.talk.as_mut().unwrap().nods = 1.0;
+            behavior.reactions = defs.reactions.into_iter().filter(|d| d.on == reactions::Trigger::Greeted).collect();
+            let mut spells = ot_data::Spells::default();
+            spells.add(ot_data::Spell { words: "exura sio".into(), ..Default::default() });
+            let mut knowledge = Knowledge::default();
+            knowledge.learn_spells(&spells);
+            brain.shared.knowledge = Rc::new(knowledge);
+            asks_for_place(&mut brain, &world, "Ana", text, 1.1);
+            let mut out = Vec::new();
+            for tick in 12..250 {
+                brain.tick(&world, f64::from(tick) / 10.0, &mut out);
+            }
+            assert_eq!(out.iter().filter(|d| matches!(d, Deed::Say(_))).count(), lines, "{text}");
+        }
     }
 
     #[test]

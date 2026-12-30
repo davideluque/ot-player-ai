@@ -1164,7 +1164,7 @@ impl Node {
                     strangers: Some(ctx.temper.helps),
                     social: ctx.personality.social,
                     potions: ctx.reflex_defs.heal.as_ref().map_or(&[], |heal| heal.potions.as_slice()),
-                    carried: ctx.pack.carried(ctx.world),
+                    pack: ctx.pack,
                     heal_below: ctx.company.heal_below,
                     leaves_within: super::nature::goes_within_seconds(ctx.personality.lazy),
                     now: ctx.now,

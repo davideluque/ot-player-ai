@@ -8,6 +8,7 @@
 use super::band::Bands;
 use super::nature;
 use super::pace::Sight;
+use super::pack::Pack;
 use super::pieces::Surroundings;
 use super::reflexes::Reflexes;
 use super::talk::Hearings;
@@ -164,7 +165,7 @@ pub struct Scene<'a> {
     /// There are bodies it has not looked into yet.
     pub bodies_left: bool,
     /// The healing potions it knows how to use, by name.
-    pub potions: &'a [String],
+    pub potions: &'a [super::reflexes::Potion],
     pub now: f64,
 }
 
@@ -806,7 +807,7 @@ impl Company {
         voice: &mut Voice,
         reflexes: &mut Reflexes,
         mover: &mut Mover,
-        carried: &[ot_game::Item],
+        pack: &Pack,
         rng: &mut Rng,
         out: &mut Vec<Deed>,
     ) -> Option<String> {
@@ -863,7 +864,7 @@ impl Company {
             let below = nature::sees_need_below(scene.defs.heal_below, scene.social);
             let hurt = f64::from(them.health_percent) < below * 100.0;
             if hurt && them.health_percent > 0 && now >= friend.next_potion && them.pos.distance(here) <= 1 {
-                let potion = spare_potion(world, scene.potions, carried);
+                let potion = spare_potion(world, scene.potions, pack);
                 if let Some(potion) = potion.filter(|_| reflexes.ready(Sight::Friend(them.id), world, now)) {
                     out.push(Deed::UseOnCreature { from: Place::Anywhere, item_id: potion, creature_id: them.id });
                     friend.next_potion = now + POTION_PAUSE_SECONDS;
@@ -1167,14 +1168,19 @@ fn foe(
     candidates.into_iter().flatten().min_by_key(|c| turn(c.id)).map(|c| c.id)
 }
 
-/// A potion to give away, when there are more than the bot wants for itself.
-pub fn spare_potion(world: &World, names: &[String], carried: &[ot_game::Item]) -> Option<u16> {
-    names.iter().find_map(|name| {
-        let id = world.item_types().id_of(name)?;
-        let count: u32 =
-            carried.iter().filter(|item| item.id == id).map(|item| u32::from(item.subtype.unwrap_or(1))).sum();
-        (count > OWN_POTIONS).then_some(id)
-    })
+/// The helper uses the potion. Keep a reserve across all kinds it can use.
+pub fn spare_potion(world: &World, kinds: &[super::reflexes::Potion], pack: &Pack) -> Option<u16> {
+    let mut total = 0;
+    let mut weakest = None;
+    for potion in kinds.iter().filter(|p| p.fits(pack.vocation(), world.stats.level)) {
+        let Some(id) = world.item_types().id_of(&potion.name) else { continue };
+        let count: u32 = pack.at_hand(world).filter(|item| item.id == id).map(ot_game::Item::count).sum();
+        if count > 0 {
+            total += count;
+            weakest = Some(id); // strongest first in the list
+        }
+    }
+    weakest.filter(|_| total > OWN_POTIONS)
 }
 
 #[cfg(test)]
@@ -1183,6 +1189,28 @@ mod tests {
 
     fn phrases(list: &[&str]) -> Vec<String> {
         list.iter().map(|line| line.to_string()).collect()
+    }
+
+    #[test]
+    fn a_knight_helps_with_great_potions_but_spends_a_weaker_one_first() {
+        use crate::world::tests::{world, POTION};
+        use ot_game::{Item, Slot};
+        let files = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../behavior");
+        let defs = crate::brain::data::Behavior::load(&files, &[], crate::profile::rules()).unwrap();
+        let potions = &defs.reflexes.heal.unwrap().potions;
+        let mut world = world();
+        let mut items = world.items().clone();
+        items.set_name(11, "great health potion");
+        world.set_items_for_tests(std::rc::Rc::new(items));
+        world.stats.level = 80;
+        let knight = Pack::of("knight");
+        world.inventory[Slot::Belt] = Some(Item { id: 11, subtype: Some(4) });
+        assert_eq!(spare_potion(&world, potions, &knight), Some(11));
+        assert_eq!(spare_potion(&world, potions, &Pack::of("paladin")), None);
+        world.inventory[Slot::Belt] = Some(Item { id: 11, subtype: Some(3) });
+        assert_eq!(spare_potion(&world, potions, &knight), None);
+        world.inventory[Slot::LeftHand] = Some(Item::new(POTION));
+        assert_eq!(spare_potion(&world, potions, &knight), Some(POTION));
     }
 
     #[test]

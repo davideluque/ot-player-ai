@@ -11,17 +11,37 @@ calm_after_seconds = 8 # an attacker that has not struck for this long is forgot
 # (it learns the spells from the server's own spell files), or drinks a potion.
 [reflex.heal]
 below = 0.6 # of full health
-potions = ["health potion", "small health potion"]
+# Best first. An empty vocation list means anyone.
+potions = [
+  { name = "great health potion", level = 80, vocations = ["knight"] },
+  { name = "great spirit potion", level = 80, vocations = ["paladin"] },
+  { name = "strong health potion", level = 50, vocations = ["knight", "paladin"] },
+  { name = "health potion", level = 0, vocations = [] },
+  { name = "small health potion", level = 0, vocations = [] },
+]
 # Without the mana for a spell it drinks one of these to pay for it, if it has any.
 # So does a mage out of mana that has nothing to eat and no money for food, and one in a
 # fight on a hunt as soon as its mana no longer pays for the best healing spell it knows.
-mana_potions = ["mana potion"]
+mana_potions = [
+  { name = "great mana potion", level = 80, vocations = ["sorcerer", "druid"] },
+  { name = "strong mana potion", level = 50, vocations = ["sorcerer", "druid"] },
+  { name = "mana potion", level = 0, vocations = [] },
+]
 
 # In a fight it says the strongest attack spell its level and vocation allow. Those
 # that strike everybody around it only among two monsters or more, and only with
 # no other player in sight.
 [reflex.strike]
 keep_mana = 0.5 # of full mana is left for healing
+# Best first. Carry one kind plus a spare for hard fights. Health is the monster's remaining HP.
+runes = [
+  { name = "sudden death rune", vocations = ["sorcerer", "druid"], count = 5, health = 500, kind = "spare" },
+  { name = "holy missile rune", vocations = ["paladin"], count = 20, health = 150, kind = "ordinary" },
+  { name = "fireball rune", vocations = ["sorcerer", "druid"], count = 20, health = 200, kind = "strong" },
+  { name = "icicle rune", vocations = ["sorcerer", "druid"], count = 20, health = 200, kind = "strong" },
+  { name = "heavy magic missile rune", vocations = ["sorcerer", "druid"], count = 30, health = 100, kind = "ordinary" },
+  { name = "stalagmite rune", vocations = ["sorcerer", "druid"], count = 30, health = 100, kind = "ordinary" },
+]
 
 # Attacked and badly hurt, or attacked by something that could kill it in two
 # blows, a bot runs for the temple. Brave bots run later, timid ones sooner. On a
@@ -49,7 +69,7 @@ keep = ["rope", "shovel", "light shovel", "pick", "machete", "scythe", "fishing 
 # What a bot likes to leave town with. It goes shopping when it is down to half.
 [pack.supplies]
 food = 8
-potions = 5    # of the first kind under [reflex.heal] `potions` that the shop has
+potions = 5    # all usable kinds together
 mana_potions = 10   # the same with `mana_potions`, for those who fight with a wand; 0: none
 # Arrows and bolts are gone with the hunt, so an archer buys them by the quiver
 # or not at all: `ammo` is what it likes to leave town with, enough for a whole
@@ -58,6 +78,13 @@ mana_potions = 10   # the same with `mana_potions`, for those who fight with a w
 # left it carries that weapon as well, to go on with when they are shot.
 ammo = 300
 ammo_least = 150
+ammo_price = 12  # gold per shot at most
+ammo_upgrade_level = 25  # until then take the cheapest
+# These hit bystanders. The item list gives their attack but not the area.
+area_ammo = [
+  "burst arrow", "diamond arrow", "shatterstorm arrow", "firestorm arrow",
+  "terrastorm arrow", "froststorm arrow", "thunderstorm arrow",
+]
 spend = 0.6    # of the money at hand, at most, on one visit
 bag = ["backpack", "bag"]   # what a bot that lost its backpack buys, the cheapest the shop has
 
@@ -68,7 +95,7 @@ bag = ["backpack", "bag"]   # what a bot that lost its backpack buys, the cheape
 [pack.weapons]
 none = ["sabre", "short sword", "axe", "rapier", "hand axe", "dagger"]   # before choosing a vocation
 knight = ["spear"]
-paladin = ["spear"]
+paladin = ["royal spear", "spear"]
 sorcerer = ["wand of vortex", "spear"]
 druid = ["moonlight rod", "spear"]
 
@@ -97,7 +124,7 @@ score = [
 [plan.get_what_is_missing]
 steps = [
   { bank = "ask" },
-  { shop = ["bag", "weapon", "quiver", "ammo", "food", "potions", "mana"] },
+  { shop = ["bag", "weapon", "quiver", "ammo", "food", "potions", "mana", "runes"] },
 ]
 
 [pack.eat]
@@ -150,13 +177,13 @@ score = [
 
 [plan.go_hunting]
 steps = [
-  { shop = ["food", "potions", "weapon", "quiver", "ammo", "mana"] },   # only when it is short of them and can pay
+  { shop = ["food", "potions", "weapon", "quiver", "ammo", "mana", "runes"] },
   { gather = 4 },   # looks for company for half a minute, then gives those it asks up to 4 minutes to meet
   { walk_to = "hunting_ground" },
   { hunt = [25, 60], longer_for = "personality.patient" },   # minutes; less when nothing is left to fight
   { part = "at_the_depot" },      # with others: home together first
   { wait = [1, 4] },
-  { shop = ["sell", "food", "potions", "weapon", "quiver", "ammo", "mana", "gear"] },
+  { shop = ["sell", "food", "potions", "weapon", "quiver", "ammo", "mana", "gear", "runes"] },
   { bank = "deposit" },        # what it does not need on it
 ]
 
