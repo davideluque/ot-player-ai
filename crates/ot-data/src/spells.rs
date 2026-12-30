@@ -22,6 +22,8 @@ pub struct Spell {
     /// Goes to the one creature its caster is attacking, up to `range` tiles off
     /// (0: the script does not say).
     pub at_the_target: bool,
+    /// One immediate hit on a required target, with no fallback to a direction.
+    pub direct_hit: bool,
     pub range: u32,
     /// Strikes everybody on the tiles right around its caster, and nobody else.
     pub around_the_caster: bool,

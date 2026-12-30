@@ -403,13 +403,17 @@ impl People {
         now + self.session_began < self.hands_off_until
     }
 
+    pub(super) fn picked_on(&self, name: &str, now: f64) -> bool {
+        let (at, name_lower) = (now + self.session_began, name.to_lowercase());
+        self.picked_on.iter().any(|(who, since)| *who == name_lower && at - since < PICKED_ON_SECONDS)
+    }
+
     /// Somebody attacked the bot. Not held against those it went for first.
     pub fn hurt(&mut self, name: &str, now: f64) {
-        let (at, name_lower) = (now + self.session_began, name.to_lowercase());
-        if self.picked_on.iter().any(|(who, since)| *who == name_lower && at - since < PICKED_ON_SECONDS) {
+        if self.picked_on(name, now) {
             return;
         }
-        self.at_it.insert(name.to_string(), at);
+        self.at_it.insert(name.to_string(), now + self.session_began);
         self.befell(
             name,
             What::Attacked,

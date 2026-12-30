@@ -280,6 +280,8 @@ pub struct Lines {
     /// One of these stands between who lost health and who struck, in the line about a
     /// blow: "You lose 12 hitpoints due to an attack by Ana."
     pub blow_by: &'static [&'static str],
+    /// Stands after that line when no blow of theirs did it: it came back from their armour.
+    pub blow_came_back: &'static str,
     /// Follows the one who was struck in that line: "You lose", "A rat loses".
     pub blow_lost: &'static str,
     /// What the server calls the player in a line about the player itself.
