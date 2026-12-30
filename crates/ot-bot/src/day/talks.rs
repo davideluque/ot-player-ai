@@ -1,7 +1,7 @@
 //! A hearing follows a reply through thinking, typing and the voice queue.
 //! Only the sums go to disk. A bot can reconsider or drop a line at any stage.
 
-use super::{Book, Day, DAY, HOUR};
+use super::{Book, Day, HOUR};
 use crate::brain::{reactions::ReactionDef, talk::Answer};
 use serde::{Deserialize, Serialize};
 use std::cell::Cell;
@@ -417,7 +417,7 @@ mod tests {
                 talks.unanswered
             )));
             assert!(after.contains("BY HOUR UTC"));
-            assert!(day.book.text(&RUN, at + DAY + 1, None).contains("heard 0  answered 0"));
+            assert!(day.book.text(&RUN, at + super::super::DAY + 1, None).contains("heard 0  answered 0"));
         }
     }
 
