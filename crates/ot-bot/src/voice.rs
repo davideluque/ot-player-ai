@@ -145,15 +145,13 @@ impl Voice {
     }
 
     pub fn tick(&mut self, now: f64, out: &mut Vec<Deed>) {
-        if let Some(line) = self.queue.front() {
-            if now >= line.due && now - self.last_sent >= MIN_GAP_SECONDS {
-                let Queued { speech, replies, .. } = self.queue.pop_front().unwrap();
-                for reply in replies {
-                    reply.sent(now);
-                }
-                out.push(Deed::Say(speech));
-                self.last_sent = now;
+        let gap = now - self.last_sent >= MIN_GAP_SECONDS;
+        if let Some(Queued { speech, replies, .. }) = self.queue.pop_front_if(|line| gap && now >= line.due) {
+            for reply in replies {
+                reply.sent(now);
             }
+            out.push(Deed::Say(speech));
+            self.last_sent = now;
         }
     }
 }
