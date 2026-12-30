@@ -2793,6 +2793,7 @@ mod tests {
         let struck = |mark| {
             let (mut brain, mut world) = beside_ana(1.0);
             Rc::make_mut(&mut brain.behavior).temperaments.real_players = RealPlayers::Defend;
+            brain.temper.fights_back = 1.0;
             skull(&mut world, mark);
             let mut out = Vec::new();
             for tick in 0..24 {
