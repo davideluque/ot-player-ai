@@ -333,14 +333,13 @@ impl Day {
 
     pub(crate) fn look(&mut self, now: u64, online: usize, look: Look) {
         self.seen_online |= online > 0;
-        if !self.seen_online {
-            return;
-        }
+        // Nobody can be in yet right after a start. The load counts all the same.
+        let counts = self.seen_online;
         let hour = &mut self.sums(now).health;
         hour.add(&Hour {
-            low: Some(online),
+            low: counts.then_some(online),
             online: online as u64,
-            looks: 1,
+            looks: u64::from(counts),
             load: look.load_per_processor.unwrap_or_default(),
             loads: u64::from(look.load_per_processor.is_some()),
             pause: look.server_pause_ms,
@@ -446,9 +445,14 @@ impl Day {
     }
 
     fn fight(&mut self, now: u64, bot: &str, other: String, picked: bool) {
-        if let Some(fight) = self.open(now, bot, &other) {
-            fight.hit_back |= !picked;
-            return;
+        // Whoever goes for somebody who has let go begins a new fight.
+        let latest = self.book.fights_mut().find(|f| f.bot == bot && f.other == other);
+        let begins = picked && latest.is_some_and(|f| f.end.is_some());
+        if !begins {
+            if let Some(fight) = self.open(now, bot, &other) {
+                fight.hit_back |= !picked;
+                return;
+            }
         }
         let ours = self.ours(&other);
         let sums = self.sums(now);
@@ -484,8 +488,8 @@ impl Day {
 
     pub(crate) fn finish(&mut self, now: u64, bot: &str, end: End) {
         for fight in self.book.fights_mut() {
-            if fight.bot == bot && (fight.end.is_none() || (end == End::Died && fight.in_lull(now))) {
-                fight.end = Some((end, now));
+            if fight.bot == bot {
+                fight.end.get_or_insert((end, now));
             }
         }
     }
@@ -1091,12 +1095,38 @@ mod tests {
     fn a_death_during_a_lull_is_final() {
         let mut day = picked();
         day.target(NOON, "Bot", None);
-        day.record(NOON + 1, "Bot", HERE, Fact::Died(None));
+        // The brain tells of the last blow before it tells of the death.
+        day.record(NOON + 1, "Bot", HERE, Fact::Attacked("Foe".into()));
+        day.record(NOON + 1, "Bot", HERE, Fact::Died(Some((CreatureKind::Player, "Foe".into()))));
         day.record(NOON + 2, "Bot", HERE, Fact::Defence("Foe".into(), Choice::Warn));
         day.record(NOON + 3, "Bot", HERE, Fact::Attacked("Foe".into()));
         let text = day.book.text(&RUN, NOON + 3, None);
         assert!(text.contains("attacked  bot died") && text.contains("real 2  bots 0"));
         assert!(!text.contains("warned"));
+    }
+
+    #[test]
+    fn a_monster_kills_the_bot_after_it_got_away_from_a_player() {
+        let mut day = Day::default();
+        day.record(NOON, "Bot", HERE, Fact::Attacked("Foe".into()));
+        day.record(NOON, "Bot", HERE, Fact::Over("Foe".into(), End::Escaped));
+        day.record(NOON + 50, "Bot", HERE, Fact::Died(Some((CreatureKind::Monster, "Rat".into()))));
+        let text = day.book.text(&RUN, NOON + 50, None);
+        let fight = text.lines().find(|line| line.contains(" vs ")).unwrap();
+        assert!(fight.ends_with(End::Escaped.words()), "{fight}");
+    }
+
+    #[test]
+    fn a_bot_that_goes_for_somebody_who_has_let_go_begins_a_new_fight() {
+        let mut day = Day::default();
+        day.record(NOON, "Bot", HERE, Fact::Attacked("Foe".into()));
+        day.record(NOON, "Bot", HERE, Fact::Over("Foe".into(), End::TheyStopped));
+        day.record(NOON + 30, "Bot", HERE, Fact::Picked("Foe".into()));
+        day.target(NOON + 40, "Bot", None);
+        let text = day.book.text(&RUN, NOON + 40, None);
+        assert!(text.contains("real 2  bots 0"));
+        assert!(text.contains("bot began  attacked  bot stopped"), "{text}");
+        assert!(!text.contains("still fighting"));
     }
 
     #[test]
@@ -1121,7 +1151,8 @@ mod tests {
         let mut day = Day::default();
         day.start(NOON);
         day.nobody(NOON);
-        day.look(NOON, 0, Look::default());
+        day.look(NOON, 0, Look { load_per_processor: Some(1.5), ..Look::default() });
+        assert!(day.book.text(&RUN, NOON, None).contains("?/?  1.50"));
         day.look(NOON + 1, 4, Look::default());
         let text = day.book.text(&RUN, NOON + 1, None);
         assert!(text.contains("nobody gets in 1") && text.contains("4/4.00"));
