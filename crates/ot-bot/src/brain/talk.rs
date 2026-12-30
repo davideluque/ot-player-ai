@@ -232,6 +232,14 @@ impl Partners {
     }
 }
 
+/// A hello, answered, opens a talk with a player: what they say next is meant for the bot.
+pub(super) fn said_hello(partners: &RefCell<Partners>, world: &World, bots: &HashSet<String>, to: &str, clock: u64) {
+    let to = to.to_lowercase();
+    if let Some(me) = world.me().filter(|_| !bots.contains(&to)) {
+        partners.borrow_mut().talks(&me.name, to, clock);
+    }
+}
+
 /// Keep the original event index throughout all the handlers, including
 /// when two identical messages arrive together.
 pub(crate) type Hearings = BTreeMap<usize, Line>;

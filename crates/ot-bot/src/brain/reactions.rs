@@ -104,6 +104,8 @@ pub struct Scene<'a> {
     pub bots: &'a HashSet<String>,
     /// What somebody of this name is to the bot.
     pub tie: &'a dyn Fn(&str) -> Tie,
+    /// Told whom the bot and they have said hello to each other: what they say next is meant for it.
+    pub met: &'a dyn Fn(&str),
     pub now: f64,
 }
 
@@ -213,6 +215,7 @@ impl Reactions {
                 let key = speaker.to_lowercase();
                 // Their hello answers the bot's own.
                 if self.greeted.get(&key).is_some_and(|t| now - t < ANSWER_WINDOW_SECONDS) {
+                    (scene.met)(speaker);
                     // "hi, what level?" asks for more than that.
                     let said = company::without_name(&words_of(text), &me.name, &[]).0;
                     let bare = def.words.iter().any(|hello| words_of(hello) == said);
@@ -369,6 +372,9 @@ impl Reactions {
                 continue;
             }
             self.last_used.insert(def.name.clone(), now);
+            if def.on == Trigger::Greeted {
+                (scene.met)(&person);
+            }
             self.greeted.insert(person, now);
             // One looks at whom one talks to.
             if let Some(dir) = toward(here, other.pos).filter(|dir| me.facing != Some(*dir)) {
@@ -485,7 +491,7 @@ say = ["hey"]
             let tie =
                 |name: &str| self.ties.iter().find(|(who, _)| *who == name).map_or(Tie::Stranger, |(_, tie)| *tie);
             let (world, personality, bots) = (&self.world, &self.personality, &self.bots);
-            let scene = Scene { world, personality, bots, tie: &tie, now };
+            let scene = Scene { world, personality, bots, tie: &tie, met: &|_| (), now };
             let events = [event];
             let mut heard = crate::brain::talk::listen(&events, world, &Default::default(), bots, 5, now);
             self.reactions.listening(&self.defs, events.iter().enumerate(), &scene, &mut self.rng, &mut heard);
@@ -500,7 +506,7 @@ say = ["hey"]
             let (world, personality, bots) = (&self.world, &self.personality, &self.bots);
             while now < to {
                 let mut out = Vec::new();
-                let scene = Scene { world, personality, bots, tie: &tie, now };
+                let scene = Scene { world, personality, bots, tie: &tie, met: &|_| (), now };
                 self.standing = self.reactions.tick(&self.defs, &scene, &mut self.voice, &mut self.rng, &mut out);
                 self.voice.tick(now, &mut out);
                 for msg in out {
