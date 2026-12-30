@@ -864,8 +864,13 @@ impl Pack {
     }
 
     pub(super) fn bag_full(&self, world: &World) -> bool {
-        let bag = self.bag.and_then(|number| world.containers.get(&number));
-        bag.is_some_and(|bag| bag.capacity > 0 && bag.items.len() >= usize::from(bag.capacity))
+        self.free_places(world) == 0
+    }
+
+    /// As many as anybody could want while the bot does not know how large its backpack is.
+    fn free_places(&self, world: &World) -> usize {
+        let bag = self.bag.and_then(|number| world.containers.get(&number)).filter(|bag| bag.capacity > 0);
+        bag.map_or(usize::MAX, |bag| usize::from(bag.capacity).saturating_sub(bag.items.len()))
     }
 
     /// Everything the bot has on it: what it wears or holds, and what is in the
@@ -1282,7 +1287,7 @@ impl Pack {
         }
         let wants_food = self.food_at_hand(world, knowledge) < def.food;
         let bag = self.carried(world);
-        let full = self.bag_full(world);
+        let places = self.free_places(world);
         let hands_free = self.hands_free(now);
         let Some(job) = self.job.as_mut() else { return false };
         let things = &world.rules.things;
@@ -1382,9 +1387,13 @@ impl Pack {
             let name = world.items().name(item.id).to_lowercase();
             def.take.contains(&name) || knowledge.food(item.id).is_some() || throws(item)
         };
+        // The last free place is for coins, unless they have one: with it gone, they all stay behind.
+        let coins = |item: &Item| things.coin(&world.items().name(item.id).to_lowercase()) == 1;
+        let spare = usize::from(!bag.iter().any(|own| coins(own) && own.count() < things.pile));
         // The server fills the first pile that is not full.
         let fits = |item: &Item| {
-            if !full {
+            let left_free = if coins(item) || throws(item) { 0 } else { spare };
+            if places > left_free {
                 return item.count().min(things.pile);
             }
             if !world.items().get(item.id).is_some_and(|kind| kind.is_stackable()) {
