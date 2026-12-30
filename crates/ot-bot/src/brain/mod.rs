@@ -1168,9 +1168,12 @@ impl Brain {
 
     /// One it hunts with, or a friend.
     fn goes_along_with(&self, name: &str) -> bool {
+        self.hunts_beside(name) || self.shared.people.borrow().tie(name).good()
+    }
+
+    fn hunts_beside(&self, name: &str) -> bool {
         self.company.with().is_some_and(|with| with.eq_ignore_ascii_case(name))
             || self.shared.bands.borrow().hunts_beside(self.shared.owner, name)
-            || self.shared.people.borrow().tie(name).good()
     }
 
     fn names_of_attackers(&self, world: &World, now: f64) -> Vec<String> {
@@ -1263,7 +1266,9 @@ impl Brain {
         let mine = self.reflexes.target().into_iter().chain(at_me).filter_map(|id| world.creatures.get(&id));
         let mut mine = mine.filter(|c| c.kind == CreatureKind::Monster).map(|c| c.name.to_lowercase());
         if who == world.rules.lines.you {
-            self.reflexes.struck_by(player.id, now);
+            if !text.contains(world.rules.lines.blow_came_back) {
+                self.reflexes.told_of_blow(player.id, world.conditions, now);
+            }
         } else if reflexes::health_share(world) < IN_TROUBLE_SHARE
             && mine.any(|mine| who.to_lowercase().ends_with(&mine))
         {
@@ -1823,10 +1828,11 @@ impl Brain {
             urge => urge,
         };
         if remedy.is_none() && !asked_lately && !self.reflexes.remedy_pending(now) {
-            // Only a duel still allowed this turn, never one the bot started itself.
+            // Never in a fight the bot started itself, nor at a friend, who hardly meant it.
+            let lawful =
+                |name: &str| !people.picked_on(name, now) && !people.tie(name).good() && !self.hunts_beside(name);
             let fights = fights.filter(|&id| {
-                urge == Some(reflexes::Urge::Fight { id })
-                    && world.creatures.get(&id).is_some_and(|c| may_fight(&c.name) && !people.picked_on(&c.name, now))
+                urge == Some(reflexes::Urge::Fight { id }) && world.creatures.get(&id).is_some_and(|c| lawful(&c.name))
             });
             let attack = self.reflexes.strike(defs, &around, reflexes::Me { fights, ..me }, &mut self.rng, now, out);
             if let Some(what) = attack {
@@ -4779,27 +4785,37 @@ runes = [{ name = "bolt rune", vocations = ["paladin"], count = 5, health = 500,
         skull(&mut world, Skull::Yellow);
         let cast = Deed::Say(ot_game::Speech::Say("exori con".into()));
         let shot = |d: &Deed| matches!(d, Deed::UseOnCreature { item_id: 401, creature_id: ANA, .. });
-        for (setting, willing, began) in [
-            (RealPlayers::Off, true, false),
-            (RealPlayers::Defend, false, false),
-            (RealPlayers::Defend, true, false),
-            (RealPlayers::Full, true, false),
-            (RealPlayers::Full, true, true),
+        for (setting, willing, spared) in [
+            (RealPlayers::Off, true, ""),
+            (RealPlayers::Defend, false, ""),
+            (RealPlayers::Defend, true, ""),
+            (RealPlayers::Defend, true, "friend"),
+            (RealPlayers::Defend, true, "reflected"),
+            (RealPlayers::Full, true, ""),
+            (RealPlayers::Full, true, "began"),
         ] {
             let shared = Shared { knowledge: Rc::clone(&knowledge), vocation: "paladin".into(), ..Shared::default() };
             let mut brain = brain_with(plans, shared);
             Rc::make_mut(&mut brain.behavior).temperaments.real_players = setting;
             brain.temper.fights_back = if willing { 1.0 } else { 0.0 };
             brain.personality.brave = 1.0;
-            if began {
-                brain.shared.people.borrow_mut().picks_on("Ana", 0.0);
+            match spared {
+                "began" => brain.shared.people.borrow_mut().picks_on("Ana", 0.0),
+                "friend" => {
+                    for at in [0.0, 2000.0, 4000.0] {
+                        brain.shared.people.borrow_mut().helped("Ana", at);
+                    }
+                    assert!(brain.goes_along_with("Ana"));
+                }
+                _ => {}
             }
             let mut pass = |from, hits| {
                 let mut out = Vec::new();
                 for tick in 0..40 {
                     let now = from + f64::from(tick) * 0.5;
                     if hits {
-                        let text = "You lose 12 hitpoints due to an attack by Ana.".into();
+                        let note = if spared == "reflected" { "  (damage reflection)" } else { "" };
+                        let text = format!("You lose 12 hitpoints due to an attack by Ana.{note}");
                         brain.on_events(&world, &[Event::Message { class: Notice::Event, text }], now);
                     }
                     brain.tick(&world, now, &mut out);
@@ -4809,7 +4825,7 @@ runes = [{ name = "bolt rune", vocations = ["paladin"], count = 5, health = 500,
             let quiet = pass(1.0, false);
             assert!(!quiet.contains(&cast) && !quiet.iter().any(shot));
             let out = pass(21.0, true);
-            let answers = setting != RealPlayers::Off && willing && !began;
+            let answers = setting != RealPlayers::Off && willing && spared.is_empty();
             assert_eq!(out.contains(&cast), answers, "{setting:?} {out:?}");
             assert_eq!(out.iter().any(shot), answers, "{setting:?} {out:?}");
             let quiet = pass(41.0 + duel::LET_GO_SECONDS, false);

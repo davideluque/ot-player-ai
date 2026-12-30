@@ -81,10 +81,11 @@ pub enum Condition {
     ProtectionZoneBlock,
     /// It stands where nobody can be attacked.
     InProtectionZone,
+    Bleeding,
 }
 
 impl Condition {
-    pub const ALL: [Condition; 15] = [
+    pub const ALL: [Condition; 16] = [
         Condition::Poisoned,
         Condition::Burning,
         Condition::Electrified,
@@ -100,6 +101,7 @@ impl Condition {
         Condition::Strengthened,
         Condition::ProtectionZoneBlock,
         Condition::InProtectionZone,
+        Condition::Bleeding,
     ];
 
     /// This condition's place in the set; nothing outside this crate sees it.
@@ -117,6 +119,12 @@ pub struct Conditions {
 }
 
 impl Conditions {
+    /// Whether something goes on hurting it after the blow that brought it.
+    pub fn lingers(self) -> bool {
+        use Condition::{Bleeding, Burning, Cursed, Dazzled, Electrified, Freezing, Poisoned};
+        [Bleeding, Burning, Cursed, Dazzled, Electrified, Freezing, Poisoned].into_iter().any(|c| self.has(c))
+    }
+
     /// Under no condition at all.
     pub const NONE: Conditions = Conditions { set: 0 };
 

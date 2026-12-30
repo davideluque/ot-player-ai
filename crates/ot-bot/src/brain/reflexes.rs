@@ -22,7 +22,7 @@ use ot_data::spells::Spell;
 use ot_data::{Arms, ItemTypes, WeaponKind};
 use ot_game::deed::Speech;
 use ot_game::report::Notice;
-use ot_game::{CreatureKind, Place, Position, Rules, Skull, Slot};
+use ot_game::{Conditions, CreatureKind, Place, Position, Rules, Skull, Slot};
 use ot_game::{Deed, Stance};
 use std::collections::{HashMap, HashSet};
 
@@ -258,6 +258,8 @@ pub enum Urge {
 pub struct Reflexes {
     /// Who struck at the bot, and when last.
     attackers: HashMap<u32, f64>,
+    /// When the server last told of a blow by each player.
+    last_told: HashMap<u32, f64>,
     /// The one that closes its way, and the target it has only for that.
     clearing: Option<u32>,
     begun: Option<u32>,
@@ -476,7 +478,9 @@ impl Reflexes {
         for event in events {
             match event {
                 Event::AttackedBy { id } => {
-                    self.attackers.insert(*id, now);
+                    // A player's blow that landed counts for longer than this.
+                    let at = self.attackers.entry(*id).or_insert(now);
+                    *at = at.max(now);
                     *self.struck.entry(*id).or_default() += 1;
                 }
                 Event::ManaSpent { amount } => self.dull.spent(*amount, now),
@@ -730,8 +734,9 @@ impl Reflexes {
     fn may_answer(&self, around: &Surroundings, me: Me, foe: &Creature, now: f64) -> bool {
         let world = around.world;
         let fresh = |(id, at)| id == foe.id && now - at <= LET_GO_SECONDS;
-        foe.id != world.player_id
-            && me.fights == Some(foe.id)
+        me.fights == Some(foe.id)
+            // It may be the burn that still hurts, and not they.
+            && !world.conditions.lingers()
             && self.catch_off == Some(foe.id)
             && !self.fleeing
             && !me.runs
@@ -1365,6 +1370,16 @@ impl Reflexes {
         self.attackers.insert(id, now + PLAYER_BLOW_LINGERS_SECONDS);
     }
 
+    /// The server tells of a burn or a poison in the words of a blow, long after the one who
+    /// brought it has stopped. So while the bot has such a thing, only blows that come
+    /// quicker than that one after the other say that somebody still strikes.
+    pub fn told_of_blow(&mut self, id: u32, conditions: Conditions, now: f64) {
+        let before = self.last_told.insert(id, now);
+        if !conditions.lingers() || before.is_some_and(|at| now - at < TICK_SECONDS) {
+            self.struck_by(id, now);
+        }
+    }
+
     /// Nobody the bot may not fight stays its target, however it came to that
     /// (a plan, a reload that turned the switch off, an answer of the server
     /// taken for another); and the safety catch is on whenever no player is fought.
@@ -1641,6 +1656,8 @@ pub(crate) fn health_share(world: &World) -> f64 {
     }
 }
 
+/// Burns, curses and poison hurt again after three seconds or more; bleeding after two.
+const TICK_SECONDS: f64 = 2.5;
 /// A player's blow is told of only when it lands: it is held to be going on
 /// for this much longer than a monster's.
 const PLAYER_BLOW_LINGERS_SECONDS: f64 = 8.0;
@@ -3027,6 +3044,26 @@ mod tests {
     }
 
     #[test]
+    fn a_burn_that_goes_on_is_not_somebody_who_goes_on_striking() {
+        let burning = Conditions::NONE.with(ot_game::Condition::Burning);
+        for (every, strikes) in [(3.0, false), (2.0, true)] {
+            let mut s = duel(100);
+            s.world.conditions = burning;
+            for n in 1..=5 {
+                let now = 1.0 + f64::from(n) * every;
+                s.server_says(Report::CreatureSquare { id: ANA, mark: Square::Attacking }, now);
+                s.reflexes.told_of_blow(ANA, burning, now);
+                assert!(s.attack_as(DEFENDING, now).is_empty(), "no spell while it cannot tell");
+            }
+            let now = 1.0 + 5.0 * every;
+            let last = s.reflexes.blows_of_players(&s.world, now).first().map_or(0.0, |&(_, at)| at);
+            assert_eq!(now - last <= LET_GO_SECONDS, strikes, "every {every} seconds");
+            s.world.conditions = Conditions::NONE;
+            assert_eq!(s.attack_as(DEFENDING, now).is_empty(), !strikes);
+        }
+    }
+
+    #[test]
     fn neither_spell_nor_rune_without_the_same_lawful_fight() {
         for mana in [0, 100] {
             let mut s = duel(mana);
@@ -3127,7 +3164,8 @@ mod tests {
             assert_eq!(s.heal(me, 1.0, 1.0), [(1.0, drink)]);
             s.health(200, 0, 1.1);
             assert!(s.attack_as(DEFENDING, 1.1).is_empty());
-            assert_eq!(s.attack_as(DEFENDING, 2.0), [SHOT]);
+            // The drink came a moment late, as with people: up to 0.7 seconds.
+            assert_eq!(s.attack_as(DEFENDING, 2.8), [SHOT]);
         }
     }
 

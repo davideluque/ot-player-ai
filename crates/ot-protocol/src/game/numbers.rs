@@ -258,6 +258,8 @@ const CONDITION_BITS: [(Condition, u16); 15] = [
     (Condition::Strengthened, 1 << 12),
     (Condition::ProtectionZoneBlock, 1 << 13),
     (Condition::InProtectionZone, 1 << 14),
+    // Not in the client of 8.60, but a newer server sends it all the same.
+    (Condition::Bleeding, 1 << 15),
 ];
 
 /// A bit that stands for nothing here (there is one, the highest) is dropped.
@@ -447,16 +449,13 @@ mod tests {
         assert_eq!(bits, (0..15).map(|bit| 1 << bit).collect::<Vec<u16>>());
         assert_eq!(conditions_mask(Conditions::NONE.with(Condition::InAFight)), 1 << 7);
         assert_eq!(conditions_mask(Conditions::NONE.with(Condition::InProtectionZone)), 0x4000);
-        for mask in [0, 1, 0x80, 0x4000, 0x2081, 0x7FFF] {
+        for mask in [0, 1, 0x80, 0x4000, 0x2081, 0x7FFF, 0xFFFF] {
             assert_eq!(conditions_mask(conditions_of(mask)), mask, "{mask:#x}");
         }
         let some = conditions_of(0x2081);
         let named = [Condition::Poisoned, Condition::InAFight, Condition::ProtectionZoneBlock];
         assert_eq!(some.iter().collect::<Vec<_>>(), named);
         assert!(some.has(Condition::InAFight) && !some.has(Condition::Burning));
-        // The one bit no icon has.
-        assert_eq!(conditions_of(0x8000), Conditions::NONE);
-        assert_eq!(conditions_mask(conditions_of(0xFFFF)), 0x7FFF);
     }
 
     #[test]
