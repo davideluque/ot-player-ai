@@ -21,3 +21,4 @@ toml = "1"
 
 [dev-dependencies]
 ot-sim = { path = "../ot-sim" }
+tokio = { version = "1", features = ["test-util"] }
