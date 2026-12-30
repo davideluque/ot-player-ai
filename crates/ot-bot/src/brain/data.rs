@@ -1057,6 +1057,9 @@ impl Behavior {
                                 after_flight: f
                                     .tiles_in("after_flight", 1, after_death - 1)?
                                     .ok_or_else(|| missing("after_flight"))?,
+                                min_minutes: f
+                                    .number_in("min_minutes", 1.0, 1440.0)?
+                                    .ok_or_else(|| missing("min_minutes"))?,
                                 latest: f.number_in("latest", 0.01, 0.99)?.ok_or_else(|| missing("latest"))?,
                                 weight: f.number_in("weight", 0.0, 0.15)?.ok_or_else(|| missing("weight"))?,
                             });

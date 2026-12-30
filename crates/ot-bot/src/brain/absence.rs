@@ -41,7 +41,6 @@ impl Brain {
     pub fn died_unseen(&mut self, last: &Seen, now: f64) {
         self.shared.seconds_since_death = Some(last.at.elapsed().as_secs_f64() - now);
         self.shared.death_place = Some(last.pos);
-        self.died_at(last.pos, last.level, crate::wardrobe::today().saturating_sub(last.at.elapsed().as_secs()));
         // What it had for sale may be lost: it looks through the backpack again.
         *self.pack.shops.sales.borrow_mut() = Default::default();
         self.avoid_death_place(now);

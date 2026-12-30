@@ -828,6 +828,30 @@ mod tests {
     }
 
     #[test]
+    fn adding_hunts_keeps_the_rows_from_version_four() {
+        let folder = Folder::new("version-four");
+        let file = folder.file();
+        {
+            let db = Connection::open(&file).unwrap();
+            db.execute_batch(&MIGRATIONS[..4].concat()).unwrap();
+            db.execute_batch(
+                "PRAGMA user_version = 4;
+                 INSERT INTO lives VALUES ('here', 'mira', 'Mira', 1, 9, 5000, 12, 42, 3);
+                 INSERT INTO voyages VALUES (1, 'here', 'mira', 100, 'Westhaven', 'Eastport', 'hunt');",
+            )
+            .unwrap();
+        }
+        let remembered = Memory::open(&file, "here").unwrap().of("Mira").0;
+        assert_eq!(remembered.bank, Some(42));
+        let voyage = Voyage { from: "Westhaven".into(), to: "Eastport".into(), why: "hunt".into(), at: 100 };
+        assert_eq!(remembered.voyages, [voyage]);
+        assert!(remembered.grounds.is_empty());
+        let db = Connection::open(&file).unwrap();
+        let version: usize = db.query_row("PRAGMA user_version", [], |row| row.get(0)).unwrap();
+        assert_eq!(version, 5);
+    }
+
+    #[test]
     fn one_bots_hunts_survive_a_restart_and_fade_separately() {
         let folder = Folder::new("hunts");
         let center = Position::new(100, 200, 7);

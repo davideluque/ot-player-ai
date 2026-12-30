@@ -53,6 +53,7 @@ const COMFORTABLE: f64 = 2000.0;
 pub struct MemoryDef {
     pub after_death: u32,
     pub after_flight: u32,
+    pub min_minutes: f64,
     pub latest: f64,
     pub weight: f64,
 }
@@ -746,7 +747,8 @@ pub(crate) mod tests {
         monsters
     }
 
-    pub(crate) const MEMORY: MemoryDef = MemoryDef { after_death: 4, after_flight: 2, latest: 0.25, weight: 0.12 };
+    pub(crate) const MEMORY: MemoryDef =
+        MemoryDef { after_death: 4, after_flight: 2, min_minutes: 5.0, latest: 0.25, weight: 0.12 };
 
     fn two_equal_grounds() -> (Knowledge, Position) {
         let rows = [

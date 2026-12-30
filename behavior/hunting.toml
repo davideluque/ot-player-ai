@@ -157,6 +157,7 @@ crazy_chance = 0.15  # each time they go hunting
 [hunt.memory]
 after_death = 4   # levels to gain before going back after a death
 after_flight = 2  # levels to gain after running for its life
+min_minutes = 5   # shorter hunts say nothing about what the ground earns
 latest = 0.25     # share of the new hunt in the average for this ground
 weight = 0.12     # at most this much more or less for what the bot earned here
 
