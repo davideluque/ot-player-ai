@@ -232,6 +232,33 @@ impl Partners {
     }
 }
 
+/// A hello, answered, opens a talk with a player: what they say next is meant for the bot.
+/// Without its name in the hello, only if they talk with nobody else and nobody else is there.
+pub(super) fn said_hello(
+    partners: &RefCell<Partners>,
+    world: &World,
+    bots: &HashSet<String>,
+    (to, named): (&str, bool),
+    clock: u64,
+) {
+    let to = to.to_lowercase();
+    let (Some(me), Some(here)) = (world.me(), world.pos) else { return };
+    let somebody_else = |c: &crate::world::Creature| {
+        let name = c.name.to_lowercase();
+        c.kind == CreatureKind::Player
+            && c.id != me.id
+            && name != to
+            && !bots.contains(&name)
+            && c.pos.z == here.z
+            && c.pos.distance(here) <= ALONE_TILES
+    };
+    let mut partners = partners.borrow_mut();
+    let taken = partners.of(&to, clock).is_some_and(|bot| bot != me.name);
+    if !bots.contains(&to) && (named || !(taken || world.visible_creatures().any(somebody_else))) {
+        partners.talks(&me.name, to, clock);
+    }
+}
+
 /// Keep the original event index throughout all the handlers, including
 /// when two identical messages arrive together.
 pub(crate) type Hearings = BTreeMap<usize, Line>;
@@ -1123,6 +1150,18 @@ mod tests {
         s.facts.on_island = true;
         s.hears("¿dónde está el banco?");
         assert_eq!(s.says(40.0).len(), 1);
+    }
+
+    #[test]
+    fn a_hello_does_not_take_somebody_out_of_a_talk_with_another_bot() {
+        let s = Setup::new();
+        let hello = |named| said_hello(&s.partners, &s.world, &s.bots, ("Ana Lind", named), NOW);
+        let with = || s.partners.borrow().of("ana lind", NOW).map(str::to_string);
+        s.partners.borrow_mut().talks("Bruno", "ana lind".into(), NOW);
+        hello(false);
+        assert_eq!(with().as_deref(), Some("Bruno"));
+        hello(true);
+        assert_eq!(with().as_deref(), Some("Me"), "called by name");
     }
 
     #[test]

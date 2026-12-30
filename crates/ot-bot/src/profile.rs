@@ -105,6 +105,7 @@ const TFS_860: Rules = Rules {
     },
     lines: Lines {
         blow_by: &[" due to an attack by "],
+        blow_came_back: "(damage reflection)",
         blow_lost: " lose",
         you: "You",
         full: "You are full.",
@@ -360,6 +361,7 @@ mod tests {
             },
             lines: Lines {
                 blow_by: &[" due to an attack by "],
+                blow_came_back: "(damage reflection)",
                 blow_lost: " lose",
                 you: "You",
                 full: "You are full.",

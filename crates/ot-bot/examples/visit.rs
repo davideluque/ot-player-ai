@@ -10,6 +10,7 @@
 //! `hunt:SECONDS` (chase monsters, back off below 40% health), `loot` (look in the nearest body within seven
 //! tiles and take the coins), `loot:other` (only a monster seen dying that we never attacked),
 //! `invite:NAME` (into a party), `disband` (leave it), `log:on` / `log:off` (print server reports, map aside).
+//! `steps:FILE` (stay in the game and do what gets written into this file, line by line, until `quit`).
 //! Speech, server lines, invitations, attacks, blocked walks and death always show.
 
 use anyhow::{anyhow, Result};
@@ -24,9 +25,9 @@ use ot_bot::rng::Rng;
 use ot_bot::world::{Entry, Event, World};
 use ot_data::{ItemGroup, ItemTypes, Source};
 use ot_game::deed::{Speech, Stance};
-use ot_game::{CreatureKind, Direction, PartyMark, Place, Position, Slot};
+use ot_game::{CreatureKind, Direction, PartyMark, Place, Position, Skull, Slot};
 use ot_game::{Deed, Report};
-use std::collections::HashSet;
+use std::collections::{HashSet, VecDeque};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
@@ -233,6 +234,9 @@ impl Player {
 
     fn who(&self) {
         let Some(here) = self.world.pos else { return };
+        if let Some(skull) = self.world.me().map(|me| me.skull).filter(|skull| *skull != Skull::None) {
+            println!("{:7.1}  has a skull: {skull:?}", self.now());
+        }
         let mut seen: Vec<String> = self
             .world
             .visible_creatures()
@@ -314,9 +318,13 @@ async fn main() -> Result<()> {
     };
     player.live(Duration::from_secs(2), false).await?;
     player.who();
-    for action in actions {
+    let mut actions: VecDeque<String> = actions.iter().cloned().collect();
+    let mut taken = 0;
+    while let Some(action) = actions.pop_front() {
         let (verb, rest) = action.split_once(':').unwrap_or((action.as_str(), ""));
-        println!("{:7.1}  >>> {action}", player.now());
+        if verb != "steps" {
+            println!("{:7.1}  >>> {action}", player.now());
+        }
         match verb {
             "goto" => {
                 let parts: Vec<&str> = rest.split(',').collect();
@@ -376,6 +384,22 @@ async fn main() -> Result<()> {
                 player.mover.stop();
             }
             "who" => {}
+            "steps" => {
+                // Only whole lines: the last one may still be being written.
+                let written = std::fs::read_to_string(rest)?;
+                let lines = written.split_inclusive('\n').filter(|line| line.ends_with('\n'));
+                let new: Vec<String> = lines.skip(taken).map(|line| line.trim().to_string()).collect();
+                taken += new.len();
+                actions.extend(new.into_iter().filter(|line| !line.is_empty()));
+                if actions.is_empty() {
+                    player.live(Duration::from_millis(500), false).await?;
+                }
+                if !actions.iter().any(|next| next == "quit") {
+                    actions.push_back(action);
+                }
+                continue;
+            }
+            "quit" => break,
             "log" => player.log = rest == "on",
             // ambush:NAME,SECONDS waits for a player to come into view and goes
             // for them, with the safety catch off: for trying how bots take it.

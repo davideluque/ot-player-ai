@@ -107,17 +107,27 @@ pub fn parse_all(source: &str) -> Vec<Spell> {
             _ => {}
         }
     }
+    let spreads = !areas.is_empty() || source.contains("setArea") || source.contains("CHAIN");
+    let single = !spreads && !source.contains("COMBAT_PARAM_CREATEITEM") && !source.contains("addCondition");
+    // A target may only be the centre of an area, or optional when facing a tile.
+    // For defence recognise only scripts that pass the target straight through.
+    let cast = source.lines().map(str::trim).skip_while(|line| !line.contains(".onCastSpell(")).skip(1);
+    let direct = single
+        && done.len() == 1
+        && !directed
+        && !source.contains("needCasterTargetOrDirection")
+        && !source.contains("addEvent")
+        && cast.take(2).eq(["return combat:execute(creature, var)", "end"]);
     for spell in &mut done {
         spell.damage = damage.clone().unwrap_or_default();
         if spell.rune {
-            spell.at_the_target = spell.need_target
-                && areas.is_empty()
-                && !source.contains("setArea")
-                && !source.contains("COMBAT_PARAM_CREATEITEM")
-                && !source.contains("addCondition");
+            spell.at_the_target = spell.need_target && single;
+        } else if spreads {
+            spell.at_the_target = false;
         }
+        spell.direct_hit = direct && spell.need_target && !spell.self_target && !spell.damage.is_empty();
         spell.restores_health = restores_health;
-        spell.around_the_caster = areas == ["AREA_SQUARE1X1"] && !directed;
+        spell.around_the_caster = areas == ["AREA_SQUARE1X1"] && !directed && !spell.need_target;
         spell.cures = cures.clone();
     }
     done
@@ -240,6 +250,42 @@ spell:register()
         let spells = parse_all(source);
         assert!(!spells[0].heals_the_caster());
         assert_eq!(spells[0].cures, ["poison"]);
+    }
+
+    #[test]
+    fn a_required_target_alone_does_not_make_a_direct_hit() {
+        for kind in ["instant", "rune"] {
+            let direct = |extra: &str| {
+                let source = format!(
+                    r#"local combat = Combat()
+combat:setParameter(COMBAT_PARAM_TYPE, COMBAT_FIREDAMAGE)
+local spell = Spell("{kind}")
+function spell.onCastSpell(creature, var)
+    return combat:execute(creature, var)
+end
+spell:group("attack")
+spell:needTarget(true)
+{extra}
+spell:register()"#
+                );
+                parse_all(&source)[0].direct_hit
+            };
+            assert!(direct(""));
+            for extra in [
+                "combat:setArea(createCombatArea(AREA_CIRCLE3X3))",
+                "combat:setArea(createCombatArea(AREA_WAVE4))",
+                "combat:setArea(createCombatArea(AREA_BEAM5))",
+                "combat:setCallback(CALLBACK_PARAM_CHAINVALUE, \"chain\")",
+                "spell:needDirection(true)",
+                "spell:needCasterTargetOrDirection(true)",
+                "combat:addCondition(burn)",
+                "combat:setParameter(COMBAT_PARAM_CREATEITEM, 42)",
+                "spell:isSelfTarget(true)",
+                "spell:needTarget(false)",
+            ] {
+                assert!(!direct(extra), "{kind}: {extra}");
+            }
+        }
     }
 
     #[test]
