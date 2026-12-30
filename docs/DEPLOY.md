@@ -101,10 +101,15 @@ and leave out `home` to move on at level 8, or set `home = "Rookgaard"` to stay.
    `made.json` beside the list. It must be an array of objects with the string
    fields `account`, `password` and `character`. Keep it outside the repository.
 3. Keep other files out of `new-accounts` because import removes that folder.
-   Run `sudo bots accounts` again. It needs every enabled character, creates
-   a new accounts file and checks the settings. It refuses an existing file.
+   Run `sudo bots accounts` again. It needs every enabled character, puts them
+   into the accounts file and checks the settings. It never replaces an account.
 
-Add later accounts by hand.
+For more characters later, add their `[[bot]]` entries with `enabled = false`
+and run the same steps again. The list then holds only those without an account;
+look through it, only the new names should be there. What is in the accounts file
+stays as it is. Then take out `enabled = false`, raise `max_online` and `play` if
+they are all to play at once, run `sudo bots check` and restart the bots. An
+enabled character without an account keeps all of them from starting.
 
 ## Every day
 
@@ -148,7 +153,12 @@ If the bots are running, `sudo bots restart` rereads settings and game files.
 Each `sudo bots backup` keeps only the five newest archives in
 `/srv/otbots/backups`, so copy older ones elsewhere first. The command prints
 the path. Keep a private copy on another machine. It holds settings, passwords
-and memories. The bots also keep up to seven daily copies of memories alone
+and memories. The memory file includes one row per bot and hunting ground,
+keyed by world, bot and the centre of the ground. It keeps the level and date
+of the last death and flight, and the average experience and gold per minute.
+Each memory loses half its weight in 60 days.
+
+The bots also keep up to seven daily copies of memories alone
 in `/srv/otbots/var/backups`.
 
 For a move, run `sudo bots stop` before the last backup on the old machine

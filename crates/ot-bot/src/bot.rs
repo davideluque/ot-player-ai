@@ -220,6 +220,7 @@ pub async fn run_session(
     let layout = Layout(&setup.items);
     loop {
         let stopping = *stop.borrow();
+        let mut spell_target = None;
         tokio::select! {
             reports = conn.recv(&layout) => {
                 let now = started.elapsed().as_secs_f64();
@@ -328,6 +329,8 @@ pub async fn run_session(
                 let began = Instant::now();
                 match &mut leaving {
                     None if !died => {
+                        // It can change targets later in the same tick, after saying the spell.
+                        spell_target = brain.target(&world);
                         brain.tick(&world, now, &mut out);
                         let doing = Some(brain.status.doing.as_str()).filter(|doing| !doing.is_empty());
                         setup.pace.thought(name, doing.unwrap_or("arriving"), began.elapsed());
@@ -407,6 +410,7 @@ pub async fn run_session(
             // The plan that ends in a break is carried through when the break begins.
             let made_room = setup.roster.asked_to_leave(name);
             status.borrow_mut().day.plans_done += u32::from(away.is_some() && !made_room);
+            brain.finish_visit(&world, now);
             brain.leave(&mut out);
             out.push(Deed::Logout);
             match away {
@@ -437,9 +441,12 @@ pub async fn run_session(
         for msg in out.drain(..) {
             recording.did(&msg, &world, &setup.knowledge);
             match &msg {
-                // A spell's words are not talk.
-                // One attack spell every few seconds is not worth a line each.
-                Deed::Say(speech) if setup.knowledge.is_strike(speech.text()) => {}
+                // A spell's words are not talk. One line in the log for each, and nothing in the diary.
+                Deed::Say(speech) if setup.knowledge.is_strike(speech.text()) => {
+                    if let Some(foe) = spell_target {
+                        log::line(name, format!("strikes: {} at {}", speech.text(), foe.name));
+                    }
+                }
                 Deed::Say(speech) if setup.knowledge.is_spell(speech.text()) => {
                     log::line(name, format!("casts: {}", speech.text()));
                     tell(Happening::new("remedy", format!("casts {}", speech.text()), world.pos));
