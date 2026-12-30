@@ -961,6 +961,7 @@ impl Brain {
                     bots: &bots,
                     people,
                     partners: &self.shared.partners,
+                    reactions: &self.behavior.reactions,
                     facts: &facts,
                     social,
                     still: false,
@@ -972,7 +973,14 @@ impl Brain {
                 let is_order = |speaker: &str, said: &[String]| {
                     company.is_order(speaker, said, orders) || (guilty && caught::complains(said, thief_lines))
                 };
-                self.talker.listening(events, &scene, &is_order, &mut self.rng, &mut hearings);
+                let cast = |event: &Event| match event {
+                    Event::Heard { class: ot_game::Voice::Say, text, .. } => {
+                        talk::is_cast(text, &self.shared.knowledge)
+                    }
+                    _ => false,
+                };
+                let spoken = events.iter().enumerate().filter(|(_, event)| !cast(event));
+                self.talker.listening(spoken, &scene, &is_order, &mut self.rng, &mut hearings);
             }
         }
         let ground = self.hunting_ground().filter(|g| world.pos.is_some_and(|here| tree::is_on(g, here)));
@@ -2228,6 +2236,7 @@ impl Brain {
                     bots: &bots,
                     people,
                     partners: &self.shared.partners,
+                    reactions: &self.behavior.reactions,
                     facts,
                     social,
                     still: *still,
@@ -4405,6 +4414,30 @@ mod tests {
         assert!(report.contains("chose not to answer 1"));
         assert!(report.contains("topic what level 1"));
         assert!(report.contains("player \"Ana\"  lines 2  meant for a bot 2  answered 1"));
+    }
+
+    #[test]
+    fn a_hello_gets_one_line_and_a_spell_none() {
+        for (text, lines) in [("hi Me", 1), ("hi Me?", 1), ("exura sio \"Me", 0), ("Me it was huge", 1)] {
+            let (mut brain, world) = in_the_street("[plan.main]\nsteps = [{ wait = [50, 60] }]\n", 1);
+            let files = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../behavior");
+            let defs = Behavior::load(&files, &[], crate::profile::rules()).unwrap();
+            let behavior = Rc::make_mut(&mut brain.behavior);
+            behavior.talk = defs.talk;
+            behavior.talk.as_mut().unwrap().nods = 1.0;
+            behavior.reactions = defs.reactions.into_iter().filter(|d| d.on == reactions::Trigger::Greeted).collect();
+            let mut spells = ot_data::Spells::default();
+            spells.add(ot_data::Spell { words: "exura sio".into(), ..Default::default() });
+            let mut knowledge = Knowledge::default();
+            knowledge.learn_spells(&spells);
+            brain.shared.knowledge = Rc::new(knowledge);
+            asks_for_place(&mut brain, &world, "Ana", text, 1.1);
+            let mut out = Vec::new();
+            for tick in 12..250 {
+                brain.tick(&world, f64::from(tick) / 10.0, &mut out);
+            }
+            assert_eq!(out.iter().filter(|d| matches!(d, Deed::Say(_))).count(), lines, "{text}");
+        }
     }
 
     #[test]

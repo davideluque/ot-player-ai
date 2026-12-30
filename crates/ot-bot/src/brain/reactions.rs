@@ -130,6 +130,11 @@ fn is_hello(text: &str, words: &[String]) -> bool {
     })
 }
 
+/// Whether the reactions see to this line: a hello.
+pub(super) fn greets(defs: &[ReactionDef], text: &str) -> bool {
+    defs.iter().any(|def| def.on == Trigger::Greeted && is_hello(text, &def.words))
+}
+
 impl Reactions {
     fn chance(def: &ReactionDef, person: &str, person_at: Position, scene: &Scene) -> f64 {
         let base = if scene.bots.contains(&person.to_lowercase()) { def.chance_for_bots } else { def.chance };
