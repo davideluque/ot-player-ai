@@ -105,7 +105,6 @@ fn quick_fights(mana: u32, potions: u32) -> SimConfig {
         fight_turn: Duration::from_millis(400),
         mana,
         potions,
-        bags: vec![("Bot 1".into(), vec![Item::new(ot_sim::POTION); potions as usize])],
         ..SimConfig::default()
     }
 }

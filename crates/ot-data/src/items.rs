@@ -158,8 +158,9 @@ pub struct Arms {
     pub two_handed: bool,
     /// Minimum level given by the weapon script, or zero.
     pub level: u32,
-    /// Physical and elemental attack together.
+    /// Physical attack and the extra damage of the weapon's element.
     pub attack: u32,
+    pub elemental: u32,
 }
 
 /// Where a piece of equipment is worn.
@@ -330,6 +331,7 @@ mod tests {
             two_handed: true,
             level: 0,
             attack: 0,
+            elemental: 0,
         };
         types.set_arms(8, bow.clone());
         assert_eq!(types.id_of("BOW"), Some(8), "the lowest id of those that share the name");

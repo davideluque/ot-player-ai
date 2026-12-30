@@ -1998,9 +1998,8 @@ impl Brain {
                 potions: defs.heal.as_ref().map_or(&[], |heal| heal.potions.as_slice()),
                 now,
             };
-            let carried = self.pack.carried(world);
             let (voice, mover, reflexes) = (&mut self.voice, &mut self.mover, &mut self.reflexes);
-            self.company.tick(&scene, &mut people, voice, reflexes, mover, carried, &mut self.rng, out)
+            self.company.tick(&scene, &mut people, voice, reflexes, mover, &self.pack, &mut self.rng, out)
         };
         if leaves && self.company.with().is_none() {
             // Its time is up: whatever still lies here stays here.
@@ -2310,7 +2309,7 @@ impl Brain {
                 strangers: None,
                 social: self.personality.social,
                 potions: behavior.reflexes.heal.as_ref().map_or(&[], |heal| heal.potions.as_slice()),
-                carried: self.pack.carried(world),
+                pack: &self.pack,
                 heal_below: behavior.company.heal_below,
                 leaves_within: nature::goes_within_seconds(self.personality.lazy),
                 now,

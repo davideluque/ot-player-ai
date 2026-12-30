@@ -108,7 +108,7 @@ pub fn apply_xml(types: &mut ItemTypes, xml: &str) -> Result<usize, DataError> {
                 _ => {}
             }
         }
-        let mut arms = weapon.map(|kind| Arms { kind, range, ammo, two_handed, level: 0, attack: 0 });
+        let mut arms = weapon.map(|kind| Arms { kind, range, ammo, two_handed, level: 0, attack: 0, elemental: 0 });
         let gear = equipment(&node, arms.as_mut());
         let name = node.attribute("name").unwrap_or("");
         for id in from..=to {
@@ -153,9 +153,10 @@ fn equipment(item: &roxmltree::Node, arms: Option<&mut Arms>) -> Option<Gear> {
     let mut attack = 0;
     if let Some(arms) = arms {
         let element = ["elementfire", "elementice", "elementearth", "elementenergy", "elementdeath", "elementholy"];
-        attack = number(&own, "attack") + element.iter().map(|key| number(&own, key)).sum::<u32>();
         arms.level = level;
-        arms.attack = attack;
+        arms.attack = number(&own, "attack");
+        arms.elemental = element.iter().map(|key| number(&own, key)).sum();
+        attack = arms.attack + arms.elemental;
     }
     let (on, worth, line) = match weapon.as_str() {
         "sword" | "axe" | "club" => (WornOn::WeaponHand, attack, weapon),
@@ -394,11 +395,12 @@ mod tests {
             two_handed: true,
             level: 0,
             attack: 0,
+            elemental: 0,
         };
         assert_eq!(types.arms(516), Some(&bow), "what a script says inside does not count");
         assert_eq!(types.arms(517).map(|arms| arms.kind), Some(WeaponKind::Ammunition));
         let arrow = types.arms(517).unwrap();
-        assert_eq!((arrow.level, arrow.attack), (70, 48));
+        assert_eq!((arrow.level, arrow.attack, arrow.elemental), (70, 27, 21));
         assert_eq!(types.arms(293), None);
         assert!(types.get(293).unwrap().floor_change);
         assert_eq!(types.get(293).unwrap().floor, floor::DOWN);

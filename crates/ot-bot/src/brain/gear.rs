@@ -107,6 +107,7 @@ mod tests {
             two_handed,
             level: 0,
             attack: 0,
+            elemental: 0,
         };
         types.set_arms(AXE, arms(false));
         types.set_arms(SWORD, arms(false));

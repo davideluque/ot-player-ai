@@ -1143,7 +1143,7 @@ impl Behavior {
                                         ammo_least,
                                         ammo_price,
                                         ammo_upgrade_level,
-                                        area_ammo,
+                                        area_ammo: area_ammo.into(),
                                         spend,
                                         bag,
                                     });

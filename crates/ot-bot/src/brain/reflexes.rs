@@ -628,17 +628,16 @@ impl Reflexes {
         let health = heal.potions.iter().filter(|_| bad).map(|p| (p, false));
         let mana = heal.mana_potions.iter().filter(|_| thirsty).map(|p| (p, true));
         let mut drinks: Vec<_> = health.chain(mana).filter(|(p, _)| p.fits(me.vocation, stats.level)).collect();
-        // Keep health first. Save stronger bottles until the wound is bad enough to flee.
-        if health_share(world) >= defs.flee.as_ref().map_or(heal.below, |flee| flee.below) {
-            drinks.sort_by_key(|(p, mana)| (*mana, p.level));
-        }
-        // What it sees goes first. An ordinary one may lie in a bag it has not looked into.
-        let items = world.item_types();
-        let seen = |p: &Potion| {
-            items.id_of(&p.name).is_some_and(|id| world.inventory.items().chain(me.carried).any(|i| i.id == id))
-        };
-        drinks.retain(|(p, _)| p.level == 0 || seen(p));
-        drinks.sort_by_key(|(p, _)| !seen(p));
+        // The server searches every bag. Try visible bottles first, then unseen ordinary ones.
+        let urgent = health_share(world) < defs.flee.as_ref().map_or(heal.below, |flee| flee.below);
+        drinks.sort_by_key(|(p, mana)| {
+            let seen = world
+                .item_types()
+                .id_of(&p.name)
+                .is_some_and(|id| world.inventory.items().chain(me.carried).any(|i| i.id == id));
+            // The list is strongest first. For smaller wounds use the weaker bottles first.
+            (!seen, !seen && p.level > 0, *mana, if urgent { 0 } else { p.level })
+        });
         for (potion, for_mana) in drinks {
             let name = &potion.name;
             if self.refused.contains_key(name) {
@@ -1865,6 +1864,24 @@ mod tests {
         assert_eq!(drink("druid", 80, 40, &[MANA_POTION, 14]), Some(14));
         assert_eq!(drink("sorcerer", 80, 200, &[MANA_POTION, 14]), Some(MANA_POTION));
         assert_eq!(drink("sorcerer", 80, 200, &[14]), Some(14));
+    }
+
+    #[test]
+    fn tries_an_unseen_great_potion_after_the_ordinary_ones_are_refused() {
+        let mut s = Setup::new();
+        let files = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../behavior");
+        s.defs = crate::brain::data::Behavior::load(&files, &[], crate::profile::rules()).unwrap().reflexes;
+        let mut types = s.world.items().clone();
+        types.set_name(11, "strong health potion");
+        types.set_name(12, "great health potion");
+        s.world.set_items_for_tests(std::rc::Rc::new(types));
+        s.health(40, 0, 0.0);
+        s.world.stats.level = 80;
+        for kind in ["health potion", "small health potion", "mana potion"] {
+            s.reflexes.refused.insert(kind.into(), 60.0);
+        }
+        let sent = s.heal(Me { carried: &[], parched: true, ..KNIGHT }, 0.0, 1.0);
+        assert!(matches!(sent.first(), Some((_, Deed::UseOnCreature { item_id: 12, .. }))));
     }
 
     #[test]
@@ -3427,6 +3444,7 @@ mod tests {
             two_handed: false,
             level: 0,
             attack: 0,
+            elemental: 0,
         };
         items.set_arms(1, arms(WeaponKind::Melee, 0, None));
         items.set_arms(2, arms(WeaponKind::Wand, 3, None));

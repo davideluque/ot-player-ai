@@ -764,7 +764,15 @@ pub(crate) mod tests {
         for (id, name) in names {
             types.set_name(id, name);
         }
-        let arms = |kind, range| ot_data::Arms { kind, range, ammo: None, two_handed: false, level: 0, attack: 0 };
+        let arms = |kind, range| ot_data::Arms {
+            kind,
+            range,
+            ammo: None,
+            two_handed: false,
+            level: 0,
+            attack: 0,
+            elemental: 0,
+        };
         types.set_arms(ROD, arms(ot_data::WeaponKind::Wand, 3));
         types.set_arms(CLUB, arms(ot_data::WeaponKind::Melee, 0));
         let shoots = |kind, range| ot_data::Arms { ammo: Some("arrow".into()), ..arms(kind, range) };
