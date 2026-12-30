@@ -24,8 +24,12 @@ fn within_reach(world: &World, here: Position, from: Position) -> bool {
 }
 
 impl Brain {
-    /// The place it left because of this player's skull. No request to leave: that one counts for more.
-    pub(super) fn left_because_of(&self, name: &str) -> Option<Position> {
+    /// The place it left because of this player's skull. Nothing once somebody has asked it
+    /// to leave: the two may be the same place, and the request counts for more.
+    pub(super) fn left_because_of(&self, name: &str, now: f64) -> Option<Position> {
+        if self.company.gives_way(now, self.behavior.company.stay_away_minutes) {
+            return None;
+        }
         match self.skulls.get(&name.to_lowercase()) {
             Some(Decision::Left { place, .. }) => Some(*place),
             _ => None,

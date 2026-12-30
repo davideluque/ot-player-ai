@@ -116,7 +116,7 @@ impl Call {
         // The attacker's own skull keeps no friend away, nor does the place left
         // because of it. Another killer does, and so does a request to leave.
         let name = self.name.to_lowercase();
-        let left = brain.left_because_of(&name);
+        let left = brain.left_because_of(&name, now);
         let forbidden = brain.behavior.temperaments.real_players == RealPlayers::Off && !brain.may_fight(&self.name);
         let safe = knowledge.is_safe(here) || world.conditions.has(Condition::InProtectionZone);
         let mut why = if Instant::now() >= self.until {
@@ -768,11 +768,10 @@ why = ["why"]
                 caller.tick(f64::from(tick) / 8.0);
             }
             let here = caller.world.pos.unwrap();
-            assert_eq!(caller.brain.left_because_of("Ana"), Some(here));
+            assert_eq!(caller.brain.left_because_of("Ana", 1.0), Some(here));
             if asked {
-                let near = here.offset(1, 0).unwrap();
-                let (claims, minute) = (&caller.brain.shared.claims, Duration::from_secs(60));
-                claims.borrow_mut().keep_away_from(near, caller.brain.shared.owner, minute);
+                caller.brain.company.give_way(here, 1.0);
+                caller.brain.leave_place(here, 1.0);
             }
             caller.brain.personality.brave = 1.0;
             for tick in 5..=100 {

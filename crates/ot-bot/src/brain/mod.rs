@@ -1868,7 +1868,7 @@ impl Brain {
                 && !people.picked_on(&foe.name, now)
                 && !people.helped_against(&foe.name, *last)
                 && !self.shared.on_island(world)
-                && !tree::keeps_away_but_for(self.left_because_of(&foe.name), &around, here);
+                && !tree::keeps_away_but_for(self.left_because_of(&foe.name, now), &around, here);
             calls.then_some((foe, odds, *last, runs))
         });
         if let Some(id) = stopped {
