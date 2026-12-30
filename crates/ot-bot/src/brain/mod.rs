@@ -1039,7 +1039,7 @@ impl Brain {
                 // The first blow may have killed it before it had a turn.
                 people.facts.push(Fact::Attacked(name.clone()));
             }
-            people.facts.push(Fact::Died(recent.map(|(_, _, name)| name)));
+            people.facts.push(Fact::Died(recent.map(|(_, kind, name)| (kind, name))));
         }
     }
 
@@ -4327,7 +4327,7 @@ mod tests {
         brain.on_events(&world, &[Event::Message { class: Notice::Event, text }, Event::Died], 4.0);
         let facts = std::mem::take(&mut brain.shared.people.borrow_mut().facts);
         let report = crate::day::from_facts(facts);
-        assert!(report.contains(&format!("vs {foe}  other began")), "{report}");
+        assert!(report.contains(&format!("vs \"{foe}\"  other began")), "{report}");
         assert!(report.contains("killed by Rat"));
         assert!(!report.contains(words));
     }

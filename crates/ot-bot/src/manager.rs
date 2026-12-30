@@ -434,9 +434,9 @@ async fn supervise(
             if lost_line {
                 let at = status.borrow().pos.map(|(x, y, z)| Position::new(x, y, z));
                 day.record(today(), &name, at, Fact::Fault(Fault::Lost));
-                day.finish(&name, crate::brain::duel::End::LostConnection);
+                day.finish(today(), &name, crate::brain::duel::End::LostConnection);
             } else {
-                day.finish(&name, crate::brain::duel::End::LoggedOut);
+                day.finish(today(), &name, crate::brain::duel::End::LoggedOut);
             }
             let in_a_fight = status.borrow().in_a_fight;
             let doubtful = matches!(
@@ -911,7 +911,7 @@ async fn run_with(
     }
     watching.abort();
     day.borrow_mut().count(today(), &statuses);
-    reports.finish().await;
+    reports.stop().await;
     if let Some(looking) = looking {
         looking.abort();
     }
@@ -1363,7 +1363,7 @@ mod tests {
         assert!(result.unwrap_err().is::<NobodyGetsIn>());
         let report = std::fs::read_to_string(runtime.join("report.txt")).unwrap();
         assert!(report.contains("nobody gets in 1"));
-        assert!(report.contains("Logged out for good 1  Bot 2"));
+        assert!(report.contains("Refused by the server in this time 1  Bot 2"));
         assert!(runtime.join("report.json").is_file());
         let _ = std::fs::remove_dir_all(dir);
     }

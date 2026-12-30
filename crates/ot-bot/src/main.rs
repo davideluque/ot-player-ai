@@ -166,7 +166,10 @@ fn run(mut args: Vec<String>) -> Result<()> {
             std::fs::create_dir_all(dir).with_context(|| format!("cannot create {}", dir.display()))?;
             let file = dir.join("otbot.log");
             log::open(&file).with_context(|| format!("cannot open {}", file.display()))?;
-            local.block_on(&runtime, manager::run(config, signals()))
+            let result = local.block_on(&runtime, manager::run(config, signals()));
+            // Dropping the runtime would wait again for a timed-out disk write.
+            runtime.shutdown_background();
+            result
         }
         "stop" => runtime.block_on(stop(&config.paths.runtime, now)),
         "backup" => match rest.unwrap_or_default().as_slice() {
