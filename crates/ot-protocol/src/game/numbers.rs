@@ -242,7 +242,7 @@ pub(crate) fn notice_byte(notice: Notice) -> u8 {
 }
 
 /// The bits of the icons under the health bar (server `Icons_t`).
-const CONDITION_BITS: [(Condition, u16); 15] = [
+const CONDITION_BITS: [(Condition, u16); 16] = [
     (Condition::Poisoned, 1 << 0),
     (Condition::Burning, 1 << 1),
     (Condition::Electrified, 1 << 2),
