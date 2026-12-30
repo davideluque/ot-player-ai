@@ -592,6 +592,7 @@ why = ["why"]
     fn a_second_blow_while_typing_leaves_time_for_the_warning_and_no_more() {
         let (mut caller, _) = group(0);
         level_lead(&mut caller);
+        caller.brain.personality.brave = 1.0; // sure to fight
         caller.hit("Ana", 0.1);
         caller.tick(0.1);
         caller.tick(1.0);
@@ -606,9 +607,24 @@ why = ["why"]
     }
 
     #[test]
+    fn two_quick_blows_still_bring_a_word_before_the_first_blow_back() {
+        let (mut caller, _) = group(0);
+        level_lead(&mut caller);
+        caller.brain.personality.brave = 1.0; // sure to fight
+        for i in 1..=40 {
+            let now = f64::from(i) / 4.0;
+            caller.hit("Ana", now);
+            caller.tick(now);
+        }
+        let said = caller.when(Deed::Say(Speech::Say("stop".into()))).unwrap();
+        assert!(caller.when(Deed::Attack(ANA)).unwrap() >= said);
+    }
+
+    #[test]
     fn a_clear_edge_means_a_warning_then_immediate_defence_without_calling_anyone() {
         let (mut caller, mut friends) = group(1);
         level_lead(&mut caller);
+        caller.brain.personality.brave = 1.0; // sure to fight
         caller.hit("Ana", 0.1);
         for i in 1..=15 {
             caller.tick(f64::from(i) / 4.0);

@@ -213,10 +213,11 @@ pub fn decide(
 ) -> (Choice, &'static str) {
     // A clear advantage is easy to see. Courage shades nine in ten by up to one in ten.
     if nature.may_fight && odds.clear_edge() {
-        if !went_on {
+        // The second blow often lands before it has said a word.
+        if !went_on || !warned {
             return (Choice::Warn, "maybe they stop when asked");
         }
-        return if warned || rng.chance(0.8 + 0.2 * nature.brave) {
+        return if rng.chance(0.8 + 0.2 * nature.brave) {
             (Choice::FightBack, "much stronger")
         } else {
             (Choice::WalkAway, "not worth a fight")
@@ -580,10 +581,11 @@ mod tests {
         let friendly = Nature { fights_back: 0.2, ..CALM };
         for level in [63.0, 100.0] {
             let odds = Odds { my_level: level, blow: 0.02, ..EVEN };
-            let [warn, _, run, fight] = choices(odds, friendly, false);
+            assert_eq!(choices(odds, friendly, false)[0], 1000, "first a word");
+            let [warn, _, run, fight] = choices(odds, friendly, true);
             assert_eq!((warn, run), (0, 0));
             assert!((860..940).contains(&fight), "{fight}");
-            assert_eq!(choices(odds, Nature { brave: 1.0, ..friendly }, false)[3], 1000);
+            assert_eq!(choices(odds, Nature { brave: 1.0, ..friendly }, true)[3], 1000);
         }
     }
 
