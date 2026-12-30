@@ -66,6 +66,8 @@ fn wares(source: &str) -> Vec<Ware> {
     let mut wares = Vec::new();
     for (key, value) in lua_table::assignments(source, "npcConfig") {
         if let ("shop", Value::Table(shop)) = (key.as_str(), &value) {
+            // A second list takes the place of the first.
+            wares.clear();
             goods(shop, &mut wares);
         }
     }
@@ -189,6 +191,16 @@ mod tests {
         ))
         .unwrap();
         assert_eq!(script.npc.wares, [Ware { item: 3582, charges: 8, pays: 0 }], "the gifts are not for sale");
+    }
+
+    #[test]
+    fn the_last_of_two_shops_in_one_script_is_the_one_it_has() {
+        let script = parse(&format!(
+            "{HEAD}npcConfig.shop = {{\n\t{{ itemName = \"vial\", clientId = 2874, sell = 5 }},\n}}\n\
+             npcConfig.shop = {{\n\t{{ itemName = \"ham\", clientId = 3582, buy = 8 }},\n}}\n"
+        ))
+        .unwrap();
+        assert_eq!(script.npc.wares, [Ware { item: 3582, charges: 8, pays: 0 }]);
     }
 
     #[test]
