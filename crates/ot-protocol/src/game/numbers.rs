@@ -446,7 +446,7 @@ mod tests {
     #[test]
     fn every_condition_has_the_bit_of_its_icon() {
         let bits: Vec<u16> = Condition::ALL.into_iter().map(|c| conditions_mask(Conditions::NONE.with(c))).collect();
-        assert_eq!(bits, (0..15).map(|bit| 1 << bit).collect::<Vec<u16>>());
+        assert_eq!(bits, (0..16).map(|bit| 1 << bit).collect::<Vec<u16>>());
         assert_eq!(conditions_mask(Conditions::NONE.with(Condition::InAFight)), 1 << 7);
         assert_eq!(conditions_mask(Conditions::NONE.with(Condition::InProtectionZone)), 0x4000);
         for mask in [0, 1, 0x80, 0x4000, 0x2081, 0x7FFF, 0xFFFF] {

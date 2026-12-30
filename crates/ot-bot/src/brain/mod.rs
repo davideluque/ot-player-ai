@@ -4813,7 +4813,8 @@ runes = [{ name = "bolt rune", vocations = ["paladin"], count = 5, health = 500,
                 let mut out = Vec::new();
                 for tick in 0..40 {
                     let now = from + f64::from(tick) * 0.5;
-                    if hits {
+                    // A friend slips once. One who goes on is none any more.
+                    if hits && (spared != "friend" || tick == 0) {
                         let note = if spared == "reflected" { "  (damage reflection)" } else { "" };
                         let text = format!("You lose 12 hitpoints due to an attack by Ana.{note}");
                         brain.on_events(&world, &[Event::Message { class: Notice::Event, text }], now);
@@ -4826,8 +4827,8 @@ runes = [{ name = "bolt rune", vocations = ["paladin"], count = 5, health = 500,
             assert!(!quiet.contains(&cast) && !quiet.iter().any(shot));
             let out = pass(21.0, true);
             let answers = setting != RealPlayers::Off && willing && spared.is_empty();
-            assert_eq!(out.contains(&cast), answers, "{setting:?} {out:?}");
-            assert_eq!(out.iter().any(shot), answers, "{setting:?} {out:?}");
+            assert_eq!(out.contains(&cast), answers, "{setting:?} {spared} {out:?}");
+            assert_eq!(out.iter().any(shot), answers, "{setting:?} {spared} {out:?}");
             let quiet = pass(41.0 + duel::LET_GO_SECONDS, false);
             assert!(!quiet.contains(&cast) && !quiet.iter().any(shot));
             let log = brain.news();
