@@ -43,6 +43,7 @@ pub mod tree;
 
 use crate::api::stories::{Story, Topic};
 use crate::config::Personality;
+use crate::day::{Fact, Fault, Kit};
 use crate::knowledge::{Claims, Knowledge};
 use crate::mover::Mover;
 use crate::rng::Rng;
@@ -245,6 +246,7 @@ pub struct Brain {
     shared: Shared,
     /// The player who attacks it, and what it does about that.
     duels: duel::Duels,
+    last_blow: Option<(f64, CreatureKind, String)>,
     behavior: Rc<Behavior>,
     /// One plan per goal, in the order of `behavior.goals`.
     plans: Vec<Node>,
@@ -441,6 +443,7 @@ impl Brain {
             mover: Mover::new(Rc::clone(&shared.knowledge)),
             shared,
             duels: duel::Duels::default(),
+            last_blow: None,
             behavior,
             plans,
             chooser,
@@ -740,6 +743,21 @@ impl Brain {
         self.shared.savings.get()
     }
 
+    pub(crate) fn kit_for_report(&self, world: &World) -> Kit {
+        let free = self.pack.free_places(world);
+        let coins = self.pack.knows_its_bag(world).then(|| shopping::gold(world, self.carried(world)));
+        Kit {
+            coins,
+            bank: self.savings(),
+            weapon: dull::weapon(world).is_some(),
+            free: (free != usize::MAX).then_some(free),
+        }
+    }
+
+    pub(crate) fn target<'a>(&self, world: &'a World) -> Option<&'a crate::world::Creature> {
+        world.creatures.get(&self.reflexes.target()?)
+    }
+
     /// What it can tell others of its vocation.
     pub fn vocation(&self, world: &World) -> &str {
         match self.shared.vocation(world) {
@@ -1000,6 +1018,12 @@ impl Brain {
             if let Event::Message { text, .. } = event {
                 self.on_blow(world, text, now);
             }
+            if let Event::CreatureHealth { id, new: 0, .. } = event {
+                if let Some(foe) = world.creatures.get(id).filter(|c| c.kind == CreatureKind::Player) {
+                    let over = Fact::Over(foe.name.clone(), duel::End::TheyDied);
+                    self.shared.people.borrow_mut().facts.push(over);
+                }
+            }
             if matches!(event, Event::Died) {
                 self.shared.people.borrow_mut().died(now);
             }
@@ -1007,6 +1031,15 @@ impl Brain {
                 self.last_step = now;
             }
             self.mover.on_event(event, now, &mut self.rng);
+        }
+        if events.contains(&Event::Died) {
+            let recent = self.last_blow.take().filter(|(at, ..)| now - at < temperament::KILLED_WITHIN_SECONDS);
+            let mut people = self.shared.people.borrow_mut();
+            if let Some((_, CreatureKind::Player, name)) = &recent {
+                // The first blow may have killed it before it had a turn.
+                people.facts.push(Fact::Attacked(name.clone()));
+            }
+            people.facts.push(Fact::Died(recent.map(|(_, _, name)| name)));
         }
     }
 
@@ -1166,8 +1199,18 @@ impl Brain {
         }
         let Some((who, by)) = blow(&world.rules.lines, text) else { return };
         self.company.struck(by, who, now);
+        let player = other(by).filter(|c| c.name == by);
+        if who == world.rules.lines.you {
+            // Only a name seen in the game, never words from a message.
+            let monster = || {
+                world
+                    .visible_creatures()
+                    .find(|c| c.kind == CreatureKind::Monster && c.name.eq_ignore_ascii_case(without_article(by)))
+            };
+            self.last_blow = player.or_else(monster).map(|c| (now, c.kind, c.name.clone()));
+        }
         // By the name as it is written: "a bear" is a bear, whatever players are called.
-        let Some(player) = other(by).filter(|c| c.name == by) else { return };
+        let Some(player) = player else { return };
         // A real player strikes somebody: whoever that is, the bot stays out of it.
         let real = !self.shared.bots.borrow().contains(&player.name.to_lowercase());
         if real && self.behavior.temperaments.real_players != RealPlayers::Full {
@@ -2096,6 +2139,7 @@ impl Brain {
                             _ => None,
                         };
                         self.notes.push(Story::gives_up(goal, step, self.mover.trouble(), failure));
+                        people.facts.push(Fact::Fault(Fault::GaveUp));
                         let just_fled = self.fled_at.is_some_and(|at| now - at < AFTER_A_FLIGHT_SECONDS);
                         if just_fled && !world.pos.is_some_and(|here| self.shared.knowledge.is_safe(here)) {
                             self.mover.stop();
@@ -4248,6 +4292,26 @@ mod tests {
             helps_a_friend(&mut brain, &world, 5001.0)
         };
         assert!(runs_after_it(false) && !runs_after_it(true));
+    }
+
+    #[test]
+    fn the_daily_report_takes_the_killer_from_a_blow_and_never_takes_talk() {
+        let (mut brain, world) = in_the_street("[plan.main]\nsteps = [{ wait = [50, 60] }]\n", 1);
+        let foe = &world.creatures[&ANA].name;
+        let words = "keep these words private";
+        asks_for_place(&mut brain, &world, foe, words, 1.1);
+        let text = format!("You lose 12 hitpoints due to an attack by {foe}.");
+        brain.on_events(&world, &[Event::Message { class: Notice::Event, text }], 1.2);
+        for tick in 13..40 {
+            brain.tick(&world, f64::from(tick) / 10.0, &mut Vec::new());
+        }
+        let text = "You lose 12 hitpoints due to an attack by a rat.".into();
+        brain.on_events(&world, &[Event::Message { class: Notice::Event, text }, Event::Died], 4.0);
+        let facts = std::mem::take(&mut brain.shared.people.borrow_mut().facts);
+        let report = crate::day::from_facts(facts);
+        assert!(report.contains(&format!("vs {foe}  other began")), "{report}");
+        assert!(report.contains("killed by Rat"));
+        assert!(!report.contains(words));
     }
 
     #[test]

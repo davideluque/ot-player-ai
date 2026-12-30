@@ -7,6 +7,7 @@
 use super::{nature, shopping, Brain};
 use crate::api::stories::Story;
 use crate::config::Personality;
+use crate::day::{Fact, Fault};
 use crate::rng::Rng;
 use crate::world::World;
 use ot_game::{CreatureKind, Position};
@@ -345,11 +346,15 @@ impl Brain {
             }
         };
         self.notes.push(story);
+        let mut people = self.shared.people.borrow_mut();
+        people.facts.push(Fact::Fault(Fault::GaveUp));
         if stuck.tries >= TRIES {
+            people.facts.push(Fact::Fault(Fault::Stuck));
             let told = format!("is stuck at {place}: {} things in a row have led to nothing", stuck.tries);
             self.notes.push(Story::stuck(stuck.tries, town, told.clone()));
             self.status.stuck = told;
         }
+        drop(people);
 
         // Neither that one, ...
         if let What::Fight { id, .. } = stuck.what {

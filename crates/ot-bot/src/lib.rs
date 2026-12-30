@@ -8,6 +8,7 @@ pub mod brain;
 pub mod config;
 pub mod control;
 pub mod danger;
+mod day;
 pub mod knowledge;
 pub mod learning;
 pub mod log;

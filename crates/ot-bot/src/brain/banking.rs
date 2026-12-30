@@ -13,6 +13,7 @@ use super::shopping::gold;
 use super::shopping::Memory;
 use super::tree::{Ctx, Status};
 use crate::api::stories::Topic;
+use crate::day::{Fact, Fault};
 use crate::knowledge::{Knowledge, Place, PlaceKind};
 use ot_game::rules::Lines;
 use ot_game::Deed;
@@ -142,6 +143,7 @@ impl Banking {
                 return Status::Running;
             }
             // Nothing is asked of, and nothing confirmed to, somebody who does not answer.
+            ctx.people.facts.push(Fact::Fault(Fault::Banker));
             return self.give_up("it does not answer", ctx);
         }
         match self.stage {

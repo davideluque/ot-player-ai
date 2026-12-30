@@ -131,6 +131,8 @@ pub struct Mover {
     in_vain: Option<(Position, f64)>,
     /// What to say about that in the log.
     stepped_aside: Option<String>,
+    /// Once per failed walk, even if a new one has already begun.
+    pub(crate) went_in_circles: bool,
 }
 
 /// For tests: a mover that knows nothing of any map.
@@ -218,6 +220,7 @@ impl Mover {
             asides: None,
             in_vain: None,
             stepped_aside: None,
+            went_in_circles: false,
         }
     }
 
@@ -667,6 +670,7 @@ impl Mover {
             return self.fail("not getting anywhere");
         }
         if self.visits.get(&pos).is_some_and(|n| *n >= MAX_VISITS) {
+            self.went_in_circles = true;
             return self.fail("going in circles");
         }
         if now < self.next_step_at || now < self.paused_until {
@@ -1491,6 +1495,7 @@ mod tests {
             mover.tick(&world, f64::from(n) + 0.5, &mut rng, &mut Vec::new());
         }
         assert_eq!(*mover.state(), MoveState::Failed("going in circles"));
+        assert!(mover.went_in_circles);
     }
 
     #[test]

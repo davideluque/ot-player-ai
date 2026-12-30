@@ -84,12 +84,18 @@ impl Judge {
 
 /// Watches for as long as the program runs.
 pub async fn watch(limits: Limits, roster: Rc<Roster>) {
+    watch_with(limits, roster, |_| {}).await;
+}
+
+pub(crate) async fn watch_with(limits: Limits, roster: Rc<Roster>, mut report: impl FnMut(Look)) {
     let mut judge = Judge::default();
     let mut every = tokio::time::interval(LOOK_EVERY);
     every.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     loop {
         every.tick().await;
-        let trouble = look(&limits).await.trouble(&limits);
+        let seen = look(&limits).await;
+        report(seen);
+        let trouble = seen.trouble(&limits);
         let (wanted, could) = (roster.asked_for(), roster.could_play());
         let Some(limit) = judge.look(trouble.is_some(), wanted, could, roster.limit()) else { continue };
         match trouble {

@@ -9,12 +9,14 @@
 use super::nature;
 use super::temperament::{People, Temperament};
 use crate::api::stories::Story;
+use crate::day::Fact;
 use crate::knowledge::Knowledge;
 use crate::rng::Rng;
 use crate::voice::Voice;
 use crate::world::{Creature, World};
 use ot_game::deed::Speech;
 use ot_game::{Condition, CreatureKind, Position};
+use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 
 /// Below this share of the attacker's strength there is no point in fighting.
@@ -50,12 +52,41 @@ pub struct Lines {
     pub why: Vec<String>,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Choice {
     Warn,
     WalkAway,
     Run,
     FightBack,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) enum End {
+    TheyDied,
+    Safe,
+    Escaped,
+    TheyStopped,
+    Stopped,
+    Died,
+    LostConnection,
+    LoggedOut,
+    Unknown,
+}
+
+impl End {
+    pub(crate) fn words(self) -> &'static str {
+        match self {
+            Self::TheyDied => "they are dead",
+            Self::Safe => "safe from them",
+            Self::Escaped => "got away",
+            Self::TheyStopped => "they let go",
+            Self::Stopped => "bot stopped",
+            Self::Died => "bot died",
+            Self::LostConnection => "connection lost",
+            Self::LoggedOut => "logged out",
+            Self::Unknown => "unknown",
+        }
+    }
 }
 
 /// Two sides, as the bot sees them.
@@ -247,6 +278,7 @@ impl Duels {
             let fresh = |(_, at): &&(u32, f64)| !safe && now - at <= LET_GO_SECONDS;
             let Some((id, _)) = eye.attackers.first().filter(fresh) else { return Advice::default() };
             let Some(foe) = world.creatures.get(id) else { return Advice::default() };
+            people.facts.push(Fact::Attacked(foe.name.clone()));
             self.current = Some(Duel {
                 id: *id,
                 name: foe.name.clone(),
@@ -280,22 +312,23 @@ impl Duels {
         // How it ends.
         let away = matches!(duel.choice, Choice::Run | Choice::WalkAway) && duel.decided;
         let over = if foe.is_some_and(|foe| foe.health_percent == 0) {
-            Some("they are dead")
+            Some(End::TheyDied)
         } else if safe {
-            Some("safe from them")
+            Some(End::Safe)
         } else if away {
             match struck_at {
-                _ if now - duel.seen_at > RUN_ON_SECONDS => Some("got away"),
+                _ if now - duel.seen_at > RUN_ON_SECONDS => Some(End::Escaped),
                 // Still about, but no blow for a good while.
-                None if foe.is_some() => Some("they let go"),
+                None if foe.is_some() => Some(End::TheyStopped),
                 _ => None,
             }
         } else {
-            struck_at.is_none_or(|at| now - at > LET_GO_SECONDS).then_some("they let go")
+            struck_at.is_none_or(|at| now - at > LET_GO_SECONDS).then_some(End::TheyStopped)
         };
         if let Some(how) = over {
+            people.facts.push(Fact::Over(duel.name.clone(), how));
             if duel.decided {
-                people.tell_for_good(format!("is done with {}: {how}", duel.name), now);
+                people.tell_for_good(format!("is done with {}: {}", duel.name, how.words()), now);
                 let asks = safe && foe.is_some() && !std::mem::replace(&mut past.asked_why, true);
                 say(if asks { &eye.lines.why } else { &[] }, &duel.name, rng);
                 if safe {
@@ -342,6 +375,7 @@ impl Duels {
                     Choice::FightBack => "fights back against",
                 };
                 let text = format!("{does} {}: {why}", duel.name);
+                people.facts.push(Fact::Defence(duel.name.clone(), choice));
                 people.tell_for_good(Story::defence(text, &odds.in_words()), now);
                 match choice {
                     Choice::Warn => {
@@ -569,6 +603,31 @@ mod tests {
             }
             advice
         }
+    }
+
+    #[test]
+    fn the_report_follows_a_warning_a_flight_and_a_fight_back_to_the_end() {
+        let mut warning = Scene::new(0.0);
+        warning.pass(3.0, true);
+        warning.pass(8.0, false);
+        let report = crate::day::from_facts(warning.people.facts);
+        assert!(report.contains("other began  warned  they let go"), "{report}");
+        assert!(!report.contains("stop "));
+
+        let mut flight = Scene::new(0.0);
+        flight.world.stats.health = 1;
+        flight.pass(3.0, true);
+        flight.world.pos = Some(Position::new(117, 100, 7));
+        flight.pass(1.0, false);
+        let report = crate::day::from_facts(flight.people.facts);
+        assert!(report.contains("other began  fled  safe from them"), "{report}");
+
+        let mut back = Scene::new(1.0);
+        back.pass(20.0, true);
+        back.pass(7.0, false);
+        let report = crate::day::from_facts(back.people.facts);
+        assert!(report.contains("other began") && report.contains("fought back  they let go"), "{report}");
+        assert_eq!(report.matches(" vs ").count(), 1);
     }
 
     #[test]

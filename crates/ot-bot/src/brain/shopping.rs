@@ -16,6 +16,7 @@ use super::pack::{Armed, Kit, Pack, PackDefs};
 use super::reflexes::ReflexDefs;
 use super::tree::{Ctx, Status};
 use crate::api::stories::Topic;
+use crate::day::{Fact, Fault};
 use crate::knowledge::Knowledge;
 use crate::world::{Shop, World};
 use ot_data::npcs::Ware;
@@ -625,6 +626,7 @@ impl Shopping {
                         visit.approach.again();
                         visit.stage = Stage::Walking;
                     } else {
+                        ctx.people.facts.push(Fact::Fault(Fault::Trader));
                         (over, why) = (true, if *asked { "it shows no wares" } else { "it does not greet back" });
                     }
                 }

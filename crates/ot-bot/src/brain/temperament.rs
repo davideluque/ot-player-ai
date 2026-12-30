@@ -200,7 +200,7 @@ const CHOICE_HOLDS_SECONDS: f64 = 600.0;
 /// do to it in that time is not held against them.
 const PICKED_ON_SECONDS: f64 = 3600.0;
 /// Whoever was still at the bot this shortly before it died has killed it.
-const KILLED_WITHIN_SECONDS: f64 = 3.0;
+pub(super) const KILLED_WITHIN_SECONDS: f64 = 3.0;
 /// After this long, what somebody did hurts half as much.
 const SORE_HALF_SECONDS: f64 = 12.0 * 3600.0;
 /// So many of the things somebody did are kept in mind, the latest ones.
@@ -245,6 +245,8 @@ pub struct People {
     /// What happened between the bot and others, in plain words, for the log;
     /// and when each thing was last told, so nothing is told over and over.
     news: Vec<Story>,
+    /// Count even what was told too recently to go in the log again.
+    pub(crate) facts: Vec<crate::day::Fact>,
     /// Those of them that belong in the bot's diary.
     lasting: Vec<String>,
     told: HashMap<String, f64>,
@@ -354,6 +356,7 @@ impl People {
 
     /// The bot goes for somebody of its own accord.
     pub fn picks_on(&mut self, name: &str, now: f64) {
+        self.facts.push(crate::day::Fact::Picked(name.into()));
         let at = now + self.session_began;
         self.picked_at = Some(at);
         self.picked_on.retain(|(_, since)| at - since < PICKED_ON_SECONDS);

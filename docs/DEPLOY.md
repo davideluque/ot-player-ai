@@ -122,6 +122,10 @@ Run `sudo bots report 12 > bots-report.txt` to make a log you can send to the
 bot developers without sharing real players' names or words.
 Choose 1 to 168 hours, or leave the number out for the last 12 hours.
 
+At startup and every 15 minutes, the bots write a summary of the last 24 hours
+to `report.txt` in the runtime folder. Keep it and its running totals in
+`report.json` private. Both files can contain players' names from fights and deaths.
+
 `sudo bots start` enables startup at boot. `sudo bots stop` disables it.
 Recovery after a real reboot is untested.
 

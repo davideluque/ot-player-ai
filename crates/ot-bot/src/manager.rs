@@ -10,6 +10,7 @@ use crate::brain::temperament::People;
 use crate::config::{BotEntry, Config};
 use crate::control::{self, Command};
 use crate::danger;
+use crate::day::{self, Day, Fact, Fault};
 use crate::knowledge::Knowledge;
 use crate::learning::record::Recorder;
 use crate::log;
@@ -19,7 +20,7 @@ use crate::rng::Rng;
 use crate::roster::Roster;
 use crate::status::BotStatus;
 use crate::visitors::{self, Whereabouts};
-use crate::wardrobe::Wardrobe;
+use crate::wardrobe::{today, Wardrobe};
 use anyhow::{anyhow, bail, Context, Result};
 use ot_data::{GameData, Source};
 use ot_game::{Position, Rules};
@@ -145,6 +146,7 @@ fn load_setup(config: &Config) -> Result<(Setup, Behavior)> {
         map_id,
         memory: Memory::default(),
         watches: Watches::default(),
+        day: Rc::default(),
         recorder: Recorder::default(),
     };
     Ok((setup, behavior))
@@ -428,6 +430,14 @@ async fn supervise(
         let lost_line = was_online && matches!(&outcome, Err(_) | Ok(SessionEnd::ConnectionLost));
         let back_soon = lost_line && rules.fights.hands_over;
         if was_online {
+            let mut day = setup.day.borrow_mut();
+            if lost_line {
+                let at = status.borrow().pos.map(|(x, y, z)| Position::new(x, y, z));
+                day.record(today(), &name, at, Fact::Fault(Fault::Lost));
+                day.finish(&name, crate::brain::duel::End::LostConnection);
+            } else {
+                day.finish(&name, crate::brain::duel::End::LoggedOut);
+            }
             let in_a_fight = status.borrow().in_a_fight;
             let doubtful = matches!(
                 &outcome,
@@ -637,6 +647,8 @@ async fn run_with(
         setup.watches.world(&setup.knowledge, &setup.map_id);
         opened = Some(address);
     }
+    let started = today();
+    setup.day.replace(Day::load(&config.paths.runtime, started));
     let setup = Rc::new(setup);
     let roster = Rc::clone(&setup.roster);
     log::line(
@@ -709,7 +721,17 @@ async fn run_with(
     // When the next bot may be asked to make room: one at a time.
     let mut next_farewell = Instant::now();
     let mut look = tokio::time::interval(Duration::from_secs(2));
-    let watching = tokio::task::spawn_local(crate::pressure::watch(config.limits.clone(), Rc::clone(&roster)));
+    let day = Rc::clone(&setup.day);
+    day.borrow_mut().count(started, &statuses);
+    let health = !config.limits.server_health.is_empty();
+    let reports = day::Writer::new(config.paths.runtime.clone(), Rc::clone(&day), started, health);
+    let period = Duration::from_secs(day::EVERY);
+    let mut report = tokio::time::interval_at(tokio::time::Instant::now() + period, period);
+    report.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    let (totals, online) = (Rc::clone(&day), Rc::clone(&setup.online));
+    let record = move |look| totals.borrow_mut().look(today(), online.borrow().len(), look);
+    let pressure = crate::pressure::watch_with(config.limits.clone(), Rc::clone(&roster), record);
+    let watching = tokio::task::spawn_local(pressure);
     // Where people play, for as long as the settings want to know. This end stays open
     // when nobody looks, so that nothing ever arrives.
     let (people_tx, mut people_rx) = mpsc::unbounded_channel::<Vec<Whereabouts>>();
@@ -749,6 +771,7 @@ async fn run_with(
                 }
                 if stopping_since.is_none() {
                     // Nobody asked to stop: every bot gave up.
+                    day.borrow_mut().nobody(today());
                     let why: Vec<String> = statuses.iter().map(|s| format!("{}: {}", s.borrow().name, s.borrow().detail)).collect();
                     result = Err(NobodyGetsIn(why.join("; ")).into());
                 }
@@ -757,6 +780,10 @@ async fn run_with(
             _ = tokio::time::sleep(patience), if stopping_since.is_some() => {
                 // Leaving this function drops the connections of whoever is left.
                 break;
+            }
+            _ = report.tick() => {
+                day.borrow_mut().count(today(), &statuses);
+                reports.write();
             }
             _ = clock.tick() => {
                 if let Some(told) = setup.pace.news() {
@@ -769,6 +796,7 @@ async fn run_with(
                         setup.watches.of(&status.name, |watch| watch.away(&status));
                     }
                 }
+                day.borrow_mut().count(today(), &statuses);
             }
             // More are in the game than may be: one of them is asked to make room.
             _ = look.tick(), if stopping_since.is_none() => {
@@ -882,6 +910,8 @@ async fn run_with(
         }
     }
     watching.abort();
+    day.borrow_mut().count(today(), &statuses);
+    reports.finish().await;
     if let Some(looking) = looking {
         looking.abort();
     }
@@ -1319,6 +1349,23 @@ mod tests {
                 assert_eq!(roster.holders(), ["Ana", "Bot 2"]);
             })
             .await;
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn the_report_survives_an_early_refusal_with_the_api_off() {
+        let (_sim, dir, mut config) = install("report-refusal", 1, 1).await;
+        config.api.enabled = false;
+        let runtime = config.paths.runtime.clone();
+        let file = &config.bots.file;
+        let bots = std::fs::read_to_string(file).unwrap();
+        std::fs::write(file, bots.replace("Bot 1", "Bot 2")).unwrap();
+        let result = tokio::task::LocalSet::new().run_until(run(config, std::future::pending())).await;
+        assert!(result.unwrap_err().is::<NobodyGetsIn>());
+        let report = std::fs::read_to_string(runtime.join("report.txt")).unwrap();
+        assert!(report.contains("nobody gets in 1"));
+        assert!(report.contains("Logged out for good 1  Bot 2"));
+        assert!(runtime.join("report.json").is_file());
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[tokio::test(flavor = "current_thread")]
