@@ -104,6 +104,8 @@ pub struct Scene<'a> {
     pub bots: &'a HashSet<String>,
     /// What somebody of this name is to the bot.
     pub tie: &'a dyn Fn(&str) -> Tie,
+    /// Told with whom the bot has exchanged hellos, and whether theirs had its name in it.
+    pub met: &'a dyn Fn(&str, bool),
     pub now: f64,
 }
 
@@ -211,8 +213,10 @@ impl Reactions {
                     line.greeting(def);
                 }
                 let key = speaker.to_lowercase();
+                let named = words_of(text).contains(&first_name(&me.name).to_lowercase());
                 // Their hello answers the bot's own.
                 if self.greeted.get(&key).is_some_and(|t| now - t < ANSWER_WINDOW_SECONDS) {
+                    (scene.met)(speaker, named);
                     // "hi, what level?" asks for more than that.
                     let said = company::without_name(&words_of(text), &me.name, &[]).0;
                     let bare = def.words.iter().any(|hello| words_of(hello) == said);
@@ -221,7 +225,6 @@ impl Reactions {
                     }
                     continue;
                 }
-                let named = words_of(text).contains(&first_name(&me.name).to_lowercase());
                 if self.recently(def, speaker, now) && !named {
                     continue;
                 }
@@ -369,6 +372,9 @@ impl Reactions {
                 continue;
             }
             self.last_used.insert(def.name.clone(), now);
+            if def.on == Trigger::Greeted {
+                (scene.met)(&person, pending.named);
+            }
             self.greeted.insert(person, now);
             // One looks at whom one talks to.
             if let Some(dir) = toward(here, other.pos).filter(|dir| me.facing != Some(*dir)) {
@@ -444,6 +450,8 @@ say = ["hey"]
         /// A very sociable bot, so that `chance = 1` means always.
         personality: Personality,
         said: Vec<String>,
+        /// With whom it has exchanged hellos.
+        met: std::cell::RefCell<Vec<(String, bool)>>,
         /// Until when the bot wants to stand still, as of the last tick.
         standing: Option<f64>,
     }
@@ -463,6 +471,7 @@ say = ["hey"]
                 ties: Vec::new(),
                 personality: Personality { social: 0.5, ..Personality::default() },
                 said: Vec::new(),
+                met: Default::default(),
                 standing: None,
             }
         }
@@ -484,8 +493,9 @@ say = ["hey"]
             };
             let tie =
                 |name: &str| self.ties.iter().find(|(who, _)| *who == name).map_or(Tie::Stranger, |(_, tie)| *tie);
+            let met = |name: &str, named| self.met.borrow_mut().push((name.to_lowercase(), named));
             let (world, personality, bots) = (&self.world, &self.personality, &self.bots);
-            let scene = Scene { world, personality, bots, tie: &tie, now };
+            let scene = Scene { world, personality, bots, tie: &tie, met: &met, now };
             let events = [event];
             let mut heard = crate::brain::talk::listen(&events, world, &Default::default(), bots, 5, now);
             self.reactions.listening(&self.defs, events.iter().enumerate(), &scene, &mut self.rng, &mut heard);
@@ -497,10 +507,11 @@ say = ["hey"]
             let mut now = from;
             let tie =
                 |name: &str| self.ties.iter().find(|(who, _)| *who == name).map_or(Tie::Stranger, |(_, tie)| *tie);
+            let met = |name: &str, named| self.met.borrow_mut().push((name.to_lowercase(), named));
             let (world, personality, bots) = (&self.world, &self.personality, &self.bots);
             while now < to {
                 let mut out = Vec::new();
-                let scene = Scene { world, personality, bots, tie: &tie, now };
+                let scene = Scene { world, personality, bots, tie: &tie, met: &met, now };
                 self.standing = self.reactions.tick(&self.defs, &scene, &mut self.voice, &mut self.rng, &mut out);
                 self.voice.tick(now, &mut out);
                 for msg in out {
@@ -525,6 +536,19 @@ say = ["hey"]
         // Still there a while later, or back again: no second hello.
         s.run(30.0, 600.0);
         assert_eq!(s.said.len(), 1);
+    }
+
+    #[test]
+    fn a_hello_counts_once_both_have_said_it() {
+        let mut s = Setup::new();
+        s.personality.social = 1.0;
+        s.arrives(7, "Ana Lind", 102, 100);
+        s.run(0.0, 30.0);
+        assert_eq!(s.said, ["hi Ana"]);
+        assert!(s.met.borrow().is_empty(), "she has not said a word");
+        s.hears("Ana Lind", "hi", 30.0);
+        s.hears("Ana Lind", "hi me", 31.0);
+        assert_eq!(s.met.take(), [("ana lind".to_string(), false), ("ana lind".to_string(), true)]);
     }
 
     #[test]

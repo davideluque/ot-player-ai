@@ -957,7 +957,10 @@ impl Brain {
         {
             let people = self.shared.people.borrow();
             let tie = |name: &str| people.tie(name);
-            let scene = reactions::Scene { world, personality: &self.personality, bots: &bots, tie: &tie, now };
+            let clock = (self.clock)() as u64;
+            let met = |name: &str, named| talk::said_hello(&self.shared.partners, world, &bots, (name, named), clock);
+            let scene =
+                reactions::Scene { world, personality: &self.personality, bots: &bots, tie: &tie, met: &met, now };
             let heard = events.iter().any(|event| matches!(event, Event::Heard { .. }));
             // "Hey, please go" is no hello.
             let (me, defs) = (&self.shared.name, &self.behavior.company);
@@ -973,7 +976,6 @@ impl Brain {
             self.reactions.listening(&self.behavior.reactions, hellos, &scene, &mut self.rng, &mut hearings);
             if let Some(defs) = self.behavior.talk.as_ref().filter(|_| heard) {
                 let facts = self.facts(world);
-                let clock = (self.clock)() as u64;
                 let (social, people) = (self.personality.social, &*people);
                 let scene = talk::Scene {
                     world,
@@ -2347,10 +2349,13 @@ impl Brain {
         let stand_until = {
             let people = self.shared.people.borrow();
             let tie = |name: &str| people.tie(name);
-            let scene = reactions::Scene { world, personality: &self.personality, bots: &bots, tie: &tie, now };
+            let clock = (self.clock)() as u64;
+            let met = |name: &str, named| talk::said_hello(&self.shared.partners, world, &bots, (name, named), clock);
+            let scene =
+                reactions::Scene { world, personality: &self.personality, bots: &bots, tie: &tie, met: &met, now };
             let greets = self.reactions.tick(&self.behavior.reactions, &scene, &mut self.voice, &mut self.rng, out);
             let talks = self.behavior.talk.as_ref().zip(about_me.as_ref()).and_then(|(defs, (facts, still))| {
-                let (social, people, clock) = (self.personality.social, &*people, (self.clock)() as u64);
+                let (social, people) = (self.personality.social, &*people);
                 let scene = talk::Scene {
                     world,
                     defs,
@@ -4891,6 +4896,47 @@ mod tests {
         assert!(report.contains("chose not to answer 1"));
         assert!(report.contains("topic what level 1"));
         assert!(report.contains("player \"Ana\"  lines 2  meant for a bot 2  answered 1"));
+    }
+
+    #[test]
+    fn after_a_hello_the_next_line_is_meant_for_it() {
+        let (remark, question) = ("i found a dragon shield yesterday", "what level are you");
+        for (hello, somebody_else, text, lines) in [
+            (Some("hi Me"), false, remark, 2),
+            (Some("hi"), false, remark, 2),
+            (None, false, remark, 0),
+            // It may be meant for the other one.
+            (Some("hi"), true, question, 1),
+            (Some("hi Me"), true, question, 2),
+        ] {
+            let (mut brain, mut world) = in_the_street("[plan.main]\nsteps = [{ wait = [50, 60] }]\n", 1);
+            let files = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../behavior");
+            let defs = Behavior::load(&files, &[], crate::profile::rules()).unwrap();
+            let behavior = Rc::make_mut(&mut brain.behavior);
+            behavior.talk = defs.talk;
+            behavior.talk.as_mut().unwrap().nods = 1.0;
+            behavior.reactions = defs.reactions.into_iter().filter(|d| d.on == reactions::Trigger::Greeted).collect();
+            for def in &mut behavior.reactions {
+                def.chance = 100.0;
+            }
+            if somebody_else {
+                let thing = crate::world::tests::creature(ANA + 1, "Bob", true, 0);
+                let add = ot_game::Report::TileAdd { pos: Position::new(104, 101, 7), stack_pos: 1, thing };
+                world.apply(add, 1.0, &mut Vec::new());
+            }
+            if let Some(hello) = hello {
+                asks_for_place(&mut brain, &world, "Ana", hello, 1.1);
+            }
+            let mut out = Vec::new();
+            for tick in 12..350 {
+                let now = f64::from(tick) / 10.0;
+                if tick == 150 {
+                    asks_for_place(&mut brain, &world, "Ana", text, now);
+                }
+                brain.tick(&world, now, &mut out);
+            }
+            assert_eq!(out.iter().filter(|d| matches!(d, Deed::Say(_))).count(), lines, "{hello:?} {text}: {out:?}");
+        }
     }
 
     #[test]
