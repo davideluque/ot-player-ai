@@ -1163,6 +1163,10 @@ impl Behavior {
         if goals.is_empty() {
             bail!("no goals found: the bots would have nothing to do");
         }
+        // Keep both kinds of potion, even where a shop would buy them.
+        if let (Some(loot), Some(heal)) = (&mut pack.loot, &reflexes.heal) {
+            loot.keep.extend(heal.potions.iter().chain(&heal.mana_potions).map(|name| name.to_lowercase()));
+        }
         goals.sort_by(|a, b| a.name.cmp(&b.name));
         for need in Need::ALL {
             let i = need as usize;
