@@ -13,7 +13,7 @@ use crate::knowledge::Knowledge;
 use crate::mover::{MoveState, Mover};
 use crate::rng::Rng;
 use crate::world::{Container, Entry, Event, Inventory, World};
-use ot_data::items::{flag, ItemGroup};
+use ot_data::items::{flag, ItemGroup, ItemKind};
 use ot_data::{Arms, ItemTypes, WeaponKind};
 use ot_game::report::{Notice, Voice};
 use ot_game::rules::FightsWith;
@@ -255,10 +255,10 @@ struct Job {
     asked: Option<(u8, u16, f64)>,
     /// The body is open under this number.
     open: Option<u8>,
-    /// What is on its way into the backpack: how full the body was, the item,
+    /// What is on its way into the backpack: how many of it were in the body, the item,
     /// since when, and how many of it are meant for a shop.
-    moving: Option<(usize, u16, f64, u32)>,
-    /// Things that would not come out.
+    moving: Option<(u32, u16, f64, u32)>,
+    /// Things left alone after a failed or partial move.
     stuck: Vec<u16>,
     /// How many things were in it when the bot last looked.
     held: Option<usize>,
@@ -406,7 +406,10 @@ impl Pack {
                 // What is in the bank outlives the bot; the rest it must look at anew.
                 Event::Died => {
                     let balance = self.shops.balance();
+                    let sales = std::mem::take(&mut self.shops.sales);
+                    *sales.borrow_mut() = Default::default();
                     *self = Self::of(&self.vocation);
+                    self.shops.sales = sales;
                     if let Some(balance) = balance {
                         self.shops.learn_balance(balance, f64::NEG_INFINITY);
                     }
@@ -777,6 +780,87 @@ impl Pack {
     /// Whether the backpack is open, so that what is in it is known.
     pub fn knows_its_bag(&self, world: &World) -> bool {
         self.bag.is_some_and(|number| world.containers.contains_key(&number))
+    }
+
+    /// Something better than what it wears, unless it has one like it already.
+    pub(super) fn is_better(&self, world: &World, item: u16) -> bool {
+        !self.refuses(item)
+            && !self.carried(world).iter().any(|own| own.id == item)
+            && gear::improves(world, &self.vocation, item).is_some()
+    }
+
+    /// What the bot would take from a body just to sell. The second of what it wears is:
+    /// a shop never gets the piece it has on.
+    pub(super) fn to_sell(&self, def: &Loot, world: &World, knowledge: &Knowledge, here: Position, item: u16) -> bool {
+        let Some(worth) = def.worth else { return false };
+        let items = world.item_types();
+        let name = items.name(item).to_lowercase();
+        if def.take.contains(&name)
+            || def.keep.contains(&name)
+            || knowledge.food(item).is_some()
+            || world.rules.things.coin(&name) > 0
+            || items.get(item).is_some_and(|t| t.group == ItemGroup::Container || t.kind == ItemKind::Container)
+            || (!self.refuses(item) && gear::improves(world, &self.vocation, item).is_some())
+        {
+            return false;
+        }
+        if let Some(arms) = items.arms(item) {
+            if arms.kind == WeaponKind::Quiver || (arms.kind == WeaponKind::Distance && arms.ammo.is_none()) {
+                return false;
+            }
+            if arms.kind == WeaponKind::Ammunition {
+                let shoots = self.shoots(world, |id| self.shops.for_sale(id) > 0);
+                if shoots.is_some_and(|kind| is_ammo(arms, &kind)) {
+                    return false;
+                }
+            }
+            if fights(arms.kind) {
+                let bag = self.carried(world);
+                let prefers = prefers(world.rules, &self.vocation);
+                let chosen = weapon(items, &world.inventory, bag, self.quiver(world), &self.unwearable, prefers);
+                if chosen.and_then(|w| w.carried).is_some_and(|i| bag[i].id == item) {
+                    return false;
+                }
+            }
+        }
+        self.shops.has_buyer(knowledge, here, item, worth)
+    }
+
+    /// Count what was already here at startup, once the open bag is up to date.
+    pub(super) fn count_sales(&self, def: &Loot, world: &World, knowledge: &Knowledge) {
+        if self.shops.sales.borrow().counted || !self.knows_its_bag(world) || self.is_taking() || self.arming.is_some()
+        {
+            return;
+        }
+        let Some(here) = world.pos else { return };
+        // Out of reach of every shop it cannot tell yet.
+        if knowledge.shops_with(here, |ware| ware.pays > 0).is_empty() {
+            return;
+        }
+        let mut counts = HashMap::new();
+        for item in self.carried(world) {
+            if self.to_sell(def, world, knowledge, here, item.id) {
+                *counts.entry(item.id).or_insert(0) += item.count();
+            }
+        }
+        // One of each it may only have put away: the bow of an archer out of arrows, the
+        // shield of somebody with both hands full.
+        let items = world.item_types();
+        let kind = |item: u16| items.arms(item).map(|arms| arms.kind);
+        let archer = prefers(world.rules, &self.vocation) == Some(WeaponKind::Distance);
+        let bare = !world.inventory.items().any(|worn| kind(worn.id) == Some(WeaponKind::Shield));
+        for (item, count) in &mut counts {
+            if (archer && kind(*item) == Some(WeaponKind::Distance))
+                || (bare && kind(*item) == Some(WeaponKind::Shield))
+            {
+                *count -= 1;
+            }
+        }
+        counts.retain(|_, count| *count > 0);
+        let mut sales = self.shops.sales.borrow_mut();
+        // Some of it may have been picked up while settling in.
+        sales.items.extend(counts);
+        sales.counted = true;
     }
 
     pub(super) fn bag_full(&self, world: &World) -> bool {
@@ -1272,9 +1356,12 @@ impl Pack {
             }
         }
         job.held = Some(body.items.len());
+        // A partial move leaves just as many slots in the body.
+        let left = |id| body.items.iter().filter(|item| item.id == id).map(Item::count).sum::<u32>();
         if let Some((before, item, since, to_sell)) = job.moving {
-            if body.items.len() < before {
-                self.shops.took_to_sell(item, to_sell);
+            let taken = before.saturating_sub(left(item));
+            if taken > 0 {
+                self.shops.took_to_sell(item, to_sell.min(taken));
                 if !job.whose.is_its_own() {
                     self.stole = Some(self.body);
                 }
@@ -1295,43 +1382,44 @@ impl Pack {
             let name = world.items().name(item.id).to_lowercase();
             def.take.contains(&name) || knowledge.food(item.id).is_some() || throws(item)
         };
-        // Something better than what it wears, unless it has one like it already.
-        let better = |item: &ot_game::Item| {
-            !self.unwearable.contains(&item.id)
-                && !bag.iter().any(|own| own.id == item.id)
-                && gear::improves(world, &self.vocation, item.id).is_some()
-        };
-        let to_sell = |item: &ot_game::Item| {
-            !kept(item)
-                && !better(item)
-                && def.worth.is_some_and(|worth| knowledge.worth(item.id, here) >= worth.max(1))
-        };
         // The server fills the first pile that is not full.
-        let fits_on_a_pile = |item: &Item| {
-            world.items().get(item.id).is_some_and(|kind| kind.is_stackable())
-                && bag
-                    .iter()
-                    .find(|own| own.id == item.id && own.count() < things.pile)
-                    .is_some_and(|own| own.count() + item.count() <= things.pile)
+        let fits = |item: &Item| {
+            if !full {
+                return item.count().min(things.pile);
+            }
+            if !world.items().get(item.id).is_some_and(|kind| kind.is_stackable()) {
+                return 0;
+            }
+            bag.iter()
+                .find(|own| own.id == item.id && own.count() < things.pile)
+                .map_or(0, |own| item.count().min(things.pile - own.count()))
         };
-        let wanted = |item: &ot_game::Item| {
-            !job.stuck.contains(&item.id)
-                && (room || throws(item))
-                && (!full || fits_on_a_pile(item))
-                && (wants_food || knowledge.food(item.id).is_none())
-                && (kept(item) || better(item) || to_sell(item))
-        };
-        match body.items.iter().position(wanted) {
-            Some(slot) => {
+        let wanted = body.items.iter().enumerate().find_map(|(slot, item)| {
+            let count = fits(item);
+            if count == 0
+                || self.job.as_ref()?.stuck.contains(&item.id)
+                || !(room || throws(item))
+                || (!wants_food && knowledge.food(item.id).is_some())
+            {
+                return None;
+            }
+            if kept(item) || self.is_better(world, item.id) {
+                return Some((slot, count, 0));
+            }
+            self.to_sell(def, world, knowledge, here, item.id).then_some((slot, count, count))
+        });
+        match (wanted, self.job.as_mut()) {
+            (Some((slot, count, for_a_shop)), Some(job)) => {
                 let item = body.items[slot];
-                let for_a_shop = if to_sell(&item) { item.count().min(things.pile) } else { 0 };
                 let from = Place::Held { container: number, index: slot as u8 };
-                let count = item.count().min(things.pile) as u8;
-                out.push(Deed::MoveThing { from, item_id: item.id, to: Place::Worn(BACK), count });
-                job.moving = Some((body.items.len(), item.id, now, for_a_shop));
+                out.push(Deed::MoveThing { from, item_id: item.id, to: Place::Worn(BACK), count: count as u8 });
+                if count < item.count() {
+                    job.stuck.push(item.id);
+                }
+                job.moving = Some((left(item.id), item.id, now, for_a_shop));
                 self.asks_and_waits(now, pause(rng));
             }
-            None => {
+            _ => {
                 out.push(Deed::CloseContainer(number));
                 self.job = None;
                 self.hands_free_at = now + pause(rng);
@@ -1584,7 +1672,7 @@ pub(crate) mod tests {
     pub(crate) const SWORD: u16 = 1;
     pub(crate) const BOW: u16 = 2;
     pub(crate) const ARROW: u16 = 3;
-    const SHIELD: u16 = 4;
+    pub(crate) const SHIELD: u16 = 4;
     pub(crate) const HAM: u16 = 5;
     pub(crate) const COIN: u16 = 6;
     const PLATINUM: u16 = 10;
@@ -2043,7 +2131,12 @@ pub(crate) mod tests {
                 pack.loot(&loot, &world, &knowledge, &mut mover, &mut rng, false, 1.0, &mut out);
                 if capacity == 3 {
                     assert!(matches!(out[..], [Deed::MoveThing { item_id: COIN, count: 60, .. }]));
-                    world.containers.get_mut(&1).unwrap().items.pop();
+                    let body = &mut world.containers.get_mut(&1).unwrap().items;
+                    if first.id == COIN {
+                        body[0] = gold(1);
+                    } else {
+                        body.pop();
+                    }
                     world.containers.get_mut(&0).unwrap().items[0] = gold(100);
                     out.clear();
                     for now in [2.0, 3.0] {
@@ -2055,6 +2148,32 @@ pub(crate) mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn it_tops_up_the_first_pile_and_leaves_the_rest_in_the_body() {
+        let at = Position::new(102, 102, 7);
+        let mut world = World::new(std::rc::Rc::new(items()), crate::profile::rules());
+        world.pos = Some(at);
+        let gold = |count| Item { id: COIN, subtype: Some(count) };
+        let items = vec![gold(100), gold(98), gold(40)];
+        world.containers.insert(0, Container { capacity: 3, items, ..Default::default() });
+        world.containers.insert(1, Container { items: vec![gold(14)], ..Default::default() });
+        let job = Job { at, open: Some(1), ..Job::default() };
+        let mut pack = Pack { job: Some(job), ..Pack::default() }.with_open_bag(0);
+        let loot = Loot { take: vec!["gold coin".into()], free_ounces: 0, food: 0, worth: None, keep: Vec::new() };
+        let (knowledge, mut mover, mut rng) = (Knowledge::default(), Mover::default(), Rng::seeded(1));
+        let mut out = Vec::new();
+        pack.loot(&loot, &world, &knowledge, &mut mover, &mut rng, false, 1.0, &mut out);
+        assert!(matches!(out[..], [Deed::MoveThing { item_id: COIN, count: 2, .. }]));
+        world.containers.get_mut(&0).unwrap().items[1] = gold(100);
+        world.containers.get_mut(&1).unwrap().items[0] = gold(12);
+        out.clear();
+        for now in [2.0, 3.0, 4.0] {
+            pack.loot(&loot, &world, &knowledge, &mut mover, &mut rng, false, now, &mut out);
+            assert!(!pack.is_taking());
+        }
+        assert_eq!(out, [Deed::CloseContainer(1)]);
     }
 
     #[test]

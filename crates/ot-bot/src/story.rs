@@ -44,7 +44,7 @@ pub fn tell(file: &Path, world: &str, bot: Option<&str>, lines: &RelationDefs) -
         bail!("the file is from before the bots kept a diary; start the bots once");
     }
     let bot = bot.map(str::to_lowercase);
-    let lives = lives(&db, world, bot.as_deref())?;
+    let lives = lives(&db, world, bot.as_deref(), version)?;
     let mut entries = entries(&db, world, bot.as_deref())?;
     if lives.is_empty() && entries.is_empty() {
         return Ok(match bot {
@@ -92,18 +92,22 @@ fn in_words(life: &Life) -> String {
     format!("{level}, {} gold to its name, {deaths}; seen playing in {hours}", life.money)
 }
 
-fn lives(db: &Connection, world: &str, bot: Option<&str>) -> rusqlite::Result<Vec<Life>> {
+fn lives(db: &Connection, world: &str, bot: Option<&str>, version: i64) -> rusqlite::Result<Vec<Life>> {
+    let deaths = if version >= 4 {
+        "last.deaths"
+    } else {
+        "(SELECT COUNT(*) FROM diary WHERE diary.world = ?1 AND diary.bot = span.bot AND diary.what = 'died')"
+    };
     // The first and the last line of each bot, and how many there are.
-    let mut all = db.prepare(
-        "SELECT last.name, first.level, last.level, last.gold + COALESCE(last.bank, 0), span.hours,
-                (SELECT COUNT(*) FROM diary WHERE diary.world = ?1 AND diary.bot = span.bot AND diary.what = 'died')
+    let mut all = db.prepare(&format!(
+        "SELECT last.name, first.level, last.level, last.gold + COALESCE(last.bank, 0), span.hours, {deaths}
          FROM (SELECT bot, MIN(hour) AS began, MAX(hour) AS ended, COUNT(*) AS hours
-               FROM lives WHERE world = ?1 GROUP BY bot) AS span
+               FROM lives WHERE world = ?1 AND hour >= 0 GROUP BY bot) AS span
          JOIN lives AS first ON first.world = ?1 AND first.bot = span.bot AND first.hour = span.began
          JOIN lives AS last ON last.world = ?1 AND last.bot = span.bot AND last.hour = span.ended
          WHERE ?2 IS NULL OR span.bot = ?2
          ORDER BY last.level DESC, last.name",
-    )?;
+    ))?;
     let rows = all.query_map(params![world, bot], |row| {
         Ok(Life {
             name: row.get(0)?,
@@ -133,7 +137,7 @@ fn entries(db: &Connection, world: &str, bot: Option<&str>) -> rusqlite::Result<
 /// How each of its days ended.
 fn days(db: &Connection, world: &str, bot: Option<&str>) -> rusqlite::Result<Vec<String>> {
     let mut all = db.prepare(
-        "SELECT hour / 24, level, gold + COALESCE(bank, 0) FROM lives WHERE world = ?1 AND bot = ?2
+        "SELECT hour / 24, level, gold + COALESCE(bank, 0) FROM lives WHERE world = ?1 AND bot = ?2 AND hour >= 0
          AND hour IN (SELECT MAX(hour) FROM lives WHERE world = ?1 AND bot = ?2 GROUP BY hour / 24) ORDER BY hour",
     )?;
     let rows = all.query_map(params![world, bot], |row| {

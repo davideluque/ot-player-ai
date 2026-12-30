@@ -111,6 +111,10 @@ impl Voice {
         self.queue.is_empty()
     }
 
+    pub(crate) fn can_say_now(&self, now: f64) -> bool {
+        self.is_idle() && now - self.last_sent >= MIN_GAP_SECONDS
+    }
+
     pub fn tick(&mut self, now: f64, out: &mut Vec<Deed>) {
         if let Some((_, due)) = self.queue.front() {
             if now >= *due && now - self.last_sent >= MIN_GAP_SECONDS {

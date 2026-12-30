@@ -102,16 +102,18 @@ impl Eyes<'_> {
         self.loot.take.contains(&name) || (self.loot.food > 0 && self.knowledge.food(item.id).is_some())
     }
 
-    fn wanted(&self, item: &Item, here: Position) -> bool {
+    fn wanted(&self, item: &Item, here: Position, pack: &Pack) -> bool {
         let pickupable = self.world.items().get(item.id).is_some_and(|kind| kind.has(flag::PICKUPABLE));
-        let sells = self.loot.worth.is_some_and(|worth| self.knowledge.worth(item.id, here) >= worth.max(1));
-        pickupable && (self.kept(item) || sells)
+        pickupable
+            && (self.kept(item)
+                || pack.is_better(self.world, item.id)
+                || pack.to_sell(self.loot, self.world, self.knowledge, here, item.id))
     }
 
     /// Not what the map put there, not from where a bot may not walk or cannot
     /// just now, and not from under somebody's feet.
-    fn free_to_take(&self, at: Position, item: &Item, here: Position) -> bool {
-        self.wanted(item, here)
+    fn free_to_take(&self, at: Position, item: &Item, here: Position, pack: &Pack) -> bool {
+        self.wanted(item, here, pack)
             && !self.knowledge.is_placed(at, item.id)
             && self.knowledge.walkable(at)
             && (self.world.walkable(at) || self.world.pos == Some(at))
@@ -133,11 +135,11 @@ impl Eyes<'_> {
 impl Finds {
     /// Notes what lies about, whatever the bot is doing: a thing dropped while
     /// it was busy is still known to have been dropped by somebody.
-    pub fn watch(&mut self, eyes: &Eyes, rng: &mut Rng, now: f64) {
+    pub fn watch(&mut self, eyes: &Eyes, pack: &Pack, rng: &mut Rng, now: f64) {
         let Some(here) = eyes.world.pos else { return };
         if now >= self.next_look {
             self.next_look = now + LOOK_SECONDS;
-            self.look(eyes, here, rng, now);
+            self.look(eyes, pack, here, rng, now);
         }
     }
 
@@ -159,7 +161,7 @@ impl Finds {
         out: &mut Vec<Deed>,
     ) -> bool {
         let Some(here) = eyes.world.pos else { return false };
-        self.watch(eyes, rng, now);
+        self.watch(eyes, pack, rng, now);
         if !come_back {
             self.home = None;
         }
@@ -167,7 +169,7 @@ impl Finds {
         if eyes.world.inventory[BACK].is_none() {
             self.job = None;
         } else if self.job.is_none() {
-            self.job = self.choose(eyes, here, reach, now, rng);
+            self.job = self.choose(eyes, pack, here, reach, now, rng);
             if self.job.is_some() && come_back && self.home.is_none() {
                 self.home = Some((here, None));
             }
@@ -181,7 +183,8 @@ impl Finds {
             if job.asked.is_some() {
                 let left = top.filter(|(_, item)| item.id == job.item.id).map_or(0, |(_, item)| item.count());
                 let got = job.item.count().saturating_sub(left);
-                let for_a_shop = if eyes.kept(&job.item) { 0 } else { got };
+                let sells = pack.to_sell(eyes.loot, eyes.world, eyes.knowledge, here, job.item.id);
+                let for_a_shop = if sells { got } else { 0 };
                 self.taken.push((job.item.id, for_a_shop));
             }
             self.seen.remove(&key);
@@ -190,7 +193,7 @@ impl Finds {
         }
         // The moment has passed: somebody came near, stands on it, or it took too long.
         let ripe = self.seen.get(&key).is_some_and(|seen| seen.not_before <= now);
-        let may = ripe && eyes.free_to_take(job.at, &job.item, here) && !eyes.real_player_near(job.at);
+        let may = ripe && eyes.free_to_take(job.at, &job.item, here, pack) && !eyes.real_player_near(job.at);
         let unanswered = job.asked.is_some_and(|asked| now - asked > ANSWER_SECONDS);
         if !may || unanswered || now - job.since > JOB_SECONDS {
             // Too heavy, no room, no way: not tried again for a while.
@@ -244,13 +247,13 @@ impl Finds {
     }
 
     /// The nearest thing within reach that may be taken now.
-    fn choose(&self, eyes: &Eyes, here: Position, reach: u32, now: f64, rng: &mut Rng) -> Option<Job> {
+    fn choose(&self, eyes: &Eyes, pack: &Pack, here: Position, reach: u32, now: f64, rng: &mut Rng) -> Option<Job> {
         let near = |at: &Position| at.z == here.z && at.distance(here) <= reach;
         let ripe = self.seen.iter().filter(|((at, _), seen)| seen.not_before <= now && near(at));
         // Only what is still on top there: what lay under it is another matter.
         let lying = ripe.filter_map(|((at, id), _)| {
             let (_, item) = eyes.top(*at).filter(|(_, item)| item.id == *id)?;
-            (eyes.free_to_take(*at, &item, here) && !eyes.real_player_near(*at)).then_some((*at, item))
+            (eyes.free_to_take(*at, &item, here, pack) && !eyes.real_player_near(*at)).then_some((*at, item))
         });
         let (at, item) = lying.min_by_key(|(at, item)| (at.distance(here), at.x, at.y, item.id))?;
         let ready_at = now + rng.range(0.4, 1.2);
@@ -278,12 +281,15 @@ impl Finds {
     }
 
     /// Notes what lies about, and from when on each thing may be taken.
-    fn look(&mut self, eyes: &Eyes, here: Position, rng: &mut Rng, now: f64) {
+    fn look(&mut self, eyes: &Eyes, pack: &Pack, here: Position, rng: &mut Rng, now: f64) {
         let players = eyes.players();
         let real_about = players.iter().any(|(_, real)| *real);
         for at in eyes.world.tiles.keys().filter(|at| at.z == here.z) {
             let Some((_, item)) = eyes.top(*at) else { continue };
-            if !eyes.wanted(&item, here) || eyes.knowledge.is_placed(*at, item.id) || !eyes.knowledge.walkable(*at) {
+            if !eyes.wanted(&item, here, pack)
+                || eyes.knowledge.is_placed(*at, item.id)
+                || !eyes.knowledge.walkable(*at)
+            {
                 continue;
             }
             let bot_near = players.iter().any(|(p, real)| !real && p.z == at.z && p.distance(*at) <= NEAR_TILES);
@@ -373,7 +379,7 @@ mod tests {
         let eyes = Eyes { world: &world, knowledge: &knowledge, loot: &loot, is_bot: &|_| false };
         let (mut finds, mut pack) = (Finds::default(), Pack::default());
         let (mut mover, mut rng, mut out) = (Mover::default(), Rng::seeded(3), Vec::new());
-        finds.watch(&eyes, &mut rng, 0.0);
+        finds.watch(&eyes, &pack, &mut rng, 0.0);
         finds.tick(&eyes, 6, false, false, &mut pack, &mut mover, &mut rng, 21.0, &mut out);
         pack.asks(23.0, &mut rng);
         assert!(finds.tick(&eyes, 6, false, false, &mut pack, &mut mover, &mut rng, 23.1, &mut out));
@@ -431,6 +437,7 @@ mod tests {
         let mut finds = Finds::default();
         finds.watch(
             &Eyes { world: &world, knowledge: &knowledge, loot: &loot, is_bot: &is_bot },
+            &Pack::default(),
             &mut Rng::seeded(1),
             0.0,
         );

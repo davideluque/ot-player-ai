@@ -9,8 +9,7 @@
 //! really offers and pays is read from the shop window once it is open. After
 //! each deal the bot waits for the server to say what it has now.
 //!
-//! Only what the bot took from a body in order to sell it is sold: never what
-//! it came with.
+//! On starting up it counts saleable loot already in the backpack too.
 
 use super::counter::{self, Approach, Coming};
 use super::pack::{Armed, Kit, Pack, PackDefs};
@@ -105,11 +104,17 @@ impl Errand {
     }
 }
 
+/// What is for sale survives a break or a lost connection.
+#[derive(Debug, Default)]
+pub struct Sales {
+    pub(super) counted: bool,
+    pub(super) items: HashMap<u16, u32>,
+}
+
 /// What a bot remembers about its errands from one plan to the next.
 #[derive(Clone, Debug, Default)]
 pub struct Memory {
-    /// What it took from bodies in order to sell it, and how many.
-    for_sale: HashMap<u16, u32>,
+    pub(super) sales: std::rc::Rc<std::cell::RefCell<Sales>>,
     /// Kinds of purchase that came to nothing, and until when they are left alone.
     futile: Vec<(Errand, f64)>,
     /// Kinds of purchase it has just made, and until when it does not walk to
@@ -145,7 +150,7 @@ enum Side {
 impl Memory {
     pub fn took_to_sell(&mut self, item: u16, count: u32) {
         if count > 0 {
-            *self.for_sale.entry(item).or_default() += count;
+            *self.sales.borrow_mut().items.entry(item).or_default() += count;
         }
     }
 
@@ -155,10 +160,11 @@ impl Memory {
     }
 
     fn sold(&mut self, item: u16, count: u32) {
-        if let Some(left) = self.for_sale.get_mut(&item) {
+        let mut sales = self.sales.borrow_mut();
+        if let Some(left) = sales.items.get_mut(&item) {
             *left = left.saturating_sub(count);
         }
-        self.for_sale.retain(|_, left| *left > 0);
+        sales.items.retain(|_, left| *left > 0);
     }
 
     /// What the bot has in the bank, if it knows.
@@ -209,7 +215,15 @@ impl Memory {
     }
 
     pub(crate) fn for_sale(&self, item: u16) -> u32 {
-        self.for_sale.get(&item).copied().unwrap_or(0)
+        self.sales.borrow().items.get(&item).copied().unwrap_or(0)
+    }
+
+    /// A shop left alone for a while will still buy later.
+    pub(super) fn has_buyer(&self, knowledge: &Knowledge, here: Position, item: u16, worth: u32) -> bool {
+        knowledge
+            .shops_with(here, |ware| ware.item == item && ware.pays >= worth.max(1))
+            .iter()
+            .any(|place| !self.is_not_dealt(place.center, Errand::Sell, item))
     }
 
     fn is_futile(&self, errand: Errand, now: f64) -> bool {
@@ -295,6 +309,34 @@ struct Visit {
     pending: Option<Pending>,
     /// The deals were gone through to the end.
     done: bool,
+}
+
+/// Two traders can answer one greeting, and the window has no name on it: it is somebody
+/// else's when half of what this one deals in is missing. A thing or two both may have.
+fn wrong_window(wares: &[Ware], shop: &Shop) -> bool {
+    let there = |ware: &&Ware| shop.offers.iter().any(|offer| offer.item_id == ware.item);
+    !wares.is_empty() && 2 * wares.iter().filter(there).count() <= wares.len()
+}
+
+/// A spot within earshot of this trader and of no other.
+fn another_spot(ctx: &Ctx, here: Position, npc: Position) -> Option<Position> {
+    let world = ctx.world;
+    let hears = world.rules.talk.npc_hears;
+    let others: Vec<_> = world
+        .visible_creatures()
+        .filter(|c| c.kind == ot_game::CreatureKind::Npc && c.pos.z == here.z && c.pos != npc)
+        .filter(|c| !ctx.knowledge.wares(&c.name).is_empty())
+        .map(|c| c.pos)
+        .collect();
+    let walk = |pos| world.walkable(pos) && ctx.mover.may_step(pos);
+    let suits = |pos: Position| {
+        pos != here
+            && pos.distance(npc) <= hears
+            && world.standable(pos)
+            && others.iter().all(|other| pos.distance(*other) > hears)
+    };
+    let diagonal = world.rules.walking.diagonal_steps;
+    crate::pathfind::search(here, world.tiles.len(), diagonal, walk, |_| 0, suits, |_| 0).map(|(pos, _)| pos)
 }
 
 #[derive(Debug, Default)]
@@ -583,6 +625,25 @@ impl Shopping {
                     }
                 }
             }
+            // Not before it has looked down the list: the right window may still come, and an
+            // NPC that has just been asked does not hear a goodbye.
+            Stage::Deal
+                if now >= visit.next_at
+                    && world.shop.as_ref().is_some_and(|shop| wrong_window(knowledge.wares(&visit.npc), shop)) =>
+            {
+                let retry = npc_at.filter(|_| visit.greetings < counter::GREETINGS);
+                if let Some(spot) = retry.and_then(|at| another_spot(ctx, here, at)) {
+                    ctx.out.push(Deed::ShopClose);
+                    // Closing the window ends no talk, and in the middle of one nobody greets back.
+                    ctx.out.push(Deed::Say(words.to_npc(words.farewell)));
+                    visit.pending = None;
+                    visit.approach = Approach::set_out(spot, 0, ctx.mover, now);
+                    visit.stage = Stage::Walking;
+                } else {
+                    ctx.out.push(Deed::Say(words.to_npc(words.farewell)));
+                    (over, why) = (true, "another trader answered");
+                }
+            }
             Stage::Deal => match (&world.shop, visit.pending.take()) {
                 // The window went away in the middle of it: a player asks again.
                 (None, _) if visit.greetings < counter::GREETINGS => {
@@ -837,8 +898,7 @@ impl<'a> Wishes<'a> {
         self.potion_kinds.iter().any(|(kind, _)| *kind == item)
     }
 
-    /// How many of this item the bot would sell: what it took from bodies for
-    /// that, and nothing it is told to keep.
+    /// How many of this item the bot would sell.
     fn sells(&self, item: u16) -> u32 {
         let Some(loot) = &self.defs.loot else { return 0 };
         let name = self.world.items().name(item).to_lowercase();
@@ -1126,8 +1186,8 @@ pub fn gold(world: &World, carried: &[ot_game::Item]) -> u32 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::brain::pack::tests::{items, ARROW, BACKPACK, BOW, COIN, HAM, SPEAR, SWORD};
-    use crate::brain::pack::Supplies;
+    use crate::brain::pack::tests::{items, ARROW, BACKPACK, BOW, COIN, HAM, SHIELD, SPEAR, SWORD};
+    use crate::brain::pack::{Loot, Supplies};
     use ot_game::{Item, Slot};
     use std::rc::Rc;
 
@@ -1171,6 +1231,121 @@ mod tests {
         assert_eq!([memory.npc_spoke_at("cornelia"), memory.npc_spoke_at("Imalas")], [10.0, 10.1]);
         memory.npc_spoke("Imalas", 100.0);
         assert_eq!(memory.npc_spoke_at("Cornelia"), f64::NEG_INFINITY, "that was long ago");
+    }
+
+    #[test]
+    fn when_two_dealers_answer_it_moves_so_only_the_armour_dealer_hears() {
+        use crate::brain::{tests::brain_with, Shared};
+        use crate::world::tests::{creature, stand_at, world, CLUB, OLD_SHOE};
+        use ot_game::Report;
+
+        const ARMOUR: u16 = 21;
+        for always_wrong in [false, true] {
+            let mut town = crate::knowledge::tests::knowledge(&[
+                "###########",
+                "#....T....#",
+                "#....N....#",
+                "#.........#",
+                "###########",
+            ]);
+            let dealer = town.places.iter_mut().find(|p| p.kind == crate::knowledge::PlaceKind::Shop).unwrap();
+            dealer.name = "Smith".into();
+            let smith = dealer.center;
+            // North of the smith, the other dealer can hear the whole room.
+            let neighbour = if always_wrong { smith.offset(0, -1) } else { smith.offset(1, 0) }.unwrap();
+            let buys = |item| Ware { item, charges: 0, pays: 20 };
+            // Both deal in the club.
+            town.learn_wares("Smith", vec![buys(ARMOUR), buys(CLUB), buys(OLD_SHOE)]);
+            town.learn_wares("Blades", vec![buys(CLUB)]);
+            let plan = "[plan.main]\nsteps = [{ shop = [\"sell\"] }]\n[pack.loot]\nworth = 20";
+            let mut brain = brain_with(plan, Shared { knowledge: Rc::new(town), ..Shared::default() });
+            brain.in_the_game_since = Some(-100.0);
+            brain.pack = std::mem::take(&mut brain.pack).with_open_bag(0);
+            brain.pack.shops.took_to_sell(ARMOUR, 1);
+            brain.pack.shops.took_to_sell(CLUB, 1);
+            let mut world = world();
+            crate::brain::tests::has(&mut world, 200, 100);
+            world.inventory[Slot::Back] = Some(Item::new(OLD_SHOE));
+            world.inventory[Slot::LeftHand] = Some(Item::new(crate::world::tests::ROD));
+            let items = vec![Item::new(ARMOUR), Item::new(CLUB)];
+            world.containers.insert(0, crate::world::Container { capacity: 20, items, ..Default::default() });
+            let mut here = smith.offset(0, 1).unwrap();
+            let (mut greetings, mut talking, mut asked_at) = (0, false, 0.0);
+            let mut last = None;
+            for tick in 1..240 {
+                let now = f64::from(tick) * 0.25;
+                let mut events = Vec::new();
+                world.begin_frame();
+                stand_at(&mut world, here);
+                for (id, name, pos) in [(0x8000_0001, "Smith", smith), (0x8000_0002, "Blades", neighbour)] {
+                    let thing = creature(id, name, true, 0);
+                    world.apply(Report::TileAdd { pos, stack_pos: 1, thing }, now, &mut events);
+                }
+                world.end_frame(&mut events);
+                brain.on_events(&world, &events, now);
+                let mut out = Vec::new();
+                brain.tick(&world, now, &mut out);
+                assert!(brain.pack.shops.not_dealt.is_empty());
+                if brain.pack.shops.is_shunned(smith, now) || brain.pack.shops.for_sale(ARMOUR) == 0 {
+                    break;
+                }
+                let both = neighbour.distance(here) <= world.rules.talk.npc_hears;
+                for deed in out {
+                    match deed {
+                        Deed::Walk(dir) => here = here.step(dir).unwrap(),
+                        Deed::Say(words) if words.text() == world.rules.words.greeting => {
+                            assert_eq!(both, greetings == 0 || always_wrong);
+                            assert_ne!(last.replace(here), Some(here));
+                            assert!(smith.distance(here) <= world.rules.talk.npc_hears);
+                            greetings += 1;
+                            assert!(!std::mem::replace(&mut talking, true), "it would not greet back");
+                            brain.pack.shops.npc_spoke("Smith", now + 0.1);
+                            if both {
+                                brain.pack.shops.npc_spoke("Blades", now + 0.1);
+                            }
+                        }
+                        Deed::Say(words) if words.text() == world.rules.words.farewell => {
+                            assert!(now - asked_at >= 1.0, "it looks at the list first");
+                            talking = false;
+                        }
+                        Deed::Say(words) if words.text() == world.rules.words.trade => {
+                            assert_eq!(brain.pack.shops.balance(), None);
+                            asked_at = now;
+                            let mut open = |items: &[u16]| {
+                                let offer = |item_id| ShopOffer {
+                                    item_id,
+                                    subtype: 1,
+                                    name: String::new(),
+                                    weight: 1,
+                                    buy_price: 0,
+                                    sell_price: 20,
+                                };
+                                let offers = items.iter().map(|item| offer(*item)).collect();
+                                world.apply(Report::ShopOpen(offers), now, &mut events);
+                                let goods = Report::ShopGoods { money: 0, sellable: vec![(items[0], 1)] };
+                                world.apply(goods, now, &mut events);
+                            };
+                            open(&[ARMOUR, CLUB, OLD_SHOE]);
+                            if both {
+                                open(&[CLUB]);
+                            }
+                        }
+                        Deed::ShopClose => world.apply(Report::ShopClose, now, &mut events),
+                        Deed::ShopSell { item_id, .. } => {
+                            assert_eq!(item_id, ARMOUR);
+                            let goods = Report::ShopGoods { money: 20, sellable: Vec::new() };
+                            world.apply(goods, now, &mut events);
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            let memory = &brain.pack.shops;
+            assert_eq!(greetings, if always_wrong { 1 } else { 2 });
+            assert_eq!(memory.is_shunned(smith, 60.0), always_wrong);
+            assert_eq!(memory.for_sale(ARMOUR), u32::from(always_wrong));
+            assert_eq!(memory.for_sale(CLUB), 1);
+        }
     }
 
     #[test]
@@ -1370,6 +1545,66 @@ mod tests {
         // And once it has some again, that is learned too.
         pack.shops.learn_the_list(there[0], town.wares("Rashid"), &window(50));
         assert_eq!(shops(&pack, Errand::Food).len(), 1);
+    }
+
+    #[test]
+    fn loot_still_has_a_buyer_at_a_shunned_shop_but_not_one_that_refused_it() {
+        let mut town = town();
+        let (world, mut pack) = paladin(SWORD, 0, &[]);
+        let here = world.pos.unwrap();
+        let mut shop = town.places_of(crate::knowledge::PlaceKind::Shop, here)[0].clone();
+        let mut wares = town.wares(&shop.name).to_vec();
+        wares.push(Ware { item: BOW, charges: 0, pays: 20 });
+        town.learn_wares(&shop.name, wares.clone());
+        let loot = Loot { take: vec![], free_ounces: 0, food: 0, worth: Some(20), keep: vec![] };
+        let takes = |pack: &Pack, town: &Knowledge| pack.to_sell(&loot, &world, town, here, BOW);
+        pack.shops.shunned.push((shop.center, SHUN_SECONDS));
+        assert!(takes(&pack, &town));
+        let list = window(0);
+        assert!(!wrong_window(&wares, &list));
+        assert!(!wrong_window(&[], &list));
+        pack.shops.learn_the_list(shop.center, &wares, &list);
+        assert!(!takes(&pack, &town));
+        shop.name = "Next door".into();
+        shop.center.x += 1;
+        town.learn_wares(&shop.name, wares);
+        town.places.push(shop);
+        assert!(takes(&pack, &town));
+    }
+
+    #[test]
+    fn a_buyer_is_no_reason_to_sell_what_the_bot_needs() {
+        use ot_data::items::{Gear, ItemGroup, WornOn};
+        const ARMOUR: u16 = 21;
+        let mut town = town();
+        let keep = [BOW, ARROW, SPEAR, COIN, BACKPACK, HAM, ARMOUR];
+        let all = [SWORD, BOW, ARROW, SPEAR, COIN, BACKPACK, HAM, ARMOUR];
+        let wares = all.map(|item| Ware { item, charges: 0, pays: 20 });
+        town.learn_wares(&a_visit().npc, wares.into());
+        let carried = all.map(|item| (item, 1));
+        let (mut world, pack) = paladin(SWORD, 0, &carried);
+        world.inventory[Slot::Belt] = None;
+        world.inventory[Slot::Back] = Some(Item::new(22));
+        let mut types = items();
+        types.get_mut(BACKPACK).unwrap().group = ItemGroup::Container;
+        let gear = Gear { on: WornOn::Body, worth: 2, line: String::new(), level: 0, vocations: vec![] };
+        types.set_gear(ARMOUR, gear);
+        world.set_items_for_tests(Rc::new(types));
+        let loot = Loot { take: vec![], free_ounces: 0, food: 0, worth: Some(20), keep: vec![] };
+        pack.count_sales(&loot, &world, &town);
+        for item in keep {
+            assert_eq!(pack.shops.for_sale(item), 0, "item {item}");
+        }
+        assert_eq!(pack.shops.for_sale(SWORD), 1, "it holds one like it");
+
+        // Out of arrows it throws spears, and the bow waits in the backpack; so does the
+        // shield while both hands are full.
+        let (mut world, pack) = paladin(SPEAR, 0, &[(BOW, 1), (SHIELD, 1), (SHIELD, 1)]);
+        world.inventory[Slot::Belt] = None;
+        world.inventory[Slot::Back] = Some(Item::new(22));
+        town.learn_wares(&a_visit().npc, [BOW, SHIELD].map(|item| Ware { item, charges: 0, pays: 20 }).into());
+        pack.count_sales(&loot, &world, &town);
+        assert_eq!([BOW, SHIELD].map(|item| pack.shops.for_sale(item)), [0, 1]);
     }
 
     #[test]
