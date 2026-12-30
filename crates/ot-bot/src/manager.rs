@@ -52,8 +52,8 @@ const LONG_SESSION: Duration = Duration::from_secs(300);
 const LEFT_IN_A_FIGHT_SECONDS: f64 = 1000.0;
 /// Until then it asks at least this often whether it may come back.
 const STANDING_RETRY_SECONDS: f64 = 20.0;
-/// Nobody is called back from a break before so many seconds, however many bots
-/// are asked for.
+/// A call by name or a higher number can end a break this soon. A quiet
+/// evening has to last a few more minutes.
 const SHORTEST_BREAK: f64 = 300.0;
 /// A bot that has played before is refused for good: more likely the server has
 /// trouble than the bot has a wrong password. So seldom, trying again harms nobody.
@@ -305,7 +305,7 @@ async fn away_unless(
     why: &str,
     status: &Rc<RefCell<BotStatus>>,
     stop: &mut watch::Receiver<bool>,
-    called: impl Fn(f64) -> bool,
+    mut called: impl FnMut(f64) -> bool,
 ) -> bool {
     let mut left = seconds.max(0.0);
     while left > 0.0 && !called(seconds - left) {
@@ -373,13 +373,8 @@ async fn supervise(
     let people = Rc::new(RefCell::new(People::remember(remembered, pen)));
     // After the server's waiting list the bot asks again when told to, not in turn.
     let mut in_queue = false;
-    // Whoever asks for a number of bots gets that number: with a place free and
-    // nobody waiting for it, a break ends early. Hours that the settings give a bot
-    // are kept whatever happens.
+    // Hours that the settings give a bot are kept whatever happens.
     let keeps_hours = entry.plays.is_some();
-    let called = |away: f64| {
-        away >= SHORTEST_BREAK && !keeps_hours && (setup.roster.is_on_its_way(&name) || setup.roster.is_short())
-    };
     // Whether the bot holds one of the places for bots in the game.
     let mut has_place = false;
     loop {
@@ -485,6 +480,9 @@ async fn supervise(
             };
             break;
         }
+        let since = tokio::time::Instant::now();
+        let called =
+            |away: f64| away >= SHORTEST_BREAK && !keeps_hours && setup.roster.come_back(&name, since, &mut rng);
         let (note, wait) = match outcome {
             Ok(SessionEnd::LoggedOut) => {
                 let_out = true;
@@ -496,7 +494,7 @@ async fn supervise(
                 log::line(&name, "logged out");
                 continue;
             }
-            // Away of its own accord: no failure, and back when it said.
+            // Away of its own accord, usually for as long as it said.
             Ok(SessionEnd::Break(seconds)) => {
                 failures = 0;
                 log::line(&name, "logged out");
@@ -1207,6 +1205,120 @@ mod tests {
         std::fs::write(dir.join("bots.toml"), accounts.iter().map(bot).collect::<String>()).unwrap();
         let config = Config::load(&dir.join("config.toml")).unwrap();
         (sim, dir, config)
+    }
+
+    /// Let each bot log off in turn. Hold it at the login gate when it takes a place again.
+    async fn hour_off(test: &str, bots: u16, play: usize) -> (Rc<Roster>, watch::Sender<bool>) {
+        let (_sim, dir, mut config) = install(test, bots, 1).await;
+        config.bots.play = Some(play);
+        let file = config.paths.behavior.join("test.toml");
+        let plan = std::fs::read_to_string(&file).unwrap().replace("idle = [5, 5]", "offline = [60, 60]");
+        std::fs::write(file, plan).unwrap();
+        let (setup, behavior) = load_setup(&config).unwrap();
+        let setup = Rc::new(setup);
+        let (_behavior, behavior) = watch::channel(Rc::new(behavior));
+        let (stop, stopping) = watch::channel(false);
+        for entry in load_entries(&config).unwrap() {
+            let name = entry.name.clone();
+            let gate = Rc::new(LoginGate::new(Duration::from_secs(7200)));
+            let status = Rc::new(RefCell::new(BotStatus { name: name.clone(), ..Default::default() }));
+            let life = supervise(Rc::clone(&setup), entry, gate, behavior.clone(), status, stopping.clone());
+            tokio::task::spawn_local(life);
+            until("taking a break", || setup.roster.may_be_called().contains(&name)).await;
+        }
+        let _ = std::fs::remove_dir_all(dir);
+        tokio::time::pause();
+        (Rc::clone(&setup.roster), stop)
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn with_two_of_three_playing_an_hour_off_lasts_an_hour() {
+        tokio::task::LocalSet::new()
+            .run_until(async {
+                let (roster, stop) = hour_off("hour-off", 1, 3).await;
+                for name in ["Ana", "Ben"] {
+                    assert!(roster.take_place(name, &mut stop.subscribe()).await);
+                }
+                tokio::time::sleep(Duration::from_secs(59 * 60)).await;
+                assert_eq!(roster.holders(), ["Ana", "Ben"]);
+                tokio::time::sleep(Duration::from_secs(120)).await;
+                assert_eq!(roster.holders(), ["Ana", "Ben", "Bot 1"]);
+            })
+            .await;
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn after_some_quiet_minutes_the_longest_away_come_back_one_at_a_time() {
+        tokio::task::LocalSet::new()
+            .run_until(async {
+                let (roster, _stop) = hour_off("quiet", 3, 3).await;
+                roster.set_limit(0);
+                tokio::time::sleep(Duration::from_secs(600)).await;
+                roster.set_limit(3);
+                tokio::time::sleep(Duration::from_secs(120)).await;
+                assert!(roster.holders().is_empty(), "time under the limit does not count");
+                let mut first = None;
+                for tick in 1..=240 {
+                    tokio::time::sleep(Duration::from_secs(5)).await;
+                    match roster.holders().len() {
+                        0 => continue,
+                        1 => {
+                            assert_eq!(roster.holders(), ["Bot 1"]);
+                            first.get_or_insert(tick);
+                        }
+                        _ => {
+                            assert!(tick - first.unwrap() >= 6, "at least half a minute apart");
+                            break;
+                        }
+                    }
+                }
+                assert_eq!(roster.holders(), ["Bot 1", "Bot 2"]);
+                tokio::time::sleep(Duration::from_secs(900)).await;
+                assert_eq!(roster.holders().len(), 2, "enough now");
+            })
+            .await;
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn raising_the_number_calls_somebody_back_soon() {
+        tokio::task::LocalSet::new()
+            .run_until(async {
+                let (roster, stop) = hour_off("raise", 2, 2).await;
+                assert!(roster.take_place("Ana", &mut stop.subscribe()).await);
+                assert!(roster.take_place("Ben", &mut stop.subscribe()).await);
+                tokio::time::sleep(Duration::from_secs(600)).await;
+                roster.set_wanted(3);
+                tokio::time::sleep(Duration::from_secs(15)).await;
+                assert_eq!(roster.holders().len(), 3);
+                roster.give_up_place("Ana");
+                tokio::time::sleep(Duration::from_secs(600)).await;
+                assert_eq!(roster.holders().len(), 2, "the request was met already");
+                // The same number again is a request too, and a slow machine only puts it off.
+                roster.set_limit(2);
+                roster.set_wanted(3);
+                tokio::time::sleep(Duration::from_secs(15)).await;
+                assert_eq!(roster.holders().len(), 2);
+                roster.set_limit(3);
+                tokio::time::sleep(Duration::from_secs(15)).await;
+                assert_eq!(roster.holders().len(), 3);
+            })
+            .await;
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn a_call_by_name_still_brings_that_bot_back_after_five_minutes() {
+        tokio::task::LocalSet::new()
+            .run_until(async {
+                let (roster, stop) = hour_off("by-name", 2, 1).await;
+                roster.set_most(2);
+                assert!(roster.take_place("Ana", &mut stop.subscribe()).await);
+                assert!(roster.call("Bot 2"));
+                tokio::time::sleep(Duration::from_secs(280)).await;
+                assert!(roster.is_on_its_way("Bot 2"));
+                tokio::time::sleep(Duration::from_secs(40)).await;
+                assert_eq!(roster.holders(), ["Ana", "Bot 2"]);
+            })
+            .await;
     }
 
     #[tokio::test(flavor = "current_thread")]
