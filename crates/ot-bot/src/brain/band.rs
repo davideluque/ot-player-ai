@@ -643,6 +643,37 @@ mod tests {
     }
 
     #[test]
+    fn a_leader_neither_loses_the_archer_in_a_long_fight_nor_forgets_to_go_back_after_one() {
+        use crate::world::tests::creature;
+        let mut world = world();
+        let here = world.pos.unwrap();
+        let mut bands = Bands::default();
+        bands.report(2, mate("B", 50, true, true));
+        bands.begin(1, here, vec![2]);
+        bands.answer(2, true);
+        let mut back = LookingBack::default();
+        let id = 0x1000_0002;
+        let pos = here.offset(0, 6).unwrap();
+        let add = ot_game::Report::TileAdd { pos, stack_pos: 1, thing: creature(id, "B", true, 0) };
+        world.apply(add, 0.0, &mut Vec::new());
+        for now in [1.0, 40.0, 80.0] {
+            assert!(back.tick(&mut bands, 1, &world, None, now).is_empty(), "it shoots from there");
+        }
+        let mut mover = Mover::default();
+        let (ground, body) = (here.offset(0, -30).unwrap(), here.offset(3, 0).unwrap());
+        mover.go(ground, 3, 80.0);
+        world.creatures.get_mut(&id).unwrap().visible = false;
+        back.tick(&mut bands, 1, &world, Some(&mut mover), 81.0);
+        back.tick(&mut bands, 1, &world, Some(&mut mover), 84.0);
+        assert_eq!(mover.goal(), Some(pos));
+        // A fight, or what it left behind, takes the legs before it gets there.
+        mover.go(body, 1, 85.0);
+        back.resume(&mut mover, 85.0);
+        back.tick(&mut bands, 1, &world, Some(&mut mover), 90.0);
+        assert_eq!(mover.goal(), Some(pos), "and then it goes back all the same");
+    }
+
+    #[test]
     fn the_leader_clears_the_door_before_waiting() {
         let mut brain = brain("[plan.main]\nsteps = [{ wait = [300, 300] }]");
         let mut world = world();
