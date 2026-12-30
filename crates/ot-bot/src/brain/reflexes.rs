@@ -39,6 +39,11 @@ const CALM_AFTER_SECONDS: f64 = 8.0;
 const MENDING_BELOW: f64 = 0.9;
 /// A remedy the server refused is not tried again for this long.
 const REFUSED_SECONDS: f64 = 600.0;
+/// From this much mana on a healing spell does more than a health potion: `exura gran` is
+/// the first. Badly hurt, a bot drinks for one of those before it says a weaker one.
+const STRONG_SPELL_MANA: u32 = 70;
+/// And only for one that is ready again by the time the mana is there.
+const READY_SOON_SECONDS: f64 = 5.0;
 /// Those who fight from afar stand this far off at most, whatever the weapon reaches.
 const STAND_OFF: u32 = 4;
 /// A foe that takes no harm for this long is closed in on by a step: something
@@ -631,8 +636,7 @@ impl Reflexes {
         let unhurt = health_share(world) >= self.heals_below(heal, me);
         let bad = health_share(world) < heal.below;
         let ready = now >= self.next_remedy;
-        let can_drink = now >= self.next_potion && (ready || bad);
-        if !self.notices_wounds(defs, world, me, now) || (!ready && !can_drink) {
+        if !self.notices_wounds(defs, world, me, now) {
             return None;
         }
         self.refused.retain(|_, until| *until > now);
@@ -641,15 +645,27 @@ impl Reflexes {
             healing
                 .filter(|s| s.castable_by(me.vocation, u32::from(stats.level)) && !self.refused.contains_key(&s.words))
         };
-        // Drink for the best spell it knows, even if it can still cast a weaker one.
-        let best = known().filter(|s| s.mana <= stats.max_mana).max_by_key(|s| (s.level, s.mana));
+        let strong = known()
+            .filter(|s| s.mana >= STRONG_SPELL_MANA && s.mana <= stats.max_mana)
+            .filter(|s| self.ready_at.get(&s.words).is_none_or(|at| *at < now + READY_SOON_SECONDS))
+            .max_by_key(|s| (s.level, s.mana));
+        let drinks_for_strong = bad && strong.is_some_and(|s| s.mana > stats.mana);
+        // For that it need not wait until it may heal itself again.
+        let can_drink = now >= self.next_potion && (ready || drinks_for_strong);
+        if !ready && !can_drink {
+            return None;
+        }
+        // The best spell it can cast: the one that asks most of its caster.
         let spell = known()
             .filter(|s| ready && !unhurt && s.mana <= stats.mana)
             .filter(|s| self.ready_at.get(&s.words).is_none_or(|at| now >= *at))
             .max_by_key(|s| (s.level, s.mana));
-        // Potions cost money: those are for when it matters.
+        // One for its mana also helps where a spell fails for want of nothing else.
+        let short_of_mana = !known().any(|s| s.mana <= stats.mana) && known().any(|s| s.mana <= stats.max_mana);
+        // A spell that heals in a moment is not kept waiting for any other drink.
         let casts_soon = !unhurt && known().any(|s| s.mana <= stats.mana);
-        let thirsty = (me.parched && !casts_soon) || (bad && best.is_some_and(|s| s.mana > stats.mana));
+        let thirsty = (me.parched && !casts_soon) || drinks_for_strong || (bad && short_of_mana);
+        // Potions cost money: those are for when it matters.
         let needs_health = can_drink && ready && bad && spell.is_none();
         let health = heal.potions.iter().filter(|_| needs_health).map(|p| (p, false));
         let mana = heal.mana_potions.iter().filter(|_| can_drink && thirsty).map(|p| (p, true));
@@ -2041,6 +2057,31 @@ mod tests {
             s.health(52, 90, next + 0.1);
             assert_eq!(s.heal(me, next + 0.1, next + 1.0)[0].1, Deed::Say(Speech::Say("great".into())));
         }
+    }
+
+    #[test]
+    fn without_a_strong_spell_a_health_potion_is_not_kept_waiting_by_one_for_mana() {
+        let mut s = Setup::new();
+        s.defs.heal.as_mut().unwrap().mana_potions = vec!["mana potion".into()];
+        s.knowledge.healing = vec![spell("exura infir", 8, 6, "druid"), spell("exura", 8, 20, "druid")];
+        let ids = ["health potion", "mana potion"].map(|name| s.world.item_types().id_of(name).unwrap());
+        let both = ids.map(Item::new);
+        let me = Me { vocation: "druid", carried: &both, ..KNIGHT };
+        // It has just said "exura", and has mana for nothing more.
+        s.health(52, 3, 0.0);
+        s.reflexes.next_remedy = 1.2;
+        let sent = s.heal(me, 0.0, 2.0);
+        assert_eq!(sent[0].1, Deed::UseOnCreature { from: CARRIED, item_id: ids[0], creature_id: ME });
+        // With the mana for the smaller one it says that, as it always did.
+        s.health(52, 10, 9.0);
+        assert_eq!(s.heal(me, 9.0, 10.0)[0].1, Deed::Say(Speech::Say("exura infir".into())));
+    }
+
+    #[test]
+    fn it_does_not_drink_for_a_strong_spell_that_has_to_rest_for_minutes() {
+        let mut s = short_of_the_better_spell("knight");
+        s.reflexes.ready_at.insert("great".into(), 300.0);
+        assert_eq!(s.heal(KNIGHT, 0.0, 1.0), [(0.0, Deed::Say(Speech::Say("small".into())))]);
     }
 
     #[test]
