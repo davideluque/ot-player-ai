@@ -1285,7 +1285,8 @@ impl Pack {
         if self.job.is_none() {
             return false;
         }
-        let wants_food = self.food_at_hand(world, knowledge) < def.food;
+        let food = self.food_at_hand(world, knowledge);
+        let wants_food = food < def.food;
         let bag = self.carried(world);
         let places = self.free_places(world);
         let hands_free = self.hands_free(now);
@@ -1387,12 +1388,17 @@ impl Pack {
             let name = world.items().name(item.id).to_lowercase();
             def.take.contains(&name) || knowledge.food(item.id).is_some() || throws(item)
         };
-        // The last free place is for coins, unless they have one: with it gone, they all stay behind.
-        let coins = |item: &Item| things.coin(&world.items().name(item.id).to_lowercase()) == 1;
-        let spare = usize::from(!bag.iter().any(|own| coins(own) && own.count() < things.pile));
+        // The last free place is for coins, unless gold has one: with it gone, that all stays
+        // behind. Only what the bot is better off with may have it too.
+        let coin = |item: &Item| things.coin(&world.items().name(item.id).to_lowercase());
+        let spare = usize::from(!bag.iter().any(|own| coin(own) == 1 && own.count() < things.pile));
+        let matters = |item: &Item| {
+            let starving = food == 0 && knowledge.food(item.id).is_some();
+            coin(item) > 0 || throws(item) || starving || self.is_better(world, item.id)
+        };
         // The server fills the first pile that is not full.
         let fits = |item: &Item| {
-            let left_free = if coins(item) || throws(item) { 0 } else { spare };
+            let left_free = if matters(item) { 0 } else { spare };
             if places > left_free {
                 return item.count().min(things.pile);
             }
