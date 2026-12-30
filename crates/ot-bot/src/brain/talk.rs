@@ -840,7 +840,7 @@ mod tests {
         ] {
             assert!(report.lines().any(|line| line == format!("{reason} 1")), "{reason}: {report}");
         }
-        assert!(report.contains("topic what level 6"), "{report}");
+        assert!(report.contains("topic what level 5"), "{report}");
         assert!(!report.contains("unfamiliar"));
     }
 
@@ -882,7 +882,7 @@ mod tests {
             let report = crate::day::from_bots([("Far", hear(false)), ("Near", hear(true))]);
             let missed = 1 - answers;
             assert!(
-                report.contains(&format!("Lines meant for a bot 1  nobody answered within 15 seconds {missed}")),
+                report.contains(&format!("Lines meant for a bot 1  no bot answered within 15 seconds {missed}")),
                 "{report}"
             );
             assert!(report.contains("Outcomes per bot  heard 2"));
@@ -900,7 +900,7 @@ mod tests {
         assert_eq!(s.says(12.0).len(), 1);
         facts.extend(s.listen_to("Ana Lind", "unfamiliarprivatephrase", true));
         let report = crate::day::from_facts(facts);
-        assert!(report.contains("Lines meant for a bot 2  nobody answered within 15 seconds 1"), "{report}");
+        assert!(report.contains("Lines meant for a bot 2  no bot answered within 15 seconds 1"), "{report}");
         assert!(report.contains("meant for somebody else 1"));
         assert!(report.contains("not understood 1"));
     }

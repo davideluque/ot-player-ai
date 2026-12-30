@@ -5,7 +5,7 @@
 //!
 //! What can trigger a reaction is decided here; the lines and numbers are data.
 
-use super::company::first_name;
+use super::company::{self, first_name};
 use super::relations::Tie;
 use super::talk::Hearings;
 use crate::config::Personality;
@@ -208,7 +208,10 @@ impl Reactions {
                 let key = speaker.to_lowercase();
                 // Their hello answers the bot's own.
                 if self.greeted.get(&key).is_some_and(|t| now - t < ANSWER_WINDOW_SECONDS) {
-                    if let Some(line) = hearing.as_deref_mut() {
+                    // "hi, what level?" asks for more than that.
+                    let said = company::without_name(&words_of(text), &me.name, &[]).0;
+                    let bare = def.words.iter().any(|hello| words_of(hello) == said);
+                    if let Some(line) = hearing.as_deref_mut().filter(|_| bare) {
                         line.no_reply_expected();
                     }
                     continue;
@@ -580,6 +583,16 @@ say = ["hey"]
         let heard = s.hears("Ana Lind", "hi", 11.0);
         let report = crate::day::from_facts(heard.into_values().map(crate::day::Fact::Talk).collect());
         assert!(report.contains("Lines meant for a bot 0 ") && report.contains("heard 1 "));
+        // A question after the hello still wants an answer, and so does a hello to somebody else.
+        let mut two = Setup::new();
+        two.world.creatures.get_mut(&two.world.player_id).unwrap().name = "Two Toes".into();
+        two.arrives(7, "Ana Lind", 102, 100);
+        for text in ["hi, what level?", "hi Two"] {
+            let facts = |heard: Hearings| heard.into_values().map(crate::day::Fact::Talk).collect();
+            let both =
+                [("One", facts(s.hears("Ana Lind", text, 11.5))), ("Two", facts(two.hears("Ana Lind", text, 11.5)))];
+            assert!(crate::day::from_bots(both).contains("Lines meant for a bot 1 "), "{text}");
+        }
         s.run(11.0, 40.0);
         assert_eq!(s.said.len(), 1);
         // Much later she says hello again, and gets an answer.

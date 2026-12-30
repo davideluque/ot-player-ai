@@ -929,7 +929,7 @@ mod tests {
         let text = day.book.text(&RUN, NOON, Some(1234));
         check(&text);
         assert_eq!(text.matches(" level ").count(), 30);
-        assert!(text.contains("Lines meant for a bot 40  nobody answered within 15 seconds 40"));
+        assert!(text.contains("Lines meant for a bot 40  no bot answered within 15 seconds 40"));
         assert_eq!(text.lines().filter(|l| l.starts_with("topic ")).count(), 10);
         assert_eq!(text.lines().filter(|l| l.starts_with("player ")).count(), 10);
         assert!(text.contains("killed by Rat"));

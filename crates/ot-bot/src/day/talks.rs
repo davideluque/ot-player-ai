@@ -189,7 +189,8 @@ impl Exchange {
         }
 
         let heard = |address| self.listeners.iter().any(|l| l.line.address == address);
-        let direct = heard(Address::Bot) && !heard(Address::NoReply);
+        // A bot that answered took the line as meant for it.
+        let direct = (heard(Address::Bot) || answered) && !heard(Address::NoReply);
         let lines = &mut talks.lines;
         if direct && !on_time && elapsed >= WINDOW {
             lines.unanswered = lines.unanswered.saturating_add(1);
@@ -203,7 +204,7 @@ impl Exchange {
             .filter(|l| l.topic.is_some())
             .max_by_key(|l| (l.address == Address::Bot, l.reply.result.get().after.is_some()))
             .and_then(|l| l.topic.as_ref());
-        if let Some(topic) = topic {
+        if let Some(topic) = topic.filter(|_| direct) {
             add(&mut lines.topics, topic.clone(), 1);
         }
         lines.note(&self.listeners[0].line.player, direct, answered);
@@ -320,7 +321,7 @@ impl Talks {
         let answered = count(Outcome::Answered).saturating_add(count(Outcome::AskedBack));
         line("TALKS WITH PLAYERS".into());
         line(format!(
-            "Lines meant for a bot {}  nobody answered within {WINDOW} seconds {}",
+            "Lines meant for a bot {}  no bot answered within {WINDOW} seconds {}",
             self.lines.directed, self.lines.unanswered
         ));
         line(format!(
@@ -409,7 +410,7 @@ mod tests {
             assert!(!report.contains("unprint") && !serde_json::to_string(&day.book).unwrap().contains("unprint"));
             let (_, after) = report.split_once("TALKS WITH PLAYERS\n").unwrap();
             assert!(after.starts_with(&format!(
-                "Lines meant for a bot 1  nobody answered within 15 seconds {}\n",
+                "Lines meant for a bot 1  no bot answered within 15 seconds {}\n",
                 talks.unanswered
             )));
             assert!(after.contains("BY HOUR UTC"));

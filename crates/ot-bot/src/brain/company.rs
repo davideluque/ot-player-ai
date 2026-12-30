@@ -670,7 +670,7 @@ impl Company {
         if let Some(line) = line.as_deref_mut() {
             match order {
                 Order::Come => line.request("asks to hunt together"),
-                Order::Leave => line.request("asks to leave"),
+                Order::Leave => line.request("ends the company"),
                 _ => line.reason(Outcome::Order),
             }
         }
