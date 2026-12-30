@@ -1113,6 +1113,10 @@ impl Pack {
         self.job.is_some() || !self.bodies.is_empty()
     }
 
+    pub fn has_bodies_of_its_own(&self) -> bool {
+        self.job.is_some() || self.bodies.iter().any(|lies| lies.whose.is_its_own())
+    }
+
     /// For thieves: has an eye on what others kill. From real players it takes something
     /// only if it `robs_real` ones, and after one body it is content for a good while.
     pub fn looks_for_bodies(&mut self, look: &Look, robs_real: bool, people: &mut People, rng: &mut Rng, now: f64) {

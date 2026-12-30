@@ -2425,8 +2425,9 @@ impl Brain {
         }
         // Clear the doorway or landing first.
         let clear = world.pos.is_some_and(|here| !self.shared.knowledge.is_door_or_landing(here));
-        // What lies there from the fight is part of it.
-        let free = self.reflexes.target().is_none() && !self.pack.has_bodies();
+        // On a hunt, what lies there from the fight is part of it.
+        let loots = self.plan_fights && self.pack.has_bodies_of_its_own();
+        let free = self.reflexes.target().is_none() && !loots;
         let mover = (clear && free).then_some(&mut self.mover);
         let lost = self.looking_back.tick(&mut self.shared.bands.borrow_mut(), owner, world, mover, now);
         for name in lost {
