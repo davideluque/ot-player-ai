@@ -169,6 +169,10 @@ impl Story {
         Topic::Fight.story(text).detail(log)
     }
 
+    pub(crate) fn leaves_skull(colour: &str) -> Self {
+        Topic::Hunt.story(format!("leaves because of a player with a {colour} skull"))
+    }
+
     pub(crate) fn asked_to_leave(name: &str, action: &str) -> Self {
         let request = format!("asked by {name} to leave the place, and {action}");
         Topic::Hunt.story(format!("is {request}")).in_log(format!("was {request}"))

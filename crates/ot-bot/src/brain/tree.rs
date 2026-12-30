@@ -1359,7 +1359,7 @@ impl Node {
                 // time for one, and home when there is none.
                 if home.is_none() && (leaves.is_some() || ctx.now - quiet > QUIET_SECONDS) {
                     if let (Some(whom), true) = (&leaves, gives_way) {
-                        ctx.people.tell(format!("leaves the place to {whom}, as asked"), ctx.now);
+                        ctx.people.tell(format!("leaves the place to {whom}"), ctx.now);
                     }
                     moving_on.beside = None;
                     moving_on.left.extend(*ctx.trip);

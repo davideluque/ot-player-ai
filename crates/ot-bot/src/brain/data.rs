@@ -936,6 +936,7 @@ impl Behavior {
                             (company.sociable, company.stay_minutes) =
                                 (pair("sociable", 1.0)?, pair("stay_minutes", 1440.0)?);
                             company.thinks_seconds = pair("thinks_seconds", 60.0)?;
+                            company.skull_seconds = pair("skull_seconds", 60.0)?;
                             let missing = |key: &str| anyhow!("{at}: `{key}` is missing");
                             company.stays = f.number_in("stays", 0.0, 1.0)?.ok_or_else(|| missing("stays"))?;
                             company.wait_for_seconds = f
