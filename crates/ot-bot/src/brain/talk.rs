@@ -8,6 +8,8 @@
 
 use super::company::{first_name, meant, without_name, words_of};
 use super::temperament::People;
+use crate::day::talks::{Line, Outcome, Reply};
+use crate::knowledge::Knowledge;
 use crate::memory::What;
 use crate::rng::Rng;
 use crate::voice::Voice;
@@ -17,13 +19,14 @@ use ot_game::deed::Speech;
 use ot_game::CreatureKind;
 use serde::Deserialize;
 use std::cell::RefCell;
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::hash::{DefaultHasher, Hash, Hasher};
 
 /// So long after the last word between them, a line without a name is still meant
 /// for the other one.
 const STILL_TALKING_SECONDS: f64 = 45.0;
 /// Every bot near a player hears the same question within this time.
-const SAME_QUESTION_SECONDS: u64 = 3;
+pub(crate) const SAME_QUESTION_SECONDS: u64 = 3;
 /// After this long, a talk that went on for too many lines may begin again.
 const FORGET_TALK_SECONDS: f64 = 600.0;
 /// An answer that is so much overdue is not given any more.
@@ -215,6 +218,90 @@ impl Partners {
     }
 }
 
+/// Keep the original event index throughout all the handlers, including
+/// when two identical messages arrive together.
+pub(crate) type Hearings = BTreeMap<usize, Line>;
+
+/// Only the exact counter words belong to an NPC. A longer question
+/// about trading, for instance, can still be a topic for a bot.
+fn to_npc(world: &World, at: ot_game::Position, text: &str) -> bool {
+    let words = &world.rules.words;
+    let text = text.trim();
+    let command = [words.greeting, words.trade, words.farewell, words.balance, words.deposit, words.yes]
+        .iter()
+        .any(|word| text.eq_ignore_ascii_case(word));
+    let deposit = text
+        .split_once(' ')
+        .is_some_and(|(verb, amount)| verb.eq_ignore_ascii_case(words.deposit) && amount.trim().parse::<u32>().is_ok());
+    (command || deposit)
+        && world
+            .visible_creatures()
+            .any(|c| c.kind == CreatureKind::Npc && c.pos.z == at.z && c.pos.distance(at) <= world.rules.talk.npc_hears)
+}
+
+pub(crate) fn listen(
+    events: &[Event],
+    world: &World,
+    knowledge: &Knowledge,
+    bots: &HashSet<String>,
+    within: u32,
+    now: f64,
+) -> Hearings {
+    let mut hearings = Hearings::new();
+    let me = world.me();
+    for (i, event) in events.iter().enumerate() {
+        let Event::Heard { speaker, class, text, pos, .. } = event else { continue };
+        if speaker.is_empty()
+            || me.is_some_and(|c| speaker.eq_ignore_ascii_case(&c.name))
+            || bots.contains(&speaker.to_lowercase())
+        {
+            continue;
+        }
+        let private = *class == ot_game::Voice::Private;
+        let mut direct = private;
+        let mut npc = false;
+        if !private {
+            let (Some(me), Some(here), Some(at)) = (me, world.pos, *pos) else { continue };
+            if *class != ot_game::Voice::Say || at.z != here.z || at.distance(here) > within {
+                continue;
+            }
+            // A parameter follows a space, never just a prefix of a word.
+            let words = text.trim();
+            if knowledge.is_spell(words) || words.match_indices(' ').any(|(end, _)| knowledge.is_spell(&words[..end])) {
+                continue;
+            }
+            let players = || world.visible_creatures().filter(|c| c.kind == CreatureKind::Player && c.id != me.id);
+            let others: Vec<_> = players().map(|c| c.name.clone()).collect();
+            if !others.iter().any(|name| name.eq_ignore_ascii_case(speaker)) {
+                continue;
+            }
+            let (said, named) = without_name(&words_of(text), &me.name, &others);
+            let another = others.iter().any(|n| !n.eq_ignore_ascii_case(speaker) && without_name(&said, n, &[]).1);
+            let alone = !players().any(|c| {
+                !c.name.eq_ignore_ascii_case(speaker)
+                    && !bots.contains(&c.name.to_lowercase())
+                    && c.pos.z == here.z
+                    && c.pos.distance(here) <= ALONE_TILES
+            });
+            npc = !named && to_npc(world, at, text);
+            direct = named || (alone && !another);
+        }
+        // The server may give a statement number of zero. Compare public
+        // deliveries briefly without sending the words to the report.
+        let public = (!private).then(|| {
+            let mut key = DefaultHasher::new();
+            (class, pos, text).hash(&mut key);
+            key.finish()
+        });
+        let mut line = Line::new(speaker, public, direct, now);
+        if npc {
+            line.no_reply_expected();
+        }
+        hearings.insert(i, line);
+    }
+    hearings
+}
+
 struct Talk {
     tongue: usize,
     answers: u32,
@@ -222,6 +309,7 @@ struct Talk {
 }
 
 struct Pending {
+    reply: Option<Reply>,
     to: String,
     privately: bool,
     public_help: bool,
@@ -254,11 +342,22 @@ impl Talker {
         is_order: &dyn Fn(&str, &[String]) -> bool,
         rng: &mut Rng,
     ) {
-        for event in events {
+        self.listening(events, scene, is_order, rng, &mut Hearings::new());
+    }
+
+    pub(super) fn listening(
+        &mut self,
+        events: &[Event],
+        scene: &Scene,
+        is_order: &dyn Fn(&str, &[String]) -> bool,
+        rng: &mut Rng,
+        hearings: &mut Hearings,
+    ) {
+        for (i, event) in events.iter().enumerate() {
             let Event::Heard { speaker, class, text, pos, .. } = event else { continue };
             let privately = *class == ot_game::Voice::Private;
             if privately || *class == ot_game::Voice::Say {
-                self.hears(speaker, text, *pos, privately, scene, is_order, rng);
+                self.hears(speaker, text, *pos, privately, scene, is_order, rng, hearings.get_mut(&i));
             }
         }
     }
@@ -273,6 +372,7 @@ impl Talker {
         scene: &Scene,
         is_order: &dyn Fn(&str, &[String]) -> bool,
         rng: &mut Rng,
+        mut line: Option<&mut Line>,
     ) {
         let (world, defs, now) = (scene.world, scene.defs, scene.now);
         let (Some(me), Some(here)) = (world.me(), world.pos) else { return };
@@ -288,21 +388,22 @@ impl Talker {
         if !privately && !(near && others.iter().any(|name| name.eq_ignore_ascii_case(speaker))) {
             return;
         }
-        // Until the bot speaks, another player may answer the question. "lol" is no answer.
-        let answers = !privately && !a_bot && !text.contains('?') && text.split_whitespace().nth(1).is_some();
-        if answers && self.pending.as_ref().is_some_and(|p| p.public_help && !p.to.eq_ignore_ascii_case(speaker)) {
-            self.pending = None;
-            return;
-        }
-        if self.pending.is_some() || scene.people.tie(speaker).grudge() {
-            return;
-        }
         let (said, named) = without_name(&words_of(text), &me.name, &others);
-        let for_another = |name: &String| !name.eq_ignore_ascii_case(speaker) && without_name(&said, name, &[]).1;
-        if !named && !privately && others.iter().any(for_another) {
-            return;
-        }
         let key = (key, privately);
+        // The language they used before goes first: some words mean something in both.
+        let before = self.talks.get(&key).map_or(0, |talk| talk.tongue);
+        let order = std::iter::once(before).chain((0..defs.tongues.len()).filter(|i| *i != before));
+        let known = scene.people.moments_with(speaker).next().is_some();
+        let fits = order.filter_map(|i| {
+            let (words, answer) = closest(&defs.tongues.get(i)?.answers, &said, known, scene.facts.on_island)?;
+            Some((words, i, answer))
+        });
+        let heard = longest(fits, |(words, _, answer)| (*words, answer.beginners)).map(|(_, i, answer)| (i, answer));
+        if let (Some(line), Some((_, answer))) = (line.as_deref_mut(), heard) {
+            line.matched(answer);
+        }
+        let for_another = |name: &String| !name.eq_ignore_ascii_case(speaker) && without_name(&said, name, &[]).1;
+        let addressed_elsewhere = !named && !privately && others.iter().any(for_another);
         let mut talking = self.talks.get(&key).is_some_and(|talk| now - talk.last < STILL_TALKING_SECONDS);
         let mut for_another_bot = false;
         if !a_bot && !privately {
@@ -316,18 +417,36 @@ impl Talker {
             };
             for_another_bot = !talking && world.visible_creatures().filter(somebody).any(there);
         }
-        if is_order(speaker, &said) {
-            return;
+        if talking && !addressed_elsewhere {
+            if let Some(line) = line.as_deref_mut() {
+                line.in_conversation();
+            }
         }
-        // The language they used before goes first: some words mean something in both.
-        let before = self.talks.get(&key).map_or(0, |talk| talk.tongue);
-        let order = std::iter::once(before).chain((0..defs.tongues.len()).filter(|i| *i != before));
-        let known = scene.people.moments_with(speaker).next().is_some();
-        let fits = order.filter_map(|i| {
-            let (words, answer) = closest(&defs.tongues.get(i)?.answers, &said, known, scene.facts.on_island)?;
-            Some((words, i, answer))
-        });
-        let heard = longest(fits, |(words, _, answer)| (*words, answer.beginners)).map(|(_, i, answer)| (i, answer));
+        let reason = |why| {
+            if let Some(line) = &line {
+                line.reason(why);
+            }
+        };
+        // Until the bot speaks, another player may answer the question. "lol" is no answer.
+        let answers = !privately && !a_bot && !text.contains('?') && text.split_whitespace().nth(1).is_some();
+        if answers && self.pending.as_ref().is_some_and(|p| p.public_help && !p.to.eq_ignore_ascii_case(speaker)) {
+            if let Some(reply) = self.pending.take().and_then(|p| p.reply) {
+                reply.missed(Outcome::Elsewhere);
+            }
+            return reason(Outcome::Elsewhere);
+        }
+        if self.pending.is_some() {
+            return reason(Outcome::Busy);
+        }
+        if scene.people.tie(speaker).grudge() {
+            return reason(Outcome::Grudge);
+        }
+        if addressed_elsewhere {
+            return reason(Outcome::Elsewhere);
+        }
+        if is_order(speaker, &said) {
+            return reason(Outcome::Order);
+        }
         let public_help = !a_bot && !named && !privately && heard.is_some_and(|(_, answer)| answer.game);
         let for_me = || {
             let Some(at) = pos.filter(|_| !for_another_bot) else { return false };
@@ -346,10 +465,10 @@ impl Talker {
             })
         };
         if !(named || privately || talking || for_me()) {
-            return;
+            return reason(Outcome::Elsewhere);
         }
         if !(named || privately || a_bot) && scene.partners.borrow().taken_by_another(&me.name, &key.0, scene.clock) {
-            return;
+            return reason(Outcome::Elsewhere);
         }
         let (tongue, lines) = match heard {
             Some((tongue, answer)) => (tongue, &answer.say),
@@ -366,7 +485,7 @@ impl Talker {
         }
         (talk.tongue, talk.last) = (tongue, now);
         if talk.answers >= if a_bot { defs.answers_to_bots } else { defs.answers } {
-            return;
+            return reason(Outcome::Enough);
         }
         if let Some(text) = pick(lines, &defs.tongues[tongue], speaker, None, scene.facts, rng) {
             let mut due = now + rng.range(defs.delay.0, defs.delay.1);
@@ -383,7 +502,10 @@ impl Talker {
                 // Asked twice before the answer is there, it is still the same question.
                 scene.partners.borrow_mut().takes(&me.name, speaker.to_lowercase(), scene.clock, due - now);
             }
-            self.pending = Some(Pending { to: speaker.to_string(), privately, public_help, text, due });
+            let reply = line.map(|line| line.expecting(heard.is_none()));
+            self.pending = Some(Pending { reply, to: speaker.to_string(), privately, public_help, text, due });
+        } else if heard.is_some() {
+            reason(Outcome::Silent);
         }
     }
 
@@ -398,7 +520,7 @@ impl Talker {
                 || !pending.privately && !scene.world.visible_creatures().any(there);
             let text = pending.text;
             if !too_late && pending.public_help {
-                if voice.say_typed(Speech::Say(text), now) {
+                if voice.answering(pending.reply, |v| v.say_typed(Speech::Say(text), now)) {
                     let key = pending.to.to_lowercase();
                     if let Some(talk) = self.talks.get_mut(&(key.clone(), false)) {
                         talk.answers += 1;
@@ -409,8 +531,8 @@ impl Talker {
                     return voice.done_at();
                 }
             } else if !too_late && pending.privately {
-                voice.say(Speech::Private { to: pending.to, text }, now, rng);
-            } else if !too_late && voice.say(Speech::Say(text), now, rng) {
+                voice.answering(pending.reply, |v| v.say(Speech::Private { to: pending.to, text }, now, rng));
+            } else if !too_late && voice.answering(pending.reply, |v| v.say(Speech::Say(text), now, rng)) {
                 return voice.done_at();
             }
         }
@@ -587,6 +709,10 @@ mod tests {
         }
 
         fn hears_from(&mut self, speaker: &str, text: &str) {
+            let _ = self.listen_to(speaker, text, false);
+        }
+
+        fn listen_to(&mut self, speaker: &str, text: &str, report: bool) -> Vec<crate::day::Fact> {
             let pos = self.world.visible_creatures().find(|c| c.name == speaker).map(|c| c.pos);
             let class = ot_game::Voice::Say;
             let event = Event::Heard { speaker: speaker.into(), class, text: text.into(), pos, channel: None };
@@ -601,7 +727,14 @@ mod tests {
                 self.still,
                 self.now,
             );
-            self.talker.on_events(&[event], &scene, &order, &mut self.rng);
+            if !report {
+                self.talker.on_events(&[event], &scene, &order, &mut self.rng);
+                return Vec::new();
+            }
+            let events = [event];
+            let mut lines = listen(&events, &self.world, &Knowledge::default(), &self.bots, self.defs.within, self.now);
+            self.talker.listening(&events, &scene, &order, &mut self.rng, &mut lines);
+            lines.into_values().map(crate::day::Fact::Talk).collect()
         }
 
         /// What it says within so many seconds.
@@ -670,6 +803,149 @@ mod tests {
         s.hears("cuantos dragones caben en una casa?");
         let said = s.says(12.0);
         assert!(said.len() == 1 && s.defs.tongues[1].unsure.contains(&said[0].replace("Ana", "{name}")), "{said:?}");
+    }
+
+    #[test]
+    fn one_reason_for_each_line_and_only_a_sent_question_counts_as_asked_back() {
+        let mut s = Setup::new();
+        let mut facts = Vec::new();
+        let mut hear = |s: &mut Setup, words| facts.extend(s.listen_to("Ana Lind", words, true));
+        hear(&mut s, "unfamiliarprivatephrase");
+        hear(&mut s, "join us");
+        hear(&mut s, "what level?");
+        hear(&mut s, "what level?");
+        assert_eq!(s.says(12.0).len(), 1);
+        hear(&mut s, "Me unfamiliarprivatephrase?");
+        assert_eq!(s.says(12.0).len(), 1);
+        hear(&mut s, "what level?");
+        s.now += 60.0;
+        assert!(s.says(1.0).is_empty());
+        s.defs.answers = 0;
+        hear(&mut s, "what level?");
+        s.another_player();
+        hear(&mut s, "what level Other?");
+        s.people.hurt("Ana Lind", s.now);
+        hear(&mut s, "what level Me?");
+        let report = crate::day::from_facts(facts);
+        assert!(report.contains("heard 9  answered 2  no reply 7"), "{report}");
+        for reason in [
+            "grudge",
+            "busy answering something else",
+            "meant for somebody else",
+            "not understood",
+            "asked back",
+            "talked enough",
+            "answer planned but not said",
+            "order or request without a reply",
+        ] {
+            assert!(report.lines().any(|line| line == format!("{reason} 1")), "{reason}: {report}");
+        }
+        assert!(report.contains("topic what level 5"), "{report}");
+        assert!(!report.contains("unfamiliar"));
+    }
+
+    #[test]
+    fn public_spells_and_voices_the_bots_ignore_do_not_enter_the_report() {
+        use ot_game::Voice::{Private, Say, Whisper, Yell};
+        let s = Setup::new();
+        let mut spells = ot_data::Spells::default();
+        for words in ["exura", "exani hur", "exura sio"] {
+            spells.add(ot_data::Spell { words: words.into(), ..Default::default() });
+        }
+        let mut knowledge = Knowledge::default();
+        knowledge.learn_spells(&spells);
+        let counts = |class, text: &str| {
+            let event =
+                Event::Heard { speaker: "Ana Lind".into(), class, text: text.into(), pos: s.world.pos, channel: None };
+            !listen(&[event], &s.world, &knowledge, &s.bots, 5, 0.0).is_empty()
+        };
+        assert!(!counts(Say, " EXURA ") && !counts(Say, "exani hur up") && !counts(Say, "exura sio \"Ana"));
+        assert!(counts(Say, "exani hurry") && counts(Private, "exura"));
+        assert!(!counts(Whisper, "hi") && !counts(Yell, "hi"));
+    }
+
+    #[test]
+    fn one_question_to_two_bots_counts_once_whether_the_nearest_answers_or_not() {
+        for answers in [0, 1] {
+            let hear = |near| {
+                let mut s = Setup::new();
+                s.another_player();
+                s.bots.insert("other".into());
+                s.defs.answers = answers;
+                let (here, other) = if near { (100, 104) } else { (104, 100) };
+                s.world.pos = Some(Position::new(here, 100, 7));
+                s.world.creatures.get_mut(&22).unwrap().pos = Position::new(other, 100, 7);
+                let facts = s.listen_to("Ana Lind", "what level?", true);
+                assert_eq!(s.says(12.0).len(), usize::from(near && answers == 1));
+                facts
+            };
+            let report = crate::day::from_bots([("Far", hear(false)), ("Near", hear(true))]);
+            let missed = 1 - answers;
+            assert!(
+                report.contains(&format!("Lines meant for a bot 1  no bot answered within 15 seconds {missed}")),
+                "{report}"
+            );
+            assert!(report.contains("Outcomes per bot  heard 2"));
+            assert!(report.contains("topic what level 1"));
+            assert!(report.contains(&format!("player \"Ana Lind\"  lines 1  meant for a bot 1  answered {answers}")));
+        }
+    }
+
+    #[test]
+    fn bystanders_distinguish_a_conversation_from_a_line_to_someone_else() {
+        let mut s = Setup::new();
+        s.another_player();
+        let mut facts = s.listen_to("Ana Lind", "what level?", true);
+        facts.extend(s.listen_to("Ana Lind", "Me what level?", true));
+        assert_eq!(s.says(12.0).len(), 1);
+        facts.extend(s.listen_to("Ana Lind", "unfamiliarprivatephrase", true));
+        let report = crate::day::from_facts(facts);
+        assert!(report.contains("Lines meant for a bot 2  no bot answered within 15 seconds 1"), "{report}");
+        assert!(report.contains("meant for somebody else 1"));
+        assert!(report.contains("not understood 1"));
+    }
+
+    #[test]
+    fn a_full_queue_and_a_missing_fact_are_different_reasons() {
+        let mut s = Setup::new();
+        let mut facts = s.listen_to("Ana Lind", "what vocation?", true);
+        for _ in 0..2 {
+            assert!(s.voice.say_typed(Speech::Say("busy".into()), 30.0));
+        }
+        facts.extend(s.listen_to("Ana Lind", "lvl unprintablesentinel?", true));
+        assert!(s.says(12.0).is_empty());
+        let report = crate::day::from_facts(facts);
+        assert!(report.contains("chose not to answer 1"), "{report}");
+        assert!(report.contains("answer planned but not said 1"));
+        assert!(report.contains("topic what level 1") && !report.contains("unprint"));
+    }
+
+    #[test]
+    fn an_unnamed_greeting_and_shop_words_belong_to_the_nearby_npc() {
+        let mut s = Setup::new();
+        let thing = crate::world::tests::creature(0x8000_0001, "Seller", true, 0);
+        let pos = Position::new(102, 100, 7);
+        s.world.apply(Report::TileAdd { pos, stack_pos: 1, thing }, 0.0, &mut Vec::new());
+        let words = &s.world.rules.words;
+        let mut facts = Vec::new();
+        for text in [words.greeting, words.trade, words.yes, words.farewell, "hi Me", "what level?"] {
+            facts.extend(s.listen_to("Ana Lind", text, true));
+        }
+        let report = crate::day::from_facts(facts);
+        assert!(report.contains("Lines meant for a bot 2 "), "{report}");
+        assert!(report.contains("heard 6 "));
+    }
+
+    #[test]
+    fn observing_talk_draws_no_dice_and_does_not_change_the_answers() {
+        let (mut original, mut observed) = (Setup::new(), Setup::new());
+        for text in ["what level?", "how are you?", "Me something unfamiliar?", "where can i hunt?"] {
+            original.hears(text);
+            let facts = observed.listen_to("Ana Lind", text, true);
+            assert_eq!(original.says(20.0), observed.says(20.0));
+            assert_eq!(original.rng.next_u64(), observed.rng.next_u64());
+            assert_eq!(facts.len(), 1);
+        }
     }
 
     #[test]
