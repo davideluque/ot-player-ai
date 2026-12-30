@@ -233,9 +233,9 @@ the program was started.
       "at": 1798128961200,
       "bot": "Ana Lind",
       "kind": "story",
-      "text": "hunts cyclops near Greendale",
+      "text": "hunts cyclops near Greendale, tired of snake",
       "topic": { "id": "hunt", "label": "hunt" },
-      "detail": "chooses the hunting ground at 1004, 1003, 7 (cyclops)"
+      "detail": "chooses the hunting ground at 1004, 1003, 7 (cyclops), tired of snake"
     },
     {
       "id": 9,
@@ -270,6 +270,10 @@ are left out when absent. `last` is the id of the newest event.
 
 For a `story` or `plan`, `text` says what the character does in plain words.
 A hunting ground uses the nearby town's name when the map has one.
+When the bot gives a reason, both `text` and `detail` end with it. The
+[reasons](adding-a-version.md) are “with nowhere else to go”, “tired of”
+followed by the other ground's main monster, “went well there last time”
+and “pays best”.
 Two fields are optional.
 
 - `detail` gives the exact log line when it says more, such as where a walk

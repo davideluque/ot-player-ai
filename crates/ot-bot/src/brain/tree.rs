@@ -412,10 +412,11 @@ fn past(ctx: &Ctx) -> hunting::Past {
 }
 
 /// For the log: the hunting ground it has chosen, by its middle and what most lives there.
-fn tell_the_ground(ground: &crate::knowledge::Ground, past: &hunting::Past, last_resort: bool, ctx: &mut Ctx) {
+fn tell_the_ground(choice: &hunting::Choice, avoided: &[usize], ctx: &mut Ctx) {
+    let ground = &ctx.knowledge.grounds[choice.index];
     let monster = ground.monsters.first().map(|(name, _)| name.as_str());
     let town = ctx.knowledge.area(ground.center);
-    let why = past.reason(ground.center, last_resort || hunting::near_death(ground, &ctx.hunter));
+    let why = choice.reason(avoided.contains(&choice.index));
     ctx.people.tell(Story::ground(ground.center, monster, town, why), ctx.now);
 }
 
@@ -897,14 +898,15 @@ impl Node {
                     if ctx.trip.is_none() {
                         let (past, rivals) = weigh_grounds(ctx);
                         let claims = ctx.claims.borrow();
+                        let mut choice = None;
                         *ctx.daring = hunting::goes_crazy(&ctx.hunter, ctx.rng);
                         if *ctx.daring {
                             let crazy = Hunter { daring: true, ..ctx.hunter };
-                            *ctx.trip =
+                            choice =
                                 hunting::pick(ctx.knowledge, &claims, ctx.owner, here, &crazy, &past, ctx.rng, &rivals);
-                            match ctx.trip.and_then(|i| ctx.knowledge.grounds.get(i)) {
-                                Some(ground) => {
-                                    let what = ground.describe();
+                            match &choice {
+                                Some(choice) => {
+                                    let what = ctx.knowledge.grounds[choice.index].describe();
                                     let told = format!("sets out for something far too strong: {what}");
                                     ctx.people.tell_for_good(told, ctx.now);
                                 }
@@ -916,14 +918,16 @@ impl Node {
                         };
                         // With nowhere else to go it goes there after all, and
                         // turns round if it does meet them.
-                        if ctx.trip.is_none() {
-                            let elsewhere = pick(&rivals);
-                            let there = if elsewhere.is_none() && !rivals.is_empty() { pick(&[]) } else { None };
-                            *ctx.trip = elsewhere.or(there);
+                        if choice.is_none() {
+                            choice = pick(&rivals);
+                            if choice.is_none() && !rivals.is_empty() {
+                                choice = pick(&[]);
+                            }
                         }
                         drop(claims);
-                        if let Some((i, ground)) = ctx.trip.and_then(|i| Some((i, ctx.knowledge.grounds.get(i)?))) {
-                            tell_the_ground(ground, &past, rivals.contains(&i), ctx);
+                        if let Some(choice) = choice {
+                            *ctx.trip = Some(choice.index);
+                            tell_the_ground(&choice, &rivals, ctx);
                         }
                     }
                     let Some(ground) = ctx.trip.and_then(|i| ctx.knowledge.grounds.get(i)) else {
@@ -946,11 +950,11 @@ impl Node {
                     let mut pick = |not: &[usize]| {
                         hunting::pick(ctx.knowledge, &claims, ctx.owner, here, &ctx.hunter, &past, ctx.rng, not)
                     };
-                    let elsewhere = pick(&not_there);
-                    *ctx.trip = elsewhere.or_else(|| pick(&[]));
+                    let choice = pick(&not_there).or_else(|| pick(&[]));
                     drop(claims);
-                    if let Some((i, ground)) = ctx.trip.and_then(|i| Some((i, ctx.knowledge.grounds.get(i)?))) {
-                        tell_the_ground(ground, &past, not_there.contains(&i), ctx);
+                    *ctx.trip = choice.as_ref().map(|c| c.index);
+                    if let Some(choice) = choice {
+                        tell_the_ground(&choice, &not_there, ctx);
                     }
                     return if ctx.trip.is_some() { Status::Running } else { Status::Failure(Reason::NoGround) };
                 }
@@ -1388,7 +1392,7 @@ impl Node {
                     // Been everywhere: back to where it began, for what has grown
                     // back there meanwhile. With one ground only, it waits on it.
                     // (Unless somebody is on it whom it will not have beside it.)
-                    if let (None, true, Some(current), None) = (next, time_left, *ctx.trip, &leaves) {
+                    if let (None, true, Some(current), None) = (&next, time_left, *ctx.trip, &leaves) {
                         moving_on.left = [&[current][..], &not_there].concat();
                         next = choose(&moving_on.left);
                         if next.is_none() {
@@ -1400,14 +1404,15 @@ impl Node {
                             return Status::Running;
                         }
                     }
-                    match next.and_then(|i| Some((i, ctx.knowledge.grounds.get(i)?))) {
-                        Some((i, next)) => {
-                            *ctx.trip = Some(i);
+                    match next {
+                        Some(choice) => {
+                            let next = &ctx.knowledge.grounds[choice.index];
+                            *ctx.trip = Some(choice.index);
                             ctx.claims.borrow_mut().claim(next.center, ctx.owner, CLAIM_HOLD);
                             ctx.claims.borrow_mut().hunts_at(next.center, ctx.owner, ctx.hunter.party, CLAIM_HOLD);
                             ctx.mover.go(next.center, next.radius.min(3) + 1, ctx.now);
                             ctx.people.tell(Topic::Hunt.story("moves on to another hunting ground"), ctx.now);
-                            tell_the_ground(next, &past, not_there.contains(&i), ctx);
+                            tell_the_ground(&choice, &not_there, ctx);
                             moving_on.walks = Some(1);
                             *quiet_since = None;
                             return Status::Running;

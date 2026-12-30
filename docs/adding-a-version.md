@@ -225,9 +225,17 @@ On the mainland, `[hunt.memory]` in the same file sets how many levels a bot
 waits after a death or a flight for its life. The brave return sooner. Running
 out of mana or arrows adds no wait in levels. The bot compares its experience
 and gold per minute with its own average. A good ground gets a small advantage.
-The log and dashboard say “went well there last time” when past hunts helped
-the choice. A bot also remembers the main prey of its last few hunts until the
+A bot also remembers the main prey of its last few hunts until the
 program stops. Hunting other monsters makes the old ones tempting again.
+
+The log and dashboard give the first reason that fits, if any.
+
+- “with nowhere else to go” when the bot returns to a place it would avoid.
+- “tired of snake” when, with the same luck and past earnings, it would have
+  chosen a snake ground if it hadn't hunted those monsters so often.
+- “went well there last time” when past earnings gave the chosen ground a bonus.
+- “pays best” when no other ground the bot can reach is worth more for the
+  walk, before luck, past earnings and boredom.
 
 `otbot knowledge` then also shows how far it is from each temple to every depot,
 shop and bank there, and what the boats cost. Which hunting places are for whom

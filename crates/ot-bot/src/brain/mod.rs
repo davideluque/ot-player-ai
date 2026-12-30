@@ -3552,7 +3552,7 @@ mod tests {
             assert_eq!(event.detail, Some(format!("{first}{why}")));
             why
         };
-        assert_eq!(told(|_| ()), "");
+        assert_eq!(told(|_| ()), ", pays best");
         let ran_from_all = |brain: &mut Brain| {
             let knowledge = Rc::clone(&brain.shared.knowledge);
             brain.ran_from = knowledge.grounds.iter().map(|ground| (ground.center, 9999.0)).collect();

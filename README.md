@@ -16,6 +16,8 @@ To run them beside your server, follow the [installation guide](docs/DEPLOY.md).
 - On the mainland each bot remembers where it earned good experience and gold.
   After dying or running for its life it waits a few levels before going back.
   With no other choice it tries the place where that happened longest ago.
+  The log and [story](docs/api.md) say when a bot changes prey because it
+  has tired of a monster or picks the ground that pays best for the walk.
 - Live in towns, visit shops, the bank and the depot, and take boats to other cities.
 - Remember who helped, attacked or hunted with them, even after a restart.
 - Talk a little English and Spanish. Ask one to come hunting and it may say yes.
