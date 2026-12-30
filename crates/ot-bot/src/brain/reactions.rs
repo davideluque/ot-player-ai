@@ -5,9 +5,11 @@
 //!
 //! What can trigger a reaction is decided here; the lines and numbers are data.
 
-use super::company::first_name;
+use super::company::{self, first_name};
 use super::relations::Tie;
+use super::talk::Hearings;
 use crate::config::Personality;
+use crate::day::talks::{Outcome, Reply};
 use crate::rng::Rng;
 use crate::voice::Voice;
 use crate::world::{Creature, Event, World};
@@ -67,6 +69,7 @@ pub struct ReactionDef {
 }
 
 struct Pending {
+    replies: Vec<Reply>,
     reaction: usize,
     person: String,
     person_id: u32,
@@ -160,9 +163,20 @@ impl Reactions {
     }
 
     pub fn on_events(&mut self, defs: &[ReactionDef], events: &[Event], scene: &Scene, rng: &mut Rng) {
+        self.listening(defs, events.iter().enumerate(), scene, rng, &mut Hearings::new());
+    }
+
+    pub(super) fn listening<'a>(
+        &mut self,
+        defs: &[ReactionDef],
+        events: impl Iterator<Item = (usize, &'a Event)>,
+        scene: &Scene,
+        rng: &mut Rng,
+        hearings: &mut Hearings,
+    ) {
         let (Some(me), Some(here)) = (scene.world.me(), scene.world.pos) else { return };
         let now = scene.now;
-        for event in events {
+        for (i, event) in events {
             let Event::Heard { speaker, class, text, pos: Some(pos), .. } = event else { continue };
             if *class != ot_game::Voice::Say || speaker.eq_ignore_ascii_case(&me.name) {
                 continue;
@@ -177,6 +191,7 @@ impl Reactions {
             let (other_id, other_pos) = (other.id, other.pos);
             // One hello is one hello, however many reactions listen for it.
             let mut counted = false;
+            let mut hearing = hearings.get_mut(&i);
             for (index, def) in defs.iter().enumerate().filter(|(_, d)| d.on == Trigger::Greeted) {
                 if !is_hello(text, &def.words) || !is_for(def, (scene.tie)(speaker), defs) {
                     continue;
@@ -187,9 +202,18 @@ impl Reactions {
                 if pos.z != here.z || pos.distance(here) > def.within {
                     continue;
                 }
+                if let Some(line) = hearing.as_deref_mut() {
+                    line.greeting(def);
+                }
                 let key = speaker.to_lowercase();
                 // Their hello answers the bot's own.
                 if self.greeted.get(&key).is_some_and(|t| now - t < ANSWER_WINDOW_SECONDS) {
+                    // "hi, what level?" asks for more than that.
+                    let said = company::without_name(&words_of(text), &me.name, &[]).0;
+                    let bare = def.words.iter().any(|hello| words_of(hello) == said);
+                    if let Some(line) = hearing.as_deref_mut().filter(|_| bare) {
+                        line.no_reply_expected();
+                    }
                     continue;
                 }
                 let named = words_of(text).contains(&first_name(&me.name).to_lowercase());
@@ -200,11 +224,15 @@ impl Reactions {
                 // Already about to say something to them: that will do for an answer.
                 if let Some(pending) = self.pending.iter_mut().find(|p| p.person_id == other_id) {
                     pending.named |= named;
+                    if let Some(line) = hearing.take() {
+                        pending.replies.push(line.expecting(false));
+                    }
                     continue;
                 }
                 if named || rng.chance(Self::chance(def, speaker, other_pos, scene)) {
                     let due = now + rng.range(def.delay.0, def.delay.1);
                     self.pending.push(Pending {
+                        replies: hearing.take().map(|line| line.expecting(false)).into_iter().collect(),
                         reaction: index,
                         person: speaker.clone(),
                         person_id: other_id,
@@ -261,6 +289,7 @@ impl Reactions {
                     if rng.chance(Self::chance(def, &name, at, scene)) {
                         let due = now + rng.range(def.delay.0, def.delay.1);
                         self.pending.push(Pending {
+                            replies: Vec::new(),
                             reaction: index,
                             person: name,
                             person_id: id,
@@ -297,19 +326,27 @@ impl Reactions {
                 self.pending.push(pending);
                 continue;
             }
+            let silent = || {
+                for reply in &pending.replies {
+                    reply.missed(Outcome::Silent);
+                }
+            };
             // Too soon after the last one: say nothing rather than chatter.
             if self.last_used.get(&def.name).is_some_and(|t| now - t < def.cooldown_seconds) {
+                silent();
                 continue;
             }
             let person = pending.person.to_lowercase();
             // One hello per person is enough, whatever set it off.
             if self.greeted.get(&person).is_some_and(|t| now - t < ANSWER_WINDOW_SECONDS) {
+                silent();
                 continue;
             }
             // Others said hello first: mostly leave it at that. This is asked twice,
             // before typing and before sending, because others type at the same time.
             let others = self.hellos.iter().filter(|(t, who)| *t >= pending.created && *who != person).count();
             if !pending.named && (others >= 2 || (others == 1 && rng.chance(0.7))) {
+                silent();
                 continue;
             }
             let Some(line) = pending.line.take() else {
@@ -323,7 +360,7 @@ impl Reactions {
                 self.pending.push(pending);
                 continue;
             };
-            if !voice.say_typed(Speech::Say(line), now) {
+            if !voice.answering(pending.replies, |v| v.say_typed(Speech::Say(line), now)) {
                 continue;
             }
             self.last_used.insert(def.name.clone(), now);
@@ -431,7 +468,7 @@ say = ["hey"]
             self.world.apply(add, 0.0, &mut Vec::new());
         }
 
-        fn hears(&mut self, speaker: &str, text: &str, now: f64) {
+        fn hears(&mut self, speaker: &str, text: &str, now: f64) -> Hearings {
             let pos = self.world.visible_creatures().find(|c| c.name == speaker).map(|c| c.pos);
             let event = Event::Heard {
                 speaker: speaker.into(),
@@ -444,7 +481,10 @@ say = ["hey"]
                 |name: &str| self.ties.iter().find(|(who, _)| *who == name).map_or(Tie::Stranger, |(_, tie)| *tie);
             let (world, personality, bots) = (&self.world, &self.personality, &self.bots);
             let scene = Scene { world, personality, bots, tie: &tie, now };
-            self.reactions.on_events(&self.defs, &[event], &scene, &mut self.rng);
+            let events = [event];
+            let mut heard = crate::brain::talk::listen(&events, world, &Default::default(), bots, 5, now);
+            self.reactions.listening(&self.defs, events.iter().enumerate(), &scene, &mut self.rng, &mut heard);
+            heard
         }
 
         /// Runs from `from` to `to` in tenths of a second and collects what was said.
@@ -540,7 +580,19 @@ say = ["hey"]
         s.run(0.0, 10.0);
         assert_eq!(s.said, ["hi Ana"]);
         // Ana answers. That is the end of it, not the start of a ping-pong.
-        s.hears("Ana Lind", "hi", 11.0);
+        let heard = s.hears("Ana Lind", "hi", 11.0);
+        let report = crate::day::from_facts(heard.into_values().map(crate::day::Fact::Talk).collect());
+        assert!(report.contains("Lines meant for a bot 0 ") && report.contains("heard 1 "));
+        // A question after the hello still wants an answer, and so does a hello to somebody else.
+        let mut two = Setup::new();
+        two.world.creatures.get_mut(&two.world.player_id).unwrap().name = "Two Toes".into();
+        two.arrives(7, "Ana Lind", 102, 100);
+        for text in ["hi, what level?", "hi Two"] {
+            let facts = |heard: Hearings| heard.into_values().map(crate::day::Fact::Talk).collect();
+            let both =
+                [("One", facts(s.hears("Ana Lind", text, 11.5))), ("Two", facts(two.hears("Ana Lind", text, 11.5)))];
+            assert!(crate::day::from_bots(both).contains("Lines meant for a bot 1 "), "{text}");
+        }
         s.run(11.0, 40.0);
         assert_eq!(s.said.len(), 1);
         // Much later she says hello again, and gets an answer.

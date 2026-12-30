@@ -919,6 +919,12 @@ impl Brain {
     }
 
     pub fn on_events(&mut self, world: &World, events: &[Event], now: f64) {
+        let within = self.behavior.talk.as_ref().map_or(company::HEARS_TILES, |defs| defs.within);
+        let hearings = talk::listen(events, world, &self.shared.knowledge, &self.shared.bots.borrow(), within, now);
+        self.handle_events(world, events, now, hearings);
+    }
+
+    fn handle_events(&mut self, world: &World, events: &[Event], now: f64, mut hearings: talk::Hearings) {
         // With its hand in a body that is not its own it is as good as caught.
         if let Some(body) = self.pack.stole.take().or(self.pack.at_anothers_body()) {
             self.caught.has_taken(body, now);
@@ -934,16 +940,14 @@ impl Brain {
             let (me, defs) = (&self.shared.name, &self.behavior.company);
             // Nor is "hey, that's my loot", to a thief.
             let (guilty, thief_lines) = (self.caught.is_guilty(now), &self.behavior.temperaments.thief_lines);
-            let no_hello = |event: &&Event| {
+            let no_hello = |event: &Event| {
                 let Event::Heard { text, .. } = event else { return false };
                 let told_off =
                     || caught::complains(&company::without_name(&company::words_of(text), me, &[]).0, thief_lines);
                 company::sends_away(text, me, defs) || (guilty && told_off())
             };
-            let hellos: Vec<Event> =
-                events.iter().filter(|_| heard).filter(|event| !no_hello(event)).cloned().collect();
-            let to_react = if heard { &hellos[..] } else { events };
-            self.reactions.on_events(&self.behavior.reactions, to_react, &scene, &mut self.rng);
+            let hellos = events.iter().enumerate().filter(|(_, event)| !no_hello(event));
+            self.reactions.listening(&self.behavior.reactions, hellos, &scene, &mut self.rng, &mut hearings);
             if let Some(defs) = self.behavior.talk.as_ref().filter(|_| heard) {
                 let facts = self.facts(world);
                 let clock = (self.clock)() as u64;
@@ -965,7 +969,7 @@ impl Brain {
                 let is_order = |speaker: &str, said: &[String]| {
                     company.is_order(speaker, said, orders) || (guilty && caught::complains(said, thief_lines))
                 };
-                self.talker.on_events(events, &scene, &is_order, &mut self.rng);
+                self.talker.listening(events, &scene, &is_order, &mut self.rng, &mut hearings);
             }
         }
         let ground = self.hunting_ground().filter(|g| world.pos.is_some_and(|here| tree::is_on(g, here)));
@@ -992,11 +996,23 @@ impl Brain {
             potions: &[],
             now,
         };
-        self.company.on_events(events, &scene, &mut self.shared.people.borrow_mut(), &mut self.voice, &mut self.rng);
+        self.company.listening(
+            events,
+            &scene,
+            &mut self.shared.people.borrow_mut(),
+            &mut self.voice,
+            &mut self.rng,
+            &mut hearings,
+        );
         if let Some(place) = self.company.asked_away() {
             self.leave_place(place, now);
         }
-        self.hear_complaints(world, events, now);
+        self.hear_complaints(world, events, now, &hearings);
+        // All listeners have had their turn. Each hearing creates just one
+        // fact, even when more than one reply may still reach the voice.
+        if !hearings.is_empty() {
+            self.shared.people.borrow_mut().facts.extend(hearings.into_values().map(Fact::Talk));
+        }
         self.reflexes.on_events(events, world.rules, now);
         self.pack.on_events(events, world.rules, now);
         let (wardrobe, looks) = (&self.shared.wardrobe, &self.behavior.outfit);
@@ -1044,12 +1060,12 @@ impl Brain {
     }
 
     /// Somebody close by wants back what it has just taken.
-    fn hear_complaints(&mut self, world: &World, events: &[Event], now: f64) {
+    fn hear_complaints(&mut self, world: &World, events: &[Event], now: f64, hearings: &talk::Hearings) {
         if !self.caught.is_guilty(now) {
             return;
         }
         self.caught.honest = !self.temper.steals;
-        for event in events {
+        for (i, event) in events.iter().enumerate() {
             let Event::Heard { speaker, class: ot_game::Voice::Say | ot_game::Voice::Yell, text, .. } = event else {
                 continue;
             };
@@ -1064,14 +1080,14 @@ impl Brain {
             }
             let said = caught::said_to(text, speaker, me, &others);
             if said.is_some_and(|said| caught::complains(&said, &self.behavior.temperaments.thief_lines)) {
-                self.caught.hears(speaker, &self.personality, &mut self.rng, now);
+                self.caught.complaint(speaker, &self.personality, &mut self.rng, now, hearings.get(&i));
             }
         }
     }
 
     /// What a thief that was told off does about it.
     fn answer_complaints(&mut self, now: f64, out: &mut Vec<Deed>) {
-        let Some((name, reply)) = self.caught.answers(now) else { return };
+        let Some((name, reply, answer)) = self.caught.answer_to(now) else { return };
         if let Some(seconds) = reply.hands_off(&mut self.rng) {
             self.pack.hands_off(out);
             self.shared.people.borrow_mut().told_off(seconds, now);
@@ -1086,11 +1102,10 @@ impl Brain {
             caught::Reply::Cheeky => (&lines.cheeky[..], "does not care"),
         };
         if let Some(line) = self.rng.pick(lines) {
-            self.voice.say(
-                ot_game::Speech::Say(line.replace("{name}", company::first_name(&name))),
-                now,
-                &mut self.rng,
-            );
+            let speech = ot_game::Speech::Say(line.replace("{name}", company::first_name(&name)));
+            self.voice.answering(answer, |v| v.say(speech, now, &mut self.rng));
+        } else if let Some(answer) = answer {
+            answer.missed(crate::day::talks::Outcome::Silent);
         }
         let told = format!("caught stealing by {name}: {does}");
         let story = Story::from(format!("is {told}")).in_log(told);
@@ -4310,6 +4325,122 @@ mod tests {
             helps_a_friend(&mut brain, &world, 5001.0)
         };
         assert!(runs_after_it(false) && !runs_after_it(true));
+    }
+
+    #[test]
+    fn the_report_follows_a_request_until_the_voice_sends_or_drops_it() {
+        for cancel in [false, true] {
+            let (mut brain, mut world) = among_snakes(false);
+            let at = world.pos.unwrap().offset(-1, 0).unwrap();
+            appears(&mut world, ANA, "Ana", at);
+            asks_for_place(&mut brain, &world, "Ana", "please go", 1.0);
+            let facts = std::mem::take(&mut brain.shared.people.borrow_mut().facts);
+            let mut out = Vec::new();
+            brain.answer_place(9.0, &mut out);
+            assert!(!brain.voice.is_idle());
+            if cancel {
+                brain.voice.cancel_queued();
+            }
+            brain.voice.tick(14.0, &mut out);
+            brain.voice.tick(30.0, &mut out);
+            let report = crate::day::from_facts(facts);
+            assert!(report.contains("topic asks to leave 1"));
+            let answered = u64::from(!cancel);
+            assert!(
+                report.contains(&format!("player \"Ana\"  lines 1  meant for a bot 1  answered {answered}")),
+                "{report}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_thief_apologising_counts_as_an_answer() {
+        let (mut brain, world) = in_the_street("[plan.main]\nsteps = [{ wait = [50, 60] }]\n", 1);
+        let lines = &mut Rc::make_mut(&mut brain.behavior).temperaments.thief_lines;
+        lines.complaints = vec!["give that back".into()];
+        lines.sorry = vec!["sorry".into()];
+        brain.temper.steals = false;
+        brain.caught.has_taken(1, 1.0);
+        asks_for_place(&mut brain, &world, "Ana", "give that back", 1.1);
+        let mut out = Vec::new();
+        brain.answer_complaints(4.0, &mut out);
+        brain.voice.tick(8.0, &mut out);
+        let facts = std::mem::take(&mut brain.shared.people.borrow_mut().facts);
+        let report = crate::day::from_facts(facts);
+        assert!(report.contains("player \"Ana\"  lines 1  meant for a bot 1  answered 1"), "{report}");
+        assert!(report.contains("within 15 seconds 0"));
+    }
+
+    #[test]
+    fn one_hearing_even_when_a_greeting_and_a_question_overlap() {
+        let (mut brain, world) = in_the_street("[plan.main]\nsteps = [{ wait = [50, 60] }]\n", 1);
+        let files = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../behavior");
+        let defs = Behavior::load(&files, &[], crate::profile::rules()).unwrap();
+        let behavior = Rc::make_mut(&mut brain.behavior);
+        behavior.talk = defs.talk;
+        behavior.reactions = defs.reactions.into_iter().filter(|d| d.on == reactions::Trigger::Greeted).collect();
+        for def in &mut behavior.reactions {
+            def.chance = 0.0;
+        }
+        asks_for_place(&mut brain, &world, "Ana", "hi", 1.1);
+        asks_for_place(&mut brain, &world, "Ana", "hi Me lvl?", 1.2);
+        let mut out = Vec::new();
+        for tick in 13..250 {
+            brain.tick(&world, f64::from(tick) / 10.0, &mut out);
+        }
+        assert!(out.iter().any(|d| matches!(d, Deed::Say(_))));
+        let report = crate::day::from_facts(std::mem::take(&mut brain.shared.people.borrow_mut().facts));
+        assert!(report.contains("heard 2  answered 1"), "{report}");
+        assert!(report.contains("chose not to answer 1"));
+        assert!(report.contains("topic what level 1"));
+        assert!(report.contains("player \"Ana\"  lines 2  meant for a bot 2  answered 1"));
+    }
+
+    #[test]
+    fn counting_through_all_the_handlers_leaves_the_same_next_draw() {
+        let run = |count| {
+            let (mut brain, world) = in_the_street("[plan.main]\nsteps = [{ wait = [50, 60] }]\n", 1);
+            let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../behavior");
+            brain.behavior = Rc::new(Behavior::load(&dir, &[], crate::profile::rules()).unwrap());
+            let events = ["hi", "what level?", "join us"].map(|text| Event::Heard {
+                speaker: "Ana".into(),
+                class: ot_game::Voice::Say,
+                text: text.into(),
+                pos: world.pos,
+                channel: None,
+            });
+            if count {
+                brain.on_events(&world, &events, 1.1);
+                let facts = std::mem::take(&mut brain.shared.people.borrow_mut().facts);
+                assert!(crate::day::from_facts(facts).contains("topic asks to hunt together 1"));
+            } else {
+                brain.handle_events(&world, &events, 1.1, talk::Hearings::new());
+            }
+            brain.rng.next_u64()
+        };
+        assert_eq!(run(true), run(false));
+    }
+
+    #[test]
+    fn only_a_real_player_in_earshot_or_in_private_counts() {
+        let (mut brain, world) = in_the_street("[plan.main]\nsteps = [{ wait = [50, 60] }]\n", 1);
+        brain.shared.bots.borrow_mut().insert("ana".into());
+        asks_for_place(&mut brain, &world, "Ana", "hello", 1.1);
+        asks_for_place(&mut brain, &world, "Unseen", "hello", 1.2);
+        let private = Event::Heard {
+            speaker: "Unseen".into(),
+            class: ot_game::Voice::Private,
+            text: "unprintablesecret".into(),
+            pos: None,
+            channel: None,
+        };
+        brain.on_events(&world, &[private], 1.3);
+        let facts = std::mem::take(&mut brain.shared.people.borrow_mut().facts);
+        let report = crate::day::from_facts(facts);
+        assert!(report.contains("heard 1  answered 0"), "{report}");
+        assert!(report.contains("player \"Unseen\"  lines 1  meant for a bot 1  answered 0"));
+        assert!(!report.contains("player \"Ana\""));
+        assert!(!report.contains("unprintable"));
     }
 
     #[test]
