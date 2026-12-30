@@ -527,7 +527,8 @@ impl Shopping {
                 return Status::Success;
             }
             // Empty and not yet looked into are not the same.
-            if !ctx.pack.knows_its_bag(world) && now - *self.waiting_since.get_or_insert(now) < BAG_SECONDS {
+            let unseen = !ctx.pack.knows_its_bag(world) || Wishes::of(ctx).unseen_quiver();
+            if unseen && now - *self.waiting_since.get_or_insert(now) < BAG_SECONDS {
                 return Status::Running;
             }
             ctx.pack.shops.forget_the_old(now);
@@ -685,6 +686,7 @@ impl Shopping {
                                     Errand::Potions => ctx.reflexes.restocked(&name),
                                     Errand::Mana => ctx.reflexes.drinks_again(&name),
                                     Errand::Ammo => ctx.pack.bought_ammo(world),
+                                    Errand::Quiver => ctx.pack.bought_quiver(),
                                     _ => {}
                                 }
                             } else {
@@ -2123,6 +2125,21 @@ mod tests {
         }
         assert_eq!(pack.shots(&world, "arrow"), 100);
         assert!(order(&world, &pack).is_none());
+    }
+
+    #[test]
+    fn arrows_follow_a_new_quiver_in_the_same_visit() {
+        use crate::brain::pack::tests::{items_with_quivers, QUIVER};
+        let (mut world, mut pack) = paladin(SPEAR, 0, &[(BOW, 1), (QUIVER, 1)]);
+        world.set_items_for_tests(Rc::new(items_with_quivers()));
+        let (town, defs) = (town(), defs());
+        let order = |pack: &Pack| {
+            let wishes = Wishes::new(&world, &town, pack, &defs, &ReflexDefs::default(), 0.0);
+            wishes.next_deal(&window(5000), &[Errand::Ammo], &mut a_visit())
+        };
+        assert!(order(&pack).is_none(), "one it has not looked into may be full");
+        pack.bought_quiver();
+        assert!(matches!(order(&pack), Some((Deed::ShopBuy { item_id: ARROW, .. }, _))));
     }
 
     #[test]

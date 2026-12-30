@@ -632,6 +632,11 @@ impl Pack {
         }
     }
 
+    /// A new quiver is empty: no need to look.
+    pub(super) fn bought_quiver(&mut self) {
+        self.last_quiver = Some(Container::default());
+    }
+
     /// Whether the bot has a quiver it may use, worn or in the backpack.
     pub fn has_quiver(&self, world: &World) -> bool {
         self.at_hand(world).any(|item| is_quiver(world.item_types(), item.id) && !self.refuses(item.id))
@@ -1692,7 +1697,8 @@ fn arming(
     };
     if let Some(index) = choice.carried {
         // Keep throwing until the fight ends or the pile in hand runs out.
-        if fighting && thrown(choice.arms) && HANDS.iter().filter_map(held).any(|(_, i)| arms(&i).is_some_and(thrown)) {
+        let in_use = |(_, item): (Slot, Item)| can_use(item.id) && arms(&item).is_some_and(thrown);
+        if fighting && thrown(choice.arms) && HANDS.iter().filter_map(held).any(in_use) {
             return None;
         }
         // Hands in the way go first: another weapon, a shield where a bow needs
