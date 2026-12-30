@@ -700,6 +700,16 @@ impl Shopping {
                     }
                     if visit.deals == 0 {
                         ctx.pack.shops.learn_the_list(visit.shop, knowledge.wares(&visit.npc), shop);
+                        let wares = knowledge.wares(&visit.npc);
+                        let offers: Vec<_> = shop.offers.iter().map(|o| (o.item_id, o.buy_price, o.sell_price)).take(4).collect();
+                        let mine: Vec<_> = shop.sellable.iter().map(|(i, n)| (*i, *n, ctx.pack.shops.for_sale(*i))).collect();
+                        ctx.people.tell(
+                            Topic::Trade.story(format!(
+                                "DIAG {}: todo {:?}, knows {} wares, window {} offers, first {offers:?}, sellable (item, there, for sale) {mine:?}, updates {}",
+                                visit.npc, self.todo, wares.len(), shop.offers.len(), shop.updates
+                            )),
+                            now,
+                        );
                     }
                     let wishes = Wishes::of(ctx);
                     let deal =
