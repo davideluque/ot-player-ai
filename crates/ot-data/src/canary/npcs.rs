@@ -195,11 +195,7 @@ fn addon_items(source: &str, ingredients: &mut HashSet<u16>) {
 
 /// Every NPC of the folder, by the name the spawn file knows it by, in lower case.
 pub fn load(dir: &Path, ingredients: &mut HashSet<u16>) -> Result<HashMap<String, Script>, DataError> {
-    let entries = match std::fs::read_dir(dir) {
-        Ok(entries) => entries,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(HashMap::new()),
-        Err(source) => return Err(DataError::Io { path: dir.display().to_string(), source }),
-    };
+    let entries = std::fs::read_dir(dir).map_err(|source| DataError::Io { path: dir.display().to_string(), source })?;
     let mut paths: Vec<_> = entries.flatten().map(|entry| entry.path()).collect();
     paths.sort();
     let mut scripts = HashMap::new();
