@@ -163,18 +163,18 @@ impl Brain {
         };
         // Close the gate even when the last strike was too long ago to claim the kill.
         if let Some(chase) = &mut self.skull_hunt.chase {
-            let (id, there) = (chase.id, world.creatures.get(&chase.id).filter(|c| c.name == chase.name));
-            if let (false, true, Some((at, below)), Some(there)) = (chase.died, fell(id), chase.stood, there) {
+            let id = chase.id;
+            if !chase.died && fell(id) {
+                let there = world.creatures.get(&id).filter(|c| c.name == chase.name);
                 // They may have taken a last step. While they stand there the bodies below can be told.
-                let below = match there.pos == at {
-                    true => Some(below),
-                    false => there.visible.then(|| bodies_on(world, there.pos).len()),
-                };
+                let body = there.zip(chase.stood).and_then(|(c, (at, below))| match c.pos == at {
+                    true => Some((at, below)),
+                    false => c.visible.then(|| (c.pos, bodies_on(world, c.pos).len())),
+                });
                 // One who only joined the hunt leaves the body to the first.
                 let meeting = self.skull_hunt.meetings.get(&chase.name.to_lowercase());
-                if let Some(below) = below.filter(|_| meeting.is_some_and(|m| m.joining.is_none())) {
-                    self.pack.prey_fell(world, there.pos, below, now);
-                }
+                let body = body.filter(|_| meeting.is_some_and(|m| m.joining.is_none()));
+                self.pack.prey_fell(world, id, body, now);
             }
             chase.died |= fell(id);
         }

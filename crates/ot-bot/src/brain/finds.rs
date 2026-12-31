@@ -331,6 +331,10 @@ impl Brain {
         now: f64,
         out: &mut Vec<Deed>,
     ) -> bool {
+        if !self.hunts_skulls() {
+            // The owner may have switched it off just now.
+            self.pack.leave_prey(out);
+        }
         // What lies about is noted whatever the bot is doing: a thing dropped
         // while it fought is still known to have been dropped by somebody.
         let steals_from_real = self.behavior.temperaments.steal_from_real_players && !gives_way;
@@ -358,10 +362,6 @@ impl Brain {
         now: f64,
         out: &mut Vec<Deed>,
     ) -> bool {
-        if self.pack.has_prey() && !self.hunts_skulls() {
-            // The owner has just switched it off.
-            self.pack.leave_the_bodies(out);
-        }
         // What a hunted player dropped comes before any plan, and is worth a few steps.
         if let (Some(loot), true) = (&self.behavior.pack.loot, calm && self.pack.has_prey()) {
             let (knowledge, hold) = (&self.shared.knowledge, self.reflexes.remedy_pending(now));
