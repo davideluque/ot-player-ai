@@ -221,6 +221,8 @@ pub struct People {
     known: HashMap<String, Bond>,
     /// What they did, oldest first.
     moments: Vec<Moment>,
+    /// Keep the latest even when a busy week pushes it out of the last 200 entries.
+    pub(super) last_avenged: Option<u64>,
     /// When it hunted with whom, oldest first, in seconds since 1970.
     hunts: HashMap<String, Vec<u64>>,
     /// Where the lines between friend, rival and the rest are.
@@ -299,6 +301,7 @@ impl People {
             people.picked_at = Some(at);
             people.picked_on.push((moment.name.to_lowercase(), at + PICKED_ON_SECONDS));
         }
+        people.last_avenged = remembered.moments.iter().filter(|m| m.what == What::Avenged).map(|m| m.at).max();
         people.moments = remembered.moments;
         people.voyages = remembered.voyages;
         people.highest_level = remembered.grounds.values().map(|h| h.died_level.max(h.ran_level)).max().unwrap_or(0);
@@ -524,6 +527,7 @@ impl People {
     /// Each death counts, even when two fights end a few minutes apart.
     pub(super) fn avenged(&mut self, name: &str) {
         let now = today();
+        self.last_avenged = Some(now);
         let grudge = self.known.get_mut(&name.to_lowercase()).filter(|b| b.score(now) < 0.0);
         let bond = grudge.map(|bond| {
             bond.note(What::Avenged, now);
@@ -662,6 +666,16 @@ impl People {
 
     pub fn tie(&self, name: &str) -> Tie {
         self.standing(name).tie
+    }
+
+    /// A bad score alone is not evidence. Require a dated wrong in this bot's diary too.
+    pub(super) fn grudge(&self, name: &str) -> Option<(Tie, u64)> {
+        let s = self.standing(name);
+        if !s.tie.grudge() || (s.hurt == 0 && s.killed == 0 && s.stole < 3) {
+            return None;
+        }
+        let last = self.moments_with(name).find(|m| matches!(m.what, What::Attacked | What::Killed | What::Stole))?;
+        Some((s.tie, today().checked_sub(last.at)?))
     }
 
     /// See [`RelationDefs::stand_with_friends`].

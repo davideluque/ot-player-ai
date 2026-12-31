@@ -128,7 +128,7 @@ pub struct Ctx<'a> {
     pub people: &'a mut People,
     /// Whether this player may be attacked at all: another bot, or anybody when
     /// the switch for real players is on.
-    pub fair_game: &'a dyn Fn(&str) -> bool,
+    pub fair_game: &'a dyn Fn(&str, &People) -> bool,
     /// Set by the bank step while it runs.
     pub banking: bool,
     /// What it has seen lying on the floor.
@@ -1296,7 +1296,7 @@ impl Node {
                     // somebody already goes its own way.
                     let suits = |c: &crate::world::Creature| {
                         ctx.easy.contains(&c.id)
-                            && (ctx.fair_game)(&c.name)
+                            && (ctx.fair_game)(&c.name, ctx.people)
                             && !ctx.people.tie(&c.name).good()
                             && !ctx.bands.borrow().hunts_beside(ctx.owner, &c.name)
                             && !ctx.quarrels.is_about(&c.name, ctx.now)
@@ -1328,7 +1328,7 @@ impl Node {
                 }
                 // Or one that has asked somebody to stop, and has had enough of them.
                 let opponent = |name: &str| hunting::opponent(ctx.world, ctx.knowledge, here, name);
-                let there = |name: &str| opponent(name).is_some() && (ctx.fair_game)(name);
+                let there = |name: &str| opponent(name).is_some() && (ctx.fair_game)(name, ctx.people);
                 let enough_of = ctx.quarrels.fights(ctx.now, there).map(str::to_string);
                 // But not of a friend.
                 let enough_of = enough_of.filter(|name| !ctx.people.tie(name).good()).and_then(|name| opponent(&name));
@@ -1634,7 +1634,7 @@ impl Node {
 
 pub(super) struct Players<'a> {
     pub(super) is_bot: &'a dyn Fn(&str) -> bool,
-    pub(super) fair_game: &'a dyn Fn(&str) -> bool,
+    pub(super) fair_game: &'a dyn Fn(&str, &People) -> bool,
     pub(super) hands_off: bool,
     pub(super) steals_from_real: bool,
 }

@@ -175,6 +175,9 @@ impl Brain {
                 && winnable
                 && self.behavior.temperaments.may_hunt(name)
                 && self.may_fight(name)
+                && !(self.behavior.hunts.grudges
+                    && people.tie(name).grudge()
+                    && !self.shared.bots.borrow().contains(&name.to_lowercase()))
                 && !self.left_in_peace(name),
         }
     }

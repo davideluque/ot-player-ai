@@ -21,6 +21,8 @@ on_real_players = "defend"
 # With attacks off nobody is hunted. Friends and hunting partners are always safe.
 [players.hunts]
 skulls = false
+grudges = false        # Hunt alone after an attack, a killing or three thefts, even without a skull.
+unmarked = { rival = 0.15, enemy = 0.4 } # Halved each week since the last wrong.
 red = { stranger = 0.6, rival = 0.75, enemy = 0.9 }
 white = { stranger = 0.05, rival = 0.25, enemy = 0.5 }
 joins = 0.7            # Chance to join a friend in sight. Zero turns joining off.
