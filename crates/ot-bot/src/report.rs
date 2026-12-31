@@ -363,6 +363,11 @@ fn clean(text: &str, bots: &[&str], words: &Words) -> Option<String> {
     if let Some((who, length)) = peace(text) {
         return Some(format!("leaves {} in peace for {length}", player(who)));
     }
+    if let Some((who, why)) = text.strip_prefix("lets ").and_then(|line| line.split_once(" be: ")) {
+        // The log adds the two levels to one of them.
+        let why = why.split(" (").next().unwrap_or_default();
+        return (name(who) && REASONS.contains(&why)).then(|| format!("lets a player be: {why}"));
+    }
     if let Some((who, why)) = released(text) {
         return Some(format!("lets {} go: {why}", player(who)));
     }
@@ -470,12 +475,16 @@ mod tests {
         check("goes for Thorvik Grim Junior, over an old score".into());
         for why in REASONS {
             check(format!("lets Golden Rat go: {why}"));
+            check(format!("lets Golden Rat be: {why}"));
+            let levels = format!("lets Golden Rat be: {why} (level 87 against about 70)");
+            assert_eq!(report(&levels), Some(format!("lets a player be: {why}")));
         }
         for duration in ["1 minute", "60 minutes", "1 day", "3 days"] {
             check(format!("leaves Golden Rat in peace for {duration}"));
         }
         for line in [
             "lets Golden Rat go: saw Ana",
+            "lets Golden Rat be: saw Ana",
             "goes for Ana, who has a Golden Rat skull",
             "goes for Ana, over an old score with Golden Rat",
             "joins Ben against Golden Rat, over an old score",

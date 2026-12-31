@@ -102,6 +102,23 @@ fn grudges_alone_need_permission_and_get_one_roll() {
 }
 
 #[test]
+fn with_grudges_alone_fear_waits_for_the_hunt_even_when_a_monster_delays_it() {
+    let (mut brain, mut world) = gate_meeting(Skull::None);
+    world.creatures.get_mut(&ANA).unwrap().skull = Skull::Red;
+    brain.personality.brave = 0.2;
+    Rc::make_mut(&mut brain.behavior).hunts.skulls = false;
+    turn(&mut brain, &world, 10.0);
+    let near = world.pos.unwrap().offset(1, 0).unwrap();
+    appears(&mut world, RAT, "Snake", near);
+    for now in [11.0, 13.0, 15.0] {
+        brain.on_events(&world, &[Event::AttackedBy { id: RAT }], now);
+        turn(&mut brain, &world, now);
+        assert!(!brain.skull_hunt.meetings["ana"].decided);
+        assert!(brain.gets_out.is_none(), "{now}");
+    }
+}
+
+#[test]
 fn a_new_wrong_waits_for_another_meeting() {
     let (mut brain, mut world) = meeting(Skull::None);
     Rc::make_mut(&mut brain.behavior).hunts.grudges = true;

@@ -69,6 +69,9 @@ fn only_a_friend_in_view_and_only_while_both_are_there() {
             _ => {}
         }
         let out = decide(&mut brain, &world);
+        if why == "lost while thinking" {
+            assert_eq!(brain.refusals(), ["lets Ana be: cannot join the hunt"]);
+        }
         assert!(!out.contains(&Deed::Attack(ANA)) && brain.skull_hunt.target().is_none(), "{why} {out:?}");
     }
 }
@@ -102,6 +105,7 @@ fn three_in_one_fight_or_split_between_two() {
         assert!(decide(&mut third, &world).contains(&Deed::Attack(ANA)));
         let (mut fourth, other) = beside(&first, 4, Tie::Friend);
         assert!(!decide(&mut fourth, &other).contains(&Deed::Attack(ANA)));
+        assert_eq!(fourth.refusals(), ["lets Ana be: already enough hunters"]);
         let bands = second.shared.bands.borrow();
         assert_eq!(bands.skull_hunts.hunting["ana"].len(), if split { 2 } else { 3 });
         assert_eq!(bands.skull_hunts.hunting.len(), if split { 2 } else { 1 });
@@ -127,6 +131,7 @@ fn one_more_decision_after_refusing_alone() {
             Rng::seeded(seed)
         };
         assert_eq!(turn(&mut brain, &other, 13.0).contains(&Deed::Attack(ANA)), accepts);
+        assert_eq!(brain.refusals(), ["lets Ana be: not today"]);
         Rc::make_mut(&mut brain.behavior).hunts.joins = 1.0;
         for now in [14.0, 15.0, 16.0] {
             brain.last_step = now;
