@@ -388,8 +388,8 @@ impl Open {
             Deed::Attack(0) => Did::StopAttack,
             Deed::Attack(id) => Did::Attack { id: self.met(world, *id)? },
             // The words of a spell, and only those: everything else is talk.
-            Deed::Say(Speech::Say(words)) if knowledge.is_spell(words) => {
-                let words = words.trim();
+            Deed::Say(Speech::Say(text)) => {
+                let Some(words) = knowledge.cast_words(text) else { return Some(Did::Say) };
                 let heals = knowledge.healing.iter().any(|spell| spell.words.eq_ignore_ascii_case(words));
                 Did::Cast { spell: words.to_string(), heals }
             }
