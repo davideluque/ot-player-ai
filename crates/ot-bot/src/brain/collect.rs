@@ -1,7 +1,7 @@
 //! The same choice at a body, at home and at the counter.
 
 use super::pack::{Loot, Pack};
-use super::shopping;
+use super::{gear, shopping};
 use crate::knowledge::{Knowledge, PlaceKind};
 use crate::world::World;
 use ot_data::items::{ItemGroup, ItemKind, WeaponKind};
@@ -24,6 +24,10 @@ impl Pack {
             return false;
         }
         let items = world.items();
+        // What a shop sells is worth a place only if the bot will grow into it.
+        if value.equipment && k.on_sale.contains(&id) && !gear::is_for_later(world, self.vocation(), id) {
+            return false;
+        }
         let Some(kind) = items.get(id) else { return false };
         let name = items.name(id).to_lowercase();
         (1..=WEIGHT).contains(&kind.weight)

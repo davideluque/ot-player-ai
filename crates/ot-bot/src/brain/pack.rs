@@ -407,7 +407,6 @@ impl Pack {
     pub fn on_events(&mut self, events: &[Event], rules: &Rules, now: f64) {
         for event in events {
             match event {
-                Event::Message { class: Notice::Small, .. } if self.depot.at_booth() => self.depot.refused = true,
                 Event::SelfMoved { .. } => {
                     if let Some(job) = self.job.as_mut() {
                         job.moved = true;
@@ -416,6 +415,7 @@ impl Pack {
                 Event::Message { class: Notice::Small, text } if text == rules.lines.full => {
                     self.next_meal = now + FULL_SECONDS;
                 }
+                Event::Message { class: Notice::Small, .. } if self.depot.at_booth() => self.depot.refused = true,
                 // What is in the bank outlives the bot; the rest it must look at anew.
                 Event::Died => {
                     let balance = self.shops.balance();
@@ -522,6 +522,9 @@ impl Pack {
             return false;
         }
         let Some(arms) = world.item_types().arms(item) else { return true };
+        if world.items().gear(item).is_some_and(|g| !gear::fits(world, self.vocation(), g)) {
+            return false;
+        }
         let ammo = arms.kind == WeaponKind::Ammunition;
         if (ammo || thrown(arms)) && arms.level > u32::from(world.stats.level) {
             return false;
@@ -530,7 +533,7 @@ impl Pack {
     }
 
     /// Keeps the backpack open: that is how the bot knows what it carries.
-    pub fn tick(&mut self, world: &World, now: f64, rng: &mut Rng, out: &mut Vec<Deed>) {
+    pub fn tick(&mut self, world: &World, knowledge: &Knowledge, now: f64, rng: &mut Rng, out: &mut Vec<Deed>) {
         self.late.retain(|(_, _, asked)| now - asked <= 10.0);
         let opened = |(number, item, _): &(u8, u16, f64)| {
             world.containers.get(number).is_some_and(|c| c.item.is_some_and(|it| it.id == *item))
@@ -552,7 +555,7 @@ impl Pack {
         }
         if self.bag.is_some() {
             self.look_into_the_quiver(world, now, rng, out);
-            self.arm(world, now, rng, out);
+            self.arm(world, knowledge, now, rng, out);
             self.change_coins(world, now, rng, out);
             return;
         }
@@ -666,7 +669,7 @@ impl Pack {
 
     /// Sees to it that a bot holds the weapon it would fight with, and has its
     /// arrows in the belt: one thing at a time, as hands do it.
-    fn arm(&mut self, world: &World, now: f64, rng: &mut Rng, out: &mut Vec<Deed>) {
+    fn arm(&mut self, world: &World, knowledge: &Knowledge, now: f64, rng: &mut Rng, out: &mut Vec<Deed>) {
         if let Some(Arming { wore, had, at, item, putting_on, upgrade }) = &self.arming {
             let moved = match *putting_on {
                 Some(slot) => world.inventory[slot].is_some_and(|worn| worn.id == *item),
@@ -674,6 +677,9 @@ impl Pack {
                 None => world.inventory != *wore || self.carried(world) != had.as_slice(),
             };
             if moved {
+                if putting_on.is_some() {
+                    self.depot.fetched.retain(|id| id != item);
+                }
                 // The old piece is for the shop now, and the new one is not.
                 if let (true, Some(slot)) = (*upgrade, *putting_on) {
                     let old = wore[slot].map(|piece| piece.id);
@@ -690,8 +696,15 @@ impl Pack {
                 if putting_on.is_some() && times >= REFUSALS {
                     // Not for its level or vocation: something else may do.
                     self.unwearable.push(*item);
-                    if *upgrade && self.shops.for_sale(*item) == 0 {
-                        self.shops.took_to_sell(*item, 1);
+                    if !self.depot.fetched.contains(item) {
+                        // After a restart a valuable piece may have come from the box.
+                        let find = self.depot.limits.zip(knowledge.values.get(item));
+                        let valuable = find.is_some_and(|(limit, v)| v.equipment && v.effort > limit.effort);
+                        if world.rules.depot.is_some() && valuable {
+                            self.depot.fetched.push(*item);
+                        } else if *upgrade && self.shops.for_sale(*item) == 0 {
+                            self.shops.took_to_sell(*item, 1);
+                        }
                     }
                     self.in_vain = (0, 0);
                 } else {
@@ -737,12 +750,10 @@ impl Pack {
             self.asks(now, rng);
             return;
         }
-        // Better equipment, between two fights: dropped onto the old piece, which
-        // the server puts where the new one was.
         if fighting {
             return;
         }
-        if let Some((index, slot)) = gear::best(world, &self.vocation, &self.unwearable, &bag.items) {
+        if let Some((index, slot)) = gear::best(world, &self.vocation, &self.unwearable, &bag.items, free > 0) {
             let (item, from) = (bag.items[index], Place::Held { container: number, index: index as u8 });
             if waits(item.id) {
                 return;
@@ -909,7 +920,7 @@ impl Pack {
                 && self.chosen_weapon(world) == Some(item))
     }
 
-    fn chosen_weapon(&self, world: &World) -> Option<u16> {
+    pub(super) fn chosen_weapon(&self, world: &World) -> Option<u16> {
         let bag = self.carried(world);
         let prefers = prefers(world.rules, &self.vocation);
         let can_use = |id| self.can_use(world, id);
@@ -917,12 +928,17 @@ impl Pack {
         Some(bag[chosen.carried?].id)
     }
 
-    /// The bow of an archer out of arrows, or a shield put away for a two-handed weapon.
+    /// One piece stays in the bag for later use or return to the box.
     pub(super) fn put_aside(&self, world: &World, id: u16) -> bool {
+        if self.refuses(id) && self.depot.fetched.contains(&id) {
+            return true;
+        }
         let kind = |id| world.items().arms(id).map(|a| a.kind);
         match kind(id) {
             Some(WeaponKind::Distance) => prefers(world.rules, &self.vocation) == Some(WeaponKind::Distance),
-            Some(WeaponKind::Shield) => !world.inventory.items().any(|it| kind(it.id) == Some(WeaponKind::Shield)),
+            Some(WeaponKind::Shield) => {
+                self.can_use(world, id) && !world.inventory.items().any(|it| kind(it.id) == Some(WeaponKind::Shield))
+            }
             _ => false,
         }
     }
@@ -1735,6 +1751,24 @@ fn is_ammo(arms: &Arms, kind: &str) -> bool {
     arms.kind == WeaponKind::Ammunition && arms.ammo.as_deref() == Some(kind)
 }
 
+/// What has to go in the bag before taking up this weapon.
+pub(super) fn in_the_way<'a>(
+    items: &'a ItemTypes,
+    inventory: &'a Inventory,
+    weapon: &'a Arms,
+) -> impl Iterator<Item = (Slot, Item)> + Clone + 'a {
+    HANDS.into_iter().filter_map(move |slot| {
+        let item = inventory[slot]?;
+        if slot != WEAPON_HAND && is_quiver(items, item.id) {
+            return None;
+        }
+        let blocks = weapon.two_handed
+            || slot == WEAPON_HAND
+            || items.arms(item.id).is_some_and(|a| a.two_handed || fights(a.kind));
+        blocks.then_some((slot, item))
+    })
+}
+
 /// The next thing to move so that the bot holds the weapon it would fight
 /// with: what is in the way goes into the backpack, the weapon into the hand,
 /// the ammunition into the belt. A bow with nothing left to shoot is put away.
@@ -1782,17 +1816,8 @@ fn arming(
         if fighting && thrown(choice.arms) && HANDS.iter().filter_map(held).any(in_use) {
             return None;
         }
-        // Hands in the way go first: another weapon, a shield where a bow needs
-        // both hands, arrows the shop put there.
-        let in_the_way = |(slot, item): &(Slot, Item)| {
-            // A quiver goes with the bow, however many hands that takes.
-            if *slot != WEAPON_HAND && is_quiver(items, item.id) {
-                return false;
-            }
-            choice.arms.two_handed || *slot == WEAPON_HAND || arms(item).is_some_and(|a| a.two_handed || fights(a.kind))
-        };
         // If only the shield fits, the spear stays in hand and the shield goes straight back on.
-        let mut blocked = HANDS.iter().filter_map(held).filter(in_the_way);
+        let mut blocked = in_the_way(items, inventory, choice.arms);
         if blocked.clone().count() > free {
             return None;
         }
@@ -1953,7 +1978,7 @@ pub(crate) mod tests {
                     world.creatures.remove(&rat);
                 }
                 let mut out = Vec::new();
-                pack.arm(&world, f64::from(tick), &mut rng, &mut out);
+                pack.arm(&world, &Knowledge::default(), f64::from(tick), &mut rng, &mut out);
                 for step in out {
                     moves.push(tick);
                     carry_out(&step, &mut world.inventory, &mut world.containers.get_mut(&0).unwrap().items);
@@ -2109,7 +2134,7 @@ pub(crate) mod tests {
             let mut moves = Vec::new();
             for tick in start..start + 240 {
                 let mut out = Vec::new();
-                pack.tick(world, f64::from(tick) * 0.25, &mut rng, &mut out);
+                pack.tick(world, &Knowledge::default(), f64::from(tick) * 0.25, &mut rng, &mut out);
                 for deed in out {
                     match deed {
                         Deed::UseItem { item_id: QUIVER, index, .. } => {
@@ -2187,6 +2212,70 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_druid_waits_for_the_level_of_its_rod() {
+        let mut types = items();
+        types.set_gear(
+            WAND,
+            ot_data::items::Gear {
+                on: ot_data::items::WornOn::WeaponHand,
+                worth: 10,
+                line: "wand".into(),
+                level: 9,
+                vocations: vec!["druid".into()],
+            },
+        );
+        let mut world = World::new(std::rc::Rc::new(types), crate::profile::rules());
+        world.inventory[WEAPON_HAND] = Some(Item::new(SPEAR));
+        world.inventory[BACK] = Some(Item::new(BACKPACK));
+        world.containers.insert(0, Container { capacity: 2, items: vec![Item::new(WAND)], ..Default::default() });
+        let mut pack = Pack::of("druid").with_open_bag(0);
+        pack.shops.took_to_sell(WAND, 1);
+        let mut rng = Rng::seeded(1);
+        let mut out = Vec::new();
+        world.stats.level = 8;
+        pack.tick(&world, &Knowledge::default(), 1.0, &mut rng, &mut out);
+        assert!(out.is_empty());
+        world.stats.level = 9;
+        assert!(pack.needs_gear(&world, WAND));
+        for tick in 2..20 {
+            pack.tick(&world, &Knowledge::default(), f64::from(tick), &mut rng, &mut out);
+            for deed in out.drain(..) {
+                carry_out(&deed, &mut world.inventory, &mut world.containers.get_mut(&0).unwrap().items);
+            }
+        }
+        assert_eq!(world.inventory[WEAPON_HAND], Some(Item::new(WAND)));
+    }
+
+    #[test]
+    fn an_archer_puts_aside_only_a_shield_it_can_use() {
+        let mut types = items_with_quivers();
+        types.set_gear(
+            SHIELD,
+            ot_data::items::Gear {
+                on: ot_data::items::WornOn::Shield,
+                worth: 10,
+                line: String::new(),
+                level: 9,
+                vocations: vec!["paladin".into()],
+            },
+        );
+        let mut world = World::new(std::rc::Rc::new(types), crate::profile::rules());
+        world.inventory[WEAPON_HAND] = Some(Item::new(BOW));
+        world.inventory[QUIVER_HAND] = Some(Item::new(QUIVER));
+        world.containers.insert(0, Container { items: vec![Item::new(SHIELD)], ..Default::default() });
+        for (vocation, level, refused, spare) in
+            [("knight", 9, false, 1), ("paladin", 8, false, 1), ("paladin", 9, true, 1), ("paladin", 9, false, 0)]
+        {
+            let mut pack = Pack::of(vocation).with_open_bag(0);
+            world.stats.level = level;
+            if refused {
+                pack.refused(SHIELD);
+            }
+            assert_eq!(pack.spares(&world)[&SHIELD], spare);
+        }
+    }
+
+    #[test]
     fn better_equipment_from_the_backpack_goes_on_and_the_old_piece_is_for_sale() {
         const OLD: u16 = 12;
         const PLATE: u16 = 13;
@@ -2199,12 +2288,17 @@ pub(crate) mod tests {
         world.inventory[WEAPON_HAND] = Some(Item::new(SWORD));
         world.inventory[Slot::Armor] = Some(Item::new(OLD));
         world.inventory[BACK] = Some(Item::new(BACKPACK));
-        let bag = |id| Container { item: Some(Item::new(BACKPACK)), items: vec![Item::new(id)], ..Default::default() };
+        let bag = |id| Container {
+            item: Some(Item::new(BACKPACK)),
+            capacity: 2,
+            items: vec![Item::new(id)],
+            ..Default::default()
+        };
         world.containers.insert(0, bag(PLATE));
         let mut rng = Rng::seeded(1);
         let mut run = |pack: &mut Pack, world: &World, now: f64| {
             let mut out = Vec::new();
-            pack.tick(world, now, &mut rng, &mut out);
+            pack.tick(world, &Knowledge::default(), now, &mut rng, &mut out);
             out
         };
         let swap = Deed::MoveThing {
@@ -2215,20 +2309,26 @@ pub(crate) mod tests {
         };
         let mut pack = Pack::of("knight").with_open_bag(0);
         pack.shops.took_to_sell(PLATE, 1);
-        assert_eq!(run(&mut pack, &world, 1.0), std::slice::from_ref(&swap));
-        assert!(!pack.hands_free(1.1));
+        world.containers.get_mut(&0).unwrap().items.push(Item::new(HAM));
+        for now in [1.0, 5.0, 10.0, 15.0] {
+            assert!(run(&mut pack, &world, now).is_empty(), "the bag is full");
+        }
+        assert!(!pack.refuses(PLATE));
+        world.containers.get_mut(&0).unwrap().items.pop();
+        assert_eq!(run(&mut pack, &world, 16.0), std::slice::from_ref(&swap));
+        assert!(!pack.hands_free(16.1));
         // A change elsewhere, even the same item in a free hand, says nothing about the armour.
         world.inventory[QUIVER_HAND] = Some(Item::new(PLATE));
-        assert!(run(&mut pack, &world, 1.1).is_empty());
+        assert!(run(&mut pack, &world, 16.1).is_empty());
         assert_eq!(pack.dressed, None);
         assert_eq!((pack.shops.for_sale(OLD), pack.shops.for_sale(PLATE)), (0, 1));
         world.inventory[QUIVER_HAND] = None;
         world.inventory[Slot::Armor] = None;
-        assert!(run(&mut pack, &world, 1.2).is_empty());
+        assert!(run(&mut pack, &world, 16.2).is_empty());
         assert_eq!(pack.dressed, None, "the old piece off is not the new one on");
         world.inventory[Slot::Armor] = Some(Item::new(PLATE));
         world.containers.insert(0, bag(OLD));
-        assert!((2..100).all(|now| run(&mut pack, &world, f64::from(now)).is_empty()), "once is enough");
+        assert!((17..100).all(|now| run(&mut pack, &world, f64::from(now)).is_empty()), "once is enough");
         assert_eq!((pack.shops.for_sale(OLD), pack.shops.for_sale(PLATE)), (1, 0));
         assert_eq!(pack.dressed, Some((PLATE, Some(OLD))));
         // Refused twice: it goes to the shop once, even if it was on the list already.
@@ -2258,26 +2358,26 @@ pub(crate) mod tests {
         let mut pack = Pack { next_try: Some(1.0), ..Pack::default() };
         let (mut rng, mut out) = (Rng::seeded(1), Vec::new());
         assert!(pack.eat(&eat, &world, &knowledge, &mut rng, 1.0, &mut out).is_some());
-        pack.tick(&world, 1.1, &mut rng, &mut out);
+        pack.tick(&world, &knowledge, 1.1, &mut rng, &mut out);
         assert!(matches!(out[..], [Deed::UseItem { item_id: HAM, .. }]));
         out.clear();
-        pack.tick(&world, 6.0, &mut rng, &mut out);
+        pack.tick(&world, &knowledge, 6.0, &mut rng, &mut out);
         assert!(matches!(out[..], [Deed::UseItem { item_id: BACKPACK, .. }]));
         assert!(pack.eat(&eat, &world, &knowledge, &mut rng, 6.0, &mut out).is_none());
         let bag = Container { item: Some(Item::new(BACKPACK)), items: vec![Item::new(SWORD)], ..Default::default() };
         world.containers.insert(0, bag);
         out.clear();
-        pack.tick(&world, 6.1, &mut rng, &mut out);
-        pack.tick(&world, 6.2, &mut rng, &mut out);
+        pack.tick(&world, &knowledge, 6.1, &mut rng, &mut out);
+        pack.tick(&world, &knowledge, 6.2, &mut rng, &mut out);
         assert!(out.is_empty());
-        pack.tick(&world, 9.0, &mut rng, &mut out);
+        pack.tick(&world, &knowledge, 9.0, &mut rng, &mut out);
         assert!(matches!(out[..], [Deed::MoveThing { item_id: SWORD, .. }]));
         assert!(pack.eat(&eat, &world, &knowledge, &mut rng, 9.1, &mut out).is_none());
         world.containers.get_mut(&0).unwrap().items.clear();
-        pack.tick(&world, 9.2, &mut rng, &mut out);
+        pack.tick(&world, &knowledge, 9.2, &mut rng, &mut out);
         assert!(pack.arming.is_some(), "the sword left the bag but has yet to reach the hand");
         world.inventory[WEAPON_HAND] = Some(Item::new(SWORD));
-        pack.tick(&world, 9.3, &mut rng, &mut out);
+        pack.tick(&world, &knowledge, 9.3, &mut rng, &mut out);
         assert!(pack.arming.is_none());
         assert_eq!(pack.last_request(), 9.0);
         assert!(pack.eat(&eat, &world, &knowledge, &mut rng, 12.0, &mut out).is_some());
@@ -2295,7 +2395,7 @@ pub(crate) mod tests {
         let (mut pack, mut rng) = (Pack::of("paladin").with_open_bag(0), Rng::seeded(1));
         let mut asks = |pack: &mut Pack, world: &World, now: f64| {
             let mut out = Vec::new();
-            pack.tick(world, now, &mut rng, &mut out);
+            pack.tick(world, &Knowledge::default(), now, &mut rng, &mut out);
             out
         };
         assert!(matches!(asks(&mut pack, &world, 1.0)[..], [Deed::UseItem { .. }]), "it looks into the quiver");
@@ -2354,7 +2454,7 @@ pub(crate) mod tests {
         pack.job = Some(Job { at, ..Job::default() });
         let mut asks = |now: f64| {
             let mut out = Vec::new();
-            pack.tick(&world, now, &mut rng, &mut out);
+            pack.tick(&world, &Knowledge::default(), now, &mut rng, &mut out);
             out
         };
         assert!(asks(JOB_SECONDS).is_empty(), "its hands are at the body");
@@ -2730,7 +2830,7 @@ pub(crate) mod tests {
                 if let Some(from) = world.pos.replace(to).filter(|from| *from != to) {
                     pack.on_events(&[Event::SelfMoved { from, to }], world.rules, now);
                 }
-                pack.tick(&world, now, &mut rng, &mut out);
+                pack.tick(&world, &knowledge, now, &mut rng, &mut out);
                 if !fights {
                     pack.loot(&loot, &world, &knowledge, &mut mover, &mut rng, false, now, &mut out);
                 }
@@ -2827,7 +2927,7 @@ pub(crate) mod tests {
         let ask = Deed::UseItem { at: Place::Worn(QUIVER_HAND), item_id: QUIVER, index: 1 };
         let mut asks = |pack: &mut Pack, world: &World, now: f64| {
             let mut out = Vec::new();
-            pack.tick(world, now, &mut rng, &mut out);
+            pack.tick(world, &Knowledge::default(), now, &mut rng, &mut out);
             out
         };
         assert_eq!(asks(&mut pack, &world, 1.0), std::slice::from_ref(&ask));
@@ -2859,7 +2959,7 @@ pub(crate) mod tests {
             let (mut pack, mut rng, mut all) = (Pack::of("knight").with_open_bag(0), Rng::seeded(1), Vec::new());
             for t in 10..600 {
                 let mut out = Vec::new();
-                pack.tick(&world, f64::from(t) / 10.0, &mut rng, &mut out);
+                pack.tick(&world, &Knowledge::default(), f64::from(t) / 10.0, &mut rng, &mut out);
                 if works && !out.is_empty() {
                     // The new coin fills up the pile of platinum, which is next.
                     let items = &mut world.containers.get_mut(&0).unwrap().items;
