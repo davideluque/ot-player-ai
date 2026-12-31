@@ -27,8 +27,11 @@ use ot_game::{Deed, Stance};
 use std::collections::{HashMap, HashSet};
 
 pub(super) fn marked_foe(foe: &Creature) -> bool {
-    !super::company::in_a_party(foe.party_shield)
-        && matches!(foe.skull, Skull::Yellow | Skull::White | Skull::Red | Skull::Black)
+    !super::company::in_a_party(foe.party_shield) && hostile_skull(foe.skull)
+}
+
+fn hostile_skull(skull: Skull) -> bool {
+    matches!(skull, Skull::Yellow | Skull::White | Skull::Red | Skull::Black)
 }
 
 fn direct(s: &Spell) -> bool {
@@ -329,8 +332,10 @@ pub struct Reflexes {
     /// Low health or a blow it may not survive would alone make it run.
     pub(super) runs_for_life: bool,
     next_remedy: f64,
+    /// First attacker and victim of each player fight this bot saw, and the last blow.
+    player_fights: HashMap<(u32, u32), f64>,
     /// Give a potion or spell time to help before trying the other.
-    pub(super) next_aid: f64,
+    next_aid: f64,
     /// The same for potions: the server has the next one wait, but no spell.
     next_potion: f64,
     /// When each spell may be said again: some have a long pause of their own.
@@ -561,6 +566,7 @@ impl Reflexes {
                     self.dull.interrupted(now);
                     self.attackers.clear();
                     self.player_blows.clear();
+                    self.player_fights.clear();
                     self.clearing = None;
                     // It wakes up with less on it: what it knew of blows is no use.
                     (self.blows_from, self.hardest) = Default::default();
@@ -777,17 +783,59 @@ impl Reflexes {
         self.next_remedy = now + pause + rng.range(0.15, 0.7);
     }
 
+    pub(super) fn saw_player_blow(&mut self, by: u32, who: u32, now: f64) {
+        self.player_fights.retain(|_, at| now - *at <= LET_GO_SECONDS);
+        // A reply keeps the fight alive without changing who started it.
+        if let Some(at) = self.player_fights.get_mut(&(who, by)) {
+            *at = now;
+        } else {
+            self.player_fights.insert((by, who), now);
+        }
+    }
+
+    pub(super) fn may_aid(&self, pack: &super::pack::Pack, friend: &Creature, bot: bool, now: f64) -> bool {
+        if now < self.next_aid
+            || self.remedy_pending(now)
+            || pack.band.as_ref().is_some_and(|(bands, owner)| bands.borrow().just_helped(*owner, friend.id))
+        {
+            return false;
+        }
+        if bot {
+            return true;
+        }
+        if self.attackers.get(&friend.id).is_some_and(|at| now - at < CALM_AFTER_SECONDS) {
+            return false;
+        }
+        let mut defended = false;
+        for (&(by, who), &at) in &self.player_fights {
+            if now - at <= LET_GO_SECONDS {
+                if by == friend.id {
+                    return false;
+                }
+                defended |= who == friend.id;
+            }
+        }
+        defended || !hostile_skull(friend.skull)
+    }
+
+    pub(super) fn aided(&mut self, pack: &super::pack::Pack, id: u32, until: f64) {
+        self.next_aid = until;
+        if let Some((bands, owner)) = &pack.band {
+            bands.borrow_mut().helped(*owner, id);
+        }
+    }
+
     /// Keep enough mana for one good heal of its own.
-    pub(super) fn friend_spell<'a>(
+    fn friend_spell<'a>(
         &self,
         world: &World,
         knowledge: &'a crate::knowledge::Knowledge,
         vocation: &str,
-        distance: Option<u32>,
+        distance: u32,
         now: f64,
     ) -> Option<&'a Spell> {
         let stats = &world.stats;
-        if knowledge.healing_others.is_empty() || stats.mana == 0 {
+        if stats.mana == 0 {
             return None;
         }
         let known = |s: &&Spell| {
@@ -804,11 +852,8 @@ impl Reflexes {
             .iter()
             .filter(known)
             .filter(|s| s.mana.saturating_add(keep) <= stats.mana)
-            .filter(|s| {
-                distance.is_none_or(|tiles| {
-                    (s.range == 0 || tiles <= s.range) && self.ready_at.get(&s.words).is_none_or(|at| now >= *at)
-                })
-            })
+            .filter(|s| s.range == 0 || distance <= s.range)
+            .filter(|s| self.ready_at.get(&s.words).is_none_or(|at| now >= *at))
             .max_by_key(|s| (s.level, s.mana))
     }
 
@@ -818,7 +863,8 @@ impl Reflexes {
         defs: &ReflexDefs,
         around: &Surroundings,
         me: Me,
-        ally: impl Fn(&Creature) -> bool,
+        pack: &super::pack::Pack,
+        ally: impl Fn(&Self, &Creature) -> bool,
         rng: &mut Rng,
         now: f64,
         out: &mut Vec<Deed>,
@@ -828,7 +874,6 @@ impl Reflexes {
         let here = world.pos?;
         if knowledge.healing_others.is_empty()
             || now < self.next_remedy
-            || now < self.next_aid
             || world.dead
             || knowledge.is_safe(here)
             || self.pressed
@@ -848,13 +893,13 @@ impl Reflexes {
                 && c.pos.z == here.z
                 && c.health_percent > 0
                 && f64::from(c.health_percent) < heal.below * 100.0
-                && ally(c)
+                && ally(self, c)
                 && !knowledge.is_safe(c.pos)
                 && world.clear_shot(here, c.pos)
         });
         let (friend, spell) = hurt
             .filter_map(|c| {
-                let spell = self.friend_spell(world, knowledge, me.vocation, Some(c.pos.distance(here)), now)?;
+                let spell = self.friend_spell(world, knowledge, me.vocation, c.pos.distance(here), now)?;
                 Some((c, spell))
             })
             .min_by_key(|(c, _)| (c.health_percent, c.id))?;
@@ -863,7 +908,7 @@ impl Reflexes {
         }
         out.push(Deed::Say(Speech::Say(format!("{} \"{}", spell.words, friend.name))));
         self.said_heal(world, spell, rng, now);
-        self.next_aid = self.next_remedy;
+        self.aided(pack, friend.id, self.next_remedy);
         Some(format!("healing {} with {}", friend.name, spell.words))
     }
 
@@ -1792,14 +1837,30 @@ impl Reflexes {
         has: impl Iterator<Item = &'a ot_game::Item>,
         now: f64,
     ) -> Option<u32> {
-        let (heal, (world, knowledge)) = (defs.heal.as_ref()?, around);
+        let (world, knowledge) = around;
+        if !self.has_mana_potion(defs, world, vocation, has, now) {
+            return None;
+        }
         let good = |remedy: &str| self.refused.get(remedy).is_none_or(|until| *until <= now);
-        let kinds = heal.mana_potions.iter().filter(|p| p.fits(vocation, world.stats.level) && good(&p.name));
-        let kinds: Vec<u16> = kinds.filter_map(|p| world.item_types().id_of(&p.name)).collect();
-        has.into_iter().find(|item| kinds.contains(&item.id))?;
         let spells = knowledge.healing.iter().filter(|s| s.castable_by(vocation, u32::from(world.stats.level)));
         let spells = spells.filter(|s| good(&s.words) && s.mana <= world.stats.max_mana);
         spells.max_by_key(|s| (s.level, s.mana)).map(|s| s.mana)
+    }
+
+    pub(super) fn has_mana_potion<'a>(
+        &self,
+        defs: &ReflexDefs,
+        world: &World,
+        vocation: &str,
+        mut has: impl Iterator<Item = &'a ot_game::Item>,
+        now: f64,
+    ) -> bool {
+        let Some(heal) = &defs.heal else { return false };
+        let kinds = heal.mana_potions.iter().filter(|p| {
+            p.fits(vocation, world.stats.level) && self.refused.get(&p.name).is_none_or(|until| *until <= now)
+        });
+        let kinds: Vec<u16> = kinds.filter_map(|p| world.item_types().id_of(&p.name)).collect();
+        has.any(|item| kinds.contains(&item.id))
     }
 
     /// Whether it has drunk its last potion, and has hardly any mana for a spell. Never of

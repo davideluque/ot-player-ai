@@ -61,6 +61,7 @@ struct Rescue {
 pub struct Rescuer {
     current: Option<Rescue>,
     left_alone: Vec<(u32, f64)>,
+    next_potion: f64,
 }
 
 impl Rescuer {
@@ -157,9 +158,17 @@ impl Rescuer {
 
     /// A potion for a friend right beside the bot who needs it more: that takes a
     /// free hand and no steps.
-    pub fn heal(&mut self, eye: &Eye, people: &mut People, reflexes: &mut Reflexes, out: &mut Vec<Deed>) {
+    pub fn heal(
+        &mut self,
+        eye: &Eye,
+        people: &mut People,
+        reflexes: &mut Reflexes,
+        is_bot: &dyn Fn(&str) -> bool,
+        out: &mut Vec<Deed>,
+    ) {
         let (world, now) = (eye.around.world, eye.now);
-        let Some(here) = world.pos.filter(|_| now >= reflexes.next_aid) else { return };
+        let roles = !eye.around.knowledge.healing_others.is_empty();
+        let Some(here) = world.pos.filter(|_| now >= self.next_potion) else { return };
         let monsters = || world.visible_creatures().filter(|c| c.kind == CreatureKind::Monster && c.health_percent > 0);
         let friend = world.visible_creatures().find(|c| {
             let near = |at: Position| at.z == c.pos.z && at.distance(c.pos) <= 1;
@@ -171,7 +180,11 @@ impl Rescuer {
                 && near(here)
                 && monsters().any(|monster| near(monster.pos))
                 && people.tie(&c.name).good()
-                && !people.in_a_feud(&c.name, now)
+                && if roles {
+                    reflexes.may_aid(eye.pack, c, is_bot(&c.name), now)
+                } else {
+                    !people.in_a_feud(&c.name, now)
+                }
         });
         let Some(friend) = friend else { return };
         let Some(item_id) = spare_potion(world, eye.potions, eye.pack) else { return };
@@ -179,7 +192,10 @@ impl Rescuer {
             return;
         }
         out.push(Deed::UseOnCreature { from: Place::Anywhere, item_id, creature_id: friend.id });
-        reflexes.next_aid = now + super::company::POTION_PAUSE_SECONDS;
+        self.next_potion = now + super::company::POTION_PAUSE_SECONDS;
+        if roles {
+            reflexes.aided(eye.pack, friend.id, self.next_potion);
+        }
         people.tell_for_good(Topic::Help.story(format!("gives {} a potion", friend.name)), now);
     }
 }

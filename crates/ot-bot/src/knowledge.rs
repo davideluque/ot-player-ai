@@ -608,10 +608,10 @@ impl Knowledge {
     }
 
     pub fn learn_spells(&mut self, spells: &Spells) {
-        let said = spells.iter().filter(|s| !s.words.is_empty() && !s.words.starts_with('#'));
-        self.spell_words = said.map(|s| s.words.to_lowercase()).collect();
+        let said = || spells.iter().filter(|s| !s.words.is_empty() && !s.words.starts_with('#'));
+        self.spell_words = said().map(|s| s.words.to_lowercase()).collect();
         self.healing = spells.iter().filter(|s| s.heals_the_caster() && !s.need_learn).cloned().collect();
-        self.healing_others = spells.iter().filter(|s| s.heals_a_friend() && !s.need_learn).cloned().collect();
+        self.healing_others = said().filter(|s| s.heals_a_friend() && !s.need_learn).cloned().collect();
         let strikes = |s: &&Spell| (s.strikes_one() || s.strikes_around()) && !s.need_learn;
         self.strikes = spells.iter().filter(strikes).cloned().collect();
         self.runes = spells

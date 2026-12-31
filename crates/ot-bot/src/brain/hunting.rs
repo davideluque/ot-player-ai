@@ -26,7 +26,7 @@ const HEALTH_PER_CUT: f64 = 20.0;
 const LEAST_CUT: f64 = 5.0;
 /// What fists take off a monster each second.
 const BARE_CUT: f64 = 2.0;
-/// A fit fighter and a healer let the party try a little above its level.
+/// A fighter and a healer let the party try a little above its level.
 const HEALER_FACTOR: f64 = 1.10;
 /// Those who help see a player in trouble this far off, and count as badly hurt
 /// whoever is at this share of their health or below; for the sociable it is more.
@@ -248,6 +248,14 @@ pub fn wants_gold(owns: u32, greedy: f64, level: u32) -> f64 {
 }
 
 impl Hunter {
+    pub(super) fn supported_level(&self) -> u32 {
+        if self.supported && self.party > 1 && self.courage.is_some() && !self.bare_handed {
+            (f64::from(self.level) * HEALER_FACTOR) as u32
+        } else {
+            self.level
+        }
+    }
+
     // Keep the health estimate for judging danger.
     fn damage_per_second(&self) -> f64 {
         let alone = if self.bare_handed { BARE_CUT } else { cut(self.max_health) };
@@ -306,11 +314,8 @@ pub fn suits(ground: &Ground, hunter: &Hunter) -> bool {
 fn is_up_to(ground: &Ground, hunter: &Hunter) -> bool {
     // No healer saves somebody who falls in a blow or two.
     let survives = ground.threat.as_ref().is_some_and(|t| t.worst_hit < hunter.max_health.div_ceil(2));
-    if hunter.party > 1 && hunter.supported && survives {
-        let level = (f64::from(hunter.level) * HEALER_FACTOR) as u32;
-        return dares(&ground.fits, &Hunter { level, ..*hunter });
-    }
-    dares(&ground.fits, hunter)
+    let level = if survives { hunter.supported_level() } else { hunter.level };
+    dares(&ground.fits, &Hunter { level, ..*hunter })
 }
 
 /// Whether the bot stands its ground against one of these wherever it meets it, though
