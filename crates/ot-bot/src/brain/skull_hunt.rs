@@ -18,6 +18,7 @@ const HUNTERS: usize = 3;
 const WEEK: u64 = 7 * 86_400;
 const WAIT_SECONDS: f64 = 40.0;
 const HURT_SHARE: f64 = 0.8;
+const STILL_WELL: f64 = 0.7;
 /// A blow this soon after the bot let go was still meant for the fight.
 const LAST_BLOWS: f64 = 6.0;
 const KILL_WITHIN_SECONDS: f64 = 10.0;
@@ -631,12 +632,15 @@ impl Brain {
         out: &mut Vec<Deed>,
     ) -> Option<u32> {
         let id = self.skull_hunt.target()?;
-        let duel::Response { advice, armed, .. } = fight.response;
+        let duel::Response { advice, armed, monsters, .. } = fight.response;
         let (reason, lost) = match self.check_chase(world, people, now) {
             Err(why) => (why, false),
             Ok(_) if !armed => (UNARMED, advice.runs),
             Ok(_) if advice.runs || advice.stays => (FLEEING, true),
-            Ok(_) if fight.response.monsters > 0 => (UNDER_ATTACK, false),
+            // Nobody lets go because of one frog, unless it begins to hurt.
+            Ok(_) if monsters > 1 || (monsters == 1 && reflexes::health_share(world) < STILL_WELL) => {
+                (UNDER_ATTACK, false)
+            }
             Ok(_) => return Some(id),
         };
         self.end_skull_hunt(reason, lost, now, people);
@@ -2154,6 +2158,28 @@ runes = [{ name = "bolt rune", vocations = ["druid"], count = 5, health = 500, k
             rules.chance(Skull::Red, Tie::Stranger, 0.0, false) < 0.6
                 && rules.chance(Skull::Red, Tie::Stranger, 1.0, false) > 0.6
         );
+    }
+
+    #[test]
+    fn one_monster_ends_the_hunt_only_when_it_hurts() {
+        for hunting in [true, false] {
+            for (monsters, health, goes_on) in [(1, 100, true), (1, 65, false), (2, 100, false)] {
+                let (mut brain, mut world) = if hunting { hunter() } else { meeting(Skull::Red) };
+                assert!(decide(&mut brain, &world).contains(&Deed::Attack(ANA)));
+                world.stats.health = world.stats.max_health * health / 100;
+                for (id, dy) in [(RAT, -1), (RAT + 1, 1)].into_iter().take(monsters) {
+                    let beside = world.pos.unwrap().offset(0, dy).unwrap();
+                    appears(&mut world, id, "Snake", beside);
+                    brain.on_events(&world, &[Event::AttackedBy { id }], 11.5);
+                }
+                for now in [12.0, 13.0] {
+                    turn(&mut brain, &world, now);
+                    let case = format!("{hunting} {monsters} {health}");
+                    assert_eq!(brain.skull_hunt.target() == Some(ANA), goes_on, "{case}");
+                    assert_eq!(brain.reflexes.target() == Some(ANA), goes_on, "{case}");
+                }
+            }
+        }
     }
 
     #[test]
