@@ -189,6 +189,10 @@ fn the_joiner_checks_its_own_gate_at_the_start_and_before_another_blow() {
         "wall",
     ] {
         for started in [false, true] {
+            // Once it fights, the ordinary fear for its life decides about these.
+            if started && matches!(why, "hurt" | "mana" | "new" | "no heal") {
+                continue;
+            }
             let (first, _) = leader();
             let (mut brain, mut world) = beside(&first, 2, Tie::Friend);
             if started {
@@ -255,7 +259,7 @@ fn one_lets_go_and_all_three_spare_the_player_for_six_seconds() {
     let (first, world) = leader();
     let (second, mut other) = joined(&first, 2);
     let (third, last) = joined(&first, 3);
-    other.stats.health = 160;
+    other.creatures.get_mut(&ANA).unwrap().skull = Skull::White;
     let mut group = [(second, other), (first, world), (third, last)];
     for (brain, view) in &mut group {
         let out = turn(brain, view, 12.0);

@@ -291,25 +291,6 @@ impl Brain {
         Ok(())
     }
 
-    /// A wound or a shortage can pass while deciding, but ends a fight together.
-    fn skull_readiness(&self, world: &World, supplies: duel::Supplies, now: f64) -> Option<(bool, bool)> {
-        if self.in_the_game_since.is_none_or(|at| now - at < super::SETTLE_IN_SECONDS) {
-            return None;
-        }
-        super::dull::weapon(world)?;
-        let heal = |s: &&ot_data::Spell| {
-            s.castable_by(self.pack.vocation(), u32::from(world.stats.level))
-                && self.reflexes.refused.get(&s.words).is_none_or(|until| now >= *until)
-        };
-        let cost = self.shared.knowledge.healing.iter().filter(heal).map(|s| s.mana).min();
-        let lacks_healing = |mana| supplies.health == 0 && cost.is_none_or(|cost| cost > mana);
-        if world.stats.max_health == 0 || self.behavior.reflexes.heal.is_none() || lacks_healing(world.stats.max_mana) {
-            return None;
-        }
-        let low = supplies.mana_left.is_some_and(|mana| mana <= 0.6) || lacks_healing(world.stats.mana);
-        Some((reflexes::health_share(world) <= 0.8, low))
-    }
-
     pub(super) fn skull_choice(
         &self,
         eye: &duel::Eye,
@@ -322,7 +303,12 @@ impl Brain {
         let world = eye.world;
         let meeting = &self.skull_hunt.meetings[&foe.name.to_lowercase()];
         let at = meeting.decide_at.unwrap_or(now).max(meeting.wait_until);
-        let Some((hurt, low)) = self.skull_readiness(world, eye.supplies, now) else { return Choice::No };
+        let heal = |s: &&ot_data::Spell| {
+            s.castable_by(self.pack.vocation(), u32::from(world.stats.level))
+                && self.reflexes.refused.get(&s.words).is_none_or(|until| now >= *until)
+        };
+        let cost = eye.knowledge.healing.iter().filter(heal).map(|s| s.mana).min();
+        let lacks_healing = |mana| eye.supplies.health == 0 && cost.is_none_or(|cost| cost > mana);
         let bands = self.shared.bands.borrow();
         let joining = meeting.joining.is_some();
         let chance = self.behavior.hunts.chance(people.tie(&foe.name), eye.brave, joining);
@@ -330,6 +316,10 @@ impl Brain {
             || chance == 0.0
             || self.allowed_skull(world, foe, people, now).is_err()
             || !armed
+            || super::dull::weapon(world).is_none()
+            || world.stats.max_health == 0
+            || self.behavior.reflexes.heal.is_none()
+            || lacks_healing(world.stats.max_mana)
             || quarrel::is_too_late(world.rules, (self.clock)())
             || self.making_room.is_some()
             || self.to_shelter
@@ -339,12 +329,15 @@ impl Brain {
             || self.company.begins(now)
             || bands.leads(self.shared.owner)
             || bands.follows(self.shared.owner)
+            || self.in_the_game_since.is_none_or(|at| now - at < super::SETTLE_IN_SECONDS)
         {
             return Choice::No;
         }
 
         // While busy, judge the fight as it would be alone and rested.
         let mut odds = duel::Odds { friends: 0, others: 0, ..duel::odds(eye, foe, people) };
+        let hurt = odds.my_health <= 0.8;
+        let low = eye.supplies.mana_left.is_some_and(|mana| mana <= 0.6) || lacks_healing(world.stats.mana);
         if hurt {
             odds.my_health = 1.0;
         }
@@ -446,23 +439,16 @@ impl Brain {
         now: f64,
         out: &mut Vec<Deed>,
     ) -> Option<u32> {
-        let chase = self.skull_hunt.chase.as_ref()?;
-        let duel::Response { advice, armed, supplies, .. } = fight.response;
-        let together = {
-            let bands = self.shared.bands.borrow();
-            bands.skull_hunts.hunting.get(&chase.name.to_lowercase()).is_some_and(|ids| ids.len() > 1)
-        };
+        let id = self.skull_hunt.target()?;
+        let duel::Response { advice, armed, .. } = fight.response;
         let (reason, lost) = match self.check_chase(world, people, now) {
             Err(why) => (why, false),
             Ok(_) if !armed => ("nothing left to fight with", advice.runs),
             Ok(_) if advice.runs || advice.stays => ("getting away", true),
-            Ok(_) if together && self.skull_readiness(world, supplies, now).is_none_or(|(hurt, low)| hurt || low) => {
-                ("not fit to fight", false)
-            }
             Ok(_) if fight.response.monsters > 0 => ("under attack", false),
-            Ok(id) => return Some(id),
+            Ok(_) => return Some(id),
         };
-        self.end_skull_hunt(reason, lost && !together, now, people);
+        self.end_skull_hunt(reason, lost, now, people);
         self.reflexes.stand_down(&mut self.mover, out);
         None
     }
@@ -482,7 +468,11 @@ impl Brain {
             meeting.fought = true;
             let line = match meeting.joining {
                 Some(id) => {
-                    format!("joins {} against {}, who has a {mark} skull", world.creatures[&id].name, chase.name)
+                    format!(
+                        "joins {} against {}, who has a {mark} skull",
+                        world.creatures.get(&id).map_or("a friend", |c| &c.name),
+                        chase.name
+                    )
                 }
                 None => format!("goes for {}, who has a {mark} skull", chase.name),
             };

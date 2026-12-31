@@ -569,7 +569,6 @@ pub(super) struct Response {
     pub(super) monsters: usize,
     pub(super) at_it: usize,
     pub(super) armed: bool,
-    pub(super) supplies: Supplies,
     pub(super) advice: Advice,
     pub(super) help: Option<reflexes::Urge>,
     pub(super) begins: bool,
@@ -763,7 +762,7 @@ impl Brain {
         self.reflexes.helping = helping;
         self.choose_skull(world, &choices, help.is_some());
         let fights = fights.or(helping);
-        Response { monsters, at_it, armed, supplies, advice: Advice { fights, ..advice }, help, begins, easy, hides }
+        Response { monsters, at_it, armed, advice: Advice { fights, ..advice }, help, begins, easy, hides }
     }
 }
 
