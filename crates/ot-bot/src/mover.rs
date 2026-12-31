@@ -35,7 +35,8 @@ const FAILED_SECONDS: f64 = 10.0;
 const FAILED_WALKS: usize = 16;
 const MAX_FAILED_STEPS: u32 = 6;
 const MAX_SEARCH_NODES: usize = 4000;
-/// How far inside the screen the next point on a route must be.
+/// How far inside the screen a destination or a waypoint must be.
+const DIRECT_MARGIN: i32 = 1;
 const ROUTE_MARGIN: i32 = 2;
 /// How long a door is given to open before a hand is put on it again: a second
 /// push on a door that was only slow would close it.
@@ -85,7 +86,7 @@ impl WalkFailure {
     }
 }
 
-/// A way across the map, further than the bot can see, from what it knows.
+/// A way across the map, including detours around what the bot sees.
 struct Route {
     dest: Position,
     points: Vec<Position>,
@@ -303,6 +304,11 @@ impl Mover {
         matches!(self.state, MoveState::Failed(_)) && self.failed_to.first() == Some(&pos)
     }
 
+    pub(crate) fn occupied_beside(&self, here: Position) -> bool {
+        matches!(self.state, MoveState::Failed(WalkFailure::Occupied))
+            && self.failed_to.first().is_some_and(|dest| here.is_adjacent(*dest))
+    }
+
     /// Where it is walking, and how close to that it has to come.
     pub fn errand(&self) -> Option<(Position, u32)> {
         self.goal
@@ -483,7 +489,7 @@ impl Mover {
         sight: &Sight,
         rng: &mut Rng,
     ) -> Result<(Position, u32), WalkFailure> {
-        if within(sight, pos, dest, 1) && !self.direct_failed {
+        if within(sight, pos, dest, DIRECT_MARGIN) && !self.direct_failed {
             self.route = None;
             return Ok((dest, near));
         }
@@ -721,7 +727,7 @@ impl Mover {
                 Way::Here => None,
                 Way::Through(link) => Some(link),
                 // In plain sight the eyes may know better than the map.
-                Way::None if within(&world.rules.sight, pos, dest, 1) => None,
+                Way::None if within(&world.rules.sight, pos, dest, DIRECT_MARGIN) => None,
                 Way::None => return self.fail(WalkFailure::UnknownWay),
             },
         };
@@ -799,17 +805,20 @@ impl Mover {
                 out.push(Deed::Walk(*first));
                 self.pending =
                     Some(Pending { from: pos, target, give_up_at: now + step_patience(world, target, *first) });
-                // If this step takes the waypoint past the margin, keep the detour
-                // we just found. A new route from there may turn us straight back.
-                if let Some(route) = &mut self.route {
-                    if !within(&world.rules.sight, target, route.points[route.cursor], ROUTE_MARGIN) {
-                        let detour = steps.iter().scan(pos, |at, dir| {
-                            *at = at.step(*dir)?;
-                            Some(*at)
-                        });
-                        route.points.splice(..route.cursor, detour);
-                        route.cursor = 0;
-                    }
+                // Keep the detour if this step takes the destination or waypoint
+                // past its margin. A new route from there may turn us straight back.
+                let (aim, margin) = match &self.route {
+                    Some(route) => (route.points[route.cursor], ROUTE_MARGIN),
+                    None => (dest, DIRECT_MARGIN),
+                };
+                if !within(&world.rules.sight, target, aim, margin) {
+                    let detour = steps.iter().scan(pos, |at, dir| {
+                        *at = at.step(*dir)?;
+                        Some(*at)
+                    });
+                    let route = self.route.get_or_insert_with(|| Route { dest, points: Vec::new(), cursor: 0 });
+                    route.points.splice(..route.cursor, detour);
+                    route.cursor = 0;
                 }
             }
             Some([]) if target == dest && via.is_none() => {
@@ -1111,25 +1120,29 @@ mod tests {
     }
 
     #[test]
-    fn it_stands_beside_an_occupied_hangout() {
-        use crate::brain::data::{Action, Behavior};
-        use crate::brain::pieces::Place;
+    fn a_detour_can_take_the_destination_out_of_direct_reach() {
+        // Five tiles north, but the near exit is taken. One step south puts
+        // the destination beyond direct reach, and the map says to go north.
+        let rows = [".....", ".###.", ".###.", ".###.", ".###.", ".###.", "....."];
+        let at = |y| Position::new(100, y, 7);
+        let floors = [(7, &rows[..])];
+        let mut shop = ShutIn::new(&floors, [at(105), at(101), at(100)], (PLAYER, "Ana"));
+        assert_eq!(shop.ends().0, MoveState::Arrived(at(100)));
+    }
 
-        let files = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../behavior");
-        let behavior = Behavior::load(&files, &[], crate::profile::rules()).unwrap();
-        let (here, spot) = (Position::new(100, 100, 7), Position::new(102, 100, 7));
-        let walk = |near| {
-            let mut bot = ShutIn::new(&[(7, &["..."])], [here, spot, spot], (PLAYER, "Ana"));
-            bot.mover.go(spot, near, 0.0);
-            (bot.ends().0, bot.me.distance(spot))
-        };
-        assert_eq!(walk(0), (MoveState::Failed(WalkFailure::Occupied), 2));
-        for plan in ["stand_somewhere", "stay_in_town", "find_a_place"] {
-            let Action::WalkTo { place: Place::Hangout, near } = behavior.plans[plan].steps[0].action else {
-                panic!("{plan} should start by finding a place to stand");
-            };
-            assert_eq!(walk(near), (MoveState::Arrived(spot), 1), "{plan}");
+    #[test]
+    fn it_keeps_the_same_detour_on_the_way_to_the_stairs() {
+        use crate::knowledge::tests::on;
+
+        let rows = ["#####", "^....", ".###.", ".###.", ".###.", ".###.", ".###.", "....."];
+        let floors: [(u8, &[&str]); 2] = [(7, &rows), (6, &[".", "v"])];
+        let mut shop = ShutIn::new(&floors, [on(0, 6, 7), on(0, 2, 7), on(0, 0, 6)], (PLAYER, "Ana"));
+        // ShutIn plays only the steps on this floor, up to and onto the stairs.
+        let stairs = on(0, 1, 7);
+        while shop.me != stairs && shop.now < 5.0 {
+            shop.tick(&[]);
         }
+        assert_eq!(shop.me, stairs);
     }
 
     #[test]

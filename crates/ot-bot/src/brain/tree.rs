@@ -812,13 +812,9 @@ impl Node {
                 }
             }
             Kind::WalkTo { place, near, started, to_a_friend, no_friend, face } => {
+                let around =
+                    Surroundings { world: ctx.world, knowledge: ctx.knowledge, claims: ctx.claims, owner: ctx.owner };
                 if !*started {
-                    let around = Surroundings {
-                        world: ctx.world,
-                        knowledge: ctx.knowledge,
-                        claims: ctx.claims,
-                        owner: ctx.owner,
-                    };
                     // Rather with a friend who stands about than anywhere else.
                     let chance = ctx.people.stands_with_friends() * (0.4 + 1.2 * ctx.personality.social);
                     let friend = (*place == Place::Hangout && !*no_friend && ctx.rng.chance(chance.min(1.0)))
@@ -863,6 +859,11 @@ impl Node {
                     }
                     MoveState::Idle | MoveState::Failed(_) => {
                         *started = false;
+                        let stays = |here| ctx.mover.occupied_beside(here) && around.claim_here(here);
+                        if *place == Place::Hangout && ctx.world.pos.is_some_and(stays) {
+                            *no_friend = false;
+                            return Status::Success;
+                        }
                         // Somebody else was quicker, or the friend is out of reach.
                         if std::mem::take(to_a_friend) {
                             *no_friend = true;

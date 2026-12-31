@@ -36,7 +36,7 @@ score = [
 
 [plan.stand_somewhere]
 steps = [
-  { walk_to = "hangout", near = 1 },
+  { walk_to = "hangout" },
   { idle = [60, 240], longer_for = "personality.lazy" },   # seconds: a few minutes, then off again
 ]
 
@@ -92,7 +92,7 @@ steps = [
 [plan.find_a_place]
 kind = "first_of"
 steps = [
-  { walk_to = "hangout", near = 1 },
+  { walk_to = "hangout" },
   { wait = 1 },
 ]
 
