@@ -1,8 +1,11 @@
 //! A skull can make a bot leave, never give it a target.
 
-use super::{company, reflexes, Brain, Story, World, IN_TROUBLE_SHARE};
+use super::{company, reflexes, Brain, Story, World, HEALTH_TO_GO_ALONG, IN_TROUBLE_SHARE};
 use crate::pathfind::find_path;
 use ot_game::{Condition, CreatureKind, Position, Skull};
+
+/// For so long after a blow at a friend. Longer than a call for help takes to be written.
+const STAYS_SECONDS: f64 = 15.0;
 
 pub(super) enum Decision {
     Thinking(f64),
@@ -83,13 +86,17 @@ impl Brain {
         let place = self.ground_here(here, now).map(|g| g.center);
         let hurt = reflexes::health_share(world) < IN_TROUBLE_SHARE;
         let stays = self.personality.brave > 0.5 && !hurt && nearby.len() == 1;
+        // Nobody in good health leaves a friend who is being struck, whoever else is there.
+        let loyal = reflexes::health_share(world) >= HEALTH_TO_GO_ALONG;
+        let waits = loyal && self.mate_struck_at.is_some_and(|at| now - at < STAYS_SECONDS);
         let (least, most) = self.behavior.company.skull_seconds;
         let mut watching = false;
         let mut leaves = None;
         for (name, colour) in nearby {
             let choice =
                 self.skulls.entry(name).or_insert_with(|| Decision::Thinking(now + self.rng.range(least, most)));
-            if matches!(choice, Decision::Thinking(at) if now >= *at) {
+            let thinks = matches!(choice, Decision::Thinking(at) if now < *at);
+            if !thinks && !waits && matches!(choice, Decision::Thinking(_)) {
                 if stays {
                     *choice = Decision::Watching;
                 } else {
@@ -99,7 +106,7 @@ impl Brain {
                 }
             }
             // One that left keeps an eye on them too, should they come after it.
-            watching |= !matches!(choice, Decision::Thinking(_));
+            watching |= !thinks;
         }
         if let Some(colour) = leaves {
             self.shared.people.borrow_mut().tell_for_good(Story::leaves_skull(colour), now);

@@ -278,6 +278,8 @@ pub struct Brain {
     /// The player it goes along with, if any.
     company: company::Company,
     skulls: HashMap<String, skulls::Decision>,
+    /// When a player last struck somebody it goes along with.
+    mate_struck_at: Option<f64>,
     /// Leading a band: the goal whose plan it is for, and who falls behind.
     band_goal: Option<usize>,
     looking_back: band::LookingBack,
@@ -478,6 +480,7 @@ impl Brain {
             manners: manners::Manners::default(),
             company: company::Company::default(),
             skulls: HashMap::new(),
+            mate_struck_at: None,
             band_goal: None,
             looking_back: band::LookingBack::default(),
             reflexes: reflexes::Reflexes::at(pace),
@@ -1354,6 +1357,9 @@ impl Brain {
         }
         // By the name as it is written: "a bear" is a bear, whatever players are called.
         let Some(player) = player else { return };
+        if self.goes_along_with(who) {
+            self.mate_struck_at = Some(now);
+        }
         // A real player strikes somebody: whoever that is, the bot stays out of it.
         let real = !self.shared.bots.borrow().contains(&player.name.to_lowercase());
         if real && self.behavior.temperaments.real_players != RealPlayers::Full {
@@ -1858,7 +1864,7 @@ impl Brain {
             let (lines, voice) = (&self.behavior.temperaments.quarrel_lines, &mut self.voice);
             self.quarrels.answer(&name, &mood, lines, &mut people, voice, &mut self.rng, now);
         }
-        let request = self.duels.needs_help().and_then(|id| {
+        let request = self.duels.needs_help().and_then(|(id, runs)| {
             let (_, last) = blows.iter().find(|(who, _)| *who == id)?;
             let foe = world.creatures.get(&id)?;
             let odds = duel::odds(&eye, foe, &people);
