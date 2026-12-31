@@ -832,6 +832,13 @@ mod tests {
         let mut answers = talk.tongues.iter().flat_map(|t| &t.answers);
         assert!(answers.any(|a| a.say == waits && !a.decides.is_empty()), "{waits:?}");
         assert_eq!(play(&mut ben, &here, 11..30).len(), 1);
+        // Asked together with others, somebody has just been given the word. Silence will do.
+        let (mut ben, here) = bot("Ben");
+        play(&mut ben, &here, 2..10);
+        ben.on_events(&here, &[heard(&here, "Visitor", "ben, cat, thank you")], 10.0);
+        assert!(ben.talker.channel.answer.is_some());
+        ben.on_events(&here, &[heard(&here, "Visitor", "ben, cat, are you bots?")], 10.0);
+        assert!(play(&mut ben, &here, 11..30).is_empty());
     }
 
     #[test]
