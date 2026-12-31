@@ -35,6 +35,8 @@ const FAILED_SECONDS: f64 = 10.0;
 const FAILED_WALKS: usize = 16;
 const MAX_FAILED_STEPS: u32 = 6;
 const MAX_SEARCH_NODES: usize = 4000;
+/// How far inside the screen the next point on a route must be.
+const ROUTE_MARGIN: i32 = 2;
 /// How long a door is given to open before a hand is put on it again: a second
 /// push on a door that was only slow would close it.
 const DOOR_SECONDS: f64 = 3.0;
@@ -490,7 +492,7 @@ impl Mover {
         // other side of a wall.
         let ahead = |route: &Route| {
             let points = route.points.iter().enumerate().skip(route.cursor);
-            points.take_while(|(_, p)| within(sight, pos, **p, 2)).map(|(i, _)| i).last()
+            points.take_while(|(_, p)| within(sight, pos, **p, ROUTE_MARGIN)).map(|(i, _)| i).last()
         };
         // No route yet, a route to somewhere else, or the bot was moved off it.
         if !self.route.as_ref().is_some_and(|r| r.dest == dest && ahead(r).is_some()) {
@@ -773,7 +775,7 @@ impl Mover {
             }
         }
         match path.as_deref() {
-            Some([first, ..]) => {
+            Some(steps @ [first, ..]) => {
                 (self.stuck_since, self.held_up) = (None, None);
                 let Some(target) = pos.step(*first) else { return };
                 if sheltered && !self.knowledge.is_safe(target) {
@@ -797,6 +799,18 @@ impl Mover {
                 out.push(Deed::Walk(*first));
                 self.pending =
                     Some(Pending { from: pos, target, give_up_at: now + step_patience(world, target, *first) });
+                // If this step takes the waypoint past the margin, keep the detour
+                // we just found. A new route from there may turn us straight back.
+                if let Some(route) = &mut self.route {
+                    if !within(&world.rules.sight, target, route.points[route.cursor], ROUTE_MARGIN) {
+                        let detour = steps.iter().scan(pos, |at, dir| {
+                            *at = at.step(*dir)?;
+                            Some(*at)
+                        });
+                        route.points.splice(..route.cursor, detour);
+                        route.cursor = 0;
+                    }
+                }
             }
             Some([]) if target == dest && via.is_none() => {
                 self.goal = None;
@@ -1094,6 +1108,46 @@ mod tests {
         }
         rows[4] = "#D#############D##############";
         assert_eq!(ShutIn::new(&[(7, &rows)], IN_THE_SHOP, (DOG, "Dog")).ends().1, Vec::<String>::new());
+    }
+
+    #[test]
+    fn it_stands_beside_an_occupied_hangout() {
+        use crate::brain::data::{Action, Behavior};
+        use crate::brain::pieces::Place;
+
+        let files = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../behavior");
+        let behavior = Behavior::load(&files, &[], crate::profile::rules()).unwrap();
+        let (here, spot) = (Position::new(100, 100, 7), Position::new(102, 100, 7));
+        let walk = |near| {
+            let mut bot = ShutIn::new(&[(7, &["..."])], [here, spot, spot], (PLAYER, "Ana"));
+            bot.mover.go(spot, near, 0.0);
+            (bot.ends().0, bot.me.distance(spot))
+        };
+        assert_eq!(walk(0), (MoveState::Failed(WalkFailure::Occupied), 2));
+        for plan in ["stand_somewhere", "stay_in_town", "find_a_place"] {
+            let Action::WalkTo { place: Place::Hangout, near } = behavior.plans[plan].steps[0].action else {
+                panic!("{plan} should start by finding a place to stand");
+            };
+            assert_eq!(walk(near), (MoveState::Arrived(spot), 1), "{plan}");
+        }
+    }
+
+    #[test]
+    fn a_detour_away_from_the_waypoint_does_not_turn_straight_back() {
+        // The street runs west. Somebody stands in the near exit, so the first
+        // steps have to lead east, away from the point picked on the street.
+        let rows = [
+            "...................",
+            ".............####.#",
+            "...........####....",
+            "#########.####.....",
+            "#######.........###",
+        ];
+        let at = |x, y| Position::new(x, y, 7);
+        let (here, exit, to) = (at(109, 104), at(109, 103), at(100, 102));
+        let floors = [(7, &rows[..])];
+        let mut shop = ShutIn::new(&floors, [here, exit, to], (PLAYER, "Ana"));
+        assert_eq!(shop.ends().0, MoveState::Arrived(to));
     }
 
     #[test]
