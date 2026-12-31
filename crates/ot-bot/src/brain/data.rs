@@ -1288,6 +1288,8 @@ impl Behavior {
             Action::Hunt { min, max } => Some((min + max) / 2.0),
             _ => None,
         });
+        let answers = talk.iter().flat_map(|talk| &talk.tongues).flat_map(|tongue| &tongue.answers);
+        company.about_bots = answers.flat_map(|answer| answer.decides.clone()).collect();
         let behavior = Behavior {
             temperaments,
             goals,
