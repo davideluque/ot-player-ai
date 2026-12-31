@@ -225,9 +225,31 @@ On the mainland, `[hunt.memory]` in the same file sets how many levels a bot
 waits after a death or a flight for its life. The brave return sooner. Running
 out of mana or arrows adds no wait in levels. The bot compares its experience
 and gold per minute with its own average. A good ground gets a small advantage.
-Sharing the monsters counts for more. The log and dashboard say “went well
-there last time” when past hunts helped the choice.
+A bot remembers which monsters it fought on its last few trips until the
+program stops. Each kind counts once per trip, even on a short visit.
+Hunting other monsters makes the old ones tempting again.
+
+The log and dashboard give the first reason that fits, if any.
+
+- “with nowhere else to go” when the bot returns to a place it would avoid.
+- “tired of snake” when, with the same luck and past earnings, it would have
+  chosen a snake ground if it hadn't hunted those monsters so often. On a
+  mixed ground it names the kind whose numbers and recent hunts together
+  cost the ground the most appeal.
+- “went well there last time” when past earnings gave the chosen ground a bonus.
 
 `otbot knowledge` then also shows how far it is from each temple to every depot,
 shop and bank there, and what the boats cost. Which hunting places are for whom
 `otbot dangers` shows.
+
+`otbot hunts` shows the five best reachable grounds from each temple for each
+vocation at levels 20, 40, 60, 80, 100 and 150. It assumes a solo hunter with
+2,000 gold, middling courage and greed, no past hunts and no competition.
+The distance is in tiles as the crow flies. Worth combines experience and gold
+per minute over the usual hunt plus the walk there and back without haste.
+The hunt lasts halfway between the two limits in `behavior/hunting.toml`.
+The separate rates are for time on the ground, before expenses.
+A kill takes at least one turn, plus three seconds to loot and move
+on. Each spawn can supply only as many monsters as come back in a minute.
+The profile's `respawn_rate` scales the map's return rate. Where the map
+gives no time, the estimate starts at one per minute.

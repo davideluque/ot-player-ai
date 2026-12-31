@@ -410,21 +410,25 @@ pub fn is_on(ground: &crate::knowledge::Ground, here: Position) -> bool {
 fn past(ctx: &Ctx) -> hunting::Past {
     let Some(def) = ctx.hunt_memory else { return hunting::Past::default() };
     let own = Hunter { level: u32::from(ctx.world.stats.level), brave: ctx.personality.brave, ..ctx.hunter };
-    hunting::Past::of(ctx.people.grounds(), def, &own, crate::wardrobe::today())
+    let mut past = hunting::Past::of(ctx.people.grounds(), def, &own, crate::wardrobe::today());
+    past.recent = ctx.people.recent_prey.clone();
+    past
 }
 
 /// For the log: the hunting ground it has chosen, by its middle and what most lives there.
-fn tell_the_ground(ground: &crate::knowledge::Ground, past: &hunting::Past, last_resort: bool, ctx: &mut Ctx) {
+fn tell_the_ground(choice: &hunting::Choice, avoided: &[usize], ctx: &mut Ctx) {
+    let ground = &ctx.knowledge.grounds[choice.index];
     let monster = ground.monsters.first().map(|(name, _)| name.as_str());
     let town = ctx.knowledge.area(ground.center);
-    let why = past.reason(ground.center, last_resort || hunting::near_death(ground, &ctx.hunter));
+    let why = choice.reason(avoided.contains(&choice.index));
     ctx.people.tell(Story::ground(ground.center, monster, town, why), ctx.now);
 }
 
 /// The grounds it would rather avoid: beside a rival, where it has just had to run,
 /// or where its weapon does nothing to at least half the monsters. With nowhere else
-/// to go it goes there after all.
-fn rather_not(ctx: &Ctx) -> Vec<usize> {
+/// to go it tries them after all if there is anything it can hurt.
+fn weigh_grounds(ctx: &Ctx) -> (hunting::Past, Vec<usize>) {
+    let mut past = past(ctx);
     let mut grounds = grounds_of_rivals(ctx);
     let ran_from = |ground: &crate::knowledge::Ground| {
         let near = |place: Position| {
@@ -432,14 +436,17 @@ fn rather_not(ctx: &Ctx) -> Vec<usize> {
         };
         ctx.ran_from.iter().any(|(place, until)| ctx.now < *until && near(*place))
     };
-    let in_vain = |ground: &crate::knowledge::Ground| {
-        let known = |name: &str| ctx.reflexes.dull.does_nothing_to(ctx.world, name, ctx.now);
+    let known = |name: &str| ctx.reflexes.dull.does_nothing_to(ctx.world, name, ctx.now);
+    for (i, ground) in ctx.knowledge.grounds.iter().enumerate() {
         let unhurt: u32 = ground.monsters.iter().filter(|(name, _)| known(name)).map(|(_, n)| n).sum();
-        unhurt > 0 && unhurt >= ground.count().div_ceil(2)
-    };
-    let bad = ctx.knowledge.grounds.iter().enumerate().filter(|(_, ground)| ran_from(ground) || in_vain(ground));
-    grounds.extend(bad.map(|(i, _)| i));
-    grounds
+        if unhurt > 0 {
+            past.limit_prey(ground.center, ground.prey_where(|name| !known(name)));
+        }
+        if ran_from(ground) || (unhurt > 0 && unhurt >= ground.count().div_ceil(2)) {
+            grounds.push(i);
+        }
+    }
+    (past, grounds)
 }
 
 /// A hunt that has used up a mage's mana sooner than this counts against its ground.
@@ -894,17 +901,17 @@ impl Node {
                     // The ground is chosen once for the trip: an interruption on the
                     // way does not change the bot's mind.
                     if ctx.trip.is_none() {
-                        let past = past(ctx);
-                        let rivals = rather_not(ctx);
+                        let (past, rivals) = weigh_grounds(ctx);
                         let claims = ctx.claims.borrow();
+                        let mut choice = None;
                         *ctx.daring = hunting::goes_crazy(&ctx.hunter, ctx.rng);
                         if *ctx.daring {
                             let crazy = Hunter { daring: true, ..ctx.hunter };
-                            *ctx.trip =
+                            choice =
                                 hunting::pick(ctx.knowledge, &claims, ctx.owner, here, &crazy, &past, ctx.rng, &rivals);
-                            match ctx.trip.and_then(|i| ctx.knowledge.grounds.get(i)) {
-                                Some(ground) => {
-                                    let what = ground.describe();
+                            match &choice {
+                                Some(choice) => {
+                                    let what = ctx.knowledge.grounds[choice.index].describe();
                                     let told = format!("sets out for something far too strong: {what}");
                                     ctx.people.tell_for_good(told, ctx.now);
                                 }
@@ -916,14 +923,16 @@ impl Node {
                         };
                         // With nowhere else to go it goes there after all, and
                         // turns round if it does meet them.
-                        if ctx.trip.is_none() {
-                            let elsewhere = pick(&rivals);
-                            let there = if elsewhere.is_none() && !rivals.is_empty() { pick(&[]) } else { None };
-                            *ctx.trip = elsewhere.or(there);
+                        if choice.is_none() {
+                            choice = pick(&rivals);
+                            if choice.is_none() && !rivals.is_empty() {
+                                choice = pick(&[]);
+                            }
                         }
                         drop(claims);
-                        if let Some((i, ground)) = ctx.trip.and_then(|i| Some((i, ctx.knowledge.grounds.get(i)?))) {
-                            tell_the_ground(ground, &past, rivals.contains(&i), ctx);
+                        if let Some(choice) = choice {
+                            *ctx.trip = Some(choice.index);
+                            tell_the_ground(&choice, &rivals, ctx);
                         }
                     }
                     let Some(ground) = ctx.trip.and_then(|i| ctx.knowledge.grounds.get(i)) else {
@@ -941,17 +950,16 @@ impl Node {
                 if ground.is_some_and(|g| was_asked_away(ctx, g) || lost_heart(g)) {
                     ctx.mover.stop();
                     *started = false;
-                    let past = past(ctx);
-                    let not_there = rather_not(ctx);
+                    let (past, not_there) = weigh_grounds(ctx);
                     let claims = ctx.claims.borrow();
                     let mut pick = |not: &[usize]| {
                         hunting::pick(ctx.knowledge, &claims, ctx.owner, here, &ctx.hunter, &past, ctx.rng, not)
                     };
-                    let elsewhere = pick(&not_there);
-                    *ctx.trip = elsewhere.or_else(|| pick(&[]));
+                    let choice = pick(&not_there).or_else(|| pick(&[]));
                     drop(claims);
-                    if let Some((i, ground)) = ctx.trip.and_then(|i| Some((i, ctx.knowledge.grounds.get(i)?))) {
-                        tell_the_ground(ground, &past, not_there.contains(&i), ctx);
+                    *ctx.trip = choice.as_ref().map(|c| c.index);
+                    if let Some(choice) = choice {
+                        tell_the_ground(&choice, &not_there, ctx);
                     }
                     return if ctx.trip.is_some() { Status::Running } else { Status::Failure(Reason::NoGround) };
                 }
@@ -1383,8 +1391,7 @@ impl Node {
                     }
                     moving_on.beside = None;
                     moving_on.left.extend(*ctx.trip);
-                    let past = past(ctx);
-                    let not_there = rather_not(ctx);
+                    let (past, not_there) = weigh_grounds(ctx);
                     moving_on.left.extend(&not_there);
                     let time_left = end - ctx.now > MOVE_ON_SECONDS;
                     let mut choose = |left: &[usize]| {
@@ -1395,7 +1402,7 @@ impl Node {
                     // Been everywhere: back to where it began, for what has grown
                     // back there meanwhile. With one ground only, it waits on it.
                     // (Unless somebody is on it whom it will not have beside it.)
-                    if let (None, true, Some(current), None) = (next, time_left, *ctx.trip, &leaves) {
+                    if let (None, true, Some(current), None) = (&next, time_left, *ctx.trip, &leaves) {
                         moving_on.left = [&[current][..], &not_there].concat();
                         next = choose(&moving_on.left);
                         if next.is_none() {
@@ -1407,14 +1414,15 @@ impl Node {
                             return Status::Running;
                         }
                     }
-                    match next.and_then(|i| Some((i, ctx.knowledge.grounds.get(i)?))) {
-                        Some((i, next)) => {
-                            *ctx.trip = Some(i);
+                    match next {
+                        Some(choice) => {
+                            let next = &ctx.knowledge.grounds[choice.index];
+                            *ctx.trip = Some(choice.index);
                             ctx.claims.borrow_mut().claim(next.center, ctx.owner, CLAIM_HOLD);
                             ctx.claims.borrow_mut().hunts_at(next.center, ctx.owner, ctx.hunter.party, CLAIM_HOLD);
                             ctx.mover.go(next.center, next.radius.min(3) + 1, ctx.now);
                             ctx.people.tell(Topic::Hunt.story("moves on to another hunting ground"), ctx.now);
-                            tell_the_ground(next, &past, not_there.contains(&i), ctx);
+                            tell_the_ground(&choice, &not_there, ctx);
                             moving_on.walks = Some(1);
                             *quiet_since = None;
                             return Status::Running;
@@ -1597,32 +1605,38 @@ mod tests {
 
     #[test]
     fn it_hunts_elsewhere_if_its_weapon_does_nothing_to_half_the_monsters() {
-        let chosen = |weapon, rats, alone: bool| {
+        use ot_data::monsters::Monster;
+        let mut monsters = ot_data::Monsters::default();
+        for (name, experience) in [("Snake", 5), ("Rat", 100), ("Mystery Beast", 100)] {
+            monsters.add(Monster { name: name.into(), health: 4, experience, ..Monster::default() });
+        }
+        let chosen = |weapon, near: &str, far: usize| {
             let mut brain = brain("[plan.main]\nsteps = [{ walk_to = \"hunting_ground\" }]\n");
+            brain.shared.savings.set(Some(3000)); // hunting for experience
             let mut world = crate::world::tests::world();
             has(&mut world, 200, 100);
             world.inventory[Slot::LeftHand] = Some(Item::new(weapon));
             brain.reflexes.does_nothing_for_tests(ROD, "rat");
-            brain.reflexes.does_nothing_for_tests(ROD, "wasp");
-            // With at least twice as many monsters, the nearer ground would always win.
-            let mut knowledge = crate::knowledge::tests::knowledge(&["....................."]);
-            let mut near = ground(108, 8, 1.5, 5);
-            near.monsters = vec![("Snake".into(), 4), ("Rat".into(), rats), ("Wasp".into(), 1)];
-            knowledge.grounds.push(near);
-            if !alone {
-                knowledge.grounds.push(ground(120, 8, 1.5, 5));
-            }
+            brain.reflexes.does_nothing_for_tests(ROD, "mystery beast");
+            let row = format!("::T:::{near}............{}", "s".repeat(far));
+            let knowledge = crate::knowledge::tests::knowledge_with(&[&row], &monsters);
             brain.shared.knowledge = std::rc::Rc::new(knowledge);
             brain.tick(&world, 1.0, &mut Vec::new());
+            assert_eq!(brain.can_hunt, brain.trip.is_some(), "weapon {weapon}, near {near}, far {far}");
             let last_resort = brain.news().iter().any(|line| line.ends_with(", with nowhere else to go"));
             (brain.trip, last_resort)
         };
-        assert_eq!(chosen(ROD, 3, false), (Some(1), false), "four out of eight");
-        assert_eq!(chosen(ROD, 4, false), (Some(1), false), "five out of nine");
-        assert_eq!(chosen(CLUB, 3, false), (Some(0), false));
-        assert_eq!(chosen(ROD, 3, true), (Some(0), true));
-        assert_eq!(chosen(ROD, 2, false), (Some(0), false), "three out of seven");
-        assert_eq!(chosen(ROD, 1, false), (Some(0), false), "two out of six");
+        assert_eq!(chosen(ROD, "ssssrrrx", 1), (Some(1), false), "four out of eight");
+        assert_eq!(chosen(ROD, "ssssrrrrx", 1), (Some(1), false), "five out of nine");
+        assert_eq!(chosen(CLUB, "ssssrrrx", 1), (Some(0), false));
+        assert_eq!(chosen(ROD, "ssssrrrx", 0), (Some(0), true));
+        assert_eq!(chosen(ROD, "ssssrrx", 1), (Some(0), false), "three out of seven");
+        assert_eq!(chosen(ROD, "ssssrx", 1), (Some(0), false), "two out of six");
+        // Even below half, only the club can earn the extra experience.
+        assert_eq!(chosen(ROD, "ssssrrx", 12), (Some(1), false));
+        assert_eq!(chosen(CLUB, "ssssrrx", 12), (Some(0), false));
+        assert_eq!(chosen(ROD, "rrx", 1), (Some(1), false));
+        assert_eq!(chosen(ROD, "rrx", 0), (None, false));
     }
 
     /// A hunter at 100,100 has just gone for the rat on the other side of a wall.

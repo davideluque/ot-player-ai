@@ -472,6 +472,7 @@ mod tests {
             "ends the hunt after 20 minutes: time to go",
             "gets nowhere with Cornelia: there is no way",
             "chooses the hunting ground at 1, 2, 7 (ghoul)",
+            "chooses the hunting ground at 1, 2, 7 (ghoul), tired of giant rat",
         ] {
             assert_eq!(report(deed).as_deref(), Some(deed));
         }

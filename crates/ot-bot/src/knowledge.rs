@@ -149,6 +149,11 @@ pub struct Place {
     pub spots: Vec<Spot>,
 }
 
+/// Another floor is a detour, however near it looks on the map.
+pub(crate) fn walking_distance(from: Position, to: Position) -> u32 {
+    from.distance(to) + FLOOR_TILES * u32::from(from.z.abs_diff(to.z))
+}
+
 /// A stretch of land where monsters live.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Ground {
@@ -162,12 +167,23 @@ pub struct Ground {
     /// The worst to expect there. `None` when one of the monsters is not in the
     /// server's files: nobody knows what it does, so nobody should go.
     pub threat: Option<Threat>,
+    /// What a hunter can earn from each kind, in the order of `monsters`.
+    pub(crate) by_kind: Vec<Prey>,
+    /// How strong one must be for it.
+    pub fits: Fits,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Prey {
+    /// Monsters already there at the start of a trip.
+    pub count: u32,
+    pub average_health: f64,
+    /// Returns per minute, discounted for time in sight of the hunter.
+    pub returns_per_minute: f64,
     /// Experience for a kill, on average over the monsters there.
     pub experience: u32,
     /// What a kill brings in gold, likewise: coins, and what a shop pays for the rest.
     pub pay: f64,
-    /// How strong one must be for it.
-    pub fits: Fits,
 }
 
 /// The worst of every measure over the monsters of a ground.
@@ -192,6 +208,33 @@ pub const AT_ONCE: usize = 3;
 impl Ground {
     pub fn count(&self) -> u32 {
         self.monsters.iter().map(|(_, n)| n).sum()
+    }
+
+    pub fn prey(&self) -> Prey {
+        match self.by_kind.as_slice() {
+            [only] => *only,
+            _ => self.prey_where(|_| true),
+        }
+    }
+
+    /// Only the kinds the weapon can hurt contribute kills. All still count for danger.
+    pub(crate) fn prey_where(&self, hurts: impl Fn(&str) -> bool) -> Prey {
+        let mut prey = Prey::default();
+        for ((name, n), kind) in self.monsters.iter().zip(&self.by_kind) {
+            if hurts(name) {
+                prey.count += n;
+                prey.returns_per_minute += kind.returns_per_minute;
+                prey.average_health += kind.average_health * f64::from(*n);
+                prey.experience += kind.experience * n;
+                prey.pay += kind.pay * f64::from(*n);
+            }
+        }
+        if prey.count > 0 {
+            prey.average_health /= f64::from(prey.count);
+            prey.experience /= prey.count;
+            prey.pay /= f64::from(prey.count);
+        }
+        prey
     }
 
     /// "12 snake, 3 spider".
@@ -1049,7 +1092,7 @@ impl Knowledge {
             self.elements.insert(monster.name.to_lowercase(), monster.elements.clone());
         }
         // Where each monster starts, moved onto the nearest walkable tile.
-        let mut members: Vec<(Position, &str)> = Vec::new();
+        let mut members = Vec::new();
         for spawn in spawns.iter().filter(|s| !s.is_npc) {
             let at = to_position(spawn.pos);
             let near = (0..=2u32).find_map(|ring| {
@@ -1057,11 +1100,12 @@ impl Knowledge {
                 tiles.next()
             });
             if let Some(pos) = near.filter(|p| !self.is_safe(*p)) {
-                members.push((pos, spawn.name.as_str()));
+                members.push((pos, spawn));
             }
         }
         let mut kinds: HashMap<&str, u16> = HashMap::new();
-        for (home, name) in &members {
+        for (home, spawn) in &members {
+            let name = spawn.name.as_str();
             let kind = *kinds.entry(name).or_insert_with(|| {
                 let alone = |monster| {
                     let foe = danger::Foe::of(monster);
@@ -1080,7 +1124,7 @@ impl Knowledge {
                 }
             }
         }
-        members.sort_by_key(|(pos, name)| (self.region(*pos), *pos, *name));
+        members.sort_by_key(|&(pos, spawn)| (self.region(pos), pos, spawn.name.as_str()));
         // Single-link clustering: a monster joins the ground of any neighbour.
         let mut group: Vec<usize> = (0..members.len()).collect();
         fn root(group: &mut [usize], mut i: usize) -> usize {
@@ -1094,11 +1138,17 @@ impl Knowledge {
         // a large world has tens of thousands of monsters, too many to try them all.
         let square = |pos: Position| (pos.x / GROUND_LINK as u16, pos.y / GROUND_LINK as u16);
         let mut grid: HashMap<(u16, u8, u16, u16), Vec<usize>> = HashMap::new();
+        // The view fits within GROUND_LINK, so we already visit every pair in sight.
+        // Each spot also sees itself.
+        let sight = self.rules.sight;
+        let mut seen_from = vec![1u32; members.len()];
         for (b, (pos, _)) in members.iter().enumerate() {
             let ((x, y), region) = (square(*pos), self.region(*pos));
             for (nx, ny) in (0..9).map(|i| ((x + i % 3).wrapping_sub(1), (y + i / 3).wrapping_sub(1))) {
                 for &a in grid.get(&(region, pos.z, nx, ny)).into_iter().flatten() {
                     if members[a].0.distance(*pos) <= GROUND_LINK {
+                        seen_from[a] += u32::from(sight.can_see(*pos, members[a].0));
+                        seen_from[b] += u32::from(sight.can_see(members[a].0, *pos));
                         let (ra, rb) = (root(&mut group, a), root(&mut group, b));
                         group[ra.max(rb)] = ra.min(rb);
                     }
@@ -1116,19 +1166,34 @@ impl Knowledge {
             let (sx, sy) = positions.iter().fold((0u32, 0u32), |(x, y), p| (x + u32::from(p.x), y + u32::from(p.y)));
             let middle = Position::new((sx / n) as u16, (sy / n) as u16, positions[0].z);
             let center = *positions.iter().min_by_key(|p| (p.distance(middle), **p)).expect("a cluster has members");
-            let mut counts: BTreeMap<&str, u32> = BTreeMap::new();
+            let mut counts: BTreeMap<&str, (u32, f64)> = BTreeMap::new();
             for i in indexes {
-                *counts.entry(members[*i].1).or_default() += 1;
+                let spawn = members[*i].1;
+                let (count, returns) = counts.entry(&spawn.name).or_default();
+                *count += 1;
+                // A monster cannot return while the hunter sees its spot. Assume
+                // the hunter spends equal time at each spot on the ground.
+                let unseen = f64::from(n - seen_from[*i]) / f64::from(n);
+                // With no time on the map, assume a minute before adjusting for the server.
+                let seconds = f64::from(spawn.respawn_seconds.unwrap_or(60));
+                *returns += unseen * 60.0 * self.rules.fights.respawn_rate / seconds;
             }
             let mut threat = Some(Threat::default());
-            // What is known of it, also when one kind among them is not.
-            let gains = counts.iter().filter_map(|(name, count)| Some(monsters.get(name)?.experience * count));
-            let experience: u32 = gains.sum();
             let mut fiercest: Vec<(u32, f64)> = Vec::new();
-            for (name, count) in &counts {
-                match (monsters.get(name), &mut threat) {
+            let mut kinds = Vec::new();
+            for (&name, &(count, returns_per_minute)) in &counts {
+                let monster = monsters.get(name);
+                let prey = Prey {
+                    count,
+                    average_health: monster.map_or(0.0, |m| f64::from(m.health)),
+                    experience: monster.map_or(0, |m| m.experience),
+                    returns_per_minute,
+                    pay: 0.0,
+                };
+                kinds.push(((name.to_string(), count), prey));
+                match (monster, &mut threat) {
                     (Some(m), Some(t)) => {
-                        let of_this_kind = (*count as usize).min(AT_ONCE);
+                        let of_this_kind = (count as usize).min(AT_ONCE);
                         fiercest.extend(std::iter::repeat_n((m.health, m.damage_per_second()), of_this_kind));
                         t.health = t.health.max(m.health);
                         t.worst_hit = t.worst_hit.max(m.worst_hit());
@@ -1146,18 +1211,18 @@ impl Knowledge {
                 }
             }
             let foes: Option<Vec<(danger::Foe, u32)>> =
-                counts.iter().map(|(name, n)| Some((danger::Foe::of(monsters.get(name)?), *n))).collect();
+                counts.iter().map(|(name, (n, _))| Some((danger::Foe::of(monsters.get(name)?), *n))).collect();
             let fits = foes.map_or(Fits::default(), |foes| Fits::of(&foes, self.rules.fighters));
-            let mut kinds: Vec<(String, u32)> = counts.into_iter().map(|(name, n)| (name.to_string(), n)).collect();
-            kinds.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+            // Equal counts keep the alphabetical order of the map.
+            kinds.sort_by_key(|((_, count), _)| Reverse(*count));
+            let (monsters, by_kind) = kinds.into_iter().unzip();
             self.grounds.push(Ground {
                 center,
                 region: self.region(center),
                 radius: positions.iter().map(|p| p.distance(center)).max().unwrap_or(0),
-                monsters: kinds,
+                monsters,
                 threat,
-                experience: experience / n,
-                pay: 0.0,
+                by_kind,
                 fits,
             });
         }
@@ -1183,9 +1248,9 @@ impl Knowledge {
         let near: Vec<usize> = self.grounds.iter().map(|g| self.city_index(g.center).unwrap_or(0)).collect();
         for (ground, market) in self.grounds.iter_mut().zip(near) {
             let pays = &pays[market];
-            let all =
-                ground.monsters.iter().map(|(name, n)| pays.get(&name.to_lowercase()).unwrap_or(&0.0) * f64::from(*n));
-            ground.pay = all.sum::<f64>() / f64::from(ground.monsters.iter().map(|(_, n)| *n).sum::<u32>().max(1));
+            for ((name, _), prey) in ground.monsters.iter().zip(&mut ground.by_kind) {
+                prey.pay = pays.get(&name.to_lowercase()).copied().unwrap_or(0.0);
+            }
         }
     }
 
@@ -1558,9 +1623,8 @@ impl Knowledge {
     pub fn shelter(&self, from: Position, taken: impl Fn(Position) -> bool) -> Option<Position> {
         let places = [PlaceKind::Depot, PlaceKind::Temple].into_iter().flat_map(|kind| self.places_of(kind, from));
         let spots = places.flat_map(|place| place.spots.iter().map(|spot| spot.pos));
-        // Another floor is a detour, however near it looks on the map.
-        let far = |pos: &Position| pos.distance(from) + FLOOR_TILES * u32::from(pos.z.abs_diff(from.z));
-        spots.filter(|pos| self.is_safe(*pos) && !taken(*pos)).min_by_key(|pos| (far(pos), *pos))
+        let free = spots.filter(|pos| self.is_safe(*pos) && !taken(*pos));
+        free.min_by_key(|pos| (walking_distance(from, *pos), *pos))
     }
 
     /// The town whose surroundings this is, whatever the floor: the one with the
@@ -1661,6 +1725,7 @@ impl Knowledge {
             out += &format!("  on foot from the temple of {}: {}\n", temple.name, grounds.len());
             for ground in grounds {
                 let c = ground.center;
+                let prey = ground.prey();
                 let threat = match &ground.threat {
                     Some(t) => format!(
                         "up to {} hp, hits up to {}, {:.1} damage a second{}{}",
@@ -1679,8 +1744,8 @@ impl Knowledge {
                     c.y,
                     c.z,
                     ground.describe(),
-                    ground.experience,
-                    ground.pay
+                    prey.experience,
+                    prey.pay
                 );
             }
         }
@@ -1909,6 +1974,10 @@ pub(crate) mod tests {
         Knowledge::build(map, &item_types(), &spawns, &Monsters::default(), &passages(), rules, |_| Some("sell".into()))
     }
 
+    fn spawn(name: &str, pos: ot_data::map::Xyz, is_npc: bool, radius: u16) -> Spawn {
+        Spawn { name: name.into(), is_npc, pos, radius, respawn_seconds: None }
+    }
+
     fn draw(map: &mut Map, spawns: &mut Vec<Spawn>, z: u8, rows: &[&str]) {
         for (y, row) in rows.iter().enumerate() {
             for (x, c) in row.chars().enumerate() {
@@ -1933,16 +2002,16 @@ pub(crate) mod tests {
                         tile.flags = tile_flag::PROTECTION_ZONE;
                         map.towns.push(Town { id: 1, name: "Testville".into(), temple: xyz });
                     }
-                    'N' => spawns.push(Spawn { name: "Rashid".into(), is_npc: true, pos: xyz, radius: 1 }),
-                    'B' => spawns.push(Spawn { name: "Banker".into(), is_npc: true, pos: xyz, radius: 0 }),
-                    'g' => spawns.push(Spawn { name: "Guild Banker".into(), is_npc: true, pos: xyz, radius: 0 }),
+                    'N' => spawns.push(spawn("Rashid", xyz, true, 1)),
+                    'B' => spawns.push(spawn("Banker", xyz, true, 0)),
+                    'g' => spawns.push(spawn("Guild Banker", xyz, true, 0)),
                     's' | 'r' | 'x' => {
                         let name = match c {
                             's' => "Snake",
                             'r' => "Rat",
                             _ => "Mystery Beast",
                         };
-                        spawns.push(Spawn { name: name.into(), is_npc: false, pos: xyz, radius: 3 });
+                        spawns.push(spawn(name, xyz, false, 3));
                     }
                     _ => {}
                 }
@@ -2153,6 +2222,42 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn in_a_long_cave_only_the_far_end_is_out_of_sight() {
+        use ot_data::monsters::Monster;
+        let (map, mut spawns) = town(&["T...s.......s.......r"]);
+        spawns[0].respawn_seconds = Some(30);
+        spawns[1].respawn_seconds = Some(120);
+        let mut monsters = Monsters::default();
+        for (name, health, experience) in [("Snake", 15, 5), ("Rat", 90, 100)] {
+            monsters.add(Monster { name: name.into(), health, experience, ..Monster::default() });
+        }
+        let rules = crate::profile::rules();
+        let mut k = Knowledge::build(map, &item_types(), &spawns, &monsters, &passages(), rules, |_| None);
+        let g = &mut k.grounds[0];
+        g.by_kind[1].pay = 50.0;
+        assert_eq!(g.prey().average_health, 40.0);
+        // Each end is hidden from one of the three spots. The middle snake is always in sight.
+        assert_eq!(g.prey().returns_per_minute, (2.0 + 1.0) / 3.0, "one minute when the map says nothing");
+        let snakes = g.prey_where(|name| name != "Rat");
+        assert_eq!(
+            snakes,
+            Prey { count: 2, average_health: 15.0, returns_per_minute: 2.0 / 3.0, experience: 5, pay: 0.0 }
+        );
+    }
+
+    #[test]
+    fn the_servers_pace_applies_once_to_each_return() {
+        let (map, mut spawns) = town(&["T...s.......r.......s"]);
+        spawns[0].respawn_seconds = Some(30);
+        spawns[2].respawn_seconds = Some(120);
+        let rules = crate::profile::Profile::named("canary-860").unwrap().rules();
+        let k = Knowledge::build(map, &item_types(), &spawns, &Monsters::default(), &passages(), rules, |_| None);
+        let ground = &k.grounds[0];
+        assert_eq!(ground.prey_where(|name| name == "Snake").returns_per_minute, 7.5 / 3.0);
+        assert_eq!(ground.prey().returns_per_minute, 7.5 / 3.0);
+    }
+
+    #[test]
     fn groups_monsters_into_hunting_grounds_and_rates_them() {
         use ot_data::monsters::{Attack, Loot, LootItem, Monster};
         let rows = [
@@ -2195,7 +2300,7 @@ pub(crate) mod tests {
         assert_eq!(grounds.len(), 2, "both lie on ground one can walk to from the temple");
         let snakes = grounds[0];
         assert_eq!(snakes.monsters, [("Snake".to_string(), 3)]);
-        assert_eq!((snakes.center, snakes.radius, snakes.experience), (at(9, 2), 2, 10));
+        assert_eq!((snakes.center, snakes.radius, snakes.prey().experience), (at(9, 2), 2, 10));
         let threat = snakes.threat.expect("snakes are known");
         assert_eq!((threat.health, threat.worst_hit, threat.ranged, threat.lingering), (15, 8, false, true));
         assert!((threat.damage_per_second - 3.875).abs() < 1e-9, "4 / 2 s + 15 / 8 s: {}", threat.damage_per_second);
@@ -2241,8 +2346,14 @@ pub(crate) mod tests {
             ..Monster::default()
         });
         k.price_grounds(&rich, &items, Some(20));
-        assert_eq!(k.grounds_from(temple)[0].pay, 2.5, "half the bodies hold five coins, and nobody buys skins");
-        assert_eq!(k.grounds_from(temple)[1].pay, 0.0);
+        assert_eq!(k.grounds_from(temple)[0].prey().pay, 2.5, "half the bodies hold five coins, and nobody buys skins");
+        assert_eq!(k.grounds_from(temple)[1].prey().pay, 0.0);
+        let mut market = knowledge_with(&["::T:::..N..........s"], &rich);
+        market.learn_wares("Rashid", vec![Ware { item: 9002, charges: 0, pays: 20 }]);
+        market.price_grounds(&rich, &items, Some(20));
+        assert_eq!(market.grounds[0].prey().pay, 22.5, "the skin at the local shop plus the coins");
+        market.price_grounds(&rich, &items, Some(21));
+        assert_eq!(market.grounds[0].prey().pay, 2.5, "the skin is left behind");
     }
 
     #[test]
@@ -2298,11 +2409,11 @@ pub(crate) mod tests {
             town.name = name.into();
         }
         if rules.beginners.is_some() {
-            spawns.push(Spawn { name: "The Guide".into(), is_npc: true, pos: (184, 101, 7), radius: 0 });
-            spawns.push(Spawn { name: "Banker".into(), is_npc: true, pos: (197, 101, 7), radius: 0 });
+            spawns.push(spawn("The Guide", (184, 101, 7), true, 0));
+            spawns.push(spawn("Banker", (197, 101, 7), true, 0));
         }
         for (name, x) in [("Captain West", 6), ("Captain East", 32)] {
-            spawns.push(Spawn { name: name.into(), is_npc: true, pos: (100 + x, 101, 7), radius: 0 });
+            spawns.push(spawn(name, (100 + x, 101, 7), true, 0));
         }
         let mut data = GameData { items: item_types(), map, spawns, passages: passages(), ..GameData::default() };
         let sail = |word: &str, price, x: u16| Sail { word: word.into(), price, to: (100 + x, 103, 7) };
