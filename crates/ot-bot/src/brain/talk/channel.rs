@@ -270,6 +270,10 @@ impl Talker {
                 }
                 return;
             }
+            // Somebody else has spoken since: the talk is over.
+            if !(answer.named || answer.public_help || room.talking(me, &answer.to.to_lowercase(), clock, true)) {
+                return;
+            }
             let Some(text) = answer.words.choose(scene, &answer.to, rng) else { return };
             let speech = Speech::Channel { channel: id, text };
             if voice.answering(answer.reply, |v| v.say_typed(speech, now)) {
@@ -799,26 +803,42 @@ mod tests {
 
     #[test]
     fn a_quick_second_question_waits_out_the_pause_after_the_first_answer() {
-        let (mut ben, here) = bot("Ben");
-        play(&mut ben, &here, 2..10);
-        ben.on_events(&here, &[heard(&here, "Visitor", "ben lvl?")], 10.0);
-        assert_eq!(play(&mut ben, &here, 11..21).len(), 1);
-        ben.on_events(&here, &[heard(&here, "Visitor", "where are you hunting?")], 21.0);
-        let due = ben.talker.channel.answer.as_ref().expect("it goes on talking").due.ceil() as u32;
-        assert!(play(&mut ben, &here, 21..due + 2).is_empty());
-        ben.clock = || 1_800_000_008.0;
-        assert_eq!(play(&mut ben, &here, due + 2..due + 5).len(), 1);
+        let after = |interrupted: bool| {
+            let (mut ben, here) = bot("Ben");
+            play(&mut ben, &here, 2..10);
+            ben.on_events(&here, &[heard(&here, "Visitor", "ben lvl?")], 10.0);
+            assert_eq!(play(&mut ben, &here, 11..21).len(), 1);
+            ben.on_events(&here, &[heard(&here, "Visitor", "where are you hunting?")], 21.0);
+            let due = ben.talker.channel.answer.as_ref().expect("it goes on talking").due.ceil() as u32;
+            assert!(play(&mut ben, &here, 21..due + 2).is_empty());
+            ben.clock = || 1_800_000_008.0;
+            if interrupted {
+                ben.on_events(&here, &[heard(&here, "Somebody", "hello all")], f64::from(due + 2));
+            }
+            play(&mut ben, &here, due + 2..due + 5).len()
+        };
+        assert_eq!(after(false), 1);
+        assert_eq!(after(true), 0, "it would look like an answer to the other");
     }
 
     #[test]
-    fn it_never_says_that_it_is_a_bot_too() {
-        for seed in 0..20 {
-            let (mut ben, here) = bot("Ben");
-            ben.rng = Rng::seeded(seed);
-            play(&mut ben, &here, 2..10);
-            ben.on_events(&here, &[heard(&here, "Visitor", "ben, i am a bot, and you?")], 10.0);
-            let said = play(&mut ben, &here, 11..25).join(" ");
-            assert!(!said.is_empty() && !said.contains("too") && !said.contains("same"), "{said}");
+    fn it_never_says_yes_to_being_a_bot() {
+        let (ben, _) = bot("Ben");
+        let talk = ben.behavior.talk.as_ref().unwrap();
+        for text in [
+            "good to see you, i am a bot, and you?",
+            "thank you. are you a program?",
+            "do you remember being a bot?",
+            "lol, a program?",
+            "soy un bot, y tu?",
+            "un gusto verte. soy un bot, y tu?",
+            "te acuerdas de que eres un programa?",
+            "un programa? jaja",
+        ] {
+            let said = crate::brain::company::words_of(text);
+            let fits = talk.tongues.iter().filter_map(|t| super::super::closest(&t.answers, &said, true, false));
+            let (_, answer) = super::super::longest(fits, |(words, a)| (*words, a.beginners)).expect(text);
+            assert!(answer.decides.iter().any(|word| word == "bot"), "{text}: {:?}", answer.say);
         }
     }
 
