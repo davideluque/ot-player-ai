@@ -718,6 +718,7 @@ impl Mover {
         }
         // Nobody walks onto the exact tile someone else is standing on.
         if near == 0
+            && pos.z == dest.z
             && pos.distance(dest) <= TAKEN_TILES
             && world.creature_at(dest).is_some_and(|c| c.id != world.player_id)
         {
@@ -1397,6 +1398,21 @@ mod tests {
         assert_eq!(state, MoveState::Arrived(on(6, 1, 6)));
         assert!(trail.contains(&on(4, 1, 6)), "up the stairs: {trail:?}");
         assert!(!trail.contains(&on(6, 4, 8)), "and never down the pit");
+    }
+
+    #[test]
+    fn somebody_on_the_spot_upstairs_is_no_reason_to_give_up_below_it() {
+        use crate::knowledge::tests::{on, storeys, HOUSE};
+        let mut world = sight(&HOUSE, on(5, 1, 7), &[]);
+        let ana = crate::world::tests::creature(crate::world::tests::ME + 1, "Ana", true, 0);
+        let tiles = vec![ot_game::report::TileData { pos: on(6, 1, 6), things: vec![ana] }];
+        world.apply(ot_game::Report::MapStrip { center: on(5, 1, 7), tiles }, 0.0, &mut Vec::new());
+        assert!(world.creature_at(on(6, 1, 6)).is_some());
+        let mut mover = Mover::new(Rc::new(storeys(&HOUSE)));
+        mover.go(on(6, 1, 6), 0, 0.0);
+        let mut out = Vec::new();
+        mover.tick(&world, 0.0, &mut Rng::seeded(5), &mut out);
+        assert_eq!((mover.state().clone(), out.len()), (MoveState::Moving, 1));
     }
 
     #[test]
