@@ -80,6 +80,7 @@ pub fn apply_xml(types: &mut ItemTypes, xml: &str) -> Result<usize, DataError> {
         };
         let (mut kind, mut floor_change, mut no_walk_stack) = (None, false, false);
         let mut way = 0;
+        let mut weight = None;
         let (mut weapon, mut range, mut ammo, mut two_handed) = (None, 0, None, false);
         for attribute in node.children().filter(|n| n.has_tag_name("attribute")) {
             let value = attribute.attribute("value").unwrap_or("");
@@ -91,6 +92,7 @@ pub fn apply_xml(types: &mut ItemTypes, xml: &str) -> Result<usize, DataError> {
                     way |= floor_way(value);
                 }
                 "walkstack" => no_walk_stack = value.trim() == "0",
+                "weight" => weight = value.trim().parse().ok(),
                 "weapontype" => {
                     weapon = match value.trim().to_ascii_lowercase().as_str() {
                         "sword" | "axe" | "club" | "fist" => Some(WeaponKind::Melee),
@@ -117,6 +119,7 @@ pub fn apply_xml(types: &mut ItemTypes, xml: &str) -> Result<usize, DataError> {
             item.floor_change |= floor_change;
             item.floor |= way;
             item.no_walk_stack |= no_walk_stack;
+            item.weight = weight.unwrap_or(item.weight);
             if !name.is_empty() {
                 types.set_name(id, name);
             }
@@ -365,6 +368,7 @@ mod tests {
 		</attribute>
 	</item>
 	<item id="293" name="plate armor">
+		<attribute key="weight" value="12000" />
 		<attribute key="armor" value="10" />
 		<attribute key="imbuementslot" value="2"><attribute key="armor" value="99" /></attribute>
 		<attribute key="script" value="moveevent"><attribute key="slot" value="armor" /></attribute>
@@ -382,6 +386,7 @@ mod tests {
         assert_eq!(described, 10);
         let plate = Gear { on: WornOn::Body, worth: 10, line: String::new(), level: 0, vocations: vec![] };
         assert_eq!(types.gear(293), Some(&plate));
+        assert_eq!(types.get(293).unwrap().weight, 12_000);
         let vocations = vec!["druid".to_string(), "elder druid".to_string()];
         let wand = Gear { on: WornOn::WeaponHand, worth: 38, line: "wand".into(), level: 13, vocations };
         assert_eq!((types.gear(419), types.gear(516), types.gear(2120)), (Some(&wand), None, None));
