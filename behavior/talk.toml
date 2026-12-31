@@ -81,7 +81,8 @@ say = ["good, and you?", "fine {name}, {doing}", "good good, you?", "all good, {
 
 [[talk.small.language.answer]]
 hear = ["and you", "and u", "you too"]
-say = ["good too", "same here", "fine, {doing}", "me too :)"]
+# No "me too": it may be the answer to "i am a bot, and you?".
+say = ["good", "fine, {doing}", "all good :)", "good good"]
 
 [[talk.small.language.answer]]
 hear = ["good to see you", "nice to see you", "glad to see you", "nice to meet you"]
