@@ -928,9 +928,13 @@ pub fn slips(behavior: &super::data::Behavior) -> (f64, f64) {
 
 impl Brain {
     pub(super) fn can_chat(&self, world: &World) -> bool {
+        self.can_answer(world) && !world.conditions.has(tree::IN_A_FIGHT)
+    }
+
+    /// Between two monsters too: the swords stay for a while after each blow.
+    fn can_answer(&self, world: &World) -> bool {
         self.talker.joined(world)
             && !world.dead
-            && !world.conditions.has(tree::IN_A_FIGHT)
             && !self.fleeing
             && !self.walks_out
             && !self.to_shelter
@@ -995,13 +999,14 @@ impl Brain {
         now: f64,
         out: &mut Vec<Deed>,
     ) {
-        let can_chat = self.can_chat(world)
+        let can_answer = self.can_answer(world)
             && at_it == 0
             && !out[before..].iter().any(|d| matches!(d, Deed::Say(_) | Deed::Logout | Deed::Attack(_)));
+        let can_chat = can_answer && self.can_chat(world);
         let news = if can_chat { self.shared.people.borrow_mut().take_news(now) } else { None };
         let about_me = self.behavior.talk.is_some().then(|| {
             let mut facts = self.facts(world);
-            if can_chat && self.talker.channel_answer_due(now) {
+            if can_answer && self.talker.channel_answer_due(now) {
                 self.add_hunt_facts(&mut facts, world, now);
             }
             (facts, self.stands_about(world, now))
@@ -1030,7 +1035,7 @@ impl Brain {
                     clock,
                 };
                 let pause = self.talker.tick(&scene, &mut self.voice, &mut self.rng);
-                if can_chat {
+                if can_answer {
                     self.talker.speak(&scene, news, &mut self.voice, &mut self.channel_rng);
                 }
                 pause
