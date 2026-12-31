@@ -10,6 +10,7 @@ pub mod channel;
 
 use super::company::{first_name, meant, without_name, words_of};
 use super::temperament::People;
+use super::{reactions, tree, Brain, Deed, STANDING_SECONDS};
 use crate::day::talks::{Line, Outcome, Reply};
 use crate::knowledge::Knowledge;
 use crate::memory::What;
@@ -940,6 +941,128 @@ fn pick(
 /// How often the bots' fingers slip, as the files say.
 pub fn slips(behavior: &super::data::Behavior) -> (f64, f64) {
     behavior.talk.as_ref().map_or((0.0, 0.0), |talk| (talk.slips, talk.corrects))
+}
+
+impl Brain {
+    pub(super) fn can_chat(&self, world: &World) -> bool {
+        self.can_answer(world) && !world.conditions.has(tree::IN_A_FIGHT)
+    }
+
+    /// Between two monsters too: the swords stay for a while after each blow.
+    fn can_answer(&self, world: &World) -> bool {
+        self.talker.joined(world)
+            && !world.dead
+            && !self.fleeing
+            && !self.walks_out
+            && !self.to_shelter
+            && self.reflexes.target().is_none()
+            && !self.at_a_counter
+            && world.shop.is_none()
+            && self.journey.is_none()
+            && self.making_room.is_none()
+            && self.break_for.is_none()
+    }
+
+    /// What the bot could tell of itself.
+    pub(super) fn facts(&self, world: &World) -> Facts {
+        let cities = self.shared.knowledge.cities();
+        let name = |city: usize| cities[city].name.clone();
+        let city = world.pos.and_then(|at| self.shared.knowledge.city_index(at)).map(name);
+        let today = (self.clock)() as u64;
+        let people = self.shared.people.borrow();
+        let sailed = people.voyages().last().filter(|v| today.saturating_sub(v.at) < 86_400 / 2);
+        let sailed = sailed.filter(|v| self.shared.knowledge.beginners().is_none_or(|i| cities[i].name != v.from));
+        Facts {
+            level: u32::from(world.stats.level),
+            on_island: self.shared.on_island(world),
+            vocation: Some(self.vocation(world).to_string()).filter(|v| !v.is_empty()),
+            from: sailed.filter(|v| city.as_ref() == Some(&v.to)).map(|v| v.from.clone()),
+            city,
+            home: self.home_city().map(name),
+            goal: self.chooser.current.map(|goal| self.behavior.goals[goal].name.clone()),
+            ..Facts::default()
+        }
+    }
+
+    pub(super) fn add_hunt_facts(&self, facts: &mut Facts, world: &World, now: f64) {
+        facts.hunt = self.hunt_to_tell(world, now);
+        if !matches!(facts.hunt, Some((Hunt::Hunting, _))) {
+            let area = world.pos.and_then(|at| self.shared.knowledge.area(at));
+            facts.nearby = area.or(facts.city.as_deref()).map(str::to_lowercase);
+        }
+        facts.find.clone_from(&self.shared.people.borrow().last_find);
+    }
+
+    /// In town with nothing under way: neither a trip nor a deal nor somebody to
+    /// go along with.
+    pub(super) fn at_leisure(&self, own_plans: bool) -> bool {
+        own_plans && self.trip.is_none() && !self.trip_over && !self.at_a_counter && self.making_room.is_none()
+    }
+
+    /// The same, and standing still.
+    pub(super) fn stands_about(&self, world: &World, now: f64) -> bool {
+        let still = now - self.last_step > STANDING_SECONDS && *self.mover.state() != crate::mover::MoveState::Moving;
+        let calm = !self.plan_fights && !self.alarmed && self.rescuer.whom().is_none();
+        let wild = world.pos.is_none_or(|here| self.shared.knowledge.is_wild(here));
+        self.at_leisure(self.company.with().is_none()) && still && calm && !wild
+    }
+
+    pub(super) fn chat(
+        &mut self,
+        world: &World,
+        bots: &HashSet<String>,
+        before: usize,
+        at_it: usize,
+        now: f64,
+        out: &mut Vec<Deed>,
+    ) {
+        let can_answer = self.can_answer(world)
+            && at_it == 0
+            && !out[before..].iter().any(|d| matches!(d, Deed::Say(_) | Deed::Logout | Deed::Attack(_)));
+        let can_chat = can_answer && self.can_chat(world);
+        let news = if can_chat { self.shared.people.borrow_mut().take_news(now) } else { None };
+        let about_me = self.behavior.talk.is_some().then(|| {
+            let mut facts = self.facts(world);
+            if can_answer && self.talker.channel_answer_due(now) {
+                self.add_hunt_facts(&mut facts, world, now);
+            }
+            (facts, self.stands_about(world, now))
+        });
+        let stand_until = {
+            let people = self.shared.people.borrow();
+            let tie = |name: &str| people.tie(name);
+            let clock = (self.clock)() as u64;
+            let met = |name: &str, named| said_hello(&self.shared.partners, world, bots, (name, named), clock);
+            let scene = reactions::Scene { world, personality: &self.personality, bots, tie: &tie, met: &met, now };
+            let greets = self.reactions.tick(&self.behavior.reactions, &scene, &mut self.voice, &mut self.rng, out);
+            let talks = self.behavior.talk.as_ref().zip(about_me.as_ref()).and_then(|(defs, (facts, still))| {
+                let (social, people) = (self.personality.social, &*people);
+                let scene = Scene {
+                    world,
+                    defs,
+                    bots,
+                    people,
+                    partners: &self.shared.partners,
+                    reactions: &self.behavior.reactions,
+                    facts,
+                    social,
+                    still: *still,
+                    can_chat,
+                    now,
+                    clock,
+                };
+                let pause = self.talker.tick(&scene, &mut self.voice, &mut self.rng);
+                if can_answer {
+                    self.talker.speak(&scene, news, &mut self.voice, &mut self.channel_rng);
+                }
+                pause
+            });
+            greets.into_iter().chain(talks).reduce(f64::max)
+        };
+        if let Some(until) = stand_until {
+            self.mover.pause(until);
+        }
+    }
 }
 
 #[cfg(test)]

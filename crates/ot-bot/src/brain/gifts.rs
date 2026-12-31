@@ -17,6 +17,7 @@ use super::finds::top_of;
 use super::pack::{Pack, PackDefs, BACK};
 use super::reflexes::Potion;
 use super::temperament::People;
+use super::{temperament, Brain};
 use crate::knowledge::Knowledge;
 use crate::mover::{MoveState, Mover};
 use crate::rng::Rng;
@@ -26,6 +27,7 @@ use ot_data::WeaponKind;
 use ot_game::{CreatureKind, Deed, Item, Place, Position};
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
+use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 /// Nobody throws a present further than this.
@@ -359,6 +361,47 @@ impl Giving {
 /// "4 ham".
 fn in_words(world: &World, gift: &Gift) -> String {
     format!("{} {}", gift.count, world.items().name(gift.item))
+}
+
+impl Brain {
+    /// Presents among friends. Returns whether the bot is on its way to pick one up.
+    pub(super) fn give_and_take(
+        &mut self,
+        own_plans: bool,
+        hands_full: bool,
+        people: &mut temperament::People,
+        world: &World,
+        now: f64,
+        out: &mut Vec<Deed>,
+    ) -> bool {
+        let behavior = Rc::clone(&self.behavior);
+        let Some(defs) = &behavior.relations.gifts else { return false };
+        if hands_full || !self.at_leisure(own_plans) || self.reflexes.remedy_pending(now) {
+            return false;
+        }
+        let (still, before) = (self.stands_about(world, now), self.mover.errand());
+        let bots = self.shared.bots.borrow().clone();
+        let scene = Scene {
+            world,
+            knowledge: &self.shared.knowledge,
+            bands: &self.shared.bands,
+            owner: self.shared.owner,
+            defs,
+            potions: behavior.reflexes.heal.as_ref().map_or(&[], |heal| heal.potions.as_slice()),
+            bots: &bots,
+            still,
+            now,
+        };
+        let (mover, voice, rng) = (&mut self.mover, &mut self.voice, &mut self.rng);
+        if !self.giving.tick(&scene, &mut self.pack, people, mover, voice, rng, out) {
+            return false;
+        }
+        if self.mover.errand() != before {
+            self.put_the_plan_off(before, now);
+        }
+        (self.status.activity, self.status.doing) = ("picking up a present".into(), "walking".into());
+        true
+    }
 }
 
 #[cfg(test)]

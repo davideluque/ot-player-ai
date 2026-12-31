@@ -1,6 +1,7 @@
 //! Needs: slow drives between 0 and 1 that rise and fall with what the bot does.
 //! What moves each need is decided here; how fast is a number in the data files.
 
+use super::{Brain, World, ON_THE_MOVE_SECONDS};
 use crate::config::Personality;
 use crate::rng::Rng;
 
@@ -99,6 +100,17 @@ impl Needs {
         let i = Need::Tired as usize;
         let rise = rates.rise_per_minute[i] * (0.6 + 0.8 * personality.lazy) / self.lasts;
         self.values[i] = (self.values[i] + rise * minutes).clamp(0.0, 1.0);
+    }
+}
+
+impl Brain {
+    pub(super) fn update_needs(&mut self, world: &World, now: f64) -> (f64, f64) {
+        let elapsed = self.last_tick.map_or(0.0, |t| (now - t).clamp(0.0, 5.0));
+        self.last_tick = Some(now);
+        let on_the_move = now - self.last_step < ON_THE_MOVE_SECONDS;
+        let (hunt_share, hunt_pace) = self.hunt_share(world);
+        self.needs.update(elapsed, on_the_move, &self.behavior.needs, &self.personality, hunt_pace);
+        (hunt_share, hunt_pace)
     }
 }
 

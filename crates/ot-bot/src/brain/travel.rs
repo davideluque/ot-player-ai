@@ -10,12 +10,14 @@ use super::counter::{self, Approach, Coming};
 use super::hunting::{self, Hunter};
 use super::shopping::{self, Errand, Shopping, Upgrade};
 use super::tree::{Ctx, Reason, Status};
+use super::{Brain, World};
 use crate::api::stories::Topic;
 use crate::config::Personality;
 use crate::knowledge::{Crossing, Knowledge, Promoter, Reply};
 use crate::memory::{Promotion, Voyage};
 use crate::rng::Rng;
 use ot_game::{Deed, Position};
+use std::rc::Rc;
 
 /// From setting out for the captain until the ship leaves, at most.
 const BOARDING_SECONDS: f64 = 480.0;
@@ -559,6 +561,165 @@ impl Sailing {
 
 fn is_ashore(here: Position, ashore: Position) -> bool {
     here.z.abs_diff(ashore.z) <= 1 && here.distance(ashore) <= ASHORE_TILES
+}
+
+impl Brain {
+    /// The city it lives in, when the bots live in cities.
+    pub(super) fn home_city(&self) -> Option<usize> {
+        home_of(&self.shared.knowledge, self.shared.home.as_deref(), self.shared.owner)
+    }
+
+    /// Now and then, with nothing under way: is there a reason to go elsewhere?
+    pub(super) fn think_of_travelling(&mut self, world: &World, hunter: &hunting::Hunter, now: f64) {
+        let knowledge = Rc::clone(&self.shared.knowledge);
+        let (Some(here), Some(home)) = (world.pos, self.home_city()) else { return };
+        // Pushed off the known land it could be anywhere: what it knew before holds.
+        if knowledge.region(here) == 0 {
+            return;
+        }
+        let Some(city) = knowledge.city_index(here) else { return };
+        let beginner = knowledge.beginners() == Some(city);
+        let arrived = self.in_city.replace(city) != Some(city);
+        // Trace the routes once per town, not every time it looks in a shop.
+        if beginner || self.behavior.pack.travel.is_none() || self.shared.people.borrow().promotion.promoted {
+            self.pack.shops.rulers.clear();
+        } else if arrived {
+            let start = if knowledge.in_town(here) { here } else { knowledge.cities()[city].temple };
+            self.pack.shops.rulers = rulers(&knowledge, start, city, home);
+        }
+        if arrived {
+            // What there is to do is another matter here; and a trip that ended
+            // in some other way than by boat is over.
+            self.can_hunt_known_until = 0.0;
+            // Let Sailing finish the passage from the island or the errand ashore.
+            if self.journey.as_ref().is_some_and(|j| {
+                j.to == city && !matches!(j.why, Why::GrownUp(_) | Why::Shopping { .. } | Why::Promotion(_))
+            }) {
+                self.journey = None;
+            }
+        }
+        self.pack.shops.fare_home =
+            if city == home || beginner { 0 } else { knowledge.boat(city, home).map_or(0, |(_, fare)| fare) };
+        let Some(defs) = &self.behavior.pack.travel else {
+            self.journey = None;
+            return;
+        };
+        // A beginner can set out as soon as it is old enough.
+        let level = knowledge.rules.beginners.map_or(0, |b| b.level);
+        if beginner && world.stats.level < level {
+            return;
+        }
+        // The hunt that made it old enough ends there, but no later one: the guide may refuse it.
+        let never_thought = self.next_travel_thought == 0.0;
+        if beginner && never_thought && city != home && !self.shared.vocation.is_empty() && self.trip.is_some() {
+            self.trip_over = true;
+        }
+        let busy = self.trip.is_some()
+            || self.at_a_counter
+            || self.company.with().is_some()
+            || self.making_room.is_some()
+            || self.shared.bands.borrow().leads(self.shared.owner);
+        if self.journey.is_some() || busy || now < self.next_travel_thought {
+            return;
+        }
+        // The first thought is had soon after coming into the game.
+        self.next_travel_thought = now + 60.0 * self.rng.range(defs.think_minutes.0, defs.think_minutes.1);
+        if never_thought && !beginner {
+            self.next_travel_thought = now + 60.0 * self.rng.range(0.5, defs.think_minutes.1);
+            return;
+        }
+        let money = shopping::gold(world, self.pack.carried(world)).saturating_add(self.savings().unwrap_or(0));
+        let people = Rc::clone(&self.shared.people);
+        let people = people.borrow();
+        let friends: Vec<(String, f64, usize)> = self
+            .shared
+            .bands
+            .borrow()
+            .others(self.shared.owner)
+            .into_iter()
+            .filter_map(|(name, at)| Some((people.standing(&name).score, knowledge.city_index(at)?, name)))
+            .filter(|(score, ..)| *score >= defs.friend_score)
+            .map(|(score, at, name)| (name, score, at))
+            .collect();
+        let behavior = &self.behavior;
+        let wishes = shopping::Wishes::new(world, &knowledge, &self.pack, &behavior.pack, &behavior.reflexes, now);
+        let wares = |to: usize, fares| {
+            let there = knowledge.cities()[to].temple;
+            let ware = wishes.worth_a_voyage(there, fares)?;
+            Some((ware, world.items().name(ware.item).to_string()))
+        };
+        let eye = Eye {
+            knowledge: &knowledge,
+            defs,
+            owner: self.shared.owner,
+            city,
+            home,
+            level: world.stats.level,
+            vocation: &self.shared.vocation,
+            money,
+            hunter,
+            personality: &self.personality,
+            voyages: people.voyages(),
+            friends: &friends,
+            can_hunt: self.can_hunt || self.spent,
+            hurts: &|name| !self.reflexes.dull.does_nothing_to(world, name, now),
+            wares: &wares,
+            today: (self.clock)() as u64,
+        };
+        if !self.needy
+            && !self.unload
+            && !self.spent
+            && !self.bare
+            && !self.pack.shops.rulers.is_empty()
+            && eye.today >= people.promotion.retry_at
+            && knowledge.in_town(here)
+        {
+            let visit = self.pack.shops.rulers.iter().find(|visit| {
+                let npc = &knowledge.promotions[visit.index];
+                eye.level >= npc.offer.level && wishes.promotion_budget(npc.stand).is_some_and(|n| n >= visit.cost)
+            });
+            if let Some(visit) = visit {
+                let when = self
+                    .promotion_at
+                    .get_or_insert_with(|| now + 60.0 * (20.0 * self.personality.lazy + self.rng.range(0.0, 40.0)));
+                if now >= *when {
+                    let name = &knowledge.promotions[visit.index].name;
+                    self.notes.push(Topic::Travel.story(format!("wants to be promoted and goes to {name}")));
+                    self.journey = Some(Journey {
+                        from: city,
+                        to: visit.to,
+                        why: Why::Promotion(visit.index),
+                        reason: format!("to be promoted by {name}"),
+                    });
+                    return;
+                }
+            }
+        }
+        self.journey = think(&eye, &mut self.rng);
+        if let Some(journey) = &self.journey {
+            self.notes.push(Topic::Travel.story(format!(
+                "wants to go to {} {}",
+                knowledge.cities()[journey.to].name,
+                journey.reason
+            )));
+        }
+    }
+
+    /// Where it lives, where it is and where it is going, for the API.
+    pub fn whereabouts(&self, at: Option<Position>) -> crate::api::view::Whereabouts {
+        let cities = self.shared.knowledge.cities();
+        let name = |city: usize| cities[city].name.clone();
+        crate::api::view::Whereabouts {
+            home: self.home_city().map(name),
+            city: at.and_then(|at| self.shared.knowledge.city_index(at)).map(name),
+            journey: self.journey.as_ref().map(|journey| crate::api::view::JourneyView {
+                from: name(journey.from),
+                to: name(journey.to),
+                why: journey.why.name(),
+                text: journey.reason.clone(),
+            }),
+        }
+    }
 }
 
 #[cfg(test)]

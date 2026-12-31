@@ -14,10 +14,12 @@ use super::pieces::Surroundings;
 use super::reflexes::Reflexes;
 use super::temperament::People;
 use super::tree;
+use super::{nature, pieces, reflexes, temperament, Brain, World, HEALTH_TO_GO_ALONG, HEALTH_TO_LOOT};
 use crate::api::stories::Topic;
 use crate::mover::{MoveState, Mover};
 use crate::rng::Rng;
 use ot_game::{CreatureKind, Deed, Place, Position};
+use std::rc::Rc;
 
 /// A rescue that takes longer than this has come to nothing.
 const RESCUE_SECONDS: f64 = 60.0;
@@ -188,5 +190,77 @@ impl Rescuer {
         out.push(Deed::UseOnCreature { from: Place::Anywhere, item_id, creature_id: friend.id });
         reflexes.aided(eye.pack, friend.id, Aid::Potion, now + super::company::POTION_PAUSE_SECONDS);
         people.tell_for_good(Topic::Help.story(format!("gives {} a potion", friend.name)), now);
+    }
+}
+
+impl Brain {
+    /// A friend in trouble nearby goes before whatever the bot was about, in town
+    /// or on the way somewhere. (On a hunt the hunting step sees to that.)
+    /// Returns whether it is helping one.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn help_a_friend(
+        &mut self,
+        hunter: &hunting::Hunter,
+        harmless: bool,
+        own_plans: bool,
+        people: &mut temperament::People,
+        world: &World,
+        now: f64,
+        out: &mut Vec<Deed>,
+    ) -> bool {
+        if self.plan_fights {
+            return false;
+        }
+        let helping = self.rescuer.whom().is_some();
+        let health = if helping { HEALTH_TO_LOOT } else { HEALTH_TO_GO_ALONG };
+        let able = own_plans
+            && !harmless
+            && !self.spent
+            && !self.at_a_counter
+            && self.making_room.is_none()
+            && reflexes::health_share(world) >= health;
+        let before = self.mover.errand();
+        let heal_below = self.behavior.company.heal_below;
+        let in_need = || hunting::somebody_is_hurt(world, self.personality.social, heal_below);
+        let doing = if able && (helping || in_need()) {
+            let behavior = Rc::clone(&self.behavior);
+            let fears = self.mover.fears().to_vec();
+            let in_vain = self.reflexes.all_in_vain(world, now);
+            let eye = Eye {
+                around: pieces::Surroundings {
+                    world,
+                    knowledge: &self.shared.knowledge,
+                    claims: &self.shared.claims,
+                    owner: self.shared.owner,
+                },
+                hunter,
+                fears: &fears,
+                given_up: &in_vain,
+                strangers: None,
+                social: self.personality.social,
+                potions: behavior.reflexes.heal.as_ref().map_or(&[], |heal| heal.potions.as_slice()),
+                pack: &self.pack,
+                heal_below: behavior.company.heal_below,
+                leaves_within: nature::goes_within_seconds(self.personality.lazy),
+                now,
+            };
+            let is_bot = |name: &str| self.shared.bots.borrow().contains(&name.to_lowercase());
+            self.rescuer.heal(&eye, people, &mut self.reflexes, &is_bot, out);
+            self.rescuer.tick(&eye, people, &mut self.reflexes, &mut self.mover, &mut self.rng, out)
+        } else {
+            None
+        };
+        let Some(doing) = doing else {
+            if helping {
+                self.rescuer.forget();
+                self.reflexes.stand_down(&mut self.mover, out);
+            }
+            return false;
+        };
+        if !helping {
+            self.put_the_plan_off(before, now);
+        }
+        (self.status.activity, self.status.doing) = (doing, "hunting".into());
+        true
     }
 }
