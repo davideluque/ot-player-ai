@@ -35,6 +35,11 @@ const FAILED_SECONDS: f64 = 10.0;
 const FAILED_WALKS: usize = 16;
 const MAX_FAILED_STEPS: u32 = 6;
 const MAX_SEARCH_NODES: usize = 4000;
+/// From this near it sees that somebody stands where it wants to go.
+const TAKEN_TILES: u32 = 2;
+/// How far inside the screen a destination or a waypoint must be.
+const DIRECT_MARGIN: i32 = 1;
+const ROUTE_MARGIN: i32 = 2;
 /// How long a door is given to open before a hand is put on it again: a second
 /// push on a door that was only slow would close it.
 const DOOR_SECONDS: f64 = 3.0;
@@ -83,7 +88,7 @@ impl WalkFailure {
     }
 }
 
-/// A way across the map, further than the bot can see, from what it knows.
+/// A way across the map, including detours around what the bot sees.
 struct Route {
     dest: Position,
     points: Vec<Position>,
@@ -301,6 +306,12 @@ impl Mover {
         matches!(self.state, MoveState::Failed(_)) && self.failed_to.first() == Some(&pos)
     }
 
+    /// Somebody stands where it wanted to go, and it has come as near as it goes then.
+    pub(crate) fn occupied_beside(&self, here: Position) -> bool {
+        matches!(self.state, MoveState::Failed(WalkFailure::Occupied))
+            && self.failed_to.first().is_some_and(|dest| here.z == dest.z && here.distance(*dest) <= TAKEN_TILES)
+    }
+
     /// Where it is walking, and how close to that it has to come.
     pub fn errand(&self) -> Option<(Position, u32)> {
         self.goal
@@ -481,7 +492,7 @@ impl Mover {
         sight: &Sight,
         rng: &mut Rng,
     ) -> Result<(Position, u32), WalkFailure> {
-        if within(sight, pos, dest, 1) && !self.direct_failed {
+        if within(sight, pos, dest, DIRECT_MARGIN) && !self.direct_failed {
             self.route = None;
             return Ok((dest, near));
         }
@@ -490,7 +501,7 @@ impl Mover {
         // other side of a wall.
         let ahead = |route: &Route| {
             let points = route.points.iter().enumerate().skip(route.cursor);
-            points.take_while(|(_, p)| within(sight, pos, **p, 2)).map(|(i, _)| i).last()
+            points.take_while(|(_, p)| within(sight, pos, **p, ROUTE_MARGIN)).map(|(i, _)| i).last()
         };
         // No route yet, a route to somewhere else, or the bot was moved off it.
         if !self.route.as_ref().is_some_and(|r| r.dest == dest && ahead(r).is_some()) {
@@ -706,7 +717,11 @@ impl Mover {
             return;
         }
         // Nobody walks onto the exact tile someone else is standing on.
-        if near == 0 && pos.distance(dest) <= 2 && world.creature_at(dest).is_some_and(|c| c.id != world.player_id) {
+        if near == 0
+            && pos.z == dest.z
+            && pos.distance(dest) <= TAKEN_TILES
+            && world.creature_at(dest).is_some_and(|c| c.id != world.player_id)
+        {
             return self.fail(WalkFailure::Occupied);
         }
         // Another floor, or a part of this one that only stairs lead to: first to
@@ -719,7 +734,7 @@ impl Mover {
                 Way::Here => None,
                 Way::Through(link) => Some(link),
                 // In plain sight the eyes may know better than the map.
-                Way::None if within(&world.rules.sight, pos, dest, 1) => None,
+                Way::None if within(&world.rules.sight, pos, dest, DIRECT_MARGIN) => None,
                 Way::None => return self.fail(WalkFailure::UnknownWay),
             },
         };
@@ -773,7 +788,7 @@ impl Mover {
             }
         }
         match path.as_deref() {
-            Some([first, ..]) => {
+            Some(steps @ [first, ..]) => {
                 (self.stuck_since, self.held_up) = (None, None);
                 let Some(target) = pos.step(*first) else { return };
                 if sheltered && !self.knowledge.is_safe(target) {
@@ -797,6 +812,21 @@ impl Mover {
                 out.push(Deed::Walk(*first));
                 self.pending =
                     Some(Pending { from: pos, target, give_up_at: now + step_patience(world, target, *first) });
+                // Keep the detour if this step takes the destination or waypoint
+                // past its margin. A new route from there may turn us straight back.
+                let (aim, margin) = match &self.route {
+                    Some(route) => (route.points[route.cursor], ROUTE_MARGIN),
+                    None => (dest, DIRECT_MARGIN),
+                };
+                if !within(&world.rules.sight, target, aim, margin) {
+                    let detour = steps.iter().scan(pos, |at, dir| {
+                        *at = at.step(*dir)?;
+                        Some(*at)
+                    });
+                    let route = self.route.get_or_insert_with(|| Route { dest, points: Vec::new(), cursor: 0 });
+                    route.points.splice(..route.cursor, detour);
+                    route.cursor = 0;
+                }
             }
             Some([]) if target == dest && via.is_none() => {
                 self.goal = None;
@@ -1097,6 +1127,50 @@ mod tests {
     }
 
     #[test]
+    fn a_detour_can_take_the_destination_out_of_direct_reach() {
+        // Five tiles north, but the near exit is taken. One step south puts
+        // the destination beyond direct reach, and the map says to go north.
+        let rows = [".....", ".###.", ".###.", ".###.", ".###.", ".###.", "....."];
+        let at = |y| Position::new(100, y, 7);
+        let floors = [(7, &rows[..])];
+        let mut shop = ShutIn::new(&floors, [at(105), at(101), at(100)], (PLAYER, "Ana"));
+        assert_eq!(shop.ends().0, MoveState::Arrived(at(100)));
+    }
+
+    #[test]
+    fn it_keeps_the_same_detour_on_the_way_to_the_stairs() {
+        use crate::knowledge::tests::on;
+
+        let rows = ["#####", "^....", ".###.", ".###.", ".###.", ".###.", ".###.", "....."];
+        let floors: [(u8, &[&str]); 2] = [(7, &rows), (6, &[".", "v"])];
+        let mut shop = ShutIn::new(&floors, [on(0, 6, 7), on(0, 2, 7), on(0, 0, 6)], (PLAYER, "Ana"));
+        // ShutIn plays only the steps on this floor, up to and onto the stairs.
+        let stairs = on(0, 1, 7);
+        while shop.me != stairs && shop.now < 5.0 {
+            shop.tick(&[]);
+        }
+        assert_eq!(shop.me, stairs);
+    }
+
+    #[test]
+    fn a_detour_away_from_the_waypoint_does_not_turn_straight_back() {
+        // The street runs west. Somebody stands in the near exit, so the first
+        // steps have to lead east, away from the point picked on the street.
+        let rows = [
+            "...................",
+            ".............####.#",
+            "...........####....",
+            "#########.####.....",
+            "#######.........###",
+        ];
+        let at = |x, y| Position::new(x, y, 7);
+        let (here, exit, to) = (at(109, 104), at(109, 103), at(100, 102));
+        let floors = [(7, &rows[..])];
+        let mut shop = ShutIn::new(&floors, [here, exit, to], (PLAYER, "Ana"));
+        assert_eq!(shop.ends().0, MoveState::Arrived(to));
+    }
+
+    #[test]
     fn it_does_not_step_aside_into_what_it_fears() {
         let at = |x, y| Position::new(x, y, 7);
         let beside = vec![(at(110, 102), 4), (at(120, 102), 4)];
@@ -1324,6 +1398,21 @@ mod tests {
         assert_eq!(state, MoveState::Arrived(on(6, 1, 6)));
         assert!(trail.contains(&on(4, 1, 6)), "up the stairs: {trail:?}");
         assert!(!trail.contains(&on(6, 4, 8)), "and never down the pit");
+    }
+
+    #[test]
+    fn somebody_on_the_spot_upstairs_is_no_reason_to_give_up_below_it() {
+        use crate::knowledge::tests::{on, storeys, HOUSE};
+        let mut world = sight(&HOUSE, on(5, 1, 7), &[]);
+        let ana = crate::world::tests::creature(crate::world::tests::ME + 1, "Ana", true, 0);
+        let tiles = vec![ot_game::report::TileData { pos: on(6, 1, 6), things: vec![ana] }];
+        world.apply(ot_game::Report::MapStrip { center: on(5, 1, 7), tiles }, 0.0, &mut Vec::new());
+        assert!(world.creature_at(on(6, 1, 6)).is_some());
+        let mut mover = Mover::new(Rc::new(storeys(&HOUSE)));
+        mover.go(on(6, 1, 6), 0, 0.0);
+        let mut out = Vec::new();
+        mover.tick(&world, 0.0, &mut Rng::seeded(5), &mut out);
+        assert_eq!((mover.state().clone(), out.len()), (MoveState::Moving, 1));
     }
 
     #[test]
