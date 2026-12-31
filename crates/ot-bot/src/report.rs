@@ -307,6 +307,12 @@ fn peace(text: &str) -> Option<(&str, &str)> {
 }
 
 fn clean(text: &str, bots: &[&str], words: &Words) -> Option<String> {
+    // Hide every name on the list, even if it is in the bot settings.
+    for (start, end) in [("puts ", " on the list"), ("takes ", " off the list"), ("sees ", " come online")] {
+        if text.strip_prefix(start).and_then(|s| s.strip_suffix(end)).is_some_and(name) {
+            return Some(format!("{start}a player{end}"));
+        }
+    }
     if let Some(heard) = text.strip_prefix("hears ") {
         let (who, _) = heard.split_once(": ")?;
         return Some(if bots.contains(&who) { "hears a bot" } else { "hears a player" }.into());
@@ -433,6 +439,15 @@ mod tests {
 
     fn report(text: &str) -> Option<String> {
         clean(text, &["Thorvik Grim"], &crate::profile::rules().words)
+    }
+
+    #[test]
+    fn nobody_on_the_watchlist_is_named() {
+        for who in ["Ana Rose", "Thorvik Grim"] {
+            for line in ["puts @ on the list", "takes @ off the list", "sees @ come online"] {
+                assert_eq!(report(&line.replace('@', who)), Some(line.replace('@', "a player")));
+            }
+        }
     }
 
     #[test]

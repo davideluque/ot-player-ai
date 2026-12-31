@@ -88,6 +88,8 @@ pub enum Deed {
     RequestChannels,
     OpenChannel(u16),
     CloseChannel(u16),
+    Watch(String),
+    StopWatching(u32),
     FightModes {
         fight: Stance,
         chase: bool,
