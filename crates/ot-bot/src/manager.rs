@@ -1435,33 +1435,43 @@ mod tests {
         }
     }
 
+    fn setup_with_depot(config: &Config, steps: &str) -> (Setup, Behavior) {
+        std::fs::write(
+            config.paths.behavior.join("test.toml"),
+            format!(
+                r#"
+[pack.loot]
+effort = 30
+[goal.home]
+plan = "home"
+score = [{{ input = "always" }}]
+[plan.home]
+steps = [{steps}]
+"#
+            ),
+        )
+        .unwrap();
+        let (mut setup, behavior) = load_setup(config).unwrap();
+        let rules = Box::leak(Box::new(Rules { depot: Some(ot_sim::DEPOT), ..*setup.profile.rules() }));
+        setup.profile = setup.profile.by(rules);
+        let town = Rc::get_mut(&mut setup.knowledge).unwrap();
+        town.rules = rules;
+        for id in [ot_sim::PELT, ot_sim::HELMET] {
+            town.values.insert(id, crate::value::Value { equipment: setup.items.gear(id).is_some(), effort: 50.0 });
+        }
+        (setup, behavior)
+    }
+
     #[tokio::test(flavor = "current_thread")]
     async fn the_character_and_its_bot_both_keep_the_depot_across_a_restart() {
         let (sim, dir, config) = install("box", 1, 1).await;
         let file = config.paths.runtime.join("memory.sqlite");
         let world = config.world();
-        std::fs::write(
-            config.paths.behavior.join("test.toml"),
-            r#"
-[pack.loot]
-effort = 30
-[goal.home]
-plan = "home"
-score = [{ input = "always" }]
-[plan.home]
-steps = [{ wait = 2 }, { depot = "store" }, { say = "done" }, { wait = 60 }]
-"#,
-        )
-        .unwrap();
         let pelt = ot_game::Item::new(ot_sim::PELT);
         let mut last_seen = None;
         for round in 1..=2 {
-            let (mut setup, behavior) = load_setup(&config).unwrap();
-            let rules = Box::leak(Box::new(Rules { depot: Some(ot_sim::DEPOT), ..*setup.profile.rules() }));
-            setup.profile = setup.profile.by(rules);
-            let town = Rc::get_mut(&mut setup.knowledge).unwrap();
-            town.rules = rules;
-            town.values.insert(pelt.id, crate::value::Value { equipment: false, effort: 50.0 });
+            let steps = r#"{ wait = 2 }, { depot = "store" }, { say = "done" }, { wait = 60 }"#;
+            let (setup, behavior) = setup_with_depot(&config, steps);
             let done = async {
                 until("login", || logins(&sim.events()) == round).await;
                 if round == 1 {
@@ -1483,6 +1493,33 @@ steps = [{ wait = 2 }, { depot = "store" }, { say = "done" }, { wait = 60 }]
             assert!(contents.seen > 0);
             assert_eq!(contents.seen, *last_seen.get_or_insert(contents.seen));
         }
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn a_knight_grows_into_the_helmet_it_put_away() {
+        let (sim, dir, config) = install("helmet", 1, 1).await;
+        let steps = r#"{ wait = 2 }, { depot = "store" }, { say = "stored" },
+                       { wait = 2 }, { depot = "store" }, { wait = 60 }"#;
+        let (setup, behavior) = setup_with_depot(&config, steps);
+        let helmet = ot_game::Item::new(ot_sim::HELMET);
+        let done = async {
+            until("login", || logins(&sim.events()) == 1).await;
+            sim.give("Bot 1", helmet);
+            until("first visit", || {
+                sim.events().iter().any(|e| matches!(e, SimEvent::Said { text, .. } if text == "stored"))
+            })
+            .await;
+            assert_eq!(sim.depot_of("Bot 1"), [helmet]);
+            assert!(sim.bag_of("Bot 1").is_empty());
+            sim.set_level("Bot 1", 9);
+            until("wears the helmet", || sim.helmet_of("Bot 1") == Some(helmet)).await;
+            assert!(sim.depot_of("Bot 1").is_empty());
+            assert!(sim.bag_of("Bot 1").is_empty());
+        };
+        tokio::task::LocalSet::new().run_until(run_with(config.clone(), setup, behavior, done)).await.unwrap();
+        let file = config.paths.runtime.join("memory.sqlite");
+        assert!(Memory::open(&file, &config.world()).unwrap().of("Bot 1").0.depot.unwrap().items.is_empty());
         let _ = std::fs::remove_dir_all(dir);
     }
 

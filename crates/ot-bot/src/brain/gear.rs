@@ -9,6 +9,20 @@ use crate::world::World;
 /// The hand a weapon is held in.
 const WEAPON_HAND: Slot = Slot::LeftHand;
 
+fn is_for(vocation: &str, gear: &Gear) -> bool {
+    gear.vocations.is_empty() || gear.vocations.iter().any(|v| v == vocation)
+}
+
+pub(super) fn fits(world: &World, vocation: &str, gear: &Gear) -> bool {
+    u32::from(world.stats.level) >= gear.level && is_for(vocation, gear)
+}
+
+/// Whether it is for the bot's own vocation, at a higher level.
+pub(super) fn is_for_later(world: &World, vocation: &str, item: u16) -> bool {
+    let gear = world.item_types().gear(item);
+    gear.is_some_and(|g| g.level > u32::from(world.stats.level) && is_for(vocation, g))
+}
+
 /// Where the bot would wear this, and how much better it is than what is there
 /// now. `None` for what is no better, or not for its level or vocation.
 ///
@@ -18,8 +32,7 @@ const WEAPON_HAND: Slot = Slot::LeftHand;
 pub fn improves(world: &World, vocation: &str, item: u16) -> Option<(Slot, u32)> {
     let items = world.item_types();
     let gear = items.gear(item)?;
-    let may_wear = gear.vocations.is_empty() || gear.vocations.iter().any(|v| v == vocation);
-    if !may_wear || u32::from(world.stats.level) < gear.level {
+    if !fits(world, vocation, gear) {
         return None;
     }
     let worn = |slot: Slot| world.inventory[slot];
@@ -57,9 +70,11 @@ pub fn improves(world: &World, vocation: &str, item: u16) -> Option<(Slot, u32)>
 
 /// The best of these for the bot to put on next: where among them it is, and
 /// where it goes.
-pub fn best(world: &World, vocation: &str, refused: &[u16], things: &[Item]) -> Option<(usize, Slot)> {
+pub fn best(world: &World, vocation: &str, refused: &[u16], things: &[Item], room: bool) -> Option<(usize, Slot)> {
     let better = things.iter().enumerate().filter(|(_, item)| !refused.contains(&item.id));
     let better = better.filter_map(|(i, item)| improves(world, vocation, item.id).map(|(slot, by)| (i, slot, by)));
+    // The old piece goes into the bag before the new one leaves it.
+    let better = better.filter(|&(_, slot, _)| room || world.inventory[slot].is_none());
     better.max_by_key(|(i, _, by)| (*by, std::cmp::Reverse(*i))).map(|(i, slot, _)| (i, slot))
 }
 
@@ -131,8 +146,12 @@ mod tests {
         world.inventory[Slot::Feet] = Some(Item::new(FAST));
         assert_eq!(better(&world, BOOTS), None);
         let things = [OLD, HIGH, PLATE].map(Item::new);
-        assert_eq!(best(&world, "knight", &[], &things), Some((2, Slot::Armor)));
-        assert_eq!(best(&world, "knight", &[PLATE], &things), None, "the server said no before");
+        assert_eq!(best(&world, "knight", &[], &things, true), Some((2, Slot::Armor)));
+        assert_eq!(best(&world, "knight", &[PLATE], &things, true), None, "the server said no before");
+        let full = [PLATE, BOOTS].map(Item::new);
+        world.inventory[Slot::Feet] = None;
+        assert_eq!(best(&world, "knight", &[], &full, false), Some((1, Slot::Feet)));
+        assert_eq!(best(&world, "knight", &[], &full, true), Some((0, Slot::Armor)));
     }
 
     #[test]
@@ -140,9 +159,9 @@ mod tests {
         let mut world = world();
         world.inventory[WEAPON_HAND] = Some(Item::new(AXE));
         let things = [PLATE, ROBE, SWORD].map(Item::new);
-        assert_eq!(best(&world, "none", &[], &things), Some((2, WEAPON_HAND)));
+        assert_eq!(best(&world, "none", &[], &things, true), Some((2, WEAPON_HAND)));
         world.inventory[WEAPON_HAND] = Some(Item::new(SWORD));
-        assert_eq!(best(&world, "none", &[], &things), Some((0, Slot::Armor)));
+        assert_eq!(best(&world, "none", &[], &things, true), Some((0, Slot::Armor)));
     }
 
     #[test]
