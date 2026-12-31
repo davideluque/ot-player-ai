@@ -433,18 +433,19 @@ mod tests {
             };
             if together {
                 brain.on_events(&world, &[says("come with me")], 2.0);
+                play(&mut brain, &world, 3..30);
                 assert_eq!(brain.company.with(), Some("Ana"));
             }
             let mut events = Vec::new();
             brain.begin_frame(&mut world);
             for report in [blow("Lee loses", "Ana"), FALL] {
-                world.apply(report, 3.0, &mut events);
+                world.apply(report, 30.0, &mut events);
             }
             world.end_frame(&mut events);
             events.push(says("bye"));
-            brain.on_events(&world, &events, 3.0);
+            brain.on_events(&world, &events, 30.0);
             assert_eq!(brain.company.with(), None);
-            assert_eq!(warning(&brain, 4.0).is_some(), !together);
+            assert_eq!(warning(&brain, 31.0).is_some(), !together);
         }
     }
 
