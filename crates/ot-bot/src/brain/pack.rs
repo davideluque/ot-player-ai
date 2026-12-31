@@ -1489,8 +1489,9 @@ impl Pack {
             return again;
         };
         // Something is gone that the bot did not take: whoever stands at the
-        // body took it, if it is only one who does.
-        if job.moving.is_none() && job.held.is_some_and(|held| body.items.len() < held) && job.whose.is_its_own() {
+        // body took it, if it is only one who does. Taking a friend's things back is no theft.
+        let its_own = job.whose.is_its_own() && job.whose != Whose::Prey;
+        if job.moving.is_none() && job.held.is_some_and(|held| body.items.len() < held) && its_own {
             let mut near = world.visible_creatures().filter(|c| {
                 c.kind == CreatureKind::Player
                     && c.id != world.player_id
