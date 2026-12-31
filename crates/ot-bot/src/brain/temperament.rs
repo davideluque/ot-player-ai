@@ -224,6 +224,8 @@ pub struct People {
     /// Where it has sailed, oldest first.
     voyages: Vec<Voyage>,
     grounds: HashMap<Position, Hunts>,
+    /// What this visit brought in, before averaging it with older ones.
+    pub(super) last_gain: Option<(Position, bool)>,
     /// When each thing was last noted, by name and what it was.
     noted: HashMap<(String, &'static str), f64>,
     /// Who was at the bot last, and when.
@@ -251,6 +253,8 @@ pub struct People {
     news: Vec<Story>,
     /// The highest level seen across logins, including remembered hunting trips.
     pub(super) highest_level: u16,
+    /// Still worth mentioning when asked, even after the story went out.
+    pub(super) last_find: Option<String>,
     /// One recent thing to tell. A death has to wait for the next login.
     to_tell: Option<(News, String, f64)>,
     /// Count even what was told too recently to go in the log again.
@@ -325,6 +329,9 @@ impl People {
     }
 
     pub(super) fn happened(&mut self, kind: News, what: String, now: f64) {
+        if kind == News::Found && super::talk::channel::name_ok(&what) {
+            self.last_find = Some(what.to_lowercase());
+        }
         if self.to_tell.as_ref().is_none_or(|(old, ..)| kind.replaces(*old)) {
             self.to_tell = Some((kind, what, self.session_began + now));
         }

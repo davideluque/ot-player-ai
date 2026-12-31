@@ -10,7 +10,10 @@
 #
 # Facts a line may hold: {name}, {level}, {vocation}, {city} where it is, {home},
 # {doing} (see `doing`), {from} (sailed from there today), {ago} (only in a `word`
-# with `about`). A line that needs a fact the bot does not have is not said. Lines
+# with `about`). A hunt has one of {hunting}, {earned}, {quiet}, {ran}, {died},
+# each with the monster and town. Off the hunt, {nearby} is the bot's own area.
+# {find} is the last upgrade found since levelling. If no line fits, try `fallback`.
+# A line that needs a fact the bot does not have is not said. Lines
 # the server's own chat filter would block are not said either.
 
 [talk.small]
@@ -30,7 +33,7 @@ nods = 0.7                 # how likely it has a word for a remark to it that it
 
 [talk.small.channel]
 join_seconds = 6
-fresh_seconds = 240
+fresh_seconds = 600
 between_minutes = 60      # per bot, shorter for sociable ones
 gap_seconds = 300         # shared pause between stories
 answer_seconds = 8        # shared pause between answers
@@ -41,19 +44,20 @@ react = 0.12              # one chance for the whole group to answer news
 name = "english"
 ago = ["earlier today", "yesterday", "the other day", "back then"]
 unsure = ["hm?", "what do you mean?", "no idea, sorry", "dont know {name}", "good question :)"]
-asks = ["what", "whats", "where", "wheres", "why", "who", "whos", "how", "which", "can i", "could", "would you", "will you", "do you", "do u", "did you", "did u", "are you", "are u", "r u", "can you", "can u", "have you", "is there", "is it"]
+asks = ["what", "whats", "where", "wheres", "why", "who", "whos", "how", "which", "can i", "could", "would you", "will you", "do you", "do u", "did you", "did u", "are you", "are u", "r u", "can you", "can u", "have you", "is there", "is it", "any news", "any luck", "anybody up", "anyone up"]
 leads = ["hey", "hi", "hello", "so", "and", "but", "ok", "well"]
 nods = ["hm", "hmm", "oh"]   # nothing that could pass for a yes, or for laughing at them
 
-# {what} is the level, creature, player or item.
+# {what} is the level, creature, player, item or hunting ground.
 [talk.small.language.news]
-level = ["finally lvl {what}", "ding {what} :)", "just hit {what}"]
-died = ["rip me", "well i died", "just died :("]
+level = ["finally hit lvl {what}", "made it to {what} :)", "got lvl {what}"]
+died = ["rip me", "well i died", "i died :("]
 lost = ["rip, {what} got me", "died to {what} :(", "me vs {what}, i lost"]
 fell = ["rip, {what} hit me", "watch out, got hit by {what} then died", "{what} hit me just before i died"]
-hit = ["watch out, {what} hit me", "{what} just attacked me", "careful, got hit by {what}"]
-found = ["look what i found, {what}", "just found {what} :)", "nice find, {what}"]
-bought = ["just bought {what}", "got myself {what} at the shop", "spent some gold on {what} :)"]
+hit = ["watch out, {what} hit me", "{what} attacked me", "careful, got hit by {what}"]
+found = ["look what i found, {what}", "found {what} :)", "nice find, {what}"]
+bought = ["bought {what}", "got myself {what} at the shop", "spent some gold on {what} :)"]
+hunted = ["hunted {what} for a bit", "spent a while hunting {what}", "was out hunting {what}"]
 cheers = ["gz", "grats :)", "nice!"]
 ouch = ["ouch", "rip :(", "oof"]
 
@@ -107,14 +111,45 @@ say = ["sorry, need it myself", "i am poor too :)", "no sorry", "try hunting {na
 
 [[talk.small.language.answer]]
 game = true
-hear = ["where can i hunt", "where to hunt", "good place to hunt", "where do you hunt", "best hunt"]
+hear = [
+  "where are you hunting", "where are u hunting", "where r u hunting", "where you hunting", "where do you hunt",
+  "what are you hunting", "what are u hunting", "what r u hunting", "what you hunting", "what do you hunt",
+  "how was your hunt", "how was the hunt", "how did your hunt go", "how did the hunt go", "any luck",
+]
+say = [
+  "still hunting {hunting}", "on {hunting} atm", "hunting {hunting}, you?",
+  "{earned} last time, went well :)", "had a good hunt, {earned}", "did ok on {earned}",
+  "{quiet} last time, pretty quiet", "slow hunt, {quiet}", "not much luck on {quiet}",
+  "{ran}, had to run", "had to run from {ran} :(", "tried {ran}, ended up running",
+  "died hunting {died} :(", "{died}, i died there", "died on my last hunt, {died}",
+]
+fallback = ["not hunting atm", "not out hunting right now", "no hunt to tell you about yet"]
+
+[[talk.small.language.answer]]
+game = true
+hear = ["up for a hunt", "up for hunting", "up for a team hunt"]
+say = [
+  "already hunting {hunting}", "on {hunting} atm", "hunting {hunting} right now",
+  "{doing} near {nearby}", "near {nearby}, {doing}", "im near {nearby}, {doing} atm",
+]
+fallback = ["near {nearby}, not hunting atm", "not hunting right now, near {nearby}"]
+
+[[talk.small.language.answer]]
+game = true
+hear = ["any news", "whats new", "what s new"]
+say = ["found {find} :)", "got lucky, found {find}", "nice find for me, {find}"]
+fallback = ["lvl {level} now :)", "im level {level} now", "up to lvl {level}"]
+
+[[talk.small.language.answer]]
+game = true
+hear = ["where can i hunt", "where to hunt", "good place to hunt", "best hunt"]
 say = ["around {city}, there is enough here", "depends on your level", "i like it around {home}", "ask at the depot, people know"]
 
 [[talk.small.language.answer]]
 game = true
 beginners = true
 hear = [
-  "where can i hunt", "where to hunt", "where do i hunt", "where should i hunt", "where do you hunt",
+  "where can i hunt", "where to hunt", "where do i hunt", "where should i hunt",
   "good place to hunt", "best hunt", "where are the rats", "where are rats", "where can i find rats",
   "where do i find rats", "where are the sewers", "rats", "how do i get experience", "get experience", "gain experience",
   "how do i get exp", "how do i get xp", "how to get xp", "where to get xp", "how do i level up", "how to level up",

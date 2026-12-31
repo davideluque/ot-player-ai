@@ -984,7 +984,16 @@ impl Brain {
             let hellos = events.iter().enumerate().filter(|(_, event)| !no_hello(event));
             self.reactions.listening(&self.behavior.reactions, hellos, &scene, &mut self.rng, &mut hearings);
             if let Some(defs) = self.behavior.talk.as_ref().filter(|_| heard) {
-                let facts = self.facts(world);
+                let mut facts = self.facts(world);
+                // Skip the ground lookup for spells, NPCs and other bots.
+                if !hearings.is_empty() {
+                    facts.hunt = self.hunt_to_tell(world, now);
+                    if !matches!(facts.hunt, Some((talk::Hunt::Hunting, _))) {
+                        let area = world.pos.and_then(|at| self.shared.knowledge.area(at));
+                        facts.nearby = area.or(facts.city.as_deref()).map(str::to_lowercase);
+                    }
+                    facts.find.clone_from(&people.last_find);
+                }
                 let (social, people) = (self.personality.social, &*people);
                 let scene = talk::Scene {
                     world,
@@ -1092,6 +1101,9 @@ impl Brain {
                 let mut people = self.shared.people.borrow_mut();
                 let best = people.highest_level.max(old);
                 people.highest_level = best.max(new);
+                if old > 0 && new > old {
+                    people.last_find = None;
+                }
                 let grown = world.rules.beginners.is_some_and(|b| b.level == new);
                 if world.rules.talk.public.is_some() && old > 0 && new > best && (new.is_multiple_of(10) || grown) {
                     people.happened(News::Level, new.to_string(), now);
@@ -1332,9 +1344,53 @@ impl Brain {
         }
         let experience = visit.last.experience.saturating_sub(visit.before.experience) as f64 / minutes;
         let gold = f64::from(visit.last.gold.saturating_sub(visit.before.gold)) / minutes;
-        self.shared.people.borrow_mut().hunted_at(visit.center, |h| {
+        let mut people = self.shared.people.borrow_mut();
+        people.last_gain = Some((visit.center, experience > 0.0 || gold > 0.0));
+        people.hunted_at(visit.center, |h| {
             h.earned(experience, gold, def.latest, crate::wardrobe::today());
         });
+        if world.rules.talk.public.is_some() && self.behavior.talk.is_some() && self.channel_rng.chance(0.2) {
+            if let Some(place) = self.name_of_hunt(visit.center) {
+                people.happened(News::Hunted, place, now);
+            }
+        }
+    }
+
+    fn name_of_hunt(&self, center: Position) -> Option<String> {
+        let knowledge = &self.shared.knowledge;
+        let ground = knowledge.grounds.iter().find(|g| g.center == center)?;
+        let (monster, _) = ground.monsters.first()?;
+        let town = knowledge.area(center)?;
+        let place = format!("{monster} near {town}");
+        talk::channel::name_ok(&place).then(|| place.to_lowercase())
+    }
+
+    fn hunt_to_tell(&self, world: &World, now: f64) -> Option<(talk::Hunt, String)> {
+        use talk::Hunt;
+        if let Some(ground) = world.pos.and_then(|here| self.ground_here(here, now)).filter(|_| !self.fleeing) {
+            return Some((Hunt::Hunting, self.name_of_hunt(ground.center)?));
+        }
+        let people = self.shared.people.borrow();
+        let latest = |h: &crate::memory::Hunts| h.earned_at.max(h.ran_at).max(h.died_at);
+        let (center, h) = people.grounds().iter().max_by_key(|(_, h)| latest(h))?;
+        let gained = people
+            .last_gain
+            .filter(|(at, _)| at == center)
+            .map_or(h.experience > 0.0 || h.gold > 0.0, |(_, gain)| gain);
+        let at = latest(h);
+        // Earnings can be recorded on the same turn as a death or a flight.
+        let result = if at == 0 {
+            return None;
+        } else if at == h.died_at {
+            Hunt::Died
+        } else if at == h.ran_at {
+            Hunt::Ran
+        } else if gained {
+            Hunt::Earned
+        } else {
+            Hunt::Quiet
+        };
+        Some((result, self.name_of_hunt(*center)?))
     }
 
     fn answer_place(&mut self, now: f64, out: &mut Vec<Deed>) {
@@ -2635,6 +2691,7 @@ impl Brain {
             city,
             home: self.home_city().map(name),
             goal: self.chooser.current.map(|goal| self.behavior.goals[goal].name.clone()),
+            ..talk::Facts::default()
         }
     }
 

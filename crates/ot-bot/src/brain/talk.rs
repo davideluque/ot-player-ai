@@ -117,6 +117,9 @@ pub struct Answer {
     #[serde(default)]
     pub remembered: Option<bool>,
     pub say: Vec<String>,
+    /// When none of the lines above have all their facts.
+    #[serde(default)]
+    pub fallback: Vec<String>,
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq)]
@@ -158,7 +161,8 @@ impl TalkDefs {
                     bail!("{}: invalid news line {line:?}", tongue.name);
                 }
             }
-            let said = tongue.answers.iter().map(|a| &a.say).chain(tongue.openers.iter().map(|o| &o.say));
+            let said =
+                tongue.answers.iter().flat_map(|a| [&a.say, &a.fallback]).chain(tongue.openers.iter().map(|o| &o.say));
             for line in said.chain([&tongue.unsure, &tongue.nods]).flatten() {
                 if line.trim().is_empty() || line.chars().count() > longest {
                     bail!("{}: a line must have between 1 and {longest} characters", tongue.name);
@@ -188,7 +192,19 @@ impl TalkDefs {
     }
 }
 
-const FACTS: [&str; 8] = ["name", "ago", "doing", "level", "vocation", "city", "home", "from"];
+const FACTS: &[&str] = &[
+    "name", "ago", "doing", "level", "vocation", "city", "home", "from", "hunting", "earned", "quiet", "ran", "died",
+    "nearby", "find",
+];
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Hunt {
+    Hunting,
+    Earned,
+    Quiet,
+    Ran,
+    Died,
+}
 
 /// What the bot can say of itself right now.
 #[derive(Clone, Debug, Default)]
@@ -202,6 +218,9 @@ pub struct Facts {
     pub from: Option<String>,
     /// Its goal, by name.
     pub goal: Option<String>,
+    pub(super) hunt: Option<(Hunt, String)>,
+    pub(super) nearby: Option<String>,
+    pub(super) find: Option<String>,
 }
 
 pub struct Scene<'a> {
@@ -389,6 +408,7 @@ struct Pending {
     reply: Option<Reply>,
     to: String,
     privately: bool,
+    named: bool,
     public_help: bool,
     text: String,
     due: f64,
@@ -491,7 +511,18 @@ impl Talker {
         if !privately && !channel && !(near && others.iter().any(|name| name.eq_ignore_ascii_case(speaker))) {
             return;
         }
-        let (said, named) = without_name(&words_of(text), &me.name, &others);
+        let (mut said, named) = without_name(&words_of(text), &me.name, &others);
+        // A roll call can be longer than the question. Only a bot on the list can take it.
+        let mut group = false;
+        if channel && named {
+            for other in &others {
+                let (rest, called) = without_name(&said, other, &[]);
+                if called {
+                    group = true;
+                    said = rest;
+                }
+            }
+        }
         let key = (key, class);
         // The language they used before goes first: some words mean something in both.
         let before = self.talks.get(&key).map_or(0, |talk| talk.tongue);
@@ -507,8 +538,7 @@ impl Talker {
             line.matched(answer);
         }
         let for_another = |name: &String| !name.eq_ignore_ascii_case(speaker) && without_name(&said, name, &[]).1;
-        // A list of names in the channel is not a question for any one of us.
-        let addressed_elsewhere = (channel || !named) && !privately && others.iter().any(for_another);
+        let addressed_elsewhere = !named && !privately && others.iter().any(for_another);
         let mut talking = self.talks.get(&key).is_some_and(|talk| now - talk.last < STILL_TALKING_SECONDS);
         let mut for_another_bot = false;
         if channel {
@@ -545,7 +575,17 @@ impl Talker {
             }
             return reason(Outcome::Elsewhere);
         }
-        if self.pending.is_some() || (channel && self.channel.answer.is_some()) {
+        if group && scene.clock < scene.partners.borrow().room.group_until {
+            return reason(Outcome::Elsewhere);
+        }
+        // A named channel reply can wait alongside local talk and takes priority
+        // over an answer to the room. Keep just one channel reply.
+        let busy = if channel && named {
+            self.channel.answer.as_ref().is_some_and(|p| p.named)
+        } else {
+            self.pending.is_some() || (channel && self.channel.answer.is_some())
+        };
+        if busy {
             return reason(Outcome::Busy);
         }
         if scene.people.tie(speaker).grudge() {
@@ -657,7 +697,10 @@ impl Talker {
             home: None,
             ..scene.facts.clone()
         });
-        if let Some(text) = pick(lines, language, speaker, None, facts.as_ref().unwrap_or(scene.facts), rng) {
+        let facts = facts.as_ref().unwrap_or(scene.facts);
+        let mut choose = |lines: &[String]| pick(lines, language, speaker, None, facts, rng);
+        let text = choose(lines).or_else(|| choose(&heard?.1.fallback));
+        if let Some(text) = text {
             let mut due = now + rng.range(defs.delay.0, defs.delay.1);
             if channel || public_help {
                 // Keep listening while typing. A reply never given starts no talk.
@@ -665,9 +708,11 @@ impl Talker {
             }
             let reply = line.map(|line| line.expecting(heard.is_none()));
             let expires = if channel && named { now + 90.0 } else { due + TOO_LATE_SECONDS };
-            let pending = Pending { reply, to: speaker.into(), privately, public_help, text, due, expires };
+            let pending = Pending { reply, to: speaker.into(), privately, named, public_help, text, due, expires };
             if channel {
-                if public_help {
+                if group {
+                    scene.partners.borrow_mut().room.group_until = scene.clock + SAME_QUESTION_SECONDS;
+                } else if public_help {
                     let hold = SAME_QUESTION_SECONDS.max((due - now).ceil() as u64);
                     scene.partners.borrow_mut().room.claimed = scene.clock + hold;
                 }
@@ -805,17 +850,25 @@ fn pick(
     facts: &Facts,
     rng: &mut Rng,
 ) -> Option<String> {
+    let hunt = |how| facts.hunt.as_ref().filter(|(result, _)| *result == how).map(|(_, place)| place.clone());
+    let known = [
+        ("{name}", Some(first_name(to).to_string())),
+        ("{ago}", ago.map(str::to_string)),
+        ("{doing}", facts.goal.as_ref().and_then(|goal| tongue.doing.get(goal)).cloned()),
+        ("{level}", (facts.level > 0).then(|| facts.level.to_string())),
+        ("{vocation}", facts.vocation.clone()),
+        ("{city}", facts.city.clone()),
+        ("{home}", facts.home.clone()),
+        ("{from}", facts.from.clone()),
+        ("{hunting}", hunt(Hunt::Hunting)),
+        ("{earned}", hunt(Hunt::Earned)),
+        ("{quiet}", hunt(Hunt::Quiet)),
+        ("{ran}", hunt(Hunt::Ran)),
+        ("{died}", hunt(Hunt::Died)),
+        ("{nearby}", facts.nearby.clone()),
+        ("{find}", facts.find.clone()),
+    ];
     let fill = |line: &String| {
-        let known = [
-            ("{name}", Some(first_name(to).to_string())),
-            ("{ago}", ago.map(str::to_string)),
-            ("{doing}", facts.goal.as_ref().and_then(|goal| tongue.doing.get(goal)).cloned()),
-            ("{level}", (facts.level > 0).then(|| facts.level.to_string())),
-            ("{vocation}", facts.vocation.clone()),
-            ("{city}", facts.city.clone()),
-            ("{home}", facts.home.clone()),
-            ("{from}", facts.from.clone()),
-        ];
         known.iter().try_fold(line.clone(), |line, (fact, value)| match value {
             Some(value) => Some(line.replace(fact, value)),
             None => (!line.contains(fact)).then_some(line),
