@@ -176,6 +176,14 @@ pub struct Surroundings<'a> {
 }
 
 impl Surroundings<'_> {
+    /// Somebody took the spot on the way there. Can the bot stay here instead?
+    pub(super) fn claim_here(&self, here: Position) -> bool {
+        self.knowledge.standable(here)
+            && self.world.standable(here)
+            && (!self.unwell() || !self.knowledge.is_safe(here))
+            && self.claims.borrow_mut().claim(here, self.owner, CLAIM_HOLD)
+    }
+
     /// Whether the bot has to get well, and does not where it is safe.
     fn unwell(&self) -> bool {
         let stats = &self.world.stats;

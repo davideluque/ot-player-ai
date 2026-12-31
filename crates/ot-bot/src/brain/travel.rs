@@ -8,6 +8,7 @@
 
 use super::counter::{self, Approach, Coming};
 use super::hunting::{self, Hunter};
+use super::shopping::{Errand, Shopping, Upgrade};
 use super::tree::{Ctx, Reason, Status};
 use crate::api::stories::Topic;
 use crate::config::Personality;
@@ -35,10 +36,19 @@ pub struct TravelDefs {
     /// between two trips.
     pub stay_hours: (f64, f64),
     pub home_hours: (f64, f64),
+    /// How much better than what it wears makes a trip worth taking at once.
+    pub gear_gain: f64,
+    pub gear_points: u32,
     /// How often it asks itself whether to go anywhere, in minutes.
     pub think_minutes: (f64, f64),
     /// Somebody it stands this well with is worth a trip.
     pub friend_score: f64,
+}
+
+impl TravelDefs {
+    pub(super) fn shopping_rest(&self) -> f64 {
+        self.home_hours.0 * HOUR
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -46,7 +56,7 @@ pub enum Why {
     GrownUp(&'static str),
     Home,
     Hunting,
-    Shopping,
+    Shopping { item: u16, price: u32, keep: u32 },
     Friend,
     Curiosity,
 }
@@ -57,7 +67,7 @@ impl Why {
             Why::GrownUp(_) => "grown up",
             Why::Home => "home",
             Why::Hunting => "hunting",
-            Why::Shopping => "shopping",
+            Why::Shopping { .. } => "shopping",
             Why::Friend => "friend",
             Why::Curiosity => "curiosity",
         }
@@ -125,8 +135,8 @@ pub struct Eye<'a> {
     pub can_hunt: bool,
     /// What the weapon in hand can hurt.
     pub hurts: &'a dyn Fn(&str) -> bool,
-    /// What a shop in that city has for it that none here has.
-    pub wares: &'a dyn Fn(usize) -> Option<String>,
+    /// What a shop in that city has for it, allowing for both fares.
+    pub wares: &'a dyn Fn(usize, u32) -> Option<(Upgrade, String)>,
     /// In seconds since 1970.
     pub today: u64,
 }
@@ -148,16 +158,12 @@ impl Eye<'_> {
         self.today.saturating_sub(last.at) as f64 >= hours * HOUR
     }
 
-    /// Whether it can pay the way there, and from there the way home.
-    fn can_pay(&self, to: usize) -> bool {
-        let Some((_, there)) = self.knowledge.boat(self.city, to) else { return false };
-        let back = if to == self.home {
-            0
-        } else {
-            let Some((_, back)) = self.knowledge.boat(to, self.home) else { return false };
-            back + self.defs.keep_gold
-        };
-        self.money >= there + back
+    /// The way there and from there home, if it can pay for both.
+    fn fares(&self, to: usize) -> Option<(u32, u32)> {
+        let (_, there) = self.knowledge.boat(self.city, to)?;
+        let back = if to == self.home { 0 } else { self.knowledge.boat(to, self.home)?.1 };
+        let keep = if to == self.home { 0 } else { self.defs.keep_gold };
+        (self.money >= there + back + keep).then_some((there, back))
     }
 
     fn could_live_in(&self, city: usize) -> bool {
@@ -181,28 +187,55 @@ pub fn think(eye: &Eye, rng: &mut Rng) -> Option<Journey> {
         let to = if goes_home { eye.home } else { chosen_by_beginners(eye.knowledge, eye.owner)? };
         return Some(eye.journey(to, Why::GrownUp(vocation), format!("to become a {vocation}")));
     }
+    let me = eye.personality;
+    let mut wishes = Vec::new();
+    let mut upgrades = Vec::new();
+    // After shopping, the next trip is home, even if the shop took hours.
+    let here_to_shop = eye.city != eye.home
+        && eye.voyages.last().is_some_and(|v| v.why == "shopping" && v.to.eq_ignore_ascii_case(eye.name(eye.city)));
+    // Rest between shopping trips, and give the same city a full day.
+    let shopping = eye.voyages.iter().rev().filter(|v| v.why == "shopping");
+    let age = |v: &Voyage| eye.today.saturating_sub(v.at) as f64;
+    let rested = shopping.clone().next().is_none_or(|v| age(v) >= eye.defs.shopping_rest());
+    if !here_to_shop && rested {
+        for to in (0..eye.knowledge.cities().len()).filter(|&to| to != eye.city) {
+            let Some((there, back)) = eye.fares(to) else { continue };
+            if shopping.clone().any(|v| age(v) < 24.0 * HOUR && v.to.eq_ignore_ascii_case(eye.name(to))) {
+                continue;
+            }
+            let Some((ware, name)) = (eye.wares)(to, there + back) else { continue };
+            let why = Why::Shopping { item: ware.item, price: ware.price, keep: back + ware.reserve };
+            let trip = eye.journey(to, why, format!("to buy a {name}"));
+            if ware.clear {
+                upgrades.push((std::cmp::Reverse(ware.gain), rng.next_u32(), trip));
+            } else {
+                wishes.push((0.5 + me.greedy, trip));
+            }
+        }
+    }
+    upgrades.sort_by_key(|&(gain, roll, _)| (gain, roll));
+    for (_, _, trip) in upgrades {
+        if eye.could_live_in(trip.to) {
+            return Some(trip);
+        }
+    }
     if eye.city != eye.home {
         let stranded = !eye.can_hunt && eye.could_live_in(eye.home);
-        let over = eye.stayed(eye.defs.stay_hours) || stranded;
-        return (over && eye.can_pay(eye.home)).then(|| eye.journey(eye.home, Why::Home, "to go home".into()));
+        let over = here_to_shop || eye.stayed(eye.defs.stay_hours) || stranded;
+        return (over && eye.fares(eye.home).is_some()).then(|| eye.journey(eye.home, Why::Home, "to go home".into()));
     }
     if eye.can_hunt && !eye.stayed(eye.defs.home_hours) {
         return None;
     }
     let here = hunting::promise(eye.knowledge, eye.knowledge.cities()[eye.city].temple, eye.hunter);
-    let me = eye.personality;
-    let mut wishes: Vec<(f64, Journey)> = Vec::new();
     for (to, city) in eye.knowledge.cities().iter().enumerate() {
-        if to == eye.city || !eye.can_pay(to) {
+        if to == eye.city || eye.fares(to).is_none() {
             continue;
         }
         let there = hunting::promise(eye.knowledge, city.temple, eye.hunter);
         if there > here * BETTER_HUNTING {
             let weight = (there / here.max(1.0)).min(3.0) * (0.3 + 0.5 * me.brave);
             wishes.push((weight, eye.journey(to, Why::Hunting, "for better hunting".into())));
-        }
-        if let Some(ware) = (eye.wares)(to) {
-            wishes.push((0.5 + me.greedy, eye.journey(to, Why::Shopping, format!("to buy a {ware}"))));
         }
         for (friend, score, _) in eye.friends.iter().filter(|(_, _, at)| *at == to) {
             let weight = me.social * (1.0 + score / 4.0).min(3.0);
@@ -239,6 +272,7 @@ enum Stage {
 #[derive(Debug, Default)]
 pub struct Sailing {
     boat: Option<Crossing>,
+    shop: Option<Box<Shopping>>,
     stage: Stage,
     since: f64,
     next_at: f64,
@@ -249,11 +283,14 @@ pub struct Sailing {
 
 impl Sailing {
     pub fn started(&self) -> bool {
-        self.boat.is_some()
+        self.boat.is_some() || self.shop.is_some()
     }
 
     fn give_up(&mut self, captain: &str, why: &str, ctx: &mut Ctx) -> Status {
         ctx.people.tell(Topic::Travel.failed(format!("gets no passage from {captain}"), why), ctx.now);
+        if ctx.journey.as_ref().is_some_and(|j| matches!(j.why, Why::Shopping { .. })) {
+            ctx.pack.shops.failed_boarding = Some(ctx.now);
+        }
         *self = Self::default();
         ctx.mover.stop();
         *ctx.journey = None;
@@ -266,6 +303,14 @@ impl Sailing {
         let Some(journey) = ctx.journey.clone() else { return Status::Success };
         let Some(boat) = self.boat.clone() else {
             let Some(city) = knowledge.city_index(here).filter(|city| *city != journey.to) else {
+                // Keep the travel goal until it has been to the counter.
+                if matches!(journey.why, Why::Shopping { .. }) {
+                    let shop = self.shop.get_or_insert_with(Default::default);
+                    if shop.tick(&[Errand::Gear], ctx) == Status::Running {
+                        return Status::Running;
+                    }
+                    self.shop = None;
+                }
                 *ctx.journey = None;
                 return Status::Success;
             };
@@ -296,7 +341,7 @@ impl Sailing {
             let story = Topic::Travel.story(format!("{now_verb} {trip}")).in_log(format!("{past} {trip}"));
             ctx.people.tell_for_good(story, now);
             *self = Self::default();
-            if boat.to != journey.to {
+            if boat.to != journey.to || matches!(journey.why, Why::Shopping { .. }) {
                 return Status::Running;
             }
             *ctx.journey = None;
@@ -364,19 +409,22 @@ fn is_ashore(here: Position, ashore: Position) -> bool {
 mod tests {
     use super::*;
     use crate::brain::data::Behavior;
+    use crate::brain::pack::tests::{items, BACKPACK, WAND};
     use crate::brain::{Brain, Shared};
     use crate::knowledge::tests::{islands, with_beginners};
     use crate::world::tests::{creature, item_types};
     use crate::world::{Event, World};
     use ot_game::deed::Speech;
     use ot_game::report::{TileData, Voice};
-    use ot_game::{Item, Report, Thing};
+    use ot_game::{Item, Report, Slot, Thing};
     use std::rc::Rc;
 
     const DEFS: TravelDefs = TravelDefs {
         keep_gold: 10,
         stay_hours: (2.0, 4.0),
         home_hours: (3.0, 6.0),
+        gear_gain: 0.2,
+        gear_points: 3,
         think_minutes: (5.0, 10.0),
         friend_score: 1.0,
     };
@@ -408,7 +456,7 @@ mod tests {
             friends,
             can_hunt: true,
             hurts: &|_| true,
-            wares: &|_| None,
+            wares: &|_, _| None,
             today: TODAY,
         };
         think(&eye, &mut Rng::seeded(3))
@@ -443,6 +491,219 @@ mod tests {
     }
 
     #[test]
+    fn after_shopping_it_takes_the_next_boat_home_if_it_can_pay() {
+        let just_here = [Voyage { why: "shopping".into(), ..voyage("Westhaven", "Eastport", 0) }];
+        assert_eq!(thinks(1, 40, &just_here, &[]).map(|j| (j.to, j.why)), Some((0, Why::Home)));
+        assert_eq!(thinks(1, 39, &just_here, &[]), None);
+    }
+
+    const NEW_WAND: u16 = 12;
+
+    /// An hour in Westhaven. The local dealer sells a slightly better wand.
+    fn mage(home: &str, gold: u32, worth: u32) -> (Brain, World) {
+        wand_shops(home, gold, 92, worth)
+    }
+
+    fn wand_shops(home: &str, gold: u32, local: u32, worth: u32) -> (Brain, World) {
+        use crate::knowledge::{Place, PlaceKind};
+        use ot_data::items::{Gear, WornOn};
+        use ot_data::npcs::Ware;
+
+        let mut knowledge = islands();
+        // Farholm has a captain for Westhaven too, so all three towns are connected.
+        let mut captain = knowledge.places.iter().find(|p| p.name == "Captain East").unwrap().clone();
+        captain.center = knowledge.cities()[2].temple;
+        captain.region = knowledge.region(captain.center);
+        captain.spots[0].pos = captain.center;
+        knowledge.places.push(captain);
+        knowledge.live_in(&["Westhaven".into(), "Eastport".into(), "Farholm".into()], 30, 0, 30).unwrap();
+        let mut types = items();
+        types.add(item_types().get(crate::world::tests::GROUND).unwrap().clone());
+        for (id, value) in [(WAND, 90), (11, local), (NEW_WAND, worth)] {
+            let gear = Gear {
+                on: WornOn::WeaponHand,
+                worth: value,
+                line: "wand".into(),
+                level: 50,
+                vocations: vec!["sorcerer".into()],
+            };
+            types.set_gear(id, gear);
+        }
+        types.set_name(NEW_WAND, "silver wand");
+        types.set_arms(NEW_WAND, types.arms(WAND).unwrap().clone());
+        let ashore = knowledge.boat(0, 1).unwrap().0.ashore;
+        let west = knowledge.cities()[0].temple;
+        let east = ashore.offset(1, 0).unwrap();
+        for (name, center, item, charges) in [("West", west, 11, 500), ("East", east, NEW_WAND, 15_000)] {
+            let region = knowledge.region(center);
+            knowledge.places.push(Place { kind: PlaceKind::Shop, name: name.into(), center, region, spots: vec![] });
+            knowledge.learn_wares(name, vec![Ware { item, charges, pays: 0 }]);
+        }
+        let ham = crate::brain::pack::tests::HAM;
+        knowledge.learn_foods(&[ot_data::foods::Food { item: ham, filling: 30 }]);
+        let mut grocer = knowledge.places.last().unwrap().clone();
+        grocer.name = "Grocer".into();
+        knowledge.places.push(grocer);
+        knowledge.learn_wares("Grocer", vec![Ware { item: ham, charges: 10, pays: 0 }]);
+        let travel = include_str!("../../../../behavior/travel.toml");
+        let files = [("test".into(), format!("{travel}\n[pack.supplies]\nfood = 2\nspend = 0.6"))];
+        let behavior = Behavior::from_sources(&files, &[], knowledge.rules).unwrap();
+        let shared = Shared {
+            knowledge: Rc::new(knowledge),
+            home: Some(home.into()),
+            vocation: "sorcerer".into(),
+            ..Shared::default()
+        };
+        shared.savings.set(Some(gold));
+        shared.people.borrow_mut().sailed(voyage("Eastport", "Westhaven", 1));
+        let mut world = World::new(Rc::new(types), shared.knowledge.rules);
+        crate::brain::tests::has(&mut world, 200, 100);
+        world.stats.level = 75;
+        world.stats.free_capacity = 100_000;
+        world.inventory[Slot::LeftHand] = Some(Item::new(WAND));
+        world.inventory[Slot::Back] = Some(Item::new(BACKPACK));
+        world.containers.insert(0, crate::world::Container { capacity: 20, ..Default::default() });
+        world.pos = Some(west);
+        let mut brain = Brain::new(Rc::new(behavior), Personality::default(), vec![], Rng::seeded(7), shared);
+        brain.pack = std::mem::take(&mut brain.pack).with_open_bag(0);
+        brain.clock = || TODAY as f64;
+        brain.can_hunt = true;
+        brain.in_the_game_since = Some(-100.0);
+        brain.think_of_travelling(&world, &hunter(), 1.0);
+        assert!(brain.journey.is_none(), "each has its own time for the first thought");
+        brain.think_of_travelling(&world, &hunter(), brain.next_travel_thought);
+        (brain, world)
+    }
+
+    #[test]
+    fn an_hour_after_coming_home_a_rich_mage_sets_out_for_a_better_wand() {
+        let (brain, _) = mage("Westhaven", 50_000, 130);
+        let trip = brain.journey.clone().unwrap();
+        assert_eq!((trip.to, trip.reason.as_str()), (1, "to buy a silver wand"));
+    }
+
+    #[test]
+    fn a_mage_away_from_home_can_set_out_for_the_wand_too() {
+        // Westhaven to Eastport costs 30. From there to Farholm costs 40 + 5.
+        let (brain, _) = mage("Farholm", 15_195, 130);
+        let trip = brain.journey.clone().unwrap();
+        assert_eq!((trip.from, trip.to, trip.reason.as_str()), (0, 1, "to buy a silver wand"));
+        assert!(mage("Farholm", 15_194, 130).0.journey.is_none());
+        assert_eq!(mage("Eastport", 15_150, 130).0.journey.as_ref().unwrap().reason, "to buy a silver wand");
+    }
+
+    #[test]
+    fn a_trifle_can_wait_and_the_wand_must_leave_both_fares_and_supplies() {
+        assert!(mage("Westhaven", 50_000, 107).0.journey.is_none());
+        assert!(mage("Westhaven", 15_189, 130).0.journey.is_none());
+        assert!(mage("Westhaven", 15_190, 108).0.journey.is_some());
+    }
+
+    #[test]
+    fn it_stays_for_a_different_wand_that_improves_it_just_as_much() {
+        assert!(wand_shops("Westhaven", 50_000, 130, 130).0.journey.is_none());
+        assert!(wand_shops("Westhaven", 50_000, 131, 130).0.journey.is_none());
+        assert!(wand_shops("Westhaven", 50_000, 129, 130).0.journey.is_some());
+    }
+
+    #[test]
+    fn turned_away_by_the_captain_it_leaves_shopping_trips_alone_for_a_few_hours() {
+        let (mut brain, mut world) = mage("Westhaven", 50_000, 130);
+        let boat = brain.shared.knowledge.boat(0, 1).unwrap().0.clone();
+        brain.next_travel_thought = 1201.0 + HOUR;
+        world.apply(Report::SelfAppear { player_id: 1, can_report_bugs: false }, 0.0, &mut vec![]);
+        stands_at(&mut world, boat.stand, Some((&boat.captain, boat.at)));
+        for tick in 0..480 {
+            brain.tick(&world, 1201.0 + f64::from(tick) * 0.25, &mut vec![]);
+        }
+        assert!(brain.journey.is_none());
+        assert_eq!(brain.shared.people.borrow().voyages().len(), 1, "no crossing");
+        brain.can_hunt = true;
+        brain.think_of_travelling(&world, &hunter(), 1201.0 + HOUR);
+        assert!(brain.journey.is_none());
+        brain.think_of_travelling(&world, &hunter(), 1201.0 + 4.0 * HOUR);
+        assert_eq!(brain.journey.as_ref().unwrap().why.name(), "shopping");
+    }
+
+    #[test]
+    fn back_without_the_wand_it_does_not_set_out_again_at_once() {
+        let (mut brain, world) = mage("Westhaven", 50_000, 130);
+        let trip = brain.journey.take().unwrap();
+        let mut people = brain.shared.people.borrow_mut();
+        people.sailed(Voyage { why: trip.why.name().into(), ..voyage("Westhaven", "Eastport", 0) });
+        people.sailed(voyage("Eastport", "Westhaven", 0));
+        drop(people);
+        brain.think_of_travelling(&world, &hunter(), brain.next_travel_thought);
+        assert!(brain.journey.is_none());
+    }
+
+    #[test]
+    fn it_waits_a_day_before_shopping_in_the_same_city_again() {
+        for (city, hours, goes) in [("Eastport", 23, false), ("Eastport", 24, true), ("Farholm", 3, true)] {
+            let (mut brain, world) = mage("Westhaven", 50_000, 130);
+            brain.journey = None;
+            let mut people = brain.shared.people.borrow_mut();
+            people.sailed(Voyage { why: "shopping".into(), ..voyage("Westhaven", city, hours) });
+            people.sailed(voyage(city, "Westhaven", 1));
+            drop(people);
+            brain.think_of_travelling(&world, &hunter(), brain.next_travel_thought);
+            assert_eq!(brain.journey.is_some(), goes);
+        }
+    }
+
+    #[test]
+    fn ashore_it_buys_the_wand_it_came_for_and_puts_it_on() {
+        use ot_game::report::ShopOffer;
+
+        let (mut brain, mut world) = mage("Westhaven", 15_190, 130);
+        let boat = brain.shared.knowledge.boat(0, 1).unwrap().0.clone();
+        world.apply(Report::SelfAppear { player_id: 1, can_report_bugs: false }, 0.0, &mut vec![]);
+        stands_at(&mut world, boat.stand, Some((&boat.captain, boat.at)));
+        brain.tick(&world, 1201.0, &mut vec![]);
+        stands_at(&mut world, boat.ashore, Some(("East", boat.ashore.offset(1, 0).unwrap())));
+        brain.next_evaluation = 1202.0;
+        let (mut bought, mut worn) = (false, false);
+        for tick in 0..120 {
+            let now = 1202.0 + f64::from(tick) * 0.25;
+            let mut out = vec![];
+            brain.tick(&world, now, &mut out);
+            for deed in out {
+                match deed {
+                    Deed::Say(words) if words.text() == world.rules.words.greeting => {
+                        brain.pack.shops.npc_spoke("East", now + 0.1);
+                    }
+                    Deed::Say(words) if words.text() == world.rules.words.trade => {
+                        let wand = ShopOffer {
+                            item_id: NEW_WAND,
+                            subtype: 1,
+                            name: "silver wand".into(),
+                            weight: 1,
+                            buy_price: 15_000,
+                            sell_price: 0,
+                        };
+                        world.apply(Report::ShopOpen(vec![wand]), now, &mut vec![]);
+                        world.apply(Report::ShopGoods { money: 15_160, sellable: vec![] }, now, &mut vec![]);
+                    }
+                    Deed::ShopBuy { item_id, amount, .. } => {
+                        assert_eq!((item_id, amount, bought), (NEW_WAND, 1, false));
+                        bought = true;
+                        world.containers.get_mut(&0).unwrap().items.push(Item::new(item_id));
+                        world.apply(Report::ShopGoods { money: 160, sellable: vec![] }, now, &mut vec![]);
+                    }
+                    Deed::MoveThing { item_id: NEW_WAND, to: ot_game::Place::Worn(Slot::LeftHand), .. } => {
+                        worn = true;
+                        world.inventory[Slot::LeftHand] = world.containers.get_mut(&0).unwrap().items.pop();
+                    }
+                    _ => {}
+                }
+            }
+        }
+        assert!(bought && worn);
+        assert_ne!(brain.journey.as_ref().map(|trip| trip.why.name()), Some("shopping"), "it is done here");
+        assert_eq!(brain.shared.people.borrow().voyages().last().unwrap().why, "shopping");
+    }
+
+    #[test]
     fn a_home_is_the_one_named_or_drawn_from_the_name() {
         let k = islands();
         assert_eq!(home_of(&k, Some("eastport"), 1), Some(1));
@@ -471,14 +732,14 @@ mod tests {
             home: 0,
             level: 8,
             vocation: "Druid",
-            money: 0,
+            money: 50_000,
             hunter: &hunter(),
             personality: &Personality::default(),
             voyages: &[],
             friends: &[],
             can_hunt: true,
             hurts: &|_| true,
-            wares: &|_| None,
+            wares: &|_, _| panic!("a beginner never shops overseas"),
             today: TODAY,
         };
         let mut rng = Rng::seeded(3);

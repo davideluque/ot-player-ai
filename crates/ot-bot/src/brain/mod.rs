@@ -835,15 +835,17 @@ impl Brain {
             // What there is to do is another matter here; and a trip that ended
             // in some other way than by boat is over.
             self.can_hunt_known_until = 0.0;
-            // The passage from the island ends at the temple. Let Sailing tell of it.
-            if self.journey.as_ref().is_some_and(|j| j.to == city && !matches!(j.why, travel::Why::GrownUp(_))) {
+            // Let Sailing finish the passage from the island and the visit to the shop.
+            if self.journey.as_ref().is_some_and(|j| {
+                j.to == city && !matches!(j.why, travel::Why::GrownUp(_) | travel::Why::Shopping { .. })
+            }) {
                 self.journey = None;
             }
         }
         let beginner = knowledge.beginners() == Some(city);
         self.pack.shops.fare_home =
             if city == home || beginner { 0 } else { knowledge.boat(city, home).map_or(0, |(_, fare)| fare) };
-        let Some(defs) = &self.behavior.travel else {
+        let Some(defs) = &self.behavior.pack.travel else {
             self.journey = None;
             return;
         };
@@ -868,7 +870,7 @@ impl Brain {
         // The first thought is had soon after coming into the game.
         self.next_travel_thought = now + 60.0 * self.rng.range(defs.think_minutes.0, defs.think_minutes.1);
         if never_thought && !beginner {
-            self.next_travel_thought = now + 60.0 * self.rng.range(0.5, defs.think_minutes.0.max(1.0));
+            self.next_travel_thought = now + 60.0 * self.rng.range(0.5, defs.think_minutes.1);
             return;
         }
         let money = shopping::gold(world, self.pack.carried(world)).saturating_add(self.savings().unwrap_or(0));
@@ -884,14 +886,12 @@ impl Brain {
             .filter(|(score, ..)| *score >= defs.friend_score)
             .map(|(score, at, name)| (name, score, at))
             .collect();
-        let (pack, behavior) = (&self.pack, &self.behavior);
-        let wares = |to: usize| {
-            let fares = [knowledge.boat(city, to), knowledge.boat(to, home)];
-            let fares = fares.iter().flatten().map(|(_, fare)| fare).sum::<u32>();
+        let behavior = &self.behavior;
+        let wishes = shopping::Wishes::new(world, &knowledge, &self.pack, &behavior.pack, &behavior.reflexes, now);
+        let wares = |to: usize, fares| {
             let there = knowledge.cities()[to].temple;
-            let defs = (&behavior.pack, &behavior.reflexes);
-            let item = shopping::worth_a_voyage(world, &knowledge, pack, defs, now, there, fares)?;
-            Some(world.items().name(item).to_string())
+            let ware = wishes.worth_a_voyage(there, fares)?;
+            Some((ware, world.items().name(ware.item).to_string()))
         };
         let eye = travel::Eye {
             knowledge: &knowledge,
@@ -3416,6 +3416,46 @@ mod tests {
         }
         let at = fights.iter().position(|fights| *fights).expect("it does not just stand there");
         assert!((38..46).contains(&at) && fights[at..].iter().all(|fights| *fights), "{at}: {fights:?}");
+    }
+
+    #[test]
+    fn it_walks_all_the_way_to_a_free_hangout() {
+        let files = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../behavior");
+        let behavior = Behavior::load(&files, &[], crate::profile::rules()).unwrap();
+        for plan in ["stand_somewhere", "stay_in_town", "find_a_place"] {
+            let walk = &behavior.plans[plan].steps[0].action;
+            assert!(matches!(walk, data::Action::WalkTo { place: pieces::Place::Hangout, near: 0 }), "{plan}");
+        }
+    }
+
+    #[test]
+    fn it_stands_beside_an_occupied_hangout() {
+        use crate::mover::{MoveState, WalkFailure};
+        use crate::world::tests::stand_at;
+
+        // There is just one booth. Ana takes it while the bot is on its way.
+        let stays = |rows: &[&str], x: u16, health| {
+            let knowledge = Rc::new(crate::knowledge::tests::knowledge(rows));
+            let shared = Shared { knowledge, ..Shared::default() };
+            let mut brain = brain_with("[plan.main]\nsteps = [{ walk_to = \"hangout\" }]\n", shared);
+            let mut world = world();
+            has(&mut world, health, 100);
+            let spot = Position::new(103, 100, 7);
+            stand_at(&mut world, Position::new(x - 1, 100, 7));
+            brain.tick(&world, 1.0, &mut Vec::new());
+            assert_eq!(brain.mover.errand(), Some((spot, 0)));
+            stand_at(&mut world, Position::new(x, 100, 7));
+            appears(&mut world, ANA, "Ana", spot);
+            brain.tick(&world, 1.1, &mut Vec::new());
+            assert_eq!(*brain.mover.state(), MoveState::Failed(WalkFailure::Occupied));
+            brain.tick(&world, 1.2, &mut Vec::new());
+            brain.status.plans_done == 1
+        };
+        assert!(stays(&["....L", "...##"], 102, 160));
+        assert!(stays(&["....L", "...##"], 101, 160), "two tiles away is near enough");
+        assert!(!stays(&["....L"], 102, 200), "in the way");
+        assert!(!stays(&["..:.L", "...##"], 102, 160), "hurt and still inside");
+        assert!(stays(&["..:.L", "...##"], 102, 200));
     }
 
     #[test]
