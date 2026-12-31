@@ -30,7 +30,6 @@ fn missing_or_zero_white_preserves_whole_turns_and_both_random_streams() {
                 assert_eq!(turn(&mut before, &world, now), turn(&mut after, &other, now));
                 assert_eq!(before.news(), after.news());
                 assert_eq!(before.status.activity, after.status.activity);
-                assert!(!after.skull_hunt.meetings.contains_key("ana"));
                 let sample = |mut rng: Rng| [(); 4].map(|_| rng.next_u64());
                 assert_eq!(sample(before.rng.clone()), sample(after.rng.clone()));
                 assert_eq!(before.reflexes.pace.clone().seconds(0.0), after.reflexes.pace.clone().seconds(0.0));

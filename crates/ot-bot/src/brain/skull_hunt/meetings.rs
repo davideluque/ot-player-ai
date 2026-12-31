@@ -80,9 +80,7 @@ impl Brain {
             }
             let key = c.name.to_lowercase();
             let considers = enabled && self.behavior.hunts.considers(c.skull);
-            // Keep earlier sightings for the login delay, even if the mark changes.
-            let track = enabled && (c.skull != Skull::White || considers);
-            if !track && !hunt.meetings.contains_key(&key) {
+            if !enabled && !hunt.meetings.contains_key(&key) {
                 continue;
             }
             let meeting = hunt.meetings.entry(key.clone()).or_default();

@@ -233,6 +233,10 @@ impl Brain {
         self.saw_player_fall(world, events, now);
         if died {
             self.finish_skull_hunt("died in the fight", now);
+        } else if self.lost_the_skull(world) {
+            // At once, not on the next turn: a friend who hunts along may be about to strike.
+            self.finish_skull_hunt("the skull is gone", now);
+            self.mover.stop();
         }
         let mut people = self.shared.people.borrow_mut();
         people.highest_level = people.highest_level.max(self.level_alive);

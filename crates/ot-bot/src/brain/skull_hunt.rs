@@ -204,6 +204,11 @@ impl Brain {
         }
     }
 
+    pub(super) fn lost_the_skull(&self, world: &World) -> bool {
+        let foe = self.skull_hunt.target().and_then(|id| world.creatures.get(&id));
+        foe.is_some_and(|c| !self.behavior.hunts.considers(c.skull))
+    }
+
     /// Checked both when deciding and independently before each attack and cast.
     fn allowed_skull(&self, world: &World, foe: &Creature, people: &People, now: f64) -> Result<(), &'static str> {
         if foe.name.is_empty() {
