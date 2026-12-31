@@ -1495,9 +1495,6 @@ mod tests {
         let order = |text: &str| company.is_order("Player", &words_of(text), &behavior.company);
         assert!(!order("help me start") && !order("help me get started") && !order("ayudame a empezar"));
         assert!(order("help me") && order("ayudame"));
-        assert!(order("join me") && !order("join me. are you a program?"));
-        assert!(order("ven conmigo") && !order("ven conmigo, eres un bot?"));
-        assert!(order("help me, a bot"), "to help it says nothing");
         for tongue in &behavior.company.tongues {
             assert_eq!(tongue.stays.len(), 6);
             for line in &tongue.stays {

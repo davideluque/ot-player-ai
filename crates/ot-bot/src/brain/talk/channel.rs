@@ -840,6 +840,13 @@ mod tests {
             let (_, answer) = super::super::longest(fits, |(words, a)| (*words, a.beginners)).expect(text);
             assert!(answer.decides.iter().any(|word| word == "bot"), "{text}: {:?}", answer.say);
         }
+        // Nor by way of an order: "sure" is the answer to an invitation.
+        let company = crate::brain::company::Company::default();
+        let order =
+            |text: &str| company.is_order("Visitor", &crate::brain::company::words_of(text), &ben.behavior.company);
+        assert!(order("join me") && !order("join me. are you a program?"));
+        assert!(order("ven conmigo") && !order("ven conmigo, eres un bot?"));
+        assert!(order("help me, a bot"), "to help it says nothing");
     }
 
     #[test]
