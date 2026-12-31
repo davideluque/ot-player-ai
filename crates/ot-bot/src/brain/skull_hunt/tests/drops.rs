@@ -148,9 +148,12 @@ fn with_something_at_it_the_body_waits_and_with_hunts_off_it_is_let_go() {
         brain.on_events(&world, &[Event::AttackedBy { id: RAT }], 11.9);
         turn(&mut brain, &world, 12.0);
         assert!(brain.status.activity != "looting" && brain.pack.has_prey());
-        world.creatures.get_mut(&RAT).unwrap().visible = false;
-        brain.on_events(&world, &[Event::CreatureGone { id: RAT }], 12.1);
+        // The owner's word counts in the middle of the fight too.
         Rc::make_mut(&mut brain.behavior).hunts.skulls = !off;
+        turn(&mut brain, &world, 12.1);
+        assert_eq!(brain.pack.has_prey(), !off);
+        world.creatures.get_mut(&RAT).unwrap().visible = false;
+        brain.on_events(&world, &[Event::CreatureGone { id: RAT }], 12.2);
         for now in 13..=30 {
             step(&mut brain, &mut world, f64::from(now));
         }
