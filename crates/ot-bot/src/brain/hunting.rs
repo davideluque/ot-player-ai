@@ -1312,7 +1312,8 @@ pub(crate) mod tests {
         let mut goes = |past: &Past, not: &[usize]| pick(&k, &claims, 1, home, &novice(), past, &mut rng, not);
         assert!((0..64).all(|_| goes(&past, &[]).unwrap().index == 1), "however well it went for the leader");
         past.avoid(k.grounds[1].center, 95);
-        assert_eq!(goes(&past, &[]), None);
+        let last = goes(&past, &[]).unwrap();
+        assert_eq!((last.index, last.reason(false)), (0, ", with nowhere else to go"), "where it is longest ago");
     }
 
     #[test]
