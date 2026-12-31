@@ -10,11 +10,12 @@
 //! it (see `relations`).
 
 use super::relations::{RelationDefs, Tie};
+use super::talk::channel::Kind as News;
 use crate::api::stories::{Story, Topic};
 use crate::memory::{Bond, Hunts, Moment, Pen, Remembered, Voyage, What};
 use crate::rng::Rng;
 use crate::wardrobe::today;
-use ot_game::Position;
+use ot_game::{CreatureKind, Position};
 use std::collections::HashMap;
 
 #[derive(Clone, Debug, PartialEq)]
@@ -90,7 +91,7 @@ impl RealPlayers {
 }
 
 /// A number between 0 and 1 that is always the same for the same words.
-fn lot(words: &str) -> f64 {
+pub(super) fn lot(words: &str) -> f64 {
     // FNV-1a.
     let hash =
         words.bytes().fold(0xcbf2_9ce4_8422_2325_u64, |h, b| (h ^ u64::from(b)).wrapping_mul(0x0000_0100_0000_01b3));
@@ -248,6 +249,8 @@ pub struct People {
     /// What happened between the bot and others, in plain words, for the log;
     /// and when each thing was last told, so nothing is told over and over.
     news: Vec<Story>,
+    /// One recent thing to tell. A death has to wait for the next login.
+    to_tell: Option<(News, String, f64)>,
     /// Count even what was told too recently to go in the log again.
     pub(crate) facts: Vec<crate::day::Fact>,
     /// Those of them that belong in the bot's diary.
@@ -316,6 +319,26 @@ impl People {
         let born = *self.born.get_or_insert_with(std::time::Instant::now);
         self.session_began = born.elapsed().as_secs_f64();
         self.feuds.clear();
+    }
+
+    pub(super) fn happened(&mut self, kind: News, what: String, now: f64) {
+        self.to_tell = Some((kind, what, self.session_began + now));
+    }
+
+    /// Only warn about a player if that very blow was theirs to answer for.
+    pub(super) fn death_news(&mut self, last: Option<&(f64, CreatureKind, String)>, now: f64) {
+        let hit = |name: &str, at: f64| matches!(&self.to_tell, Some((News::Hit, who, when)) if who == name && *when == self.session_began + at);
+        let (kind, what) = match last {
+            Some((_, CreatureKind::Monster, name)) => (News::Lost, name.clone()),
+            Some((at, CreatureKind::Player, name)) if hit(name, *at) => (News::Fell, name.clone()),
+            _ => (News::Died, String::new()),
+        };
+        self.happened(kind, what, now);
+    }
+
+    pub(super) fn take_news(&mut self, now: f64) -> Option<(News, String, f64)> {
+        let (kind, what, at) = self.to_tell.take()?;
+        Some((kind, what, self.session_began + now - at))
     }
 
     /// Somebody came to the bot's help.

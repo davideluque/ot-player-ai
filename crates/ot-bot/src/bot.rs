@@ -441,6 +441,10 @@ pub async fn run_session(
         for msg in out.drain(..) {
             recording.did(&msg, &world, &setup.knowledge);
             match &msg {
+                Deed::Say(ot_game::Speech::Channel { text, .. }) => {
+                    log::line(name, format!("says in the channel: {text}"));
+                    status.borrow_mut().lines_said += 1;
+                }
                 // A spell's words are not talk. One line in the log for each, and nothing in the diary.
                 Deed::Say(speech) if setup.knowledge.is_strike(speech.text()) => {
                     if let Some(foe) = spell_target {

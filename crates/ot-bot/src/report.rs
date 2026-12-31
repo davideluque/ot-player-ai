@@ -25,6 +25,7 @@ fn read(config: &Config, hours: usize, now: u64) -> Result<String> {
     let mut out = format!("otbot {version}, last {hours} hours, {} bot(s) in the settings\n", bots.len());
     out.push_str("Real players' names and words are left out.\n");
     let mut omitted = 0;
+    let mut channel = 0;
     let mut kinds = BTreeSet::new();
     for n in (0..=log::PARTS).rev() {
         let file = if n == 0 { "otbot.log".into() } else { format!("otbot.log.{n}") };
@@ -43,6 +44,10 @@ fn read(config: &Config, hours: usize, now: u64) -> Result<String> {
                 continue;
             };
             if who == "otbot" || (bots.contains(&who) && name(who)) {
+                if text.starts_with("says in the channel: ") {
+                    channel += 1;
+                    continue;
+                }
                 if let Some(safe) = clean(text, &bots, words) {
                     out += &format!("{at} {who}: {safe}\n");
                     continue;
@@ -56,6 +61,9 @@ fn read(config: &Config, hours: usize, now: u64) -> Result<String> {
             }
             omitted += 1;
         }
+    }
+    if channel > 0 {
+        out += &format!("Lines said in the channel: {channel}\n");
     }
     out += &format!("{omitted} lines of other kinds were left out");
     if !kinds.is_empty() {
@@ -500,6 +508,10 @@ mod tests {
         let out = read(&config, 1, now).unwrap();
         assert!(out.ends_with(&(first + &middle + &last + "6 lines of other kinds were left out (cannot, the)")));
         assert!(!out.contains("Golden") && !out.contains("private") && !out.contains("hello"), "{out}");
+        let chat = entry(now, "Thorvik Grim: says in the channel: watch out, Golden Rat hit me");
+        std::fs::write(dir.join("otbot.log.2"), chat.repeat(2)).unwrap();
+        let out = read(&config, 1, now).unwrap();
+        assert!(out.contains("Lines said in the channel: 2") && !out.contains("Golden Rat"));
         assert!(tell(&config, None).unwrap().contains("last 12 hours, 1 bot(s)"));
         assert!(read(&config, 168, now).unwrap().contains("otbot: stopped"));
         assert!(tell(&config, Some(169)).is_err() && tell(&config, Some(0)).is_err());

@@ -695,6 +695,9 @@ impl Shopping {
                                 match errand {
                                     Errand::Potions => ctx.reflexes.restocked(&name),
                                     Errand::Mana | Errand::Runes => ctx.reflexes.drinks_again(&name),
+                                    Errand::Gear | Errand::Weapon if world.rules.talk.public.is_some() => {
+                                        ctx.people.happened(super::talk::channel::Kind::Bought, name, now);
+                                    }
                                     Errand::Ammo => ctx.pack.bought_ammo(world),
                                     Errand::Quiver => ctx.pack.bought_quiver(),
                                     _ => {}
