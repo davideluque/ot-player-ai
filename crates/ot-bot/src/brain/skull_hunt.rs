@@ -576,6 +576,7 @@ impl Brain {
                 hunt.chase = Some(Chase { id, grudge, name: foe.name.clone(), began: None, died: false, stood: None });
             } else {
                 bands.skull_hunts.release(&foe.name, self.shared.owner, false);
+                meeting.declined = true;
                 meeting.refuse(foe, NOT_TODAY, &mut hunt.refusals);
             }
             break;
@@ -2168,6 +2169,19 @@ runes = [{ name = "bolt rune", vocations = ["druid"], count = 5, health = 500, k
             assert!(!brain.news().iter().chain(brain.lasting().iter()).any(|line| line.starts_with("lets Ana be")));
             world.creatures.get_mut(&ANA).unwrap().visible = false;
             turn(&mut brain, &world, start + 3.0);
+        }
+    }
+
+    #[test]
+    fn bad_luck_lasts_an_hour_however_often_they_meet() {
+        let (mut brain, mut world) = meeting(Skull::Red);
+        Rc::make_mut(&mut brain.behavior).hunts.red.stranger = 1e-9;
+        assert!(!decide(&mut brain, &world).contains(&Deed::Attack(ANA)));
+        assert!(brain.skull_hunt.meetings["ana"].declined);
+        world.creatures.get_mut(&ANA).unwrap().visible = false;
+        for (now, remembers) in [(200.0, true), (3600.0, true), (3700.0, false)] {
+            brain.meet_skulls(&world, world.pos.unwrap(), now);
+            assert_eq!(brain.skull_hunt.meetings.contains_key("ana"), remembers, "{now}");
         }
     }
 
