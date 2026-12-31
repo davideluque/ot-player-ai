@@ -418,7 +418,7 @@ fn past(ctx: &Ctx) -> hunting::Past {
 /// For the log: the hunting ground it has chosen, by its middle and what most lives there.
 fn tell_the_ground(choice: &hunting::Choice, avoided: &[usize], ctx: &mut Ctx) {
     let ground = &ctx.knowledge.grounds[choice.index];
-    let monster = ground.monsters.first().map(|(name, _)| name.as_str());
+    let monster = ground.main_prey();
     let town = ctx.knowledge.area(ground.center);
     let why = choice.reason(avoided.contains(&choice.index));
     ctx.people.tell(Story::ground(ground.center, monster, town, why), ctx.now);
