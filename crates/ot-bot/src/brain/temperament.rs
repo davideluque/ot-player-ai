@@ -12,7 +12,7 @@
 use super::relations::{RelationDefs, Tie};
 use super::talk::channel::Kind as News;
 use crate::api::stories::{Story, Topic};
-use crate::memory::{Bond, Hunts, Moment, Pen, Remembered, Voyage, What};
+use crate::memory::{Bond, Hunts, Moment, Pen, Promotion, Remembered, Voyage, What};
 use crate::rng::Rng;
 use crate::wardrobe::today;
 use ot_game::{CreatureKind, Position};
@@ -193,7 +193,7 @@ pub struct Standing {
 const NOTE_AGAIN_SECONDS: f64 = 120.0;
 /// One long hunt together is one, whatever interrupts it.
 const HUNT_AGAIN_SECONDS: f64 = 1800.0;
-/// Whoever a real player struck this lately is in a fight that is not the bot's.
+/// A fight involving a real player is left alone for this long after the last blow.
 const FEUD_SECONDS: f64 = 15.0;
 /// A choice made about somebody holds this long.
 const CHOICE_HOLDS_SECONDS: f64 = 600.0;
@@ -219,10 +219,11 @@ pub struct People {
     hunts: HashMap<String, Vec<u64>>,
     /// Where the lines between friend, rival and the rest are.
     defs: RelationDefs,
-    /// Whom a real player struck, and when: nobody to come to the help of.
+    /// Who was in a fight involving a real player, and when.
     feuds: HashMap<String, f64>,
     /// Where it has sailed, oldest first.
     voyages: Vec<Voyage>,
+    pub(super) promotion: Promotion,
     grounds: HashMap<Position, Hunts>,
     /// What this visit brought in, before averaging it with older ones.
     pub(super) last_gain: Option<(Position, bool)>,
@@ -291,6 +292,7 @@ impl People {
         people.moments = remembered.moments;
         people.voyages = remembered.voyages;
         people.highest_level = remembered.grounds.values().map(|h| h.died_level.max(h.ran_level)).max().unwrap_or(0);
+        people.promotion = remembered.promotion;
         people.grounds = remembered.grounds;
         people
     }
@@ -311,6 +313,13 @@ impl People {
     /// Where the lines are, from the behavior files.
     pub fn draw_the_lines(&mut self, defs: &RelationDefs) {
         self.defs.clone_from(defs);
+    }
+
+    pub(super) fn remember_promotion(&mut self, state: Promotion) {
+        self.promotion = state;
+        if let Some(pen) = &self.pen {
+            pen.promotion(state);
+        }
     }
 
     /// The bot came ashore in another city.
@@ -599,13 +608,13 @@ impl People {
         }
     }
 
-    /// A real player struck somebody else.
-    pub fn saw_a_feud(&mut self, victim: &str, now: f64) {
+    /// This player struck a real player or was struck by one.
+    pub fn saw_a_feud(&mut self, name: &str, now: f64) {
         self.feuds.retain(|_, at| now - *at < FEUD_SECONDS);
-        self.feuds.insert(victim.to_lowercase(), now);
+        self.feuds.insert(name.to_lowercase(), now);
     }
 
-    /// Whether a real player struck them a moment ago: such a fight is left alone.
+    /// Whether they are still in that fight.
     pub fn in_a_feud(&self, name: &str, now: f64) -> bool {
         self.feuds.get(&name.to_lowercase()).is_some_and(|at| now - at < FEUD_SECONDS)
     }

@@ -12,7 +12,7 @@ use crate::pathfind::{find_path_with, STRAIGHT_COST};
 use crate::rng::Rng;
 use ot_data::items::{flag, floor};
 use ot_data::map::{tile_flag, Town};
-use ot_data::npcs::{Sail, Ware};
+use ot_data::npcs::{Promotion, Sail, Ware};
 use ot_data::passages::Passages;
 use ot_data::spawns::Spawn;
 use ot_data::{GameData, ItemGroup, ItemKind, ItemTypes, Map, Monsters, Spell, Spells};
@@ -162,6 +162,9 @@ pub struct Ground {
     pub region: u16,
     /// How far from the center its monsters start out, at most.
     pub radius: u32,
+    /// On a sprawling ground the center and radius cover too much empty land.
+    /// Keep the individual starting tiles there for planning safe walks.
+    pub starts: Vec<Position>,
     /// What lives there and how many, most numerous first.
     pub monsters: Vec<(String, u32)>,
     /// The worst to expect there. `None` when one of the monsters is not in the
@@ -249,6 +252,7 @@ pub struct Knowledge {
     pub rules: &'static Rules,
     chunks: HashMap<(u8, u8, u8), Chunk>,
     pub places: Vec<Place>,
+    pub promotions: Vec<Promoter>,
     /// Where the characters of each town wake up after a death.
     pub temples: Vec<Position>,
     pub grounds: Vec<Ground>,
@@ -272,6 +276,7 @@ pub struct Knowledge {
     doors: HashSet<u16>,
     /// The spells a player can heal itself with.
     pub healing: Vec<Spell>,
+    pub healing_others: Vec<Spell>,
     /// What strikes the creature one is fighting, or whoever stands around one.
     pub strikes: Vec<Spell>,
     pub runes: Vec<Spell>,
@@ -302,6 +307,12 @@ pub struct City {
     reach: u32,
     hunt_floors: u8,
     hunt_reach: u32,
+}
+
+pub struct Promoter {
+    pub name: String,
+    pub stand: Position,
+    pub offer: Promotion,
 }
 
 /// What a passenger says after the greeting, one answer at a time.
@@ -382,12 +393,14 @@ impl Knowledge {
             beginners: None,
             crossings: Vec::new(),
             sails: HashMap::new(),
+            promotions: Vec::new(),
             lands: Vec::new(),
             region_sizes: Vec::new(),
             links: Vec::new(),
             links_from: HashMap::new(),
             doors: HashSet::new(),
             healing: Vec::new(),
+            healing_others: Vec::new(),
             strikes: Vec::new(),
             runes: Vec::new(),
             elements: HashMap::new(),
@@ -416,6 +429,10 @@ impl Knowledge {
         }
         know.learn_foods(&data.foods);
         for place in know.places.iter().filter(|p| p.kind != PlaceKind::Temple && p.kind != PlaceKind::Depot) {
+            let offer = data.npcs.get(&place.name).and_then(|npc| npc.promotion.as_ref());
+            if let (Some(offer), Some(spot)) = (offer, place.spots.first()) {
+                know.promotions.push(Promoter { name: place.name.clone(), stand: spot.pos, offer: offer.clone() });
+            }
             let sails = data.npcs.sails(&place.name);
             if !sails.is_empty() {
                 know.sails.insert(place.name.to_lowercase(), sails.to_vec());
@@ -603,9 +620,10 @@ impl Knowledge {
     }
 
     pub fn learn_spells(&mut self, spells: &Spells) {
-        let said = spells.iter().filter(|s| !s.words.is_empty() && !s.words.starts_with('#'));
-        self.spell_words = said.map(|s| s.words.to_lowercase()).collect();
+        let said = || spells.iter().filter(|s| !s.words.is_empty() && !s.words.starts_with('#'));
+        self.spell_words = said().map(|s| s.words.to_lowercase()).collect();
         self.healing = spells.iter().filter(|s| s.heals_the_caster() && !s.need_learn).cloned().collect();
+        self.healing_others = said().filter(|s| s.heals_a_friend() && !s.need_learn).cloned().collect();
         let strikes = |s: &&Spell| (s.strikes_one() || s.strikes_around()) && !s.need_learn;
         self.strikes = spells.iter().filter(strikes).cloned().collect();
         self.runes = spells
@@ -1216,10 +1234,12 @@ impl Knowledge {
             // Equal counts keep the alphabetical order of the map.
             kinds.sort_by_key(|((_, count), _)| Reverse(*count));
             let (monsters, by_kind) = kinds.into_iter().unzip();
+            let radius = positions.iter().map(|p| p.distance(center)).max().unwrap_or(0);
             self.grounds.push(Ground {
                 center,
                 region: self.region(center),
-                radius: positions.iter().map(|p| p.distance(center)).max().unwrap_or(0),
+                radius,
+                starts: if radius > GROUND_LINK { positions } else { Vec::new() },
                 monsters,
                 threat,
                 by_kind,
@@ -1562,12 +1582,20 @@ impl Knowledge {
         // land is passed through only when the way round is much longer, or when
         // the walk starts or ends there.
         let through_the_wild = self.is_wild(from) || self.is_wild(to);
-        // Asked for every tile looked at: only what is feared on this floor.
-        let fears: Vec<(Position, u32)> = fears.iter().filter(|(center, _)| center.z == from.z).copied().collect();
+        // A wide ground can have hundreds of starting tiles. On each step
+        // look only at the strip close enough to contain a threat.
+        let mut fears: Vec<_> = fears.iter().filter(|(center, _)| center.z == from.z).copied().collect();
+        fears.sort_unstable_by_key(|(center, _)| center.x);
+        let widest = fears.iter().map(|(_, reach)| *reach).max().unwrap_or(0);
         let dislike = |p: Position| {
             let mixed = (u64::from(p.x) << 32 | u64::from(p.y) << 8 | u64::from(p.z)) ^ whim;
             let whim = (mixed.wrapping_mul(0x9E37_79B9_7F4A_7C15) >> 61) as u32 % 5;
-            let feared = fears.iter().any(|(center, reach)| center.distance(p) <= *reach);
+            let x = u32::from(p.x);
+            let first = fears.partition_point(|(center, _)| u32::from(center.x) < x.saturating_sub(widest));
+            let feared = fears[first..]
+                .iter()
+                .take_while(|(center, _)| u32::from(center.x) <= x.saturating_add(widest))
+                .any(|(center, reach)| center.distance(p) <= *reach);
             let wild = !through_the_wild && self.is_wild(p);
             whim + if wild { WILD_COST * STRAIGHT_COST } else { 0 } + if feared { FEAR_COST * STRAIGHT_COST } else { 0 }
         };
@@ -1575,6 +1603,13 @@ impl Knowledge {
         let steps = find_path_with(from, to, near, ROUTE_SEARCH_NODES, diagonal, |p| self.walkable(p), dislike)?;
         let mut at = from;
         Some(steps.into_iter().filter_map(|dir| at.step(dir).inspect(|next| at = *next)).collect())
+    }
+
+    pub fn in_town(&self, at: Position) -> bool {
+        self.city_index(at).is_some_and(|i| {
+            let city = &self.cities[i];
+            city.temple.distance(at) <= city.reach && self.region(city.temple) == self.region(at)
+        })
     }
 
     /// The places of one kind that can be walked to from `from`, nearest first.
@@ -2363,7 +2398,18 @@ pub(crate) mod tests {
         let map_again = map.clone();
         let mut data = GameData { items: item_types(), map, spawns, passages: passages(), ..GameData::default() };
         let wares = vec![Ware { item: 7, charges: 20, pays: 0 }];
-        data.npcs.add("Rashid", Npc { kind: Some("shops".into()), wares: wares.clone(), ..Npc::default() });
+        let offer = Promotion {
+            greeting: None,
+            word: "rise".into(),
+            question: "Ready?".into(),
+            confirm: "yes".into(),
+            level: 23,
+            price: 4800,
+            done: None,
+        };
+        let shop =
+            Npc { kind: Some("shops".into()), wares: wares.clone(), promotion: Some(offer.clone()), ..Npc::default() };
+        data.npcs.add("Rashid", shop);
         // A banker's script may list wares too; nobody goes shopping at a bank.
         data.npcs.add("Banker", Npc { kind: Some("bank".into()), wares: wares.clone(), ..Npc::default() });
         data.spells.add(Spell { words: "Exura".into(), ..Spell::default() });
@@ -2371,6 +2417,9 @@ pub(crate) mod tests {
         let k = Knowledge::from_data(&mut data, crate::profile::rules());
         let kinds: Vec<(PlaceKind, &str)> = k.places.iter().map(|place| (place.kind, place.name.as_str())).collect();
         assert_eq!(kinds, [(PlaceKind::Temple, "Testville"), (PlaceKind::Shop, "Rashid"), (PlaceKind::Bank, "Banker")]);
+        assert_eq!(k.promotions.len(), 1);
+        assert_eq!((&k.promotions[0].name, k.promotions[0].stand), (&k.places[1].name, k.places[1].spots[0].pos));
+        assert_eq!(k.promotions[0].offer, offer);
         assert_eq!((k.wares("rashid"), k.wares("Banker").len()), (&wares[..], 0));
         assert_eq!((k.food(7), k.food(8)), (Some(30), None));
         assert!(k.is_spell("exura") && !k.is_spell("hello"));
@@ -2380,6 +2429,7 @@ pub(crate) mod tests {
         let k = Knowledge::from_data(&mut data, crate::profile::rules());
         assert!(k.places.iter().all(|place| place.kind == PlaceKind::Temple || place.kind == PlaceKind::Npc));
         assert_eq!(k.places.len(), 3);
+        assert!(k.promotions.is_empty());
     }
 
     /// Three islands, each a town with snakes to hunt: Westhaven and Eastport,

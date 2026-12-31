@@ -29,6 +29,8 @@ pub struct Spell {
     pub around_the_caster: bool,
     /// Takes a name or more after the words.
     pub has_params: bool,
+    /// Takes the name of one player.
+    pub player_name: bool,
     pub aggressive: bool,
     pub cooldown_ms: u32,
     pub group_cooldown_ms: u32,
@@ -65,6 +67,15 @@ impl Spell {
     pub fn heals_the_caster(&self) -> bool {
         let on_itself = self.self_target && !self.has_params && !self.need_target;
         self.group == "healing" && self.restores_health && on_itself && !self.aggressive
+    }
+
+    pub fn heals_a_friend(&self) -> bool {
+        self.group == "healing"
+            && self.restores_health
+            && self.player_name
+            && !self.self_target
+            && !self.aggressive
+            && !self.rune
     }
 }
 

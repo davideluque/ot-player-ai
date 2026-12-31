@@ -130,7 +130,9 @@ pub struct Memory {
     /// last did.
     balance: Option<(u32, f64)>,
     /// When each NPC last said something to the bot: two may answer one greeting.
-    npc_spoke: Vec<(String, f64)>,
+    npc_spoke: Vec<(String, String, f64)>,
+    /// Routes to rulers still worth visiting from this town.
+    pub(super) rulers: Vec<super::travel::Visit>,
     /// Who near by has said what one greets an NPC with, and when they last did.
     greeted: Vec<(String, f64)>,
     /// Bankers that turned out to keep no account for the bot: a guild's banker,
@@ -183,15 +185,27 @@ impl Memory {
         self.balance.map_or(f64::NEG_INFINITY, |(_, at)| at)
     }
 
-    /// When this NPC last said something to the bot; long ago if it has not lately.
-    pub fn npc_spoke_at(&self, npc: &str) -> f64 {
-        let spoke = self.npc_spoke.iter().find(|(name, _)| name.eq_ignore_ascii_case(npc));
-        spoke.map_or(f64::NEG_INFINITY, |(_, at)| *at)
+    pub(super) fn saving_for_promotion(&self, knowledge: &Knowledge, level: u16) -> bool {
+        self.rulers.iter().any(|visit| level >= knowledge.promotions[visit.index].offer.level)
     }
 
-    pub fn npc_spoke(&mut self, npc: &str, now: f64) {
-        self.npc_spoke.retain(|(name, at)| !name.eq_ignore_ascii_case(npc) && now - at < GREETED_SECONDS);
-        self.npc_spoke.push((npc.to_string(), now));
+    pub(super) fn check_savings(&self, knowledge: &Knowledge, level: u16) -> bool {
+        self.balance.is_none() && self.saving_for_promotion(knowledge, level)
+    }
+
+    /// When this NPC last said something to the bot; long ago if it has not lately.
+    pub fn npc_spoke_at(&self, npc: &str) -> f64 {
+        self.answer(npc).map_or(f64::NEG_INFINITY, |(_, at)| at)
+    }
+
+    pub(super) fn answer(&self, npc: &str) -> Option<(&str, f64)> {
+        let (_, text, at) = self.npc_spoke.iter().find(|(name, ..)| name.eq_ignore_ascii_case(npc))?;
+        Some((text, *at))
+    }
+
+    pub fn npc_spoke(&mut self, npc: &str, text: &str, now: f64) {
+        self.npc_spoke.retain(|(name, _, at)| !name.eq_ignore_ascii_case(npc) && now - at < GREETED_SECONDS);
+        self.npc_spoke.push((npc.to_string(), text.to_string(), now));
     }
 
     /// When this player near by last greeted an NPC; long ago if never.
@@ -214,6 +228,10 @@ impl Memory {
         if !self.is_no_bank(banker) {
             self.no_bank.push(banker);
         }
+    }
+
+    pub(super) fn forget_balance(&mut self) {
+        self.balance = None;
     }
 
     pub fn learn_balance(&mut self, gold: u32, now: f64) {
@@ -718,7 +736,7 @@ impl Shopping {
                     // shows beyond what the bot carries is its account, before
                     // the first deal and after every one.
                     let in_the_bank = shop.money.saturating_sub(gold(world, ctx.pack.carried(world)));
-                    if ctx.pack.shops.balance() != Some(in_the_bank) {
+                    if !ctx.people.promotion.needs_banker && ctx.pack.shops.balance() != Some(in_the_bank) {
                         ctx.pack.shops.learn_balance(in_the_bank, now);
                     }
                     if visit.deals == 0 {
@@ -788,7 +806,8 @@ impl<'a, 'p> Wishes<'a, 'p> {
         let mut wishes = Self::new(ctx.world, ctx.knowledge, ctx.pack, ctx.pack_defs, ctx.reflex_defs, ctx.now);
         let arrived =
             ctx.journey.as_ref().filter(|j| ctx.world.pos.and_then(|p| ctx.knowledge.city_index(p)) == Some(j.to));
-        if let Some(Why::Shopping { item, price, keep }) = arrived.map(|j| j.why) {
+        let saving = ctx.pack.shops.saving_for_promotion(ctx.knowledge, ctx.world.stats.level);
+        if let Some(Why::Shopping { item, price, keep }) = arrived.filter(|_| !saving).map(|j| j.why) {
             wishes.better = ctx.pack.is_better(ctx.world, item).then_some(item);
             wishes.order = Some((price, keep));
         }
@@ -835,7 +854,7 @@ impl<'a, 'p> Wishes<'a, 'p> {
         // For the weapon the bot would fight with, not for one it means to sell.
         let ammo_kind = pack.shoots(world, |item| pack.shops.for_sale(item) > 0);
         let stats = &world.stats;
-        let money = gold(world, pack.carried(world)) + pack.shops.balance().unwrap_or(0);
+        let money = gold(world, pack.carried(world)).saturating_add(pack.shops.balance().unwrap_or(0));
         // The first on its vocation's list that it can pay for; if none, the
         // first that is to be had at all.
         // Not what the server would not let it hold, nor from a shop where
@@ -903,6 +922,25 @@ impl<'a, 'p> Wishes<'a, 'p> {
         wishes
     }
 
+    /// A weapon to fight with and the next hunt come first.
+    pub(super) fn promotion_budget(&self, there: Position) -> Option<u32> {
+        let here = self.world.pos?;
+        if !self.pack.knows_its_bag(self.world)
+            || self.kit.armed != Armed::Ready
+            || !self.kit.bag
+            || (self.food == 0 && self.likes(Errand::Food) > 0)
+        {
+            return None;
+        }
+        let supplies = [Errand::Food, Errand::Potions, Errand::Mana, Errand::Ammo, Errand::Quiver, Errand::Weapon];
+        if supplies.into_iter().any(|e| !self.shops_for(e, here).is_empty()) {
+            return None;
+        }
+        // It may eat once on the way.
+        let cost = self.supplies_cost(here, true).max(self.supplies_cost(there, true));
+        self.gold.checked_sub(cost)?.checked_sub(self.defs.travel?.keep_gold)
+    }
+
     /// No crossing for a gain it can afford here, even from a different piece.
     pub(super) fn worth_a_voyage(&self, there: Position, fares: u32) -> Option<Upgrade> {
         let pack = self.pack;
@@ -924,14 +962,15 @@ impl<'a, 'p> Wishes<'a, 'p> {
     }
 
     /// What it would cost to replace missing supplies at the cheapest known prices.
-    fn supplies_cost(&self, there: Position) -> u32 {
+    fn supplies_cost(&self, there: Position, extra_meal: bool) -> u32 {
         let shops = self.knowledge.places_of(crate::knowledge::PlaceKind::Shop, there);
         let cost = |errand| {
+            let meal = extra_meal && errand == Errand::Food && (1..=self.likes(errand)).contains(&self.food);
             shops
                 .iter()
                 .flat_map(|p| self.knowledge.wares(&p.name))
                 .filter(|w| self.kind(errand, w))
-                .map(|w| self.short_of(errand, w.item) * w.charges)
+                .map(|w| (self.short_of(errand, w.item) + u32::from(meal)) * w.charges)
                 .min()
                 .unwrap_or(0)
         };
@@ -943,6 +982,7 @@ impl<'a, 'p> Wishes<'a, 'p> {
     fn better_gear(&self, here: Position, fares: Option<u32>) -> Option<Upgrade> {
         let pack = self.pack;
         let (carried, vocation) = (pack.carried(self.world), pack.vocation());
+        let promoting = pack.shops.saving_for_promotion(self.knowledge, self.world.stats.level);
         if self.kit.armed != Armed::Ready
             || pack.bag_full(self.world)
             || super::gear::best(self.world, vocation, pack.refused_items(), carried).is_some()
@@ -969,7 +1009,10 @@ impl<'a, 'p> Wishes<'a, 'p> {
             if price == 0 || price > money || pack.refuses(item) || pack.shops.is_not_dealt(at, Errand::Gear, item) {
                 return None;
             }
-            let (_, gain) = super::gear::improves(self.world, vocation, item)?;
+            let (slot, gain) = super::gear::improves(self.world, vocation, item)?;
+            if promoting && self.world.inventory[slot].is_some() {
+                return None;
+            }
             let items = self.world.item_types();
             if items.get(item).map_or(1, |kind| kind.weight.max(1)) > self.world.stats.free_capacity {
                 return None;
@@ -977,14 +1020,14 @@ impl<'a, 'p> Wishes<'a, 'p> {
             let worn = items.gear(item)?.worth - gain;
             // A smaller gain is only worth a local visit on the usual budget.
             let travel = self.defs.travel.as_ref().filter(|d| gain >= d.gear_points);
-            let clear = travel.is_some_and(|d| f64::from(gain) >= d.gear_gain * f64::from(worn));
+            let clear = !promoting && travel.is_some_and(|d| f64::from(gain) >= d.gear_gain * f64::from(worn));
             if !clear && price > share {
                 return None;
             }
             let mut reserve = 0;
             if clear || away {
                 let defs = travel?;
-                reserve = *keep.get_or_insert_with(|| saving + defs.keep_gold + self.supplies_cost(here));
+                reserve = *keep.get_or_insert_with(|| saving + defs.keep_gold + self.supplies_cost(here, false));
                 if price > money.saturating_sub(reserve) {
                     return None;
                 }
@@ -1511,10 +1554,10 @@ mod tests {
     #[test]
     fn of_two_who_answer_one_greeting_both_have_answered() {
         let mut memory = Memory::default();
-        memory.npc_spoke("Cornelia", 10.0);
-        memory.npc_spoke("Imalas", 10.1);
+        memory.npc_spoke("Cornelia", "", 10.0);
+        memory.npc_spoke("Imalas", "", 10.1);
         assert_eq!([memory.npc_spoke_at("cornelia"), memory.npc_spoke_at("Imalas")], [10.0, 10.1]);
-        memory.npc_spoke("Imalas", 100.0);
+        memory.npc_spoke("Imalas", "", 100.0);
         assert_eq!(memory.npc_spoke_at("Cornelia"), f64::NEG_INFINITY, "that was long ago");
     }
 
@@ -1584,9 +1627,9 @@ mod tests {
                             assert!(smith.distance(here) <= world.rules.talk.npc_hears);
                             greetings += 1;
                             assert!(!std::mem::replace(&mut talking, true), "it would not greet back");
-                            brain.pack.shops.npc_spoke("Smith", now + 0.1);
+                            brain.pack.shops.npc_spoke("Smith", "", now + 0.1);
                             if both {
-                                brain.pack.shops.npc_spoke("Blades", now + 0.1);
+                                brain.pack.shops.npc_spoke("Blades", "", now + 0.1);
                             }
                         }
                         Deed::Say(words) if words.text() == world.rules.words.farewell => {
@@ -1696,7 +1739,7 @@ mod tests {
                         greetings.push(here);
                         for (name, pos) in [("Smith", smith), ("Cook", cook)] {
                             if pos.distance(here) <= hears {
-                                brain.pack.shops.npc_spoke(name, now + 0.1);
+                                brain.pack.shops.npc_spoke(name, "", now + 0.1);
                             }
                         }
                     }

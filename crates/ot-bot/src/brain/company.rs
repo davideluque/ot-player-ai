@@ -5,7 +5,7 @@
 //! It walks only ways the map knows, and the map's ways all lead back as well: it
 //! never follows anybody into a place it could not leave on foot.
 
-use super::band::Bands;
+use super::band::{Aid, Bands};
 use super::nature;
 use super::pace::Sight;
 use super::pack::Pack;
@@ -27,6 +27,7 @@ use std::collections::HashSet;
 
 /// It keeps this close: near enough to help, not in the way.
 const KEEP_TILES: u32 = 2;
+const LET_THROUGH_SECONDS: f64 = 1.5;
 /// Somebody who asks without a name means the only one this close to them.
 const MEANT_TILES: u32 = 4;
 /// What is said is heard this far.
@@ -49,7 +50,7 @@ const LATER_SECONDS: f64 = 90.0;
 const HURT_SHARE: f64 = 0.5;
 /// Potions it keeps for itself.
 const OWN_POTIONS: u32 = 3;
-const POTION_PAUSE_SECONDS: f64 = 2.5;
+pub(super) const POTION_PAUSE_SECONDS: f64 = 2.5;
 /// A server may refuse to let somebody out of a party in a fight: asked again
 /// this often, for this long.
 const LEAVE_PARTY_EVERY: f64 = 5.0;
@@ -233,7 +234,7 @@ struct Friend {
     help_until: f64,
     /// What they struck last, and when.
     strikes: Option<(String, f64)>,
-    next_potion: f64,
+    waiting_since: Option<f64>,
 }
 
 /// One answer for the whole hunting place, whoever asks.
@@ -269,6 +270,9 @@ pub struct Company {
     /// Which fights are the bot's own, and which monsters are other real players'.
     own_fights: super::hunting::OwnFights,
     theirs: Vec<u32>,
+    /// A monster just ran up to this bot, before its first bite.
+    closing: Option<(u32, f64)>,
+    next_retreat: f64,
 }
 
 /// Lower case without accents, letters and digits only, as words.
@@ -542,6 +546,14 @@ impl Company {
         hearings: &mut Hearings,
     ) {
         for (i, event) in events.iter().enumerate() {
+            if let Event::CreatureMoved { id, from, to } = event {
+                let world = scene.around.world;
+                if world.pos.is_some_and(|here| to.is_adjacent(here) && from.z == here.z && from.distance(here) > 1)
+                    && world.creatures.get(id).is_some_and(|c| c.kind == CreatureKind::Monster)
+                {
+                    self.closing = Some((*id, scene.now));
+                }
+            }
             if let Event::Heard { speaker, class, text, pos, .. } = event {
                 let line = hearings.get_mut(&i);
                 voice.answering(line.as_deref().map(Line::link), |voice| {
@@ -872,11 +884,15 @@ impl Company {
             // Theirs may be the health that matters more.
             let below = nature::sees_need_below(scene.defs.heal_below, scene.social);
             let hurt = f64::from(them.health_percent) < below * 100.0;
-            if hurt && them.health_percent > 0 && now >= friend.next_potion && them.pos.distance(here) <= 1 {
+            if hurt
+                && them.health_percent > 0
+                && them.pos.distance(here) <= 1
+                && reflexes.may_aid(pack, people, them, scene.bots.contains(&name.to_lowercase()), Aid::Potion, now)
+            {
                 let potion = spare_potion(world, scene.potions, pack);
                 if let Some(potion) = potion.filter(|_| reflexes.ready(Sight::Friend(them.id), world, now)) {
                     out.push(Deed::UseOnCreature { from: Place::Anywhere, item_id: potion, creature_id: them.id });
-                    friend.next_potion = now + POTION_PAUSE_SECONDS;
+                    reflexes.aided(pack, them.id, Aid::Potion, now + POTION_PAUSE_SECONDS);
                     people.tell_for_good(Topic::Help.story(format!("gives {name} a potion")), now);
                 }
             }
@@ -900,7 +916,50 @@ impl Company {
                 return None;
             }
         }
-        if let Some(what) = foe.and_then(|id| reflexes.engage(id, &scene.around, mover, now, out)) {
+        let front = them.filter(|c| {
+            friend.band
+                && self.goes_since.is_none()
+                && c.health_percent > 0
+                && c.pos.distance(here) <= FIGHT_TILES
+                && scene.bands.borrow().behind_a_knight(scene.around.owner)
+                && super::reflexes::fighting_reach(world) > 1
+        });
+        let aim = foe.and_then(|id| world.creatures.get(&id));
+        let close = front.and_then(|_| {
+            let bands = scene.bands.borrow();
+            let mate = bands.mate(scene.around.owner)?;
+            let rush = self.closing.filter(|(_, at)| now - at < 1.0).map(|(id, _)| id);
+            super::reflexes::monsters_around(world).find(|c| {
+                let runs_at_me =
+                    Some(c.id) == rush && scene.around.knowledge.beast(&c.name).is_some_and(|b| b.worst_hit > 0);
+                !self.theirs.contains(&c.id) && (mate.bitten_by.contains(&c.id) || runs_at_me)
+            })
+        });
+        let wait = quiet
+            && close.is_none()
+            && reflexes.target().is_none()
+            && front.zip(aim).is_some_and(|(leader, beast)| leader.pos.distance(beast.pos) > 1);
+        if !wait {
+            friend.waiting_since = None;
+        } else if now - *friend.waiting_since.get_or_insert(now) < LET_THROUGH_SECONDS {
+            mover.stop();
+            return Some(format!("letting {name} go first"));
+        }
+        let fighting = foe.and_then(|id| reflexes.engage(id, &scene.around, mover, now, out));
+        if fighting.is_none() && reflexes.target().is_some() {
+            reflexes.stand_down(mover, out);
+        }
+        let target = reflexes.target().and_then(|id| world.creatures.get(&id)).or(aim);
+        let clear = target.is_some_and(|c| super::hunting::can_hit(world, here)(c.pos));
+        let retreat = now >= self.next_retreat && (!clear || !quiet);
+        let step = front.zip(close).filter(|_| retreat).and_then(|(leader, threat)| {
+            behind(world, mover, here, leader.pos, threat.pos, target.unwrap_or(threat).pos)
+        });
+        if let Some(to) = step {
+            mover.go(to, 0, now);
+            self.next_retreat = now + 3.0;
+        }
+        if let Some(what) = fighting {
             let begun = foe.filter(|id| reflexes.target() == Some(*id));
             if let Some(id) = begun.filter(|id| !self.theirs.contains(id)) {
                 self.own_fights.begin(id);
@@ -910,8 +969,8 @@ impl Company {
             }
             return Some(format!("with {name}: {what}"));
         }
-        if reflexes.target().is_some() {
-            reflexes.stand_down(mover, out);
+        if step.is_some() {
+            return Some(format!("stepping back behind {name}"));
         }
         if self.goes_since.is_some() {
             return Some(format!("with {name}: taking what is its own"));
@@ -1100,7 +1159,7 @@ impl Company {
                     walks: false,
                     help_until: 0.0,
                     strikes: None,
-                    next_potion: 0.0,
+                    waiting_since: None,
                 });
             }
         }
@@ -1124,6 +1183,32 @@ fn reply(lines: &[String], to: &str, privately: bool, voice: &Voice, rng: &mut R
 fn passage(knowledge: &Knowledge, at: Position) -> Option<Position> {
     let near = knowledge.links().filter(|link| link.at.z == at.z && link.at.distance(at) <= 1);
     near.min_by_key(|link| link.at.distance(at)).map(|link| link.to)
+}
+
+/// One step towards a clear shot from behind the fighter.
+fn behind(
+    world: &World,
+    mover: &Mover,
+    here: Position,
+    front: Position,
+    beast: Position,
+    target: Position,
+) -> Option<Position> {
+    let reach = super::reflexes::fighting_reach(world);
+    if !here.is_adjacent(beast) {
+        return None;
+    }
+    let back = reach.saturating_sub(1).min(KEEP_TILES) as i32;
+    let away = |a: u16, b: u16| (i32::from(a) - i32::from(b)).signum() * back;
+    let best = front.offset(away(front.x, beast.x), away(front.y, beast.y))?;
+    ot_game::Direction::ALL
+        .into_iter()
+        .filter_map(|dir| here.step(dir))
+        .filter(|p| mover.may_step(*p) && world.standable(*p))
+        .filter(|p| !super::hunting::feared(mover.fears(), *p) || super::hunting::feared(mover.fears(), here))
+        .filter(|p| !world.visible_creatures().any(|c| c.kind == CreatureKind::Monster && c.pos.is_adjacent(*p)))
+        .filter(|p| p.distance(target) <= reach && world.clear_shot(*p, target))
+        .min_by_key(|p| (p.distance(best), p.distance(front).abs_diff(KEEP_TILES)))
 }
 
 /// What to fight: what bites them first when they are badly hurt; else what they
@@ -1204,6 +1289,33 @@ mod tests {
     }
 
     #[test]
+    fn a_shooter_steps_back_out_of_reach_with_a_clear_shot() {
+        use crate::world::tests::ROD;
+        let (mut world, _) = super::super::hunting::tests::scene(&[
+            (0x1000_0002, "A", 101, 100, 100),
+            (0x4000_0001, "Rat", 101, 101, 100),
+        ]);
+        world.inventory[ot_game::Slot::LeftHand] = Some(ot_game::Item::new(ROD));
+        let front = Position::new(101, 100, 7);
+        let beast = Position::new(101, 101, 7);
+        let mover = Mover::default();
+        let step = behind(&world, &mover, world.pos.unwrap(), front, beast, beast).unwrap();
+        assert!(step.y < front.y && step.distance(beast) > 1 && world.clear_shot(step, beast));
+        let back = Position::new(99, 100, 7);
+        assert_eq!(behind(&world, &mover, back, front, beast, beast), None);
+        // Every step out of the bite would lose the shot at the other monster.
+        let target = Position::new(103, 103, 7);
+        assert_eq!(behind(&world, &mover, world.pos.unwrap(), front, beast, target), None);
+        // The only free step is in range, but a corner would block the shot.
+        let here = world.pos.unwrap();
+        let target = Position::new(102, 100, 7);
+        let corner = Position::new(99, 99, 7);
+        world.tiles.retain(|p, _| !here.is_adjacent(*p) || [corner, beast, front].contains(p));
+        assert!(world.clear_shot(here, target) && !world.clear_shot(corner, target));
+        assert_eq!(behind(&world, &mover, here, front, beast, target), None);
+    }
+
+    #[test]
     fn a_knight_helps_with_great_potions_but_spends_a_weaker_one_first() {
         use crate::world::tests::{world, POTION};
         use ot_game::{Item, Slot};
@@ -1261,7 +1373,7 @@ mod tests {
             walks: false,
             help_until: 0.0,
             strikes: Some(("a rat".into(), 0.0)),
-            next_potion: 0.0,
+            waiting_since: None,
         };
         let chooses =
             |at_me: &[u32], theirs: &[u32], target: Option<u32>, turn: &dyn Fn(u32) -> Option<(bool, u64)>| {

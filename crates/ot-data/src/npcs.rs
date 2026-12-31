@@ -22,6 +22,19 @@ pub struct Sail {
     pub to: (u16, u16, u8),
 }
 
+/// What a player asks for and hears when buying a promotion.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Promotion {
+    pub level: u16,
+    pub price: u32,
+    /// None for the ordinary greeting.
+    pub greeting: Option<String>,
+    pub word: String,
+    pub question: String,
+    pub confirm: String,
+    pub done: Option<String>,
+}
+
 /// What is known of one NPC before anyone has talked to it.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Npc {
@@ -32,6 +45,7 @@ pub struct Npc {
     pub wares: Vec<Ware>,
     /// Where it takes people; nothing for one that is no captain.
     pub sails: Vec<Sail>,
+    pub promotion: Option<Promotion>,
 }
 
 /// The NPCs that stand somewhere on the map, by lower-case name.

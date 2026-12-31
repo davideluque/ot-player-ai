@@ -26,6 +26,8 @@ const HEALTH_PER_CUT: f64 = 20.0;
 const LEAST_CUT: f64 = 5.0;
 /// What fists take off a monster each second.
 const BARE_CUT: f64 = 2.0;
+/// A fighter and a healer let the party try a little above its level.
+const HEALER_FACTOR: f64 = 1.10;
 /// Those who help see a player in trouble this far off, and count as badly hurt
 /// whoever is at this share of their health or below; for the sociable it is more.
 const HELP_TILES: u32 = 6;
@@ -194,6 +196,7 @@ pub struct Hunter {
     /// What it fights with by choice, and how many of them go, itself included.
     pub with: FightsWith,
     pub party: usize,
+    pub supported: bool,
     /// Without it a bot goes only where the monsters can hardly do anything to it.
     pub courage: Option<Courage>,
     /// This trip is a crazy one.
@@ -245,6 +248,14 @@ pub fn wants_gold(owns: u32, greedy: f64, level: u32) -> f64 {
 }
 
 impl Hunter {
+    pub(super) fn supported_level(&self) -> u32 {
+        if self.supported && self.party > 1 && self.courage.is_some() && !self.bare_handed {
+            (f64::from(self.level) * HEALER_FACTOR) as u32
+        } else {
+            self.level
+        }
+    }
+
     // Keep the health estimate for judging danger.
     fn damage_per_second(&self) -> f64 {
         let alone = if self.bare_handed { BARE_CUT } else { cut(self.max_health) };
@@ -301,7 +312,10 @@ pub fn suits(ground: &Ground, hunter: &Hunter) -> bool {
 }
 
 fn is_up_to(ground: &Ground, hunter: &Hunter) -> bool {
-    dares(&ground.fits, hunter)
+    // No healer saves somebody who falls in a blow or two.
+    let survives = ground.threat.as_ref().is_some_and(|t| t.worst_hit < hunter.max_health.div_ceil(2));
+    let level = if survives { hunter.supported_level() } else { hunter.level };
+    dares(&ground.fits, &Hunter { level, ..*hunter })
 }
 
 /// Whether the bot stands its ground against one of these wherever it meets it, though
@@ -357,9 +371,24 @@ fn is_safe(ground: &Ground, hunter: &Hunter) -> bool {
 }
 
 /// The land to keep out of on any walk: around every ground that does not suit.
+/// Where that covers the town it lives in, it would hardly find a way out: there
+/// it passes through a wide ground, out of reach of each single monster on it.
 pub fn fears(knowledge: &Knowledge, from: Position, hunter: &Hunter) -> Vec<(Position, u32)> {
-    let grounds = knowledge.grounds_from(from).into_iter();
-    grounds.filter(|g| !suits(g, hunter)).map(|g| (g.center, g.radius + WILD_MARGIN)).collect()
+    let grounds: Vec<_> = knowledge.grounds_from(from).into_iter().filter(|g| !suits(g, hunter)).collect();
+    let around = |g: &Ground| (g.center, g.radius + WILD_MARGIN);
+    let wide: Vec<_> = grounds.iter().map(|g| around(g)).collect();
+    if !knowledge.home(from).is_some_and(|home| feared(&wide, home)) {
+        return wide;
+    }
+    let mut fears = Vec::new();
+    for ground in grounds {
+        if ground.starts.is_empty() {
+            fears.push(around(ground));
+        } else {
+            fears.extend(ground.starts.iter().map(|&at| (at, WILD_MARGIN)));
+        }
+    }
+    fears
 }
 
 /// Whether this place is within reach of something feared.
@@ -477,6 +506,7 @@ pub fn hunts(knowledge: &Knowledge, courage: Option<Courage>, hunt_minutes: Opti
                     max_health: fighter.health_at(level) as u32,
                     with,
                     party: 1,
+                    supported: false,
                     courage,
                     daring: false,
                     brave: 0.5,
@@ -784,6 +814,7 @@ pub(crate) mod tests {
             level: 8,
             with: FightsWith::Melee,
             party: 1,
+            supported: false,
             courage: None,
             daring: false,
         }
@@ -794,6 +825,7 @@ pub(crate) mod tests {
             center: Position::new(x, 100, 7),
             region: 1,
             radius: 3,
+            starts: Vec::new(),
             monsters: vec![("Thing".into(), 3)],
             threat: Some(Threat {
                 health: 50,
@@ -1376,6 +1408,51 @@ pub(crate) mod tests {
         };
         assert!(better(0) && better(300));
         assert!(!better(5000));
+    }
+
+    /// One easy snake east of town. A long line of giant rats runs parallel
+    /// to the road, twenty tiles south of it.
+    pub(crate) fn road_to_a_snake() -> Knowledge {
+        road_past("........r.......r.......r.......r.......r.......")
+    }
+
+    fn road_past(rats: &str) -> Knowledge {
+        let mut rows = vec!["................................................"; 23];
+        rows[1] = ".:::::..........................................";
+        rows[2] = ".:T:::..N..................................s....";
+        rows[3] = ".:::::..........................................";
+        rows[22] = rats;
+        crate::knowledge::tests::knowledge_with(&rows, &bestiary())
+    }
+
+    #[test]
+    fn a_long_ground_does_not_shut_in_who_lives_next_to_it() {
+        let k = road_to_a_snake();
+        let home = k.home(Position::new(102, 102, 7)).unwrap();
+        let snake = k.grounds.iter().position(|g| g.center.y == home.y).unwrap();
+        let hunter = Hunter {
+            level: 16,
+            max_health: 225,
+            with: FightsWith::Wand,
+            brave: 0.3,
+            courage: Some(Courage { timid: 0.7, usual: 1.0, brave: 1.3, crazy: None }),
+            wants_gold: wants_gold(22, 0.3, 16),
+            ..novice()
+        };
+        assert!(suits(&k.grounds[snake], &hunter));
+        assert!(k.route(home, k.grounds[snake].center, 0, 0).is_some());
+        assert!(any(&k, home, &hunter, |_| true));
+        let danger = fears(&k, home, &hunter);
+        for x in [108, 140] {
+            let edge = Position::new(x, 122 - WILD_MARGIN as u16, 7);
+            assert!(feared(&danger, edge), "keep clear of the rats at both ends");
+        }
+        let chosen = pick(&k, &Claims::default(), 1, home, &hunter, &Past::default(), &mut Rng::seeded(1), &[]);
+        assert_eq!(chosen.map(|c| c.index), Some(snake));
+        // From a town further away it keeps clear of all of it.
+        let k = road_past("........................r.......r.......r......r");
+        assert!(!any(&k, home, &hunter, |_| true));
+        assert!(feared(&fears(&k, home, &hunter), Position::new(135, home.y, 7)));
     }
 
     #[test]
