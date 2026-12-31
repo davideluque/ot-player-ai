@@ -9,9 +9,18 @@ use crate::world::World;
 /// The hand a weapon is held in.
 const WEAPON_HAND: Slot = Slot::LeftHand;
 
+fn is_for(vocation: &str, gear: &Gear) -> bool {
+    gear.vocations.is_empty() || gear.vocations.iter().any(|v| v == vocation)
+}
+
 pub(super) fn fits(world: &World, vocation: &str, gear: &Gear) -> bool {
-    u32::from(world.stats.level) >= gear.level
-        && (gear.vocations.is_empty() || gear.vocations.iter().any(|v| v == vocation))
+    u32::from(world.stats.level) >= gear.level && is_for(vocation, gear)
+}
+
+/// Whether it is for the bot's own vocation, at a higher level.
+pub(super) fn is_for_later(world: &World, vocation: &str, item: u16) -> bool {
+    let gear = world.item_types().gear(item);
+    gear.is_some_and(|g| g.level > u32::from(world.stats.level) && is_for(vocation, g))
 }
 
 /// Where the bot would wear this, and how much better it is than what is there

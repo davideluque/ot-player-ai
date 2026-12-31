@@ -14,7 +14,7 @@ use std::time::Duration;
 
 const FULL: usize = 30;
 const REPLY: f64 = 3.0;
-const WALK: f64 = 90.0;
+const WALK: f64 = 240.0;
 const STOP: f64 = 45.0;
 
 #[derive(Debug, Default)]
@@ -201,10 +201,13 @@ impl Visit {
         if ctx.pack.depot.refused {
             return Err("server refused");
         }
-        if ctx.waiting_for_band
-            || ctx.reflexes.target().is_some()
-            || !ctx.reflexes.players_attacking(world, now).is_empty()
-            || !ctx.reflexes.monsters_attacking(ctx.reflex_defs, world, now).is_empty()
+        // On the way there it is like any other trip: a fight puts the plan off, and it starts over.
+        if here == self.booth
+            && (ctx.pack.depot.needs_care
+                || ctx.waiting_for_band
+                || ctx.reflexes.target().is_some()
+                || !ctx.reflexes.players_attacking(world, now).is_empty()
+                || !ctx.reflexes.monsters_attacking(ctx.reflex_defs, world, now).is_empty())
         {
             return Err("called away");
         }
@@ -212,6 +215,9 @@ impl Visit {
             return Err("booth taken");
         }
         if here != self.booth {
+            if ctx.waiting_for_band && self.arrived.is_none() {
+                return Ok(Status::Running);
+            }
             if self.arrived.is_some()
                 || now - self.started >= WALK
                 || ctx.mover.goal() != Some(self.booth)
@@ -424,7 +430,7 @@ impl Visit {
 
 pub(super) fn tick(ctx: &mut Ctx, weapon_only: bool) -> Status {
     let Some(here) = ctx.world.pos else { return Status::Skipped };
-    if ctx.world.rules.depot.is_none() || ctx.pack.depot.retry.is_some() || ctx.pack.depot.needs_care {
+    if ctx.world.rules.depot.is_none() || ctx.pack.depot.retry.is_some() {
         return Status::Skipped;
     }
     ctx.pack.depot.active = true;
@@ -468,6 +474,7 @@ impl Brain {
     pub(super) fn finish_depot_tick(&mut self, world: &World, now: f64) {
         if !self.pack.depot.active {
             if let Some(visit) = self.pack.depot.visit.take() {
+                let on_the_way = visit.arrived.is_none();
                 visit.leave(
                     &mut self.pack,
                     &mut self.mover,
@@ -476,8 +483,10 @@ impl Brain {
                     world,
                     now,
                 );
-                self.pack.depot.pause(now);
-                self.notes.push("skips depot, called away".into());
+                if !on_the_way {
+                    self.pack.depot.pause(now);
+                    self.notes.push("skips depot, called away".into());
+                }
             }
         }
     }
@@ -760,6 +769,45 @@ steps = [{steps}]"#
                 assert!(brain.pack.depot.retry.is_some());
             }
         }
+    }
+
+    #[test]
+    fn a_fight_on_the_way_puts_the_visit_off_and_one_at_the_locker_ends_it() {
+        let booth = Position::new(102, 101, 7);
+        for start in [Position::new(101, 102, 7), booth] {
+            let (mut brain, mut world) = at_locker();
+            stand_at(&mut world, start);
+            world.conditions = world.conditions.with(ot_game::Condition::Poisoned);
+            let mut out = Vec::new();
+            brain.tick(&world, 1.0, &mut out);
+            let on_the_way = start != booth;
+            assert_eq!(brain.shared.claims.borrow().held_by(0).is_some(), on_the_way, "poison matters at the locker");
+            brain.pack.depot.active = false; // Something else had the legs this time.
+            brain.finish_depot_tick(&world, 1.1);
+            assert!(brain.shared.claims.borrow().held_by(0).is_none());
+            assert_eq!(brain.pack.depot.retry.is_none(), on_the_way);
+            brain.tick(&world, 1.2, &mut out);
+            assert_eq!(brain.shared.claims.borrow().held_by(0).is_some(), on_the_way, "it sets out again");
+        }
+    }
+
+    #[test]
+    fn what_a_shop_sells_is_kept_only_to_grow_into() {
+        let (mut brain, mut world) = at_locker();
+        helmet_in_the_box(&mut brain, &mut world);
+        let mut town = crate::knowledge::tests::knowledge(&["##L##", "#...#", "#.T.#", "#####"]);
+        town.values.insert(HELMET, crate::value::Value { equipment: true, effort: 50.0 });
+        let loot = super::super::pack::Loot { take: vec![], free_ounces: 30, food: 1, worth: Some(20), keep: vec![] };
+        let pack = &mut brain.pack;
+        pack.depot.limits = Some(Limits { effort: 30.0, share: 0.02 });
+        world.stats.level = 8;
+        assert!(pack.collectible(&loot, &world, &town, HELMET), "nobody sells it");
+        town.learn_wares("Rashid", vec![ot_data::npcs::Ware { item: HELMET, charges: 500, pays: 0 }]);
+        assert!(!pack.collectible(&loot, &world, &town, HELMET), "a druid never wears it");
+        pack.set_vocation("knight");
+        assert!(pack.collectible(&loot, &world, &town, HELMET), "for the next level");
+        world.stats.level = 9;
+        assert!(!pack.collectible(&loot, &world, &town, HELMET), "it can buy one now");
     }
 
     #[test]
