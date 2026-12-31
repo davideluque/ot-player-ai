@@ -97,9 +97,6 @@ const BLOWS_TO_KNOW: u32 = 20;
 const ATTACK_AGAIN_SECONDS: f64 = 10.0;
 /// The server's answer to a spell or a potion comes within this time.
 pub(crate) const ANSWER_SECONDS: f64 = 1.0;
-/// In danger a drink and a spell follow each other closely. The second waits this long at
-/// most for the answer to the first, so that the one is not taken for the other's.
-const NEXT_ANSWER_SECONDS: f64 = 0.5;
 /// A bot on the run turns round again when it is this much above the health at
 /// which it ran, as a share of full health.
 const TURN_ROUND_MARGIN: f64 = 0.25;
@@ -729,7 +726,9 @@ impl Reflexes {
                 && world.item_types().id_of(&p.name).is_some_and(seen)
         });
         let in_danger = bad && (low || self.runs_for_life) && !(drinks_for_strong && has_mana_potion);
-        if in_danger && self.tried.as_ref().is_some_and(|(_, at)| now - at < NEXT_ANSWER_SECONDS) {
+        // One answer at a time, or a refusal of the bottle would be taken for one of the spell.
+        // A drink for its mana gets none.
+        if in_danger && !self.for_mana && self.remedy_pending(now) {
             return None;
         }
         // For that it need not wait until it may heal itself again.
@@ -2743,6 +2742,14 @@ mod tests {
         assert_eq!(s.heal(me, 9.0, 10.0)[0].1, Deed::Say(Speech::Say("exura infir".into())));
     }
 
+    /// What it does within a second, with the first of it answered at once.
+    fn heals_twice(s: &mut Setup, me: Me) -> Vec<(f64, Deed)> {
+        let mut sent = s.heal(me, 0.0, 0.0);
+        s.text(Notice::Status, "You healed yourself for 1 hitpoint.", 0.05);
+        sent.extend(s.heal(me, 0.1, 0.9));
+        sent
+    }
+
     #[test]
     fn in_danger_it_drinks_and_casts_side_by_side() {
         let potion = Deed::UseOnCreature { from: CARRIED, item_id: crate::world::tests::POTION, creature_id: ME };
@@ -2752,7 +2759,7 @@ mod tests {
             s.knowledge.healing = vec![spell("small", 1, 6, "paladin"), spell("great", 8, 90, "paladin")];
             s.health(health, mana, 0.0);
             s.reflexes.runs_for_life = runs;
-            s.heal(Me { vocation: "paladin", carried, ..KNIGHT }, 0.0, 0.9)
+            heals_twice(&mut s, Me { vocation: "paladin", carried, ..KNIGHT })
         };
         let order = |sent: Vec<(f64, Deed)>| sent.into_iter().map(|(_, deed)| deed).collect::<Vec<_>>();
         // Its good spell is gone with its mana: the bottle first, and the small one with it.
@@ -2777,12 +2784,12 @@ mod tests {
             if let Some(answer) = answer {
                 s.text(Notice::Small, answer, 0.1);
             }
-            let sent = s.heal(me, 0.1, 0.9);
+            let sent = s.heal(me, 0.1, 1.5);
             assert_eq!(sent[0].1, Deed::Say(Speech::Say("small".into())));
             assert!(!s.reflexes.refused.contains_key("small"));
             (sent[0].0, s.reflexes.refused.contains_key("health potion"), s.reflexes.next_potion)
         };
-        assert!(after(None).0 >= NEXT_ANSWER_SECONDS);
+        assert!(after(None).0 >= ANSWER_SECONDS, "no pause between two hands is as long");
         assert!(after(Some("Only knights may drink this: your vocation is wrong.")).1);
         let (spoke, refused, next) = after(Some("You are exhausted."));
         assert!(!refused && spoke < 0.8 && next >= 1.0, "only the next drink waits: {spoke}, {next}");
@@ -2794,7 +2801,7 @@ mod tests {
         for (bag, first) in [(&[POTION][..], POTION), (&[POTION, MANA_POTION], MANA_POTION)] {
             let mut s = short_of_the_better_spell("druid");
             let carried: Vec<Item> = bag.iter().map(|id| Item::new(*id)).collect();
-            let sent = s.heal(Me { vocation: "druid", carried: &carried, ..KNIGHT }, 0.0, 0.9);
+            let sent = heals_twice(&mut s, Me { vocation: "druid", carried: &carried, ..KNIGHT });
             assert_eq!(sent[0].1, Deed::UseOnCreature { from: CARRIED, item_id: first, creature_id: ME });
             assert_eq!(sent[1].1, Deed::Say(Speech::Say("small".into())));
         }
