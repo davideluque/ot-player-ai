@@ -255,6 +255,8 @@ pub struct Me<'a> {
     pub harmless: bool,
     /// What it is about leads it somewhere: it does not just stand there.
     pub on_its_way: bool,
+    /// It goes where a friend goes, even when both stand still.
+    pub in_company: bool,
     /// It is out hunting just now: there may be others to fight.
     pub hunting: bool,
     /// It has made up its mind to get away from a player, blows or no blows.
@@ -345,6 +347,8 @@ pub struct Reflexes {
     walked_on_with: Option<u32>,
     /// What its weapon or spells do nothing to.
     pub(super) dull: Dull,
+    /// Strike costs it ran short of. Wait for two before counting on one again.
+    short_of_mana: HashSet<u32>,
     /// Where the bot stands on the run, since when, and when it last looked.
     held_up: Option<(Position, f64, f64)>,
     /// Where else it tries to get to while the straight way is closed, and until when.
@@ -862,6 +866,37 @@ impl Reflexes {
             && !self.dull.spell_in_vain(s, foe, now)
     }
 
+    /// What it can hurt with a spell alone, whether or not it would cast just now.
+    fn by_spell(&mut self, defs: &ReflexDefs, around: &Surroundings, me: Me, now: f64) {
+        self.dull.by_spell.clear();
+        let Some(strike) = &defs.strike else { return };
+        let world = around.world;
+        if me.harmless || !matches!(super::dull::weapon(world), Some((_, WeaponKind::Wand))) {
+            return;
+        }
+        let stats = &world.stats;
+        let reserve = (f64::from(stats.max_mana) * strike.keep_mana) as u32;
+        let spare = stats.mana.saturating_sub(reserve);
+        self.short_of_mana.retain(|&cost| spare / 2 < cost);
+        for foe in world.visible_creatures() {
+            if foe.kind != CreatureKind::Monster || !self.dull.does_nothing_to(world, &foe.name, now) {
+                continue;
+            }
+            let strikes = around.knowledge.strikes.iter().filter(|s| {
+                s.strikes_one()
+                    && s.castable_by(me.vocation, u32::from(stats.level))
+                    && self.refused.get(&s.words).is_none_or(|until| now >= *until)
+                    && self.can_hurt(around, s, foe, now)
+            });
+            let Some(cost) = strikes.map(|s| s.mana).min() else { continue };
+            if stats.mana < reserve.saturating_add(cost) {
+                self.short_of_mana.insert(cost);
+            } else if !self.short_of_mana.contains(&cost) {
+                self.dull.by_spell.push(foe.id);
+            }
+        }
+    }
+
     /// Which spells can hit a crowd, even if they are still cooling down.
     fn crowd_spells<'a>(&self, strike: &Strike, around: &Surroundings<'a>, me: Me, now: f64) -> Vec<&'a Spell> {
         let world = around.world;
@@ -1180,7 +1215,7 @@ impl Reflexes {
         // The hunt goes on with others, if there are any, and as long as it can heal itself.
         let puts_up = self.in_vain_since.is_none_or(|since| now - since < PUTS_UP_SECONDS);
         let hunts_on = me.hunting && !me.harmless && !me.bare && puts_up;
-        let may = self.harmless && (me.on_its_way || hunts_on) && !me.leaving && !self.fleeing;
+        let may = self.harmless && (me.on_its_way || hunts_on || me.in_company) && !me.leaving && !self.fleeing;
         if !may || attackers.is_empty() || around.knowledge.is_safe(here) {
             return false;
         }
@@ -1191,8 +1226,8 @@ impl Reflexes {
             return false;
         }
         self.cutting = None;
-        // Out hunting it stands still for other reasons, too.
-        hunts_on || self.stuck_for(around.world, here, now) < self.held_up_seconds()
+        // Waiting for a friend or hunting, it may well stand still.
+        me.in_company || hunts_on || self.stuck_for(around.world, here, now) < self.held_up_seconds()
     }
 
     /// Whether the bot walks out of a fight because there is no end to it.
@@ -1211,10 +1246,11 @@ impl Reflexes {
         if around.world.conditions.lingers() {
             self.lingered_at = Some(now);
         }
+        self.by_spell(defs, around, me, now);
         let attackers = self.attackers_now(defs, around.world, now);
         self.after_it_now = attackers.iter().map(|(id, _)| *id).collect();
         let in_vain = |id: &u32| self.in_vain(around.world, *id, now);
-        // Against these alone its weapon is as good as none.
+        // Against these alone it has nothing to fight with.
         let all_in_vain = !attackers.is_empty() && self.after_it_now.iter().all(in_vain);
         self.in_vain_since = all_in_vain.then(|| self.in_vain_since.unwrap_or(now));
         self.harmless = me.harmless || all_in_vain;
@@ -1727,22 +1763,21 @@ impl Reflexes {
         self.dull.does_nothing_for_tests(weapon, name);
     }
 
-    /// Whether the bot has seen that what it holds does nothing to this kind of monster.
+    /// Whether it has given up on this monster or knows no way to hurt it.
     pub fn in_vain(&self, world: &World, id: u32, now: f64) -> bool {
         let foe = world.creatures.get(&id).filter(|c| c.kind == CreatureKind::Monster);
         foe.is_some_and(|foe| self.dull.against(world, foe, now))
     }
 
-    /// How little there is to be had from fighting this one. Last come those its weapon does
-    /// nothing to; of the others it takes the ones first that it has not tried for long.
-    fn hopeless(&self, world: &World, id: u32, now: f64) -> (bool, u64) {
-        (self.in_vain(world, id, now), self.dull.turn(world, id))
+    /// Weapon first, then spells alone, then those it cannot hurt even so.
+    fn hopeless(&self, world: &World, id: u32, now: f64) -> (bool, bool, u64) {
+        (self.in_vain(world, id, now), self.dull.by_spell.contains(&id), self.dull.turn(world, id))
     }
 
-    /// Whose turn it is among those it could fight, the lowest first; `None` for one its
-    /// weapon does nothing to.
-    pub fn turn(&self, world: &World, id: u32, now: f64) -> Option<u64> {
-        (!self.in_vain(world, id, now)).then(|| self.dull.turn(world, id))
+    /// Whose turn it is among those it could fight, the lowest first.
+    pub fn turn(&self, world: &World, id: u32, now: f64) -> Option<(bool, u64)> {
+        let (in_vain, by_spell, turn) = self.hopeless(world, id, now);
+        (!in_vain).then_some((by_spell, turn))
     }
 
     /// Everything in sight that it would hit in vain.
@@ -1954,6 +1989,7 @@ mod tests {
         fights: None,
         harmless: false,
         on_its_way: false,
+        in_company: false,
         hunting: false,
         runs: false,
         away: None,
@@ -2974,6 +3010,121 @@ mod tests {
         assert!(!lets_go(true, 8.0, 10.0), "it defends itself");
         assert!(lets_go(true, 8.0, 11.5), "and no longer than that");
         assert!(!lets_go(true, 20.0, 11.5), "how long is written in the files");
+    }
+
+    const DRUID: Me = Me { vocation: "druid", in_company: true, ..KNIGHT };
+    const LARVA: u32 = RAT;
+    const SPIDER: u32 = RAT + 1;
+
+    fn among_spiders(mana: u32) -> Setup {
+        let mut s = Setup::with_a_temple();
+        s.world.stats =
+            PlayerStats { level: 78, health: 535, max_health: 535, mana, max_mana: 2190, ..Default::default() };
+        s.world.inventory[Slot::LeftHand] = Some(Item::new(ROD));
+        s.knowledge.strikes.push(Spell {
+            words: "exori frigo".into(),
+            group: "attack".into(),
+            damage: "ice".into(),
+            mana: 20,
+            level: 15,
+            vocations: vec!["druid".into()],
+            aggressive: true,
+            at_the_target: true,
+            range: 3,
+            ..Default::default()
+        });
+        s.appears(ANA, "Ana", 100, 101);
+        for (name, health) in [("Larva", 70), ("Poison Spider", 26)] {
+            let beast =
+                Beast { health, worst_hit: 20, hardest: 20, damage_per_second: 5.0, experience: 22, drops: true };
+            s.knowledge.add_beast(name, beast);
+            s.reflexes.does_nothing_for_tests(ROD, &name.to_lowercase());
+        }
+        s.appears(LARVA, "Larva", 101, 100);
+        s.appears(SPIDER, "Poison Spider", 101, 99);
+        s.appears(SPIDER + 1, "Poison Spider", 101, 101);
+        for id in [LARVA, SPIDER, SPIDER + 1] {
+            s.server_says(Report::CreatureSquare { id, mark: Square::Attacking }, 1.0);
+        }
+        s
+    }
+
+    #[test]
+    fn beside_a_friend_it_can_fight_with_ice_alone() {
+        let mut s = among_spiders(1500);
+        assert_eq!(s.urge(DRUID, 1.0), Some(Urge::Fight { id: LARVA }));
+        assert!(s.reflexes.all_in_vain(&s.world, 1.0).is_empty());
+        assert_eq!(s.reflexes.turn(&s.world, SPIDER, 1.0), Some((true, 0)));
+        s.reflexes.target = Some(LARVA);
+        assert_eq!(s.attack_as(DRUID, 1.0), [Deed::Say(Speech::Say("exori frigo".into()))]);
+        s.world.stats.health = 316; // 59%: it would wait to heal, but it can hurt them.
+        assert_eq!(s.urge(DRUID, 1.1), Some(Urge::Fight { id: LARVA }));
+        s.world.stats.health = 107;
+        assert!(matches!(s.urge(DRUID, 1.2), Some(Urge::Flee { .. })));
+    }
+
+    #[test]
+    fn beside_a_friend_it_can_let_them_bite_and_wait_for_two_spells() {
+        let mut s = among_spiders(1000);
+        assert_eq!(s.urge(DRUID, 1.0), None);
+        assert_eq!(s.reflexes.all_in_vain(&s.world, 1.0).len(), 3);
+        // Half of 2190 stays for healing. A single strike is enough until it runs short.
+        assert_eq!(among_spiders(1115).urge(DRUID, 1.0), Some(Urge::Fight { id: LARVA }));
+        s.world.stats.mana = 1100;
+        assert_eq!(s.urge(DRUID, 2.0), None);
+        s.world.stats.mana = 1115;
+        assert_eq!(s.urge(DRUID, 3.0), None);
+        // Ten quiet seconds with none in sight, then another spider.
+        for y in 99..=101 {
+            s.server_says(Report::TileRemove { pos: Position::new(101, y, 7), stack_pos: 1 }, 3.0);
+        }
+        assert_eq!(s.urge(DRUID, 11.0), None);
+        let id = SPIDER + 2;
+        s.appears(id, "Poison Spider", 99, 100);
+        let steps = [(1134, false), (1135, true), (1115, true), (1114, false), (1115, false)];
+        for (second, (mana, fights)) in (13..).zip(steps) {
+            let now = f64::from(second);
+            s.world.stats.mana = mana;
+            s.server_says(Report::CreatureSquare { id, mark: Square::Attacking }, now);
+            assert_eq!(s.urge(DRUID, now), fights.then_some(Urge::Fight { id }), "{mana}");
+            assert_eq!(s.reflexes.turn(&s.world, id, now).is_some(), fights);
+        }
+    }
+
+    #[test]
+    fn it_runs_from_a_strong_monster_that_neither_rod_nor_spell_can_hurt() {
+        let mut s = among_spiders(1500);
+        let beast =
+            Beast { health: 600, worst_hit: 120, hardest: 120, damage_per_second: 50.0, experience: 300, drops: true };
+        s.knowledge.add_beast("Giant", beast);
+        s.knowledge.elements.insert("giant".into(), HashMap::from([("ice".into(), 100)]));
+        s.reflexes.does_nothing_for_tests(ROD, "giant");
+        let id = SPIDER + 2;
+        s.appears(id, "Giant", 99, 100);
+        s.server_says(Report::CreatureSquare { id, mark: Square::Attacking }, 12.0);
+        assert!(matches!(s.urge(DRUID, 12.0), Some(Urge::Flee { .. })));
+        assert!(!s.reflexes.runs_for_life, "two blows alone would not kill it");
+    }
+
+    #[test]
+    fn a_knight_without_a_weapon_and_a_paladin_without_arrows_still_run() {
+        for (vocation, weapon) in [("knight", None), ("paladin", Some(crate::world::tests::BOW))] {
+            let mut s = among_spiders(1500);
+            s.world.inventory[Slot::LeftHand] = weapon.map(Item::new);
+            s.knowledge.strikes[0].vocations.clear();
+            let me = Me { vocation, harmless: true, ..KNIGHT };
+            assert!(matches!(s.urge(me, 1.0), Some(Urge::Flee { .. })));
+            assert!(s.reflexes.all_in_vain(&s.world, 1.0).is_empty());
+        }
+    }
+
+    #[test]
+    fn even_a_knight_with_nothing_to_fight_with_can_wait_beside_a_friend() {
+        let mut s = among_spiders(1500);
+        s.world.inventory[Slot::LeftHand] = None;
+        let me = Me { harmless: true, in_company: true, ..KNIGHT };
+        assert_eq!(s.urge(me, 1.0), None);
+        assert_eq!(s.urge(me, 7.0), None);
     }
 
     #[test]
@@ -4094,20 +4245,20 @@ mod tests {
                 let foe = s.world.creatures.get(&RAT).unwrap();
                 s.reflexes.dull.strikes(&s.world, foe, 1, at_it, f64::from(tenth) / 10.0);
             }
-            s.reflexes.turn(&s.world, RAT, f64::from(to)).expect("it may well hurt it")
+            s.reflexes.turn(&s.world, RAT, f64::from(to)).expect("it may well hurt it").1
         };
         assert_eq!(turn(&mut s, true, 0, 39), 0, "a fist misses, too");
         let bare = turn(&mut s, true, 39, 42);
         assert!(bare > 0);
         // Another weapon is another beginning.
         s.world.inventory[Slot::LeftHand] = Some(Item::new(CLUB));
-        assert_eq!(s.reflexes.turn(&s.world, RAT, 42.0), Some(0), "at once");
+        assert_eq!(s.reflexes.turn(&s.world, RAT, 42.0), Some((false, 0)), "at once");
         assert_eq!(turn(&mut s, false, 42, 80), 0);
         assert!(turn(&mut s, false, 80, 84) > bare, "it does not get there");
         s.reflexes.target = Some(RAT);
         let hurt = |s: &mut Setup, percent: u8, now: f64| {
             s.server_says(Report::CreatureHealth { id: RAT, percent }, now);
-            s.reflexes.turn(&s.world, RAT, now).unwrap()
+            s.reflexes.turn(&s.world, RAT, now).unwrap().1
         };
         assert!(hurt(&mut s, 90, 84.0) > 0, "that was somebody else: it could not reach it");
         turn(&mut s, true, 84, 85);

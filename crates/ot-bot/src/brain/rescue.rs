@@ -33,7 +33,7 @@ pub struct Eye<'a> {
     pub hunter: &'a Hunter,
     /// Land it keeps out of.
     pub fears: &'a [(Position, u32)],
-    /// Monsters it found no way to, and those its weapon does nothing to.
+    /// Monsters it found no way to, and those it cannot hurt.
     pub given_up: &'a [u32],
     /// How often it helps somebody who is nothing to it; `None`: friends only.
     pub strangers: Option<f64>,
@@ -84,11 +84,13 @@ impl Rescuer {
 
     /// Somebody to help right now: the monster at them, and their name. Friends
     /// go before the others, and among those the nearest.
-    fn find(&self, eye: &Eye, people: &mut People, rng: &mut Rng) -> Option<(u32, String)> {
+    fn find(&self, eye: &Eye, people: &mut People, rng: &mut Rng, by_spell: &[u32]) -> Option<(u32, String)> {
         let (world, here) = (eye.around.world, eye.around.world.pos?);
         let mut skip = eye.given_up.to_vec();
         skip.extend(self.left_alone.iter().map(|(id, _)| *id));
-        let mut hurt = hunting::in_trouble(world, eye.around.knowledge, here, eye.hunter, &skip, eye.fears, eye.social);
+        let targets = (skip.as_slice(), by_spell);
+        let mut hurt =
+            hunting::in_trouble(world, eye.around.knowledge, here, eye.hunter, targets, eye.fears, eye.social);
         hurt.retain(|(_, name)| !people.in_a_feud(name, eye.now));
         let keeps_away = |at: Position| tree::keeps_away_from(&eye.around, at);
         hurt.retain(|(id, _)| !keeps_away(here) && !world.creatures.get(id).is_some_and(|c| keeps_away(c.pos)));
@@ -135,7 +137,7 @@ impl Rescuer {
             })
         };
         if !self.current.as_ref().is_some_and(worth_it) {
-            let found = self.find(eye, people, rng);
+            let found = self.find(eye, people, rng, &reflexes.dull.by_spell);
             self.current = found.map(|(monster, name)| Rescue { monster, name, since: now, asked_away_at: None });
             if let Some(name) = self.whom() {
                 people.tell_for_good(Topic::Help.story(format!("helps {name}")), now);

@@ -73,6 +73,8 @@ pub struct Dull {
     tried: HashMap<u32, (u16, f64)>,
     /// The weapon and the monster's name in small letters, and until when that counts.
     known: HashMap<(u16, String), f64>,
+    /// Of those, the ones in sight it can still hurt with a spell this turn.
+    pub(super) by_spell: Vec<u32>,
     /// The spell's words and the monster's name, how often in vain, and until when.
     spells: HashMap<(String, String), (u8, f64)>,
     /// Only while the spell could still wound the monster.
@@ -280,12 +282,14 @@ impl Dull {
         self.let_be.clear();
     }
 
-    /// Whether it knows that what it holds does nothing to this one, or has given up on it.
+    /// Whether it can do nothing to this one, or has given up on it.
     pub fn against(&self, world: &World, foe: &Creature, now: f64) -> bool {
         if foe.kind == CreatureKind::Monster && self.let_be.get(&foe.id).is_some_and(|until| now < *until) {
             return true;
         }
-        foe.kind == CreatureKind::Monster && self.does_nothing_to(world, &foe.name, now)
+        foe.kind == CreatureKind::Monster
+            && !self.by_spell.contains(&foe.id)
+            && self.does_nothing_to(world, &foe.name, now)
     }
 
     /// What it has learnt about this kind of monster with the weapon in hand.

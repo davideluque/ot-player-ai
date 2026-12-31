@@ -450,7 +450,7 @@ pub fn in_trouble(
     knowledge: &Knowledge,
     here: Position,
     hunter: &Hunter,
-    given_up: &[u32],
+    (given_up, by_spell): (&[u32], &[u32]),
     fears: &[(Position, u32)],
     social: f64,
 ) -> Vec<(u32, String)> {
@@ -468,7 +468,8 @@ pub fn in_trouble(
     let found = hurt.filter_map(|player| {
         let at_them = |m: &&crate::world::Creature| m.pos.z == player.pos.z && m.pos.distance(player.pos) <= 1;
         let open = |m: &&crate::world::Creature| !given_up.contains(&m.id) && !feared(fears, m.pos);
-        let monster = monsters().filter(at_them).filter(open).find(|m| bearable(&m.name))?;
+        let foes = monsters().filter(at_them).filter(open).filter(|m| bearable(&m.name));
+        let monster = foes.min_by_key(|m| by_spell.contains(&m.id))?;
         Some((player.pos.distance(here), monster.id, player.name.clone()))
     });
     let mut found: Vec<(u32, u32, String)> = found.collect();
@@ -530,14 +531,14 @@ pub fn can_hit(world: &World, here: Position) -> impl Fn(Position) -> bool + '_ 
     move |at| at.z == here.z && here.distance(at) <= reach && (reach == 1 || world.clear_shot(here, at))
 }
 
-/// The nearest monster of this ground, preferring those it can hit already.
+/// Prefer what the weapon hurts, then a clear shot and the nearest monster of this ground.
 /// None of `given_up`, none on feared land and none somebody else is at (unless the
 /// hunter does not care). What is among `theirs` belongs to a real player, whoever the hunter is.
 pub fn prey(
     world: &World,
     ground: &Ground,
     here: Position,
-    given_up: &[u32],
+    (given_up, by_spell): (&[u32], &[u32]),
     fears: &[(Position, u32)],
     pushy: bool,
     theirs: &[u32],
@@ -557,7 +558,7 @@ pub fn prey(
         .filter(|c| !feared(fears, c.pos))
         // Somebody is standing next to it: that one is taken.
         .filter(|c| pushy || !players.iter().any(|p| p.z == c.pos.z && p.distance(c.pos) <= 1))
-        .min_by_key(|c| (!hits(c.pos), c.pos.distance(here), c.id))
+        .min_by_key(|c| (by_spell.contains(&c.id), !hits(c.pos), c.pos.distance(here), c.id))
         .map(|c| c.id)
 }
 
@@ -991,7 +992,7 @@ pub(crate) mod tests {
         let novice = novice();
         let trouble = |who: &[(u32, &str, u16, u16, u8)]| {
             let (world, knowledge) = scene(who);
-            in_trouble(&world, &knowledge, here, &novice, &[], &[], 0.5).into_iter().next()
+            in_trouble(&world, &knowledge, here, &novice, (&[], &[]), &[], 0.5).into_iter().next()
         };
         let hurt_ana = (ANA, "Ana", 103, 100, 30);
         assert_eq!(trouble(&[hurt_ana, (RAT, "Rat", 104, 100, 100)]), Some((RAT, "Ana".to_string())));
@@ -1001,12 +1002,13 @@ pub(crate) mod tests {
         assert_eq!(trouble(&[hurt_ana]), None);
         // On land the hunter fears, it does not go in either.
         let (world, knowledge) = scene(&[hurt_ana, (RAT, "Rat", 104, 100, 100)]);
-        assert_eq!(in_trouble(&world, &knowledge, here, &novice, &[], &[(Position::new(104, 100, 7), 2)], 0.5), []);
+        let fears = [(Position::new(104, 100, 7), 2)];
+        assert_eq!(in_trouble(&world, &knowledge, here, &novice, (&[], &[]), &fears, 0.5), []);
         // Nor for a monster it could not get to a moment ago.
-        assert_eq!(in_trouble(&world, &knowledge, here, &novice, &[RAT], &[], 0.5), []);
+        assert_eq!(in_trouble(&world, &knowledge, here, &novice, (&[RAT], &[]), &[], 0.5), []);
         // The sociable have an eye on others; who keeps to itself sees it late.
         let (world, knowledge) = scene(&[(ANA, "Ana", 103, 100, 50), (RAT, "Rat", 104, 100, 100)]);
-        let seen_by = |social| !in_trouble(&world, &knowledge, here, &novice, &[], &[], social).is_empty();
+        let seen_by = |social| !in_trouble(&world, &knowledge, here, &novice, (&[], &[]), &[], social).is_empty();
         assert_eq!([0.0, 0.5, 1.0].map(seen_by), [false, false, true]);
     }
 
@@ -1033,8 +1035,9 @@ pub(crate) mod tests {
         world.inventory[Slot::LeftHand] = Some(Item::new(ROD));
         let pos = Position::new(101, 100, 7);
         world.apply(Report::TileAdd { pos, stack_pos: 1, thing: Thing::Item(Item::new(WALL)) }, 0.0, &mut Vec::new());
-        assert_eq!(prey(&world, &ground, here, &[], &[], false, &[]), Some(RAT + 1));
-        assert_eq!(prey(&world, &ground, here, &[], &[], false, &[RAT + 1]), Some(RAT), "it can walk round");
+        assert_eq!(prey(&world, &ground, here, (&[], &[]), &[], false, &[]), Some(RAT + 1));
+        assert_eq!(prey(&world, &ground, here, (&[], &[RAT + 1]), &[], false, &[]), Some(RAT));
+        assert_eq!(prey(&world, &ground, here, (&[], &[]), &[], false, &[RAT + 1]), Some(RAT), "it can walk round");
     }
 
     #[test]
@@ -1042,10 +1045,10 @@ pub(crate) mod tests {
         let here = Position::new(100, 100, 7);
         let ground = Ground { monsters: vec![("Rat".into(), 3)], ..ground(100, 8, 1.5, 5) };
         let (world, _) = scene(&[(ANA, "Ana", 103, 100, 100), (RAT, "Rat", 104, 100, 100)]);
-        assert_eq!(prey(&world, &ground, here, &[], &[], false, &[]), None);
-        assert_eq!(prey(&world, &ground, here, &[], &[], true, &[]), Some(RAT));
+        assert_eq!(prey(&world, &ground, here, (&[], &[]), &[], false, &[]), None);
+        assert_eq!(prey(&world, &ground, here, (&[], &[]), &[], true, &[]), Some(RAT));
         // What a real player is at is theirs, even for one that does not care.
-        assert_eq!(prey(&world, &ground, here, &[], &[], true, &[RAT]), None);
+        assert_eq!(prey(&world, &ground, here, (&[], &[]), &[], true, &[RAT]), None);
     }
 
     #[test]
