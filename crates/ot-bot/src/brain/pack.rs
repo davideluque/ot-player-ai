@@ -1225,11 +1225,20 @@ impl Pack {
         self.job.is_some() || !self.bodies.is_empty()
     }
 
-    /// The player it hunted has just fallen `at` this place, where so many bodies lay `below`.
-    pub(super) fn prey_fell(&mut self, world: &World, at: Position, below: usize, now: f64) {
-        let near = world.pos.is_some_and(|here| here.z == at.z && here.distance(at) <= BODY_TILES);
-        if near {
+    /// The player it hunted has just fallen. If the `body` is the bot's: where, and how many
+    /// lay there already. No other rule gives it a claim to that one.
+    pub(super) fn prey_fell(&mut self, world: &World, id: u32, body: Option<(Position, usize)>, now: f64) {
+        self.watched = self.watched.filter(|was| was.id != id);
+        let near = |at: Position| world.pos.is_some_and(|here| here.z == at.z && here.distance(at) <= BODY_TILES);
+        if let Some((at, below)) = body.filter(|(at, _)| near(*at)) {
             self.bodies.push(Lies { at, since: now, whose: Whose::Prey, pile: Pile::on(below) });
+        }
+    }
+
+    pub(super) fn leave_prey(&mut self, out: &mut Vec<Deed>) {
+        self.bodies.retain(|lies| lies.whose != Whose::Prey);
+        if self.job.as_ref().is_some_and(|job| job.whose == Whose::Prey) {
+            self.drop_job(out);
         }
     }
 

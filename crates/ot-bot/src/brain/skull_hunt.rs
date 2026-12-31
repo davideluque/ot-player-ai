@@ -20,6 +20,8 @@ const WAIT_SECONDS: f64 = 20.0;
 /// A blow this soon after the bot let go was still meant for the fight.
 const LAST_BLOWS: f64 = 6.0;
 const KILL_WITHIN_SECONDS: f64 = 10.0;
+/// For the report: how long after a hunt ended, and after it began, a fall is still its doing.
+pub(crate) const ENDS_WITHIN: u64 = KILL_WITHIN_SECONDS as u64;
 pub(crate) const FALL_WITHIN: u64 = (tree::PICKED_FIGHT_SECONDS + KILL_WITHIN_SECONDS) as u64;
 
 // Only these endings may follow a player's name in the support report.
@@ -234,18 +236,15 @@ impl Brain {
         // Tell the ending after the fall and before the peace, even if the next turn releases the chase.
         if let Some(chase) = self.skull_hunt.chase.as_mut().filter(|c| !c.died && fell(c.id)) {
             let there = world.creatures.get(&chase.id).filter(|c| c.name == chase.name);
-            if let (Some((at, below)), Some(there)) = (chase.stood, there) {
-                // They may have taken a last step. While they stand there the bodies below can be told.
-                let below = match there.pos == at {
-                    true => Some(below),
-                    false => there.visible.then(|| bodies_on(world, there.pos).len()),
-                };
-                // One who only joined the hunt leaves the body to the first.
-                let meeting = self.skull_hunt.meetings.get(&chase.name.to_lowercase());
-                if let Some(below) = below.filter(|_| meeting.is_some_and(|m| m.joining.is_none())) {
-                    self.pack.prey_fell(world, there.pos, below, now);
-                }
-            }
+            // They may have taken a last step. While they stand there the bodies below can be told.
+            let body = there.zip(chase.stood).and_then(|(c, (at, below))| match c.pos == at {
+                true => Some((at, below)),
+                false => c.visible.then(|| (c.pos, bodies_on(world, c.pos).len())),
+            });
+            // One who only joined the hunt leaves the body to the first.
+            let meeting = self.skull_hunt.meetings.get(&chase.name.to_lowercase());
+            let body = body.filter(|_| meeting.is_some_and(|m| m.joining.is_none()));
+            self.pack.prey_fell(world, chase.id, body, now);
             chase.died = true;
             if chase.began.is_some() {
                 self.shared.people.borrow_mut().skull_story(chase.ending(THEY_DIED));
@@ -756,6 +755,11 @@ runes = [{ name = "bolt rune", vocations = ["druid"], count = 5, health = 500, k
         out
     }
 
+    fn ana_strikes(brain: &mut Brain, world: &World, now: f64) {
+        let text = "You lose 2 hitpoints due to an attack by Ana.".into();
+        brain.on_events(world, &[Event::Message { class: Notice::Event, text }], now);
+    }
+
     fn willing() -> Rng {
         let seed = (0..100).find(|&seed| Rng::seeded(seed).unit() < 0.2).unwrap();
         Rng::seeded(seed)
@@ -947,8 +951,7 @@ runes = [{ name = "bolt rune", vocations = ["druid"], count = 5, health = 500, k
             let now = f64::from(second);
             if second < 20 {
                 for brain in [&mut on, &mut off] {
-                    let text = "You lose 2 hitpoints due to an attack by Ana.".into();
-                    brain.on_events(&world, &[Event::Message { class: Notice::Event, text }], now);
+                    ana_strikes(brain, &world, now);
                 }
             }
             let deeds = turn(&mut on, &world, now);

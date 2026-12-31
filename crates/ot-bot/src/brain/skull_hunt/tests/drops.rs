@@ -71,11 +71,13 @@ fn out_hunting_and_on_the_road_it_goes_for_the_drop_before_hiding() {
         let (mut brain, mut world) = if road { meeting(Skull::Red) } else { hunter() };
         brain.temper.hunts_marked = 0.0;
         bag(&mut brain, &mut world);
-        if road {
-            world.creatures.get_mut(&ANA).unwrap().pos.x += 2;
-        }
         // The very first blow may be the last.
         assert!(decide(&mut brain, &world).contains(&Deed::Attack(ANA)));
+        if road {
+            world.creatures.get_mut(&ANA).unwrap().pos.x += 2;
+            turn(&mut brain, &world, 11.2);
+            assert!(brain.skull_hunt.target().is_some());
+        }
         let at = fall(&mut world);
         dies(&mut brain, &world, 11.5);
         let out = step(&mut brain, &mut world, 12.0);
@@ -146,9 +148,12 @@ fn with_something_at_it_the_body_waits_and_with_hunts_off_it_is_let_go() {
         brain.on_events(&world, &[Event::AttackedBy { id: RAT }], 11.9);
         turn(&mut brain, &world, 12.0);
         assert!(brain.status.activity != "looting" && brain.pack.has_prey());
-        world.creatures.get_mut(&RAT).unwrap().visible = false;
-        brain.on_events(&world, &[Event::CreatureGone { id: RAT }], 12.1);
+        // The owner's word counts in the middle of the fight too.
         Rc::make_mut(&mut brain.behavior).hunts.skulls = !off;
+        turn(&mut brain, &world, 12.1);
+        assert_eq!(brain.pack.has_prey(), !off);
+        world.creatures.get_mut(&RAT).unwrap().visible = false;
+        brain.on_events(&world, &[Event::CreatureGone { id: RAT }], 12.2);
         for now in 13..=30 {
             step(&mut brain, &mut world, f64::from(now));
         }
@@ -173,8 +178,7 @@ fn ordinary_defence_with_a_body_takes_the_same_turns_and_draws_with_hunts_off() 
             let now = f64::from(second);
             if second < 20 {
                 for brain in [&mut on, &mut off] {
-                    let text = "You lose 2 hitpoints due to an attack by Ana.".into();
-                    brain.on_events(&world, &[Event::Message { class: Notice::Event, text }], now);
+                    ana_strikes(brain, &world, now);
                 }
                 // Too far to reach: on the road that is not worth a step.
                 world.creatures.get_mut(&ANA).unwrap().pos.x = if far && second > 14 { 118 } else { 116 };
