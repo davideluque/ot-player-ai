@@ -1,5 +1,7 @@
 //! One public channel. The bots share a clock here, even across logins.
 
+mod killer;
+
 use super::{Pending, Scene, Talker};
 use crate::brain::pack::{Pack, PackDefs, BACK};
 use crate::brain::temperament::People;
@@ -13,6 +15,8 @@ use std::collections::HashMap;
 #[derive(Clone, Debug, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct Limits {
+    #[serde(default)]
+    pub killers: bool,
     pub join_seconds: u64,
     pub fresh_seconds: u64,
     pub between_minutes: u64,
@@ -29,6 +33,7 @@ pub enum Kind {
     Died,
     Lost,
     Fell,
+    Killer,
     Hit,
     Found,
     Bought,
@@ -38,11 +43,22 @@ pub enum Kind {
 }
 
 impl Kind {
+    pub(super) fn valid_line(self, line: &str) -> bool {
+        let mut rest = line.replace("{what}", "");
+        if self == Self::Killer {
+            if !line.contains("{what}") || !line.contains("{area}") || line.chars().any(char::is_numeric) {
+                return false;
+            }
+            rest = rest.replace("{area}", "").replace("{level}", "");
+        }
+        !rest.contains(['{', '}'])
+    }
+
     pub(in crate::brain) fn replaces(self, old: Self) -> bool {
         match self.topic() {
             Self::Cheers => old.topic() == Self::Cheers,
             Self::Hunted => matches!(old.topic(), Self::Cheers | Self::Hunted),
-            Self::Found => !matches!(old.topic(), Self::Died | Self::Hit),
+            Self::Found => !matches!(old.topic(), Self::Died | Self::Hit | Self::Killer),
             _ => true,
         }
     }
@@ -53,6 +69,21 @@ impl Kind {
             Self::Bought => Self::Found,
             Self::Ouch => Self::Cheers,
             other => other,
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+pub(in crate::brain) enum Story {
+    Plain(Kind, String),
+    Killer { name: String, area: String, level: Option<u16> },
+}
+
+impl Story {
+    pub(in crate::brain) fn kind(&self) -> Kind {
+        match self {
+            Self::Plain(kind, _) => *kind,
+            Self::Killer { .. } => Kind::Killer,
         }
     }
 }
@@ -84,6 +115,9 @@ pub(super) struct Room {
     echo: Option<(String, Kind)>,
     told: HashMap<String, (Kind, u64)>,
     subjects: HashMap<String, u64>,
+    killer_at: u64,
+    /// Name and area of the last warning, for a quick question.
+    warning: Option<(String, String)>,
     pub(super) claimed: u64,
     /// A named group can be asked even while two players are talking.
     pub(super) group_until: u64,
@@ -109,10 +143,23 @@ impl Room {
         })
     }
 
+    pub(super) fn detail(&self, me: &str, said: &[String], clock: u64) -> Option<Vec<String>> {
+        let (name, area) = self.warning.as_ref()?;
+        let [word] = said else { return None };
+        if !self.talking(me, "", clock, true) {
+            return None;
+        }
+        match word.as_str() {
+            "where" => Some(vec![area.clone()]),
+            "who" => Some(vec![name.clone()]),
+            _ => None,
+        }
+    }
+
     fn may_begin(&self, scene: &Scene, me: &str, kind: Kind, subject: &str) -> bool {
         let clock = scene.clock;
         let next = if kind.topic() == Kind::Cheers { self.answer_at } else { self.next };
-        if clock < self.quiet_at.max(next) {
+        if clock < self.quiet_at.max(next) || (kind == Kind::Killer && clock < self.killer_at) {
             return false;
         }
         !self.told.get(me).is_some_and(|(last, until)| *last == kind.topic() || clock < *until)
@@ -123,6 +170,7 @@ impl Room {
 struct Typing {
     kind: Kind,
     what: String,
+    area: Option<String>,
     text: String,
     due: f64,
     expires: f64,
@@ -134,12 +182,14 @@ pub(super) struct Channel {
     find: Option<(u16, f64)>,
     pub(super) answer: Option<Pending<super::ChannelLines>>,
     typing: Option<Typing>,
+    blows: HashMap<String, (u32, String, f64)>,
 }
 
 impl Channel {
     pub(super) fn forget_pending(&mut self) {
         self.answer = None;
         self.typing = None;
+        self.blows.clear();
     }
 }
 
@@ -201,50 +251,70 @@ impl Talker {
         let room = &mut partners.room;
         if room.talking(speaker, "", scene.clock, true) {
             if let Some((_, kind)) = room.echo.take_if(|(line, _)| line.as_str() == text) {
-                self.type_news(scene, kind, String::new(), 0.0, rng);
+                self.type_news(scene, Story::Plain(kind, String::new()), 0.0, rng);
             }
         }
     }
 
-    fn type_news(&mut self, scene: &Scene, kind: Kind, what: String, age: f64, rng: &mut Rng) {
-        let fresh = if kind.topic() == Kind::Cheers {
-            super::STILL_TALKING_SECONDS
-        } else {
-            scene.defs.channel.fresh_seconds as f64
+    fn type_news(&mut self, scene: &Scene, story: Story, age: f64, rng: &mut Rng) {
+        let kind = story.kind();
+        let fresh = match kind.topic() {
+            Kind::Cheers => super::STILL_TALKING_SECONDS,
+            Kind::Killer => 300.0,
+            _ => scene.defs.channel.fresh_seconds as f64,
         };
-        if age >= fresh {
-            return;
-        }
-        let known = match kind {
-            Kind::Level => what.parse::<u16>().is_ok(),
-            Kind::Died | Kind::Cheers | Kind::Ouch => true,
-            _ => name_ok(&what),
-        };
-        if !known
+        if age >= fresh
             || self.channel.typing.as_ref().is_some_and(|line| scene.now < line.expires && !kind.replaces(line.kind))
         {
             return;
         }
         let Some(lines) = scene.defs.tongues.first().and_then(|t| t.news.get(&kind)) else { return };
-        let Some(line) = rng.pick(lines) else { return };
-        if what.is_empty() && line.contains("{what}") {
-            return;
-        }
-        let what = what.to_lowercase();
-        let text = line.replace("{what}", &what);
-        let (low, high) = scene.defs.delay;
         // The fight may already have taken longer than thinking and typing.
         let began = scene.now - age;
-        let due = began + rng.range(low, high) + Voice::typing_seconds(&text, rng);
+        let (what, area, text, delay) = match story {
+            Story::Plain(_, what) => {
+                let known = match kind {
+                    Kind::Level => what.parse::<u16>().is_ok(),
+                    Kind::Died | Kind::Cheers | Kind::Ouch => true,
+                    _ => name_ok(&what),
+                };
+                if !known {
+                    return;
+                }
+                let Some(line) = rng.pick(lines) else { return };
+                if what.is_empty() && line.contains("{what}") {
+                    return;
+                }
+                let what = what.to_lowercase();
+                let text = line.replace("{what}", &what);
+                let (low, high) = scene.defs.delay;
+                let delay = rng.range(low, high) + Voice::typing_seconds(&text, rng);
+                (what, None, text, delay)
+            }
+            Story::Killer { name, area, level } => {
+                if !scene.defs.channel.killers || scene.facts.on_island || !name_ok(&name) {
+                    return;
+                }
+                let fits = lines.iter().filter(|s| s.contains("{level}") == level.is_some()).collect::<Vec<_>>();
+                let Some(line) = rng.pick(&fits) else { return };
+                let what = name.to_lowercase();
+                let mut text = line.replace("{what}", &what).replace("{area}", &area);
+                if let Some(level) = level {
+                    text = text.replace("{level}", &level.to_string());
+                }
+                (what, Some(area), text, rng.range(20.0, 90.0))
+            }
+        };
+        let due = began + delay;
         let expires = began + fresh;
-        self.channel.typing = Some(Typing { kind, what, text, due, expires });
+        self.channel.typing = Some(Typing { kind, what, area, text, due, expires });
     }
 
     /// Called only on a quiet turn, just before Voice sends the line.
     pub(in crate::brain) fn speak(
         &mut self,
         scene: &Scene,
-        news: Option<(Kind, String, f64)>,
+        news: Option<(Story, f64)>,
         voice: &mut Voice,
         rng: &mut Rng,
     ) {
@@ -253,8 +323,8 @@ impl Talker {
         let (now, clock, limits) = (scene.now, scene.clock, &scene.defs.channel);
         let mut partners = scene.partners.borrow_mut();
         let room = &mut partners.room;
-        if let Some((kind, what, age)) = news {
-            self.type_news(scene, kind, what, age, rng);
+        if let Some((story, age)) = news {
+            self.type_news(scene, story, age, rng);
         }
         self.channel.typing.take_if(|line| now >= line.expires);
         self.channel.answer.take_if(|answer| now > answer.expires);
@@ -282,6 +352,7 @@ impl Talker {
                     talk.answers += 1;
                 }
                 room.last = Some((me.into(), Some(to), clock));
+                room.warning = None;
                 room.echo = None;
                 room.answer_at = clock + limits.answer_seconds;
             }
@@ -296,7 +367,9 @@ impl Talker {
         if kind.topic() == Kind::Cheers && now - line.due > super::TOO_LATE_SECONDS {
             return;
         }
-        if !room.may_begin(scene, me, kind, &line.what) {
+        let recovering = kind == Kind::Killer
+            && crate::brain::reflexes::health_share(scene.world) < crate::brain::HEALTH_TO_GO_ALONG;
+        if recovering || !room.may_begin(scene, me, kind, &line.what) {
             if kind.topic() != Kind::Cheers {
                 self.channel.typing = Some(line);
             }
@@ -310,11 +383,16 @@ impl Talker {
         let pause = limits.between_minutes as f64 * 60.0 / (0.5 + scene.social);
         room.told.insert(me.into(), (kind.topic(), clock + pause.ceil() as u64));
         room.subjects.retain(|_, until| clock < *until);
+        room.warning = line.area.map(|area| (subject.clone(), area));
+        if kind == Kind::Killer {
+            room.killer_at = clock + 20 * 60;
+        }
         if !subject.is_empty() {
-            room.subjects.insert(subject, clock + limits.fresh_seconds.max(limits.gap_seconds));
+            let hold = if kind == Kind::Killer { 60 * 60 } else { limits.fresh_seconds.max(limits.gap_seconds) };
+            room.subjects.insert(subject, clock + hold);
         }
         let reaction = match kind.topic() {
-            Kind::Died => Some(Kind::Ouch),
+            Kind::Died | Kind::Killer => Some(Kind::Ouch),
             Kind::Level | Kind::Found => Some(Kind::Cheers),
             Kind::Cheers => {
                 room.answer_at = clock + limits.answer_seconds;
@@ -339,7 +417,7 @@ mod tests {
     use ot_game::{Condition, Notice, Report};
     use std::rc::Rc;
 
-    fn bot(name: &str) -> (Brain, World) {
+    pub(super) fn bot(name: &str) -> (Brain, World) {
         let (mut brain, mut world) = in_the_street("[plan.main]\nsteps = [{ wait = [500, 600] }]\n", 1);
         world.rules = crate::profile::PROFILES.iter().map(|p| p.rules()).find(|r| r.talk.public.is_some()).unwrap();
         world.creatures.get_mut(&world.player_id).unwrap().name = name.into();
@@ -356,7 +434,7 @@ mod tests {
         (brain, world)
     }
 
-    fn heard(world: &World, speaker: &str, text: &str) -> Event {
+    pub(super) fn heard(world: &World, speaker: &str, text: &str) -> Event {
         Event::Heard {
             speaker: speaker.into(),
             text: text.into(),
@@ -366,7 +444,7 @@ mod tests {
         }
     }
 
-    fn play(brain: &mut Brain, world: &World, seconds: std::ops::Range<u32>) -> Vec<String> {
+    pub(super) fn play(brain: &mut Brain, world: &World, seconds: std::ops::Range<u32>) -> Vec<String> {
         let mut lines = Vec::new();
         for second in seconds {
             let mut out = Vec::new();
@@ -655,7 +733,8 @@ mod tests {
                 world.stats.experience += 100;
             }
             brain.finish_visit(&world, now + 300.0);
-            if let Some((kind, what, _)) = brain.shared.people.borrow_mut().take_news(now + 301.0) {
+            if let Some((story, _)) = brain.shared.people.borrow_mut().take_news(now + 301.0) {
+                let Story::Plain(kind, what) = story else { panic!("expected hunt news") };
                 assert_eq!((kind, what), (Kind::Hunted, format!("snake near {town}")));
                 stories += 1;
             }
@@ -915,7 +994,7 @@ mod tests {
         let (mut back, _) = bot("Ben");
         back.shared.people = Rc::clone(&brain.shared.people);
         back.shared.people.borrow_mut().begin_session();
-        assert_eq!(back.shared.people.borrow_mut().take_news(1.0).unwrap().0, Kind::Died);
+        assert_eq!(back.shared.people.borrow_mut().take_news(1.0).unwrap().0.kind(), Kind::Died);
         for (old, new) in [(9, 10), (10, 20), (20, 19), (19, 20), (0, 30)] {
             world.stats.level = new;
             back.on_events(&world, &[Event::LevelChanged { old, new }], 2.0);
@@ -1024,7 +1103,8 @@ mod tests {
             }
             let text = format!("You lose 12 hitpoints due to an attack by {attacker}.");
             brain.on_events(&world, &[Event::Message { class: Notice::Event, text }, Event::Died], 2.0);
-            let (kind, who, _) = brain.shared.people.borrow_mut().take_news(3.0).unwrap();
+            let (story, _) = brain.shared.people.borrow_mut().take_news(3.0).unwrap();
+            let Story::Plain(kind, who) = story else { panic!("warnings are off") };
             assert_eq!(kind, if warns { Kind::Fell } else { Kind::Died });
             assert_eq!(who, if warns { attacker } else { "" });
         }

@@ -136,6 +136,10 @@ impl Brain {
             potions: &[],
             now,
         };
+        // Death ends the company. Remember who was with us for the last blow.
+        let died = events.contains(&Event::Died);
+        let companion =
+            if died && self.warns_of_killers(world) { self.company.with().map(str::to_owned) } else { None };
         self.company.listening(
             events,
             &scene,
@@ -161,7 +165,6 @@ impl Brain {
                 visit.fallback = None;
             }
         }
-        let died = events.contains(&Event::Died);
         let visit = self.visit.as_ref().map(|v| v.center);
         if died {
             self.in_city = None;
@@ -223,13 +226,26 @@ impl Brain {
                     self.shared.people.borrow_mut().facts.push(over);
                 }
             }
-            if matches!(event, Event::Died) {
-                self.shared.people.borrow_mut().died(now);
-            }
             if matches!(event, Event::SelfMoved { .. }) {
                 self.last_step = now;
             }
             self.mover.on_event(event, now, &mut self.rng);
+        }
+        let recent = self.last_blow.take_if(|_| died).filter(|(at, ..)| now - at < temperament::KILLED_WITHIN_SECONDS);
+        // Check friends and sides before death changes ties and clears the target.
+        if died {
+            match &recent {
+                Some((_, CreatureKind::Player, name)) if self.warns_of_killers(world) => {
+                    self.killed_by(world, name, companion.as_deref(), now);
+                }
+                _ if world.rules.talk.public.is_some() => {
+                    self.shared.people.borrow_mut().death_news(recent.as_ref(), now)
+                }
+                _ => {}
+            }
+            self.shared.people.borrow_mut().died(now);
+        } else if self.warns_of_killers(world) {
+            self.witnessed_kill(world, events, now);
         }
         self.saw_player_fall(world, events);
         if died {
@@ -240,7 +256,6 @@ impl Brain {
         people.highest_level = people.highest_level.max(self.level_alive);
         if died {
             self.shared.bands.borrow_mut().gone(self.shared.owner);
-            let recent = self.last_blow.take().filter(|(at, ..)| now - at < temperament::KILLED_WITHIN_SECONDS);
             if let Some((_, CreatureKind::Player, name)) = &recent {
                 // The first blow may have killed it before it had a turn.
                 people.facts.push(Fact::Attacked(name.clone()));
@@ -250,9 +265,6 @@ impl Brain {
             }
             if visit.is_some() {
                 people.fatal_visit = visit;
-            }
-            if world.rules.talk.public.is_some() {
-                people.death_news(recent.as_ref(), now);
             }
             people.facts.push(Fact::Died(recent.map(|(_, kind, name)| (kind, name))));
         }
@@ -353,6 +365,9 @@ impl Brain {
         let Some((who, by)) = blow(&world.rules.lines, text) else { return };
         self.company.struck(by, who, now);
         let player = other(by).filter(|c| c.name == by);
+        if self.warns_of_killers(world) && who != world.rules.lines.you {
+            self.talker.saw_blow(who, player, now);
+        }
         if who == world.rules.lines.you {
             // Only a name seen in the game, never words from a message.
             let monster = || {
