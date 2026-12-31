@@ -3411,7 +3411,7 @@ mod tests {
             brain.status.plans_done == 1
         };
         assert!(stays(&["....L", "...##"], 102, 160));
-        assert!(!stays(&["....L", "...##"], 101, 160), "two tiles away");
+        assert!(stays(&["....L", "...##"], 101, 160), "two tiles away is near enough");
         assert!(!stays(&["....L"], 102, 200), "in the way");
         assert!(!stays(&["..:.L", "...##"], 102, 160), "hurt and still inside");
         assert!(stays(&["..:.L", "...##"], 102, 200));

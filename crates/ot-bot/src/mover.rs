@@ -35,6 +35,8 @@ const FAILED_SECONDS: f64 = 10.0;
 const FAILED_WALKS: usize = 16;
 const MAX_FAILED_STEPS: u32 = 6;
 const MAX_SEARCH_NODES: usize = 4000;
+/// From this near it sees that somebody stands where it wants to go.
+const TAKEN_TILES: u32 = 2;
 /// How far inside the screen a destination or a waypoint must be.
 const DIRECT_MARGIN: i32 = 1;
 const ROUTE_MARGIN: i32 = 2;
@@ -304,9 +306,10 @@ impl Mover {
         matches!(self.state, MoveState::Failed(_)) && self.failed_to.first() == Some(&pos)
     }
 
+    /// Somebody stands where it wanted to go, and it has come as near as it goes then.
     pub(crate) fn occupied_beside(&self, here: Position) -> bool {
         matches!(self.state, MoveState::Failed(WalkFailure::Occupied))
-            && self.failed_to.first().is_some_and(|dest| here.is_adjacent(*dest))
+            && self.failed_to.first().is_some_and(|dest| here.z == dest.z && here.distance(*dest) <= TAKEN_TILES)
     }
 
     /// Where it is walking, and how close to that it has to come.
@@ -714,7 +717,10 @@ impl Mover {
             return;
         }
         // Nobody walks onto the exact tile someone else is standing on.
-        if near == 0 && pos.distance(dest) <= 2 && world.creature_at(dest).is_some_and(|c| c.id != world.player_id) {
+        if near == 0
+            && pos.distance(dest) <= TAKEN_TILES
+            && world.creature_at(dest).is_some_and(|c| c.id != world.player_id)
+        {
             return self.fail(WalkFailure::Occupied);
         }
         // Another floor, or a part of this one that only stairs lead to: first to
