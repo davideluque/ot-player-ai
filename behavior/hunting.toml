@@ -69,7 +69,7 @@ keep = ["rope", "shovel", "light shovel", "pick", "machete", "scythe", "fishing 
 # What a bot likes to leave town with. It goes shopping when it is down to half.
 [pack.supplies]
 food = 8
-potions = 5    # all usable kinds together
+potions = 5    # what it would buy here or better
 mana_potions = 10   # the same with `mana_potions`, for those who fight with a wand; 0: none
 # Arrows and bolts are gone with the hunt, so an archer buys them by the quiver
 # or not at all: `ammo` is what it likes to leave town with, enough for a whole

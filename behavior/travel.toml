@@ -8,8 +8,10 @@
 # the way back as well; and after a while it goes home.
 [travel.boats]
 keep_gold = 100            # left over when the way there and back is paid
-stay_hours = [2, 7]        # in another city, before it wants to go home
+stay_hours = [2, 7]        # before it wants to go home, except after shopping
 home_hours = [3, 12]       # at home, before it wants to see something else
+gear_gain = 0.2            # a fifth better than what it wears to go at once
+gear_points = 3            # at least this many points better, even for an empty slot
 think_minutes = [5, 20]    # how often it asks itself
 friend_score = 1.0         # somebody it stands this well with is worth a trip
 
