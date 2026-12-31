@@ -127,20 +127,17 @@ impl Brain {
         if let Some(chase) = &mut self.skull_hunt.chase {
             chase.died |= fell(chase.id);
         }
-        let Some((id, name, at)) = &self.reflexes.last_player_struck else { return };
-        if now - *at > KILL_WITHIN_SECONDS
-            || world.creatures.get(id).is_some_and(|c| c.kind != CreatureKind::Player || c.name != *name)
-        {
-            self.reflexes.last_player_struck = None;
-            return;
+        self.reflexes.struck_players.retain(|(id, name, at)| {
+            now - *at <= KILL_WITHIN_SECONDS && world.creatures.get(id).is_none_or(|c| c.name == *name)
+        });
+        for (id, name, at) in std::mem::take(&mut self.reflexes.struck_players) {
+            if fell(id) {
+                self.shared.people.borrow_mut().avenged(&name);
+                self.leave_in_peace(&name, true);
+            } else {
+                self.reflexes.struck_players.push((id, name, at));
+            }
         }
-        if !fell(*id) {
-            return;
-        }
-        let name = name.clone();
-        self.reflexes.last_player_struck = None;
-        self.shared.people.borrow_mut().avenged(&name);
-        self.leave_in_peace(&name, true);
     }
 
     fn begin_peace(&self, name: &str, died: bool) -> bool {
@@ -439,9 +436,8 @@ impl Brain {
             self.reflexes.spare(chase.id, name, until);
         }
         self.notes.push(Topic::Fight.story(format!("lets {} go: {why}", chase.name)));
-        if !chase.died {
-            self.leave_in_peace(&chase.name, false);
-        }
+        // If they fell to the bot the longer peace has begun already, and stays.
+        self.leave_in_peace(&chase.name, false);
     }
 
     /// Only a hunt that got as far as striking calls for a pause.
@@ -452,7 +448,7 @@ impl Brain {
     }
 
     pub(super) fn drop_skull_claim(&mut self) {
-        if let Some(chase) = self.release_skull().filter(|c| !c.died) {
+        if let Some(chase) = self.release_skull() {
             self.begin_peace(&chase.name, false);
         }
     }
@@ -725,6 +721,11 @@ runes = [{ name = "bolt rune", vocations = ["druid"], count = 5, health = 500, k
         let mut out = turn(&mut killer, &world, 1.0);
         out.extend(turn(&mut killer, &world, 2.0));
         assert!(out.contains(&Deed::Attack(ANA)));
+        // Not a blow before it stands beside them.
+        assert!(killer.reflexes.struck_players.is_empty());
+        let beside = world.pos.unwrap().offset(-1, 0).unwrap();
+        world.creatures.get_mut(&ANA).unwrap().pos = beside;
+        turn(&mut killer, &world, 2.5);
         world.creatures.get_mut(&ANA).unwrap().health_percent = 0;
         turn(&mut killer, &world, 3.0);
         assert!(next.shared.people.borrow().seconds_since_pick(1.0).is_none());
@@ -1602,7 +1603,7 @@ runes = [{ name = "bolt rune", vocations = ["druid"], count = 5, health = 500, k
         assert!(!decide(&mut hunter, &world).contains(&Deed::Attack(ANA)));
         assert!(!hunter.news().iter().any(|line| line.contains("peace")));
         let blow = "You lose 12 hitpoints due to an attack by Ana.";
-        other.shared.people.borrow_mut().picks_on("Ana", 1.0);
+        other.reflexes.spare(ANA, "ana".into(), 6.0);
         other.on_blow(&elsewhere, blow, 2.0);
         hunter.on_blow(&world, &format!("{blow}  (damage reflection)"), 11.5);
         assert!(hunter.shared.bands.borrow().peace.holds("Ana", 100_000));
@@ -1629,15 +1630,39 @@ runes = [{ name = "bolt rune", vocations = ["druid"], count = 5, health = 500, k
 
     #[test]
     fn the_first_blow_after_six_seconds_breaks_the_peace() {
+        let (mut brain, world) = let_go(RealPlayers::Defend);
         let text = "You lose 2 hitpoints due to an attack by Ana.".into();
-        for hit in [Event::Message { class: Notice::Event, text }, Event::AttackedBy { id: ANA }] {
-            let (mut brain, world) = let_go(RealPlayers::Defend);
-            let hit = std::slice::from_ref(&hit);
-            brain.on_events(&world, hit, 17.99);
-            assert!(brain.shared.bands.borrow().peace.holds("Ana", 100_000));
-            brain.on_events(&world, hit, 18.0);
-            assert!(!brain.shared.bands.borrow().peace.holds("Ana", 100_000));
+        let hit = [Event::Message { class: Notice::Event, text }];
+        brain.on_events(&world, &hit, 17.99);
+        // A mark alone may be a burn that still hurts.
+        brain.on_events(&world, &[Event::AttackedBy { id: ANA }], 18.0);
+        assert!(brain.shared.bands.borrow().peace.holds("Ana", 100_000));
+        brain.on_events(&world, &hit, 18.5);
+        assert!(!brain.shared.bands.borrow().peace.holds("Ana", 100_000));
+    }
+
+    #[test]
+    fn whoever_dies_by_something_else_long_after_the_last_blow_gets_the_hour() {
+        let (mut brain, mut world) = meeting(Skull::Red);
+        assert!(decide(&mut brain, &world).contains(&Deed::Attack(ANA)));
+        for struck in &mut brain.reflexes.struck_players {
+            struck.2 = 0.0;
         }
+        world.creatures.get_mut(&ANA).unwrap().health_percent = 0;
+        turn(&mut brain, &world, 12.0);
+        let bands = brain.shared.bands.borrow();
+        assert!(bands.peace.holds("Ana", 103_599) && !bands.peace.holds("Ana", 103_600));
+    }
+
+    #[test]
+    fn a_second_opponent_does_not_make_it_forget_whom_it_struck_before() {
+        let (mut brain, mut world) = meeting(Skull::Red);
+        assert!(decide(&mut brain, &world).contains(&Deed::Attack(ANA)));
+        brain.reflexes.struck_players.push((ANA + 1, "Ben".into(), 11.5));
+        world.creatures.get_mut(&ANA).unwrap().health_percent = 0;
+        turn(&mut brain, &world, 12.0);
+        let bands = brain.shared.bands.borrow();
+        assert!(bands.peace.holds("Ana", 359_199) && !bands.peace.holds("Ben", 100_001));
     }
 
     #[test]

@@ -216,11 +216,6 @@ impl Brain {
             if let Event::Message { text, .. } = event {
                 self.on_blow(world, text, now);
             }
-            if let Event::AttackedBy { id } = event {
-                if let Some(player) = world.creatures.get(id).filter(|c| c.kind == CreatureKind::Player) {
-                    self.break_peace(player, now);
-                }
-            }
             if let Event::CreatureHealth { id, new: 0, .. } = event {
                 if let Some(foe) = world.creatures.get(id).filter(|c| c.kind == CreatureKind::Player) {
                     let over = Fact::Over(foe.name.clone(), duel::End::TheyDied);
@@ -340,9 +335,7 @@ impl Brain {
         {
             return;
         }
-        if self.shared.people.borrow().breaks_peace(&player.name, now) {
-            self.shared.bands.borrow_mut().peace.end(&player.name);
-        }
+        self.shared.bands.borrow_mut().peace.end(&player.name);
     }
 
     /// The server tells who struck whom. "You lose 12 hitpoints due to an attack

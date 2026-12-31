@@ -506,16 +506,6 @@ impl People {
         self.helped_against.get(&name.to_lowercase()).is_some_and(|until| now + self.session_began < *until)
     }
 
-    /// Once they fell, a new blow cannot be an answer to that fight.
-    pub(super) fn breaks_peace(&self, name: &str, now: f64) -> bool {
-        if !self.picked_on(name, now) && !self.helped_against(name, now) {
-            return true;
-        }
-        self.moments_with(name)
-            .find(|m| matches!(m.what, What::PickedOn | What::Avenged))
-            .is_some_and(|m| m.what == What::Avenged)
-    }
-
     /// Somebody attacked the bot. Not held against those it went for first.
     pub fn hurt(&mut self, name: &str, now: f64) {
         if self.picked_on(name, now) || self.helped_against(name, now) {

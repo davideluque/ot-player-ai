@@ -339,8 +339,8 @@ pub struct Reflexes {
     aim: Option<Aim>,
     /// The player for whom the safety catch is off.
     catch_off: Option<u32>,
-    /// A last blow or a burn can kill after the server has dropped the target.
-    pub(super) last_player_struck: Option<(u32, String, f64)>,
+    /// Whom it struck, and when last. A burn can kill after the fight has moved on.
+    pub(super) struck_players: Vec<(u32, String, f64)>,
     /// The creature the server was last asked to attack, and when.
     target: Option<u32>,
     asked_at: f64,
@@ -1700,10 +1700,8 @@ impl Reflexes {
     }
 
     fn struck_player(&mut self, foe: &Creature, now: f64) {
-        match &mut self.last_player_struck {
-            Some((id, name, at)) if *id == foe.id && *name == foe.name => *at = now,
-            _ => self.last_player_struck = Some((foe.id, foe.name.clone(), now)),
-        }
+        self.struck_players.retain(|(id, ..)| *id != foe.id);
+        self.struck_players.push((foe.id, foe.name.clone(), now));
     }
 
     /// Fights this creature: asks the server to attack it and keeps next to it,
@@ -1732,8 +1730,7 @@ impl Reflexes {
             return Some(foe.name.clone());
         }
         mover.hurry();
-        let starts = self.target != Some(id) && now - self.asked_at >= ASK_AGAIN_SECONDS;
-        if starts {
+        if self.target != Some(id) && now - self.asked_at >= ASK_AGAIN_SECONDS {
             // The client's safety catch is on against hitting players by accident:
             // off for the one fight that is meant, and only as that fight begins.
             if foe.kind == CreatureKind::Player && self.catch_off.replace(id).is_none() {
@@ -1764,7 +1761,7 @@ impl Reflexes {
             let in_reach = distance <= reach && clear;
             self.dull.strikes(around.world, foe, reach, in_reach, now);
             // The server keeps swinging without another attack request.
-            if foe.kind == CreatureKind::Player && (starts || in_reach) {
+            if foe.kind == CreatureKind::Player && in_reach {
                 self.struck_player(foe, now);
             }
         }
