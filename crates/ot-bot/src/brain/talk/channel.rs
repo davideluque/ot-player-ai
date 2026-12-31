@@ -822,6 +822,19 @@ mod tests {
     }
 
     #[test]
+    fn a_question_about_bots_takes_the_place_of_the_answer_still_to_come() {
+        let (mut ben, here) = bot("Ben");
+        play(&mut ben, &here, 2..10);
+        let lines = ["ben, thank you", "ben, are you a bot?"].map(|text| heard(&here, "Visitor", text));
+        ben.on_events(&here, &lines, 10.0);
+        let waits = ben.talker.channel.answer.as_ref().expect("an answer").words.say.clone();
+        let talk = ben.behavior.talk.as_ref().unwrap();
+        let mut answers = talk.tongues.iter().flat_map(|t| &t.answers);
+        assert!(answers.any(|a| a.say == waits && !a.decides.is_empty()), "{waits:?}");
+        assert_eq!(play(&mut ben, &here, 11..30).len(), 1);
+    }
+
+    #[test]
     fn it_never_says_yes_to_being_a_bot() {
         let (ben, _) = bot("Ben");
         let talk = ben.behavior.talk.as_ref().unwrap();
