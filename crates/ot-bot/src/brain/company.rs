@@ -178,7 +178,7 @@ pub struct Scene<'a> {
     pub brave: f64,
     /// The monsters that are at the bot itself.
     pub at_me: &'a [u32],
-    /// There are bodies it has not looked into yet.
+    /// It has bodies of its own to loot.
     pub bodies_left: bool,
     /// The healing potions it knows how to use, by name.
     pub potions: &'a [super::reflexes::Potion],
@@ -929,7 +929,7 @@ impl Company {
         let foe = foe(scene, friend, them, here, reflexes.target(), &self.theirs, &turn);
         let foe = foe.filter(|id| self.goes_since.is_none() || ends(id));
         if let Some(since) = self.goes_since {
-            if now - since > nature::goes_within_seconds(scene.lazy) || (foe.is_none() && !scene.bodies_left) {
+            if now - since > nature::goes_within_seconds(scene.lazy) || (foe.is_none() && !pack.has_bodies()) {
                 self.part(&[], "is leaving the place", scene, people, voice, rng);
                 return None;
             }
@@ -1001,11 +1001,13 @@ impl Company {
             }
             return Some(format!("with {name}: waiting where they said"));
         }
+        // While it can walk back for its share, following would keep restarting that walk.
+        let close_enough = if friend.band && quiet && scene.bodies_left { band::BEHIND_TILES } else { KEEP_TILES };
         // Where to: up to them; or, when they are gone, to where they were last
         // seen, or through the passage by which they left.
         let meeting = scene.bands.borrow().meeting(scene.around.owner);
         let (to, near) = match (them, meeting) {
-            (Some(them), _) if them.pos.distance(here) <= KEEP_TILES => {
+            (Some(them), _) if them.pos.distance(here) <= close_enough => {
                 (friend.said_no_way, friend.failed) = (false, 0);
                 if std::mem::take(&mut friend.walks) {
                     mover.stop();
@@ -1367,7 +1369,7 @@ impl Brain {
                 ground: None,
                 brave,
                 at_me: &at_me,
-                bodies_left: self.pack.has_bodies(),
+                bodies_left: self.behavior.pack.loot.is_some() && self.pack.has_bodies_of_its_own(),
                 potions: defs.heal.as_ref().map_or(&[], |heal| heal.potions.as_slice()),
                 now,
             };
