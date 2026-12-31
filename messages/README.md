@@ -1,27 +1,29 @@
 # Example messages
 
-One folder per version of the game. Each file is one message as plain JSON:
+Each JSON file describes one message inside a game frame. [8.60](8.60/)
+contains player actions and server reports for the TFS dialect.
+[8.60-canary](8.60-canary/) covers differences and extra messages,
+including a [choice window](8.60-canary/server-choice-window.json)
+and the [player's answer](8.60-canary/player-answer-choice.json).
 
-| field | what it holds |
+| Field | Meaning |
 | --- | --- |
-| `version` | the version of the game the bytes belong to, e.g. `"8.60"`; `"8.60-canary"` holds only what a Canary server writes in another way |
-| `from` | `"server"` for what a server reports, `"player"` for what a player does |
-| `about` | one line about the message |
-| `bytes` | the message as it travels inside a frame, before any encryption: hex, a space between bytes |
-| `meaning` | the same message in neutral words: a `Report` (from the server) or a `Deed` (from the player) of the crate `ot-game` |
-| `items_with_a_count` | only where it matters: the item ids that are followed by a count. The message does not say which items are; a reader knows it from the server's item file |
+| `version` | `8.60` or `8.60-canary`, matching the folder |
+| `from` | `server` or `player` |
+| `about` | Short description |
+| `bytes` | Unframed message before encryption, lowercase hex with spaces |
+| `meaning` | An `ot-game` `Report` from the server or `Deed` from the player |
+| `items_with_a_count` | Optional list of item ids followed by a count on the wire. Supplies the item layout for reading reports |
 
-The words in `meaning` are the same for every version: a slot is `"left_hand"`
-and never a number, a way of talking is `"from_npc"`, a condition is
-`"in_a_fight"`. Only `bytes` differ from version to version.
+Use the same neutral terms across versions, such as `left_hand` and
+`from_npc`. The available fields and values can differ between dialects.
 
-The module of each version is tested against its folder in both directions:
-the bytes must read as the meaning, and the meaning must be written as the
-bytes. For both folders that is `crates/ot-protocol/tests/examples.rs`, which also
-writes the files (`cargo test -p ot-protocol --test examples -- --ignored`).
-Any other program that speaks the same version can test against the same
-files.
+[examples.rs](../crates/ot-protocol/tests/examples.rs) lists the examples
+in `examples()` and `canary_examples()`. It checks filenames, meanings
+and bytes, decoding and encoding each message. The ignored writer
+`write_the_example_messages` regenerates both folders from those lists.
+World Chat actions have separate examples in the
+[client code](../crates/ot-protocol/src/game/client.rs).
 
-Everything in these files is invented: the names, the ids, the numbers of the
-items. Nothing here comes from a real server, account or game file, and it
-must stay so.
+Use invented names and numbers. Keep accounts, keys, captures and game
+files out of the examples.

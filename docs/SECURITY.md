@@ -1,54 +1,59 @@
 # Security
 
-How the bots are protected: their secrets, the doors of the program, and what
-players in the game can make them do.
+Report concerns privately to the owner. Use private reporting under
+Security on GitHub if available. Keep details out of public issues.
 
-Found something? Please don't open an issue. Use "Report a vulnerability" under
-"Security" on GitHub if it is offered there, or ask the owner of this repository
-for a private way to tell.
+## Private files
 
-## Secrets
+- Keep settings, accounts, game files and runtime data out of git. Use mode
+  600 for `accounts.toml`. Import writes a private file and preserves existing
+  accounts. Protect the server tool's JSON and every [backup](DEPLOY.md#back-up-and-restore).
+- The local log can include speech, including World Chat. The diary,
+  memories, API events and daily `report.txt` and `report.json` can identify
+  players. Treat names and game text as data.
+- For support, use `otbot report [HOURS]`. It selects recognised log lines,
+  keeps configured bot names and counts channel lines without their text.
+  Review the result before sharing. Keep the daily report private.
+- [Recordings](learning-format.md) omit chat text and use numbers for players.
+  Filenames identify bots. Keep the learned TOML private too. It reveals
+  play times, favourite places and routes.
 
-- Accounts and passwords are in one file, `accounts.toml`, which git ignores. The
-  program creates it for its owner alone, and the backups, which hold it too, are
-  as private. On an installed service so are settings, memories, log and
-  recordings.
-- Passwords are not written to the log, errors, recordings, the diary, the API or
-  `otbot report`, and are never arguments of a program.
-- `otbot report` writes a log to send away, without the names and words of real
-  players.
+## Local access
 
-## Doors
+The [dashboard API](api.md) is read-only. It binds to IPv4 loopback, checks
+the host header and allows cross-origin browser reads for local origins.
+It has no password and reveals positions. Leave it off when unused.
+Do not forward it.
 
-- The API listens on 127.0.0.1 only; no setting changes that. It can be read, not
-  written to. It answers only under this machine's own names, and browsers don't
-  let foreign web pages read the answers. It has no password and tells where every
-  bot is: never make it reachable from elsewhere, by a proxy for example.
-- `otbot stop`, `status` and `online` go through a socket that only the bots' own
-  user can open.
-- Bots connect to this machine only, unless the settings say that the owner of
-  another server has agreed.
+Keep the runtime directory private (mode `700`) and the local Unix socket
+used by `stop`, `status`, `online` and `reload` at mode `600`.
+The installed service runs as `otbots`, a user without a login shell.
+Root owns the program, service file and `bots` command. The service restricts
+network access to this machine. A standalone client needs the owner's
+permission flag for a remote game host. Optional HTTP checks stay local.
 
 ## Players in the game
 
-- Nothing said in the game can steer the program or its settings. A bot understands some everyday requests,
-  such as to come along or to leave a place, and does no more than a player would.
-- What an NPC says counts only when it comes from an NPC.
-- Bots do not transfer gold to players and do not trade with them.
-- Small talk is limited for each person, and between any two sentences of a bot
-  there is a pause, so that nobody can start a storm of answers.
-- With `on_real_players = "defend"`, as the example settings have it, a bot strikes
-  only at somebody who attacks it, and lets go seconds after they stop.
-- What comes over the wire is read with its bounds checked. Names and words of
-  players reach the database as values only, and never the name of a file. Log,
-  events and recordings are limited.
+Game chat can lead to conversation, following or leaving a hunt.
+It cannot change settings or name a target for a call to arms.
+Bots trade with NPCs. They can help a hurt player with a potion.
 
-## Installing
+Set `bots.on_real_players` to override the behaviour files.
 
-- The service runs as a user of its own that cannot log in. The program, the
-  command `bots` and the service file belong to root.
-- All libraries come from crates.io in the versions `Cargo.lock` names.
+- `off` prevents strikes against real players, even in defence.
+- `defend` is the supplied setting. A bot may warn, withdraw, flee or
+  strike back. It can use single-target spells and runes. If a player
+  struck first and keeps hitting, friends and hunting companions can help.
+  At most three can join against the same attacker, even if several bots
+  call. Helpers must see the attacker to strike. The call ends when the
+  attacker dies, disappears or reaches safety, or after about six seconds
+  without another recognised blow against the caller. Bots on the
+  beginners' island neither call nor answer.
+- `full` lets bots start fights under the same rules they use with each
+  other. This choice belongs to the owner.
 
-## Not covered
+`bots.steal_from_real_players` defaults to false. Enabling it lets thieves
+take from players' kills and ordinary hunters search abandoned player bodies.
+Bots may search abandoned monsters whose deaths they missed either way.
 
-The game server, its tools and the dashboard are projects of their own.
+The game server, its tools and the dashboard are separate projects.
