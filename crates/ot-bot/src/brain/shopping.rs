@@ -142,8 +142,8 @@ pub struct Memory {
     /// with those who did them a service): the shop, the item, and whether the
     /// bot could not sell it there or not buy it.
     not_dealt: Vec<(Position, u16, Side)>,
-    /// What a shop really paid, where that was not what the bot had heard.
-    seen_to_pay: Vec<(Position, u16, u32)>,
+    /// What a shop really pays, where that is less than the bot had heard.
+    pays_less: Vec<(Position, u16, u32)>,
     /// What the boat home costs, for a bot in another city: not to be spent on
     /// what can wait.
     pub fare_home: u32,
@@ -255,7 +255,7 @@ impl Memory {
             .into_iter()
             .filter(|place| !self.is_not_dealt(place.center, Errand::Sell, item))
             .flat_map(|place| {
-                let seen = self.seen_to_pay.iter().find(|&&(at, id, _)| (at, id) == (place.center, item));
+                let seen = self.pays_less.iter().find(|&&(at, id, _)| (at, id) == (place.center, item));
                 let wares = knowledge.wares(&place.name).iter().filter(|ware| ware.item == item);
                 wares.map(move |ware| seen.map_or(ware.pays, |&(.., pays)| pays))
             })
@@ -280,13 +280,13 @@ impl Memory {
     /// The window is open: what the bot thought it could do here, and cannot.
     fn learn_the_list(&mut self, at: Position, wares: &[Ware], shop: &Shop) {
         self.not_dealt.retain(|(known, ..)| *known != at);
-        self.seen_to_pay.retain(|(known, ..)| *known != at);
+        self.pays_less.retain(|(known, ..)| *known != at);
         for ware in wares {
             let offers = || shop.offers.iter().filter(|offer| offer.item_id == ware.item);
             if ware.pays > 0 {
                 match offers().map(|offer| offer.sell_price).max().unwrap_or(0) {
                     0 => self.not_dealt.push((at, ware.item, Side::Sells)),
-                    pays if pays != ware.pays => self.seen_to_pay.push((at, ware.item, pays)),
+                    pays if pays < ware.pays => self.pays_less.push((at, ware.item, pays)),
                     _ => {}
                 }
             }
@@ -2397,6 +2397,13 @@ steps = [{ depot = "store" }, { shop = ["sell"] }, { wait = 100 }]"#,
             assert_eq!(wants.next_deal(&shop, &[Errand::Sell], &mut a_visit()).is_some(), learned);
             pack.shops.learn_the_list(there, town.wares("Rashid"), &shop);
         }
+        // More than it had heard is welcome, and it still sets out for what it had heard.
+        town.learn_wares("Rashid", vec![bid(60)]);
+        shop.offers.last_mut().unwrap().sell_price = 200;
+        pack.shops.learn_the_list(there, town.wares("Rashid"), &shop);
+        let wants = Wishes::new(&world, &town, &pack, &defs, &ReflexDefs::default(), 2.0);
+        assert_eq!(wants.shops_for(Errand::Sell, world.pos.unwrap()).len(), 1);
+        assert!(wants.next_deal(&shop, &[Errand::Sell], &mut a_visit()).is_some());
     }
 
     #[test]
