@@ -229,7 +229,12 @@ impl Brain {
         struck.retain(|(id, name, at)| {
             now - *at <= KILL_WITHIN_SECONDS && world.creatures.get(id).is_none_or(|c| c.name == *name)
         });
-        let fallen: Vec<_> = struck.extract_if(.., |(id, ..)| fell(*id)).collect();
+        let mut fallen: Vec<_> = struck.extract_if(.., |(id, ..)| fell(*id)).collect();
+        // Without a skull a death during the hunt counts as the bot's doing, seen to strike or not.
+        let hunted = self.skull_hunt.chase.as_ref().filter(|c| c.grudge && c.began.is_some() && !c.died && fell(c.id));
+        if let Some(chase) = hunted.filter(|c| fallen.iter().all(|(id, ..)| *id != c.id)) {
+            fallen.push((chase.id, chase.name.clone(), now));
+        }
         for (_, name, _) in &fallen {
             self.shared.people.borrow_mut().avenged(name);
         }
@@ -247,10 +252,7 @@ impl Brain {
             self.pack.prey_fell(world, chase.id, body, now);
             chase.died = true;
             if chase.began.is_some() {
-                let mut people = self.shared.people.borrow_mut();
-                people.skull_story(chase.ending(THEY_DIED));
-                // Even if nobody saw the bot strike: when in doubt it was its doing.
-                people.last_avenged = Some(crate::wardrobe::today());
+                self.shared.people.borrow_mut().skull_story(chase.ending(THEY_DIED));
             }
         }
         for (_, name, _) in fallen {

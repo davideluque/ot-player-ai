@@ -44,8 +44,7 @@ fn the_bot_needs_its_own_dated_wrong_and_a_grudge_that_still_stands() {
 
 #[test]
 fn whoever_defends_themselves_or_a_friend_against_the_bot_did_it_no_wrong() {
-    let after =
-        |what, name: &str, seconds| Moment { name: name.into(), at: today() - 86_400 + seconds, ..moment(what, 1) };
+    let after = |what, name: &str, seconds| Moment { name: name.into(), at: then + seconds, ..moment(what, 1) };
     for (hunted, seconds, yes) in [("Ana", 7, false), ("Ben", 7, false), ("Ben", 3598, false), ("Ben", 3601, true)] {
         let (mut brain, world) = gate_meeting(Skull::None);
         let moments = vec![
@@ -182,6 +181,19 @@ fn a_mark_or_a_recent_kill_of_anyone_blocks_only_the_start() {
     assert!(people.last_avenged.is_some());
     let bands = brain.shared.bands.borrow();
     assert!(bands.peace.holds("Ana", 359_199) && !bands.peace.holds("Ana", 359_200));
+}
+
+#[test]
+fn a_death_during_the_hunt_is_its_doing_even_if_nobody_saw_it_strike() {
+    let (mut brain, mut world) = gate_meeting(Skull::None);
+    assert!(decide(&mut brain, &world).contains(&Deed::Attack(ANA)));
+    brain.reflexes.struck_players.clear();
+    world.creatures.get_mut(&ANA).unwrap().health_percent = 0;
+    brain.on_events(&world, &[], 12.0);
+    let people = brain.shared.people.borrow();
+    assert_eq!(people.moments_with("Ana").filter(|m| m.what == What::Avenged).count(), 1);
+    assert!(people.last_avenged.is_some());
+    assert!(brain.shared.bands.borrow().peace.holds("Ana", 359_199));
 }
 
 #[test]
