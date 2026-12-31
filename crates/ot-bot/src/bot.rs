@@ -240,7 +240,7 @@ pub async fn run_session(
                     });
                 };
                 let began = Instant::now();
-                world.begin_frame();
+                brain.begin_frame(&mut world);
                 for msg in heard.reports {
                     // The server expects its ping byte back.
                     if msg == Report::Ping {
@@ -252,6 +252,7 @@ pub async fn run_session(
                 // Not at the next tick: the connection may be gone before that.
                 status.borrow_mut().in_a_fight = tree::held_by_a_fight(&world, &setup.knowledge);
                 if let Some(error) = heard.fault {
+                    world.unread = true;
                     let mut s = status.borrow_mut();
                     s.unread_frames += 1;
                     s.last_unread = error.to_string();
