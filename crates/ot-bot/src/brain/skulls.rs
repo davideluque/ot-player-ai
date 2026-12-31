@@ -88,13 +88,12 @@ impl Brain {
         let stays = self.personality.brave > 0.5 && !hurt && nearby.len() == 1;
         // Nobody in good health leaves a friend alone with whoever strikes them.
         let loyal = reflexes::health_share(world) >= HEALTH_TO_GO_ALONG;
-        let mate = self.struck_a_mate.as_ref().filter(|(_, at)| loyal && now - at < STAYS_SECONDS);
-        let mate = mate.map(|(who, _)| who.clone());
+        self.struck_a_mate.retain(|_, at| now - *at < STAYS_SECONDS);
         let (least, most) = self.behavior.company.skull_seconds;
         let mut watching = false;
         let mut leaves = None;
         for (name, colour) in nearby {
-            let waits = mate.as_ref() == Some(&name);
+            let waits = loyal && self.struck_a_mate.contains_key(&name);
             let choice =
                 self.skulls.entry(name).or_insert_with(|| Decision::Thinking(now + self.rng.range(least, most)));
             let thinks = matches!(choice, Decision::Thinking(at) if now < *at);
