@@ -866,7 +866,7 @@ impl Brain {
             return;
         }
         let arrived = world.pos.is_some_and(|here| tree::is_on(ground, here)) && !self.shared.on_island(world);
-        let main = ground.monsters.first().filter(|_| arrived).map(|(name, _)| name.to_lowercase());
+        let main = ground.main_prey().filter(|_| arrived).map(str::to_lowercase);
         self.record_visit(world, now);
         if let Some(kind) = main {
             let before = self.standing(world);
@@ -912,7 +912,7 @@ impl Brain {
     fn name_of_hunt(&self, center: Position) -> Option<String> {
         let knowledge = &self.shared.knowledge;
         let ground = knowledge.grounds.iter().find(|g| g.center == center)?;
-        let (monster, _) = ground.monsters.first()?;
+        let monster = ground.main_prey()?;
         let town = knowledge.area(center)?;
         let place = format!("{monster} near {town}");
         talk::channel::name_ok(&place).then(|| place.to_lowercase())
