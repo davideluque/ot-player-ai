@@ -226,6 +226,8 @@ pub struct People {
     grounds: HashMap<Position, Hunts>,
     /// What this visit brought in, before averaging it with older ones.
     pub(super) last_gain: Option<(Position, bool)>,
+    /// The visit ended in death, even if the ground wasn't to blame.
+    pub(super) fatal_visit: Option<Position>,
     pub recent_prey: super::hunting::Recent,
     /// When each thing was last noted, by name and what it was.
     noted: HashMap<(String, &'static str), f64>,
@@ -298,6 +300,7 @@ impl People {
     }
 
     pub fn hunted_at(&mut self, center: Position, note: impl FnOnce(&mut Hunts)) {
+        self.fatal_visit = None;
         let hunts = self.grounds.entry(center).or_default();
         note(hunts);
         if let Some(pen) = &self.pen {

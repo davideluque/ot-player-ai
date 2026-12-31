@@ -3,6 +3,8 @@
 # A bot answers simple questions when it is called by name, spoken to in private,
 # in the middle of a talk, or when nobody else can be meant. With `game = true`
 # the nearest bot also answers in a crowd, unless another player answers first.
+# `personal = true` needs a name, a private line or a conversation already going.
+# With both flags, only an exact question from `hear` can start a public talk.
 # `beginners = true` lines fit only on the island and win a tie there.
 # Standing about in town it now and then says something to somebody near,
 # first of all to a friend, and first of all about what they went through together.
@@ -11,7 +13,8 @@
 # Facts a line may hold: {name}, {level}, {vocation}, {city} where it is, {home},
 # {doing} (see `doing`), {from} (sailed from there today), {ago} (only in a `word`
 # with `about`). A hunt has one of {hunting}, {earned}, {quiet}, {ran}, {died},
-# each with the monster and town. Off the hunt, {nearby} is the bot's own area.
+# each with the monster and town. {hunting} includes the leading space and
+# can be empty on an unnamed ground. Off the hunt, {nearby} is the bot's own area.
 # {find} is the last upgrade found since levelling. If no line fits, try `fallback`.
 # A line that needs a fact the bot does not have is not said. Lines
 # the server's own chat filter would block are not said either.
@@ -110,35 +113,38 @@ hear = ["do you have money", "give me money", "give me gold", "give me gp", "som
 say = ["sorry, need it myself", "i am poor too :)", "no sorry", "try hunting {name}"]
 
 [[talk.small.language.answer]]
-game = true
+personal = true
 hear = [
   "where are you hunting", "where are u hunting", "where r u hunting", "where you hunting", "where do you hunt",
   "what are you hunting", "what are u hunting", "what r u hunting", "what you hunting", "what do you hunt",
   "how was your hunt", "how was the hunt", "how did your hunt go", "how did the hunt go", "any luck",
 ]
 say = [
-  "still hunting {hunting}", "on {hunting} atm", "hunting {hunting}, you?",
-  "{earned} last time, went well :)", "had a good hunt, {earned}", "did ok on {earned}",
+  "still hunting{hunting}", "out hunting{hunting} atm", "hunting{hunting}, you?",
+  "hunted {earned} last time", "{earned}, got a bit out of it", "spent a bit hunting {earned}",
   "{quiet} last time, pretty quiet", "slow hunt, {quiet}", "not much luck on {quiet}",
   "{ran}, had to run", "had to run from {ran} :(", "tried {ran}, ended up running",
-  "died hunting {died} :(", "{died}, i died there", "died on my last hunt, {died}",
+  "died hunting {died} :(", "{died}, ended up dead :(", "died on my last hunt, {died}",
 ]
-fallback = ["not hunting atm", "not out hunting right now", "no hunt to tell you about yet"]
+fallback = ["not hunting atm", "not out hunting right now"]
 
 [[talk.small.language.answer]]
 game = true
-hear = ["up for a hunt", "up for hunting", "up for a team hunt"]
+personal = true
+hear = ["anybody up for a hunt", "anyone up for a hunt", "anybody up for hunting", "anyone up for hunting",
+        "anybody up for a team hunt", "anyone up for a team hunt", "up for a hunt", "up for hunting", "up for a team hunt"]
 say = [
-  "already hunting {hunting}", "on {hunting} atm", "hunting {hunting} right now",
+  "already hunting{hunting}", "out hunting{hunting} atm", "hunting{hunting} right now",
   "{doing} near {nearby}", "near {nearby}, {doing}", "im near {nearby}, {doing} atm",
 ]
 fallback = ["near {nearby}, not hunting atm", "not hunting right now, near {nearby}"]
 
 [[talk.small.language.answer]]
 game = true
-hear = ["any news", "whats new", "what s new"]
+personal = true
+hear = ["any news", "any news from anybody", "any news from anyone", "whats new", "what s new"]
 say = ["found {find} :)", "got lucky, found {find}", "nice find for me, {find}"]
-fallback = ["lvl {level} now :)", "im level {level} now", "up to lvl {level}"]
+fallback = ["lvl {level} now :)", "im level {level} now"]
 
 [[talk.small.language.answer]]
 game = true

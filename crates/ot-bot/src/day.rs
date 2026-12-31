@@ -907,6 +907,7 @@ mod tests {
                 say: Vec::new(),
                 fallback: Vec::new(),
                 game: false,
+                personal: false,
                 reaction: false,
                 beginners: false,
                 remembered: None,

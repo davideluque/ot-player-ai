@@ -132,7 +132,7 @@ struct Typing {
 pub(super) struct Channel {
     pub(super) joined: bool,
     find: Option<(u16, f64)>,
-    pub(super) answer: Option<Pending>,
+    pub(super) answer: Option<Pending<super::ChannelLines>>,
     typing: Option<Typing>,
 }
 
@@ -268,7 +268,8 @@ impl Talker {
                 }
                 return;
             }
-            let speech = Speech::Channel { channel: id, text: answer.text };
+            let Some(text) = answer.words.choose(scene, &answer.to, rng) else { return };
+            let speech = Speech::Channel { channel: id, text };
             if voice.answering(answer.reply, |v| v.say_typed(speech, now)) {
                 let to = answer.to.to_lowercase();
                 if let Some(talk) = self.talks.get_mut(&(to.clone(), ot_game::Voice::Channel)) {
@@ -513,14 +514,72 @@ mod tests {
     }
 
     #[test]
+    fn a_delayed_answer_uses_the_facts_at_the_end_of_the_fight_or_falls_back() {
+        for (question, expected) in
+            [("ben what level?", Some("9")), ("ben where are you hunting?", Some("not")), ("ben what vocation?", None)]
+        {
+            let (mut brain, mut world) = bot("Ben");
+            play(&mut brain, &world, 2..10);
+            let (here, calm) = (world.pos, world.conditions);
+            brain.shared.knowledge = Rc::new(crate::knowledge::tests::islands());
+            brain.shared.vocation = "knight".into();
+            brain.trip = Some(0);
+            world.pos = Some(brain.shared.knowledge.grounds[0].center);
+            world.conditions = calm.with(Condition::InAFight);
+            brain.on_events(&world, &[heard(&world, "Visitor", question)], 10.0);
+            assert!(brain.talker.channel.answer.is_some());
+            brain.trip = None;
+            brain.shared.vocation.clear();
+            world.stats.level = 9;
+            (world.pos, world.conditions) = (here, calm);
+            let lines = play(&mut brain, &world, 60..70);
+            assert_eq!(lines.len(), usize::from(expected.is_some()), "{question}");
+            if let Some(word) = expected {
+                assert!(lines[0].contains(word), "{lines:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn an_unnamed_ground_is_still_a_hunt() {
+        let (mut brain, mut world) = bot("Ben");
+        play(&mut brain, &world, 2..10);
+        let mut map = crate::knowledge::tests::islands();
+        map.grounds[0].monsters[0].0 = "{unknown}".into();
+        world.pos = Some(map.grounds[0].center);
+        brain.shared.knowledge = Rc::new(map);
+        brain.trip = Some(0);
+        brain.on_events(&world, &[heard(&world, "Visitor", "ben where are you hunting?")], 10.0);
+        let lines = play(&mut brain, &world, 11..35);
+        assert_eq!(lines.len(), 1);
+        assert!(lines[0].contains("hunting") && !lines[0].starts_with("no") && !lines[0].contains('{'), "{lines:?}");
+    }
+
+    #[test]
+    fn personal_questions_do_not_start_a_talk_in_the_channel() {
+        let (mut brain, world) = bot("Ben");
+        play(&mut brain, &world, 2..10);
+        for question in [
+            "bob how was your hunt?",
+            "where are you hunting?",
+            "any luck?",
+            "bob whats new?",
+            "are you up for a hunt?",
+        ] {
+            brain.on_events(&world, &[heard(&world, "Visitor", question)], 10.0);
+            assert!(brain.talker.channel.answer.is_none(), "{question}");
+        }
+    }
+
+    #[test]
     fn a_hunt_answer_uses_the_ground_and_what_happened_there() {
         for (question, earned, ran, died, tells) in [
-            ("where are you hunting?", 0, 0, 0, "snake"),
+            ("Ben where are you hunting?", 0, 0, 0, "snake"),
             ("Ben what are you hunting?", 0, 0, 0, "snake"),
             ("anybody up for a hunt?", 0, 0, 0, "snake"),
             ("Ben how was your hunt today", 30, 20, 10, "snake"),
-            ("any luck?", 30, 30, 10, "run"),
-            ("how did the hunt go?", 30, 20, 30, "died"),
+            ("Ben any luck?", 30, 30, 10, "run"),
+            ("Ben how did the hunt go?", 30, 20, 30, "died"),
         ] {
             let (mut brain, mut world) = bot("Ben");
             play(&mut brain, &world, 2..10);
@@ -670,7 +729,7 @@ mod tests {
     }
 
     #[test]
-    fn just_one_of_the_named_bots_answers_a_group_question() {
+    fn a_fighting_bot_leaves_a_group_question_to_one_of_the_other_names() {
         let names = ["Ben Moss", "Cat Lake", "Dan Hill", "Pip Reed", "Tom"];
         let mut bots = names.map(bot);
         let partners = Rc::clone(&bots[0].0.shared.partners);
@@ -680,10 +739,12 @@ mod tests {
             play(brain, world, 2..10);
             brain.on_events(world, &[heard(world, "Someone", "hi all")], 9.5);
         }
+        bots[0].1.conditions = bots[0].1.conditions.with(Condition::InAFight);
         for (brain, world) in &mut bots {
             let question = "Pip, Ben, Cat, Dan: where are you hunting?";
             brain.on_events(world, &[heard(world, "Visitor", question)], 10.0);
         }
+        assert!(bots[0].0.talker.channel.answer.is_none());
         assert!(bots[4].0.talker.channel.answer.is_none());
         assert_eq!(bots.iter().filter(|(b, _)| b.talker.channel.answer.is_some()).count(), 1);
         let replies: usize = bots.iter_mut().map(|(b, w)| play(b, w, 11..35).len()).sum();
