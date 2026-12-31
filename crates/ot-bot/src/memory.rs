@@ -14,6 +14,7 @@ use crate::log;
 use anyhow::{bail, Context, Result};
 use ot_game::Position;
 use rusqlite::{params, Connection, OptionalExtension};
+use std::cell::RefCell;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{channel, Receiver, RecvTimeoutError, Sender};
@@ -136,7 +137,7 @@ pub enum What {
     Stole,
     /// Was at the bot when it died.
     Killed,
-    /// Fell while the bot was fighting them.
+    /// Fell soon after the bot struck them.
     Avenged,
     /// The other way round: the bot went for them of its own accord.
     PickedOn,
@@ -456,9 +457,27 @@ struct Pause {
 pub(crate) struct Peace {
     players: HashMap<String, Pause>,
     notes: Option<Sender<Note>>,
+    checked: RefCell<HashMap<String, bool>>,
 }
 
 impl Peace {
+    pub fn is_empty(&self) -> bool {
+        self.players.is_empty()
+    }
+
+    /// Bots take turns. The gate, plans and spells share the answer for this turn.
+    pub fn next_turn(&mut self) {
+        self.checked.get_mut().clear();
+    }
+
+    pub fn holds_this_turn(&self, name: &str, clock: impl FnOnce() -> f64) -> bool {
+        if self.is_empty() {
+            return false;
+        }
+        let mut checked = self.checked.borrow_mut();
+        *checked.entry(name.to_lowercase()).or_insert_with(|| self.holds(name, clock() as u64))
+    }
+
     pub fn holds(&self, name: &str, now: u64) -> bool {
         self.players.get(&name.to_lowercase()).is_some_and(|p| now < p.until)
     }
@@ -474,6 +493,7 @@ impl Peace {
         let announce = old.is_none_or(|p| !p.died);
         let pause = Pause { began: now, until: now + seconds, died };
         if old.is_none_or(|p| p.until < pause.until || !p.died) {
+            self.checked.get_mut().insert(who.clone(), true);
             self.players.insert(who.clone(), pause);
             self.write(who, Some(pause));
         }
@@ -483,12 +503,14 @@ impl Peace {
     pub fn end(&mut self, name: &str) {
         let who = name.to_lowercase();
         if self.players.remove(&who).is_some() {
+            self.checked.get_mut().insert(who.clone(), false);
             self.write(who, None);
         }
     }
 
     /// A reload can shorten an existing promise, never renew it.
     pub fn limit(&mut self, seconds: impl Fn(bool) -> u64) {
+        self.checked.get_mut().clear();
         for (who, pause) in &mut self.players {
             let until = pause.began + seconds(pause.died);
             if until < pause.until {
@@ -527,7 +549,7 @@ impl Memory {
         let all = read(&db, world, now).with_context(|| format!("cannot read {}", path.display()))?;
         let (notes, inbox) = channel();
         let players = read_peace(&db, world, now)?;
-        let peace = Peace { players, notes: Some(notes.clone()) };
+        let peace = Peace { players, notes: Some(notes.clone()), ..Peace::default() };
         let (path, world) = (path.to_path_buf(), world.to_string());
         let thread =
             std::thread::Builder::new().name("memory".into()).spawn(move || write_down(&db, &path, &world, &inbox))?;
@@ -1015,6 +1037,24 @@ mod tests {
         };
         assert_eq!(Memory::open(&folder.file(), "here").unwrap().of("mira").0, expected);
         assert_eq!(Memory::open(&folder.file(), "there").unwrap().of("mira").0, Remembered::default());
+    }
+
+    #[test]
+    fn one_answer_per_player_per_turn_unless_the_peace_changes() {
+        let mut peace = Peace::default();
+        peace.begin("Ana", 100, 60, false);
+        peace.next_turn();
+        let again = || -> f64 { panic!("asked twice in the same turn") };
+        assert!(peace.holds_this_turn("ana", || 159.0));
+        assert!(peace.holds_this_turn("ANA", again));
+        assert!(!peace.holds_this_turn("Ben", || 159.0));
+        assert!(!peace.holds_this_turn("ben", again));
+        peace.begin("Ben", 159, 60, false);
+        assert!(peace.holds_this_turn("BEN", again));
+        peace.end("Ben");
+        assert!(!peace.holds_this_turn("Ben", again));
+        peace.next_turn();
+        assert!(!peace.holds_this_turn("Ana", || 160.0));
     }
 
     #[test]

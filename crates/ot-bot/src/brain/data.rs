@@ -134,7 +134,6 @@ pub struct PlanDef {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Hunts {
     pub skulls: bool,
-    pub never: Vec<String>,
     pub stranger: f64,
     pub rival: f64,
     pub enemy: f64,
@@ -148,7 +147,6 @@ impl Default for Hunts {
     fn default() -> Self {
         Self {
             skulls: false,
-            never: Vec::new(),
             stranger: 0.6,
             rival: 0.75,
             enemy: 0.9,
@@ -368,7 +366,6 @@ fn parse_hunts(entry: &Value, at: String) -> Result<Hunts> {
     let missing = |key: &str| anyhow!("{at}: needs `{key}`");
     let skulls =
         f.get("skulls").and_then(Value::as_bool).ok_or_else(|| anyhow!("{at}: `skulls` must be true or false"))?;
-    let never = f.names("never")?;
     let red = f.get("red").ok_or_else(|| missing("red"))?;
     let mut red = Fields::new(red, format!("{at}.red"))?;
     let mut chance = |key: &'static str| red.number_in(key, 0.0, 1.0)?.ok_or_else(|| missing(key));
@@ -386,7 +383,7 @@ fn parse_hunts(entry: &Value, at: String) -> Result<Hunts> {
         bail!("{at}: peace after an escape cannot last longer than after a death");
     }
     f.finish()?;
-    Ok(Hunts { skulls, never, stranger, rival, enemy, far_from_safety, weakest, peace_days, peace_minutes })
+    Ok(Hunts { skulls, stranger, rival, enemy, far_from_safety, weakest, peace_days, peace_minutes })
 }
 
 fn parse_goal(name: &str, value: &Value, at: String) -> Result<GoalDef> {
@@ -1625,13 +1622,12 @@ steps = [{ wait = [1, 3] }, { turn = "random" }, { turn = "north" }, { wait = 2 
         let hunts = r#"
 [players.hunts]
 skulls = true
-never = ["  AnA  "]
 red = { stranger = 0.6, rival = 0.75, enemy = 0.9 }
 far_from_safety = 15
 weakest = 0.5
 "#;
         let settings = format!("{GOOD}{hunts}");
-        let expected = Hunts { skulls: true, never: vec!["ana".into()], ..Hunts::default() };
+        let expected = Hunts { skulls: true, ..Hunts::default() };
         assert_eq!(load(&settings).unwrap().hunts, expected);
         let custom = load(&format!("{settings}peace_days = 2\npeace_minutes = 15")).unwrap();
         assert_eq!(custom.hunts, Hunts { peace_days: 2, peace_minutes: 15, ..expected });
@@ -1641,7 +1637,7 @@ weakest = 0.5
         for (from, to) in [
             ("skulls = true", "skulls = 1"),
             ("skulls = true", "skulls = true\nwhite = true"),
-            ("AnA", " "),
+            ("skulls = true", "skulls = true\nnever = []"),
             ("0.6", "nan"),
             ("0.75", "-0.1"),
             ("0.9", "1.1"),

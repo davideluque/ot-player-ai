@@ -145,6 +145,7 @@ impl Temperament {
 pub struct Temperaments {
     /// The one switch for real players. Bots still fight each other.
     pub real_players: RealPlayers,
+    pub never_hunted: Vec<String>,
     /// Whether thieves take from real players' kills too, or only from other bots'.
     pub steal_from_real_players: bool,
     pub lines: super::duel::Lines,
@@ -154,6 +155,10 @@ pub struct Temperaments {
 }
 
 impl Temperaments {
+    pub(crate) fn may_hunt(&self, name: &str) -> bool {
+        !name.is_empty() && (self.never_hunted.is_empty() || !self.never_hunted.contains(&name.to_lowercase()))
+    }
+
     /// The temperament of the bot of this name: always the same for the same
     /// name and the same chances. `forced` names one outright (the bots file).
     pub fn of(&self, bot: &str, forced: Option<&str>) -> Temperament {
@@ -252,6 +257,7 @@ pub struct People {
     content_until: f64,
     /// Until when a thief that was told off keeps its hands off what others killed.
     hands_off_until: f64,
+    /// Until when each player is answering a fight this bot started.
     picked_on: Vec<(String, f64)>,
     /// Whose return blows count as self-defence after we helped a friend, and until when.
     helped_against: HashMap<String, f64>,
@@ -290,7 +296,7 @@ impl People {
         for moment in remembered.moments.iter().filter(|moment| moment.what == What::PickedOn) {
             let at = -(now.saturating_sub(moment.at) as f64);
             people.picked_at = Some(at);
-            people.picked_on.push((moment.name.to_lowercase(), at));
+            people.picked_on.push((moment.name.to_lowercase(), at + PICKED_ON_SECONDS));
         }
         people.moments = remembered.moments;
         people.voyages = remembered.voyages;
@@ -440,11 +446,15 @@ impl People {
 
     /// The bot goes for somebody of its own accord.
     pub fn picks_on(&mut self, name: &str, now: f64) {
+        self.picks_on_for(name, now, PICKED_ON_SECONDS);
+    }
+
+    pub(super) fn picks_on_for(&mut self, name: &str, now: f64, seconds: f64) {
         self.facts.push(crate::day::Fact::Picked(name.into()));
         let at = now + self.session_began;
         self.picked_at = Some(at);
-        self.picked_on.retain(|(_, since)| at - since < PICKED_ON_SECONDS);
-        self.picked_on.push((name.to_lowercase(), at));
+        self.picked_on.retain(|(_, until)| at < *until);
+        self.picked_on.push((name.to_lowercase(), at + seconds));
         self.keep(name, What::PickedOn, None);
     }
 
@@ -475,7 +485,15 @@ impl People {
 
     pub(super) fn picked_on(&self, name: &str, now: f64) -> bool {
         let (at, name_lower) = (now + self.session_began, name.to_lowercase());
-        self.picked_on.iter().any(|(who, since)| *who == name_lower && at - since < PICKED_ON_SECONDS)
+        self.picked_on.iter().any(|(who, until)| *who == name_lower && at < *until)
+    }
+
+    /// Keep the diary and the time of the pick. Only the excuse for hitting back expires early.
+    pub(super) fn hunt_ended(&mut self, name: &str, until: f64) {
+        let until = self.session_began + until;
+        if let Some((_, expires)) = self.picked_on.iter_mut().rfind(|(who, _)| who.as_str() == name) {
+            *expires = (*expires).min(until);
+        }
     }
 
     pub(super) fn helps_against(&mut self, name: &str, now: f64) {
@@ -763,6 +781,7 @@ mod tests {
         let kind = |name: &str, chance: f64| Temperament { name: name.into(), chance, ..Temperament::neutral() };
         Temperaments {
             real_players: RealPlayers::Off,
+            never_hunted: Vec::new(),
             steal_from_real_players: false,
             lines: Default::default(),
             quarrel_lines: Default::default(),

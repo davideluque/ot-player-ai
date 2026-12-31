@@ -258,7 +258,7 @@ struct Nearby {
     island: bool,
     beginner: bool,
     blows: Vec<(u32, f64)>,
-    watching: bool,
+    watching: Option<bool>,
     gives_way: bool,
 }
 
@@ -691,7 +691,7 @@ impl Brain {
     }
 
     pub fn leave(&mut self, out: &mut Vec<Deed>) {
-        self.end_skull_hunt("leaving the game");
+        self.finish_skull_hunt("leaving the game", self.skull_hunt.turn);
         self.reflexes.stand_down(&mut self.mover, out);
         self.pack.leave_the_bodies(out);
         self.end_trip();
@@ -911,9 +911,15 @@ impl Brain {
         let place = if beginner { self.ground_here(here, now).map(|g| g.center) } else { None };
         self.company.sees_beginner(place, now);
         self.reflexes.let_go(world, &self.shared.knowledge, here);
+        self.meet_skulls(world, here, now);
+        self.keep_the_peace(world, now, out);
+        self.reflexes.update_truces(world, now);
         let blows = self.reflexes.blows_of_players(world, now);
-        self.meet_skulls(world, here, &blows, now);
-        let watching = self.sees_skulls(world, here, &blows, now);
+        let watching = self.skull_hunt.due().is_empty().then(|| {
+            let people = Rc::clone(&self.shared.people);
+            let mut people = people.borrow_mut();
+            self.sees_skulls(world, here, &blows, &mut people, now)
+        });
         self.answer_place(now, out);
         let gives_way = !self.skulls.is_empty() || self.company.gives_way(now, self.behavior.company.stay_away_minutes);
         if gives_way {
@@ -937,7 +943,6 @@ impl Brain {
         // Whether it is on its way somewhere: a new plan has yet to set out.
         let walking = *self.mover.state() == crate::mover::MoveState::Moving;
         self.feels_the_hour(world, now);
-        self.keep_the_peace(world, now, out);
         out.append(&mut self.outbox);
         self.shared.people.borrow_mut().here = world.pos;
         self.answer_complaints(now, out);
@@ -982,8 +987,12 @@ impl Brain {
         let online = Rc::clone(&self.shared.online);
         // The ordinary prowler gets no second choice about a skull, even on another bot.
         let hunts = self.behavior.hunts.skulls;
+        let bands = Rc::clone(&self.shared.bands);
+        let clock = self.clock;
         let fair_game = move |name: &str| {
-            (attack_real || online.borrow().contains(&name.to_lowercase()))
+            behavior.temperaments.may_hunt(name)
+                && (attack_real || online.borrow().contains(&name.to_lowercase()))
+                && !bands.borrow().peace.holds_this_turn(name, clock)
                 && !(hunts
                     && company::by_name(world, name)
                         .is_some_and(|c| matches!(c.skull, ot_game::Skull::Red | ot_game::Skull::Black)))
@@ -1063,11 +1072,7 @@ impl Brain {
 impl Drop for Brain {
     /// A bot that leaves the game keeps no spot.
     fn drop(&mut self) {
-        let before = self.notes.len();
-        self.end_skull_hunt("lost connection");
-        for story in &self.notes[before..] {
-            crate::log::line(&self.shared.name, &story.log);
-        }
+        self.drop_skull_claim();
         self.shared.claims.borrow_mut().release(self.shared.owner);
         self.shared.claims.borrow_mut().hunts_no_more(self.shared.owner);
         self.shared.bands.borrow_mut().gone(self.shared.owner);

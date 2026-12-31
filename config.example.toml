@@ -32,6 +32,8 @@ max_online = 20
 # friends may help against that attacker alone. "full" allows starting fights.
 # If omitted, behavior/temperament.toml decides.
 on_real_players = "defend"
+# Bots never start fights with these players. They can still defend themselves.
+# never_hunted = ["Name"]
 # Let thieves take from real players' kills and ordinary hunters search
 # abandoned bodies of fallen players. Independent of on_real_players.
 steal_from_real_players = false

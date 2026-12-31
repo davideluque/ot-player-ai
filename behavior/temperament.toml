@@ -20,7 +20,6 @@ on_real_players = "defend"
 # With attacks off nobody is hunted. Friends and hunting partners are always safe.
 [players.hunts]
 skulls = false
-never = []             # Players to leave in peace, however their names are capitalised.
 red = { stranger = 0.6, rival = 0.75, enemy = 0.9 }
 far_from_safety = 15   # Both must be at least this many tiles from a protection zone.
 weakest = 0.5          # Leave players who look below half the bot's level in peace.
