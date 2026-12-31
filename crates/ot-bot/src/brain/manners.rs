@@ -2,6 +2,7 @@
 //! someone walks straight at you; do not stand around in a doorway.
 
 use super::pieces::{self, Surroundings};
+use super::{Brain, World};
 use crate::mover::{MoveState, Mover};
 use crate::rng::Rng;
 use ot_game::{CreatureKind, Direction, Position};
@@ -114,6 +115,24 @@ impl Manners {
 
 fn step_n(from: Position, dir: Direction, n: u32) -> Option<Position> {
     (0..n).try_fold(from, |pos, _| pos.step(dir))
+}
+
+impl Brain {
+    pub(super) fn mind_manners(&mut self, world: &World, in_company: bool, now: f64) {
+        let around = pieces::Surroundings {
+            world,
+            knowledge: &self.shared.knowledge,
+            claims: &self.shared.claims,
+            owner: self.shared.owner,
+        };
+        let about = match (in_company, self.trip) {
+            (true, _) => About::Company,
+            _ if self.at_a_counter => About::Counter,
+            (false, Some(_)) => About::Hunt,
+            (false, None) => About::Town,
+        };
+        self.manners.tick(&around, &mut self.mover, self.last_step, about, now, &mut self.rng);
+    }
 }
 
 #[cfg(test)]

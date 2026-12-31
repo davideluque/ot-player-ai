@@ -13,6 +13,7 @@ use super::pieces::Surroundings;
 use super::reflexes::Reflexes;
 use super::talk::Hearings;
 use super::temperament::People;
+use super::{band, pack, Brain, Fight, Hunt};
 use crate::api::stories::{Story, Topic};
 use crate::day::talks::{Line, Outcome, Reply};
 use crate::knowledge::Knowledge;
@@ -1295,6 +1296,123 @@ pub fn spare_potion(world: &World, kinds: &[super::reflexes::Potion], pack: &Pac
         }
     }
     weakest.filter(|_| total > OWN_POTIONS)
+}
+
+impl Brain {
+    pub(super) fn answer_place(&mut self, now: f64, out: &mut Vec<Deed>) {
+        let minutes = self.behavior.company.stay_away_minutes;
+        self.company.answer_place(&mut self.voice, &mut self.rng, minutes, now, out);
+        if let Some(place) = self.company.asked_away() {
+            self.leave_place(place, now);
+        }
+    }
+
+    pub(super) fn leave_place(&mut self, place: Position, now: f64) {
+        let hold = std::time::Duration::from_secs_f64(self.behavior.company.stay_away_minutes * 60.0);
+        self.shared.claims.borrow_mut().keep_away_from(place, self.shared.owner, hold);
+        self.caught.goes();
+        self.rescuer.was_asked_away(now);
+    }
+
+    pub(super) fn join_company(
+        &mut self,
+        world: &World,
+        hunt: &Hunt,
+        fight: &Fight<'_>,
+        people: &mut People,
+        now: f64,
+        out: &mut Vec<Deed>,
+    ) -> Option<String> {
+        let Hunt { hunt_share, .. } = *hunt;
+        let kit = hunt.stock.kit;
+        let Fight { here, brave, harmless, .. } = *fight;
+        let around = Surroundings {
+            world,
+            knowledge: &self.shared.knowledge,
+            claims: &self.shared.claims,
+            owner: self.shared.owner,
+        };
+        let defs = &self.behavior.reflexes;
+        // Somebody asked it along: that comes before any plan of its own.
+        let at_me = self.reflexes.monsters_attacking(defs, world, now);
+        if let Some(cur) = self.chooser.current.filter(|_| self.company.begins(now) && !self.at_a_counter) {
+            // Before the yes is said: a plan let go of takes back its own lines.
+            self.plans[cur].reset(&mut self.mover, &mut self.voice);
+        }
+        // What has just fallen, before it is decided whether there is anything left to take.
+        let follows = self.shared.bands.borrow().follows(self.shared.owner);
+        if self.behavior.pack.loot.is_some() && follows {
+            let target = self.reflexes.target().filter(|id| !self.company.is_theirs(*id));
+            self.pack.watch(world, &self.shared.knowledge, target, now);
+        }
+        let leaves = self.company.is_leaving();
+        let company = {
+            let bots = self.shared.bots.borrow();
+            let scene = Scene {
+                around,
+                defs: &self.behavior.company,
+                bots: &bots,
+                bands: &self.shared.bands,
+                social: self.personality.social,
+                patient: self.personality.patient,
+                lazy: self.personality.lazy,
+                busy: self.at_a_counter,
+                spent: self.spent
+                    || self.bare
+                    || (follows && self.unload)
+                    || kit.armed == pack::Armed::Empty
+                    || hunt_share == 0.0,
+                harmless,
+                must_leave: self.making_room.is_some(),
+                ground: None,
+                brave,
+                at_me: &at_me,
+                bodies_left: self.pack.has_bodies(),
+                potions: defs.heal.as_ref().map_or(&[], |heal| heal.potions.as_slice()),
+                now,
+            };
+            let (voice, mover, reflexes) = (&mut self.voice, &mut self.mover, &mut self.reflexes);
+            self.company.tick(&scene, people, voice, reflexes, mover, &self.pack, &mut self.rng, out)
+        };
+        if leaves && self.company.with().is_none() {
+            // Its time is up: whatever still lies here stays here.
+            self.pack.leave_the_bodies(out);
+        }
+        match &self.behavior.pack.loot {
+            // Between fights, and between blows, its share of the bodies.
+            Some(loot) if company.is_some() && self.shared.bands.borrow().follows(self.shared.owner) => {
+                let (knowledge, target) = (&self.shared.knowledge, self.reflexes.target());
+                let hold = self.reflexes.remedy_pending(now);
+                self.pack.watch(world, knowledge, target.filter(|id| !self.company.is_theirs(*id)), now);
+                let (mover, rng) = (&mut self.mover, &mut self.rng);
+                let beside = self.company.with().and_then(|name| by_name(world, name));
+                let together = beside.is_some_and(|c| c.pos.z == here.z && c.pos.distance(here) <= band::BEHIND_TILES);
+                if target.is_some() || !at_me.is_empty() || !together {
+                    self.pack.loot_in_reach(loot, world, knowledge, mover, rng, hold, now, out);
+                    company
+                } else if self.pack.loot(loot, world, knowledge, mover, rng, hold, now, out) {
+                    Some("with the others: looting".to_string())
+                } else {
+                    company
+                }
+            }
+            _ => company,
+        }
+    }
+
+    pub(super) fn go_with_company(&mut self, doing: String, now: f64, out: &mut Vec<Deed>) {
+        let goals = &self.behavior.goals;
+        if self.chooser.current.is_some() {
+            // Whatever it was about is dropped for them.
+            self.finds.forget_the_job();
+            self.pack.leave_the_bodies(out);
+            self.chooser.finished(goals, false, now);
+            (self.trip, self.trip_over, self.plan_fights) = (None, false, false);
+        }
+        self.status.goal = Some("company".into());
+        self.status.reason.clear();
+        self.status.activity = doing;
+    }
 }
 
 #[cfg(test)]

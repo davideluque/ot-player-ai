@@ -11,6 +11,7 @@
 
 use super::relations::{RelationDefs, Tie};
 use super::talk::channel::Kind as News;
+use super::{Brain, World};
 use crate::api::stories::{Story, Topic};
 use crate::memory::{Bond, Hunts, Moment, Pen, Promotion, Remembered, Voyage, What};
 use crate::rng::Rng;
@@ -678,6 +679,33 @@ impl People {
             format!("{} {:+.0}{tie} (helped {}, hurt {}{did})", name.to_lowercase(), s.score, s.helped, s.hurt)
         };
         self.known().into_iter().map(line).collect()
+    }
+}
+
+impl Brain {
+    /// Late in the server's day, after hours of hunting, some get naughty.
+    pub(super) fn feels_the_hour(&mut self, world: &World, now: f64) {
+        // Once a second is often enough for that.
+        if self.counted_to.is_some_and(|at| now - at < 1.0) {
+            return;
+        }
+        let since = self.counted_to.replace(now).unwrap_or(now);
+        let clock = (self.clock)();
+        let (Some(day), Some(left)) = (world.rules.day(clock), world.rules.restarts_after(clock)) else { return };
+        let hunting = if self.status.doing == "hunting" { (now - since).clamp(0.0, 5.0) } else { 0.0 };
+        let hunted = self.shared.people.borrow_mut().hunted_today(day, hunting);
+        let nature = || self.behavior.temperaments.of(&self.shared.born, self.shared.temperament.as_deref());
+        let nature = if self.naughty { nature() } else { self.temper.clone() };
+        let naughty = nature.is_late_and_naughty(&self.shared.born, &Today { day, hunted, left });
+        if naughty != self.naughty {
+            self.naughty = naughty;
+            self.temper = if naughty { nature.turned_naughty() } else { nature };
+            self.notes.push(if naughty {
+                format!("feels like trouble: it is late, and they have hunted for {:.0} hours", hunted / 3600.0).into()
+            } else {
+                "is their old self again".into()
+            });
+        }
     }
 }
 

@@ -6,6 +6,8 @@
 //! one must be for a place. A bot's courage says how far it will go beyond that.
 //! On the mainland it also remembers its own hunts there.
 
+use super::talk::channel::Kind as News;
+use super::{talk, tree, Brain, Visit, CAN_HUNT_HOLDS_SECONDS, CROWDED_REACH};
 use crate::danger::Fits;
 pub use crate::knowledge::feared;
 use crate::knowledge::{walking_distance, Claims, Ground, Knowledge, PlaceKind, Prey, WILD_MARGIN};
@@ -775,6 +777,197 @@ pub fn prey(
         .filter(|c| pushy || !players.iter().any(|p| p.z == c.pos.z && p.distance(c.pos) <= 1))
         .min_by_key(|c| (by_spell.contains(&c.id), !hits(c.pos), c.pos.distance(here), c.id))
         .map(|c| c.id)
+}
+
+impl Brain {
+    /// The share of the wish that counts in the draw, then the share of the usual
+    /// hunting time and of the rate at which the wish returns.
+    pub(super) fn hunt_share(&self, world: &World) -> (f64, f64) {
+        let rates = &self.behavior.needs;
+        let Some(until) = rates.island_until_level else { return (1.0, 1.0) };
+        let level = u32::from(world.stats.level);
+        if level <= 1 || !self.shared.on_island(world) || self.home_city() != self.shared.knowledge.beginners() {
+            return (1.0, 1.0);
+        }
+        // A full wish still gets nearly half the draws against hanging out. At three tenths
+        // of the usual pace a middling villager hunts for about 13 minutes and rests for 50.
+        if level >= until {
+            return (rates.island_hunt_floor, 0.3);
+        }
+        let share = f64::from(until - level) / f64::from(until);
+        (share.max(rates.island_hunt_floor), 1.0)
+    }
+
+    /// The hunting ground the bot is out for, by itself or with other bots.
+    pub(super) fn hunting_ground(&self) -> Option<&crate::knowledge::Ground> {
+        let along = || self.shared.bands.borrow().goes_with(self.shared.owner).and_then(|(ground, _)| ground);
+        let ground = self.trip.filter(|_| !self.trip_over).or_else(along)?;
+        self.shared.knowledge.grounds.get(ground)
+    }
+
+    pub(super) fn ground_here(&self, here: Position, now: f64) -> Option<&crate::knowledge::Ground> {
+        match self.hunting_ground() {
+            Some(g) => tree::is_on(g, here).then_some(g),
+            // Following a player it has picked no ground of its own.
+            None if self.company.with().is_some() || self.company.begins(now) => {
+                self.shared.knowledge.grounds.iter().find(|g| tree::is_on(g, here))
+            }
+            None => None,
+        }
+    }
+
+    /// The ground it is actually on. It may have dropped the plan to run for its life.
+    pub(super) fn ground_at(&self, here: Position) -> Option<Position> {
+        let knowledge = &self.shared.knowledge;
+        if self.behavior.hunt_memory.is_none() || self.shared.island_at(here) || knowledge.is_safe(here) {
+            return None;
+        }
+        let chosen = self.hunting_ground().filter(|g| tree::is_on(g, here));
+        let nearest = || {
+            let region = knowledge.region(here);
+            knowledge
+                .grounds
+                .iter()
+                .filter(|g| g.region == region && tree::is_on(g, here))
+                .min_by_key(|g| g.center.distance(here))
+        };
+        chosen.or_else(nearest).map(|g| g.center)
+    }
+
+    // Only death costs experience. Keep the last standing before the loss,
+    // even if the server takes several turns to tell us about the death.
+    pub(super) fn update_visit(&mut self, world: &World) {
+        self.level_alive = self.level_alive.max(world.stats.level);
+        let Some(mut visit) = self.visit.take() else { return };
+        if u64::from(world.stats.experience) >= visit.last.experience {
+            visit.last = self.standing(world);
+        }
+        self.visit = Some(visit);
+    }
+
+    pub(super) fn track_hunt(&mut self, world: &World, now: f64) {
+        let ground = self.hunting_ground().filter(|_| !self.fleeing && self.behavior.hunt_memory.is_some());
+        let Some(ground) = ground else {
+            self.finish_visit(world, now);
+            return;
+        };
+        let center = ground.center;
+        if self.visit.as_ref().is_some_and(|v| v.center == center) {
+            self.update_visit(world);
+            return;
+        }
+        let arrived = world.pos.is_some_and(|here| tree::is_on(ground, here)) && !self.shared.on_island(world);
+        let main = ground.main_prey().filter(|_| arrived).map(str::to_lowercase);
+        self.record_visit(world, now);
+        if let Some(kind) = main {
+            let before = self.standing(world);
+            self.visit = Some(Visit { center, began: now, before, last: before, fallback: Some(kind) });
+        }
+    }
+
+    /// The last visit ends the trip. It may already be over if the bot was between grounds.
+    pub(crate) fn finish_visit(&mut self, world: &World, now: f64) {
+        self.record_visit(world, now);
+        if !self.trip_prey.is_empty() {
+            let prey = std::mem::take(&mut self.trip_prey);
+            if let Some(def) = self.behavior.hunt_memory {
+                self.shared.people.borrow_mut().recent_prey.hunted(prey, def);
+            }
+        }
+    }
+
+    fn record_visit(&mut self, world: &World, now: f64) {
+        self.update_visit(world);
+        let (Some(visit), Some(def)) = (self.visit.take(), self.behavior.hunt_memory) else { return };
+        if visit.last.experience > visit.before.experience {
+            self.trip_prey.extend(visit.fallback);
+        }
+        let minutes = (now - visit.began) / 60.0;
+        if minutes < def.min_minutes {
+            return;
+        }
+        let experience = visit.last.experience.saturating_sub(visit.before.experience) as f64 / minutes;
+        let gold = f64::from(visit.last.gold.saturating_sub(visit.before.gold)) / minutes;
+        let mut people = self.shared.people.borrow_mut();
+        people.last_gain = Some((visit.center, experience > 0.0 || gold > 0.0));
+        people.hunted_at(visit.center, |h| {
+            h.earned(experience, gold, def.latest, crate::wardrobe::today());
+        });
+        if world.rules.talk.public.is_some() && self.behavior.talk.is_some() && self.channel_rng.chance(0.2) {
+            if let Some(place) = self.name_of_hunt(visit.center) {
+                people.happened(News::Hunted, place, now);
+            }
+        }
+    }
+
+    fn name_of_hunt(&self, center: Position) -> Option<String> {
+        let knowledge = &self.shared.knowledge;
+        let ground = knowledge.grounds.iter().find(|g| g.center == center)?;
+        let monster = ground.main_prey()?;
+        let town = knowledge.area(center)?;
+        let place = format!("{monster} near {town}");
+        talk::channel::name_ok(&place).then(|| place.to_lowercase())
+    }
+
+    pub(super) fn hunt_to_tell(&self, world: &World, now: f64) -> Option<(talk::Hunt, String)> {
+        use talk::Hunt;
+        if let Some(ground) = world.pos.and_then(|here| self.ground_here(here, now)).filter(|_| !self.fleeing) {
+            return Some((Hunt::Hunting, self.name_of_hunt(ground.center).unwrap_or_default()));
+        }
+        let people = self.shared.people.borrow();
+        if let Some(center) = people.fatal_visit {
+            return Some((Hunt::Died, self.name_of_hunt(center)?));
+        }
+        let latest = |h: &crate::memory::Hunts| h.earned_at.max(h.ran_at).max(h.died_at);
+        let (center, h) = people.grounds().iter().max_by_key(|(_, h)| latest(h))?;
+        let gained = people
+            .last_gain
+            .filter(|(at, _)| at == center)
+            .map_or(h.experience > 0.0 || h.gold > 0.0, |(_, gain)| gain);
+        let at = latest(h);
+        // Earnings can be recorded on the same turn as a death or a flight.
+        let result = if at == 0 {
+            return None;
+        } else if at == h.died_at {
+            Hunt::Died
+        } else if at == h.ran_at {
+            Hunt::Ran
+        } else if gained {
+            Hunt::Earned
+        } else {
+            Hunt::Quiet
+        };
+        Some((result, self.name_of_hunt(*center)?))
+    }
+
+    pub(super) fn check_hunting_grounds(&mut self, world: &World, hunter: Hunter, now: f64) {
+        // Where it could hunt is judged from home, and what it fears, from here.
+        // Finding out means walking the ways there in thought: now and then is enough.
+        // A follower uses support only when judging the leader's ground below.
+        let bonus = hunter.supported_level() > hunter.level;
+        let strength = (hunter.max_health, hunter.bare_handed, hunter.level, hunter.party, hunter.daring, bonus);
+        let grown = strength != self.can_hunt_at_health;
+        if let Some(here) = world.pos.filter(|_| now >= self.can_hunt_known_until || grown) {
+            self.can_hunt_at_health = strength;
+            // Standing somewhere the map does not know as land (pushed onto
+            // something odd, or just arrived), there is no telling: ask again soon.
+            let home = self.shared.knowledge.home(here);
+            let hurts = |name: &str| !self.reflexes.dull.does_nothing_to(world, name, now);
+            self.can_hunt = home.is_some_and(|home| any(&self.shared.knowledge, home, &hunter, hurts));
+            let mut fears = fears(&self.shared.knowledge, here, &hunter);
+            self.crowded.retain(|(_, until)| now < *until);
+            self.can_hunt_known_until = now + if home.is_some() { CAN_HUNT_HOLDS_SECONDS } else { 3.0 };
+            for &(place, until) in &self.crowded {
+                fears.push((place, CROWDED_REACH));
+                self.can_hunt_known_until = self.can_hunt_known_until.min(until);
+            }
+            self.mover.fear(fears);
+        }
+        // With bare hands a bot holds its own only where it would go hunting
+        // that way; anywhere wilder it is as good as unarmed.
+        self.out_of_its_depth = hunter.bare_handed
+            && world.pos.is_some_and(|here| feared(&fears(&self.shared.knowledge, here, &hunter), here));
+    }
 }
 
 #[cfg(test)]

@@ -7,7 +7,9 @@
 
 use super::data::GoalDef;
 use super::pieces::Mind;
+use super::{needs, pack, pieces, shopping, supplies, Brain, Hunt, Needs, Story, World, EVALUATE_EVERY, MANA_BACK};
 use crate::rng::Rng;
+use ot_game::Deed;
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -223,6 +225,146 @@ impl Chooser {
             }
         }
         self.challenger = None;
+    }
+}
+
+impl Brain {
+    pub(super) fn evaluate_goals(
+        &mut self,
+        world: &World,
+        goals: &[GoalDef],
+        hunt: &Hunt,
+        now: f64,
+        out: &mut Vec<Deed>,
+    ) {
+        let Hunt { hunter, own_plans, .. } = *hunt;
+        if now >= self.next_evaluation || (own_plans && self.chooser.current.is_none()) {
+            self.next_evaluation = now + EVALUATE_EVERY;
+            self.check_hunting_grounds(world, hunter, now);
+            let settled_in = self.check_errands(world, goals, &hunt.stock, now);
+            if settled_in {
+                self.think_of_travelling(world, &hunter, now);
+            }
+            let needs = self.choose_goal(world, goals, hunt, now, out);
+            self.renew_claims(world);
+            self.report_goal(goals, &needs);
+        }
+    }
+
+    fn choose_goal(&mut self, world: &World, goals: &[GoalDef], hunt: &Hunt, now: f64, out: &mut Vec<Deed>) -> Needs {
+        let Hunt { own_plans, hunt_share, .. } = *hunt;
+        let supplies::Stock { kit, mana, by_wand, .. } = hunt.stock;
+        let before = self.chooser.current;
+        // Nobody goes hunting with a bow and nothing to shoot, or with a wand and no
+        // mana. Whoever runs out of it on a hunt finds that out there, and the way home
+        // still belongs to the hunt.
+        // Nor does anybody set out with a wand and only some of its mana, however it came
+        // to that: after a flight it is rarely down to its last.
+        let hunts = |goal: usize| goals[goal].satisfies.iter().any(|(need, _)| *need == needs::Need::Hunt);
+        let sets_out = !before.is_some_and(hunts);
+        let (knowledge, defs) = (&self.shared.knowledge, &self.behavior);
+        // With nothing to eat and no money for it, the hunt is what feeds it.
+        self.gathers_mana = by_wand
+            && mana < MANA_BACK
+            && shopping::mends(world, knowledge, &self.pack, &defs.pack, &defs.reflexes, now);
+        let ran_out = kit.armed == pack::Armed::Empty || self.spent || (sets_out && self.gathers_mana);
+        let may_hunt = self.trip_over || (self.can_hunt && !self.unload && (!ran_out || self.plan_fights));
+        let mut needs = self.needs.clone();
+        needs.set(needs::Need::Hunt, needs.get(needs::Need::Hunt) * hunt_share);
+        let mind = Mind {
+            world,
+            personality: &self.personality,
+            needs: &needs,
+            now,
+            can_hunt: may_hunt && !self.bare,
+            needy: self.needy,
+            wont_mend: self.wont_mend,
+            errand: self.errand,
+            savings: self.savings,
+            journey: self.journey.is_some(),
+            night: self.night().is_some_and(|night| night.left((self.clock)()).is_some()),
+        };
+        let chosen = if own_plans { self.chooser.evaluate(goals, &mind, &mut self.rng) } else { None };
+        if let Some(chosen) = chosen {
+            let goal = chosen.map(|i| goals[i].name.as_str());
+            self.notes.push(Story::plan(goal, &self.chooser.reason));
+            if let Some(old) = before {
+                self.drop_old_plan(world, old, hunts, now, out);
+            }
+        }
+        needs
+    }
+
+    fn drop_old_plan(
+        &mut self,
+        world: &World,
+        old: usize,
+        hunts: impl Fn(usize) -> bool,
+        now: f64,
+        out: &mut Vec<Deed>,
+    ) {
+        self.status.changes_of_mind += 1;
+        self.finds.forget_the_job();
+        self.plans[old].reset(&mut self.mover, &mut self.voice);
+        // With nothing left to heal with it goes to safety first, whatever comes next.
+        let hunted = hunts(old);
+        let safe = world.pos.is_some_and(|here| self.shared.knowledge.is_safe(here));
+        if self.bare && hunted && !safe {
+            self.gets_out = Some(now);
+        }
+        // The hunting trip, if there was one, is off.
+        (self.trip, self.trip_over) = (None, false);
+        if std::mem::take(&mut self.plan_fights) {
+            self.reflexes.stand_down(&mut self.mover, out);
+            self.pack.leave_the_bodies(out);
+        }
+    }
+
+    fn renew_claims(&self, world: &World) {
+        // Where it hunts, with everybody who came along, for the others who look for a
+        // ground. Whoever goes along with a leader is counted there.
+        let (owner, hunts) = (self.shared.owner, self.trip.filter(|_| !self.trip_over));
+        let heads = {
+            let bands = self.shared.bands.borrow();
+            bands.goes_with(owner).is_none().then(|| bands.heads(owner))
+        };
+        match hunts.and_then(|i| self.shared.knowledge.grounds.get(i)).zip(heads) {
+            Some((ground, heads)) => {
+                self.shared.claims.borrow_mut().hunts_at(ground.center, owner, heads, pieces::CLAIM_HOLD);
+            }
+            None => self.shared.claims.borrow_mut().hunts_no_more(owner),
+        }
+        // A spot belongs to the bot while it walks there and while it stands on it;
+        // a hunting ground, for the whole trip.
+        let held = self.shared.claims.borrow().held_by(self.shared.owner);
+        if let Some(spot) = held {
+            let ground = self.trip.and_then(|i| self.shared.knowledge.grounds.get(i)).map(|g| g.center);
+            // A few steps away for something on the floor, it still has its spot.
+            let fetching = self.finds.home() == Some(spot);
+            if self.mover.goal() == Some(spot) || world.pos == Some(spot) || ground == Some(spot) || fetching {
+                self.shared.claims.borrow_mut().claim(spot, self.shared.owner, pieces::CLAIM_HOLD);
+            } else {
+                self.shared.claims.borrow_mut().release(self.shared.owner);
+            }
+        }
+    }
+
+    fn report_goal(&mut self, goals: &[GoalDef], needs: &Needs) {
+        self.status.scores = self.chooser.last.clone();
+        self.status.reason = self.chooser.reason.clone();
+        self.status.goal = self.chooser.current.map(|i| goals[i].name.clone());
+        self.status.needs = needs::Need::ALL.iter().map(|n| (n.name().to_string(), needs.get(*n))).collect();
+        self.status.people = self.shared.people.borrow().summary();
+    }
+
+    pub(super) fn show_ground(&mut self) {
+        self.status.activity.clear();
+        let ground = self.trip.and_then(|i| self.shared.knowledge.grounds.get(i));
+        if self.status.ground.is_empty() != ground.is_none() || self.ground_shown != self.trip {
+            self.ground_shown = self.trip;
+            self.status.ground =
+                ground.map_or(Vec::new(), |g| g.monsters.iter().map(|(name, _)| name.clone()).collect());
+        }
     }
 }
 
