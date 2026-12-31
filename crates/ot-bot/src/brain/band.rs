@@ -52,6 +52,10 @@ pub struct Mate {
     pub max_health: u32,
     pub hunt_cut: f64,
     pub brave: f64,
+    /// The hunting grounds it had a bad time at, and since when it keeps away.
+    pub shuns: Vec<(Position, u64)>,
+    /// Where it has just had to run.
+    pub ran_from: Vec<Position>,
     pub at: Position,
     /// In good health and with all it needs.
     pub fit: bool,
@@ -239,7 +243,7 @@ impl Bands {
         found
     }
 
-    fn begin(&mut self, leader: u32, meet: Position, asked: Vec<u32>) {
+    pub(super) fn begin(&mut self, leader: u32, meet: Position, asked: Vec<u32>) {
         self.dissolve(leader);
         self.bands.push(Band { leader, meet, gathering: true, asked, ..Band::default() });
     }
@@ -333,6 +337,20 @@ impl Bands {
             hunter.daring = false;
         }
         hunter
+    }
+
+    /// Where those who come along with this leader would rather not go.
+    pub fn shunned_by_the_others(&self, leader: u32) -> Vec<(Position, u64)> {
+        self.led(leader).flat_map(|mate| mate.shuns.iter().copied()).collect()
+    }
+
+    pub fn the_others_ran_from(&self, leader: u32) -> Vec<Position> {
+        self.led(leader).flat_map(|mate| mate.ran_from.iter().copied()).collect()
+    }
+
+    fn led(&self, leader: u32) -> impl Iterator<Item = &Mate> {
+        let members = self.led_by(leader).map_or(&[][..], |band| &band.members);
+        members.iter().filter_map(|id| self.mate(*id))
     }
 
     fn supported(&self, owner: u32) -> bool {
@@ -731,6 +749,12 @@ impl Brain {
         } else {
             Vec::new()
         };
+        let (level, brave, today) = (u32::from(stats.level), self.personality.brave, crate::wardrobe::today());
+        let shuns = self.behavior.hunt_memory.map_or_else(Vec::new, |def| {
+            let people = self.shared.people.borrow();
+            let shuns = |h| hunting::still_avoids(h, def, level, brave, today);
+            people.grounds().iter().filter_map(|(at, h)| Some((*at, shuns(h)?))).collect()
+        });
         let mate = Mate {
             name: self.shared.name.clone(),
             in_front,
@@ -742,6 +766,8 @@ impl Brain {
             max_health: world.stats.max_health,
             hunt_cut,
             brave: self.personality.brave,
+            shuns,
+            ran_from: self.ran_from.iter().filter(|(_, until)| now < *until).map(|(place, _)| *place).collect(),
             at,
             fit,
             idle: !busy,
@@ -793,14 +819,14 @@ impl Brain {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
     use crate::brain::tests::{appears, brain, druid, has, healing_spells, RAT};
     use crate::brain::Brain;
     use crate::world::{tests::world, World};
     use std::rc::Rc;
 
-    fn mate(name: &str, level: u32, in_front: bool, free: bool) -> Mate {
+    pub(in crate::brain) fn mate(name: &str, level: u32, in_front: bool, free: bool) -> Mate {
         let at = Position::new(100, 100, 7);
         Mate {
             name: name.into(),
@@ -813,6 +839,8 @@ mod tests {
             max_health: level * 10,
             hunt_cut: f64::from(level),
             brave: 0.5,
+            shuns: Vec::new(),
+            ran_from: Vec::new(),
             at,
             fit: free,
             idle: true,
@@ -1493,9 +1521,13 @@ mod tests {
     fn plans_are_made_for_the_weakest_but_they_strike_together() {
         let mut bands = Bands::default();
         bands.report(1, mate("A", 60, true, true));
-        bands.report(2, mate("B", 45, false, true));
+        let shuns = vec![(Position::new(300, 300, 7), 5)];
+        bands.report(2, Mate { shuns: shuns.clone(), ..mate("B", 45, false, true) });
         bands.begin(1, Position::new(100, 100, 7), vec![2]);
+        assert!(bands.shunned_by_the_others(1).is_empty(), "it has not said yes yet");
         bands.answer(2, true);
+        assert_eq!(bands.shunned_by_the_others(1), shuns);
+        assert!(bands.shunned_by_the_others(2).is_empty(), "who goes along picks nothing");
         let hunter = Hunter {
             max_health: 600,
             brave: 0.9,

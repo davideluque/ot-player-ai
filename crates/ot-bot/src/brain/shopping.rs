@@ -401,6 +401,7 @@ fn another_spot(ctx: &Ctx, here: Position, npc: Position) -> Option<Position> {
 #[derive(Debug, Default)]
 pub struct Shopping {
     started: bool,
+    checking_weapon: bool,
     waiting_since: Option<f64>,
     todo: Vec<Errand>,
     /// Shops already seen on this round: nobody goes back to argue.
@@ -462,8 +463,7 @@ pub(super) struct Wishes<'a, 'p> {
     saving: u32,
 }
 
-/// What a bot cannot well do without any longer: the errands a shop it can pay
-/// would settle, and those it has no money for.
+/// What a bot cannot well do without any longer, split by what it can get now.
 pub fn pressing(
     world: &World,
     knowledge: &Knowledge,
@@ -475,8 +475,10 @@ pub fn pressing(
     let Some(here) = world.pos else { return (Vec::new(), Vec::new()) };
     let wishes = Wishes::new(world, knowledge, pack, defs, reflex_defs, now);
     let wanted = [Errand::Bag, Errand::Quiver, Errand::Ammo, Errand::Weapon, Errand::Food];
-    let wanted = wanted.into_iter().filter(|errand| wishes.pressing(*errand));
-    wanted.partition(|errand| !wishes.shops_for(*errand, here).is_empty())
+    let fetch = wishes.can_fetch_weapon(here);
+    let stored = |errand: &Errand| fetch && *errand == Errand::Weapon;
+    let wanted = wanted.into_iter().filter(|errand| stored(errand) || wishes.pressing(*errand));
+    wanted.partition(|errand| stored(errand) || !wishes.shops_for(*errand, here).is_empty())
 }
 
 /// Whether health and mana come back if the bot waits: it has something to eat, or food is
@@ -522,7 +524,9 @@ pub(super) fn first_errand(
     }
     let wishes = Wishes::new(world, knowledge, pack, defs, reflex_defs, now);
     let reasons = [Errand::Sell, Errand::Food, Errand::Potions, Errand::Weapon, Errand::Quiver, Errand::Ammo];
-    reasons.into_iter().chain([Errand::Mana, Errand::Gear]).find(|errand| !wishes.shops_for(*errand, here).is_empty())
+    reasons.into_iter().chain([Errand::Mana, Errand::Gear]).find(|errand| {
+        (*errand == Errand::Weapon && wishes.can_fetch_weapon(here)) || !wishes.shops_for(*errand, here).is_empty()
+    })
 }
 
 /// It could not get to this shop, where it wanted that: another one, for as long as that.
@@ -565,10 +569,13 @@ impl Shopping {
             if ctx.trip.is_some() && !*ctx.trip_over {
                 return Status::Success;
             }
-            // Nothing to buy and nothing to sell, ever.
+            let fetch = errands
+                .iter()
+                .position(|e| *e == Errand::Weapon)
+                .filter(|_| ctx.pack.depot.retry.is_none() && ctx.pack.depot_weapon(world).is_some());
             let defs = ctx.pack_defs;
             let buys = defs.supplies.is_some() || !defs.weapons.is_empty();
-            if !buys && defs.loot.as_ref().is_none_or(|loot| loot.worth.is_none()) {
+            if fetch.is_none() && !buys && defs.loot.as_ref().is_none_or(|loot| loot.worth.is_none()) {
                 return Status::Success;
             }
             // Empty and not yet looked into are not the same.
@@ -578,8 +585,26 @@ impl Shopping {
             }
             ctx.pack.shops.forget_the_old(now);
             *self = Self { started: true, todo: errands.to_vec(), ..Self::default() };
+            if let Some(at) = fetch {
+                let wishes = Wishes::of(ctx);
+                if wishes.kit.armed != Armed::Ready
+                    || wishes.weapon.is_some_and(|id| wishes.short_of(Errand::Weapon, id) > 0)
+                {
+                    // Even a shop that sells both must wait for the bot to try its own weapon.
+                    self.todo.truncate(at);
+                    self.checking_weapon = true;
+                }
+            }
         }
         ctx.shopping = true;
+        if self.visited.is_empty()
+            && self.todo.contains(&Errand::Weapon)
+            && !ctx.pack.depot.fetched.is_empty()
+            && ctx.pack.chosen_weapon(world).is_some_and(|id| ctx.pack.depot.fetched.contains(&id))
+            && now - *self.waiting_since.get_or_insert(now) < BAG_SECONDS
+        {
+            return Status::Running;
+        }
         if self.visit.is_none() {
             // The next errand that is worth a walk, and who to see about it.
             while let Some(errand) = self.todo.first().copied() {
@@ -630,6 +655,19 @@ impl Shopping {
             }
         }
         let Some(visit) = self.visit.as_mut() else {
+            if self.checking_weapon {
+                if world.inventory[super::pack::BACK].is_some()
+                    && !ctx.pack.knows_its_bag(world)
+                    && now - *self.waiting_since.get_or_insert(now) < BAG_SECONDS
+                {
+                    return Status::Running;
+                }
+                if super::depot::tick(ctx, true) != Status::Running {
+                    let todo = errands.iter().copied().skip_while(|e| *e != Errand::Weapon).collect();
+                    *self = Self { started: true, todo, ..Self::default() };
+                }
+                return Status::Running;
+            }
             *self = Self::default();
             return Status::Success;
         };
@@ -1013,7 +1051,7 @@ impl<'a, 'p> Wishes<'a, 'p> {
         let promoting = pack.shops.saving_for_promotion(self.knowledge, self.world.stats.level);
         if self.kit.armed != Armed::Ready
             || pack.bag_full(self.world)
-            || super::gear::best(self.world, vocation, pack.refused_items(), carried).is_some()
+            || super::gear::best(self.world, vocation, pack.refused_items(), carried, true).is_some()
         {
             return None;
         }
@@ -1022,6 +1060,10 @@ impl<'a, 'p> Wishes<'a, 'p> {
         let money = self.gold.saturating_sub(fares.unwrap_or(0));
         let share = self.budget(money);
         let mut keep = None;
+        let mut stored = [0; ot_game::Slot::ALL.len()];
+        for (_, slot, gain) in pack.depot_gear(self.world) {
+            stored[slot as usize] = stored[slot as usize].max(gain);
+        }
         let shops = self.knowledge.places_of(crate::knowledge::PlaceKind::Shop, here);
         let shops = shops.into_iter().filter(|p| !pack.shops.is_shunned(p.center, self.now));
         let wares = shops.flat_map(|p| self.knowledge.wares(&p.name).iter().map(move |w| (p.center, w)));
@@ -1038,7 +1080,7 @@ impl<'a, 'p> Wishes<'a, 'p> {
                 return None;
             }
             let (slot, gain) = super::gear::improves(self.world, vocation, item)?;
-            if promoting && self.world.inventory[slot].is_some() {
+            if stored[slot as usize] >= gain || (promoting && self.world.inventory[slot].is_some()) {
                 return None;
             }
             let items = self.world.item_types();
@@ -1076,6 +1118,15 @@ impl<'a, 'p> Wishes<'a, 'p> {
             cheapest.map_or(0, |price| price * least)
         };
         [Errand::Bag, Errand::Weapon].into_iter().filter(|errand| self.pressing(*errand)).map(cost).sum()
+    }
+
+    fn can_fetch_weapon(&self, here: Position) -> bool {
+        self.kit.armed != Armed::Ready
+            && self.kit.bag
+            && self.pack.knows_its_bag(self.world)
+            && self.pack.depot.retry.is_none()
+            && self.pack.depot_weapon(self.world).is_some()
+            && !self.knowledge.places_of(crate::knowledge::PlaceKind::Depot, here).is_empty()
     }
 
     /// Whether the bot cannot well do without this any longer: such a thing may
@@ -2663,7 +2714,7 @@ steps = [{ depot = "store" }, { shop = ["sell"] }, { wait = 100 }]"#,
         let empty = Container { item: Some(Item::new(QUIVER)), capacity: 4, ..Default::default() };
         world.containers.insert(1, empty.clone());
         let mut rng = crate::rng::Rng::seeded(1);
-        pack.tick(&world, 1.0, &mut rng, &mut Vec::new());
+        pack.tick(&world, &Knowledge::default(), 1.0, &mut rng, &mut Vec::new());
         world.inventory[Slot::RightHand] = None;
         world.containers.remove(&1);
         world.containers.get_mut(&0).unwrap().items = vec![Item::new(BOW), Item::new(QUIVER)];
@@ -2678,7 +2729,7 @@ steps = [{ depot = "store" }, { shop = ["sell"] }, { wait = 100 }]"#,
         assert!(order(&world, &pack).is_none());
         for tick in 2..30 {
             let mut out = Vec::new();
-            pack.tick(&world, f64::from(tick), &mut rng, &mut out);
+            pack.tick(&world, &town, f64::from(tick), &mut rng, &mut out);
             for step in out {
                 match step {
                     Deed::UseItem { item_id: QUIVER, index, .. } => {
@@ -2933,6 +2984,42 @@ steps = [{ depot = "store" }, { shop = ["sell"] }, { wait = 100 }]"#,
         assert!(!buys(3, 1403));
         assert!(!buys(2, 1404));
         assert!(buys(2, 3000), "a small improvement still fits the usual share");
+    }
+
+    #[test]
+    fn it_buys_only_what_beats_the_piece_in_its_box() {
+        use ot_data::items::{Gear, WornOn};
+        const PLATE: u16 = 21;
+        const MAIL: u16 = 22;
+        let mut town = town();
+        town.learn_wares("Rashid", vec![Ware { item: PLATE, charges: 30, pays: 0 }]);
+        let buys = |on, worth, level, refused, free| {
+            let mut types = items();
+            types.add(ot_data::ItemType { id: MAIL, weight: 100, ..Default::default() });
+            types.add(ot_data::ItemType { id: PLATE, weight: 50, ..Default::default() });
+            let armour = Gear { on: WornOn::Body, worth: 6, line: String::new(), level: 0, vocations: vec![] };
+            types.set_gear(PLATE, armour.clone());
+            types.set_gear(MAIL, Gear { on, worth, level, ..armour });
+            let mut world = bot(Some(SWORD), None, true, 100);
+            world.set_items_for_tests(Rc::new(types));
+            world.rules = Box::leak(Box::new(ot_game::Rules { depot: Some(ot_sim::DEPOT), ..*world.rules }));
+            world.stats.level = 8;
+            world.stats.free_capacity = free;
+            let mut pack = Pack::of("knight").with_open_bag(0);
+            pack.shops.learn_balance(3000, 0.0);
+            pack.depot.contents = Some(crate::memory::Depot { seen: 1, items: vec![(MAIL, 1)] });
+            if refused {
+                pack.refused(MAIL);
+            }
+            Wishes::new(&world, &town, &pack, &defs(), &ReflexDefs::default(), 0.0).better
+        };
+        assert_eq!(buys(WornOn::Body, 6, 8, false, 100), None);
+        assert_eq!(buys(WornOn::Body, 7, 8, false, 100), None);
+        assert_eq!(buys(WornOn::Body, 5, 8, false, 100), Some(PLATE));
+        assert_eq!(buys(WornOn::Body, 7, 9, false, 100), Some(PLATE));
+        assert_eq!(buys(WornOn::Body, 7, 8, true, 100), Some(PLATE));
+        assert_eq!(buys(WornOn::Head, 7, 8, false, 100), Some(PLATE));
+        assert_eq!(buys(WornOn::Body, 7, 8, false, 99), Some(PLATE), "only the lighter one fits");
     }
 
     #[test]
