@@ -752,7 +752,8 @@ impl Brain {
         if let Some(id) = stopped {
             self.reflexes.they_stopped(id);
         }
-        let help = self.friends(world, people, request, busy, now, out).filter(|_| !held_up);
+        let waiting = self.hunts_players() && self.shared.bands.borrow().waits_for_hunters(self.shared.owner);
+        let help = self.friends(world, people, request, busy || waiting, now, out).filter(|_| !held_up);
         let helping = match help {
             Some(reflexes::Urge::Fight { id }) => Some(id),
             _ => None,

@@ -182,6 +182,8 @@ pub struct World {
     /// Part of a frame was lost: what it knows of skulls may be out of date.
     pub(crate) unread: bool,
     frame_deaths: Vec<(usize, Vec<Creature>)>,
+    /// Invitations and party shields can be gone again by the end of the frame.
+    pub(crate) frame_party: Vec<String>,
 }
 
 fn moves_you(t: &ot_data::ItemType) -> bool {
@@ -210,6 +212,7 @@ impl World {
             watch_deaths: false,
             unread: false,
             frame_deaths: Vec::new(),
+            frame_party: Vec::new(),
         }
     }
 
@@ -328,6 +331,7 @@ impl World {
         self.frame_visible = self.creatures.values().filter(|c| c.visible).map(|c| c.id).collect();
         self.frame_pos = self.pos;
         self.frame_deaths.clear();
+        self.frame_party.clear();
     }
 
     // A skull, a name or who is in sight can change again before end_frame.
@@ -459,6 +463,9 @@ impl World {
             Report::CreatureShield { id, shield } => {
                 if let Some(c) = self.creatures.get_mut(&id) {
                     c.party_shield = shield;
+                    if id != self.player_id && c.kind == CreatureKind::Player && shield != PartyMark::None {
+                        self.frame_party.push(c.name.to_lowercase());
+                    }
                 }
             }
             Report::CreaturePassable { id, blocks_path } => {
@@ -671,6 +678,12 @@ impl World {
             blocks_path: block.blocks_path,
             last_moved: known.map_or(f64::NEG_INFINITY, |c| c.last_moved),
         };
+        if block.id != self.player_id
+            && creature.kind == CreatureKind::Player
+            && creature.party_shield != PartyMark::None
+        {
+            self.frame_party.push(creature.name.to_lowercase());
+        }
         self.creatures.insert(block.id, creature);
     }
 

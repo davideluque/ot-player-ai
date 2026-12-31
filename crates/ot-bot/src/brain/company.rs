@@ -52,10 +52,8 @@ const HURT_SHARE: f64 = 0.5;
 /// Potions it keeps for itself.
 const OWN_POTIONS: u32 = 3;
 pub(super) const POTION_PAUSE_SECONDS: f64 = 2.5;
-/// A server may refuse to let somebody out of a party in a fight: asked again
-/// this often, for this long.
-const LEAVE_PARTY_EVERY: f64 = 5.0;
-const LEAVE_PARTY_FOR: f64 = 150.0;
+/// A server may refuse to let somebody out of a party in a fight.
+const LEAVE_PARTY_EVERY: f64 = 30.0;
 /// A line may hold this many words more than the phrase that is looked for.
 const SPARE_WORDS: usize = 6;
 /// And only this many when the phrase is a single word: "where do you come from"
@@ -263,8 +261,8 @@ struct Decision {
 pub struct Company {
     asked: Option<Asked>,
     friend: Option<Friend>,
-    /// Getting out of the party: when to give up on it, when to ask next.
-    leaving_party: Option<(f64, f64)>,
+    /// Until the shield is gone, when to ask next.
+    leave_party_after: f64,
     /// It just parted from somebody: the walk and the fight that were theirs end.
     parted: bool,
     /// Invitations already thought about, by who sent them.
@@ -436,6 +434,16 @@ impl Company {
     /// Whom the bot goes along with right now.
     pub fn with(&self) -> Option<&str> {
         self.friend.as_ref().map(|friend| friend.name.as_str())
+    }
+
+    pub(super) fn with_player(&self) -> bool {
+        self.friend.as_ref().is_some_and(|friend| !friend.band)
+    }
+
+    pub(super) fn fought_with_band(&mut self, now: f64) {
+        if let Some(friend) = self.friend.as_mut().filter(|f| f.band) {
+            friend.seen_at = friend.seen_at.max(now);
+        }
     }
 
     /// Whether this is an order or an invitation, which `on_events` sees to.
@@ -827,13 +835,8 @@ impl Company {
             .is_some_and(|c| here.is_some_and(|here| here.z == c.pos.z && here.distance(c.pos) <= 7));
         say(lines, &friend.name, !near, voice, rng, scene.now);
         people.tell_for_good(format!("leaves {}: {why}", friend.name), scene.now);
-        self.leave_party_soon(scene.now);
         scene.bands.borrow_mut().leave(scene.around.owner);
         self.parted = true;
-    }
-
-    pub fn leave_party_soon(&mut self, now: f64) {
-        self.leaving_party = Some((now + LEAVE_PARTY_FOR, now + 2.0));
     }
 
     /// Answers, follows, fights and leaves. Returns what the bot is doing when it
@@ -856,7 +859,7 @@ impl Company {
             reflexes.stand_down(mover, out);
         }
         self.see_invitations(scene, people, rng, out);
-        self.leave_the_party(me.party_shield, now, out);
+        self.leave_the_party(scene, me.party_shield, out);
         self.answer(scene, people, voice, rng, out);
         self.friend.as_ref()?;
         let friend = self.friend.as_mut()?;
@@ -1085,17 +1088,16 @@ impl Company {
         }
     }
 
-    fn leave_the_party(&mut self, mark: PartyMark, now: f64, out: &mut Vec<Deed>) {
-        let Some((give_up_at, next)) = self.leaving_party else { return };
-        if self.friend.is_some() || now > give_up_at {
-            self.leaving_party = None;
-        } else if now >= next {
-            if in_a_party(mark) {
-                out.push(Deed::PartyLeave);
-                self.leaving_party = Some((give_up_at, now + LEAVE_PARTY_EVERY));
-            } else {
-                self.leaving_party = None;
-            }
+    fn leave_the_party(&mut self, scene: &Scene, mark: PartyMark, out: &mut Vec<Deed>) {
+        let owner = scene.around.owner;
+        let bands = scene.bands.borrow();
+        if !in_a_party(mark) || self.friend.is_some() || bands.leads(owner) || bands.follows(owner) {
+            self.leave_party_after = self.leave_party_after.max(scene.now + 2.0);
+            return;
+        }
+        if scene.now >= self.leave_party_after && !scene.around.world.conditions.has(ot_game::Condition::InAFight) {
+            out.push(Deed::PartyLeave);
+            self.leave_party_after = scene.now + LEAVE_PARTY_EVERY;
         }
     }
 
@@ -1159,7 +1161,6 @@ impl Company {
                 let (short, long) = scene.defs.stay_minutes;
                 let stays = (short + (long - short) * scene.patient.clamp(0.0, 1.0)) * rng.range(0.9, 1.1);
                 people.tell_for_good(format!("goes along with {name}"), now);
-                self.leaving_party = None;
                 self.friend = Some(Friend {
                     name,
                     band: asked.meet.is_some(),

@@ -154,6 +154,8 @@ impl Brain {
         let companion = if warnings { self.company.with().map(str::to_owned) } else { None };
         let mut warning = None;
         let mut hit = None;
+        self.see_party(world, true);
+        self.report_company(now);
         self.company.listening(
             events,
             &scene,
@@ -262,11 +264,15 @@ impl Brain {
             self.mover.on_event(event, now, &mut self.rng);
         }
         self.saw_player_fall(world, events, now);
+        self.report_company(now);
         if died {
             self.finish_skull_hunt(super::skull_hunt::DIED, now);
         } else if self.lost_the_skull(world) {
             // At once, not on the next turn: a friend who hunts along may be about to strike.
             self.finish_skull_hunt(super::skull_hunt::SKULL_GONE, now);
+            self.mover.stop();
+        } else if let Some(why) = self.hunt_stopped() {
+            self.finish_skull_hunt(why, now);
             self.mover.stop();
         }
         let mut people = self.shared.people.borrow_mut();
