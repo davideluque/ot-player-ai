@@ -628,7 +628,7 @@ mod tests {
         brain.on_events(&world, &[heard(&world, "Visitor", "ben lvl?")], 10.0);
         assert_eq!(play(&mut brain, &world, 11..25).len(), 1);
         brain.clock = || 1_800_000_015.0;
-        for text in ["anyone buying shoes?", "see that over there"] {
+        for text in ["why is the sky green?", "see that over there"] {
             brain.on_events(&world, &[heard(&world, "Visitor", text)], 25.0);
             assert!(brain.talker.channel.answer.is_none());
         }
