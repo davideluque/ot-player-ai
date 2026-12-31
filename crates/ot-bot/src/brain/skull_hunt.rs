@@ -65,6 +65,7 @@ reasons! {
 #[derive(Debug, Default)]
 pub(super) struct Claims {
     hunting: HashMap<String, Vec<u32>>,
+    stopped: HashMap<String, Reason>,
     grudge: Option<String>,
     travelling: std::collections::HashSet<String>,
     /// Shared wall clock, since each bot has its own session clock. Survives release.
@@ -72,6 +73,21 @@ pub(super) struct Claims {
 }
 
 impl Claims {
+    /// Also stops a joiner outside the band who takes the next turn before the leader.
+    pub(super) fn warn(&mut self, together: impl Fn(u32) -> bool, why: impl Fn(&str) -> Option<Reason>) {
+        for (name, hunters) in &self.hunting {
+            if hunters.iter().copied().any(&together) {
+                if let Some(reason) = why(name) {
+                    self.stopped.insert(name.clone(), reason);
+                }
+            }
+        }
+    }
+
+    pub(super) fn busy(&self, owner: u32) -> bool {
+        self.hunting.values().any(|owners| owners.contains(&owner))
+    }
+
     pub(super) fn grudge_against(&self, name: &str) -> bool {
         let key = name.to_lowercase();
         self.grudge.as_ref() == Some(&key) || self.travelling.contains(&key)
@@ -82,7 +98,7 @@ impl Claims {
         if self.hunting.values().map(Vec::len).sum::<usize>() >= HUNTERS
             || self.hunting.contains_key(&key) != joining
             || self.grudge_against(&key)
-            || self.hunting.values().any(|owners| owners.contains(&owner))
+            || self.busy(owner)
         {
             return false;
         }
@@ -102,6 +118,7 @@ impl Claims {
         owners.retain(|&id| !ends && id != owner);
         if owners.is_empty() {
             self.hunting.remove(&key);
+            self.stopped.remove(&key);
             self.travelling.remove(&key);
             if self.grudge.as_ref() == Some(&key) {
                 self.grudge = None;
@@ -225,11 +242,21 @@ fn friend_hunting(shared: &super::Shared, world: &World, people: &People, key: &
     if bands.skull_hunts.grudge_against(key) {
         return None;
     }
-    bands.skull_hunts.hunting.get(key)?.iter().find_map(|&owner| {
+    let hunters = bands.skull_hunts.hunting.get(key)?;
+    // A follower needs a friend in the one who began, even if it knows another hunter.
+    let hunters = if bands.follows(shared.owner) { hunters.get(..1)? } else { hunters.as_slice() };
+    hunters.iter().find_map(|&owner| {
         let other = company::by_name(world, &bands.mate(owner)?.name)?;
         (owner != shared.owner && other.pos.z == here.z && other.health_percent > 0 && people.tie(&other.name).good())
             .then_some(other.id)
     })
+}
+
+impl People {
+    pub(super) fn hunted_with_or_friend(&self, name: &str) -> bool {
+        let standing = self.standing(name);
+        standing.tie.good() || standing.hunted > 0
+    }
 }
 
 fn easy(odds: &duel::Odds, brave: f64) -> bool {
@@ -243,6 +270,11 @@ fn reachable(world: &World, here: Position, there: Position) -> bool {
 }
 
 impl Brain {
+    pub(super) fn hunt_stopped(&self) -> Option<Reason> {
+        let chase = self.skull_hunt.chase.as_ref()?;
+        self.shared.bands.borrow().skull_hunts.stopped.get(&chase.name.to_lowercase()).copied()
+    }
+
     /// Only a player we actually went for counts. They can disappear in the same frame.
     pub(super) fn saw_player_fall(&mut self, world: &World, events: &[Event], now: f64) {
         let fell = |id| {
@@ -331,9 +363,7 @@ impl Brain {
     /// Also checked against the last sighting before setting out. No position needed.
     fn eligible_foe(&self, world: &World, foe: &Creature, people: &People) -> Result<(), Reason> {
         let rules = &self.behavior.hunts;
-        let chase = self.skull_hunt.chase.as_ref();
-        let skull = rules.for_skull(foe.skull) && !self.skull_hunt.tracking.after(&foe.name);
-        if chase.map_or(rules.grudges && !skull, |c| c.grudge) {
+        if self.over_a_grudge(foe) {
             if !rules.grudges
                 || self.shared.bots.borrow().contains(&foe.name.to_lowercase())
                 || matches!(foe.skull, Skull::Green | Skull::Other(_))
@@ -341,7 +371,7 @@ impl Brain {
             {
                 return Err(SETTLED);
             }
-        } else if !skull {
+        } else if !rules.for_skull(foe.skull) {
             return Err(SKULL_GONE);
         }
         if duel::level_of(world, foe, 0.0) < f64::from(world.stats.level) * rules.weakest {
@@ -353,16 +383,19 @@ impl Brain {
         if self.shared.bands.borrow().peace.holds(&foe.name, (self.clock)() as u64) {
             return Err(PEACE);
         }
-        if people.tie(&foe.name).good() || self.hunts_beside(&foe.name) || company::in_a_party(foe.party_shield) {
+        if people.hunted_with_or_friend(&foe.name)
+            || self.hunts_beside(&foe.name)
+            || company::in_a_party(foe.party_shield)
+        {
             return Err(FRIEND);
         }
         Ok(())
     }
 
-    fn giving_way(&self, now: f64) -> bool {
-        self.company.gives_way(now, self.behavior.company.stay_away_minutes)
-            || self.company.is_leaving()
-            || self.chooser.current.is_some_and(|cur| self.plans[cur].sent_away())
+    fn over_a_grudge(&self, foe: &Creature) -> bool {
+        let rules = &self.behavior.hunts;
+        let skull = rules.for_skull(foe.skull) && !self.skull_hunt.tracking.after(&foe.name);
+        self.skull_hunt.chase.as_ref().map_or(rules.grudges && !skull, |c| c.grudge)
     }
 
     /// Checked both when deciding and independently before each attack and cast.
@@ -388,6 +421,9 @@ impl Brain {
         self.eligible_foe(world, foe, people)?;
         let rules = &self.behavior.hunts;
         let key = foe.name.to_lowercase();
+        if let Some(&why) = self.shared.bands.borrow().skull_hunts.stopped.get(&key) {
+            return Err(why);
+        }
         let meeting = self.skull_hunt.meetings.get(&key);
         let Some(meeting) = meeting.filter(|m| now >= m.wait_until) else {
             return Err(JUST_IN);
@@ -424,6 +460,11 @@ impl Brain {
         if self.giving_way(now) || tree::keeps_away_from(&around, here) || tree::keeps_away_from(&around, foe.pos) {
             return Err(GIVING_WAY);
         }
+        let bands = self.shared.bands.borrow();
+        if self.company.with().is_some() && !bands.follows(self.shared.owner) {
+            return Err(IN_GROUP);
+        }
+        bands.check_band(&around, foe, self.over_a_grudge(foe), meeting.joining.is_some())?;
         let ground = (now, here, foe.pos, rules.far_from_safety);
         if self.skull_hunt.checked.get() != Some(ground) {
             if knowledge.near_safety(here, rules.far_from_safety)
@@ -491,9 +532,6 @@ impl Brain {
         if self.skull_hunt.crowded {
             return if expired { Choice::No(ANOTHER_SKULL) } else { Choice::Wait };
         }
-        let bands = self.shared.bands.borrow();
-        let grouped =
-            self.company.with().is_some() || bands.leads(self.shared.owner) || bands.follows(self.shared.owner);
         let lacks_healing = |mana| self.lacks_healing(eye, now, mana);
         let joining = meeting.is_some_and(|m| m.joining.is_some());
         let rules = &self.behavior.hunts;
@@ -545,7 +583,6 @@ impl Brain {
             if away { self.eligible_foe(world, foe, people) } else { self.allowed_skull(world, foe, people, now) };
         match allowed {
             Err(why) => Choice::No(why),
-            _ if grouped => Choice::No(IN_GROUP),
             _ if !armed || super::dull::weapon(world).is_none() => Choice::No(UNARMED),
             _ if chance == 0.0 => Choice::No(NOT_TODAY),
             _ if world.stats.max_health == 0 || no_heal => Choice::No(NO_HEAL),
@@ -720,6 +757,7 @@ impl Brain {
 
     fn end_skull_hunt(&mut self, why: Reason, lost: bool, now: f64, people: &mut People) {
         let Some((chase, ended)) = self.release_skull() else { return };
+        self.company.fought_with_band(now);
         let until = now + LAST_BLOWS;
         let name = chase.name.to_lowercase();
         people.hunt_ended(&name, until);
@@ -757,6 +795,7 @@ impl Brain {
 
 #[cfg(test)]
 mod tests {
+    mod bands;
     mod drops;
     mod grudges;
     mod joining;

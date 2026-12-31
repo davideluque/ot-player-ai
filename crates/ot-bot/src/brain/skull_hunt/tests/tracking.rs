@@ -620,3 +620,23 @@ fn disabled_and_unsupported_keep_whole_turns_and_the_random_streams() {
         assert_eq!(first.reflexes.pace.clone().seconds(0.0), second.reflexes.pace.clone().seconds(0.0));
     }
 }
+
+#[test]
+fn nobody_goes_looking_from_within_a_group() {
+    for (leader, follower) in [(1, 2), (2, 1)] {
+        for under_way in [false, true] {
+            let (mut brain, mut world) = if under_way { searching() } else { ready("Ana") };
+            report(&mut brain, &mut world, Report::VipLogin(7), 0.0);
+            {
+                let mut bands = brain.shared.bands.borrow_mut();
+                bands.begin(leader, world.pos.unwrap(), vec![follower]);
+                assert!(bands.answer(follower, true));
+            }
+            brain.rng = willing();
+            let out = turn(&mut brain, &world, if under_way { 921.0 } else { 900.0 });
+            assert!(!out.contains(&cast(&world, "Ana")) && !brain.locating());
+            let bands = brain.shared.bands.borrow();
+            assert!(bands.leads(1) || bands.follows(1));
+        }
+    }
+}

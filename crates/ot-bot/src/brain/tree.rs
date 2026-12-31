@@ -1512,15 +1512,20 @@ impl Node {
         }
     }
 
-    pub(super) fn sent_away(&self) -> bool {
+    fn current_step(&self) -> Option<&Kind> {
         match &self.kind {
-            Kind::Sequence { children, at } | Kind::FirstOf { children, at } => {
-                children.get(*at).is_some_and(Node::sent_away)
-            }
-            Kind::OneOf { children, chosen } => chosen.and_then(|i| children.get(i)).is_some_and(Node::sent_away),
-            Kind::Hunt { moving_on, .. } => moving_on.sent_away.is_some(),
-            _ => false,
+            Kind::Sequence { children, at } | Kind::FirstOf { children, at } => children.get(*at)?.current_step(),
+            Kind::OneOf { children, chosen } => children.get((*chosen)?)?.current_step(),
+            step => Some(step),
         }
+    }
+
+    pub(super) fn sent_away(&self) -> bool {
+        matches!(self.current_step(), Some(Kind::Hunt { moving_on, .. }) if moving_on.sent_away.is_some())
+    }
+
+    pub(super) fn time_to_go(&self, now: f64) -> bool {
+        matches!(self.current_step(), Some(Kind::Hunt { until: Some(end), .. }) if now >= *end)
     }
 
     /// The shop that the step it is at has to do with, and what the bot wants there.
@@ -1683,7 +1688,7 @@ impl Brain {
             claims: &self.shared.claims,
             bands: &self.shared.bands,
             company: &self.behavior.company,
-            waiting_for_band: self.looking_back.waiting(),
+            waiting_for_band: self.looking_back.waiting() || fight.nearby.waiting_for_hunters,
             owner: self.shared.owner,
             out,
             trail: vec![goals[cur].name.clone()],
