@@ -10,7 +10,7 @@
 //! it (see `relations`).
 
 use super::relations::{RelationDefs, Tie};
-use super::talk::channel::{Kind as News, Story as ChannelStory};
+use super::talk::channel::{Kind as News, Story as ChannelStory, WARNING_SECONDS};
 use super::{Brain, World};
 use crate::api::stories::{Story, Topic};
 use crate::memory::{Bond, Hunts, Moment, Pen, Promotion, Remembered, Voyage, What};
@@ -369,9 +369,17 @@ impl People {
     }
 
     pub(super) fn offer_news(&mut self, story: ChannelStory, now: f64) {
-        if self.to_tell.as_ref().is_none_or(|(old, _)| story.kind().replaces(old.kind())) {
-            self.to_tell = Some((story, self.session_began + now));
+        let at = self.session_began + now;
+        let replace = |(old, since): &(ChannelStory, f64)| {
+            story.kind().replaces(old.kind()) || (old.kind() == News::Killer && at - since >= WARNING_SECONDS)
+        };
+        if self.to_tell.as_ref().is_none_or(replace) {
+            self.to_tell = Some((story, at));
         }
+    }
+
+    pub(super) fn forget_hit(&mut self) {
+        self.to_tell.take_if(|(story, _)| story.kind() == News::Hit);
     }
 
     /// Only warn about a player if that very blow was theirs to answer for.

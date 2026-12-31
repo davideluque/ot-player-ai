@@ -2,6 +2,8 @@
 
 mod killer;
 
+pub(in crate::brain) use killer::DeathNews;
+
 use super::{Pending, Scene, Talker};
 use crate::brain::pack::{Pack, PackDefs, BACK};
 use crate::brain::temperament::People;
@@ -11,6 +13,8 @@ use crate::world::World;
 use ot_game::{Deed, Place, Speech};
 use serde::Deserialize;
 use std::collections::HashMap;
+
+pub(in crate::brain) const WARNING_SECONDS: f64 = 300.0;
 
 #[derive(Clone, Debug, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
@@ -44,14 +48,21 @@ pub enum Kind {
 
 impl Kind {
     pub(super) fn valid_line(self, line: &str) -> bool {
-        let mut rest = line.replace("{what}", "");
-        if self == Self::Killer {
-            if !line.contains("{what}") || !line.contains("{area}") || line.chars().any(char::is_numeric) {
-                return false;
+        let mut rest = line;
+        let mut what = false;
+        let mut area = false;
+        while let Some(i) = rest.find(['{', '}']) {
+            let Some(open) = rest[i..].strip_prefix('{') else { return false };
+            let Some((key, tail)) = open.split_once('}') else { return false };
+            match key {
+                "what" => what = true,
+                "area" if self == Self::Killer => area = true,
+                "level" if self == Self::Killer => {}
+                _ => return false,
             }
-            rest = rest.replace("{area}", "").replace("{level}", "");
+            rest = tail;
         }
-        !rest.contains(['{', '}'])
+        self != Self::Killer || (what && area && !line.chars().any(char::is_numeric))
     }
 
     pub(in crate::brain) fn replaces(self, old: Self) -> bool {
@@ -129,6 +140,7 @@ impl Room {
             // Two people talking. Leave them to it unless asked by name.
             self.claimed = self.claimed.max(clock + quiet);
             self.last = None;
+            self.warning = None;
         }
         self.quiet_at = clock + quiet;
         player.clone_into(&mut self.player);
@@ -151,19 +163,24 @@ impl Room {
         }
         match word.as_str() {
             "where" => Some(vec![area.clone()]),
-            "who" => Some(vec![name.clone()]),
+            "who" if killer::label(name) => Some(vec![name.clone()]),
             _ => None,
         }
     }
 
-    fn may_begin(&self, scene: &Scene, me: &str, kind: Kind, subject: &str) -> bool {
-        let clock = scene.clock;
-        let next = if kind.topic() == Kind::Cheers { self.answer_at } else { self.next };
-        if clock < self.quiet_at.max(next) || (kind == Kind::Killer && clock < self.killer_at) {
-            return false;
+    fn earliest(&self, me: &str, kind: Kind, subject: &str) -> Option<u64> {
+        let topic = kind.topic();
+        let mut at = if topic == Kind::Cheers { self.answer_at } else { self.next };
+        if kind == Kind::Killer {
+            at = at.max(self.killer_at);
         }
-        !self.told.get(me).is_some_and(|(last, until)| *last == kind.topic() || clock < *until)
-            && self.subjects.get(subject).is_none_or(|until| clock >= *until)
+        if let Some((last, until)) = self.told.get(me) {
+            if *last == topic {
+                return None;
+            }
+            at = at.max(*until);
+        }
+        Some(at.max(self.quiet_at).max(self.subjects.get(subject).copied().unwrap_or_default()))
     }
 }
 
@@ -182,7 +199,7 @@ pub(super) struct Channel {
     find: Option<(u16, f64)>,
     pub(super) answer: Option<Pending<super::ChannelLines>>,
     typing: Option<Typing>,
-    blows: HashMap<String, (u32, String, f64)>,
+    blows: HashMap<String, killer::Blow>,
 }
 
 impl Channel {
@@ -260,7 +277,7 @@ impl Talker {
         let kind = story.kind();
         let fresh = match kind.topic() {
             Kind::Cheers => super::STILL_TALKING_SECONDS,
-            Kind::Killer => 300.0,
+            Kind::Killer => WARNING_SECONDS,
             _ => scene.defs.channel.fresh_seconds as f64,
         };
         if age >= fresh
@@ -271,11 +288,12 @@ impl Talker {
         let Some(lines) = scene.defs.tongues.first().and_then(|t| t.news.get(&kind)) else { return };
         // The fight may already have taken longer than thinking and typing.
         let began = scene.now - age;
-        let (what, area, text, delay) = match story {
+        let (what, area, text, due) = match story {
             Story::Plain(_, what) => {
                 let known = match kind {
                     Kind::Level => what.parse::<u16>().is_ok(),
                     Kind::Died | Kind::Cheers | Kind::Ouch => true,
+                    Kind::Hit | Kind::Fell if scene.defs.channel.killers => killer::label(&what),
                     _ => name_ok(&what),
                 };
                 if !known {
@@ -288,11 +306,11 @@ impl Talker {
                 let what = what.to_lowercase();
                 let text = line.replace("{what}", &what);
                 let (low, high) = scene.defs.delay;
-                let delay = rng.range(low, high) + Voice::typing_seconds(&text, rng);
-                (what, None, text, delay)
+                let due = began + rng.range(low, high) + Voice::typing_seconds(&text, rng);
+                (what, None, text, due)
             }
             Story::Killer { name, area, level } => {
-                if !scene.defs.channel.killers || scene.facts.on_island || !name_ok(&name) {
+                if !scene.defs.channel.killers || scene.facts.on_island || !killer::label(&name) {
                     return;
                 }
                 let fits = lines.iter().filter(|s| s.contains("{level}") == level.is_some()).collect::<Vec<_>>();
@@ -302,10 +320,9 @@ impl Talker {
                 if let Some(level) = level {
                     text = text.replace("{level}", &level.to_string());
                 }
-                (what, Some(area), text, rng.range(20.0, 90.0))
+                (what, Some(area), text, began + rng.range(20.0, 90.0))
             }
         };
-        let due = began + delay;
         let expires = began + fresh;
         self.channel.typing = Some(Typing { kind, what, area, text, due, expires });
     }
@@ -369,7 +386,7 @@ impl Talker {
         }
         let recovering = kind == Kind::Killer
             && crate::brain::reflexes::health_share(scene.world) < crate::brain::HEALTH_TO_GO_ALONG;
-        if recovering || !room.may_begin(scene, me, kind, &line.what) {
+        if recovering || room.earliest(me, kind, &line.what).is_none_or(|at| clock < at) {
             if kind.topic() != Kind::Cheers {
                 self.channel.typing = Some(line);
             }
@@ -383,6 +400,10 @@ impl Talker {
         let pause = limits.between_minutes as f64 * 60.0 / (0.5 + scene.social);
         room.told.insert(me.into(), (kind.topic(), clock + pause.ceil() as u64));
         room.subjects.retain(|_, until| clock < *until);
+        // A quick reaction belongs to the warning. Leave the floor to its author.
+        if kind == Kind::Ouch && room.warning.is_some() {
+            return;
+        }
         room.warning = line.area.map(|area| (subject.clone(), area));
         if kind == Kind::Killer {
             room.killer_at = clock + 20 * 60;

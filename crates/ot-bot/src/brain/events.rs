@@ -1,6 +1,6 @@
 //! What the bot hears and sees between ticks.
 
-use super::talk::channel::Kind as News;
+use super::talk::channel::{DeathNews, Kind as News};
 use super::{
     caught, company, duel, pieces, quarrel, reactions, reflexes, talk, temperament, tree, Brain, CreatureKind, Deed,
     Event, Fact, Story, World, IN_TROUBLE_SHARE,
@@ -138,8 +138,9 @@ impl Brain {
         };
         // Death ends the company. Remember who was with us for the last blow.
         let died = events.contains(&Event::Died);
-        let companion =
-            if died && self.warns_of_killers(world) { self.company.with().map(str::to_owned) } else { None };
+        let warnings = self.warns_of_killers(world);
+        let companion = if died && warnings { self.company.with().map(str::to_owned) } else { None };
+        let mut death = DeathNews::Ordinary;
         self.company.listening(
             events,
             &scene,
@@ -199,7 +200,7 @@ impl Brain {
         if let Some(dressed) = dressed {
             self.shared.people.borrow_mut().tell(dressed, now);
         }
-        for event in events {
+        for (i, event) in events.iter().enumerate() {
             if let Event::LevelChanged { old, new } = *event {
                 let mut people = self.shared.people.borrow_mut();
                 let best = people.highest_level.max(old);
@@ -213,6 +214,9 @@ impl Brain {
                 }
             }
             if let Event::Message { text, .. } = event {
+                if warnings {
+                    self.talker.saw_loss(world, text, now);
+                }
                 self.on_blow(world, text, now);
             }
             if let Event::AttackedBy { id } = event {
@@ -224,28 +228,21 @@ impl Brain {
                 if let Some(foe) = world.creatures.get(id).filter(|c| c.kind == CreatureKind::Player) {
                     let over = Fact::Over(foe.name.clone(), duel::End::TheyDied);
                     self.shared.people.borrow_mut().facts.push(over);
+                    if warnings && !died {
+                        self.witnessed_kill(world, foe, &events[i + 1..], now);
+                    }
                 }
+            }
+            if matches!(event, Event::Died) {
+                if warnings {
+                    death = self.death_warning(world, companion.as_deref(), &events[i + 1..], now);
+                }
+                self.shared.people.borrow_mut().died(now);
             }
             if matches!(event, Event::SelfMoved { .. }) {
                 self.last_step = now;
             }
             self.mover.on_event(event, now, &mut self.rng);
-        }
-        let recent = self.last_blow.take_if(|_| died).filter(|(at, ..)| now - at < temperament::KILLED_WITHIN_SECONDS);
-        // Check friends and sides before death changes ties and clears the target.
-        if died {
-            match &recent {
-                Some((_, CreatureKind::Player, name)) if self.warns_of_killers(world) => {
-                    self.killed_by(world, name, companion.as_deref(), now);
-                }
-                _ if world.rules.talk.public.is_some() => {
-                    self.shared.people.borrow_mut().death_news(recent.as_ref(), now)
-                }
-                _ => {}
-            }
-            self.shared.people.borrow_mut().died(now);
-        } else if self.warns_of_killers(world) {
-            self.witnessed_kill(world, events, now);
         }
         self.saw_player_fall(world, events);
         if died {
@@ -256,6 +253,7 @@ impl Brain {
         people.highest_level = people.highest_level.max(self.level_alive);
         if died {
             self.shared.bands.borrow_mut().gone(self.shared.owner);
+            let recent = self.last_blow.take().filter(|(at, ..)| now - at < temperament::KILLED_WITHIN_SECONDS);
             if let Some((_, CreatureKind::Player, name)) = &recent {
                 // The first blow may have killed it before it had a turn.
                 people.facts.push(Fact::Attacked(name.clone()));
@@ -265,6 +263,13 @@ impl Brain {
             }
             if visit.is_some() {
                 people.fatal_visit = visit;
+            }
+            if world.rules.talk.public.is_some() {
+                match death {
+                    DeathNews::Warn(story) => people.offer_news(story, now),
+                    DeathNews::Silent if matches!(&recent, Some((_, CreatureKind::Player, _))) => people.forget_hit(),
+                    _ => people.death_news(recent.as_ref(), now),
+                }
             }
             people.facts.push(Fact::Died(recent.map(|(_, kind, name)| (kind, name))));
         }
@@ -365,9 +370,6 @@ impl Brain {
         let Some((who, by)) = blow(&world.rules.lines, text) else { return };
         self.company.struck(by, who, now);
         let player = other(by).filter(|c| c.name == by);
-        if self.warns_of_killers(world) && who != world.rules.lines.you {
-            self.talker.saw_blow(who, player, now);
-        }
         if who == world.rules.lines.you {
             // Only a name seen in the game, never words from a message.
             let monster = || {
