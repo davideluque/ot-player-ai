@@ -179,6 +179,8 @@ pub struct World {
     frame_visible: HashSet<u32>,
     frame_pos: Option<Position>,
     pub(crate) watch_deaths: bool,
+    /// Part of a frame was lost: what it knows of skulls may be out of date.
+    pub(crate) unread: bool,
     frame_deaths: Vec<(usize, Vec<Creature>)>,
 }
 
@@ -206,6 +208,7 @@ impl World {
             frame_visible: HashSet::new(),
             frame_pos: None,
             watch_deaths: false,
+            unread: false,
             frame_deaths: Vec::new(),
         }
     }

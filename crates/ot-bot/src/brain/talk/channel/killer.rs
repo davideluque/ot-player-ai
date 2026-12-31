@@ -40,6 +40,13 @@ impl Brain {
             None if subject.strip_suffix(lines.blow_lost) == Some(lines.you) => None,
             _ => return,
         };
+        // An answer to the bot's own attack is no news, however late it dies of it.
+        if victim.is_none() {
+            let people = self.shared.people.borrow();
+            if self.reflexes.return_blow(by, now) || people.picked_on(by, now) || people.helped_against(by, now) {
+                return;
+            }
+        }
         // One entry per pair, in report order even when two blows share a timestamp.
         let blows = &mut self.talker.channel.blows;
         blows.retain(|b| now - b.at <= ATTACK_SECONDS && (b.victim.as_deref() != victim || b.by != by));
@@ -393,6 +400,22 @@ mod tests {
             }
             falls(&mut brain, &mut world, name);
             assert_eq!(warning(&brain, 4.0).is_some(), matches!(who, "stranger" | "peace"), "{who}");
+        }
+    }
+
+    #[test]
+    fn an_answer_to_its_own_attack_is_no_news_even_if_it_dies_after_the_truce() {
+        for (hunted, read_all) in [(false, true), (true, true), (false, false)] {
+            let (mut brain, mut world) = witness("Ben", "Ana", Skull::Red);
+            world.unread = !read_all;
+            if hunted {
+                let ana = world.creatures.values().find(|c| c.name == "Ana").unwrap().id;
+                brain.reflexes.spare(ana, "ana".into(), 3.0);
+            }
+            frame(&mut brain, &mut world, 2.9, [blow("You lose", "Ana")]);
+            frame(&mut brain, &mut world, 4.0, [Report::Death]);
+            // After a frame it could not read, the skulls it remembers may be old.
+            assert_eq!(warning(&brain, 5.0).is_some(), !hunted && read_all);
         }
     }
 

@@ -39,7 +39,7 @@ fn healer<'a>(lines: &Lines, text: &'a str) -> Option<&'a str> {
 impl Brain {
     pub(crate) fn begin_frame(&self, world: &mut World) {
         world.begin_frame();
-        world.watch_deaths = self.warns_of_killers(world);
+        world.watch_deaths = !world.unread && self.warns_of_killers(world);
     }
 
     pub fn on_events(&mut self, world: &World, events: &[Event], now: f64) {
@@ -141,10 +141,10 @@ impl Brain {
             potions: &[],
             now,
         };
-        // Death ends the company. Remember who was with us.
+        // Death and a goodbye end the company. Remember who was with us.
         let died = events.contains(&Event::Died);
         let warnings = self.warns_of_killers(world);
-        let companion = if died && warnings { self.company.with().map(str::to_owned) } else { None };
+        let companion = if warnings { self.company.with().map(str::to_owned) } else { None };
         let mut warning = None;
         let mut hit = None;
         self.company.listening(
@@ -235,7 +235,7 @@ impl Brain {
                     self.shared.people.borrow_mut().facts.push(over);
                 }
                 if warnings && !died && *id != world.player_id {
-                    if let Some(story) = self.death_warning(world, world.at_death(i), *id, None, now) {
+                    if let Some(story) = self.death_warning(world, world.at_death(i), *id, companion.as_deref(), now) {
                         self.shared.people.borrow_mut().offer_news(story, now);
                     }
                 }
