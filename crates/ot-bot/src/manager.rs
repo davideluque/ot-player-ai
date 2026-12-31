@@ -158,8 +158,18 @@ fn load_behavior(config: &Config, blocked_words: &[String], rules: &Rules) -> Re
     if let Some(switch) = config.bots.real_players()? {
         behavior.temperaments.real_players = switch;
     }
+    behavior.temperaments.never_hunted =
+        config.bots.never_hunted.iter().map(|name| name.trim().to_lowercase()).collect();
     behavior.temperaments.steal_from_real_players = config.bots.steal_from_real_players;
     Ok(behavior)
+}
+
+fn reload_behavior(config: &Config, blocked_words: &[String], rules: &Rules) -> Result<Behavior> {
+    // Keep the running instance's paths and other startup settings.
+    let mut fresh = Config::load(&config.source)?;
+    fresh.paths.behavior.clone_from(&config.paths.behavior);
+    fresh.bots.steal_from_real_players = config.bots.steal_from_real_players;
+    load_behavior(&fresh, blocked_words, rules)
 }
 
 fn load_entries(config: &Config) -> Result<Vec<BotEntry>> {
@@ -846,7 +856,7 @@ async fn run_with(
                     let all: Vec<BotStatus> = statuses.iter().map(|s| s.borrow().clone()).collect();
                     request.reply(serde_json::to_string(&all).context("status")?);
                 }
-                Command::Reload => match load_behavior(&config, &setup.blocked_words, rules) {
+                Command::Reload => match reload_behavior(&config, &setup.blocked_words, rules) {
                     Ok(new) => {
                         let moved = new.home != home;
                         behavior_tx.send_replace(Rc::new(new));
@@ -1242,6 +1252,21 @@ mod tests {
         std::fs::write(dir.join("bots.toml"), accounts.iter().map(bot).collect::<String>()).unwrap();
         let config = Config::load(&dir.join("config.toml")).unwrap();
         (sim, dir, config)
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn reload_reads_the_owners_player_settings_again() {
+        let (_sim, dir, config) = install("reload-players", 1, 1).await;
+        let file = dir.join("config.toml");
+        let text = std::fs::read_to_string(&file).unwrap();
+        let changed = text.replace("[bots]", "[bots]\non_real_players = \"full\"\nnever_hunted = [\"  AnA  \"]");
+        std::fs::write(&file, changed).unwrap();
+        let reload = || reload_behavior(&config, &[], crate::profile::rules()).unwrap().temperaments;
+        let players = reload();
+        assert_eq!(players.real_players, crate::brain::temperament::RealPlayers::Full);
+        assert!(!players.may_hunt("ANA"));
+        std::fs::write(&file, text).unwrap();
+        assert!(reload().may_hunt("Ana"));
     }
 
     /// Let each bot log off in turn. Hold it at the login gate when it takes a place again.

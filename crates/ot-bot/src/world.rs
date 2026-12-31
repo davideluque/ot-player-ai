@@ -180,6 +180,10 @@ pub struct World {
     frame_pos: Option<Position>,
 }
 
+fn moves_you(t: &ot_data::ItemType) -> bool {
+    t.group == ItemGroup::Teleport || t.kind == ItemKind::Teleport || t.floor_change
+}
+
 impl World {
     pub fn new(items: Rc<ItemTypes>, rules: &'static Rules) -> Self {
         Self {
@@ -261,6 +265,16 @@ impl World {
         self.passable(pos, false, false, true)
     }
 
+    /// Stairs, holes and teleports visible on this tile.
+    pub(crate) fn changes_place(&self, pos: Position) -> bool {
+        self.tiles.get(&pos).is_some_and(|stack| {
+            stack.iter().any(|entry| match entry {
+                Entry::Item(item) => self.items.get(item.id).is_some_and(moves_you),
+                Entry::Creature(_) => false,
+            })
+        })
+    }
+
     fn passable(&self, pos: Position, on_purpose: bool, through_fire: bool, when_left: bool) -> bool {
         let Some(entries) = self.tiles.get(&pos) else { return false };
         let (mut has_ground, mut no_walk_stack, mut someone) = (false, false, false);
@@ -276,9 +290,7 @@ impl World {
                         }
                         // Tiles that take whoever steps on them somewhere else are
                         // only entered deliberately.
-                        let moves_you =
-                            t.group == ItemGroup::Teleport || t.kind == ItemKind::Teleport || t.floor_change;
-                        if !on_purpose && ((t.has(flag::BLOCK_PATHFIND) && !burns) || moves_you) {
+                        if !on_purpose && ((t.has(flag::BLOCK_PATHFIND) && !burns) || moves_you(t)) {
                             return false;
                         }
                     }
@@ -710,9 +722,9 @@ pub(crate) mod tests {
 
     pub(crate) const ME: u32 = 0x1000_0001;
     pub(crate) const GROUND: u16 = 100;
-    const HOLE: u16 = 293;
+    pub(crate) const HOLE: u16 = 293;
     const NO_STACK_GROUND: u16 = 419;
-    const XML_TELEPORT: u16 = 516;
+    pub(crate) const XML_TELEPORT: u16 = 516;
     pub(crate) const FIRE: u16 = 2120;
     const COIN: u16 = 3031;
     pub(crate) const POTION: u16 = 266;

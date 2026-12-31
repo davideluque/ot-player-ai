@@ -136,7 +136,7 @@ pub enum What {
     Stole,
     /// Was at the bot when it died.
     Killed,
-    /// Fell while the bot was fighting them.
+    /// Fell soon after the bot struck them.
     Avenged,
     /// The other way round: the bot went for them of its own accord.
     PickedOn,
@@ -460,7 +460,7 @@ pub(crate) struct Peace {
 
 impl Peace {
     pub fn holds(&self, name: &str, now: u64) -> bool {
-        self.players.get(&name.to_lowercase()).is_some_and(|p| now < p.until)
+        !self.players.is_empty() && self.players.get(&name.to_lowercase()).is_some_and(|p| now < p.until)
     }
 
     /// Several bots can see the same death. Only the first announces it.
@@ -580,7 +580,6 @@ pub fn rename(path: &Path, world: &str, names: &[(String, String)]) -> Result<Ve
         UNION ALL SELECT 1 FROM moments WHERE world = ?1 AND (bot = ?2 OR name = ?3)
         UNION ALL SELECT 1 FROM diary WHERE world = ?1 AND name = ?3
         UNION ALL SELECT 1 FROM depot WHERE world = ?1 AND bot = ?2
-        UNION ALL SELECT 1 FROM peace WHERE world = ?1 AND who = ?2
         UNION ALL SELECT 1 FROM promotions WHERE world = ?1 AND bot = ?2
         UNION ALL SELECT 1 FROM hunts WHERE world = ?1 AND bot = ?2
         UNION ALL SELECT 1 FROM lives WHERE world = ?1 AND name = ?3 LIMIT 1";
@@ -608,8 +607,6 @@ pub fn rename(path: &Path, world: &str, names: &[(String, String)]) -> Result<Ve
             change.execute(&others, params![world, was, is, new])?;
         }
         change.execute("UPDATE voyages SET bot = ?3 WHERE world = ?1 AND bot = ?2", params![world, was, is])?;
-        let peace = "UPDATE OR REPLACE peace SET who = ?3 WHERE world = ?1 AND who = ?2";
-        change.execute(peace, params![world, was, is])?;
         for table in ["hunts", "promotions", "depot"] {
             let own = format!("UPDATE OR REPLACE {table} SET bot = ?3 WHERE world = ?1 AND bot = ?2");
             change.execute(&own, params![world, was, is])?;

@@ -175,6 +175,7 @@ impl Brain {
             // Several updates can arrive between turns.
             self.update_visit(world);
         }
+        self.reflexes.update_truces(world, now);
         self.reflexes.on_events(events, world.rules, now);
         self.pack.on_events(events, world.rules, now);
         if self.pack.shops.balance_heard_at() == now {
@@ -213,16 +214,14 @@ impl Brain {
                     people.happened(News::Level, new.to_string(), now);
                 }
             }
+            if let Event::CreatureGone { id } = event {
+                self.skull_hunt.gone(*id);
+            }
             if let Event::Message { text, .. } = event {
                 if warnings {
                     self.talker.saw_loss(world, text, now);
                 }
                 self.on_blow(world, text, now);
-            }
-            if let Event::AttackedBy { id } = event {
-                if let Some(player) = world.creatures.get(id).filter(|c| c.kind == CreatureKind::Player) {
-                    self.break_peace(player, now);
-                }
             }
             if let Event::CreatureHealth { id, new: 0, .. } = event {
                 if let Some(foe) = world.creatures.get(id).filter(|c| c.kind == CreatureKind::Player) {
@@ -244,19 +243,20 @@ impl Brain {
             }
             self.mover.on_event(event, now, &mut self.rng);
         }
-        self.saw_player_fall(world, events);
+        self.saw_player_fall(world, events, now);
         if died {
-            self.reflexes.player_target = None;
-            self.end_skull_hunt("died in the fight");
+            self.finish_skull_hunt("died in the fight", now);
         }
         let mut people = self.shared.people.borrow_mut();
         people.highest_level = people.highest_level.max(self.level_alive);
         if died {
             self.shared.bands.borrow_mut().gone(self.shared.owner);
             let recent = self.last_blow.take().filter(|(at, ..)| now - at < temperament::KILLED_WITHIN_SECONDS);
-            if let Some((_, CreatureKind::Player, name)) = &recent {
+            if let Some((at, CreatureKind::Player, name)) = &recent {
                 // The first blow may have killed it before it had a turn.
-                people.facts.push(Fact::Attacked(name.clone()));
+                if !people.picked_on(name, *at) {
+                    people.facts.push(Fact::Attacked(name.clone()));
+                }
             } else if let Some(center) = world.pos.and_then(|here| self.ground_at(here)) {
                 let at = crate::wardrobe::today();
                 people.hunted_at(center, |h| (h.died_level, h.died_at) = (self.level_alive, at));
@@ -346,15 +346,13 @@ impl Brain {
     }
 
     fn break_peace(&self, player: &crate::world::Creature, now: f64) {
-        if player.health_percent == 0 || self.reflexes.helping == Some(player.id) {
+        if player.health_percent == 0
+            || self.reflexes.helping == Some(player.id)
+            || self.reflexes.return_blow(&player.name, now)
+        {
             return;
         }
-        let mut bands = self.shared.bands.borrow_mut();
-        if bands.peace.holds(&player.name, (self.clock)() as u64)
-            && self.shared.people.borrow().breaks_peace(&player.name, now)
-        {
-            bands.peace.end(&player.name);
-        }
+        self.shared.bands.borrow_mut().peace.end(&player.name);
     }
 
     /// The server tells who struck whom. "You lose 12 hitpoints due to an attack
@@ -379,7 +377,7 @@ impl Brain {
             };
             self.last_blow = player.or_else(monster).map(|c| (now, c.kind, c.name.clone()));
             // A reply to our help belongs to that fight, even if it kills us.
-            if player.is_some_and(|c| self.reflexes.helping == Some(c.id)) {
+            if self.reflexes.return_blow(by, now) || player.is_some_and(|c| self.reflexes.helping == Some(c.id)) {
                 return;
             }
         }

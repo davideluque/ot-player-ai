@@ -225,7 +225,7 @@ impl Brain {
             let calls = self.reflexes.went_on(id)
                 && now - last <= LET_GO_SECONDS
                 && may_fight(&foe.name)
-                && !people.picked_on(&foe.name, now)
+                && !people.picked_on(&foe.name, *last)
                 && !people.helped_against(&foe.name, *last)
                 && !self.shared.on_island(world)
                 && !tree::keeps_away_but_for(self.left_because_of(&foe.name, now), &around, here);
@@ -638,6 +638,23 @@ why = ["why"]
         let actions: Vec<_> =
             caller.sent.into_iter().filter(|(_, d)| matches!(d, Deed::Say(_) | Deed::Attack(_))).collect();
         assert_eq!(actions, [(due, Deed::Say(Speech::Say("stop".into()))), (due, Deed::Attack(ANA))]);
+    }
+
+    #[test]
+    fn return_blows_never_bring_friends_not_even_once_the_hunt_is_forgiven() {
+        for (forgiven_at, comes) in [(10.6, false), (4.0, true)] {
+            let (mut caller, mut friends) = group(1);
+            caller.brain.shared.people.borrow_mut().picks_on("Ana", 0.0);
+            caller.brain.shared.people.borrow_mut().hunt_ended("ana", forgiven_at);
+            // The last blow lands at 8.25.
+            fight(&mut caller, &mut friends, 9);
+            for tick in 37..=60 {
+                let now = f64::from(tick) / 4.0;
+                caller.tick(now);
+                friends[0].tick(now);
+            }
+            assert_eq!(caller.messages().next().is_some(), comes, "{forgiven_at}");
+        }
     }
 
     #[test]

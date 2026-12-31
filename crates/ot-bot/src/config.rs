@@ -168,6 +168,8 @@ pub struct Bots {
     /// "off", "defend" or "full": what bots may do to real players. Without it
     /// the behavior files say.
     pub on_real_players: Option<String>,
+    /// Players no bot may pick a fight with.
+    pub never_hunted: Vec<String>,
     /// Whether the thieves among the bots may take from what real players killed.
     pub steal_from_real_players: bool,
     /// The hours under `plays` are this many hours ahead of UTC.
@@ -190,6 +192,7 @@ impl Default for Bots {
             play: None,
             max_online: 20,
             on_real_players: None,
+            never_hunted: Vec::new(),
             steal_from_real_players: false,
             hours_ahead_of_utc: 0.0,
             stop_minutes: 3.0,
@@ -406,6 +409,9 @@ impl Config {
             bail!("bots.play is {play}, more than bots.max_online allows ({})", self.bots.max_online);
         }
         self.bots.real_players()?;
+        if self.bots.never_hunted.iter().any(|name| name.trim().is_empty()) {
+            bail!("bots.never_hunted needs non-empty names");
+        }
         if !(-12.0..=14.0).contains(&self.bots.hours_ahead_of_utc) {
             bail!("bots.hours_ahead_of_utc must be between -12 and 14");
         }
@@ -700,6 +706,8 @@ mod tests {
         assert!(settings("[server]\nhots = 1\n").unwrap_err().to_string().contains("hots"));
         // Numbers and words that cannot be.
         assert!(settings("[bots]\nplay = 21\n").is_err());
+        assert!(settings("[bots]\nnever_hunted = [\"  \"]\n").is_err());
+        assert!(settings("[bots]\nnever_hunted = [1]\n").is_err());
         assert!(settings("[bots]\non_real_players = \"sometimes\"\n").is_err());
         assert!(settings("[limits]\nserver_health = \"http://203.0.113.7/health\"\n").is_err());
         let around = |lines: &str| settings(&format!("[life_around_players]\n{lines}"));
