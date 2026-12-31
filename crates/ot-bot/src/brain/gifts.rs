@@ -382,6 +382,9 @@ mod tests {
         let mate = Mate {
             name: "Bot".into(),
             in_front: false,
+            mage: false,
+            healer: false,
+            bitten_by: None,
             level: 10,
             max_health: 100,
             hunt_cut: 10.0,

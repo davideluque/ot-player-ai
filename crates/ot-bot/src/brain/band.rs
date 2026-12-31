@@ -1,8 +1,7 @@
 //! Bots that hunt together. One that is about to go hunting asks others who are
-//! idle in town, they meet, form the server's own party, and go: the leader hunts
-//! as it would alone, but on a ground the weakest of them can bear, and waits for
-//! those who fall behind; the others go along as they would with any player (see
-//! `company`). They take turns with the bodies, walk home together and part there.
+//! idle in town, they meet, form the server's own party, and go. A hand-to-hand
+//! fighter leads when they have one. They take turns with the bodies, walk home
+//! together and part there.
 //!
 //! What is agreed between them is kept here, for all the bots of the program; what
 //! they see of each other they see in the game.
@@ -41,6 +40,10 @@ pub struct Mate {
     pub name: String,
     /// It fights hand to hand: such a one goes in front.
     pub in_front: bool,
+    pub mage: bool,
+    /// Knows a heal for others and has the mana to spare.
+    pub healer: bool,
+    pub bitten_by: Option<u32>,
     pub level: u32,
     pub max_health: u32,
     pub hunt_cut: f64,
@@ -126,9 +129,21 @@ impl Bands {
 
     /// Whether the one of this name is in the same band.
     pub fn hunts_beside(&self, owner: u32, name: &str) -> bool {
-        let ours = self.bands.iter().find(|band| band.leader == owner || band.members.contains(&owner));
+        let ours = self.band_of(owner);
         let named = |id: &u32| self.mate(*id).is_some_and(|mate| mate.name.eq_ignore_ascii_case(name));
         ours.is_some_and(|band| named(&band.leader) || band.members.iter().any(named))
+    }
+
+    fn band_of(&self, owner: u32) -> Option<&Band> {
+        self.bands.iter().find(|b| b.leader == owner || b.members.contains(&owner))
+    }
+
+    /// Two mages keep fighting as they did before, each tending its own wounds.
+    pub(super) fn two_mages(&self, owner: u32) -> bool {
+        self.band_of(owner).is_some_and(|band| {
+            let mage = |id| self.mate(id).is_some_and(|m| m.mage);
+            matches!(band.members.as_slice(), [other] if mage(band.leader) && mage(*other))
+        })
     }
 
     fn led_by(&self, leader: u32) -> Option<&Band> {
@@ -146,6 +161,31 @@ impl Bands {
     /// Whether this bot goes along in somebody's band.
     pub fn follows(&self, owner: u32) -> bool {
         self.bands.iter().any(|band| band.members.contains(&owner))
+    }
+
+    pub(super) fn behind_a_knight(&self, owner: u32) -> bool {
+        let band = self.bands.iter().find(|b| !b.gathering && b.members.contains(&owner));
+        band.and_then(|b| self.mate(b.leader)).is_some_and(|leader| leader.in_front)
+    }
+
+    /// What a companion says has bitten it, while both are still in sight.
+    pub(super) fn biting_a_mate(&self, owner: u32, world: &crate::world::World) -> Option<u32> {
+        let band = self.led_by(owner)?;
+        let here = world.pos?;
+        if band.gathering || !self.mate(owner)?.in_front {
+            return None;
+        }
+        let bitten = band.members.iter().filter_map(|id| {
+            let mate = self.mate(*id).filter(|m| !m.in_front)?;
+            let foe = world.creatures.get(&mate.bitten_by?)?;
+            let friend = company::by_name(world, &mate.name)?;
+            let near = foe.pos.z == here.z && foe.pos.distance(here) <= company::FIGHT_TILES;
+            let alive = foe.visible && foe.kind == ot_game::CreatureKind::Monster && foe.health_percent > 0;
+            // The one it bit may already have taken a step back.
+            (near && alive && friend.health_percent > 0 && friend.pos.z == here.z && friend.pos.distance(foe.pos) <= 2)
+                .then_some((friend.health_percent, foe.id))
+        });
+        bitten.min().map(|(_, id)| id)
     }
 
     /// Those this bot could ask along, the nearest first. One who does not fight
@@ -251,6 +291,7 @@ impl Bands {
     /// The hunter that a leader's plans are made for: whoever is bitten may be the
     /// weakest of them, and the least brave has a say; but they strike together.
     pub fn together(&self, leader: u32, mut hunter: Hunter) -> Hunter {
+        hunter.supported = self.supported(leader);
         let members = self.led_by(leader).map_or(&[][..], |band| &band.members);
         let mut strike = hunting::cut(hunter.max_health);
         for mate in members.iter().filter_map(|id| self.mate(*id)) {
@@ -266,6 +307,17 @@ impl Bands {
             hunter.daring = false;
         }
         hunter
+    }
+
+    fn supported(&self, owner: u32) -> bool {
+        let Some(band) = self.band_of(owner) else { return false };
+        let Some(front) = self.mate(band.leader).filter(|m| m.in_front && m.fit) else { return false };
+        !band.gathering
+            && band
+                .members
+                .iter()
+                .filter_map(|id| self.mate(*id))
+                .any(|m| m.fit && m.healer && front.at.z == m.at.z && front.at.distance(m.at) <= company::FIGHT_TILES)
     }
 
     /// A monster this bot was fighting fell here: whether its body is for this bot.
@@ -599,6 +651,9 @@ mod tests {
         Mate {
             name: name.into(),
             in_front,
+            mage: false,
+            healer: false,
+            bitten_by: None,
             level,
             max_health: level * 10,
             hunt_cut: f64::from(level),
@@ -736,6 +791,63 @@ mod tests {
         };
         brain.on_events(world, &[ask], 0.0);
         brain
+    }
+
+    #[test]
+    fn the_archer_waits_a_moment_for_the_knight_but_not_for_another_archer() {
+        use crate::world::tests::{ARROW, BOW};
+        use ot_game::{Item, Slot};
+        for knight in [true, false] {
+            let rat = 0x4000_0001;
+            let (mut world, _) =
+                hunting::tests::scene(&[(0x1000_0002, "A", 101, 100, 100), (rat, "Rat", 105, 100, 80)]);
+            crate::brain::tests::has(&mut world, 200, 100);
+            world.inventory[Slot::LeftHand] = Some(Item::new(BOW));
+            world.inventory[Slot::Belt] = Some(Item { id: ARROW, subtype: Some(50) });
+            let mut brain = invited(&world, world.pos.unwrap());
+            brain.shared.vocation = "paladin".into();
+            brain.reflexes.pace = Default::default();
+            brain.tick(&world, 3.0, &mut Vec::new());
+            brain.shared.bands.borrow_mut().report(1, mate("A", 50, knight, true));
+            brain.shared.bands.borrow_mut().set_out(1);
+            brain.company.struck("A", "A rat", 4.0);
+            brain.tick(&world, 4.0, &mut Vec::new());
+            assert_eq!(brain.reflexes.target(), (!knight).then_some(rat));
+            if knight {
+                assert_eq!(brain.mover.goal(), None);
+            }
+            brain.tick(&world, 7.0, &mut Vec::new());
+            assert_eq!(brain.reflexes.target(), Some(rat));
+        }
+    }
+
+    #[test]
+    fn a_knight_turns_from_its_own_monster_to_the_one_biting_the_mage() {
+        use crate::world::tests::creature;
+        let (mut brain, mut world) = crate::brain::tests::among_snakes(false);
+        let (first, second) = (0x4000_0001, 0x4000_0002);
+        let here = world.pos.unwrap();
+        let mut add = |id, name, x| {
+            let pos = here.offset(x, 0).unwrap();
+            let thing = creature(id, name, true, 0);
+            world.apply(ot_game::Report::TileAdd { pos, stack_pos: 1, thing }, 0.0, &mut Vec::new());
+        };
+        add(first, "Snake", 1);
+        add(second, "Snake", -2);
+        add(0x1000_0010, "Mage", -3);
+        brain.shared.bots.borrow_mut().insert("mage".into());
+        brain.tick(&world, 1.0, &mut Vec::new());
+        assert_eq!(brain.reflexes.target(), Some(first));
+        let owner = brain.shared.owner;
+        {
+            let mut bands = brain.shared.bands.borrow_mut();
+            bands.begin(owner, here, vec![2]);
+            bands.answer(2, true);
+            bands.set_out(owner);
+            bands.report(2, Mate { bitten_by: Some(second), ..mate("Mage", 8, false, true) });
+        }
+        brain.tick(&world, 3.0, &mut Vec::new());
+        assert_eq!(brain.reflexes.target(), Some(second));
     }
 
     #[test]
@@ -920,6 +1032,46 @@ mod tests {
         assert_eq!(bands.kept_for(2), [(at, 1)]);
         assert_eq!(bands.kept_for(2), [], "once");
         assert!(bands.dissolve(1) && !bands.follows(2));
+    }
+
+    #[test]
+    fn a_harder_ground_needs_both_the_fighter_and_the_healer() {
+        use crate::danger::{Fits, Foe};
+        use ot_game::rules::FightsWith;
+        let foes = [(Foe { health: 500.0, blows: 45.0, other: 0.0, hardest: 105.0 }, 3)];
+        let mut ground = hunting::tests::ground(100, 105, 45.0, 200);
+        ground.fits = Fits::of(&foes, crate::profile::rules().fighters);
+        let level = ground.fits.level(FightsWith::Melee, 2).unwrap() - 1;
+        let courage = hunting::Courage { timid: 0.7, usual: 1.0, brave: 1.3, crazy: None };
+        let hunter = Hunter { level, max_health: 350, courage: Some(courage), ..hunting::tests::novice() };
+        let mut bands = Bands::default();
+        let fighter = mate("A", level, true, true);
+        let other = Mate { mage: true, max_health: 350, ..mate("B", level, false, true) };
+        bands.report(1, fighter.clone());
+        bands.report(2, other.clone());
+        bands.begin(1, fighter.at, vec![2]);
+        bands.answer(2, true);
+        bands.set_out(1);
+        let goes = |bands: &Bands| hunting::suits(&ground, &bands.together(1, hunter));
+        assert!(!hunting::suits(&ground, &hunter) && !goes(&bands));
+        let healer = Mate { healer: true, ..other };
+        bands.report(2, healer.clone());
+        assert!(goes(&bands));
+        assert!(!hunting::suits(&ground, &bands.together(1, Hunter { max_health: 210, ..hunter })));
+        assert!(!hunting::suits(&ground, &bands.together(1, Hunter { level: level / 2, ..hunter })));
+        assert!(!bands.two_mages(2));
+        bands.report(1, Mate { in_front: false, mage: true, ..fighter.clone() });
+        assert!(bands.two_mages(1) && bands.two_mages(2));
+        assert!(!goes(&bands), "two mages");
+        bands.report(1, Mate { fit: false, ..fighter.clone() });
+        assert!(!goes(&bands));
+        bands.report(1, fighter);
+        bands.report(2, Mate { fit: false, ..healer.clone() });
+        assert!(!goes(&bands));
+        bands.report(2, healer);
+        assert!(goes(&bands));
+        bands.gone(2);
+        assert!(!goes(&bands), "the same ground is too much now");
     }
 
     #[test]
