@@ -29,6 +29,13 @@ pub(super) fn blow<'a>(lines: &Lines, text: &'a str) -> Option<(&'a str, &'a str
     Some((who, by.split('.').next()?.trim()))
 }
 
+/// "You lose 12 hitpoints.": the bot was hurt, and nobody is named for it.
+fn lost_with_no_name(lines: &Lines, text: &str) -> bool {
+    let lost = text.strip_prefix(lines.you).and_then(|rest| rest.strip_prefix(lines.blow_lost));
+    let mut rest = lost.unwrap_or_default().chars();
+    rest.next() == Some(' ') && rest.next().is_some_and(|c| c.is_ascii_digit())
+}
+
 /// Who healed the bot, from the server's "You were healed by Ana for 50 hitpoints."
 /// `None` for anything else, also when it did so itself.
 fn healer<'a>(lines: &Lines, text: &'a str) -> Option<&'a str> {
@@ -385,7 +392,13 @@ impl Brain {
             self.shared.people.borrow_mut().healed(&friend.name, now);
             return;
         }
-        let Some((who, by)) = blow(&world.rules.lines, text) else { return };
+        let Some((who, by)) = blow(&world.rules.lines, text) else {
+            // Fire or poison struck last, not whoever struck before.
+            if lost_with_no_name(&world.rules.lines, text) {
+                self.last_blow = None;
+            }
+            return;
+        };
         self.company.struck(by, who, now);
         let player = other(by).filter(|c| c.name == by);
         if who == world.rules.lines.you {
