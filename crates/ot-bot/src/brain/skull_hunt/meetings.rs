@@ -12,13 +12,14 @@ const TRY_AGAIN: f64 = 4.0;
 #[derive(Default)]
 pub(super) struct Meeting {
     /// What happens during this meeting can count only at a later one.
-    old_score: bool,
+    pub(super) old_score: bool,
     seen: f64,
     id: Option<u32>,
     pub(super) wait_until: f64,
     retry_at: f64,
     pub(super) decide_at: Option<f64>,
-    pub(super) ready: bool,
+    /// None when this turn's meeting cannot lead to a decision.
+    pub(super) ready: Option<bool>,
     pub(super) decided: bool,
     /// Its luck said no. Until an hour apart, meeting again is no new chance.
     pub(super) declined: bool,
@@ -43,6 +44,13 @@ fn just_in(world: &World, here: Position, at: Position) -> bool {
 }
 
 impl Hunt {
+    pub(super) fn end_meeting(&mut self, name: &str, seen: f64) {
+        // A blow can end a search before the first turn with this player in sight.
+        let meeting = self.meetings.entry(name.to_lowercase()).or_default();
+        meeting.seen = meeting.seen.max(seen);
+        meeting.decided = true;
+    }
+
     pub(in crate::brain) fn gone(&mut self, id: u32) {
         for meeting in self.meetings.values_mut().filter(|m| m.id == Some(id)) {
             meeting.id = None;
@@ -111,6 +119,7 @@ impl Brain {
             }
             meeting.id = Some(c.id);
             meeting.seen = now;
+            meeting.ready = None;
             let skull = rules.for_skull(c.skull);
             let grudge = rules.grudges
                 && meeting.old_score
@@ -146,7 +155,7 @@ impl Brain {
                 }
                 meeting.decide_at = Some(now + self.rng.range(least, most));
             }
-            meeting.ready = self.reflexes.ready(pace::Sight::Foe(c.id), world, now);
+            meeting.ready = Some(self.reflexes.ready(pace::Sight::Foe(c.id), world, now));
             if now >= meeting.wait_until && meeting.decide_at.is_some_and(|at| now >= at) {
                 hunt.due.push(c.id);
             }

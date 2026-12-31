@@ -186,7 +186,7 @@ fn joiners_and_solo_grudges_check_the_gate_at_the_start_and_before_another_blow(
         "mana",
         "unarmed",
         "no heal",
-        "monster",
+        "monsters",
         "near us",
         "near them",
         "safe",
@@ -256,9 +256,11 @@ fn joiners_and_solo_grudges_check_the_gate_at_the_start_and_before_another_blow(
                 "mana" => world.stats.mana = 60,
                 "unarmed" => world.inventory[Slot::LeftHand] = None,
                 "no heal" => Rc::make_mut(&mut brain.behavior).reflexes.heal = None,
-                "monster" => {
-                    appears(&mut world, RAT, "Rat", Position::new(115, 101, 7));
-                    brain.on_events(&world, &[Event::AttackedBy { id: RAT }], if started { 16.0 } else { 10.0 });
+                "monsters" => {
+                    for (id, y) in [(RAT, 101), (RAT + 1, 99)] {
+                        appears(&mut world, id, "Rat", Position::new(115, y, 7));
+                        brain.on_events(&world, &[Event::AttackedBy { id }], if started { 16.0 } else { 10.0 });
+                    }
                 }
                 "near us" => world.pos = Some(Position::new(114, 100, 7)),
                 "near them" => world.creatures.get_mut(&ANA).unwrap().pos.x = 114,

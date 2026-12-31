@@ -56,6 +56,7 @@ impl Brain {
     }
 
     pub(super) fn handle_events(&mut self, world: &World, events: &[Event], now: f64, mut hearings: talk::Hearings) {
+        self.search_events(world, events, now);
         // With its hand in a body that is not its own it is as good as caught.
         if let Some(body) = self.pack.stole.take().or(self.pack.at_anothers_body()) {
             self.caught.has_taken(body, now);
@@ -408,6 +409,7 @@ impl Brain {
         self.company.struck(by, who, now);
         let player = other(by).filter(|c| c.name == by);
         if who == world.rules.lines.you {
+            self.end_search(super::skull_hunt::UNDER_ATTACK);
             // Only a name seen in the game, never words from a message.
             let monster = || {
                 world

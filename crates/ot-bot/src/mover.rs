@@ -293,6 +293,13 @@ impl Mover {
         self.pending.as_ref().is_some_and(|step| step.from == pos && now <= step.give_up_at)
     }
 
+    /// The caller discarded the walk just proposed by tick. No reply will come.
+    pub(crate) fn withhold_step(&mut self) {
+        if let Some(step) = self.pending.take() {
+            self.burnt.remove(&step.target);
+        }
+    }
+
     pub fn state(&self) -> &MoveState {
         &self.state
     }

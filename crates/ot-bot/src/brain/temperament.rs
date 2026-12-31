@@ -205,7 +205,7 @@ const FEUD_SECONDS: f64 = 15.0;
 const CHOICE_HOLDS_SECONDS: f64 = 600.0;
 /// That the bot went for somebody first is held in mind this long: what they
 /// do to it in that time is not held against them.
-const PICKED_ON_SECONDS: f64 = 3600.0;
+pub(super) const PICKED_ON_SECONDS: f64 = 3600.0;
 /// Whoever was still at the bot this shortly before it died has killed it.
 pub(super) const KILLED_WITHIN_SECONDS: f64 = 3.0;
 /// After this long, what somebody did hurts half as much.
@@ -479,11 +479,16 @@ impl People {
 
     pub(super) fn picks_on_for(&mut self, name: &str, now: f64, seconds: f64) {
         self.facts.push(crate::day::Fact::Picked(name.into()));
+        self.picked_at = Some(now + self.session_began);
+        self.excuse_replies(name, now, seconds);
+        self.keep(name, What::PickedOn, None);
+    }
+
+    /// A player we went looking for may hit back before we actually attack.
+    pub(super) fn excuse_replies(&mut self, name: &str, now: f64, seconds: f64) {
         let at = now + self.session_began;
-        self.picked_at = Some(at);
         self.picked_on.retain(|(_, until)| at < *until);
         self.picked_on.push((name.to_lowercase(), at + seconds));
-        self.keep(name, What::PickedOn, None);
     }
 
     /// How long ago the bot last went for somebody of its own accord.
