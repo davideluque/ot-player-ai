@@ -20,11 +20,11 @@ fn remember(brain: &Brain, wrongs: &[What], moments: Vec<Moment>) {
 fn the_bot_needs_its_own_dated_wrong_and_a_grudge_that_still_stands() {
     for (what, times, attacks) in [
         (What::Attacked, 0, false),
-        (What::Attacked, 1, true),
+        (What::Attacked, 1, false),
+        (What::Attacked, 2, true),
         (What::Killed, 1, true),
-        (What::Stole, 1, false),
-        (What::Stole, 2, false),
-        (What::Stole, 3, true),
+        // Who took something the bot can only guess.
+        (What::Stole, 9, false),
     ] {
         let (mut brain, world) = gate_meeting(Skull::None);
         remember(&brain, &vec![what; times], vec![moment(what, 0); times]);
@@ -34,11 +34,29 @@ fn the_bot_needs_its_own_dated_wrong_and_a_grudge_that_still_stands() {
         vec![],
         vec![moment(What::Helped, 0)],
         vec![Moment { name: "Ben".into(), ..moment(What::Killed, 0) }],
-        vec![Moment { at: today() + 86_400, ..moment(What::Attacked, 0) }],
+        vec![Moment { at: today() + 86_400, ..moment(What::Killed, 0) }],
     ] {
         let (mut brain, world) = gate_meeting(Skull::None);
         remember(&brain, &[What::Attacked], moments);
         assert!(!decide(&mut brain, &world).contains(&Deed::Attack(ANA)));
+    }
+}
+
+#[test]
+fn whoever_defends_themselves_or_a_friend_against_the_bot_did_it_no_wrong() {
+    let after =
+        |what, name: &str, seconds| Moment { name: name.into(), at: today() - 86_400 + seconds, ..moment(what, 1) };
+    for (hunted, seconds, yes) in [("Ana", 7, false), ("Ben", 7, false), ("Ben", 3598, false), ("Ben", 3601, true)] {
+        let (mut brain, world) = gate_meeting(Skull::None);
+        let moments = vec![
+            after(What::PickedOn, hunted, 0),
+            after(What::Attacked, "Ana", seconds),
+            after(What::Killed, "Ana", seconds + 1),
+        ];
+        remember(&brain, &[What::Attacked, What::Killed], moments);
+        assert!(brain.shared.people.borrow().tie("Ana").grudge());
+        assert_eq!(brain.shared.people.borrow().grudge("Ana").is_some(), yes, "{hunted} {seconds}");
+        assert_eq!(decide(&mut brain, &world).contains(&Deed::Attack(ANA)), yes, "{hunted} {seconds}");
     }
 }
 
@@ -66,7 +84,7 @@ fn a_new_wrong_waits_for_another_meeting() {
     let (mut brain, mut world) = meeting(Skull::None);
     Rc::make_mut(&mut brain.behavior).hunts.grudges = true;
     turn(&mut brain, &world, 9.0);
-    brain.shared.people.borrow_mut().hurt("Ana", 9.5);
+    brain.shared.people.borrow_mut().wronged_by("Ana");
     assert!(!decide(&mut brain, &world).contains(&Deed::Attack(ANA)));
     world.creatures.get_mut(&ANA).unwrap().visible = false;
     turn(&mut brain, &world, 192.0);
@@ -91,8 +109,8 @@ fn the_last_wrong_sets_the_age_and_each_week_halves_the_chance_before_the_cap() 
     assert_eq!(rules.grudge_chance(Tie::Enemy, 0, 1.0), 0.95);
     assert_eq!(rules.grudge_chance(Tie::Enemy, WEEK, 1.0), 0.75);
     let (brain, _) = meeting(Skull::None);
-    let moments = vec![moment(What::Killed, 60), moment(What::Stole, 7), moment(What::Gave, 0)];
-    remember(&brain, &[What::Killed, What::Stole, What::Gave], moments);
+    let moments = vec![moment(What::Killed, 60), moment(What::Attacked, 7), moment(What::Gave, 0)];
+    remember(&brain, &[What::Killed, What::Attacked, What::Gave], moments);
     let (tie, age) = brain.shared.people.borrow().grudge("ANA").unwrap();
     assert_eq!(tie, Tie::Enemy);
     assert!((WEEK..WEEK + 5).contains(&age));
@@ -135,21 +153,21 @@ fn a_mark_or_a_recent_kill_of_anyone_blocks_only_the_start() {
     for days in [6, 8] {
         let (mut brain, world) = gate_meeting(Skull::None);
         let kill = Moment { name: "Ben".into(), ..moment(What::Avenged, days) };
-        remember(&brain, &[What::Attacked], vec![kill, moment(What::Attacked, 0)]);
+        remember(&brain, &[What::Attacked], vec![kill, moment(What::Killed, 0)]);
         assert_eq!(decide(&mut brain, &world).contains(&Deed::Attack(ANA)), days == 8);
     }
-    let (mut busy, world) = gate_meeting(Skull::None);
+    let (busy, _) = meeting(Skull::None);
     {
         let mut people = busy.shared.people.borrow_mut();
         people.avenged("Ben");
         for i in 0..201 {
             people.helped("Cam", f64::from(i) * 200.0);
         }
-        people.hurt("Ana", 0.0);
-        assert!(people.moments_with("Ben").next().is_none());
-        assert!(people.grudge("Ana").is_some());
+        assert!(people.moments_with("Ben").next().is_none() && people.last_avenged.is_some());
+        // Whether the bot began is no longer in the diary either.
+        people.wronged_by("Ana");
+        assert!(people.tie("Ana").grudge() && people.grudge("Ana").is_none());
     }
-    assert!(!decide(&mut busy, &world).contains(&Deed::Attack(ANA)));
     let (mut brain, mut world) = gate_meeting(Skull::None);
     assert!(decide(&mut brain, &world).contains(&Deed::Attack(ANA)));
     world.creatures.get_mut(&ME).unwrap().skull = Skull::White;
@@ -222,7 +240,7 @@ fn no_joiner_even_with_a_skull_and_no_second_grudge_here_or_elsewhere() {
         foe.name = name.into();
         foe.skull = mark;
         Rc::make_mut(&mut second.behavior).hunts.grudges = true;
-        second.shared.people.borrow_mut().hurt(name, -500.0);
+        second.shared.people.borrow_mut().wronged_by(name);
         assert!(!decide(&mut second, &other).contains(&Deed::Attack(ANA)));
         assert!(second.skull_hunt.meetings[&name.to_lowercase()].joining.is_none());
     }
@@ -237,7 +255,7 @@ fn two_skulls_and_one_old_score_fill_all_three_places() {
         brain.shared.owner = owner;
         brain.shared.bands = Rc::clone(&first.shared.bands);
         world.creatures.get_mut(&ANA).unwrap().name = name.into();
-        brain.shared.people.borrow_mut().hurt(name, -500.0);
+        brain.shared.people.borrow_mut().wronged_by(name);
         let attacks = decide(&mut brain, &world).contains(&Deed::Attack(ANA));
         (brain, attacks)
     };
@@ -258,7 +276,7 @@ fn bots_keep_only_their_ordinary_quarrels() {
     for bot in [true, false] {
         let (mut brain, mut world) = prowler(Skull::None, bot);
         Rc::make_mut(&mut brain.behavior).hunts.grudges = true;
-        brain.shared.people.borrow_mut().hurt("Ana", -500.0);
+        brain.shared.people.borrow_mut().wronged_by("Ana");
         brain.personality.brave = 1.0;
         world.creatures.get_mut(&ANA).unwrap().health_percent = 20;
         brain.temper.attacks = false;
@@ -290,9 +308,9 @@ fn missing_and_disabled_preserve_whole_turns_and_both_random_streams() {
             // With a skull, the same tie must use the same skull weights. Without it
             // even learning of the wrong must cost no extra reaction or random draw.
             if mark != Skull::None {
-                before.shared.people.borrow_mut().hurt("Ana", -500.0);
+                before.shared.people.borrow_mut().wronged_by("Ana");
             }
-            after.shared.people.borrow_mut().hurt("Ana", -500.0);
+            after.shared.people.borrow_mut().wronged_by("Ana");
             before.news();
             after.news();
             for now in [10.0, 11.0, 12.0, 13.0, 14.0, 17.0] {

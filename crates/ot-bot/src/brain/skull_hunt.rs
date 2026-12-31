@@ -247,7 +247,10 @@ impl Brain {
             self.pack.prey_fell(world, chase.id, body, now);
             chase.died = true;
             if chase.began.is_some() {
-                self.shared.people.borrow_mut().skull_story(chase.ending(THEY_DIED));
+                let mut people = self.shared.people.borrow_mut();
+                people.skull_story(chase.ending(THEY_DIED));
+                // Even if nobody saw the bot strike: when in doubt it was its doing.
+                people.last_avenged = Some(crate::wardrobe::today());
             }
         }
         for (_, name, _) in fallen {
@@ -791,7 +794,7 @@ runes = [{ name = "bolt rune", vocations = ["druid"], count = 5, health = 500, k
         let (mut brain, world) = meeting(mark);
         if mark == Skull::None {
             Rc::make_mut(&mut brain.behavior).hunts.grudges = true;
-            brain.shared.people.borrow_mut().hurt("Ana", -500.0);
+            brain.shared.people.borrow_mut().wronged_by("Ana");
         }
         (brain, world)
     }

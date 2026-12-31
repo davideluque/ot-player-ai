@@ -519,7 +519,7 @@ mod tests {
             + &entry(60, "Thorvik Grim: goes for Golden Rat, over an old score");
         std::fs::write(dir.join("otbot.log"), scores).unwrap();
         let mixed = read(&config, 1, now).unwrap();
-        assert!(mixed.contains("2 for a skull, 1 joined, 2 over an old score, 2 players fell"), "{mixed}");
+        assert!(mixed.contains("3 for a skull, 1 joined, 2 over an old score, 2 players fell"), "{mixed}");
         let alone = read(&config, 1, now + 1800).unwrap();
         assert_eq!(alone.matches("goes for a player, over an old score").count(), 2);
         assert!(alone.contains("2 over an old score, 1 player fell"), "{alone}");

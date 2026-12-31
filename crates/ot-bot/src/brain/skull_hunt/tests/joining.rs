@@ -201,7 +201,7 @@ fn joiners_and_solo_grudges_check_the_gate_at_the_start_and_before_another_blow(
                 }
                 brain.shared.bands = Default::default();
                 Rc::make_mut(&mut brain.behavior).hunts.grudges = true;
-                brain.shared.people.borrow_mut().hurt("Ana", -500.0);
+                brain.shared.people.borrow_mut().wronged_by("Ana");
             }
             world.creatures.get_mut(&ANA).unwrap().skull = mark;
             if started {

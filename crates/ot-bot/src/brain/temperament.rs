@@ -212,6 +212,7 @@ pub(super) const KILLED_WITHIN_SECONDS: f64 = 3.0;
 const SORE_HALF_SECONDS: f64 = 12.0 * 3600.0;
 /// So many of the things somebody did are kept in mind, the latest ones.
 const MOMENTS: usize = 200;
+const OWN_DOING_SECONDS: u64 = 3600;
 
 /// Who the bot has met, by lower-case name, and what it decided about them
 /// lately. It outlives a session: a bot that died and came back is the same
@@ -668,14 +669,40 @@ impl People {
         self.standing(name).tie
     }
 
-    /// A bad score alone is not evidence. Require a dated wrong in this bot's diary too.
+    /// The wrongs worth going after somebody for, and how long ago the last one was: a killing
+    /// or two attacks. Never what the bot brought upon itself: for an hour after it went for
+    /// anybody, those who strike it may be defending themselves or a friend.
     pub(super) fn grudge(&self, name: &str) -> Option<(Tie, u64)> {
-        let s = self.standing(name);
-        if !s.tie.grudge() || (s.hurt == 0 && s.killed == 0 && s.stole < 3) {
+        let tie = self.tie(name);
+        if !tie.grudge() {
             return None;
         }
-        let last = self.moments_with(name).find(|m| matches!(m.what, What::Attacked | What::Killed | What::Stole))?;
-        Some((s.tie, today().checked_sub(last.at)?))
+        // Of what a full diary has dropped nobody knows any more whether the bot began.
+        let dropped = self.moments.first().filter(|_| self.moments.len() >= MOMENTS);
+        let mut own_doing_until = dropped.map_or(0, |oldest| oldest.at + OWN_DOING_SECONDS);
+        let (mut wrongs, mut last) = (0, None);
+        for moment in &self.moments {
+            let weight = match moment.what {
+                What::PickedOn => {
+                    own_doing_until = moment.at + OWN_DOING_SECONDS;
+                    continue;
+                }
+                What::Attacked => 1,
+                What::Killed => 2,
+                _ => continue,
+            };
+            if moment.at >= own_doing_until && moment.name.eq_ignore_ascii_case(name) {
+                wrongs += weight;
+                last = Some(moment.at);
+            }
+        }
+        Some((tie, today().checked_sub(last.filter(|_| wrongs >= 2)?)?))
+    }
+
+    #[cfg(test)]
+    pub(super) fn wronged_by(&mut self, name: &str) {
+        self.hurt(name, -500.0);
+        self.keep(name, What::Attacked, None);
     }
 
     /// See [`RelationDefs::stand_with_friends`].
