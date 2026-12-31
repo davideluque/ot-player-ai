@@ -1,7 +1,7 @@
 //! The same choice at a body, at home and at the counter.
 
 use super::pack::{Loot, Pack};
-use super::{gear, shopping};
+use super::shopping;
 use crate::knowledge::{Knowledge, PlaceKind};
 use crate::world::World;
 use ot_data::items::{ItemGroup, ItemKind, WeaponKind};
@@ -20,7 +20,7 @@ impl Pack {
     pub(super) fn collectible(&self, def: &Loot, world: &World, k: &Knowledge, id: u16) -> bool {
         let Some(limits) = self.depot.limits else { return false };
         let Some(value) = k.values.get(&id) else { return false };
-        if !(value.ingredient || value.equipment) || value.effort <= limits.effort || world.rules.depot.is_none() {
+        if value.effort <= limits.effort || world.rules.depot.is_none() {
             return false;
         }
         let items = world.items();
@@ -38,22 +38,23 @@ impl Pack {
     }
 
     /// How many more pieces belong in the box, before counting the bag.
-    fn wants(&self, def: &Loot, world: &World, k: &Knowledge, id: u16) -> u32 {
+    fn wants(&self, def: &Loot, world: &World, k: &Knowledge, id: u16, extra: u32) -> u32 {
         let Some(here) = world.pos else { return 0 };
         let Some(limits) = self.depot.limits else { return 0 };
         if !self.collectible(def, world, k, id)
-            || self.depot.retry.is_some()
             || self.depot.full()
             || k.places_of(PlaceKind::Depot, here).is_empty()
-            || (world.items().arms(id).is_some() && self.chosen_weapon(world) == Some(id))
-            || (!self.refuses(id) && gear::improves(world, self.vocation(), id).is_some())
+            || self.needs_gear(world, id)
         {
             return 0;
         }
         let wealth = shopping::gold(world, self.carried(world)).saturating_add(self.shops.balance().unwrap_or(0));
         let share = limits.share * (1.0 + self.depot.preference);
         let bid = self.shops.bid(k, here, id);
-        if def.worth.is_some_and(|least| bid >= least) && f64::from(bid) > f64::from(wealth) * share {
+        let pile: u32 = self.carried(world).iter().filter(|it| it.id == id).map(Item::count).sum();
+        let total = pile + extra;
+        if def.worth.is_some_and(|least| bid >= least) && f64::from(bid) * f64::from(total) > f64::from(wealth) * share
+        {
             return 0;
         }
         let limit: u32 = if k.values[&id].equipment { 1 } else { 25 };
@@ -69,7 +70,7 @@ impl Pack {
             if kept.len() == ENTRIES {
                 break;
             }
-            let wanted = self.wants(def, world, k, item.id);
+            let wanted = self.wants(def, world, k, item.id, 0);
             if wanted == 0 || (self.put_aside(world, item.id) && !bag[..slot].iter().any(|it| it.id == item.id)) {
                 continue;
             }
@@ -84,53 +85,31 @@ impl Pack {
         kept
     }
 
-    /// None means the usual sale rule applies. Zero means leave it for lack of room.
-    pub(super) fn take_for_box(&self, def: &Loot, world: &World, k: &Knowledge, item: Item) -> Option<u32> {
-        let wanted = self.wants(def, world, k, item.id);
-        if wanted == 0 {
-            return None;
-        }
-        let bag = self.carried(world);
-        let have: u32 = bag.iter().filter(|it| it.id == item.id).map(Item::count).sum();
-        if wanted <= have {
-            return None;
-        }
+    pub(super) fn take_for_box(
+        &self,
+        def: &Loot,
+        world: &World,
+        k: &Knowledge,
+        item: Item,
+        kept: &[(usize, u32)],
+    ) -> u32 {
         let free = self.free_places(world);
-        if free == usize::MAX || free < 2 {
-            return Some(0);
-        }
-        let kept = self.collection(def, world, k);
-        let used: u32 = kept.iter().map(|(slot, n)| world.items().get(bag[*slot].id).unwrap().weight * n).sum();
-        let room = world.stats.free_capacity.saturating_sub(def.free_ounces * 100).min(WEIGHT - used);
-        let kind = world.items().get(item.id)?;
-        let count = item.count().min(wanted - have).min(room / kind.weight);
-        if kind.is_stackable() {
-            let pile = world.rules.things.pile;
-            if let Some((i, stack)) = bag.iter().enumerate().find(|(_, it)| it.id == item.id && it.count() < pile) {
-                if kept.iter().any(|(slot, _)| *slot == i) {
-                    return Some(count.min(pile - stack.count()));
-                }
-            }
-        }
-        Some(if free > 2 && kept.len() < ENTRIES { count } else { 0 })
-    }
-
-    pub(super) fn sale_count(&self, def: &Loot, world: &World, k: &Knowledge, id: u16) -> u32 {
-        if !self.collectible(def, world, k, id) {
-            return self.shops.for_sale(id);
-        }
-        let Some(here) = world.pos else { return 0 };
-        let bag = self.carried(world);
-        let total: u32 = bag.iter().filter(|it| it.id == id).map(Item::count).sum();
-        if total == 0 || !self.to_sell(def, world, k, here, id) {
+        if free == usize::MAX || free < 2 || !self.collectible(def, world, k, item.id) {
             return 0;
         }
-        let kept: u32 = self
-            .collection(def, world, k)
-            .into_iter()
-            .filter(|(slot, _)| bag[*slot].id == id)
-            .map(|(_, count)| count)
-            .sum();
-        total.saturating_sub(kept + u32::from(self.put_aside(world, id)))
+        let bag = self.carried(world);
+        let used: u32 = kept.iter().map(|(slot, n)| world.items().get(bag[*slot].id).unwrap().weight * n).sum();
+        let room = world.stats.free_capacity.saturating_sub(def.free_ounces * 100).min(WEIGHT - used);
+        let kind = world.items().get(item.id).unwrap();
+        let mut count = item.count().min(room / kind.weight);
+        let pile = world.rules.things.pile;
+        let stack = kept.iter().map(|(slot, _)| bag[*slot]).find(|it| it.id == item.id && it.count() < pile);
+        if let Some(stack) = stack.filter(|_| kind.is_stackable()) {
+            count = count.min(pile - stack.count());
+        } else if free == 2 || kept.len() == ENTRIES {
+            return 0;
+        }
+        let have: u32 = bag.iter().filter(|it| it.id == item.id).map(Item::count).sum();
+        count.min(self.wants(def, world, k, item.id, count).saturating_sub(have))
     }
 }

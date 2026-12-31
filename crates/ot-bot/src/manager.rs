@@ -1461,7 +1461,7 @@ steps = [{ wait = 2 }, { depot = "store" }, { say = "done" }, { wait = 60 }]
             setup.profile = setup.profile.by(rules);
             let town = Rc::get_mut(&mut setup.knowledge).unwrap();
             town.rules = rules;
-            town.values.insert(pelt.id, crate::value::Value { ingredient: true, equipment: false, effort: 50.0 });
+            town.values.insert(pelt.id, crate::value::Value { equipment: false, effort: 50.0 });
             let done = async {
                 until("login", || logins(&sim.events()) == round).await;
                 if round == 1 {

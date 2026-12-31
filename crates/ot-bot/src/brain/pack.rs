@@ -536,9 +536,9 @@ impl Pack {
             world.containers.get(number).is_some_and(|c| c.item.is_some_and(|it| it.id == *item))
         };
         if let Some(i) = self.late.iter().position(opened) {
-            if self.hands_free(now) {
+            if self.hands_free(now) && now >= self.depot.next_request {
                 out.push(Deed::CloseContainer(self.late.remove(i).0));
-                self.asks(now, rng);
+                self.depot.asks(now, rng);
             }
             return;
         }
@@ -885,7 +885,7 @@ impl Pack {
             || knowledge.food(item).is_some()
             || world.rules.things.coin(&name) > 0
             || items.get(item).is_some_and(|t| t.group == ItemGroup::Container || t.kind == ItemKind::Container)
-            || (!self.refuses(item) && gear::improves(world, &self.vocation, item).is_some())
+            || self.needs_gear(world, item)
         {
             return false;
         }
@@ -899,14 +899,17 @@ impl Pack {
                     return false;
                 }
             }
-            if fights(arms.kind) && self.chosen_weapon(world) == Some(item) {
-                return false;
-            }
         }
         self.shops.has_buyer(knowledge, here, item, worth)
     }
 
-    pub(super) fn chosen_weapon(&self, world: &World) -> Option<u16> {
+    pub(super) fn needs_gear(&self, world: &World, item: u16) -> bool {
+        (!self.refuses(item) && gear::improves(world, &self.vocation, item).is_some())
+            || (world.items().arms(item).is_some_and(|arms| fights(arms.kind))
+                && self.chosen_weapon(world) == Some(item))
+    }
+
+    fn chosen_weapon(&self, world: &World) -> Option<u16> {
         let bag = self.carried(world);
         let prefers = prefers(world.rules, &self.vocation);
         let can_use = |id| self.can_use(world, id);
@@ -924,6 +927,17 @@ impl Pack {
         }
     }
 
+    pub(super) fn spares(&self, world: &World) -> HashMap<u16, u32> {
+        let mut counts = HashMap::<u16, u32>::new();
+        for item in self.carried(world) {
+            *counts.entry(item.id).or_default() += item.count();
+        }
+        for (&id, count) in &mut counts {
+            *count = count.saturating_sub(u32::from(self.put_aside(world, id)));
+        }
+        counts
+    }
+
     /// Count what was already here at startup, once the open bag is up to date.
     pub(super) fn count_sales(&self, def: &Loot, world: &World, knowledge: &Knowledge) {
         if self.shops.sales.borrow().counted || !self.knows_its_bag(world) || self.is_taking() || self.arming.is_some()
@@ -935,21 +949,8 @@ impl Pack {
         if knowledge.shops_with(here, |ware| ware.pays > 0).is_empty() {
             return;
         }
-        let mut counts = HashMap::<u16, u32>::new();
-        for item in self.carried(world) {
-            if self.to_sell(def, world, knowledge, here, item.id) {
-                *counts.entry(item.id).or_insert(0) += item.count();
-            }
-        }
-        for (slot, n) in self.collection(def, world, knowledge) {
-            if let Some(count) = counts.get_mut(&self.carried(world)[slot].id) {
-                *count = count.saturating_sub(n);
-            }
-        }
-        for (item, count) in &mut counts {
-            *count = count.saturating_sub(u32::from(self.put_aside(world, *item)));
-        }
-        counts.retain(|_, count| *count > 0);
+        let mut counts = self.spares(world);
+        counts.retain(|&item, n| *n > 0 && self.to_sell(def, world, knowledge, here, item));
         let mut sales = self.shops.sales.borrow_mut();
         // Some of it may have been picked up while settling in.
         sales.items.extend(counts);
@@ -1464,21 +1465,27 @@ impl Pack {
         if let Some((before, item, since, to_sell)) = job.moving {
             let taken = before.saturating_sub(left(item));
             if taken > 0 {
-                if let Some(was) = job.keeping {
-                    let have: u32 = bag.iter().filter(|it| it.id == item).map(Item::count).sum();
-                    if have <= was && now - since <= ANSWER_SECONDS {
-                        return true;
-                    }
-                    let received = taken.min(have.saturating_sub(was));
-                    if received > 0 {
-                        self.kept = Some((item, received));
-                    }
+                let have: u32 = bag.iter().filter(|it| it.id == item).map(Item::count).sum();
+                if job.keeping.is_some_and(|was| have <= was) && now - since <= ANSWER_SECONDS {
+                    return true;
                 }
                 self.shops.took_to_sell(item, to_sell.min(taken));
                 if !job.whose.is_its_own() {
                     self.stole = Some(self.body);
                 }
                 job.moving = None;
+                if let Some(was) = job.keeping.take() {
+                    let kept: u32 = self
+                        .collection(def, world, knowledge)
+                        .into_iter()
+                        .filter(|(slot, _)| bag[*slot].id == item)
+                        .map(|(_, n)| n)
+                        .sum();
+                    let received = taken.min(kept.saturating_sub(was));
+                    if received > 0 {
+                        self.kept = Some((item, received));
+                    }
+                }
             } else if now - since > ANSWER_SECONDS {
                 // Too heavy, no room: whatever the reason, not this one.
                 job.stuck.push(item);
@@ -1516,8 +1523,7 @@ impl Pack {
                 .find(|own| own.id == item.id && own.count() < things.pile)
                 .map_or(0, |own| item.count().min(things.pile - own.count()))
         };
-        let mut later = None;
-        let first = body.items.iter().enumerate().find_map(|(slot, item)| {
+        let available = |(slot, item): (usize, &Item)| {
             if throwable(item) && !self.can_use(world, item.id) {
                 return None;
             }
@@ -1532,26 +1538,34 @@ impl Pack {
             if !own_monster && self.collectible(def, world, knowledge, item.id) {
                 return None;
             }
-            if kept(item) || self.is_better(world, item.id) {
-                return Some((slot, count, 0, None));
-            }
-            if later.is_some() {
-                return None;
-            }
-            if let Some(n) = self.take_for_box(def, world, knowledge, *item) {
-                if n > 0 {
-                    let was = bag.iter().filter(|it| it.id == item.id).map(Item::count).sum();
-                    later = Some((slot, n.min(count), 0, Some(was)));
+            Some((slot, *item, count))
+        };
+        let mut choices = body.items.iter().enumerate().filter_map(available);
+        let wanted = choices
+            .clone()
+            .find_map(|(slot, item, count)| {
+                if kept(&item) || self.is_better(world, item.id) {
+                    return Some((slot, count, 0));
                 }
-                return None;
-            }
-            if self.to_sell(def, world, knowledge, here, item.id) {
-                later = Some((slot, count, count, None));
-            }
-            None
+                self.to_sell(def, world, knowledge, here, item.id).then_some((slot, count, count))
+            })
+            .or_else(|| {
+                if !own_monster || self.depot.limits.is_none() {
+                    return None;
+                }
+                let kept = self.collection(def, world, knowledge);
+                choices.find_map(|(slot, item, fits)| {
+                    let n = fits.min(self.take_for_box(def, world, knowledge, item, &kept));
+                    (n > 0).then_some((slot, n, n))
+                })
+            });
+        let keeping = wanted.and_then(|(slot, _, marked)| {
+            let id = body.items[slot].id;
+            (marked > 0 && self.collectible(def, world, knowledge, id))
+                .then(|| bag.iter().filter(|it| it.id == id).map(Item::count).sum())
         });
-        match (first.or(later), self.job.as_mut()) {
-            (Some((slot, count, for_a_shop, keeping)), Some(job)) => {
+        match (wanted, self.job.as_mut()) {
+            (Some((slot, count, for_a_shop)), Some(job)) => {
                 let item = body.items[slot];
                 let from = Place::Held { container: number, index: slot as u8 };
                 out.push(Deed::MoveThing { from, item_id: item.id, to: Place::Worn(BACK), count: count as u8 });
@@ -2378,10 +2392,44 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_body_keeps_its_order_and_the_extra_find_comes_last() {
+        use crate::world::tests::{world, DEAD_RAT, NUGGET, OLD_SHOE};
+        let mut town = crate::knowledge::tests::knowledge(&["##L##", "#...#", "#.T.#", "#.N.#", "#####"]);
+        town.learn_wares("Rashid", vec![ot_data::npcs::Ware { item: NUGGET, charges: 0, pays: 20 }]);
+        town.learn_foods(&[ot_data::foods::Food { item: HAM, filling: 30 }]);
+        town.values.insert(OLD_SHOE, crate::value::Value { equipment: false, effort: 45.0 });
+        let mut world = world();
+        world.rules = Box::leak(Box::new(Rules { depot: Some(ot_sim::DEPOT), ..*world.rules }));
+        let at = Position::new(102, 101, 7);
+        world.pos = Some(at);
+        let mut types = world.items().clone();
+        types.get_mut(OLD_SHOE).unwrap().weight = 100;
+        world.set_items_for_tests(std::rc::Rc::new(types));
+        world.stats.free_capacity = 4000;
+        world.containers.insert(0, Container { capacity: 10, ..Default::default() });
+        let items = [OLD_SHOE, NUGGET, HAM].map(Item::new).to_vec();
+        world.containers.insert(1, Container { item: Some(Item::new(DEAD_RAT)), items, ..Default::default() });
+        let job = Job { at, open: Some(1), ..Default::default() };
+        let mut pack = Pack { job: Some(job), ..Default::default() }.with_open_bag(0);
+        pack.depot.limits = Some(crate::brain::collect::Limits { effort: 30.0, share: 0.02 });
+        let loot = Loot { take: vec![], free_ounces: 30, food: 1, worth: Some(20), keep: vec![] };
+        for (i, expected) in [NUGGET, HAM, OLD_SHOE].into_iter().enumerate() {
+            let mut out = Vec::new();
+            let now = 1.0 + 2.0 * i as f64;
+            pack.loot(&loot, &world, &town, &mut Mover::default(), &mut Rng::seeded(1), false, now, &mut out);
+            assert!(matches!(out[..], [Deed::MoveThing { item_id, .. }] if item_id == expected));
+            world.containers.get_mut(&1).unwrap().items.retain(|it| it.id != expected);
+            world.containers.get_mut(&0).unwrap().items.push(Item::new(expected));
+            pack.loot(&loot, &world, &town, &mut Mover::default(), &mut Rng::seeded(1), false, now + 1.0, &mut out);
+        }
+        assert_eq!(pack.shops.for_sale(OLD_SHOE), 1);
+    }
+
+    #[test]
     fn only_its_own_monster_gives_a_find_and_it_leaves_room_for_supplies() {
         use crate::world::tests::{world, DEAD_HUMAN, DEAD_RAT, NUGGET};
         let mut town = crate::knowledge::tests::knowledge(&["##L##", "#...#", "#.T.#", "#####"]);
-        town.values.insert(NUGGET, crate::value::Value { ingredient: true, equipment: false, effort: 45.0 });
+        town.values.insert(NUGGET, crate::value::Value { equipment: false, effort: 45.0 });
         let mut world = world();
         world.rules = Box::leak(Box::new(Rules { depot: Some(ot_sim::DEPOT), ..*world.rules }));
         let at = Position::new(102, 101, 7);

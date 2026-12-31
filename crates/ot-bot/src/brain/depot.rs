@@ -24,6 +24,8 @@ pub(super) struct State {
     pub retry: Option<f64>,
     pub refused: bool,
     pub active: bool,
+    pub needs_care: bool,
+    pub next_request: f64,
     visit: Option<Visit>,
 }
 
@@ -34,6 +36,11 @@ impl State {
 
     pub fn at_booth(&self) -> bool {
         self.visit.as_ref().is_some_and(|v| v.opening.is_some() || !v.windows.is_empty())
+    }
+
+    /// Depot replies never hold up a remedy or a meal.
+    pub fn asks(&mut self, now: f64, rng: &mut crate::rng::Rng) {
+        self.next_request = now + rng.range(0.8, 2.0);
     }
 
     fn pause(&mut self, now: f64) {
@@ -130,7 +137,7 @@ impl Visit {
             }
             return Ok(Status::Running);
         }
-        let ready = ctx.pack.hands_free(now) && !ctx.reflexes.remedy_pending(now);
+        let ready = now >= ctx.pack.depot.next_request && ctx.pack.hands_free(now) && !ctx.reflexes.remedy_pending(now);
         if let Some((number, sent)) = self.closing {
             if world.containers.contains_key(&number) {
                 if now - sent >= REPLY {
@@ -187,7 +194,7 @@ impl Visit {
             };
             let index = ctx.pack.window(world).ok_or("no free window")?;
             ctx.out.push(Deed::UseItem { at, item_id, index });
-            ctx.pack.asks(now, ctx.rng);
+            ctx.pack.depot.asks(now, ctx.rng);
             self.opening = Some((index, now));
             return Ok(Status::Running);
         }
@@ -251,7 +258,7 @@ impl Visit {
         ctx.out.push(Deed::MoveThing { from, item_id: item, to, count: amount as u8 });
         self.moving =
             Some(Transfer { item, count: amount, in_bag: count(bag, item), in_box: contents.count(item), sent: now });
-        ctx.pack.asks(now, ctx.rng);
+        ctx.pack.depot.asks(now, ctx.rng);
         Ok(Status::Running)
     }
 
@@ -262,7 +269,7 @@ impl Visit {
             return Err("wrong window");
         }
         ctx.out.push(Deed::CloseContainer(number));
-        ctx.pack.asks(ctx.now, ctx.rng);
+        ctx.pack.depot.asks(ctx.now, ctx.rng);
         self.closing = Some((number, ctx.now));
         Ok(Status::Running)
     }
@@ -279,8 +286,7 @@ impl Visit {
                 pack.expect_late(number, layout.windows[self.windows.len()], now);
             }
             for (&number, expected) in self.windows.iter().zip(layout.windows).rev() {
-                let id = world.containers.get(&number).and_then(|c| c.item).map_or(expected, |it| it.id);
-                pack.expect_late(number, id, now);
+                pack.expect_late(number, expected, now);
             }
         }
         if world.pos == Some(self.booth) && mover.goal().is_none() {
@@ -297,14 +303,14 @@ impl Visit {
 
 pub(super) fn tick(ctx: &mut Ctx) -> Status {
     let Some(here) = ctx.world.pos else { return Status::Skipped };
-    if ctx.world.rules.depot.is_none() || ctx.pack.depot.retry.is_some() {
+    if ctx.world.rules.depot.is_none() || ctx.pack.depot.retry.is_some() || ctx.pack.depot.needs_care {
         return Status::Skipped;
     }
     ctx.pack.depot.active = true;
     let mut visit = match ctx.pack.depot.visit.take() {
         Some(visit) => visit,
         None => {
-            if ctx.pack.depot.contents.is_some()
+            if ctx.pack.depot.contents.as_ref().is_some_and(|d| (ctx.clock as u64).saturating_sub(d.seen) <= 86_400)
                 && ctx
                     .pack_defs
                     .loot
@@ -368,6 +374,76 @@ mod tests {
     };
     use std::rc::Rc;
 
+    fn at_locker() -> (Brain, World) {
+        let mut town = crate::knowledge::tests::knowledge(&["##L##", "#...#", "#.T.#", "#####"]);
+        town.learn_spells(&crate::brain::tests::healing_spells());
+        let mut world = world();
+        world.rules = Box::leak(Box::new(ot_game::Rules { depot: Some(ot_sim::DEPOT), ..*world.rules }));
+        stand_at(&mut world, Position::new(102, 101, 7));
+        world.tiles.get_mut(&Position::new(102, 100, 7)).unwrap().push(Entry::Item(Item::new(ot_sim::LOCKER)));
+        let shared = Shared { knowledge: Rc::new(town), vocation: "druid".into(), ..Default::default() };
+        let mut brain = brain_with(
+            r#"[reflex.heal]
+below = 0.6
+[plan.main]
+steps = [{ depot = "store" }, { wait = 100 }]"#,
+            shared,
+        );
+        brain.reflexes.pace = Default::default();
+        (brain, world)
+    }
+
+    #[test]
+    fn a_full_box_gets_another_look_after_a_day() {
+        for age in [86400, 86401] {
+            let (mut brain, world) = at_locker();
+            brain.clock = || 100_000.0;
+            brain.pack.depot.contents = Some(Depot { seen: 100_000 - age, items: vec![(88, 1); FULL] });
+            let mut out = Vec::new();
+            for second in 1..=3 {
+                brain.tick(&world, f64::from(second), &mut out);
+            }
+            assert_eq!(out.iter().any(|d| matches!(d, Deed::UseItem { item_id: ot_sim::LOCKER, .. })), age > 86400);
+        }
+    }
+
+    #[test]
+    fn poison_ends_the_visit_even_at_full_health() {
+        let (mut brain, mut world) = at_locker();
+        crate::brain::tests::has(&mut world, 200, 100);
+        let mut out = Vec::new();
+        brain.tick(&world, 3.0, &mut out);
+        let number = out
+            .iter()
+            .find_map(|d| match d {
+                Deed::UseItem { item_id: ot_sim::LOCKER, index, .. } => Some(*index),
+                _ => None,
+            })
+            .unwrap();
+        world.containers.insert(
+            number,
+            Container {
+                item: Some(Item::new(ot_sim::LOCKER)),
+                items: vec![Item::new(ot_sim::CHEST)],
+                ..Default::default()
+            },
+        );
+        world.conditions = world.conditions.with(ot_game::Condition::Poisoned);
+        out.clear();
+        brain.tick(&world, 3.1, &mut out);
+        assert!(brain.shared.claims.borrow().held_by(0).is_none());
+        world.stats.health = 90;
+        brain.tick(&world, 3.2, &mut out);
+        assert!(out.iter().any(|d| matches!(d, Deed::Say(words) if words.text() == "exura")));
+        world.stats.health = 200;
+        for second in 4..=9 {
+            brain.tick(&world, f64::from(second), &mut out);
+        }
+        assert!(out.contains(&Deed::CloseContainer(number)));
+        assert!(!out.iter().any(|d| matches!(d, Deed::UseItem { .. })));
+        assert!(brain.pack.last_request() < 1.0);
+    }
+
     #[test]
     fn a_failed_stop_gives_up_the_booth_and_runs_the_next_step() {
         let booth = Position::new(102, 101, 7);
@@ -379,7 +455,7 @@ mod tests {
             stand_at(&mut world, booth);
             world.tiles.get_mut(&locker).unwrap().push(Entry::Item(Item::new(ot_sim::LOCKER)));
             if case == "unconfirmed" {
-                town.values.insert(NUGGET, crate::value::Value { ingredient: true, equipment: false, effort: 50.0 });
+                town.values.insert(NUGGET, crate::value::Value { equipment: false, effort: 50.0 });
                 let mut types = world.items().clone();
                 types.get_mut(NUGGET).unwrap().weight = 100;
                 world.set_items_for_tests(Rc::new(types));
@@ -450,6 +526,9 @@ steps = [{ depot = "store" }, { turn = "north" }, { wait = 100 }]"#,
             if moved {
                 assert_eq!(brain.pack.depot.contents.as_ref().unwrap().items, [(88, 1)]);
                 world.containers.remove(&0).unwrap();
+            }
+            if case == "wrong" {
+                assert_eq!(world.containers.remove(&1).unwrap().item, Some(Item::new(99)));
             }
             assert!(world.containers.is_empty(), "{case}");
             assert!(brain.shared.claims.borrow().held_by(0).is_none());

@@ -5,18 +5,12 @@ use std::collections::HashMap;
 
 #[derive(Clone, Copy, Debug, Default)]
 pub(crate) struct Value {
-    pub ingredient: bool,
     pub equipment: bool,
     pub effort: f64,
 }
 
 pub(crate) fn learn(data: &GameData) -> HashMap<u16, Value> {
     let mut values = HashMap::new();
-    for item in data.items.iter() {
-        let ingredient = data.ingredients.contains(&item.id);
-        let equipment = data.items.gear(item.id).is_some();
-        values.insert(item.id, Value { ingredient, equipment, effort: f64::INFINITY });
-    }
     for monster in data.monsters.all_sources() {
         let mut drops = HashMap::<u16, f64>::new();
         for loot in &monster.loot {
@@ -32,15 +26,12 @@ pub(crate) fn learn(data: &GameData) -> HashMap<u16, Value> {
         }
         let fight = (f64::from(monster.health) + 5.0 * f64::from(monster.hardest_blow())) / 100.0;
         for (id, per_kill) in drops {
-            let Some(value) = values.get_mut(&id) else { continue };
-            if per_kill > 0.0 {
-                value.effort = value.effort.min(fight / per_kill);
+            let equipment = data.items.gear(id).is_some();
+            if per_kill > 0.0 && (equipment || data.ingredients.contains(&id)) {
+                let effort = fight / per_kill;
+                let value = values.entry(id).or_insert(Value { equipment, effort });
+                value.effort = value.effort.min(effort);
             }
-        }
-    }
-    for value in values.values_mut() {
-        if !value.effort.is_finite() {
-            value.effort = 0.0;
         }
     }
     values
@@ -60,19 +51,22 @@ mod tests {
         data.items.add(ItemType { id: 8, ..Default::default() });
         data.items.set_name(8, "Scale");
         data.ingredients.insert(8);
+        data.ingredients.insert(9);
         let roll = |item| Loot { item, chance: 1000, max_count: 3 };
         let mut beast = Monster {
             name: "Snake".into(),
             health: 100,
             attacks: vec![Attack { max_damage: 20, ..Default::default() }],
-            loot: vec![roll(LootItem::Id(8)), roll(LootItem::Name("scale".into()))],
+            loot: vec![roll(LootItem::Id(8)), roll(LootItem::Name("scale".into())), roll(LootItem::Id(10))],
             ..Default::default()
         };
         data.monsters.add(beast.clone());
         beast.health = 900;
         data.monsters.add(beast);
-        let value = learn(&data)[&8];
-        assert!(value.ingredient && !value.equipment);
+        let values = learn(&data);
+        assert_eq!(values.len(), 1);
+        let value = values[&8];
+        assert!(!value.equipment);
         assert!((value.effort - 50.0).abs() < 1e-8);
     }
 }

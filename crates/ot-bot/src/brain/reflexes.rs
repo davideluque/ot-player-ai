@@ -2215,6 +2215,8 @@ impl Brain {
         // Healing needs no hands: it goes on beside whatever else is done. Only
         // one thing at a time waits for the server's answer, though: "Sorry, not
         // possible." must not be taken for the answer to something else.
+        self.pack.depot.needs_care = world.conditions.lingers()
+            || defs.heal.as_ref().is_some_and(|heal| health_share(world) < self.reflexes.heals_below(heal, me));
         let asked_lately = now - self.pack.last_request() <= ANSWER_SECONDS;
         let mut remedy = if asked_lately {
             self.reflexes.notices_wounds(defs, world, me, now);
@@ -2279,8 +2281,10 @@ impl Brain {
             self.status.reflex.clear();
         }
         // Nor does what the bot carries: the backpack stays open, and it eats.
-        if !self.reflexes.remedy_pending(now) && !self.pack.depot.at_booth() {
-            self.pack.tick(world, now, &mut self.rng, out);
+        if !self.reflexes.remedy_pending(now) {
+            if !self.pack.depot.at_booth() {
+                self.pack.tick(world, now, &mut self.rng, out);
+            }
             if let Some(eat) = &self.behavior.pack.eat {
                 if let Some(meal) = self.pack.eat(eat, world, &self.shared.knowledge, &mut self.rng, now, out) {
                     self.status.reflex = meal;
