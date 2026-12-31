@@ -105,6 +105,8 @@ impl Claims {
 #[derive(Clone, Copy)]
 pub(super) enum Choice {
     No(Reason),
+    /// Its own level, and theirs as it guesses it.
+    TooStrong(f64, f64),
     Wait,
     Roll(f64),
 }
@@ -518,7 +520,7 @@ impl Brain {
             _ if leaving || self.gets_out.is_some() => Choice::No(FLEEING),
             _ if self.company.begins(now) => Choice::No(GATHERING),
             _ if self.in_the_game_since.is_none_or(|at| now - at < super::SETTLE_IN_SECONDS) => Choice::No(SETTLING),
-            _ if !strong => Choice::No(TOO_STRONG),
+            _ if !strong => Choice::TooStrong(odds.my_level, odds.their_level),
             _ if expired && hurt => Choice::No(HURT),
             _ if expired && low => Choice::No(LOW_MANA),
             _ if expired && marked => Choice::No(MARKED),
@@ -541,6 +543,14 @@ impl Brain {
             let chance = match choice {
                 Choice::No(why) => {
                     meeting.refuse(foe, why, &mut hunt.refusals);
+                    continue;
+                }
+                Choice::TooStrong(mine, theirs) => {
+                    let known = hunt.refusals.len();
+                    meeting.refuse(foe, TOO_STRONG, &mut hunt.refusals);
+                    if let Some(line) = hunt.refusals.get_mut(known) {
+                        *line += &format!(" (level {mine:.0} against about {theirs:.0})");
+                    }
                     continue;
                 }
                 Choice::Roll(chance) if !helping => chance,
@@ -1497,7 +1507,9 @@ runes = [{ name = "bolt rune", vocations = ["druid"], count = 5, health = 500, k
             // Whoever is no enemy and has no skull is not even considered.
             let reason = reason.filter(|_| mark != Skull::None || !matches!(why, "friend" | "partner"));
             let expected = reason.map(|r| format!("lets {name} be: {}", r.0));
-            assert_eq!(brain.refusals(), expected.as_slice(), "{why}");
+            let plain = |line: String| line.split(" (").next().unwrap_or_default().to_string();
+            let refusals: Vec<_> = brain.refusals().into_iter().map(plain).collect();
+            assert_eq!(refusals, expected.as_slice(), "{why}");
         }
     }
 
@@ -1728,8 +1740,8 @@ runes = [{ name = "bolt rune", vocations = ["druid"], count = 5, health = 500, k
             turn(&mut brain, &world, 12.0);
             assert!(brain.skull_hunt.meetings["ana"].decided);
             assert_eq!(brain.gets_out, (!guard).then_some(12.0));
-            let why = if guard { EXEMPT } else { TOO_STRONG };
-            assert_eq!(brain.refusals(), [format!("lets Ana be: {}", why.0)]);
+            let why = if guard { EXEMPT.0 } else { "no easy win (level 40 against about 45)" };
+            assert_eq!(brain.refusals(), [format!("lets Ana be: {why}")]);
         }
     }
 
