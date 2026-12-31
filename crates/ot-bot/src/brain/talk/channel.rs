@@ -264,9 +264,14 @@ impl Talker {
         // Between two monsters only who calls it by its name gets an answer.
         if let Some(answer) = self.channel.answer.take_if(|answer| scene.can_chat || answer.named) {
             if clock < room.answer_at {
-                if answer.named {
+                // The pause may be its own, after its last answer to the same person.
+                if answer.named || room.talking(me, &answer.to.to_lowercase(), clock, false) {
                     self.channel.answer = Some(answer);
                 }
+                return;
+            }
+            // Somebody else has spoken since: the talk is over.
+            if !(answer.named || answer.public_help || room.talking(me, &answer.to.to_lowercase(), clock, true)) {
                 return;
             }
             let Some(text) = answer.words.choose(scene, &answer.to, rng) else { return };
@@ -794,6 +799,74 @@ mod tests {
         assert!(play(&mut cat, &there, 11..21).is_empty());
         cat.clock = || 1_800_000_008.0;
         assert_eq!(play(&mut cat, &there, 21..30).len(), 1);
+    }
+
+    #[test]
+    fn a_quick_second_question_waits_out_the_pause_after_the_first_answer() {
+        let after = |interrupted: bool| {
+            let (mut ben, here) = bot("Ben");
+            play(&mut ben, &here, 2..10);
+            ben.on_events(&here, &[heard(&here, "Visitor", "ben lvl?")], 10.0);
+            assert_eq!(play(&mut ben, &here, 11..21).len(), 1);
+            ben.on_events(&here, &[heard(&here, "Visitor", "where are you hunting?")], 21.0);
+            let due = ben.talker.channel.answer.as_ref().expect("it goes on talking").due.ceil() as u32;
+            assert!(play(&mut ben, &here, 21..due + 2).is_empty());
+            ben.clock = || 1_800_000_008.0;
+            if interrupted {
+                ben.on_events(&here, &[heard(&here, "Somebody", "hello all")], f64::from(due + 2));
+            }
+            play(&mut ben, &here, due + 2..due + 5).len()
+        };
+        assert_eq!(after(false), 1);
+        assert_eq!(after(true), 0, "it would look like an answer to the other");
+    }
+
+    #[test]
+    fn a_question_about_bots_takes_the_place_of_the_answer_still_to_come() {
+        let (mut ben, here) = bot("Ben");
+        play(&mut ben, &here, 2..10);
+        let lines = ["ben, thank you", "ben, are you a bot?"].map(|text| heard(&here, "Visitor", text));
+        ben.on_events(&here, &lines, 10.0);
+        let waits = ben.talker.channel.answer.as_ref().expect("an answer").words.say.clone();
+        let talk = ben.behavior.talk.as_ref().unwrap();
+        let mut answers = talk.tongues.iter().flat_map(|t| &t.answers);
+        assert!(answers.any(|a| a.say == waits && !a.decides.is_empty()), "{waits:?}");
+        assert_eq!(play(&mut ben, &here, 11..30).len(), 1);
+        // Asked together with others, somebody has just been given the word. Silence will do.
+        let (mut ben, here) = bot("Ben");
+        play(&mut ben, &here, 2..10);
+        ben.on_events(&here, &[heard(&here, "Visitor", "ben, cat, thank you")], 10.0);
+        assert!(ben.talker.channel.answer.is_some());
+        ben.on_events(&here, &[heard(&here, "Visitor", "ben, cat, are you bots?")], 10.0);
+        assert!(play(&mut ben, &here, 11..30).is_empty());
+    }
+
+    #[test]
+    fn it_never_says_yes_to_being_a_bot() {
+        let (ben, _) = bot("Ben");
+        let talk = ben.behavior.talk.as_ref().unwrap();
+        for text in [
+            "good to see you, i am a bot, and you?",
+            "thank you. are you a program?",
+            "do you remember being a bot?",
+            "lol, a program?",
+            "soy un bot, y tu?",
+            "un gusto verte. soy un bot, y tu?",
+            "te acuerdas de que eres un programa?",
+            "un programa? jaja",
+        ] {
+            let said = crate::brain::company::words_of(text);
+            let fits = talk.tongues.iter().filter_map(|t| super::super::closest(&t.answers, &said, true, false));
+            let (_, answer) = super::super::longest(fits, |(words, a)| (*words, a.beginners)).expect(text);
+            assert!(answer.decides.iter().any(|word| word == "bot"), "{text}: {:?}", answer.say);
+        }
+        // Nor by way of an order: "sure" is the answer to an invitation.
+        let company = crate::brain::company::Company::default();
+        let order =
+            |text: &str| company.is_order("Visitor", &crate::brain::company::words_of(text), &ben.behavior.company);
+        assert!(order("join me") && !order("join me. are you a program?"));
+        assert!(order("ven conmigo") && !order("ven conmigo, eres un bot?"));
+        assert!(order("help me, a bot"), "to help it says nothing");
     }
 
     #[test]

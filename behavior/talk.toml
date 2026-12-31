@@ -16,6 +16,7 @@
 # each with the monster and town. {hunting} includes the leading space and
 # can be empty on an unnamed ground. Off the hunt, {nearby} is the bot's own area.
 # {find} is the last upgrade found since levelling. If no line fits, try `fallback`.
+# With `decides` one of these words anywhere is enough, and no other answer will do.
 # A line that needs a fact the bot does not have is not said. Lines
 # the server's own chat filter would block are not said either.
 
@@ -81,7 +82,7 @@ say = ["good, and you?", "fine {name}, {doing}", "good good, you?", "all good, {
 
 [[talk.small.language.answer]]
 hear = ["and you", "and u", "you too"]
-say = ["good too", "same here", "fine, {doing}", "me too :)"]
+say = ["good", "fine, {doing}", "all good :)", "good good"]
 
 [[talk.small.language.answer]]
 hear = ["good to see you", "nice to see you", "glad to see you", "nice to meet you"]
@@ -223,6 +224,7 @@ hear = ["quest", "quests", "any quests", "a quest", "find quests", "get quests",
 say = ["vascalir in the village has some", "ask vascalir in the village for quests", "yeah, vascalir has quests in the village"]
 
 [[talk.small.language.answer]]
+decides = ["bot", "bots", "botter", "botters", "botting", "robot", "robots", "program", "programs", "script", "scripts", "macro", "macros", "programa", "programas"]
 hear = ["are you a bot", "are you bot", "are you real", "you a bot", "you are a bot", "u are a bot", "ur a bot", "youre a bot", "you re a bot", "r u bot", "are u a bot", "bot", "are you human", "are you an npc"]
 say = ["i live here :)", "maybe :)", "i am {vocation}, thats what i know", "who knows"]
 
@@ -431,7 +433,8 @@ hear = ["mision", "misiones", "hay misiones", "alguna mision", "quien da misione
 say = ["vascalir en el pueblo tiene algunas", "pregunta por misiones a vascalir en el pueblo", "si, vascalir tiene misiones en el pueblo"]
 
 [[talk.small.language.answer]]
-hear = ["eres un bot", "eres bot", "eres real", "eres humano", "eres humana", "eres un npc"]
+decides = ["bot", "bots", "botter", "botters", "botting", "robot", "robots", "program", "programs", "script", "scripts", "macro", "macros", "programa", "programas"]
+hear = ["soy un bot", "un bot", "un programa", "eres un bot", "eres bot", "eres real", "eres humano", "eres humana", "eres un npc"]
 say = ["yo vivo aqui :)", "quizas :)", "quien sabe"]
 
 [[talk.small.language.answer]]

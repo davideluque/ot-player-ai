@@ -123,6 +123,15 @@ pub struct CompanyDefs {
     pub stay_away_minutes: f64,
     /// None: the bots go along with nobody.
     pub tongues: Vec<Tongue>,
+    /// From the talk file. "Join me. Are you a bot?" is no invitation: its "sure" would
+    /// sound like an answer to the question.
+    pub about_bots: Vec<String>,
+}
+
+impl CompanyDefs {
+    fn speaks_of_bots(&self, said: &[String]) -> bool {
+        said.iter().any(|word| self.about_bots.contains(word))
+    }
 }
 
 impl Default for CompanyDefs {
@@ -138,6 +147,7 @@ impl Default for CompanyDefs {
             skull_seconds: (1.5, 5.0),
             stay_away_minutes: 20.0,
             tongues: Vec::new(),
+            about_bots: Vec::new(),
         }
     }
 }
@@ -435,10 +445,16 @@ impl Company {
             return true;
         }
         let said = &without_anger(said, defs);
+        let open = !defs.speaks_of_bots(said);
         defs.tongues.iter().any(|tongue| {
-            let always = [&tongue.come, &tongue.follow, &tongue.help];
-            let to_a_friend = [&tongue.wait, &tongue.leave];
-            always.into_iter().chain(to_a_friend.into_iter().filter(|_| friend)).any(|phrases| means(said, phrases))
+            let orders = [
+                (&tongue.come, open),
+                (&tongue.follow, open),
+                (&tongue.help, true),
+                (&tongue.wait, friend && open),
+                (&tongue.leave, friend),
+            ];
+            orders.into_iter().any(|(phrases, counts)| counts && means(said, phrases))
         })
     }
 
@@ -665,16 +681,17 @@ impl Company {
             return;
         }
         let said = without_anger(&said, scene.defs);
+        let open = !scene.defs.speaks_of_bots(&said);
         let order = |tongue: &Tongue| {
             let orders = [
                 (Order::Leave, &tongue.leave, friend),
-                (Order::Wait, &tongue.wait, friend),
-                (Order::Follow, &tongue.follow, friend),
+                (Order::Wait, &tongue.wait, friend && open),
+                (Order::Follow, &tongue.follow, friend && open),
                 (Order::Help, &tongue.help, friend),
-                (Order::Come, &tongue.come, !friend),
+                (Order::Come, &tongue.come, !friend && open),
                 // "Follow me" asks a stranger along as well. (One server's filter
                 // blocks every line with "come" in it.)
-                (Order::Come, &tongue.follow, !friend),
+                (Order::Come, &tongue.follow, !friend && open),
             ];
             let order =
                 orders.into_iter().find(|(_, phrases, open)| *open && means(&said, phrases)).map(|(o, ..)| o)?;

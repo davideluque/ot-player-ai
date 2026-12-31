@@ -103,6 +103,9 @@ pub struct Tongue {
 #[serde(deny_unknown_fields)]
 pub struct Answer {
     pub hear: Vec<String>,
+    /// One of these words anywhere, and no other answer will do.
+    #[serde(default)]
+    pub decides: Vec<String>,
     /// Advice a player can ask for in a crowd.
     #[serde(default)]
     pub game: bool,
@@ -600,6 +603,14 @@ impl Talker {
             }
             return reason(Outcome::Elsewhere);
         }
+        // A "sure" to the line before would now read as the answer to this one.
+        if heard.is_some_and(|(_, answer)| said.iter().any(|word| answer.decides.contains(word))) {
+            let local = self.pending.take_if(|p| p.to.eq_ignore_ascii_case(speaker)).and_then(|p| p.reply);
+            let public = self.channel.answer.take_if(|p| p.to.eq_ignore_ascii_case(speaker)).and_then(|p| p.reply);
+            for reply in local.into_iter().chain(public) {
+                reply.missed(Outcome::Busy);
+            }
+        }
         if group && (!scene.can_chat || scene.clock < scene.partners.borrow().room.group_until) {
             return reason(Outcome::Elsewhere);
         }
@@ -875,7 +886,13 @@ fn closest<'a>(answers: &'a [Answer], said: &[String], known: bool, on_island: b
     let for_them = answers.iter().filter(|answer| {
         (!answer.beginners || on_island) && answer.remembered.is_none_or(|remembered| remembered == known)
     });
-    let fits = for_them.filter_map(|answer| Some((meant(said, &answer.hear)?, answer)));
+    let fits = for_them.filter_map(|answer| {
+        let words = meant(said, &answer.hear);
+        if said.iter().any(|word| answer.decides.contains(word)) {
+            return Some((said.len() + 1 + words.unwrap_or(0), answer));
+        }
+        Some((words?, answer))
+    });
     longest(fits, |(words, answer)| (*words, answer.beginners))
 }
 
