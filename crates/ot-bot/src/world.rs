@@ -214,6 +214,11 @@ impl World {
         self.creatures.values().filter(|c| c.visible)
     }
 
+    /// Zero health and removal can arrive in one frame. Removal alone proves nothing.
+    pub(crate) fn dead_creature(&self, id: u32) -> Option<&Creature> {
+        self.creatures.get(&id).filter(|c| c.health_percent == 0)
+    }
+
     /// The creature standing on `pos`, if the bot sees one.
     #[cfg(test)]
     pub(crate) fn set_items_for_tests(&mut self, items: Rc<ItemTypes>) {

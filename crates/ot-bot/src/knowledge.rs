@@ -676,7 +676,17 @@ impl Knowledge {
 
     /// Whether these are a spell's words rather than something said to people.
     pub fn is_spell(&self, text: &str) -> bool {
-        self.spell_words.contains(&text.trim().to_lowercase())
+        self.cast_words(text).is_some()
+    }
+
+    /// Only the spell itself belongs in the log and recording, never the friend's name.
+    pub(crate) fn cast_words<'a>(&self, text: &'a str) -> Option<&'a str> {
+        let text = text.trim();
+        if let Some((words, target)) = text.split_once(" \"") {
+            let heal = self.healing_others.iter().any(|s| s.words.eq_ignore_ascii_case(words));
+            return (heal && !target.is_empty()).then_some(words);
+        }
+        self.spell_words.contains(&text.to_lowercase()).then_some(text)
     }
 
     pub fn add_beast(&mut self, name: &str, beast: Beast) {
