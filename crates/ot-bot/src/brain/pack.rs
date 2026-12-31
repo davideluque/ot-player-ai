@@ -265,8 +265,8 @@ struct Job {
     /// What is on its way into the backpack: how many of it were in the body, the item,
     /// since when, and how many of it are meant for a shop.
     moving: Option<(u32, u16, f64, u32)>,
-    /// For a find worth storing, how many were in the bag before the move.
-    keeping: Option<u32>,
+    /// For loot to mark for sale, how many were in the bag before the move.
+    in_bag: Option<u32>,
     /// Things left alone after a failed or partial move.
     stuck: Vec<u16>,
     /// How many things were in it when the bot last looked.
@@ -1462,28 +1462,33 @@ impl Pack {
         job.held = Some(body.items.len());
         // A partial move leaves just as many slots in the body.
         let left = |id| body.items.iter().filter(|item| item.id == id).map(Item::count).sum::<u32>();
+        let in_bag = |id| bag.iter().filter(|item| item.id == id).map(Item::count).sum::<u32>();
         if let Some((before, item, since, to_sell)) = job.moving {
             let taken = before.saturating_sub(left(item));
             if taken > 0 {
-                let have: u32 = bag.iter().filter(|it| it.id == item).map(Item::count).sum();
-                if job.keeping.is_some_and(|was| have <= was) && now - since <= ANSWER_SECONDS {
+                let have = in_bag(item);
+                if job.in_bag.is_some_and(|was| have <= was) && now - since <= ANSWER_SECONDS {
                     return true;
                 }
-                self.shops.took_to_sell(item, to_sell.min(taken));
                 if !job.whose.is_its_own() {
                     self.stole = Some(self.body);
                 }
                 job.moving = None;
-                if let Some(was) = job.keeping.take() {
+                if let Some(was) = job.in_bag.take() {
+                    let received = taken.min(have.saturating_sub(was));
+                    self.shops.took_to_sell(item, to_sell.min(received));
+                    if received == 0 || !self.collectible(def, world, knowledge, item) {
+                        return true;
+                    }
                     let kept: u32 = self
                         .collection(def, world, knowledge)
                         .into_iter()
                         .filter(|(slot, _)| bag[*slot].id == item)
                         .map(|(_, n)| n)
                         .sum();
-                    let received = taken.min(kept.saturating_sub(was));
-                    if received > 0 {
-                        self.kept = Some((item, received));
+                    let stored = received.min(kept.saturating_sub(was));
+                    if stored > 0 {
+                        self.kept = Some((item, stored));
                     }
                 }
             } else if now - since > ANSWER_SECONDS {
@@ -1559,11 +1564,7 @@ impl Pack {
                     (n > 0).then_some((slot, n, n))
                 })
             });
-        let keeping = wanted.and_then(|(slot, _, marked)| {
-            let id = body.items[slot].id;
-            (marked > 0 && self.collectible(def, world, knowledge, id))
-                .then(|| bag.iter().filter(|it| it.id == id).map(Item::count).sum())
-        });
+        let bag_open = self.knows_its_bag(world);
         match (wanted, self.job.as_mut()) {
             (Some((slot, count, for_a_shop)), Some(job)) => {
                 let item = body.items[slot];
@@ -1572,7 +1573,7 @@ impl Pack {
                 if count < item.count() {
                     job.stuck.push(item.id);
                 }
-                job.keeping = keeping;
+                job.in_bag = (for_a_shop > 0 && bag_open).then(|| in_bag(item.id));
                 job.moving = Some((left(item.id), item.id, now, for_a_shop));
                 self.asks_and_waits(now, pause(rng));
             }
@@ -2425,9 +2426,8 @@ pub(crate) mod tests {
         assert_eq!(pack.shops.for_sale(OLD_SHOE), 1);
     }
 
-    #[test]
-    fn only_its_own_monster_gives_a_find_and_it_leaves_room_for_supplies() {
-        use crate::world::tests::{world, DEAD_HUMAN, DEAD_RAT, NUGGET};
+    fn a_nugget_for_the_box() -> (World, Knowledge, Loot) {
+        use crate::world::tests::{world, NUGGET};
         let mut town = crate::knowledge::tests::knowledge(&["##L##", "#...#", "#.T.#", "#####"]);
         town.values.insert(NUGGET, crate::value::Value { equipment: false, effort: 45.0 });
         let mut world = world();
@@ -2441,6 +2441,42 @@ pub(crate) mod tests {
         world.set_items_for_tests(std::rc::Rc::new(items));
         world.stats.free_capacity = 3350;
         let loot = Loot { take: Vec::new(), free_ounces: 30, food: 0, worth: None, keep: Vec::new() };
+        (world, town, loot)
+    }
+
+    #[test]
+    fn only_what_reaches_the_backpack_is_marked_for_sale() {
+        use crate::world::tests::{DEAD_RAT, NUGGET};
+        let (mut world, town, loot) = a_nugget_for_the_box();
+        let at = world.pos.unwrap();
+        let pile = |n| Item { id: NUGGET, subtype: Some(n) };
+        for received in [0, 2] {
+            world.containers.insert(0, Container { capacity: 10, items: vec![pile(1)], ..Default::default() });
+            let body = Container { item: Some(Item::new(DEAD_RAT)), items: vec![pile(3)], ..Default::default() };
+            world.containers.insert(1, body);
+            let job = Job { at, open: Some(1), ..Default::default() };
+            let mut pack = Pack { job: Some(job), ..Default::default() }.with_open_bag(0);
+            pack.depot.limits = Some(crate::brain::collect::Limits { effort: 30.0, share: 0.02 });
+            let mut run = |world: &World, now| {
+                let mut out = Vec::new();
+                pack.loot(&loot, world, &town, &mut Mover::default(), &mut Rng::seeded(1), false, now, &mut out);
+                out
+            };
+            assert!(matches!(run(&world, 1.0)[..], [Deed::MoveThing { item_id: NUGGET, count: 3, .. }]));
+            world.containers.get_mut(&1).unwrap().items.clear();
+            run(&world, 2.0);
+            world.containers.get_mut(&0).unwrap().items[0] = pile(1 + received);
+            run(&world, 1.0 + ANSWER_SECONDS + 0.1);
+            assert!(!pack.is_taking());
+            assert_eq!(pack.shops.for_sale(NUGGET), u32::from(received));
+        }
+    }
+
+    #[test]
+    fn only_its_own_monster_gives_a_find_and_it_leaves_room_for_supplies() {
+        use crate::world::tests::{DEAD_HUMAN, DEAD_RAT, NUGGET};
+        let (mut world, town, loot) = a_nugget_for_the_box();
+        let at = world.pos.unwrap();
         let mut take = |whose, corpse, capacity| {
             world.containers.insert(0, Container { capacity, ..Default::default() });
             let items = vec![Item { id: NUGGET, subtype: Some(8) }];
@@ -2624,8 +2660,9 @@ pub(crate) mod tests {
         let at = world.pos.unwrap();
         world.stats.free_capacity = 50;
         world.containers.insert(1, Container::default());
-        let job = Job { at, open: Some(1), moving: Some((1, NUGGET, 0.0, 1)), ..Job::default() };
-        let mut pack = Pack { job: Some(job), ..Pack::default() };
+        world.containers.insert(0, Container { items: vec![Item::new(NUGGET)], ..Default::default() });
+        let job = Job { at, open: Some(1), moving: Some((1, NUGGET, 0.0, 1)), in_bag: Some(0), ..Job::default() };
+        let mut pack = Pack { job: Some(job), ..Pack::default() }.with_open_bag(0);
         let loot = Loot { take: Vec::new(), free_ounces: 17, food: 0, worth: Some(1), keep: Vec::new() };
         let (knowledge, mut mover, mut rng) = (Knowledge::default(), Mover::default(), Rng::seeded(1));
         let mut out = Vec::new();

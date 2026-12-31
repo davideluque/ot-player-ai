@@ -1106,7 +1106,7 @@ impl<'a, 'p> Wishes<'a, 'p> {
     }
 
     /// How many of this item the bot would sell.
-    fn sells(&self, item: u16) -> u32 {
+    fn sells(&self, item: u16, pays: u32) -> u32 {
         let Some(loot) = &self.defs.loot else { return 0 };
         let marked = self.pack.shops.for_sale(item);
         if marked == 0
@@ -1127,7 +1127,13 @@ impl<'a, 'p> Wishes<'a, 'p> {
             }
             counts
         });
-        marked.min(sales.get(&item).copied().unwrap_or(0))
+        let amount = marked.min(sales.get(&item).copied().unwrap_or(0));
+        // A high bid elsewhere is no reason to take a low one here.
+        let wants = |offer| self.pack.wants(loot, self.world, self.knowledge, item, 0, offer);
+        if amount > 0 && wants(Some(pays)) > 0 && wants(None) == 0 {
+            return 0;
+        }
+        amount
     }
 
     /// The most to spend in one visit on what can wait: a share of the money
@@ -1307,7 +1313,7 @@ impl<'a, 'p> Wishes<'a, 'p> {
     fn served_by(&self, errand: Errand, ware: &Ware) -> bool {
         match errand {
             Errand::Runes => false,
-            Errand::Sell => ware.pays > 0 && self.sells(ware.item) > 0,
+            Errand::Sell => ware.pays > 0 && self.sells(ware.item, ware.pays) > 0,
             Errand::Food
             | Errand::Potions
             | Errand::Mana
@@ -1396,9 +1402,12 @@ impl<'a, 'p> Wishes<'a, 'p> {
                 Errand::Sell => {
                     let pays = |item: u16| shop.offers.iter().find(|o| o.item_id == item && o.sell_price > 0);
                     let next = shop.sellable.iter().find_map(|(item, there)| {
-                        let amount = self.sells(*item).min(u32::from(*there)).min(self.world.rules.things.deal);
-                        let offer = pays(*item).filter(|_| amount > 0 && !visit.sold.contains(item))?;
-                        Some((offer, amount))
+                        let offer = pays(*item).filter(|_| !visit.sold.contains(item))?;
+                        let amount = self
+                            .sells(*item, offer.sell_price)
+                            .min(u32::from(*there))
+                            .min(self.world.rules.things.deal);
+                        (amount > 0).then_some((offer, amount))
                     });
                     if let Some((offer, amount)) = next {
                         visit.sold.push(offer.item_id);
@@ -2012,7 +2021,7 @@ mod tests {
         pack.shops.learn_balance(shop.money, 0.0);
         let mut visit = a_visit();
         let wishes = Wishes::new(&world, &town, &pack, &behavior.pack, &behavior.reflexes, 0.0);
-        assert_eq!(wishes.sells(12), 0);
+        assert_eq!(wishes.sells(12, 20), 0);
         assert!(!worth_a_visit(&world, &town, &pack, &behavior.pack, &behavior.reflexes, 0.0));
         assert_eq!(wishes.shops_for(Errand::Runes, world.pos.unwrap()).len(), 1);
         let todo = [Errand::Runes];
@@ -2293,7 +2302,7 @@ steps = [{ depot = "store" }, { shop = ["sell"] }, { wait = 100 }]"#,
             &ReflexDefs::default(),
             3.0,
         );
-        assert_eq!(wants.sells(NUGGET), 0);
+        assert_eq!(wants.sells(NUGGET, 20), 0);
     }
 
     #[test]
@@ -2335,6 +2344,35 @@ steps = [{ depot = "store" }, { shop = ["sell"] }, { wait = 100 }]"#,
         assert_eq!(sale(&pack), 3);
         pack.shops.learn_balance(7949, 2.0);
         assert_eq!(sale(&pack), 8);
+    }
+
+    #[test]
+    fn only_a_buyer_who_pays_enough_gets_the_find() {
+        const FIND: u16 = 51;
+        let mut town = crate::knowledge::tests::knowledge(&["###L###", "#..T..#", "#.....#", "#..N..#", "#######"]);
+        let (mut world, mut pack) = paladin(SWORD, 50, &[(FIND, 1)]);
+        world.rules = Box::leak(Box::new(ot_game::Rules { depot: Some(ot_sim::DEPOT), ..*world.rules }));
+        let mut types = items();
+        types.add(ot_data::ItemType { id: FIND, weight: 100, ..Default::default() });
+        world.set_items_for_tests(Rc::new(types));
+        town.values.insert(FIND, crate::value::Value { equipment: false, effort: 50.0 });
+        let bid = |pays| Ware { item: FIND, charges: 0, pays };
+        let defs = behavior().pack;
+        pack.set_supplies(&defs);
+        pack.shops.learn_balance(4950, 0.0);
+        pack.shops.took_to_sell(FIND, 1);
+        for (entries, best) in [(0, 200), (30, 200), (30, 20)] {
+            town.learn_wares("Rashid", vec![bid(best)]);
+            pack.depot.contents = Some(crate::memory::Depot { seen: 1, items: vec![(88, 1); entries] });
+            let wants = Wishes::new(&world, &town, &pack, &defs, &ReflexDefs::default(), 2.0);
+            for (price, sells) in [(5, false), (20, false), (100, false), (101, true), (200, true)] {
+                assert_eq!(wants.served_by(Errand::Sell, &bid(price)), sells, "{entries} entries, price {price}");
+                let mut shop = window(5000);
+                shop.offers.push(ShopOffer { sell_price: price, ..offer(FIND, 0) });
+                shop.sellable.push((FIND, 1));
+                assert_eq!(wants.next_deal(&shop, &[Errand::Sell], &mut a_visit()).is_some(), sells);
+            }
+        }
     }
 
     #[test]
