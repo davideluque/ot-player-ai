@@ -1185,6 +1185,7 @@ why = ["why"]
         friend.hit("Ben", 13.2);
         friend.tick(14.0);
         assert_eq!(friend.brain.reflexes.target(), Some(BEN));
-        assert_eq!(friend.brain.shared.people.borrow().standing("Ben").hurt, 1);
+        // It defends itself, but Ben may be helping Ana: nothing it would hold against them later.
+        assert_eq!(friend.brain.shared.people.borrow().standing("Ben").hurt, 0);
     }
 }
