@@ -3378,6 +3378,46 @@ mod tests {
     }
 
     #[test]
+    fn it_walks_all_the_way_to_a_free_hangout() {
+        let files = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../behavior");
+        let behavior = Behavior::load(&files, &[], crate::profile::rules()).unwrap();
+        for plan in ["stand_somewhere", "stay_in_town", "find_a_place"] {
+            let walk = &behavior.plans[plan].steps[0].action;
+            assert!(matches!(walk, data::Action::WalkTo { place: pieces::Place::Hangout, near: 0 }), "{plan}");
+        }
+    }
+
+    #[test]
+    fn it_stands_beside_an_occupied_hangout() {
+        use crate::mover::{MoveState, WalkFailure};
+        use crate::world::tests::stand_at;
+
+        // There is just one booth. Ana takes it while the bot is on its way.
+        let stays = |rows: &[&str], x: u16, health| {
+            let knowledge = Rc::new(crate::knowledge::tests::knowledge(rows));
+            let shared = Shared { knowledge, ..Shared::default() };
+            let mut brain = brain_with("[plan.main]\nsteps = [{ walk_to = \"hangout\" }]\n", shared);
+            let mut world = world();
+            has(&mut world, health, 100);
+            let spot = Position::new(103, 100, 7);
+            stand_at(&mut world, Position::new(x - 1, 100, 7));
+            brain.tick(&world, 1.0, &mut Vec::new());
+            assert_eq!(brain.mover.errand(), Some((spot, 0)));
+            stand_at(&mut world, Position::new(x, 100, 7));
+            appears(&mut world, ANA, "Ana", spot);
+            brain.tick(&world, 1.1, &mut Vec::new());
+            assert_eq!(*brain.mover.state(), MoveState::Failed(WalkFailure::Occupied));
+            brain.tick(&world, 1.2, &mut Vec::new());
+            brain.status.plans_done == 1
+        };
+        assert!(stays(&["....L", "...##"], 102, 160));
+        assert!(stays(&["....L", "...##"], 101, 160), "two tiles away is near enough");
+        assert!(!stays(&["....L"], 102, 200), "in the way");
+        assert!(!stays(&["..:.L", "...##"], 102, 160), "hurt and still inside");
+        assert!(stays(&["..:.L", "...##"], 102, 200));
+    }
+
+    #[test]
     fn a_failed_walk_reports_the_goal_and_obstacle_without_the_activity() {
         use crate::mover::WalkFailure;
 
