@@ -959,17 +959,20 @@ steps = [{ wait = 100 }]"#,
     }
 
     #[test]
-    fn a_full_stomach_does_not_end_the_visit() {
-        let (mut brain, mut world) = at_locker();
-        brain.tick(&world, 1.0, &mut Vec::new());
-        let (number, _) = brain.pack.depot.visit.as_ref().unwrap().opening.unwrap();
-        open_window(&mut world, number, ot_sim::LOCKER, &[]);
-        let full =
-            crate::world::Event::Message { class: ot_game::report::Notice::Small, text: world.rules.lines.full.into() };
-        brain.on_events(&world, &[full], 1.1);
-        let mut out = Vec::new();
-        brain.tick(&world, 3.1, &mut out);
-        assert!(out.iter().any(|d| matches!(d, Deed::UseItem { item_id: ot_sim::CHEST, .. })));
+    fn a_full_stomach_or_a_trade_called_off_does_not_end_the_visit() {
+        let lines = at_locker().1.rules.lines;
+        for (line, goes_on) in [(lines.full, true), (lines.trade_cancelled, true), ("Sorry, not possible.", false)] {
+            let (mut brain, mut world) = at_locker();
+            brain.tick(&world, 1.0, &mut Vec::new());
+            let (number, _) = brain.pack.depot.visit.as_ref().unwrap().opening.unwrap();
+            open_window(&mut world, number, ot_sim::LOCKER, &[]);
+            let said = crate::world::Event::Message { class: ot_game::report::Notice::Small, text: line.into() };
+            brain.on_events(&world, &[said], 1.1);
+            let mut out = Vec::new();
+            brain.tick(&world, 3.1, &mut out);
+            let opens = out.iter().any(|d| matches!(d, Deed::UseItem { item_id: ot_sim::CHEST, .. }));
+            assert_eq!(opens, goes_on, "{line}");
+        }
     }
 
     #[test]
