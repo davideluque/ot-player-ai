@@ -623,7 +623,10 @@ impl Reflexes {
             if before <= 1 {
                 self.refused.insert(what, now + REFUSED_SECONDS);
             }
-        } else if class == Notice::Status && lines.remedy_worked.iter().any(|start| said.starts_with(start)) {
+        } else if class == Notice::Status
+            && lines.remedy_worked.iter().any(|start| said.starts_with(start))
+            && !text.starts_with(lines.healed_by)
+        {
             // It worked; whatever the server says next is about something else.
             self.tried = None;
         } else if class == Notice::Small {
@@ -726,9 +729,9 @@ impl Reflexes {
                 && world.item_types().id_of(&p.name).is_some_and(seen)
         });
         let in_danger = bad && (low || self.runs_for_life) && !(drinks_for_strong && has_mana_potion);
-        // One answer at a time, or a refusal of the bottle would be taken for one of the spell.
-        // A drink for its mana gets none.
-        if in_danger && !self.for_mana && self.remedy_pending(now) {
+        // One answer at a time, or a refusal of the bottle would be taken for one of the spell,
+        // also when the danger has just passed. A drink for its mana gets none.
+        if (in_danger || self.drank) && !self.for_mana && self.remedy_pending(now) {
             return None;
         }
         // For that it need not wait until it may heal itself again.
@@ -2793,6 +2796,29 @@ mod tests {
         assert!(after(Some("Only knights may drink this: your vocation is wrong.")).1);
         let (spoke, refused, next) = after(Some("You are exhausted."));
         assert!(!refused && spoke < 0.8 && next >= 1.0, "only the next drink waits: {spoke}, {next}");
+    }
+
+    #[test]
+    fn a_late_answer_to_a_drink_is_still_its_own_when_the_danger_has_passed() {
+        let mut s = Setup::new();
+        s.knowledge.healing = vec![spell("small", 1, 6, "paladin"), spell("great", 8, 90, "paladin")];
+        s.health(100, 10, 0.0);
+        s.reflexes.runs_for_life = true;
+        let me = Me { vocation: "paladin", ..KNIGHT };
+        assert!(matches!(s.heal(me, 0.0, 0.0)[..], [(_, Deed::UseOnCreature { .. })]));
+        s.reflexes.runs_for_life = false;
+        s.text(Notice::Status, "You were healed by Ana for 5 hitpoints.", 0.05);
+        assert!(s.heal(me, 0.1, 0.9).is_empty());
+        s.text(Notice::Small, "Only knights may drink this: your vocation is wrong.", 0.95);
+        assert!(s.reflexes.refused.contains_key("health potion") && !s.reflexes.refused.contains_key("small"));
+        assert_eq!(s.heal(me, 0.96, 1.5)[0].1, Deed::Say(Speech::Say("small".into())));
+        // The other way round: no bottle before the spell has had its second.
+        let mut s = Setup::new();
+        s.knowledge.healing = vec![spell("great", 8, 90, "paladin")];
+        s.health(52, 95, 0.0);
+        let sent = s.heal(me, 0.0, 1.5);
+        assert_eq!(sent[0].1, Deed::Say(Speech::Say("great".into())));
+        assert!(sent[1].0 >= ANSWER_SECONDS && matches!(sent[1].1, Deed::UseOnCreature { .. }));
     }
 
     #[test]
