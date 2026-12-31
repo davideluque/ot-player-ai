@@ -104,6 +104,9 @@ pub struct Tongue {
 #[serde(deny_unknown_fields)]
 pub struct Answer {
     pub hear: Vec<String>,
+    /// One of these words anywhere, and no other answer will do.
+    #[serde(default)]
+    pub decides: Vec<String>,
     /// Advice a player can ask for in a crowd.
     #[serde(default)]
     pub game: bool,
@@ -876,7 +879,13 @@ fn closest<'a>(answers: &'a [Answer], said: &[String], known: bool, on_island: b
     let for_them = answers.iter().filter(|answer| {
         (!answer.beginners || on_island) && answer.remembered.is_none_or(|remembered| remembered == known)
     });
-    let fits = for_them.filter_map(|answer| Some((meant(said, &answer.hear)?, answer)));
+    let fits = for_them.filter_map(|answer| {
+        let words = meant(said, &answer.hear);
+        if said.iter().any(|word| answer.decides.contains(word)) {
+            return Some((said.len() + 1 + words.unwrap_or(0), answer));
+        }
+        Some((words?, answer))
+    });
     longest(fits, |(words, answer)| (*words, answer.beginners))
 }
 
