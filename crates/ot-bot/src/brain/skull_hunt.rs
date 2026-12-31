@@ -105,8 +105,8 @@ impl Claims {
 #[derive(Clone, Copy)]
 pub(super) enum Choice {
     No(Reason),
-    /// Its own level, and theirs as it guesses it.
-    TooStrong(f64, f64),
+    /// How it sees the two sides, and what it would want to see.
+    TooStrong(duel::Odds, f64),
     Wait,
     Roll(f64),
 }
@@ -520,7 +520,7 @@ impl Brain {
             _ if leaving || self.gets_out.is_some() => Choice::No(FLEEING),
             _ if self.company.begins(now) => Choice::No(GATHERING),
             _ if self.in_the_game_since.is_none_or(|at| now - at < super::SETTLE_IN_SECONDS) => Choice::No(SETTLING),
-            _ if !strong => Choice::TooStrong(odds.my_level, odds.their_level),
+            _ if !strong => Choice::TooStrong(odds, eye.brave),
             _ if expired && hurt => Choice::No(HURT),
             _ if expired && low => Choice::No(LOW_MANA),
             _ if expired && marked => Choice::No(MARKED),
@@ -545,11 +545,11 @@ impl Brain {
                     meeting.refuse(foe, why, &mut hunt.refusals);
                     continue;
                 }
-                Choice::TooStrong(mine, theirs) => {
+                Choice::TooStrong(odds, brave) => {
                     let known = hunt.refusals.len();
                     meeting.refuse(foe, TOO_STRONG, &mut hunt.refusals);
                     if let Some(line) = hunt.refusals.get_mut(known) {
-                        *line += &format!(" (level {mine:.0} against about {theirs:.0})");
+                        *line += &format!(" ({}, strength {:.2}, brave {brave:.2})", odds.in_words(), odds.ratio());
                     }
                     continue;
                 }
@@ -1740,8 +1740,10 @@ runes = [{ name = "bolt rune", vocations = ["druid"], count = 5, health = 500, k
             turn(&mut brain, &world, 12.0);
             assert!(brain.skull_hunt.meetings["ana"].decided);
             assert_eq!(brain.gets_out, (!guard).then_some(12.0));
-            let why = if guard { EXEMPT.0 } else { "no easy win (level 40 against about 45)" };
-            assert_eq!(brain.refusals(), [format!("lets Ana be: {why}")]);
+            let why = if guard { EXEMPT.0 } else { "no easy win (level 40 against about 45, " };
+            let said = brain.refusals();
+            assert_eq!(said.len(), 1);
+            assert!(said[0].starts_with(&format!("lets Ana be: {why}")), "{said:?}");
         }
     }
 
