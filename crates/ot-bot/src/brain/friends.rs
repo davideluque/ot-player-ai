@@ -504,9 +504,9 @@ why = ["why"]
         for n in 0..3 {
             assert!(caller.brain.shared.bands.borrow_mut().skull_hunts.take("Ana", 90 + n, n > 0));
         }
-        for tick in 1..=100 {
+        for tick in 1..=140 {
             let now = f64::from(tick) / 4.0;
-            if tick == 40 {
+            if tick == 64 {
                 assert!(friends.iter().all(|p| p.when(Deed::Attack(ANA)).is_none()));
                 let mut bands = caller.brain.shared.bands.borrow_mut();
                 let replies = || bands.calls[0].friends.iter().map(|f| f.reply);
