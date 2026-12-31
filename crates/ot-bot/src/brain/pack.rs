@@ -674,6 +674,9 @@ impl Pack {
                 None => world.inventory != *wore || self.carried(world) != had.as_slice(),
             };
             if moved {
+                if putting_on.is_some() {
+                    self.depot.fetched.retain(|id| id != item);
+                }
                 // The old piece is for the shop now, and the new one is not.
                 if let (true, Some(slot)) = (*upgrade, *putting_on) {
                     let old = wore[slot].map(|piece| piece.id);
@@ -690,7 +693,7 @@ impl Pack {
                 if putting_on.is_some() && times >= REFUSALS {
                     // Not for its level or vocation: something else may do.
                     self.unwearable.push(*item);
-                    if *upgrade && self.shops.for_sale(*item) == 0 {
+                    if *upgrade && !self.depot.fetched.contains(item) && self.shops.for_sale(*item) == 0 {
                         self.shops.took_to_sell(*item, 1);
                     }
                     self.in_vain = (0, 0);
@@ -917,8 +920,11 @@ impl Pack {
         Some(bag[chosen.carried?].id)
     }
 
-    /// The bow of an archer out of arrows, or a shield put away for a two-handed weapon.
+    /// One piece stays in the bag for later use or return to the box.
     pub(super) fn put_aside(&self, world: &World, id: u16) -> bool {
+        if self.refuses(id) && self.depot.fetched.contains(&id) {
+            return true;
+        }
         let kind = |id| world.items().arms(id).map(|a| a.kind);
         match kind(id) {
             Some(WeaponKind::Distance) => prefers(world.rules, &self.vocation) == Some(WeaponKind::Distance),

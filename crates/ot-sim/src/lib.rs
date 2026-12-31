@@ -86,6 +86,15 @@ pub const ITEMS_XML: &str = r#"<?xml version="1.0"?>
 	<item id="720" name="cheese" />
 	<item id="730" name="rat pelt"><attribute key="weight" value="100" /></item>
 	<item id="740" name="sword"><attribute key="weaponType" value="sword" /></item>
+	<item id="750" name="steel helmet">
+		<attribute key="weight" value="4600" />
+		<attribute key="armor" value="6" />
+		<attribute key="script">
+			<attribute key="slot" value="head" />
+			<attribute key="level" value="9" />
+			<attribute key="vocation" value="knight" />
+		</attribute>
+	</item>
 </items>
 "#;
 
@@ -252,6 +261,7 @@ pub fn item_types() -> Vec<ItemType> {
         item(CHEESE, ItemGroup::None, flag::STACKABLE | flag::PICKUPABLE | flag::MOVEABLE, 0, 0),
         item(PELT, ItemGroup::None, flag::PICKUPABLE | flag::MOVEABLE, 0, 0),
         item(SWORD, ItemGroup::None, flag::PICKUPABLE | flag::MOVEABLE, 0, 0),
+        item(HELMET, ItemGroup::None, flag::PICKUPABLE | flag::MOVEABLE, 0, 0),
     ]
 }
 
@@ -502,6 +512,8 @@ struct Player {
     next_move: Option<tokio::time::Instant>,
     /// What is in the backpack, the first slot first.
     bag: Vec<Item>,
+    level: u16,
+    helmet: Option<Item>,
     /// The containers this client has open, by the number it gave each.
     open: Vec<(u8, Open)>,
     /// Food keeps healing until then.
@@ -546,6 +558,7 @@ pub const CHEESE: u16 = 720;
 /// Something a monster leaves that the shopkeeper pays for.
 pub const PELT: u16 = 730;
 pub const SWORD: u16 = 740;
+pub const HELMET: u16 = 750;
 /// What the shopkeeper charges for a piece of cheese, and pays for a pelt.
 pub const CHEESE_COSTS: u32 = 5;
 pub const PELT_PAYS: u32 = 4;
@@ -809,6 +822,8 @@ impl State {
             next_spell: None,
             next_blow: None,
             next_move: None,
+            level: 8,
+            helmet: None,
             bag: {
                 let coins = (self.coins > 0).then_some(Item { id: COINS, subtype: Some(self.coins) });
                 let more = self.bags.iter().find(|(who, _)| who == name).map(|(_, items)| items.clone());
@@ -843,6 +858,9 @@ impl State {
             );
             state.stats(me).encode(&mut w);
             ServerMsg::InventorySet { slot: Slot::Back, item: Item::new(BACKPACK) }.encode(&mut w);
+            if let Some(item) = player.helmet {
+                ServerMsg::InventorySet { slot: Slot::Head, item }.encode(&mut w);
+            }
             if state.armed {
                 ServerMsg::InventorySet { slot: Slot::RightHand, item: Item::new(SWORD) }.encode(&mut w);
             }
@@ -863,7 +881,7 @@ impl State {
             max_health: PLAYER_HEALTH,
             free_capacity: 47000,
             experience: EXPERIENCE.saturating_sub(DEATH_COSTS * self.deaths(&player.name) as u32),
-            level: 8,
+            level: player.level,
             mana: player.mana.min(u32::from(u16::MAX)) as _,
             max_mana: 90,
             soul: 100,
@@ -1341,7 +1359,39 @@ impl State {
     /// Out of an open body into the backpack, out of that on the ground, and back.
     fn move_thing(&mut self, id: u32, from: Place, item_id: u16, to: Place, count: u8) {
         let Some(who) = self.index(id) else { return };
+        let player = &self.players[who];
         match (from, to) {
+            (Place::Held { container, index }, Place::Held { container: bag, index: 255 })
+                if self.bag_open(who) == Some(bag) && player.open.contains(&(container, Open::Depot(BOX_I))) =>
+            {
+                let contents = self.depots.entry(player.name.clone()).or_default();
+                let slot = usize::from(index);
+                if count != 1
+                    || contents.get(slot) != Some(&Item::new(item_id))
+                    || player.bag.len() >= 20
+                    || !LOCKERS.iter().any(|at| player.pos.z == at.z && player.pos.distance(*at) <= 1)
+                {
+                    return self.refuse(who, "Sorry, not possible.");
+                }
+                let item = contents.remove(slot);
+                self.send_msg(who, &ServerMsg::ContainerRemove { id: container, slot: index });
+                return self.put_in_bag(who, item);
+            }
+            (Place::Held { container, index }, Place::Worn(Slot::Head)) if self.bag_open(who) == Some(container) => {
+                let item = Item::new(HELMET);
+                if count != 1
+                    || item_id != HELMET
+                    || player.level < 9
+                    || player.bag.get(usize::from(index)) != Some(&item)
+                {
+                    return self.refuse(who, "Sorry, not possible.");
+                }
+                self.remove_from_slot(who, index, item, 1);
+                if let Some(old) = self.players[who].helmet.replace(item) {
+                    self.put_in_bag(who, old);
+                }
+                return self.send_msg(who, &ServerMsg::InventorySet { slot: Slot::Head, item });
+            }
             (Place::Held { container, index }, Place::Held { container: window, index: 255 })
                 if self.bag_open(who) == Some(container) =>
             {
@@ -1854,6 +1904,17 @@ impl Sim {
 
     pub fn health_of(&self, name: &str) -> Option<u32> {
         self.state.lock().unwrap().players.iter().find(|p| p.name == name).map(|p| p.health)
+    }
+
+    pub fn helmet_of(&self, name: &str) -> Option<Item> {
+        self.state.lock().unwrap().players.iter().find(|p| p.name == name)?.helmet
+    }
+
+    pub fn set_level(&self, name: &str, level: u16) {
+        let mut state = self.state.lock().unwrap();
+        let who = state.players.iter().position(|p| p.name == name).expect("player online");
+        state.players[who].level = level;
+        state.send_msg(who, &state.stats(who));
     }
 
     /// Puts a character's health at this, as if something had happened to it.

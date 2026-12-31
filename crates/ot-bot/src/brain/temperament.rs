@@ -319,7 +319,7 @@ impl People {
         self.depot = Some(contents.clone());
     }
 
-    pub(super) fn put_away(&mut self, line: String, equipment: bool, now: f64) {
+    pub(super) fn depot_move(&mut self, line: String, equipment: bool, now: f64) {
         let at = now + self.session_began;
         if equipment && self.last_equipment.is_none_or(|last| at - last >= 3600.0) {
             self.last_equipment = Some(at);
