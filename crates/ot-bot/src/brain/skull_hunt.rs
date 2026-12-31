@@ -1210,6 +1210,8 @@ runes = [{ name = "bolt rune", vocations = ["druid"], count = 5, health = 500, k
     fn a_blow_while_hiding_still_makes_it_run() {
         for struck in [false, true] {
             let (mut brain, mut world) = hunter();
+            let flee = reflexes::Flee { below: 0.5, careful_minutes: 0.0 };
+            Rc::make_mut(&mut brain.behavior).reflexes.flee = Some(flee);
             brain.temper.hunts_marked = 0.0;
             assert!(decide(&mut brain, &world).contains(&Deed::Attack(ANA)));
             world.conditions = Conditions::NONE.with(Condition::ProtectionZoneBlock);
@@ -1226,6 +1228,7 @@ runes = [{ name = "bolt rune", vocations = ["druid"], count = 5, health = 500, k
             }
             turn(&mut brain, &world, 20.0);
             assert_eq!(brain.fleeing, struck);
+            assert_eq!(brain.status.activity.contains("keeping out of sight"), !struck, "{}", brain.status.activity);
         }
     }
 
