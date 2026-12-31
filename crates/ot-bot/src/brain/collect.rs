@@ -42,7 +42,15 @@ impl Pack {
     }
 
     /// How many more pieces belong in the box, before counting the bag.
-    fn wants(&self, def: &Loot, world: &World, k: &Knowledge, id: u16, extra: u32) -> u32 {
+    pub(super) fn wants(
+        &self,
+        def: &Loot,
+        world: &World,
+        k: &Knowledge,
+        id: u16,
+        extra: u32,
+        offer: Option<u32>,
+    ) -> u32 {
         let Some(here) = world.pos else { return 0 };
         let Some(limits) = self.depot.limits else { return 0 };
         if !self.collectible(def, world, k, id)
@@ -54,7 +62,7 @@ impl Pack {
         }
         let wealth = shopping::gold(world, self.carried(world)).saturating_add(self.shops.balance().unwrap_or(0));
         let share = limits.share * (1.0 + self.depot.preference);
-        let bid = self.shops.bid(k, here, id);
+        let bid = offer.unwrap_or_else(|| self.shops.bid(k, here, id));
         let pile: u32 = self.carried(world).iter().filter(|it| it.id == id).map(Item::count).sum();
         let total = pile + extra;
         if def.worth.is_some_and(|least| bid >= least) && f64::from(bid) * f64::from(total) > f64::from(wealth) * share
@@ -74,7 +82,7 @@ impl Pack {
             if kept.len() == ENTRIES {
                 break;
             }
-            let wanted = self.wants(def, world, k, item.id, 0);
+            let wanted = self.wants(def, world, k, item.id, 0, None);
             if wanted == 0 || (self.put_aside(world, item.id) && !bag[..slot].iter().any(|it| it.id == item.id)) {
                 continue;
             }
@@ -114,6 +122,6 @@ impl Pack {
             return 0;
         }
         let have: u32 = bag.iter().filter(|it| it.id == item.id).map(Item::count).sum();
-        count.min(self.wants(def, world, k, item.id, count).saturating_sub(have))
+        count.min(self.wants(def, world, k, item.id, count, None).saturating_sub(have))
     }
 }
