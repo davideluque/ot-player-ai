@@ -87,8 +87,7 @@ fn it_makes_way_in_the_only_way_out_unless_somebody_is_at_it() {
     const WOLF: u32 = RAT + 1;
     let steps_aside = |bitten_by: Option<u32>, health: u32| {
         let mut town = crate::knowledge::tests::knowledge(&rows);
-        let tame =
-            Beast { health: 20, worst_hit: 0, hardest: 0, damage_per_second: 0.0, experience: 0, drops: false };
+        let tame = Beast { health: 20, worst_hit: 0, hardest: 0, damage_per_second: 0.0, experience: 0, drops: false };
         town.add_beast("Cat", tame);
         town.add_beast("Wolf", Beast { worst_hit: 60, hardest: 60, damage_per_second: 15.0, ..tame });
         let shared = Shared { knowledge: Rc::new(town), ..Shared::default() };

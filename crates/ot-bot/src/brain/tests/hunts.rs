@@ -231,8 +231,7 @@ fn it_says_where_it_goes_hunting_and_when_it_has_no_choice() {
         let (mut brain, _, _) = out_hunting_after(prepare);
         let ground = brain.shared.knowledge.grounds[brain.trip.unwrap()].center;
         let first = format!("chooses the hunting ground at {}, {}, {} (snake)", ground.x, ground.y, ground.z);
-        let story =
-            brain.stories().into_iter().find(|story| story.log.starts_with(first.as_str())).expect("the hunt");
+        let story = brain.stories().into_iter().find(|story| story.log.starts_with(first.as_str())).expect("the hunt");
         let why = story.log[first.len()..].to_string();
         let town = brain.shared.knowledge.area(ground).unwrap();
         let event = story.at(None);

@@ -106,8 +106,7 @@ fn in_town(arms: u16, bag: bool, mut ham: u8, mut gold: u32) -> (Option<(f64, u3
         if std::mem::take(&mut moved) {
             world.begin_frame();
             crate::world::tests::stand_at(&mut world, here);
-            let (pos, thing) =
-                (Position::new(108, 102, 7), crate::world::tests::creature(RASHID, "Rashid", true, 0));
+            let (pos, thing) = (Position::new(108, 102, 7), crate::world::tests::creature(RASHID, "Rashid", true, 0));
             world.apply(ot_game::Report::TileAdd { pos, stack_pos: 1, thing }, now, &mut events);
             world.end_frame(&mut events);
         }

@@ -242,8 +242,7 @@ fn times_are_longer_for_those_it_is_in_their_nature() {
         Rc::new(Behavior::from_sources(&[("test.toml".to_string(), text)], &[], crate::profile::rules()).unwrap());
     let away = |lazy: f64| {
         let personality = Personality { lazy, ..Personality::default() };
-        let mut brain =
-            Brain::new(Rc::clone(&behavior), personality, Vec::new(), Rng::seeded(7), Shared::default());
+        let mut brain = Brain::new(Rc::clone(&behavior), personality, Vec::new(), Rng::seeded(7), Shared::default());
         live(&mut brain, 1.0, 1.0);
         brain.wants_a_break().unwrap() / 60.0
     };

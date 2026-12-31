@@ -88,8 +88,7 @@ fn a_brave_one_stays_hunts_on_and_gives_the_same_answer_to_somebody_else() {
     assert!(brain.voice.is_idle());
     brain.tick(&world, 87.0, &mut out);
     brain.tick(&world, 97.0, &mut out);
-    let said: Vec<_> =
-        out.iter().filter_map(|d| if let Deed::Say(s) = d { Some(s.text()) } else { None }).collect();
+    let said: Vec<_> = out.iter().filter_map(|d| if let Deed::Say(s) = d { Some(s.text()) } else { None }).collect();
     assert_eq!(said.len(), 2);
     for (tongue, text) in brain.behavior.company.tongues.iter().zip(said) {
         assert!(tongue.stays.iter().any(|line| line == text), "{text}");
