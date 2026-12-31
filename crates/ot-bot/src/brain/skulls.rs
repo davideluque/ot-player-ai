@@ -4,6 +4,9 @@ use super::{company, reflexes, Brain, Story, World, IN_TROUBLE_SHARE};
 use crate::pathfind::find_path;
 use ot_game::{Condition, CreatureKind, Position, Skull};
 
+/// For so long after a blow at a friend. Longer than a call for help takes to be written.
+const STAYS_SECONDS: f64 = 15.0;
+
 pub(super) enum Decision {
     Thinking(f64),
     Watching,
@@ -60,6 +63,8 @@ impl Brain {
                     || blows.iter().any(|&(id, _)| id == c.id)
                     || self.shared.bots.borrow().contains(&name)
                     || self.goes_along_with(&c.name)
+                    // Nobody leaves a friend alone with whoever strikes them.
+                    || self.struck_a_mate.as_ref().is_some_and(|(who, at)| *who == name && now - at < STAYS_SECONDS)
                     // It said yes to a friend: whoever they strike at is no reason to go.
                     || self.shared.bands.borrow().helps_against(self.shared.owner, &c.name)
                 {

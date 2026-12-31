@@ -787,6 +787,45 @@ why = ["why"]
     }
 
     #[test]
+    fn one_that_only_walks_away_calls_too_while_the_attacker_goes_on() {
+        let (mut caller, mut friends) = group(1);
+        caller.brain.temper.fights_back = 0.0;
+        fight(&mut caller, &mut friends, 30);
+        let news = caller.brain.news();
+        assert!(news.iter().any(|line| line.contains("walks away from Ana: not worth a fight")), "{news:?}");
+        assert_eq!(caller.when(Deed::Attack(ANA)), None);
+        assert_eq!(caller.messages().count(), 1);
+        assert!(friends[0].when(Deed::Attack(ANA)).is_some());
+        assert_eq!(friends[0].when(Deed::Attack(BEN)), None);
+    }
+
+    #[test]
+    fn nobody_leaves_a_friend_alone_with_the_skull_that_strikes_them() {
+        let left = |p: &Player| p.brain.lasting().iter().any(|line| line.contains("with a white skull"));
+        for (victim, stays) in [("Bot 0", true), ("Ben", false)] {
+            let (_caller, mut friends) = group(1);
+            let p = &mut friends[0];
+            p.world.creatures.get_mut(&ANA).unwrap().skull = Skull::White;
+            p.brain.personality.brave = 0.4;
+            Rc::make_mut(&mut p.brain.behavior).company.skull_seconds = (1.0, 2.0);
+            for tick in 1..=80 {
+                let now = f64::from(tick) / 4.0;
+                if tick % 12 == 1 {
+                    let text = format!("{victim} loses 12 hitpoints due to an attack by Ana.");
+                    p.brain.on_events(&p.world, &[Event::Message { class: Notice::Event, text }], now);
+                }
+                p.tick(now);
+            }
+            assert_eq!(left(p), !stays, "{victim}");
+            assert_eq!(p.when(Deed::Attack(ANA)), None, "nobody called");
+            for tick in 80..=160 {
+                p.tick(f64::from(tick) / 4.0);
+            }
+            assert!(left(p), "and goes once it is over");
+        }
+    }
+
+    #[test]
     fn losing_the_caller_ends_the_fight_for_every_helper() {
         for how in ["death", "logout", "drop"] {
             let (mut caller, mut friends) = group(3);
