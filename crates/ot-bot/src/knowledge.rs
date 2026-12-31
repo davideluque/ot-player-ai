@@ -162,6 +162,9 @@ pub struct Ground {
     pub region: u16,
     /// How far from the center its monsters start out, at most.
     pub radius: u32,
+    /// On a sprawling ground the center and radius cover too much empty land.
+    /// Keep the individual starting tiles there for planning safe walks.
+    pub starts: Vec<Position>,
     /// What lives there and how many, most numerous first.
     pub monsters: Vec<(String, u32)>,
     /// The worst to expect there. `None` when one of the monsters is not in the
@@ -1228,10 +1231,12 @@ impl Knowledge {
             // Equal counts keep the alphabetical order of the map.
             kinds.sort_by_key(|((_, count), _)| Reverse(*count));
             let (monsters, by_kind) = kinds.into_iter().unzip();
+            let radius = positions.iter().map(|p| p.distance(center)).max().unwrap_or(0);
             self.grounds.push(Ground {
                 center,
                 region: self.region(center),
-                radius: positions.iter().map(|p| p.distance(center)).max().unwrap_or(0),
+                radius,
+                starts: if radius > GROUND_LINK { positions } else { Vec::new() },
                 monsters,
                 threat,
                 by_kind,
@@ -1574,12 +1579,20 @@ impl Knowledge {
         // land is passed through only when the way round is much longer, or when
         // the walk starts or ends there.
         let through_the_wild = self.is_wild(from) || self.is_wild(to);
-        // Asked for every tile looked at: only what is feared on this floor.
-        let fears: Vec<(Position, u32)> = fears.iter().filter(|(center, _)| center.z == from.z).copied().collect();
+        // A wide ground can have hundreds of starting tiles. On each step
+        // look only at the strip close enough to contain a threat.
+        let mut fears: Vec<_> = fears.iter().filter(|(center, _)| center.z == from.z).copied().collect();
+        fears.sort_unstable_by_key(|(center, _)| center.x);
+        let widest = fears.iter().map(|(_, reach)| *reach).max().unwrap_or(0);
         let dislike = |p: Position| {
             let mixed = (u64::from(p.x) << 32 | u64::from(p.y) << 8 | u64::from(p.z)) ^ whim;
             let whim = (mixed.wrapping_mul(0x9E37_79B9_7F4A_7C15) >> 61) as u32 % 5;
-            let feared = fears.iter().any(|(center, reach)| center.distance(p) <= *reach);
+            let x = u32::from(p.x);
+            let first = fears.partition_point(|(center, _)| u32::from(center.x) < x.saturating_sub(widest));
+            let feared = fears[first..]
+                .iter()
+                .take_while(|(center, _)| u32::from(center.x) <= x.saturating_add(widest))
+                .any(|(center, reach)| center.distance(p) <= *reach);
             let wild = !through_the_wild && self.is_wild(p);
             whim + if wild { WILD_COST * STRAIGHT_COST } else { 0 } + if feared { FEAR_COST * STRAIGHT_COST } else { 0 }
         };
