@@ -603,9 +603,6 @@ impl Talker {
             }
             return reason(Outcome::Elsewhere);
         }
-        if group && (!scene.can_chat || scene.clock < scene.partners.borrow().room.group_until) {
-            return reason(Outcome::Elsewhere);
-        }
         // A "sure" to the line before would now read as the answer to this one.
         if heard.is_some_and(|(_, answer)| said.iter().any(|word| answer.decides.contains(word))) {
             let local = self.pending.take_if(|p| p.to.eq_ignore_ascii_case(speaker)).and_then(|p| p.reply);
@@ -613,6 +610,9 @@ impl Talker {
             for reply in local.into_iter().chain(public) {
                 reply.missed(Outcome::Busy);
             }
+        }
+        if group && (!scene.can_chat || scene.clock < scene.partners.borrow().room.group_until) {
+            return reason(Outcome::Elsewhere);
         }
         // A named channel reply can wait alongside local talk and takes priority
         // over an answer to the room. Keep just one channel reply.
