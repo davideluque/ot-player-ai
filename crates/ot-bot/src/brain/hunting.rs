@@ -209,9 +209,6 @@ pub struct Hunter {
     pub bare_handed: bool,
     /// It fights with a wand and has next to no mana left.
     pub spent: bool,
-    /// Keeping well away from everything dangerous, it would find nothing to hunt
-    /// at home: it keeps clear of the monsters themselves instead.
-    pub cornered: bool,
     /// How long one exchange of blows takes in the game it plays: no monster
     /// falls faster.
     pub turn_seconds: f64,
@@ -360,12 +357,19 @@ fn is_safe(ground: &Ground, hunter: &Hunter) -> bool {
 }
 
 /// The land to keep out of on any walk: around every ground that does not suit.
-/// Who is cornered passes through a wide one, out of reach of each monster on it.
+/// Where that would cover the town it lives in, no way at all would lead out: there
+/// it passes through a wide ground, out of reach of each single monster on it.
 pub fn fears(knowledge: &Knowledge, from: Position, hunter: &Hunter) -> Vec<(Position, u32)> {
+    let grounds: Vec<_> = knowledge.grounds_from(from).into_iter().filter(|g| !suits(g, hunter)).collect();
+    let around = |g: &Ground| (g.center, g.radius + WILD_MARGIN);
+    let wide: Vec<_> = grounds.iter().map(|g| around(g)).collect();
+    if !knowledge.home(from).is_some_and(|home| feared(&wide, home)) {
+        return wide;
+    }
     let mut fears = Vec::new();
-    for ground in knowledge.grounds_from(from).into_iter().filter(|g| !suits(g, hunter)) {
-        if ground.starts.is_empty() || !hunter.cornered {
-            fears.push((ground.center, ground.radius + WILD_MARGIN));
+    for ground in grounds {
+        if ground.starts.is_empty() {
+            fears.push(around(ground));
         } else {
             fears.extend(ground.starts.iter().map(|&at| (at, WILD_MARGIN)));
         }
@@ -495,7 +499,6 @@ pub fn hunts(knowledge: &Knowledge, courage: Option<Courage>, hunt_minutes: Opti
                     pushy: false,
                     bare_handed: false,
                     spent: false,
-                    cornered: false,
                     turn_seconds: rules.fights.turn_seconds,
                     hits_harder: rules.fights.hits_harder,
                     helped_by: 0.0,
@@ -786,7 +789,6 @@ pub(crate) mod tests {
             pushy: false,
             bare_handed: false,
             spent: false,
-            cornered: false,
             turn_seconds: rules.fights.turn_seconds,
             hits_harder: 1.0,
             helped_by: 0.0,
@@ -1392,30 +1394,23 @@ pub(crate) mod tests {
         assert!(!better(5000));
     }
 
-    const ROAD_TO_A_SNAKE: [&str; 23] = {
-        let mut rows = ["................................................"; 23];
-        rows[1] = ".:::::..........................................";
-        rows[2] = ".:T:::..N..................................s....";
-        rows[3] = ".:::::..........................................";
-        rows[22] = "........................r.......r.......r......r";
-        rows
-    };
-
     /// One easy snake east of town. A long line of giant rats runs parallel
     /// to the road, twenty tiles south of it.
     pub(crate) fn road_to_a_snake() -> Knowledge {
-        crate::knowledge::tests::knowledge_with(&ROAD_TO_A_SNAKE, &bestiary())
+        road_past("........r.......r.......r.......r.......r.......")
     }
 
-    /// The same with a second snake that no rat is anywhere near.
-    pub(crate) fn road_to_a_snake_and_another_behind_the_town() -> Knowledge {
-        let mut rows = ROAD_TO_A_SNAKE;
-        rows[1] = "s:::::..........................................";
+    fn road_past(rats: &str) -> Knowledge {
+        let mut rows = vec!["................................................"; 23];
+        rows[1] = ".:::::..........................................";
+        rows[2] = ".:T:::..N..................................s....";
+        rows[3] = ".:::::..........................................";
+        rows[22] = rats;
         crate::knowledge::tests::knowledge_with(&rows, &bestiary())
     }
 
     #[test]
-    fn a_long_ground_does_not_shut_in_who_has_nowhere_else_to_go() {
+    fn a_long_ground_does_not_shut_in_who_lives_next_to_it() {
         let k = road_to_a_snake();
         let home = k.home(Position::new(102, 102, 7)).unwrap();
         let snake = k.grounds.iter().position(|g| g.center.y == home.y).unwrap();
@@ -1430,16 +1425,18 @@ pub(crate) mod tests {
         };
         assert!(suits(&k.grounds[snake], &hunter));
         assert!(k.route(home, k.grounds[snake].center, 0, 0).is_some());
-        assert!(!any(&k, home, &hunter, |_| true), "with a choice it would keep well away");
-        let hunter = Hunter { cornered: true, ..hunter };
         assert!(any(&k, home, &hunter, |_| true));
         let danger = fears(&k, home, &hunter);
-        for x in [124, 147] {
+        for x in [108, 140] {
             let edge = Position::new(x, 122 - WILD_MARGIN as u16, 7);
             assert!(feared(&danger, edge), "keep clear of the rats at both ends");
         }
         let chosen = pick(&k, &Claims::default(), 1, home, &hunter, &Past::default(), &mut Rng::seeded(1), &[]);
         assert_eq!(chosen.map(|c| c.index), Some(snake));
+        // From a town further away it keeps clear of all of it.
+        let k = road_past("........................r.......r.......r......r");
+        assert!(!any(&k, home, &hunter, |_| true));
+        assert!(feared(&fears(&k, home, &hunter), Position::new(135, home.y, 7)));
     }
 
     #[test]
