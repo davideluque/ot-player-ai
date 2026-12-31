@@ -371,11 +371,19 @@ fn is_safe(ground: &Ground, hunter: &Hunter) -> bool {
 }
 
 /// The land to keep out of on any walk: around every ground that does not suit.
+/// Where that covers the town it lives in, it would hardly find a way out: there
+/// it passes through a wide ground, out of reach of each single monster on it.
 pub fn fears(knowledge: &Knowledge, from: Position, hunter: &Hunter) -> Vec<(Position, u32)> {
+    let grounds: Vec<_> = knowledge.grounds_from(from).into_iter().filter(|g| !suits(g, hunter)).collect();
+    let around = |g: &Ground| (g.center, g.radius + WILD_MARGIN);
+    let wide: Vec<_> = grounds.iter().map(|g| around(g)).collect();
+    if !knowledge.home(from).is_some_and(|home| feared(&wide, home)) {
+        return wide;
+    }
     let mut fears = Vec::new();
-    for ground in knowledge.grounds_from(from).into_iter().filter(|g| !suits(g, hunter)) {
+    for ground in grounds {
         if ground.starts.is_empty() {
-            fears.push((ground.center, ground.radius + WILD_MARGIN));
+            fears.push(around(ground));
         } else {
             fears.extend(ground.starts.iter().map(|&at| (at, WILD_MARGIN)));
         }
@@ -1405,16 +1413,20 @@ pub(crate) mod tests {
     /// One easy snake east of town. A long line of giant rats runs parallel
     /// to the road, twenty tiles south of it.
     pub(crate) fn road_to_a_snake() -> Knowledge {
+        road_past("........r.......r.......r.......r.......r.......")
+    }
+
+    fn road_past(rats: &str) -> Knowledge {
         let mut rows = vec!["................................................"; 23];
         rows[1] = ".:::::..........................................";
         rows[2] = ".:T:::..N..................................s....";
         rows[3] = ".:::::..........................................";
-        rows[22] = "........r.......r.......r.......r.......r.......";
+        rows[22] = rats;
         crate::knowledge::tests::knowledge_with(&rows, &bestiary())
     }
 
     #[test]
-    fn a_long_ground_does_not_close_a_road_out_of_reach_of_every_monster_on_it() {
+    fn a_long_ground_does_not_shut_in_who_lives_next_to_it() {
         let k = road_to_a_snake();
         let home = k.home(Position::new(102, 102, 7)).unwrap();
         let snake = k.grounds.iter().position(|g| g.center.y == home.y).unwrap();
@@ -1437,6 +1449,10 @@ pub(crate) mod tests {
         }
         let chosen = pick(&k, &Claims::default(), 1, home, &hunter, &Past::default(), &mut Rng::seeded(1), &[]);
         assert_eq!(chosen.map(|c| c.index), Some(snake));
+        // From a town further away it keeps clear of all of it.
+        let k = road_past("........................r.......r.......r......r");
+        assert!(!any(&k, home, &hunter, |_| true));
+        assert!(feared(&fears(&k, home, &hunter), Position::new(135, home.y, 7)));
     }
 
     #[test]
