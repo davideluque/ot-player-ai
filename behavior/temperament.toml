@@ -16,6 +16,13 @@
 [players.attacks]
 on_real_players = "defend"
 
+# Keep the strongest ties on the server's list. Only notice who comes online.
+# The bot looks after the whole list and takes off whoever is not among them: only
+# for an account it has to itself.
+[players.watchlist]
+on = false
+most = 20
+
 # A stronger bot may go for someone with a skull. Black counts as red.
 # Without the line `white`, white skulls are left alone.
 # With attacks off nobody is hunted. Friends and hunting partners are always safe.

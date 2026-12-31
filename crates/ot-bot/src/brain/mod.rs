@@ -48,6 +48,7 @@ pub mod talk;
 pub mod temperament;
 pub mod travel;
 pub mod tree;
+mod watchlist;
 
 use crate::api::stories::{Story, Topic};
 use crate::config::Personality;
@@ -296,6 +297,7 @@ pub struct Brain {
     personality: Personality,
     rng: Rng,
     channel_rng: Rng,
+    watchlist: watchlist::Watchlist,
     next_evaluation: f64,
     last_tick: Option<f64>,
     last_step: f64,
@@ -493,6 +495,7 @@ impl Brain {
             needs,
             personality,
             channel_rng: rng.clone(),
+            watchlist: watchlist::Watchlist::default(),
             rng,
             next_evaluation: 0.0,
             last_tick: None,
@@ -883,6 +886,7 @@ impl Brain {
         self.sees_whether_it_gets_anywhere(world, now, out);
         self.track_hunt(world, now);
         self.shows_it_is_there(world, now, before, out);
+        self.tend_watchlist(world, now, out);
     }
 
     /// Servers throw out whoever does nothing for a quarter of an hour. Whatever a
