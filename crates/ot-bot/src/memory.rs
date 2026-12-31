@@ -39,7 +39,7 @@ const BACKUPS: usize = 7;
 
 /// How the tables have changed over time, oldest first. Never change one that
 /// is there: add the next.
-const MIGRATIONS: [&str; 7] = [
+const MIGRATIONS: [&str; 6] = [
     "
     CREATE TABLE bonds (
         world TEXT NOT NULL, bot TEXT NOT NULL, who TEXT NOT NULL, name TEXT NOT NULL,
