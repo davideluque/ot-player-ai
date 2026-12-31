@@ -354,6 +354,7 @@ impl Brain {
             let hunted = !comes && bands.sent_against(&call.name) >= HELPERS;
             let busy = busy
                 || hunted
+                || bands.skull_hunts.grudge_against(&call.name)
                 || help.is_some()
                 || bands.hunts_beside(owner, &call.name)
                 || self.company.with().is_some_and(|with| with.eq_ignore_ascii_case(&call.name));
@@ -1039,7 +1040,7 @@ why = ["why"]
         friend.hit("Ana", 12.1);
         let mut announcements = 0;
         for p in [&mut caller, friend] {
-            assert!(!p.brain.hunts_skulls());
+            assert!(!p.brain.hunts_players());
             p.tick(12.25);
             assert_eq!(p.brain.reflexes.target(), Some(ANA));
             assert!(bands.borrow().peace.holds("Ana", now));
@@ -1184,6 +1185,7 @@ why = ["why"]
         friend.hit("Ben", 13.2);
         friend.tick(14.0);
         assert_eq!(friend.brain.reflexes.target(), Some(BEN));
-        assert_eq!(friend.brain.shared.people.borrow().standing("Ben").hurt, 1);
+        // It defends itself, but Ben may be helping Ana: nothing it would hold against them later.
+        assert_eq!(friend.brain.shared.people.borrow().standing("Ben").hurt, 0);
     }
 }

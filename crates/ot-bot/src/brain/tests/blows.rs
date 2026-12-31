@@ -233,6 +233,19 @@ fn no_rescue_potion_for_a_bot_just_struck_by_a_real_player() {
 }
 
 #[test]
+fn whoever_struck_before_the_fire_did_not_kill_it() {
+    for (last, killed) in [("You lose 5 hitpoints.", 0), ("You loses 5 hitpoints.", 1), ("You see a rat.", 1)] {
+        let (mut brain, world) = in_the_street("[plan.main]\nsteps = [{ wait = [50, 60] }]\n", 1);
+        let foe = &world.creatures[&ANA].name;
+        let blow = |text: String| Event::Message { class: Notice::Event, text };
+        brain.on_events(&world, &[blow(format!("You lose 12 hitpoints due to an attack by {foe}."))], 1.0);
+        brain.shared.people.borrow_mut().hurt(foe, 1.0);
+        brain.on_events(&world, &[blow(last.into()), Event::Died], 2.0);
+        assert_eq!(brain.shared.people.borrow().standing(foe).killed, killed, "{last}");
+    }
+}
+
+#[test]
 fn the_daily_report_takes_the_killer_from_a_blow_and_never_takes_talk() {
     let (mut brain, world) = in_the_street("[plan.main]\nsteps = [{ wait = [50, 60] }]\n", 1);
     let foe = &world.creatures[&ANA].name;
@@ -249,6 +262,9 @@ fn the_daily_report_takes_the_killer_from_a_blow_and_never_takes_talk() {
     let report = crate::day::from_facts(facts);
     assert!(report.contains(&format!("vs \"{foe}\"  other began")), "{report}");
     assert!(report.contains("killed by Rat"));
+    let people = brain.shared.people.borrow();
+    assert_eq!((people.standing(foe).hurt, people.standing(foe).killed), (1, 0));
+    assert_eq!(people.grudge(&foe.to_lowercase()), None);
     assert!(!report.contains(words));
 }
 

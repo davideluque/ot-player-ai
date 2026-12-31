@@ -30,6 +30,7 @@ fn read(config: &Config, hours: usize, now: u64) -> Result<String> {
     let mut omitted = 0;
     let mut channel = 0;
     let (mut begun, mut joined, mut fallen, mut deaths, mut red, mut black) = (0, 0, 0, 0, 0, 0);
+    let mut grudges = 0;
     let mut hunters = HashMap::new();
     let mut targets = HashMap::new();
     let mut kinds = BTreeSet::new();
@@ -53,8 +54,9 @@ fn read(config: &Config, hours: usize, now: u64) -> Result<String> {
                     continue;
                 }
                 if let Some(safe) = clean(text, &bots, words) {
-                    if let Some((friend, target, _)) = pursuit(text).filter(|_| who != "otbot") {
-                        begun += usize::from(friend.is_none());
+                    if let Some((friend, target, skull)) = pursuit(text).filter(|_| who != "otbot") {
+                        begun += usize::from(friend.is_none() && skull.is_some());
+                        grudges += usize::from(skull.is_none());
                         joined += usize::from(friend.is_some());
                         hunters.insert(who.to_owned(), time..=time + 60);
                         targets.insert(target.to_lowercase(), time..=time + FALL_WITHIN);
@@ -97,10 +99,15 @@ fn read(config: &Config, hours: usize, now: u64) -> Result<String> {
     if !kinds.is_empty() {
         out += &format!(" ({})", kinds.into_iter().collect::<Vec<_>>().join(", "));
     }
-    if begun + joined > 0 {
+    if begun + joined + grudges > 0 {
         let players = if fallen == 1 { "player" } else { "players" };
         let bots = if deaths == 1 { "bot" } else { "bots" };
-        out += &format!("\nHunts for a skull: {begun} begun, {joined} joined, {fallen} {players} fell, ");
+        if grudges > 0 {
+            out += &format!("\nHunts: {begun} for a skull, {joined} joined, {grudges} over an old score, ");
+        } else {
+            out += &format!("\nHunts for a skull: {begun} begun, {joined} joined, ");
+        }
+        out += &format!("{fallen} {players} fell, ");
         out += &format!("{deaths} {bots} died within a minute of one");
         for (n, colour) in [(red, "red"), (black, "black")] {
             if n == 1 {
@@ -273,16 +280,19 @@ fn name(s: &str) -> bool {
     !s.is_empty() && s.trim() == s && s.chars().all(|c| c.is_alphanumeric() || matches!(c, ' ' | '-' | '\''))
 }
 
-fn pursuit(text: &str) -> Option<(Option<&str>, &str, &str)> {
+fn pursuit(text: &str) -> Option<(Option<&str>, &str, Option<&str>)> {
+    if let Some(target) = text.strip_prefix("goes for ").and_then(|s| s.strip_suffix(", over an old score")) {
+        return name(target).then_some((None, target, None));
+    }
     let (who, skull) = text.split_once(", who has a ")?;
     if !matches!(skull, "white skull" | "red skull" | "black skull") {
         return None;
     }
     if let Some(target) = who.strip_prefix("goes for ") {
-        return name(target).then_some((None, target, skull));
+        return name(target).then_some((None, target, Some(skull)));
     }
     let (friend, target) = who.strip_prefix("joins ")?.split_once(" against ")?;
-    (name(friend) && name(target)).then_some((Some(friend), target, skull))
+    (name(friend) && name(target)).then_some((Some(friend), target, Some(skull)))
 }
 
 fn released(text: &str) -> Option<(&str, &str)> {
@@ -332,6 +342,7 @@ fn clean(text: &str, bots: &[&str], words: &Words) -> Option<String> {
     let bot = |who: &str| bots.iter().copied().find(|bot| bot.eq_ignore_ascii_case(who));
     let player = |who: &str| bot(who).unwrap_or("a player");
     if let Some((friend, target, skull)) = pursuit(text) {
+        let Some(skull) = skull else { return Some("goes for a player, over an old score".into()) };
         // Where the friend's name ends can no longer be told.
         if friend.is_some() && text.matches(" against").count() > 1 {
             return Some(format!("joins a player against a player, who has a {skull}"));
@@ -444,6 +455,7 @@ mod tests {
             );
         }
         check("the skull is gone".into());
+        check("goes for Thorvik Grim Junior, over an old score".into());
         for why in REASONS {
             check(format!("lets Golden Rat go: {why}"));
             check(format!("lets Golden Rat be: {why}"));
@@ -455,6 +467,8 @@ mod tests {
             "lets Golden Rat go: saw Ana",
             "lets Golden Rat be: saw Ana",
             "goes for Ana, who has a Golden Rat skull",
+            "goes for Ana, over an old score with Golden Rat",
+            "joins Ben against Golden Rat, over an old score",
             "joins Golden Rat against Ana, who has a red skull, with Ben",
             "leaves Golden Rat in peace for 3 days with Ana",
         ] {
@@ -505,6 +519,16 @@ mod tests {
         assert!(!quiet.contains("Hunts for a skull"));
         let joined = read(&config, 1, now + 1771).unwrap();
         assert!(joined.contains("0 begun, 1 joined, 1 player fell, 0 bots died within a minute of one"), "{joined}");
+        let scores = entry(90, "Ben: goes for Ana, over an old score")
+            + &entry(88, "Ben: leaves Ana in peace for 3 days")
+            + &entry(60, "Thorvik Grim: goes for Golden Rat, over an old score");
+        std::fs::write(dir.join("otbot.log"), scores).unwrap();
+        let mixed = read(&config, 1, now).unwrap();
+        assert!(mixed.contains("3 for a skull, 1 joined, 2 over an old score, 2 players fell"), "{mixed}");
+        let alone = read(&config, 1, now + 1800).unwrap();
+        assert_eq!(alone.matches("goes for a player, over an old score").count(), 2);
+        assert!(alone.contains("2 over an old score, 1 player fell"), "{alone}");
+        assert!(!alone.contains("Ana") && !alone.contains("Golden"));
         std::fs::remove_dir_all(dir).unwrap();
     }
 

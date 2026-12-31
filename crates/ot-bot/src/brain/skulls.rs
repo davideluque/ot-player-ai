@@ -75,13 +75,14 @@ impl Brain {
                     continue;
                 }
                 threats += 1;
-                if self.hunts_skulls() && self.skull_hunt.blocked(&name, now) {
+                if self.hunts_players() && self.skull_hunt.blocked(&name, now) {
                     continue;
                 }
                 // Once on guard it keeps watching even at the edge of the screen.
                 if matches!(self.skulls.get(&name), Some(Decision::Watching)) || within_reach(world, here, c.pos) {
-                    let weighs = self.hunts_skulls() && self.behavior.hunts.considers(c.skull);
-                    let at = if weighs { self.skull_hunt.thinking(&name) } else { None };
+                    let weighs = self.hunts_players() && self.behavior.hunts.for_skull(c.skull);
+                    let thinks = self.hunts_players() && self.behavior.hunts.considers(c.skull);
+                    let at = if thinks { self.skull_hunt.thinking(&name) } else { None };
                     nearby.push((name, colour, c.id, at, weighs));
                 }
             }

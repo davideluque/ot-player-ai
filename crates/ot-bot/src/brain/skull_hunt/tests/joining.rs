@@ -17,7 +17,7 @@ fn befriend(brain: &Brain, name: &str) {
     assert!(brain.shared.people.borrow().tie(name).good());
 }
 
-fn beside(first: &Brain, owner: u32, tie: Tie) -> (Brain, World) {
+pub(super) fn beside(first: &Brain, owner: u32, tie: Tie) -> (Brain, World) {
     let (mut brain, mut world) = meeting(Skull::Red);
     brain.shared.owner = owner;
     brain.shared.name = format!("Hunter {owner}");
@@ -162,8 +162,8 @@ fn no_blow(out: &[Deed]) {
 }
 
 #[test]
-fn the_joiner_checks_its_own_gate_at_the_start_and_before_another_blow() {
-    for (why, mark) in both_skulls([
+fn joiners_and_solo_grudges_check_the_gate_at_the_start_and_before_another_blow() {
+    for (why, mark) in all_hunts([
         "skull",
         "second skull",
         "stranger",
@@ -200,12 +200,25 @@ fn the_joiner_checks_its_own_gate_at_the_start_and_before_another_blow() {
             }
             let (first, _) = leader();
             let (mut brain, mut world) = beside(&first, 2, Tie::Friend);
+            if mark == Skull::None {
+                if matches!(why, "lost friend" | "solo") {
+                    continue;
+                }
+                brain.shared.bands = Default::default();
+                Rc::make_mut(&mut brain.behavior).hunts.grudges = true;
+                brain.shared.people.borrow_mut().wronged_by("Ana");
+            }
             world.creatures.get_mut(&ANA).unwrap().skull = mark;
             if started {
                 assert!(decide(&mut brain, &world).contains(&Deed::Attack(ANA)));
                 assert!(spell(&turn(&mut brain, &world, 12.0)));
             }
             match why {
+                "skull" if mark == Skull::None => {
+                    let mut people = brain.shared.people.borrow_mut();
+                    people.helped("Ana", 13.0);
+                    people.healed("Ana", 14.0);
+                }
                 "skull" => world.creatures.get_mut(&ANA).unwrap().skull = Skull::None,
                 "second skull" => world.creatures.get_mut(&BEN).unwrap().skull = Skull::White,
                 "stranger" => appears(&mut world, BEN + 1, "Cam", Position::new(119, 100, 7)),
@@ -219,11 +232,19 @@ fn the_joiner_checks_its_own_gate_at_the_start_and_before_another_blow() {
                 }
                 "weak" => world.creatures.get_mut(&ANA).unwrap().speed = world.rules.walking.speed_at(19),
                 "strong" => world.creatures.get_mut(&ANA).unwrap().speed = world.rules.walking.speed_at(51),
-                "friend" => befriend(&brain, "Ana"),
+                "friend" => {
+                    if mark == Skull::None {
+                        for at in [-6000.0, -4000.0, -2000.0] {
+                            brain.shared.people.borrow_mut().helped("Ana", at);
+                        }
+                    }
+                    befriend(&brain, "Ana");
+                }
                 "party" => world.creatures.get_mut(&ANA).unwrap().party_shield = ot_game::PartyMark::Member,
                 "never" => Rc::make_mut(&mut brain.behavior).temperaments.never_hunted.push("ana".into()),
                 "peace" => brain.leave_in_peace("Ana", true),
                 "off" => Rc::make_mut(&mut brain.behavior).temperaments.real_players = RealPlayers::Off,
+                "disabled" if mark == Skull::None => Rc::make_mut(&mut brain.behavior).hunts.grudges = false,
                 "disabled" => Rc::make_mut(&mut brain.behavior).hunts.skulls = false,
                 "solo" => Rc::make_mut(&mut brain.behavior).hunts.joins = 0.0,
                 "login" => {

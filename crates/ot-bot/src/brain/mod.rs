@@ -985,14 +985,18 @@ impl Brain {
         let (mut at_a_shop, mut at_the_bank) = (false, false);
         let attack_real = self.behavior.temperaments.real_players == RealPlayers::Full;
         let online = Rc::clone(&self.shared.online);
-        // The ordinary prowler gets no second choice about a skull, even on another bot.
+        // A prowler or quarrel gets no second choice about a hunt.
         let hunts = self.behavior.hunts.skulls;
         let bands = Rc::clone(&self.shared.bands);
         let (bots, clock) = (Rc::clone(&self.shared.bots), self.clock);
-        let fair_game = move |name: &str| {
+        let fair_game = move |name: &str, people: &temperament::People| {
             behavior.temperaments.may_hunt(name)
                 && (attack_real || online.borrow().contains(&name.to_lowercase()))
                 && (!bands.borrow().peace.holds(name, clock() as u64) || bots.borrow().contains(&name.to_lowercase()))
+                && !(behavior.hunts.grudges
+                    && people.tie(name).grudge()
+                    && !bots.borrow().contains(&name.to_lowercase()))
+                && !bands.borrow().skull_hunts.grudge_against(name)
                 && !(hunts && company::by_name(world, name).is_some_and(|c| behavior.hunts.considers(c.skull)))
         };
         let hands_off = nearby.gives_way || people.keeps_hands_off(now);
