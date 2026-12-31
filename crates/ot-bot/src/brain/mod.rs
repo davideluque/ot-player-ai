@@ -332,6 +332,8 @@ pub struct Brain {
     plan_fights: bool,
     fleeing: bool,
     can_hunt: bool,
+    /// See [`hunting::Hunter::cornered`].
+    cornered: bool,
     /// When this session's first tick was.
     in_the_game_since: Option<f64>,
     dresser: crate::wardrobe::Dresser,
@@ -515,6 +517,7 @@ impl Brain {
             plan_fights: false,
             fleeing: false,
             can_hunt: false,
+            cornered: false,
             in_the_game_since: None,
             dresser: Default::default(),
             break_for: None,
@@ -1590,6 +1593,7 @@ impl Brain {
             bare_handed: kit.armed == pack::Armed::Not
                 || self.pack.throws_left(world).is_some_and(|left| left <= LAST_THROWS),
             spent: self.spent,
+            cornered: self.cornered,
             turn_seconds: world.rules.fights.turn_seconds,
             hits_harder: world.rules.fights.hits_harder,
             helped_by: 0.0,
@@ -1604,7 +1608,7 @@ impl Brain {
         };
         // With others, it plans for all of them.
         self.tell_the_others(world, &kit, hunt_share > 0.0, hunter.hunt_damage(), now);
-        let hunter = self.shared.bands.borrow().together(self.shared.owner, hunter);
+        let mut hunter = self.shared.bands.borrow().together(self.shared.owner, hunter);
         // Going along with somebody, it has no plans of its own.
         let own_plans = self.company.with().is_none();
         if now >= self.next_evaluation || (own_plans && self.chooser.current.is_none()) {
@@ -1619,7 +1623,15 @@ impl Brain {
                 // something odd, or just arrived), there is no telling: ask again soon.
                 let home = self.shared.knowledge.home(here);
                 let hurts = |name: &str| !self.reflexes.dull.does_nothing_to(world, name, now);
-                self.can_hunt = home.is_some_and(|home| hunting::any(&self.shared.knowledge, home, &hunter, hurts));
+                hunter.cornered = false;
+                self.can_hunt = home.is_some_and(|home| hunting::any(&self.shared.knowledge, home, &hunter, &hurts));
+                if !self.can_hunt {
+                    hunter.cornered = true;
+                    self.can_hunt =
+                        home.is_some_and(|home| hunting::any(&self.shared.knowledge, home, &hunter, &hurts));
+                    hunter.cornered = self.can_hunt;
+                }
+                self.cornered = hunter.cornered;
                 let mut fears = hunting::fears(&self.shared.knowledge, here, &hunter);
                 self.crowded.retain(|(_, until)| now < *until);
                 self.can_hunt_known_until = now + if home.is_some() { CAN_HUNT_HOLDS_SECONDS } else { 3.0 };
@@ -4404,6 +4416,19 @@ mod tests {
             brain.tick(&world, 1.0, &mut Vec::new());
             assert!(brain.errand && !brain.needy, "four ham is half a supply");
             assert!(hunts(&brain), "{:?}", brain.status.scores);
+        }
+    }
+
+    #[test]
+    fn only_who_has_nowhere_else_to_go_passes_close_to_a_dangerous_ground() {
+        for elsewhere in [false, true] {
+            let (mut brain, world) = short_of_gold("druid", crate::world::tests::ROD);
+            if elsewhere {
+                brain.shared.knowledge = Rc::new(hunting::tests::road_to_a_snake_and_another_behind_the_town());
+            }
+            brain.tick(&world, 1.0, &mut Vec::new());
+            assert!(brain.can_hunt);
+            assert_eq!(brain.cornered, !elsewhere);
         }
     }
 
