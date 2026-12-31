@@ -1,5 +1,4 @@
-//! Keep the strongest ties on the server's list. Seeing somebody come online
-//! is for the local log alone.
+//! Keep the strongest ties on the server's list. Only a fresh login can start a search.
 
 use super::{Brain, Deed, Rng, World};
 use ot_game::Report;
@@ -26,7 +25,8 @@ fn can_be_listed(name: &str) -> bool {
 impl Brain {
     /// Before applying the report, distinguish an answer from the initial list
     /// and an actual login from another report of somebody already online.
-    pub(crate) fn watch_log(&self, world: &World, report: &Report, now: f64) -> Option<String> {
+    pub(crate) fn watch_log(&mut self, world: &World, report: &Report, now: f64) -> Option<String> {
+        self.watch_change(world, report, now);
         self.behavior.watchlist.filter(|_| world.rules.watchlist)?;
         match report {
             Report::VipState { name, .. } => {
@@ -228,6 +228,13 @@ mod tests {
         *brain.shared.people.borrow_mut() = People::remember(memory, None);
         world.apply(entry(81, "Ana"), 0.0, &mut Vec::new());
         assert_eq!(changes(&mut brain, &world, 45.0), [Deed::StopWatching(81)]);
+    }
+
+    #[test]
+    fn a_name_it_knows_nothing_of_comes_off() {
+        let (mut brain, mut world) = setup();
+        world.apply(entry(7, "Alt"), 0.0, &mut Vec::new());
+        assert_eq!(changes(&mut brain, &world, 60.0), [Deed::StopWatching(7)]);
     }
 
     #[test]

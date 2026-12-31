@@ -18,6 +18,7 @@ pub struct Rules {
     pub depot: Option<Depot>,
     /// Whether a player can keep a list of people and see when they are online.
     pub watchlist: bool,
+    pub locate: Option<&'static Locate>,
     pub talk: Talk,
     pub words: Words,
     pub lines: Lines,
@@ -31,6 +32,18 @@ pub struct Rules {
     pub beginners: Option<Beginners>,
     /// When the server restarts every day, as hour and minute in UTC, if it does.
     pub daily_restart: Option<(u32, u32)>,
+}
+
+/// The spell that gives a bearing to another player. Directions in Direction::ALL order.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Locate {
+    pub words: &'static str,
+    pub level: u16,
+    pub mana: u32,
+    pub pause: f64,
+    pub directions: [&'static str; 8],
+    /// After the name, floor relative to here, nearest and furthest possible distance.
+    pub answers: &'static [(&'static str, i8, u32, u32)],
 }
 
 /// The lockers on the map and the three containers a player opens in turn.

@@ -2,6 +2,7 @@
 //! Speed only hints at level. Boots of haste and paralysis can fool it.
 
 mod meetings;
+pub(crate) mod tracking;
 
 use self::meetings::Meeting;
 use super::pack::bodies_on;
@@ -51,6 +52,8 @@ reasons! {
     OVER = "the hunt is over", TOO_LONG = "the fight has gone on long enough",
     LOST_TARGET = "lost the target", UNDER_ATTACK = "under attack",
     UNARMED = "nothing left to fight with", FLEEING = "getting away",
+    OFFLINE = "no longer online", SEARCHED_LONG = "the search took too long", TOO_FAR = "too far away",
+    NO_ANSWER = "no answer", OTHER_THINGS = "other things came first",
     DIED = "died in the fight", LEAVING = "leaving the game",
     IN_GROUP = "in a group", NOT_TODAY = "not today",
     NO_HEAL = "nothing to heal with", TOO_STRONG = "no easy win", BUSY = "busy too long",
@@ -63,18 +66,22 @@ reasons! {
 pub(super) struct Claims {
     hunting: HashMap<String, Vec<u32>>,
     grudge: Option<String>,
+    travelling: std::collections::HashSet<String>,
+    /// Shared wall clock, since each bot has its own session clock. Survives release.
+    set_out: HashMap<String, u64>,
 }
 
 impl Claims {
     pub(super) fn grudge_against(&self, name: &str) -> bool {
-        self.grudge.as_ref().is_some_and(|key| *key == name.to_lowercase())
+        let key = name.to_lowercase();
+        self.grudge.as_ref() == Some(&key) || self.travelling.contains(&key)
     }
 
     pub(super) fn take(&mut self, name: &str, owner: u32, joining: bool) -> bool {
         let key = name.to_lowercase();
         if self.hunting.values().map(Vec::len).sum::<usize>() >= HUNTERS
             || self.hunting.contains_key(&key) != joining
-            || self.grudge.as_ref() == Some(&key)
+            || self.grudge_against(&key)
             || self.hunting.values().any(|owners| owners.contains(&owner))
         {
             return false;
@@ -95,6 +102,7 @@ impl Claims {
         owners.retain(|&id| !ends && id != owner);
         if owners.is_empty() {
             self.hunting.remove(&key);
+            self.travelling.remove(&key);
             if self.grudge.as_ref() == Some(&key) {
                 self.grudge = None;
             }
@@ -115,6 +123,7 @@ pub(super) enum Choice {
 struct Chase {
     id: u32,
     grudge: bool,
+    tracked: bool,
     name: String,
     began: Option<f64>,
     died: bool,
@@ -135,6 +144,7 @@ pub(super) struct Hunt {
     refusals: Vec<String>,
     crowded: bool,
     chase: Option<Chase>,
+    pub(super) tracking: tracking::Tracking,
     /// Only a hunt that got as far as attacking can leave a mark behind.
     pub(super) struck: bool,
     /// Cleared at the gate each turn. Reuse only the checks of the ground, at the same two tiles.
@@ -212,7 +222,7 @@ pub(super) fn colour(skull: Skull) -> Option<&'static str> {
 fn friend_hunting(shared: &super::Shared, world: &World, people: &People, key: &str) -> Option<u32> {
     let here = world.pos?;
     let bands = shared.bands.borrow();
-    if bands.skull_hunts.grudge.as_deref() == Some(key) {
+    if bands.skull_hunts.grudge_against(key) {
         return None;
     }
     bands.skull_hunts.hunting.get(key)?.iter().find_map(|&owner| {
@@ -318,29 +328,11 @@ impl Brain {
         foe.is_some_and(|c| !self.behavior.hunts.considers(c.skull))
     }
 
-    /// Checked both when deciding and independently before each attack and cast.
-    fn allowed_skull(&self, world: &World, foe: &Creature, people: &People, now: f64) -> Result<(), Reason> {
-        if foe.name.is_empty() {
-            return Err(UNKNOWN);
-        }
-        if !self.hunts_players() {
-            return Err(DISABLED);
-        }
-        let here = world.pos.ok_or(LOST_SIGHT)?;
-        if foe.health_percent == 0 {
-            return Err(THEY_DIED);
-        }
-        if world.dead
-            || !foe.visible
-            || foe.kind != CreatureKind::Player
-            || foe.id == world.player_id
-            || foe.pos.z != here.z
-        {
-            return Err(LOST_SIGHT);
-        }
+    /// Also checked against the last sighting before setting out. No position needed.
+    fn eligible_foe(&self, world: &World, foe: &Creature, people: &People) -> Result<(), Reason> {
         let rules = &self.behavior.hunts;
         let chase = self.skull_hunt.chase.as_ref();
-        let skull = rules.for_skull(foe.skull);
+        let skull = rules.for_skull(foe.skull) && !self.skull_hunt.tracking.after(&foe.name);
         if chase.map_or(rules.grudges && !skull, |c| c.grudge) {
             if !rules.grudges
                 || self.shared.bots.borrow().contains(&foe.name.to_lowercase())
@@ -364,6 +356,37 @@ impl Brain {
         if people.tie(&foe.name).good() || self.hunts_beside(&foe.name) || company::in_a_party(foe.party_shield) {
             return Err(FRIEND);
         }
+        Ok(())
+    }
+
+    fn giving_way(&self, now: f64) -> bool {
+        self.company.gives_way(now, self.behavior.company.stay_away_minutes)
+            || self.company.is_leaving()
+            || self.chooser.current.is_some_and(|cur| self.plans[cur].sent_away())
+    }
+
+    /// Checked both when deciding and independently before each attack and cast.
+    fn allowed_skull(&self, world: &World, foe: &Creature, people: &People, now: f64) -> Result<(), Reason> {
+        if foe.name.is_empty() {
+            return Err(UNKNOWN);
+        }
+        if !self.hunts_players() {
+            return Err(DISABLED);
+        }
+        let here = world.pos.ok_or(LOST_SIGHT)?;
+        if foe.health_percent == 0 {
+            return Err(THEY_DIED);
+        }
+        if world.dead
+            || !foe.visible
+            || foe.kind != CreatureKind::Player
+            || foe.id == world.player_id
+            || foe.pos.z != here.z
+        {
+            return Err(LOST_SIGHT);
+        }
+        self.eligible_foe(world, foe, people)?;
+        let rules = &self.behavior.hunts;
         let key = foe.name.to_lowercase();
         let meeting = self.skull_hunt.meetings.get(&key);
         let Some(meeting) = meeting.filter(|m| now >= m.wait_until) else {
@@ -398,12 +421,7 @@ impl Brain {
             return Err(NEAR_SAFETY);
         }
         let around = pieces::Surroundings { world, knowledge, claims: &self.shared.claims, owner: self.shared.owner };
-        if self.company.gives_way(now, self.behavior.company.stay_away_minutes)
-            || self.company.is_leaving()
-            || self.chooser.current.is_some_and(|cur| self.plans[cur].sent_away())
-            || tree::keeps_away_from(&around, here)
-            || tree::keeps_away_from(&around, foe.pos)
-        {
+        if self.giving_way(now) || tree::keeps_away_from(&around, here) || tree::keeps_away_from(&around, foe.pos) {
             return Err(GIVING_WAY);
         }
         let ground = (now, here, foe.pos, rules.far_from_safety);
@@ -464,8 +482,11 @@ impl Brain {
         now: f64,
     ) -> Choice {
         let world = eye.world;
-        let meeting = &self.skull_hunt.meetings[&foe.name.to_lowercase()];
-        let at = meeting.decide_at.unwrap_or(now).max(meeting.wait_until);
+        let tracking = self.skull_hunt.tracking.after(&foe.name);
+        // On its way to somebody it does not see yet.
+        let away = tracking && !foe.visible;
+        let meeting = self.skull_hunt.meetings.get(&foe.name.to_lowercase()).filter(|_| !away);
+        let at = meeting.map_or(now, |m| m.decide_at.unwrap_or(now).max(m.wait_until));
         let expired = now >= at + WAIT_SECONDS;
         if self.skull_hunt.crowded {
             return if expired { Choice::No(ANOTHER_SKULL) } else { Choice::Wait };
@@ -474,9 +495,9 @@ impl Brain {
         let grouped =
             self.company.with().is_some() || bands.leads(self.shared.owner) || bands.follows(self.shared.owner);
         let lacks_healing = |mana| self.lacks_healing(eye, now, mana);
-        let joining = meeting.joining.is_some();
+        let joining = meeting.is_some_and(|m| m.joining.is_some());
         let rules = &self.behavior.hunts;
-        let chance = if rules.for_skull(foe.skull) {
+        let chance = if !tracking && rules.for_skull(foe.skull) {
             rules.chance(foe.skull, people.tie(&foe.name), eye.brave, joining)
         } else if joining {
             return Choice::No(CANNOT_JOIN);
@@ -490,6 +511,9 @@ impl Brain {
         };
         // While busy, judge the fight as it would be alone and rested.
         let mut odds = duel::Odds { friends: 0, others: 0, ..duel::odds(eye, foe, people) };
+        if away {
+            odds.their_health = 1.0;
+        }
         let hurt = odds.my_health <= HURT_SHARE;
         let low = eye.supplies.mana_left.is_some_and(|mana| mana <= 0.6) || lacks_healing(world.stats.mana);
         if hurt {
@@ -509,10 +533,17 @@ impl Brain {
         let walking =
             *self.mover.state() == crate::mover::MoveState::Moving || now - self.last_step < super::WALKING_SECONDS;
         let marked = tree::is_marked(world) || world.conditions.has(Condition::ProtectionZoneBlock);
-        let unready =
-            busy || !meeting.ready || hurt || low || self.fleeing || self.at_a_counter || world.shop.is_some();
+        let unready = busy
+            || meeting.is_some_and(|m| m.ready != Some(true) || now < at)
+            || hurt
+            || low
+            || self.fleeing
+            || self.at_a_counter
+            || world.shop.is_some();
         let no_heal = self.behavior.reflexes.heal.is_none() || lacks_healing(world.stats.max_mana);
-        match self.allowed_skull(world, foe, people, now) {
+        let allowed =
+            if away { self.eligible_foe(world, foe, people) } else { self.allowed_skull(world, foe, people, now) };
+        match allowed {
             Err(why) => Choice::No(why),
             _ if grouped => Choice::No(IN_GROUP),
             _ if !armed || super::dull::weapon(world).is_none() => Choice::No(UNARMED),
@@ -529,7 +560,7 @@ impl Brain {
             _ if expired && marked => Choice::No(MARKED),
             _ if expired => Choice::No(BUSY),
             _ if unready || marked => Choice::Wait,
-            _ if !self.plan_fights && !walking && self.hunting_ground().is_none() => Choice::No(IDLE),
+            _ if !away && !self.plan_fights && !walking && self.hunting_ground().is_none() => Choice::No(IDLE),
             _ => Choice::Roll(chance),
         }
     }
@@ -561,7 +592,8 @@ impl Brain {
             };
             meeting.decided = true;
             let mut bands = self.shared.bands.borrow_mut();
-            let grudge = !self.behavior.hunts.for_skull(foe.skull);
+            let tracked = hunt.tracking.after(&foe.name);
+            let grudge = tracked || !self.behavior.hunts.for_skull(foe.skull);
             let limit = if grudge { 1 } else { HUNTERS };
             if bands.sent_against(&foe.name) >= limit
                 || (grudge && bands.skull_hunts.grudge.is_some())
@@ -570,11 +602,12 @@ impl Brain {
                 meeting.refuse(foe, CLAIMED, &mut hunt.refusals);
                 continue;
             }
-            if self.rng.chance(chance) {
+            if tracked || self.rng.chance(chance) {
                 if grudge {
                     bands.skull_hunts.grudge = Some(foe.name.to_lowercase());
                 }
-                hunt.chase = Some(Chase { id, grudge, name: foe.name.clone(), began: None, died: false, stood: None });
+                hunt.chase =
+                    Some(Chase { id, grudge, tracked, name: foe.name.clone(), began: None, died: false, stood: None });
             } else {
                 bands.skull_hunts.release(&foe.name, self.shared.owner, false);
                 meeting.declined = true;
@@ -704,11 +737,14 @@ impl Brain {
         }
     }
 
-    /// Only a hunt that got as far as striking calls for a pause, and only from the one that ends it.
+    /// Finding the player promises peace even if the first attack never goes out.
     fn release_skull(&mut self) -> Option<(Chase, bool)> {
         let chase = self.skull_hunt.chase.take()?;
         let began = chase.began.is_some();
         let ended = self.shared.bands.borrow_mut().skull_hunts.release(&chase.name, self.shared.owner, began);
+        if chase.tracked && !began && ended {
+            self.begin_peace(&chase.name, false);
+        }
         began.then_some((chase, ended))
     }
 
@@ -724,6 +760,7 @@ mod tests {
     mod drops;
     mod grudges;
     mod joining;
+    mod tracking;
     mod white;
 
     use super::*;

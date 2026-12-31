@@ -1,0 +1,622 @@
+use super::*;
+use ot_game::Report;
+
+fn report(brain: &mut Brain, world: &mut World, msg: Report, now: f64) {
+    let _ = brain.watch_log(world, &msg, now);
+    world.apply(msg, now, &mut Vec::new());
+}
+
+fn ready(name: &str) -> (Brain, World) {
+    let (mut brain, mut world) = meeting(Skull::None);
+    let locate = crate::profile::PROFILES.iter().find_map(|p| p.rules().locate).unwrap();
+    world.rules = Box::leak(Box::new(ot_game::Rules { locate: Some(locate), ..*world.rules }));
+    let rules = Rc::make_mut(&mut brain.behavior);
+    rules.watchlist = Some(20);
+    rules.hunts.skulls = false;
+    rules.hunts.grudges = true;
+    rules.hunts.tracks = 1.0;
+    rules.hunts.unmarked.rival = 1.0;
+    brain.shared.people.borrow_mut().wronged_by(name);
+    let foe = world.creatures.get_mut(&ANA).unwrap();
+    foe.name = name.to_string();
+    foe.visible = false;
+    brain.chooser.current = Some(0);
+    brain.next_evaluation = 5000.0;
+    report(&mut brain, &mut world, Report::VipState { guid: 7, name: name.into(), online: false }, 0.0);
+    (brain, world)
+}
+
+fn cast(world: &World, name: &str) -> Deed {
+    Deed::Say(Speech::Say(format!("{} \"{name}\"", world.rules.locate.unwrap().words)))
+}
+
+fn attempt(brain: &mut Brain, world: &mut World) -> Vec<Deed> {
+    report(brain, world, Report::VipLogin(7), 0.0);
+    brain.rng = willing();
+    turn(brain, world, 900.0)
+}
+
+fn searching() -> (Brain, World) {
+    let (mut brain, mut world) = ready("Ana");
+    assert!(attempt(&mut brain, &mut world).contains(&cast(&world, "Ana")));
+    assert!(brain.news().contains(&"goes looking for Ana".into()));
+    (brain, world)
+}
+
+#[test]
+fn the_initial_list_duplicates_and_a_lost_chance_do_not_buy_rolls() {
+    let (mut brain, mut world) = ready("Ana");
+    report(&mut brain, &mut world, Report::VipState { guid: 7, name: "Ana".into(), online: true }, 0.0);
+    assert!(!attempt(&mut brain, &mut world).contains(&cast(&world, "Ana")));
+    report(&mut brain, &mut world, Report::VipLogout(7), 901.0);
+    report(&mut brain, &mut world, Report::VipLogin(7), 902.0);
+    assert!(!turn(&mut brain, &world, 1021.9).contains(&cast(&world, "Ana")));
+    Rc::make_mut(&mut brain.behavior).hunts.tracks = 1e-12;
+    brain.rng = Rng::seeded(10);
+    turn(&mut brain, &world, 1802.0);
+    assert!(!brain.locating());
+    Rc::make_mut(&mut brain.behavior).hunts.tracks = 1.0;
+    report(&mut brain, &mut world, Report::VipLogin(7), 1803.0);
+    brain.rng = willing();
+    turn(&mut brain, &world, 2703.0);
+    assert!(!brain.locating());
+    report(&mut brain, &mut world, Report::VipLogout(7), 2704.0);
+    report(&mut brain, &mut world, Report::VipLogin(7), 2705.0);
+    brain.rng = willing();
+    assert!(turn(&mut brain, &world, 3605.0).contains(&cast(&world, "Ana")));
+}
+
+#[test]
+fn the_departure_is_a_solo_claim_and_counts_towards_three() {
+    let (first, _) = searching();
+    let bands = Rc::clone(&first.shared.bands);
+    let another = |owner, name: &str| {
+        let (mut brain, mut world) = ready(name);
+        brain.shared.bands = Rc::clone(&bands);
+        brain.shared.owner = owner;
+        attempt(&mut brain, &mut world);
+        brain
+    };
+    assert!(!another(2, "ANA").locating());
+    let second = another(3, "Ben");
+    assert!(second.locating());
+    assert!(!another(4, "Cam").locating());
+    assert!(!bands.borrow_mut().skull_hunts.take("Ana", 5, true));
+    assert!(bands.borrow_mut().skull_hunts.take("Don", 5, false));
+    assert!(!bands.borrow_mut().skull_hunts.take("Eva", 6, false));
+    drop(first);
+    drop(second);
+    assert!(bands.borrow().skull_hunts.travelling.is_empty());
+    assert_eq!(bands.borrow().skull_hunts.on("Ana"), 0);
+    let (mut fresh, mut world) = ready("Ana");
+    fresh.shared.bands = bands;
+    report(&mut fresh, &mut world, Report::VipState { guid: 7, name: "Ana".into(), online: true }, 1.0);
+    turn(&mut fresh, &world, 1500.0);
+    assert!(!fresh.locating());
+}
+
+#[test]
+fn giving_up_does_not_buy_another_departure_that_day() {
+    let (mut first, mut a) = searching();
+    let (mut second, mut b) = ready("ANA");
+    second.shared.owner = 2;
+    second.shared.bands = Rc::clone(&first.shared.bands);
+    report(&mut second, &mut b, Report::VipLogin(7), 10.0);
+    first.clock = || 100_006.0;
+    turn(&mut first, &a, 906.0);
+    assert!(!first.locating());
+    second.clock = || 100_010.0;
+    second.rng = willing();
+    turn(&mut second, &b, 910.0);
+    assert!(!second.locating());
+    for (brain, world) in [(&mut first, &mut a), (&mut second, &mut b)] {
+        brain.clock = || 186_399.0;
+        report(brain, world, Report::VipLogout(7), 911.0);
+        report(brain, world, Report::VipLogin(7), 912.0);
+        brain.rng = willing();
+        turn(brain, world, 1812.0);
+        assert!(!brain.locating());
+    }
+    second.clock = || 186_400.0;
+    report(&mut second, &mut b, Report::VipLogout(7), 1813.0);
+    report(&mut second, &mut b, Report::VipLogin(7), 1814.0);
+    second.rng = willing();
+    assert!(turn(&mut second, &b, 2714.0).contains(&cast(&b, "ANA")));
+}
+
+#[test]
+fn going_off_the_list_costs_the_pending_login() {
+    let (mut brain, mut world) = ready("Ana");
+    report(&mut brain, &mut world, Report::VipLogin(7), 0.0);
+    assert_eq!(brain.stop_watching(&mut world, 7).as_deref(), Some("Ana"));
+    report(&mut brain, &mut world, Report::VipState { guid: 7, name: "Ana".into(), online: false }, 820.0);
+    report(&mut brain, &mut world, Report::VipLogin(7), 840.0);
+    brain.rng = willing();
+    turn(&mut brain, &world, 900.0);
+    assert!(!brain.locating());
+    brain.rng = willing();
+    assert!(turn(&mut brain, &world, 1740.0).contains(&cast(&world, "Ana")));
+}
+
+#[test]
+fn a_no_of_the_last_hour_is_no_reason_to_set_out() {
+    for declined in [false, true] {
+        let (mut brain, mut world) = ready("Ana");
+        let meeting = brain.skull_hunt.meetings.entry("ana".into()).or_default();
+        (meeting.old_score, meeting.decided, meeting.declined) = (true, declined, declined);
+        assert_eq!(attempt(&mut brain, &mut world).contains(&cast(&world, "Ana")), !declined);
+    }
+}
+
+#[test]
+fn a_missed_departure_is_never_retried() {
+    for case in
+        ["weak", "strong", "unknown", "trade", "trip", "peace", "avenged", "exempt", "bot", "settled", "off", "low"]
+    {
+        let (mut brain, mut world) = ready("Ana");
+        match case {
+            "weak" => world.creatures.get_mut(&ANA).unwrap().speed = world.rules.walking.speed_at(10),
+            "strong" => world.creatures.get_mut(&ANA).unwrap().speed = world.rules.walking.speed_at(39),
+            "unknown" => {
+                world.creatures.remove(&ANA);
+            }
+            "trade" => world.trading = true,
+            "trip" => brain.trip = Some(0),
+            "peace" => brain.leave_in_peace("Ana", false),
+            "avenged" => brain.shared.people.borrow_mut().last_avenged = Some(crate::wardrobe::today()),
+            "exempt" => Rc::make_mut(&mut brain.behavior).temperaments.never_hunted.push("ana".into()),
+            "bot" => {
+                brain.shared.bots.borrow_mut().insert("ana".into());
+            }
+            "settled" => brain.shared.people.borrow_mut().avenged("Ana"),
+            "off" => Rc::make_mut(&mut brain.behavior).hunts.grudges = false,
+            "low" => world.stats.mana = 10,
+            _ => unreachable!(),
+        }
+        assert!(!attempt(&mut brain, &mut world).contains(&cast(&world, "Ana")), "{case}");
+        world.trading = false;
+        world.stats.mana = 100;
+        brain.trip = None;
+        turn(&mut brain, &world, 902.0);
+        assert!(!brain.locating(), "{case}");
+    }
+}
+
+#[test]
+fn an_unanswered_cast_puts_the_walk_off_without_failing_it() {
+    let (mut brain, mut world) = ready("Ana");
+    let rules = Rc::make_mut(&mut brain.behavior);
+    rules.plans.get_mut("main").unwrap().steps[0].action =
+        crate::brain::data::Action::WalkTo { place: pieces::Place::Hangout, near: 0 };
+    brain.plans[0] = tree::Node::build(rules, "main");
+    turn(&mut brain, &world, 0.0);
+    let errand = brain.mover.errand().unwrap();
+    assert!(attempt(&mut brain, &mut world).contains(&cast(&world, "Ana")));
+    assert_eq!(brain.mover.errand(), None);
+    turn(&mut brain, &world, 906.0);
+    assert_eq!(brain.mover.errand(), Some(errand));
+    assert!(!brain.shared.people.borrow().facts.iter().any(|f| matches!(f, crate::day::Fact::GaveUp(..))));
+}
+
+#[test]
+fn switching_off_and_back_on_cancels_a_delay_too() {
+    let (mut brain, mut world) = ready("Ana");
+    report(&mut brain, &mut world, Report::VipLogin(7), 0.0);
+    let enabled = Rc::clone(&brain.behavior);
+    let mut disabled = (*enabled).clone();
+    disabled.hunts.tracks = 0.0;
+    brain.set_behavior(Rc::new(disabled));
+    brain.set_behavior(enabled);
+    brain.rng = willing();
+    assert!(!turn(&mut brain, &world, 900.0).contains(&cast(&world, "Ana")));
+    assert!(!brain.locating());
+}
+
+#[test]
+fn time_logout_blows_and_low_supplies_release_the_slot() {
+    for why in ["time", "logout", "blow", "player", "hurt", "low", "off", "silence"] {
+        let (mut brain, mut world) = searching();
+        match why {
+            "logout" => report(&mut brain, &mut world, Report::VipLogout(7), 901.0),
+            "player" => ana_strikes(&mut brain, &world, 901.0),
+            "blow" => brain.on_events(&world, &[Event::AttackedBy { id: ANA }], 901.0),
+            "hurt" => brain.on_events(&world, &[Event::HealthChanged { old: 200, new: 199 }], 901.0),
+            "low" => world.stats.mana = 10,
+            "off" => Rc::make_mut(&mut brain.behavior).hunts.tracks = 0.0,
+            _ => {}
+        }
+        turn(
+            &mut brain,
+            &world,
+            match why {
+                "time" => 2700.0,
+                "silence" => 905.1,
+                _ => 901.0,
+            },
+        );
+        assert!(!brain.locating(), "{why}");
+        assert_eq!(brain.shared.bands.borrow().skull_hunts.on("Ana"), 0);
+        let news = brain.news();
+        let line = news.iter().find(|line| line.starts_with("gives up looking for Ana: ")).unwrap();
+        if why == "time" {
+            assert!(line.ends_with(SEARCHED_LONG.0));
+        }
+        if why == "silence" {
+            assert!(line.ends_with(NO_ANSWER.0));
+        }
+    }
+}
+
+fn answer(world: &World, name: &str, far: bool) -> Event {
+    let spell = world.rules.locate.unwrap();
+    let prefix = spell.answers[if far { 7 } else { 3 }].0;
+    let text = format!("{name}{prefix}{}.", spell.directions[1]);
+    Event::Message { class: Notice::Look, text }
+}
+
+#[test]
+fn two_distant_answers_and_only_from_the_right_player() {
+    let (mut brain, world) = searching();
+    brain.on_events(&world, &[answer(&world, "Ann", false), answer(&world, "Ana", true)], 901.0);
+    turn(&mut brain, &world, 901.0);
+    assert!(!turn(&mut brain, &world, 944.9).contains(&cast(&world, "Ana")));
+    assert!(turn(&mut brain, &world, 1020.0).contains(&cast(&world, "Ana")));
+    brain.on_events(&world, &[answer(&world, "Ana", true)], 1021.0);
+    turn(&mut brain, &world, 1021.0);
+    assert!(brain.news().iter().any(|line| line.ends_with(TOO_FAR.0)));
+    assert!(!brain.locating());
+}
+
+#[test]
+fn a_bearing_is_never_a_destination_or_permission_to_read_the_hidden_position() {
+    let (mut brain, mut world) = searching();
+    world.creatures.get_mut(&ANA).unwrap().pos = Position::new(128, 100, 7);
+    brain.on_events(&world, &[answer(&world, "Ana", false)], 901.0);
+    assert!(!turn(&mut brain, &world, 901.0).iter().any(|d| matches!(d, Deed::Walk(_))));
+    assert_eq!(brain.mover.goal(), None);
+    assert!(!brain.locating());
+}
+
+fn road(reach: u32, crossings: &[u16]) -> (Brain, World) {
+    let (mut brain, mut world) = ready("Ana");
+    let street = ".".repeat(80);
+    let mut knowledge = crate::knowledge::tests::knowledge(&[&format!("T{street}"), &street, ":"]);
+    knowledge.live_in(&["Testville".into()], 15, 0, reach).unwrap();
+    knowledge.learn_spells(&healing_spells());
+    brain.shared.knowledge = Rc::new(knowledge);
+    brain.mover = crate::mover::Mover::new(Rc::clone(&brain.shared.knowledge));
+    let home = world.pos.unwrap();
+    for &x in crossings {
+        let to = Position::new(x, 100, 7);
+        stand_at(&mut world, to);
+        brain.on_events(&world, &[Event::SelfMoved { from: to.offset(1, 0).unwrap(), to }], 0.0);
+    }
+    stand_at(&mut world, home);
+    world.creatures.get_mut(&ME).unwrap().speed = world.rules.walking.speed_at(40);
+    assert!(attempt(&mut brain, &mut world).contains(&cast(&world, "Ana")));
+    (brain, world)
+}
+
+#[test]
+fn the_walk_prefers_thirty_tiles_and_even_arrival_waits_twenty_seconds() {
+    let (mut brain, mut world) = road(60, &[120, 145]);
+    let crossing = Position::new(145, 100, 7);
+    let home = world.pos.unwrap();
+    brain.on_events(&world, &[answer(&world, "Ana", false)], 901.0);
+    let out = turn(&mut brain, &world, 901.0);
+    assert!(out.contains(&Deed::Walk(ot_game::Direction::East)), "{out:?}");
+    assert_eq!(brain.mover.goal(), Some(crossing));
+    world.pos = Some(crossing);
+    brain.on_events(&world, &[Event::SelfMoved { from: home, to: crossing }], 904.0);
+    turn(&mut brain, &world, 904.0);
+    assert!(!turn(&mut brain, &world, 919.9).contains(&cast(&world, "Ana")));
+    assert!(turn(&mut brain, &world, 920.0).contains(&cast(&world, "Ana")));
+}
+
+#[test]
+fn the_nearest_to_thirty_must_be_inside_the_boundary() {
+    let (mut brain, world) = road(44, &[144, 145]);
+    brain.on_events(&world, &[answer(&world, "Ana", false)], 901.0);
+    turn(&mut brain, &world, 901.0);
+    assert_eq!(brain.mover.goal(), Some(Position::new(144, 100, 7)));
+}
+
+#[test]
+fn a_second_cast_does_not_move_the_hunting_boundary() {
+    let (mut brain, mut world) = road(45, &[145, 150]);
+    brain.on_events(&world, &[answer(&world, "Ana", false)], 901.0);
+    turn(&mut brain, &world, 901.0);
+    let edge = Position::new(145, 100, 7);
+    assert_eq!(brain.mover.goal(), Some(edge));
+    world.pos = Some(edge);
+    turn(&mut brain, &world, 919.0);
+    assert!(turn(&mut brain, &world, 920.0).contains(&cast(&world, "Ana")));
+    brain.on_events(&world, &[answer(&world, "Ana", false)], 921.0);
+    turn(&mut brain, &world, 921.0);
+    assert!(!brain.locating());
+    assert_eq!(brain.mover.goal(), None);
+}
+
+#[test]
+fn even_a_single_step_past_the_boundary_is_withheld() {
+    let (mut brain, mut world) = road(45, &[145]);
+    brain.on_events(&world, &[answer(&world, "Ana", false)], 901.0);
+    turn(&mut brain, &world, 901.0);
+    let edge = Position::new(145, 100, 7);
+    stand_at(&mut world, edge);
+    // Ask the mover for a step that is walkable but beyond the temple's reach.
+    brain.mover.go(edge.offset(1, 0).unwrap(), 0, 902.0);
+    let mut out = Vec::new();
+    assert_eq!(brain.seek(&world, 902.0, &mut out), Err(UNREACHABLE));
+    assert!(out.is_empty());
+    brain.end_search(UNREACHABLE);
+    assert!(!brain.mover.step_under_way(edge, 902.0));
+    brain.mover.go(edge.offset(-1, 0).unwrap(), 0, 902.0);
+    brain.mover.tick(&world, 902.0, &mut brain.rng, &mut out);
+    assert_eq!(out, [Deed::Walk(ot_game::Direction::West)]);
+}
+
+#[test]
+fn a_search_never_aims_at_the_same_crossing_twice() {
+    let (mut brain, mut world) = road(60, &[120, 150]);
+    for (time, x, direction) in [(900.0, 150, 1), (920.0, 120, 3)] {
+        let spell = world.rules.locate.unwrap();
+        let text = format!("Ana{}{}.", spell.answers[3].0, spell.directions[direction]);
+        brain.on_events(&world, &[Event::Message { class: Notice::Look, text }], time + 1.0);
+        turn(&mut brain, &world, time + 1.0);
+        let goal = Position::new(x, 100, 7);
+        assert_eq!(brain.mover.goal(), Some(goal));
+        stand_at(&mut world, goal);
+        world.creatures.get_mut(&ME).unwrap().speed = world.rules.walking.speed_at(40);
+        turn(&mut brain, &world, time + 19.0);
+        assert!(turn(&mut brain, &world, time + 20.0).contains(&cast(&world, "Ana")));
+    }
+    brain.on_events(&world, &[answer(&world, "Ana", false)], 941.0);
+    turn(&mut brain, &world, 941.0);
+    assert!(!brain.locating());
+    assert_eq!(brain.mover.goal(), None);
+}
+
+#[test]
+fn three_more_casts_without_a_closer_band_or_reaching_a_new_crossing_are_enough() {
+    let (mut brain, world) = road(70, &[135, 140, 145, 150]);
+    for now in [900.0, 1020.0, 1140.0, 1260.0] {
+        if now > 900.0 {
+            assert!(turn(&mut brain, &world, now).contains(&cast(&world, "Ana")));
+        }
+        brain.on_events(&world, &[answer(&world, "Ana", false)], now + 1.0);
+        turn(&mut brain, &world, now + 1.0);
+        assert_eq!(brain.locating(), now < 1260.0);
+    }
+}
+
+#[test]
+fn blows_from_the_person_found_do_not_renew_the_wrong() {
+    let (mut brain, mut world) = searching();
+    let wrongs = |people: &People| {
+        people.moments_with("Ana").filter(|m| m.what == crate::memory::What::Attacked).map(|m| m.at).collect::<Vec<_>>()
+    };
+    let before = wrongs(&brain.shared.people.borrow());
+    assert_eq!(before.len(), 2);
+    world.creatures.get_mut(&ANA).unwrap().visible = true;
+    // The first blow can be in the very frame that brings Ana into sight.
+    for now in [901.0, 4500.0] {
+        ana_strikes(&mut brain, &world, now);
+        turn(&mut brain, &world, now);
+        let people = brain.shared.people.borrow();
+        assert_eq!(wrongs(&people), before);
+        assert!(people.picked_on("Ana", now));
+    }
+    assert!(!brain.shared.people.borrow().picked_on("Ana", 4501.1));
+}
+
+#[test]
+fn only_the_first_attack_goes_in_the_daily_report() {
+    let picks = |people: &People| {
+        people.facts.iter().filter(|f| matches!(f, crate::day::Fact::Picked(name) if name == "Ana")).count()
+    };
+    for near_safety in [true, false] {
+        let (mut brain, mut world) = searching();
+        brain.last_step = 901.0;
+        let ana = world.creatures.get_mut(&ANA).unwrap();
+        ana.visible = true;
+        if near_safety {
+            ana.pos.x = 114;
+            passage(&mut world, HOLE);
+        }
+        turn(&mut brain, &world, 901.0);
+        assert!(brain.shared.people.borrow().picked_on("Ana", 901.0));
+        assert_eq!(picks(&brain.shared.people.borrow()), 0);
+        assert_eq!(turn(&mut brain, &world, 902.0).contains(&Deed::Attack(ANA)), !near_safety);
+        assert_eq!(picks(&brain.shared.people.borrow()), usize::from(!near_safety));
+        turn(&mut brain, &world, 903.0);
+        assert_eq!(picks(&brain.shared.people.borrow()), usize::from(!near_safety));
+    }
+}
+
+#[test]
+fn interrupting_the_reaction_decides_the_meeting_and_starts_peace() {
+    for why in ["damage", "reload", "logout", "gone"] {
+        let (mut brain, mut world) = searching();
+        world.creatures.get_mut(&ANA).unwrap().visible = true;
+        turn(&mut brain, &world, 901.0);
+        assert!(brain.locating());
+        match why {
+            "damage" => brain.on_events(&world, &[Event::HealthChanged { old: 200, new: 199 }], 901.5),
+            "reload" => {
+                let mut rules = (*brain.behavior).clone();
+                rules.hunts.tracks = 0.0;
+                brain.set_behavior(Rc::new(rules));
+            }
+            "logout" => report(&mut brain, &mut world, Report::VipLogout(7), 901.5),
+            _ => {
+                world.creatures.get_mut(&ANA).unwrap().visible = false;
+                turn(&mut brain, &world, 901.5);
+            }
+        }
+        assert!(!brain.locating() && brain.left_in_peace("Ana"), "{why}");
+        assert!(brain.skull_hunt.meetings["ana"].decided, "{why}");
+        assert_eq!(brain.shared.bands.borrow().skull_hunts.on("Ana"), 0);
+    }
+}
+
+#[test]
+fn an_excluded_white_skull_ends_even_a_pending_reaction() {
+    for delayed in [false, true] {
+        let (mut brain, mut world) = searching();
+        let rules = &mut Rc::make_mut(&mut brain.behavior).hunts;
+        rules.skulls = true;
+        rules.white = Default::default();
+        if delayed {
+            brain.reflexes.pace = pace::Pace::of(&brain.personality, 23);
+        }
+        brain.last_step = 901.0;
+        world.creatures.get_mut(&ANA).unwrap().visible = true;
+        turn(&mut brain, &world, 901.0);
+        assert!(brain.locating());
+        world.creatures.get_mut(&ANA).unwrap().skull = Skull::White;
+        assert!(!turn(&mut brain, &world, 902.0).contains(&Deed::Attack(ANA)));
+        assert!(!brain.locating() && brain.left_in_peace("Ana"));
+        assert!(brain.skull_hunt.meetings["ana"].decided);
+    }
+}
+
+#[test]
+fn finding_a_rival_respects_their_current_skull_without_another_roll() {
+    for skull in [Skull::White, Skull::Red, Skull::Black] {
+        for chance in [0.0, 1e-12] {
+            let (mut brain, mut world) = searching();
+            let rules = &mut Rc::make_mut(&mut brain.behavior).hunts;
+            rules.skulls = true;
+            let weights = if skull == Skull::White { &mut rules.white } else { &mut rules.red };
+            weights.rival = chance;
+            assert!(weights.enemy > 0.0);
+            brain.last_step = 901.0;
+            world.creatures.get_mut(&ANA).unwrap().visible = true;
+            turn(&mut brain, &world, 901.0);
+            assert!(brain.locating());
+            world.creatures.get_mut(&ANA).unwrap().skull = skull;
+            assert_eq!(turn(&mut brain, &world, 902.0).contains(&Deed::Attack(ANA)), chance > 0.0);
+            if chance == 0.0 {
+                assert!(brain.news().iter().any(|line| line.ends_with(NOT_TODAY.0)));
+                assert!(brain.left_in_peace("Ana"));
+            }
+        }
+    }
+}
+
+#[test]
+fn peace_starts_even_when_the_attack_cooldown_prevents_the_first_blow() {
+    let (mut brain, mut world) = ready("Ana");
+    Rc::make_mut(&mut brain.behavior).company.skull_seconds = (0.25, 0.25);
+    report(&mut brain, &mut world, Report::VipLogin(7), 0.0);
+    let pos = Position::new(114, 100, 7);
+    appears(&mut world, RAT, "Rat", pos);
+    let mut out = Vec::new();
+    brain.act_on_urge(&world, reflexes::Urge::Fight { id: RAT }, 899.9, &mut out);
+    assert!(out.contains(&Deed::Attack(RAT)));
+    report(&mut brain, &mut world, Report::TileRemove { pos, stack_pos: 1 }, 899.95);
+    brain.on_events(&world, &[Event::TargetLost, Event::CreatureGone { id: RAT }], 899.95);
+    brain.rng = willing();
+    assert!(turn(&mut brain, &world, 900.0).contains(&cast(&world, "Ana")));
+    brain.last_step = 900.1;
+    world.creatures.get_mut(&ANA).unwrap().visible = true;
+    turn(&mut brain, &world, 900.1);
+    assert!(brain.locating());
+    assert!(!turn(&mut brain, &world, 900.5).contains(&Deed::Attack(ANA)));
+    assert!(!brain.locating());
+    assert!(!brain.news().iter().any(|line| line.starts_with("gives up looking")));
+    assert!(!brain.shared.people.borrow().facts.iter().any(|f| matches!(f, crate::day::Fact::Picked(_))));
+    assert_eq!(brain.shared.bands.borrow().skull_hunts.on("Ana"), 0);
+    assert!(brain.left_in_peace("Ana"));
+}
+
+#[test]
+fn meeting_uses_the_login_roll_but_every_refusal_starts_peace() {
+    for case in [
+        "go",
+        "friend",
+        "settled",
+        "green",
+        "asked",
+        "safety",
+        "no heal",
+        "another skull",
+        "weak",
+        "strong",
+        "new",
+        "close",
+        "party",
+        "crowd",
+        "peace",
+        "exempt",
+        "equipment",
+        "floor",
+        "hurt",
+        "off",
+    ] {
+        let (mut brain, mut world) = searching();
+        brain.last_step = 901.0;
+        world.creatures.get_mut(&ANA).unwrap().visible = true;
+        match case {
+            "weak" => world.creatures.get_mut(&ANA).unwrap().speed = world.rules.walking.speed_at(15),
+            "strong" => world.creatures.get_mut(&ANA).unwrap().speed = world.rules.walking.speed_at(50),
+            "new" => {
+                world.tiles.get_mut(&Position::new(116, 101, 7)).unwrap().pop();
+            }
+            "close" => world.creatures.get_mut(&ANA).unwrap().pos.x = 114,
+            "party" => world.creatures.get_mut(&ANA).unwrap().party_shield = ot_game::PartyMark::Member,
+            "crowd" => appears(&mut world, ANA + 1, "Ben", Position::new(117, 100, 7)),
+            "peace" => brain.leave_in_peace("Ana", true),
+            "exempt" => Rc::make_mut(&mut brain.behavior).temperaments.never_hunted.push("ana".into()),
+            "equipment" => world.inventory[Slot::LeftHand] = None,
+            "floor" => world.creatures.get_mut(&ANA).unwrap().pos.z -= 1,
+            "hurt" => world.stats.health -= 1,
+            "off" => Rc::make_mut(&mut brain.behavior).hunts.tracks = 0.0,
+            "friend" => {
+                for at in [-6000.0, -4000.0, -2000.0, 0.0] {
+                    brain.shared.people.borrow_mut().helped("Ana", at);
+                }
+            }
+            "settled" => brain.shared.people.borrow_mut().avenged("Ana"),
+            "green" => world.creatures.get_mut(&ANA).unwrap().skull = Skull::Green,
+            "asked" => brain.company.give_way(world.pos.unwrap(), 900.5),
+            "safety" => world.conditions = Conditions::NONE.with(Condition::InProtectionZone),
+            "no heal" => Rc::make_mut(&mut brain.behavior).reflexes.heal = None,
+            "another skull" => {
+                appears(&mut world, ANA + 1, "Ben", Position::new(120, 100, 7));
+                world.creatures.get_mut(&(ANA + 1)).unwrap().skull = Skull::White;
+            }
+            _ => {}
+        }
+        assert!(!turn(&mut brain, &world, 901.0).contains(&Deed::Attack(ANA)));
+        Rc::make_mut(&mut brain.behavior).hunts.unmarked.rival = 1e-12;
+        brain.rng = Rng::seeded(35);
+        assert_eq!(turn(&mut brain, &world, 902.0).contains(&Deed::Attack(ANA)), case == "go", "{case}");
+        assert_eq!(brain.left_in_peace("Ana"), case != "go", "{case}");
+        assert!(brain.shared.bands.borrow().skull_hunts.travelling.is_empty());
+    }
+}
+
+#[test]
+fn disabled_and_unsupported_keep_whole_turns_and_the_random_streams() {
+    let (mut first, mut a) = ready("Ana");
+    let (mut second, mut b) = ready("Ana");
+    Rc::make_mut(&mut first.behavior).hunts.tracks = 0.0;
+    b.rules = crate::profile::rules();
+    for (brain, world) in [(&mut first, &mut a), (&mut second, &mut b)] {
+        brain.reflexes.pace = pace::Pace::of(&brain.personality, 23);
+        report(brain, world, Report::VipLogin(7), 3.0);
+    }
+    for now in [4.0, 100.0, 155.0, 903.0, 1000.0, 1001.0] {
+        for world in [&mut a, &mut b] {
+            world.creatures.get_mut(&ANA).unwrap().visible = now >= 1000.0;
+        }
+        assert_eq!(turn(&mut first, &a, now), turn(&mut second, &b, now));
+        assert_eq!(first.news(), second.news());
+        assert_eq!(first.status.activity, second.status.activity);
+        assert_eq!(first.rng.clone().next_u64(), second.rng.clone().next_u64());
+        assert_eq!(first.channel_rng.clone().next_u64(), second.channel_rng.clone().next_u64());
+        assert_eq!(first.reflexes.pace.clone().seconds(0.0), second.reflexes.pace.clone().seconds(0.0));
+    }
+}
