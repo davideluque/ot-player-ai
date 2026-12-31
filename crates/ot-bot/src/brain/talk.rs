@@ -159,13 +159,15 @@ impl TalkDefs {
             bail!("channel intervals must be positive and react between 0 and 1");
         }
         for tongue in &self.tongues {
-            for line in tongue.news.values().flatten() {
-                if line.trim().is_empty()
-                    || line.chars().count() > longest
-                    || line.replace("{what}", "").contains(['{', '}'])
-                    || line.chars().any(char::is_control)
-                {
-                    bail!("{}: invalid news line {line:?}", tongue.name);
+            for (kind, lines) in &tongue.news {
+                for line in lines {
+                    if line.trim().is_empty()
+                        || line.chars().count() > longest
+                        || !kind.valid_line(line)
+                        || line.chars().any(char::is_control)
+                    {
+                        bail!("{}: invalid news line {line:?}", tongue.name);
+                    }
                 }
             }
             let said =
@@ -570,10 +572,15 @@ impl Talker {
         let addressed_elsewhere = !named && !privately && others.iter().any(for_another);
         let mut talking = self.talks.get(&key).is_some_and(|talk| now - talk.last < STILL_TALKING_SECONDS);
         let mut for_another_bot = false;
+        let mut detail = None;
         if channel {
-            talking = heard.is_some_and(|(_, answer)| {
-                scene.partners.borrow().room.talking(&me.name, &key.0, scene.clock, answer.reaction)
-            });
+            let partners = scene.partners.borrow();
+            let room = &partners.room;
+            if defs.channel.killers && !scene.facts.on_island && !named && scene.can_chat {
+                detail = room.detail(&me.name, &said, scene.clock);
+            }
+            talking =
+                detail.is_some() || heard.is_some_and(|(_, a)| room.talking(&me.name, &key.0, scene.clock, a.reaction));
         } else if !a_bot && !privately {
             // Whichever bot they talked with last goes on, as long as it is there to do so.
             let partners = scene.partners.borrow();
@@ -681,11 +688,12 @@ impl Talker {
         } else {
             None
         };
-        let (tongue, lines) = match (heard, greeting) {
-            (Some((tongue, answer)), _) => (tongue, &answer.say),
-            (None, Some(def)) => (before, &def.lines),
+        let (tongue, lines) = match (detail.as_ref(), heard, greeting) {
+            (Some(lines), _, _) => (0, lines),
+            (_, Some((tongue, answer)), _) => (tongue, &answer.say),
+            (_, None, Some(def)) => (before, &def.lines),
             // Only a person is told that the bot did not get it.
-            (None, _) if !a_bot && (named || privately || talking) => {
+            (_, None, _) if !a_bot && (named || privately || talking) => {
                 let asks = |tongue: &Tongue| {
                     let said = match said.split_first() {
                         Some((first, rest)) if tongue.leads.contains(first) => rest,
@@ -761,7 +769,7 @@ impl Talker {
                 // Keep listening while typing. A reply never given starts no talk.
                 due += Voice::typing_seconds(&text, rng);
             }
-            let reply = line.map(|line| line.expecting(heard.is_none()));
+            let reply = line.map(|line| line.expecting(heard.is_none() && detail.is_none()));
             let expires = if channel && named { now + 90.0 } else { due + TOO_LATE_SECONDS };
             let to = speaker.into();
             if let Some(words) = channel_lines {
@@ -1020,7 +1028,7 @@ impl Brain {
             && at_it == 0
             && !out[before..].iter().any(|d| matches!(d, Deed::Say(_) | Deed::Logout | Deed::Attack(_)));
         let can_chat = can_answer && self.can_chat(world);
-        let news = if can_chat { self.shared.people.borrow_mut().take_news(now) } else { None };
+        let news = if can_chat { self.channel_news(world, now) } else { None };
         let about_me = self.behavior.talk.is_some().then(|| {
             let mut facts = self.facts(world);
             if can_answer && self.talker.channel_answer_due(now) {
