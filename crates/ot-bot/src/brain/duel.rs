@@ -107,6 +107,16 @@ pub struct Supplies {
     pub mana_left: Option<f64>,
 }
 
+impl Supplies {
+    /// A fighter that never carried runes cannot have used up the last one.
+    fn ran_out(self, before: Self) -> bool {
+        self.mana_left.is_some_and(|left| left < MANA_OUT)
+            || (before.health > 0 && self.health == 0)
+            || (before.mana > 0 && self.mana == 0)
+            || (before.runes > 0 && self.runes == 0)
+    }
+}
+
 /// Two sides, as the bot sees them.
 #[derive(Clone, Copy, Debug)]
 pub struct Odds {
@@ -313,6 +323,7 @@ pub struct Duels {
     current: Option<Duel>,
     refuge: Option<Refuge>,
     past: HashMap<String, Past>,
+    supplies: Supplies,
 }
 
 impl Duels {
@@ -391,7 +402,7 @@ impl Duels {
             Some(End::TheyDied)
         } else if safe {
             Some(End::Safe)
-        } else if foe.is_some_and(|c| eye.knowledge.is_safe(c.pos)) || (!away && foe.is_none()) {
+        } else if foe.is_some_and(|c| eye.knowledge.is_safe(c.pos)) || (foe.is_none() && (!away || shut_out(world))) {
             Some(End::Escaped)
         } else if away {
             match struck_at {
@@ -478,15 +489,15 @@ impl Duels {
             Choice::Warn => Advice::default(),
             Choice::FightBack => Advice { fights: Some(duel.id), ..Advice::default() },
             Choice::Run | Choice::WalkAway => {
-                if !shut_out(world) {
-                    duel.way_out = None;
-                } else if let Some(foe) = foe {
+                if let Some(foe) = foe.filter(|_| shut_out(world)) {
                     let stale = duel.way_out.is_none_or(|(to, since)| {
-                        to.distance(here) <= 1 || now - since > WAY_OUT_SECONDS || to.z != here.z
+                        (to.z == here.z && to.distance(here) <= 1) || now - since > WAY_OUT_SECONDS
                     });
                     if stale {
-                        duel.way_out = way_out(eye.knowledge, here, foe.pos, rng).map(|to| (to, now));
+                        duel.way_out = way_out(world, eye.knowledge, here, foe.pos, rng).map(|to| (to, now));
                     }
+                } else {
+                    duel.way_out = None;
                 }
                 Advice { runs: true, away: duel.way_out.map(|(to, _)| to), ..Advice::default() }
             }
@@ -495,17 +506,42 @@ impl Duels {
 }
 
 /// Whether it struck a player a moment ago, and is let into no safe place.
-fn shut_out(world: &World) -> bool {
+pub(super) fn shut_out(world: &World) -> bool {
     world.conditions.has(Condition::ProtectionZoneBlock)
 }
 
 /// Somewhere away from `foe`, and not past them.
-pub fn way_out(knowledge: &Knowledge, here: Position, foe: Position, rng: &mut Rng) -> Option<Position> {
-    let spots: Vec<Position> = (0..12).filter_map(|_| knowledge.roam_point(here, WAY_OUT_TILES, rng)).collect();
-    let good = |p: &&Position| p.distance(foe) > p.distance(here) && !knowledge.is_wild(**p);
-    let farthest = |p: &&Position| p.distance(foe);
-    let calm = spots.iter().filter(good).max_by_key(farthest);
-    calm.or_else(|| spots.iter().max_by_key(farthest)).copied()
+pub fn way_out(world: &World, knowledge: &Knowledge, here: Position, foe: Position, rng: &mut Rng) -> Option<Position> {
+    let blocked = shut_out(world);
+    let open = |p| p != foe && knowledge.allows(p) && !knowledge.is_safe(p) && (!world.sees(p) || world.walkable(p));
+    let reaches =
+        |p, near| crate::pathfind::find_path(here, p, near, 400, world.rules.walking.diagonal_steps, open).is_some();
+    if blocked {
+        let exits = knowledge.exits(here).filter(|link| {
+            here.distance(link.at) < here.distance(foe)
+                && !knowledge.is_safe(link.at)
+                && !knowledge.is_safe(link.to)
+                && !knowledge.is_wild(link.to)
+                && reaches(link.at, 1)
+        });
+        if let Some(link) = exits.min_by_key(|link| here.distance(link.at)) {
+            return Some(link.to);
+        }
+    }
+    let mut spots: Vec<_> = (0..12).filter_map(|_| knowledge.roam_point(here, WAY_OUT_TILES, rng)).collect();
+    let calm = |p: Position| p.distance(foe) > p.distance(here) && !knowledge.is_wild(p);
+    if !blocked {
+        return spots.into_iter().max_by_key(|&p| (calm(p), p.distance(foe)));
+    }
+    let monsters: Vec<_> = world
+        .visible_creatures()
+        .filter(|c| c.kind == CreatureKind::Monster && c.pos.z == here.z)
+        .map(|c| c.pos)
+        .collect();
+    let clear = |p: Position| monsters.iter().all(|m| m.distance(p) > 1);
+    spots.retain(|p| p.distance(foe) > here.distance(foe) && p.distance(foe) >= p.distance(here));
+    spots.sort_by_key(|&p| std::cmp::Reverse((clear(p), calm(p), p.distance(foe))));
+    spots.into_iter().find(|&p| reaches(p, 0)).or_else(|| reflexes::way_aside(world, here, open))
 }
 
 /// Our own haste or boots can exaggerate the gap. Use the higher estimate
@@ -697,9 +733,8 @@ impl Brain {
         let advice = self.duels.tick(&eye, may_fight, people, (&mut self.voice, out), &mut self.rng, now);
         let Advice { fights, stopped, runs, stays, .. } = advice;
         let (begins, easy) = self.quarrels.weigh_quarrels(&eye, people, gives_way, self.clock, now);
-        let marked = tree::is_marked(world) || world.conditions.has(ot_game::Condition::ProtectionZoneBlock);
-        let marked = marked && self.temper.attacks;
-        let hides = self.prowl.hides(marked, &self.temper, people, &mut self.rng, now);
+        let marked = tree::is_marked(world) && self.temper.attacks;
+        let mut hides = self.prowl.hides(marked, shut_out(world), &self.temper, people, &mut self.rng, now);
         // Somebody goes on taking what is its own: words first, and then it depends.
         for name in self.quarrels.open() {
             let mood = self.mood_for(&name, &eye, people, begins, &easy);
@@ -712,6 +747,7 @@ impl Brain {
             self.reflexes.they_stopped(id);
         }
         let busy = world.dead
+            || shut_out(world)
             || runs
             || stays
             || !blows.is_empty()
@@ -733,7 +769,26 @@ impl Brain {
         if let Some((id, chance)) = choice.filter(|_| !busy && help.is_none()) {
             self.choose_skull(world, id, chance);
         }
-        let fights = fights.or(helping);
+        let before = std::mem::replace(&mut self.duels.supplies, supplies);
+        let mut fights = fights.or(helping);
+        let picked = self.reflexes.player_target.as_ref().filter(|(_, name)| people.picked_on(name, now));
+        let own_fight = self.skull_hunt.target().is_some() || picked.is_some();
+        if shut_out(world) && own_fight && (kit.armed != pack::Armed::Ready || supplies.ran_out(before)) {
+            let why = "nothing left to fight with";
+            if self.skull_hunt.target().is_some() {
+                self.end_skull_hunt(why);
+            } else if let Some((_, name)) = picked {
+                self.notes.push(super::Topic::Fight.story(format!("lets {name} go: {why}")));
+            }
+            self.reflexes.stand_down(&mut self.mover, out);
+            self.prowl.stops_hunting();
+            hides = true;
+            fights = None;
+        }
+        // A return blow does not reopen a fight the hunter has just broken off.
+        if shut_out(world) && hides && self.skull_hunt.target().is_none() && self.reflexes.player_target.is_none() {
+            fights = fights.filter(|id| world.creatures.get(id).is_some_and(|c| !people.picked_on(&c.name, now)));
+        }
         Response { monsters, at_it, advice: Advice { fights, ..advice }, help, begins, easy, hides }
     }
 }

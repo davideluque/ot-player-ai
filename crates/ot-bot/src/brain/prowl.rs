@@ -22,7 +22,7 @@ const LET_GO_SECONDS: f64 = 1800.0;
 const QUIET_TILES: u32 = 30;
 /// It looks for a better place to hide this often while somebody sees it.
 const HIDE_SECONDS: f64 = 4.0;
-/// However long a mark lasts, nobody hides for longer than this.
+/// A skull alone only keeps it in hiding for so long.
 const HIDES_AT_MOST_SECONDS: f64 = 1500.0;
 
 /// Somebody it has its eye on.
@@ -168,12 +168,13 @@ impl Prowl {
     pub fn hides(
         &mut self,
         is_marked: bool,
+        blocked: bool,
         temper: &Temperament,
         people: &mut People,
         rng: &mut Rng,
         now: f64,
     ) -> bool {
-        if !is_marked {
+        if !is_marked && !blocked {
             if self.marked.take().is_some_and(|marked| marked.cares) {
                 people.tell_for_good("comes out again: the mark is gone", now);
             }
@@ -185,7 +186,13 @@ impl Prowl {
             people.tell_for_good(format!("{does} with the mark of a fight on them"), now);
             Marked { since: now, cares, chose_at: None }
         });
-        marked.cares && now - marked.since < HIDES_AT_MOST_SECONDS
+        marked.cares && (blocked || now - marked.since < HIDES_AT_MOST_SECONDS)
+    }
+
+    pub(super) fn stops_hunting(&mut self) {
+        if let Some(marked) = &mut self.marked {
+            marked.cares = true;
+        }
     }
 
     /// Goes where nobody sees it, and stays there. From those it hunts with (`ours`) it has
@@ -203,6 +210,16 @@ impl Prowl {
         let (Some(here), Some(marked)) = (world.pos, self.marked.as_mut()) else { return };
         let strangers = others(world, here).filter(|c| !ours(&c.name));
         let seen_by = strangers.min_by_key(|c| c.pos.distance(here)).map(|c| c.pos);
+        let seen_by = seen_by.or_else(|| {
+            if !super::duel::shut_out(world) {
+                return None;
+            }
+            world
+                .visible_creatures()
+                .filter(|c| c.kind == CreatureKind::Monster && c.pos.z == here.z && c.health_percent > 0)
+                .min_by_key(|c| (c.pos.distance(here), c.id))
+                .map(|c| c.pos)
+        });
         // Where monsters live is no place to wait either.
         if seen_by.is_none() && !knowledge.is_wild(here) {
             if *mover.state() == MoveState::Moving {
@@ -219,7 +236,7 @@ impl Prowl {
                 spots.filter(|p| !knowledge.is_wild(*p)).min_by_key(|p| p.distance(here))
             };
             let to = match seen_by {
-                Some(them) => super::duel::way_out(knowledge, here, them, rng),
+                Some(them) => super::duel::way_out(world, knowledge, here, them, rng),
                 None => quiet(rng),
             };
             if let Some(to) = to {
@@ -317,7 +334,7 @@ mod tests {
         let looks_for_a_place = |ours: bool| {
             let mut stage = Stage::new(&[ANA_NEAR]);
             let temper = Temperament { hunts_marked: 0.0, ..stage.temper.clone() };
-            assert!(stage.prowl.hides(true, &temper, &mut stage.people, &mut stage.rng, 1.0));
+            assert!(stage.prowl.hides(true, false, &temper, &mut stage.people, &mut stage.rng, 1.0));
             stage.prowl.hide(&stage.world, &stage.knowledge, |_| ours, &mut stage.mover, &mut stage.rng, 1.0);
             stage.prowl.marked.unwrap().chose_at.is_some()
         };
@@ -329,7 +346,7 @@ mod tests {
         let mut stage = Stage::new(&[]);
         let mut hides = |hunts_marked: f64, is_marked: bool, now: f64| {
             let temper = Temperament { hunts_marked, ..stage.temper.clone() };
-            stage.prowl.hides(is_marked, &temper, &mut stage.people, &mut stage.rng, now)
+            stage.prowl.hides(is_marked, false, &temper, &mut stage.people, &mut stage.rng, now)
         };
         assert!(!hides(0.0, false, 0.0) && hides(0.0, true, 1.0) && hides(0.0, true, 900.0));
         assert!(!hides(0.0, true, 2.0 + HIDES_AT_MOST_SECONDS), "but not for ever");

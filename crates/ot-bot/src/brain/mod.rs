@@ -360,6 +360,7 @@ pub struct Brain {
     /// The plan under way does its own fighting.
     plan_fights: bool,
     fleeing: bool,
+    hiding: bool,
     can_hunt: bool,
     /// When this session's first tick was.
     in_the_game_since: Option<f64>,
@@ -536,6 +537,7 @@ impl Brain {
             daring: false,
             plan_fights: false,
             fleeing: false,
+            hiding: false,
             can_hunt: false,
             in_the_game_since: None,
             dresser: Default::default(),
@@ -948,7 +950,19 @@ impl Brain {
         let behavior = Rc::clone(&self.behavior);
         let goals = &behavior.goals;
         let hunt = self.prepare_hunt(world, &behavior, hunt_share, hunt_pace, now);
-        self.evaluate_goals(world, goals, &hunt, now, out);
+        let blocked = duel::shut_out(world);
+        if !blocked {
+            if std::mem::take(&mut self.hiding) {
+                self.mover.stop();
+            }
+            self.evaluate_goals(world, goals, &hunt, now, out);
+        } else {
+            self.to_shelter = false;
+            self.walks_out = false;
+            if self.gets_out.is_some() || (self.chooser.current.is_none() && self.fled_at.is_some()) {
+                self.gets_out = Some(now);
+            }
+        }
         self.show_ground();
         let steals_from_real = self.watch_loot(world, nearby.gives_way, &is_bot, now, out);
 
@@ -960,20 +974,31 @@ impl Brain {
         let mut fight = self.assess_threats(world, here, &nearby, &hunt, walking, &mut people, now, out);
         let (urge, asked_lately) = self.react_to_danger(world, &hunt, &mut fight, &mut people, &is_bot, now, out);
         if let Some(urge) = urge {
+            self.hiding = false;
             self.act_on_urge(world, urge, now, out);
             self.pursued(world, &mut people, now);
             return;
         }
+        if blocked {
+            // Finish a fight already picked. Only a few carry on hunting afterwards.
+            let picked = self.reflexes.player_target.as_ref().is_some_and(|(_, name)| people.picked_on(name, now));
+            let hunts = self.plan_fights && !self.trip_over && (!fight.response.hides || picked);
+            if !hunts {
+                self.hide(world, now, out);
+                return;
+            }
+        }
         let Hunt { hunter, own_plans, .. } = hunt;
         let unarmed = fight.harmless || hunt.stock.kit.armed != pack::Armed::Ready;
-        if self.help_a_friend(&hunter, unarmed, own_plans, &mut people, world, now, out)
-            || self.give_and_take(own_plans, asked_lately, &mut people, world, now, out)
+        if !blocked
+            && (self.help_a_friend(&hunter, unarmed, own_plans, &mut people, world, now, out)
+                || self.give_and_take(own_plans, asked_lately, &mut people, world, now, out))
         {
             self.mover.tick(world, now, &mut self.rng, out);
             self.voice.tick(now, out);
             return;
         }
-        if self.loot_after_fight(world, own_plans, now, out) {
+        if !blocked && self.loot_after_fight(world, own_plans, now, out) {
             return;
         }
 
@@ -989,9 +1014,9 @@ impl Brain {
                         .is_some_and(|c| matches!(c.skull, ot_game::Skull::Red | ot_game::Skull::Black)))
         };
         let hands_off = nearby.gives_way || people.keeps_hands_off(now);
-        let company = self.join_company(world, &hunt, &fight, &mut people, now, out);
+        let company = if blocked { None } else { self.join_company(world, &hunt, &fight, &mut people, now, out) };
         let in_company = company.is_some();
-        let gets_out = self.walk_to_safety(world, in_company, now, out);
+        let gets_out = !blocked && self.walk_to_safety(world, in_company, now, out);
         if let Some(doing) = company {
             self.go_with_company(doing, now, out);
         } else if gets_out {

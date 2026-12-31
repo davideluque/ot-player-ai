@@ -1421,7 +1421,14 @@ impl Reflexes {
             self.no_way_until = now;
             self.walked_on_with = None;
         }
-        let home = around.world.pos.and_then(|here| around.knowledge.home(here));
+        // Shut out, it needs a way past its pursuer even where it knows no temple.
+        let home = around.world.pos.and_then(|here| {
+            if duel::shut_out(around.world) {
+                Some(here)
+            } else {
+                around.knowledge.home(here)
+            }
+        });
         let leaves = me.runs && around.world.pos.is_some_and(|here| !around.knowledge.is_safe(here));
         // In safety there is no fight to walk out of.
         if around.world.pos.is_some_and(|here| around.knowledge.is_safe(here)) {
@@ -1489,7 +1496,7 @@ impl Reflexes {
         let here = around.world.pos?;
         match urge {
             Urge::Flee { to } => {
-                let shut_out = around.world.conditions.has(ot_game::Condition::ProtectionZoneBlock);
+                let shut_out = duel::shut_out(around.world);
                 let closed = |p| shut_out && around.knowledge.is_safe(p);
                 if mover.goal().is_some_and(closed) {
                     mover.stop();
@@ -1554,7 +1561,7 @@ impl Reflexes {
                 mover.hurry();
                 // With the temple shut, keep away from the monsters until it opens.
                 let to = self.aside.map(|(spot, _)| spot).or(near_by).or_else(|| {
-                    if closed(*to) {
+                    if closed(*to) || (shut_out && *to == here) {
                         mover.goal().or_else(|| away(mover))
                     } else {
                         Some(*to)
@@ -1573,7 +1580,7 @@ impl Reflexes {
                 if (*mover.state() != MoveState::Moving || elsewhere) && now - self.set_out_at >= SET_OUT_AGAIN_SECONDS
                 {
                     // Close to the temple and still not safe: right onto it.
-                    let near = u32::from(near_by.is_none() && here.distance(to) > 2);
+                    let near = u32::from(!shut_out && near_by.is_none() && here.distance(to) > 2);
                     mover.go(to, near, now);
                     self.set_out_at = now;
                 }
@@ -2064,15 +2071,15 @@ fn refuge_in_sight(
 /// Somewhere near that a bot can get to, further from the monsters than it is, and as far
 /// from them as may be: over dry ground if there is such a place, else through fire.
 /// `may` says what else speaks against a tile.
-fn way_aside(world: &World, here: Position, may: impl Fn(Position) -> bool) -> Option<Position> {
+pub(super) fn way_aside(world: &World, here: Position, may: impl Fn(Position) -> bool) -> Option<Position> {
     let others = |kind: CreatureKind| -> Vec<Position> {
         let there = world.visible_creatures().filter(|c| c.id != world.player_id && c.pos.z == here.z);
         there.filter(|c| c.kind == kind && c.health_percent > 0).map(|c| c.pos).collect()
     };
     // With no monster about it is a player it runs from.
     let mut foes = others(CreatureKind::Monster);
-    if foes.is_empty() {
-        foes = others(CreatureKind::Player);
+    if foes.is_empty() || duel::shut_out(world) {
+        foes.extend(others(CreatureKind::Player));
     }
     let calm = |p: Position| foes.iter().map(|foe| foe.distance(p)).min().unwrap_or(u32::MAX);
     let best = |open: &dyn Fn(Position) -> bool| {
@@ -2171,6 +2178,8 @@ impl Brain {
         let help = fight.response.help.take();
         let duel::Advice { fights, runs, away, stays, .. } = advice;
         let fights = fights.filter(|id| !self.skull_hunt.stopped(*id));
+        let runs = runs
+            || (duel::shut_out(world) && fight.response.hides && monsters > 0 && pursuit.is_none() && fights.is_none());
         let around = Surroundings {
             world,
             knowledge: &self.shared.knowledge,
@@ -2195,7 +2204,7 @@ impl Brain {
         let mut hunts = Cow::Borrowed(ground.map_or(&[][..], |ground| &ground.monsters));
         // On any errand it does not wait for the first blow of what stands in the only way.
         let mut closes = None;
-        if help.is_none() && !self.fleeing && kit.armed == pack::Armed::Ready {
+        if help.is_none() && !self.fleeing && !duel::shut_out(world) && kit.armed == pack::Armed::Ready {
             let (knowledge, mover) = (&self.shared.knowledge, &self.mover);
             let eye = clearing::Eye { world, knowledge, mover, hunter: &going, now };
             let bands = self.shared.bands.borrow();
@@ -2264,7 +2273,15 @@ impl Brain {
             Some(Urge::Fight { id }) if (self.plan_fights || !own_plans) && monster(&id) => None,
             urge => urge,
         };
-        let urge = urge.or_else(|| pursuit.map(|id| Urge::Fight { id }));
+        let mut urge = urge.or_else(|| pursuit.map(|id| Urge::Fight { id }));
+        // At low health it may run before it has made up its mind about the duel.
+        if let Some(Urge::Flee { to }) = &mut urge {
+            if duel::shut_out(world) && *to == here && !runs {
+                if let Some(foe) = blows.first().and_then(|(id, _)| world.creatures.get(id)) {
+                    *to = duel::way_out(world, around.knowledge, here, foe.pos, &mut self.rng).unwrap_or(here);
+                }
+            }
+        }
         let free = !asked_lately && !self.reflexes.remedy_pending(now);
         if free
             && remedy.is_none()
@@ -2307,14 +2324,23 @@ impl Brain {
         }
         self.show_remedy_and_eat(world, remedy, now, out);
         self.wait_out_siege(world, now);
-        self.update_alarm(urge.as_ref(), out);
+        self.update_alarm(urge.as_ref(), duel::shut_out(world), out);
         let danger = flight::Danger { here, kit, blows, runs, attacking: &attacking };
         let fleeing = matches!(urge, Some(Urge::Flee { .. }));
         let sets_out = fleeing && !self.fleeing;
         if sets_out {
             self.start_flight(world, &danger, goes_on, people, now, out);
+            if duel::shut_out(world) {
+                self.end_skull_hunt("getting away");
+            }
         }
-        self.check_plan_in_flight(fleeing, sets_out, &danger, leaving, now);
+        if !duel::shut_out(world) || (self.trip.is_some() && !self.trip_over && !goes_on) {
+            self.check_plan_in_flight(fleeing, sets_out, &danger, leaving, now);
+        } else if fleeing {
+            // Do not reconsider the paused errand if the mark lifts in mid-flight.
+            self.keeps_its_plan = false;
+            self.ran_on = None;
+        }
         self.update_escape(world, fleeing, urge.as_ref(), now);
         (urge, asked_lately)
     }
@@ -2344,6 +2370,7 @@ impl Brain {
         // What waits outside goes away sooner when nobody is there.
         if self.reflexes.besieged(now)
             && self.break_for.is_none()
+            && !duel::shut_out(world)
             && !tree::held_by_a_fight(world, &self.shared.knowledge)
         {
             self.notes.push("logs off until what waits outside has gone".into());
@@ -4971,7 +4998,8 @@ mod tests {
             for tenth in 0..15 {
                 let now = from + f64::from(tenth) / 10.0;
                 s.server_says(Report::CreatureSquare { id: RAT, mark: Square::Attacking }, now);
-                assert_eq!(s.urge(KNIGHT, now), Some(Urge::Flee { to: temple }));
+                let to = if duel::shut_out(&s.world) { s.world.pos.unwrap() } else { temple };
+                assert_eq!(s.urge(KNIGHT, now), Some(Urge::Flee { to }));
                 s.act(now);
             }
             s.mover.goal()

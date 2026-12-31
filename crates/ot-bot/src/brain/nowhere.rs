@@ -302,6 +302,9 @@ impl Brain {
     /// that up when it does not.
     pub(super) fn sees_whether_it_gets_anywhere(&mut self, world: &World, now: f64, out: &mut Vec<ot_game::Deed>) {
         let at_its_plan = std::mem::take(&mut self.at_its_plan);
+        if self.hiding || (self.fleeing && super::duel::shut_out(world)) {
+            return;
+        }
         let in_earnest = at_its_plan && !self.mover.pauses(now) && !self.prowl.lies_in_wait();
         let after = |cur: usize| self.plans[cur].is_after_something();
         let look = Look {

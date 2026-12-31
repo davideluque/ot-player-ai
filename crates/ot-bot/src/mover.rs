@@ -91,6 +91,7 @@ impl WalkFailure {
 /// A way across the map, including detours around what the bot sees.
 struct Route {
     dest: Position,
+    shut_out: bool,
     points: Vec<Position>,
     /// The furthest point the bot has had in reach so far.
     cursor: usize,
@@ -486,9 +487,10 @@ impl Mover {
         pos: Position,
         dest: Position,
         near: u32,
-        sight: &Sight,
+        world: &World,
         rng: &mut Rng,
     ) -> Result<(Position, u32), WalkFailure> {
+        let sight = &world.rules.sight;
         if within(sight, pos, dest, DIRECT_MARGIN) && !self.direct_failed {
             self.route = None;
             return Ok((dest, near));
@@ -501,12 +503,17 @@ impl Mover {
             points.take_while(|(_, p)| within(sight, pos, **p, ROUTE_MARGIN)).map(|(i, _)| i).last()
         };
         // No route yet, a route to somewhere else, or the bot was moved off it.
-        if !self.route.as_ref().is_some_and(|r| r.dest == dest && ahead(r).is_some()) {
-            let points = self
-                .knowledge
-                .route_fearing(pos, dest, near, rng.next_u64(), &self.fears)
-                .ok_or(WalkFailure::UnknownWay)?;
-            self.route = Some(Route { dest, points, cursor: 0 });
+        let shut_out = world.conditions.has(Condition::ProtectionZoneBlock);
+        if !self.route.as_ref().is_some_and(|r| r.dest == dest && r.shut_out == shut_out && ahead(r).is_some()) {
+            let whim = rng.next_u64();
+            let points = if shut_out {
+                // The next passage, if any, is already the destination on this floor.
+                self.knowledge.stretch(pos, dest, near, whim, &fears_on_floor(&self.fears, pos.z), true)
+            } else {
+                self.knowledge.route_fearing(pos, dest, near, whim, &self.fears)
+            }
+            .ok_or(WalkFailure::UnknownWay)?;
+            self.route = Some(Route { dest, shut_out, points, cursor: 0 });
         }
         let route = self.route.as_mut().ok_or(WalkFailure::NoRoute)?;
         let index = ahead(route).ok_or(WalkFailure::Lost)?;
@@ -667,6 +674,10 @@ impl Mover {
         self.blocked.retain(|_, until| *until > now);
         self.burnt.retain(|_, until| *until > now);
         let (Some((dest, near)), Some(pos)) = (self.goal, world.pos) else { return };
+        let shut_out = world.conditions.has(Condition::ProtectionZoneBlock);
+        if shut_out && self.knowledge.is_safe(dest) {
+            return self.stop();
+        }
         let before = self.was_at.replace(pos);
         if let Some(pending) = &self.pending {
             if pos != pending.from {
@@ -736,6 +747,9 @@ impl Mover {
                 Way::None => return self.fail(WalkFailure::UnknownWay),
             },
         };
+        if shut_out && via.is_some_and(|link| self.knowledge.is_safe(link.at) || self.knowledge.is_safe(link.to)) {
+            return self.stop();
+        }
         if via != self.via {
             (self.via, self.climbs) = (via, 0);
         }
@@ -752,7 +766,7 @@ impl Mover {
             return self.take(link, pos, world, now, rng, out);
         }
         let (dest, near) = via.map_or((dest, near), |link| (link.at, 1));
-        let (target, target_near) = match self.target(pos, dest, near, &world.rules.sight, rng) {
+        let (target, target_near) = match self.target(pos, dest, near, world, rng) {
             Ok(target) => target,
             Err(why) => return self.fail(why),
         };
@@ -820,7 +834,8 @@ impl Mover {
                         *at = at.step(*dir)?;
                         Some(*at)
                     });
-                    let route = self.route.get_or_insert_with(|| Route { dest, points: Vec::new(), cursor: 0 });
+                    let route =
+                        self.route.get_or_insert_with(|| Route { dest, shut_out, points: Vec::new(), cursor: 0 });
                     route.points.splice(..route.cursor, detour);
                     route.cursor = 0;
                 }
@@ -1410,6 +1425,46 @@ mod tests {
         let mut out = Vec::new();
         mover.tick(&world, 0.0, &mut Rng::seeded(5), &mut out);
         assert_eq!((mover.state().clone(), out.len()), (MoveState::Moving, 1));
+    }
+
+    #[test]
+    fn a_mark_closes_a_ladder_whose_landing_is_safe() {
+        use crate::knowledge::tests::{on, storeys, LADDER};
+        let floors: &[(u8, &[&str])] = &[(7, &[".....", ".H...", "....."]), (6, &[".....", ".G...", ".:..."])];
+        let mut world = sight(floors, on(0, 1, 7), &[]);
+        let mut mover = Mover::new(Rc::new(storeys(floors)));
+        let mut rng = Rng::seeded(3);
+        let mut out = Vec::new();
+        let beyond = on(4, 2, 6);
+        mover.go(beyond, 0, 1.0);
+        world.conditions = ot_game::Conditions::NONE.with(Condition::ProtectionZoneBlock);
+        mover.tick(&world, 1.0, &mut rng, &mut out);
+        assert!(out.is_empty() && mover.goal().is_none());
+        world.conditions = ot_game::Conditions::NONE;
+        mover.go(beyond, 0, 2.0);
+        mover.tick(&world, 2.0, &mut rng, &mut out);
+        assert!(matches!(out.as_slice(), [Deed::UseItem { item_id: LADDER, .. }]));
+    }
+
+    #[test]
+    fn a_mark_changes_the_route_even_beyond_sight() {
+        use crate::knowledge::tests::{on, storeys};
+        let wall = ".##################.";
+        let floors: &[(u8, &[&str])] =
+            &[(7, &["..........:.........", wall, wall, wall, wall, "...................."])];
+        let start = on(0, 0, 7);
+        let mut world = sight(floors, start, &[]);
+        let knowledge = Rc::new(storeys(floors));
+        let mut mover = Mover::new(knowledge.clone());
+        let mut rng = Rng::seeded(4);
+        for marked in [false, true] {
+            if marked {
+                world.conditions = ot_game::Conditions::NONE.with(Condition::ProtectionZoneBlock);
+            }
+            mover.target(start, on(19, 0, 7), 0, &world, &mut rng).unwrap();
+            let route = &mover.route.as_ref().unwrap().points;
+            assert_eq!(route.iter().any(|&p| knowledge.is_safe(p)), !marked);
+        }
     }
 
     #[test]

@@ -529,6 +529,9 @@ pub fn held_by_a_fight(world: &World, knowledge: &Knowledge) -> bool {
 /// by a fight, it walks to where that does not matter, once it is not on its way
 /// somewhere already.
 pub fn may_leave(around: &Surroundings, mover: &mut Mover, now: f64) -> bool {
+    if duel::shut_out(around.world) {
+        return false;
+    }
     if !held_by_a_fight(around.world, around.knowledge) {
         return settled(around.world, mover, now);
     }
@@ -670,6 +673,15 @@ impl Node {
     }
 
     pub fn tick(&mut self, ctx: &mut Ctx) -> Status {
+        // A hunter may carry on, but the next step waits even if this one ends in this turn.
+        if duel::shut_out(ctx.world)
+            && !matches!(
+                self.kind,
+                Kind::Sequence { .. } | Kind::FirstOf { .. } | Kind::OneOf { .. } | Kind::Hunt { .. }
+            )
+        {
+            return Status::Running;
+        }
         if !self.active {
             if ctx.now < self.ready_at || self.chance.is_some_and(|p| !ctx.rng.chance(p)) {
                 return Status::Skipped;
@@ -1374,7 +1386,7 @@ impl Node {
                 if home.is_none() && leaves.is_none() && moving_on.rests.is_some() {
                     // Something it cannot get at bites it: no place to rest.
                     let walks = *ctx.mover.state() == MoveState::Moving;
-                    match ctx.knowledge.home(here).filter(|_| bitten) {
+                    match ctx.knowledge.home(here).filter(|_| bitten && !duel::shut_out(ctx.world)) {
                         Some(temple) if !walks => {
                             if ctx.reflexes.ready(Sight::Danger, ctx.world, ctx.now) {
                                 ctx.mover.go(temple, 5, ctx.now);
@@ -1455,7 +1467,7 @@ impl Node {
                         }
                         None if leaves.is_some() => {
                             // Not staying about either.
-                            if let Some(temple) = ctx.knowledge.home(here) {
+                            if let Some(temple) = ctx.knowledge.home(here).filter(|_| !duel::shut_out(ctx.world)) {
                                 ctx.mover.go(temple, 5, ctx.now);
                             }
                             home = Some("no other ground to go to");
@@ -1554,6 +1566,18 @@ impl Node {
             Kind::Depot | Kind::Shop { .. } | Kind::Bank { .. } | Kind::Sail { .. } => true,
             Kind::Wait { .. } | Kind::Idle { .. } | Kind::Say { .. } | Kind::Turn { .. } => false,
             Kind::Gather { .. } | Kind::Hunt { .. } | Kind::Offline { .. } | Kind::Sleep => false,
+        }
+    }
+
+    /// Retry this step without repeating the ones before it, such as a finished hunt.
+    pub(super) fn pause(&mut self, mover: &mut Mover, voice: &mut Voice) {
+        let step = match &mut self.kind {
+            Kind::Sequence { children, at } | Kind::FirstOf { children, at } => children.get_mut(*at),
+            Kind::OneOf { children, chosen } => chosen.and_then(|i| children.get_mut(i)),
+            _ => return self.reset(mover, voice),
+        };
+        if let Some(step) = step {
+            step.pause(mover, voice);
         }
     }
 

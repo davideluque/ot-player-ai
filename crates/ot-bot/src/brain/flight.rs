@@ -17,13 +17,38 @@ pub(super) struct Danger<'a> {
 }
 
 impl Brain {
-    pub(super) fn update_alarm(&mut self, urge: Option<&reflexes::Urge>, out: &mut Vec<Deed>) {
+    /// Keep the goal. Its walk or conversation will have to start afresh.
+    pub(super) fn hide(&mut self, world: &World, now: f64, out: &mut Vec<Deed>) {
+        if !std::mem::replace(&mut self.hiding, true) {
+            if let Some(cur) = self.chooser.current {
+                self.plans[cur].pause(&mut self.mover, &mut self.voice);
+            }
+            self.finds.forget_the_job();
+            self.reflexes.stand_down(&mut self.mover, out);
+            self.pack.leave_the_bodies(out);
+            self.plan_fights = false;
+            self.at_a_counter = false;
+            self.mover.hurry();
+        }
+        close_a_stray_shop(world, &mut self.shop_closed_at, now, out);
+        self.prowl.hide(world, &self.shared.knowledge, |_| false, &mut self.mover, &mut self.rng, now);
+        self.status.activity = "keeping out of sight".into();
+        self.status.doing = if self.mover.goal().is_some() { "walking" } else { "idle" }.into();
+        self.mover.tick(world, now, &mut self.rng, out);
+        self.voice.tick(now, out);
+    }
+
+    pub(super) fn update_alarm(&mut self, urge: Option<&reflexes::Urge>, blocked: bool, out: &mut Vec<Deed>) {
         // A reflex takes the body away from whatever plan is running. The plan
         // starts over when the alarm has passed.
         if urge.is_some() != self.alarmed {
             self.alarmed = urge.is_some();
             if let Some(cur) = self.chooser.current {
-                self.plans[cur].reset(&mut self.mover, &mut self.voice);
+                if blocked {
+                    self.plans[cur].pause(&mut self.mover, &mut self.voice);
+                } else {
+                    self.plans[cur].reset(&mut self.mover, &mut self.voice);
+                }
             }
             if !self.alarmed {
                 self.reflexes.stand_down(&mut self.mover, out);

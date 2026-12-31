@@ -501,7 +501,7 @@ impl Brain {
                     world,
                     now,
                 );
-                if !on_the_way {
+                if !on_the_way && !super::duel::shut_out(world) {
                     self.pack.depot.pause(now);
                     self.notes.push("skips depot, called away".into());
                 }

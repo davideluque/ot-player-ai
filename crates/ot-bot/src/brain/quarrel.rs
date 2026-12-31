@@ -207,7 +207,7 @@ impl Quarrels {
             // Not while the server has it marked for the last one: that way lies the red skull.
             // Nor does it pick a fight after a request to leave, whatever the answer.
             let too_late = is_too_late(world.rules, clock());
-            rested && !gives_way && !tree::is_marked(world) && !too_late
+            rested && !gives_way && !tree::is_marked(world) && !duel::shut_out(world) && !too_late
         };
         let easy: Vec<u32> = if eye.temper.attacks && begins {
             let players = world.visible_creatures().filter(|c| c.kind == CreatureKind::Player);

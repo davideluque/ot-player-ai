@@ -808,6 +808,35 @@ runes = [{ name = "bolt rune", vocations = ["druid"], count = 5, health = 500, k
     }
 
     #[test]
+    fn out_of_supplies_it_lets_go_before_the_next_blow() {
+        for what in ["potion", "rune", "mana", "arrows"] {
+            let (mut brain, mut world) = meeting(Skull::Red);
+            if what == "potion" {
+                let heal = Rc::make_mut(&mut brain.behavior).reflexes.heal.as_mut().unwrap();
+                heal.potions.push("health potion".into());
+                world.inventory[Slot::Belt] = Some(Item::new(crate::world::tests::POTION));
+            }
+            if what == "arrows" {
+                world.inventory[Slot::LeftHand] = Some(Item::new(crate::world::tests::BOW));
+                world.inventory[Slot::Belt] = Some(Item::new(crate::world::tests::ARROW));
+            }
+            assert!(decide(&mut brain, &world).contains(&Deed::Attack(ANA)), "{what}");
+            world.conditions = Conditions::NONE.with(Condition::ProtectionZoneBlock);
+            if what == "mana" {
+                world.stats.mana = 0;
+            } else {
+                world.inventory[Slot::Belt] = None;
+            }
+            let out = turn(&mut brain, &world, 12.0);
+            assert_eq!(brain.skull_hunt.target(), None, "{what}");
+            assert!(out.contains(&Deed::Attack(0)) && catch(&out, true), "{what}: {out:?}");
+            assert!(!spell(&out) && !rune(&out));
+            assert!(brain.news().contains(&"lets Ana go: nothing left to fight with".into()));
+            assert!(brain.mover.goal().is_some_and(|p| p.x < 115 && !brain.knowledge().is_safe(p)));
+        }
+    }
+
+    #[test]
     fn the_duel_takes_over_and_runs_from_a_bad_fight() {
         let (mut brain, mut world) = meeting(Skull::Red);
         assert!(decide(&mut brain, &world).contains(&Deed::Attack(ANA)));

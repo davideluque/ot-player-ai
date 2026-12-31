@@ -48,6 +48,15 @@ fn a_flight_ends_a_hunt_but_not_the_way_to_a_shop() {
     assert!(!goes_on(walk, true, RAT));
     assert!(!goes_on(walk, false, ANA));
 
+    // The way home waits through the whole flight, even if the mark lifts first.
+    let (mut brain, mut world) = in_the_street(walk, 8);
+    brain.shared.bots.borrow_mut().insert("ana".into());
+    brain.shared.online.borrow_mut().insert("ana".into());
+    world.conditions = Conditions::NONE.with(ot_game::Condition::ProtectionZoneBlock);
+    assert!(bitten(&mut brain, &mut world, ANA, 1.1));
+    world.conditions = Conditions::NONE;
+    assert!(bitten(&mut brain, &mut world, ANA, 1.3));
+
     let on_the_run = || {
         let (mut brain, mut world) = in_the_street(walk, 8);
         assert!(bitten(&mut brain, &mut world, RAT, 1.1));
@@ -193,11 +202,182 @@ fn with_no_plan_left_after_a_flight_it_walks_to_safety_before_it_rests() {
     world.pos = Some(street);
     assert!(!walks_out(&mut fled, &world, 43..280), "that is over");
     assert!(!walks_out(&mut after(false), &world, 1..40), "nothing was after it");
-    // Shut out after a fight with a player, it does not stand and wait for that to end:
-    // its plans go on, and it sets out once it may.
+    // Shut out after a fight with a player, it sets out only once it may.
     world.conditions = Conditions::NONE.with(ot_game::Condition::ProtectionZoneBlock);
     let mut shut = after(true);
     assert!(!walks_out(&mut shut, &world, 1..40) && shut.gets_out.is_some());
     world.conditions = Conditions::NONE;
     assert!(walks_out(&mut shut, &world, 40..120));
+}
+
+#[test]
+fn the_mark_holds_up_a_shop_visit_without_costing_a_try() {
+    let (mut brain, mut world) = beside_a_shop(crate::world::tests::CLUB, true, 200, &[(HAM, HAM_PRICE)]);
+    crate::world::tests::stand_at(&mut world, Position::new(106, 102, 7));
+    appears(&mut world, 0x8000_0001, "Rashid", Position::new(108, 102, 7));
+    has(&mut world, 200, 100);
+    world.stats.free_capacity = 100_000;
+    let shop = brain.behavior.goals.iter().position(|g| g.name == "shop").unwrap();
+    brain.chooser.turned_for_tests(shop, 1.0);
+    brain.tick(&world, 1.0, &mut Vec::new());
+    assert_eq!(brain.status.goal.as_deref(), Some("shop"));
+    assert!(brain.at_a_counter);
+    let before = brain.status.changes_of_mind;
+    world.conditions = Conditions::NONE.with(ot_game::Condition::ProtectionZoneBlock);
+    for second in 2..902 {
+        let mut out = Vec::new();
+        brain.tick(&world, f64::from(second), &mut out);
+        assert!(brain.mover.goal().is_none() && !brain.at_a_counter);
+        assert_eq!(brain.chooser.current, Some(shop));
+        assert!(brain.status.stuck.is_empty() && brain.wants_a_break().is_none());
+    }
+    assert_eq!(brain.status.changes_of_mind, before);
+    world.conditions = Conditions::NONE;
+    brain.tick(&world, 902.0, &mut Vec::new());
+    assert_eq!(brain.chooser.current, Some(shop));
+    assert!(brain.at_a_counter, "{}", brain.status.activity);
+}
+
+#[test]
+fn even_without_crossed_swords_the_mark_delays_a_planned_break() {
+    let mut brain = brain("[plan.main]\nsteps = [{ wait = 5 }, { offline = [30, 30] }]\n");
+    let mut world = world();
+    world.conditions = Conditions::NONE.with(tree::IN_A_FIGHT);
+    brain.tick(&world, 1.0, &mut Vec::new());
+    brain.tick(&world, 7.0, &mut Vec::new());
+    world.conditions = Conditions::NONE.with(ot_game::Condition::ProtectionZoneBlock);
+    brain.tick(&world, 8.0, &mut Vec::new());
+    assert_eq!(brain.wants_a_break(), None);
+    world.conditions = Conditions::NONE;
+    brain.tick(&world, 9.0, &mut Vec::new());
+    assert_eq!(brain.wants_a_break(), Some(1800.0));
+}
+
+#[test]
+fn only_the_rare_hunter_goes_on_with_a_mark() {
+    for hunts in [false, true] {
+        let (mut brain, mut world) = among_snakes(false);
+        brain.temper.hunts_marked = if hunts { 1.0 } else { 0.0 };
+        let beside = world.pos.unwrap().offset(-1, 0).unwrap();
+        appears(&mut world, RAT, "Snake", beside);
+        brain.tick(&world, 1.0, &mut Vec::new());
+        assert_eq!(brain.reflexes.target(), Some(RAT));
+        world.conditions = Conditions::NONE.with(ot_game::Condition::ProtectionZoneBlock);
+        brain.tick(&world, 2.0, &mut Vec::new());
+        assert_eq!(brain.hiding, !hunts);
+        assert_eq!(brain.reflexes.target(), hunts.then_some(RAT));
+    }
+}
+
+#[test]
+fn marked_it_takes_the_ladder_before_the_pursuer_gets_there() {
+    use crate::knowledge::tests::{on, storeys, HOUSE, LADDER};
+    let knowledge = Rc::new(storeys(&HOUSE));
+    let mut brain = brain_with("[plan.main]\nsteps = [{ wait = 500 }]\n", Shared { knowledge, ..Shared::default() });
+    let mut world = world();
+    crate::world::tests::stand_at(&mut world, on(1, 4, 7));
+    let thing = ot_game::Thing::Item(ot_game::Item::new(LADDER));
+    world.apply(ot_game::Report::TileAdd { pos: on(2, 4, 7), stack_pos: 1, thing }, 0.0, &mut Vec::new());
+    appears(&mut world, ANA, "Ana", on(5, 4, 7));
+    brain.shared.bots.borrow_mut().insert("ana".into());
+    brain.shared.online.borrow_mut().insert("ana".into());
+    brain.temper.attacks = false;
+    world.conditions = Conditions::NONE.with(ot_game::Condition::ProtectionZoneBlock);
+    let mut out = Vec::new();
+    brain.tick(&world, 1.0, &mut out);
+    assert!(out.iter().any(|d| matches!(d, Deed::UseItem { item_id: LADDER, .. })), "{out:?}");
+    crate::world::tests::stand_at(&mut world, on(2, 5, 6));
+    brain.tick(&world, 2.0, &mut Vec::new());
+    assert_eq!(brain.mover.goal(), None);
+    // Somebody else comes by, long after the fight.
+    appears(&mut world, ANA + 1, "Ben", on(1, 5, 6));
+    let mut out = Vec::new();
+    brain.tick(&world, 890.0, &mut out);
+    assert!(out.iter().any(|d| matches!(d, Deed::Walk(_))), "{out:?}");
+}
+
+#[test]
+fn a_losing_bot_runs_away_until_the_temple_opens() {
+    use crate::world::tests::stand_at;
+    let street = [".......::T::", ".......:::::", ".......:::::"];
+    let start = Position::new(105, 101, 7);
+    let pursuer = Position::new(106, 101, 7);
+    for marked in [false, true] {
+        let knowledge = Rc::new(crate::knowledge::tests::knowledge(&street));
+        let plan = format!("[plan.main]\nsteps = [{{ wait = 500 }}]\n{RUNS}");
+        let mut brain = brain_with(&plan, Shared { knowledge, ..Shared::default() });
+        brain.reflexes.pace = Default::default();
+        let mut world = world();
+        stand_at(&mut world, start);
+        appears(&mut world, ANA, "Ana", pursuer);
+        has(&mut world, 20, 100);
+        if marked {
+            world.conditions = Conditions::NONE.with(ot_game::Condition::ProtectionZoneBlock);
+        }
+        brain.on_events(&world, &[Event::AttackedBy { id: ANA }], 1.0);
+        let out = does(&mut brain, &mut world, 1..2);
+        assert!(out.iter().any(|d| matches!(d, Deed::Walk(_))), "{out:?}");
+        if !marked {
+            assert!(
+                brain.knowledge().is_safe(world.pos.unwrap())
+                    || brain.mover.goal().is_some_and(|p| brain.knowledge().is_safe(p))
+            );
+            continue;
+        }
+        let mut at = start;
+        assert!(brain.fleeing);
+        for deed in out {
+            if let Deed::Walk(dir) = deed {
+                at = at.step(dir).unwrap();
+                assert!(!brain.knowledge().is_safe(at));
+            }
+        }
+        assert!(at.distance(pursuer) > start.distance(pursuer));
+        world.conditions = Conditions::NONE;
+        brain.on_events(&world, &[Event::AttackedBy { id: ANA }], 3.0);
+        brain.tick(&world, 3.0, &mut Vec::new());
+        assert!(brain.mover.goal().is_some_and(|p| brain.knowledge().is_safe(p)));
+    }
+}
+
+#[test]
+fn boxed_in_by_walls_and_the_temple_it_holds_its_ground() {
+    use crate::world::tests::stand_at;
+    let knowledge = Rc::new(crate::knowledge::tests::knowledge(&["#####", "#..T:", "###::"]));
+    let plan = format!("[plan.main]\nsteps = [{{ walk_to = \"temple\" }}]\n{RUNS}");
+    let mut brain = brain_with(&plan, Shared { knowledge, ..Shared::default() });
+    let mut world = world();
+    stand_at(&mut world, Position::new(102, 101, 7));
+    appears(&mut world, ANA, "Ana", Position::new(101, 101, 7));
+    world.conditions = Conditions::NONE.with(ot_game::Condition::ProtectionZoneBlock);
+    has(&mut world, 20, 100);
+    for second in 1..=30 {
+        let now = f64::from(second);
+        brain.on_events(&world, &[Event::AttackedBy { id: ANA }], now);
+        let mut out = Vec::new();
+        brain.tick(&world, now, &mut out);
+        assert!(!out.iter().any(|d| matches!(d, Deed::Walk(_))), "{out:?}");
+        assert_eq!(brain.mover.goal(), None);
+    }
+}
+
+#[test]
+fn being_called_out_of_the_game_still_waits_for_the_fight() {
+    let (mut brain, mut world) = in_the_street("[plan.main]\nsteps = [{ wait = 500 }]\n", 8);
+    world.conditions = Conditions::NONE.with(tree::IN_A_FIGHT).with(ot_game::Condition::ProtectionZoneBlock);
+    brain.making_room = Some((0.0, Some(0.0)));
+    brain.make_room(&world, 1.0);
+    assert!(!brain.to_shelter && brain.wants_a_break().is_none());
+    world.conditions = Conditions::NONE.with(ot_game::Condition::ProtectionZoneBlock);
+    brain.make_room(&world, 2.0);
+    assert_eq!(brain.wants_a_break(), Some(0.0));
+
+    // A stop already asks for logout. While the server refuses, it still takes cover once allowed.
+    brain.leave(&mut Vec::new());
+    world.conditions = world.conditions.with(tree::IN_A_FIGHT);
+    brain.survive(&world, 3.0, &mut Vec::new());
+    assert!(!brain.walks_out(&world));
+    world.conditions = Conditions::NONE.with(tree::IN_A_FIGHT);
+    brain.survive(&world, 4.0, &mut Vec::new());
+    assert!(brain.walks_out(&world));
 }

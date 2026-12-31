@@ -1067,6 +1067,11 @@ impl Knowledge {
         self.links.iter().enumerate().filter(move |(i, _)| used.contains(&(*i as u32))).map(|(_, link)| link)
     }
 
+    /// Passages on this stretch of floor.
+    pub(crate) fn exits(&self, here: Position) -> impl Iterator<Item = &Link> {
+        self.links_from.get(&self.patch(here)).into_iter().flatten().map(move |&i| &self.links[i as usize])
+    }
+
     fn region_size(&self, region: u16) -> u32 {
         self.region_sizes.get(usize::from(region)).copied().unwrap_or(0)
     }
@@ -1610,7 +1615,7 @@ impl Knowledge {
     ) -> Option<Vec<Position>> {
         let mut points = Vec::new();
         self.follow(from, to, near, |at, end, reach, landing| {
-            points.extend(self.stretch(at, end, reach, whim, &fears_on_floor(fears, at.z))?);
+            points.extend(self.stretch(at, end, reach, whim, &fears_on_floor(fears, at.z), false)?);
             points.extend(landing);
             Some(())
         })?;
@@ -1646,16 +1651,22 @@ impl Knowledge {
     }
 
     /// A route that stays on one floor.
-    fn stretch(
+    pub(crate) fn stretch(
         &self,
         from: Position,
         to: Position,
         near: u32,
         whim: u64,
         feared: &impl Fn(Position) -> bool,
+        shut_out: bool,
     ) -> Option<Vec<Position>> {
         let wild = self.through_the_wild(from, to);
-        let extra = |p| self.dislike(p, wild, whim, feared).map(|(cost, _)| cost);
+        let extra = |p| {
+            if shut_out && self.is_safe(p) {
+                return None;
+            }
+            self.dislike(p, wild, whim, feared).map(|(cost, _)| cost)
+        };
         let diagonal = self.rules.walking.diagonal_steps;
         let steps = find_path_by(from, to, near, ROUTE_SEARCH_NODES, diagonal, extra)?;
         let mut at = from;
@@ -1745,7 +1756,7 @@ impl Knowledge {
             // safe and unsafe paths, or say whether it fits its own tile budget.
             let mut check = || {
                 *checked.entry((to, near)).or_insert_with(|| {
-                    self.stretch(from, to, near, 0, &feared).is_some_and(|way| way.iter().all(|p| !feared(*p)))
+                    self.stretch(from, to, near, 0, &feared, false).is_some_and(|way| way.iter().all(|p| !feared(*p)))
                 })
             };
             // Within reach, both searches take the cheapest tile, then the first in position order.
