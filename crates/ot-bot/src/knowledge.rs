@@ -726,6 +726,16 @@ impl Knowledge {
         self.flags(pos) & bit::WILD != 0
     }
 
+    pub(crate) fn near_safety(&self, at: Position, tiles: u32) -> bool {
+        let near = |p: Position| p.z == at.z && p.distance(at) < tiles;
+        self.temples.iter().copied().any(near)
+            || self.places.iter().any(|p| {
+                matches!(p.kind, PlaceKind::Temple | PlaceKind::Depot)
+                    && (near(p.center) || p.spots.iter().any(|spot| near(spot.pos)))
+            })
+            || around(at, tiles.saturating_sub(1)).any(|p| self.is_safe(p))
+    }
+
     pub fn is_safe(&self, pos: Position) -> bool {
         self.flags(pos) & bit::SAFE != 0
     }

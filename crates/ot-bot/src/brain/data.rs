@@ -132,7 +132,33 @@ pub struct PlanDef {
 }
 
 #[derive(Clone, Debug, PartialEq)]
+pub struct Hunts {
+    pub skulls: bool,
+    pub never: Vec<String>,
+    pub stranger: f64,
+    pub rival: f64,
+    pub enemy: f64,
+    pub far_from_safety: u32,
+    pub weakest: f64,
+}
+
+impl Default for Hunts {
+    fn default() -> Self {
+        Self {
+            skulls: false,
+            never: Vec::new(),
+            stranger: 0.6,
+            rival: 0.75,
+            enemy: 0.9,
+            far_from_safety: 15,
+            weakest: 0.5,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
 pub struct Behavior {
+    pub hunts: Hunts,
     pub temperaments: Temperaments,
     pub goals: Vec<GoalDef>,
     pub plans: BTreeMap<String, PlanDef>,
@@ -331,6 +357,26 @@ fn as_number(value: &Value) -> Option<f64> {
         Value::Float(f) if f.is_finite() => Some(*f),
         _ => None,
     }
+}
+
+fn parse_hunts(entry: &Value, at: String) -> Result<Hunts> {
+    let mut f = Fields::new(entry, at.clone())?;
+    let missing = |key: &str| anyhow!("{at}: needs `{key}`");
+    let skulls =
+        f.get("skulls").and_then(Value::as_bool).ok_or_else(|| anyhow!("{at}: `skulls` must be true or false"))?;
+    let never = f.names("never")?;
+    let red = f.get("red").ok_or_else(|| missing("red"))?;
+    let mut red = Fields::new(red, format!("{at}.red"))?;
+    let mut chance = |key: &'static str| red.number_in(key, 0.0, 1.0)?.ok_or_else(|| missing(key));
+    let (stranger, rival, enemy) = (chance("stranger")?, chance("rival")?, chance("enemy")?);
+    red.finish()?;
+    let far_from_safety = f.tiles_in("far_from_safety", 1, 100)?.ok_or_else(|| missing("far_from_safety"))?;
+    let weakest = f.number_in("weakest", 0.0, 1.0)?.ok_or_else(|| missing("weakest"))?;
+    if weakest == 0.0 {
+        bail!("{at}: `weakest` must be greater than zero");
+    }
+    f.finish()?;
+    Ok(Hunts { skulls, never, stranger, rival, enemy, far_from_safety, weakest })
 }
 
 fn parse_goal(name: &str, value: &Value, at: String) -> Result<GoalDef> {
@@ -756,6 +802,7 @@ impl Behavior {
         let mut hunt_memory = None;
         let mut sleep = None;
         let mut temperaments = Temperaments::default();
+        let mut hunts = None;
         let mut company = super::company::CompanyDefs::default();
         let mut talk: Option<super::talk::TalkDefs> = None;
         let mut relations = RelationDefs::default();
@@ -884,6 +931,12 @@ impl Behavior {
                                 late,
                             });
                         }
+                        "players" if name == "hunts" => {
+                            if hunts.is_some() {
+                                bail!("{at}: the hunts are already set in another place");
+                            }
+                            hunts = Some(parse_hunts(entry, at)?);
+                        }
                         "players" => {
                             if name == "says" {
                                 let mut f = Fields::new(entry, at.clone())?;
@@ -912,7 +965,7 @@ impl Behavior {
                                 continue;
                             }
                             if name != "attacks" {
-                                bail!("{at}: unknown (known: attacks, says)");
+                                bail!("{at}: unknown (known: attacks, hunts, says)");
                             }
                             // One switch, in one place: a second file must not
                             // quietly turn it the other way.
@@ -1302,6 +1355,7 @@ impl Behavior {
         let answers = talk.iter().flat_map(|talk| &talk.tongues).flat_map(|tongue| &tongue.answers);
         company.about_bots = answers.flat_map(|answer| answer.decides.clone()).collect();
         let behavior = Behavior {
+            hunts: hunts.unwrap_or_default(),
             temperaments,
             goals,
             plans,
@@ -1554,6 +1608,40 @@ steps = [{ wait = [1, 3] }, { turn = "random" }, { turn = "north" }, { wait = 2 
         assert_eq!(behavior.temperaments.real_players, RealPlayers::Off);
         let names: Vec<_> = behavior.temperaments.kinds.iter().map(|k| (k.name.as_str(), k.steals, k.helps)).collect();
         assert_eq!(names, [("kind", false, 0.5), ("thief", true, 0.0)]);
+    }
+
+    #[test]
+    fn hunts_need_one_complete_table_with_chances_and_distances_that_make_sense() {
+        let hunts = r#"
+[players.hunts]
+skulls = true
+never = ["  AnA  "]
+red = { stranger = 0.6, rival = 0.75, enemy = 0.9 }
+far_from_safety = 15
+weakest = 0.5
+"#;
+        let settings = format!("{GOOD}{hunts}");
+        let expected = Hunts { skulls: true, never: vec!["ana".into()], ..Hunts::default() };
+        assert_eq!(load(&settings).unwrap().hunts, expected);
+        for (from, to) in [
+            ("skulls = true", "skulls = 1"),
+            ("skulls = true", "skulls = true\nwhite = true"),
+            ("AnA", " "),
+            ("0.6", "nan"),
+            ("0.75", "-0.1"),
+            ("0.9", "1.1"),
+            ("enemy = 0.9", "enemy = 0.9, friend = 0.1"),
+            ("enemy = 0.9", "other = 0.9"),
+            ("15", "0"),
+            ("15", "1.5"),
+            ("weakest = 0.5", "weakest = 0"),
+            ("weakest = 0.5", "weakest = 1.1"),
+            ("weakest = 0.5", ""),
+        ] {
+            assert!(load(&settings.replace(from, to)).is_err(), "{from} became {to}");
+        }
+        let files = [("a.toml".into(), settings), ("b.toml".into(), hunts.into())];
+        assert!(Behavior::from_sources(&files, &[], crate::profile::rules()).is_err());
     }
 
     #[test]

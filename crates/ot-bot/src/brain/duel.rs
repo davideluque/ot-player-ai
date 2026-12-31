@@ -510,7 +510,7 @@ pub fn way_out(knowledge: &Knowledge, here: Position, foe: Position, rng: &mut R
 
 /// Our own haste or boots can exaggerate the gap. Use the higher estimate
 /// from our speed and a new character's. Below that speed assume a slow spell.
-fn level_of(world: &World, foe: &Creature, blow: f64) -> f64 {
+pub(super) fn level_of(world: &World, foe: &Creature, blow: f64) -> f64 {
     let mine = f64::from(world.stats.level);
     let walking = &world.rules.walking;
     let my_speed = world.me().map_or(walking.usual_speed, |me| me.speed);
@@ -583,6 +583,12 @@ impl Brain {
 
     /// Drops any target the bot may not fight, whatever led to it.
     pub(super) fn keep_the_peace(&mut self, world: &World, now: f64, out: &mut Vec<Deed>) {
+        // Even under "full", and even for another bot, the hunt needs fresh permission.
+        if self.skull_hunt.target().is_some() {
+            let allowed = self.guard_skull_hunt(world, now);
+            self.reflexes.keep_the_peace(world, |_| allowed, out);
+            return;
+        }
         // One who attacks may be fought off, and nobody a moment longer than they do.
         let defends = self.behavior.temperaments.real_players == RealPlayers::Defend;
         let attackers = if defends { self.names_of_attackers(world, now) } else { Vec::new() };
@@ -699,6 +705,7 @@ impl Brain {
             let (lines, voice) = (&self.behavior.temperaments.quarrel_lines, &mut self.voice);
             self.quarrels.answer(&name, &mood, lines, people, voice, &mut self.rng, now);
         }
+        let choice = self.skull_choice(&eye, people, now);
         let request = self.request_for_help(world, &eye, here, may_fight, people, now);
         if let Some(id) = stopped {
             self.reflexes.they_stopped(id);
@@ -709,6 +716,7 @@ impl Brain {
             || !blows.is_empty()
             || harmless
             || kit.armed != pack::Armed::Ready
+            || self.skull_hunt.target().is_some()
             || self.rescuer.whom().is_some();
         // Monsters come first, for whoever helps as for whoever is struck.
         let held_up = monsters > 0 || self.reflexes.target().is_some_and(|id| self.reflexes.helping != Some(id));
@@ -721,6 +729,9 @@ impl Brain {
             self.reflexes.stand_down(&mut self.mover, out);
         }
         self.reflexes.helping = helping;
+        if let Some((id, chance)) = choice.filter(|_| !busy && help.is_none()) {
+            self.choose_skull(world, id, chance);
+        }
         let fights = fights.or(helping);
         Response { monsters, at_it, advice: Advice { fights, ..advice }, help, begins, easy, hides }
     }

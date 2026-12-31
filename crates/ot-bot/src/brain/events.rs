@@ -161,9 +161,12 @@ impl Brain {
                 visit.fallback = None;
             }
         }
+        self.skull_hunt.saw_death(events);
         let died = events.contains(&Event::Died);
         let visit = self.visit.as_ref().map(|v| v.center);
         if died {
+            let both = self.skull_hunt.target().is_some_and(|id| world.dead_creature(id).is_some());
+            self.end_skull_hunt("died in the fight", both);
             self.in_city = None;
             // Death makes the pack forget which bag was open.
             self.finish_visit(world, now);

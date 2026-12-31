@@ -261,6 +261,8 @@ pub struct Me<'a> {
     pub careful: bool,
     /// A player it decided to fight in defence of itself or a friend.
     pub fights: Option<u32>,
+    /// A hunt checked again for this strike.
+    pub(super) skull_target: Option<u32>,
     /// It has nothing to fight with, such as a bow without arrows or a wand without mana.
     pub harmless: bool,
     /// What it is about leads it somewhere: it does not just stand there.
@@ -1002,7 +1004,8 @@ impl Reflexes {
     fn may_answer(&self, around: &Surroundings, me: Me, foe: &Creature, now: f64) -> bool {
         let world = around.world;
         let fresh = |(id, at)| id == foe.id && now - at <= LET_GO_SECONDS;
-        me.fights == Some(foe.id)
+        let hunted = me.skull_target == Some(foe.id) && matches!(foe.skull, Skull::Red | Skull::Black);
+        (hunted || me.fights == Some(foe.id))
             // It may be the burn that still hurts, and not they.
             && !self.lingers(world.conditions, now)
             && self.catch_off == Some(foe.id)
@@ -1013,7 +1016,7 @@ impl Reflexes {
             && !around.knowledge.is_safe(foe.pos)
             && !world.conditions.has(ot_game::Condition::InProtectionZone)
             && marked_foe(foe)
-            && (self.helping == Some(foe.id) || self.blows_of_players(world, now).into_iter().any(fresh))
+            && (hunted || self.helping == Some(foe.id) || self.blows_of_players(world, now).into_iter().any(fresh))
     }
 
     fn can_hurt(&self, around: &Surroundings, s: &Spell, foe: &Creature, now: f64) -> bool {
@@ -2156,11 +2159,13 @@ impl Brain {
         let supplies::Stock { kit, mana, keeps_mana, .. } = hunt.stock;
         let Fight { here, nearby, brave, bare, careful, harmless, walking, .. } = *fight;
         let blows = &nearby.blows;
+        let pursuit = self.follow_skull(world, fight, people, now, out);
         let goals = &self.behavior.goals;
         let defs = &self.behavior.reflexes;
         let duel::Response { monsters, advice, .. } = fight.response;
         let help = fight.response.help.take();
         let duel::Advice { fights, runs, away, stays, .. } = advice;
+        let fights = fights.filter(|id| !self.skull_hunt.stopped(*id));
         let around = Surroundings {
             world,
             knowledge: &self.shared.knowledge,
@@ -2221,6 +2226,7 @@ impl Brain {
             brave,
             careful,
             fights,
+            skull_target: None,
             harmless,
             on_its_way: walking || now - self.turned_at < SETS_OUT_SECONDS,
             in_company: !own_plans,
@@ -2253,8 +2259,15 @@ impl Brain {
             Some(Urge::Fight { id }) if (self.plan_fights || !own_plans) && monster(&id) => None,
             urge => urge,
         };
+        let urge = urge.or_else(|| pursuit.map(|id| Urge::Fight { id }));
         let free = !asked_lately && !self.reflexes.remedy_pending(now);
-        if free && remedy.is_none() && blows.is_empty() && fights.is_none() && !self.company.is_leaving() {
+        if free
+            && remedy.is_none()
+            && blows.is_empty()
+            && fights.is_none()
+            && pursuit.is_none()
+            && !self.company.is_leaving()
+        {
             let with = self.company.with();
             let ally = |r: &Reflexes, c: &crate::world::Creature| {
                 let bands = self.shared.bands.borrow();
@@ -2267,17 +2280,23 @@ impl Brain {
             remedy = self.reflexes.heal_friend(defs, &around, me, &self.pack, ally, &mut self.rng, now, out);
         }
         if free && remedy.is_none() {
-            // Never in a fight the bot started itself, nor at a friend, who hardly meant it.
+            // Ordinary defence excludes fights we picked. A hunt needs its own fresh permission.
             let lawful =
                 |name: &str| !people.picked_on(name, now) && !people.tie(name).good() && !self.hunts_beside(name);
             let fights = fights.filter(|&id| {
                 urge == Some(Urge::Fight { id }) && world.creatures.get(&id).is_some_and(|c| lawful(&c.name))
             });
-            let attack = self.reflexes.strike(defs, &around, Me { fights, ..me }, &mut self.rng, now, out);
+            let skull_target = self.skull_target(world, people, now).filter(|&id| urge == Some(Urge::Fight { id }));
+            let caster = Me { fights, skull_target, ..me };
+            let attack = self.reflexes.strike(defs, &around, caster, &mut self.rng, now, out);
             if let Some(what) = attack {
                 if let Some(foe) = self.target(world).filter(|c| c.kind == CreatureKind::Player) {
-                    let log = format!("answers {} with {what}", foe.name);
-                    self.notes.push(Topic::Fight.story(format!("fights back with {what}")).in_log(log));
+                    if skull_target == Some(foe.id) {
+                        self.notes.push(Topic::Fight.story(format!("uses {what} against {}", foe.name)));
+                    } else {
+                        let log = format!("answers {} with {what}", foe.name);
+                        self.notes.push(Topic::Fight.story(format!("fights back with {what}")).in_log(log));
+                    }
                 }
             }
         }
@@ -2348,6 +2367,7 @@ mod tests {
         brave: 0.5,
         careful: false,
         fights: None,
+        skull_target: None,
         harmless: false,
         on_its_way: false,
         in_company: false,

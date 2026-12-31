@@ -1,4 +1,4 @@
-//! A skull can make a bot leave, never give it a target.
+//! When a skull makes a bot watch or leave.
 
 use super::{company, reflexes, Brain, Story, World, HEALTH_TO_GO_ALONG, IN_TROUBLE_SHARE};
 use crate::pathfind::find_path;
@@ -70,13 +70,18 @@ impl Brain {
                 }
                 // Once on guard it keeps watching even at the edge of the screen.
                 if matches!(self.skulls.get(&name), Some(Decision::Watching)) || within_reach(world, here, c.pos) {
-                    nearby.push((name, colour));
+                    let at = if self.hunts_skulls() && c.skull != Skull::White {
+                        self.skull_hunt.thinking(&name)
+                    } else {
+                        None
+                    };
+                    nearby.push((name, colour, c.id, at));
                 }
             }
         }
         // The name survives a change of creature id. Only leaving outlasts the meeting.
         self.skulls.retain(|name, choice| {
-            matches!(choice, Decision::Left { until, .. } if now < *until) || nearby.iter().any(|(who, _)| who == name)
+            matches!(choice, Decision::Left { until, .. } if now < *until) || nearby.iter().any(|(who, ..)| who == name)
         });
         // While defending itself it leaves the decision and the flight to the duel.
         if nearby.is_empty() || !blows.is_empty() {
@@ -92,10 +97,15 @@ impl Brain {
         let (least, most) = self.behavior.company.skull_seconds;
         let mut watching = false;
         let mut leaves = None;
-        for (name, colour) in nearby {
-            let choice =
-                self.skulls.entry(name).or_insert_with(|| Decision::Thinking(now + self.rng.range(least, most)));
-            let thinks = matches!(choice, Decision::Thinking(at) if now < *at);
+        for (name, colour, id, at) in nearby {
+            // Give the hunt the same moment to decide. If it declines, fear takes its usual course.
+            let choice = self
+                .skulls
+                .entry(name)
+                .or_insert_with(|| Decision::Thinking(at.unwrap_or_else(|| now + self.rng.range(least, most))));
+            let thinks = at.is_some()
+                || self.skull_hunt.considering(id)
+                || matches!(choice, Decision::Thinking(at) if now < *at);
             if !thinks && !waits && matches!(choice, Decision::Thinking(_)) {
                 if stays {
                     *choice = Decision::Watching;

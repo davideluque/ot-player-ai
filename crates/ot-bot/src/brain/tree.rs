@@ -185,7 +185,7 @@ const OVERTIME_SECONDS: f64 = 90.0;
 /// without a cause over a day, from the death of each, and the third may bring the red
 /// skull. With more than half a day between them three do not fit into a day, unless the
 /// other one hits back and the first fight goes on for an hour.
-const PICKED_FIGHT_SECONDS: f64 = 90.0;
+pub(super) const PICKED_FIGHT_SECONDS: f64 = 90.0;
 pub const PICK_A_FIGHT_AGAIN_SECONDS: f64 = 12.5 * 3600.0;
 // The first falls at the very end of its fight, the third in the first moment of its own.
 const _: () = assert!(2.0 * PICK_A_FIGHT_AGAIN_SECONDS - PICKED_FIGHT_SECONDS > 24.0 * 3600.0);
@@ -1286,6 +1286,7 @@ impl Node {
                     ctx.prowl.hide(ctx.world, ctx.knowledge, ours, ctx.mover, ctx.rng, ctx.now);
                     busy_with = Some("keeping out of sight".to_string());
                 }
+                // Skull hunts can also begin on a walk. Like duels they interrupt the plan.
                 // The rare one that picks fights: with somebody it can beat, and unseen.
                 let mut strikes = None;
                 if !(ctx.temper.attacks && ctx.begins) || moving_on.sent_away.is_some() {
@@ -1508,6 +1509,17 @@ impl Node {
             }
             Kind::Sail { .. } => false,
             _ => self.leads_somewhere(),
+        }
+    }
+
+    pub(super) fn sent_away(&self) -> bool {
+        match &self.kind {
+            Kind::Sequence { children, at } | Kind::FirstOf { children, at } => {
+                children.get(*at).is_some_and(Node::sent_away)
+            }
+            Kind::OneOf { children, chosen } => chosen.and_then(|i| children.get(i)).is_some_and(Node::sent_away),
+            Kind::Hunt { moving_on, .. } => moving_on.sent_away.is_some(),
+            _ => false,
         }
     }
 
