@@ -61,7 +61,7 @@ struct InVain {
     seen: f64,
     /// When it last was where its blows can land.
     struck: f64,
-    /// A wound that might be from a lasting spell leaves this turn in doubt.
+    /// A wound that might be from a spell leaves this turn in doubt.
     unsure_until: f64,
 }
 
@@ -73,6 +73,8 @@ pub struct Dull {
     tried: HashMap<u32, (u16, f64)>,
     /// The weapon and the monster's name in small letters, and until when that counts.
     known: HashMap<(u16, String), f64>,
+    /// Of those, the ones in sight it can still hurt with a spell this turn.
+    pub(super) by_spell: Vec<u32>,
     /// The spell's words and the monster's name, how often in vain, and until when.
     spells: HashMap<(String, String), (u8, f64)>,
     /// Only while the spell could still wound the monster.
@@ -224,23 +226,20 @@ impl Dull {
     pub fn is_wounded(&mut self, id: u32, target: bool, turn: f64, now: f64) {
         let weapon = self.fights.get(&id).is_some_and(|fight| now - fight.struck <= LANDS_SECONDS);
         let only_spell = !weapon && self.casts.iter().filter(|cast| cast.id == id).count() == 1;
-        let mut lasting = false;
+        let mut spell = false;
         for cast in self.casts.iter_mut().filter(|cast| cast.id == id) {
             if only_spell && cast.alone {
                 cast.effect = Effect::Hurt;
             } else if matches!(cast.effect, Effect::Unhurt) {
                 cast.effect = Effect::Unclear;
             }
-            if cast.lasting && !lasting {
-                if weapon && now - cast.at <= ANSWER_SECONDS {
-                    cast.pending_wound = Some((target, now));
-                }
-                lasting = true;
+            if !spell && weapon && now - cast.at <= ANSWER_SECONDS {
+                cast.pending_wound = Some((target, now));
             }
+            spell = true;
         }
-        // Neither credit the weapon nor count a blow against it. A good wand may
-        // wound every turn. Only the quiet time between burns tells against it.
-        if lasting {
+        // While a spell could still land, neither credit the weapon nor count a blow against it.
+        if spell {
             if let Some(fight) = self.fights.get_mut(&id) {
                 fight.unsure_until = now + turn;
             }
@@ -280,12 +279,14 @@ impl Dull {
         self.let_be.clear();
     }
 
-    /// Whether it knows that what it holds does nothing to this one, or has given up on it.
+    /// Whether it can do nothing to this one, or has given up on it.
     pub fn against(&self, world: &World, foe: &Creature, now: f64) -> bool {
         if foe.kind == CreatureKind::Monster && self.let_be.get(&foe.id).is_some_and(|until| now < *until) {
             return true;
         }
-        foe.kind == CreatureKind::Monster && self.does_nothing_to(world, &foe.name, now)
+        foe.kind == CreatureKind::Monster
+            && !self.by_spell.contains(&foe.id)
+            && self.does_nothing_to(world, &foe.name, now)
     }
 
     /// What it has learnt about this kind of monster with the weapon in hand.

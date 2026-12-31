@@ -1062,7 +1062,7 @@ impl Node {
                 // the nearest thing worth going for.
                 given_up.retain(|(_, until)| *until > ctx.now);
                 let mut skip: Vec<u32> = given_up.iter().map(|(id, _)| *id).collect();
-                // And nothing its weapon does no harm to, nor on with one of those.
+                // And nothing it cannot hurt, nor on with one of those.
                 let in_vain = ctx.reflexes.all_in_vain(ctx.world, ctx.now);
                 skip.extend(&in_vain);
                 if ctx.reflexes.target().is_some_and(|id| in_vain.contains(&id)) {
@@ -1158,8 +1158,11 @@ impl Node {
                 // What it is fighting and what is at it come first; then the bodies;
                 // then, while there is time, the next one.
                 let (mut busy_with, mut picking) = (None, false);
-                let attacker = within_reach.or_else(|| attacking.iter().copied().find(|id| !skip.contains(id)));
-                let at_it = [ctx.reflexes.target(), attacker];
+                let by_spell = &ctx.reflexes.dull.by_spell;
+                let foes = attacking.iter().copied().filter(|id| !skip.contains(id));
+                let attacker = foes.min_by_key(|id| (by_spell.contains(id), Some(*id) != within_reach));
+                let mut at_it = [ctx.reflexes.target(), attacker];
+                at_it.sort_by_key(|foe| foe.is_some_and(|id| by_spell.contains(&id)));
                 for id in at_it.into_iter().flatten().filter(|_| !overtime && !off) {
                     busy_with = busy_with.or_else(|| ctx.reflexes.engage(id, &around, ctx.mover, ctx.now, ctx.out));
                 }
@@ -1282,8 +1285,10 @@ impl Node {
                     }
                 }
                 if let (None, true, None, None) = (&busy_with, looking, &leaves, strikes) {
-                    let next =
-                        |skip: &[u32]| hunting::prey(ctx.world, ground, here, skip, &fears, ctx.hunter.pushy, &theirs);
+                    let next = |skip: &[u32]| {
+                        let targets = (skip, ctx.reflexes.dull.by_spell.as_slice());
+                        hunting::prey(ctx.world, ground, here, targets, &fears, ctx.hunter.pushy, &theirs)
+                    };
                     // One or the other escapes its notice as long as there are more.
                     let seen = ctx.world.visible_creatures().map(|c| c.id);
                     let overlooked: Vec<u32> = seen.filter(|id| ctx.reflexes.pace.overlooks(*id)).collect();
