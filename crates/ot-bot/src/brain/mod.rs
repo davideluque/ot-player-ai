@@ -828,8 +828,10 @@ impl Brain {
             // What there is to do is another matter here; and a trip that ended
             // in some other way than by boat is over.
             self.can_hunt_known_until = 0.0;
-            // The passage from the island ends at the temple. Let Sailing tell of it.
-            if self.journey.as_ref().is_some_and(|j| j.to == city && !matches!(j.why, travel::Why::GrownUp(_))) {
+            // Let Sailing finish the passage from the island and the visit to the shop.
+            if self.journey.as_ref().is_some_and(|j| {
+                j.to == city && !matches!(j.why, travel::Why::GrownUp(_) | travel::Why::Shopping { .. })
+            }) {
                 self.journey = None;
             }
         }
@@ -861,7 +863,7 @@ impl Brain {
         // The first thought is had soon after coming into the game.
         self.next_travel_thought = now + 60.0 * self.rng.range(defs.think_minutes.0, defs.think_minutes.1);
         if never_thought && !beginner {
-            self.next_travel_thought = now + 60.0 * self.rng.range(0.5, defs.think_minutes.0.max(1.0));
+            self.next_travel_thought = now + 60.0 * self.rng.range(0.5, defs.think_minutes.1);
             return;
         }
         let money = shopping::gold(world, self.pack.carried(world)).saturating_add(self.savings().unwrap_or(0));
@@ -877,14 +879,12 @@ impl Brain {
             .filter(|(score, ..)| *score >= defs.friend_score)
             .map(|(score, at, name)| (name, score, at))
             .collect();
-        let (pack, behavior) = (&self.pack, &self.behavior);
-        let wares = |to: usize| {
-            let fares = [knowledge.boat(city, to), knowledge.boat(to, home)];
-            let fares = fares.iter().flatten().map(|(_, fare)| fare).sum::<u32>();
+        let behavior = &self.behavior;
+        let wishes = shopping::Wishes::new(world, &knowledge, &self.pack, &behavior.pack, &behavior.reflexes, now);
+        let wares = |to: usize, fares| {
             let there = knowledge.cities()[to].temple;
-            let defs = (&behavior.pack, &behavior.reflexes);
-            let item = shopping::worth_a_voyage(world, &knowledge, pack, defs, now, there, fares)?;
-            Some(world.items().name(item).to_string())
+            let ware = wishes.worth_a_voyage(there, fares, defs)?;
+            Some((ware, world.items().name(ware.item).to_string()))
         };
         let eye = travel::Eye {
             knowledge: &knowledge,

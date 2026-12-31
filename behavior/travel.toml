@@ -10,6 +10,7 @@
 keep_gold = 100            # left over when the way there and back is paid
 stay_hours = [2, 7]        # in another city, before it wants to go home
 home_hours = [3, 12]       # at home, before it wants to see something else
+gear_gain = 0.2            # a fifth better than what it wears, or an empty slot: go at once
 think_minutes = [5, 20]    # how often it asks itself
 friend_score = 1.0         # somebody it stands this well with is worth a trip
 

@@ -1042,6 +1042,7 @@ impl Behavior {
                                 keep_gold: f.number_in("keep_gold", 0.0, 1e6)?.unwrap_or(100.0) as u32,
                                 stay_hours: f.range_in("stay_hours", 0.01, 1000.0)?.unwrap_or((3.0, 8.0)),
                                 home_hours: f.range_in("home_hours", 0.01, 1000.0)?.unwrap_or((4.0, 12.0)),
+                                gear_gain: f.number_in("gear_gain", 0.0, 10.0)?.unwrap_or(0.2),
                                 think_minutes: f.range_in("think_minutes", 0.01, 1440.0)?.unwrap_or((5.0, 20.0)),
                                 friend_score: f.number_in("friend_score", 0.05, 1000.0)?.unwrap_or(1.0),
                             });
