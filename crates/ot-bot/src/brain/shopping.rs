@@ -1128,12 +1128,14 @@ impl<'a, 'p> Wishes<'a, 'p> {
             counts
         });
         let amount = marked.min(sales.get(&item).copied().unwrap_or(0));
-        // A high bid elsewhere is no reason to take a low one here.
-        let wants = |offer| self.pack.wants(loot, self.world, self.knowledge, item, 0, offer);
-        if amount > 0 && wants(Some(pays)) > 0 && wants(None) == 0 {
-            return 0;
+        let find = amount > 0 && self.pack.collectible(loot, self.world, self.knowledge, item);
+        let best = self.world.pos.filter(|_| find).map_or(0, |here| self.pack.shops.bid(self.knowledge, here, item));
+        // Nobody lets a find go for a few coins when another pays well for it.
+        if pays >= best.div_ceil(2) {
+            amount
+        } else {
+            0
         }
-        amount
     }
 
     /// The most to spend in one visit on what can wait: a share of the money
@@ -2361,11 +2363,13 @@ steps = [{ depot = "store" }, { shop = ["sell"] }, { wait = 100 }]"#,
         pack.set_supplies(&defs);
         pack.shops.learn_balance(4950, 0.0);
         pack.shops.took_to_sell(FIND, 1);
-        for (entries, best) in [(0, 200), (30, 200), (30, 20)] {
+        // Whether the box is full or not, and also when the best buyer pays little.
+        for (entries, best, least) in [(0, 200, 100), (30, 200, 100), (30, 20, 10)] {
             town.learn_wares("Rashid", vec![bid(best)]);
             pack.depot.contents = Some(crate::memory::Depot { seen: 1, items: vec![(88, 1); entries] });
             let wants = Wishes::new(&world, &town, &pack, &defs, &ReflexDefs::default(), 2.0);
-            for (price, sells) in [(5, false), (20, false), (100, false), (101, true), (200, true)] {
+            for price in [5, 9, 10, 20, 99, 100, 200] {
+                let sells = price >= least;
                 assert_eq!(wants.served_by(Errand::Sell, &bid(price)), sells, "{entries} entries, price {price}");
                 let mut shop = window(5000);
                 shop.offers.push(ShopOffer { sell_price: price, ..offer(FIND, 0) });

@@ -1467,7 +1467,7 @@ impl Pack {
             let taken = before.saturating_sub(left(item));
             if taken > 0 {
                 let have = in_bag(item);
-                if job.in_bag.is_some_and(|was| have <= was) && now - since <= ANSWER_SECONDS {
+                if job.in_bag.is_some_and(|was| have < was + taken) && now - since <= ANSWER_SECONDS {
                     return true;
                 }
                 if !job.whose.is_its_own() {
@@ -2450,7 +2450,7 @@ pub(crate) mod tests {
         let (mut world, town, loot) = a_nugget_for_the_box();
         let at = world.pos.unwrap();
         let pile = |n| Item { id: NUGGET, subtype: Some(n) };
-        for received in [0, 2] {
+        for received in [0, 2, 3] {
             world.containers.insert(0, Container { capacity: 10, items: vec![pile(1)], ..Default::default() });
             let body = Container { item: Some(Item::new(DEAD_RAT)), items: vec![pile(3)], ..Default::default() };
             world.containers.insert(1, body);
@@ -2464,6 +2464,8 @@ pub(crate) mod tests {
             };
             assert!(matches!(run(&world, 1.0)[..], [Deed::MoveThing { item_id: NUGGET, count: 3, .. }]));
             world.containers.get_mut(&1).unwrap().items.clear();
+            // A pile is filled up first, and the rest comes a moment later.
+            world.containers.get_mut(&0).unwrap().items[0] = pile(1 + received.min(1));
             run(&world, 2.0);
             world.containers.get_mut(&0).unwrap().items[0] = pile(1 + received);
             run(&world, 1.0 + ANSWER_SECONDS + 0.1);
