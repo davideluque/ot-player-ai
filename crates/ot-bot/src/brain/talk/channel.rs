@@ -261,7 +261,7 @@ impl Talker {
         if !voice.can_say_now(now) || self.channel.answer.as_ref().is_some_and(|answer| now < answer.due) {
             return;
         }
-        // Between two monsters only who asked for it by name gets an answer.
+        // Between two monsters only who calls it by its name gets an answer.
         if let Some(answer) = self.channel.answer.take_if(|answer| scene.can_chat || answer.named) {
             if clock < room.answer_at {
                 if answer.named {
@@ -454,7 +454,7 @@ mod tests {
     }
 
     #[test]
-    fn between_two_monsters_a_hunter_answers_to_its_name_and_the_rest_waits() {
+    fn between_two_monsters_a_hunter_answers_to_its_name_only() {
         for (question, at_once) in [("Ben what level are you?", 1), ("where can i hunt?", 0)] {
             let (mut brain, mut world) = bot("Ben");
             play(&mut brain, &world, 2..10);
@@ -463,7 +463,7 @@ mod tests {
             world.conditions = calm.with(Condition::InAFight);
             assert_eq!(play(&mut brain, &world, 11..50).len(), at_once, "{question}");
             world.conditions = calm;
-            assert_eq!(play(&mut brain, &world, 50..60).len(), 1 - at_once, "{question}");
+            assert!(play(&mut brain, &world, 50..60).is_empty(), "too late for {question}");
         }
         let (mut brain, mut world) = bot("Ben");
         play(&mut brain, &world, 2..10);
