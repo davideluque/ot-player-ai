@@ -1028,6 +1028,7 @@ impl Brain {
             lazy: self.personality.lazy,
             busy: false,
             spent: self.spent || self.hunt_share(world).0 == 0.0,
+            harmless: false,
             must_leave: self.making_room.is_some(),
             ground: ground.map(|g| g.center),
             brave: if self.shared.on_island(world) { 0.0 } else { self.personality.brave },
@@ -2207,6 +2208,7 @@ impl Brain {
                     || (follows && self.unload)
                     || kit.armed == pack::Armed::Empty
                     || hunt_share == 0.0,
+                harmless,
                 must_leave: self.making_room.is_some(),
                 ground: None,
                 brave,

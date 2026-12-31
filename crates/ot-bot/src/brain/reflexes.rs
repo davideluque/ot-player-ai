@@ -1215,7 +1215,8 @@ impl Reflexes {
         // The hunt goes on with others, if there are any, and as long as it can heal itself.
         let puts_up = self.in_vain_since.is_none_or(|since| now - since < PUTS_UP_SECONDS);
         let hunts_on = me.hunting && !me.harmless && !me.bare && puts_up;
-        let may = self.harmless && (me.on_its_way || hunts_on || me.in_company) && !me.leaving && !self.fleeing;
+        let in_company = me.in_company && !me.bare;
+        let may = self.harmless && (me.on_its_way || hunts_on || in_company) && !me.leaving && !self.fleeing;
         if !may || attackers.is_empty() || around.knowledge.is_safe(here) {
             return false;
         }
@@ -1227,7 +1228,7 @@ impl Reflexes {
         }
         self.cutting = None;
         // Waiting for a friend or hunting, it may well stand still.
-        me.in_company || hunts_on || self.stuck_for(around.world, here, now) < self.held_up_seconds()
+        in_company || hunts_on || self.stuck_for(around.world, here, now) < self.held_up_seconds()
     }
 
     /// Whether the bot walks out of a fight because there is no end to it.
@@ -3064,6 +3065,24 @@ mod tests {
     }
 
     #[test]
+    fn a_wound_that_might_be_from_ice_does_not_change_its_mind_about_the_rod() {
+        let mut s = among_spiders(1500);
+        s.reflexes.target = Some(LARVA);
+        let foe = s.world.creatures.get(&LARVA).unwrap();
+        s.reflexes.dull.strikes(&s.world, foe, 3, true, 1.0);
+        assert_eq!(s.attack_as(DRUID, 1.0), [Deed::Say(Speech::Say("exori frigo".into()))]);
+        s.server_says(Report::CreatureHealth { id: LARVA, percent: 60 }, 1.1);
+        s.server_says(Report::Stats(PlayerStats { mana: 1480, ..s.world.stats }), 1.2);
+        s.reflexes.on_events(&[], s.world.rules, 2.1);
+        s.urge(DRUID, 2.1);
+        assert!(s.reflexes.dull.by_spell.contains(&LARVA));
+        // Too late for the spell, still in time for the rod.
+        s.server_says(Report::CreatureHealth { id: LARVA, percent: 40 }, 2.2);
+        s.urge(DRUID, 2.2);
+        assert!(!s.reflexes.dull.by_spell.contains(&LARVA));
+    }
+
+    #[test]
     fn beside_a_friend_it_can_let_them_bite_and_wait_for_two_spells() {
         let mut s = among_spiders(1000);
         assert_eq!(s.urge(DRUID, 1.0), None);
@@ -3227,6 +3246,10 @@ mod tests {
         // tile left to step on, nor when it only stands about.
         assert_eq!(runs_at(&mut beside_a_rat(60, 200), hunter, 60), Some(1.0));
         assert_eq!(runs_at(&mut beside_a_rat(8, 130), Me { bare: true, ..hunter }, 60), Some(1.0));
+        let companion = Me { in_company: true, bare: true, ..KNIGHT };
+        assert_eq!(runs_at(&mut beside_a_rat(8, 130), companion, 60), Some(1.0));
+        let walking = Me { on_its_way: true, ..companion };
+        assert_eq!(runs_at(&mut beside_a_rat(8, 130), walking, 60), Some(1.0 + HELD_UP_SECONDS));
         assert_eq!(runs_at(&mut beside_a_rat(8, 200), KNIGHT, 60), Some(1.0));
         let mut s = beside_a_rat(1, 200);
         for (i, p) in ring(s.world.pos.unwrap()).enumerate() {

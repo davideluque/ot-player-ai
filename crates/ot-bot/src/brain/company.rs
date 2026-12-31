@@ -157,6 +157,8 @@ pub struct Scene<'a> {
     pub busy: bool,
     /// It has nothing left to go on with.
     pub spent: bool,
+    /// It has nothing to fight with.
+    pub harmless: bool,
     /// It is about to log off.
     pub must_leave: bool,
     /// The ground it came for, if it is there.
@@ -1136,6 +1138,9 @@ fn foe(
     theirs: &[u32],
     turn: &dyn Fn(u32) -> Option<(bool, u64)>,
 ) -> Option<u32> {
+    if scene.harmless {
+        return None;
+    }
     let (world, knowledge, now) = (scene.around.world, scene.around.knowledge, scene.now);
     let monsters = || {
         let there = world.visible_creatures().filter(|c| c.pos.z == here.z && !knowledge.is_safe(c.pos));
@@ -1270,6 +1275,7 @@ mod tests {
                     lazy: 0.5,
                     busy: false,
                     spent: false,
+                    harmless: false,
                     must_leave: false,
                     ground: Some(here),
                     brave: 0.5,
@@ -1278,7 +1284,9 @@ mod tests {
                     potions: &[],
                     now: 1.0,
                 };
-                foe(&scene, &friend, by_name(&world, "Bot 2"), here, target, theirs, turn)
+                let pick = |scene: &Scene| foe(scene, &friend, by_name(&world, "Bot 2"), here, target, theirs, turn);
+                assert_eq!(pick(&Scene { harmless: true, ..scene }), None, "with nothing to fight with");
+                pick(&scene)
             };
         let goes_for = |at_me: &[u32], theirs: &[u32]| chooses(at_me, theirs, None, &|_| Some((false, 0)));
         assert_eq!(goes_for(&[], &[]), Some(RAT), "it helps its leader");
