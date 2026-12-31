@@ -35,6 +35,28 @@ fn direct(s: &Spell) -> bool {
     s.strikes_one() && s.need_target && s.direct_hit
 }
 
+fn alone_on_floor(world: &World) -> bool {
+    !world.visible_creatures().any(|c| {
+        c.kind == CreatureKind::Player && c.id != world.player_id && world.pos.is_some_and(|here| c.pos.z == here.z)
+    })
+}
+
+pub(crate) fn monsters_around(world: &World) -> impl Iterator<Item = &Creature> {
+    world.visible_creatures().filter(move |c| {
+        c.kind == CreatureKind::Monster && c.health_percent > 0 && world.pos.is_some_and(|here| c.pos.is_adjacent(here))
+    })
+}
+
+/// The best heal it can repeat as soon as the healing group is ready again.
+fn ordinary_heal<'a>(world: &World, spells: impl Iterator<Item = &'a Spell>) -> Option<u32> {
+    let fights = &world.rules.fights;
+    spells
+        .filter(|s| s.mana <= world.stats.max_mana)
+        .filter(|s| fights.spell_seconds(s.cooldown_ms) <= fights.group_seconds(s.group_cooldown_ms))
+        .max_by_key(|s| (s.level, s.mana))
+        .map(|s| s.mana)
+}
+
 /// A bot in worse shape than this keeps the turn for a potion instead of a rune.
 const RUNE_HEALTH: f64 = 0.7;
 /// Somebody in sight with less than this may need a potion from it.
@@ -691,8 +713,16 @@ impl Reflexes {
         // A spell that heals in a moment is not kept waiting for any other drink.
         let casts_soon = !unhurt && known().any(|s| s.mana <= stats.mana);
         let thirsty = (me.parched && !casts_soon) || drinks_for_strong || (bad && short_of_mana);
-        // Potions cost money: those are for when it matters.
-        let needs_health = can_drink && ready && bad && spell.is_none();
+        // The book gives no healing amounts. Among many, prefer a bottle to a spell
+        // costing less than half what the best ordinary heal costs.
+        let needs_health = can_drink
+            && ready
+            && bad
+            && spell.is_none_or(|s| {
+                ordinary_heal(world, known()).is_some_and(|mana| s.mana.saturating_mul(2) < mana)
+                    && alone_on_floor(world)
+                    && defs.strike.as_ref().is_some_and(|strike| !self.crowd_spells(strike, around, me, now).is_empty())
+            });
         let health = heal.potions.iter().filter(|_| needs_health).map(|p| (p, false));
         let mana = heal.mana_potions.iter().filter(|_| can_drink && thirsty).map(|p| (p, true));
         let mut drinks: Vec<_> = health.chain(mana).filter(|(p, _)| p.fits(me.vocation, stats.level)).collect();
@@ -711,7 +741,7 @@ impl Reflexes {
             }
             let Some(item_id) = world.item_types().id_of(name) else { continue };
             // Only a bottle in sight is worth putting off a weaker spell for.
-            if for_mana && (casts_soon || !ready) && !seen(item_id) {
+            if (spell.is_some() || (for_mana && (casts_soon || !ready))) && !seen(item_id) {
                 continue;
             }
             if for_mana && self.drank_in_vain(item_id, world) {
@@ -826,6 +856,31 @@ impl Reflexes {
             && (self.helping == Some(foe.id) || self.blows_of_players(world, now).into_iter().any(fresh))
     }
 
+    fn can_hurt(&self, around: &Surroundings, s: &Spell, foe: &Creature, now: f64) -> bool {
+        let elements = around.knowledge.elements.get(&foe.name.to_lowercase());
+        elements.and_then(|e| e.get(&s.damage)).is_none_or(|&resistance| resistance < 100)
+            && !self.dull.spell_in_vain(s, foe, now)
+    }
+
+    /// Which spells can hit a crowd, even if they are still cooling down.
+    fn crowd_spells<'a>(&self, strike: &Strike, around: &Surroundings<'a>, me: Me, now: f64) -> Vec<&'a Spell> {
+        let world = around.world;
+        let level = u32::from(world.stats.level);
+        let known = |s: &&Spell| s.castable_by(me.vocation, level) && !self.refused.contains_key(&s.words);
+        let crowd = |s: &&Spell| {
+            let mut count = 0;
+            let mut health = 0u32;
+            for foe in monsters_around(world).filter(|c| self.can_hurt(around, s, c, now)) {
+                count += 1;
+                let full = around.knowledge.beast(&foe.name).map_or(world.stats.max_health, |b| b.health);
+                health = health.saturating_add(full);
+            }
+            // A handful of rats with less health between them than the bot is no crowd.
+            count >= strike.crowd && health >= world.stats.max_health
+        };
+        around.knowledge.strikes.iter().filter(|s| s.strikes_around()).filter(known).filter(crowd).collect()
+    }
+
     /// Casts at its target, or shoots a rune. Returns the words or the rune's name.
     ///
     /// What strikes all around the bot it says only among two monsters or more,
@@ -862,14 +917,15 @@ impl Reflexes {
         self.refused.retain(|_, until| *until > now);
         let reserve = (f64::from(stats.max_mana) * strike.keep_mana) as u32;
         let distance = foe.pos.distance(here);
-        let on_this_floor = || world.visible_creatures().filter(|c| c.pos.z == here.z && c.id != world.player_id);
-        let beside = |c: &&crate::world::Creature| {
-            c.kind == CreatureKind::Monster && c.health_percent > 0 && c.pos.distance(here) == 1
+        let alone = alone_on_floor(world);
+        let monsters = monsters_around(world).count();
+        let crowd = if !player && alone && monsters >= strike.crowd {
+            self.crowd_spells(strike, around, me, now)
+        } else {
+            Vec::new()
         };
-        let alone = !on_this_floor().any(|c| c.kind == CreatureKind::Player);
-        let monsters = on_this_floor().filter(beside).count();
-        let crowd = !player && alone && monsters >= strike.crowd;
-        if hurt && !crowd {
+        let saving = crowd.iter().map(|s| s.mana).min();
+        if hurt && (saving.is_none() || !self.stands_a_round(defs, world, around.knowledge, now)) {
             return None;
         }
         let among_them = monsters >= 2 && alone && self.ready(Sight::Crowd, world, now);
@@ -890,49 +946,58 @@ impl Reflexes {
         };
         // The crowd around it need not include the one it has targeted.
         let aimed = |s: &Spell| !s.strikes_around() || distance == 1;
+        let useful = |s: &&Spell| {
+            if !s.strikes_around() || monsters < strike.crowd {
+                player || !aimed(s) || !self.dull.spell_in_vain(s, foe, now)
+            } else if saving.is_some() {
+                crowd.contains(s)
+            } else {
+                // With the ordinary reserve it may still strike two.
+                monsters_around(world).filter(|c| self.can_hurt(around, s, c, now)).count() >= 2
+            }
+        };
         let level = u32::from(stats.level);
         let known = |s: &&Spell| s.castable_by(me.vocation, level) && !self.refused.contains_key(&s.words);
-        let heal = || around.knowledge.healing.iter().filter(known).map(|s| s.mana).min();
-        let spells = around.knowledge.strikes.iter();
-        // Save for the next strike all around even while it cools down.
-        let saving = if crowd {
-            spells.clone().filter(|s| s.strikes_around()).filter(known).map(|s| s.mana).min()
-        } else {
-            None
-        };
+        let healing = || around.knowledge.healing.iter().filter(known);
         let cornered = self.clearing == Some(foe.id)
             || (self.cutting == Some(foe.id) && self.gets_nowhere(now))
             || (distance == 1 && !ring(here).any(|p| world.standable(p)));
+        // To cut its way out it spends down to the cheapest heal on the blocker.
+        let minimum = || healing().map(|s| s.mana).fold(reserve, u32::min);
         let (keep_for_one, keep_for_all) = if let Some(mana) = saving {
-            if !among_them || !self.stands_a_round(defs, world, around.knowledge, now) {
-                return None;
-            }
             let carried = world.inventory.items().chain(me.carried);
-            let keep = if !hurt {
-                heal().unwrap_or(reserve)
-            } else if now >= self.next_potion && self.has_health_potion(defs, world, me.vocation, carried) {
+            let keep = if hurt && now >= self.next_potion && self.has_health_potion(defs, world, me.vocation, carried) {
                 0
+            } else if hurt {
+                ordinary_heal(world, healing())?
             } else {
-                heal()?
+                ordinary_heal(world, healing()).unwrap_or(reserve)
             };
-            (mana.saturating_add(keep), keep)
-        } else if hurt {
-            return None;
+            let needed = mana.saturating_add(keep);
+            if !hurt && cornered && stats.mana < needed {
+                (minimum(), keep)
+            } else if !among_them {
+                return None;
+            } else {
+                (needed, keep)
+            }
         } else if cornered && !player {
-            // Spend down to one heal only on the one in its way.
-            let keep = heal().unwrap_or(reserve).min(reserve);
+            let keep = minimum();
             (keep, if distance == 1 { keep } else { reserve })
         } else {
             (reserve, reserve)
         };
         let cost = |s: &Spell| s.mana.saturating_add(if s.strikes_around() { keep_for_all } else { keep_for_one });
-        let spell = spells
+        let spell = around
+            .knowledge
+            .strikes
+            .iter()
             .filter(known)
             .filter(|s| !hurt || s.strikes_around())
             .filter(|s| cost(s) <= stats.mana && reaches(s))
             .filter(|s| self.ready_at.get(&s.words).is_none_or(|at| now >= *at))
-            .filter(|s| player || !aimed(s) || !self.dull.spell_in_vain(s, foe, now))
-            .max_by_key(|s| (crowd && s.strikes_around(), s.level, s.mana));
+            .filter(useful)
+            .max_by_key(|s| (saving.is_some() && s.strikes_around(), s.level, s.mana));
         let rune = || {
             if hurt || now < self.next_potion || me.parched {
                 return None;
@@ -3653,6 +3718,7 @@ mod tests {
         Spell {
             words: words.into(),
             group: "attack".into(),
+            damage: "physical".into(),
             level,
             mana,
             vocations: vec!["knight".into()],
@@ -3696,16 +3762,17 @@ mod tests {
         let mut s = Setup::with_a_temple();
         s.health(200, 335, 0.0);
         (s.world.stats.level, s.world.stats.max_mana) = (57, 335);
-        s.knowledge.healing = vec![spell("exura ico", 8, 40, "knight")];
+        s.knowledge.healing = vec![spell("exura infir ico", 1, 10, "knight"), spell("exura ico", 8, 40, "knight")];
         s.knowledge.strikes = vec![
             Spell { at_the_target: true, range: 5, ..knight_spell("exori hur", 15, 40) },
             Spell { around_the_caster: true, ..knight_spell("exori", 35, 115) },
         ];
-        let rat = Beast { health: 20, worst_hit: 5, hardest: 5, damage_per_second: 2.0, experience: 5, drops: true };
-        s.knowledge.add_beast("Rat", rat);
+        let ghoul =
+            Beast { health: 100, worst_hit: 5, hardest: 5, damage_per_second: 2.0, experience: 85, drops: true };
+        s.knowledge.add_beast("Ghoul", ghoul);
         for (i, p) in ring(s.world.pos.unwrap()).take(monsters).enumerate() {
             let id = RAT + i as u32;
-            s.appears(id, "Rat", p.x, p.y);
+            s.appears(id, "Ghoul", p.x, p.y);
             s.server_says(Report::CreatureSquare { id, mark: Square::Attacking }, 1.0);
         }
         s.reflexes.target = Some(RAT);
@@ -3713,18 +3780,108 @@ mod tests {
     }
 
     #[test]
+    fn it_takes_a_moment_to_notice_the_crowd_before_its_first_spell() {
+        use crate::brain::{tests::brain_with, Shared};
+        use std::rc::Rc;
+
+        let mut s = knight_among(4);
+        s.world.inventory[Slot::RightHand] = Some(Item::new(CLUB));
+        let shared = Shared { knowledge: Rc::new(s.knowledge), vocation: "knight".into(), ..Shared::default() };
+        let mut brain = brain_with("[plan.main]\nsteps = [{ wait = 100 }]\n", shared);
+        Rc::make_mut(&mut brain.behavior).reflexes = s.defs;
+        // Already fighting one of them when the others step up.
+        brain.reflexes.target = Some(RAT);
+        brain.on_events(&s.world, &[Event::AttackedBy { id: RAT }], 2.0);
+        for tick in 0..50 {
+            let mut out = Vec::new();
+            brain.tick(&s.world, 2.0 + f64::from(tick) / 10.0, &mut out);
+            for deed in out {
+                if let Deed::Say(words) = deed {
+                    assert!(tick >= 2);
+                    assert_eq!(words.text(), "exori");
+                    return;
+                }
+            }
+        }
+        panic!("it never struck");
+    }
+
+    #[test]
     fn among_four_it_strikes_all_around_again_as_soon_as_it_can() {
         let mut s = knight_among(4);
         s.knowledge.strikes.push(Spell { at_the_target: true, ..knight_spell("utori kor", 50, 30) });
+        (s.world.stats.mana, s.world.stats.max_mana) = (295, 295);
         assert_eq!(s.says(1.0).as_deref(), Some("exori"));
         s.world.stats.mana -= 115;
-        assert_eq!(s.says(3.0), None);
+        s.reflexes.next_strike = 3.0;
+        assert_eq!(s.says(3.0), None, "180 pays for a single hit and the usual reserve but leaves only 150");
         assert_eq!(s.says(5.0).as_deref(), Some("exori"));
+    }
+
+    #[test]
+    fn at_full_health_it_strikes_even_if_their_worst_blows_together_would_kill_it() {
+        let mut s = knight_among(7);
+        s.world.stats.health = 920;
+        s.world.stats.max_health = 920;
+        let guard =
+            Beast { health: 245, worst_hit: 140, hardest: 140, damage_per_second: 50.0, experience: 170, drops: true };
+        s.knowledge.add_beast("Dwarf Guard", guard);
+        for id in RAT..RAT + 7 {
+            s.world.creatures.get_mut(&id).unwrap().name = "Dwarf Guard".into();
+        }
+        assert!(!s.reflexes.stands_a_round(&s.defs, &s.world, &s.knowledge, 1.0));
+        assert_eq!(s.says(1.0).as_deref(), Some("exori"));
+    }
+
+    #[test]
+    fn boxed_in_without_mana_for_the_crowd_it_still_strikes_the_blocker() {
+        let mut s = knight_among(8);
+        s.knowledge.strikes.push(Spell { at_the_target: true, ..knight_spell("exori ico", 16, 30) });
+        s.world.stats.mana = 40;
+        assert_eq!(s.says(1.0).as_deref(), Some("exori ico"));
+    }
+
+    #[test]
+    fn ghosts_do_not_make_up_the_numbers_or_keep_it_from_striking_a_ghoul() {
+        let mut s = knight_among(4);
+        for (id, name) in [(RAT + 2, "Ghost"), (RAT + 3, "Pirate Ghost")] {
+            s.world.creatures.get_mut(&id).unwrap().name = name.into();
+            s.knowledge.elements.insert(name.to_lowercase(), HashMap::from([("physical".into(), 100)]));
+        }
+        s.world.stats.mana = 155;
+        assert_eq!(s.says(1.0), None);
+        s.world.stats.max_mana = 220;
+        assert_eq!(s.says(1.1).as_deref(), Some("exori hur"));
+    }
+
+    #[test]
+    fn it_does_not_save_for_a_spell_that_has_done_nothing_three_times() {
+        let mut s = knight_among(4);
+        for now in [1.0, 6.0, 11.0] {
+            assert_eq!(s.says(now).as_deref(), Some("exori"));
+            s.reflexes.on_events(&[Event::ManaSpent { amount: 115 }], s.world.rules, now);
+        }
+        s.world.stats.max_mana = 220;
+        s.world.stats.mana = 155;
+        assert_eq!(s.says(16.0).as_deref(), Some("exori hur"));
+    }
+
+    #[test]
+    fn three_rats_are_no_reason_to_spend_the_reserve() {
+        let mut s = knight_among(3);
+        let rat = Beast { health: 20, worst_hit: 5, hardest: 5, damage_per_second: 2.0, experience: 5, drops: true };
+        s.knowledge.add_beast("Rat", rat);
+        for id in RAT..RAT + 3 {
+            s.world.creatures.get_mut(&id).unwrap().name = "Rat".into();
+        }
+        s.world.stats.mana = 155;
+        assert_eq!(s.says(1.0), None);
     }
 
     #[test]
     fn even_boxed_in_it_saves_for_the_next_strike_all_around_and_a_heal() {
         let mut s = knight_among(8);
+        s.knowledge.healing.push(Spell { cooldown_ms: 120_000, ..spell("exura gran ico", 57, 200, "knight") });
         s.reflexes.ready_at.insert("exori".into(), 5.0);
         s.world.stats.mana = 194;
         assert_eq!(s.says(1.0), None);
@@ -3744,6 +3901,31 @@ mod tests {
         assert_eq!(s.says(2.5).as_deref(), Some("exori"));
         s.world.stats.mana = 0;
         assert!(matches!(s.heal(KNIGHT, 2.6, 2.6).as_slice(), [(_, Deed::UseOnCreature { .. })]));
+    }
+
+    #[test]
+    fn among_many_it_drinks_before_saying_a_small_heal() {
+        for left in [10, 30, 39] {
+            let mut s = knight_among(4);
+            (s.world.stats.health, s.world.stats.mana) = (90, 115 + left);
+            assert_eq!(s.says(1.0).as_deref(), Some("exori"));
+            s.world.stats.mana -= 115;
+            let drink = Deed::UseOnCreature { from: CARRIED, item_id: crate::world::tests::POTION, creature_id: ME };
+            assert_eq!(s.heal(KNIGHT, 1.1, 1.1), [(1.1, drink)]);
+        }
+    }
+
+    #[test]
+    fn it_keeps_the_small_heal_without_a_crowd_a_bottle_or_a_strike_all_around() {
+        for (count, carried, knows) in [(2, KNIGHT.carried, true), (4, &[][..], true), (4, KNIGHT.carried, false)] {
+            let mut s = knight_among(count);
+            if !knows {
+                s.knowledge.strikes.retain(|s| !s.strikes_around());
+            }
+            (s.world.stats.health, s.world.stats.mana) = (90, 30);
+            let me = Me { carried, ..KNIGHT };
+            assert_eq!(s.heal(me, 1.0, 1.0), [(1.0, Deed::Say(Speech::Say("exura infir ico".into())))]);
+        }
     }
 
     #[test]

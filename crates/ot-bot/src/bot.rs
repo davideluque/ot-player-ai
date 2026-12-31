@@ -444,7 +444,15 @@ pub async fn run_session(
                 // A spell's words are not talk. One line in the log for each, and nothing in the diary.
                 Deed::Say(speech) if setup.knowledge.is_strike(speech.text()) => {
                     if let Some(foe) = spell_target {
-                        log::line(name, format!("strikes: {} at {}", speech.text(), foe.name));
+                        let words = speech.text();
+                        let mut line = format!("strikes: {words} at {}", foe.name);
+                        let all_around =
+                            |s: &ot_data::Spell| s.strikes_around() && s.words.eq_ignore_ascii_case(words.trim());
+                        if setup.knowledge.strikes.iter().any(all_around) {
+                            let count = crate::brain::reflexes::monsters_around(&world).count();
+                            line += &format!(", {count} around it");
+                        }
+                        log::line(name, line);
                     }
                 }
                 Deed::Say(speech) if setup.knowledge.is_spell(speech.text()) => {
