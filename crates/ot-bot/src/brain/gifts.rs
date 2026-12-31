@@ -434,6 +434,7 @@ mod tests {
             hunt_cut: 10.0,
             brave: 0.5,
             shuns: Vec::new(),
+            ran_from: Vec::new(),
             at,
             fit: false,
             idle: true,

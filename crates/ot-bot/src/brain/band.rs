@@ -54,6 +54,8 @@ pub struct Mate {
     pub brave: f64,
     /// The hunting grounds it had a bad time at, and since when it keeps away.
     pub shuns: Vec<(Position, u64)>,
+    /// Where it has just had to run.
+    pub ran_from: Vec<Position>,
     pub at: Position,
     /// In good health and with all it needs.
     pub fit: bool,
@@ -339,8 +341,16 @@ impl Bands {
 
     /// Where those who come along with this leader would rather not go.
     pub fn shunned_by_the_others(&self, leader: u32) -> Vec<(Position, u64)> {
+        self.led(leader).flat_map(|mate| mate.shuns.iter().copied()).collect()
+    }
+
+    pub fn the_others_ran_from(&self, leader: u32) -> Vec<Position> {
+        self.led(leader).flat_map(|mate| mate.ran_from.iter().copied()).collect()
+    }
+
+    fn led(&self, leader: u32) -> impl Iterator<Item = &Mate> {
         let members = self.led_by(leader).map_or(&[][..], |band| &band.members);
-        members.iter().filter_map(|id| self.mate(*id)).flat_map(|mate| mate.shuns.iter().copied()).collect()
+        members.iter().filter_map(|id| self.mate(*id))
     }
 
     fn supported(&self, owner: u32) -> bool {
@@ -757,6 +767,7 @@ impl Brain {
             hunt_cut,
             brave: self.personality.brave,
             shuns,
+            ran_from: self.ran_from.iter().filter(|(_, until)| now < *until).map(|(place, _)| *place).collect(),
             at,
             fit,
             idle: !busy,
@@ -808,14 +819,14 @@ impl Brain {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
     use crate::brain::tests::{appears, brain, druid, has, healing_spells, RAT};
     use crate::brain::Brain;
     use crate::world::{tests::world, World};
     use std::rc::Rc;
 
-    fn mate(name: &str, level: u32, in_front: bool, free: bool) -> Mate {
+    pub(in crate::brain) fn mate(name: &str, level: u32, in_front: bool, free: bool) -> Mate {
         let at = Position::new(100, 100, 7);
         Mate {
             name: name.into(),
@@ -829,6 +840,7 @@ mod tests {
             hunt_cut: f64::from(level),
             brave: 0.5,
             shuns: Vec::new(),
+            ran_from: Vec::new(),
             at,
             fit: free,
             idle: true,

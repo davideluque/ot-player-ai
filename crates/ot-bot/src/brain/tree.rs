@@ -435,11 +435,13 @@ fn tell_the_ground(choice: &hunting::Choice, avoided: &[usize], ctx: &mut Ctx) {
 fn weigh_grounds(ctx: &Ctx) -> (hunting::Past, Vec<usize>) {
     let mut past = past(ctx);
     let mut grounds = grounds_of_rivals(ctx);
+    let the_others = ctx.bands.borrow().the_others_ran_from(ctx.owner);
     let ran_from = |ground: &crate::knowledge::Ground| {
         let near = |place: Position| {
             place.z == ground.center.z && place.distance(ground.center) <= ground.radius + hunting::NEXT_TO_TILES
         };
-        ctx.ran_from.iter().any(|(place, until)| ctx.now < *until && near(*place))
+        let own = ctx.ran_from.iter().filter(|(_, until)| ctx.now < *until).map(|(place, _)| *place);
+        own.chain(the_others.iter().copied()).any(near)
     };
     let known = |name: &str| ctx.reflexes.dull.does_nothing_to(ctx.world, name, ctx.now);
     for (i, ground) in ctx.knowledge.grounds.iter().enumerate() {

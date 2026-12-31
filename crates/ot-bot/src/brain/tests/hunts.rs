@@ -229,6 +229,30 @@ fn the_other_half_of_a_cave_is_no_way_out_of_it() {
 }
 
 #[test]
+fn who_leads_goes_where_a_companion_had_a_bad_time_only_with_nowhere_else() {
+    use band::Mate;
+    let last_resort = |mate: fn(Vec<Position>) -> Mate, says_yes: bool| {
+        let (mut brain, _, _) = out_hunting_after(|brain| {
+            let grounds = brain.shared.knowledge.grounds.iter().map(|ground| ground.center).collect();
+            let (owner, mut bands) = (brain.shared.owner, brain.shared.bands.borrow_mut());
+            bands.report(owner + 1, mate(grounds));
+            bands.begin(owner, Position::new(102, 102, 7), vec![owner + 1]);
+            bands.answer(owner + 1, says_yes);
+        });
+        brain.news().iter().any(|line| line.ends_with(", with nowhere else to go"))
+    };
+    let nothing = |_| band::tests::mate("Cat", 200, false, true);
+    let shuns = |grounds: Vec<Position>| {
+        let shuns = grounds.into_iter().map(|center| (center, 5)).collect();
+        Mate { shuns, ..band::tests::mate("Cat", 200, false, true) }
+    };
+    let ran_from = |ran_from| Mate { ran_from, ..band::tests::mate("Cat", 200, false, true) };
+    assert!(!last_resort(nothing, true));
+    assert!(last_resort(shuns, true) && last_resort(ran_from, true));
+    assert!(!last_resort(shuns, false) && !last_resort(ran_from, false), "it stays at home");
+}
+
+#[test]
 fn it_says_where_it_goes_hunting_and_when_it_has_no_choice() {
     let told = |prepare: fn(&mut Brain)| {
         let (mut brain, _, _) = out_hunting_after(prepare);
