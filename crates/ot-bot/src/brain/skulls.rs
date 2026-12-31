@@ -1,6 +1,6 @@
 //! A skull can make a bot leave, never give it a target.
 
-use super::{company, reflexes, Brain, Story, World, IN_TROUBLE_SHARE};
+use super::{company, reflexes, Brain, Story, World, HEALTH_TO_GO_ALONG, IN_TROUBLE_SHARE};
 use crate::pathfind::find_path;
 use ot_game::{Condition, CreatureKind, Position, Skull};
 
@@ -63,8 +63,6 @@ impl Brain {
                     || blows.iter().any(|&(id, _)| id == c.id)
                     || self.shared.bots.borrow().contains(&name)
                     || self.goes_along_with(&c.name)
-                    // Nobody leaves a friend alone with whoever strikes them.
-                    || self.struck_a_mate.as_ref().is_some_and(|(who, at)| *who == name && now - at < STAYS_SECONDS)
                     // It said yes to a friend: whoever they strike at is no reason to go.
                     || self.shared.bands.borrow().helps_against(self.shared.owner, &c.name)
                 {
@@ -88,13 +86,19 @@ impl Brain {
         let place = self.ground_here(here, now).map(|g| g.center);
         let hurt = reflexes::health_share(world) < IN_TROUBLE_SHARE;
         let stays = self.personality.brave > 0.5 && !hurt && nearby.len() == 1;
+        // Nobody in good health leaves a friend alone with whoever strikes them.
+        let loyal = reflexes::health_share(world) >= HEALTH_TO_GO_ALONG;
+        let mate = self.struck_a_mate.as_ref().filter(|(_, at)| loyal && now - at < STAYS_SECONDS);
+        let mate = mate.map(|(who, _)| who.clone());
         let (least, most) = self.behavior.company.skull_seconds;
         let mut watching = false;
         let mut leaves = None;
         for (name, colour) in nearby {
+            let waits = mate.as_ref() == Some(&name);
             let choice =
                 self.skulls.entry(name).or_insert_with(|| Decision::Thinking(now + self.rng.range(least, most)));
-            if matches!(choice, Decision::Thinking(at) if now >= *at) {
+            let thinks = matches!(choice, Decision::Thinking(at) if now < *at);
+            if !thinks && !waits && matches!(choice, Decision::Thinking(_)) {
                 if stays {
                     *choice = Decision::Watching;
                 } else {
@@ -104,7 +108,7 @@ impl Brain {
                 }
             }
             // One that left keeps an eye on them too, should they come after it.
-            watching |= !matches!(choice, Decision::Thinking(_));
+            watching |= !thinks;
         }
         if let Some(colour) = leaves {
             self.shared.people.borrow_mut().tell_for_good(Story::leaves_skull(colour), now);

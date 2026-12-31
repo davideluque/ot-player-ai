@@ -802,11 +802,12 @@ why = ["why"]
     #[test]
     fn nobody_leaves_a_friend_alone_with_the_skull_that_strikes_them() {
         let left = |p: &mut Player| p.brain.lasting().iter().any(|line| line.contains("with a white skull"));
-        for (victim, stays) in [("Bot 0", true), ("Ben", false)] {
+        for (victim, percent, stays) in [("Bot 0", 100, true), ("Bot 0", 60, false), ("Ben", 100, false)] {
             let (_caller, mut friends) = group(1);
             let p = &mut friends[0];
             p.world.creatures.get_mut(&ANA).unwrap().skull = Skull::White;
             p.brain.personality.brave = 0.4;
+            p.world.stats.health = p.world.stats.max_health * percent / 100;
             Rc::make_mut(&mut p.brain.behavior).company.skull_seconds = (1.0, 2.0);
             for tick in 1..=80 {
                 let now = f64::from(tick) / 4.0;
@@ -816,7 +817,8 @@ why = ["why"]
                 }
                 p.tick(now);
             }
-            assert_eq!(left(p), !stays, "{victim}");
+            assert_eq!(left(p), !stays, "{victim} {percent}");
+            assert!(!p.brain.skulls.is_empty(), "and keeps its hands off what is not its own");
             assert_eq!(p.when(Deed::Attack(ANA)), None, "nobody called");
             for tick in 80..=160 {
                 p.tick(f64::from(tick) / 4.0);
