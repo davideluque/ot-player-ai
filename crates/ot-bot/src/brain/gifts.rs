@@ -433,6 +433,7 @@ mod tests {
             max_health: 100,
             hunt_cut: 10.0,
             brave: 0.5,
+            shuns: Vec::new(),
             at,
             fit: false,
             idle: true,

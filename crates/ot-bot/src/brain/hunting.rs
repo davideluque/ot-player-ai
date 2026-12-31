@@ -108,6 +108,16 @@ struct Rating {
     prey: Option<Prey>,
 }
 
+/// Since when a bot of this level and courage has kept away from a ground, if it still does.
+pub(super) fn still_avoids(h: &Hunts, def: MemoryDef, level: u32, brave: f64, now: u64) -> Option<u64> {
+    let avoid = |then: u16, at: u64, levels: u32| {
+        let wait = f64::from(levels) * (1.0 - brave * 0.5) * Hunts::fresh(at, now);
+        let more = wait.round() as u32;
+        (more > 0 && level < u32::from(then) + more).then_some(at)
+    };
+    avoid(h.died_level, h.died_at, def.after_death).max(avoid(h.ran_level, h.ran_at, def.after_flight))
+}
+
 impl Past {
     pub fn of(grounds: &HashMap<Position, Hunts>, def: MemoryDef, hunter: &Hunter, now: u64) -> Self {
         let (mut count, mut experience, mut gold) = (0.0, 0.0, 0.0);
@@ -124,20 +134,13 @@ impl Past {
             }
             (rate * count / sum - 1.0).clamp(-1.0, 1.0)
         };
-        let avoid = |level: u16, at: u64, levels: u32| {
-            let wait = f64::from(levels) * (1.0 - hunter.brave * 0.5) * Hunts::fresh(at, now);
-            let more = wait.round() as u32;
-            (more > 0 && hunter.level < u32::from(level) + more).then_some(at)
-        };
         let mut ratings = HashMap::new();
         for (&center, h) in grounds {
-            let death = avoid(h.died_level, h.died_at, def.after_death);
-            let flight = avoid(h.ran_level, h.ran_at, def.after_flight);
             let xp = better(h.experience, experience);
             let gain = (1.0 - hunter.wants_gold) * xp + hunter.wants_gold * better(h.gold, gold);
             // A party shares the benefit of a good hunt.
             let bonus = def.weight * Hunts::fresh(h.earned_at, now) * gain / hunter.party.max(1) as f64;
-            let avoid = death.max(flight);
+            let avoid = still_avoids(h, def, hunter.level, hunter.brave, now);
             if avoid.is_some() || bonus != 0.0 {
                 ratings.insert(center, Rating { avoid, bonus, prey: None });
             }
@@ -147,6 +150,12 @@ impl Past {
 
     fn rating(&self, center: Position) -> Rating {
         self.ratings.get(&center).copied().unwrap_or_default()
+    }
+
+    /// Somebody who comes along would rather not go there.
+    pub(super) fn avoid(&mut self, center: Position, since: u64) {
+        let rating = self.ratings.entry(center).or_default();
+        rating.avoid = rating.avoid.max(Some(since));
     }
 
     pub(super) fn limit_prey(&mut self, center: Position, prey: Prey) {
@@ -1289,6 +1298,21 @@ pub(crate) mod tests {
         assert!(again > usual && (129..240).contains(&again), "{again} after {usual}");
         claims.hunts_at(first, 2, 1, std::time::Duration::from_secs(600));
         assert!(visits(&past, &claims) < usual);
+    }
+
+    #[test]
+    fn it_takes_nobody_where_they_had_a_bad_time_unless_there_is_nowhere_else() {
+        let (k, home) = two_equal_grounds();
+        let good = Hunts { experience: 120.0, gold: 40.0, earned_at: 100, ..Hunts::default() };
+        let poor = Hunts { earned_at: 100, ..Hunts::default() };
+        let grounds = HashMap::from([(k.grounds[0].center, good), (Position::new(30, 30, 7), poor)]);
+        let mut past = Past::of(&grounds, MEMORY, &novice(), 100);
+        past.avoid(k.grounds[0].center, 90);
+        let (claims, mut rng) = (Claims::default(), Rng::seeded(3));
+        let mut goes = |past: &Past, not: &[usize]| pick(&k, &claims, 1, home, &novice(), past, &mut rng, not);
+        assert!((0..64).all(|_| goes(&past, &[]).unwrap().index == 1), "however well it went for the leader");
+        past.avoid(k.grounds[1].center, 95);
+        assert_eq!(goes(&past, &[]), None);
     }
 
     #[test]
