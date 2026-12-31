@@ -803,7 +803,16 @@ mod tests {
                 channel: None,
             };
             brain.on_events(&world, &[local, heard(&world, "Visitor", "Ben what level are you?")], 11.0);
-            assert!(play(&mut brain, &world, 12..end).is_empty());
+            const RAT: u32 = 0x4000_0001;
+            let here = world.pos.unwrap();
+            let pos = ot_game::Position::new(here.x + 1, here.y, here.z);
+            let thing = crate::world::tests::creature(RAT, "Rat", true, 0);
+            world.apply(Report::TileAdd { pos, stack_pos: 1, thing }, 11.0, &mut Vec::new());
+            for second in 12..end {
+                brain.on_events(&world, &[Event::AttackedBy { id: RAT }], f64::from(second));
+                assert!(play(&mut brain, &world, second..second + 1).is_empty());
+            }
+            world.creatures.get_mut(&RAT).unwrap().health_percent = 0;
             world.conditions = calm;
             assert_eq!(play(&mut brain, &world, end..end + 15).len(), usize::from(end == 60));
         }
