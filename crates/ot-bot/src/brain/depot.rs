@@ -52,7 +52,6 @@ impl Pack {
     /// With empty hands or a makeshift weapon, there is no skill line to improve on.
     pub(super) fn depot_weapon(&self, world: &World) -> Option<usize> {
         self.depot.contents.as_ref()?;
-        world.inventory[BACK]?;
         let calling = pack::prefers(world.rules, self.vocation())?;
         if self.fights_with(world) == Some(calling) {
             return None;
@@ -65,7 +64,6 @@ impl Pack {
                 let rated = items.gear(id);
                 if arms.kind != calling
                     || arms.level > u32::from(world.stats.level)
-                    || rated.is_some_and(|g| !gear::fits(world, self.vocation(), g))
                     || free <= pack::in_the_way(items, &world.inventory, arms).count()
                 {
                     return None;
@@ -437,6 +435,13 @@ pub(super) fn tick(ctx: &mut Ctx, weapon_only: bool) -> Status {
     let mut visit = match ctx.pack.depot.visit.take() {
         Some(visit) => visit,
         None => {
+            if weapon_only
+                && (ctx.world.inventory[BACK].is_none()
+                    || !ctx.pack.knows_its_bag(ctx.world)
+                    || ctx.pack.depot_weapon(ctx.world).is_none())
+            {
+                return Status::Skipped;
+            }
             if !weapon_only
                 && ctx.pack.depot.contents.as_ref().is_some_and(|d| (ctx.clock as u64).saturating_sub(d.seen) <= 86_400)
                 && ctx.pack.to_store(ctx.pack_defs, ctx.world, ctx.knowledge).is_none()
@@ -474,7 +479,7 @@ impl Brain {
     pub(super) fn finish_depot_tick(&mut self, world: &World, now: f64) {
         if !self.pack.depot.active {
             if let Some(visit) = self.pack.depot.visit.take() {
-                let on_the_way = visit.arrived.is_none();
+                let on_the_way = visit.arrived.is_none() && world.pos != Some(visit.booth);
                 visit.leave(
                     &mut self.pack,
                     &mut self.mover,
@@ -509,7 +514,10 @@ mod tests {
 
     fn with_steps(steps: &str) -> (Brain, World) {
         let mut town = crate::knowledge::tests::knowledge(&["##L##", "#..N#", "#.T.#", "#####"]);
-        town.learn_wares("Rashid", vec![ot_data::npcs::Ware { item: ROD, charges: 20, pays: 0 }]);
+        town.learn_wares(
+            "Rashid",
+            [ROD, ot_sim::BACKPACK].map(|item| ot_data::npcs::Ware { item, charges: 20, pays: 0 }).into(),
+        );
         town.learn_spells(&crate::brain::tests::healing_spells());
         let mut world = world();
         world.rules = Box::leak(Box::new(ot_game::Rules { depot: Some(ot_sim::DEPOT), ..*world.rules }));
@@ -522,6 +530,7 @@ mod tests {
 below = 0.6
 [pack.supplies]
 spend = 0.5
+bag = ["backpack"]
 [pack.weapons]
 druid = ["rod"]
 [plan.main]
@@ -602,8 +611,9 @@ steps = [{steps}]"#
         use crate::brain::pack::tests::{carry_out, SPEAR, WAND};
         use ot_game::{report::ShopOffer, Report};
 
-        for case in ["unarmed", "makeshift", "gone", "silent", "refused", "unknown"] {
-            let (mut brain, mut world) = with_steps(r#"{ shop = ["weapon"] }, { wait = 100 }"#);
+        for case in ["unarmed", "makeshift", "gone", "silent", "refused", "unknown", "lost both", "lost both and gone"]
+        {
+            let (mut brain, mut world) = with_steps(r#"{ shop = ["bag", "weapon"] }, { wait = 100 }"#);
             helmet_in_the_box(&mut brain, &mut world);
             let mut types = world.items().clone();
             let stored = if case == "refused" { WAND } else { ROD };
@@ -624,8 +634,14 @@ steps = [{steps}]"#
                 types.set_arms(SPEAR, spear);
                 world.inventory[Slot::LeftHand] = Some(Item::new(SPEAR));
             }
+            types.set_name(ot_sim::BACKPACK, "backpack");
             world.set_items_for_tests(Rc::new(types));
             world.containers.get_mut(&0).unwrap().capacity = 2;
+            if case.starts_with("lost both") {
+                world.inventory[BACK] = None;
+                world.containers.clear();
+                brain.pack.bag = None;
+            }
             brain.pack.shops.learn_balance(200, 0.0);
             brain.pack.depot.contents =
                 (case != "unknown").then_some(Depot { seen: 100_000, items: vec![(stored, 1)] });
@@ -640,20 +656,26 @@ steps = [{steps}]"#
             world.apply(Report::TileAdd { pos, stack_pos: 1, thing }, 0.0, &mut Vec::new());
             let mut visits = 0usize;
             let mut bought = false;
-            for step in 1..=450 {
+            let mut money = 200;
+            for step in 1..=650 {
                 let now = f64::from(step) / 10.0;
                 let mut out = Vec::new();
                 brain.tick(&world, now, &mut out);
                 for deed in out {
                     match deed {
+                        Deed::UseItem { item_id: ot_sim::BACKPACK, index, .. } => {
+                            let item = world.inventory[BACK];
+                            world.containers.insert(index, Container { item, capacity: 2, ..Default::default() });
+                        }
                         Deed::UseItem { item_id, index, .. } => {
                             if item_id == ot_sim::LOCKER {
+                                assert!(brain.pack.knows_its_bag(&world));
                                 visits += 1;
                                 if case == "silent" {
                                     continue;
                                 }
                             }
-                            let there = if case == "gone" { HELMET } else { stored };
+                            let there = if case.ends_with("gone") { HELMET } else { stored };
                             open_window(&mut world, index, item_id, &[Item::new(there)]);
                         }
                         Deed::CloseContainer(number) => {
@@ -680,8 +702,18 @@ steps = [{steps}]"#
                                 buy_price: 20,
                                 sell_price: 0,
                             };
-                            world.apply(Report::ShopOpen(vec![rod]), now, &mut Vec::new());
-                            world.apply(Report::ShopGoods { money: 200, sellable: vec![] }, now, &mut Vec::new());
+                            let bag = ShopOffer { item_id: ot_sim::BACKPACK, name: "backpack".into(), ..rod.clone() };
+                            world.apply(Report::ShopOpen(vec![rod, bag]), now, &mut Vec::new());
+                            world.apply(Report::ShopGoods { money, sellable: vec![] }, now, &mut Vec::new());
+                        }
+                        Deed::Say(words) if words.text() == world.rules.words.farewell => {
+                            world.apply(Report::ShopClose, now, &mut Vec::new());
+                        }
+                        Deed::ShopBuy { item_id: ot_sim::BACKPACK, .. } => {
+                            assert!(world.inventory[BACK].is_none());
+                            world.inventory[BACK] = Some(Item::new(ot_sim::BACKPACK));
+                            money -= 20;
+                            world.apply(Report::ShopGoods { money, sellable: vec![] }, now, &mut Vec::new());
                         }
                         Deed::ShopBuy { item_id, .. } => {
                             assert_eq!(item_id, ROD);
@@ -694,8 +726,10 @@ steps = [{steps}]"#
                     break;
                 }
             }
-            let found = matches!(case, "unarmed" | "makeshift");
+            let found = matches!(case, "unarmed" | "makeshift" | "lost both");
             assert_eq!(visits, usize::from(case != "unknown"), "{case}");
+            assert_eq!(world.containers.len(), 1, "{case}");
+            assert!(brain.pack.depot.retry.is_none() || case == "silent", "{case}");
             assert_eq!(brain.pack.refuses(WAND), case == "refused", "{case}");
             assert_eq!(world.inventory[Slot::LeftHand], found.then_some(Item::new(ROD)), "{case}");
             assert_eq!(bought, !found, "{case}");
@@ -774,18 +808,28 @@ steps = [{steps}]"#
     #[test]
     fn a_fight_on_the_way_puts_the_visit_off_and_one_at_the_locker_ends_it() {
         let booth = Position::new(102, 101, 7);
-        for start in [Position::new(101, 102, 7), booth] {
+        let street = Position::new(101, 102, 7);
+        for (start, interrupted) in [(street, street), (street, booth), (booth, booth)] {
             let (mut brain, mut world) = at_locker();
             stand_at(&mut world, start);
             world.conditions = world.conditions.with(ot_game::Condition::Poisoned);
             let mut out = Vec::new();
             brain.tick(&world, 1.0, &mut out);
-            let on_the_way = start != booth;
-            assert_eq!(brain.shared.claims.borrow().held_by(0).is_some(), on_the_way, "poison matters at the locker");
+            assert_eq!(
+                brain.shared.claims.borrow().held_by(0).is_some(),
+                start != booth,
+                "poison matters at the locker"
+            );
+            stand_at(&mut world, interrupted);
+            let on_the_way = interrupted != booth;
             brain.pack.depot.active = false; // Something else had the legs this time.
             brain.finish_depot_tick(&world, 1.1);
             assert!(brain.shared.claims.borrow().held_by(0).is_none());
-            assert_eq!(brain.pack.depot.retry.is_none(), on_the_way);
+            if on_the_way {
+                assert!(brain.pack.depot.retry.is_none());
+            } else {
+                assert!(brain.pack.depot.retry.is_some_and(|until| until >= 601.0));
+            }
             brain.tick(&world, 1.2, &mut out);
             assert_eq!(brain.shared.claims.borrow().held_by(0).is_some(), on_the_way, "it sets out again");
         }

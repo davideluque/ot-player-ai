@@ -522,6 +522,9 @@ impl Pack {
             return false;
         }
         let Some(arms) = world.item_types().arms(item) else { return true };
+        if world.items().gear(item).is_some_and(|g| !gear::fits(world, self.vocation(), g)) {
+            return false;
+        }
         let ammo = arms.kind == WeaponKind::Ammunition;
         if (ammo || thrown(arms)) && arms.level > u32::from(world.stats.level) {
             return false;
@@ -740,13 +743,12 @@ impl Pack {
             self.asks(now, rng);
             return;
         }
-        // The server puts the old piece in the bag before taking the new one out.
         if fighting {
             return;
         }
-        if let Some((index, slot)) = gear::best(world, &self.vocation, &self.unwearable, &bag.items) {
+        if let Some((index, slot)) = gear::best(world, &self.vocation, &self.unwearable, &bag.items, free > 0) {
             let (item, from) = (bag.items[index], Place::Held { container: number, index: index as u8 });
-            if waits(item.id) || (free == 0 && world.inventory[slot].is_some()) {
+            if waits(item.id) {
                 return;
             }
             out.push(Deed::MoveThing { from, item_id: item.id, to: Place::Worn(slot), count: 1 });
@@ -927,7 +929,9 @@ impl Pack {
         let kind = |id| world.items().arms(id).map(|a| a.kind);
         match kind(id) {
             Some(WeaponKind::Distance) => prefers(world.rules, &self.vocation) == Some(WeaponKind::Distance),
-            Some(WeaponKind::Shield) => !world.inventory.items().any(|it| kind(it.id) == Some(WeaponKind::Shield)),
+            Some(WeaponKind::Shield) => {
+                self.can_use(world, id) && !world.inventory.items().any(|it| kind(it.id) == Some(WeaponKind::Shield))
+            }
             _ => false,
         }
     }
@@ -2197,6 +2201,70 @@ pub(crate) mod tests {
         pack.refused(WAND);
         pack.set_vocation("Druid");
         assert_eq!(pack.fights_with(&world), Some(WeaponKind::Wand));
+    }
+
+    #[test]
+    fn a_druid_waits_for_the_level_of_its_rod() {
+        let mut types = items();
+        types.set_gear(
+            WAND,
+            ot_data::items::Gear {
+                on: ot_data::items::WornOn::WeaponHand,
+                worth: 10,
+                line: "wand".into(),
+                level: 9,
+                vocations: vec!["druid".into()],
+            },
+        );
+        let mut world = World::new(std::rc::Rc::new(types), crate::profile::rules());
+        world.inventory[WEAPON_HAND] = Some(Item::new(SPEAR));
+        world.inventory[BACK] = Some(Item::new(BACKPACK));
+        world.containers.insert(0, Container { capacity: 2, items: vec![Item::new(WAND)], ..Default::default() });
+        let mut pack = Pack::of("druid").with_open_bag(0);
+        pack.shops.took_to_sell(WAND, 1);
+        let mut rng = Rng::seeded(1);
+        let mut out = Vec::new();
+        world.stats.level = 8;
+        pack.tick(&world, 1.0, &mut rng, &mut out);
+        assert!(out.is_empty());
+        world.stats.level = 9;
+        assert!(pack.needs_gear(&world, WAND));
+        for tick in 2..20 {
+            pack.tick(&world, f64::from(tick), &mut rng, &mut out);
+            for deed in out.drain(..) {
+                carry_out(&deed, &mut world.inventory, &mut world.containers.get_mut(&0).unwrap().items);
+            }
+        }
+        assert_eq!(world.inventory[WEAPON_HAND], Some(Item::new(WAND)));
+    }
+
+    #[test]
+    fn an_archer_puts_aside_only_a_shield_it_can_use() {
+        let mut types = items_with_quivers();
+        types.set_gear(
+            SHIELD,
+            ot_data::items::Gear {
+                on: ot_data::items::WornOn::Shield,
+                worth: 10,
+                line: String::new(),
+                level: 9,
+                vocations: vec!["paladin".into()],
+            },
+        );
+        let mut world = World::new(std::rc::Rc::new(types), crate::profile::rules());
+        world.inventory[WEAPON_HAND] = Some(Item::new(BOW));
+        world.inventory[QUIVER_HAND] = Some(Item::new(QUIVER));
+        world.containers.insert(0, Container { items: vec![Item::new(SHIELD)], ..Default::default() });
+        for (vocation, level, refused, spare) in
+            [("knight", 9, false, 1), ("paladin", 8, false, 1), ("paladin", 9, true, 1), ("paladin", 9, false, 0)]
+        {
+            let mut pack = Pack::of(vocation).with_open_bag(0);
+            world.stats.level = level;
+            if refused {
+                pack.refused(SHIELD);
+            }
+            assert_eq!(pack.spares(&world)[&SHIELD], spare);
+        }
     }
 
     #[test]
