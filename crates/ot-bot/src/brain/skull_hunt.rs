@@ -1239,6 +1239,9 @@ runes = [{ name = "bolt rune", vocations = ["druid"], count = 5, health = 500, k
         let ground = brain.trip;
         assert!(decide(&mut brain, &world).contains(&Deed::Attack(ANA)));
         world.conditions = Conditions::NONE.with(Condition::ProtectionZoneBlock);
+        turn(&mut brain, &world, 11.5);
+        assert!(brain.skull_hunt.target().is_some() && !brain.prowl.lies_in_wait());
+        assert!(!brain.news().iter().any(|line| line.contains("mark of a fight")));
         world.creatures.get_mut(&ANA).unwrap().skull = Skull::Yellow;
         let near = world.pos.unwrap().offset(1, 0).unwrap();
         appears(&mut world, RAT, "Snake", near);
