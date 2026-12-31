@@ -73,6 +73,11 @@ impl Hunt {
         meeting.decide_at.filter(|_| !meeting.decided && !self.crowded && self.turn >= meeting.wait_until)
     }
 
+    /// Whether it may yet decide to go for them.
+    pub(in crate::brain) fn weighs(&self, name: &str) -> bool {
+        self.meetings.get(&name.to_lowercase()).is_some_and(|m| m.decide_at.is_some() && !m.decided)
+    }
+
     pub(in crate::brain) fn blocked(&self, name: &str, now: f64) -> bool {
         self.meetings.get(name).is_some_and(|m| now < m.retry_at)
     }

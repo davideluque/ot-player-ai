@@ -186,6 +186,14 @@ impl Brain {
             return Err(OFFLINE);
         }
         let here = world.pos.ok_or(LOST_SIGHT)?;
+        let (owner, bands) = (self.shared.owner, self.shared.bands.borrow());
+        if self.company.with().is_some() || bands.leads(owner) || bands.follows(owner) {
+            return Err(IN_GROUP);
+        }
+        if let Some(&why) = bands.skull_hunts.stopped.get(&name.to_lowercase()) {
+            return Err(why);
+        }
+        drop(bands);
         let low = self.needy || self.wont_mend || self.spent || world.stats.mana < spell.mana;
         let away = self.trip.is_some() || self.journey.is_some() || self.break_for.is_some();
         if busy
@@ -244,7 +252,7 @@ impl Brain {
             if s.from.is_none() || !solo || !eye.knowledge.walkable(foe.pos) || foe.skull == Skull::Yellow {
                 return Err(NO_HUNT);
             }
-            if now < at || (!ready && now < at + WAIT_SECONDS) {
+            if now < at || (!ready && now < at + WAIT_SECONDS) || self.looks.waits_for(world, name, now) {
                 return Ok(Choice::Wait);
             }
             if !self.skull_hunt.due().contains(&foe.id) {

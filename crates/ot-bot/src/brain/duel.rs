@@ -516,12 +516,20 @@ pub fn way_out(knowledge: &Knowledge, here: Position, foe: Position, rng: &mut R
     calm.or_else(|| spots.iter().max_by_key(farthest)).copied()
 }
 
-/// Our own haste or boots can exaggerate the gap. Use the higher estimate
-/// from our speed and a new character's. Below that speed assume a slow spell.
+/// Known from a look, or else guessed from how fast they are. Our own haste or boots can
+/// exaggerate the gap. Use the higher estimate from our speed and a new character's.
+/// Below that speed assume a slow spell. Slowed itself, the bot sees everybody race by.
 pub(super) fn level_of(world: &World, foe: &Creature, blow: f64) -> f64 {
+    if let Some(level) = world.level(&foe.name) {
+        return f64::from(level);
+    }
     let mine = f64::from(world.stats.level);
     let walking = &world.rules.walking;
-    let my_speed = world.me().map_or(walking.usual_speed, |me| me.speed);
+    let usual = walking.speed_at(u32::from(world.stats.level));
+    let my_speed = match world.me() {
+        Some(me) if !world.conditions.has(Condition::Paralysed) => me.speed,
+        _ => usual,
+    };
     let usual = 1.0 + walking.speeds.levels_between(walking.usual_speed, foe.speed);
     let least = if foe.speed < walking.usual_speed || blow >= HARD_BLOW { mine } else { 1.0 };
     usual.max(mine + walking.speeds.levels_between(my_speed, foe.speed)).max(least)
@@ -632,6 +640,7 @@ impl Brain {
         }
         // One who attacks may be fought off, and nobody a moment longer than they do.
         let defends = self.behavior.temperaments.real_players == RealPlayers::Defend;
+        let waiting = self.waiting_for_hunters();
         let players = &self.behavior.temperaments;
         let attackers = self.names_of_attackers(world, now);
         let helping = self.reflexes.helping.and_then(|id| world.creatures.get(&id));
@@ -640,7 +649,7 @@ impl Brain {
             let allowed = self.may_fight(name);
             !self.reflexes.return_blow(name, now)
                 && ((defence && (defends || allowed))
-                    || (allowed && players.may_hunt(name) && !self.left_in_peace(name)))
+                    || (!waiting && allowed && players.may_hunt(name) && !self.left_in_peace(name)))
         };
         let may_fight: Vec<String> = world
             .visible_creatures()
@@ -697,6 +706,7 @@ impl Brain {
     ) -> (Response, bool) {
         let Encounter { here, nearby, harmless, careful, with } = encounter;
         let blows = nearby.blows.as_slice();
+        self.look_at_strangers(world, here, blows, now, out);
         let supplies::Stock { kit, mana, by_wand, .. } = *stock;
         let brave = self.personality.brave;
         let defs = &self.behavior.reflexes;
@@ -779,12 +789,13 @@ impl Brain {
         let choice = |&id: &u32| {
             (id, self.skull_choice(&eye, people, Opponent::seen(world, &world.creatures[&id]), armed, occupied, now))
         };
-        let choices: Vec<_> = self.skull_hunt.due().iter().map(choice).collect();
+        let waiting = nearby.waiting_for_hunters;
+        let choices: Vec<_> = if waiting { Vec::new() } else { self.skull_hunt.due().iter().map(choice).collect() };
         let request = self.request_for_help(world, &eye, here, may_fight, people, now);
         if let Some(id) = stopped {
             self.reflexes.they_stopped(id);
         }
-        let help = self.friends(world, people, request, busy, now, out).filter(|_| !held_up);
+        let help = self.friends(world, people, request, busy || waiting, now, out).filter(|_| !held_up);
         let helping = match help {
             Some(reflexes::Urge::Fight { id }) => Some(id),
             _ => None,
