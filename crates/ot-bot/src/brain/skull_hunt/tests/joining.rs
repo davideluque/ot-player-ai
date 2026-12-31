@@ -10,7 +10,7 @@ pub(super) fn leader() -> (Brain, World) {
     (brain, world)
 }
 
-fn befriend(brain: &Brain, name: &str) {
+pub(super) fn befriend(brain: &Brain, name: &str) {
     for at in [0.0, 2000.0, 4000.0] {
         brain.shared.people.borrow_mut().helped(name, at);
     }
@@ -157,7 +157,7 @@ fn a_monster_delays_joining() {
     assert!(turn(&mut brain, &world, 12.0).contains(&Deed::Attack(ANA)));
 }
 
-fn no_blow(out: &[Deed]) {
+pub(super) fn no_blow(out: &[Deed]) {
     assert!(!out.contains(&Deed::Attack(ANA)) && !spell(out) && !rune(out), "{out:?}");
 }
 

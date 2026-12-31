@@ -634,3 +634,31 @@ fn a_search_outlasts_a_look_that_nobody_answers() {
     brain.last_step = 905.0;
     assert!(turn(&mut brain, &world, 905.1).contains(&Deed::Attack(ANA)));
 }
+
+#[test]
+fn nobody_goes_looking_from_within_a_group() {
+    for (leader, follower) in [(1, 2), (2, 1)] {
+        for under_way in [false, true] {
+            let (mut brain, mut world) = if under_way { searching() } else { ready("Ana") };
+            report(&mut brain, &mut world, Report::VipLogin(7), 0.0);
+            {
+                let mut bands = brain.shared.bands.borrow_mut();
+                bands.begin(leader, world.pos.unwrap(), vec![follower]);
+                assert!(bands.answer(follower, true));
+            }
+            brain.rng = willing();
+            let out = turn(&mut brain, &world, if under_way { 921.0 } else { 900.0 });
+            assert!(!out.contains(&cast(&world, "Ana")) && !brain.locating());
+            let bands = brain.shared.bands.borrow();
+            assert!(bands.leads(1) || bands.follows(1));
+        }
+    }
+}
+
+#[test]
+fn a_warning_from_company_ends_a_search_under_way() {
+    let (mut brain, world) = searching();
+    brain.shared.bands.borrow_mut().skull_hunts.warn(|owner| owner == 1, |_| Some(IN_GROUP));
+    turn(&mut brain, &world, 921.0);
+    assert!(!brain.locating());
+}

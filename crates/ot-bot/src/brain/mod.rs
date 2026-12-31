@@ -262,6 +262,7 @@ struct Nearby {
     blows: Vec<(u32, f64)>,
     watching: Option<bool>,
     gives_way: bool,
+    waiting_for_hunters: bool,
 }
 
 struct Hunt {
@@ -878,7 +879,10 @@ impl Brain {
         if self.pack.depot.retry.is_some_and(|until| now >= until) {
             self.pack.depot.retry = None;
         }
+        self.see_party(world, false);
+        self.report_company(now);
         self.live(world, now, out);
+        self.report_company(now);
         self.finish_depot_tick(world, now);
         if let Some((item, count)) = self.pack.kept.take() {
             self.notes.push(format!("keeps {count} {}", world.items().name(item)).into());
@@ -938,7 +942,8 @@ impl Brain {
         if gives_way {
             self.pack.hands_off(out);
         }
-        Nearby { island, beginner, blows, watching, gives_way }
+        let waiting_for_hunters = self.waiting_for_hunters();
+        Nearby { island, beginner, blows, watching, gives_way, waiting_for_hunters }
     }
 
     fn live(&mut self, world: &World, now: f64, out: &mut Vec<Deed>) {
@@ -968,6 +973,11 @@ impl Brain {
         let behavior = Rc::clone(&self.behavior);
         let goals = &behavior.goals;
         let hunt = self.prepare_hunt(world, &behavior, hunt_share, hunt_pace, now);
+        let waiting = nearby.waiting_for_hunters;
+        let was_fleeing = self.fleeing;
+        if waiting {
+            self.looking_back.wait_for_fight();
+        }
         self.evaluate_goals(world, goals, &hunt, now, out);
         self.show_ground();
         let steals_from_real = self.watch_loot(world, nearby.gives_way, &is_bot, now, out);
@@ -985,6 +995,15 @@ impl Brain {
             self.pursued(world, &mut people, now);
             return;
         }
+        if waiting && fight.response.at_it == 0 && self.reflexes.target().is_none() {
+            if !was_fleeing && self.can_wait_for_hunters(world, now, &hunt) {
+                self.mover.pause(now + 0.5);
+                self.status.activity = "waiting for the others to finish fighting".into();
+                self.voice.tick(now, out);
+                return;
+            }
+            self.mover.hurry();
+        }
         if self.locating() {
             if let Err(why) = self.seek(world, now, out) {
                 self.end_search(why);
@@ -994,8 +1013,9 @@ impl Brain {
         }
         let Hunt { hunter, own_plans, .. } = hunt;
         let unarmed = fight.harmless || hunt.stock.kit.armed != pack::Armed::Ready;
-        if self.help_a_friend(&hunter, unarmed, own_plans, &mut people, world, now, out)
-            || self.give_and_take(own_plans, asked_lately, &mut people, world, now, out)
+        if !waiting
+            && (self.help_a_friend(&hunter, unarmed, own_plans, &mut people, world, now, out)
+                || self.give_and_take(own_plans, asked_lately, &mut people, world, now, out))
         {
             self.mover.tick(world, now, &mut self.rng, out);
             self.voice.tick(now, out);
@@ -1013,7 +1033,8 @@ impl Brain {
         let bands = Rc::clone(&self.shared.bands);
         let (bots, clock) = (Rc::clone(&self.shared.bots), self.clock);
         let fair_game = move |name: &str, people: &temperament::People| {
-            behavior.temperaments.may_hunt(name)
+            !waiting
+                && behavior.temperaments.may_hunt(name)
                 && (attack_real || online.borrow().contains(&name.to_lowercase()))
                 && (!bands.borrow().peace.holds(name, clock() as u64) || bots.borrow().contains(&name.to_lowercase()))
                 && !(behavior.hunts.grudges

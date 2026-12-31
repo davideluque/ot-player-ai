@@ -29,6 +29,11 @@ pub struct Creature {
     pub last_moved: f64,
 }
 
+/// A gray shield belongs to somebody else's party.
+pub(crate) fn our_party(mark: PartyMark) -> bool {
+    !matches!(mark, PartyMark::None | PartyMark::Other(_))
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Entry {
     Item(Item),
@@ -194,6 +199,10 @@ pub struct World {
     /// Part of a frame was lost: what it knows of skulls may be out of date.
     pub(crate) unread: bool,
     frame_deaths: Vec<(usize, Vec<Creature>)>,
+    /// Invitations and party shields can be gone again by the end of the frame.
+    pub(crate) frame_party: Vec<(String, PartyMark)>,
+    /// The introduction was lost. Keep the warning until another report settles it.
+    pub(crate) unknown_party: HashSet<u32>,
 }
 
 fn moves_you(t: &ot_data::ItemType) -> bool {
@@ -226,6 +235,8 @@ impl World {
             watch_deaths: false,
             unread: false,
             frame_deaths: Vec::new(),
+            frame_party: Vec::new(),
+            unknown_party: HashSet::new(),
         }
     }
 
@@ -372,6 +383,7 @@ impl World {
         self.frame_visible = self.creatures.values().filter(|c| c.visible).map(|c| c.id).collect();
         self.frame_pos = self.pos;
         self.frame_deaths.clear();
+        self.frame_party.clear();
     }
 
     // A skull, a name or who is in sight can change again before end_frame.
@@ -517,6 +529,7 @@ impl World {
                 if let Some(c) = self.creatures.get_mut(&id) {
                     c.party_shield = shield;
                 }
+                self.note_shield(id, shield);
             }
             Report::CreaturePassable { id, blocks_path } => {
                 if let Some(c) = self.creatures.get_mut(&id) {
@@ -736,6 +749,23 @@ impl World {
             last_moved: known.map_or(f64::NEG_INFINITY, |c| c.last_moved),
         };
         self.creatures.insert(block.id, creature);
+        self.note_shield(block.id, block.party_shield);
+    }
+
+    fn note_shield(&mut self, id: u32, mark: PartyMark) {
+        self.unknown_party.remove(&id);
+        if id == self.player_id || !our_party(mark) {
+            return;
+        }
+        let name = match self.creatures.get(&id) {
+            Some(c) if c.kind != CreatureKind::Player => return,
+            Some(c) => c.name.to_lowercase(),
+            None => String::new(),
+        };
+        if name.is_empty() {
+            self.unknown_party.insert(id);
+        }
+        self.frame_party.push((name, mark));
     }
 
     fn move_creature(&mut self, from: Position, stack_pos: u8, to: Position, now: f64, events: &mut Vec<Event>) {
