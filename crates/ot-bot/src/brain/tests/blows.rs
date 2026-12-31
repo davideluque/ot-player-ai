@@ -4,6 +4,16 @@ use crate::world::tests::world;
 use ot_game::{Notice, Skull};
 
 #[test]
+fn healing_a_companion_counts_as_a_spell_even_with_a_target() {
+    let mut knowledge = Knowledge::default();
+    knowledge.learn_spells(&healing_spells());
+    assert!(knowledge.is_spell("exura sio \"party member"));
+    assert!(knowledge.is_spell("exura"));
+    assert!(!knowledge.is_spell("exura \"party member"));
+    assert!(!knowledge.is_spell("exura sio is useful"));
+}
+
+#[test]
 fn the_druid_heals_the_worst_hurt_in_its_party_and_keeps_a_heal_for_itself() {
     use ot_game::{deed::Speech, PartyMark};
     let says = |health, mana, knight| {
@@ -105,6 +115,27 @@ fn a_skull_changes_nothing_while_defending_against_that_player() {
         out
     };
     assert_eq!(struck(Skull::Red), struck(Skull::None));
+}
+
+#[test]
+fn a_death_can_end_a_hunt_without_counting_against_the_ground() {
+    for player in [false, true] {
+        let (mut brain, mut world) = among_snakes(false);
+        Rc::make_mut(&mut brain.behavior).hunt_memory = Some(hunting::tests::MEMORY);
+        let center = world.pos.unwrap();
+        brain.track_hunt(&world, 0.0);
+        world.stats.experience += 100;
+        if player {
+            brain.last_blow = Some((299.0, CreatureKind::Player, "Ana".into()));
+        } else {
+            world.pos = Some(brain.shared.knowledge.cities()[0].temple);
+            brain.last_blow = Some((299.0, CreatureKind::Monster, "Snake".into()));
+        }
+        brain.on_events(&world, &[Event::Died], 300.0);
+        brain.trip = None;
+        assert_eq!(brain.shared.people.borrow().grounds()[&center].died_at, 0);
+        assert_eq!(brain.hunt_to_tell(&world, 301.0).unwrap().0, talk::Hunt::Died);
+    }
 }
 
 #[test]

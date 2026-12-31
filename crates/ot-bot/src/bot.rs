@@ -459,14 +459,15 @@ pub async fn run_session(
                         log::line(name, line);
                     }
                 }
-                Deed::Say(speech) if setup.knowledge.is_spell(speech.text()) => {
-                    log::line(name, format!("casts: {}", speech.text()));
-                    tell(Happening::new("remedy", format!("casts {}", speech.text()), world.pos));
-                    status.borrow_mut().remedies += 1;
-                }
                 Deed::Say(speech) => {
-                    log::line(name, format!("says: {}", speech.text()));
-                    status.borrow_mut().lines_said += 1;
+                    if let Some(words) = setup.knowledge.cast_words(speech.text()) {
+                        log::line(name, format!("casts: {words}"));
+                        tell(Happening::new("remedy", format!("casts {words}"), world.pos));
+                        status.borrow_mut().remedies += 1;
+                    } else {
+                        log::line(name, format!("says: {}", speech.text()));
+                        status.borrow_mut().lines_said += 1;
+                    }
                 }
                 Deed::ShopClose => log::line(name, "closes the shop's window"),
                 Deed::UseOnCreature { item_id, creature_id, .. }

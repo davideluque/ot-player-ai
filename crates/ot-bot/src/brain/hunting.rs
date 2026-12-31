@@ -6,8 +6,10 @@
 //! one must be for a place. A bot's courage says how far it will go beyond that.
 //! On the mainland it also remembers its own hunts there.
 
-use super::{tree, Brain, Visit, CAN_HUNT_HOLDS_SECONDS, CROWDED_REACH};
+use super::talk::channel::Kind as News;
+use super::{talk, tree, Brain, Visit, CAN_HUNT_HOLDS_SECONDS, CROWDED_REACH};
 use crate::danger::Fits;
+pub use crate::knowledge::feared;
 use crate::knowledge::{walking_distance, Claims, Ground, Knowledge, PlaceKind, Prey, WILD_MARGIN};
 use crate::memory::Hunts;
 use crate::rng::Rng;
@@ -381,7 +383,7 @@ fn is_safe(ground: &Ground, hunter: &Hunter) -> bool {
 }
 
 /// The land to keep out of on any walk: around every ground that does not suit.
-/// Where that would cover the town it lives in, no way at all would lead out: there
+/// Where that covers the town it lives in, it would hardly find a way out: there
 /// it passes through a wide ground, out of reach of each single monster on it.
 pub fn fears(knowledge: &Knowledge, from: Position, hunter: &Hunter) -> Vec<(Position, u32)> {
     let grounds: Vec<_> = knowledge.grounds_from(from).into_iter().filter(|g| !suits(g, hunter)).collect();
@@ -399,19 +401,6 @@ pub fn fears(knowledge: &Knowledge, from: Position, hunter: &Hunter) -> Vec<(Pos
         }
     }
     fears
-}
-
-/// Whether this place is within reach of something feared.
-pub fn feared(fears: &[(Position, u32)], at: Position) -> bool {
-    fears.iter().any(|(center, reach)| center.z == at.z && center.distance(at) <= *reach)
-}
-
-/// Whether the way from `from` to the ground keeps clear of everything feared.
-fn reachable(knowledge: &Knowledge, from: Position, ground: &Ground, fears: &[(Position, u32)]) -> bool {
-    let Some(route) = knowledge.route_fearing(from, ground.center, ground.radius.min(3), 0, fears) else {
-        return false;
-    };
-    !route.iter().any(|p| feared(fears, *p))
 }
 
 fn near_death(g: &Ground, hunter: &Hunter) -> bool {
@@ -439,19 +428,18 @@ fn candidates<'a>(knowledge: &'a Knowledge, from: Position, hunter: &'a Hunter) 
 pub fn any(knowledge: &Knowledge, from: Position, hunter: &Hunter, hurts: impl Fn(&str) -> bool) -> bool {
     let fears = fears(knowledge, from, hunter);
     let prey = candidates(knowledge, from, hunter).filter(|g| g.monsters.iter().any(|(name, _)| hurts(name)));
-    let mut grounds = open(knowledge, from, prey, &fears);
+    let mut grounds = open(from, prey, knowledge.clear_ways(from, &fears));
     grounds.next().is_some()
 }
 
 /// The grounds with a good way to them, in the order the hunter considers them.
 fn open<'a>(
-    knowledge: &'a Knowledge,
     from: Position,
     grounds: impl Iterator<Item = &'a Ground> + 'a,
-    fears: &'a [(Position, u32)],
+    mut reachable: impl FnMut(&Ground) -> bool + 'a,
 ) -> impl Iterator<Item = &'a Ground> + 'a {
     let mut try_way = within_limits(from);
-    grounds.filter(move |ground| try_way(ground) && reachable(knowledge, from, ground, fears))
+    grounds.filter(move |ground| try_way(ground) && reachable(ground))
 }
 
 fn within_limits(from: Position) -> impl FnMut(&Ground) -> bool {
@@ -537,7 +525,7 @@ pub fn hunts(knowledge: &Knowledge, courage: Option<Courage>, hunt_minutes: Opti
                 let grounds = candidates(knowledge, from, &hunter).map(|g| (score(g), g));
                 let best = best_first(grounds.collect());
                 out += &format!("  {name} level {level}\n");
-                let mut choices = open(knowledge, from, best, &fears).take(5).peekable();
+                let mut choices = open(from, best, knowledge.clear_ways(from, &fears)).take(5).peekable();
                 if choices.peek().is_none() {
                     out += "    nowhere to hunt\n";
                 }
@@ -639,11 +627,12 @@ pub fn pick(
         let mut try_way = within_limits(from);
         best_first(scores.iter().map(|s| (by(s), s)).collect()).filter(move |s| try_way(s.ground))
     };
-    let can_go = |s: &Score| *s.reachable.get_or_init(|| reachable(knowledge, from, s.ground, &fears));
+    let mut reachable = knowledge.clear_ways(from, &fears);
+    let mut can_go = |s: &Score| *s.reachable.get_or_init(|| reachable(s.ground));
     let index = |ground: &Ground| knowledge.grounds.iter().position(|g| std::ptr::eq(g, ground));
     let Some(chosen) = ranked(|s| s.score).find(|s| can_go(s)) else {
         avoided.sort_by_key(|&(at, _)| at);
-        let ground = open(knowledge, from, avoided.into_iter().map(|(_, ground)| ground), &fears).next()?;
+        let ground = open(from, avoided.into_iter().map(|(_, ground)| ground), reachable).next()?;
         return Some(Choice { index: index(ground)?, why: LAST_RESORT.into() });
     };
     let tired_of = if scores.iter().any(|s| s.score < s.without_boredom) {
@@ -877,7 +866,7 @@ impl Brain {
             return;
         }
         let arrived = world.pos.is_some_and(|here| tree::is_on(ground, here)) && !self.shared.on_island(world);
-        let main = ground.monsters.first().filter(|_| arrived).map(|(name, _)| name.to_lowercase());
+        let main = ground.main_prey().filter(|_| arrived).map(str::to_lowercase);
         self.record_visit(world, now);
         if let Some(kind) = main {
             let before = self.standing(world);
@@ -908,9 +897,56 @@ impl Brain {
         }
         let experience = visit.last.experience.saturating_sub(visit.before.experience) as f64 / minutes;
         let gold = f64::from(visit.last.gold.saturating_sub(visit.before.gold)) / minutes;
-        self.shared.people.borrow_mut().hunted_at(visit.center, |h| {
+        let mut people = self.shared.people.borrow_mut();
+        people.last_gain = Some((visit.center, experience > 0.0 || gold > 0.0));
+        people.hunted_at(visit.center, |h| {
             h.earned(experience, gold, def.latest, crate::wardrobe::today());
         });
+        if world.rules.talk.public.is_some() && self.behavior.talk.is_some() && self.channel_rng.chance(0.2) {
+            if let Some(place) = self.name_of_hunt(visit.center) {
+                people.happened(News::Hunted, place, now);
+            }
+        }
+    }
+
+    fn name_of_hunt(&self, center: Position) -> Option<String> {
+        let knowledge = &self.shared.knowledge;
+        let ground = knowledge.grounds.iter().find(|g| g.center == center)?;
+        let monster = ground.main_prey()?;
+        let town = knowledge.area(center)?;
+        let place = format!("{monster} near {town}");
+        talk::channel::name_ok(&place).then(|| place.to_lowercase())
+    }
+
+    pub(super) fn hunt_to_tell(&self, world: &World, now: f64) -> Option<(talk::Hunt, String)> {
+        use talk::Hunt;
+        if let Some(ground) = world.pos.and_then(|here| self.ground_here(here, now)).filter(|_| !self.fleeing) {
+            return Some((Hunt::Hunting, self.name_of_hunt(ground.center).unwrap_or_default()));
+        }
+        let people = self.shared.people.borrow();
+        if let Some(center) = people.fatal_visit {
+            return Some((Hunt::Died, self.name_of_hunt(center)?));
+        }
+        let latest = |h: &crate::memory::Hunts| h.earned_at.max(h.ran_at).max(h.died_at);
+        let (center, h) = people.grounds().iter().max_by_key(|(_, h)| latest(h))?;
+        let gained = people
+            .last_gain
+            .filter(|(at, _)| at == center)
+            .map_or(h.experience > 0.0 || h.gold > 0.0, |(_, gain)| gain);
+        let at = latest(h);
+        // Earnings can be recorded on the same turn as a death or a flight.
+        let result = if at == 0 {
+            return None;
+        } else if at == h.died_at {
+            Hunt::Died
+        } else if at == h.ran_at {
+            Hunt::Ran
+        } else if gained {
+            Hunt::Earned
+        } else {
+            Hunt::Quiet
+        };
+        Some((result, self.name_of_hunt(*center)?))
     }
 
     pub(super) fn check_hunting_grounds(&mut self, world: &World, hunter: Hunter, now: f64) {

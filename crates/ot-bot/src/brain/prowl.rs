@@ -28,6 +28,7 @@ const HIDES_AT_MOST_SECONDS: f64 = 1500.0;
 /// Somebody it has its eye on.
 #[derive(Clone, Debug, PartialEq)]
 struct After {
+    id: u32,
     name: String,
     until: f64,
     seen_at: f64,
@@ -99,7 +100,8 @@ impl Prowl {
                 return Move::Nothing;
             }
             let until = now + temper.follows * 60.0 * rng.range(0.5, 1.5);
-            self.after = Some(After { name: one.name.clone(), until, seen_at: now, last: one.pos, looked_at: now });
+            self.after =
+                Some(After { id: one.id, name: one.name.clone(), until, seen_at: now, last: one.pos, looked_at: now });
             if in_company {
                 people.tell_for_good(format!("keeps an eye on {}, who is not alone", one.name), now);
             }
@@ -107,13 +109,13 @@ impl Prowl {
         let Some(after) = self.after.as_mut() else { return Move::Nothing };
         let seen = others(world, here).find(|c| c.name == after.name);
         if let Some(one) = seen {
-            (after.seen_at, after.last) = (now, one.pos);
+            (after.id, after.seen_at, after.last) = (one.id, now, one.pos);
         }
         let alone = seen.is_some() && others(world, here).count() == 1;
         let kept = now - std::mem::replace(&mut after.looked_at, now) > KEPT_SECONDS;
         let gives_up = match seen {
             _ if kept => Some("other things came first"),
-            Some(one) if one.health_percent == 0 => Some("they are dead"),
+            _ if world.dead_creature(after.id).is_some() => Some("they are dead"),
             Some(one) if knowledge.is_safe(one.pos) => Some("they are safe"),
             Some(one) if !suits(one) => Some("no easy win any more"),
             None if now - after.seen_at > LOST_SECONDS => Some("lost sight of them"),
