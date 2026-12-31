@@ -4350,6 +4350,97 @@ mod tests {
         (brain, world)
     }
 
+    fn short_of_gold(vocation: &str, weapon: u16) -> (Brain, World) {
+        use crate::world::tests::{ARROW, MANA_POTION, POTION};
+        use ot_data::npcs::Ware;
+        let files = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../behavior");
+        let behavior = Behavior::load(&files, &[], crate::profile::rules()).unwrap();
+        let mut town = hunting::tests::road_to_a_snake();
+        town.learn_foods(&[ot_data::foods::Food { item: HAM, filling: 30 }]);
+        let prices = [(HAM, HAM_PRICE), (POTION, POTION_PRICE), (MANA_POTION, POTION_PRICE), (ARROW, 3)];
+        town.learn_wares("Rashid", prices.map(|(item, charges)| Ware { item, charges, pays: 0 }).into());
+        let shared = Shared {
+            knowledge: Rc::new(town),
+            vocation: vocation.into(),
+            temperament: Some("friendly".into()),
+            ..Shared::default()
+        };
+        shared.savings.set(Some(0));
+        let personality = Personality { brave: 0.3, greedy: 0.3, social: 0.8, lazy: 0.6, patient: 0.7 };
+        let mut brain = Brain::new(Rc::new(behavior), personality, Vec::new(), Rng::seeded(7), shared);
+        brain.in_the_game_since = Some(-100.0);
+        brain.stay_up(true);
+        brain.pack = std::mem::take(&mut brain.pack).with_open_bag(0);
+        brain.needs.set(needs::Need::Hunt, 0.97);
+        let mut world = world();
+        crate::world::tests::stand_at(&mut world, Position::new(102, 102, 7));
+        world.stats = PlayerStats {
+            level: 16,
+            health: 225,
+            max_health: 225,
+            mana: 330,
+            max_mana: 330,
+            free_capacity: 100_000,
+            ..PlayerStats::default()
+        };
+        world.inventory[ot_game::Slot::Back] = Some(ot_game::Item::new(pack::tests::BACKPACK));
+        world.containers.insert(0, crate::world::Container { capacity: 20, ..Default::default() });
+        world.inventory[ot_game::Slot::LeftHand] = Some(ot_game::Item::new(weapon));
+        world.inventory[ot_game::Slot::Belt] = Some(ot_game::Item { id: HAM, subtype: Some(4) });
+        (brain, world)
+    }
+
+    #[test]
+    fn a_well_supplied_druid_hunts_even_when_it_can_only_afford_ham() {
+        use crate::world::tests::{MANA_POTION, ROD};
+        for coins in [22, 43] {
+            let (mut brain, mut world) = short_of_gold("druid", ROD);
+            let mut items = world.items().clone();
+            items.set_name(pack::tests::COIN, "gold coin");
+            world.set_items_for_tests(Rc::new(items));
+            let bag = &mut world.containers.get_mut(&0).unwrap().items;
+            bag.push(ot_game::Item { id: pack::tests::COIN, subtype: Some(coins) });
+            bag.push(ot_game::Item { id: MANA_POTION, subtype: Some(10) });
+            brain.tick(&world, 1.0, &mut Vec::new());
+            assert!(brain.errand && !brain.needy, "four ham is half a supply");
+            assert!(hunts(&brain), "{:?}", brain.status.scores);
+        }
+    }
+
+    #[test]
+    fn a_knight_hunts_without_potions_but_not_badly_hurt() {
+        for health in [30, 225] {
+            let (mut brain, mut world) = short_of_gold("knight", crate::world::tests::CLUB);
+            world.stats.health = health;
+            brain.tick(&world, 1.0, &mut Vec::new());
+            assert_eq!(hunts(&brain), health == 225);
+        }
+    }
+
+    #[test]
+    fn a_mage_hunts_without_mana_potions_but_not_without_mana() {
+        for mana in [0, 330] {
+            let (mut brain, mut world) = short_of_gold("sorcerer", crate::world::tests::ROD);
+            world.stats.mana = mana;
+            brain.tick(&world, 1.0, &mut Vec::new());
+            assert_eq!(hunts(&brain), mana > 0);
+        }
+    }
+
+    #[test]
+    fn a_penniless_paladin_can_hunt_the_snake_after_putting_the_empty_bow_away() {
+        use crate::world::tests::BOW;
+        let (mut brain, mut world) = short_of_gold("paladin", BOW);
+        let mut out = Vec::new();
+        assert_eq!(brain.pack.kit(&world, &brain.shared.knowledge).armed, pack::Armed::Empty);
+        brain.pack.tick(&world, 1.0, &mut brain.rng, &mut out);
+        let stow = out.iter().find(|d| matches!(d, Deed::MoveThing { item_id: BOW, .. })).unwrap();
+        pack::tests::carry_out(stow, &mut world.inventory, &mut world.containers.get_mut(&0).unwrap().items);
+        assert_eq!(brain.pack.kit(&world, &brain.shared.knowledge).armed, pack::Armed::Not);
+        brain.tick(&world, 3.0, &mut Vec::new());
+        assert!(hunts(&brain), "{:?}", brain.status.scores);
+    }
+
     #[test]
     fn after_starting_up_it_counts_the_armour_in_the_bag_once() {
         use crate::knowledge::PlaceKind;
