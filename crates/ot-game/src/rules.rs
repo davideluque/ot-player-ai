@@ -333,6 +333,8 @@ pub struct Lines {
     /// waiting a moment will not change, in small letters.
     pub lasting_refusals: &'static [&'static str],
     pub already_promoted: Option<&'static str>,
+    /// Whoever was asked to trade reads this too when the other one calls it off.
+    pub trade_cancelled: &'static str,
     /// Stands before the amount in a banker's line about what the account holds...
     pub balance_is: &'static str,
     /// ...sometimes with this between the two.
