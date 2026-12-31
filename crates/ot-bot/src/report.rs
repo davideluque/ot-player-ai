@@ -1,12 +1,13 @@
 //! A log to send away. Only the settings and the log are at hand, so no
 //! speaker can be vouched for as an NPC, nor a creature as a known monster.
 
+use crate::brain::skull_hunt::{FALL_WITHIN, REASONS};
 use crate::config::Config;
 use crate::log;
 use crate::profile::Profile;
 use anyhow::{bail, Result};
 use ot_game::rules::Words;
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 pub fn tell(config: &Config, hours: Option<usize>) -> Result<String> {
@@ -17,8 +18,10 @@ fn read(config: &Config, hours: usize, now: u64) -> Result<String> {
     if !(1..=168).contains(&hours) {
         bail!("otbot report takes 1 to 168 hours");
     }
-    let from = log::moment(now.saturating_sub(hours as u64 * 3600));
-    let until = log::moment(now);
+    let from = now.saturating_sub(hours as u64 * 3600);
+    // At most eight UTC dates. Use the log's own calendar even across midnight.
+    let dates: HashMap<_, _> =
+        (from / 86400..=now / 86400).map(|day| (log::moment(day * 86400)[..10].to_owned(), day * 86400)).collect();
     let bots: Vec<&str> = config.list.iter().map(|bot| bot.name.as_str()).collect();
     let words = &Profile::named(&config.server.profile)?.rules().words;
     let version = env!("CARGO_PKG_VERSION");
@@ -26,6 +29,9 @@ fn read(config: &Config, hours: usize, now: u64) -> Result<String> {
     out.push_str("Real players' names and words are left out.\n");
     let mut omitted = 0;
     let mut channel = 0;
+    let (mut begun, mut joined, mut fallen, mut deaths, mut red, mut black) = (0, 0, 0, 0, 0, 0);
+    let mut hunters = HashMap::new();
+    let mut targets = HashMap::new();
     let mut kinds = BTreeSet::new();
     for n in (0..=log::PARTS).rev() {
         let file = if n == 0 { "otbot.log".into() } else { format!("otbot.log.{n}") };
@@ -36,9 +42,7 @@ fn read(config: &Config, hours: usize, now: u64) -> Result<String> {
         };
         for line in part.lines() {
             let Some((at, rest)) = line.split_at_checked(20) else { continue };
-            if at < from.as_str() || at > until.as_str() || !timestamp(at) {
-                continue;
-            }
+            let Some(time) = timestamp(at, &dates).filter(|t| (from..=now).contains(t)) else { continue };
             let Some((who, text)) = rest.strip_prefix(' ').and_then(|s| s.split_once(": ")) else {
                 omitted += 1;
                 continue;
@@ -49,6 +53,25 @@ fn read(config: &Config, hours: usize, now: u64) -> Result<String> {
                     continue;
                 }
                 if let Some(safe) = clean(text, &bots, words) {
+                    if let Some((friend, target, _)) = pursuit(text).filter(|_| who != "otbot") {
+                        begun += usize::from(friend.is_none());
+                        joined += usize::from(friend.is_some());
+                        hunters.insert(who.to_owned(), time..=time + 60);
+                        targets.insert(target.to_lowercase(), time..=time + FALL_WITHIN);
+                    } else if let Some((target, _)) = peace(text).filter(|(_, s)| s.contains(" day")) {
+                        // Defenders announce this even with hunts off. Leave unrelated falls out as before.
+                        if !targets.remove(&target.to_lowercase()).is_some_and(|w| w.contains(&time)) {
+                            omitted += 1;
+                            continue;
+                        }
+                        fallen += 1;
+                    } else if matches!(text, "died" | "died while the connection was gone") {
+                        deaths += usize::from(hunters.remove(who).is_some_and(|w| w.contains(&time)));
+                    } else if who != "otbot" && text == "has a red skull now" {
+                        red += 1;
+                    } else if who != "otbot" && text == "has a black skull now" {
+                        black += 1;
+                    }
                     out += &format!("{at} {who}: {safe}\n");
                     continue;
                 }
@@ -69,14 +92,30 @@ fn read(config: &Config, hours: usize, now: u64) -> Result<String> {
     if !kinds.is_empty() {
         out += &format!(" ({})", kinds.into_iter().collect::<Vec<_>>().join(", "));
     }
+    if begun + joined > 0 {
+        let players = if fallen == 1 { "player" } else { "players" };
+        let bots = if deaths == 1 { "bot" } else { "bots" };
+        out += &format!("\nHunts for a skull: {begun} begun, {joined} joined, {fallen} {players} fell, ");
+        out += &format!("{deaths} {bots} died within a minute of one");
+        for (n, colour) in [(red, "red"), (black, "black")] {
+            if n == 1 {
+                out += &format!(", a bot got a {colour} skull");
+            } else if n > 1 {
+                out += &format!(", bots got {n} {colour} skulls");
+            }
+        }
+    }
     Ok(out)
 }
 
-fn timestamp(at: &str) -> bool {
-    at.bytes().zip(b"0000-00-00 00:00:00Z").all(|(c, &want)| match want {
-        b'0' => c.is_ascii_digit(),
-        _ => c == want,
-    })
+fn timestamp(at: &str, dates: &HashMap<String, u64>) -> Option<u64> {
+    let day = *dates.get(at.get(..10)?)?;
+    let clock = at.get(10..)?.strip_prefix(' ')?.strip_suffix('Z')?;
+    let (hour, rest) = clock.split_once(':')?;
+    let (minute, second) = rest.split_once(':')?;
+    let part = |s: &str| s.parse::<u64>().ok().filter(|_| s.len() == 2 && s.bytes().all(|c| c.is_ascii_digit()));
+    let (h, m, s) = (part(hour)?, part(minute)?, part(second)?);
+    (h < 24 && m < 60 && s < 60).then_some(day + h * 3600 + m * 60 + s)
 }
 
 // Only item and spell names from the game files follow these beginnings.
@@ -114,6 +153,10 @@ const PLAIN: &[&str] = &[
     "leaves because of a player with a white skull",
     "leaves because of a player with a red skull",
     "leaves because of a player with a black skull",
+    "has a white skull now",
+    "has a red skull now",
+    "has a black skull now",
+    "the skull is gone",
     "moves on to another hunting ground",
     "has an eye on a body that is not their own",
     "has a look at a body that somebody left behind",
@@ -225,6 +268,24 @@ fn name(s: &str) -> bool {
     !s.is_empty() && s.trim() == s && s.chars().all(|c| c.is_alphanumeric() || matches!(c, ' ' | '-' | '\''))
 }
 
+fn pursuit(text: &str) -> Option<(Option<&str>, &str, &str)> {
+    let (who, skull) = text.split_once(", who has a ")?;
+    if !matches!(skull, "white skull" | "red skull" | "black skull") {
+        return None;
+    }
+    if let Some(target) = who.strip_prefix("goes for ") {
+        return name(target).then_some((None, target, skull));
+    }
+    let (friend, target) = who.strip_prefix("joins ")?.split_once(" against ")?;
+    (name(friend) && name(target)).then_some((Some(friend), target, skull))
+}
+
+fn peace(text: &str) -> Option<(&str, &str)> {
+    let (who, length) = text.strip_prefix("leaves ")?.rsplit_once(" in peace for ")?;
+    let unit = after(length, "# ")?;
+    (name(who) && matches!(unit, "minute" | "minutes" | "day" | "days")).then_some((who, length))
+}
+
 fn clean(text: &str, bots: &[&str], words: &Words) -> Option<String> {
     if let Some(heard) = text.strip_prefix("hears ") {
         let (who, _) = heard.split_once(": ")?;
@@ -259,6 +320,26 @@ fn clean(text: &str, bots: &[&str], words: &Words) -> Option<String> {
         return Some(format!("{nowhere} and gives up"));
     }
     let bot = |who: &str| bots.iter().copied().find(|bot| bot.eq_ignore_ascii_case(who));
+    let player = |who: &str| bot(who).unwrap_or("a player");
+    if let Some((friend, target, skull)) = pursuit(text) {
+        if friend.is_some() && target.contains(" against ") {
+            return Some(format!("joins a player against a player, who has a {skull}"));
+        }
+        let target = player(target);
+        return Some(match friend {
+            None => format!("goes for {target}, who has a {skull}"),
+            Some("a friend") => format!("joins a friend against {target}, who has a {skull}"),
+            Some(f) => format!("joins {} against {target}, who has a {skull}", player(f)),
+        });
+    }
+    if let Some((who, length)) = peace(text) {
+        return Some(format!("leaves {} in peace for {length}", player(who)));
+    }
+    if let Some((who, why)) = text.strip_prefix("lets ").and_then(|s| s.split_once(" go: ")) {
+        if name(who) && REASONS.contains(&why) {
+            return Some(format!("lets {} go: {why}", player(who)));
+        }
+    }
     for &(pattern, other) in GROUPS {
         if let Some(list) = after(text, pattern) {
             let mut names = Vec::new();
@@ -290,7 +371,7 @@ fn clean(text: &str, bots: &[&str], words: &Words) -> Option<String> {
     patterns.iter().find_map(|pattern| {
         let (before, after) = pattern.split_once('@')?;
         let who = note.strip_prefix(before)?.strip_suffix(after)?;
-        name(who).then(|| format!("{before}{}{after}{}", bot(who).unwrap_or("a player"), &text[note.len()..]))
+        name(who).then(|| format!("{before}{}{after}{}", player(who), &text[note.len()..]))
     })
 }
 
@@ -329,6 +410,82 @@ mod tests {
 
     fn report(text: &str) -> Option<String> {
         clean(text, &["Thorvik Grim"], &crate::profile::rules().words)
+    }
+
+    #[test]
+    fn skull_hunts_keep_only_whole_bot_names_and_known_reasons() {
+        let check = |line: String| {
+            let safe = line.replace("Thorvik Grim Junior", "a player").replace("Golden Rat", "a player");
+            assert_eq!(report(&line), Some(safe), "{line}");
+        };
+        for colour in ["white", "red", "black"] {
+            check(format!("goes for Thorvik Grim Junior, who has a {colour} skull"));
+            for friend in ["Thorvik Grim", "Golden Rat", "a friend"] {
+                check(format!("joins {friend} against Thorvik Grim Junior, who has a {colour} skull"));
+            }
+            check(format!("has a {colour} skull now"));
+        }
+        assert_eq!(
+            report("joins Thorvik Grim against Golden Rat against Ana, who has a white skull"),
+            Some("joins a player against a player, who has a white skull".into())
+        );
+        check("the skull is gone".into());
+        for why in REASONS {
+            check(format!("lets Golden Rat go: {why}"));
+        }
+        for duration in ["1 minute", "60 minutes", "1 day", "3 days"] {
+            check(format!("leaves Golden Rat in peace for {duration}"));
+        }
+        for line in [
+            "lets Golden Rat go: saw Ana",
+            "goes for Ana, who has a Golden Rat skull",
+            "joins Golden Rat against Ana, who has a red skull, with Ben",
+            "leaves Golden Rat in peace for 3 days with Ana",
+        ] {
+            assert_eq!(report(line), None);
+        }
+    }
+
+    #[test]
+    fn only_hunts_in_these_hours_count_across_midnight_and_log_rotation() {
+        let dir = std::env::temp_dir().join(format!("otbot-hunts-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut config: Config =
+            toml::from_str("[[bot]]\nname = 'Thorvik Grim'\ngender = 'male'\n[[bot]]\nname = 'Ben'\ngender = 'male'")
+                .unwrap();
+        config.paths.runtime = dir.clone();
+        let now = 20_000 * 86400 + 1800;
+        let entry = |ago: u64, text: &str| format!("{} {text}\n", log::moment(now - ago));
+        let start = "Thorvik Grim: goes for Golden Rat, who has a white skull";
+        let older = entry(3601, start)
+            + &entry(3600, "Thorvik Grim: goes for Ana, who has a red skull")
+            + &entry(3599, "Thorvik Grim: leaves Ana in peace for 1 day")
+            + &entry(1830, start)
+            + &entry(1829, "Ben: joins Thorvik Grim against Golden Rat, who has a white skull");
+        std::fs::write(dir.join("otbot.log.1"), older).unwrap();
+        let newer = entry(1799, "Ben: leaves Golden Rat in peace for 3 days")
+            + &entry(1798, "Thorvik Grim: lets Golden Rat go: they died")
+            + &entry(1797, "Ben: leaves Stranger in peace for 3 days")
+            + &entry(1770, "Thorvik Grim: died")
+            + &entry(1769, "Thorvik Grim: died; back in a while; trying again in 120 s")
+            + &entry(1768, "Ben: died")
+            + &entry(120, "Ben: has a white skull now")
+            + &entry(119, "Ben: has a red skull now")
+            + &entry(118, "Ben: has a black skull now")
+            + &entry(117, "Ben: the skull is gone")
+            + &entry(0, "Ben: leaves Ana in peace for 60 minutes");
+        std::fs::write(dir.join("otbot.log"), newer).unwrap();
+        let out = read(&config, 1, now).unwrap();
+        let counts = "Hunts for a skull: 2 begun, 1 joined, 2 players fell, 1 bot died within a minute of one";
+        assert!(out.ends_with(&format!("{counts}, a bot got a red skull, a bot got a black skull")), "{out}");
+        assert!(!out.contains("Golden") && !out.contains("Ana") && !out.contains("Stranger"));
+        let quiet = read(&config, 1, now + 1800).unwrap();
+        assert!(quiet.contains("has a red skull now") && quiet.contains("the skull is gone"));
+        assert!(!quiet.contains("in peace for 3 days"));
+        assert!(!quiet.contains("Hunts for a skull"));
+        let joined = read(&config, 1, now + 1771).unwrap();
+        assert!(joined.contains("0 begun, 1 joined, 1 player fell, 0 bots died within a minute of one"), "{joined}");
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

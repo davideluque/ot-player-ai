@@ -264,6 +264,7 @@ pub struct People {
     /// What happened between the bot and others, in plain words, for the log;
     /// and when each thing was last told, so nothing is told over and over.
     news: Vec<Story>,
+    own_skull: Option<&'static str>,
     /// The highest level seen across logins, including remembered hunting trips.
     pub(super) highest_level: u16,
     /// Still worth mentioning when asked, even after the story went out.
@@ -564,6 +565,21 @@ impl People {
                 now,
             );
         }
+    }
+
+    pub(super) fn sees_own_skull(&mut self, world: &World) {
+        let Some(me) = world.me() else { return };
+        let mark = super::skull_hunt::colour(me.skull);
+        if self.own_skull != mark {
+            self.own_skull = mark;
+            self.skull_story(mark.map_or_else(|| "the skull is gone".into(), |c| format!("has a {c} skull now")));
+        }
+    }
+
+    // Already once per change. Keep the whole fight in order, even between two reads of the log.
+    pub(super) fn skull_story(&mut self, line: String) {
+        self.lasting.push(line.clone());
+        self.news.push(Topic::Fight.story(line));
     }
 
     /// Something for the log, once in a while at most.

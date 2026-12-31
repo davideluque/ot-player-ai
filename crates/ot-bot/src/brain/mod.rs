@@ -41,7 +41,7 @@ pub mod reflexes;
 pub mod relations;
 pub mod rescue;
 pub mod shopping;
-mod skull_hunt;
+pub(crate) mod skull_hunt;
 mod skulls;
 mod supplies;
 pub mod talk;
@@ -691,7 +691,7 @@ impl Brain {
     }
 
     pub fn leave(&mut self, out: &mut Vec<Deed>) {
-        self.finish_skull_hunt("leaving the game", self.skull_hunt.turn);
+        self.finish_skull_hunt(skull_hunt::LEAVING, self.skull_hunt.turn);
         self.reflexes.stand_down(&mut self.mover, out);
         self.pack.leave_the_bodies(out);
         self.end_trip();
