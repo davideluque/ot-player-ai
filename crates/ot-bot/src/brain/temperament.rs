@@ -10,7 +10,7 @@
 //! it (see `relations`).
 
 use super::relations::{RelationDefs, Tie};
-use super::talk::channel::Kind as News;
+use super::talk::channel::{Kind as News, Story as ChannelStory, WARNING_SECONDS};
 use super::{Brain, World};
 use crate::api::stories::{Story, Topic};
 use crate::memory::{Bond, Hunts, Moment, Pen, Promotion, Remembered, Voyage, What};
@@ -273,7 +273,7 @@ pub struct People {
     /// Still worth mentioning when asked, even after the story went out.
     pub(super) last_find: Option<String>,
     /// One recent thing to tell. A death has to wait for the next login.
-    to_tell: Option<(News, String, f64)>,
+    to_tell: Option<(ChannelStory, f64)>,
     /// Count even what was told too recently to go in the log again.
     pub(crate) facts: Vec<crate::day::Fact>,
     /// Those of them that belong in the bot's diary.
@@ -376,14 +376,25 @@ impl People {
         if kind == News::Found && super::talk::channel::name_ok(&what) {
             self.last_find = Some(what.to_lowercase());
         }
-        if self.to_tell.as_ref().is_none_or(|(old, ..)| kind.replaces(*old)) {
-            self.to_tell = Some((kind, what, self.session_began + now));
+        self.offer_news(ChannelStory::Plain(kind, what), now);
+    }
+
+    pub(super) fn offer_news(&mut self, story: ChannelStory, now: f64) {
+        let at = self.session_began + now;
+        let replace = |(old, since): &(ChannelStory, f64)| {
+            story.kind().replaces(old.kind()) || (old.kind() == News::Killer && at - since >= WARNING_SECONDS)
+        };
+        if self.to_tell.as_ref().is_none_or(replace) {
+            self.to_tell = Some((story, at));
         }
     }
 
     /// Only warn about a player if that very blow was theirs to answer for.
     pub(super) fn death_news(&mut self, last: Option<&(f64, CreatureKind, String)>, now: f64) {
-        let hit = |name: &str, at: f64| matches!(&self.to_tell, Some((News::Hit, who, when)) if who == name && *when == self.session_began + at);
+        let hit = |name: &str, at: f64| {
+            matches!(&self.to_tell, Some((ChannelStory::Plain(News::Hit, who), when))
+                if who == name && *when == self.session_began + at)
+        };
         let (kind, what) = match last {
             Some((_, CreatureKind::Monster, name)) => (News::Lost, name.clone()),
             Some((at, CreatureKind::Player, name)) if hit(name, *at) => (News::Fell, name.clone()),
@@ -392,9 +403,9 @@ impl People {
         self.happened(kind, what, now);
     }
 
-    pub(super) fn take_news(&mut self, now: f64) -> Option<(News, String, f64)> {
-        let (kind, what, at) = self.to_tell.take()?;
-        Some((kind, what, self.session_began + now - at))
+    pub(super) fn take_news(&mut self, now: f64) -> Option<(ChannelStory, f64)> {
+        let (story, at) = self.to_tell.take()?;
+        Some((story, self.session_began + now - at))
     }
 
     /// Somebody came to the bot's help.
