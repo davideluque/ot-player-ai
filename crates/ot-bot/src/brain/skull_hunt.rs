@@ -1607,6 +1607,7 @@ runes = [{ name = "bolt rune", vocations = ["druid"], count = 5, health = 500, k
         other.on_blow(&elsewhere, blow, 2.0);
         hunter.on_blow(&world, &format!("{blow}  (damage reflection)"), 11.5);
         assert!(hunter.shared.bands.borrow().peace.holds("Ana", 100_000));
+        hunter.clock = || 100_006.0;
         hunter.on_blow(&world, blow, 12.0);
         assert!(!other.shared.bands.borrow().peace.holds("Ana", 100_000));
     }
@@ -1624,6 +1625,7 @@ runes = [{ name = "bolt rune", vocations = ["druid"], count = 5, health = 500, k
         world.creatures.get_mut(&ANA).unwrap().health_percent = 100;
         hunter.on_events(&world, &[Event::AttackedBy { id: ANA }], 17.99);
         assert!(hunter.shared.bands.borrow().peace.holds("Ana", 100_000));
+        hunter.clock = || 100_018.0;
         hunter.on_blow(&world, "You lose 12 hitpoints due to an attack by Ana.", 30.0);
         assert!(!hunter.shared.bands.borrow().peace.holds("Ana", 100_000));
     }
@@ -1637,8 +1639,22 @@ runes = [{ name = "bolt rune", vocations = ["druid"], count = 5, health = 500, k
         // A mark alone may be a burn that still hurts.
         brain.on_events(&world, &[Event::AttackedBy { id: ANA }], 18.0);
         assert!(brain.shared.bands.borrow().peace.holds("Ana", 100_000));
+        brain.clock = || 100_006.0;
         brain.on_events(&world, &hit, 18.5);
         assert!(!brain.shared.bands.borrow().peace.holds("Ana", 100_000));
+    }
+
+    #[test]
+    fn a_last_blow_at_a_hunter_that_runs_does_not_cost_them_the_hour() {
+        let (mut brain, world) = meeting(Skull::Red);
+        assert!(decide(&mut brain, &world).contains(&Deed::Attack(ANA)));
+        let people = Rc::clone(&brain.shared.people);
+        brain.end_skull_hunt("getting away", true, 12.0, &mut people.borrow_mut());
+        for (at, clock, holds) in [(13.0, (|| 100_001.0) as fn() -> f64, true), (19.0, || 100_007.0, false)] {
+            brain.clock = clock;
+            brain.on_blow(&world, "You lose 12 hitpoints due to an attack by Ana.", at);
+            assert_eq!(brain.shared.bands.borrow().peace.holds("Ana", 100_007), holds);
+        }
     }
 
     #[test]
@@ -1688,6 +1704,7 @@ runes = [{ name = "bolt rune", vocations = ["druid"], count = 5, health = 500, k
     fn killing_in_self_defence_after_a_hunt_starts_three_days_of_peace() {
         let (mut brain, mut world) = let_go(RealPlayers::Defend);
         // Too late to count as a kill from the hunt.
+        brain.clock = || 100_013.0;
         let fought = (25..45).map(f64::from).find(|&now| {
             brain.on_blow(&world, "You lose 2 hitpoints due to an attack by Ana.", now);
             turn(&mut brain, &world, now).contains(&Deed::Attack(ANA))
