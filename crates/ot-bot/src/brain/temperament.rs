@@ -12,7 +12,7 @@
 use super::relations::{RelationDefs, Tie};
 use super::talk::channel::Kind as News;
 use crate::api::stories::{Story, Topic};
-use crate::memory::{Bond, Hunts, Moment, Pen, Remembered, Voyage, What};
+use crate::memory::{Bond, Hunts, Moment, Pen, Promotion, Remembered, Voyage, What};
 use crate::rng::Rng;
 use crate::wardrobe::today;
 use ot_game::{CreatureKind, Position};
@@ -223,6 +223,7 @@ pub struct People {
     feuds: HashMap<String, f64>,
     /// Where it has sailed, oldest first.
     voyages: Vec<Voyage>,
+    pub(super) promotion: Promotion,
     grounds: HashMap<Position, Hunts>,
     pub recent_prey: super::hunting::Recent,
     /// When each thing was last noted, by name and what it was.
@@ -285,6 +286,7 @@ impl People {
         people.moments = remembered.moments;
         people.voyages = remembered.voyages;
         people.highest_level = remembered.grounds.values().map(|h| h.died_level.max(h.ran_level)).max().unwrap_or(0);
+        people.promotion = remembered.promotion;
         people.grounds = remembered.grounds;
         people
     }
@@ -304,6 +306,13 @@ impl People {
     /// Where the lines are, from the behavior files.
     pub fn draw_the_lines(&mut self, defs: &RelationDefs) {
         self.defs.clone_from(defs);
+    }
+
+    pub(super) fn remember_promotion(&mut self, state: Promotion) {
+        self.promotion = state;
+        if let Some(pen) = &self.pen {
+            pen.promotion(state);
+        }
     }
 
     /// The bot came ashore in another city.
