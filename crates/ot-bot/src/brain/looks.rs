@@ -181,6 +181,8 @@ pub(super) mod tests {
     fn a_hard_blow_raises_only_a_guess() {
         let (_, mut world) = met();
         world.stats.level = 60;
+        let me = world.player_id;
+        world.creatures.get_mut(&me).unwrap().speed = world.rules.walking.speed_at(60);
         world.creatures.get_mut(&ANA).unwrap().speed = world.rules.walking.speed_at(35);
         let after = |world: &World| crate::brain::duel::Opponent::seen(world, &world.creatures[&ANA]).after(world, 0.2);
         assert_eq!(after(&world), 60.0);
