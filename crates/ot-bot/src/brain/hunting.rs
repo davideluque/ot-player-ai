@@ -8,6 +8,7 @@
 
 use super::{tree, Brain, Visit, CAN_HUNT_HOLDS_SECONDS, CROWDED_REACH};
 use crate::danger::Fits;
+pub use crate::knowledge::feared;
 use crate::knowledge::{walking_distance, Claims, Ground, Knowledge, PlaceKind, Prey, WILD_MARGIN};
 use crate::memory::Hunts;
 use crate::rng::Rng;
@@ -392,19 +393,6 @@ pub fn fears(knowledge: &Knowledge, from: Position, hunter: &Hunter) -> Vec<(Pos
     fears
 }
 
-/// Whether this place is within reach of something feared.
-pub fn feared(fears: &[(Position, u32)], at: Position) -> bool {
-    fears.iter().any(|(center, reach)| center.z == at.z && center.distance(at) <= *reach)
-}
-
-/// Whether the way from `from` to the ground keeps clear of everything feared.
-fn reachable(knowledge: &Knowledge, from: Position, ground: &Ground, fears: &[(Position, u32)]) -> bool {
-    let Some(route) = knowledge.route_fearing(from, ground.center, ground.radius.min(3), 0, fears) else {
-        return false;
-    };
-    !route.iter().any(|p| feared(fears, *p))
-}
-
 fn near_death(g: &Ground, hunter: &Hunter) -> bool {
     hunter.died_at.is_some_and(|at| at.z == g.center.z && at.distance(g.center) <= g.radius + BAD_MEMORY_TILES)
 }
@@ -430,19 +418,18 @@ fn candidates<'a>(knowledge: &'a Knowledge, from: Position, hunter: &'a Hunter) 
 pub fn any(knowledge: &Knowledge, from: Position, hunter: &Hunter, hurts: impl Fn(&str) -> bool) -> bool {
     let fears = fears(knowledge, from, hunter);
     let prey = candidates(knowledge, from, hunter).filter(|g| g.monsters.iter().any(|(name, _)| hurts(name)));
-    let mut grounds = open(knowledge, from, prey, &fears);
+    let mut grounds = open(from, prey, knowledge.clear_ways(from, &fears));
     grounds.next().is_some()
 }
 
 /// The grounds with a good way to them, in the order the hunter considers them.
 fn open<'a>(
-    knowledge: &'a Knowledge,
     from: Position,
     grounds: impl Iterator<Item = &'a Ground> + 'a,
-    fears: &'a [(Position, u32)],
+    mut reachable: impl FnMut(&Ground) -> bool + 'a,
 ) -> impl Iterator<Item = &'a Ground> + 'a {
     let mut try_way = within_limits(from);
-    grounds.filter(move |ground| try_way(ground) && reachable(knowledge, from, ground, fears))
+    grounds.filter(move |ground| try_way(ground) && reachable(ground))
 }
 
 fn within_limits(from: Position) -> impl FnMut(&Ground) -> bool {
@@ -528,7 +515,7 @@ pub fn hunts(knowledge: &Knowledge, courage: Option<Courage>, hunt_minutes: Opti
                 let grounds = candidates(knowledge, from, &hunter).map(|g| (score(g), g));
                 let best = best_first(grounds.collect());
                 out += &format!("  {name} level {level}\n");
-                let mut choices = open(knowledge, from, best, &fears).take(5).peekable();
+                let mut choices = open(from, best, knowledge.clear_ways(from, &fears)).take(5).peekable();
                 if choices.peek().is_none() {
                     out += "    nowhere to hunt\n";
                 }
@@ -630,11 +617,12 @@ pub fn pick(
         let mut try_way = within_limits(from);
         best_first(scores.iter().map(|s| (by(s), s)).collect()).filter(move |s| try_way(s.ground))
     };
-    let can_go = |s: &Score| *s.reachable.get_or_init(|| reachable(knowledge, from, s.ground, &fears));
+    let mut reachable = knowledge.clear_ways(from, &fears);
+    let mut can_go = |s: &Score| *s.reachable.get_or_init(|| reachable(s.ground));
     let index = |ground: &Ground| knowledge.grounds.iter().position(|g| std::ptr::eq(g, ground));
     let Some(chosen) = ranked(|s| s.score).find(|s| can_go(s)) else {
         avoided.sort_by_key(|&(at, _)| at);
-        let ground = open(knowledge, from, avoided.into_iter().map(|(_, ground)| ground), &fears).next()?;
+        let ground = open(from, avoided.into_iter().map(|(_, ground)| ground), reachable).next()?;
         return Some(Choice { index: index(ground)?, why: LAST_RESORT.into() });
     };
     let tired_of = if scores.iter().any(|s| s.score < s.without_boredom) {
