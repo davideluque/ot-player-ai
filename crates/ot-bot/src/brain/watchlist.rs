@@ -1,4 +1,4 @@
-//! Keep the strongest ties on the server's list. Only a fresh login can start a search.
+//! Keep the strongest ties on the server's list.
 
 use super::{Brain, Deed, Rng, World};
 use ot_game::Report;

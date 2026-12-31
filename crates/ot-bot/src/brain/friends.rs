@@ -89,6 +89,16 @@ impl super::band::Bands {
     }
 }
 
+pub(super) fn place(knowledge: &crate::knowledge::Knowledge, at: Position) -> (String, Option<Position>) {
+    let ground = knowledge.grounds.iter().find(|g| tree::is_on(g, at));
+    if let Some((g, name)) = ground.and_then(|g| Some((g, g.main_prey()?))) {
+        return (format!(" at the {} camp", name.to_lowercase()), Some(g.center));
+    }
+    let Some(town) = knowledge.area(at) else { return (String::new(), None) };
+    let temple = knowledge.places.iter().find(|p| p.kind == crate::knowledge::PlaceKind::Temple && p.name == town);
+    (format!(" near {town}"), temple.map(|p| p.center))
+}
+
 impl Call {
     fn coming(&self, owner: u32) -> bool {
         self.friends.iter().any(|f| f.owner == owner && matches!(f.reply, Reply::Coming { .. }))
@@ -104,12 +114,7 @@ impl Call {
             return;
         }
         let Some(friend) = self.friends.iter_mut().find(|f| matches!(f.reply, Reply::Waiting)) else { return };
-        let knowledge = &brain.shared.knowledge;
-        let ground = knowledge.grounds.iter().find(|g| tree::is_on(g, self.at));
-        let place = match ground.and_then(|g| g.main_prey()) {
-            Some(name) => format!(" at the {} camp", name.to_lowercase()),
-            None => knowledge.area(self.at).map_or(String::new(), |town| format!(" near {town}")),
-        };
+        let (place, _) = place(&brain.shared.knowledge, self.at);
         let lines = &brain.behavior.temperaments.lines.help;
         let Some(line) = brain.rng.pick(lines) else { return };
         let text = line.replace("{name}", &self.name).replace("{place}", &place);

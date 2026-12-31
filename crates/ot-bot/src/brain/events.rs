@@ -57,6 +57,12 @@ impl Brain {
 
     pub(super) fn handle_events(&mut self, world: &World, events: &[Event], now: f64, mut hearings: talk::Hearings) {
         self.search_events(world, events, now);
+        // The friend can leave it at that. Do not answer the same line as small talk.
+        let sightings: Vec<_> = events
+            .iter()
+            .enumerate()
+            .filter_map(|(i, event)| self.heard_sighting(world, event, now).then_some(i))
+            .collect();
         // With its hand in a body that is not its own it is as good as caught.
         if let Some(body) = self.pack.stole.take().or(self.pack.at_anothers_body()) {
             self.caught.has_taken(body, now);
@@ -118,7 +124,10 @@ impl Brain {
                     _ => false,
                 };
                 let channel = |event: &Event| matches!(event, Event::Heard { class: ot_game::Voice::Channel, .. });
-                let spoken = events.iter().enumerate().filter(|(_, event)| !channel(event) && !cast(event));
+                let spoken = events
+                    .iter()
+                    .enumerate()
+                    .filter(|(i, event)| !sightings.contains(i) && !channel(event) && !cast(event));
                 self.talker.listening(spoken, &scene, &is_order, &mut self.rng, &mut hearings);
                 let chat = events.iter().enumerate().filter(|(_, event)| channel(event));
                 self.talker.listening(chat, &scene, &is_order, &mut self.channel_rng, &mut hearings);
@@ -158,7 +167,7 @@ impl Brain {
         self.see_party(world, true);
         self.report_company(now);
         self.company.listening(
-            events,
+            events.iter().enumerate().filter(|(i, _)| !sightings.contains(i)),
             &scene,
             &mut self.shared.people.borrow_mut(),
             &mut self.voice,
@@ -409,6 +418,12 @@ impl Brain {
             return;
         };
         self.company.struck(by, who, now);
+        if self.tracks_players() {
+            let fighting = &mut self.skull_hunt.tracking.fighting;
+            for name in [who, by].into_iter().filter(|n| other(n).is_some()) {
+                fighting.insert(name.to_lowercase(), now + duel::LET_GO_SECONDS);
+            }
+        }
         let player = other(by).filter(|c| c.name == by);
         if who == world.rules.lines.you {
             self.end_search(super::skull_hunt::UNDER_ATTACK);

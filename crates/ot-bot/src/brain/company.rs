@@ -558,19 +558,19 @@ impl Company {
         voice: &mut Voice,
         rng: &mut Rng,
     ) {
-        self.listening(events, scene, people, voice, rng, &mut Hearings::new());
+        self.listening(events.iter().enumerate(), scene, people, voice, rng, &mut Hearings::new());
     }
 
-    pub(super) fn listening(
+    pub(super) fn listening<'a>(
         &mut self,
-        events: &[Event],
+        events: impl Iterator<Item = (usize, &'a Event)>,
         scene: &Scene,
         people: &mut People,
         voice: &mut Voice,
         rng: &mut Rng,
         hearings: &mut Hearings,
     ) {
-        for (i, event) in events.iter().enumerate() {
+        for (i, event) in events {
             if let Event::CreatureMoved { id, from, to } = event {
                 let world = scene.around.world;
                 if world.pos.is_some_and(|here| to.is_adjacent(here) && from.z == here.z && from.distance(here) > 1)
