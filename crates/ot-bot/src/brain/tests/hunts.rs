@@ -173,9 +173,13 @@ fn it_remembers_running_for_its_life_but_not_for_lack_of_mana_or_arrows() {
         let hunts = brain.shared.people.borrow().grounds().get(&center).copied().unwrap_or_default();
         assert_eq!(hunts.ran_at > 0, health == 20);
         assert_eq!(hunts.ran_level, if health == 20 { 8 } else { 0 });
+        let long_ago = Position::new(1, 1, 7);
+        brain.ran_from.push((long_ago, now));
         brain.tick(&world, now + 0.1, &mut Vec::new());
-        let shuns = brain.shared.bands.borrow().mate(brain.shared.owner).unwrap().shuns.clone();
-        assert_eq!(shuns, if health == 20 { vec![(center, hunts.ran_at)] } else { Vec::new() }, "the others know");
+        let mate = brain.shared.bands.borrow().mate(brain.shared.owner).unwrap().clone();
+        let shuns = if health == 20 { vec![(center, hunts.ran_at)] } else { Vec::new() };
+        assert_eq!(mate.shuns, shuns, "the others know");
+        assert!(mate.ran_from.contains(&here) && !mate.ran_from.contains(&long_ago), "{:?}", mate.ran_from);
     }
 }
 
