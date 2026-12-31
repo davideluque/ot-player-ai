@@ -2335,7 +2335,7 @@ impl Brain {
         // A player it has made up its mind to fight is not the plan's business.
         let monster = |id: &u32| world.creatures.get(id).is_none_or(|c| c.kind != CreatureKind::Player);
         let urge = match self.reflexes.urge(defs, &around, me, now).or(help) {
-            Some(Urge::Fight { id }) if (self.plan_fights || !own_plans) && monster(&id) => None,
+            Some(Urge::Fight { id }) if (self.plan_fights || !own_plans || pursuit.is_some()) && monster(&id) => None,
             urge => urge,
         };
         let urge = urge.or_else(|| pursuit.map(|id| Urge::Fight { id }));
