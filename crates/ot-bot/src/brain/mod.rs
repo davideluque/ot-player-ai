@@ -1047,7 +1047,10 @@ impl Brain {
             let hellos = events.iter().enumerate().filter(|(_, event)| !no_hello(event));
             self.reactions.listening(&self.behavior.reactions, hellos, &scene, &mut self.rng, &mut hearings);
             if let Some(defs) = self.behavior.talk.as_ref().filter(|_| heard) {
-                let facts = self.facts(world);
+                let mut facts = self.facts(world);
+                if !hearings.is_empty() {
+                    self.add_hunt_facts(&mut facts, world, now);
+                }
                 let (social, people) = (self.personality.social, &*people);
                 let scene = talk::Scene {
                     world,
@@ -1135,6 +1138,7 @@ impl Brain {
             }
         }
         let died = events.contains(&Event::Died);
+        let visit = self.visit.as_ref().map(|v| v.center);
         if died {
             self.in_city = None;
             // Death makes the pack forget which bag was open.
@@ -1173,6 +1177,9 @@ impl Brain {
                 let mut people = self.shared.people.borrow_mut();
                 let best = people.highest_level.max(old);
                 people.highest_level = best.max(new);
+                if old > 0 && new > old {
+                    people.last_find = None;
+                }
                 let grown = world.rules.beginners.is_some_and(|b| b.level == new);
                 if world.rules.talk.public.is_some() && old > 0 && new > best && (new.is_multiple_of(10) || grown) {
                     people.happened(News::Level, new.to_string(), now);
@@ -1206,6 +1213,9 @@ impl Brain {
             } else if let Some(center) = world.pos.and_then(|here| self.ground_at(here)) {
                 let at = crate::wardrobe::today();
                 people.hunted_at(center, |h| (h.died_level, h.died_at) = (self.level_alive, at));
+            }
+            if visit.is_some() {
+                people.fatal_visit = visit;
             }
             if world.rules.talk.public.is_some() {
                 people.death_news(recent.as_ref(), now);
@@ -1402,7 +1412,7 @@ impl Brain {
             return;
         }
         let arrived = world.pos.is_some_and(|here| tree::is_on(ground, here)) && !self.shared.on_island(world);
-        let main = ground.monsters.first().filter(|_| arrived).map(|(name, _)| name.to_lowercase());
+        let main = ground.main_prey().filter(|_| arrived).map(str::to_lowercase);
         self.record_visit(world, now);
         if let Some(kind) = main {
             let before = self.standing(world);
@@ -1433,9 +1443,56 @@ impl Brain {
         }
         let experience = visit.last.experience.saturating_sub(visit.before.experience) as f64 / minutes;
         let gold = f64::from(visit.last.gold.saturating_sub(visit.before.gold)) / minutes;
-        self.shared.people.borrow_mut().hunted_at(visit.center, |h| {
+        let mut people = self.shared.people.borrow_mut();
+        people.last_gain = Some((visit.center, experience > 0.0 || gold > 0.0));
+        people.hunted_at(visit.center, |h| {
             h.earned(experience, gold, def.latest, crate::wardrobe::today());
         });
+        if world.rules.talk.public.is_some() && self.behavior.talk.is_some() && self.channel_rng.chance(0.2) {
+            if let Some(place) = self.name_of_hunt(visit.center) {
+                people.happened(News::Hunted, place, now);
+            }
+        }
+    }
+
+    fn name_of_hunt(&self, center: Position) -> Option<String> {
+        let knowledge = &self.shared.knowledge;
+        let ground = knowledge.grounds.iter().find(|g| g.center == center)?;
+        let monster = ground.main_prey()?;
+        let town = knowledge.area(center)?;
+        let place = format!("{monster} near {town}");
+        talk::channel::name_ok(&place).then(|| place.to_lowercase())
+    }
+
+    fn hunt_to_tell(&self, world: &World, now: f64) -> Option<(talk::Hunt, String)> {
+        use talk::Hunt;
+        if let Some(ground) = world.pos.and_then(|here| self.ground_here(here, now)).filter(|_| !self.fleeing) {
+            return Some((Hunt::Hunting, self.name_of_hunt(ground.center).unwrap_or_default()));
+        }
+        let people = self.shared.people.borrow();
+        if let Some(center) = people.fatal_visit {
+            return Some((Hunt::Died, self.name_of_hunt(center)?));
+        }
+        let latest = |h: &crate::memory::Hunts| h.earned_at.max(h.ran_at).max(h.died_at);
+        let (center, h) = people.grounds().iter().max_by_key(|(_, h)| latest(h))?;
+        let gained = people
+            .last_gain
+            .filter(|(at, _)| at == center)
+            .map_or(h.experience > 0.0 || h.gold > 0.0, |(_, gain)| gain);
+        let at = latest(h);
+        // Earnings can be recorded on the same turn as a death or a flight.
+        let result = if at == 0 {
+            return None;
+        } else if at == h.died_at {
+            Hunt::Died
+        } else if at == h.ran_at {
+            Hunt::Ran
+        } else if gained {
+            Hunt::Earned
+        } else {
+            Hunt::Quiet
+        };
+        Some((result, self.name_of_hunt(*center)?))
     }
 
     fn answer_place(&mut self, now: f64, out: &mut Vec<Deed>) {
@@ -1520,9 +1577,13 @@ impl Brain {
     }
 
     fn can_chat(&self, world: &World) -> bool {
+        self.can_answer(world) && !world.conditions.has(tree::IN_A_FIGHT)
+    }
+
+    /// Between two monsters too: the swords stay for a while after each blow.
+    fn can_answer(&self, world: &World) -> bool {
         self.talker.joined(world)
             && !world.dead
-            && !world.conditions.has(tree::IN_A_FIGHT)
             && !self.fleeing
             && !self.walks_out
             && !self.to_shelter
@@ -2316,11 +2377,18 @@ impl Brain {
         }
         let bots = Rc::clone(&self.shared.bots);
         let bots = bots.borrow();
-        let can_chat = self.can_chat(world)
+        let can_answer = self.can_answer(world)
             && at_it == 0
             && !out[before..].iter().any(|d| matches!(d, Deed::Say(_) | Deed::Logout | Deed::Attack(_)));
+        let can_chat = can_answer && self.can_chat(world);
         let news = if can_chat { self.shared.people.borrow_mut().take_news(now) } else { None };
-        let about_me = self.behavior.talk.is_some().then(|| (self.facts(world), self.stands_about(world, now)));
+        let about_me = self.behavior.talk.is_some().then(|| {
+            let mut facts = self.facts(world);
+            if can_answer && self.talker.channel_answer_due(now) {
+                self.add_hunt_facts(&mut facts, world, now);
+            }
+            (facts, self.stands_about(world, now))
+        });
         let stand_until = {
             let people = self.shared.people.borrow();
             let tie = |name: &str| people.tie(name);
@@ -2346,7 +2414,7 @@ impl Brain {
                     clock,
                 };
                 let pause = self.talker.tick(&scene, &mut self.voice, &mut self.rng);
-                if can_chat {
+                if can_answer {
                     self.talker.speak(&scene, news, &mut self.voice, &mut self.channel_rng);
                 }
                 pause
@@ -2464,8 +2532,6 @@ impl Brain {
         true
     }
 
-    /// In town with nothing under way: neither a trip nor a deal nor somebody to
-    /// go along with.
     /// What the bot could tell of itself.
     fn facts(&self, world: &World) -> talk::Facts {
         let cities = self.shared.knowledge.cities();
@@ -2483,9 +2549,21 @@ impl Brain {
             city,
             home: self.home_city().map(name),
             goal: self.chooser.current.map(|goal| self.behavior.goals[goal].name.clone()),
+            ..talk::Facts::default()
         }
     }
 
+    fn add_hunt_facts(&self, facts: &mut talk::Facts, world: &World, now: f64) {
+        facts.hunt = self.hunt_to_tell(world, now);
+        if !matches!(facts.hunt, Some((talk::Hunt::Hunting, _))) {
+            let area = world.pos.and_then(|at| self.shared.knowledge.area(at));
+            facts.nearby = area.or(facts.city.as_deref()).map(str::to_lowercase);
+        }
+        facts.find.clone_from(&self.shared.people.borrow().last_find);
+    }
+
+    /// In town with nothing under way: neither a trip nor a deal nor somebody to
+    /// go along with.
     fn at_leisure(&self, own_plans: bool) -> bool {
         own_plans && self.trip.is_none() && !self.trip_over && !self.at_a_counter && self.making_room.is_none()
     }

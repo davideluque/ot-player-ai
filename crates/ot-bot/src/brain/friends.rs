@@ -64,8 +64,8 @@ impl Call {
         let Some(friend) = self.friends.iter_mut().find(|f| matches!(f.reply, Reply::Waiting)) else { return };
         let knowledge = &brain.shared.knowledge;
         let ground = knowledge.grounds.iter().find(|g| tree::is_on(g, self.at));
-        let place = match ground.and_then(|g| g.monsters.first()) {
-            Some((name, _)) => format!(" at the {} camp", name.to_lowercase()),
+        let place = match ground.and_then(|g| g.main_prey()) {
+            Some(name) => format!(" at the {} camp", name.to_lowercase()),
             None => knowledge.area(self.at).map_or(String::new(), |town| format!(" near {town}")),
         };
         let lines = &brain.behavior.temperaments.lines.help;
