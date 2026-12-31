@@ -174,6 +174,8 @@ impl Default for Hunts {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Behavior {
     pub hunts: Hunts,
+    /// Maximum number of ties to watch, or None when switched off.
+    pub watchlist: Option<usize>,
     pub temperaments: Temperaments,
     pub goals: Vec<GoalDef>,
     pub plans: BTreeMap<String, PlanDef>,
@@ -840,6 +842,7 @@ impl Behavior {
         let mut sleep = None;
         let mut temperaments = Temperaments::default();
         let mut hunts = None;
+        let mut watchlist = None;
         let mut company = super::company::CompanyDefs::default();
         let mut talk: Option<super::talk::TalkDefs> = None;
         let mut relations = RelationDefs::default();
@@ -968,6 +971,23 @@ impl Behavior {
                                 late,
                             });
                         }
+                        "players" if name == "watchlist" => {
+                            if watchlist.is_some() {
+                                bail!("{at}: the watchlist is already set in another place");
+                            }
+                            let mut f = Fields::new(entry, at.clone())?;
+                            let on = f
+                                .get("on")
+                                .and_then(Value::as_bool)
+                                .ok_or_else(|| anyhow!("{at}: `on` must be true or false"))?;
+                            let most = f
+                                .get("most")
+                                .and_then(Value::as_integer)
+                                .filter(|n| (1..=20).contains(n))
+                                .ok_or_else(|| anyhow!("{at}: `most` must be an integer from 1 to 20"))?;
+                            f.finish()?;
+                            watchlist = Some(on.then_some(most as usize));
+                        }
                         "players" if name == "hunts" => {
                             if hunts.is_some() {
                                 bail!("{at}: the hunts are already set in another place");
@@ -1002,7 +1022,7 @@ impl Behavior {
                                 continue;
                             }
                             if name != "attacks" {
-                                bail!("{at}: unknown (known: attacks, hunts, says)");
+                                bail!("{at}: unknown (known: attacks, hunts, says, watchlist)");
                             }
                             // One switch, in one place: a second file must not
                             // quietly turn it the other way.
@@ -1393,6 +1413,7 @@ impl Behavior {
         company.about_bots = answers.flat_map(|answer| answer.decides.clone()).collect();
         let behavior = Behavior {
             hunts: hunts.unwrap_or_default(),
+            watchlist: watchlist.flatten(),
             temperaments,
             goals,
             plans,
@@ -1645,6 +1666,21 @@ steps = [{ wait = [1, 3] }, { turn = "random" }, { turn = "north" }, { wait = 2 
         assert_eq!(behavior.temperaments.real_players, RealPlayers::Off);
         let names: Vec<_> = behavior.temperaments.kinds.iter().map(|k| (k.name.as_str(), k.steals, k.helps)).collect();
         assert_eq!(names, [("kind", false, 0.5), ("thief", true, 0.0)]);
+    }
+
+    #[test]
+    fn the_watchlist_is_optional_and_bounded_even_when_off() {
+        let table = "[players.watchlist]\non = true\nmost = 20\n";
+        assert_eq!(load(GOOD).unwrap().watchlist, None);
+        assert_eq!(load(&format!("{GOOD}{table}")).unwrap().watchlist, Some(20));
+        for bad in ["0", "-1", "21", "1.5", "true", "\"5\""] {
+            assert!(load(&format!("{GOOD}[players.watchlist]\non = false\nmost = {bad}")).is_err());
+        }
+        for bad in ["on = 1\nmost = 5", "on = true", "most = 2", "on = false\nmost = 2\ntypo = 1"] {
+            assert!(load(&format!("{GOOD}[players.watchlist]\n{bad}")).is_err());
+        }
+        let sources = [("a".into(), format!("{GOOD}{table}")), ("b".into(), table.into())];
+        assert!(Behavior::from_sources(&sources, &[], crate::profile::rules()).is_err());
     }
 
     #[test]

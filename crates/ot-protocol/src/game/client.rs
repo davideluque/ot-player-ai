@@ -148,6 +148,12 @@ impl ClientWire for ClientMsg {
             ClientMsg::Follow(id) => {
                 w.u8(0xA2).u32(*id);
             }
+            ClientMsg::Watch(name) => {
+                w.u8(0xDC).string(name);
+            }
+            ClientMsg::StopWatching(guid) => {
+                w.u8(0xDD).u32(*guid);
+            }
             ClientMsg::PartyInvite(id) => {
                 w.u8(0xA3).u32(*id);
             }
@@ -277,6 +283,8 @@ impl ClientWire for ClientMsg {
                 ClientMsg::SetOutfit(Outfit { look_type, head, body, legs, feet, addons, look_item: 0, mount })
             }
             0xCA => ClientMsg::RefreshContainer(r.u8()?),
+            0xDC => ClientMsg::Watch(r.string()?),
+            0xDD => ClientMsg::StopWatching(r.u32()?),
             0xF9 => ClientMsg::AnswerChoice { window_id: r.u32()?, button: r.u8()?, choice: r.u8()? },
             opcode => return Err(WireError::UnknownOpcode { opcode, offset: 0 }),
         };
@@ -320,6 +328,8 @@ mod tests {
             ClientMsg::RequestChannels,
             ClientMsg::OpenChannel(3),
             ClientMsg::CloseChannel(3),
+            ClientMsg::Watch("Ana".into()),
+            ClientMsg::StopWatching(0x1234_5678),
             ClientMsg::FightModes { fight: Stance::Balanced, chase: true, secure: true },
             ClientMsg::Attack(7),
             ClientMsg::Follow(8),
@@ -351,6 +361,8 @@ mod tests {
         assert_eq!(ClientMsg::AutoWalk(vec![Direction::North, Direction::East]).encode(), [0x64, 2, 3, 1]);
         assert_eq!(ClientMsg::Attack(0x4000_0001).encode(), [0xA1, 1, 0, 0, 0x40]);
         assert_eq!(ClientMsg::RequestOutfit.encode(), [0xD2]);
+        assert_eq!(ClientMsg::Watch("Ana".into()).encode(), [0xDC, 3, 0, b'A', b'n', b'a']);
+        assert_eq!(ClientMsg::StopWatching(0x1234_5678).encode(), [0xDD, 0x78, 0x56, 0x34, 0x12]);
         let outfit = Outfit { look_type: 131, head: 1, body: 2, legs: 3, feet: 4, addons: 3, look_item: 0, mount: 0 };
         assert_eq!(ClientMsg::SetOutfit(outfit).encode(), [0xD3, 131, 0, 1, 2, 3, 4, 3, 0, 0]);
         assert!(matches!(ClientMsg::decode(&[0x02]), Err(WireError::UnknownOpcode { opcode: 2, .. })));

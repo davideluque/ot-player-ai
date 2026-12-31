@@ -155,11 +155,21 @@ pub enum Event {
     },
 }
 
+#[derive(Clone, Debug)]
+pub struct Watched {
+    pub name: String,
+    pub online: bool,
+    pub(crate) reported_at: f64,
+}
+
 pub struct World {
     items: Rc<ItemTypes>,
     /// The rules the game goes by in this world.
     pub rules: &'static Rules,
     pub player_id: u32,
+    pub(crate) logged_in_at: f64,
+    watched: BTreeMap<u32, Watched>,
+    pub(crate) trading: bool,
     /// Where the server places the bot. `None` until the first map description.
     pub pos: Option<Position>,
     pub stats: PlayerStats,
@@ -190,6 +200,9 @@ impl World {
             items,
             rules,
             player_id: 0,
+            logged_in_at: 0.0,
+            watched: BTreeMap::new(),
+            trading: false,
             pos: None,
             stats: PlayerStats::default(),
             skills: PlayerSkills::default(),
@@ -204,6 +217,25 @@ impl World {
             frame_visible: HashSet::new(),
             frame_pos: None,
         }
+    }
+
+    /// By permanent player number, independent of creatures in view.
+    pub fn watchlist(&self) -> &BTreeMap<u32, Watched> {
+        &self.watched
+    }
+
+    pub fn watching(&self, name: &str) -> Option<&Watched> {
+        let key = name.to_lowercase();
+        self.watched.values().find(|entry| entry.name.to_lowercase() == key)
+    }
+
+    pub fn online(&self, name: &str) -> bool {
+        self.watching(name).is_some_and(|entry| entry.online)
+    }
+
+    /// The server sends no confirmation of a removal.
+    pub(crate) fn stop_watching(&mut self, guid: u32) -> Option<String> {
+        self.watched.remove(&guid).map(|entry| entry.name)
     }
 
     pub fn items(&self) -> &ItemTypes {
@@ -342,9 +374,22 @@ impl World {
         match msg {
             Report::SelfAppear { player_id, .. } => {
                 self.player_id = player_id;
+                self.logged_in_at = now;
+                self.watched.clear();
+                self.trading = false;
                 self.dead = false;
                 events.push(Event::EnteredGame);
             }
+            Report::VipState { guid, name, online } if self.rules.watchlist => {
+                self.watched.insert(guid, Watched { name, online, reported_at: now });
+            }
+            Report::VipLogin(guid) | Report::VipLogout(guid) => {
+                if let Some(entry) = self.watched.get_mut(&guid) {
+                    entry.online = matches!(msg, Report::VipLogin(_));
+                }
+            }
+            Report::TradeOffer { .. } => self.trading = true,
+            Report::TradeClose => self.trading = false,
             Report::MapDescription { center, tiles } => {
                 self.tiles.clear();
                 self.creatures.values_mut().for_each(|c| c.visible = false);
@@ -841,6 +886,23 @@ pub(crate) mod tests {
             }
         }
         world.apply(Report::MapDescription { center, tiles }, 0.0, &mut Vec::new());
+    }
+
+    #[test]
+    fn the_watchlist_is_rebuilt_at_each_login() {
+        let mut world = world();
+        let mut events = Vec::new();
+        world.apply(Report::VipState { guid: 7, name: "Ana".into(), online: false }, 0.0, &mut events);
+        world.apply(Report::VipState { guid: 8, name: "Ben".into(), online: true }, 0.0, &mut events);
+        assert_eq!(world.watchlist()[&7].name, "Ana");
+        assert!(world.watching("ANA").is_some() && !world.online("Ana"));
+        world.apply(Report::VipLogin(7), 1.0, &mut events);
+        world.apply(Report::VipLogout(8), 2.0, &mut events);
+        world.apply(Report::VipLogin(9), 3.0, &mut events);
+        assert!(world.online("ana") && !world.online("Ben"));
+        assert_eq!(world.watchlist().len(), 2);
+        world.apply(Report::SelfAppear { player_id: ME, can_report_bugs: false }, 4.0, &mut events);
+        assert!(world.watchlist().is_empty());
     }
 
     fn put(world: &mut World, pos: Position, things: Vec<Thing>) {

@@ -54,6 +54,7 @@ pub const PROFILES: &[Profile] = &[
 /// what the bots have taken that server to go by from the start; to change one
 /// is to say the server works differently.
 const TFS_860: Rules = Rules {
+    watchlist: true,
     depot: None,
     beginners: None,
     daily_restart: None,
@@ -329,6 +330,7 @@ mod tests {
         // Written out a second time on purpose: whoever changes a rule of this
         // server changes it here too, and so says that it was meant.
         let expected = Rules {
+            watchlist: true,
             depot: None,
             beginners: None,
             daily_restart: None,

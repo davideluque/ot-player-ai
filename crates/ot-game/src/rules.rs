@@ -16,6 +16,8 @@ pub struct Rules {
     pub mending: Mending,
     pub things: Things,
     pub depot: Option<Depot>,
+    /// Whether a player can keep a list of people and see when they are online.
+    pub watchlist: bool,
     pub talk: Talk,
     pub words: Words,
     pub lines: Lines,
