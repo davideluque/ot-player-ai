@@ -97,6 +97,9 @@ const BLOWS_TO_KNOW: u32 = 20;
 const ATTACK_AGAIN_SECONDS: f64 = 10.0;
 /// The server's answer to a spell or a potion comes within this time.
 pub(crate) const ANSWER_SECONDS: f64 = 1.0;
+/// In danger a drink and a spell follow each other closely. The second waits this long at
+/// most for the answer to the first, so that the one is not taken for the other's.
+const NEXT_ANSWER_SECONDS: f64 = 0.5;
 /// A bot on the run turns round again when it is this much above the health at
 /// which it ran, as a share of full health.
 const TURN_ROUND_MARGIN: f64 = 0.25;
@@ -377,6 +380,8 @@ pub struct Reflexes {
     tried: Option<(String, f64)>,
     /// Whether that was a potion for its mana.
     for_mana: bool,
+    /// Whether it was a potion at all, and no spell.
+    drank: bool,
     /// The last drink for its mana.
     sip: Option<Sip>,
     /// Remedies the server refused, and until when they are left alone.
@@ -629,7 +634,7 @@ impl Reflexes {
             // reads like a refusal of the remedy counts. Too soon passes by itself;
             // the wrong vocation, a missing potion or an unlearnt spell do not.
             if said.contains(lines.too_soon) {
-                let clock = if self.for_mana { &mut self.next_potion } else { &mut self.next_remedy };
+                let clock = if self.drank { &mut self.next_potion } else { &mut self.next_remedy };
                 *clock = clock.max(now + rules.fights.exhausted_seconds);
                 self.ready_at.remove(&what);
                 self.tried = None;
@@ -717,7 +722,16 @@ impl Reflexes {
         // In danger it does both, as players do: the server's clock for potions is not the one
         // for spells. A mage's strong spell is worth more, so it drinks for that one first.
         let low = defs.flee.as_ref().is_some_and(|flee| health_share(world) < flee.below);
-        let in_danger = bad && (low || self.runs_for_life) && !drinks_for_strong;
+        let seen = |id| world.inventory.items().chain(me.carried).any(|i| i.id == id);
+        let has_mana_potion = heal.mana_potions.iter().any(|p| {
+            p.fits(me.vocation, stats.level)
+                && !self.refused.contains_key(&p.name)
+                && world.item_types().id_of(&p.name).is_some_and(seen)
+        });
+        let in_danger = bad && (low || self.runs_for_life) && !(drinks_for_strong && has_mana_potion);
+        if in_danger && self.tried.as_ref().is_some_and(|(_, at)| now - at < NEXT_ANSWER_SECONDS) {
+            return None;
+        }
         // For that it need not wait until it may heal itself again.
         let can_drink = now >= self.next_potion && (ready || drinks_for_strong || in_danger);
         if !ready && !can_drink {
@@ -746,7 +760,6 @@ impl Reflexes {
         let mana = heal.mana_potions.iter().filter(|_| can_drink && thirsty).map(|p| (p, true));
         let mut drinks: Vec<_> = health.chain(mana).filter(|(p, _)| p.fits(me.vocation, stats.level)).collect();
         // The server searches every bag. Try visible bottles first, then unseen ordinary ones.
-        let seen = |id| world.inventory.items().chain(me.carried).any(|i| i.id == id);
         let urgent = health_share(world) < defs.flee.as_ref().map_or(heal.below, |flee| flee.below);
         drinks.sort_by_key(|(p, mana)| {
             let seen = world.item_types().id_of(&p.name).is_some_and(seen);
@@ -769,7 +782,7 @@ impl Reflexes {
             }
             let creature_id = world.player_id;
             out.push(Deed::UseOnCreature { from: CARRIED, item_id, creature_id });
-            (self.tried, self.for_mana) = (Some((name.clone(), now)), for_mana);
+            (self.tried, self.for_mana, self.drank) = (Some((name.clone(), now)), for_mana, true);
             let pause = now + rng.range(0.15, 0.7);
             self.next_potion = pause + world.rules.fights.potion_seconds;
             // A drink for its mana, or in danger, must not keep it from casting right after.
@@ -787,7 +800,7 @@ impl Reflexes {
     }
 
     fn said_heal(&mut self, world: &World, spell: &Spell, rng: &mut Rng, now: f64) {
-        (self.tried, self.for_mana) = (Some((spell.words.clone(), now)), false);
+        (self.tried, self.for_mana, self.drank) = (Some((spell.words.clone(), now)), false, false);
         // The spell's own pause holds back that spell; its group's, all healing.
         self.ready_at.insert(spell.words.clone(), now + world.rules.fights.spell_seconds(spell.cooldown_ms));
         let pause = world.rules.fights.group_seconds(spell.group_cooldown_ms);
@@ -2753,6 +2766,41 @@ mod tests {
     }
 
     #[test]
+    fn in_danger_the_answer_to_a_drink_is_not_taken_for_the_answer_to_a_spell() {
+        // The spell comes how long after the drink, and is it still good for the next time?
+        let after = |answer: Option<&str>| {
+            let mut s = Setup::new();
+            s.knowledge.healing = vec![spell("small", 1, 6, "paladin"), spell("great", 8, 90, "paladin")];
+            s.health(52, 10, 0.0);
+            let me = Me { vocation: "paladin", ..KNIGHT };
+            assert!(matches!(s.heal(me, 0.0, 0.0)[..], [(_, Deed::UseOnCreature { .. })]));
+            if let Some(answer) = answer {
+                s.text(Notice::Small, answer, 0.1);
+            }
+            let sent = s.heal(me, 0.1, 0.9);
+            assert_eq!(sent[0].1, Deed::Say(Speech::Say("small".into())));
+            assert!(!s.reflexes.refused.contains_key("small"));
+            (sent[0].0, s.reflexes.refused.contains_key("health potion"), s.reflexes.next_potion)
+        };
+        assert!(after(None).0 >= NEXT_ANSWER_SECONDS);
+        assert!(after(Some("Only knights may drink this: your vocation is wrong.")).1);
+        let (spoke, refused, next) = after(Some("You are exhausted."));
+        assert!(!refused && spoke < 0.8 && next >= 1.0, "only the next drink waits: {spoke}, {next}");
+    }
+
+    #[test]
+    fn a_mage_in_danger_with_nothing_for_its_mana_drinks_what_it_has() {
+        use crate::world::tests::{MANA_POTION, POTION};
+        for (bag, first) in [(&[POTION][..], POTION), (&[POTION, MANA_POTION], MANA_POTION)] {
+            let mut s = short_of_the_better_spell("druid");
+            let carried: Vec<Item> = bag.iter().map(|id| Item::new(*id)).collect();
+            let sent = s.heal(Me { vocation: "druid", carried: &carried, ..KNIGHT }, 0.0, 0.9);
+            assert_eq!(sent[0].1, Deed::UseOnCreature { from: CARRIED, item_id: first, creature_id: ME });
+            assert_eq!(sent[1].1, Deed::Say(Speech::Say("small".into())));
+        }
+    }
+
+    #[test]
     fn it_keeps_the_small_spell_when_a_drink_would_not_help() {
         let new = || short_of_the_better_spell("sorcerer");
         let mage = Me { vocation: "sorcerer", ..KNIGHT };
@@ -4523,8 +4571,9 @@ mod tests {
         assert_eq!(s.heal(KNIGHT, 1.1, 1.1).len(), 1);
         s.world.stats.mana -= 40;
         assert!(!s.reflexes.remedy_pending(2.2));
-        assert!(s.heal(KNIGHT, 2.2, 2.2).is_empty());
-        assert_eq!(s.says(2.2).as_deref(), Some("exori"));
+        assert!(matches!(s.heal(KNIGHT, 2.2, 2.2)[..], [(_, Deed::UseOnCreature { .. })]), "a drink meanwhile");
+        s.text(Notice::Status, "You healed yourself for 1 hitpoint.", 2.25);
+        assert_eq!(s.says(2.3).as_deref(), Some("exori"));
         s.world.stats.mana -= 115;
         assert_eq!(s.heal(KNIGHT, 2.9, 2.9).len(), 1);
     }
