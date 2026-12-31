@@ -16,7 +16,7 @@
 [players.attacks]
 on_real_players = "defend"
 
-# Keep the strongest ties on the server's list. Only notice who comes online.
+# Keep the strongest ties on the server's list. Notice who comes online.
 [players.watchlist]
 on = false
 most = 20
@@ -27,6 +27,7 @@ most = 20
 [players.hunts]
 skulls = false
 grudges = false        # Hunt alone whoever killed the bot or attacked it twice, even without a skull.
+tracks = 0.0           # Multiply the grudge chance on a fresh login. Needs watchlist and grudges.
 unmarked = { rival = 0.15, enemy = 0.4 } # Halved each week since the last wrong.
 red = { stranger = 0.6, rival = 0.75, enemy = 0.9 }
 white = { stranger = 0.05, rival = 0.25, enemy = 0.5 }

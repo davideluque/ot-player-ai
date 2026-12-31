@@ -307,8 +307,13 @@ fn peace(text: &str) -> Option<(&str, &str)> {
 }
 
 fn clean(text: &str, bots: &[&str], words: &Words) -> Option<String> {
+    if let Some((who, why)) = text.strip_prefix("gives up looking for ").and_then(|s| s.split_once(": ")) {
+        return (name(who) && REASONS.contains(&why)).then(|| format!("gives up looking for a player: {why}"));
+    }
     // Hide every name on the list, even if it is in the bot settings.
-    for (start, end) in [("puts ", " on the list"), ("takes ", " off the list"), ("sees ", " come online")] {
+    for (start, end) in
+        [("puts ", " on the list"), ("takes ", " off the list"), ("sees ", " come online"), ("goes looking for ", "")]
+    {
         if text.strip_prefix(start).and_then(|s| s.strip_suffix(end)).is_some_and(name) {
             return Some(format!("{start}a player{end}"));
         }
@@ -468,6 +473,8 @@ mod tests {
         }
         check("the skull is gone".into());
         check("goes for Thorvik Grim Junior, over an old score".into());
+        check("goes looking for Golden Rat".into());
+        check("gives up looking for Golden Rat: out of reach".into());
         for why in REASONS {
             check(format!("lets Golden Rat go: {why}"));
         }
@@ -476,6 +483,7 @@ mod tests {
         }
         for line in [
             "lets Golden Rat go: saw Ana",
+            "gives up looking for Golden Rat: saw Ana",
             "goes for Ana, who has a Golden Rat skull",
             "goes for Ana, over an old score with Golden Rat",
             "joins Ben against Golden Rat, over an old score",

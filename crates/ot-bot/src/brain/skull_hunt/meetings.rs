@@ -12,7 +12,7 @@ const TRY_AGAIN: f64 = 4.0;
 #[derive(Default)]
 pub(super) struct Meeting {
     /// What happens during this meeting can count only at a later one.
-    old_score: bool,
+    pub(super) old_score: bool,
     seen: f64,
     id: Option<u32>,
     pub(super) wait_until: f64,

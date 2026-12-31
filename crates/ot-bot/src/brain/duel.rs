@@ -689,7 +689,11 @@ impl Brain {
         let reaction = self.reflexes.pace.seconds(pace::trouble(reflexes::health_share(world), at_it));
         // A player at it: sized up, and then warned, left, run from or fought.
         let magic = by_wand || with == Some(ot_game::rules::FightsWith::Wand);
-        let supplies = if world.visible_creatures().any(|c| c.kind == CreatureKind::Player && c.id != world.player_id) {
+        self.skull_hunt.tracking.due(now);
+        let searching = self.locating();
+        let supplies = if searching
+            || world.visible_creatures().any(|c| c.kind == CreatureKind::Player && c.id != world.player_id)
+        {
             self.reflexes.supplies(defs, &around, &self.pack, magic.then_some(mana), now)
         } else {
             Supplies::default()
@@ -747,6 +751,8 @@ impl Brain {
         // Monsters come first, for whoever helps as for whoever is struck.
         let held_up = monsters > 0 || self.reflexes.target().is_some_and(|id| self.reflexes.helping != Some(id));
         let occupied = busy || held_up || self.reflexes.helping.is_some();
+        let short = self.behavior.pack.eat.is_some() && kit.food == 0;
+        let search = searching.then(|| self.search_choice(&eye, people, armed, occupied || short, now));
         let choice = |&id: &u32| (id, self.skull_choice(&eye, people, &world.creatures[&id], armed, occupied, now));
         let choices: Vec<_> = self.skull_hunt.due().iter().map(choice).collect();
         let request = self.request_for_help(world, &eye, here, may_fight, people, now);
@@ -762,7 +768,11 @@ impl Brain {
             self.reflexes.stand_down(&mut self.mover, out);
         }
         self.reflexes.helping = helping;
-        self.choose_skull(world, &choices, help.is_some());
+        if let Some(choice) = search {
+            self.decide_search(world, if help.is_some() { Err(super::skull_hunt::BUSY) } else { choice });
+        } else {
+            self.choose_skull(world, &choices, help.is_some());
+        }
         let fights = fights.or(helping);
         Response { monsters, at_it, armed, advice: Advice { fights, ..advice }, help, begins, easy, hides }
     }

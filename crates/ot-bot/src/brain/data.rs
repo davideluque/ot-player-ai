@@ -142,6 +142,7 @@ pub struct SkullWeights {
 pub struct Hunts {
     pub skulls: bool,
     pub grudges: bool,
+    pub tracks: f64,
     pub unmarked: SkullWeights,
     pub red: SkullWeights,
     pub white: SkullWeights,
@@ -158,6 +159,7 @@ impl Default for Hunts {
         Self {
             skulls: false,
             grudges: false,
+            tracks: 0.0,
             unmarked: SkullWeights { stranger: 0.0, rival: 0.15, enemy: 0.4 },
             red: SkullWeights { stranger: 0.6, rival: 0.75, enemy: 0.9 },
             white: SkullWeights::default(),
@@ -404,6 +406,7 @@ fn parse_hunts(entry: &Value, at: String) -> Result<Hunts> {
     if let Some(value) = f.get("unmarked") {
         hunts.unmarked = weights("unmarked", value)?;
     }
+    hunts.tracks = f.number_in("tracks", 0.0, 1.0)?.unwrap_or(hunts.tracks);
     hunts.joins = f.number_in("joins", 0.0, 1.0)?.unwrap_or(hunts.joins);
     hunts.joins_from = f.number_in("joins_from", 0.0, 1.0)?.unwrap_or(hunts.joins_from);
     if hunts.joins_from == 0.0 {
@@ -1696,12 +1699,17 @@ weakest = 0.5
         let expected = Hunts { skulls: true, ..Hunts::default() };
         assert_eq!(load(&settings).unwrap().hunts, expected);
         assert!(!expected.grudges);
+        assert_eq!(expected.tracks, 0.0);
+        assert_eq!(load(&format!("{settings}tracks = 0.7")).unwrap().hunts.tracks, 0.7);
         let old = settings.replace("skulls = true", "skulls = false\ngrudges = true");
         let parsed = load(&format!("{old}unmarked = {{ rival = 0.1, enemy = 0.3 }}")).unwrap().hunts;
         assert!(parsed.grudges && !parsed.skulls);
         assert_eq!(parsed.unmarked, SkullWeights { stranger: 0.0, rival: 0.1, enemy: 0.3 });
         for bad in [
             "grudges = 1",
+            "tracks = nan",
+            "tracks = 1.01",
+            "tracks = -0.01",
             "unmarked = { rival = 1 }",
             "unmarked = { rival = 1, enemy = nan }",
             "unmarked = { rival = 1, enemy = 1, stranger = 1 }",
