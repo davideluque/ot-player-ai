@@ -132,7 +132,6 @@ pub enum Event {
     ManaSpent {
         amount: u32,
     },
-    LoggedIn(String),
     LevelChanged {
         old: u16,
         new: u16,
@@ -177,7 +176,6 @@ pub struct World {
     pub dead: bool,
     /// Times a packet referred to something the bot did not have; a health signal for the senses.
     pub desyncs: u64,
-    vip: HashMap<u32, (String, bool)>,
     frame_visible: HashSet<u32>,
     frame_pos: Option<Position>,
 }
@@ -199,7 +197,6 @@ impl World {
             shop: None,
             dead: false,
             desyncs: 0,
-            vip: HashMap::new(),
             frame_visible: HashSet::new(),
             frame_pos: None,
         }
@@ -445,18 +442,6 @@ impl World {
             }
             Report::Skills(skills) => self.skills = skills,
             Report::Conditions(conditions) => self.conditions = conditions,
-            // The list on arrival says who is there already.
-            Report::VipState { guid, name, online } => {
-                self.vip.insert(guid, (name, online));
-            }
-            Report::VipLogin(id) | Report::VipLogout(id) => {
-                if let Some((name, online)) = self.vip.get_mut(&id) {
-                    let arrived = matches!(msg, Report::VipLogin(_));
-                    if !std::mem::replace(online, arrived) && arrived {
-                        events.push(Event::LoggedIn(name.clone()));
-                    }
-                }
-            }
             Report::Speak(s) => events.push(Event::Heard {
                 speaker: s.speaker,
                 class: s.class,

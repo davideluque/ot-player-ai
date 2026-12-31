@@ -91,7 +91,7 @@ impl RealPlayers {
 }
 
 /// A number between 0 and 1 that is always the same for the same words.
-pub(super) fn lot(words: &str) -> f64 {
+fn lot(words: &str) -> f64 {
     // FNV-1a.
     let hash =
         words.bytes().fold(0xcbf2_9ce4_8422_2325_u64, |h, b| (h ^ u64::from(b)).wrapping_mul(0x0000_0100_0000_01b3));
@@ -249,6 +249,8 @@ pub struct People {
     /// What happened between the bot and others, in plain words, for the log;
     /// and when each thing was last told, so nothing is told over and over.
     news: Vec<Story>,
+    /// The highest level seen across logins, including remembered hunting trips.
+    pub(super) highest_level: u16,
     /// One recent thing to tell. A death has to wait for the next login.
     to_tell: Option<(News, String, f64)>,
     /// Count even what was told too recently to go in the log again.
@@ -281,6 +283,7 @@ impl People {
         }
         people.moments = remembered.moments;
         people.voyages = remembered.voyages;
+        people.highest_level = remembered.grounds.values().map(|h| h.died_level.max(h.ran_level)).max().unwrap_or(0);
         people.grounds = remembered.grounds;
         people
     }
@@ -322,7 +325,9 @@ impl People {
     }
 
     pub(super) fn happened(&mut self, kind: News, what: String, now: f64) {
-        self.to_tell = Some((kind, what, self.session_began + now));
+        if self.to_tell.as_ref().is_none_or(|(old, ..)| kind.replaces(*old)) {
+            self.to_tell = Some((kind, what, self.session_began + now));
+        }
     }
 
     /// Only warn about a player if that very blow was theirs to answer for.

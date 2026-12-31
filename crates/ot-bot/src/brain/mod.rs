@@ -996,6 +996,10 @@ impl Brain {
                     facts: &facts,
                     social,
                     still: false,
+                    can_chat: self.can_chat(world)
+                        && self.voice.can_say_now(now)
+                        && self.reflexes.players_attacking(world, now).is_empty()
+                        && self.reflexes.monsters_attacking(&self.behavior.reflexes, world, now).is_empty(),
                     now,
                     clock,
                 };
@@ -1084,19 +1088,13 @@ impl Brain {
             self.shared.people.borrow_mut().tell(dressed, now);
         }
         for event in events {
-            if world.rules.talk.public.is_some() {
+            if let Event::LevelChanged { old, new } = *event {
                 let mut people = self.shared.people.borrow_mut();
-                match event {
-                    Event::LevelChanged { old, new } if new > old => {
-                        let grown = world.rules.beginners.is_some_and(|b| b.level == *new);
-                        if new.is_multiple_of(10) || grown {
-                            people.happened(News::Level, new.to_string(), now);
-                        }
-                    }
-                    Event::LoggedIn(name) if people.tie(name).good() => {
-                        people.happened(News::Hello, name.clone(), now);
-                    }
-                    _ => {}
+                let best = people.highest_level.max(old);
+                people.highest_level = best.max(new);
+                let grown = world.rules.beginners.is_some_and(|b| b.level == new);
+                if world.rules.talk.public.is_some() && old > 0 && new > best && (new.is_multiple_of(10) || grown) {
+                    people.happened(News::Level, new.to_string(), now);
                 }
             }
             if let Event::Message { text, .. } = event {
@@ -1116,10 +1114,11 @@ impl Brain {
             }
             self.mover.on_event(event, now, &mut self.rng);
         }
+        let mut people = self.shared.people.borrow_mut();
+        people.highest_level = people.highest_level.max(self.level_alive);
         if died {
             self.shared.bands.borrow_mut().calls.retain_mut(|call| call.stays(self.shared.owner));
             let recent = self.last_blow.take().filter(|(at, ..)| now - at < temperament::KILLED_WITHIN_SECONDS);
-            let mut people = self.shared.people.borrow_mut();
             if let Some((_, CreatureKind::Player, name)) = &recent {
                 // The first blow may have killed it before it had a turn.
                 people.facts.push(Fact::Attacked(name.clone()));
@@ -1417,22 +1416,30 @@ impl Brain {
         self.quarrels.saw_a_blow(without_article(who), &player.name, now);
     }
 
+    fn can_chat(&self, world: &World) -> bool {
+        self.talker.joined(world)
+            && !world.dead
+            && !world.conditions.has(tree::IN_A_FIGHT)
+            && !self.fleeing
+            && !self.walks_out
+            && !self.to_shelter
+            && self.reflexes.target().is_none()
+            && !self.at_a_counter
+            && world.shop.is_none()
+            && self.journey.is_none()
+            && self.making_room.is_none()
+            && self.break_for.is_none()
+    }
+
     pub fn tick(&mut self, world: &World, now: f64, out: &mut Vec<Deed>) {
         let before = out.len();
-        let chat = self.behavior.talk.as_ref().filter(|_| world.rules.talk.public.is_some());
-        if let Some(defs) = chat {
-            self.talker.join(
-                world,
-                &self.shared.online.borrow(),
-                &mut self.shared.people.borrow_mut(),
-                now,
-                defs.channel.join_seconds,
-                out,
-            );
+        if let Some(defs) = &self.behavior.talk {
+            self.talker.join(world, now, defs.channel.join_seconds, out);
         }
         self.live(world, now, out);
         if world.rules.talk.public.is_some() && self.behavior.talk.is_some() {
-            self.talker.finds(world, &self.pack, &mut self.shared.people.borrow_mut(), now, &out[before..]);
+            let mut people = self.shared.people.borrow_mut();
+            self.talker.finds(world, &self.pack, &self.behavior.pack, &mut people, now, &out[before..]);
         }
         self.sees_whether_it_gets_anywhere(world, now, out);
         self.track_hunt(world, now);
@@ -2462,19 +2469,8 @@ impl Brain {
         }
         let bots = Rc::clone(&self.shared.bots);
         let bots = bots.borrow();
-        let can_chat = self.talker.joined(world)
-            && !world.dead
-            && !world.conditions.has(tree::IN_A_FIGHT)
-            && !self.fleeing
-            && !self.walks_out
-            && !self.to_shelter
-            && self.reflexes.target().is_none()
+        let can_chat = self.can_chat(world)
             && at_it == 0
-            && !self.at_a_counter
-            && world.shop.is_none()
-            && self.journey.is_none()
-            && self.making_room.is_none()
-            && self.break_for.is_none()
             && !out[before..].iter().any(|d| matches!(d, Deed::Say(_) | Deed::Logout | Deed::Attack(_)));
         let news = if can_chat { self.shared.people.borrow_mut().take_news(now) } else { None };
         let about_me = self.behavior.talk.is_some().then(|| (self.facts(world), self.stands_about(world, now)));
@@ -2498,6 +2494,7 @@ impl Brain {
                     facts,
                     social,
                     still: *still,
+                    can_chat,
                     now,
                     clock,
                 };

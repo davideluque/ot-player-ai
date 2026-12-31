@@ -32,7 +32,8 @@ nods = 0.7                 # how likely it has a word for a remark to it that it
 join_seconds = 6
 fresh_seconds = 240
 between_minutes = 60      # per bot, shorter for sociable ones
-gap_seconds = 300         # shared by all the bots
+gap_seconds = 300         # shared pause between stories
+answer_seconds = 8        # shared pause between answers
 quiet_seconds = 60        # after a player speaks
 react = 0.12              # one chance for the whole group to answer news
 
@@ -44,7 +45,7 @@ asks = ["what", "whats", "where", "wheres", "why", "who", "whos", "how", "which"
 leads = ["hey", "hi", "hello", "so", "and", "but", "ok", "well"]
 nods = ["hm", "hmm", "oh"]   # nothing that could pass for a yes, or for laughing at them
 
-# {what} is the level, creature, player, item or friend's first name.
+# {what} is the level, creature, player or item.
 [talk.small.language.news]
 level = ["finally lvl {what}", "ding {what} :)", "just hit {what}"]
 died = ["rip me", "well i died", "just died :("]
@@ -53,7 +54,6 @@ fell = ["rip, {what} hit me", "watch out, got hit by {what} then died", "{what} 
 hit = ["watch out, {what} hit me", "{what} just attacked me", "careful, got hit by {what}"]
 found = ["look what i found, {what}", "just found {what} :)", "nice find, {what}"]
 bought = ["just bought {what}", "got myself {what} at the shop", "spent some gold on {what} :)"]
-hello = ["hey {what}", "hi {what} :)", "yo {what}"]
 cheers = ["gz", "grats :)", "nice!"]
 ouch = ["ouch", "rip :(", "oof"]
 
@@ -208,6 +208,12 @@ hear = ["bye", "goodbye", "good bye", "cya", "see you", "see ya", "good night", 
 say = ["bye {name}", "cya", "see you {name}", "take care", "bye bye"]
 
 [[talk.small.language.answer]]
+reaction = true
+hear = ["rip", "ouch", "oof"]
+say = [":(", "yeah :(", "it happens"]
+
+[[talk.small.language.answer]]
+reaction = true
 hear = ["nice", "cool", "great", "lol", "haha", "gz", "gratz", "grats", "congrats", "congratulations"]
 say = [":)", "hehe", "yeah", "thx"]
 
@@ -258,7 +264,6 @@ fell = ["rip, me pego {what}", "ojo, me ataco {what} y mori", "me pego {what} an
 hit = ["ojo, me pego {what}", "{what} me acaba de atacar", "cuidado, me ataco {what}"]
 found = ["mira lo que encontre, {what}", "acabo de encontrar {what} :)", "que suerte, encontre {what}"]
 bought = ["me compre {what}", "ya compre {what} :)", "gaste oro en {what}"]
-hello = ["hola {what}", "buenas {what} :)", "ey {what}"]
 cheers = ["gz", "felicidades :)", "bien!"]
 ouch = ["uf", "rip :(", "ay no"]
 
@@ -411,6 +416,12 @@ hear = ["adios", "chao", "chau", "nos vemos", "hasta luego", "me voy"]
 say = ["chao {name}", "nos vemos", "hasta luego {name}", "cuidate"]
 
 [[talk.small.language.answer]]
+reaction = true
+hear = ["uf", "ay no"]
+say = [":(", "si :(", "asi pasa"]
+
+[[talk.small.language.answer]]
+reaction = true
 hear = ["jaja", "jajaja", "genial", "felicidades", "que bueno"]
 say = [":)", "jeje", "si", "gracias"]
 
