@@ -285,8 +285,15 @@ fn is_safe(ground: &Ground, hunter: &Hunter) -> bool {
 
 /// The land to keep out of on any walk: around every ground that does not suit.
 pub fn fears(knowledge: &Knowledge, from: Position, hunter: &Hunter) -> Vec<(Position, u32)> {
-    let grounds = knowledge.grounds_from(from).into_iter();
-    grounds.filter(|g| !suits(g, hunter)).map(|g| (g.center, g.radius + WILD_MARGIN)).collect()
+    let mut fears = Vec::new();
+    for ground in knowledge.grounds_from(from).into_iter().filter(|g| !suits(g, hunter)) {
+        if ground.starts.is_empty() {
+            fears.push((ground.center, ground.radius + WILD_MARGIN));
+        } else {
+            fears.extend(ground.starts.iter().map(|&at| (at, WILD_MARGIN)));
+        }
+    }
+    fears
 }
 
 /// Whether this place is within reach of something feared.
@@ -593,6 +600,7 @@ pub(crate) mod tests {
             center: Position::new(x, 100, 7),
             region: 1,
             radius: 3,
+            starts: Vec::new(),
             monsters: vec![("Thing".into(), 3)],
             threat: Some(Threat {
                 health: 50,
@@ -934,6 +942,43 @@ pub(crate) mod tests {
         };
         assert!(better(0) && better(300));
         assert!(!better(5000));
+    }
+
+    /// One easy snake east of town. A long line of giant rats runs parallel
+    /// to the road, twenty tiles south of it.
+    pub(crate) fn road_to_a_snake() -> Knowledge {
+        let mut rows = vec!["................................................"; 23];
+        rows[1] = ".:::::..........................................";
+        rows[2] = ".:T:::..N..................................s....";
+        rows[3] = ".:::::..........................................";
+        rows[22] = "........r.......r.......r.......r.......r.......";
+        crate::knowledge::tests::knowledge_with(&rows, &bestiary())
+    }
+
+    #[test]
+    fn a_long_ground_does_not_close_a_road_out_of_reach_of_every_monster_on_it() {
+        let k = road_to_a_snake();
+        let home = k.home(Position::new(102, 102, 7)).unwrap();
+        let snake = k.grounds.iter().position(|g| g.center.y == home.y).unwrap();
+        let hunter = Hunter {
+            level: 16,
+            max_health: 225,
+            with: FightsWith::Wand,
+            brave: 0.3,
+            courage: Some(Courage { timid: 0.7, usual: 1.0, brave: 1.3, crazy: None }),
+            wants_gold: wants_gold(22, 0.3),
+            ..novice()
+        };
+        assert!(suits(&k.grounds[snake], &hunter));
+        assert!(k.route(home, k.grounds[snake].center, 0, 0).is_some());
+        assert!(any(&k, home, &hunter));
+        let danger = fears(&k, home, &hunter);
+        for x in [108, 140] {
+            let edge = Position::new(x, 122 - WILD_MARGIN as u16, 7);
+            assert!(feared(&danger, edge), "keep clear of the rats at both ends");
+        }
+        let chosen = pick(&k, &Claims::default(), 1, home, &hunter, &Past::default(), &mut Rng::seeded(1), &[]);
+        assert_eq!(chosen, Some(snake));
     }
 
     #[test]
