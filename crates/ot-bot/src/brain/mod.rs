@@ -1623,12 +1623,14 @@ impl Brain {
                 // something odd, or just arrived), there is no telling: ask again soon.
                 let home = self.shared.knowledge.home(here);
                 let hurts = |name: &str| !self.reflexes.dull.does_nothing_to(world, name, now);
+                let any = |hunter: &hunting::Hunter| {
+                    home.is_some_and(|home| hunting::any(&self.shared.knowledge, home, hunter, hurts))
+                };
                 hunter.cornered = false;
-                self.can_hunt = home.is_some_and(|home| hunting::any(&self.shared.knowledge, home, &hunter, &hurts));
+                self.can_hunt = any(&hunter);
                 if !self.can_hunt {
                     hunter.cornered = true;
-                    self.can_hunt =
-                        home.is_some_and(|home| hunting::any(&self.shared.knowledge, home, &hunter, &hurts));
+                    self.can_hunt = any(&hunter);
                     hunter.cornered = self.can_hunt;
                 }
                 self.cornered = hunter.cornered;
