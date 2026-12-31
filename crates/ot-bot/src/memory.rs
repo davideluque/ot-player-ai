@@ -108,10 +108,10 @@ const MIGRATIONS: [&str; 7] = [
     "
     CREATE TABLE promotions (
         world TEXT NOT NULL, bot TEXT NOT NULL, promoted INTEGER NOT NULL, retry_at INTEGER NOT NULL,
+        needs_banker INTEGER NOT NULL,
         PRIMARY KEY (world, bot)
     ) WITHOUT ROWID;
 ",
-    "ALTER TABLE promotions ADD COLUMN needs_banker INTEGER NOT NULL DEFAULT 0;",
 ];
 
 /// Something somebody did to the bot, or the bot to them.
@@ -891,7 +891,7 @@ mod tests {
         assert!(remembered.grounds.is_empty());
         let db = Connection::open(&file).unwrap();
         let version: usize = db.query_row("PRAGMA user_version", [], |row| row.get(0)).unwrap();
-        assert_eq!(version, 7);
+        assert_eq!(version, 6);
     }
 
     #[test]
