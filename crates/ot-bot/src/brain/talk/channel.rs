@@ -281,6 +281,9 @@ impl Talker {
             }
             return;
         }
+        if !scene.can_chat {
+            return;
+        }
         let Some(line) = self.channel.typing.take_if(|line| now >= line.due) else { return };
         let kind = line.kind;
         // A quick "gz" loses its moment. A story waits its turn until it goes stale.
@@ -447,6 +450,18 @@ mod tests {
             assert!(brain.talker.channel.typing.is_none());
             assert!(play(&mut brain, &world, 71..100).is_empty());
         }
+    }
+
+    #[test]
+    fn a_hunter_answers_between_two_monsters() {
+        let (mut brain, mut world) = bot("Ben");
+        play(&mut brain, &world, 2..10);
+        world.conditions = world.conditions.with(Condition::InAFight);
+        world.stats.level = 10;
+        brain.on_events(&world, &[Event::LevelChanged { old: 9, new: 10 }], 10.0);
+        brain.on_events(&world, &[heard(&world, "Visitor", "Ben what level are you?")], 10.1);
+        let lines = play(&mut brain, &world, 11..60);
+        assert_eq!(lines.len(), 1, "{lines:?}: an answer, and no story yet");
     }
 
     #[test]
