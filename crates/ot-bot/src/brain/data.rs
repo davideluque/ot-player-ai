@@ -150,8 +150,6 @@ pub struct Behavior {
     /// happen to them.
     pub courage: Option<super::hunting::Courage>,
     pub hunt_memory: Option<super::hunting::MemoryDef>,
-    /// `None`: they take no boats.
-    pub travel: Option<super::travel::TravelDefs>,
 }
 
 /// The parts of the world the bots live in, where the map has more than that.
@@ -745,7 +743,6 @@ impl Behavior {
         let mut pack = PackDefs::default();
         let mut outfit = crate::wardrobe::OutfitDefs::default();
         let mut home: Option<HomeDef> = None;
-        let mut travel = None;
         let mut courage = None;
         let mut hunt_memory = None;
         let mut sleep = None;
@@ -1035,14 +1032,16 @@ impl Behavior {
                             f.finish()?;
                         }
                         "travel" => {
-                            if name != "boats" || travel.is_some() {
+                            if name != "boats" || pack.travel.is_some() {
                                 bail!("{at}: there is one section [travel.boats]");
                             }
                             let mut f = Fields::new(entry, at.clone())?;
-                            travel = Some(super::travel::TravelDefs {
+                            pack.travel = Some(super::travel::TravelDefs {
                                 keep_gold: f.number_in("keep_gold", 0.0, 1e6)?.unwrap_or(100.0) as u32,
                                 stay_hours: f.range_in("stay_hours", 0.01, 1000.0)?.unwrap_or((3.0, 8.0)),
                                 home_hours: f.range_in("home_hours", 0.01, 1000.0)?.unwrap_or((4.0, 12.0)),
+                                gear_gain: f.number_in("gear_gain", 0.0, 10.0)?.unwrap_or(0.2),
+                                gear_points: f.tiles_in("gear_points", 1, 1000)?.unwrap_or(3),
                                 think_minutes: f.range_in("think_minutes", 0.01, 1440.0)?.unwrap_or((5.0, 20.0)),
                                 friend_score: f.number_in("friend_score", 0.05, 1000.0)?.unwrap_or(1.0),
                             });
@@ -1297,7 +1296,6 @@ impl Behavior {
             talk,
             courage,
             hunt_memory,
-            travel,
         };
         behavior.check_references()?;
         Ok(behavior)

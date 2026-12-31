@@ -60,6 +60,8 @@ pub struct ItemType {
     pub flags: u32,
     /// Ground speed; lower is faster. 0 for anything that is not ground.
     pub speed: u16,
+    /// Hundredths of an ounce, as in a shop offer. Zero if unknown.
+    pub weight: u32,
     /// 1 to 3 for things drawn above creatures' feet (borders, walls, doors); 0 otherwise.
     pub top_order: u8,
     /// What the item is to the rules of the game.
