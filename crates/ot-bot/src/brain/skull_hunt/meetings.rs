@@ -20,7 +20,7 @@ pub(super) struct Meeting {
     pub(super) decide_at: Option<f64>,
     pub(super) ready: bool,
     pub(super) decided: bool,
-    /// Its luck said no. Meeting again within the hour is no new chance.
+    /// Its luck said no. Until an hour apart, meeting again is no new chance.
     pub(super) declined: bool,
     refused: bool,
     pub(super) fought: bool,
@@ -77,7 +77,7 @@ impl Brain {
         let hunt = &mut self.skull_hunt;
         let last = std::mem::replace(&mut hunt.turn, now);
         hunt.due.clear();
-        let declined = f64::from(rules.peace_minutes) * 60.0;
+        let declined = (f64::from(rules.peace_minutes) * 60.0).max(OUT_OF_SIGHT);
         hunt.meetings.retain(|_, m| now - m.seen < if m.declined { declined } else { OUT_OF_SIGHT });
         if !enabled && hunt.meetings.is_empty() {
             return false;
