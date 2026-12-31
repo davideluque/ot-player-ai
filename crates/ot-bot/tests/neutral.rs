@@ -111,7 +111,7 @@ fn the_neutral_crate_depends_on_no_version() {
 }
 
 /// The part of a source file that is the program itself: what comes before its
-/// tests, which in this crate stand at the end of a file.
+/// tests, which stand at the end of a file or in a folder of their own.
 fn before_the_tests(text: &str) -> &str {
     let tests = ["#[cfg(test)]\nmod tests", "#[cfg(test)]\npub(crate) mod tests"];
     let end = tests.iter().filter_map(|start| text.find(start)).min().unwrap_or(text.len());
@@ -125,7 +125,9 @@ fn only_the_profile_writes_out_a_servers_own_lines_and_words() {
     let mut files = Vec::new();
     sources(&src, &mut files);
     let mut offenders = Vec::new();
-    for file in files.iter().filter(|file| !file.ends_with(PROFILE)) {
+    let tests = src.join("brain/tests");
+    assert!(tests.is_dir(), "the brain's tests are where they were looked for");
+    for file in files.iter().filter(|file| !file.ends_with(PROFILE) && !file.starts_with(&tests)) {
         let text = std::fs::read_to_string(file).unwrap();
         // What a comment quotes to explain itself is no text the program acts on.
         let code = before_the_tests(&text).lines().enumerate().filter(|(_, line)| !line.trim_start().starts_with("//"));
