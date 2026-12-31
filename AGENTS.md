@@ -17,6 +17,17 @@ Bots that play on the Open Tibia server "Ardora" like people. Read this and
   owner of the server. A clearly stronger bot usually fights back while the attacker keeps
   at it. Under "defend", if the attacker struck first and keeps hitting, up to three friends
   may come and fight that attacker alone. When the server is slow, fewer of them play.
+- **A bot never begins a fight with a real player, with three exceptions.** Each has a
+  switch of its own, and the owner decides which are on. (1) A player with a white, red
+  or black skull may be hunted. (2) A player against whom a bot holds a grudge, for
+  attacking or killing it or for taking its loot again and again, may be hunted later
+  even without a skull; the grudge falls with every kill and with time. (3) Now and then
+  a bot may fall into a killer's mood that passes, and pick a fight with anybody; at
+  most one bot at a time on the whole server. In all three: never a friend, never
+  somebody who looks far weaker, never near a temple or depot, on beginners' grounds or
+  right after login, and only a few bots at a time. When bots have killed a player, all
+  of them leave that player alone for some days, unless the player strikes one of them.
+  The owner can name players who are never hunted. The bots may take what drops.
 - **No AI service and no internet access** for the bots. They know only what a player
   could see, and what is in the server's data files.
 - **Nothing special about one server or version outside its profile**
