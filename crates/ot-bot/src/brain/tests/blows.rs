@@ -4,6 +4,16 @@ use crate::world::tests::world;
 use ot_game::{Notice, Skull};
 
 #[test]
+fn healing_a_companion_counts_as_a_spell_even_with_a_target() {
+    let mut knowledge = Knowledge::default();
+    knowledge.learn_spells(&healing_spells());
+    assert!(knowledge.is_spell("exura sio \"party member"));
+    assert!(knowledge.is_spell("exura"));
+    assert!(!knowledge.is_spell("exura \"party member"));
+    assert!(!knowledge.is_spell("exura sio is useful"));
+}
+
+#[test]
 fn the_druid_heals_the_worst_hurt_in_its_party_and_keeps_a_heal_for_itself() {
     use ot_game::{deed::Speech, PartyMark};
     let says = |health, mana, knight| {
