@@ -1191,6 +1191,33 @@ pub(crate) mod tests {
         (k, Position::new(122, 101, 7))
     }
 
+    /// Run this same test in release mode on both revisions. Only time the choice.
+    #[test]
+    #[ignore = "timing a hunt on a large map"]
+    fn time_one_hunting_choice() {
+        // Two equally far snakes. Rats cut off the whole north of the map.
+        let floor = ".".repeat(400);
+        let rats = "........r.......".repeat(25);
+        let snake = format!("{}s{}", ".".repeat(320), ".".repeat(79));
+        let mut rows = vec![floor.as_str(); 400];
+        rows[80] = &snake;
+        rows[140] = &rats;
+        rows[320] = &snake;
+        let k = crate::knowledge::tests::knowledge_with(&rows, &bestiary());
+        let from = Position::new(300, 300, 7);
+        let (hunter, claims, past) = (novice(), Claims::default(), Past::default());
+        let mut times = Vec::new();
+        for _ in 0..11 {
+            let mut rng = Rng::seeded(3);
+            let start = std::time::Instant::now();
+            let choice = pick(&k, &claims, 1, from, &hunter, &past, &mut rng, &[]).unwrap();
+            times.push(start.elapsed());
+            assert_eq!(k.grounds[choice.index].center, Position::new(420, 420, 7));
+        }
+        times.sort_unstable();
+        eprintln!("Median time for one choice: {:?}", times[times.len() / 2]);
+    }
+
     #[test]
     fn a_lone_monster_and_a_cave_always_in_sight_pay_only_once_per_trip() {
         let hunter = Hunter { hunt_minutes: Some(10.0), ..novice() };

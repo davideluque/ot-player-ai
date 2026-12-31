@@ -1,8 +1,33 @@
-//! A* on one floor. The caller says which tiles can be walked.
+//! A* on one floor. Walkability and extra cost must stay fixed during a search.
 
 use ot_game::{Direction, Position};
 use std::cmp::Reverse;
-use std::collections::{BinaryHeap, HashMap};
+use std::collections::{BinaryHeap, HashMap, HashSet};
+use std::hash::{BuildHasherDefault, Hasher};
+
+/// Only for our map coordinates and patch numbers. Keep the default hasher for
+/// names and tables filled from the wire. The heap decides ties, never these tables.
+#[derive(Default)]
+pub(crate) struct MapHasher(u64);
+
+impl Hasher for MapHasher {
+    fn write(&mut self, bytes: &[u8]) {
+        for &byte in bytes {
+            self.write_u16(u16::from(byte));
+        }
+    }
+
+    fn write_u16(&mut self, n: u16) {
+        self.0 = (self.0.rotate_left(5) ^ u64::from(n)).wrapping_mul(0x517C_C1B7_2722_0A95);
+    }
+
+    fn finish(&self) -> u64 {
+        self.0
+    }
+}
+
+pub(crate) type MapTable<K, V> = HashMap<K, V, BuildHasherDefault<MapHasher>>;
+pub(crate) type MapSet<K> = HashSet<K, BuildHasherDefault<MapHasher>>;
 
 /// What a straight step costs. Whoever adds a cost of its own counts in these.
 pub const STRAIGHT_COST: u32 = 10;
@@ -22,7 +47,7 @@ pub fn find_path(
     find_path_with(start, goal, near, max_nodes, diagonal_steps, walkable, |_| 0)
 }
 
-/// Like `find_path`, with a small extra cost per tile: `liking` says how much the
+/// Like `find_path`, with a small extra cost per tile: `dislike` says how much the
 /// walker would rather not step there (0 for "no matter"). Used to make routes differ
 /// from one walk to the next without making them longer than they need to be.
 pub fn find_path_with(
@@ -34,12 +59,24 @@ pub fn find_path_with(
     walkable: impl Fn(Position) -> bool,
     dislike: impl Fn(Position) -> u32,
 ) -> Option<Vec<Direction>> {
+    find_path_by(start, goal, near, max_nodes, diagonal_steps, |p| walkable(p).then(|| dislike(p)))
+}
+
+/// Read walkability and extra cost together. `None` means a wall.
+pub(crate) fn find_path_by(
+    start: Position,
+    goal: Position,
+    near: u32,
+    max_nodes: usize,
+    diagonal_steps: u32,
+    extra: impl Fn(Position) -> Option<u32>,
+) -> Option<Vec<Direction>> {
     if start.z != goal.z {
         return None;
     }
     let done = |p: Position| p.distance(goal) <= near;
     let heuristic = |p: Position| p.distance(goal).saturating_sub(near) * STRAIGHT_COST;
-    search(start, max_nodes, diagonal_steps, walkable, dislike, done, heuristic).map(|(_, path)| path)
+    search(start, max_nodes, diagonal_steps, extra, done, heuristic).map(|(_, path)| path)
 }
 
 /// With no particular destination, a zero estimate finds the nearest tile that will do.
@@ -47,8 +84,7 @@ pub(crate) fn search(
     start: Position,
     max_nodes: usize,
     diagonal_steps: u32,
-    walkable: impl Fn(Position) -> bool,
-    dislike: impl Fn(Position) -> u32,
+    extra: impl Fn(Position) -> Option<u32>,
     done: impl Fn(Position) -> bool,
     heuristic: impl Fn(Position) -> u32,
 ) -> Option<(Position, Vec<Direction>)> {
@@ -57,20 +93,21 @@ pub(crate) fn search(
     }
     let diagonal_cost = STRAIGHT_COST * diagonal_steps;
     let mut open = BinaryHeap::new();
-    let mut best: HashMap<Position, (u32, Option<(Position, Direction)>)> = HashMap::new();
-    best.insert(start, (0, None));
+    // The map and the view stay still during a search. Remember walls too.
+    let mut best = MapTable::default();
+    best.insert(start, Some((0u32, 0u32, None)));
     open.push(Reverse((heuristic(start), 0u32, start)));
     let mut visited = 0usize;
     while let Some(Reverse((_, cost, pos))) = open.pop() {
-        if best.get(&pos).is_some_and(|(c, _)| *c < cost) {
+        if best[&pos].expect("a queued tile is walkable").0 < cost {
             continue;
         }
         if done(pos) {
             let mut path = Vec::new();
             let mut at = pos;
-            while let Some((_, Some((prev, dir)))) = best.get(&at) {
-                path.push(*dir);
-                at = *prev;
+            while let Some((_, _, Some((prev, dir)))) = best[&at] {
+                path.push(dir);
+                at = prev;
             }
             path.reverse();
             return Some((pos, path));
@@ -81,12 +118,12 @@ pub(crate) fn search(
         }
         for dir in Direction::ALL {
             let Some(next) = pos.step(dir) else { continue };
-            if !walkable(next) {
-                continue;
-            }
-            let next_cost = cost + if dir.is_diagonal() { diagonal_cost } else { STRAIGHT_COST } + dislike(next);
-            if best.get(&next).is_none_or(|(c, _)| next_cost < *c) {
-                best.insert(next, (next_cost, Some((pos, dir))));
+            let tile = best.entry(next).or_insert_with(|| extra(next).map(|penalty| (u32::MAX, penalty, None)));
+            let Some((known, penalty, prev)) = tile else { continue };
+            let next_cost = cost + if dir.is_diagonal() { diagonal_cost } else { STRAIGHT_COST } + *penalty;
+            if next_cost < *known || (prev.is_none() && next != start) {
+                *known = next_cost;
+                *prev = Some((pos, dir));
                 open.push(Reverse((next_cost + heuristic(next), next_cost, next)));
             }
         }
@@ -129,6 +166,20 @@ mod tests {
         let path = find_path(at(0, 0), at(2, 1), 0, 1000, diagonal(), grid(&rows)).unwrap();
         assert_eq!(path.len(), 3);
         assert!(path.iter().all(|d| !d.is_diagonal()));
+    }
+
+    #[test]
+    fn checks_each_tile_once_and_keeps_the_first_equal_way() {
+        use Direction::{East, North, South};
+
+        let rows = ["...", ".#.", "..."];
+        let floor = grid(&rows);
+        let seen = std::cell::RefCell::new(HashSet::new());
+        let path = find_path(at(0, 1), at(2, 1), 0, 100, diagonal(), |p| {
+            assert!(seen.borrow_mut().insert(p), "checked {p} twice");
+            floor(p)
+        });
+        assert_eq!(path, Some(vec![North, East, East, South]));
     }
 
     #[test]
