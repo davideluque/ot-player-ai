@@ -1050,7 +1050,7 @@ impl Pack {
         if let Some(Watched { id, at: was_at, drops, player, below }) = self.watched {
             if target != Some(id) || !alive(id) {
                 // It may have taken a last step since the bot looked.
-                let dead = world.creatures.get(&id).filter(|c| c.health_percent == 0);
+                let dead = world.dead_creature(id);
                 let at = dead.map_or(was_at, |c| c.pos);
                 self.watched = None;
                 if !alive(id) {

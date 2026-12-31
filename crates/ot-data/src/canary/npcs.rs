@@ -143,7 +143,8 @@ fn promotion(source: &str) -> Option<Promotion> {
             level: u16::try_from(terms.number("level")? as u32).ok()?,
             price: terms.number("cost")? as u32,
             greeting: greeting.clone(),
-            word,
+            // The script looks for the stem; a person writes the word out.
+            word: if word == "promot" { "promotion".into() } else { word },
             question: question.text("text")?.to_string(),
             confirm,
             done: terms.text("text").map(str::to_string),
@@ -244,6 +245,9 @@ offer:addChildKeyword({ "please" }, StdModule.promotePlayer, {
             Some("hail emperor")
         );
         assert_eq!(read("").greeting, None);
+        let stem =
+            parse(&format!("{HEAD}{}", body.replace("advance\" }", "promot\" }"))).unwrap().npc.promotion.unwrap();
+        assert_eq!(stem.word, "promotion");
         assert!(parse(HEAD).unwrap().npc.promotion.is_none());
         assert!(parse(&format!("{HEAD}{}", body.replace("offer:add", "--offer:add"))).unwrap().npc.promotion.is_none());
     }
