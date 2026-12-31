@@ -17,7 +17,7 @@ use super::{
 use crate::knowledge::PlaceKind;
 use crate::mover::{MoveState, Mover};
 use ot_game::{Deed, PartyMark, Position};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::time::{Duration, Instant};
 
 /// Nobody is asked to come further than this.
@@ -98,6 +98,7 @@ struct Band {
 pub struct Bands {
     pub(crate) peace: crate::memory::Peace,
     pub(super) skull_hunts: super::skull_hunt::Claims,
+    with_player: HashSet<u32>,
     mates: HashMap<u32, (Mate, Instant)>,
     bands: Vec<Band>,
     pub(super) calls: Vec<super::friends::Call>,
@@ -113,6 +114,7 @@ impl Bands {
     /// The bot left the game, one way or the other.
     pub fn gone(&mut self, owner: u32) {
         self.mates.remove(&owner);
+        self.with_player.remove(&owner);
         self.calls.retain_mut(|call| call.stays(owner));
         self.gifts.gone(owner);
         self.dissolve(owner);
@@ -154,6 +156,11 @@ impl Bands {
 
     fn band_of(&self, owner: u32) -> Option<&Band> {
         self.bands.iter().find(|b| b.leader == owner || b.members.contains(&owner))
+    }
+
+    pub(super) fn with_player(&self, owner: u32) -> bool {
+        let with = |id: &u32| self.with_player.contains(id);
+        with(&owner) || self.band_of(owner).is_some_and(|b| with(&b.leader) || b.members.iter().any(with))
     }
 
     pub(super) fn just_helped(&self, owner: u32, friend: u32, aid: Aid) -> bool {
@@ -267,7 +274,7 @@ impl Bands {
     }
 
     /// They go now: whoever has not answered is not asked any more.
-    fn set_out(&mut self, leader: u32) {
+    pub(super) fn set_out(&mut self, leader: u32) {
         if let Some(band) = self.bands.iter_mut().find(|band| band.leader == leader) {
             band.asked.clear();
             band.gathering = false;
@@ -683,6 +690,37 @@ impl LookingBack {
 }
 
 impl Brain {
+    pub(super) fn leads_skull_hunters(&mut self) -> bool {
+        let bands = self.shared.bands.borrow();
+        let Some(band) = bands.led_by(self.shared.owner) else { return false };
+        if !bands.skull_hunts.busy(band.leader) && !band.members.iter().any(|id| bands.skull_hunts.busy(*id)) {
+            return false;
+        }
+        // Time fighting does not count towards giving up on a straggler.
+        for companion in self.looking_back.companions.values_mut() {
+            companion.behind_since = None;
+        }
+        true
+    }
+
+    /// One companion may see a party member the others cannot. Keep that warning
+    /// even out of sight, until the bot itself is out of the party.
+    pub(super) fn report_company(&self, world: &World) {
+        let Some(me) = world.me().filter(|_| self.hunts_skulls()) else { return };
+        let owner = self.shared.owner;
+        let online = self.shared.online.borrow();
+        let mut bands = self.shared.bands.borrow_mut();
+        let party = company::in_a_party(me.party_shield);
+        let player = world.visible_creatures().any(|c| {
+            c.id != world.player_id && company::in_a_party(c.party_shield) && !online.contains(&c.name.to_lowercase())
+        });
+        if player || self.company.with_player() || (party && bands.band_of(owner).is_none()) {
+            bands.with_player.insert(owner);
+        } else if !party {
+            bands.with_player.remove(&owner);
+        }
+    }
+
     /// One it hunts with, or a friend.
     pub(super) fn goes_along_with(&self, name: &str) -> bool {
         self.hunts_beside(name) || self.shared.people.borrow().tie(name).good()

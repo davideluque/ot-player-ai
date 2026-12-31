@@ -435,6 +435,9 @@ pub async fn run_session(
         for what in brain.lasting() {
             diary.note(&what, area(&world));
         }
+        for line in brain.refusals() {
+            log::line(name, line);
+        }
         for story in brain.stories() {
             log::line(name, &story.log);
             tell(story.at(world.pos));
