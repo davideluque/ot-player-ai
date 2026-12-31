@@ -173,6 +173,13 @@ fn it_remembers_running_for_its_life_but_not_for_lack_of_mana_or_arrows() {
         let hunts = brain.shared.people.borrow().grounds().get(&center).copied().unwrap_or_default();
         assert_eq!(hunts.ran_at > 0, health == 20);
         assert_eq!(hunts.ran_level, if health == 20 { 8 } else { 0 });
+        let long_ago = Position::new(1, 1, 7);
+        brain.ran_from.push((long_ago, now));
+        brain.tick(&world, now + 0.1, &mut Vec::new());
+        let mate = brain.shared.bands.borrow().mate(brain.shared.owner).unwrap().clone();
+        let shuns = if health == 20 { vec![(center, hunts.ran_at)] } else { Vec::new() };
+        assert_eq!(mate.shuns, shuns, "the others know");
+        assert!(mate.ran_from.contains(&here) && !mate.ran_from.contains(&long_ago), "{:?}", mate.ran_from);
     }
 }
 
@@ -223,6 +230,30 @@ fn the_other_half_of_a_cave_is_no_way_out_of_it() {
     // Two grounds of one cave on the same floor.
     assert!(last_resort(15));
     assert!(!last_resort(60));
+}
+
+#[test]
+fn who_leads_goes_where_a_companion_had_a_bad_time_only_with_nowhere_else() {
+    use band::Mate;
+    let last_resort = |mate: fn(Vec<Position>) -> Mate, says_yes: bool| {
+        let (mut brain, _, _) = out_hunting_after(|brain| {
+            let grounds = brain.shared.knowledge.grounds.iter().map(|ground| ground.center).collect();
+            let (owner, mut bands) = (brain.shared.owner, brain.shared.bands.borrow_mut());
+            bands.report(owner + 1, mate(grounds));
+            bands.begin(owner, Position::new(102, 102, 7), vec![owner + 1]);
+            bands.answer(owner + 1, says_yes);
+        });
+        brain.news().iter().any(|line| line.ends_with(", with nowhere else to go"))
+    };
+    let nothing = |_| band::tests::mate("Cat", 200, false, true);
+    let shuns = |grounds: Vec<Position>| {
+        let shuns = grounds.into_iter().map(|center| (center, 5)).collect();
+        Mate { shuns, ..band::tests::mate("Cat", 200, false, true) }
+    };
+    let ran_from = |ran_from| Mate { ran_from, ..band::tests::mate("Cat", 200, false, true) };
+    assert!(!last_resort(nothing, true));
+    assert!(last_resort(shuns, true) && last_resort(ran_from, true));
+    assert!(!last_resort(shuns, false) && !last_resort(ran_from, false), "it stays at home");
 }
 
 #[test]
