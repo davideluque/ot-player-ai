@@ -25,6 +25,7 @@ pub mod rng;
 pub mod roster;
 pub mod status;
 pub mod story;
+mod value;
 pub mod visitors;
 pub mod voice;
 pub mod wardrobe;
