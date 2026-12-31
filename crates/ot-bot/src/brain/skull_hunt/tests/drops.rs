@@ -1,6 +1,6 @@
 use super::*;
 use crate::brain::pack::Loot;
-use crate::world::tests::{DEAD_HUMAN, DEAD_RAT, NUGGET, OLD_SHOE};
+use crate::world::tests::{DEAD_HUMAN, NUGGET, OLD_SHOE};
 use crate::world::Container;
 use ot_game::Place;
 
