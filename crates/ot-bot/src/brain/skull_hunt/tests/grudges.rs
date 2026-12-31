@@ -44,6 +44,7 @@ fn the_bot_needs_its_own_dated_wrong_and_a_grudge_that_still_stands() {
 
 #[test]
 fn whoever_defends_themselves_or_a_friend_against_the_bot_did_it_no_wrong() {
+    let then = today() - 86_400;
     let after = |what, name: &str, seconds| Moment { name: name.into(), at: then + seconds, ..moment(what, 1) };
     for (hunted, seconds, yes) in [("Ana", 7, false), ("Ben", 7, false), ("Ben", 3598, false), ("Ben", 3601, true)] {
         let (mut brain, world) = gate_meeting(Skull::None);
