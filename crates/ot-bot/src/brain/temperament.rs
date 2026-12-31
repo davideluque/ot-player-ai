@@ -226,6 +226,7 @@ pub struct People {
     grounds: HashMap<Position, Hunts>,
     /// What this visit brought in, before averaging it with older ones.
     pub(super) last_gain: Option<(Position, bool)>,
+    pub recent_prey: super::hunting::Recent,
     /// When each thing was last noted, by name and what it was.
     noted: HashMap<(String, &'static str), f64>,
     /// Who was at the bot last, and when.

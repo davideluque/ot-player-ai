@@ -157,6 +157,8 @@ pub struct Scene<'a> {
     pub busy: bool,
     /// It has nothing left to go on with.
     pub spent: bool,
+    /// It has nothing to fight with.
+    pub harmless: bool,
     /// It is about to log off.
     pub must_leave: bool,
     /// The ground it came for, if it is there.
@@ -1134,8 +1136,11 @@ fn foe(
     here: Position,
     target: Option<u32>,
     theirs: &[u32],
-    turn: &dyn Fn(u32) -> Option<u64>,
+    turn: &dyn Fn(u32) -> Option<(bool, u64)>,
 ) -> Option<u32> {
+    if scene.harmless {
+        return None;
+    }
     let (world, knowledge, now) = (scene.around.world, scene.around.knowledge, scene.now);
     let monsters = || {
         let there = world.visible_creatures().filter(|c| c.pos.z == here.z && !knowledge.is_safe(c.pos));
@@ -1157,7 +1162,7 @@ fn foe(
     let below = nature::sees_need_below(HURT_SHARE, scene.social) * 100.0;
     let badly_hurt = || at_them().filter(|_| f64::from(them.health_percent) <= below);
     // One thing at a time, as long as it stays about and is not struck at for nothing.
-    let current = || near_them().find(|c| Some(c.id) == target && turn(c.id) == Some(0));
+    let current = || near_them().find(|c| Some(c.id) == target && matches!(turn(c.id), Some((_, 0))));
     let lately = friend.strikes.as_ref().filter(|(_, at)| now - at <= THEIR_FIGHT_SECONDS);
     let struck = || {
         let (what, _) = lately?;
@@ -1258,41 +1263,47 @@ mod tests {
             strikes: Some(("a rat".into(), 0.0)),
             next_potion: 0.0,
         };
-        let chooses = |at_me: &[u32], theirs: &[u32], target: Option<u32>, turn: &dyn Fn(u32) -> Option<u64>| {
-            let scene = Scene {
-                around,
-                defs: &defs,
-                bots: &bots,
-                bands: &bands,
-                social: 0.5,
-                patient: 0.5,
-                lazy: 0.5,
-                busy: false,
-                spent: false,
-                must_leave: false,
-                ground: Some(here),
-                brave: 0.5,
-                at_me,
-                bodies_left: false,
-                potions: &[],
-                now: 1.0,
+        let chooses =
+            |at_me: &[u32], theirs: &[u32], target: Option<u32>, turn: &dyn Fn(u32) -> Option<(bool, u64)>| {
+                let scene = Scene {
+                    around,
+                    defs: &defs,
+                    bots: &bots,
+                    bands: &bands,
+                    social: 0.5,
+                    patient: 0.5,
+                    lazy: 0.5,
+                    busy: false,
+                    spent: false,
+                    harmless: false,
+                    must_leave: false,
+                    ground: Some(here),
+                    brave: 0.5,
+                    at_me,
+                    bodies_left: false,
+                    potions: &[],
+                    now: 1.0,
+                };
+                let pick = |scene: &Scene| foe(scene, &friend, by_name(&world, "Bot 2"), here, target, theirs, turn);
+                assert_eq!(pick(&Scene { harmless: true, ..scene }), None, "with nothing to fight with");
+                pick(&scene)
             };
-            foe(&scene, &friend, by_name(&world, "Bot 2"), here, target, theirs, turn)
-        };
-        let goes_for = |at_me: &[u32], theirs: &[u32]| chooses(at_me, theirs, None, &|_| Some(0));
+        let goes_for = |at_me: &[u32], theirs: &[u32]| chooses(at_me, theirs, None, &|_| Some((false, 0)));
         assert_eq!(goes_for(&[], &[]), Some(RAT), "it helps its leader");
         assert_eq!(goes_for(&[], &[RAT]), None, "a real player is at that one");
         assert_eq!(goes_for(&[RAT], &[RAT]), Some(RAT), "it defends itself all the same");
         // Two of them at the bot: it ends what it began, unless that leads nowhere.
         let after = |tried: u32| {
-            let turn = move |id: u32| Some(u64::from(id == tried));
+            let turn = move |id: u32| Some((false, u64::from(id == tried)));
             chooses(&[RAT, RAT + 1], &[RAT, RAT + 1], Some(RAT), &turn)
         };
         assert_eq!((after(RAT + 1), after(RAT)), (Some(RAT), Some(RAT + 1)));
         // The one beside its leader has had its turn, and there is one at the bot.
-        let turn = |id: u32| Some(if id == RAT { 5 } else { 0 });
+        let turn = |id: u32| Some((false, if id == RAT { 5 } else { 0 }));
         assert_eq!(chooses(&[RAT + 1], &[RAT + 1], Some(RAT), &turn), Some(RAT + 1));
         assert_eq!(chooses(&[], &[RAT + 1], Some(RAT), &turn), Some(RAT), "nobody else: on it goes");
+        let ice = |id| Some((id == RAT, 0));
+        assert_eq!(chooses(&[RAT + 1], &[RAT + 1], Some(RAT), &ice), Some(RAT + 1), "the rod first");
         assert_eq!(chooses(&[RAT], &[RAT], Some(RAT), &|_| None), None, "nor at one its weapon does nothing to");
     }
 

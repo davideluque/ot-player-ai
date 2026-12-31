@@ -1,19 +1,19 @@
 //! Hunting: which ground suits a bot, and which it picks.
 //!
-//! A bot goes where the monsters cannot do much to it, and of those places to the
-//! one that pays best for the walk. As it grows, stronger grounds come within its
-//! means and the weak ones stop being worth the trip. How strong one must be for a
-//! place the danger map says (`danger`); how far from that a bot goes, its courage.
+//! A bot weighs what it can earn against the walk to each ground it dares
+//! to hunt. As it grows, stronger grounds come within its means and the weak
+//! ones stop being worth the trip. The danger map (`danger`) says how strong
+//! one must be for a place. A bot's courage says how far it will go beyond that.
 //! On the mainland it also remembers its own hunts there.
 
 use crate::danger::Fits;
-use crate::knowledge::{Claims, Ground, Knowledge, PlaceKind, WILD_MARGIN};
+use crate::knowledge::{walking_distance, Claims, Ground, Knowledge, PlaceKind, Prey, WILD_MARGIN};
 use crate::memory::Hunts;
 use crate::rng::Rng;
 use crate::world::World;
-use ot_game::rules::FightsWith;
+use ot_game::rules::{FightsWith, Walking};
 use ot_game::{CreatureKind, Position};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 /// A ground is safe when its hardest blow takes at most this share of the bot's
 /// full health, for a bot of middling courage.
@@ -41,13 +41,12 @@ const NEAR_TILES: u32 = 120;
 /// Grounds as near as this to one that is taken, left to a real player or run from, share
 /// its monsters and the way there.
 pub const NEXT_TO_TILES: u32 = 20;
-/// So many monsters keep one hunter busy: by the time the last is dead the first is back.
-const KEEPS_BUSY: f64 = 8.0;
+/// Time to loot and reach the next monster, even when one blow is enough.
+const BETWEEN_KILLS: f64 = 3.0;
+/// Allow half as many steps again for bends in the road and slower diagonals.
+const DETOUR: f64 = 1.5;
 /// Whoever died lately dares only this share of the level it dared before.
 const SHAKEN: f64 = 0.75;
-
-/// With this much gold to its name a bot no longer minds its purse on a hunt.
-const COMFORTABLE: f64 = 2000.0;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct MemoryDef {
@@ -56,17 +55,54 @@ pub struct MemoryDef {
     pub min_minutes: f64,
     pub latest: f64,
     pub weight: f64,
+    pub recent_hunts: usize,
+    pub boredom: f64,
 }
 
 /// What a bot's own hunts say about each ground today.
 #[derive(Default)]
-pub struct Past(HashMap<Position, Rating>);
+pub struct Past {
+    ratings: HashMap<Position, Rating>,
+    pub recent: Recent,
+}
+
+/// The kinds fought on each of the last few trips, newest first. Forgotten on restart.
+#[derive(Clone, Debug, Default)]
+pub struct Recent {
+    trips: Vec<HashSet<String>>,
+    less: f64,
+}
+
+impl Recent {
+    pub fn hunted(&mut self, prey: HashSet<String>, def: MemoryDef) {
+        self.trips.insert(0, prey);
+        self.trips.truncate(def.recent_hunts);
+        self.less = def.boredom / def.recent_hunts as f64;
+    }
+
+    fn familiarity(&self, name: &str, count: u32) -> usize {
+        let name = name.to_lowercase();
+        let hunts = self.trips.iter().filter(|trip| trip.contains(&name)).count();
+        count as usize * hunts
+    }
+
+    pub(super) fn pull(&self, ground: &Ground) -> f64 {
+        // On mixed grounds only the share taken up by familiar monsters loses its pull.
+        if self.trips.is_empty() {
+            return 1.0;
+        }
+        let familiar = ground.monsters.iter().map(|(name, count)| self.familiarity(name, *count));
+        1.0 - self.less * familiar.sum::<usize>() as f64 / f64::from(ground.count().max(1))
+    }
+}
 
 #[derive(Clone, Copy, Default)]
 struct Rating {
     /// The last mishap it has yet to outgrow.
     avoid: Option<u64>,
     bonus: f64,
+    /// What is left when the weapon in hand cannot hurt some of the monsters.
+    prey: Option<Prey>,
 }
 
 impl Past {
@@ -96,29 +132,22 @@ impl Past {
             let flight = avoid(h.ran_level, h.ran_at, def.after_flight);
             let xp = better(h.experience, experience);
             let gain = (1.0 - hunter.wants_gold) * xp + hunter.wants_gold * better(h.gold, gold);
-            // Even on a big ground, sharing with one more hunter counts for more.
+            // A party shares the benefit of a good hunt.
             let bonus = def.weight * Hunts::fresh(h.earned_at, now) * gain / hunter.party.max(1) as f64;
             let avoid = death.max(flight);
             if avoid.is_some() || bonus != 0.0 {
-                ratings.insert(center, Rating { avoid, bonus });
+                ratings.insert(center, Rating { avoid, bonus, prey: None });
             }
         }
-        Self(ratings)
+        Self { ratings, recent: Recent::default() }
     }
 
     fn rating(&self, center: Position) -> Rating {
-        self.0.get(&center).copied().unwrap_or_default()
+        self.ratings.get(&center).copied().unwrap_or_default()
     }
 
-    pub fn reason(&self, center: Position, last_resort: bool) -> &'static str {
-        let rating = self.rating(center);
-        if last_resort || rating.avoid.is_some() {
-            ", with nowhere else to go"
-        } else if rating.bonus > 0.0 {
-            ", went well there last time"
-        } else {
-            ""
-        }
+    pub(super) fn limit_prey(&mut self, center: Position, prey: Prey) {
+        self.ratings.entry(center).or_default().prey = Some(prey);
     }
 }
 
@@ -185,8 +214,14 @@ pub struct Hunter {
     pub turn_seconds: f64,
     /// How many times harder than in the plain game it is on monsters there.
     pub hits_harder: f64,
-    /// What those it hunts with take off a monster each second.
+    /// Party help in the health-based estimate of danger, before `hits_harder`.
     pub helped_by: f64,
+    /// Damage per second for estimating earnings, including everyone in the party.
+    pub hunt_cut: f64,
+    /// Usual time on the ground, when the plan includes a hunt.
+    pub hunt_minutes: Option<f64>,
+    /// Round trip per tile as a fraction of the time spent hunting.
+    pub walk_cost: f64,
     /// How much gold counts for it beside experience: 0 not at all, 1 alone.
     pub wants_gold: f64,
 }
@@ -194,24 +229,63 @@ pub struct Hunter {
 /// What a kill there is worth to this bot. Experience and gold are measured in
 /// different things, so they are multiplied, each with its weight: twice the gold
 /// counts the same whether a ground pays little or much.
-fn gain(ground: &Ground, hunter: &Hunter) -> f64 {
+fn gain(prey: Prey, hunter: &Hunter) -> f64 {
     let gold = hunter.wants_gold.clamp(0.0, 1.0);
-    f64::from(ground.experience.max(1)).powf(1.0 - gold) * (1.0 + ground.pay.max(0.0)).powf(gold)
+    f64::from(prey.experience.max(1)).powf(1.0 - gold) * (1.0 + prey.pay.max(0.0)).powf(gold)
 }
 
 /// How much gold counts for a bot that owns this much, in its pocket and at the
 /// bank. The poor hunt for their next spears and their next meal.
-pub fn wants_gold(owns: u32, greedy: f64) -> f64 {
-    let short = 1.0 - (f64::from(owns) / COMFORTABLE).min(1.0);
+pub fn wants_gold(owns: u32, greedy: f64, level: u32) -> f64 {
+    // From 2,000 for a beginner to 6,000 at 80, when the best potions are in reach.
+    // That lets a single shopping trip buy 300 shots at 12 gold on a 60% budget.
+    let comfortable = 2000.0 + 50.0 * f64::from(level);
+    let short = 1.0 - (f64::from(owns) / comfortable).min(1.0);
     0.1 + 0.6 * short + 0.2 * greedy.clamp(0.0, 1.0)
 }
 
-/// How good a ground is for what lives there, when so many hunt on it: by what is left for
-/// each of them. A big one feeds several, on a small one they stand about. More than
-/// keeps it busy is worth a little more.
-fn plenty(monsters: u32, hunters: usize) -> f64 {
-    let each = f64::from(monsters) / hunters.max(1) as f64;
-    each.sqrt() * (each / KEEPS_BUSY).min(1.0)
+impl Hunter {
+    // Keep the health estimate for judging danger.
+    fn damage_per_second(&self) -> f64 {
+        let alone = if self.bare_handed { BARE_CUT } else { cut(self.max_health) };
+        (alone + self.helped_by) * self.hits_harder
+    }
+
+    pub(super) fn hunt_damage(&self) -> f64 {
+        if self.bare_handed {
+            self.damage_per_second()
+        } else {
+            self.hunt_cut
+        }
+    }
+}
+
+/// The profile's damage already includes the server's pace.
+pub(super) fn armed_cut(rules: &ot_game::Rules, with: FightsWith, level: u32, health: u32) -> f64 {
+    let fighter = rules.fighters.iter().find(|f| f.with == with);
+    fighter.map_or_else(|| cut(health) * rules.fights.hits_harder, |f| f.cut_at(level))
+}
+
+/// A party strikes together and shares its kills. Everyone shares the monsters
+/// already there and those that come back during the trip.
+fn kills_per_minute(prey: Prey, hunter: &Hunter, others: usize) -> f64 {
+    let party = hunter.party.max(1);
+    let fight = (prey.average_health / hunter.hunt_damage()).max(hunter.turn_seconds);
+    let kills = 60.0 / (fight + BETWEEN_KILLS) / party as f64;
+    let available = prey.returns_per_minute + f64::from(prey.count) / hunter.hunt_minutes.unwrap_or(1.0);
+    kills.min(available / (party + others) as f64)
+}
+
+pub(super) fn walk_cost(walking: Walking, level: u32, minutes: Option<f64>) -> f64 {
+    let Some(minutes) = minutes else { return 0.0 };
+    let step = walking.step_seconds(walking.usual_ground, walking.speed_at(level), false);
+    2.0 * DETOUR * step / (60.0 * minutes)
+}
+
+fn worth(prey: Prey, hunter: &Hunter, others: usize, distance: u32) -> f64 {
+    let per_minute = gain(prey, hunter) * kills_per_minute(prey, hunter, others);
+    // The bot earns only on the ground, but spends the walk there and back too.
+    per_minute / (1.0 + f64::from(distance) * hunter.walk_cost)
 }
 
 /// What an armed fighter of this health is guessed to take off a monster each
@@ -271,8 +345,7 @@ fn is_safe(ground: &Ground, hunter: &Hunter) -> bool {
         return false;
     }
     // The ones that hurt most for what it takes to kill them go first.
-    let alone = if hunter.bare_handed { BARE_CUT } else { cut(hunter.max_health) };
-    let cut = (alone + hunter.helped_by) * hunter.hits_harder;
+    let cut = hunter.damage_per_second();
     let mut pack: Vec<(f64, f64)> = threat.pack.iter().filter(|m| m.0 > 0).map(|m| (f64::from(m.0), m.1)).collect();
     pack.sort_by(|a, b| (b.1 / b.0).total_cmp(&(a.1 / a.0)));
     let (mut seconds, mut taken) = (0.0, 0.0);
@@ -302,7 +375,7 @@ fn reachable(knowledge: &Knowledge, from: Position, ground: &Ground, fears: &[(P
     !route.iter().any(|p| feared(fears, *p))
 }
 
-pub(super) fn near_death(g: &Ground, hunter: &Hunter) -> bool {
+fn near_death(g: &Ground, hunter: &Hunter) -> bool {
     hunter.died_at.is_some_and(|at| at.z == g.center.z && at.distance(g.center) <= g.radius + BAD_MEMORY_TILES)
 }
 
@@ -324,33 +397,44 @@ fn candidates<'a>(knowledge: &'a Knowledge, from: Position, hunter: &'a Hunter) 
 
 /// Whether there is anywhere to hunt from here at all. This walks the ways there
 /// in thought, so it is not something to ask every moment.
-pub fn any(knowledge: &Knowledge, from: Position, hunter: &Hunter) -> bool {
+pub fn any(knowledge: &Knowledge, from: Position, hunter: &Hunter, hurts: impl Fn(&str) -> bool) -> bool {
     let fears = fears(knowledge, from, hunter);
-    first_open(knowledge, from, candidates(knowledge, from, hunter), &fears).is_some()
+    let prey = candidates(knowledge, from, hunter).filter(|g| g.monsters.iter().any(|(name, _)| hurts(name)));
+    let mut grounds = open(knowledge, from, prey, &fears);
+    grounds.next().is_some()
 }
 
-/// The first of these grounds, best first, that has a good way to it.
-fn first_open<'a>(
-    knowledge: &Knowledge,
+/// The grounds with a good way to them, in the order the hunter considers them.
+fn open<'a>(
+    knowledge: &'a Knowledge,
     from: Position,
-    grounds: impl Iterator<Item = &'a Ground>,
-    fears: &[(Position, u32)],
-) -> Option<&'a Ground> {
+    grounds: impl Iterator<Item = &'a Ground> + 'a,
+    fears: &'a [(Position, u32)],
+) -> impl Iterator<Item = &'a Ground> + 'a {
+    let mut try_way = within_limits(from);
+    grounds.filter(move |ground| try_way(ground) && reachable(knowledge, from, ground, fears))
+}
+
+fn within_limits(from: Position) -> impl FnMut(&Ground) -> bool {
     let (mut near, mut far) = (0, 0);
-    let mut looked_into = grounds.filter(|ground| {
+    move |ground| {
         let is_near = ground.center.distance(from) <= NEAR_TILES;
         let (tried, most) = if is_near { (&mut near, NEAR_WAYS) } else { (&mut far, FAR_WAYS) };
         *tried += 1;
         *tried <= most
-    });
-    looked_into.find(|ground| reachable(knowledge, from, ground, fears))
+    }
+}
+
+fn best_first<T>(mut grounds: Vec<(f64, T)>) -> impl Iterator<Item = T> {
+    grounds.sort_by(|a, b| b.0.total_cmp(&a.0));
+    grounds.into_iter().map(|(_, ground)| ground)
 }
 
 /// What the best kill around here is worth to this hunter; 0 with nothing to
 /// hunt. Whether there is a way to it is not looked into.
 pub fn promise(knowledge: &Knowledge, from: Position, hunter: &Hunter) -> f64 {
     let grounds = candidates(knowledge, from, hunter).filter(|g| !near_death(g, hunter));
-    grounds.map(|ground| gain(ground, hunter)).fold(0.0, f64::max)
+    grounds.map(|ground| gain(ground.prey(), hunter)).fold(0.0, f64::max)
 }
 
 /// The way to the places of each town, and the boats: what `otbot knowledge` prints for bots that live in cities.
@@ -378,7 +462,93 @@ pub fn prospects(knowledge: &Knowledge) -> String {
     out
 }
 
-/// The ground to go to: its place in `knowledge.grounds`. Where other bots of the program
+/// What `otbot hunts` prints. Rank as on a first trip, with the same purse at
+/// every level so the growing cost of supplies shows up in the choice.
+pub fn hunts(knowledge: &Knowledge, courage: Option<Courage>, hunt_minutes: Option<f64>) -> String {
+    let rules = knowledge.rules;
+    let mut out = String::from("Alone with 2000 gold, usual courage and greed, no past hunts or dice.\n");
+    for (city, from) in crate::danger::temples(knowledge) {
+        out += &format!("{city}, from the temple at {},{},{}\n", from.x, from.y, from.z);
+        for &(name, with) in rules.characters.vocations {
+            let Some(fighter) = rules.fighters.iter().find(|f| f.with == with) else { continue };
+            for level in [20, 40, 60, 80, 100, 150] {
+                let hunter = Hunter {
+                    level,
+                    max_health: fighter.health_at(level) as u32,
+                    with,
+                    party: 1,
+                    courage,
+                    daring: false,
+                    brave: 0.5,
+                    died_at: None,
+                    pushy: false,
+                    bare_handed: false,
+                    spent: false,
+                    turn_seconds: rules.fights.turn_seconds,
+                    hits_harder: rules.fights.hits_harder,
+                    helped_by: 0.0,
+                    hunt_cut: fighter.cut_at(level),
+                    hunt_minutes,
+                    walk_cost: walk_cost(rules.walking, level, hunt_minutes),
+                    wants_gold: wants_gold(2000, 0.5, level),
+                };
+                let fears = fears(knowledge, from, &hunter);
+                let score = |g: &Ground| worth(g.prey(), &hunter, 0, walking_distance(from, g.center));
+                let grounds = candidates(knowledge, from, &hunter).map(|g| (score(g), g));
+                let best = best_first(grounds.collect());
+                out += &format!("  {name} level {level}\n");
+                let mut choices = open(knowledge, from, best, &fears).take(5).peekable();
+                if choices.peek().is_none() {
+                    out += "    nowhere to hunt\n";
+                }
+                for ground in choices {
+                    let prey = ground.prey();
+                    let kills = kills_per_minute(prey, &hunter, 0);
+                    let xp = f64::from(prey.experience) * kills;
+                    let gold = prey.pay * kills;
+                    let c = ground.center;
+                    out += &format!(
+                        "    {} tiles, worth {:.2}  {xp:.1} exp/min, {gold:.1} gold/min  {} at {},{},{}\n",
+                        c.distance(from),
+                        score(ground),
+                        ground.describe(),
+                        c.x,
+                        c.y,
+                        c.z,
+                    );
+                }
+            }
+        }
+    }
+    out
+}
+
+#[derive(Debug, PartialEq)]
+pub struct Choice {
+    pub index: usize,
+    why: String,
+}
+
+const LAST_RESORT: &str = ", with nowhere else to go";
+
+impl Choice {
+    pub fn reason(&self, last_resort: bool) -> &str {
+        if last_resort {
+            LAST_RESORT
+        } else {
+            &self.why
+        }
+    }
+}
+
+struct Score<'a> {
+    ground: &'a Ground,
+    without_boredom: f64,
+    score: f64,
+    reachable: std::cell::OnceCell<bool>,
+}
+
+/// The ground to go to and why. Where other bots of the program
 /// are already, only what is left for each counts, and one that a real player has asked it
 /// to leave is left in any case. On a crazy trip only what the bot
 /// would keep away from on any other day will do.
@@ -392,10 +562,10 @@ pub fn pick(
     past: &Past,
     rng: &mut Rng,
     not: &[usize],
-) -> Option<usize> {
+) -> Option<Choice> {
     let fears = fears(knowledge, from, hunter);
     let left = |ground: &Ground| not.iter().any(|i| knowledge.grounds.get(*i).is_some_and(|g| std::ptr::eq(g, ground)));
-    let mut worth_it: Vec<(f64, &Ground)> = Vec::new();
+    let mut scores = Vec::new();
     let mut avoided = Vec::new();
     for ground in candidates(knowledge, from, hunter).filter(|ground| !left(ground)) {
         let tame = hunter.daring && suits(ground, &Hunter { daring: false, ..*hunter });
@@ -404,6 +574,10 @@ pub fn pick(
             continue;
         }
         let rating = past.rating(ground.center);
+        let prey = rating.prey.unwrap_or_else(|| ground.prey());
+        if prey.count == 0 {
+            continue;
+        }
         if rating.avoid.is_some() || near_death(ground, hunter) {
             // Try an ordinary trip and the grounds set aside for now before going back.
             if !hunter.daring && not.is_empty() {
@@ -412,19 +586,42 @@ pub fn pick(
             continue;
         }
         // More to gain is better, a long walk is worse, and no two days are the same.
-        let walk = 1.0 + f64::from(ground.center.distance(from)) / 60.0;
         let others = if hunter.pushy { 0 } else { claims.hunters_near(ground.center, NEXT_TO_TILES, owner) };
-        let left_for_each = plenty(ground.count(), hunter.party + others);
-        let worth = gain(ground, hunter) * left_for_each / walk * rng.range(0.6, 1.4);
-        worth_it.push((worth * (1.0 + rating.bonus), ground));
+        let distance = walking_distance(from, ground.center);
+        let worth = worth(prey, hunter, others, distance);
+        let without_boredom = worth * rng.range(0.6, 1.4) * (1.0 + rating.bonus);
+        let score = without_boredom * past.recent.pull(ground);
+        scores.push(Score { ground, without_boredom, score, reachable: Default::default() });
     }
-    worth_it.sort_by(|a, b| b.0.total_cmp(&a.0));
-    // The way there must not lead past something that does not suit.
-    let chosen = first_open(knowledge, from, worth_it.into_iter().map(|(_, ground)| ground), &fears).or_else(|| {
+    // Start each ranking in dice order for ties. Stop at the first open ground
+    // and never work out the same way twice.
+    let ranked = |by: fn(&Score) -> f64| {
+        let mut try_way = within_limits(from);
+        best_first(scores.iter().map(|s| (by(s), s)).collect()).filter(move |s| try_way(s.ground))
+    };
+    let can_go = |s: &Score| *s.reachable.get_or_init(|| reachable(knowledge, from, s.ground, &fears));
+    let index = |ground: &Ground| knowledge.grounds.iter().position(|g| std::ptr::eq(g, ground));
+    let Some(chosen) = ranked(|s| s.score).find(|s| can_go(s)) else {
         avoided.sort_by_key(|&(at, _)| at);
-        first_open(knowledge, from, avoided.into_iter().map(|(_, ground)| ground), &fears)
-    })?;
-    knowledge.grounds.iter().position(|g| std::ptr::eq(g, chosen))
+        let ground = open(knowledge, from, avoided.into_iter().map(|(_, ground)| ground), &fears).next()?;
+        return Some(Choice { index: index(ground)?, why: LAST_RESORT.into() });
+    };
+    let tired_of = if scores.iter().any(|s| s.score < s.without_boredom) {
+        ranked(|s| s.without_boredom)
+            .find(|s| can_go(s))
+            .filter(|s| !std::ptr::eq(*s, chosen) && s.score < s.without_boredom)
+            .and_then(|s| s.ground.monsters.iter().max_by_key(|(name, count)| past.recent.familiarity(name, *count)))
+    } else {
+        None
+    };
+    let why = if let Some((name, _)) = tired_of {
+        format!(", tired of {}", name.to_lowercase())
+    } else if past.rating(chosen.ground.center).bonus > 0.0 {
+        ", went well there last time".into()
+    } else {
+        String::new()
+    };
+    Some(Choice { index: index(chosen.ground)?, why })
 }
 
 pub(super) fn is_badly_hurt(them: &crate::world::Creature, social: f64) -> bool {
@@ -450,7 +647,7 @@ pub fn in_trouble(
     knowledge: &Knowledge,
     here: Position,
     hunter: &Hunter,
-    given_up: &[u32],
+    (given_up, by_spell): (&[u32], &[u32]),
     fears: &[(Position, u32)],
     social: f64,
 ) -> Vec<(u32, String)> {
@@ -468,7 +665,8 @@ pub fn in_trouble(
     let found = hurt.filter_map(|player| {
         let at_them = |m: &&crate::world::Creature| m.pos.z == player.pos.z && m.pos.distance(player.pos) <= 1;
         let open = |m: &&crate::world::Creature| !given_up.contains(&m.id) && !feared(fears, m.pos);
-        let monster = monsters().filter(at_them).filter(open).find(|m| bearable(&m.name))?;
+        let foes = monsters().filter(at_them).filter(open).filter(|m| bearable(&m.name));
+        let monster = foes.min_by_key(|m| by_spell.contains(&m.id))?;
         Some((player.pos.distance(here), monster.id, player.name.clone()))
     });
     let mut found: Vec<(u32, u32, String)> = found.collect();
@@ -530,14 +728,14 @@ pub fn can_hit(world: &World, here: Position) -> impl Fn(Position) -> bool + '_ 
     move |at| at.z == here.z && here.distance(at) <= reach && (reach == 1 || world.clear_shot(here, at))
 }
 
-/// The nearest monster of this ground, preferring those it can hit already.
+/// Prefer what the weapon hurts, then a clear shot and the nearest monster of this ground.
 /// None of `given_up`, none on feared land and none somebody else is at (unless the
 /// hunter does not care). What is among `theirs` belongs to a real player, whoever the hunter is.
 pub fn prey(
     world: &World,
     ground: &Ground,
     here: Position,
-    given_up: &[u32],
+    (given_up, by_spell): (&[u32], &[u32]),
     fears: &[(Position, u32)],
     pushy: bool,
     theirs: &[u32],
@@ -557,7 +755,7 @@ pub fn prey(
         .filter(|c| !feared(fears, c.pos))
         // Somebody is standing next to it: that one is taken.
         .filter(|c| pushy || !players.iter().any(|p| p.z == c.pos.z && p.distance(c.pos) <= 1))
-        .min_by_key(|c| (!hits(c.pos), c.pos.distance(here), c.id))
+        .min_by_key(|c| (by_spell.contains(&c.id), !hits(c.pos), c.pos.distance(here), c.id))
         .map(|c| c.id)
 }
 
@@ -568,7 +766,7 @@ pub(crate) mod tests {
 
     /// A beginner of middling courage, in a game that goes by the default profile's rules.
     pub(crate) fn novice() -> Hunter {
-        let turn_seconds = crate::profile::rules().fights.turn_seconds;
+        let rules = crate::profile::rules();
         Hunter {
             max_health: 185,
             brave: 0.5,
@@ -576,9 +774,12 @@ pub(crate) mod tests {
             pushy: false,
             bare_handed: false,
             spent: false,
-            turn_seconds,
+            turn_seconds: rules.fights.turn_seconds,
             hits_harder: 1.0,
             helped_by: 0.0,
+            hunt_cut: armed_cut(rules, FightsWith::Melee, 8, 185),
+            hunt_minutes: Some(42.5),
+            walk_cost: walk_cost(rules.walking, 8, Some(42.5)),
             wants_gold: 0.0,
             level: 8,
             with: FightsWith::Melee,
@@ -602,8 +803,7 @@ pub(crate) mod tests {
                 lingering: false,
                 pack: [(50, dps); 3],
             }),
-            experience,
-            pay: 0.0,
+            by_kind: vec![Prey { count: 3, average_health: 50.0, returns_per_minute: 3.0, experience, pay: 0.0 }],
             fits: Default::default(),
         }
     }
@@ -710,7 +910,8 @@ pub(crate) mod tests {
         let hero = Hunter { level, max_health: 300, brave: 1.0, courage: Some(courage), ..novice() };
         let mut rng = Rng::seeded(4);
         let past = Past::default();
-        let mut goes = |hunter: Hunter| pick(&k, &Claims::default(), 1, temple, &hunter, &past, &mut rng, &[]);
+        let mut goes =
+            |hunter: Hunter| pick(&k, &Claims::default(), 1, temple, &hunter, &past, &mut rng, &[]).map(|c| c.index);
         assert!((0..10).all(|_| goes(hero).is_some_and(|ground| ground != rats)), "on any other day");
         assert!((0..10).all(|_| goes(Hunter { daring: true, ..hero }) == Some(rats)));
         let weak = Hunter { level: level / 2, daring: true, ..hero };
@@ -747,18 +948,112 @@ pub(crate) mod tests {
         monsters
     }
 
-    pub(crate) const MEMORY: MemoryDef =
-        MemoryDef { after_death: 4, after_flight: 2, min_minutes: 5.0, latest: 0.25, weight: 0.12 };
+    pub(crate) const MEMORY: MemoryDef = MemoryDef {
+        after_death: 4,
+        after_flight: 2,
+        min_minutes: 5.0,
+        latest: 0.25,
+        weight: 0.12,
+        recent_hunts: 4,
+        boredom: 0.5,
+    };
 
     fn two_equal_grounds() -> (Knowledge, Position) {
         let rows = [
-            "#############################################",
-            "#s....................T....................s#",
+            "####################::::::###################",
+            "#s..................::T:::.................s#",
             "#############################################",
         ];
         let k = crate::knowledge::tests::knowledge_with(&rows, &bestiary());
         assert_eq!(k.grounds.len(), 2);
         (k, Position::new(122, 101, 7))
+    }
+
+    #[test]
+    fn a_lone_monster_and_a_cave_always_in_sight_pay_only_once_per_trip() {
+        let hunter = Hunter { hunt_minutes: Some(10.0), ..novice() };
+        for (row, count) in [("s", 1.0), ("s...s...s", 3.0)] {
+            let k = crate::knowledge::tests::knowledge_with(&[row], &bestiary());
+            let prey = k.grounds[0].prey();
+            assert_eq!(prey.returns_per_minute, 0.0);
+            assert_eq!(kills_per_minute(prey, &hunter, 0), count / 10.0);
+        }
+    }
+
+    #[test]
+    fn twice_the_yield_pays_for_a_walk_of_120_tiles() {
+        assert!(score(120, 20) > score(10, 10));
+    }
+
+    #[test]
+    fn for_the_same_yield_the_shorter_walk_wins() {
+        assert!(score(10, 10) > score(120, 10));
+    }
+
+    #[test]
+    fn a_very_long_walk_can_cost_more_than_the_extra_yield() {
+        assert!(score(1500, 20) < score(10, 10));
+    }
+
+    fn score(tiles: u32, experience: u32) -> f64 {
+        let prey = ground(100, 8, 1.5, experience).prey();
+        worth(prey, &novice(), 0, tiles)
+    }
+
+    #[test]
+    fn it_earns_nothing_on_either_leg_of_the_walk() {
+        let walking = crate::profile::rules().walking;
+        let hunter = Hunter { walk_cost: walk_cost(walking, 41, Some(5.0)), ..novice() };
+        let prey = ground(100, 8, 1.5, 10).prey();
+        // At level 41 a step takes half a second. With bends, 200 tiles each way take five minutes.
+        assert_eq!(worth(prey, &hunter, 0, 200), worth(prey, &hunter, 0, 0) / 2.0);
+    }
+
+    #[test]
+    fn the_report_orders_five_reachable_hunts_for_each_level_and_vocation() {
+        let row = format!("::T:::{}", "..........s".repeat(6));
+        let mut k = crate::knowledge::tests::knowledge_with(&[&row], &bestiary());
+        assert_eq!(k.grounds.len(), 6);
+        for g in &mut k.grounds {
+            g.by_kind[0].pay = 3.0;
+        }
+        // Only the last place gets more monsters during the trip.
+        k.grounds[5].by_kind[0].returns_per_minute = 3.0;
+        let report = hunts(&k, None, Some(42.5));
+        assert_eq!(report, hunts(&k, None, Some(42.5)));
+        assert!(report.contains("Testville"));
+        for &(name, _) in k.rules.characters.vocations {
+            for level in [20, 40, 60, 80, 100, 150] {
+                let heading = format!("  {name} level {level}\n");
+                let (_, rows) = report.split_once(&heading).unwrap();
+                let top: Vec<_> = rows.lines().take_while(|line| line.starts_with("    ")).collect();
+                assert_eq!(top.len(), 5);
+                assert!(top[0].contains("69 tiles") && top[0].contains("worth"));
+                assert!(top[0].contains("30.2 exp/min, 9.1 gold/min  1 snake at 171,100,7"));
+                assert!(top[1].contains("0.2 exp/min, 0.1 gold/min  1 snake at 116,100,7"));
+            }
+        }
+    }
+
+    #[test]
+    fn a_mage_and_a_knight_outgrow_the_easy_ground_as_their_fights_get_shorter() {
+        let (mut k, _) = two_equal_grounds();
+        k.rules = crate::profile::Profile::named("canary-860").unwrap().rules();
+        // The small cave runs out of prey. The other pays a little more per kill but takes longer.
+        k.grounds[0].by_kind[0] =
+            Prey { count: 1, average_health: 50.0, returns_per_minute: 6.0, experience: 100, pay: 99.0 };
+        k.grounds[1].by_kind[0] =
+            Prey { count: 1, average_health: 800.0, returns_per_minute: 12.0, experience: 110, pay: 109.0 };
+        let report = hunts(&k, None, Some(42.5));
+        assert!(report.contains("Testville, from the temple at 122,101,7"));
+        for vocation in ["sorcerer", "knight"] {
+            let first = |level| {
+                let heading = format!("  {vocation} level {level}\n");
+                report.split_once(&heading).unwrap().1.lines().next().unwrap()
+            };
+            assert!(first(20).contains("602.4 exp/min"), "{}", first(20));
+            assert!(first(60).contains("at 143,101,7"), "{}", first(60));
+        }
     }
 
     #[test]
@@ -771,7 +1066,8 @@ pub(crate) mod tests {
             let hunter = Hunter { level, brave, ..novice() };
             let past = Past::of(&HashMap::from([(first, what)]), MEMORY, &hunter, 100);
             let mut rng = Rng::seeded(10);
-            (0..40).any(|_| pick(&k, &Claims::default(), 1, home, &hunter, &past, &mut rng, &[]) == Some(0))
+            let claims = Claims::default();
+            (0..40).any(|_| pick(&k, &claims, 1, home, &hunter, &past, &mut rng, &[]).unwrap().index == 0)
         };
         assert!(!returns(died, 11, 0.0) && returns(died, 12, 0.0));
         assert!(!returns(died, 9, 1.0) && returns(died, 10, 1.0));
@@ -788,9 +1084,11 @@ pub(crate) mod tests {
         let past = Past::of(&grounds, MEMORY, &hunter, 100);
         let mut claims = Claims::default();
         let mut rng = Rng::seeded(5);
-        assert_eq!(pick(&k, &claims, 1, home, &hunter, &past, &mut rng, &[]), Some(1));
+        let choice = pick(&k, &claims, 1, home, &hunter, &past, &mut rng, &[]).unwrap();
+        assert_eq!(choice.index, 1);
+        assert_eq!(choice.reason(false), ", with nowhere else to go");
         claims.keep_away_from(k.grounds[1].center, 1, std::time::Duration::from_secs(600));
-        assert_eq!(pick(&k, &claims, 1, home, &hunter, &past, &mut rng, &[]), Some(0));
+        assert_eq!(pick(&k, &claims, 1, home, &hunter, &past, &mut rng, &[]).unwrap().index, 0);
         let faded = Past::of(&grounds, MEMORY, &hunter, 100 + 365 * 86400);
         assert!(faded.rating(k.grounds[0].center).avoid.is_none());
     }
@@ -806,7 +1104,7 @@ pub(crate) mod tests {
         let past = Past::of(&grounds, MEMORY, &hunter, 100);
         let visits = |past: &Past, claims: &Claims| {
             let mut rng = Rng::seeded(3);
-            (0..256).filter(|_| pick(&k, claims, 1, home, &hunter, past, &mut rng, &[]) == Some(0)).count()
+            (0..256).filter(|_| pick(&k, claims, 1, home, &hunter, past, &mut rng, &[]).unwrap().index == 0).count()
         };
         let mut claims = Claims::default();
         let usual = visits(&Past::default(), &claims);
@@ -858,9 +1156,9 @@ pub(crate) mod tests {
         let novice = novice();
         let mut rng = Rng::seeded(1);
         let (near, far) = (Position::new(110, 102, 7), Position::new(151, 102, 7));
-        let center = |i: usize| k.grounds[i].center;
+        let center = |choice: Choice| k.grounds[choice.index].center;
         let past = Past::default();
-        assert!(any(&k, temple, &novice));
+        assert!(any(&k, temple, &novice, |_| true));
         assert_eq!(fears(&k, temple, &novice).len(), 1, "the rats");
         // Free to choose, it takes the near snakes mostly: same pay, less of a walk.
         let mut claims = Claims::default();
@@ -901,7 +1199,7 @@ pub(crate) mod tests {
         let far_one = k.grounds.iter().position(|g| g.center.distance(far) <= 2).unwrap();
         let free = Claims::default();
         for _ in 0..10 {
-            assert_eq!(pick(&k, &free, 1, near, &novice, &past, &mut rng, &[near_one]), Some(far_one));
+            assert_eq!(pick(&k, &free, 1, near, &novice, &past, &mut rng, &[near_one]).unwrap().index, far_one);
         }
         assert_eq!(pick(&k, &free, 1, near, &novice, &past, &mut rng, &[near_one, far_one]), None);
         // Having died by the near ones lately, it keeps away from them.
@@ -914,23 +1212,167 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn what_counts_is_what_is_left_for_each_and_not_how_many_are_there() {
-        // Three with forty monsters have more of it than one with three.
-        assert!(plenty(40, 3) > 2.0 * plenty(3, 1));
-        // On a small ground the second one is one too many, on a big one hardly noticed.
-        assert!(plenty(4, 2) < 0.4 * plenty(4, 1));
-        assert!(plenty(60, 2) > 0.7 * plenty(60, 1));
-        // Four together look for more than one does.
-        assert!(plenty(30, 4) / plenty(8, 4) > plenty(30, 1) / plenty(8, 1));
+    fn growing_stronger_changes_which_hunt_pays_for_the_walk() {
+        let (mut k, home) = two_equal_grounds();
+        // Both places are safe and equally far. Hold the dice still.
+        let choose = |k: &Knowledge, hunter: Hunter| {
+            pick(k, &Claims::default(), 1, home, &hunter, &Past::default(), &mut Rng::seeded(3), &[]).map(|c| c.index)
+        };
+        let stock = |g: &mut Ground, count, health, experience| {
+            g.monsters[0].1 = count;
+            g.by_kind[0].count = count;
+            g.by_kind[0].returns_per_minute = f64::from(count);
+            g.by_kind[0].average_health = health;
+            g.by_kind[0].experience = experience;
+        };
+        stock(&mut k.grounds[0], 3, 100.0, 50);
+        stock(&mut k.grounds[1], 12, 800.0, 100);
+        let hunt_cut = armed_cut(k.rules, FightsWith::Melee, 100, 1600);
+        let strong = Hunter { level: 100, max_health: 1600, hunt_cut, ..novice() };
+        assert_eq!(choose(&k, novice()), Some(0), "the long fights cost too much time");
+        assert_eq!(choose(&k, strong), Some(1), "three easy kills a minute are too few");
+        stock(&mut k.grounds[0], 30, 100.0, 50);
+        assert_eq!(choose(&k, strong), Some(0), "enough easy kills still pay better");
+    }
+
+    #[test]
+    fn the_profile_sets_the_kill_rate_but_does_not_change_what_looks_safe() {
+        let rules = crate::profile::Profile::named("canary-860").unwrap().rules();
+        let cases = [(FightsWith::Wand, 60, 445, 127.0, 87.0), (FightsWith::Melee, 20, 365, 80.0, 65.0)];
+        for (with, level, max_health, expected, bite) in cases {
+            let hunter = Hunter {
+                with,
+                level,
+                max_health,
+                hunt_cut: armed_cut(rules, with, level, max_health),
+                hits_harder: rules.fights.hits_harder,
+                turn_seconds: rules.fights.turn_seconds,
+                ..novice()
+            };
+            assert_eq!(hunter.hunt_damage().round(), expected);
+            assert!(!suits(&ground(0, 10, bite, 10), &hunter), "the faster kill would make it look safe");
+            assert_eq!(Hunter { bare_handed: true, ..hunter }.hunt_damage(), 5.0);
+        }
+    }
+
+    #[test]
+    fn the_hunter_and_the_ground_each_set_a_limit() {
+        let hunter = Hunter { hunt_cut: 50.0, hunt_minutes: Some(3.0), ..novice() };
+        let mut g = ground(0, 8, 1.5, 10).prey();
+        let rate = |g: Prey, others| kills_per_minute(g, &hunter, others);
+        assert_eq!(rate(g, 0), 4.0, "three at the start and three more each minute");
+        assert_eq!(rate(g, 1), 2.0, "two share all the prey");
+        g.returns_per_minute = 60.0;
+        assert_eq!(rate(g, 0), 12.0, "one turn and three seconds to the next");
+        assert_eq!(rate(g, 1), 12.0, "enough for both");
+        g.average_health = 600.0;
+        assert_eq!(rate(g, 0), 4.0);
+        let pair = Hunter { party: 2, hunt_cut: 200.0, ..hunter };
+        assert_eq!(kills_per_minute(g, &pair, 0), 5.0, "three seconds fighting, three walking, split two ways");
+        assert!(kills_per_minute(g, &Hunter { bare_handed: true, ..hunter }, 0) < 1.0);
+    }
+
+    #[test]
+    fn it_tires_of_the_monster_even_in_another_cave_then_wants_it_again() {
+        let (mut k, home) = two_equal_grounds();
+        k.grounds[0].by_kind[0].experience = 14;
+        k.grounds[1].monsters[0].0 = "Worm".into();
+        let choose = |past: &Past, skip: &[usize]| {
+            pick(&k, &Claims::default(), 1, home, &novice(), past, &mut Rng::seeded(3), skip).unwrap()
+        };
+        let mut past = Past::default();
+        for n in 0..4 {
+            let choice = choose(&past, &[]);
+            assert_eq!(choice.index, if n < 3 { 0 } else { 1 });
+            assert_eq!(choice.reason(false), if n < 3 { "" } else { ", tired of snake" });
+            past.recent.hunted(HashSet::from(["snake".into()]), MEMORY);
+        }
+        assert_eq!(past.recent.pull(&k.grounds[0]), 0.5);
+        let mut mixed = k.grounds[0].clone();
+        mixed.monsters.push(("Worm".into(), 1));
+        assert_eq!(past.recent.pull(&mixed), 0.75);
+        assert_eq!(choose(&past, &[1]).index, 0, "even a familiar hunt beats staying home");
+        for _ in 0..4 {
+            past.recent.hunted(HashSet::from(["worm".into()]), MEMORY);
+        }
+        assert_eq!(past.recent.pull(&k.grounds[0]), 1.0);
+        assert_eq!(choose(&past, &[]).index, 0);
+    }
+
+    #[test]
+    fn it_names_the_kind_that_cost_the_mixed_ground_most_of_its_pull() {
+        let (mut k, home) = two_equal_grounds();
+        k.grounds[0].monsters = vec![("Rat".into(), 5), ("Snake".into(), 4), ("Bat".into(), 1)];
+        let prey = Prey { experience: 11, ..k.grounds[0].prey() };
+        k.grounds[0].by_kind = vec![prey; 3];
+        k.grounds[1].monsters[0] = ("Worm".into(), 10);
+        k.grounds[1].by_kind[0].count = 10;
+        let mut past = Past::default();
+        // Rats are most numerous and bats most familiar, but snakes cost 4 × 2 against 5 × 1 and 1 × 4.
+        for kinds in [&["rat", "snake", "bat"][..], &["snake", "bat"], &["bat"], &["bat"]] {
+            past.recent.hunted(kinds.iter().map(|s| s.to_string()).collect(), MEMORY);
+        }
+        let choice = pick(&k, &Claims::default(), 1, home, &novice(), &past, &mut Rng::seeded(3), &[]).unwrap();
+        assert_eq!(choice.index, 1);
+        assert_eq!(choice.reason(false), ", tired of snake");
+    }
+
+    #[test]
+    fn it_blames_boredom_only_when_the_same_rolls_and_bonus_would_have_sent_it_elsewhere() {
+        let (mut k, home) = two_equal_grounds();
+        k.grounds[0].by_kind[0].experience = 12;
+        k.grounds[1].monsters[0].0 = "Worm".into();
+        let mut past = Past::default();
+        for _ in 0..2 {
+            past.recent.hunted(HashSet::from(["snake".into()]), MEMORY);
+        }
+        let choose = |past: &Past, seed| {
+            let choice = pick(&k, &Claims::default(), 1, home, &novice(), past, &mut Rng::seeded(seed), &[]).unwrap();
+            assert_eq!(choice.index, 1);
+            choice
+        };
+        assert_eq!(choose(&past, 2).reason(false), "", "the dice alone favour worms");
+        past.ratings.entry(k.grounds[1].center).or_default().bonus = MEMORY.weight;
+        assert_eq!(choose(&past, 0).reason(false), ", went well there last time", "the bonus is enough");
+        let choice = choose(&past, 3);
+        assert_eq!(choice.reason(false), ", tired of snake");
+        assert_eq!(choice.reason(true), ", with nowhere else to go");
+    }
+
+    #[test]
+    fn telling_why_changes_neither_the_choice_nor_the_next_roll() {
+        let (mut k, home) = two_equal_grounds();
+        k.grounds[1].monsters[0].0 = "Worm".into();
+        let mut past = Past::default();
+        past.recent.hunted(HashSet::from(["snake".into()]), MEMORY);
+        past.ratings.entry(k.grounds[0].center).or_default().bonus = MEMORY.weight;
+        let mut rng = Rng::seeded(7);
+        let mut before = rng.clone();
+        // Same worth and both ways open. The old picker rolled for snakes first.
+        for _ in 0..64 {
+            let snakes = before.range(0.6, 1.4) * (1.0 + MEMORY.weight) * past.recent.pull(&k.grounds[0]);
+            let worms = before.range(0.6, 1.4);
+            let choice = pick(&k, &Claims::default(), 1, home, &novice(), &past, &mut rng, &[]).unwrap();
+            assert_eq!(choice.index, usize::from(worms > snakes));
+        }
+        assert_eq!(rng.next_u64(), before.next_u64());
+    }
+
+    #[test]
+    fn the_same_purse_buys_less_of_what_a_grown_hunter_wants() {
+        let gold = |level| wants_gold(3000, 0.5, level);
+        assert!(gold(20) < gold(80) && gold(80) < gold(150));
+        assert_eq!(gold(20), wants_gold(6000, 0.5, 80));
+        assert_eq!(wants_gold(0, 0.5, 20), wants_gold(0, 0.5, 150));
     }
 
     #[test]
     fn the_poor_hunt_for_gold_and_the_rich_for_experience() {
-        let trolls = Ground { pay: 12.0, ..ground(0, 15, 4.0, 20) };
-        let snakes = Ground { pay: 0.0, ..ground(0, 15, 4.0, 40) };
+        let trolls = Prey { pay: 12.0, experience: 20, ..Prey::default() };
+        let snakes = Prey { experience: 40, ..Prey::default() };
         let better = |owns| {
-            let hunter = Hunter { wants_gold: wants_gold(owns, 0.5), ..novice() };
-            gain(&trolls, &hunter) > gain(&snakes, &hunter)
+            let hunter = Hunter { wants_gold: wants_gold(owns, 0.5, 8), ..novice() };
+            gain(trolls, &hunter) > gain(snakes, &hunter)
         };
         assert!(better(0) && better(300));
         assert!(!better(5000));
@@ -948,10 +1390,10 @@ pub(crate) mod tests {
         let k = crate::knowledge::tests::knowledge_with(&rows, &bestiary());
         let temple = Position::new(103, 102, 7);
         let novice = novice();
-        assert!(!any(&k, temple, &novice));
+        assert!(!any(&k, temple, &novice, |_| true));
         assert_eq!(pick(&k, &Claims::default(), 1, temple, &novice, &Past::default(), &mut Rng::seeded(1), &[]), None);
         let veteran = Hunter { max_health: 4000, ..novice };
-        assert!(any(&k, temple, &veteran));
+        assert!(any(&k, temple, &veteran, |_| true));
     }
 
     /// The bot at 100,100 on open ground, with whoever is named: (id, name, x, y, health).
@@ -991,7 +1433,7 @@ pub(crate) mod tests {
         let novice = novice();
         let trouble = |who: &[(u32, &str, u16, u16, u8)]| {
             let (world, knowledge) = scene(who);
-            in_trouble(&world, &knowledge, here, &novice, &[], &[], 0.5).into_iter().next()
+            in_trouble(&world, &knowledge, here, &novice, (&[], &[]), &[], 0.5).into_iter().next()
         };
         let hurt_ana = (ANA, "Ana", 103, 100, 30);
         assert_eq!(trouble(&[hurt_ana, (RAT, "Rat", 104, 100, 100)]), Some((RAT, "Ana".to_string())));
@@ -1001,12 +1443,13 @@ pub(crate) mod tests {
         assert_eq!(trouble(&[hurt_ana]), None);
         // On land the hunter fears, it does not go in either.
         let (world, knowledge) = scene(&[hurt_ana, (RAT, "Rat", 104, 100, 100)]);
-        assert_eq!(in_trouble(&world, &knowledge, here, &novice, &[], &[(Position::new(104, 100, 7), 2)], 0.5), []);
+        let fears = [(Position::new(104, 100, 7), 2)];
+        assert_eq!(in_trouble(&world, &knowledge, here, &novice, (&[], &[]), &fears, 0.5), []);
         // Nor for a monster it could not get to a moment ago.
-        assert_eq!(in_trouble(&world, &knowledge, here, &novice, &[RAT], &[], 0.5), []);
+        assert_eq!(in_trouble(&world, &knowledge, here, &novice, (&[RAT], &[]), &[], 0.5), []);
         // The sociable have an eye on others; who keeps to itself sees it late.
         let (world, knowledge) = scene(&[(ANA, "Ana", 103, 100, 50), (RAT, "Rat", 104, 100, 100)]);
-        let seen_by = |social| !in_trouble(&world, &knowledge, here, &novice, &[], &[], social).is_empty();
+        let seen_by = |social| !in_trouble(&world, &knowledge, here, &novice, (&[], &[]), &[], social).is_empty();
         assert_eq!([0.0, 0.5, 1.0].map(seen_by), [false, false, true]);
     }
 
@@ -1033,8 +1476,9 @@ pub(crate) mod tests {
         world.inventory[Slot::LeftHand] = Some(Item::new(ROD));
         let pos = Position::new(101, 100, 7);
         world.apply(Report::TileAdd { pos, stack_pos: 1, thing: Thing::Item(Item::new(WALL)) }, 0.0, &mut Vec::new());
-        assert_eq!(prey(&world, &ground, here, &[], &[], false, &[]), Some(RAT + 1));
-        assert_eq!(prey(&world, &ground, here, &[], &[], false, &[RAT + 1]), Some(RAT), "it can walk round");
+        assert_eq!(prey(&world, &ground, here, (&[], &[]), &[], false, &[]), Some(RAT + 1));
+        assert_eq!(prey(&world, &ground, here, (&[], &[RAT + 1]), &[], false, &[]), Some(RAT));
+        assert_eq!(prey(&world, &ground, here, (&[], &[]), &[], false, &[RAT + 1]), Some(RAT), "it can walk round");
     }
 
     #[test]
@@ -1042,10 +1486,10 @@ pub(crate) mod tests {
         let here = Position::new(100, 100, 7);
         let ground = Ground { monsters: vec![("Rat".into(), 3)], ..ground(100, 8, 1.5, 5) };
         let (world, _) = scene(&[(ANA, "Ana", 103, 100, 100), (RAT, "Rat", 104, 100, 100)]);
-        assert_eq!(prey(&world, &ground, here, &[], &[], false, &[]), None);
-        assert_eq!(prey(&world, &ground, here, &[], &[], true, &[]), Some(RAT));
+        assert_eq!(prey(&world, &ground, here, (&[], &[]), &[], false, &[]), None);
+        assert_eq!(prey(&world, &ground, here, (&[], &[]), &[], true, &[]), Some(RAT));
         // What a real player is at is theirs, even for one that does not care.
-        assert_eq!(prey(&world, &ground, here, &[], &[], true, &[RAT]), None);
+        assert_eq!(prey(&world, &ground, here, (&[], &[]), &[], true, &[RAT]), None);
     }
 
     #[test]
