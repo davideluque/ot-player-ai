@@ -223,7 +223,8 @@ impl Brain {
                 }
             }
             if matches!(event, Event::Died) {
-                self.shared.people.borrow_mut().died(now);
+                let by = self.last_blow.as_ref().filter(|(_, kind, _)| *kind == CreatureKind::Player);
+                self.shared.people.borrow_mut().died(by.map(|(_, _, name)| name.as_str()), now);
             }
             if matches!(event, Event::SelfMoved { .. }) {
                 self.last_step = now;

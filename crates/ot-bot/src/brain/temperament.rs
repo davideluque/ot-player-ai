@@ -511,9 +511,11 @@ impl People {
         self.helped_against.get(&name.to_lowercase()).is_some_and(|until| now + self.session_began < *until)
     }
 
-    /// Somebody attacked the bot. Not held against those it went for first.
+    /// Somebody attacked the bot. Not held against those it went for first, nor against anybody
+    /// while it helps a friend: they may be helping theirs.
     pub fn hurt(&mut self, name: &str, now: f64) {
-        if self.picked_on(name, now) || self.helped_against(name, now) {
+        let helping = self.helped_against.values().any(|until| now + self.session_began < *until);
+        if helping || self.picked_on(name, now) {
             return;
         }
         self.at_it.insert(name.to_string(), now + self.session_began);
@@ -553,18 +555,15 @@ impl People {
         );
     }
 
-    /// The bot died. Whoever was at it just then did it.
-    pub fn died(&mut self, now: f64) {
+    /// The bot died. Only the player who struck last killed it: a blow shortly before a
+    /// monster's may have been meant for the monster.
+    pub fn died(&mut self, last_blow_by: Option<&str>, now: f64) {
         let at = now + self.session_began;
-        let mut killers: Vec<String> = std::mem::take(&mut self.at_it)
-            .into_iter()
-            .filter(|(_, last)| at - last < KILLED_WITHIN_SECONDS)
-            .map(|(name, _)| name)
-            .collect();
-        killers.sort();
-        for name in killers {
+        let at_it = std::mem::take(&mut self.at_it);
+        let killer = last_blow_by.and_then(|name| at_it.get_key_value(name));
+        if let Some((name, _)) = killer.filter(|(_, last)| at - **last < KILLED_WITHIN_SECONDS) {
             self.befell(
-                &name,
+                name,
                 What::Killed,
                 Topic::Fight.story(format!("is killed by {name}")).in_log(format!("{name} killed them")),
                 now,
@@ -685,6 +684,11 @@ impl People {
             let weight = match moment.what {
                 What::PickedOn => {
                     own_doing_until = moment.at + OWN_DOING_SECONDS;
+                    continue;
+                }
+                // That settled it. Only what came afterwards counts.
+                What::Avenged if moment.name.eq_ignore_ascii_case(name) => {
+                    (wrongs, last) = (0, None);
                     continue;
                 }
                 What::Attacked => 1,
@@ -948,18 +952,22 @@ mod tests {
     }
 
     #[test]
-    fn whoever_was_at_it_when_it_died_killed_it() {
+    fn whoever_struck_last_when_it_died_killed_it() {
         let mut people = People { here: Some(Position::new(5, 6, 7)), ..People::default() };
         people.hurt("Ana", 10.0);
         people.hurt("Bruno", 20.0);
-        people.died(21.0);
+        people.died(Some("Bruno"), 21.0);
         assert_eq!((people.standing("Ana").killed, people.standing("Bruno").killed), (0, 1));
         assert_eq!(people.standing("Bruno").score, -9.0);
         let last = people.moments_with("bruno").next().unwrap();
         assert_eq!((last.what, last.place), (What::Killed, Some(Position::new(5, 6, 7))));
         // The same death counts once, and the next life begins without them.
-        people.died(22.0);
+        people.died(Some("Bruno"), 22.0);
         assert_eq!(people.standing("Bruno").killed, 1);
+        // A monster struck last.
+        people.hurt("Carla", 30.0);
+        people.died(None, 31.0);
+        assert_eq!((people.standing("Carla").hurt, people.standing("Carla").killed), (1, 0));
     }
 
     #[test]

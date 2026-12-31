@@ -61,6 +61,28 @@ fn whoever_defends_themselves_or_a_friend_against_the_bot_did_it_no_wrong() {
 }
 
 #[test]
+fn whoever_strikes_it_while_it_helps_a_friend_did_it_no_wrong() {
+    let mut people = People::default();
+    people.helps_against("Ben", 0.0);
+    people.hurt("Ana", 5.0);
+    people.died(Some("Ana"), 6.0);
+    assert_eq!((people.standing("Ana").hurt, people.standing("Ana").killed), (0, 0));
+    people.hurt("Ana", 601.0);
+    assert_eq!(people.standing("Ana").hurt, 1);
+}
+
+#[test]
+fn a_settled_score_needs_new_wrongs() {
+    for (after, yes) in [(1, false), (2, true)] {
+        let (brain, _) = gate_meeting(Skull::None);
+        let mut moments = vec![moment(What::Attacked, 40), moment(What::Attacked, 40), moment(What::Avenged, 30)];
+        moments.resize_with(3 + after, || moment(What::Attacked, 1));
+        remember(&brain, &[What::Attacked, What::Attacked, What::Attacked], moments);
+        assert_eq!(brain.shared.people.borrow().grudge("Ana").is_some(), yes, "{after}");
+    }
+}
+
+#[test]
 fn grudges_alone_need_permission_and_get_one_roll() {
     for (mode, weight, attacks) in
         [(RealPlayers::Defend, 1.0, true), (RealPlayers::Off, 1.0, false), (RealPlayers::Defend, 0.0, false)]

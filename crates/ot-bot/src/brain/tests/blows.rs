@@ -249,6 +249,9 @@ fn the_daily_report_takes_the_killer_from_a_blow_and_never_takes_talk() {
     let report = crate::day::from_facts(facts);
     assert!(report.contains(&format!("vs \"{foe}\"  other began")), "{report}");
     assert!(report.contains("killed by Rat"));
+    let people = brain.shared.people.borrow();
+    assert_eq!((people.standing(foe).hurt, people.standing(foe).killed), (1, 0));
+    assert_eq!(people.grudge(&foe.to_lowercase()), None);
     assert!(!report.contains(words));
 }
 
