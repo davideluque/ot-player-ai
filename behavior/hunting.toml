@@ -51,6 +51,10 @@ runes = [
 # not a second time within a few minutes.
 [reflex.flee]
 below = 0.35         # of full health, for a bot of middling courage
+# With several monsters at it, if it keeps losing health despite healing, it runs
+# before it gets that low. One hard blow is no reason to run.
+loss_seconds = 4     # look at what it lost in each half of this time
+escape_seconds = 2   # time to get away, for each of them: a crowd soon stands in every way out
 careful_minutes = 30 # after a death it runs sooner for this long
 
 # --- What a bot carries -----------------------------------------------------------

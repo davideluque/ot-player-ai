@@ -2,8 +2,8 @@
 //!
 //! - **Heal**: hurt enough, the bot says a healing spell it knows, or drinks a
 //!   potion. It does so whatever else it is doing.
-//! - **Flee**: attacked and badly hurt, or attacked by something that could kill it
-//!   in two blows, the bot runs for the temple.
+//! - **Flee**: badly hurt, losing ground against several monsters, or two blows
+//!   from death, the bot runs for the temple.
 //! - **Fight back**: a bot that a monster attacks turns on it. With nothing to fight
 //!   with, it walks on past what can hardly hurt it, and runs from the rest.
 //!
@@ -24,7 +24,7 @@ use ot_game::deed::Speech;
 use ot_game::report::Notice;
 use ot_game::{Conditions, CreatureKind, Place, Position, Rules, Skull, Slot};
 use ot_game::{Deed, Stance};
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 
 pub(super) fn marked_foe(foe: &Creature) -> bool {
     !super::company::in_a_party(foe.party_shield)
@@ -212,6 +212,10 @@ pub struct Flee {
     /// Run when attacked with health below this share of full health. A brave bot
     /// runs later, a timid one sooner.
     pub below: f64,
+    /// How far back to look at what it lost despite healing.
+    pub loss_seconds: f64,
+    /// Time to get away before it would be that badly hurt, for each of the monsters.
+    pub escape_seconds: f64,
     /// After a death the bot runs sooner for this long.
     pub careful_minutes: f64,
 }
@@ -298,9 +302,11 @@ pub struct Reflexes {
     target: Option<u32>,
     asked_at: f64,
     fleeing: bool,
+    /// Time and share of full health while several monsters are at it.
+    recent_health: VecDeque<(f64, f64)>,
     /// Not much more, and it has to run: time to heal.
     pub(super) pressed: bool,
-    /// Low health or a blow it may not survive would alone make it run.
+    /// It is badly hurt, soon will be, or may not survive the next blow.
     pub(super) runs_for_life: bool,
     next_remedy: f64,
     /// The same for potions: the server has the next one wait, but no spell.
@@ -536,6 +542,7 @@ impl Reflexes {
                     (self.blows_from, self.hardest) = Default::default();
                     (self.target, self.aim) = (None, None);
                     self.fleeing = false;
+                    self.recent_health.clear();
                     (self.siege, self.brawl) = Default::default();
                 }
                 Event::Message { class, text } => self.on_message(*class, text, rules, now),
@@ -1012,6 +1019,20 @@ impl Reflexes {
         (felt * 2).max(by_the_book / 5).min(by_the_book)
     }
 
+    /// At this rate, would it be badly hurt before it could get away? Take the
+    /// smaller net loss of the two halves, so one hard blow cannot decide it.
+    fn losing(&mut self, flee: &Flee, many: usize, share: f64, limit: f64, now: f64) -> bool {
+        let recent = &mut self.recent_health;
+        while recent.front().is_some_and(|(at, _)| now - at > flee.loss_seconds) {
+            recent.pop_front();
+        }
+        recent.push_back((now, share));
+        let half = flee.loss_seconds / 2.0;
+        let middle = recent[recent.partition_point(|(at, _)| now - at > half)].1;
+        let loss = (recent[0].1 - middle).min(middle - share);
+        share - loss * flee.escape_seconds * many as f64 / half < limit
+    }
+
     /// Whether to run, and where to.
     fn wants_to_flee(
         &mut self,
@@ -1025,6 +1046,7 @@ impl Reflexes {
         self.runs_for_life = false;
         let (Some(flee), Some(here)) = (&defs.flee, around.world.pos) else { return false };
         if attackers.is_empty() || around.knowledge.is_safe(here) {
+            self.recent_health.clear();
             return false;
         }
         let careful = if me.careful { CAREFUL_FACTOR } else { 1.0 };
@@ -1062,7 +1084,14 @@ impl Reflexes {
         // Two that can hardly hurt it are not. More may well get all round it.
         let two_weak_ones = attackers.len() == 2 && self.hardly_hurt(around, attackers);
         let too_many = me.bare && several && !two_weak_ones;
-        self.runs_for_life = health_share(around.world) < limit || deadly;
+        let share = health_share(around.world);
+        let losing = if several && !self.fleeing && attackers.iter().all(|(_, monster)| *monster) {
+            self.losing(flee, attackers.len(), share, limit, now)
+        } else {
+            self.recent_health.clear();
+            false
+        };
+        self.runs_for_life = share < limit || deadly || losing;
         self.runs_for_life || chased || too_many
     }
 
@@ -1881,7 +1910,7 @@ mod tests {
                 defs: ReflexDefs {
                     fight_back: Some(FightBack { calm_after_seconds: 8.0 }),
                     heal: Some(Heal { below: 0.6, potions: vec!["health potion".into()], mana_potions: Vec::new() }),
-                    flee: Some(Flee { below: 0.3, careful_minutes: 30.0 }),
+                    flee: Some(Flee { below: 0.3, loss_seconds: 4.0, escape_seconds: 2.0, careful_minutes: 30.0 }),
                     strike: Some(Strike { keep_mana: 0.5, runes: Vec::new() }),
                 },
                 knowledge: Knowledge::default(),
@@ -2543,6 +2572,73 @@ mod tests {
         }
         assert!(matches!(bitten(&mut s, 1.0), Some(Urge::Flee { .. })));
         assert!(s.reflexes.in_the_way(&s.world, &s.mover, here, false, 1.0).is_some());
+    }
+
+    fn in_a_crowd() -> Setup {
+        let mut s = Setup::with_a_temple();
+        s.defs.flee.as_mut().unwrap().below = 0.35;
+        for (id, y) in [(RAT, 100), (BEAR, 101), (RAT + 2, 99)] {
+            s.appears(id, "Rat", 101, y);
+            s.server_says(Report::CreatureSquare { id, mark: Square::Attacking }, 0.0);
+        }
+        s
+    }
+
+    fn runs_at(s: &mut Setup, me: Me, health: &[u32]) -> Option<u32> {
+        for (second, &hp) in health.iter().enumerate() {
+            let now = second as f64;
+            s.health(hp, 100, now);
+            if matches!(s.urge(me, now), Some(Urge::Flee { .. })) {
+                assert!(s.reflexes.runs_for_life);
+                return Some(hp);
+            }
+        }
+        None
+    }
+
+    #[test]
+    fn runs_while_still_well_when_the_monsters_are_wearing_it_down() {
+        let falling = [200, 185, 170, 155, 140, 125];
+        assert_eq!(runs_at(&mut in_a_crowd(), KNIGHT, &falling), Some(140));
+        assert_eq!(runs_at(&mut in_a_crowd(), KNIGHT, &[200, 165, 170, 150, 140]), Some(140), "heals too little");
+        let timid = Me { brave: 0.0, ..KNIGHT };
+        let brave = Me { brave: 1.0, ..KNIGHT };
+        assert_eq!(runs_at(&mut in_a_crowd(), timid, &falling), Some(140));
+        assert_eq!(runs_at(&mut in_a_crowd(), brave, &falling), Some(125));
+    }
+
+    #[test]
+    fn the_more_there_are_the_sooner_it_leaves() {
+        let falling = [200, 190, 180, 170, 160, 150, 140, 130, 120, 110];
+        let mut six = in_a_crowd();
+        for (id, y) in [(RAT + 3, 99), (RAT + 4, 100), (RAT + 5, 101)] {
+            six.appears(id, "Rat", 99, y);
+            six.server_says(Report::CreatureSquare { id, mark: Square::Attacking }, 0.0);
+        }
+        // Down 5% a second and 35% the end: 6 seconds ahead for three, 12 for six.
+        assert_eq!(runs_at(&mut in_a_crowd(), KNIGHT, &falling), Some(120));
+        assert_eq!(runs_at(&mut six, KNIGHT, &falling), Some(160));
+    }
+
+    #[test]
+    fn stays_after_one_hard_blow_or_when_healing_keeps_up() {
+        assert_eq!(runs_at(&mut in_a_crowd(), KNIGHT, &[200, 200, 140, 140, 140, 140, 140]), None);
+        assert_eq!(runs_at(&mut in_a_crowd(), KNIGHT, &[200, 140, 200, 140, 200, 140, 200]), None);
+    }
+
+    #[test]
+    fn finishes_the_last_monster_and_leaves_players_to_the_duel() {
+        let falling = [200, 185, 170, 155, 140];
+        let mut s = in_a_crowd();
+        assert_eq!(runs_at(&mut s, KNIGHT, &falling[..4]), None);
+        for (id, percent) in [(RAT, 5), (BEAR, 0), (RAT + 2, 0)] {
+            s.server_says(Report::CreatureHealth { id, percent }, 4.0);
+        }
+        s.health(140, 100, 4.0);
+        assert_eq!(s.urge(KNIGHT, 4.0), Some(Urge::Fight { id: RAT }));
+        let mut s = in_a_crowd();
+        s.world.creatures.get_mut(&BEAR).unwrap().kind = CreatureKind::Player;
+        assert_eq!(runs_at(&mut s, KNIGHT, &falling), None);
     }
 
     #[test]

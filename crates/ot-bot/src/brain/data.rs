@@ -828,8 +828,10 @@ impl Behavior {
                                 "flee" => {
                                     let missing = || anyhow!("{at}: needs `below`, a share of full health");
                                     let below = f.number_in("below", 0.05, 0.9)?.ok_or_else(missing)?;
+                                    let loss_seconds = f.number_in("loss_seconds", 1.0, 60.0)?.unwrap_or(4.0);
+                                    let escape_seconds = f.number_in("escape_seconds", 0.0, 60.0)?.unwrap_or(2.0);
                                     let careful_minutes = f.number_in("careful_minutes", 0.0, 600.0)?.unwrap_or(30.0);
-                                    reflexes.flee = Some(Flee { below, careful_minutes });
+                                    reflexes.flee = Some(Flee { below, loss_seconds, escape_seconds, careful_minutes });
                                 }
                                 _ => bail!("{at}: unknown reflex (known: fight_back, heal, strike, flee)"),
                             }
