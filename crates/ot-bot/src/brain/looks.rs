@@ -178,6 +178,18 @@ pub(super) mod tests {
     }
 
     #[test]
+    fn a_hard_blow_raises_only_a_guess() {
+        let (_, mut world) = met();
+        world.stats.level = 60;
+        world.creatures.get_mut(&ANA).unwrap().speed = world.rules.walking.speed_at(35);
+        let after = |world: &World| crate::brain::duel::Opponent::seen(world, &world.creatures[&ANA]).after(world, 0.2);
+        assert_eq!(after(&world), 60.0);
+        let text = "You see Ana (Level 35). She is a sorcerer.".into();
+        world.apply(Report::TextMessage { class: Notice::Look, text }, 1.0, &mut Vec::new());
+        assert_eq!(after(&world), 35.0);
+    }
+
+    #[test]
     fn a_slowed_bot_does_not_take_everybody_for_a_giant() {
         let (_, mut world) = met();
         let walking = world.rules.walking;

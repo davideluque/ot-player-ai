@@ -167,7 +167,7 @@ impl Brain {
         self.see_party(world, true);
         self.report_company(now);
         self.company.listening(
-            events,
+            events.iter().enumerate().filter(|(i, _)| !sightings.contains(i)),
             &scene,
             &mut self.shared.people.borrow_mut(),
             &mut self.voice,

@@ -33,6 +33,13 @@ pub(super) struct News {
 }
 
 impl Sightings {
+    /// They have left the game since. A letter still on its way is old news.
+    pub(super) fn outdated(&mut self, reader: u32, name: &str) {
+        for letter in self.sent.iter_mut().filter(|l| l.to == reader && l.name.eq_ignore_ascii_case(name)) {
+            letter.news = None;
+        }
+    }
+
     pub(in crate::brain) fn gone(&mut self, owner: u32) {
         self.wanted.remove(&owner);
         // Keep the pauses across logins, but never deliver to another session.
@@ -84,6 +91,7 @@ impl Brain {
         let wants = |name: &str| {
             self.behavior.temperaments.may_hunt(name)
                 && !bots.contains(&name.to_lowercase())
+                && !people.hunted_with_or_friend(name)
                 && people
                     .grudge(name)
                     .is_some_and(|(tie, age)| rules.grudge_chance(tie, age, self.personality.brave) > 0.0)
@@ -139,6 +147,15 @@ impl Brain {
         let rules = &self.behavior.hunts;
         let k = &self.shared.knowledge;
         let safe = |p| self.shared.island_at(p) || k.near_safety(p, rules.far_from_safety);
+        // Nobody tells on a friend of its own.
+        let bands = &self.shared.bands;
+        let (with, me) = (self.company.with().map(str::to_lowercase), self.shared.owner);
+        let beside_a_friend = |c: &Creature| {
+            people.hunted_with_or_friend(&c.name)
+                || company::in_a_party(c.party_shield)
+                || with.as_ref() == Some(&c.name.to_lowercase())
+                || bands.borrow().hunts_beside(me, &c.name)
+        };
         for foe in world.visible_creatures().filter(|c| {
             c.kind == CreatureKind::Player && c.id != world.player_id && c.pos.z == here.z && c.health_percent > 0
         }) {
@@ -146,6 +163,7 @@ impl Brain {
             let Some(meeting) = self.skull_hunt.meetings.get_mut(&key) else { continue };
             if writing.as_ref().map_or(meeting.told, |l| l.name != foe.name)
                 || people.in_a_feud(&key, now)
+                || beside_a_friend(foe)
                 || self.skull_hunt.tracking.fighting.get(&key).is_some_and(|until| now < *until)
             {
                 continue;

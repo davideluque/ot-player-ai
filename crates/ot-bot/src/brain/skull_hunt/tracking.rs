@@ -104,6 +104,7 @@ impl Brain {
     }
 
     fn forget_login(&mut self, name: &str) {
+        self.shared.bands.borrow_mut().sightings.outdated(self.shared.owner, name);
         self.skull_hunt.tracking.pending.retain(|(_, _, n, _)| !n.eq_ignore_ascii_case(name));
         if self.skull_hunt.tracking.after(name) {
             self.end_search(OFFLINE);
@@ -218,7 +219,11 @@ impl Brain {
         let foe = match visible.or_else(|| known.next()) {
             Some(c) if c.id == world.player_id || (visible.is_none() && known.next().is_some()) => return Err(UNKNOWN),
             Some(c) => duel::Opponent::seen(world, c),
-            None => duel::Opponent { name, level: s.news.ok_or(UNKNOWN)?.level, seen: None },
+            None => {
+                // What it has read itself goes before a friend's guess.
+                let read = world.level(name).map(f64::from);
+                duel::Opponent { name, level: read.or(s.news.map(|n| n.level)).ok_or(UNKNOWN)?, seen: None }
+            }
         };
         if world.unread || !crate::brain::talk::channel::name_ok(name) {
             return Err(UNKNOWN);
@@ -333,9 +338,12 @@ impl Brain {
             .copied()
             .filter(|&p| p.z == here.z && ground.is_none_or(|g| tree::is_on(g, p)) && self.trail_safe(world, here, p))
             .min_by_key(|p| p.distance(place));
-        let goal = crossing.or(ground.map(|g| g.center))?;
-        let path = k.route_fearing(here, goal, 0, 0, self.mover.fears())?;
-        (goal != here && path.iter().all(|&p| p.z == here.z && self.trail_safe(world, here, p))).then_some(goal)
+        let safe_way = |&goal: &Position| {
+            goal != here
+                && k.route_fearing(here, goal, 0, 0, self.mover.fears())
+                    .is_some_and(|path| path.iter().all(|&p| p.z == here.z && self.trail_safe(world, here, p)))
+        };
+        crossing.filter(safe_way).or_else(|| ground.map(|g| g.center).filter(safe_way))
     }
 
     fn trail_safe(&self, world: &World, from: Position, p: Position) -> bool {

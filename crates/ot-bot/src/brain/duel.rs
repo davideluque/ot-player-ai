@@ -563,6 +563,14 @@ impl<'a> Opponent<'a> {
     pub(super) fn seen(world: &World, foe: &'a Creature) -> Self {
         Self { name: &foe.name, level: level_of(world, foe, 0.0), seen: Some(foe) }
     }
+
+    /// Whoever hits hard is taken for no weaker than the bot, unless it has read their level.
+    pub(super) fn after(&self, world: &World, blow: f64) -> f64 {
+        match blow >= HARD_BLOW && world.level(self.name).is_none() {
+            true => self.level.max(f64::from(world.stats.level)),
+            false => self.level,
+        }
+    }
 }
 
 pub(super) fn alone(eye: &Eye, foe: Opponent) -> Odds {
@@ -575,7 +583,7 @@ pub(super) fn alone(eye: &Eye, foe: Opponent) -> Odds {
     Odds {
         my_level: f64::from(world.stats.level),
         my_health: super::reflexes::health_share(world),
-        their_level: if blow >= HARD_BLOW { foe.level.max(f64::from(world.stats.level)) } else { foe.level },
+        their_level: foe.after(world, blow),
         their_health: foe.seen.map_or(1.0, |c| f64::from(c.health_percent) / 100.0),
         others: 0,
         friends: 0,

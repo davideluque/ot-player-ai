@@ -119,6 +119,7 @@ fn a_no_is_for_the_whole_meeting() {
 fn nobody_tells_a_stranger_a_busy_friend_or_someone_who_left() {
     for case in [
         "sender",
+        "a friend of the sender",
         "friend",
         "gone",
         "offline",
@@ -140,6 +141,7 @@ fn nobody_tells_a_stranger_a_busy_friend_or_someone_who_left() {
         let (mut ben, mut home, mut cam, mut camp) = friends(60);
         match case {
             "sender" => cam.shared.people = Default::default(),
+            "a friend of the sender" => like(&cam, "Ana"),
             "friend" => {
                 ben.shared.people = Default::default();
                 ben.shared.people.borrow_mut().wronged_by("Ana");
@@ -252,7 +254,7 @@ fn the_friend_walks_to_a_known_ground_or_the_nearest_crossing_then_casts() {
 
 #[test]
 fn the_report_respects_strength_the_daily_limit_and_the_boundary() {
-    for case in ["far", "strong", "weak", "own", "today", "settled", "missed", "logout"] {
+    for case in ["far", "strong", "weak", "read", "own", "today", "settled", "missed", "logout", "relog"] {
         let (mut ben, mut home, mut cam, mut camp) = friends(30);
         match case {
             "strong" => camp.creatures.get_mut(&ANA).unwrap().speed = camp.rules.walking.speed_at(50),
@@ -263,12 +265,22 @@ fn the_report_respects_strength_the_daily_limit_and_the_boundary() {
                 foe.speed = home.rules.walking.speed_at(50);
                 home.creatures.insert(ANA, foe);
             }
+            "read" => {
+                // It once looked at her. The server has long since forgotten to tell where she is.
+                home.rules = crate::brain::looks::tests::with_looks(&home);
+                let text = "You see Ana (Level 50). She is a druid.".into();
+                home.apply(Report::TextMessage { class: Notice::Look, text }, 0.0, &mut Vec::new());
+            }
             "today" => {
                 ben.shared.bands.borrow_mut().skull_hunts.set_out.insert("ana".into(), 99_999);
             }
             _ => {}
         }
         let line = message(&mut cam, &camp);
+        if case == "relog" {
+            report(&mut ben, &mut home, Report::VipLogout(7), 14.0);
+            report(&mut ben, &mut home, Report::VipLogin(7), 14.5);
+        }
         ben.on_events(&home, &[line], 15.0);
         match case {
             "settled" => ben.shared.people.borrow_mut().avenged("Ana"),
@@ -354,4 +366,23 @@ fn a_missed_chance_on_a_friends_word_does_not_leave_a_login_roll() {
     ben.rng = willing();
     turn(&mut ben, &home, 902.0);
     assert!(!ben.locating());
+}
+
+#[test]
+fn a_former_companion_of_theirs_does_not_take_the_news_from_another_friend() {
+    let (mut ben, home, mut cam, camp) = friends(60);
+    ben.shared.people.borrow_mut().hunts_with("Ana", 0.0);
+    turn(&mut ben, &home, 1.0);
+    assert!(tell(&mut cam, &camp, 2.0).is_empty());
+}
+
+#[test]
+fn the_news_is_no_answer_to_an_open_invitation() {
+    let (mut ben, home, mut cam, camp) = friends(60);
+    let line = message(&mut cam, &camp);
+    ben.shared.bands.borrow_mut().begin(2, home.pos.unwrap(), vec![1]);
+    assert!(ben.shared.bands.borrow().question(1).is_some());
+    ben.on_events(&home, &[line], 15.0);
+    turn(&mut ben, &home, 19.0);
+    assert!(ben.shared.bands.borrow().question(1).is_some() && ben.company.with().is_none());
 }
