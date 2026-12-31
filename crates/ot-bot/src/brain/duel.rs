@@ -313,9 +313,10 @@ pub struct Duels {
 }
 
 impl Duels {
-    pub(super) fn needs_help(&self) -> Option<u32> {
-        let duel = self.current.as_ref()?;
-        (duel.decided && matches!(duel.choice, Choice::FightBack | Choice::Run)).then_some(duel.id)
+    /// Who it is that it could do with help against, and whether it runs for its life.
+    pub(super) fn needs_help(&self) -> Option<(u32, bool)> {
+        let duel = self.current.as_ref().filter(|duel| duel.decided && duel.choice != Choice::Warn)?;
+        Some((duel.id, duel.choice == Choice::Run))
     }
 
     pub fn tick(
