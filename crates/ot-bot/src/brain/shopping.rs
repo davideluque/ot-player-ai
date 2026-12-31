@@ -167,7 +167,7 @@ impl Memory {
         self.sold(item, 1);
     }
 
-    fn sold(&mut self, item: u16, count: u32) {
+    pub(super) fn sold(&mut self, item: u16, count: u32) {
         let mut sales = self.sales.borrow_mut();
         if let Some(left) = sales.items.get_mut(&item) {
             *left = left.saturating_sub(count);
@@ -244,10 +244,19 @@ impl Memory {
 
     /// A shop left alone for a while will still buy later.
     pub(super) fn has_buyer(&self, knowledge: &Knowledge, here: Position, item: u16, worth: u32) -> bool {
+        self.bid(knowledge, here, item) >= worth.max(1)
+    }
+
+    pub(super) fn bid(&self, knowledge: &Knowledge, here: Position, item: u16) -> u32 {
         knowledge
-            .shops_with(here, |ware| ware.item == item && ware.pays >= worth.max(1))
-            .iter()
-            .any(|place| !self.is_not_dealt(place.center, Errand::Sell, item))
+            .places_of(crate::knowledge::PlaceKind::Shop, here)
+            .into_iter()
+            .filter(|place| !self.is_not_dealt(place.center, Errand::Sell, item))
+            .flat_map(|place| knowledge.wares(&place.name))
+            .filter(|ware| ware.item == item)
+            .map(|ware| ware.pays)
+            .max()
+            .unwrap_or(0)
     }
 
     fn is_futile(&self, errand: Errand, now: f64) -> bool {
@@ -418,6 +427,7 @@ pub(super) struct Wishes<'a, 'p> {
     shoots_from_quiver: bool,
     has_quiver: bool,
     pack: &'p Pack,
+    sales: std::cell::OnceCell<HashMap<u16, u32>>,
     /// The piece of equipment it would buy next.
     better: Option<u16>,
     /// For a clear improvement or a piece it sailed for, the price and what must be left.
@@ -894,6 +904,7 @@ impl<'a, 'p> Wishes<'a, 'p> {
             shoots_from_quiver: items.has_quivers() && ammo_kind.is_some() && calling == Some(WeaponKind::Distance),
             has_quiver: pack.has_quiver(world),
             pack,
+            sales: Default::default(),
             better: None,
             order: None,
             ammo_kind,
@@ -1097,11 +1108,26 @@ impl<'a, 'p> Wishes<'a, 'p> {
     /// How many of this item the bot would sell.
     fn sells(&self, item: u16) -> u32 {
         let Some(loot) = &self.defs.loot else { return 0 };
-        let name = self.world.items().name(item).to_lowercase();
-        if loot.worth.is_none() || loot.keep.contains(&name) || self.is_potion(item) {
+        let marked = self.pack.shops.for_sale(item);
+        if marked == 0
+            || loot.worth.is_none()
+            || self.is_potion(item)
+            || loot.keep.contains(&self.world.items().name(item).to_lowercase())
+        {
             return 0;
         }
-        self.pack.shops.for_sale(item)
+        let sales = self.sales.get_or_init(|| {
+            let mut counts = self.pack.spares(self.world);
+            counts.retain(|&id, _| !self.pack.needs_gear(self.world, id));
+            let bag = self.pack.carried(self.world);
+            for (slot, n) in self.pack.collection(loot, self.world, self.knowledge) {
+                if let Some(left) = counts.get_mut(&bag[slot].id) {
+                    *left = left.saturating_sub(n);
+                }
+            }
+            counts
+        });
+        marked.min(sales.get(&item).copied().unwrap_or(0))
     }
 
     /// The most to spend in one visit on what can wait: a share of the money
@@ -1281,11 +1307,7 @@ impl<'a, 'p> Wishes<'a, 'p> {
     fn served_by(&self, errand: Errand, ware: &Ware) -> bool {
         match errand {
             Errand::Runes => false,
-            Errand::Sell => {
-                ware.pays > 0
-                    && self.pack.carried(self.world).iter().any(|item| item.id == ware.item)
-                    && self.sells(ware.item) > 0
-            }
+            Errand::Sell => ware.pays > 0 && self.sells(ware.item) > 0,
             Errand::Food
             | Errand::Potions
             | Errand::Mana
@@ -2202,6 +2224,117 @@ mod tests {
         // And once it has some again, that is learned too.
         pack.shops.learn_the_list(there[0], town.wares("Rashid"), &window(50));
         assert_eq!(shops(&pack, Errand::Food).len(), 1);
+    }
+
+    #[test]
+    fn the_counter_leaves_an_unmarked_spare_sword_and_gift_alone() {
+        const GIFT: u16 = 51;
+        let mut town = crate::knowledge::tests::knowledge(&["###L###", "#..T..#", "#.....#", "#..N..#", "#######"]);
+        let (mut world, mut pack) = paladin(BOW, 50, &[(ARROW, 30), (SWORD, 1), (GIFT, 1)]);
+        world.rules = Box::leak(Box::new(ot_game::Rules { depot: Some(ot_sim::DEPOT), ..*world.rules }));
+        let mut types = items();
+        types.add(ot_data::ItemType { id: GIFT, ..Default::default() });
+        let mut shop = window(50);
+        let mut wares = Vec::new();
+        for id in [SWORD, GIFT] {
+            types.get_mut(id).unwrap().weight = 100;
+            town.values.insert(id, crate::value::Value { equipment: id == SWORD, effort: 50.0 });
+            wares.push(Ware { item: id, charges: 0, pays: 1000 });
+            shop.offers.push(ShopOffer { sell_price: 1000, ..offer(id, 0) });
+            shop.sellable.push((id, 1));
+        }
+        world.set_items_for_tests(Rc::new(types));
+        town.learn_wares("Rashid", wares);
+        let defs = behavior().pack;
+        pack.set_supplies(&defs);
+        let wants = Wishes::new(&world, &town, &pack, &defs, &ReflexDefs::default(), 2.0);
+        assert!(wants.next_deal(&shop, &[Errand::Sell], &mut a_visit()).is_none());
+    }
+
+    #[test]
+    fn a_taken_booth_does_not_send_the_collection_to_the_shop() {
+        use crate::brain::{tests::brain_with, Shared};
+        use crate::world::tests::{stand_at, world, NUGGET};
+        let mut town = crate::knowledge::tests::knowledge(&["###L###", "#..T..#", "#.....#", "#..N..#", "#######"]);
+        town.values.insert(NUGGET, crate::value::Value { equipment: false, effort: 50.0 });
+        town.learn_wares("Rashid", vec![Ware { item: NUGGET, charges: 0, pays: 20 }]);
+        let mut world = world();
+        stand_at(&mut world, Position::new(102, 102, 7));
+        world.rules = Box::leak(Box::new(ot_game::Rules { depot: Some(ot_sim::DEPOT), ..*world.rules }));
+        let mut types = world.items().clone();
+        types.get_mut(NUGGET).unwrap().weight = 100;
+        world.set_items_for_tests(Rc::new(types));
+        world
+            .containers
+            .insert(0, crate::world::Container { capacity: 20, items: vec![Item::new(NUGGET)], ..Default::default() });
+        let shared = Shared { knowledge: Rc::new(town), ..Default::default() };
+        shared.claims.borrow_mut().claim(Position::new(103, 101, 7), 8, std::time::Duration::from_secs(60));
+        let mut brain = brain_with(
+            r#"[pack.loot]
+effort = 30
+worth = 20
+[plan.main]
+steps = [{ depot = "store" }, { shop = ["sell"] }, { wait = 100 }]"#,
+            shared,
+        );
+        brain.pack.bag = Some(0);
+        brain.pack.shops.learn_balance(5000, 0.0);
+        brain.pack.shops.took_to_sell(NUGGET, 1);
+        for step in 1..=30 {
+            brain.tick(&world, f64::from(step) / 10.0, &mut Vec::new());
+        }
+        assert!(brain.pack.depot.retry.is_some());
+        assert_eq!(brain.pack.shops.for_sale(NUGGET), 1);
+        let wants = Wishes::new(
+            &world,
+            &brain.shared.knowledge,
+            &brain.pack,
+            &brain.behavior.pack,
+            &ReflexDefs::default(),
+            3.0,
+        );
+        assert_eq!(wants.sells(NUGGET), 0);
+    }
+
+    #[test]
+    fn only_the_surplus_is_for_sale_unless_the_offer_matters_more_than_the_find() {
+        use crate::value::Value;
+        const SCALE: u16 = 51;
+        const HELM: u16 = 52;
+        let mut town = crate::knowledge::tests::knowledge(&["###L###", "#..T..#", "#.....#", "#..N..#", "#######"]);
+        let (mut world, mut pack) = paladin(SWORD, 50, &[(SCALE, 8), (HELM, 1), (HELM, 1)]);
+        world.rules = Box::leak(Box::new(ot_game::Rules { depot: Some(ot_sim::DEPOT), ..*world.rules }));
+        let mut items = items();
+        for id in [SCALE, HELM] {
+            items.add(ot_data::ItemType { id, weight: 100, ..Default::default() });
+            town.values.insert(id, Value { equipment: id == HELM, effort: 50.0 });
+        }
+        world.set_items_for_tests(Rc::new(items));
+        town.learn_wares("Rashid", vec![Ware { item: SCALE, charges: 0, pays: 20 }]);
+        let defs = behavior().pack;
+        let loot = defs.loot.as_ref().unwrap();
+        pack.set_supplies(&defs);
+        pack.depot.contents = Some(crate::memory::Depot { seen: 1, items: vec![(SCALE, 20)] });
+        pack.shops.learn_balance(7950, 1.0);
+        pack.count_sales(loot, &world, &town);
+        assert_eq!(pack.shops.for_sale(SCALE), 8);
+        assert_eq!(pack.collection(loot, &world, &town), [(0, 5), (1, 1)]);
+        pack.depot.contents.as_mut().unwrap().items.push((HELM, 1));
+        assert_eq!(pack.collection(loot, &world, &town), [(0, 5)]);
+        let mut shop = window(50);
+        shop.offers.push(ShopOffer { sell_price: 20, ..offer(SCALE, 0) });
+        shop.sellable = vec![(SCALE, 8)];
+        let sale = |pack: &Pack| {
+            let wants = Wishes::new(&world, &town, pack, &defs, &ReflexDefs::default(), 2.0);
+            let Some((Deed::ShopSell { amount, .. }, _)) = wants.next_deal(&shop, &[Errand::Sell], &mut a_visit())
+            else {
+                return 0;
+            };
+            amount
+        };
+        assert_eq!(sale(&pack), 3);
+        pack.shops.learn_balance(7949, 2.0);
+        assert_eq!(sale(&pack), 8);
     }
 
     #[test]

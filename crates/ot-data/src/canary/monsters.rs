@@ -31,6 +31,8 @@ pub fn load(dir: &Path) -> Result<(Monsters, HashMap<String, String>), DataError
     for monster in disguised {
         if monsters.get(&monster.name).is_none() {
             monsters.add(monster);
+        } else {
+            monsters.add_other(monster);
         }
     }
     Ok((monsters, shown))

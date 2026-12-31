@@ -105,13 +105,25 @@ impl Monster {
 #[derive(Clone, Debug, Default)]
 pub struct Monsters {
     by_name: HashMap<String, Monster>,
+    /// Other creatures with the same visible name can have different drops.
+    others: Vec<Monster>,
     /// Files that did not describe a monster the reader understands.
     pub skipped: usize,
 }
 
 impl Monsters {
     pub fn add(&mut self, monster: Monster) {
-        self.by_name.insert(monster.name.to_lowercase(), monster);
+        if let Some(other) = self.by_name.insert(monster.name.to_lowercase(), monster) {
+            self.others.push(other);
+        }
+    }
+
+    pub(crate) fn add_other(&mut self, monster: Monster) {
+        self.others.push(monster);
+    }
+
+    pub fn all_sources(&self) -> impl Iterator<Item = &Monster> {
+        self.iter().chain(&self.others)
     }
 
     pub fn get(&self, name: &str) -> Option<&Monster> {

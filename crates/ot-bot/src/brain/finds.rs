@@ -108,7 +108,8 @@ impl Eyes<'_> {
         pickupable
             && (self.kept(item)
                 || pack.is_better(self.world, item.id)
-                || pack.to_sell(self.loot, self.world, self.knowledge, here, item.id))
+                || (!pack.collectible(self.loot, self.world, self.knowledge, item.id)
+                    && pack.to_sell(self.loot, self.world, self.knowledge, here, item.id)))
     }
 
     /// Not what the map put there, not from where a bot may not walk or cannot
