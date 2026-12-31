@@ -26,6 +26,8 @@ const HEALTH_PER_CUT: f64 = 20.0;
 const LEAST_CUT: f64 = 5.0;
 /// What fists take off a monster each second.
 const BARE_CUT: f64 = 2.0;
+/// A fit fighter and a healer let the party try a little above its level.
+const HEALER_FACTOR: f64 = 1.10;
 /// Those who help see a player in trouble this far off, and count as badly hurt
 /// whoever is at this share of their health or below; for the sociable it is more.
 const HELP_TILES: u32 = 6;
@@ -194,6 +196,7 @@ pub struct Hunter {
     /// What it fights with by choice, and how many of them go, itself included.
     pub with: FightsWith,
     pub party: usize,
+    pub supported: bool,
     /// Without it a bot goes only where the monsters can hardly do anything to it.
     pub courage: Option<Courage>,
     /// This trip is a crazy one.
@@ -301,6 +304,12 @@ pub fn suits(ground: &Ground, hunter: &Hunter) -> bool {
 }
 
 fn is_up_to(ground: &Ground, hunter: &Hunter) -> bool {
+    // No healer saves somebody who falls in a blow or two.
+    let survives = ground.threat.as_ref().is_some_and(|t| t.worst_hit < hunter.max_health.div_ceil(2));
+    if hunter.party > 1 && hunter.supported && survives {
+        let level = (f64::from(hunter.level) * HEALER_FACTOR) as u32;
+        return dares(&ground.fits, &Hunter { level, ..*hunter });
+    }
     dares(&ground.fits, hunter)
 }
 
@@ -484,6 +493,7 @@ pub fn hunts(knowledge: &Knowledge, courage: Option<Courage>, hunt_minutes: Opti
                     max_health: fighter.health_at(level) as u32,
                     with,
                     party: 1,
+                    supported: false,
                     courage,
                     daring: false,
                     brave: 0.5,
@@ -791,6 +801,7 @@ pub(crate) mod tests {
             level: 8,
             with: FightsWith::Melee,
             party: 1,
+            supported: false,
             courage: None,
             daring: false,
         }

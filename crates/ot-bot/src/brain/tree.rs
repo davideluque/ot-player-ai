@@ -1161,7 +1161,19 @@ impl Node {
                 let by_spell = &ctx.reflexes.dull.by_spell;
                 let foes = attacking.iter().copied().filter(|id| !skip.contains(id));
                 let attacker = foes.min_by_key(|id| (by_spell.contains(id), Some(*id) != within_reach));
-                let mut at_it = [ctx.reflexes.target(), attacker];
+                let protect = if looking && !duels {
+                    ctx.bands.borrow().biting_a_mate(ctx.owner, ctx.world).filter(|id| {
+                        let at = ctx.world.creatures[id].pos;
+                        !skip.contains(id)
+                            && !theirs.contains(id)
+                            && !ctx.knowledge.is_safe(at)
+                            && !hunting::feared(&fears, at)
+                            && !keeps_away_from(&around, at)
+                    })
+                } else {
+                    None
+                };
+                let mut at_it = [protect, ctx.reflexes.target(), attacker];
                 at_it.sort_by_key(|foe| foe.is_some_and(|id| by_spell.contains(&id)));
                 for id in at_it.into_iter().flatten().filter(|_| !overtime && !off) {
                     busy_with = busy_with.or_else(|| ctx.reflexes.engage(id, &around, ctx.mover, ctx.now, ctx.out));

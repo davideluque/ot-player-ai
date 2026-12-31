@@ -400,7 +400,7 @@ pub struct Brain {
     /// It fights with a wand, has only some of its mana, and waiting brings back the rest.
     gathers_mana: bool,
     can_hunt_known_until: f64,
-    can_hunt_at_health: (u32, bool, u32, usize, bool),
+    can_hunt_at_health: (u32, bool, u32, usize, bool, bool),
     pub mover: Mover,
     pub voice: Voice,
     pub status: MindStatus,
@@ -557,7 +557,7 @@ impl Brain {
             clearing: clearing::Clearing::default(),
             gathers_mana: false,
             can_hunt_known_until: 0.0,
-            can_hunt_at_health: (0, false, 0, 1, false),
+            can_hunt_at_health: (0, false, 0, 1, false, false),
             voice,
             status,
         };
@@ -1688,6 +1688,7 @@ impl Brain {
             level: if self.wont_mend { 0 } else { level },
             with: style,
             party: 1,
+            supported: false,
             courage: self.behavior.courage,
             daring: self.daring && self.trip.is_some(),
             brave: self.personality.brave,
@@ -1719,7 +1720,8 @@ impl Brain {
             self.next_evaluation = now + EVALUATE_EVERY;
             // Where it could hunt is judged from home, and what it fears, from here.
             // Finding out means walking the ways there in thought: now and then is enough.
-            let strength = (hunter.max_health, hunter.bare_handed, hunter.level, hunter.party, hunter.daring);
+            let strength =
+                (hunter.max_health, hunter.bare_handed, hunter.level, hunter.party, hunter.daring, hunter.supported);
             let grown = strength != self.can_hunt_at_health;
             if let Some(here) = world.pos.filter(|_| now >= self.can_hunt_known_until || grown) {
                 self.can_hunt_at_health = strength;
@@ -2130,7 +2132,7 @@ impl Brain {
         // one thing at a time waits for the server's answer, though: "Sorry, not
         // possible." must not be taken for the answer to something else.
         let asked_lately = now - self.pack.last_request() <= reflexes::ANSWER_SECONDS;
-        let remedy = if asked_lately {
+        let mut remedy = if asked_lately {
             self.reflexes.notices_wounds(defs, world, me, now);
             None
         } else {
@@ -2143,7 +2145,18 @@ impl Brain {
             Some(reflexes::Urge::Fight { id }) if (self.plan_fights || !own_plans) && monster(&id) => None,
             urge => urge,
         };
-        if remedy.is_none() && !asked_lately && !self.reflexes.remedy_pending(now) {
+        let free = !asked_lately && !self.reflexes.remedy_pending(now);
+        if free && remedy.is_none() && blows.is_empty() && fights.is_none() && !self.company.is_leaving() {
+            let with = self.company.with();
+            let bands = self.shared.bands.borrow();
+            let ally = |c: &crate::world::Creature| {
+                let together =
+                    company::in_a_party(c.party_shield) || with.is_some_and(|n| n.eq_ignore_ascii_case(&c.name));
+                together && !(bands.two_mages(around.owner) && bands.hunts_beside(around.owner, &c.name))
+            };
+            remedy = self.reflexes.heal_friend(defs, &around, me, ally, &mut self.rng, now, out);
+        }
+        if free && remedy.is_none() {
             // Never in a fight the bot started itself, nor at a friend, who hardly meant it.
             let lawful =
                 |name: &str| !people.picked_on(name, now) && !people.tie(name).good() && !self.hunts_beside(name);
@@ -2817,10 +2830,27 @@ impl Brain {
             && !self.unload
             && self.can_hunt
             && reflexes::health_share(world) >= HEALTH_TO_GO_ALONG;
-        let in_front = self.pack.fights_with(world) == Some(ot_data::items::WeaponKind::Melee);
+        let weapon = self.pack.fights_with(world);
+        let in_front = weapon == Some(ot_data::items::WeaponKind::Melee);
+        let defs = &self.behavior.reflexes;
+        let healer = fit
+            && defs.heal.is_some()
+            && self.reflexes.friend_spell(world, &self.shared.knowledge, self.pack.vocation(), None, now).is_some();
+        let bitten_by = if !in_front && self.shared.bands.borrow().follows(owner) {
+            self.reflexes
+                .monsters_attacking(defs, world, now)
+                .into_iter()
+                .find(|id| self.reflexes.struck_lately(*id, defs, now) && world.creatures[id].pos.distance(at) <= 2)
+        } else {
+            None
+        };
         let mate = band::Mate {
             name: self.shared.name.clone(),
             in_front,
+            mage: !in_front
+                && world.rules.characters.fights_with(self.pack.vocation()) == Some(ot_game::rules::FightsWith::Wand),
+            healer,
+            bitten_by,
             level: u32::from(world.stats.level),
             max_health: world.stats.max_health,
             hunt_cut,
@@ -2905,6 +2935,57 @@ mod tests {
         // Whoever fights with a blade or a bow does not live by its mana.
         assert!(!spent(false, false, 0.0));
         assert!(!spent(true, false, 0.0));
+    }
+
+    #[test]
+    fn the_druid_heals_the_worst_hurt_in_its_party_and_keeps_a_heal_for_itself() {
+        use ot_game::{deed::Speech, PartyMark};
+        let mut spells = ot_data::Spells::default();
+        let spell = |words: &str, mana, friend: bool| ot_data::Spell {
+            words: words.into(),
+            group: "healing".into(),
+            mana,
+            vocations: vec!["druid".into()],
+            restores_health: true,
+            self_target: !friend,
+            has_params: friend,
+            player_name: friend,
+            cooldown_ms: 1000,
+            group_cooldown_ms: 1000,
+            ..Default::default()
+        };
+        spells.add(spell("exura", 20, false));
+        spells.add(spell("exura sio", 60, true));
+        let mut knowledge = Knowledge::default();
+        knowledge.learn_spells(&spells);
+        let knowledge = Rc::new(knowledge);
+        let says = |health, mana, knight| {
+            let shared = Shared { vocation: "druid".into(), knowledge: knowledge.clone(), ..Default::default() };
+            let mut brain =
+                brain_with("[plan.main]\nsteps = [{ wait = [300, 300] }]\n[reflex.heal]\nbelow = 0.6", shared);
+            brain.reflexes.pace = Default::default();
+            let (mut world, _) = hunting::tests::scene(&[
+                (ANA, "Ana Bell", 103, 100, knight),
+                (ANA + 1, "Paladin", 101, 100, if knight < 60 { 55 } else { 90 }),
+                (ANA + 2, "Stranger", 100, 101, 10),
+            ]);
+            world.creatures.get_mut(&ANA).unwrap().party_shield = PartyMark::LeaderSharing;
+            world.creatures.get_mut(&(ANA + 1)).unwrap().party_shield = PartyMark::Member;
+            has(&mut world, health, mana);
+            let mut out = Vec::new();
+            brain.tick(&world, 3.0, &mut out);
+            out.into_iter()
+                .filter_map(|d| match d {
+                    Deed::Say(Speech::Say(words)) => Some(words),
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(says(200, 80, 50), ["exura sio \"Ana Bell"]);
+        assert!(says(200, 100, 90).is_empty());
+        assert_eq!(says(90, 100, 50), ["exura"]);
+        assert!(says(200, 0, 50).is_empty());
+        assert!(says(200, 79, 50).is_empty());
     }
 
     #[test]
@@ -3030,7 +3111,7 @@ mod tests {
         assert!(!brain.plan_fights);
     }
 
-    fn among_snakes(island: bool) -> (Brain, World) {
+    pub(super) fn among_snakes(island: bool) -> (Brain, World) {
         let knowledge = Rc::new(crate::knowledge::tests::with_beginners());
         let city = if island { knowledge.beginners().unwrap() } else { 0 };
         let ground = knowledge.grounds.iter().position(|g| knowledge.city_index(g.center) == Some(city)).unwrap();

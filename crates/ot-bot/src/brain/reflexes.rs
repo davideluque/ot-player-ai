@@ -329,6 +329,8 @@ pub struct Reflexes {
     /// Low health or a blow it may not survive would alone make it run.
     pub(super) runs_for_life: bool,
     next_remedy: f64,
+    /// Give a potion or spell time to help before trying the other.
+    pub(super) next_aid: f64,
     /// The same for potions: the server has the next one wait, but no spell.
     next_potion: f64,
     /// When each spell may be said again: some have a long pause of their own.
@@ -763,12 +765,106 @@ impl Reflexes {
         }
         let spell = spell?;
         out.push(Deed::Say(Speech::Say(spell.words.clone())));
+        self.said_heal(world, spell, rng, now);
+        Some(format!("healing: {}", spell.words))
+    }
+
+    fn said_heal(&mut self, world: &World, spell: &Spell, rng: &mut Rng, now: f64) {
         (self.tried, self.for_mana) = (Some((spell.words.clone(), now)), false);
         // The spell's own pause holds back that spell; its group's, all healing.
         self.ready_at.insert(spell.words.clone(), now + world.rules.fights.spell_seconds(spell.cooldown_ms));
         let pause = world.rules.fights.group_seconds(spell.group_cooldown_ms);
         self.next_remedy = now + pause + rng.range(0.15, 0.7);
-        Some(format!("healing: {}", spell.words))
+    }
+
+    /// Keep enough mana for one good heal of its own.
+    pub(super) fn friend_spell<'a>(
+        &self,
+        world: &World,
+        knowledge: &'a crate::knowledge::Knowledge,
+        vocation: &str,
+        distance: Option<u32>,
+        now: f64,
+    ) -> Option<&'a Spell> {
+        let stats = &world.stats;
+        if knowledge.healing_others.is_empty() || stats.mana == 0 {
+            return None;
+        }
+        let known = |s: &&Spell| {
+            s.castable_by(vocation, u32::from(stats.level))
+                && s.magic_level <= u32::from(stats.magic_level)
+                && s.soul <= u32::from(stats.soul)
+                && self.refused.get(&s.words).is_none_or(|until| *until <= now)
+        };
+        let own = knowledge.healing.iter().filter(known).filter(|s| s.mana <= stats.max_mana);
+        let low = (f64::from(stats.max_mana) * HARDLY_ANY_MANA) as u32;
+        let keep = own.max_by_key(|s| (s.level, s.mana)).map_or(0, |s| s.mana).max(low);
+        knowledge
+            .healing_others
+            .iter()
+            .filter(known)
+            .filter(|s| s.mana.saturating_add(keep) <= stats.mana)
+            .filter(|s| {
+                distance.is_none_or(|tiles| {
+                    (s.range == 0 || tiles <= s.range) && self.ready_at.get(&s.words).is_none_or(|at| now >= *at)
+                })
+            })
+            .max_by_key(|s| (s.level, s.mana))
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn heal_friend(
+        &mut self,
+        defs: &ReflexDefs,
+        around: &Surroundings,
+        me: Me,
+        ally: impl Fn(&Creature) -> bool,
+        rng: &mut Rng,
+        now: f64,
+        out: &mut Vec<Deed>,
+    ) -> Option<String> {
+        let (world, knowledge) = (around.world, around.knowledge);
+        let heal = defs.heal.as_ref()?;
+        let here = world.pos?;
+        if knowledge.healing_others.is_empty()
+            || now < self.next_remedy
+            || now < self.next_aid
+            || world.dead
+            || knowledge.is_safe(here)
+            || self.pressed
+            || self.fleeing
+            || me.runs
+            || me.stays
+            || me.leaving
+            || me.parched
+            || health_share(world) < self.heals_below(heal, me)
+            || !self.stands_a_round(defs, world, knowledge, now)
+        {
+            return None;
+        }
+        let hurt = world.visible_creatures().filter(|c| {
+            c.kind == CreatureKind::Player
+                && c.id != world.player_id
+                && c.pos.z == here.z
+                && c.health_percent > 0
+                && f64::from(c.health_percent) < heal.below * 100.0
+                && ally(c)
+                && !knowledge.is_safe(c.pos)
+                && world.clear_shot(here, c.pos)
+        });
+        let (friend, spell) = hurt
+            .filter_map(|c| {
+                let spell = self.friend_spell(world, knowledge, me.vocation, Some(c.pos.distance(here)), now)?;
+                Some((c, spell))
+            })
+            .min_by_key(|(c, _)| (c.health_percent, c.id))?;
+        if !self.ready(Sight::Friend(friend.id), world, now) {
+            return Some(format!("about to heal {}", friend.name));
+        }
+        out.push(Deed::Say(Speech::Say(format!("{} \"{}", spell.words, friend.name))));
+        self.said_heal(world, spell, rng, now);
+        self.next_aid = self.next_remedy;
+        Some(format!("healing {} with {}", friend.name, spell.words))
     }
 
     /// Whether drinking this for its mana has done nothing a few times in a row: it still
