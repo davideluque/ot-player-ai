@@ -565,7 +565,7 @@ impl Talker {
                 let room = &partners.room;
                 let asks = |t: &Tongue| t.asks.iter().any(|begin| said.starts_with(&words_of(begin)));
                 let question = text.contains('?') || defs.tongues.iter().any(asks);
-                return scene.can_chat && public_help && question && scene.clock >= room.claimed.max(room.next);
+                return scene.can_chat && public_help && question && scene.clock >= room.claimed.max(room.answer_at);
             }
             let Some(at) = pos.filter(|_| !for_another_bot) else { return false };
             let mut players = world.visible_creatures().filter(somebody).filter(|c| c.pos.z == here.z);

@@ -241,7 +241,7 @@ impl Talker {
             return;
         }
         if let Some(answer) = self.channel.answer.take() {
-            if now > answer.expires || clock < room.answer_at || (answer.public_help && clock < room.next) {
+            if now > answer.expires || clock < room.answer_at {
                 return;
             }
             let speech = Speech::Channel { channel: id, text: answer.text };
@@ -253,7 +253,6 @@ impl Talker {
                 room.last = Some((me.into(), Some(to), clock));
                 room.echo = None;
                 room.answer_at = clock + limits.answer_seconds;
-                room.next = room.next.max(clock + limits.gap_seconds);
             }
             return;
         }
