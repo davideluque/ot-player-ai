@@ -42,6 +42,7 @@ usage: otbot [--config FILE] [--behavior FOLDER] COMMAND
   knowledge          what the bots know about the map: places and spots to stand on
   dangers [LEVEL]    the hunting places of every city: what lives there, from which level
                      one is up to it, the way there; with a level, what is near it
+  hunts              five best hunts from each city by vocation and level, with exp and gold per minute
   story [BOT]        what the bots have lived through lately; with a name, that one's life
   report [HOURS]     log without players' names or words (1 to 168 hours, default 12)
   learn FILE...      what recordings of how somebody plays come to: habits and routes, as
@@ -204,6 +205,7 @@ fn run(mut args: Vec<String>) -> Result<()> {
         "check" => say(&manager::check(&config)?),
         "knowledge" => say(manager::knowledge(&config)?.trim_end()),
         "dangers" => say(manager::dangers(&config, wanted)?.trim_end()),
+        "hunts" => say(manager::hunts(&config)?.trim_end()),
         other => bail!("unknown command \"{other}\"\n\n{USAGE}"),
     }
 }

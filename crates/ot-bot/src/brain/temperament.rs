@@ -224,6 +224,7 @@ pub struct People {
     voyages: Vec<Voyage>,
     pub(super) promotion: Promotion,
     grounds: HashMap<Position, Hunts>,
+    pub recent_prey: super::hunting::Recent,
     /// When each thing was last noted, by name and what it was.
     noted: HashMap<(String, &'static str), f64>,
     /// Who was at the bot last, and when.

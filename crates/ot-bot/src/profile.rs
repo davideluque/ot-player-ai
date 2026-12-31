@@ -78,6 +78,7 @@ const TFS_860: Rules = Rules {
         spells_sooner: 1.0,
         lasting_spell_word: Some("utori"),
         hits_harder: 1.0,
+        respawn_rate: 1.0,
     },
     mending: Mending { without_food: false, in_safe_places: false },
     things: Things {
@@ -204,7 +205,14 @@ const CANARY_860: Rules = Rules {
     // game, and nearly four times at level 100; the bots count on less.
     // A character that lost its connection is handed over at once: tried on a copy of
     // the server, with bots cut off in a fight.
-    fights: Fights { hands_over: true, turn_seconds: 0.8, spells_sooner: 2.0, hits_harder: 2.5, ..TFS_860.fights },
+    fights: Fights {
+        hands_over: true,
+        turn_seconds: 0.8,
+        spells_sooner: 2.0,
+        hits_harder: 2.5,
+        respawn_rate: 3.0,
+        ..TFS_860.fights
+    },
     // Reckoned from `pace.lua` for the plain gear the bots wear, and then halved for
     // armour, misses and walking up to the next one. Healing is reckoned from the
     // server's formulas: the bots count on a third of what the best spell gives them
@@ -337,6 +345,7 @@ mod tests {
                 spells_sooner: 1.0,
                 lasting_spell_word: Some("utori"),
                 hits_harder: 1.0,
+                respawn_rate: 1.0,
             },
             mending: Mending { without_food: false, in_safe_places: false },
             things: Things {
@@ -448,7 +457,8 @@ mod tests {
         assert_eq!(start.towns, [("Thais", 60), ("Carlin", 20), ("Venore", 20)]);
         assert_eq!((its.sight, its.words), (ours.sight, ours.words));
         assert_eq!(its.things, Things { coins_change: true, ..ours.things });
-        let faster = Fights { turn_seconds: 0.8, spells_sooner: 2.0, hits_harder: 2.5, ..ours.fights };
+        let faster =
+            Fights { turn_seconds: 0.8, spells_sooner: 2.0, hits_harder: 2.5, respawn_rate: 3.0, ..ours.fights };
         assert_eq!(its.fights, Fights { hands_over: true, ..faster });
         assert_eq!((its.fights.spell_seconds(4000), its.fights.group_seconds(1000)), (2.0, 1.0));
         assert_eq!((its.talk.npc_hears, its.walking.step_beat_ms), (4, 50));

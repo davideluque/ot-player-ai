@@ -210,6 +210,12 @@ pub fn dangers(config: &Config, level: Option<usize>) -> Result<String> {
     Ok(danger::map(&setup.knowledge, level))
 }
 
+/// The five best hunts for usual characters starting from each city.
+pub fn hunts(config: &Config) -> Result<String> {
+    let (setup, behavior) = load_setup(config)?;
+    Ok(hunting::hunts(&setup.knowledge, behavior.courage, behavior.hunt_minutes))
+}
+
 /// Checks everything `run` would load, without connecting anywhere.
 pub fn check(config: &Config) -> Result<String> {
     let (setup, behavior) = load_setup(config)?;

@@ -179,6 +179,8 @@ pub struct Eye<'a> {
     pub friends: &'a [(String, f64, usize)],
     /// There is somewhere to hunt where it is.
     pub can_hunt: bool,
+    /// What the weapon in hand can hurt.
+    pub hurts: &'a dyn Fn(&str) -> bool,
     /// What a shop in that city has for it, allowing for both fares.
     pub wares: &'a dyn Fn(usize, u32) -> Option<(Upgrade, String)>,
     /// In seconds since 1970.
@@ -210,7 +212,7 @@ impl Eye<'_> {
     }
 
     fn could_live_in(&self, city: usize) -> bool {
-        hunting::any(self.knowledge, self.knowledge.cities()[city].temple, self.hunter)
+        hunting::any(self.knowledge, self.knowledge.cities()[city].temple, self.hunter, self.hurts)
     }
 
     fn journey(&self, to: usize, why: Why, reason: String) -> Journey {
@@ -585,23 +587,7 @@ mod tests {
     const TODAY: u64 = 1_800_000_000;
 
     fn hunter() -> Hunter {
-        Hunter {
-            max_health: 185,
-            brave: 0.5,
-            died_at: None,
-            pushy: false,
-            bare_handed: false,
-            spent: false,
-            turn_seconds: 2.0,
-            hits_harder: 1.0,
-            helped_by: 0.0,
-            wants_gold: 0.0,
-            level: 8,
-            with: ot_game::rules::FightsWith::Melee,
-            party: 1,
-            courage: None,
-            daring: false,
-        }
+        crate::brain::hunting::tests::novice()
     }
 
     fn voyage(from: &str, to: &str, hours_ago: u64) -> Voyage {
@@ -625,6 +611,7 @@ mod tests {
             voyages,
             friends,
             can_hunt: true,
+            hurts: &|_| true,
             wares: &|_, _| None,
             today: TODAY,
         };
@@ -1209,6 +1196,7 @@ mod tests {
             voyages: &[],
             friends: &[],
             can_hunt: true,
+            hurts: &|_| true,
             wares: &|_, _| panic!("a beginner never shops overseas"),
             today: TODAY,
         };

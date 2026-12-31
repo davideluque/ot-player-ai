@@ -32,6 +32,7 @@ pub fn parse(xml: &str) -> Result<Vec<Spawn>, DataError> {
                 is_npc: creature.has_tag_name("npc"),
                 pos: (x, y, z),
                 radius,
+                respawn_seconds: number(creature, "spawntime").filter(|n| *n > 0).map(|n| n as u32),
             });
         }
     }
@@ -48,11 +49,11 @@ mod tests {
             r#"<?xml version="1.0"?>
 <spawns>
 	<spawn centerx="830" centery="1046" centerz="2" radius="3">
-		<monster name="Warlock" x="0" y="-1" z="2" spawntime="60" />
+		<monster name="Warlock" x="0" y="-1" z="2" spawntime="120" />
 		<monster name="" x="0" y="0" z="2" />
 	</spawn>
 	<spawn centerx="1023" centery="958" centerz="7" radius="1">
-		<npc name="Rashid" x="1" y="0" spawntime="60" direction="2" />
+		<npc name="Rashid" x="1" y="0" spawntime="0" direction="2" />
 	</spawn>
 	<spawn radius="1"><npc name="Nowhere" x="0" y="0" /></spawn>
 </spawns>"#,
@@ -61,8 +62,14 @@ mod tests {
         assert_eq!(
             spawns,
             vec![
-                Spawn { name: "Warlock".into(), is_npc: false, pos: (830, 1045, 2), radius: 3 },
-                Spawn { name: "Rashid".into(), is_npc: true, pos: (1024, 958, 7), radius: 1 },
+                Spawn {
+                    name: "Warlock".into(),
+                    is_npc: false,
+                    pos: (830, 1045, 2),
+                    radius: 3,
+                    respawn_seconds: Some(120),
+                },
+                Spawn { name: "Rashid".into(), is_npc: true, pos: (1024, 958, 7), radius: 1, respawn_seconds: None },
             ]
         );
         assert!(parse("<spawns><spawn").is_err());

@@ -9,4 +9,6 @@ pub struct Spawn {
     pub pos: Xyz,
     /// How far from `pos` the creature roams.
     pub radius: u16,
+    /// Seconds before a replacement appears, when known.
+    pub respawn_seconds: Option<u32>,
 }
