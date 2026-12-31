@@ -592,11 +592,8 @@ impl Brain {
         // One who attacks may be fought off, and nobody a moment longer than they do.
         let defends = self.behavior.temperaments.real_players == RealPlayers::Defend;
         let players = &self.behavior.temperaments;
-        let attackers = if defends || !players.never_hunted.is_empty() {
-            self.names_of_attackers(world, now)
-        } else {
-            Vec::new()
-        };
+        let attackers =
+            if defends || !players.never_hunted.is_empty() { self.names_of_attackers(world, now) } else { Vec::new() };
         let helping = self.reflexes.helping.and_then(|id| world.creatures.get(&id));
         let may_fight = |name: &str| {
             let defence = attackers.iter().any(|at| at == name) || helping.is_some_and(|c| c.name == name);
@@ -704,11 +701,8 @@ impl Brain {
         let advice = if let Some(id) = hunted {
             let foe = &world.creatures[&id];
             let runs = self.fleeing || odds(&eye, foe, people).ratio() < GOING_BADLY;
-            let away = if runs && shut_out(world) {
-                way_out(eye.knowledge, here, foe.pos, &mut self.rng)
-            } else {
-                None
-            };
+            let away =
+                if runs && shut_out(world) { way_out(eye.knowledge, here, foe.pos, &mut self.rng) } else { None };
             Advice { runs, away, ..Advice::default() }
         } else {
             self.duels.tick(&eye, may_fight, people, (&mut self.voice, out), &mut self.rng, now)

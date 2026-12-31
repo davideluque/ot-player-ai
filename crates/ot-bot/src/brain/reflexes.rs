@@ -1792,9 +1792,8 @@ impl Reflexes {
     pub(super) fn notice_retreat(&mut self, world: &World, now: f64) {
         let Some(retreat) = &mut self.retreat else { return };
         let until = retreat.until;
-        let foe = world
-            .visible_creatures()
-            .find(|c| c.kind == CreatureKind::Player && c.name.to_lowercase() == retreat.name);
+        let foe =
+            world.visible_creatures().find(|c| c.kind == CreatureKind::Player && c.name.to_lowercase() == retreat.name);
         retreat.id = foe.map(|c| c.id);
         if let Some(foe) = foe {
             retreat.from = foe.pos;

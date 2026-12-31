@@ -143,14 +143,7 @@ pub struct Hunts {
 
 impl Default for Hunts {
     fn default() -> Self {
-        Self {
-            skulls: false,
-            stranger: 0.6,
-            rival: 0.75,
-            enemy: 0.9,
-            far_from_safety: 15,
-            weakest: 0.5,
-        }
+        Self { skulls: false, stranger: 0.6, rival: 0.75, enemy: 0.9, far_from_safety: 15, weakest: 0.5 }
     }
 }
 
