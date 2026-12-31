@@ -2,7 +2,7 @@ use super::*;
 
 const BEN: u32 = ANA + 1;
 
-fn leader() -> (Brain, World) {
+pub(super) fn leader() -> (Brain, World) {
     let (mut brain, world) = meeting(Skull::Red);
     brain.shared.name = "Ben".into();
     brain.shared.people.borrow_mut().hurt("Ana", 0.0);
@@ -33,7 +33,7 @@ fn beside(first: &Brain, owner: u32, tie: Tie) -> (Brain, World) {
     (brain, world)
 }
 
-fn joined(first: &Brain, owner: u32) -> (Brain, World) {
+pub(super) fn joined(first: &Brain, owner: u32) -> (Brain, World) {
     let (mut brain, world) = beside(first, owner, Tie::Friend);
     brain.shared.people.borrow_mut().hurt("Ana", 0.0);
     let out = decide(&mut brain, &world);

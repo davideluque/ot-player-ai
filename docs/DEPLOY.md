@@ -159,6 +159,9 @@ in the game. Start the bots again when the server is ready.
 For support, `sudo bots report 12 > bots-report.txt` filters the available
 logs. It leaves out real players' names and words and counts World Chat
 lines sent by bots. Choose 1 to 168 hours, default 12. Review before sharing.
+If a bot began or joined a skull hunt, the last line counts starts, joins,
+hunted players granted days of peace, bots that died within a minute of
+starting or joining, and red or black skulls the bots received.
 
 **Keep the daily report private.** Read it with
 `sudo -u otbots cat /srv/otbots/var/report.txt`. It covers the last 24 hours.
@@ -270,6 +273,9 @@ prints its path. The characters stay on the server.
 ## When something is wrong
 
 - Read `sudo bots log` for the bots and `journalctl -u otbots` for the service.
+- The log and `sudo bots story` show whom a bot went for or joined against,
+  why it let go, how long the peace lasts and when the bot's own white,
+  red or black skull appears or goes away.
 - The local log says `was slow: … ms, …` at 100 ms or more. A bot's name
   marks a slow decision. `otbot` marks time spent processing incoming game
   data. Both include time other programs used. Compare the hourly timing
