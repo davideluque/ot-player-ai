@@ -55,6 +55,7 @@ pub const PROFILES: &[Profile] = &[
 /// is to say the server works differently.
 const TFS_860: Rules = Rules {
     watchlist: true,
+    looks: None,
     locate: None,
     depot: None,
     beginners: None,
@@ -178,6 +179,8 @@ const TFS_860: Rules = Rules {
 /// The rules of Canary with the 8.60 port that Ardora's branch has. What it shares
 /// with the first server is said there; what differs was read in its files.
 const CANARY_860: Rules = Rules {
+    // "You see Ana (Level 55). She is a sorcerer."
+    looks: Some(ot_game::rules::Looks { creature: 99, before_name: "You see ", before_level: " (Level " }),
     locate: Some(&ot_game::rules::Locate {
         words: "exiva",
         level: 8,
@@ -389,6 +392,7 @@ mod tests {
         // server changes it here too, and so says that it was meant.
         let expected = Rules {
             watchlist: true,
+            looks: None,
             locate: None,
             depot: None,
             beginners: None,

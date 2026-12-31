@@ -532,6 +532,9 @@ impl Brain {
         if self.skull_hunt.crowded {
             return if expired { Choice::No(ANOTHER_SKULL) } else { Choice::Wait };
         }
+        if !away && self.looks.waits_for(world, &foe.name, now) {
+            return Choice::Wait;
+        }
         let lacks_healing = |mana| self.lacks_healing(eye, now, mana);
         let joining = meeting.is_some_and(|m| m.joining.is_some());
         let rules = &self.behavior.hunts;
@@ -576,6 +579,7 @@ impl Brain {
             || hurt
             || low
             || self.fleeing
+            || world.conditions.has(Condition::Paralysed)
             || self.at_a_counter
             || world.shop.is_some();
         let no_heal = self.behavior.reflexes.heal.is_none() || lacks_healing(world.stats.max_mana);
@@ -799,6 +803,7 @@ mod tests {
     mod drops;
     mod grudges;
     mod joining;
+    mod looks;
     mod tracking;
     mod white;
 
@@ -1581,8 +1586,9 @@ runes = [{ name = "bolt rune", vocations = ["druid"], count = 5, health = 500, k
             }
             let out = decide(&mut brain, &world);
             assert!(!catch(&out, false) && !out.contains(&Deed::Attack(ANA)), "{why}: {out:?}");
-            // "near them" puts Ana down in plain view, as after a login.
-            if why == "near them" || matches!(reason, Some(HURT | LOW_MANA | MARKED)) {
+            // "near them" puts Ana down in plain view, as after a login. "late" plays by rules
+            // under which it looks at her first.
+            if matches!(why, "near them" | "late") || matches!(reason, Some(HURT | LOW_MANA | MARKED)) {
                 assert!(brain.refusals().is_empty(), "{why}");
                 turn(&mut brain, &world, 51.0);
             }

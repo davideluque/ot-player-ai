@@ -622,6 +622,20 @@ fn disabled_and_unsupported_keep_whole_turns_and_the_random_streams() {
 }
 
 #[test]
+fn a_search_outlasts_a_look_that_nobody_answers() {
+    let (mut brain, mut world) = searching();
+    world.rules = crate::brain::looks::tests::with_looks(&world);
+    brain.last_step = 901.0;
+    world.creatures.get_mut(&ANA).unwrap().visible = true;
+    for now in [901.0, 902.0, 904.0] {
+        assert!(!turn(&mut brain, &world, now).contains(&Deed::Attack(ANA)));
+        assert!(brain.locating(), "{now}");
+    }
+    brain.last_step = 905.0;
+    assert!(turn(&mut brain, &world, 905.1).contains(&Deed::Attack(ANA)));
+}
+
+#[test]
 fn nobody_goes_looking_from_within_a_group() {
     for (leader, follower) in [(1, 2), (2, 1)] {
         for under_way in [false, true] {
@@ -639,4 +653,12 @@ fn nobody_goes_looking_from_within_a_group() {
             assert!(bands.leads(1) || bands.follows(1));
         }
     }
+}
+
+#[test]
+fn a_warning_from_company_ends_a_search_under_way() {
+    let (mut brain, world) = searching();
+    brain.shared.bands.borrow_mut().skull_hunts.warn(|owner| owner == 1, |_| Some(IN_GROUP));
+    turn(&mut brain, &world, 921.0);
+    assert!(!brain.locating());
 }

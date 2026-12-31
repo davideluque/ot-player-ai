@@ -174,6 +174,8 @@ pub struct World {
     pub player_id: u32,
     pub(crate) logged_in_at: f64,
     watched: BTreeMap<u32, Watched>,
+    /// By name in small letters, and when it looked at them.
+    levels: HashMap<String, (u16, f64)>,
     pub(crate) trading: bool,
     /// Where the server places the bot. `None` until the first map description.
     pub pos: Option<Position>,
@@ -215,6 +217,7 @@ impl World {
             player_id: 0,
             logged_in_at: 0.0,
             watched: BTreeMap::new(),
+            levels: HashMap::new(),
             trading: false,
             pos: None,
             stats: PlayerStats::default(),
@@ -235,6 +238,15 @@ impl World {
             frame_party: Vec::new(),
             unknown_party: HashSet::new(),
         }
+    }
+
+    /// The level of a player it has looked at.
+    pub fn level(&self, name: &str) -> Option<u16> {
+        self.levels.get(&name.to_lowercase()).map(|(level, _)| *level)
+    }
+
+    pub fn level_read_at(&self, name: &str) -> Option<f64> {
+        self.levels.get(&name.to_lowercase()).map(|(_, at)| *at)
     }
 
     /// By permanent player number, independent of creatures in view.
@@ -547,7 +559,14 @@ impl World {
                 pos: s.pos,
                 channel: s.channel,
             }),
-            Report::TextMessage { class, text } => events.push(Event::Message { class, text }),
+            Report::TextMessage { class, text } => {
+                if class == ot_game::Notice::Look {
+                    if let Some((name, level)) = self.rules.looks.and_then(|looks| looks.read(&text)) {
+                        self.levels.insert(name.to_lowercase(), (level, now));
+                    }
+                }
+                events.push(Event::Message { class, text });
+            }
             Report::CancelWalk { facing } => {
                 let id = self.player_id;
                 if let Some(c) = self.creatures.get_mut(&id) {
