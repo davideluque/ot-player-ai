@@ -190,7 +190,7 @@ fn the_joiner_checks_its_own_gate_at_the_start_and_before_another_blow() {
     ] {
         for started in [false, true] {
             // Once it fights, the ordinary fear for its life decides about these.
-            if started && matches!(why, "hurt" | "mana" | "new" | "no heal") {
+            if started && matches!(why, "strong" | "hurt" | "mana" | "new" | "no heal") {
                 continue;
             }
             let (first, _) = leader();
@@ -278,6 +278,20 @@ fn one_lets_go_and_all_three_spare_the_player_for_six_seconds() {
 }
 
 #[test]
+fn one_that_notices_late_does_not_go_on_even_if_the_peace_is_over() {
+    let (mut first, world) = leader();
+    let (mut second, mut other) = joined(&first, 2);
+    other.creatures.get_mut(&ANA).unwrap().skull = Skull::White;
+    turn(&mut second, &other, 12.0);
+    first.shared.bands.borrow_mut().peace.end("Ana", 100_006);
+    assert!(!first.shared.bands.borrow().peace.holds("Ana", 100_006));
+    let out = turn(&mut first, &world, 18.5);
+    no_blow(&out);
+    assert!(out.contains(&Deed::Attack(0)) && catch(&out, true));
+    assert!(first.reflexes.return_blow("Ana", 19.0));
+}
+
+#[test]
 fn death_is_seen_on_different_turns_but_only_the_first_report_starts_peace() {
     let (first, world) = leader();
     let (second, other) = joined(&first, 2);
@@ -302,7 +316,7 @@ fn death_is_seen_on_different_turns_but_only_the_first_report_starts_peace() {
     assert_eq!(announcements, 1);
     let bands = group[0].0.shared.bands.borrow();
     assert!(bands.peace.holds("Ana", 359_199));
-    assert!(!bands.peace.holds("Ana", 359_200));
+    assert!(!bands.peace.holds("Ana", 359_201));
 }
 
 #[test]

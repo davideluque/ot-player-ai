@@ -465,11 +465,6 @@ impl Peace {
         !self.players.is_empty() && self.players.get(&name.to_lowercase()).is_some_and(|p| now < p.until)
     }
 
-    /// The other hunters can see the same death on a later turn.
-    pub fn after_death(&self, name: &str, now: u64) -> bool {
-        self.players.get(&name.to_lowercase()).is_some_and(|p| p.died && now < p.until)
-    }
-
     /// Several bots can see the same death. Only the first announces it.
     pub fn begin(&mut self, name: &str, now: u64, seconds: u64, died: bool) -> bool {
         self.players.retain(|_, p| now < p.until);

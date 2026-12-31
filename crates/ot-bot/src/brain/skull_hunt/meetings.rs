@@ -35,6 +35,16 @@ impl Hunt {
         }
     }
 
+    /// Who hunted somebody does not come back to them as a helper.
+    pub(in crate::brain) fn fought(&self, name: &str) -> bool {
+        self.meetings.get(name).is_some_and(|m| m.fought)
+    }
+
+    #[cfg(test)]
+    pub(in crate::brain) fn has_fought(&mut self, name: &str) {
+        self.meetings.entry(name.to_lowercase()).or_default().fought = true;
+    }
+
     pub(in crate::brain) fn thinking(&self, name: &str) -> Option<f64> {
         let meeting = self.meetings.get(name)?;
         meeting.decide_at.filter(|_| !meeting.decided && !self.crowded && self.turn >= meeting.wait_until)

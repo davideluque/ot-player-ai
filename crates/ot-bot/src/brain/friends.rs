@@ -49,6 +49,12 @@ impl super::band::Bands {
         let coming = |f: &Friend| f.owner == owner && matches!(f.reply, Reply::Coming { .. });
         self.calls.iter().any(|call| call.name.eq_ignore_ascii_case(name) && call.friends.iter().any(coming))
     }
+
+    /// Those who hunt this player and those who help against them, together.
+    pub(super) fn sent_against(&self, name: &str) -> usize {
+        let calls = self.calls.iter().filter(|call| call.name.eq_ignore_ascii_case(name));
+        calls.map(|call| call.accepted).sum::<usize>() + self.skull_hunts.on(name)
+    }
 }
 
 impl Call {
@@ -123,7 +129,11 @@ impl Call {
             Some("the attack ended")
         } else if !coming && full {
             Some("three already went")
-        } else if forbidden || people.picked_on(&self.name, now) || people.tie(&self.name).good() {
+        } else if forbidden
+            || people.picked_on(&self.name, now)
+            || people.tie(&self.name).good()
+            || brain.skull_hunt.fought(&name)
+        {
             Some("will not strike this player")
         } else if brain.shared.on_island(world) {
             Some("on the beginners' island")
@@ -308,8 +318,7 @@ impl Brain {
             if !call.friends.iter().any(|f| f.owner == owner) {
                 continue;
             }
-            let same = bands.calls.iter().filter(|other| other.foe == call.foe);
-            let full = same.map(|other| other.accepted).sum::<usize>() >= HELPERS;
+            let full = bands.sent_against(&call.name) >= HELPERS;
             let busy = busy
                 || help.is_some()
                 || bands.hunts_beside(owner, &call.name)
@@ -441,6 +450,26 @@ why = ["why"]
                 friend.tick(now);
             }
         }
+    }
+
+    #[test]
+    fn hunters_and_helpers_are_three_together_and_a_hunter_does_not_come_back_as_a_helper() {
+        for hunters in 0..=3 {
+            let (mut caller, mut friends) = group(5);
+            {
+                let mut bands = caller.brain.shared.bands.borrow_mut();
+                for n in 0..hunters {
+                    assert!(bands.skull_hunts.take("Ana", 90 + n, n > 0));
+                }
+            }
+            fight(&mut caller, &mut friends, 25);
+            let came = friends.iter().filter(|p| p.when(Deed::Attack(ANA)).is_some()).count();
+            assert_eq!(came, 3 - hunters as usize);
+        }
+        let (mut caller, mut friends) = group(1);
+        friends[0].brain.skull_hunt.has_fought("Ana");
+        fight(&mut caller, &mut friends, 25);
+        assert_eq!(friends[0].when(Deed::Attack(ANA)), None);
     }
 
     #[test]

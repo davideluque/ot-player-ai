@@ -25,7 +25,7 @@ pub(super) struct Claims {
 }
 
 impl Claims {
-    fn take(&mut self, name: &str, owner: u32, joining: bool) -> bool {
+    pub(super) fn take(&mut self, name: &str, owner: u32, joining: bool) -> bool {
         let key = name.to_lowercase();
         if self.hunting.values().map(Vec::len).sum::<usize>() >= HUNTERS
             || self.hunting.contains_key(&key) != joining
@@ -37,10 +37,15 @@ impl Claims {
         true
     }
 
-    fn release(&mut self, name: &str, owner: u32) {
+    pub(super) fn on(&self, name: &str) -> usize {
+        self.hunting.get(&name.to_lowercase()).map_or(0, Vec::len)
+    }
+
+    /// Who ends a hunt that had begun ends it for all, also for one that notices late.
+    fn release(&mut self, name: &str, owner: u32, ends: bool) {
         let key = name.to_lowercase();
-        let Some(owners) = self.hunting.get_mut(&key) else { return };
-        owners.retain(|&id| id != owner);
+        let Some(owners) = self.hunting.get_mut(&key).filter(|ids| ids.contains(&owner)) else { return };
+        owners.retain(|&id| !ends && id != owner);
         if owners.is_empty() {
             self.hunting.remove(&key);
         }
@@ -161,14 +166,7 @@ impl Brain {
     fn begin_peace(&self, name: &str, died: bool) -> bool {
         let now = (self.clock)() as u64;
         let seconds = self.behavior.hunts.peace_seconds(died);
-        let mut bands = self.shared.bands.borrow_mut();
-        if died && self.hunts_skulls() && self.behavior.hunts.joins > 0.0 {
-            let hunted = self.skull_hunt.meetings.get(&name.to_lowercase()).is_some_and(|m| m.fought);
-            if hunted && bands.peace.after_death(name, now) {
-                return false;
-            }
-        }
-        bands.peace.begin(name, now, seconds, died)
+        self.shared.bands.borrow_mut().peace.begin(name, now, seconds, died)
     }
 
     fn leave_in_peace(&mut self, name: &str, died: bool) {
@@ -218,9 +216,7 @@ impl Brain {
             return Err("the skull is gone");
         }
         let rules = &self.behavior.hunts;
-        let theirs = duel::level_of(world, foe, 0.0);
-        let mine = f64::from(world.stats.level);
-        if theirs < mine * rules.weakest {
+        if duel::level_of(world, foe, 0.0) < f64::from(world.stats.level) * rules.weakest {
             return Err("they look too weak");
         }
         if !self.behavior.temperaments.may_hunt(&foe.name) {
@@ -238,9 +234,7 @@ impl Brain {
             return Err("they may have just logged in");
         };
         if meeting.joining.is_some()
-            && (rules.joins == 0.0
-                || mine < rules.joins_from * theirs
-                || friend_hunting(&self.shared, world, people, &key).is_none())
+            && (rules.joins == 0.0 || friend_hunting(&self.shared, world, people, &key).is_none())
         {
             return Err("cannot join the hunt");
         }
@@ -346,7 +340,8 @@ impl Brain {
             odds.armed = true;
             odds.heals = true;
         }
-        if !joining && (odds.my_level < 1.25 * odds.their_level || !quarrel::looks_easy(&odds, eye.brave)) {
+        let least = if joining { self.behavior.hunts.joins_from } else { 1.25 };
+        if odds.my_level < least * odds.their_level || (!joining && !quarrel::looks_easy(&odds, eye.brave)) {
             return Choice::No;
         }
         if busy
@@ -380,13 +375,15 @@ impl Brain {
             meeting.decided = true;
             let Choice::Roll(chance) = choice else { continue };
             let mut bands = self.shared.bands.borrow_mut();
-            if !bands.skull_hunts.take(&foe.name, self.shared.owner, meeting.joining.is_some()) {
+            if bands.sent_against(&foe.name) >= HUNTERS
+                || !bands.skull_hunts.take(&foe.name, self.shared.owner, meeting.joining.is_some())
+            {
                 continue;
             }
             if self.rng.chance(chance) {
                 hunt.chase = Some(Chase { id, name: foe.name.clone(), began: None, died: false });
             } else {
-                bands.skull_hunts.release(&foe.name, self.shared.owner);
+                bands.skull_hunts.release(&foe.name, self.shared.owner, false);
             }
             break;
         }
@@ -503,7 +500,7 @@ impl Brain {
     /// Only a hunt that got as far as striking calls for a pause.
     fn release_skull(&mut self) -> Option<Chase> {
         let chase = self.skull_hunt.chase.take()?;
-        self.shared.bands.borrow_mut().skull_hunts.release(&chase.name, self.shared.owner);
+        self.shared.bands.borrow_mut().skull_hunts.release(&chase.name, self.shared.owner, chase.began.is_some());
         chase.began.map(|_| chase)
     }
 
