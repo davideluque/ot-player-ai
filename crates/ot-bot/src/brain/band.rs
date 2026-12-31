@@ -148,6 +148,8 @@ impl CompanyReport {
 #[derive(Debug, Default)]
 pub struct Bands {
     pub(crate) peace: crate::memory::Peace,
+    /// The day is taken even if its one prowler has already gone home.
+    pub(super) mood_day: Option<i64>,
     pub(super) skull_hunts: super::skull_hunt::Claims,
     mates: HashMap<u32, (Mate, Instant)>,
     company: HashMap<u32, CompanyReport>,

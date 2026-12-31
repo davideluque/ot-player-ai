@@ -1,0 +1,159 @@
+//! One chance a day for all the bots together. Going home does not give it back.
+
+use super::temperament::{lot, Today};
+use super::{company, data::MoodDef, pieces, tree, Brain, World};
+use ot_game::{Condition, CreatureKind, Skull};
+
+#[derive(Clone, Copy, PartialEq)]
+pub(super) enum Mood {
+    Usual,
+    Late,
+    Bored { day: i64, until: f64 },
+    // No second wind late that same day.
+    Over(i64),
+}
+
+impl MoodDef {
+    fn duration(&self, bot: &str, name: &str, today: Today) -> Option<f64> {
+        let Today { day, hunted, left } = today;
+        if hunted < 2.0 * 3600.0 {
+            return None;
+        }
+        let bot = bot.to_lowercase();
+        if self.now.is_empty() {
+            if lot(&format!("trouble {day}")) >= 1.0 / f64::from(self.days) {
+                return None;
+            }
+            // Leave room for the wait and a whole mood before the next restart.
+            let hour = lot(&format!("hour {day}")) * (21.0 - self.hours.1).max(0.0);
+            let wait = 3.0 * lot(&format!("{bot} waits {day}"));
+            if 86_400.0 - left < (hour + wait) * 3600.0 {
+                return None;
+            }
+        } else if !self.now.eq_ignore_ascii_case(name) {
+            return None;
+        }
+        let (short, long) = self.hours;
+        let seconds = (short + (long - short) * lot(&format!("{bot} bored {day}"))) * 3600.0;
+        (left > seconds).then_some(seconds)
+    }
+}
+
+impl Brain {
+    pub(super) fn bored(&self) -> bool {
+        matches!(self.mood, Mood::Bored { .. })
+    }
+
+    pub(super) fn mood_over(&self) -> bool {
+        matches!(self.mood, Mood::Over(_))
+    }
+
+    pub(super) fn alone(&self, world: &World, now: f64) -> bool {
+        let (owner, bands) = (self.shared.owner, self.shared.bands.borrow());
+        !bands.leads(owner)
+            && !bands.follows(owner)
+            && !bands.coming_to_help(owner)
+            && self.company.with().is_none()
+            && !self.company.begins(now)
+            && world.me().is_some_and(|me| !company::in_a_party(me.party_shield))
+    }
+
+    // The profiles give no red skull threshold. Count even doubtful kills and stop at two.
+    fn enough_kills(&self) -> bool {
+        self.shared.people.borrow().fallen_today.len() >= 2
+    }
+
+    pub(super) fn try_mood(&mut self, world: &World, today: Today, now: f64, clock: f64) -> bool {
+        let Some(def) = &self.behavior.mood else { return false };
+        let day = today.day;
+        let shared = &self.shared;
+        if self.temper.attacks
+            || self.temper.name.eq_ignore_ascii_case("friendly")
+            || shared.bands.borrow().mood_day.is_some_and(|taken| taken >= day)
+        {
+            return false;
+        }
+        let Some(seconds) = def.duration(&shared.born, &shared.name, today) else { return false };
+        let around =
+            pieces::Surroundings { world, knowledge: &shared.knowledge, claims: &shared.claims, owner: shared.owner };
+        if world.dead
+            || tree::is_marked(world)
+            || world.conditions.has(Condition::ProtectionZoneBlock)
+            || world.conditions.has(Condition::InAFight)
+            || !self.alone(world, now)
+            || self.giving_way(now)
+            || shared.on_island(world)
+            || world.pos.is_none_or(|here| tree::keeps_away_from(&around, here))
+            || self.skull_hunt.target().is_some()
+            || self.locating()
+            || self.rescuer.whom().is_some()
+            || self.reflexes.helping.is_some()
+            || self.target(world).is_some_and(|c| c.kind == CreatureKind::Player)
+            || self.making_room.is_some()
+            || self.to_shelter
+            || self.enough_kills()
+        {
+            return false;
+        }
+        shared.bands.borrow_mut().mood_day = Some(day);
+        self.mood = Mood::Bored { day, until: clock + seconds };
+        self.temper = self.temper.turned_naughty();
+        shared.people.borrow_mut().skull_story("is bored and in a mood for trouble".into());
+        true
+    }
+
+    pub(super) fn check_mood(&mut self, world: &World, now: f64) {
+        let Mood::Bored { day, until } = self.mood else { return };
+        let clock = (self.clock)();
+        if self.behavior.mood.is_none()
+            || world.dead
+            || clock >= until
+            || world.rules.day(clock) != Some(day)
+            || self.giving_way(now)
+            || self.enough_kills()
+            || world.me().is_some_and(|me| matches!(me.skull, Skull::Red | Skull::Black))
+        {
+            self.end_mood();
+        }
+    }
+
+    pub(super) fn end_mood(&mut self) {
+        let Mood::Bored { day, .. } = self.mood else { return };
+        self.mood = Mood::Over(day);
+        self.temper = self.behavior.temperaments.of(&self.shared.born, self.shared.temperament.as_deref());
+        self.prowl.forget(&mut self.mover);
+        self.shared.people.borrow_mut().skull_story("is their old self again".into());
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_day_hour_wait_and_duration_are_the_same_after_starting_over() {
+        let draws = |bot: &str| {
+            let rule = MoodDef { days: 7, hours: (1.0, 2.0), now: String::new() };
+            (0..100)
+                .map(|day| {
+                    (1_i32..=22).find_map(|hour| {
+                        let today = Today { day, hunted: 7200.0, left: f64::from(24 - hour) * 3600.0 };
+                        rule.duration(bot, bot, today).map(|seconds| (hour, seconds))
+                    })
+                })
+                .collect::<Vec<_>>()
+        };
+        let days = draws("Wisp");
+        assert_eq!(days, draws("wisp"));
+        assert!(days.iter().any(Option::is_none));
+        assert!(days.iter().flatten().any(|(_, seconds)| (3600.0..7200.0).contains(seconds)));
+        let others = draws("Ember");
+        assert_ne!(days, others);
+        for (one, other) in days.into_iter().zip(others) {
+            assert_eq!(one.is_some(), other.is_some());
+            if let (Some((a, _)), Some((b, _))) = (one, other) {
+                assert!((a - b).abs() <= 3);
+            }
+        }
+    }
+}

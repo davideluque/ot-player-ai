@@ -608,6 +608,15 @@ impl Brain {
     pub(super) fn keep_the_peace(&mut self, world: &World, now: f64, out: &mut Vec<Deed>) {
         self.saw_player_fall(world, &[], now);
         self.remember_skull_mark(world);
+        self.check_mood(world, now);
+        if self.bored() || self.mood_over() {
+            let allowed =
+                self.target(world).is_some_and(|foe| self.mood_allows(world, foe, &self.shared.people.borrow(), now));
+            if self.bored() || !allowed {
+                self.reflexes.keep_the_peace(world, |_| allowed, out);
+                return;
+            }
+        }
         // Even under "full", and even for another bot, the hunt needs fresh permission.
         if self.skull_hunt.target().is_some() {
             let allowed = self.guard_skull_hunt(world, now);
@@ -697,7 +706,11 @@ impl Brain {
         let reaction = self.reflexes.pace.seconds(pace::trouble(reflexes::health_share(world), at_it));
         // A player at it: sized up, and then warned, left, run from or fought.
         let magic = by_wand || with == Some(ot_game::rules::FightsWith::Wand);
-        self.skull_hunt.tracking.due(now);
+        let bored = self.bored();
+        let over = self.mood_over();
+        if !bored && !over {
+            self.skull_hunt.tracking.due(now);
+        }
         let searching = self.locating();
         let supplies = if searching
             || world.visible_creatures().any(|c| c.kind == CreatureKind::Player && c.id != world.player_id)
@@ -728,18 +741,22 @@ impl Brain {
             lines: &self.behavior.temperaments.lines,
         };
         // A blow at the bot is enough for its own defence.
-        let may_defend = self.behavior.temperaments.real_players != RealPlayers::Off;
+        let may_defend = !bored && self.behavior.temperaments.real_players != RealPlayers::Off;
         let online = Rc::clone(&self.shared.online);
         let may_fight = |name: &str| may_defend || online.borrow().contains(&name.to_lowercase());
         let advice = self.duels.tick(&eye, may_fight, people, (&mut self.voice, out), &mut self.rng, now);
         let Advice { fights, stopped, runs, stays, .. } = advice;
-        let (begins, easy) = self.quarrels.weigh_quarrels(&eye, people, nearby.gives_way, self.clock, now);
+        let (begins, mut easy) = self.quarrels.weigh_quarrels(&eye, people, nearby.gives_way, self.clock, now);
+        let begins = begins && !over;
+        if bored {
+            easy.retain(|id| self.mood_allows(world, &world.creatures[id], people, now));
+        }
         let blocked = world.conditions.has(Condition::ProtectionZoneBlock);
         // On the road it just walks on: the block is soon over.
         let after_hunt = blocked && self.skull_hunt.struck && self.trip.is_some();
         // While it still hunts, it has no wish to hide.
         let marked = self.skull_hunt.target().is_none()
-            && (after_hunt || (self.temper.attacks && (tree::is_marked(world) || blocked)));
+            && (after_hunt || ((self.temper.attacks || over) && (tree::is_marked(world) || blocked)));
         let hides = self.prowl.hides(marked, &self.temper, people, &mut self.rng, now);
         // Somebody goes on taking what is its own: words first, and then it depends.
         for name in self.quarrels.open() {
@@ -764,12 +781,13 @@ impl Brain {
         let can_watch = nearby.watching.is_none() && self.can_watch_skulls(&eye, people, armed, now);
         let choice = |&id: &u32| (id, self.skull_choice(&eye, people, &world.creatures[&id], armed, occupied, now));
         let waiting = nearby.waiting_for_hunters;
-        let choices: Vec<_> = if waiting { Vec::new() } else { self.skull_hunt.due().iter().map(choice).collect() };
+        let choices: Vec<_> =
+            if waiting || bored { Vec::new() } else { self.skull_hunt.due().iter().map(choice).collect() };
         let request = self.request_for_help(world, &eye, here, may_fight, people, now);
         if let Some(id) = stopped {
             self.reflexes.they_stopped(id);
         }
-        let help = self.friends(world, people, request, busy || waiting, now, out).filter(|_| !held_up);
+        let help = self.friends(world, people, request, busy || waiting || bored, now, out).filter(|_| !held_up);
         let helping = match help {
             Some(reflexes::Urge::Fight { id }) => Some(id),
             _ => None,
@@ -783,7 +801,9 @@ impl Brain {
         } else {
             self.choose_skull(world, &choices, help.is_some());
         }
-        let fights = fights.or(helping);
+        let fights = fights.or(helping).filter(|id| {
+            (!bored && !over) || world.creatures.get(id).is_some_and(|foe| self.mood_allows(world, foe, people, now))
+        });
         let watching = nearby.watching.unwrap_or_else(|| self.sees_skulls(world, here, blows, people, now, can_watch));
         (Response { monsters, at_it, armed, advice: Advice { fights, ..advice }, help, begins, easy, hides }, watching)
     }

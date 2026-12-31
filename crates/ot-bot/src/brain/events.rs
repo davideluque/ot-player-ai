@@ -143,7 +143,7 @@ impl Brain {
             harmless: false,
             must_leave: self.making_room.is_some(),
             ground: ground.map(|g| g.center),
-            brave: if self.shared.on_island(world) { 0.0 } else { self.personality.brave },
+            brave: if self.bored() || self.shared.on_island(world) { 0.0 } else { self.personality.brave },
             at_me: &[],
             bodies_left: false,
             potions: &[],
@@ -266,7 +266,9 @@ impl Brain {
         }
         self.saw_player_fall(world, events, now);
         self.report_company(now);
+        self.check_mood(world, now);
         if died {
+            self.end_mood();
             self.finish_skull_hunt(super::skull_hunt::DIED, now);
         } else if self.lost_the_skull(world) {
             // At once, not on the next turn: a friend who hunts along may be about to strike.
