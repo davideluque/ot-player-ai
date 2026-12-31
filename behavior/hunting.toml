@@ -65,6 +65,8 @@ careful_minutes = 30 # after a death it runs sooner for this long
 take = ["gold coin", "platinum coin"]
 free_ounces = 30  # with less room, leave bodies alone except for spears the bot needs
 food = 12    # take food only while carrying fewer than this many pieces
+effort = 30  # keep ingredients and equipment above this effort to find one
+sell_share = 0.02  # sell if one pays more than this share of pocket and bank
 worth = 20   # and anything else a shop the bot knows of pays at least this much for
 # Never sold, whatever a shop would pay:
 keep = ["rope", "shovel", "light shovel", "pick", "machete", "scythe", "fishing rod"]
@@ -198,6 +200,7 @@ steps = [
   { hunt = [25, 60], longer_for = "personality.patient" },   # minutes; less when nothing is left to fight
   { part = "at_the_depot" },      # with others: home together first
   { wait = [1, 4] },
+  { depot = "store" },
   { shop = ["sell", "food", "potions", "weapon", "quiver", "ammo", "mana", "gear", "runes"] },
   { bank = "deposit" },        # what it does not need on it
 ]

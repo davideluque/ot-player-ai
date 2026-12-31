@@ -126,6 +126,30 @@ pub fn parse_value(text: &str) -> Option<Value> {
     (parser.at == text.len()).then_some(value)
 }
 
+/// Method calls outside comments and quoted text, with the text after the opening parenthesis.
+pub(crate) fn calls(source: &str, mut visit: impl FnMut(&str, &str)) {
+    let mut p = Parser { text: source.as_bytes(), at: 0, depth: 0 };
+    loop {
+        p.skip_space();
+        match p.peek() {
+            None => break,
+            Some(b'"' | b'\'') => {
+                let _ = p.string();
+            }
+            Some(b':') => {
+                p.at += 1;
+                let name = p.name();
+                p.skip_space();
+                if p.peek() == Some(b'(') {
+                    p.at += 1;
+                    visit(&name, &source[p.at..]);
+                }
+            }
+            _ => p.at += 1,
+        }
+    }
+}
+
 const MAX_DEPTH: u32 = 40;
 
 struct Parser<'a> {

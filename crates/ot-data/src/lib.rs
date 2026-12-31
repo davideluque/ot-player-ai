@@ -62,6 +62,7 @@ pub struct GameData {
     /// What the files say of the NPCs that `spawns` names.
     pub npcs: Npcs,
     pub monsters: Monsters,
+    pub ingredients: std::collections::HashSet<u16>,
     /// The ladders, grates and doors one gets through by using them.
     pub passages: Passages,
     pub spells: Spells,

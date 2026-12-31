@@ -15,6 +15,7 @@ pub struct Rules {
     pub fights: Fights,
     pub mending: Mending,
     pub things: Things,
+    pub depot: Option<Depot>,
     pub talk: Talk,
     pub words: Words,
     pub lines: Lines,
@@ -28,6 +29,14 @@ pub struct Rules {
     pub beginners: Option<Beginners>,
     /// When the server restarts every day, as hour and minute in UTC, if it does.
     pub daily_restart: Option<(u32, u32)>,
+}
+
+/// The lockers on the map and the three containers a player opens in turn.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Depot {
+    pub lockers: &'static [u16],
+    pub windows: [u16; 3],
+    pub anywhere: u8,
 }
 
 /// Where new characters start, and who sends them on to choose a vocation.

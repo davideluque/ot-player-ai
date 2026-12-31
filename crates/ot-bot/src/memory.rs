@@ -39,7 +39,7 @@ const BACKUPS: usize = 7;
 
 /// How the tables have changed over time, oldest first. Never change one that
 /// is there: add the next.
-const MIGRATIONS: [&str; 6] = [
+const MIGRATIONS: [&str; 7] = [
     "
     CREATE TABLE bonds (
         world TEXT NOT NULL, bot TEXT NOT NULL, who TEXT NOT NULL, name TEXT NOT NULL,
@@ -109,6 +109,12 @@ const MIGRATIONS: [&str; 6] = [
     CREATE TABLE promotions (
         world TEXT NOT NULL, bot TEXT NOT NULL, promoted INTEGER NOT NULL, retry_at INTEGER NOT NULL,
         needs_banker INTEGER NOT NULL,
+        PRIMARY KEY (world, bot)
+    ) WITHOUT ROWID;
+",
+    "
+    CREATE TABLE depot (
+        world TEXT NOT NULL, bot TEXT NOT NULL, seen INTEGER NOT NULL, items TEXT NOT NULL,
         PRIMARY KEY (world, bot)
     ) WITHOUT ROWID;
 ",
@@ -277,6 +283,19 @@ pub struct Promotion {
     pub needs_banker: bool,
 }
 
+/// One pair per visible entry, so two stacks still use two places.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Depot {
+    pub seen: u64,
+    pub items: Vec<(u16, u32)>,
+}
+
+impl Depot {
+    pub fn count(&self, id: u16) -> u32 {
+        self.items.iter().filter(|(item, _)| *item == id).map(|(_, n)| n).sum()
+    }
+}
+
 /// What one bot takes along from the last run of the program.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Remembered {
@@ -287,6 +306,7 @@ pub struct Remembered {
     /// Where it has sailed, oldest first.
     pub voyages: Vec<Voyage>,
     pub promotion: Promotion,
+    pub depot: Option<Depot>,
     /// By the centre of the ground, which stays the same when the map is read again.
     pub grounds: HashMap<Position, Hunts>,
     /// What it had in the bank when it last knew.
@@ -329,6 +349,10 @@ enum Note {
         bot: String,
         voyage: Voyage,
     },
+    Depot {
+        bot: String,
+        contents: Depot,
+    },
     Promotion {
         bot: String,
         state: Promotion,
@@ -352,6 +376,10 @@ pub struct Pen {
 impl Pen {
     pub fn hunted(&self, center: Position, hunts: Hunts) {
         let _ = self.notes.send(Note::Hunts { bot: self.bot.clone(), center, hunts });
+    }
+
+    pub fn depot(&self, contents: &Depot) {
+        let _ = self.notes.send(Note::Depot { bot: self.bot.clone(), contents: contents.clone() });
     }
 
     pub fn promotion(&self, state: Promotion) {
@@ -464,6 +492,7 @@ pub fn rename(path: &Path, world: &str, names: &[(String, String)]) -> Result<Ve
     let known = "SELECT 1 FROM bonds WHERE world = ?1 AND (bot = ?2 OR name = ?3)
         UNION ALL SELECT 1 FROM moments WHERE world = ?1 AND (bot = ?2 OR name = ?3)
         UNION ALL SELECT 1 FROM diary WHERE world = ?1 AND name = ?3
+        UNION ALL SELECT 1 FROM depot WHERE world = ?1 AND bot = ?2
         UNION ALL SELECT 1 FROM promotions WHERE world = ?1 AND bot = ?2
         UNION ALL SELECT 1 FROM hunts WHERE world = ?1 AND bot = ?2
         UNION ALL SELECT 1 FROM lives WHERE world = ?1 AND name = ?3 LIMIT 1";
@@ -491,7 +520,7 @@ pub fn rename(path: &Path, world: &str, names: &[(String, String)]) -> Result<Ve
             change.execute(&others, params![world, was, is, new])?;
         }
         change.execute("UPDATE voyages SET bot = ?3 WHERE world = ?1 AND bot = ?2", params![world, was, is])?;
-        for table in ["hunts", "promotions"] {
+        for table in ["hunts", "promotions", "depot"] {
             let own = format!("UPDATE OR REPLACE {table} SET bot = ?3 WHERE world = ?1 AND bot = ?2");
             change.execute(&own, params![world, was, is])?;
         }
@@ -574,7 +603,7 @@ fn tidy(db: &Connection, now: u64) -> rusqlite::Result<()> {
     .map(|_| ())
 }
 
-fn read(db: &Connection, world: &str, now: u64) -> rusqlite::Result<HashMap<String, Remembered>> {
+fn read(db: &Connection, world: &str, now: u64) -> Result<HashMap<String, Remembered>> {
     let mut all: HashMap<String, Remembered> = HashMap::new();
     let mut bonds =
         db.prepare("SELECT bot, name, score, scored_at, helped, hurt, stole, killed FROM bonds WHERE world = ?1")?;
@@ -610,6 +639,13 @@ fn read(db: &Connection, world: &str, now: u64) -> rusqlite::Result<HashMap<Stri
         if let Some(what) = what {
             all.entry(bot).or_default().moments.push(Moment { what, name, at, place });
         }
+    }
+    let mut depot = db.prepare("SELECT bot, seen, items FROM depot WHERE world = ?1")?;
+    let mut rows = depot.query([world])?;
+    while let Some(row) = rows.next()? {
+        let items = serde_json::from_str(&row.get::<_, String>(2)?)?;
+        let contents = Depot { seen: row.get(1)?, items };
+        all.entry(row.get::<_, String>(0)?).or_default().depot = Some(contents);
     }
     let mut promotions = db.prepare("SELECT bot, promoted, retry_at, needs_banker FROM promotions WHERE world = ?1")?;
     let rows = promotions.query_map([world], |row| {
@@ -732,6 +768,10 @@ fn write(db: &Connection, world: &str, note: Note) -> rusqlite::Result<()> {
                      COALESCE((SELECT deaths FROM lives WHERE world = ?1 AND bot = ?2 ORDER BY hour DESC LIMIT 1), 0))",
             params![world, name.to_lowercase(), name, (at / HOUR) as i64, level, experience as i64, gold, bank],
         ),
+        Note::Depot { bot, contents } => db.execute(
+            "INSERT OR REPLACE INTO depot (world, bot, seen, items) VALUES (?1, ?2, ?3, ?4)",
+            params![world, bot, contents.seen, serde_json::to_string(&contents.items).expect("pairs of numbers")],
+        ),
         Note::Promotion { bot, state } => db.execute(
             "INSERT OR REPLACE INTO promotions (world, bot, promoted, retry_at, needs_banker)
              VALUES (?1, ?2, ?3, ?4, ?5)",
@@ -793,7 +833,7 @@ pub fn check(path: &Path) -> Result<()> {
 /// the day, counted from 1970, so that the names sort by age.
 fn back_up(db: &Connection, path: &Path, now: u64) -> Result<()> {
     let anything = "SELECT 1 FROM moments UNION ALL SELECT 1 FROM diary UNION ALL SELECT 1 FROM lives
-        UNION ALL SELECT 1 FROM hunts LIMIT 1";
+        UNION ALL SELECT 1 FROM hunts UNION ALL SELECT 1 FROM depot LIMIT 1";
     let empty = db.query_row(anything, [], |_| Ok(())).optional()?.is_none();
     if empty {
         return Ok(());
@@ -891,7 +931,34 @@ mod tests {
         assert!(remembered.grounds.is_empty());
         let db = Connection::open(&file).unwrap();
         let version: usize = db.query_row("PRAGMA user_version", [], |row| row.get(0)).unwrap();
-        assert_eq!(version, 6);
+        assert_eq!(version, 7);
+    }
+
+    #[test]
+    fn version_six_gains_a_box_that_follows_its_owner() {
+        let folder = Folder::new("depot");
+        let file = folder.file();
+        {
+            let db = Connection::open(&file).unwrap();
+            db.execute_batch(&MIGRATIONS[..6].concat()).unwrap();
+            db.execute_batch("PRAGMA user_version = 6; INSERT INTO promotions VALUES ('here', 'other', 1, 0, 0);")
+                .unwrap();
+        }
+        let last = Depot { seen: 102, items: vec![(3, 5), (3, 2)] };
+        {
+            let memory = Memory::open(&file, "here").unwrap();
+            assert!(memory.of("Other").0.promotion.promoted);
+            let (before, pen) = memory.of("One");
+            assert!(before.depot.is_none());
+            let pen = pen.unwrap();
+            pen.depot(&Depot { seen: 101, items: vec![(4, 9)] });
+            pen.depot(&last);
+        }
+        rename(&file, "here", &[("One".into(), "Two".into())]).unwrap();
+        let memory = Memory::open(&file, "here").unwrap();
+        assert_eq!(memory.of("Two").0.depot, Some(last));
+        assert!(memory.of("One").0.depot.is_none());
+        assert!(Memory::open(&file, "elsewhere").unwrap().of("Two").0.depot.is_none());
     }
 
     #[test]

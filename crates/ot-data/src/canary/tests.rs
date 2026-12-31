@@ -99,6 +99,23 @@ fn read(dir: &Path) -> Result<GameData, DataError> {
 }
 
 #[test]
+fn only_recipe_items_and_literal_costs_of_addon_scripts_are_ingredients() {
+    let dir = server("ingredients");
+    assert!(read(&dir).unwrap().ingredients.is_empty());
+    std::fs::write(dir.join("data/XML/imbuements.xml"),
+        r#"<imbuements><imbuement><attribute key="item" value="41"/><attribute key="effect" value="42"/></imbuement></imbuements>"#).unwrap();
+    let npc = dir.join("data-town/npc");
+    std::fs::write(
+        npc.join("tailor.lua"),
+        "p:removeItem(43, 2) p:removeItem(id, 1) p:addOutfitAddon(1,1) -- p:removeItem(44,1)",
+    )
+    .unwrap();
+    std::fs::write(npc.join("other.lua"), "p:removeItem(45, 1) -- p:addOutfitAddon(1,1)").unwrap();
+    assert_eq!(read(&dir).unwrap().ingredients, HashSet::from([41, 43]));
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
 fn reads_both_folders_of_a_server() {
     let dir = server("whole");
     let data = read(&dir).unwrap();

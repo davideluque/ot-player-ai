@@ -137,6 +137,20 @@ pub fn read_map(folders: &Folders, items: &ItemTypes) -> Result<(Map, String), D
     Ok((map, id))
 }
 
+fn imbuements(path: &Path) -> Result<std::collections::HashSet<u16>, DataError> {
+    if !path.exists() {
+        return Ok(Default::default());
+    }
+    let bytes = crate::read_file(path)?;
+    let source = String::from_utf8_lossy(&bytes);
+    let doc = roxmltree::Document::parse(&source).map_err(|e| DataError::format(e.to_string()))?;
+    Ok(doc
+        .descendants()
+        .filter(|n| n.has_tag_name("attribute") && n.attribute("key") == Some("item"))
+        .filter_map(|n| n.attribute("value")?.parse().ok())
+        .collect())
+}
+
 /// Everything but the map.
 pub fn read_files(folders: &Folders) -> Result<GameData, DataError> {
     let (data, pack) = (&folders.data, &folders.pack);
@@ -149,7 +163,8 @@ pub fn read_files(folders: &Folders) -> Result<GameData, DataError> {
     items.shoot_out_of_quivers();
     let passages = passages::load(data, &text)?;
 
-    let scripts = npcs::load(&pack.join("npc"))?;
+    let mut ingredients = imbuements(&data.join("XML/imbuements.xml"))?;
+    let scripts = npcs::load(&pack.join("npc"), &mut ingredients)?;
     let (beasts, people) = (folders.beside_map("-monster.xml"), folders.beside_map("-npc.xml"));
     let mut spawns: Vec<Spawn> = within(&beasts, tfs::spawns::load(&beasts))?;
     spawns.retain(|spawn| !spawn.is_npc);
@@ -185,7 +200,7 @@ pub fn read_files(folders: &Folders) -> Result<GameData, DataError> {
     let clothes = data.join("XML/outfits.xml");
     let looks = tfs::outfits::looks(&String::from_utf8_lossy(&crate::read_file(&clothes)?));
     let looks = filled("outfits", &clothes, looks, |l| l.is_empty())?;
-    Ok(GameData { items, spawns, npcs, monsters, passages, spells, foods, looks, ..GameData::default() })
+    Ok(GameData { ingredients, items, spawns, npcs, monsters, passages, spells, foods, looks, ..GameData::default() })
 }
 
 #[cfg(test)]
