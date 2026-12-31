@@ -172,8 +172,10 @@ pub struct Heal {
 /// Attack spells.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Strike {
-    /// The share of its mana it keeps for healing unless it has to fight its way out.
+    /// The share of its mana it usually keeps for healing.
     pub keep_mana: f64,
+    /// With this many monsters beside it, it saves for a strike all around.
+    pub crowd: usize,
     pub runes: Vec<Rune>,
 }
 
@@ -854,7 +856,7 @@ impl Reflexes {
             let below = if player { self.heals_below(heal, me) } else { heal.below };
             health_share(world) < below
         });
-        if hurt || around.knowledge.is_safe(here) {
+        if around.knowledge.is_safe(here) {
             return None;
         }
         self.refused.retain(|_, until| *until > now);
@@ -865,8 +867,12 @@ impl Reflexes {
             c.kind == CreatureKind::Monster && c.health_percent > 0 && c.pos.distance(here) == 1
         };
         let alone = !on_this_floor().any(|c| c.kind == CreatureKind::Player);
-        let among_them = on_this_floor().filter(beside).count() >= 2 && alone;
-        let among_them = among_them && self.ready(Sight::Crowd, world, now);
+        let monsters = on_this_floor().filter(beside).count();
+        let crowd = !player && alone && monsters >= strike.crowd;
+        if hurt && !crowd {
+            return None;
+        }
+        let among_them = monsters >= 2 && alone && self.ready(Sight::Crowd, world, now);
         let clear = distance <= 1 || world.clear_shot(here, foe.pos);
         let reaches = |s: &Spell| {
             if player && !direct(s) {
@@ -886,25 +892,52 @@ impl Reflexes {
         let aimed = |s: &Spell| !s.strikes_around() || distance == 1;
         let level = u32::from(stats.level);
         let known = |s: &&Spell| s.castable_by(me.vocation, level) && !self.refused.contains_key(&s.words);
-        // To cut its way out it spends down to one healing spell, only on the one in its way.
+        let heal = || around.knowledge.healing.iter().filter(known).map(|s| s.mana).min();
+        let spells = around.knowledge.strikes.iter();
+        // Save for the next strike all around even while it cools down.
+        let saving = if crowd {
+            spells.clone().filter(|s| s.strikes_around()).filter(known).map(|s| s.mana).min()
+        } else {
+            None
+        };
         let cornered = self.clearing == Some(foe.id)
             || (self.cutting == Some(foe.id) && self.gets_nowhere(now))
             || (distance == 1 && !ring(here).any(|p| world.standable(p)));
-        let keep = if cornered && !player {
-            around.knowledge.healing.iter().filter(known).map(|s| s.mana).fold(reserve, u32::min)
+        let (keep_for_one, keep_for_all) = if let Some(mana) = saving {
+            if !among_them || !self.stands_a_round(defs, world, around.knowledge, now) {
+                return None;
+            }
+            let carried = world.inventory.items().chain(me.carried);
+            let keep = if !hurt {
+                heal().unwrap_or(reserve)
+            } else if now >= self.next_potion && self.has_health_potion(defs, world, me.vocation, carried) {
+                0
+            } else {
+                heal()?
+            };
+            (mana.saturating_add(keep), keep)
+        } else if hurt {
+            return None;
+        } else if cornered && !player {
+            // Spend down to one heal only on the one in its way.
+            let keep = heal().unwrap_or(reserve).min(reserve);
+            (keep, if distance == 1 { keep } else { reserve })
         } else {
-            reserve
+            (reserve, reserve)
         };
-        let cost = |s: &Spell| s.mana + if aimed(s) { keep } else { reserve };
-        let spells = around.knowledge.strikes.iter();
+        let cost = |s: &Spell| s.mana.saturating_add(if s.strikes_around() { keep_for_all } else { keep_for_one });
         let spell = spells
             .filter(known)
+            .filter(|s| !hurt || s.strikes_around())
             .filter(|s| cost(s) <= stats.mana && reaches(s))
             .filter(|s| self.ready_at.get(&s.words).is_none_or(|at| now >= *at))
             .filter(|s| player || !aimed(s) || !self.dull.spell_in_vain(s, foe, now))
-            .max_by_key(|s| (s.level, s.mana));
+            .max_by_key(|s| (crowd && s.strikes_around(), s.level, s.mana));
         let rune = || {
-            if now < self.next_potion || me.parched || stats.max_health == 0 || health_share(world) < RUNE_HEALTH {
+            if hurt || now < self.next_potion || me.parched {
+                return None;
+            }
+            if stats.max_health == 0 || health_share(world) < RUNE_HEALTH {
                 return None;
             }
             // While hunting, save the next potion for somebody hurt beside it, too.
@@ -1595,18 +1628,27 @@ impl Reflexes {
         defs: &ReflexDefs,
         world: &World,
         vocation: &str,
+        at_hand: impl Iterator<Item = &'a ot_game::Item>,
+    ) -> bool {
+        self.potions_left == Some(0) && !self.has_health_potion(defs, world, vocation, at_hand)
+    }
+
+    fn has_health_potion<'a>(
+        &self,
+        defs: &ReflexDefs,
+        world: &World,
+        vocation: &str,
         mut at_hand: impl Iterator<Item = &'a ot_game::Item>,
     ) -> bool {
         let potions = defs.heal.as_ref().map_or(&[][..], |heal| &heal.potions);
-        self.potions_left == Some(0)
-            && !at_hand.any(|item| {
-                let name = world.items().name(item.id);
-                potions.iter().any(|p| {
-                    p.name.eq_ignore_ascii_case(name)
-                        && p.fits(vocation, world.stats.level)
-                        && !self.refused.contains_key(&p.name)
-                })
+        at_hand.any(|item| {
+            let name = world.items().name(item.id);
+            potions.iter().any(|p| {
+                p.name.eq_ignore_ascii_case(name)
+                    && p.fits(vocation, world.stats.level)
+                    && !self.refused.contains_key(&p.name)
             })
+        })
     }
 
     /// Whether a remedy was tried so lately that the server's next small line
@@ -1882,7 +1924,7 @@ mod tests {
                     fight_back: Some(FightBack { calm_after_seconds: 8.0 }),
                     heal: Some(Heal { below: 0.6, potions: vec!["health potion".into()], mana_potions: Vec::new() }),
                     flee: Some(Flee { below: 0.3, careful_minutes: 30.0 }),
-                    strike: Some(Strike { keep_mana: 0.5, runes: Vec::new() }),
+                    strike: Some(Strike { keep_mana: 0.5, crowd: 3, runes: Vec::new() }),
                 },
                 knowledge: Knowledge::default(),
                 claims: RefCell::new(Claims::default()),
@@ -3607,10 +3649,8 @@ mod tests {
         }
     }
 
-    #[test]
-    fn says_attack_spells_with_mana_to_spare_and_none_that_could_hit_a_bystander() {
-        let mut s = Setup::with_a_temple();
-        let spell = |words: &str, level, mana| Spell {
+    fn knight_spell(words: &str, level: u32, mana: u32) -> Spell {
+        Spell {
             words: words.into(),
             group: "attack".into(),
             level,
@@ -3620,10 +3660,15 @@ mod tests {
             cooldown_ms: 4000,
             group_cooldown_ms: 2000,
             ..Spell::default()
-        };
+        }
+    }
+
+    #[test]
+    fn says_attack_spells_with_mana_to_spare_and_none_that_could_hit_a_bystander() {
+        let mut s = Setup::with_a_temple();
         s.knowledge.strikes = vec![
-            Spell { at_the_target: true, range: 1, ..spell("exori ico", 16, 30) },
-            Spell { around_the_caster: true, ..spell("exori", 35, 115) },
+            Spell { at_the_target: true, range: 1, ..knight_spell("exori ico", 16, 30) },
+            Spell { around_the_caster: true, ..knight_spell("exori", 35, 115) },
         ];
         let here = s.world.pos.unwrap();
         s.health(200, 0, 0.0);
@@ -3645,6 +3690,108 @@ mod tests {
         assert_eq!(s.says(40.0).as_deref(), Some("exori ico"));
         s.world.stats.health = 90;
         assert_eq!(s.says(50.0), None, "healing comes first");
+    }
+
+    fn knight_among(monsters: usize) -> Setup {
+        let mut s = Setup::with_a_temple();
+        s.health(200, 335, 0.0);
+        (s.world.stats.level, s.world.stats.max_mana) = (57, 335);
+        s.knowledge.healing = vec![spell("exura ico", 8, 40, "knight")];
+        s.knowledge.strikes = vec![
+            Spell { at_the_target: true, range: 5, ..knight_spell("exori hur", 15, 40) },
+            Spell { around_the_caster: true, ..knight_spell("exori", 35, 115) },
+        ];
+        let rat = Beast { health: 20, worst_hit: 5, hardest: 5, damage_per_second: 2.0, experience: 5, drops: true };
+        s.knowledge.add_beast("Rat", rat);
+        for (i, p) in ring(s.world.pos.unwrap()).take(monsters).enumerate() {
+            let id = RAT + i as u32;
+            s.appears(id, "Rat", p.x, p.y);
+            s.server_says(Report::CreatureSquare { id, mark: Square::Attacking }, 1.0);
+        }
+        s.reflexes.target = Some(RAT);
+        s
+    }
+
+    #[test]
+    fn among_four_it_strikes_all_around_again_as_soon_as_it_can() {
+        let mut s = knight_among(4);
+        s.knowledge.strikes.push(Spell { at_the_target: true, ..knight_spell("utori kor", 50, 30) });
+        assert_eq!(s.says(1.0).as_deref(), Some("exori"));
+        s.world.stats.mana -= 115;
+        assert_eq!(s.says(3.0), None);
+        assert_eq!(s.says(5.0).as_deref(), Some("exori"));
+    }
+
+    #[test]
+    fn even_boxed_in_it_saves_for_the_next_strike_all_around_and_a_heal() {
+        let mut s = knight_among(8);
+        s.reflexes.ready_at.insert("exori".into(), 5.0);
+        s.world.stats.mana = 194;
+        assert_eq!(s.says(1.0), None);
+        s.world.stats.mana = 195;
+        assert_eq!(s.says(1.1).as_deref(), Some("exori hur"));
+    }
+
+    #[test]
+    fn hurt_it_can_spend_the_last_of_its_mana_only_with_a_potion_at_hand() {
+        let mut s = knight_among(4);
+        (s.world.stats.health, s.world.stats.mana) = (90, 115);
+        assert!(s.attack_as(Me { carried: &[], ..KNIGHT }, 1.0).is_empty());
+        s.reflexes.next_potion = 2.0;
+        assert_eq!(s.says(1.5), None);
+        s.reflexes.refused.insert("health potion".into(), 2.5);
+        assert_eq!(s.says(2.0), None);
+        assert_eq!(s.says(2.5).as_deref(), Some("exori"));
+        s.world.stats.mana = 0;
+        assert!(matches!(s.heal(KNIGHT, 2.6, 2.6).as_slice(), [(_, Deed::UseOnCreature { .. })]));
+    }
+
+    #[test]
+    fn without_a_potion_it_needs_one_heal_left_and_time_to_live_through_a_round() {
+        let mut s = knight_among(4);
+        let me = Me { carried: &[], ..KNIGHT };
+        (s.world.stats.health, s.world.stats.mana) = (90, 154);
+        assert!(s.attack_as(me, 1.0).is_empty());
+        s.world.stats.mana = 155;
+        s.world.stats.health = 20;
+        assert_eq!(s.says(1.1), None, "four blows of five could kill it even with a potion");
+        s.world.stats.health = 90;
+        assert_eq!(s.attack_as(me, 1.2), [Deed::Say(Speech::Say("exori".into()))]);
+    }
+
+    #[test]
+    fn it_spends_the_reserve_only_among_three_or_more_and_alone() {
+        let mut s = knight_among(2);
+        s.world.stats.mana = 155;
+        assert_eq!(s.says(1.0), None);
+        s.world.stats.health = 90;
+        assert_eq!(s.says(1.1), None);
+        let mut s = knight_among(4);
+        s.appears(ME + 1, "Somebody", 105, 100);
+        assert_eq!(s.says(1.0).as_deref(), Some("exori hur"));
+        s.world.stats.health = 90;
+        assert_eq!(s.says(6.0), None);
+        let mut s = knight_among(3);
+        s.world.stats.mana = 155;
+        assert_eq!(s.says(1.0).as_deref(), Some("exori"));
+    }
+
+    #[test]
+    fn boxed_in_on_the_run_it_strikes_all_around_between_heals() {
+        let mut s = knight_among(8);
+        s.reflexes.target = None;
+        s.world.stats.health = 50;
+        assert!(matches!(s.urge(KNIGHT, 1.0), Some(Urge::Flee { .. })));
+        s.act(1.0);
+        assert_eq!(s.reflexes.cutting, Some(RAT));
+        assert_eq!(s.reflexes.target(), Some(RAT));
+        assert_eq!(s.heal(KNIGHT, 1.1, 1.1).len(), 1);
+        s.world.stats.mana -= 40;
+        assert!(!s.reflexes.remedy_pending(2.2));
+        assert!(s.heal(KNIGHT, 2.2, 2.2).is_empty());
+        assert_eq!(s.says(2.2).as_deref(), Some("exori"));
+        s.world.stats.mana -= 115;
+        assert_eq!(s.heal(KNIGHT, 2.9, 2.9).len(), 1);
     }
 
     #[test]
