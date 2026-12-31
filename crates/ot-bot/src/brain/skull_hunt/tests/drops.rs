@@ -60,23 +60,27 @@ fn took(brain: &Brain, world: &World) -> bool {
     brain.pack.carried(world).contains(&Item::new(NUGGET))
 }
 
+/// Everybody who sees it hears of the death.
+fn dies(brain: &mut Brain, world: &World, now: f64) {
+    brain.on_events(world, &[Event::CreatureHealth { id: ANA, old: 5, new: 0 }], now);
+}
+
 #[test]
 fn out_hunting_and_on_the_road_it_goes_for_the_drop_before_hiding() {
     for road in [false, true] {
         let (mut brain, mut world) = if road { meeting(Skull::Red) } else { hunter() };
         brain.temper.hunts_marked = 0.0;
         bag(&mut brain, &mut world);
+        // The very first blow may be the last.
         assert!(decide(&mut brain, &world).contains(&Deed::Attack(ANA)));
         if road {
             world.creatures.get_mut(&ANA).unwrap().pos.x += 2;
         }
-        turn(&mut brain, &world, 11.5);
-        assert!(brain.skull_hunt.target().is_some());
         let at = fall(&mut world);
+        dies(&mut brain, &world, 11.5);
         let out = step(&mut brain, &mut world, 12.0);
         assert!(catch(&out, true) && brain.skull_hunt.target().is_none());
         assert_eq!(brain.status.activity, "looting");
-        assert!(!brain.prowl.lies_in_wait() || !road);
         if road {
             assert_eq!(brain.mover.goal(), Some(at));
             world.pos = at.offset(-1, 0);
@@ -84,7 +88,7 @@ fn out_hunting_and_on_the_road_it_goes_for_the_drop_before_hiding() {
         for now in 13..=19 {
             step(&mut brain, &mut world, f64::from(now));
         }
-        assert!(took(&brain, &world));
+        assert!(took(&brain, &world) && !brain.pack.has_prey());
         assert_eq!(brain.status.activity.contains("keeping out of sight"), !road);
     }
 }
@@ -95,10 +99,13 @@ fn a_friend_who_joined_leaves_the_body_to_the_first() {
     let (mut second, mut other) = joining::joined(&first, 2);
     bag(&mut first, &mut world);
     bag(&mut second, &mut other);
-    turn(&mut first, &world, 11.5);
+    // Not even one that takes from real players helps itself here.
+    Rc::make_mut(&mut second.behavior).temperaments.steal_from_real_players = true;
     turn(&mut second, &other, 11.5);
     fall(&mut other);
     fall(&mut world);
+    dies(&mut second, &other, 11.6);
+    dies(&mut first, &world, 11.7);
     for now in 12..=20 {
         assert!(!opened(&step(&mut second, &mut other, f64::from(now))));
         step(&mut first, &mut world, f64::from(now));
@@ -107,22 +114,42 @@ fn a_friend_who_joined_leaves_the_body_to_the_first() {
 }
 
 #[test]
-fn nothing_is_its_own_that_falls_after_it_let_go() {
-    let (mut brain, mut world) = joining::leader();
-    bag(&mut brain, &mut world);
-    turn(&mut brain, &world, 11.5);
-    world.creatures.get_mut(&ANA).unwrap().skull = Skull::None;
-    turn(&mut brain, &world, 12.0);
-    turn(&mut brain, &world, 12.5);
-    fall(&mut world);
-    for now in 13..=20 {
-        assert!(!opened(&step(&mut brain, &mut world, f64::from(now))));
+fn nothing_is_its_own_that_falls_after_the_hunt_or_is_somebody_elses() {
+    for skull_gone in [true, false] {
+        let (mut brain, mut world) = joining::leader();
+        bag(&mut brain, &mut world);
+        let ana = world.creatures.get_mut(&ANA).unwrap();
+        if skull_gone {
+            ana.skull = Skull::None;
+        } else {
+            ana.name = "Eve".into();
+        }
+        // The hunt and the life end one right after the other, with no turn between.
+        brain.on_events(&world, &[], 11.5);
+        fall(&mut world);
+        dies(&mut brain, &world, 11.6);
+        assert!(!brain.pack.has_prey());
+        for now in 12..=20 {
+            assert!(!opened(&step(&mut brain, &mut world, f64::from(now))));
+        }
     }
 }
 
 #[test]
+fn with_something_at_it_the_body_waits() {
+    let (mut brain, mut world) = joining::leader();
+    bag(&mut brain, &mut world);
+    let at = fall(&mut world);
+    dies(&mut brain, &world, 11.5);
+    appears(&mut world, RAT, "Rat", at);
+    brain.on_events(&world, &[Event::AttackedBy { id: RAT }], 11.9);
+    turn(&mut brain, &world, 12.0);
+    assert_ne!(brain.status.activity, "looting");
+}
+
+#[test]
 fn ordinary_defence_with_a_body_takes_the_same_turns_and_draws_with_hunts_off() {
-    for may_steal in [false, true] {
+    for (may_steal, far) in [(false, false), (true, false), (true, true)] {
         let (mut on, mut world) = meeting(Skull::Yellow);
         let (mut off, _) = meeting(Skull::Yellow);
         Rc::make_mut(&mut off.behavior).hunts.skulls = false;
@@ -139,7 +166,11 @@ fn ordinary_defence_with_a_body_takes_the_same_turns_and_draws_with_hunts_off() 
                     brain.reflexes.struck_by(ANA, now);
                 }
             } else if second == 20 {
+                // Too far to reach: on the road that is not worth a step.
+                world.creatures.get_mut(&ANA).unwrap().pos.x += if far { 2 } else { 0 };
                 fall(&mut world);
+                dies(&mut on, &world, now);
+                dies(&mut off, &world, now);
             }
             let out = turn(&mut off, &world, now);
             assert_eq!(out, turn(&mut on, &world, now));
@@ -152,6 +183,6 @@ fn ordinary_defence_with_a_body_takes_the_same_turns_and_draws_with_hunts_off() 
             looked |= opened(&out);
         }
         assert!(fought);
-        assert_eq!(looked, may_steal);
+        assert_eq!(looked, may_steal && !far);
     }
 }

@@ -182,6 +182,8 @@ enum Whose {
     Own,
     /// A player it has beaten itself, and may take from.
     Beaten,
+    /// A player who fell while it hunted them.
+    Prey,
     /// Somebody else's monster, which it had an eye on.
     Others,
     /// It just lay there, with nobody about.
@@ -190,7 +192,7 @@ enum Whose {
 
 impl Whose {
     fn is_its_own(self) -> bool {
-        matches!(self, Whose::Own | Whose::Beaten)
+        matches!(self, Whose::Own | Whose::Beaten | Whose::Prey)
     }
 }
 
@@ -364,8 +366,6 @@ pub struct Pack {
     /// Real players, and monsters one has had a hand in. They stay theirs, whoever fights them
     /// later, and also when the thief forgets the rest.
     of_real: HashMap<u32, Theirs>,
-    /// The player it hunts, while it does. What they drop it may take.
-    pub(super) prey: Option<u32>,
     /// Which fights are its own, whatever it is doing.
     fights: super::hunting::OwnFights,
     job: Option<Job>,
@@ -1085,7 +1085,6 @@ impl Pack {
                 }
             }
         }
-        self.prey = self.prey.filter(|id| target == Some(*id));
         if let Some((bands, me)) = &self.band {
             let kept = bands.borrow_mut().kept_for(*me);
             let lies = |(at, below)| Lies { at, since: now, whose: Whose::Own, pile: Pile::on(below) };
@@ -1115,7 +1114,7 @@ impl Pack {
     /// `plainly` so, or one of themselves, unless the bot may take from them.
     fn is_real_players(&self, id: u32, plainly: bool) -> bool {
         let theirs = self.of_real.get(&id).filter(|theirs| theirs.plainly || !plainly);
-        theirs.is_some_and(|theirs| !(theirs.player && (self.players_too || self.prey == Some(id))))
+        theirs.is_some_and(|theirs| !(theirs.player && self.players_too))
     }
 
     /// Follows what is real players'. Where that falls the bot has no business, whoever
@@ -1226,10 +1225,27 @@ impl Pack {
         self.job.is_some() || !self.bodies.is_empty()
     }
 
-    /// Whether the body of a player it has beaten lies there for it.
-    pub fn has_beaten(&self) -> bool {
+    /// The player it hunted has just fallen `at` this place. How many bodies lay there `below`
+    /// is not always known. One who only joined the hunt leaves theirs to the `first`.
+    pub(super) fn prey_fell(
+        &mut self,
+        world: &World,
+        id: u32,
+        at: Position,
+        below: Option<usize>,
+        first: bool,
+        now: f64,
+    ) {
+        self.watched = self.watched.filter(|was| was.id != id);
+        let near = world.pos.is_some_and(|here| here.z == at.z && here.distance(at) <= BODY_TILES);
+        if let Some(below) = below.filter(|_| near && first) {
+            self.bodies.push(Lies { at, since: now, whose: Whose::Prey, pile: Pile::on(below) });
+        }
+    }
+
+    pub(super) fn has_prey(&self) -> bool {
         let job = self.job.as_ref().map(|job| job.whose);
-        job.into_iter().chain(self.bodies.iter().map(|lies| lies.whose)).any(|whose| whose == Whose::Beaten)
+        job.into_iter().chain(self.bodies.iter().map(|lies| lies.whose)).any(|whose| whose == Whose::Prey)
     }
 
     pub fn has_bodies_of_its_own(&self) -> bool {
@@ -1393,7 +1409,8 @@ impl Pack {
             // A body that is not the bot's yet (a thief's find) waits its moment.
             let ripe = |lies: &Lies| lies.since <= now && (self.free || lies.whose.is_its_own());
             let ripe = (0..self.bodies.len()).filter(|i| ripe(&self.bodies[*i]));
-            let nearest = ripe.min_by_key(|i| self.bodies[*i].at.distance(here));
+            let nearest =
+                ripe.min_by_key(|i| (self.bodies[*i].whose != Whose::Prey, self.bodies[*i].at.distance(here)));
             let Some(i) = nearest else { return false };
             let Lies { at, whose, pile, .. } = self.bodies.remove(i);
             self.lying.is_done_with(at, now);
@@ -1437,7 +1454,7 @@ impl Pack {
         let asked = [self.asked, self.quiver_asked].map(|asked| asked.map(|(number, _)| number));
         let Some(number) = job.open else {
             let a_players = |item: u16| things.is_a_players_body(&world.items().name(item).to_lowercase());
-            let may = self.players_too || job.whose == Whose::Beaten;
+            let may = self.players_too || matches!(job.whose, Whose::Beaten | Whose::Prey);
             let body = job.pile.above.and_then(|above| bodies_on(world, job.at).get(above).copied());
             let body = body.filter(|(_, item)| may || !a_players(*item));
             let asked_for = job.asked;

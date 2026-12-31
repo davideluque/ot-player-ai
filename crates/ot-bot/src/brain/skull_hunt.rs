@@ -4,6 +4,7 @@
 mod meetings;
 
 use self::meetings::Meeting;
+use super::pack::bodies_on;
 use super::relations::Tie;
 use super::temperament::People;
 use super::{company, duel, pieces, quarrel, reflexes, tree, Brain, RealPlayers, Topic, World};
@@ -66,6 +67,8 @@ struct Chase {
     name: String,
     began: Option<f64>,
     died: bool,
+    /// Where they stood when it last looked, and how many bodies lay there.
+    stood: Option<(Position, usize)>,
 }
 
 #[derive(Default)]
@@ -160,7 +163,18 @@ impl Brain {
         };
         // Close the gate even when the last strike was too long ago to claim the kill.
         if let Some(chase) = &mut self.skull_hunt.chase {
-            chase.died |= fell(chase.id);
+            let (id, there) = (chase.id, world.creatures.get(&chase.id).filter(|c| c.name == chase.name));
+            if let (false, true, Some((at, below)), Some(there)) = (chase.died, fell(id), chase.stood, there) {
+                // They may have taken a last step. While they stand there the bodies below can be told.
+                let below = match there.pos == at {
+                    true => Some(below),
+                    false => there.visible.then(|| bodies_on(world, there.pos).len()),
+                };
+                let first =
+                    self.skull_hunt.meetings.get(&chase.name.to_lowercase()).is_some_and(|m| m.joining.is_none());
+                self.pack.prey_fell(world, id, there.pos, below, first, now);
+            }
+            chase.died |= fell(id);
         }
         self.reflexes.struck_players.retain(|(id, name, at)| {
             now - *at <= KILL_WITHIN_SECONDS && world.creatures.get(id).is_none_or(|c| c.name == *name)
@@ -398,7 +412,7 @@ impl Brain {
                 continue;
             }
             if self.rng.chance(chance) {
-                hunt.chase = Some(Chase { id, name: foe.name.clone(), began: None, died: false });
+                hunt.chase = Some(Chase { id, name: foe.name.clone(), began: None, died: false, stood: None });
             } else {
                 bands.skull_hunts.release(&foe.name, self.shared.owner, false);
             }
@@ -477,9 +491,6 @@ impl Brain {
             let Some(mark) = colour(world.creatures[&chase.id].skull) else { return };
             chase.began = Some(now);
             self.skull_hunt.struck = true;
-            // One body, one bot: those who join leave it to the first.
-            let first = self.skull_hunt.meetings.get(&chase.name.to_lowercase()).is_some_and(|m| m.joining.is_none());
-            self.pack.prey = first.then_some(chase.id);
             people.picks_on_for(&chase.name, now, tree::PICKED_FIGHT_SECONDS + LAST_BLOWS);
             let Some(meeting) = self.skull_hunt.meetings.get_mut(&chase.name.to_lowercase()) else { return };
             meeting.fought = true;
@@ -495,6 +506,8 @@ impl Brain {
             };
             people.tell_for_good(Topic::Fight.story(line), now);
         }
+        let Some(chase) = &mut self.skull_hunt.chase else { return };
+        chase.stood = world.creatures.get(&chase.id).map(|c| (c.pos, bodies_on(world, c.pos).len()));
     }
 
     pub(super) fn finish_skull_hunt(&mut self, why: &str, now: f64) {
