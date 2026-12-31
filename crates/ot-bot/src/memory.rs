@@ -527,7 +527,7 @@ impl Memory {
         let all = read(&db, world, now).with_context(|| format!("cannot read {}", path.display()))?;
         let (notes, inbox) = channel();
         let players = read_peace(&db, world, now)?;
-        let peace = Peace { players, notes: Some(notes.clone()), ..Peace::default() };
+        let peace = Peace { players, notes: Some(notes.clone()) };
         let (path, world) = (path.to_path_buf(), world.to_string());
         let thread =
             std::thread::Builder::new().name("memory".into()).spawn(move || write_down(&db, &path, &world, &inbox))?;
