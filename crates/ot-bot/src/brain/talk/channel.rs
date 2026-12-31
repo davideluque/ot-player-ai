@@ -264,7 +264,8 @@ impl Talker {
         // Between two monsters only who calls it by its name gets an answer.
         if let Some(answer) = self.channel.answer.take_if(|answer| scene.can_chat || answer.named) {
             if clock < room.answer_at {
-                if answer.named {
+                // The pause may be its own, after its last answer to the same person.
+                if answer.named || room.talking(me, &answer.to.to_lowercase(), clock, false) {
                     self.channel.answer = Some(answer);
                 }
                 return;
@@ -794,6 +795,31 @@ mod tests {
         assert!(play(&mut cat, &there, 11..21).is_empty());
         cat.clock = || 1_800_000_008.0;
         assert_eq!(play(&mut cat, &there, 21..30).len(), 1);
+    }
+
+    #[test]
+    fn a_quick_second_question_waits_out_the_pause_after_the_first_answer() {
+        let (mut ben, here) = bot("Ben");
+        play(&mut ben, &here, 2..10);
+        ben.on_events(&here, &[heard(&here, "Visitor", "ben lvl?")], 10.0);
+        assert_eq!(play(&mut ben, &here, 11..21).len(), 1);
+        ben.on_events(&here, &[heard(&here, "Visitor", "where are you hunting?")], 21.0);
+        let due = ben.talker.channel.answer.as_ref().expect("it goes on talking").due.ceil() as u32;
+        assert!(play(&mut ben, &here, 21..due + 2).is_empty());
+        ben.clock = || 1_800_000_008.0;
+        assert_eq!(play(&mut ben, &here, due + 2..due + 5).len(), 1);
+    }
+
+    #[test]
+    fn it_never_says_that_it_is_a_bot_too() {
+        for seed in 0..20 {
+            let (mut ben, here) = bot("Ben");
+            ben.rng = Rng::seeded(seed);
+            play(&mut ben, &here, 2..10);
+            ben.on_events(&here, &[heard(&here, "Visitor", "ben, i am a bot, and you?")], 10.0);
+            let said = play(&mut ben, &here, 11..25).join(" ");
+            assert!(!said.is_empty() && !said.contains("too") && !said.contains("same"), "{said}");
+        }
     }
 
     #[test]
