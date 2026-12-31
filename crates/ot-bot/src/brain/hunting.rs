@@ -374,7 +374,7 @@ fn is_safe(ground: &Ground, hunter: &Hunter) -> bool {
 }
 
 /// The land to keep out of on any walk: around every ground that does not suit.
-/// Where that would cover the town it lives in, no way at all would lead out: there
+/// Where that covers the town it lives in, it would hardly find a way out: there
 /// it passes through a wide ground, out of reach of each single monster on it.
 pub fn fears(knowledge: &Knowledge, from: Position, hunter: &Hunter) -> Vec<(Position, u32)> {
     let grounds: Vec<_> = knowledge.grounds_from(from).into_iter().filter(|g| !suits(g, hunter)).collect();
