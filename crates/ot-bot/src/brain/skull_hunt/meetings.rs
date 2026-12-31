@@ -1,0 +1,89 @@
+//! A change of skull or creature id does not buy another roll.
+
+use super::{colour, reachable, Brain, Hunt, Position, World};
+use crate::brain::pace;
+use crate::world::Creature;
+use ot_game::{CreatureKind, Direction, Skull};
+
+const OUT_OF_SIGHT: f64 = 180.0;
+const JUST_IN: f64 = 30.0;
+const TRY_AGAIN: f64 = 4.0;
+
+#[derive(Default)]
+pub(super) struct Meeting {
+    seen: f64,
+    id: u32,
+    pub(super) wait_until: f64,
+    retry_at: f64,
+    decide_at: Option<f64>,
+    pub(super) decided: bool,
+}
+
+// A bot can't see a login, only someone appearing away from the screen edge and passages.
+fn just_in(world: &World, here: Position, at: Position) -> bool {
+    let around = Direction::ALL.into_iter().filter_map(|dir| at.step(dir));
+    !around.chain([at]).any(|p| !world.rules.sight.can_see(here, p) || world.changes_place(p))
+}
+
+impl Hunt {
+    pub(in crate::brain) fn thinking(&self, name: &str) -> Option<f64> {
+        let meeting = self.meetings.get(name)?;
+        meeting.decide_at.filter(|_| !meeting.decided && !self.crowded && self.turn >= meeting.wait_until)
+    }
+
+    pub(in crate::brain) fn blocked(&self, name: &str, now: f64) -> bool {
+        self.meetings.get(name).is_some_and(|m| now < m.retry_at)
+    }
+}
+
+impl Brain {
+    pub(in crate::brain) fn meet_skulls(&mut self, world: &World, here: Position, now: f64) {
+        let enabled = self.hunts_skulls();
+        let hunt = &mut self.skull_hunt;
+        let last = std::mem::replace(&mut hunt.turn, now);
+        hunt.due.clear();
+        hunt.meetings.retain(|_, m| now - m.seen < OUT_OF_SIGHT);
+        if !enabled && hunt.meetings.is_empty() {
+            return;
+        }
+        let marked =
+            |c: &&Creature| c.kind == CreatureKind::Player && c.id != world.player_id && c.skull != Skull::None;
+        hunt.crowded = world.visible_creatures().filter(marked).nth(1).is_some();
+        let (least, most) = self.behavior.company.skull_seconds;
+        for c in world.visible_creatures() {
+            if c.name.is_empty()
+                || c.kind != CreatureKind::Player
+                || c.id == world.player_id
+                || c.pos.z != here.z
+                || c.health_percent == 0
+            {
+                continue;
+            }
+            let key = c.name.to_lowercase();
+            if !enabled && !hunt.meetings.contains_key(&key) {
+                continue;
+            }
+            let meeting = hunt.meetings.entry(key).or_default();
+            if (meeting.id != c.id || meeting.seen != last) && just_in(world, here, c.pos) {
+                meeting.wait_until = now + JUST_IN;
+            }
+            meeting.id = c.id;
+            meeting.seen = now;
+            if !enabled || colour(c.skull).is_none() || meeting.decided || now < meeting.retry_at {
+                continue;
+            }
+            if meeting.decide_at.is_none() {
+                if !reachable(world, here, c.pos) {
+                    meeting.retry_at = now + TRY_AGAIN;
+                    continue;
+                }
+                meeting.decide_at = Some(now + self.rng.range(least, most));
+            }
+            let ready = self.reflexes.ready(pace::Sight::Foe(c.id), world, now);
+            if ready && now >= meeting.wait_until && meeting.decide_at.is_some_and(|at| now >= at) {
+                hunt.due.push(c.id);
+            }
+        }
+        hunt.due.sort_by_key(|id| (here.distance(world.creatures[id].pos), *id));
+    }
+}

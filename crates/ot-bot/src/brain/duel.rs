@@ -591,12 +591,18 @@ impl Brain {
         }
         // One who attacks may be fought off, and nobody a moment longer than they do.
         let defends = self.behavior.temperaments.real_players == RealPlayers::Defend;
-        let attackers = if defends { self.names_of_attackers(world, now) } else { Vec::new() };
+        let players = &self.behavior.temperaments;
+        let attackers = if defends || !players.never_hunted.is_empty() {
+            self.names_of_attackers(world, now)
+        } else {
+            Vec::new()
+        };
         let helping = self.reflexes.helping.and_then(|id| world.creatures.get(&id));
         let may_fight = |name: &str| {
-            self.may_fight(name)
-                || attackers.iter().any(|at| at == name)
-                || (defends && helping.is_some_and(|c| c.name == name))
+            let defence = attackers.iter().any(|at| at == name) || helping.is_some_and(|c| c.name == name);
+            let allowed = self.may_fight(name);
+            !self.reflexes.return_blow(name, now)
+                && ((allowed && players.may_hunt(name)) || (defence && (defends || allowed)))
         };
         let may_fight: Vec<String> = world
             .visible_creatures()
@@ -693,7 +699,20 @@ impl Brain {
         let may_defend = self.behavior.temperaments.real_players != RealPlayers::Off;
         let online = Rc::clone(&self.shared.online);
         let may_fight = |name: &str| may_defend || online.borrow().contains(&name.to_lowercase());
-        let advice = self.duels.tick(&eye, may_fight, people, (&mut self.voice, out), &mut self.rng, now);
+        // We started this fight. A return blow only tells us whether to run.
+        let hunted = self.skull_hunt.target().filter(|id| blows.iter().any(|(who, _)| who == id));
+        let advice = if let Some(id) = hunted {
+            let foe = &world.creatures[&id];
+            let runs = self.fleeing || odds(&eye, foe, people).ratio() < GOING_BADLY;
+            let away = if runs && shut_out(world) {
+                way_out(eye.knowledge, here, foe.pos, &mut self.rng)
+            } else {
+                None
+            };
+            Advice { runs, away, ..Advice::default() }
+        } else {
+            self.duels.tick(&eye, may_fight, people, (&mut self.voice, out), &mut self.rng, now)
+        };
         let Advice { fights, stopped, runs, stays, .. } = advice;
         let (begins, easy) = self.quarrels.weigh_quarrels(&eye, people, gives_way, self.clock, now);
         let marked = tree::is_marked(world) || world.conditions.has(ot_game::Condition::ProtectionZoneBlock);
@@ -705,7 +724,7 @@ impl Brain {
             let (lines, voice) = (&self.behavior.temperaments.quarrel_lines, &mut self.voice);
             self.quarrels.answer(&name, &mood, lines, people, voice, &mut self.rng, now);
         }
-        let choice = self.skull_choice(&eye, people, now);
+        let choices = self.skull_choices(&eye, people, now);
         let request = self.request_for_help(world, &eye, here, may_fight, people, now);
         if let Some(id) = stopped {
             self.reflexes.they_stopped(id);
@@ -716,6 +735,7 @@ impl Brain {
             || !blows.is_empty()
             || harmless
             || kit.armed != pack::Armed::Ready
+            || self.reflexes.backing_off(now)
             || self.skull_hunt.target().is_some()
             || self.rescuer.whom().is_some();
         // Monsters come first, for whoever helps as for whoever is struck.
@@ -729,8 +749,8 @@ impl Brain {
             self.reflexes.stand_down(&mut self.mover, out);
         }
         self.reflexes.helping = helping;
-        if let Some((id, chance)) = choice.filter(|_| !busy && help.is_none()) {
-            self.choose_skull(world, id, chance);
+        if !busy && help.is_none() {
+            self.choose_skull(world, &choices);
         }
         let fights = fights.or(helping);
         Response { monsters, at_it, advice: Advice { fights, ..advice }, help, begins, easy, hides }
