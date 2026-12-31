@@ -315,6 +315,9 @@ pub struct Lines {
     pub blow_came_back: &'static str,
     /// Follows the one who was struck in that line: "You lose", "A rat loses".
     pub blow_lost: &'static str,
+    /// The full verb for another creature, and the units of health loss (not mana).
+    pub other_lost: &'static str,
+    pub hitpoints: &'static [&'static str],
     /// What the server calls the player in a line about the player itself.
     pub you: &'static str,
     /// The whole line for one who eats and can eat no more.
