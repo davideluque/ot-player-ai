@@ -832,15 +832,17 @@ impl Brain {
             return None;
         }
         let chosen = self.hunting_ground().filter(|g| tree::is_on(g, here));
-        let nearest = || {
-            let region = knowledge.region(here);
-            knowledge
-                .grounds
-                .iter()
-                .filter(|g| g.region == region && tree::is_on(g, here))
-                .min_by_key(|g| g.center.distance(here))
-        };
-        chosen.or_else(nearest).map(|g| g.center)
+        chosen.or_else(|| self.nearest_ground(here)).map(|g| g.center)
+    }
+
+    pub(super) fn nearest_ground(&self, here: Position) -> Option<&crate::knowledge::Ground> {
+        let knowledge = &self.shared.knowledge;
+        let region = knowledge.region(here);
+        knowledge
+            .grounds
+            .iter()
+            .filter(|g| g.region == region && tree::is_on(g, here))
+            .min_by_key(|g| g.center.distance(here))
     }
 
     // Only death costs experience. Keep the last standing before the loss,
