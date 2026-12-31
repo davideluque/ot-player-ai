@@ -62,6 +62,8 @@ pub(super) struct Hunt {
     due: Vec<u32>,
     crowded: bool,
     chase: Option<Chase>,
+    /// Only a hunt that got as far as attacking can leave a mark behind.
+    pub(super) struck: bool,
     /// Cleared at the gate each turn. Reuse only the checks of the ground, at the same two tiles.
     checked: Cell<Option<(f64, Position, Position, u32)>>,
     /// When this turn began.
@@ -157,6 +159,16 @@ impl Brain {
 
     pub(super) fn hunts_skulls(&self) -> bool {
         self.behavior.hunts.skulls && self.behavior.temperaments.real_players != RealPlayers::Off
+    }
+
+    /// Check before releasing a chase. The mark can arrive with the last blow
+    /// or in the first update after it. Once clear, a new block is unrelated.
+    pub(super) fn remember_skull_mark(&mut self, world: &World) {
+        if !self.hunts_skulls()
+            || (self.skull_hunt.chase.is_none() && !world.conditions.has(Condition::ProtectionZoneBlock))
+        {
+            self.skull_hunt.struck = false;
+        }
     }
 
     /// Checked both when deciding and independently before each attack and cast.
@@ -393,9 +405,10 @@ impl Brain {
         out: &mut Vec<Deed>,
     ) -> Option<u32> {
         let id = self.skull_hunt.target()?;
-        let advice = fight.response.advice;
+        let duel::Response { advice, armed, .. } = fight.response;
         let (reason, lost) = match self.check_chase(world, people, now) {
             Err(why) => (why, false),
+            Ok(_) if !armed => ("nothing left to fight with", advice.runs),
             Ok(_) if advice.runs || advice.stays => ("getting away", true),
             Ok(_) if fight.response.monsters > 0 => ("under attack", false),
             Ok(_) => return Some(id),
@@ -414,6 +427,7 @@ impl Brain {
             }
             let Some(mark) = colour(world.creatures[&chase.id].skull) else { return };
             chase.began = Some(now);
+            self.skull_hunt.struck = true;
             people.picks_on_for(&chase.name, now, tree::PICKED_FIGHT_SECONDS + LAST_BLOWS);
             let line = format!("goes for {}, who has a {mark} skull", chase.name);
             people.tell_for_good(Topic::Fight.story(line), now);
@@ -662,6 +676,35 @@ runes = [{ name = "bolt rune", vocations = ["druid"], count = 5, health = 500, k
             assert_eq!(attacked, bot);
             assert_eq!(after.news().iter().any(|s| s.contains("leaves because of a player")), !bot);
         }
+    }
+
+    #[test]
+    fn a_marked_defender_takes_the_same_turns_and_draws_with_skull_hunts_on_or_off() {
+        let (mut on, mut world) = meeting(Skull::Yellow);
+        let (mut off, _) = meeting(Skull::Yellow);
+        Rc::make_mut(&mut off.behavior).hunts.skulls = false;
+        let mut fought = false;
+        for second in 10..35 {
+            let now = f64::from(second);
+            if second < 20 {
+                for brain in [&mut on, &mut off] {
+                    let text = "You lose 2 hitpoints due to an attack by Ana.".into();
+                    brain.on_events(&world, &[Event::Message { class: Notice::Event, text }], now);
+                }
+            }
+            let deeds = turn(&mut on, &world, now);
+            assert_eq!(deeds, turn(&mut off, &world, now));
+            assert_eq!(on.news(), off.news());
+            assert_eq!(on.status.activity, off.status.activity);
+            let sample = |mut rng: Rng| [(); 4].map(|_| rng.next_u64());
+            assert_eq!(sample(on.rng.clone()), sample(off.rng.clone()));
+            assert!(!on.prowl.lies_in_wait() && !off.prowl.lies_in_wait());
+            if deeds.contains(&Deed::Attack(ANA)) {
+                fought = true;
+                world.conditions = Conditions::NONE.with(Condition::ProtectionZoneBlock);
+            }
+        }
+        assert!(fought);
     }
 
     #[test]
@@ -1137,6 +1180,81 @@ runes = [{ name = "bolt rune", vocations = ["druid"], count = 5, health = 500, k
         ana.speed = world.rules.walking.speed_at(5);
         passage(&mut world, HOLE);
         (brain, world)
+    }
+
+    #[test]
+    fn only_the_mark_from_its_own_hunt_keeps_it_out_of_sight() {
+        let (mut brain, mut world) = hunter();
+        brain.temper.hunts_marked = 0.0;
+        let ground = brain.trip;
+        assert!(decide(&mut brain, &world).contains(&Deed::Attack(ANA)));
+        world.conditions = Conditions::NONE.with(Condition::ProtectionZoneBlock);
+        turn(&mut brain, &world, 11.5);
+        assert!(brain.skull_hunt.target().is_some() && !brain.prowl.lies_in_wait());
+        assert!(!brain.news().iter().any(|line| line.contains("mark of a fight")));
+        world.creatures.get_mut(&ANA).unwrap().skull = Skull::Yellow;
+        let near = world.pos.unwrap().offset(1, 0).unwrap();
+        appears(&mut world, RAT, "Snake", near);
+        for now in [12.0, 13.0] {
+            assert!(!turn(&mut brain, &world, now).contains(&Deed::Attack(RAT)));
+            assert!(brain.status.activity.contains("keeping out of sight"));
+            assert_eq!(brain.trip, ground);
+        }
+        world.conditions = Conditions::NONE;
+        let out = turn(&mut brain, &world, 14.0);
+        assert!(brain.news().iter().any(|line| line.contains("comes out again: the mark is gone")));
+        assert!(brain.plan_fights && out.contains(&Deed::Attack(RAT)), "{out:?}");
+        world.conditions = Conditions::NONE.with(Condition::ProtectionZoneBlock);
+        turn(&mut brain, &world, 15.0);
+        assert!(!brain.prowl.lies_in_wait());
+    }
+
+    #[test]
+    fn a_blow_while_hiding_still_makes_it_run() {
+        for struck in [false, true] {
+            let (mut brain, mut world) = hunter();
+            let flee = reflexes::Flee { below: 0.5, careful_minutes: 0.0 };
+            Rc::make_mut(&mut brain.behavior).reflexes.flee = Some(flee);
+            brain.temper.hunts_marked = 0.0;
+            assert!(decide(&mut brain, &world).contains(&Deed::Attack(ANA)));
+            world.conditions = Conditions::NONE.with(Condition::ProtectionZoneBlock);
+            world.creatures.remove(&ANA);
+            turn(&mut brain, &world, 12.0);
+            turn(&mut brain, &world, 13.0);
+            assert!(brain.status.activity.contains("keeping out of sight"), "{}", brain.status.activity);
+            let ben = ANA + 1;
+            let at = world.pos.unwrap().offset(-1, 0).unwrap();
+            appears(&mut world, ben, "Ben", at);
+            world.stats.health = 20;
+            if struck {
+                brain.reflexes.struck_by(ben, 20.0);
+            }
+            turn(&mut brain, &world, 20.0);
+            assert_eq!(brain.fleeing, struck);
+            assert_eq!(brain.status.activity.contains("keeping out of sight"), !struck, "{}", brain.status.activity);
+        }
+    }
+
+    #[test]
+    fn on_the_road_the_mark_changes_nothing() {
+        let (mut brain, mut world) = meeting(Skull::Red);
+        assert!(decide(&mut brain, &world).contains(&Deed::Attack(ANA)));
+        brain.trip = None;
+        world.conditions = Conditions::NONE.with(Condition::ProtectionZoneBlock);
+        world.creatures.get_mut(&ANA).unwrap().skull = Skull::Yellow;
+        turn(&mut brain, &world, 12.0);
+        assert!(!brain.status.activity.contains("keeping out of sight"));
+        assert!(!brain.news().iter().any(|line| line.contains("mark of a fight")));
+    }
+
+    #[test]
+    fn losing_the_weapon_ends_the_hunt_before_another_cast() {
+        let (mut brain, mut world) = meeting(Skull::Red);
+        assert!(decide(&mut brain, &world).contains(&Deed::Attack(ANA)));
+        world.inventory[Slot::LeftHand] = None;
+        let out = turn(&mut brain, &world, 12.0);
+        assert!(catch(&out, true) && !spell(&out) && !rune(&out));
+        assert!(brain.news().contains(&"lets Ana go: nothing left to fight with".to_string()));
     }
 
     #[test]

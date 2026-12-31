@@ -568,6 +568,7 @@ pub(super) struct Encounter<'a> {
 pub(super) struct Response {
     pub(super) monsters: usize,
     pub(super) at_it: usize,
+    pub(super) armed: bool,
     pub(super) advice: Advice,
     pub(super) help: Option<reflexes::Urge>,
     pub(super) begins: bool,
@@ -599,6 +600,7 @@ impl Brain {
     /// Drops any target the bot may not fight, whatever led to it.
     pub(super) fn keep_the_peace(&mut self, world: &World, now: f64, out: &mut Vec<Deed>) {
         self.saw_player_fall(world, &[], now);
+        self.remember_skull_mark(world);
         // Even under "full", and even for another bot, the hunt needs fresh permission.
         if self.skull_hunt.target().is_some() {
             let allowed = self.guard_skull_hunt(world, now);
@@ -720,8 +722,12 @@ impl Brain {
         let advice = self.duels.tick(&eye, may_fight, people, (&mut self.voice, out), &mut self.rng, now);
         let Advice { fights, stopped, runs, stays, .. } = advice;
         let (begins, easy) = self.quarrels.weigh_quarrels(&eye, people, gives_way, self.clock, now);
-        let marked = tree::is_marked(world) || world.conditions.has(ot_game::Condition::ProtectionZoneBlock);
-        let marked = marked && self.temper.attacks;
+        let blocked = world.conditions.has(Condition::ProtectionZoneBlock);
+        // On the road it just walks on: the block is soon over.
+        let after_hunt = blocked && self.skull_hunt.struck && self.trip.is_some();
+        // While it still hunts, it has no wish to hide.
+        let marked = self.skull_hunt.target().is_none()
+            && (after_hunt || (self.temper.attacks && (tree::is_marked(world) || blocked)));
         let hides = self.prowl.hides(marked, &self.temper, people, &mut self.rng, now);
         // Somebody goes on taking what is its own: words first, and then it depends.
         for name in self.quarrels.open() {
@@ -758,7 +764,7 @@ impl Brain {
         self.reflexes.helping = helping;
         self.choose_skull(world, &choices, help.is_some());
         let fights = fights.or(helping);
-        Response { monsters, at_it, advice: Advice { fights, ..advice }, help, begins, easy, hides }
+        Response { monsters, at_it, armed, advice: Advice { fights, ..advice }, help, begins, easy, hides }
     }
 }
 
