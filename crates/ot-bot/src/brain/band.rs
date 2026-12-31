@@ -977,6 +977,55 @@ pub(super) mod tests {
     }
 
     #[test]
+    fn a_follower_stays_with_its_share_until_it_has_tried_to_open_it() {
+        use crate::world::tests::DEAD_RAT;
+        use ot_game::{Item, Report, Thing};
+
+        let (mut world, _) = hunting::tests::scene(&[(0x1000_0002, "A", 104, 100, 100)]);
+        let here = world.pos.unwrap();
+        let leader = Position::new(104, 100, 7);
+        let body = Position::new(99, 100, 7);
+        let mut brain = invited(&world, here);
+        Rc::make_mut(&mut brain.behavior).pack.loot =
+            Some(pack::Loot { take: vec![], free_ounces: 0, food: 0, worth: None, keep: vec![] });
+        brain.tick(&world, 3.0, &mut Vec::new());
+        assert_eq!(brain.mover.goal(), Some(leader));
+
+        // The leader saw both fall. The second is ours, but our hands are still busy.
+        let mut bands = brain.shared.bands.borrow_mut();
+        bands.set_out(1);
+        assert!(bands.mine(1, RAT, leader, 0));
+        assert!(!bands.mine(1, RAT + 1, body, 0));
+        drop(bands);
+        let add = Report::TileAdd { pos: body, stack_pos: 1, thing: Thing::Item(Item::new(DEAD_RAT)) };
+        world.apply(add, 3.1, &mut Vec::new());
+        brain.pack.asks(3.1, &mut brain.rng);
+        let mut out = Vec::new();
+        brain.tick(&world, 3.1, &mut out);
+        assert_eq!(brain.mover.goal(), None, "it stops following four tiles away");
+
+        // One step was already on its way. Three tiles from the leader, the walk
+        // back to the body must last more than two ticks without being restarted.
+        world.pos = here.offset(1, 0);
+        for now in [3.2, 3.3, 3.4] {
+            brain.tick(&world, now, &mut out);
+            assert_eq!(brain.mover.goal(), Some(body));
+        }
+        world.pos = Some(here);
+        brain.tick(&world, 3.5, &mut out);
+        assert_eq!(brain.mover.goal(), None);
+        assert!(!brain.pack.hands_free(3.5));
+        brain.tick(&world, 5.2, &mut out);
+        assert!(out.iter().any(|d| matches!(d, Deed::UseItem { item_id: DEAD_RAT, .. })));
+
+        // No answer. It gives up on this body and catches up.
+        brain.tick(&world, 7.3, &mut out);
+        assert!(!brain.pack.has_bodies());
+        brain.tick(&world, 7.4, &mut out);
+        assert_eq!(brain.mover.goal(), Some(leader));
+    }
+
+    #[test]
     fn the_archer_waits_a_moment_for_the_knight_but_not_for_another_archer() {
         use crate::world::tests::{ARROW, BOW};
         use ot_game::{Item, Slot};
