@@ -139,11 +139,22 @@ pub struct Hunts {
     pub enemy: f64,
     pub far_from_safety: u32,
     pub weakest: f64,
+    pub peace_days: u32,
+    pub peace_minutes: u32,
 }
 
 impl Default for Hunts {
     fn default() -> Self {
-        Self { skulls: false, stranger: 0.6, rival: 0.75, enemy: 0.9, far_from_safety: 15, weakest: 0.5 }
+        Self {
+            skulls: false,
+            stranger: 0.6,
+            rival: 0.75,
+            enemy: 0.9,
+            far_from_safety: 15,
+            weakest: 0.5,
+            peace_days: 3,
+            peace_minutes: 60,
+        }
     }
 }
 
@@ -365,8 +376,14 @@ fn parse_hunts(entry: &Value, at: String) -> Result<Hunts> {
     if weakest == 0.0 {
         bail!("{at}: `weakest` must be greater than zero");
     }
+    let defaults = Hunts::default();
+    let peace_days = f.tiles_in("peace_days", 1, u32::MAX)?.unwrap_or(defaults.peace_days);
+    let peace_minutes = f.tiles_in("peace_minutes", 1, u32::MAX)?.unwrap_or(defaults.peace_minutes);
+    if u64::from(peace_minutes) > u64::from(peace_days) * 24 * 60 {
+        bail!("{at}: peace after an escape cannot last longer than after a death");
+    }
     f.finish()?;
-    Ok(Hunts { skulls, stranger, rival, enemy, far_from_safety, weakest })
+    Ok(Hunts { skulls, stranger, rival, enemy, far_from_safety, weakest, peace_days, peace_minutes })
 }
 
 fn parse_goal(name: &str, value: &Value, at: String) -> Result<GoalDef> {
@@ -1612,6 +1629,11 @@ weakest = 0.5
         let settings = format!("{GOOD}{hunts}");
         let expected = Hunts { skulls: true, ..Hunts::default() };
         assert_eq!(load(&settings).unwrap().hunts, expected);
+        let custom = load(&format!("{settings}peace_days = 2\npeace_minutes = 15")).unwrap();
+        assert_eq!(custom.hunts, Hunts { peace_days: 2, peace_minutes: 15, ..expected });
+        for bad in ["peace_days = 0", "peace_days = 1.5", "peace_minutes = -1", "peace_minutes = 4321"] {
+            assert!(load(&format!("{settings}{bad}")).is_err());
+        }
         for (from, to) in [
             ("skulls = true", "skulls = 1"),
             ("skulls = true", "skulls = true\nwhite = true"),

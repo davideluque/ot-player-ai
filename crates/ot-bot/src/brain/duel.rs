@@ -583,6 +583,13 @@ impl Brain {
         self.behavior.temperaments.real_players == RealPlayers::Full || online.contains(&name.to_lowercase())
     }
 
+    /// The peace after a death is for real players. Among themselves the bots go on as ever,
+    /// but for the skull hunt.
+    pub(super) fn left_in_peace(&self, name: &str) -> bool {
+        self.shared.bands.borrow().peace.holds(name, (self.clock)() as u64)
+            && !self.shared.bots.borrow().contains(&name.to_lowercase())
+    }
+
     fn names_of_attackers(&self, world: &World, now: f64) -> Vec<String> {
         let name = |id: u32| world.creatures.get(&id).map(|c| c.name.clone());
         let blows = self.reflexes.blows_of_players(world, now).into_iter();
@@ -591,6 +598,7 @@ impl Brain {
 
     /// Drops any target the bot may not fight, whatever led to it.
     pub(super) fn keep_the_peace(&mut self, world: &World, now: f64, out: &mut Vec<Deed>) {
+        self.saw_player_fall(world, &[], now);
         // Even under "full", and even for another bot, the hunt needs fresh permission.
         if self.skull_hunt.target().is_some() {
             let allowed = self.guard_skull_hunt(world, now);
@@ -600,14 +608,14 @@ impl Brain {
         // One who attacks may be fought off, and nobody a moment longer than they do.
         let defends = self.behavior.temperaments.real_players == RealPlayers::Defend;
         let players = &self.behavior.temperaments;
-        let attackers =
-            if defends || !players.never_hunted.is_empty() { self.names_of_attackers(world, now) } else { Vec::new() };
+        let attackers = self.names_of_attackers(world, now);
         let helping = self.reflexes.helping.and_then(|id| world.creatures.get(&id));
         let may_fight = |name: &str| {
             let defence = attackers.iter().any(|at| at == name) || helping.is_some_and(|c| c.name == name);
             let allowed = self.may_fight(name);
             !self.reflexes.return_blow(name, now)
-                && ((allowed && players.may_hunt(name)) || (defence && (defends || allowed)))
+                && ((defence && (defends || allowed))
+                    || (allowed && players.may_hunt(name) && !self.left_in_peace(name)))
         };
         let may_fight: Vec<String> = world
             .visible_creatures()

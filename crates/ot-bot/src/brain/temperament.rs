@@ -520,6 +520,23 @@ impl People {
         );
     }
 
+    /// Each death counts, even when two fights end a few minutes apart.
+    pub(super) fn avenged(&mut self, name: &str) {
+        let now = today();
+        let grudge = self.known.get_mut(&name.to_lowercase()).filter(|b| b.score(now) < 0.0);
+        let bond = grudge.map(|bond| {
+            bond.note(What::Avenged, now);
+            *bond
+        });
+        self.keep(name, What::Avenged, bond);
+        let line = if bond.is_some() {
+            format!("bears less of a grudge after {name} fell in the fight")
+        } else {
+            format!("fought until {name} fell")
+        };
+        self.lasting.push(line);
+    }
+
     /// Somebody took something out of the body of what the bot had killed.
     pub fn stole(&mut self, name: &str, now: f64) {
         self.befell(

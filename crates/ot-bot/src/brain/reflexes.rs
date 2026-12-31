@@ -339,6 +339,8 @@ pub struct Reflexes {
     aim: Option<Aim>,
     /// The player for whom the safety catch is off.
     catch_off: Option<u32>,
+    /// Whom it struck, and when last. A burn can kill after the fight has moved on.
+    pub(super) struck_players: Vec<(u32, String, f64)>,
     /// The creature the server was last asked to attack, and when.
     target: Option<u32>,
     asked_at: f64,
@@ -1252,6 +1254,9 @@ impl Reflexes {
             }
             (s, &s.words)
         };
+        if player {
+            self.struck_player(foe, now);
+        }
         self.struck_with = Some((name.clone(), now));
         self.ready_at.insert(name.clone(), now + world.rules.fights.spell_seconds(attack.cooldown_ms));
         let pause = world.rules.fights.group_seconds(attack.group_cooldown_ms);
@@ -1694,6 +1699,11 @@ impl Reflexes {
         beside.filter(|c| !in_vain(c)).or_else(better).or(beside).or_else(shoots).map(|c| c.id)
     }
 
+    pub(super) fn struck_player(&mut self, foe: &Creature, now: f64) {
+        self.struck_players.retain(|(id, ..)| *id != foe.id);
+        self.struck_players.push((foe.id, foe.name.clone(), now));
+    }
+
     /// Fights this creature: asks the server to attack it and keeps next to it,
     /// or as far off as the weapon in hand allows.
     /// Returns its name; `None` when it is no longer there.
@@ -1748,7 +1758,12 @@ impl Reflexes {
         }
         self.aim = Some(aim);
         if self.target == Some(id) {
-            self.dull.strikes(around.world, foe, reach, distance <= reach && clear, now);
+            let in_reach = distance <= reach && clear;
+            self.dull.strikes(around.world, foe, reach, in_reach, now);
+            // The server keeps swinging without another attack request.
+            if foe.kind == CreatureKind::Player && in_reach {
+                self.struck_player(foe, now);
+            }
         }
         let nothing_since = aim.unchanged_since.max(self.asked_at);
         let beast = foe.kind == CreatureKind::Monster && self.target == Some(id);
@@ -1799,21 +1814,22 @@ impl Reflexes {
 
     /// A player's blow landed on the bot. The server tells only of the blows
     /// that land, so one counts for longer than a monster's.
-    pub fn struck_by(&mut self, id: u32, now: f64) {
+    pub fn struck_by(&mut self, id: u32, now: f64) -> bool {
         if self.spares(id, now) {
-            return;
+            return false;
         }
         // A change of floor ends the fight, but we remember a persistent attacker for a minute.
         self.player_blows.retain(|_, (last, _)| now - *last < 60.0);
         let mut repeated = false;
         if let Some(&(last, went_on)) = self.player_blows.get(&id) {
             if now - last < 0.5 {
-                return; // Several notices of the same blow.
+                return false; // Several notices of the same blow.
             }
             repeated = went_on || now - last <= LET_GO_SECONDS;
         }
         self.player_blows.insert(id, (now, repeated));
         self.attackers.insert(id, now + PLAYER_BLOW_LINGERS_SECONDS);
+        true
     }
 
     pub(super) fn went_on(&self, id: u32) -> bool {
@@ -1847,11 +1863,10 @@ impl Reflexes {
     /// The server tells of a burn or a poison in the words of a blow, long after the one who
     /// brought it has stopped. So while the bot has such a thing, only blows that come
     /// quicker than that one after the other say that somebody still strikes.
-    pub fn told_of_blow(&mut self, id: u32, conditions: Conditions, now: f64) {
+    pub fn told_of_blow(&mut self, id: u32, conditions: Conditions, now: f64) -> bool {
         let before = self.last_told.insert(id, now);
-        if !self.lingers(conditions, now) || before.is_some_and(|at| now - at < TICK_SECONDS) {
-            self.struck_by(id, now);
-        }
+        let quick = before.is_some_and(|at| now - at < TICK_SECONDS);
+        (!self.lingers(conditions, now) || quick) && self.struck_by(id, now)
     }
 
     /// Nobody the bot may not fight stays its target, however it came to that

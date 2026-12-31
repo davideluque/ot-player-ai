@@ -461,6 +461,7 @@ impl Brain {
         let temper = behavior.temperaments.of(&shared.born, shared.temperament.as_deref());
         shared.people.borrow_mut().begin_session();
         shared.people.borrow_mut().draw_the_lines(&behavior.relations);
+        shared.bands.borrow_mut().peace.limit(|died| behavior.hunts.peace_seconds(died));
         let status = MindStatus { temperament: temper.name.clone(), ..MindStatus::default() };
         let pace = pace::Pace::of(&personality, rng.clone().next_u64());
         let nowhere = nowhere::Nowhere::of(&personality, rng.clone().next_u64());
@@ -605,6 +606,7 @@ impl Brain {
         // The chances may have changed: yesterday's choices do not stand.
         self.shared.people.borrow_mut().forget_choices();
         self.shared.people.borrow_mut().draw_the_lines(&behavior.relations);
+        self.shared.bands.borrow_mut().peace.limit(|died| behavior.hunts.peace_seconds(died));
         self.voice.slips(talk::slips(&behavior));
         self.pack.set_supplies(&behavior.pack);
         self.in_city = None;
@@ -689,7 +691,7 @@ impl Brain {
     }
 
     pub fn leave(&mut self, out: &mut Vec<Deed>) {
-        self.finish_skull_hunt("leaving the game", false, self.skull_hunt.turn);
+        self.finish_skull_hunt("leaving the game", self.skull_hunt.turn);
         self.reflexes.stand_down(&mut self.mover, out);
         self.pack.leave_the_bodies(out);
         self.end_trip();
@@ -985,9 +987,12 @@ impl Brain {
         let online = Rc::clone(&self.shared.online);
         // The ordinary prowler gets no second choice about a skull, even on another bot.
         let hunts = self.behavior.hunts.skulls;
+        let bands = Rc::clone(&self.shared.bands);
+        let (bots, clock) = (Rc::clone(&self.shared.bots), self.clock);
         let fair_game = move |name: &str| {
             behavior.temperaments.may_hunt(name)
                 && (attack_real || online.borrow().contains(&name.to_lowercase()))
+                && (!bands.borrow().peace.holds(name, clock() as u64) || bots.borrow().contains(&name.to_lowercase()))
                 && !(hunts
                     && company::by_name(world, name)
                         .is_some_and(|c| matches!(c.skull, ot_game::Skull::Red | ot_game::Skull::Black)))

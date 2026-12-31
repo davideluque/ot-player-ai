@@ -651,6 +651,7 @@ async fn run_with(
     }
     setup.wardrobe.borrow_mut().rename(&renamed);
     setup.memory = Memory::open(&config.paths.runtime.join("memory.sqlite"), &config.world())?;
+    setup.bands.borrow_mut().peace = std::mem::take(&mut setup.memory.peace);
     log::line("otbot", format!("{} bot(s) remember somebody in this world", setup.memory.len()));
     setup.recorder = Recorder::open(&config.learning, &config.paths.runtime)?;
     if config.learning.record {

@@ -161,12 +161,9 @@ impl Brain {
                 visit.fallback = None;
             }
         }
-        self.skull_hunt.saw_death(events);
         let died = events.contains(&Event::Died);
         let visit = self.visit.as_ref().map(|v| v.center);
         if died {
-            let both = self.skull_hunt.target().is_some_and(|id| world.dead_creature(id).is_some());
-            self.finish_skull_hunt("died in the fight", both, now);
             self.in_city = None;
             // Death makes the pack forget which bag was open.
             self.finish_visit(world, now);
@@ -232,6 +229,10 @@ impl Brain {
                 self.last_step = now;
             }
             self.mover.on_event(event, now, &mut self.rng);
+        }
+        self.saw_player_fall(world, events, now);
+        if died {
+            self.finish_skull_hunt("died in the fight", now);
         }
         let mut people = self.shared.people.borrow_mut();
         people.highest_level = people.highest_level.max(self.level_alive);
@@ -327,6 +328,16 @@ impl Brain {
             && !self.goes_along_with(by)
     }
 
+    fn break_peace(&self, player: &crate::world::Creature, now: f64) {
+        if player.health_percent == 0
+            || self.reflexes.helping == Some(player.id)
+            || self.reflexes.return_blow(&player.name, now)
+        {
+            return;
+        }
+        self.shared.bands.borrow_mut().peace.end(&player.name, (self.clock)() as u64);
+    }
+
     /// The server tells who struck whom. "You lose 12 hitpoints due to an attack
     /// by Ana." names a player who struck the bot (the black square is drawn
     /// only around monsters); "A rat loses 9 hitpoints due to an attack by
@@ -379,7 +390,9 @@ impl Brain {
                         people.happened(News::Hit, player.name.clone(), now);
                     }
                 }
-                self.reflexes.told_of_blow(player.id, world.conditions, now);
+                if self.reflexes.told_of_blow(player.id, world.conditions, now) {
+                    self.break_peace(player, now);
+                }
             }
         } else if reflexes::health_share(world) < IN_TROUBLE_SHARE
             && mine.any(|mine| who.to_lowercase().ends_with(&mine))

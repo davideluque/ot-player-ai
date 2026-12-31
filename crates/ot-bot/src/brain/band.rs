@@ -96,6 +96,7 @@ struct Band {
 
 #[derive(Debug, Default)]
 pub struct Bands {
+    pub(crate) peace: crate::memory::Peace,
     pub(super) skull_hunts: super::skull_hunt::Claims,
     mates: HashMap<u32, (Mate, Instant)>,
     bands: Vec<Band>,
