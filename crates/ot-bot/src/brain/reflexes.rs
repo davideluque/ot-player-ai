@@ -2606,11 +2606,13 @@ mod tests {
 
     #[test]
     fn a_late_answer_to_a_drink_is_still_its_own_when_the_danger_has_passed() {
+        let me = Me { vocation: "paladin", ..KNIGHT };
         let mut s = Setup::new();
+        // The server where a friend's help reads almost like one's own.
+        s.world.rules = crate::profile::Profile::named("canary-860").unwrap().rules();
         s.knowledge.healing = vec![spell("small", 1, 6, "paladin"), spell("great", 8, 90, "paladin")];
         s.health(100, 10, 0.0);
         s.reflexes.runs_for_life = true;
-        let me = Me { vocation: "paladin", ..KNIGHT };
         assert!(matches!(s.heal(me, 0.0, 0.0)[..], [(_, Deed::UseOnCreature { .. })]));
         s.reflexes.runs_for_life = false;
         s.text(Notice::Status, "You were healed by Ana for 5 hitpoints.", 0.05);
