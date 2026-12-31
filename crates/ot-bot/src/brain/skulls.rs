@@ -11,6 +11,8 @@ const STAYS_SECONDS: f64 = 15.0;
 pub(super) enum Decision {
     Thinking(f64),
     Watching,
+    /// Watches only as long as it could win.
+    Stronger,
     /// Until when, and the place it left.
     Left {
         until: f64,
@@ -79,7 +81,9 @@ impl Brain {
                     continue;
                 }
                 // Once on guard it keeps watching even at the edge of the screen.
-                if matches!(self.skulls.get(&name), Some(Decision::Watching)) || within_reach(world, here, c.pos) {
+                if matches!(self.skulls.get(&name), Some(Decision::Watching | Decision::Stronger))
+                    || within_reach(world, here, c.pos)
+                {
                     let weighs = self.hunts_players() && self.behavior.hunts.for_skull(c.skull);
                     let thinks = self.hunts_players() && self.behavior.hunts.considers(c.skull);
                     let at = if thinks { self.skull_hunt.thinking(&name) } else { None };
@@ -111,11 +115,17 @@ impl Brain {
                 .skulls
                 .entry(name)
                 .or_insert_with(|| Decision::Thinking(at.unwrap_or_else(|| now + self.rng.range(least, most))));
-            let thinks = self.skull_hunt.target() == Some(id) || matches!(choice, Decision::Thinking(at) if now < *at);
-            let decides = matches!(choice, Decision::Thinking(_)) || (weighs && matches!(choice, Decision::Watching));
+            // Only a skull it hunts can be watched, so over an old score the hunt decides first.
+            let thinks = self.skull_hunt.target() == Some(id)
+                || (!weighs && at.is_some())
+                || matches!(choice, Decision::Thinking(at) if now < *at);
+            let decides = matches!(choice, Decision::Thinking(_) | Decision::Stronger)
+                || (weighs && matches!(choice, Decision::Watching));
             if !thinks && !waits && decides {
-                if (stays && (!weighs || threats == 1)) || (weighs && can_watch) {
+                if stays && (!weighs || threats == 1) {
                     *choice = Decision::Watching;
+                } else if weighs && can_watch {
+                    *choice = Decision::Stronger;
                 } else {
                     let until = now + self.behavior.company.stay_away_minutes * 60.0;
                     *choice = Decision::Left { until, place: place.unwrap_or(here) };

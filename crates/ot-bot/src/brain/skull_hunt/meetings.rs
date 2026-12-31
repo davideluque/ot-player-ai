@@ -117,7 +117,7 @@ impl Brain {
                 continue;
             }
             // The first sighting starts the reaction timer, unless the delay can be zero.
-            reassess |= least == 0.0 || self.skulls.contains_key(&key);
+            reassess |= (least == 0.0 && super::colour(c.skull).is_some()) || self.skulls.contains_key(&key);
             // Only a refusal alone leaves a chance to join. Keep checking both players
             // while we wait for the reaction or for a monster to let go.
             let can_join = skull && rules.joins > 0.0 && hunt.chase.is_none() && !meeting.fought;

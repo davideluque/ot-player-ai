@@ -921,7 +921,8 @@ impl Brain {
             self.sees_skulls(world, here, &blows, &mut people, now, false)
         });
         self.answer_place(now, out);
-        let gives_way = !self.skulls.is_empty() || self.company.gives_way(now, self.behavior.company.stay_away_minutes);
+        let gives_way =
+            assess || !self.skulls.is_empty() || self.company.gives_way(now, self.behavior.company.stay_away_minutes);
         if gives_way {
             self.pack.hands_off(out);
         }

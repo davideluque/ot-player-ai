@@ -438,7 +438,9 @@ impl Brain {
                 && c.health_percent > 0
                 && colour(c.skull).is_some()
         });
-        armed
+        // Just arrived, it has not yet seen what it carries.
+        self.in_the_game_since.is_some_and(|at| now - at >= super::SETTLE_IN_SECONDS)
+            && armed
             && eye.armed
             && super::dull::weapon(world).is_some()
             && world.stats.max_health > 0
@@ -1782,7 +1784,7 @@ runes = [{ name = "bolt rune", vocations = ["druid"], count = 5, health = 500, k
             assert!(!decide(&mut brain, &world).contains(&Deed::Attack(ANA)));
             turn(&mut brain, &world, 12.0);
             assert_eq!(brain.gets_out.is_none(), watches, "{level} {mana}");
-            assert_eq!(matches!(brain.skulls["ana"], crate::brain::skulls::Decision::Watching), watches);
+            assert_eq!(matches!(brain.skulls["ana"], crate::brain::skulls::Decision::Stronger), watches);
         }
     }
 
@@ -1793,7 +1795,7 @@ runes = [{ name = "bolt rune", vocations = ["druid"], count = 5, health = 500, k
             brain.personality.brave = 0.2;
             Rc::make_mut(&mut brain.behavior).hunts.red.stranger = 0.0;
             decide(&mut brain, &world);
-            assert!(matches!(brain.skulls["ana"], crate::brain::skulls::Decision::Watching));
+            assert!(matches!(brain.skulls["ana"], crate::brain::skulls::Decision::Stronger));
             match change {
                 "stronger" => {
                     world.creatures.get_mut(&ANA).unwrap().visible = false;
@@ -1816,6 +1818,39 @@ runes = [{ name = "bolt rune", vocations = ["druid"], count = 5, health = 500, k
             turn(&mut brain, &world, 14.0);
             assert!(brain.gets_out.is_some(), "{change}");
             assert_eq!(brain.refusals(), ["lets Ana be: not today"]);
+        }
+    }
+
+    #[test]
+    fn who_watched_an_easy_opponent_leaves_when_the_skull_is_no_longer_hunted() {
+        let (mut brain, mut world) = meeting(Skull::Red);
+        brain.personality.brave = 0.2;
+        Rc::make_mut(&mut brain.behavior).hunts.red.stranger = 0.0;
+        decide(&mut brain, &world);
+        assert!(brain.gets_out.is_none());
+        Rc::make_mut(&mut brain.behavior).hunts.white = Default::default();
+        world.creatures.get_mut(&ANA).unwrap().skull = Skull::White;
+        turn(&mut brain, &world, 12.0);
+        assert_eq!(brain.gets_out, Some(12.0));
+    }
+
+    #[test]
+    fn just_arrived_it_does_not_count_on_its_weapon() {
+        let (mut brain, world) = meeting(Skull::Red);
+        brain.personality.brave = 0.2;
+        brain.in_the_game_since = Some(5.0);
+        decide(&mut brain, &world);
+        assert_eq!(brain.gets_out, Some(11.0));
+    }
+
+    #[test]
+    fn hands_off_the_loot_in_the_first_moment_without_a_delay_too() {
+        for mark in [Skull::None, Skull::Red] {
+            let (mut brain, world) = meeting(mark);
+            Rc::make_mut(&mut brain.behavior).company.skull_seconds = (0.0, 5.0);
+            let here = world.pos.unwrap();
+            let nearby = brain.notice_players(&world, here, &|_: &str| false, 10.0, &mut Vec::new());
+            assert_eq!(nearby.gives_way, mark == Skull::Red);
         }
     }
 
@@ -1852,7 +1887,7 @@ runes = [{ name = "bolt rune", vocations = ["druid"], count = 5, health = 500, k
             assert!(brain.skull_hunt.due.is_empty());
             assert_eq!(brain.gets_out.is_some(), second == Some(45));
             if second != Some(45) {
-                assert!(matches!(brain.skulls["ana"], crate::brain::skulls::Decision::Watching));
+                assert!(matches!(brain.skulls["ana"], crate::brain::skulls::Decision::Stronger));
             }
         }
     }
