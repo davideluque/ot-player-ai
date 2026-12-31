@@ -1754,6 +1754,8 @@ runes = [{ name = "bolt rune", vocations = ["druid"], count = 5, health = 500, k
         assert!(!hunter.news().iter().any(|line| line.contains("peace")));
         let blow = "You lose 12 hitpoints due to an attack by Ana.";
         other.reflexes.spare(ANA, "ana".into(), 6.0);
+        other.clock = || 100_006.0;
+        hunter.clock = || 100_006.0;
         other.on_blow(&elsewhere, blow, 2.0);
         hunter.on_blow(&world, &format!("{blow}  (damage reflection)"), 11.5);
         assert!(hunter.shared.bands.borrow().peace.holds("Ana", 100_000));
@@ -1772,6 +1774,7 @@ runes = [{ name = "bolt rune", vocations = ["druid"], count = 5, health = 500, k
         assert!(hunter.shared.bands.borrow().peace.holds("Ana", 100_000));
         assert!(hunter.shared.people.borrow().picked_on("Ana", 30.0));
         world.creatures.get_mut(&ANA).unwrap().health_percent = 100;
+        hunter.clock = || 100_018.0;
         hunter.on_events(&world, &[Event::AttackedBy { id: ANA }], 17.99);
         assert!(hunter.shared.bands.borrow().peace.holds("Ana", 100_000));
         hunter.on_blow(&world, "You lose 12 hitpoints due to an attack by Ana.", 30.0);
@@ -1783,12 +1786,27 @@ runes = [{ name = "bolt rune", vocations = ["druid"], count = 5, health = 500, k
         let (mut brain, world) = let_go(RealPlayers::Defend);
         let text = "You lose 2 hitpoints due to an attack by Ana.".into();
         let hit = [Event::Message { class: Notice::Event, text }];
+        // Old enough to be ended, but for the truce.
+        brain.clock = || 100_006.0;
         brain.on_events(&world, &hit, 17.99);
         // A mark alone may be a burn that still hurts.
         brain.on_events(&world, &[Event::AttackedBy { id: ANA }], 18.0);
         assert!(brain.shared.bands.borrow().peace.holds("Ana", 100_000));
         brain.on_events(&world, &hit, 18.5);
         assert!(!brain.shared.bands.borrow().peace.holds("Ana", 100_000));
+    }
+
+    #[test]
+    fn a_last_blow_at_a_hunter_that_runs_does_not_cost_them_the_hour() {
+        let (mut brain, world) = meeting(Skull::Red);
+        assert!(decide(&mut brain, &world).contains(&Deed::Attack(ANA)));
+        let people = Rc::clone(&brain.shared.people);
+        brain.end_skull_hunt("getting away", true, 12.0, &mut people.borrow_mut());
+        for (at, clock, holds) in [(13.0, (|| 100_001.0) as fn() -> f64, true), (19.0, || 100_007.0, false)] {
+            brain.clock = clock;
+            brain.on_blow(&world, "You lose 12 hitpoints due to an attack by Ana.", at);
+            assert_eq!(brain.shared.bands.borrow().peace.holds("Ana", 100_007), holds);
+        }
     }
 
     #[test]
@@ -1808,7 +1826,9 @@ runes = [{ name = "bolt rune", vocations = ["druid"], count = 5, health = 500, k
     fn a_second_opponent_does_not_make_it_forget_whom_it_struck_before() {
         let (mut brain, mut world) = meeting(Skull::Red);
         assert!(decide(&mut brain, &world).contains(&Deed::Attack(ANA)));
-        brain.reflexes.struck_players.push((ANA + 1, "Ben".into(), 11.5));
+        let ben = Creature { id: ANA + 1, name: "Ben".into(), ..world.creatures[&ANA].clone() };
+        brain.reflexes.struck_player(&ben, 11.5);
+        assert_eq!(brain.reflexes.struck_players.len(), 2);
         world.creatures.get_mut(&ANA).unwrap().health_percent = 0;
         turn(&mut brain, &world, 12.0);
         let bands = brain.shared.bands.borrow();
@@ -1838,6 +1858,7 @@ runes = [{ name = "bolt rune", vocations = ["druid"], count = 5, health = 500, k
     fn killing_in_self_defence_after_a_hunt_starts_three_days_of_peace() {
         let (mut brain, mut world) = let_go(RealPlayers::Defend);
         // Too late to count as a kill from the hunt.
+        brain.clock = || 100_013.0;
         let fought = (25..45).map(f64::from).find(|&now| {
             brain.on_blow(&world, "You lose 2 hitpoints due to an attack by Ana.", now);
             turn(&mut brain, &world, now).contains(&Deed::Attack(ANA))

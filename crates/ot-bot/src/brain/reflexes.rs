@@ -1699,7 +1699,7 @@ impl Reflexes {
         beside.filter(|c| !in_vain(c)).or_else(better).or(beside).or_else(shoots).map(|c| c.id)
     }
 
-    fn struck_player(&mut self, foe: &Creature, now: f64) {
+    pub(super) fn struck_player(&mut self, foe: &Creature, now: f64) {
         self.struck_players.retain(|(id, ..)| *id != foe.id);
         self.struck_players.push((foe.id, foe.name.clone(), now));
     }

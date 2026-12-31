@@ -335,7 +335,7 @@ impl Brain {
         {
             return;
         }
-        self.shared.bands.borrow_mut().peace.end(&player.name);
+        self.shared.bands.borrow_mut().peace.end(&player.name, (self.clock)() as u64);
     }
 
     /// The server tells who struck whom. "You lose 12 hitpoints due to an attack

@@ -951,7 +951,7 @@ why = ["why"]
         let friend = &mut friends[0];
         friend.brain.shared.people.borrow_mut().stole("Ana", 12.0);
         let now = crate::wardrobe::today();
-        bands.borrow_mut().peace.begin("Ana", now, 3600, false);
+        bands.borrow_mut().peace.begin("Ana", now - 10, 3600, false);
         friend.hit("Ana", 12.1);
         let mut announcements = 0;
         for p in [&mut caller, friend] {

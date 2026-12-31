@@ -444,6 +444,8 @@ impl Diary {
     }
 }
 
+const LAST_BLOWS_SECONDS: u64 = 6;
+
 #[derive(Clone, Copy, Debug)]
 struct Pause {
     began: u64,
@@ -480,9 +482,11 @@ impl Peace {
         announce
     }
 
-    pub fn end(&mut self, name: &str) {
+    /// They struck a bot. In the first seconds that still belongs to the fight before.
+    pub fn end(&mut self, name: &str, now: u64) {
         let who = name.to_lowercase();
-        if self.players.remove(&who).is_some() {
+        if self.players.get(&who).is_some_and(|p| now >= p.began + LAST_BLOWS_SECONDS) {
+            self.players.remove(&who);
             self.write(who, None);
         }
     }
@@ -1056,7 +1060,9 @@ mod tests {
             assert!(!memory.peace.holds("Ana", now + 3 * DAY));
             assert!(memory.peace.holds("Ben", now + HOUR - 1));
             assert!(!memory.peace.holds("Ben", now + HOUR));
-            memory.peace.end("BeN");
+            memory.peace.end("BeN", now + 5);
+            assert!(memory.peace.holds("Ben", now + 5));
+            memory.peace.end("BeN", now + 6);
             memory.peace.limit(|died| if died { DAY } else { HOUR });
         }
         let db = Connection::open(&file).unwrap();
