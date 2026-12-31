@@ -72,12 +72,12 @@ impl Brain {
                 {
                     continue;
                 }
-                if self.hunts_skulls() && self.skull_hunt.blocked(&name, now) {
+                if self.hunts_players() && self.skull_hunt.blocked(&name, now) {
                     continue;
                 }
                 // Once on guard it keeps watching even at the edge of the screen.
                 if matches!(self.skulls.get(&name), Some(Decision::Watching)) || within_reach(world, here, c.pos) {
-                    let at = if self.hunts_skulls() && self.behavior.hunts.considers(c.skull) {
+                    let at = if self.hunts_players() && self.behavior.hunts.considers(c.skull) {
                         self.skull_hunt.thinking(&name)
                     } else {
                         None

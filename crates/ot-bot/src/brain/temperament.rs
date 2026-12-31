@@ -212,6 +212,7 @@ pub(super) const KILLED_WITHIN_SECONDS: f64 = 3.0;
 const SORE_HALF_SECONDS: f64 = 12.0 * 3600.0;
 /// So many of the things somebody did are kept in mind, the latest ones.
 const MOMENTS: usize = 200;
+const OWN_DOING_SECONDS: u64 = 3600;
 
 /// Who the bot has met, by lower-case name, and what it decided about them
 /// lately. It outlives a session: a bot that died and came back is the same
@@ -221,6 +222,8 @@ pub struct People {
     known: HashMap<String, Bond>,
     /// What they did, oldest first.
     moments: Vec<Moment>,
+    /// Keep the latest even when a busy week pushes it out of the last 200 entries.
+    pub(super) last_avenged: Option<u64>,
     /// When it hunted with whom, oldest first, in seconds since 1970.
     hunts: HashMap<String, Vec<u64>>,
     /// Where the lines between friend, rival and the rest are.
@@ -299,6 +302,7 @@ impl People {
             people.picked_at = Some(at);
             people.picked_on.push((moment.name.to_lowercase(), at + PICKED_ON_SECONDS));
         }
+        people.last_avenged = remembered.moments.iter().filter(|m| m.what == What::Avenged).map(|m| m.at).max();
         people.moments = remembered.moments;
         people.voyages = remembered.voyages;
         people.highest_level = remembered.grounds.values().map(|h| h.died_level.max(h.ran_level)).max().unwrap_or(0);
@@ -518,9 +522,11 @@ impl People {
         self.helped_against.get(&name.to_lowercase()).is_some_and(|until| now + self.session_began < *until)
     }
 
-    /// Somebody attacked the bot. Not held against those it went for first.
+    /// Somebody attacked the bot. Not held against those it went for first, nor against anybody
+    /// while it helps a friend: they may be helping theirs.
     pub fn hurt(&mut self, name: &str, now: f64) {
-        if self.picked_on(name, now) || self.helped_against(name, now) {
+        let helping = self.helped_against.values().any(|until| now + self.session_began < *until);
+        if helping || self.picked_on(name, now) {
             return;
         }
         self.at_it.insert(name.to_string(), now + self.session_began);
@@ -535,6 +541,7 @@ impl People {
     /// Each death counts, even when two fights end a few minutes apart.
     pub(super) fn avenged(&mut self, name: &str) {
         let now = today();
+        self.last_avenged = Some(now);
         let grudge = self.known.get_mut(&name.to_lowercase()).filter(|b| b.score(now) < 0.0);
         let bond = grudge.map(|bond| {
             bond.note(What::Avenged, now);
@@ -559,18 +566,15 @@ impl People {
         );
     }
 
-    /// The bot died. Whoever was at it just then did it.
-    pub fn died(&mut self, now: f64) {
+    /// The bot died. Only the player who struck last killed it: a blow shortly before a
+    /// monster's may have been meant for the monster.
+    pub fn died(&mut self, last_blow_by: Option<&str>, now: f64) {
         let at = now + self.session_began;
-        let mut killers: Vec<String> = std::mem::take(&mut self.at_it)
-            .into_iter()
-            .filter(|(_, last)| at - last < KILLED_WITHIN_SECONDS)
-            .map(|(name, _)| name)
-            .collect();
-        killers.sort();
-        for name in killers {
+        let at_it = std::mem::take(&mut self.at_it);
+        let killer = last_blow_by.and_then(|name| at_it.get_key_value(name));
+        if let Some((name, _)) = killer.filter(|(_, last)| at - **last < KILLED_WITHIN_SECONDS) {
             self.befell(
-                &name,
+                name,
                 What::Killed,
                 Topic::Fight.story(format!("is killed by {name}")).in_log(format!("{name} killed them")),
                 now,
@@ -673,6 +677,47 @@ impl People {
 
     pub fn tie(&self, name: &str) -> Tie {
         self.standing(name).tie
+    }
+
+    /// The wrongs worth going after somebody for, and how long ago the last one was: a killing
+    /// or two attacks. Never what the bot brought upon itself: for an hour after it went for
+    /// anybody, those who strike it may be defending themselves or a friend.
+    pub(super) fn grudge(&self, name: &str) -> Option<(Tie, u64)> {
+        let tie = self.tie(name);
+        if !tie.grudge() {
+            return None;
+        }
+        // Of what a full diary has dropped nobody knows any more whether the bot began.
+        let dropped = self.moments.first().filter(|_| self.moments.len() >= MOMENTS);
+        let mut own_doing_until = dropped.map_or(0, |oldest| oldest.at + OWN_DOING_SECONDS);
+        let (mut wrongs, mut last) = (0, None);
+        for moment in &self.moments {
+            let weight = match moment.what {
+                What::PickedOn => {
+                    own_doing_until = moment.at + OWN_DOING_SECONDS;
+                    continue;
+                }
+                // That settled it. Only what came afterwards counts.
+                What::Avenged if moment.name.eq_ignore_ascii_case(name) => {
+                    (wrongs, last) = (0, None);
+                    continue;
+                }
+                What::Attacked => 1,
+                What::Killed => 2,
+                _ => continue,
+            };
+            if moment.at >= own_doing_until && moment.name.eq_ignore_ascii_case(name) {
+                wrongs += weight;
+                last = Some(moment.at);
+            }
+        }
+        Some((tie, today().checked_sub(last.filter(|_| wrongs >= 2)?)?))
+    }
+
+    #[cfg(test)]
+    pub(super) fn wronged_by(&mut self, name: &str) {
+        self.hurt(name, -500.0);
+        self.keep(name, What::Attacked, None);
     }
 
     /// See [`RelationDefs::stand_with_friends`].
@@ -918,18 +963,22 @@ mod tests {
     }
 
     #[test]
-    fn whoever_was_at_it_when_it_died_killed_it() {
+    fn whoever_struck_last_when_it_died_killed_it() {
         let mut people = People { here: Some(Position::new(5, 6, 7)), ..People::default() };
         people.hurt("Ana", 10.0);
         people.hurt("Bruno", 20.0);
-        people.died(21.0);
+        people.died(Some("Bruno"), 21.0);
         assert_eq!((people.standing("Ana").killed, people.standing("Bruno").killed), (0, 1));
         assert_eq!(people.standing("Bruno").score, -9.0);
         let last = people.moments_with("bruno").next().unwrap();
         assert_eq!((last.what, last.place), (What::Killed, Some(Position::new(5, 6, 7))));
         // The same death counts once, and the next life begins without them.
-        people.died(22.0);
+        people.died(Some("Bruno"), 22.0);
         assert_eq!(people.standing("Bruno").killed, 1);
+        // A monster struck last.
+        people.hurt("Carla", 30.0);
+        people.died(None, 31.0);
+        assert_eq!((people.standing("Carla").hurt, people.standing("Carla").killed), (1, 0));
     }
 
     #[test]

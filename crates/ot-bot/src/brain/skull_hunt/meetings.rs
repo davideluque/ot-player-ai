@@ -11,6 +11,8 @@ const TRY_AGAIN: f64 = 4.0;
 
 #[derive(Default)]
 pub(super) struct Meeting {
+    /// What happens during this meeting can count only at a later one.
+    old_score: bool,
     seen: f64,
     id: Option<u32>,
     pub(super) wait_until: f64,
@@ -57,7 +59,8 @@ impl Hunt {
 
 impl Brain {
     pub(in crate::brain) fn meet_skulls(&mut self, world: &World, here: Position, now: f64) {
-        let enabled = self.hunts_skulls();
+        let enabled = self.hunts_players();
+        let rules = &self.behavior.hunts;
         let hunt = &mut self.skull_hunt;
         let last = std::mem::replace(&mut hunt.turn, now);
         hunt.due.clear();
@@ -79,22 +82,31 @@ impl Brain {
                 continue;
             }
             let key = c.name.to_lowercase();
-            let considers = enabled && self.behavior.hunts.considers(c.skull);
             if !enabled && !hunt.meetings.contains_key(&key) {
                 continue;
             }
-            let meeting = hunt.meetings.entry(key.clone()).or_default();
+            let meeting = hunt.meetings.entry(key.clone()).or_insert_with(|| Meeting {
+                old_score: rules.grudges
+                    && !self.shared.bots.borrow().contains(&key)
+                    && self.shared.people.borrow().grudge(&c.name).is_some(),
+                ..Meeting::default()
+            });
             if (meeting.id != Some(c.id) || meeting.seen != last) && just_in(world, here, c.pos) {
                 meeting.wait_until = now + JUST_IN;
             }
             meeting.id = Some(c.id);
             meeting.seen = now;
+            let skull = rules.for_skull(c.skull);
+            let grudge = rules.grudges
+                && meeting.old_score
+                && (c.skull == Skull::None || (!rules.skulls && super::colour(c.skull).is_some()));
+            let considers = enabled && (skull || grudge);
             if !considers || now < meeting.retry_at {
                 continue;
             }
             // Only a refusal alone leaves a chance to join. Keep checking both players
             // while we wait for the reaction or for a monster to let go.
-            let can_join = self.behavior.hunts.joins > 0.0 && hunt.chase.is_none() && !meeting.fought;
+            let can_join = skull && rules.joins > 0.0 && hunt.chase.is_none() && !meeting.fought;
             if can_join && (!meeting.decided || meeting.joining.is_none()) {
                 let friend = super::friend_hunting(&self.shared, world, &self.shared.people.borrow(), &key);
                 if let Some(id) = friend {

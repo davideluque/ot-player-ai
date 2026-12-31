@@ -1014,7 +1014,7 @@ impl Reflexes {
     fn may_answer(&self, around: &Surroundings, me: Me, foe: &Creature, now: f64) -> bool {
         let world = around.world;
         let fresh = |(id, at)| id == foe.id && now - at <= LET_GO_SECONDS;
-        let hunted = me.skull_target == Some(foe.id) && super::skull_hunt::colour(foe.skull).is_some();
+        let hunted = me.skull_target == Some(foe.id);
         (hunted || me.fights == Some(foe.id))
             // It may be the burn that still hurts, and not they.
             && !self.lingers(world.conditions, now)
@@ -1025,7 +1025,7 @@ impl Reflexes {
             && !me.leaving
             && !around.knowledge.is_safe(foe.pos)
             && !world.conditions.has(ot_game::Condition::InProtectionZone)
-            && marked_foe(foe)
+            && (hunted || marked_foe(foe))
             && (hunted || self.helping == Some(foe.id) || self.blows_of_players(world, now).into_iter().any(fresh))
     }
 

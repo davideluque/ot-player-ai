@@ -331,7 +331,7 @@ impl Brain {
         now: f64,
         out: &mut Vec<Deed>,
     ) -> bool {
-        if !self.hunts_skulls() {
+        if !self.hunts_players() {
             // The owner may have switched it off just now.
             self.pack.leave_prey(out);
         }

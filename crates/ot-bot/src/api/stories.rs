@@ -288,7 +288,7 @@ mod tests {
         people.hunts_with("Dan", 4.0);
         people.stole("Eve", 5.0);
         people.hurt("Fox", 6.0);
-        people.died(7.0);
+        people.died(Some("Fox"), 7.0);
         let stories = people.stories();
         assert_eq!(people.lasting(), stories.iter().map(|s| s.log.clone()).collect::<Vec<_>>());
         let help = stories[0].clone().at(None);

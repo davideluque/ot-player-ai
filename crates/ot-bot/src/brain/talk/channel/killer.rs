@@ -713,7 +713,7 @@ mod tests {
 
             // Replay the old operations independently, including the heal after Died.
             before.on_blow(&world, hit, 3.0);
-            before.shared.people.borrow_mut().died(3.0);
+            before.shared.people.borrow_mut().died(Some("Ana"), 3.0);
             before.on_blow(&world, heal, 3.0);
             let last = before.last_blow.take();
             {

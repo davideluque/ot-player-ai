@@ -141,6 +141,8 @@ pub struct SkullWeights {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Hunts {
     pub skulls: bool,
+    pub grudges: bool,
+    pub unmarked: SkullWeights,
     pub red: SkullWeights,
     pub white: SkullWeights,
     pub joins: f64,
@@ -155,6 +157,8 @@ impl Default for Hunts {
     fn default() -> Self {
         Self {
             skulls: false,
+            grudges: false,
+            unmarked: SkullWeights { stranger: 0.0, rival: 0.15, enemy: 0.4 },
             red: SkullWeights { stranger: 0.6, rival: 0.75, enemy: 0.9 },
             white: SkullWeights::default(),
             joins: 0.7,
@@ -375,10 +379,15 @@ fn parse_hunts(entry: &Value, at: String) -> Result<Hunts> {
     let missing = |key: &str| anyhow!("{at}: needs `{key}`");
     let skulls =
         f.get("skulls").and_then(Value::as_bool).ok_or_else(|| anyhow!("{at}: `skulls` must be true or false"))?;
+    let grudges = match f.get("grudges") {
+        None => false,
+        Some(v) => v.as_bool().ok_or_else(|| anyhow!("{at}: `grudges` must be true or false"))?,
+    };
     let weights = |key: &str, value: &Value| -> Result<SkullWeights> {
         let mut table = Fields::new(value, format!("{at}.{key}"))?;
         let mut chance = |tie: &'static str| table.number_in(tie, 0.0, 1.0)?.ok_or_else(|| missing(tie));
-        let weights = SkullWeights { stranger: chance("stranger")?, rival: chance("rival")?, enemy: chance("enemy")? };
+        let stranger = if key == "unmarked" { 0.0 } else { chance("stranger")? };
+        let weights = SkullWeights { stranger, rival: chance("rival")?, enemy: chance("enemy")? };
         table.finish()?;
         Ok(weights)
     };
@@ -389,19 +398,22 @@ fn parse_hunts(entry: &Value, at: String) -> Result<Hunts> {
     if weakest == 0.0 {
         bail!("{at}: `weakest` must be greater than zero");
     }
-    let defaults = Hunts::default();
-    let joins = f.number_in("joins", 0.0, 1.0)?.unwrap_or(defaults.joins);
-    let joins_from = f.number_in("joins_from", 0.0, 1.0)?.unwrap_or(defaults.joins_from);
-    if joins_from == 0.0 {
+    let mut hunts = Hunts { skulls, grudges, red, white, far_from_safety, weakest, ..Hunts::default() };
+    if let Some(value) = f.get("unmarked") {
+        hunts.unmarked = weights("unmarked", value)?;
+    }
+    hunts.joins = f.number_in("joins", 0.0, 1.0)?.unwrap_or(hunts.joins);
+    hunts.joins_from = f.number_in("joins_from", 0.0, 1.0)?.unwrap_or(hunts.joins_from);
+    if hunts.joins_from == 0.0 {
         bail!("{at}: `joins_from` must be greater than zero");
     }
-    let peace_days = f.tiles_in("peace_days", 1, u32::MAX)?.unwrap_or(defaults.peace_days);
-    let peace_minutes = f.tiles_in("peace_minutes", 1, u32::MAX)?.unwrap_or(defaults.peace_minutes);
-    if u64::from(peace_minutes) > u64::from(peace_days) * 24 * 60 {
+    hunts.peace_days = f.tiles_in("peace_days", 1, u32::MAX)?.unwrap_or(hunts.peace_days);
+    hunts.peace_minutes = f.tiles_in("peace_minutes", 1, u32::MAX)?.unwrap_or(hunts.peace_minutes);
+    if u64::from(hunts.peace_minutes) > u64::from(hunts.peace_days) * 24 * 60 {
         bail!("{at}: peace after an escape cannot last longer than after a death");
     }
     f.finish()?;
-    Ok(Hunts { skulls, red, white, joins, joins_from, far_from_safety, weakest, peace_days, peace_minutes })
+    Ok(hunts)
 }
 
 fn parse_goal(name: &str, value: &Value, at: String) -> Result<GoalDef> {
@@ -1647,6 +1659,19 @@ weakest = 0.5
         let settings = format!("{GOOD}{hunts}");
         let expected = Hunts { skulls: true, ..Hunts::default() };
         assert_eq!(load(&settings).unwrap().hunts, expected);
+        assert!(!expected.grudges);
+        let old = settings.replace("skulls = true", "skulls = false\ngrudges = true");
+        let parsed = load(&format!("{old}unmarked = {{ rival = 0.1, enemy = 0.3 }}")).unwrap().hunts;
+        assert!(parsed.grudges && !parsed.skulls);
+        assert_eq!(parsed.unmarked, SkullWeights { stranger: 0.0, rival: 0.1, enemy: 0.3 });
+        for bad in [
+            "grudges = 1",
+            "unmarked = { rival = 1 }",
+            "unmarked = { rival = 1, enemy = nan }",
+            "unmarked = { rival = 1, enemy = 1, stranger = 1 }",
+        ] {
+            assert!(load(&format!("{settings}{bad}")).is_err());
+        }
         let white = "white = { stranger = 0.05, rival = 0.25, enemy = 0.5 }";
         assert_eq!(
             load(&format!("{settings}{white}")).unwrap().hunts.white,
