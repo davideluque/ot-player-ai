@@ -32,7 +32,10 @@ mana_potions = [
 # that strike everybody around it only among two monsters or more, and only with
 # no other player in sight.
 [reflex.strike]
-keep_mana = 0.5 # of full mana is left for healing
+keep_mana = 0.5 # of full mana is usually left for healing
+# With this many monsters beside it, save for a strike all around and one heal.
+# Hurt, it still strikes all around if it can heal by spell or potion and live through another round.
+crowd = 3
 # Best first. Carry one kind plus a spare for hard fights. Health is the monster's remaining HP.
 runes = [
   { name = "sudden death rune", vocations = ["sorcerer", "druid"], count = 5, health = 500, kind = "spare" },

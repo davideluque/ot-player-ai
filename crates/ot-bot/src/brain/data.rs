@@ -823,7 +823,8 @@ impl Behavior {
                                 "strike" => {
                                     let missing = || anyhow!("{at}: needs `keep_mana`, a share of full mana");
                                     let keep_mana = f.number_in("keep_mana", 0.0, 1.0)?.ok_or_else(missing)?;
-                                    reflexes.strike = Some(Strike { keep_mana, runes: f.runes(rules)? });
+                                    let crowd = f.tiles_in("crowd", 3, 8)?.unwrap_or(3) as usize;
+                                    reflexes.strike = Some(Strike { keep_mana, crowd, runes: f.runes(rules)? });
                                 }
                                 "flee" => {
                                     let missing = || anyhow!("{at}: needs `below`, a share of full health");
@@ -1416,6 +1417,15 @@ steps = [{ wait = [1, 3] }, { turn = "random" }, { turn = "north" }, { wait = 2 
         let behavior = Behavior::load(&files, &[], crate::profile::rules()).unwrap();
         assert_eq!(behavior.pack.weapons["none"], ["sabre", "short sword", "axe", "rapier", "hand axe", "dagger"]);
         assert!(load(&format!("{GOOD}\n[pack.weapons]\nunknown = [\"sword\"]")).is_err());
+    }
+
+    #[test]
+    fn a_crowd_is_a_count_of_monsters_beside_the_bot() {
+        let with = |n: &str| format!("{GOOD}\n[reflex.strike]\nkeep_mana = 0.5\nrunes = []\ncrowd = {n}");
+        assert_eq!(load(&with("4")).unwrap().reflexes.strike.unwrap().crowd, 4);
+        for n in ["2", "3.5", "9"] {
+            assert!(load(&with(n)).is_err());
+        }
     }
 
     #[test]
