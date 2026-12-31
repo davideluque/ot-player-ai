@@ -940,6 +940,7 @@ impl Brain {
 
     fn live(&mut self, world: &World, now: f64, out: &mut Vec<Deed>) {
         let before = out.len();
+        self.notice_sought_player(world, now);
         let Some(here) = world.pos else {
             self.end_search(skull_hunt::LOST_SIGHT);
             if self.skull_hunt.target().is_some() {

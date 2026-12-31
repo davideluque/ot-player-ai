@@ -231,6 +231,13 @@ mod tests {
     }
 
     #[test]
+    fn a_name_it_knows_nothing_of_comes_off() {
+        let (mut brain, mut world) = setup();
+        world.apply(entry(7, "Alt"), 0.0, &mut Vec::new());
+        assert_eq!(changes(&mut brain, &world, 60.0), [Deed::StopWatching(7)]);
+    }
+
+    #[test]
     fn neither_itself_nor_a_name_the_game_does_not_allow_is_sent() {
         let (mut brain, world) = setup();
         let me = world.me().unwrap().name.clone();

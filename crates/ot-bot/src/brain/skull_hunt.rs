@@ -66,6 +66,8 @@ pub(super) struct Claims {
     hunting: HashMap<String, Vec<u32>>,
     grudge: Option<String>,
     travelling: std::collections::HashSet<String>,
+    /// Shared wall clock, since each bot has its own session clock. Survives release.
+    set_out: HashMap<String, u64>,
 }
 
 impl Claims {
@@ -530,7 +532,7 @@ impl Brain {
             *self.mover.state() == crate::mover::MoveState::Moving || now - self.last_step < super::WALKING_SECONDS;
         let marked = tree::is_marked(world) || world.conditions.has(Condition::ProtectionZoneBlock);
         let unready = busy
-            || meeting.is_some_and(|m| !m.ready || now < at)
+            || meeting.is_some_and(|m| m.ready != Some(true) || now < at)
             || hurt
             || low
             || self.fleeing

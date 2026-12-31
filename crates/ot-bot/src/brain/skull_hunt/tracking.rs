@@ -18,11 +18,15 @@ pub(in crate::brain) struct Tracking {
 struct Search {
     name: String,
     since: f64,
-    started: bool,
+    from: Option<Position>,
+    seen: Option<f64>,
     far: bool,
     cast: Option<f64>,
     answer: Option<Bearing>,
     again: f64,
+    tried: BTreeSet<Position>,
+    closest: Option<u32>,
+    stalled: u8,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -71,13 +75,24 @@ impl Brain {
         let Some(entry) = world.watchlist().get(id) else { return };
         let name = &entry.name;
         if matches!(report, Report::VipLogout(_)) {
-            self.skull_hunt.tracking.pending.retain(|(_, _, n)| n != name);
-            if self.skull_hunt.tracking.after(name) {
-                self.end_search(OFFLINE);
-            }
+            self.notice_sought_player(world, now);
+            self.forget_login(name);
         } else if !entry.online && self.locator(world).is_some() && self.shared.people.borrow().grudge(name).is_some() {
             let at = now + self.rng.range(120.0, 900.0);
             self.skull_hunt.tracking.pending.push((at, now + 900.0, name.clone()));
+        }
+    }
+
+    pub(crate) fn stop_watching(&mut self, world: &mut World, guid: u32) -> Option<String> {
+        let name = world.stop_watching(guid)?;
+        self.forget_login(&name);
+        Some(name)
+    }
+
+    fn forget_login(&mut self, name: &str) {
+        self.skull_hunt.tracking.pending.retain(|(_, _, n)| !n.eq_ignore_ascii_case(name));
+        if self.skull_hunt.tracking.after(name) {
+            self.end_search(OFFLINE);
         }
     }
 
@@ -85,7 +100,17 @@ impl Brain {
         self.skull_hunt.tracking.search.is_some()
     }
 
+    pub(in crate::brain) fn notice_sought_player(&mut self, world: &World, now: f64) {
+        let Some(s) = &mut self.skull_hunt.tracking.search else { return };
+        if s.from.is_some() && s.seen.is_none() && company::by_name(world, &s.name).is_some() {
+            s.seen = Some(now);
+            // Count even a blow in this frame as an answer to our own provocation.
+            self.shared.people.borrow_mut().picks_on(&s.name, now);
+        }
+    }
+
     pub(in crate::brain) fn search_events(&mut self, world: &World, events: &[Event], now: f64) {
+        self.notice_sought_player(world, now);
         let Some(spell) = self.locator(world) else { return };
         let tracking = &mut self.skull_hunt.tracking;
         for event in events {
@@ -110,9 +135,15 @@ impl Brain {
     }
 
     pub(in crate::brain) fn end_search(&mut self, why: Reason) {
-        let Some(s) = self.skull_hunt.tracking.search.take().filter(|s| s.started) else { return };
+        let Some(s) = self.skull_hunt.tracking.search.take().filter(|s| s.from.is_some()) else { return };
         self.mover.stop();
         self.shared.bands.borrow_mut().skull_hunts.release(&s.name, self.shared.owner, false);
+        if let Some(seen) = s.seen {
+            self.skull_hunt.end_meeting(&s.name, seen);
+            if let Some(line) = self.peace_line(&s.name, false) {
+                self.notes.push(Topic::Fight.story(line));
+            }
+        }
         self.notes.push(Topic::Fight.story(format!("gives up looking for {}: {}", s.name, why.0)));
     }
 
@@ -148,7 +179,7 @@ impl Brain {
             || world.stats.health < world.stats.max_health
             || world.conditions.has(Condition::InProtectionZone)
             || self.skull_hunt.crowded
-            || !self.trail_safe(world, here)
+            || !self.trail_safe(world, s.from.unwrap_or(here), here)
         {
             return Err(OTHER_THINGS);
         }
@@ -160,18 +191,30 @@ impl Brain {
         if foe.id == world.player_id || world.unread || !crate::brain::talk::channel::name_ok(name) {
             return Err(UNKNOWN);
         }
+        if s.seen.is_some() && !foe.visible {
+            return Err(LOST_SIGHT);
+        }
         if !foe.visible && world.visible_creatures().any(|c| c.kind == CreatureKind::Player && c.skull != Skull::None) {
             return Err(ANOTHER_SKULL);
+        }
+        // A no of the last hour still counts, and what happened then is for a later meeting.
+        let met = self.skull_hunt.meetings.get(&name.to_lowercase());
+        if s.from.is_none() && met.is_some_and(|m| m.decided || !m.old_score) {
+            return Err(NOT_TODAY);
         }
         if foe.visible {
             self.allowed_skull(world, foe, people, now)?;
             let m = &self.skull_hunt.meetings[&name.to_lowercase()];
-            let solo = m.old_score && !m.decided && m.joining.is_none() && m.decide_at.is_some();
-            if !s.started || !solo || !eye.knowledge.walkable(foe.pos) || foe.skull == Skull::Yellow {
+            let (Some(ready), Some(at)) = (m.ready, m.decide_at) else { return Err(NO_HUNT) };
+            let solo = m.old_score && !m.decided && m.joining.is_none();
+            if s.from.is_none() || !solo || !eye.knowledge.walkable(foe.pos) || foe.skull == Skull::Yellow {
                 return Err(NO_HUNT);
             }
-            if !m.ready || m.decide_at.is_some_and(|at| now < at) {
+            if now < at || (!ready && now < at + WAIT_SECONDS) {
                 return Ok(Choice::Wait);
+            }
+            if !self.skull_hunt.due().contains(&foe.id) {
+                return Err(NO_HUNT);
             }
         }
         match self.skull_choice(eye, people, foe, armed, busy, now) {
@@ -184,27 +227,34 @@ impl Brain {
 
     pub(in crate::brain) fn decide_search(&mut self, world: &World, choice: Result<Choice, Reason>) {
         let Some(s) = self.skull_hunt.tracking.search.as_mut() else { return };
-        let (name, started) = (s.name.clone(), s.started);
-        let foe = company::by_name(world, &name);
+        let name = s.name.clone();
         if matches!(choice, Ok(Choice::Wait)) {
             return;
         }
         if let Ok(Choice::Roll(chance)) = choice {
             let mut bands = self.shared.bands.borrow_mut();
-            if !s.started {
+            if s.from.is_none() {
+                let clock = (self.clock)() as u64;
+                let key = name.to_lowercase();
+                bands.skull_hunts.set_out.retain(|_, at| clock.saturating_sub(*at) < 86_400);
                 if bands.skull_hunts.travelling.len() < 2
+                    && !bands.skull_hunts.set_out.contains_key(&key)
                     && bands.sent_against(&name) == 0
                     && self.rng.chance(self.behavior.hunts.tracks * chance)
                     && bands.skull_hunts.take(&name, self.shared.owner, false)
                 {
-                    bands.skull_hunts.travelling.insert(name.to_lowercase());
+                    bands.skull_hunts.set_out.insert(key.clone(), clock);
+                    bands.skull_hunts.travelling.insert(key);
+                    drop(bands);
+                    s.from = world.pos;
+                    let now = s.since;
+                    self.put_the_plan_off(self.mover.errand(), now);
                     self.mover.stop();
-                    s.started = true;
                     self.notes.push(Topic::Fight.story(format!("goes looking for {name}")));
                     return;
                 }
             } else {
-                let Some(foe) = foe else { return };
+                let Some(foe) = company::by_name(world, &name) else { return };
                 // Exchange the reservation for a solo chase in this same turn.
                 bands.skull_hunts.release(&name, self.shared.owner, false);
                 drop(bands);
@@ -216,18 +266,21 @@ impl Brain {
                 }
             }
         }
-        if started && foe.is_some() {
-            if let Some(line) = self.peace_line(&name, false) {
-                self.notes.push(Topic::Fight.story(line));
-            }
-        }
         self.end_search(choice.err().unwrap_or(CANNOT_JOIN));
     }
 
-    fn trail_safe(&self, world: &World, p: Position) -> bool {
+    fn trail_safe(&self, world: &World, from: Position, p: Position) -> bool {
         let knowledge = &self.shared.knowledge;
+        // Every leg, including a detour, belongs to the town we set out from.
+        let city = knowledge.city_index(from);
+        let temple = city.map(|i| knowledge.cities()[i].temple).or_else(|| knowledge.home(from));
+        let Some(temple) = temple else { return false };
         let around = pieces::Surroundings { world, knowledge, claims: &self.shared.claims, owner: self.shared.owner };
-        knowledge.walkable(p)
+        p.distance(temple) <= knowledge.hunt_reach(from)
+            && p.z.abs_diff(temple.z) <= knowledge.hunt_floors(from)
+            && knowledge.city_index(p) == city
+            && knowledge.region(p) == knowledge.region(from)
+            && knowledge.walkable(p)
             && !self.shared.island_at(p)
             && !feared(self.mover.fears(), p)
             && !knowledge.near_safety(p, self.behavior.hunts.far_from_safety)
@@ -239,6 +292,7 @@ impl Brain {
         let here = world.pos.ok_or(LOST_SIGHT)?;
         let k = &self.shared.knowledge;
         let s = self.skull_hunt.tracking.search.as_ref().ok_or(NO_HUNT)?;
+        let from = s.from.ok_or(NO_HUNT)?;
         if company::by_name(world, &s.name).is_some() {
             return Ok(());
         }
@@ -249,6 +303,7 @@ impl Brain {
             let fits = |p: &Position| {
                 let d = here.distance(*p);
                 d > 0
+                    && !s.tried.contains(p)
                     && (min..=max.min(k.hunt_reach(here))).contains(&d)
                     && floor == 0
                     && here.z == p.z
@@ -256,17 +311,30 @@ impl Brain {
                     && k.city_index(*p) == k.city_index(here)
                     && k.region(*p) == k.region(here)
             };
-            let goal =
-                self.skull_hunt.tracking.visited.iter().filter(|p| fits(p)).min_by_key(|p| here.distance(**p)).copied();
-            if goal.is_some_and(|p| !self.trail_safe(world, p)) {
+            let goal = self
+                .skull_hunt
+                .tracking
+                .visited
+                .iter()
+                .filter(|p| fits(p))
+                .min_by_key(|p| here.distance(**p).abs_diff(30))
+                .copied();
+            if goal.is_some_and(|p| !self.trail_safe(world, from, p)) {
                 return Err(UNREACHABLE);
             }
             let s = self.skull_hunt.tracking.search.as_mut().ok_or(NO_HUNT)?;
+            if s.closest.is_none_or(|best| max < best) {
+                s.closest = Some(max);
+                s.stalled = 0;
+            } else if s.stalled >= 3 {
+                return Err(UNREACHABLE);
+            }
             s.answer = None;
             s.far = max == u32::MAX;
             let at = s.cast.take().ok_or(NO_ANSWER)?;
             s.again = at + self.rng.range(45.0, 120.0);
             if let Some(goal) = goal {
+                s.tried.insert(goal);
                 self.mover.go(goal, 0, now);
             } else if !s.far {
                 return Err(UNREACHABLE);
@@ -279,16 +347,22 @@ impl Brain {
         if matches!(self.mover.state(), MoveState::Failed(_)) {
             return Err(UNREACHABLE);
         }
-        if now >= self.skull_hunt.tracking.earliest
-            && (now >= s.again || matches!(self.mover.state(), MoveState::Arrived(_)))
-        {
+        let arrived = matches!(self.mover.state(), MoveState::Arrived(_));
+        if now >= self.skull_hunt.tracking.earliest && (now >= s.again || arrived) {
             if out.iter().any(|d| matches!(d, Deed::Say(_))) || !self.voice.can_say_now(now) {
                 return Err(OTHER_THINGS);
             }
             out.push(Deed::Say(Speech::Say(format!("{} \"{}\"", spell.words, s.name))));
+            // A new destination alone is no progress until the bot gets there.
+            if arrived {
+                s.stalled = 0;
+            } else if s.closest.is_some() {
+                s.stalled += 1;
+            }
+            s.tried.insert(here);
             self.mover.stop();
             s.cast = Some(now);
-            self.skull_hunt.tracking.earliest = now + spell.pause;
+            self.skull_hunt.tracking.earliest = now + spell.pause.max(20.0);
             return Ok(());
         }
         // The mover can also try doors, ladders and detours. Only ordinary safe steps may go out.
@@ -297,7 +371,7 @@ impl Brain {
         for step in steps {
             let Deed::Walk(dir) = step else { return Err(UNREACHABLE) };
             let p = here.step(dir).ok_or(UNREACHABLE)?;
-            if !self.trail_safe(world, p) || !world.walkable(p) || k.city_index(p) != k.city_index(here) {
+            if !self.trail_safe(world, from, p) || !world.walkable(p) {
                 return Err(UNREACHABLE);
             }
             out.push(step);

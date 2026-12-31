@@ -563,7 +563,7 @@ pub async fn run_session(
             }
             conn.send(&msg).await?;
             if let Deed::StopWatching(guid) = msg {
-                if let Some(who) = world.stop_watching(guid) {
+                if let Some(who) = brain.stop_watching(&mut world, guid) {
                     log::line(name, format!("takes {who} off the list"));
                 }
             }
