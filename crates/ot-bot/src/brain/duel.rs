@@ -387,7 +387,7 @@ impl Duels {
         let away = matches!(duel.choice, Choice::Run | Choice::WalkAway) && duel.decided;
         let over = if world.dead {
             Some(End::Died)
-        } else if foe.is_some_and(|foe| foe.health_percent == 0) {
+        } else if world.dead_creature(duel.id).is_some() {
             Some(End::TheyDied)
         } else if safe {
             Some(End::Safe)
@@ -1000,6 +1000,28 @@ mod tests {
             let said_at = s.now;
             while !s.pass(0.1, true).runs && s.now - said_at < 20.0 {}
             assert!(waits.contains(&(s.now - said_at)), "{patient}: {}", s.now - said_at);
+        }
+    }
+
+    #[test]
+    fn only_zero_health_before_removal_means_the_attacker_died() {
+        use ot_game::Report;
+
+        for end in [End::TheyDied, End::Escaped] {
+            let mut s = Scene::new(1.0);
+            assert_eq!(s.pass(8.0, true).fights, Some(ANA));
+            let pos = s.world.creatures[&ANA].pos;
+            let mut events = Vec::new();
+            s.world.begin_frame();
+            if end == End::TheyDied {
+                s.world.apply(Report::CreatureHealth { id: ANA, percent: 0 }, s.now, &mut events);
+            }
+            s.world.apply(Report::TileRemove { pos, stack_pos: 1 }, s.now, &mut events);
+            s.world.end_frame(&mut events);
+            s.reflexes.on_events(&events, s.world.rules, s.now);
+            s.pass(0.1, false);
+            assert!(matches!(s.people.facts.last(), Some(Fact::Over(_, how)) if *how == end));
+            assert!(s.people.lasting().last().unwrap().ends_with(end.words()));
         }
     }
 

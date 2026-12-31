@@ -148,11 +148,12 @@ impl Call {
         } else if here.z != self.at.z || far || (!seen && now - since > WALK_SECONDS) || brain.mover.no_way_to(self.at)
         {
             Some("too far away")
+        } else if world.dead_creature(self.foe).is_some_and(|c| c.name == self.name) {
+            Some("they are dead")
         } else if foe.is_some_and(|c| {
             c.kind != CreatureKind::Player
                 || c.name != self.name
                 || c.id == world.player_id
-                || c.health_percent == 0
                 || knowledge.is_safe(c.pos)
                 || c.pos.distance(self.at) > 9
                 || !marked_foe(c)
