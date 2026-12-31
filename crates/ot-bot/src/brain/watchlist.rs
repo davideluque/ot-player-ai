@@ -14,11 +14,12 @@ pub(super) struct Watchlist {
     refused: HashSet<String>,
 }
 
-/// The server keeps so many names for an account.
-const LIST_HOLDS: usize = 100;
-
 fn can_be_listed(name: &str) -> bool {
-    (2..=25).contains(&name.len()) && name.chars().all(|c| c.is_ascii_alphabetic() || " '-.".contains(c))
+    let letter = |c: Option<char>| c.is_some_and(|c| c.is_ascii_alphabetic());
+    (2..=25).contains(&name.len())
+        && letter(name.chars().next())
+        && letter(name.chars().last())
+        && name.chars().all(|c| letter(Some(c)) || " '-.".contains(c))
 }
 
 impl Brain {
@@ -76,10 +77,9 @@ impl Brain {
         let people = self.shared.people.borrow();
         let me = world.me().map(|me| me.name.as_str());
         let is_me = |name: &str| me.is_some_and(|me| me.eq_ignore_ascii_case(name));
-        let (mut wanted, mut known) = (Vec::new(), HashSet::new());
+        let mut wanted = Vec::new();
         for (name, standing) in people.known() {
             let key = name.to_lowercase();
-            known.insert(key.clone());
             if !can_be_listed(name) || is_me(name) || standing.tie.known().is_none() {
                 continue;
             }
@@ -92,11 +92,10 @@ impl Brain {
         wanted.sort_by(|a, b| b.1.total_cmp(&a.1).then(b.2.is_some().cmp(&a.2.is_some())));
         wanted.truncate(most);
 
-        // Names it knows nothing of were put there by somebody else, and stay.
-        let mut listed = current.iter().filter(|(key, _)| known.contains(*key)).map(|(_, &id)| id);
+        let mut listed = world.watchlist().keys().copied();
         if let Some(guid) = listed.find(|&id| !wanted.iter().any(|tie| tie.2 == Some(id))) {
             out.push(Deed::StopWatching(guid));
-        } else if let Some((name, ..)) = wanted.into_iter().find(|tie| tie.2.is_none() && current.len() < LIST_HOLDS) {
+        } else if let Some((name, ..)) = wanted.into_iter().find(|tie| tie.2.is_none()) {
             list.pending = Some((name.to_lowercase(), now + 10.0));
             out.push(Deed::Watch(name.to_owned()));
         } else {
@@ -232,22 +231,10 @@ mod tests {
     }
 
     #[test]
-    fn names_it_does_not_know_stay_and_a_full_list_takes_no_more() {
-        let (mut brain, mut world) = setup();
-        friend(&mut brain.shared.people.borrow_mut(), "Ana");
-        for n in 0..100 {
-            world.apply(entry(n, &format!("Alt {n}")), 0.0, &mut Vec::new());
-        }
-        assert!(changes(&mut brain, &world, 60.0).is_empty());
-        world.stop_watching(3);
-        assert_eq!(changes(&mut brain, &world, 80.0), [Deed::Watch("Ana".into())]);
-    }
-
-    #[test]
     fn neither_itself_nor_a_name_the_game_does_not_allow_is_sent() {
         let (mut brain, world) = setup();
         let me = world.me().unwrap().name.clone();
-        for name in [me.as_str(), "Ana!", "\u{c5}se", "A", "Abcdefghijklmnopqrstuvwxyz"] {
+        for name in [me.as_str(), "  ", "--", "Ana!", "\u{c5}se", "A", "Abcdefghijklmnopqrstuvwxyz"] {
             friend(&mut brain.shared.people.borrow_mut(), name);
         }
         assert!(changes(&mut brain, &world, 60.0).is_empty());
