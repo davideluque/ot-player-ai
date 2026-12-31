@@ -29,7 +29,7 @@ most = 20
 [players.hunts]
 skulls = false
 grudges = false        # Hunt alone whoever killed the bot or attacked it twice, even without a skull.
-tracks = 0.0           # Multiply the grudge chance on a fresh login. Needs watchlist and grudges.
+tracks = 0.0           # Multiply the grudge chance on login or a friend's word. Needs watchlist and grudges.
 unmarked = { rival = 0.15, enemy = 0.4 } # Halved each week since the last wrong.
 red = { stranger = 0.6, rival = 0.75, enemy = 0.9 }
 white = { stranger = 0.05, rival = 0.25, enemy = 0.5 }
@@ -46,6 +46,8 @@ peace_minutes = 60     # After a hunt ends without a known death.
 warn = ["hey stop", "stop it {name}", "what are you doing", "leave me alone", "stop attacking me"]
 # Private messages. {place} adds the hunting ground or town when known.
 help = ["help{place}, {name} is after me", "{name} is hitting me{place}, hurry", "help me out{place} pls"]
+# The first line also works without a place.
+seen = ["saw {name}{place}, just now", "just saw {name}{place}", "{name} is here{place}", "ran into {name}{place}"]
 coming = ["omw", "be right there", "on my way", "hang on"]
 # To somebody who keeps hitting the monster it is fighting, or empties the body of what
 # it killed: first one of these, and when it goes on, that it has had enough.

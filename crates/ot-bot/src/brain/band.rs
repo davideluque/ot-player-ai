@@ -149,6 +149,7 @@ impl CompanyReport {
 pub struct Bands {
     pub(crate) peace: crate::memory::Peace,
     pub(super) skull_hunts: super::skull_hunt::Claims,
+    pub(super) sightings: super::skull_hunt::sightings::Sightings,
     mates: HashMap<u32, (Mate, Instant)>,
     company: HashMap<u32, CompanyReport>,
     bands: Vec<Band>,
@@ -166,6 +167,7 @@ impl Bands {
     pub fn gone(&mut self, owner: u32) {
         self.mates.remove(&owner);
         self.company.remove(&owner);
+        self.sightings.gone(owner);
         self.calls.retain_mut(|call| call.stays(owner));
         self.gifts.gone(owner);
         self.dissolve(owner);

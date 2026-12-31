@@ -662,3 +662,5 @@ fn a_warning_from_company_ends_a_search_under_way() {
     turn(&mut brain, &world, 921.0);
     assert!(!brain.locating());
 }
+
+mod sightings;

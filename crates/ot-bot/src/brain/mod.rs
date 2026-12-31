@@ -621,6 +621,7 @@ impl Brain {
         if !self.tracks_players() {
             self.end_search(skull_hunt::DISABLED);
             self.skull_hunt.tracking = Default::default();
+            self.shared.bands.borrow_mut().sightings.gone(self.shared.owner);
         }
         self.reactions.forget_pending();
         self.talker.forget_pending();
@@ -896,6 +897,7 @@ impl Brain {
         self.track_hunt(world, now);
         self.shows_it_is_there(world, now, before, out);
         self.tend_watchlist(world, now, out);
+        self.tell_friends(world, now, out);
     }
 
     /// Servers throw out whoever does nothing for a quarter of an hour. Whatever a

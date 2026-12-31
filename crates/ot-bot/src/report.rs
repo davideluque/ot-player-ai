@@ -310,6 +310,9 @@ fn clean(text: &str, bots: &[&str], words: &Words) -> Option<String> {
     if let Some((who, why)) = text.strip_prefix("gives up looking for ").and_then(|s| s.split_once(": ")) {
         return (name(who) && REASONS.contains(&why)).then(|| format!("gives up looking for a player: {why}"));
     }
+    if let Some((friend, foe)) = text.strip_prefix("tells ").and_then(|s| s.split_once(" about ")) {
+        return (name(friend) && name(foe)).then(|| "tells a friend about a player".into());
+    }
     // Hide every name on the list, even if it is in the bot settings.
     for (start, end) in
         [("puts ", " on the list"), ("takes ", " off the list"), ("sees ", " come online"), ("goes looking for ", "")]
@@ -479,6 +482,7 @@ mod tests {
         check("the skull is gone".into());
         check("goes for Thorvik Grim Junior, over an old score".into());
         check("goes looking for Golden Rat".into());
+        assert_eq!(report("tells Thorvik Grim about Golden Rat").as_deref(), Some("tells a friend about a player"));
         check("gives up looking for Golden Rat: out of reach".into());
         for why in REASONS {
             check(format!("lets Golden Rat go: {why}"));
