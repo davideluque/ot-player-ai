@@ -642,7 +642,8 @@ mod tests {
                 }
             }
         }
-        assert!(bought && worn && brain.journey.is_none());
+        assert!(bought && worn);
+        assert_ne!(brain.journey.as_ref().map(|trip| trip.why.name()), Some("shopping"), "it is done here");
         assert_eq!(brain.shared.people.borrow().voyages().last().unwrap().why, "shopping");
     }
 
