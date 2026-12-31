@@ -86,7 +86,7 @@ fn a_penniless_paladin_can_hunt_the_snake_after_putting_the_empty_bow_away() {
     let (mut brain, mut world) = short_of_gold("paladin", BOW);
     let mut out = Vec::new();
     assert_eq!(brain.pack.kit(&world, &brain.shared.knowledge).armed, pack::Armed::Empty);
-    brain.pack.tick(&world, 1.0, &mut brain.rng, &mut out);
+    brain.pack.tick(&world, &brain.shared.knowledge, 1.0, &mut brain.rng, &mut out);
     let stow = out.iter().find(|d| matches!(d, Deed::MoveThing { item_id: BOW, .. })).unwrap();
     pack::tests::carry_out(stow, &mut world.inventory, &mut world.containers.get_mut(&0).unwrap().items);
     assert_eq!(brain.pack.kit(&world, &brain.shared.knowledge).armed, pack::Armed::Not);

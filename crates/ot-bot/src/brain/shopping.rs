@@ -446,8 +446,7 @@ pub(super) struct Wishes<'a, 'p> {
     saving: u32,
 }
 
-/// What a bot cannot well do without any longer: the errands a shop it can pay
-/// would settle, and those it has no money for.
+/// What a bot cannot well do without any longer, split by what it can get now.
 pub fn pressing(
     world: &World,
     knowledge: &Knowledge,
@@ -459,8 +458,10 @@ pub fn pressing(
     let Some(here) = world.pos else { return (Vec::new(), Vec::new()) };
     let wishes = Wishes::new(world, knowledge, pack, defs, reflex_defs, now);
     let wanted = [Errand::Bag, Errand::Quiver, Errand::Ammo, Errand::Weapon, Errand::Food];
-    let wanted = wanted.into_iter().filter(|errand| wishes.pressing(*errand));
-    wanted.partition(|errand| !wishes.shops_for(*errand, here).is_empty())
+    let fetch = wishes.can_fetch_weapon(here);
+    let stored = |errand: &Errand| fetch && *errand == Errand::Weapon;
+    let wanted = wanted.into_iter().filter(|errand| stored(errand) || wishes.pressing(*errand));
+    wanted.partition(|errand| stored(errand) || !wishes.shops_for(*errand, here).is_empty())
 }
 
 /// Whether health and mana come back if the bot waits: it has something to eat, or food is
@@ -506,7 +507,9 @@ pub(super) fn first_errand(
     }
     let wishes = Wishes::new(world, knowledge, pack, defs, reflex_defs, now);
     let reasons = [Errand::Sell, Errand::Food, Errand::Potions, Errand::Weapon, Errand::Quiver, Errand::Ammo];
-    reasons.into_iter().chain([Errand::Mana, Errand::Gear]).find(|errand| !wishes.shops_for(*errand, here).is_empty())
+    reasons.into_iter().chain([Errand::Mana, Errand::Gear]).find(|errand| {
+        (*errand == Errand::Weapon && wishes.can_fetch_weapon(here)) || !wishes.shops_for(*errand, here).is_empty()
+    })
 }
 
 /// It could not get to this shop, where it wanted that: another one, for as long as that.
@@ -549,10 +552,13 @@ impl Shopping {
             if ctx.trip.is_some() && !*ctx.trip_over {
                 return Status::Success;
             }
-            // Nothing to buy and nothing to sell, ever.
+            let fetch = errands
+                .iter()
+                .position(|e| *e == Errand::Weapon)
+                .filter(|_| ctx.pack.depot.retry.is_none() && ctx.pack.depot_weapon(world).is_some());
             let defs = ctx.pack_defs;
             let buys = defs.supplies.is_some() || !defs.weapons.is_empty();
-            if !buys && defs.loot.as_ref().is_none_or(|loot| loot.worth.is_none()) {
+            if fetch.is_none() && !buys && defs.loot.as_ref().is_none_or(|loot| loot.worth.is_none()) {
                 return Status::Success;
             }
             // Empty and not yet looked into are not the same.
@@ -562,10 +568,10 @@ impl Shopping {
             }
             ctx.pack.shops.forget_the_old(now);
             *self = Self { started: true, todo: errands.to_vec(), ..Self::default() };
-            if let Some(at) = errands.iter().position(|e| *e == Errand::Weapon) {
+            if let Some(at) = fetch {
                 let wishes = Wishes::of(ctx);
-                if wishes.weapon.is_some_and(|id| wishes.short_of(Errand::Weapon, id) > 0)
-                    && ctx.pack.depot_weapon(world).is_some()
+                if wishes.kit.armed != Armed::Ready
+                    || wishes.weapon.is_some_and(|id| wishes.short_of(Errand::Weapon, id) > 0)
                 {
                     // Even a shop that sells both must wait for the bot to try its own weapon.
                     self.todo.truncate(at);
@@ -1095,6 +1101,15 @@ impl<'a, 'p> Wishes<'a, 'p> {
             cheapest.map_or(0, |price| price * least)
         };
         [Errand::Bag, Errand::Weapon].into_iter().filter(|errand| self.pressing(*errand)).map(cost).sum()
+    }
+
+    fn can_fetch_weapon(&self, here: Position) -> bool {
+        self.kit.armed != Armed::Ready
+            && self.kit.bag
+            && self.pack.knows_its_bag(self.world)
+            && self.pack.depot.retry.is_none()
+            && self.pack.depot_weapon(self.world).is_some()
+            && !self.knowledge.places_of(crate::knowledge::PlaceKind::Depot, here).is_empty()
     }
 
     /// Whether the bot cannot well do without this any longer: such a thing may
@@ -2637,7 +2652,7 @@ steps = [{ depot = "store" }, { shop = ["sell"] }, { wait = 100 }]"#,
         let empty = Container { item: Some(Item::new(QUIVER)), capacity: 4, ..Default::default() };
         world.containers.insert(1, empty.clone());
         let mut rng = crate::rng::Rng::seeded(1);
-        pack.tick(&world, 1.0, &mut rng, &mut Vec::new());
+        pack.tick(&world, &Knowledge::default(), 1.0, &mut rng, &mut Vec::new());
         world.inventory[Slot::RightHand] = None;
         world.containers.remove(&1);
         world.containers.get_mut(&0).unwrap().items = vec![Item::new(BOW), Item::new(QUIVER)];
@@ -2652,7 +2667,7 @@ steps = [{ depot = "store" }, { shop = ["sell"] }, { wait = 100 }]"#,
         assert!(order(&world, &pack).is_none());
         for tick in 2..30 {
             let mut out = Vec::new();
-            pack.tick(&world, f64::from(tick), &mut rng, &mut out);
+            pack.tick(&world, &town, f64::from(tick), &mut rng, &mut out);
             for step in out {
                 match step {
                     Deed::UseItem { item_id: QUIVER, index, .. } => {

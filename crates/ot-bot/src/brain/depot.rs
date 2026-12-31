@@ -512,7 +512,7 @@ mod tests {
         with_steps(r#"{ depot = "store" }, { wait = 100 }"#)
     }
 
-    fn with_steps(steps: &str) -> (Brain, World) {
+    fn locker() -> (Knowledge, World) {
         let mut town = crate::knowledge::tests::knowledge(&["##L##", "#..N#", "#.T.#", "#####"]);
         town.learn_wares(
             "Rashid",
@@ -523,6 +523,11 @@ mod tests {
         world.rules = Box::leak(Box::new(ot_game::Rules { depot: Some(ot_sim::DEPOT), ..*world.rules }));
         stand_at(&mut world, Position::new(102, 101, 7));
         world.tiles.get_mut(&Position::new(102, 100, 7)).unwrap().push(Entry::Item(Item::new(ot_sim::LOCKER)));
+        (town, world)
+    }
+
+    fn with_steps(steps: &str) -> (Brain, World) {
+        let (town, world) = locker();
         let shared = Shared { knowledge: Rc::new(town), vocation: "druid".into(), ..Default::default() };
         let mut brain = brain_with(
             &format!(
@@ -604,6 +609,41 @@ steps = [{steps}]"#
         };
         let item = Some(Item::new(id));
         world.containers.insert(index, Container { item, capacity: 32, items, ..Default::default() });
+    }
+
+    #[test]
+    fn a_penniless_bot_sets_out_for_its_rod() {
+        for sells_rod in [true, false] {
+            let (mut town, mut world) = locker();
+            if !sells_rod {
+                town.learn_wares("Rashid", vec![ot_data::npcs::Ware { item: ot_sim::BACKPACK, charges: 20, pays: 0 }]);
+            }
+            let shared = Shared { knowledge: Rc::new(town), vocation: "druid".into(), ..Default::default() };
+            let mut brain = brain_with(
+                r#"[pack.weapons]
+druid = ["rod"]
+[goal.restock]
+plan = "restock"
+band = "important"
+score = [{ input = "needy" }]
+[plan.restock]
+steps = [{ shop = ["bag", "weapon"] }]
+[plan.main]
+steps = [{ wait = 100 }]"#,
+                shared,
+            );
+            helmet_in_the_box(&mut brain, &mut world);
+            let mut types = world.items().clone();
+            types.get_mut(ROD).unwrap().weight = 200;
+            world.set_items_for_tests(Rc::new(types));
+            brain.pack.depot.contents = Some(Depot { seen: 100_000, items: vec![(ROD, 1)] });
+            brain.pack.shops.learn_balance(0, 0.0);
+            brain.in_the_game_since = Some(-100.0);
+            let mut out = Vec::new();
+            brain.tick(&world, 1.0, &mut out);
+            assert!(brain.needy && brain.errand);
+            assert!(out.iter().any(|d| matches!(d, Deed::UseItem { item_id: ot_sim::LOCKER, .. })));
+        }
     }
 
     #[test]
@@ -737,6 +777,32 @@ steps = [{steps}]"#
     }
 
     #[test]
+    fn after_a_restart_a_refused_valuable_helmet_still_goes_back_in_the_box() {
+        let (mut town, mut world) = locker();
+        town.values.insert(HELMET, crate::value::Value { equipment: true, effort: 50.0 });
+        town.learn_wares("Rashid", vec![ot_data::npcs::Ware { item: HELMET, charges: 500, pays: 200 }]);
+        let shared = Shared { knowledge: Rc::new(town), vocation: "knight".into(), ..Default::default() };
+        let mut brain = brain_with(
+            r#"[pack.loot]
+effort = 30
+worth = 20
+[plan.main]
+steps = [{ wait = 100 }]"#,
+            shared,
+        );
+        helmet_in_the_box(&mut brain, &mut world);
+        world.stats.level = 9;
+        brain.pack.depot.contents.as_mut().unwrap().items.clear();
+        world.containers.get_mut(&0).unwrap().items.push(Item::new(HELMET));
+        for second in 1..=30 {
+            brain.tick(&world, f64::from(second), &mut Vec::new());
+        }
+        assert!(brain.pack.refuses(HELMET));
+        assert_eq!(brain.pack.shops.for_sale(HELMET), 0);
+        assert_eq!(brain.pack.to_store(&brain.behavior.pack, &world, &brain.shared.knowledge), Some((0, 1)));
+    }
+
+    #[test]
     fn a_refused_helmet_goes_back_on_the_next_visit_and_stays_there() {
         for arrives in [true, false] {
             let (mut brain, mut world) = with_steps(
@@ -866,6 +932,20 @@ steps = [{steps}]"#
             }
             assert_eq!(out.iter().any(|d| matches!(d, Deed::UseItem { item_id: ot_sim::LOCKER, .. })), age > 86400);
         }
+    }
+
+    #[test]
+    fn a_full_stomach_does_not_end_the_visit() {
+        let (mut brain, mut world) = at_locker();
+        brain.tick(&world, 1.0, &mut Vec::new());
+        let (number, _) = brain.pack.depot.visit.as_ref().unwrap().opening.unwrap();
+        open_window(&mut world, number, ot_sim::LOCKER, &[]);
+        let full =
+            crate::world::Event::Message { class: ot_game::report::Notice::Small, text: world.rules.lines.full.into() };
+        brain.on_events(&world, &[full], 1.1);
+        let mut out = Vec::new();
+        brain.tick(&world, 3.1, &mut out);
+        assert!(out.iter().any(|d| matches!(d, Deed::UseItem { item_id: ot_sim::CHEST, .. })));
     }
 
     #[test]

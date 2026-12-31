@@ -407,7 +407,6 @@ impl Pack {
     pub fn on_events(&mut self, events: &[Event], rules: &Rules, now: f64) {
         for event in events {
             match event {
-                Event::Message { class: Notice::Small, .. } if self.depot.at_booth() => self.depot.refused = true,
                 Event::SelfMoved { .. } => {
                     if let Some(job) = self.job.as_mut() {
                         job.moved = true;
@@ -416,6 +415,7 @@ impl Pack {
                 Event::Message { class: Notice::Small, text } if text == rules.lines.full => {
                     self.next_meal = now + FULL_SECONDS;
                 }
+                Event::Message { class: Notice::Small, .. } if self.depot.at_booth() => self.depot.refused = true,
                 // What is in the bank outlives the bot; the rest it must look at anew.
                 Event::Died => {
                     let balance = self.shops.balance();
@@ -533,7 +533,7 @@ impl Pack {
     }
 
     /// Keeps the backpack open: that is how the bot knows what it carries.
-    pub fn tick(&mut self, world: &World, now: f64, rng: &mut Rng, out: &mut Vec<Deed>) {
+    pub fn tick(&mut self, world: &World, knowledge: &Knowledge, now: f64, rng: &mut Rng, out: &mut Vec<Deed>) {
         self.late.retain(|(_, _, asked)| now - asked <= 10.0);
         let opened = |(number, item, _): &(u8, u16, f64)| {
             world.containers.get(number).is_some_and(|c| c.item.is_some_and(|it| it.id == *item))
@@ -555,7 +555,7 @@ impl Pack {
         }
         if self.bag.is_some() {
             self.look_into_the_quiver(world, now, rng, out);
-            self.arm(world, now, rng, out);
+            self.arm(world, knowledge, now, rng, out);
             self.change_coins(world, now, rng, out);
             return;
         }
@@ -669,7 +669,7 @@ impl Pack {
 
     /// Sees to it that a bot holds the weapon it would fight with, and has its
     /// arrows in the belt: one thing at a time, as hands do it.
-    fn arm(&mut self, world: &World, now: f64, rng: &mut Rng, out: &mut Vec<Deed>) {
+    fn arm(&mut self, world: &World, knowledge: &Knowledge, now: f64, rng: &mut Rng, out: &mut Vec<Deed>) {
         if let Some(Arming { wore, had, at, item, putting_on, upgrade }) = &self.arming {
             let moved = match *putting_on {
                 Some(slot) => world.inventory[slot].is_some_and(|worn| worn.id == *item),
@@ -696,8 +696,15 @@ impl Pack {
                 if putting_on.is_some() && times >= REFUSALS {
                     // Not for its level or vocation: something else may do.
                     self.unwearable.push(*item);
-                    if *upgrade && !self.depot.fetched.contains(item) && self.shops.for_sale(*item) == 0 {
-                        self.shops.took_to_sell(*item, 1);
+                    if !self.depot.fetched.contains(item) {
+                        // After a restart a valuable piece may have come from the box.
+                        let find = self.depot.limits.zip(knowledge.values.get(item));
+                        let valuable = find.is_some_and(|(limit, v)| v.equipment && v.effort > limit.effort);
+                        if world.rules.depot.is_some() && valuable {
+                            self.depot.fetched.push(*item);
+                        } else if *upgrade && self.shops.for_sale(*item) == 0 {
+                            self.shops.took_to_sell(*item, 1);
+                        }
                     }
                     self.in_vain = (0, 0);
                 } else {
@@ -1970,7 +1977,7 @@ pub(crate) mod tests {
                     world.creatures.remove(&rat);
                 }
                 let mut out = Vec::new();
-                pack.arm(&world, f64::from(tick), &mut rng, &mut out);
+                pack.arm(&world, &Knowledge::default(), f64::from(tick), &mut rng, &mut out);
                 for step in out {
                     moves.push(tick);
                     carry_out(&step, &mut world.inventory, &mut world.containers.get_mut(&0).unwrap().items);
@@ -2126,7 +2133,7 @@ pub(crate) mod tests {
             let mut moves = Vec::new();
             for tick in start..start + 240 {
                 let mut out = Vec::new();
-                pack.tick(world, f64::from(tick) * 0.25, &mut rng, &mut out);
+                pack.tick(world, &Knowledge::default(), f64::from(tick) * 0.25, &mut rng, &mut out);
                 for deed in out {
                     match deed {
                         Deed::UseItem { item_id: QUIVER, index, .. } => {
@@ -2225,12 +2232,12 @@ pub(crate) mod tests {
         let mut rng = Rng::seeded(1);
         let mut out = Vec::new();
         world.stats.level = 8;
-        pack.tick(&world, 1.0, &mut rng, &mut out);
+        pack.tick(&world, &Knowledge::default(), 1.0, &mut rng, &mut out);
         assert!(out.is_empty());
         world.stats.level = 9;
         assert!(pack.needs_gear(&world, WAND));
         for tick in 2..20 {
-            pack.tick(&world, f64::from(tick), &mut rng, &mut out);
+            pack.tick(&world, &Knowledge::default(), f64::from(tick), &mut rng, &mut out);
             for deed in out.drain(..) {
                 carry_out(&deed, &mut world.inventory, &mut world.containers.get_mut(&0).unwrap().items);
             }
@@ -2290,7 +2297,7 @@ pub(crate) mod tests {
         let mut rng = Rng::seeded(1);
         let mut run = |pack: &mut Pack, world: &World, now: f64| {
             let mut out = Vec::new();
-            pack.tick(world, now, &mut rng, &mut out);
+            pack.tick(world, &Knowledge::default(), now, &mut rng, &mut out);
             out
         };
         let swap = Deed::MoveThing {
@@ -2350,26 +2357,26 @@ pub(crate) mod tests {
         let mut pack = Pack { next_try: Some(1.0), ..Pack::default() };
         let (mut rng, mut out) = (Rng::seeded(1), Vec::new());
         assert!(pack.eat(&eat, &world, &knowledge, &mut rng, 1.0, &mut out).is_some());
-        pack.tick(&world, 1.1, &mut rng, &mut out);
+        pack.tick(&world, &knowledge, 1.1, &mut rng, &mut out);
         assert!(matches!(out[..], [Deed::UseItem { item_id: HAM, .. }]));
         out.clear();
-        pack.tick(&world, 6.0, &mut rng, &mut out);
+        pack.tick(&world, &knowledge, 6.0, &mut rng, &mut out);
         assert!(matches!(out[..], [Deed::UseItem { item_id: BACKPACK, .. }]));
         assert!(pack.eat(&eat, &world, &knowledge, &mut rng, 6.0, &mut out).is_none());
         let bag = Container { item: Some(Item::new(BACKPACK)), items: vec![Item::new(SWORD)], ..Default::default() };
         world.containers.insert(0, bag);
         out.clear();
-        pack.tick(&world, 6.1, &mut rng, &mut out);
-        pack.tick(&world, 6.2, &mut rng, &mut out);
+        pack.tick(&world, &knowledge, 6.1, &mut rng, &mut out);
+        pack.tick(&world, &knowledge, 6.2, &mut rng, &mut out);
         assert!(out.is_empty());
-        pack.tick(&world, 9.0, &mut rng, &mut out);
+        pack.tick(&world, &knowledge, 9.0, &mut rng, &mut out);
         assert!(matches!(out[..], [Deed::MoveThing { item_id: SWORD, .. }]));
         assert!(pack.eat(&eat, &world, &knowledge, &mut rng, 9.1, &mut out).is_none());
         world.containers.get_mut(&0).unwrap().items.clear();
-        pack.tick(&world, 9.2, &mut rng, &mut out);
+        pack.tick(&world, &knowledge, 9.2, &mut rng, &mut out);
         assert!(pack.arming.is_some(), "the sword left the bag but has yet to reach the hand");
         world.inventory[WEAPON_HAND] = Some(Item::new(SWORD));
-        pack.tick(&world, 9.3, &mut rng, &mut out);
+        pack.tick(&world, &knowledge, 9.3, &mut rng, &mut out);
         assert!(pack.arming.is_none());
         assert_eq!(pack.last_request(), 9.0);
         assert!(pack.eat(&eat, &world, &knowledge, &mut rng, 12.0, &mut out).is_some());
@@ -2387,7 +2394,7 @@ pub(crate) mod tests {
         let (mut pack, mut rng) = (Pack::of("paladin").with_open_bag(0), Rng::seeded(1));
         let mut asks = |pack: &mut Pack, world: &World, now: f64| {
             let mut out = Vec::new();
-            pack.tick(world, now, &mut rng, &mut out);
+            pack.tick(world, &Knowledge::default(), now, &mut rng, &mut out);
             out
         };
         assert!(matches!(asks(&mut pack, &world, 1.0)[..], [Deed::UseItem { .. }]), "it looks into the quiver");
@@ -2446,7 +2453,7 @@ pub(crate) mod tests {
         pack.job = Some(Job { at, ..Job::default() });
         let mut asks = |now: f64| {
             let mut out = Vec::new();
-            pack.tick(&world, now, &mut rng, &mut out);
+            pack.tick(&world, &Knowledge::default(), now, &mut rng, &mut out);
             out
         };
         assert!(asks(JOB_SECONDS).is_empty(), "its hands are at the body");
@@ -2784,7 +2791,7 @@ pub(crate) mod tests {
                 if let Some(from) = world.pos.replace(to).filter(|from| *from != to) {
                     pack.on_events(&[Event::SelfMoved { from, to }], world.rules, now);
                 }
-                pack.tick(&world, now, &mut rng, &mut out);
+                pack.tick(&world, &knowledge, now, &mut rng, &mut out);
                 if !fights {
                     pack.loot(&loot, &world, &knowledge, &mut mover, &mut rng, false, now, &mut out);
                 }
@@ -2881,7 +2888,7 @@ pub(crate) mod tests {
         let ask = Deed::UseItem { at: Place::Worn(QUIVER_HAND), item_id: QUIVER, index: 1 };
         let mut asks = |pack: &mut Pack, world: &World, now: f64| {
             let mut out = Vec::new();
-            pack.tick(world, now, &mut rng, &mut out);
+            pack.tick(world, &Knowledge::default(), now, &mut rng, &mut out);
             out
         };
         assert_eq!(asks(&mut pack, &world, 1.0), std::slice::from_ref(&ask));
@@ -2913,7 +2920,7 @@ pub(crate) mod tests {
             let (mut pack, mut rng, mut all) = (Pack::of("knight").with_open_bag(0), Rng::seeded(1), Vec::new());
             for t in 10..600 {
                 let mut out = Vec::new();
-                pack.tick(&world, f64::from(t) / 10.0, &mut rng, &mut out);
+                pack.tick(&world, &Knowledge::default(), f64::from(t) / 10.0, &mut rng, &mut out);
                 if works && !out.is_empty() {
                     // The new coin fills up the pile of platinum, which is next.
                     let items = &mut world.containers.get_mut(&0).unwrap().items;
