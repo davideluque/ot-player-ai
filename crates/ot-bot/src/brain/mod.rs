@@ -699,6 +699,7 @@ impl Brain {
             harmless,
             on_its_way: false,
             hunting: false,
+            follows: false,
             runs: false,
             away: None,
             leaving: true,
@@ -1961,6 +1962,7 @@ impl Brain {
             fights,
             harmless,
             on_its_way: walking || now - self.turned_at < SETS_OUT_SECONDS,
+            follows: !own_plans && magic,
             runs,
             away,
             leaving,
@@ -1969,7 +1971,7 @@ impl Brain {
             bare,
             hunts,
             // Without mana for a shot, and none to come, there is nobody it could fight.
-            hunting: self.plan_fights && !(self.drained && self.wont_mend && mana < MANA_OUT),
+            hunting: self.plan_fights && (!harmless || dry) && !(self.drained && self.wont_mend && mana < MANA_OUT),
         };
         // Healing needs no hands: it goes on beside whatever else is done. Only
         // one thing at a time waits for the server's answer, though: "Sorry, not
@@ -3413,6 +3415,103 @@ mod tests {
         bitten(&mut brain, 1.2 + SETS_OUT_SECONDS);
         assert!(brain.fleeing, "it does not stand there to be bitten");
         assert_eq!(brain.chooser.current, None, "nor does it come back to stand there");
+    }
+
+    #[test]
+    fn a_druid_hunts_with_ice_when_its_rod_does_nothing_alone_or_in_company() {
+        use crate::world::tests::{stand_at, ROD};
+        use ot_game::{Item, PartyMark, Slot};
+
+        for together in [false, true] {
+            let mut knowledge = crate::knowledge::tests::islands();
+            let here = knowledge.grounds[0].center;
+            let spell = |words: &str, damage: &str, level| ot_data::Spell {
+                words: words.into(),
+                damage: damage.into(),
+                group: "attack".into(),
+                aggressive: true,
+                at_the_target: true,
+                vocations: vec!["druid".into()],
+                level,
+                mana: 20,
+                ..Default::default()
+            };
+            knowledge.strikes = vec![spell("exori moe ico", "ice", 10), spell("exori gran tera", "earth", 20)];
+            knowledge.runes.push(ot_data::Spell {
+                name: "heavy magic missile rune".into(),
+                rune: true,
+                rune_id: 401,
+                damage: "energy".into(),
+                ..Default::default()
+            });
+            let weak = *knowledge.beast("Snake").unwrap();
+            for name in ["larva", "poison spider"] {
+                knowledge.add_beast(name, weak);
+                knowledge.elements.insert(name.into(), [("earth".into(), 100)].into());
+            }
+            let shared = Shared { knowledge: Rc::new(knowledge), vocation: "druid".into(), ..Shared::default() };
+            let company = include_str!("../../../../behavior/company.toml");
+            let plan = "[plan.main]\nsteps = [{ hunt = [10, 10] }, { walk_to = \"temple\" }]\n";
+            let strike = "[reflex.strike]\nkeep_mana = 0.5\n\
+                runes = [{ name = \"heavy magic missile rune\", vocations = [\"sorcerer\", \"druid\"], \
+                count = 30, health = 100, kind = \"ordinary\" }]\n";
+            let mut brain = brain_with(&format!("{plan}{RUNS}{strike}{company}"), shared);
+            Rc::make_mut(&mut brain.behavior).company.sociable = (1.0, 1.0);
+            brain.reflexes.pace = Default::default();
+            brain.in_the_game_since = Some(-100.0);
+            brain.drained = false;
+            brain.trip = Some(0);
+            let mut world = world();
+            stand_at(&mut world, here);
+            world.inventory[Slot::LeftHand] = Some(Item::new(ROD));
+            world.inventory[Slot::Belt] = Some(Item::new(401));
+            world.stats = PlayerStats {
+                level: 78,
+                health: 535,
+                max_health: 535,
+                mana: 1100,
+                max_mana: 2000,
+                ..Default::default()
+            };
+            if together {
+                appears(&mut world, ANA, "Ana", here.offset(-2, 0).unwrap());
+                world.creatures.get_mut(&ANA).unwrap().party_shield = PartyMark::Inviting;
+            }
+            for now in [1.0, 4.0, 5.0] {
+                brain.tick(&world, now, &mut Vec::new());
+            }
+            assert_eq!(brain.company.with().is_some(), together);
+            assert_eq!(brain.plan_fights, !together);
+            for (i, name) in ["Larva", "Poison Spider", "Poison Spider"].into_iter().enumerate() {
+                brain.reflexes.does_nothing_for_tests(ROD, &name.to_lowercase());
+                appears(&mut world, RAT + i as u32, name, here.offset(1, i as i32 - 1).unwrap());
+            }
+            let bites = [0, 1, 2].map(|i| Event::AttackedBy { id: RAT + i });
+            let mut out = Vec::new();
+            for now in [10.0, 11.0] {
+                brain.on_events(&world, &bites, now);
+                brain.tick(&world, now, &mut out);
+                assert!(!brain.fleeing);
+            }
+            assert!(out.contains(&Deed::Attack(RAT)));
+            assert!(out.contains(&Deed::Say(ot_game::Speech::Say("exori moe ico".into()))));
+            // Just short of a cast, then just enough for one, then dry.
+            for (now, mana) in [(12.0, 1019), (13.0, 1020), (14.0, 0)] {
+                world.stats.mana = mana;
+                brain.on_events(&world, &bites, now);
+                brain.tick(&world, now, &mut Vec::new());
+                assert!(!brain.fleeing && brain.reflexes.target().is_none(), "at {now}, together: {together}");
+            }
+            if together {
+                brain.on_events(&world, &bites, 30.0);
+                brain.tick(&world, 30.0, &mut Vec::new());
+                assert!(!brain.fleeing && brain.company.with().is_some() && brain.reflexes.target().is_none());
+            }
+            world.stats.health = 50;
+            brain.on_events(&world, &bites, 31.0);
+            brain.tick(&world, 31.0, &mut Vec::new());
+            assert!(brain.fleeing);
+        }
     }
 
     #[test]
