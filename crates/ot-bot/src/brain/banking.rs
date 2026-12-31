@@ -104,7 +104,8 @@ impl Banking {
         let (earshot, words) = (world.rules.talk.npc_hears, &world.rules.words);
         let savings = ctx.pack_defs.savings;
         if !self.started {
-            let unknown = ask && ctx.pack.shops.balance().is_none();
+            let unknown = (ask && ctx.pack.shops.balance().is_none())
+                || (savings.is_some() && ctx.pack.shops.check_savings(ctx.knowledge, world.stats.level));
             if surplus(ctx.pack, world, savings) == 0 && !unknown {
                 return Status::Success;
             }
