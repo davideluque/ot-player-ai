@@ -125,6 +125,7 @@ const TFS_860: Rules = Rules {
             "can not use",
             "soul",
         ],
+        already_promoted: None,
         balance_is: "account balance is",
         balance_now: "now ",
         deposited: "You have deposited",
@@ -247,6 +248,7 @@ const CANARY_860: Rules = Rules {
     lines: Lines {
         blow_by: &[" due to an attack by ", " due to a critical attack by "],
         remedy_worked: &["you heal yourself", "you were healed"],
+        already_promoted: Some("You are already promoted!"),
         // "Alright, we have added the amount of 100 gold to your balance."
         deposited: "we have added the amount of",
         // "Here you are, 100 gold."
@@ -389,6 +391,7 @@ mod tests {
                     "can not use",
                     "soul",
                 ],
+                already_promoted: None,
                 balance_is: "account balance is",
                 balance_now: "now ",
                 deposited: "You have deposited",
