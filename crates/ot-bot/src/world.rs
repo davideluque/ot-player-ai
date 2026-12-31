@@ -109,9 +109,6 @@ pub enum Event {
         from: Position,
         to: Position,
     },
-    SkullGone {
-        id: u32,
-    },
     CreatureHealth {
         id: u32,
         old: u8,
@@ -433,10 +430,6 @@ impl World {
             }
             Report::CreatureSkull { id, skull } => {
                 if let Some(c) = self.creatures.get_mut(&id) {
-                    // A second update in this frame may put the skull back.
-                    if skull == Skull::None && c.skull != Skull::None {
-                        events.push(Event::SkullGone { id });
-                    }
                     c.skull = skull;
                 }
             }

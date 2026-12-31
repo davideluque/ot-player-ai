@@ -1,4 +1,4 @@
-//! One decision per meeting, unless a friend starts hunting or a white skull turns red.
+//! One decision per meeting, with a second chance to join a friend after declining alone.
 //! Speed only hints at level. Boots of haste and paralysis can fool it.
 
 mod meetings;
@@ -385,7 +385,6 @@ impl Brain {
             let foe = &world.creatures[&id];
             let Some(meeting) = hunt.meetings.get_mut(&foe.name.to_lowercase()) else { continue };
             meeting.decided = true;
-            meeting.white_only = foe.skull == Skull::White;
             let Choice::Roll(chance) = choice else { continue };
             let mut bands = self.shared.bands.borrow_mut();
             if bands.sent_against(&foe.name) >= HUNTERS

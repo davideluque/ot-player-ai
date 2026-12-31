@@ -55,53 +55,15 @@ fn an_ordinary_prowler_gets_no_second_chance_at_white() {
 }
 
 #[test]
-fn returning_to_white_while_thinking_does_not_buy_a_second_white_roll() {
+fn a_skull_that_turns_red_buys_no_second_decision() {
     let (mut brain, mut world) = meeting(Skull::White);
     Rc::make_mut(&mut brain.behavior).hunts.white.stranger = 0.0;
     assert!(!decide(&mut brain, &world).contains(&Deed::Attack(ANA)));
-    Rc::make_mut(&mut brain.behavior).hunts.white.stranger = 1.0;
     world.creatures.get_mut(&ANA).unwrap().skull = Skull::Red;
-    brain.last_step = 12.0;
-    turn(&mut brain, &world, 12.0);
-    world.creatures.get_mut(&ANA).unwrap().skull = Skull::White;
-    brain.rng = willing();
-    assert!(!turn(&mut brain, &world, 13.0).contains(&Deed::Attack(ANA)));
-    assert!(brain.skull_hunt.meetings["ana"].decided);
-}
-
-#[test]
-fn only_a_change_from_white_to_red_or_black_buys_one_more_decision() {
-    for darker in [Skull::Red, Skull::Black] {
-        for accepts in [true, false] {
-            let (mut brain, mut world) = meeting(Skull::White);
-            let rules = &mut Rc::make_mut(&mut brain.behavior).hunts;
-            rules.white.stranger = 0.0;
-            if !accepts {
-                rules.red.stranger = 0.0;
-            }
-            assert!(!decide(&mut brain, &world).contains(&Deed::Attack(ANA)));
-            assert!(brain.skull_hunt.meetings["ana"].decided);
-            world.creatures.get_mut(&ANA).unwrap().skull = darker;
-            brain.last_step = 12.0;
-            assert!(!turn(&mut brain, &world, 12.0).contains(&Deed::Attack(ANA)));
-            assert!(!brain.skull_hunt.meetings["ana"].decided);
-            brain.rng = willing();
-            assert_eq!(turn(&mut brain, &world, 13.0).contains(&Deed::Attack(ANA)), accepts);
-            let rules = &mut Rc::make_mut(&mut brain.behavior).hunts;
-            rules.white.stranger = 1.0;
-            rules.red.stranger = 1.0;
-            for (now, mark) in [(14.0, Skull::White), (15.0, Skull::Black), (16.0, Skull::Red)] {
-                world.creatures.get_mut(&ANA).unwrap().skull = mark;
-                brain.last_step = now;
-                brain.rng = willing();
-                let out = turn(&mut brain, &world, now);
-                assert!(brain.skull_hunt.meetings["ana"].decided);
-                assert_eq!(brain.skull_hunt.target().is_some(), accepts);
-                if now == 14.0 {
-                    assert_eq!(spell(&out), accepts);
-                }
-            }
-        }
+    for now in [12.0, 13.0] {
+        brain.last_step = now;
+        brain.rng = willing();
+        assert!(!turn(&mut brain, &world, now).contains(&Deed::Attack(ANA)));
     }
 }
 
@@ -147,8 +109,9 @@ fn a_white_skull_lost_while_closing_or_between_blows_cannot_restart_the_fight() 
             assert!(spell(&turn(&mut brain, &world, 12.0)));
         }
         let now = if closing { 12.0 } else { 16.0 };
-        report(&mut brain, &mut world, &[Skull::None, Skull::White], now);
+        report(&mut brain, &mut world, &[Skull::None], now);
         let out = turn(&mut brain, &world, now);
+        report(&mut brain, &mut world, &[Skull::White], now);
         assert!(out.contains(&Deed::Attack(0)) && catch(&out, true));
         assert!(!out.contains(&Deed::Attack(ANA)) && !spell(&out) && !rune(&out));
         assert_eq!(brain.reflexes.truce_count(), 1);

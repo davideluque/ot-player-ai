@@ -17,7 +17,7 @@
 on_real_players = "defend"
 
 # A stronger bot may go for someone with a skull. Black counts as red.
-# Omit white to leave white skulls alone. A change from white to red gets another chance.
+# Without the line `white`, white skulls are left alone.
 # With attacks off nobody is hunted. Friends and hunting partners are always safe.
 [players.hunts]
 skulls = false
