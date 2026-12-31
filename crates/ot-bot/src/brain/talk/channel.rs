@@ -71,7 +71,7 @@ pub(super) struct Room {
     quiet_at: u64,
     player: String,
     pub(super) next: u64,
-    answer_at: u64,
+    pub answer_at: u64,
     /// Who spoke last, and to whom. A new story has no addressee.
     last: Option<(String, Option<String>, u64)>,
     /// Only a story we actually sent can get a short answer from another bot.
