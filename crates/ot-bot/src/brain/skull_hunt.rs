@@ -1547,8 +1547,9 @@ runes = [{ name = "bolt rune", vocations = ["druid"], count = 5, health = 500, k
             }
             let out = decide(&mut brain, &world);
             assert!(!catch(&out, false) && !out.contains(&Deed::Attack(ANA)), "{why}: {out:?}");
-            // "near them" puts Ana down in plain view, as after a login.
-            if why == "near them" || matches!(reason, Some(HURT | LOW_MANA | MARKED)) {
+            // "near them" puts Ana down in plain view, as after a login. "late" plays by rules
+            // under which it looks at her first.
+            if matches!(why, "near them" | "late") || matches!(reason, Some(HURT | LOW_MANA | MARKED)) {
                 assert!(brain.refusals().is_empty(), "{why}");
                 turn(&mut brain, &world, 51.0);
             }

@@ -14,6 +14,7 @@ fn it_waits_for_the_look_and_then_judges_by_the_level_it_read() {
             world.apply(Report::TextMessage { class: Notice::Look, text }, 11.2, &mut Vec::new());
         }
         let now = if level.is_some() { 11.3 } else { 14.1 };
+        brain.last_step = now;
         assert_eq!(turn(&mut brain, &world, now).contains(&Deed::Attack(ANA)), goes, "{level:?}");
     }
 }

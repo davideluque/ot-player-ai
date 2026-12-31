@@ -631,5 +631,6 @@ fn a_search_outlasts_a_look_that_nobody_answers() {
         assert!(!turn(&mut brain, &world, now).contains(&Deed::Attack(ANA)));
         assert!(brain.locating(), "{now}");
     }
+    brain.last_step = 905.0;
     assert!(turn(&mut brain, &world, 905.1).contains(&Deed::Attack(ANA)));
 }
