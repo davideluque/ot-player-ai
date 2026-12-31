@@ -1,26 +1,17 @@
 # The format of a recording
 
-A recording says how somebody plays: what the player saw, what they did, and
-when. The bots can write such files about themselves today; the web client may
-one day write them about a person who agreed to it. `otbot learn` reads them and
-turns them into habits and routes.
+A recording describes what a player saw and tried to do. Bots can record
+their own play. `otbot learn` summarises habits and routes offline.
 
-- **It speaks the neutral words of the game**, those of the [API](api.md) and of
-  [adding a version](adding-a-version.md): a thing has its name, a place its
-  three numbers on the map. No number of one version of the protocol is in it,
-  no item id and no creature id.
-- **No passwords, no accounts.** A writer never puts them in, nor the name of the
-  character that plays.
-- **Nothing anybody said.** At most *that* somebody spoke. The player's own words
-  are left out too: they may name others, or be a password typed into the wrong
-  window. The words of a spell are not talk.
-- **No names of other players.** Each has a number instead, which means something
-  within this one file only.
+Use the neutral words of [the game](adding-a-version.md). Use item names
+and file-local creature numbers. Keep accounts, passwords, character names
+and chat text out of the contents. Spell words are allowed. The filename
+identifies the bot, so keep the files private.
 
 ## The file
 
-Text in UTF-8, one JSON object a line. The first line is the header; every other
-line is one moment. Lines are in the order things happened.
+Use UTF-8 with one JSON object per line. Start with a header, then write
+moments in order.
 
 ```
 {"learning":1,"began":1760000000000,"session":1760000000000,"by":"bot"}
@@ -48,7 +39,7 @@ line is one moment. Lines are in the order things happened.
 | --- | --- | --- |
 | `learning` | mandatory | The version of the format: `1`. |
 | `began` | mandatory | When the file begins, in whole milliseconds since 1970, UTC. |
-| `session` | optional | When the time in the game began. A long session may be cut into several files; this is the same in all of them. Without it, the file is a session of its own. |
+| `session` | optional | Session start in UTC milliseconds. Use the same time in all parts. If absent, later than `began` or over seven days earlier, the learner uses `began`. |
 | `by` | optional | `"bot"` or `"player"`. |
 
 ### Every other line
@@ -58,61 +49,61 @@ line is one moment. Lines are in the order things happened.
 | `t` | mandatory | Whole milliseconds since `began`. It never goes back, and never passes seven days. |
 | `saw` or `did` | mandatory, one of them | What kind of line it is. |
 
-The rest depends on the kind. Which kinds a file has is up to its writer: only
-`me` with a `place`, once at the beginning, and `step` are needed for routes. What
-a file does not have is simply not learned from it.
+For routes, start with `me` and a `place`, then record `step` and enough
+time at each end for a stay. A walk request alone gives no proof of movement.
 
 A place is `{"x": 1000, "y": 1000, "z": 7}`, a direction `"north"`, `"northeast"`
 and so on, and a share (of health, of mana) a number from 0 to 1.
 
-What the player saw:
+### Observations
 
 | `saw` | Mandatory | Optional | What |
 | --- | --- | --- | --- |
-| `me` | | `place`, `health`, `mana`, `level` | How the player is. All of it at the beginning of a file, then only what changed. |
+| `me` | | `place`, `health`, `mana`, `level` | Bots give the initial place and available stats, then changes to stats. |
 | `step` | `to` | | The player is on another tile. If it is not the next one, something took it there: stairs, a boat, a spell. |
-| `creature` | `id` | `kind`, `name`, `place`, `health` | A creature came into view, or this has changed about it. `kind` is `"monster"`, `"npc"` or `"player"`, and mandatory the first time an `id` is there. A player never has a `name`. With `health` 0 it died. |
+| `creature` | `id` | `kind`, `name`, `place`, `health` | A creature came into view, or this has changed about it. `kind` is `"monster"`, `"npc"` or `"player"`, and given on the first full sighting. A player never has a `name`. With `health` 0 it died. |
 | `gone` | `id` | | It is out of view. |
 | `spoke` | | `id` | Somebody said something. |
 | `died` | | | The player died. |
 | `gap` | | | Lines are missing here: do not conclude anything from before to after. |
 
-What the player did:
+### Actions
+
+These are attempts. The server may refuse them.
 
 | `did` | Mandatory | Optional | What |
 | --- | --- | --- | --- |
 | `walk` | | `way`, `to` | Asked for one step this way, or for a walk to a place. |
 | `turn` | `way` | | Looked another way. |
 | `attack` | `id` | | Chose a creature to fight. |
-| `stop_attack` | | | |
+| `stop_attack` | | | Stopped targeting a creature. |
 | `cast` | `spell` | `heals` | Said a spell's words. |
 | `say` | | | Said anything else. |
 | `use` | `item` | `place`, `on`, `heals` | Used a thing it carries, or the one at `place`; `on` is the creature it was used on. |
 | `take` | `item`, `from` | `count` | Took a thing: `from` is `"container"` (a body, a box) or `"ground"`. |
-| `buy`, `sell` | `item` | `count` | |
+| `buy`, `sell` | `item` | `count` | Asked an NPC to trade. |
 | `leave` | | | Asked to leave the game. |
 
-Bots set `heals` to `true` for healing spells and any item used on themselves,
-including mana potions. Omit it if unknown; then nothing is learned about healing.
-`count` is 1 when it is left out.
+Missing `count` means 1. Missing `heals` means false. Bots mark known
+self-healing spells and items used on themselves, including mana potions.
+A spell to heal a friend is a `cast` with only the spell words and no target
+name. World Chat, private messages and other speech are `say`. Hearing
+another speaker can give `spoke`, even before seeing them.
 
-An `id` is a number of this file: 0 is the player who is recorded, everybody else
-gets the next free one when first seen. Another file starts anew.
+Id 0 means the player being recorded. Other numbers start at 1 and belong
+to one file only. The same player keeps a number when heard and seen.
 
-## How it grows
+### Reader behaviour
 
-- A new kind of line, or a new optional field, may be added at any time without
-  a new version. **A reader passes over what it does not know.**
-- What is here keeps its name and its meaning. Changing one, or making something
-  mandatory, makes version 2. A reader refuses a file with a version it does not
-  know.
-- New words come from the neutral ones in `crates/ot-game`, and never carry what
-  the first section rules out.
-- A last line that was cut off is passed over: whoever writes may be interrupted.
+The reader requires a valid version 1 header. It ignores extra fields and
+blank lines. It counts unknown or malformed moments, including a truncated
+line, backwards times and times past seven days, in `lines_passed_over`.
+A file it cannot read gets a warning if another file is usable.
+With no usable file the command fails.
 
 ## Recording the bots
 
-Off unless `config.toml` says so:
+Recording is off by default. To enable it in `config.toml`, use
 
 ```toml
 [learning]
@@ -121,16 +112,13 @@ file_mb = 5       # a file that is this large is closed, and the next one begun
 keep_files = 40   # of all bots together; the oldest go first
 ```
 
-The files are in `recordings` in the runtime folder, readable by their owner only.
-Each filename gives the file's start time and the bot's name. The header gives
-both file and session start times. Recordings say where a bot was and when,
-so they stay out of git.
+Files go under `recordings/` in the runtime folder, mode 600. Their names
+start with the file time and include the bot's name. Rotation applies to
+all bots together. Open files stay until closed. If the writer falls behind,
+the recorder tries to mark missing lines with `gap`.
 
-A bot never waits for its recording: a thread of its own writes the files. If that
-one cannot keep up, lines are lost and a `gap` says so.
-
-What the bots do not record yet: how other creatures move once they are in view,
-what is in an open container, and messages of the server.
+Bots omit container contents, moves between depot and backpack windows,
+server notices and the steps of other creatures already in sight.
 
 ## Learning from recordings
 
@@ -138,20 +126,20 @@ what is in an open container, and messages of the server.
 otbot learn var/recordings/*.jsonl > learned.toml
 ```
 
-needs no config and no server. It prints TOML:
+This needs no settings or server. The TOML contains `learning`, `files`,
+`lines`, `lines_passed_over`, `habits` and a list of routes under `route`.
+Measurements with samples give `seen` and the 10th, 50th and 90th
+percentiles (`low`, `typical`, `high`).
 
-- **habits**: how long pauses are and how often (two seconds or more in which the
-  player neither does anything nor walks), its share of health when `heals` is
-  `true`, time from a target's death to the next withdrawal from any container
-  (only one target death since the last withdrawal, counting back at most
-  two minutes), how long it stands
-  at a place without a step (ten seconds or more, fights left out) and where, how
-  long its sessions are and at which hours of the day (UTC). Each measure is given
-  as how often it was seen and a `low`, `typical` and `high` value: a tenth of
-  all cases are below `low`, half below `typical`, a tenth above `high`.
-- **routes**: walks from one such place to another, reduced to the points where
-  they bend or change floors, with how often each was taken. Walks between the
-  same two places that keep close to each other are one route. A bot can follow
-  it point by point with the walking it has.
+- Habits include hours played, minutes by UTC hour, session length, pauses
+  of at least two seconds before an action, health at healing attempts,
+  target deaths and time to loot. A step restarts the pause clock. Loot
+  timing needs exactly one target death in the last two minutes since
+  the previous take from a container.
+- A stay lasts at least ten seconds without moving or fighting. The learner
+  lists up to ten favourite places and up to 100 routes between stays.
+  Similar walks count together. Each route gives `times`, the shortest
+  walk's `steps` and `points` as `[x, y, z]` at the ends, bends and floor changes.
+  Gaps and deaths break the trail.
 
-Nothing uses them yet: the bots behave the same with or without them.
+Bots do not use this output to choose actions.

@@ -1,343 +1,244 @@
-# The read-only API
+# The read-only dashboard API
 
-A dashboard on the same machine can read what bots see and do. It sees player
-names and positions, but no chat, accounts or passwords. It cannot give orders.
+Keep the dashboard on the same machine. The API has no password and shows
+player names, positions and encounters. It has no chat feed or controls.
+Keep the runtime file `events.jsonl` private too.
 
-## Switching it on
+Without `[api]` the API is off. [The example](../config.example.toml) sets
+`enabled = true` and `port = 7393`. Restart after changing either setting.
+The listener uses IPv4 loopback only. Use a local host header and serve browser
+pages locally for cross-origin access. Never forward the port.
 
-Without `[api]` in `config.toml` the API is off. [The example](../config.example.toml)
-sets `enabled = true` and `port = 7393`, serving `http://127.0.0.1:7393/v1`.
-Set `enabled = false` under `[api]` if unused. Restart after changing it.
+For sample data, `otbot fake` runs four invented bots on port 7373.
+`otbot fake 7391` chooses another port. It needs no settings, game or accounts.
 
-**There is no password. Never expose it through a proxy or tunnel.** It listens
-only on IPv4 `127.0.0.1`. It accepts `localhost`, `127.0.0.1` and `[::1]` as
-`Host` names, with or without a port. Only local browser origins get permission
-to read replies.
+## Reading responses
 
-## Building a dashboard without a game
+`GET /` and `GET /v1` return `version` ("v1"), `at` and `answers` (the six paths
+below). GET returns JSON except on the stream. Accepted OPTIONS returns 204.
+Errors use `{"error":"why"}`. Expect 403 for a nonlocal host, 404 for an
+unknown path or bot, 405 for other methods and 503 above 64 concurrent readers.
 
-`otbot fake` serves four invented bots on port 7373. Use `otbot fake 7391`
-to choose another port. It needs no settings, server or accounts.
+Ignore unknown fields and event kinds. Optional fields marked **?** are
+omitted when unknown. In a stream update, `null` clears a removed field.
+Replace changed fields whole, including arrays and nested objects.
 
-## The promise
-
-The version is in the address: `/v1`. New fields, new kinds of events and new
-answers may be added at any time, so ignore what you do not know. A field that
-is here keeps its name and meaning; changing one means a `/v2`.
-
-A field without a value is **left out**. In the live stream, a field that had a
-value and has none any more is sent as `null`.
-
-## Common shapes
-
-| What | Shape |
+| Shape | Meaning |
 | --- | --- |
-| Time | whole milliseconds since 1970, UTC |
-| Place | `{"x": 1000, "y": 1000, "z": 7}`; `z` is the floor, 7 is the street, smaller is higher |
-| Direction | `"north"`, `"east"`, `"south"`, `"west"`, `"northeast"`, `"southeast"`, `"southwest"`, `"northwest"` |
-| Outfit | `{"type": 138, "colours": [78, 69, 58, 76], "addons": 0}`; the colours are head, body, legs, feet; `addons` is 0 to 3 |
-| Named | `{"id": "hang_out", "label": "hang out"}`; `id` is for programs, `label` for people |
-
-`GET` returns JSON except for the live stream. An accepted `OPTIONS` returns
-an empty `204`. Errors have the form `{"error": "why"}`. More than 64 readers
-get `503`, a foreign host `403`, other methods `405` and unknown paths `404`.
-
-## `GET /v1`
-
-The version, the time (`at`) and the list of `answers` there are.
+| Time | Whole milliseconds since 1970 UTC, including all `at` fields |
+| Place | `{"x":1000,"y":1000,"z":7}`. Smaller `z` is higher |
+| Direction | `north`, `east`, `south`, `west`, `northeast`, `southeast`, `southwest`, `northwest` |
+| Outfit | `{"type":138,"colours":[78,69,58,76],"addons":0}`. Colours run head, body, legs, feet |
+| Named | `{"id":"hang_out","label":"hang out"}`. Use the id for comparisons. The label replaces underscores and dots with spaces |
 
 ## `GET /v1/world`
 
-What stays the same while the program runs.
-
-```json
-{
-  "map": "9f86d081884c7d65",
-  "map_file": "b1946ac92492d234",
-  "floors": [
-    { "z": 6, "name": "1 up", "ground": false },
-    { "z": 7, "name": "ground floor", "ground": true }
-  ],
-  "places": [
-    { "name": "Greendale", "kind": "temple", "place": { "x": 992, "y": 992, "z": 7 } }
-  ]
-}
-```
+The world has four fields and no timestamp.
 
 | Field | Meaning |
 | --- | --- |
-| `map` | an id based on region sizes, place names, kinds and centres, and hunting ground centres |
-| `map_file` | an id of the map file alone: the one to keep pictures of the map under |
-| `floors` | from the highest to the deepest; `ground` is true for the street |
-| `places` | what the bots know by name; `kind` is `temple`, `depot`, `shop`, `bank` or `npc`; the `name` is the town's for a temple or depot, the NPC's otherwise |
+| `map` | Identifier based on region sizes, place names, kinds and centres, and hunting ground centres |
+| `map_file` | Identifier of the map file alone, useful for caching map images |
+| `floors` | Highest first. Each has `z`, `name` (such as "1 up", "ground floor", "1 down") and `ground` (true at 7) |
+| `places` | Each has `name`, `kind` and `place` (centre). Temples and depots use the town name. Kinds are `temple`, `depot`, `shop`, `bank` and `npc` |
 
-## `GET /v1/bots`
+## `GET /v1/bots` and `GET /v1/bots/{name or id}`
 
-`{"at": time, "bots": [bot, …]}`, ordered by name: every bot the program runs, in
-the game or not.
+The list returns `at` and `bots`, ordered by name, including bots out of the
+game. A single lookup returns `at` and `bot`. Names ignore ASCII case.
+Use `%20` or `+` for spaces.
 
-## `GET /v1/bots/{name or id}`
-
-`{"at": time, "bot": bot}`. The name in any case, with `%20` for a space.
-
-```json
-{
-  "at": 1798128966546,
-  "bot": {
-    "name": "Ana Lind",
-    "id": 1001,
-    "state": "online",
-    "detail": "",
-    "vocation": "druid",
-    "sex": "female",
-    "area": "Greendale",
-    "home": "Greendale",
-    "city": "Greendale",
-    "journey": { "from": "Greendale", "to": "Port Amber", "why": "curiosity", "text": "to see a city new to them" },
-    "temperament": { "id": "helper", "label": "helper" },
-    "level": 24,
-    "level_percent": 40,
-    "experience": 221184,
-    "health": 200,
-    "max_health": 200,
-    "mana": 120,
-    "max_mana": 150,
-    "place": { "x": 993, "y": 997, "z": 7 },
-    "direction": "west",
-    "outfit": { "type": 138, "colours": [78, 69, 58, 76], "addons": 0 },
-    "online_since": 1798128964524,
-    "doing": {
-      "goal": { "id": "hunt", "label": "hunt" },
-      "kind": "hunting",
-      "steps": ["hunt", "Wolf"],
-      "text": "Hunt: Wolf",
-      "monsters": ["Wolf", "Snake"]
-    },
-    "why": "Chosen for need hunt 0.7; next best was hang out at 0.45.",
-    "scores": [
-      { "goal": { "id": "hunt", "label": "hunt" }, "band": "casual", "score": 0.7 },
-      { "goal": { "id": "hang_out", "label": "hang out" }, "band": "casual", "score": 0.45 }
-    ],
-    "needs": [{ "id": "hunt", "label": "hunt", "value": 0.7 }],
-    "gold": 87,
-    "bank": 1450,
-    "wears": [{ "name": "sword", "count": 1, "slot": "right_hand" }],
-    "carries": [{ "name": "ham", "count": 3 }],
-    "lacks": [],
-    "skills": [{ "name": "sword", "level": 38, "percent": 12 }],
-    "people": [
-      { "name": "Bruno Falk", "kind": "bot", "score": 2.0, "standing": "friend",
-        "helped": 2, "hurt": 0, "stole": 0, "killed": 0, "hunted": 0,
-        "memories": [{ "what": "helped", "at": 1798120000000, "place": { "x": 1012, "y": 998, "z": 7 } }] }
-    ],
-    "counts": {
-      "logins": 1, "deaths": 0, "steps": 1, "meals": 0,
-      "deals": 0, "taken": 0, "remedies": 0
-    },
-    "minutes": { "hunting": 0, "idle": 0, "shopping": 0, "walking": 0, "offline": 0 },
-    "sees": [1002, 1003, 2001]
-  }
-}
-```
-
-| Field | Meaning |
+| Bot field | Meaning |
 | --- | --- |
-| `name` | the character's name; it identifies the bot |
-| `id` | its id as a creature, the same as in `/v1/creatures`; left out until it has been in the game, and another one after a new login on some servers |
-| `state` | `waiting` (for its turn to log in), `connecting`, `online`, `leaving`, `offline` or `failed` (it will not try again) |
-| `detail` | why it is in this state, in words; often empty |
-| `vocation` | as the bots file has it, such as `knight`. Empty when left out, and once it has been seen on the beginners' island |
-| `sex` | `female` or `male`, from the bot's own profile |
-| `temperament` | what it is like with others |
-| `level`, `level_percent`, `experience` | `level_percent` is how far it is to the next level, 0 to 100 |
-| `health`, `max_health`, `mana`, `max_mana` | points |
-| `area` | the town whose surroundings it is in, on whatever floor; left out when no town is near or nothing is known yet |
-| `home`, `city` | the city it lives in, and the one it is in or nearest to; left out where the bots do not live in cities |
-| `journey` | planned trip, including the wait. `from` and `to` are cities. `why` is `grown up` when leaving the beginners' island, otherwise `home`, `hunting`, `shopping`, `friend` or `curiosity`. `text` gives the reason in words. Arrival is a `story` event |
-| `place`, `direction`, `outfit` | where it is, which way it looks, what it looks like; the last known ones while it is offline |
-| `online_since` | when it came into the game; left out while it is not in it |
-| `doing` | optional `goal`, `kind` (empty, `hunting`, `idle`, `shopping` or `walking`), current plan `steps`, short `text` and the hunting ground's `monsters`, most numerous first |
-| `why` | why it chose that, as a sentence; may be empty |
-| `scores` | every goal it weighed, its `band` (`casual`, `important` or `urgent`) and the score it got; a goal of a higher band goes first, within a band the highest score usually wins |
-| `needs` | what it feels, each from 0 to 1 |
-| `gold`, `bank` | gold on it; and in the bank, left out until the bank has told it |
-| `wears` | what it wears and holds; `slot` is `head`, `necklace`, `back`, `armor`, `right_hand`, `left_hand`, `legs`, `feet`, `ring` or `belt` |
-| `carries` | what is in its backpack |
-| `lacks` | what it should not be without and is, in words |
-| `skills` | `fist`, `club`, `sword`, `axe`, `distance`, `shielding`, `fishing`; `percent` is the way to the next level |
-| `people` | whom it remembers across restarts. `kind` is `bot` or `player`. Use `standing` for `friend`, `partner`, `rival` or `enemy`. Strangers have no `standing`, even with a positive `score`. [Friendship starts at 2 by default](../behavior/relations.toml). Regular hunting partners take precedence over friends |
-| `counts` | since startup. `meals`, `deals` (trades), `taken` (loot) and `remedies` count attempts, even if the server refuses them |
-| `minutes` | how its time was spent since the program started |
-| `sees` | the ids of the creatures it sees right now, without itself; look them up in `/v1/creatures` |
+| `name`, `id`? | Character name and last known creature id. The id can change on login |
+| `state`, `detail` | `waiting`, `connecting`, `online`, `leaving`, `offline` or `failed` (no retry). Detail is a reason or an empty string |
+| `sex`?, `vocation` | `female` or `male` and the configured vocation. Vocation is empty if unset or while seen on the beginners' island |
+| `temperament` | Named. The supplied behaviours use `friendly`, `neutral`, `pushy`, `thief`, `killer`. It can start empty |
+| `level`, `level_percent`, `experience` | Level, progress to the next level (0–100) and experience points |
+| `health`, `max_health`, `mana`, `max_mana` | Points |
+| `place`?, `direction`?, `outfit`? | Last known position, facing and appearance |
+| `area`? | Town of the nearest temple within 250 tiles, ignoring floor |
+| `home`?, `city`? | Home city and current city. The latter favours a temple in the same connected region |
+| `journey`? | Planned trip with cities `from`, `to`, reason `why` and explanation `text`. Reasons are `grown up`, `home`, `hunting`, `shopping`, `promotion`, `friend`, `curiosity`. A promotion can be in the same city |
+| `online_since`? | Approximate start of the current session |
+| `doing`, `why`, `scores`, `needs` | See below |
+| `gold`, `bank`? | Coin value worn or visible in the backpack, and last known balance |
+| `wears`, `carries` | Lists of items with `name` and `count`. Only worn items have `slot`. Carries shows the open backpack's top level |
+| `lacks` | List drawn from `no backpack`, `nothing to shoot with`, `no weapon`, `no food`. The last entry can end in ` (and no money to put it right)` |
+| `skills` | Each has `name` (`fist`, `club`, `sword`, `axe`, `distance`, `shielding`, `fishing`), `level` and `percent` towards the next level |
+| `people` | Remembered encounters, highest score first. See below |
+| `counts` | `logins`, `deaths`, `steps`, `meals`, `deals`, `taken`, `remedies`. The last four count attempts, one per action |
+| `minutes` | Whole minutes in each of `hunting`, `idle`, `shopping`, `walking`, `offline` |
+| `sees` | Sorted creature ids in sight, excluding itself. Present in snapshots only |
 
-Each person has counts for `helped` (including healing and gifts), `hurt`,
-`stole`, `killed` and `hunted` together. The last five `memories` come newest
-first, with `at` and, if known, `place`. Values of `what` include `helped`,
-`healed`, `gave`, `attacked`, `stole`, `killed`, `hunted` and `picked_on` (the
-bot went for them).
+Slots are `head`, `necklace`, `back`, `armor`, `right_hand`, `left_hand`,
+`legs`, `feet`, `ring` and `belt`. Counts and minutes cover this run.
+Before login some values are zero or empty. Away from the game the bot
+clears `online_since`, `doing`'s contents, `why`, `scores` and `sees`.
+Other observations can still describe its last session.
 
-Before first login a bot already has its configured name, sex and vocation,
-a state and time accumulating in `minutes.offline`. While offline it keeps
-the last known position and appearance, but `doing.kind` is empty.
+### Goals and activity
+
+`doing` contains an optional Named `goal`, activity `kind` (empty, `hunting`,
+`idle`, `shopping` or `walking`), plan `steps` from broad to specific, display
+`text` and `monsters` on the chosen ground, most numerous first. Steps use
+spaces for underscores. The text starts with a capital and combines the goal
+label and final step if they differ. Either can appear alone. A follower's
+step can say `letting {name} go first` or `with {name}: taking what is its own`.
+A healer's step can say `healing {name} with {words}`.
+
+| Goal id | Plan in the behaviour files | Story when abandoned |
+| --- | --- | --- |
+| `hang_out` | `stand_somewhere` | gives up standing about |
+| `rest` | `stand_around` | gives up resting |
+| `shop` | `visit_shop` | gives up shopping |
+| `bank` | `visit_bank` | gives up going to the bank |
+| `restock` | `get_what_is_missing` | gives up stocking up |
+| `hunt` | `go_hunting` | gives up hunting |
+| `meet_people` | `stay_in_town` | gives up meeting people |
+| `travel` | `take_a_boat` | gives up travelling |
+| `log_off` | `take_a_break` | gives up logging off |
+| `sleep` | `go_to_bed` | gives up going to bed |
+
+Depot visits are steps in plans. Promotion uses `travel`, even on foot.
+The journey then has `why` set to `promotion` and `text` like
+`to be promoted by {name}`.
+
+`scores` lists each Named `goal`, its `band` and numeric `score`. Positive
+scores compete in the highest available band (`urgent`, then `important`,
+then `casual`). The supplied goals are casual except for `restock`, which
+is important. Close scores and commitment to a plan can affect the choice.
+
+`why` starts with `Chosen for` and the factors or `Chosen with a score of`
+and the score. It can include the next best score. It is empty without
+a positive score for the chosen goal. Each entry in `needs` has `id`
+(`restless`, `errands`, `hunt`, `tired`), `label` and `value` from 0 to 1.
+Scores and needs are rounded to hundredths.
+
+### People
+
+Each has `name`, `kind` (`bot` or `player`), `score`, optional `standing`,
+counts `helped` (including healing and gifts), `hurt`, `stole`, `killed`,
+`hunted` together, and up to five recent `memories`, newest first.
+A memory has `at`, optional `place` and `what` (`helped`, `healed`, `gave`,
+`attacked`, `stole`, `killed`, `hunted` or `picked_on` for a fight the bot started).
+
+Use `standing` for `friend`, `partner`, `rival` or `enemy`. Strangers have none.
+[By default](../behavior/relations.toml) friendship starts at 2. A positive
+score and three hunts together in 14 days give `partner` priority.
 
 ## `GET /v1/creatures`
 
-Everybody at least one bot sees right now, **each one once**, the bots
-themselves included.
-
-```json
-{
-  "at": 1798128966589,
-  "creatures": [
-    {
-      "id": 2001,
-      "name": "Gerda",
-      "kind": "npc",
-      "place": { "x": 1000, "y": 1000, "z": 7 },
-      "direction": "south",
-      "health": 1.0,
-      "outfit": { "type": 136, "colours": [78, 69, 58, 76], "addons": 0 }
-    }
-  ]
-}
-```
-
-`kind` is `monster`, `npc` or `player` (a bot is a `player`). `health` goes from 0
-to 1. `direction` is left out if nobody has seen it yet.
+Returns `at` and `creatures`, one per visible id, including the bots.
+Each has `id`, `name`, `kind` (`monster`, `npc` or `player`, including bots),
+`place`, optional `direction`, `health` as a fraction from 0 to 1 and `outfit`.
 
 ## `GET /v1/events`
 
-What happened to the bots, oldest first. The last 1000 are kept, also from before
-the program was started.
+Returns `at`, `last` (newest retained id, zero if empty) and `events` oldest
+first. Up to 1,000 survive across runs when the event file is available.
+`?limit=N` selects the latest N (default 200, maximum 1,000).
+With `?after=ID&limit=N` it selects the first N after that id.
+Page using the final returned event's id, since `last` may be further ahead.
 
-- `?after=ID`: only what came after this event
-- `?limit=N`: at most so many (200 unless given); the latest ones, or with
-  `after` the first ones after it
+Every event has `id`, `at`, `bot`, `kind` and `text` to read after the bot's
+name. Optional `place` is the bot's position. Item actions also have `item`
+and `count`. The text below uses braces for values.
 
-```json
-{
-  "at": 1798128966600,
-  "last": 9,
-  "events": [
-    {
-      "id": 7,
-      "at": 1798128960400,
-      "bot": "Ana Lind",
-      "kind": "plan",
-      "text": "wants to hunt now",
-      "topic": { "id": "hunt", "label": "hunt" },
-      "detail": "turns to: hunt (chose hunt 0.70 (need.hunt 0.70) over hang_out 0.45)"
-    },
-    {
-      "id": 8,
-      "at": 1798128961200,
-      "bot": "Ana Lind",
-      "kind": "story",
-      "text": "hunts cyclops near Greendale, tired of snake",
-      "topic": { "id": "hunt", "label": "hunt" },
-      "detail": "chooses the hunting ground at 1004, 1003, 7 (cyclops), tired of snake"
-    },
-    {
-      "id": 9,
-      "at": 1798128966500,
-      "bot": "Ana Lind",
-      "kind": "trade",
-      "text": "buys 5 spear",
-      "item": "spear",
-      "count": 5,
-      "place": { "x": 993, "y": 997, "z": 7 }
-    }
-  ]
-}
-```
-
-| `kind` | What it is |
+| Kind | Text or meaning |
 | --- | --- |
-| `login` | session began |
-| `logout` | session ended. The character may still be in the game |
-| `death` | `at` is when the bot learned of it. For a death discovered on reconnect, `place` is the last known position before the break |
-| `level` | a level gained or lost |
-| `plan` | it takes up something else |
-| `trade` | tries to buy from or sell to an NPC |
-| `loot` | tries to take something from a body or the floor |
-| `meal`, `remedy` | tries to eat, use a potion or cast a healing spell |
-| `gear` | tries to put something on or away |
-| `story` | anything else worth telling, such as a fight or somebody's help |
+| `login` | `logged in`, without a place |
+| `logout` | `logged out`. The character may still be in the game |
+| `death` | `died`. On reconnect, discovery time and last known position before the break |
+| `level` | `reached level {n}` or `fell back to level {n}` |
+| `trade` | `buys {count} {item}` or `sells {count} {item}` |
+| `loot` | `takes {count} {item}` or `picks up {count} {item}` from the ground |
+| `gear` | `puts on {count} {item}` or `puts away {count} {item}` |
+| `meal` | `eats {item}`, count 1 |
+| `remedy` | `uses {item}`, count 1, or `casts {words}` without item, count or a friend's name |
+| `plan` | `wants to {label} now`, `wants to go to the bank now` or `has nothing in mind right now` |
+| `story` | Encounters, journeys, hunt decisions, depot moves and other news |
 
-The bot reports `trade`, `loot`, `meal`, `remedy` and `gear` before the server
-confirms them. Read `text` after the bot's name. `item`, `count` and `place`
-are left out when absent. `last` is the id of the newest event.
+Trade, loot, gear, meals and remedies report attempts. Drinking and casting
+can produce separate remedies in quick succession. Attack spells and runes
+do not count as remedies. World Chat lines have no event kind.
 
-For a `story` or `plan`, `text` says what the character does in plain words.
-A hunting ground uses the nearby town's name when the map has one.
-When the bot gives a reason, both `text` and `detail` end with it. The
-[reasons](adding-a-version.md) are “with nowhere else to go”, “went well
-there last time” and “tired of” followed by the monster that made the
-other ground lose the most appeal.
-Two fields are optional.
+Plans and stories can have a Named `topic` and extra log text in `detail`.
+Plans use the chosen goal as topic, omitted when none is chosen. Their detail
+reads `turns to: {goal or nothing} ({reason})`. Story topics are optional.
 
-- `detail` gives the exact log line when it says more, such as where a walk
-  failed or how the bot scored its choices.
-- `topic` has an `id` to filter by and a `label` to show. Stories can be about
-  `hunt`, `fight`, `help`, `trade` or `travel`. More topics may appear.
-  A plan uses the chosen goal, as in `doing.goal`. A story without a topic
-  and a plan without a goal leave it out.
+| Story topic | Examples |
+| --- | --- |
+| `hunt` | `hunts {prey} near {town}`, `is asked by {name} to leave the place, and goes` |
+| `fight` | `is attacked by {name}`, `fights back against {name}: {reason}`, `fights back with {what}` |
+| `help` | `comes to help {friend} against {attacker}`, `gets help from {name}`, `is healed by {name}` |
+| `travel` | `wants to be promoted and goes to {name}`, `puts off the promotion after visiting {npc}: {reason}` |
+| `trade` | `is promoted now`, `is already promoted` |
+| Omitted | `calls {n} friends for help against {name}`, `keeps {count} {item}`, `skips depot, no free booth` |
 
-Older events keep their original text and have neither field.
+A call counts possible helpers. Up to three may join against one attacker.
+Defence decisions can give the odds in `detail`.
+
+An abandoned plan can add a reason such as `finds no way there`. Its
+`detail` gives the goal id, step and any walk failure. The topic is
+`hunt` for hunting, `trade` for shopping, banking or restocking, `travel`
+for a trip and absent otherwise.
+
+A hunt names the prey with the greatest total experience (number present
+at spawn times experience each). With no prey it says `goes hunting`.
+The nearby town appears when known. Detail gives the ground coordinates.
+Both lines may end with "with nowhere else to go", "went well there last
+time" or "tired of" and a monster name.
+
+Depot moves appear only after both windows agree. These stories omit
+`topic`, `item` and `count`. Their text reads
+`puts {count} {item} into the depot, {total} there now` or
+`takes a {item} out of the depot` (sometimes "an").
 
 ## `GET /v1/stream`
 
-Open the [server-sent events][sse] stream with `new EventSource(url)`.
-Buffer messages while fetching `/v1/bots` and `/v1/creatures`, then apply them
-in order. Repeat both reads on reconnect. Steps and creature changes are
-never replayed.
+Open a server-sent event stream with `new EventSource(url)`. Buffer updates
+while fetching bot and creature snapshots, then apply them in order.
+Repeat on reconnect. Only numbered events can be replayed.
+
+| Stream event | Data |
+| --- | --- |
+| `hello` | First message with `version`, `at` and `last` |
+| `bot` | `name` and changed fields. Only the first report can include `place` and `direction`. Update them by creature id thereafter |
+| `creatures` | `at`, `changed`, `gone` and `sees` as below |
+| `steps` | `steps` array as below |
+| `event` | One event as in `/v1/events`. Only these messages set the stream id |
+| `reset` | `{}` when the reader falls behind |
 
 After `hello`, the server replays retained events after `Last-Event-ID` or,
-without that header, `?after=ID`. Browsers send the header on reconnect.
+in its absence, `?after=ID`. Without either it sends only new events.
+On `reset`, buffer updates, refresh both snapshots and fetch
+`/v1/events?after=ID&limit=1000` from your last processed id. Skip duplicates.
+The API can also lose individual reports if its input queue fills.
+A line starting with `:` is a keepalive.
 
-On `reset`, buffer new messages and refresh both snapshots. Fetch
-`/v1/events?after=ID&limit=1000` with the last event ID you processed before
-the gap. Ignore duplicate IDs. Only the newest 1,000 events survive, so older
-history may be lost.
+### Creatures and steps
 
-| Event | Data |
-| --- | --- |
-| `hello` | first of all: `{"version", "at", "last"}` |
-| `bot` | `name` and changed fields, each whole. The first report may include `place` and `direction`. After that, see `steps` and `creatures`. At most about two a second for each bot |
-| `steps` | `{"steps": [step, …]}`, see below |
-| `creatures` | who came, changed and went, see below |
-| `event` | something that happened, as in `/v1/events`; the only one with an `id` |
-| `reset` | this reader fell behind and missed messages |
-
-A line that begins with `:` is a sign of life and means nothing.
-
-### `steps`
-
-Steps from one bot per creature, gathered for up to a tenth of a second.
-If all bots lose sight of a creature, its pending steps are dropped.
+The API normally checks bot status every half second and batches creature
+changes and steps every 100 ms. One bot reports each creature's movement.
+Bots report their own movement when in view.
 
 ```json
-{"steps": [{"id": 1002, "at": 1798128966828, "ms": 420,
-            "from": {"x": 998, "y": 997, "z": 7}, "to": {"x": 997, "y": 997, "z": 7}}]}
+{"at":1798128966826,
+ "changed":[{"id":1003,"direction":"east"}],
+ "gone":[2001],
+ "sees":[{"bot":"Thorvik Grim","more":[1002],"less":[2001]}]}
 ```
 
-The creature leaves `from` at the time `at` and reaches `to` after `ms`
-milliseconds: draw it moving between the two for that long. With `ms` 0 it did not
-walk but is somewhere else at once: stairs, a ladder, a teleport.
-
-### `creatures`
+`changed` gives the id and changed fields, or the whole creature on arrival.
+A `place` update sets its current position. Remove ids in `gone` from the
+shared view. Update each named bot's visible ids with `more` and `less`.
 
 ```json
-{"at": 1798128966826,
- "changed": [{"id": 1003, "direction": "east"}],
- "gone": [2001],
- "sees": [{"bot": "Ana Lind", "more": [1002], "less": [2001]}]}
+{"steps":[{"id":1002,"at":1798128966828,"ms":420,
+           "from":{"x":998,"y":997,"z":7},"to":{"x":997,"y":997,"z":7}}]}
 ```
 
-- `changed`: `id` and what is new about it. All fields for somebody nobody saw
-  before. A `place` here means "is there now"; walking comes as `steps`.
-- `gone`: nobody sees them any more. They may be anywhere.
-- `sees`: which ids each bot sees that it did not (`more`), and no longer sees
-  (`less`).
-
-[sse]: https://developer.mozilla.org/en-US/docs/Web/API/Server-sent_events
+Animate from `from` to `to` starting at `at` for the estimated `ms`
+milliseconds. Zero means an immediate change, such as stairs or a teleport.
+Pending steps disappear when all bots lose sight of the creature.

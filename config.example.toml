@@ -1,112 +1,107 @@
-# The one settings file. Copy to config.toml (git ignores it) and adjust.
+# Copy to config.toml. Keep settings, accounts and runtime files private.
+# Relative paths start beside config.toml, except map_file under data_dir.
 
 [server]
-# Which game the bots play: the profile chooses the version of the wire the
-# server speaks, the reader of its data files and its rules.
-#   "canary-860"  Canary with an 8.60 port; data_dir is the folder that holds
-#                 "data" and the datapack "data-..."
-#   "tfs-860"     The Forgotten Server; data_dir is its "data" folder
+# canary-860 uses the folder holding "data" and the datapack.
+# tfs-860 uses the server's "data" folder. It is the default if profile is absent.
 profile = "canary-860"
-# Game server. For another machine, get the owner's permission and set
-# i_have_the_owners_permission = true. Optional HTTP checks stay local.
-host = "127.0.0.1"
+# The game host defaults to this machine. The installed service stays local.
+# For a remote game in standalone mode, set host and obtain the owner's
+# permission before setting i_have_the_owners_permission = true.
 game_port = 7172
-# What the bots call this world. They remember friends and enemies under this
-# name: keep it when the server moves, choose a new one when the world starts
-# afresh. Left out, it is the address.
+# Keep this name when moving. Change it for a fresh world. If empty or
+# omitted, memories use the game host and port.
 world = "my world"
-# The server's data files, which are only read. After an update of the server,
-# restart the bots.
+# Read only. Restart the bots after updating the server files.
 data_dir = "/path/to/server"
-# With several maps, give the path from data_dir. For Canary include the datapack.
+# With several maps, select one. Include the datapack for Canary.
 # map_file = "data-example/world/world.otbm"
-# Hex modulus of the server's RSA key. Leave out for the stock Open Tibia key.
+# Leave rsa_modulus out for the stock key. A custom modulus is 1024 bits in hex.
 # rsa_modulus = ""
 
 [bots]
-# Usual number. Fewer may play while some take a break.
-# `otbot start N` and `otbot online N` change it for one run.
-# To start with three bots, see Settings in docs/DEPLOY.md.
+# Target at startup, from zero to max_online. Breaks and load can reduce it.
+# otbot start N and otbot online N change it for one run.
+# For three bots see Settings in docs/DEPLOY.md.
 play = 10
-# Never more than this many, whatever is asked for.
+# Positive limit including extra arrivals. Restart after changing it.
 max_online = 20
-# What bots may do to real players: "off" (never strike at one), "defend"
-# (defend themselves and friends while the attacker keeps fighting) or "full".
+# "off" prevents strikes against real players. "defend" allows a bot to
+# strike back. If a player struck first and keeps hitting, up to three
+# friends may help against that attacker alone. "full" allows starting fights.
+# If omitted, behavior/temperament.toml decides.
 on_real_players = "defend"
 # Let thieves take from real players' kills and ordinary hunters search
-# abandoned bodies of fallen players.
+# abandoned bodies of fallen players. Independent of on_real_players.
 steal_from_real_players = false
-# The clock the hours under `plays` are written in: this many hours ahead of UTC.
+# Offset for plays, from -12 to 14 hours.
 hours_ahead_of_utc = 0
-# Minutes to reach safety before trying to log out where they stand.
+# Minutes to reach safety before trying to log out in place, from 0 to 5.
 # stop_minutes = 3
-# Seconds between new arrivals. Bots add up to 50% to this pause.
+# Seconds between new arrivals, from 1 to 86400. Bots add up to 50%.
 # login_interval_seconds = 12
-# Private accounts and passwords (mode 600).
+# Private file for the characters below, mode 600.
 # accounts = "accounts.toml"
 
-# The dashboard (docs/api.md) has no password and shows everybody's position.
-# Keep it on 127.0.0.1. Set enabled = false if unused.
+# Local read-only dashboard. No password. Shows names and positions.
+# Disable if unused. Without this section the API is off. See docs/api.md.
 [api]
 enabled = true
 port = 7393
 
-# People come first: when it gets slow for some minutes, fewer bots play, and
-# they come back when it is quiet again.
+# Checks every 30 seconds. Five bad checks in a row can reduce the number
+# playing. After twenty clear checks the limit can rise again.
 [limits]
-# max_load_per_processor = 4.0   # programs that want to run, over five minutes
-# min_free_memory_mb = 500
-# HTTP on localhost or 127.0.0.1. The JSON must have a top-level number
-# giving the pause in milliseconds.
-# server_health = "http://127.0.0.1:7180/v1/health"
+# max_load_per_processor = 4.0   # five-minute load per processor
+# min_free_memory_mb = 500       # available memory
+# Optional server_health takes a local HTTP URL. The JSON must give the
+# pause in milliseconds as a top-level number with the field name below.
+# server_health = ""
 # server_pause_field = "longest_pause_ms"
 # max_server_pause_ms = 300
 
-# Off unless turned on here: near a city where people play, a bot of about their level
-# that is resting there comes back into the game a little sooner. The program looks at
-# this page of the server on this machine once a minute, and keeps nothing of it. The
-# bot itself is told nothing and does as it likes. It appears where it logged out, which
-# may be in sight of a player: the page does not say where exactly somebody stands.
+# Set players_page to a local HTTP URL before enabling this. Once a minute
+# the program reads name, level and position.near from the JSON players list.
+# A bot near that level and city may return where it logged out, even in
+# sight of a player. With a target of zero nobody comes.
 [life_around_players]
 # enabled = false
-# players_page = "http://127.0.0.1:7180/v1/players?online=1"
+# players_page = ""
 # Extra places above play, still subject to max_online and the load limit.
 # places = 5
 
-# Recordings of how the bots play, for `otbot learn` (docs/learning-format.md).
-# They go to "recordings" in the runtime folder.
+# Private recordings for otbot learn. See docs/learning-format.md.
 [learning]
 # record = false
-# A file that is this large is closed and the next one begun; so many files are
-# kept, those of all bots together, and the oldest go first.
-# file_mb = 5
-# keep_files = 40
+# file_mb = 5       # 1 to 1000, per file
+# keep_files = 40   # 1 to 10000, shared by all bots, oldest closed files go first
 
 # [paths]
-# behavior = "behavior"   # what bots do and when: goals, plans, lines, numbers
-# runtime = "var"         # memories, log, backups, control socket
+# behavior = "behavior"   # keep this folder with the matching program
+# runtime = "var"         # memories, logs, reports, events, recordings and socket
 
-# --- Who the bots are -------------------------------------------------------
-# One entry per character with name and gender. For `otbot accounts list`
-# give all but beginners a home and vocation too, even those with enabled = false.
+# One [[bot]] per character. Name and gender are required.
+# otbot accounts list includes only names without accounts, even disabled
+# ones. Give each a home and vocation unless starting as a beginner.
+# otbot accounts take FILE adds accounts. See docs/DEPLOY.md for later additions.
+#
 #   vocation     knight, paladin, sorcerer or druid
-#   home         the city it lives in; left out, one is drawn from its name
-#   plays        usual hours, e.g. "15:00-01:30". Bedtime can run up to 45 minutes
-#                late. Left out, it sleeps when another bot can take its place
-#   temperament  friendly, neutral, pushy, thief or killer; left out, drawn
-#   personality  from 0 to 1 each; 0.5 when left out
-#   level        starting level on a new server, 8 if left out. On "canary-860"
-#                set level = 1 to start in Rookgaard without a vocation
-#   was          its old name, after its character was renamed on the server:
-#                it keeps its memories, its friends and its looks
-#   enabled      false: it stays away
+#   home         city to live in, otherwise chosen from the bot's name
+#   plays        usual hours, e.g. "15:00-01:30". Bedtime can run up to
+#                45 minutes late. Without this setting the bot gets a schedule.
+#   temperament  friendly, neutral, pushy, thief or killer, otherwise drawn
+#   personality  values from 0 to 1, each 0.5 if omitted
+#   level        for account creation only, default 8
+#   was          previous character name, to keep memories and looks on restart
+#                after a rename. Update the account heading to the new name too.
+#   enabled      false keeps this bot out at startup
 #
-# On "canary-860" a beginner in Rookgaard takes its vocation at level 8.
-# Without a home it chooses Thais, Carlin or Venore there and lives in it from
-# then on; Thais the most often. With home = "Rookgaard" or no vocation to
-# choose, it stays. There is no way back.
+# On canary-860 a level below 8 lists a level 1 beginner in Rookgaard.
+# At level 8 it can leave with the configured vocation. Without a home
+# it chooses Thais, Carlin or Venore, favouring Thais. With home = "Rookgaard"
+# or no vocation it stays. There is no way back.
 #
-# These twenty are an example that works with the cities of "canary-860".
+# These twenty examples use the cities of canary-860.
 
 [[bot]]
 name = "Thorvik Grim"
