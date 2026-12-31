@@ -517,11 +517,16 @@ pub async fn run_session(
                     );
                     status.borrow_mut().taken += 1;
                 }
-                // Depot moves are reported when the box shows them.
-                Deed::MoveThing { to: Place::Held { container, .. }, .. }
-                    if world.rules.depot.is_some_and(|d| {
-                        world.containers.get(container).and_then(|c| c.item).is_some_and(|it| it.id == d.windows[2])
-                    }) => {}
+                // Depot moves are reported once both windows show them.
+                Deed::MoveThing {
+                    from: Place::Held { container: from, .. },
+                    to: Place::Held { container: to, .. },
+                    ..
+                } if world.rules.depot.is_some_and(|d| {
+                    [from, to].iter().any(|&number| {
+                        world.containers.get(number).and_then(|c| c.item).is_some_and(|it| it.id == d.windows[2])
+                    })
+                }) => {}
                 // Onto the body: a weapon or its ammunition. Off it: out of the way.
                 Deed::MoveThing { from, to, item_id, count } if !from.on_the_ground() && !to.on_the_ground() => {
                     let item = setup.items.name(*item_id);

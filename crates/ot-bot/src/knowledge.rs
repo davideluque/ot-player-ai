@@ -256,6 +256,8 @@ pub struct Knowledge {
     /// The rules the game goes by on this map.
     pub rules: &'static Rules,
     pub(crate) values: HashMap<u16, crate::value::Value>,
+    /// What some shop on the map sells: nobody has to hunt for it.
+    pub(crate) on_sale: HashSet<u16>,
     chunks: HashMap<(u8, u8, u8), Chunk>,
     pub places: Vec<Place>,
     pub promotions: Vec<Promoter>,
@@ -415,6 +417,7 @@ impl Knowledge {
             kinds: Vec::new(),
             lairs: HashMap::new(),
             values: HashMap::new(),
+            on_sale: HashSet::new(),
             foods: HashMap::new(),
             wares: HashMap::new(),
             placed: HashSet::new(),
@@ -647,6 +650,7 @@ impl Knowledge {
     }
 
     pub fn learn_wares(&mut self, npc: &str, wares: Vec<Ware>) {
+        self.on_sale.extend(wares.iter().filter(|w| w.charges > 0).map(|w| w.item));
         if !wares.is_empty() {
             self.wares.insert(npc.to_lowercase(), wares);
         }

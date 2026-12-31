@@ -890,7 +890,7 @@ impl Node {
                 ctx.acted = true;
                 Status::Success
             }
-            Kind::Depot => super::depot::tick(ctx),
+            Kind::Depot => super::depot::tick(ctx, false),
             Kind::Shop { errands, state } => state.tick(errands, ctx),
             Kind::Bank { ask, state } => state.tick(*ask, ctx),
             Kind::Sail { state } => state.tick(ctx),

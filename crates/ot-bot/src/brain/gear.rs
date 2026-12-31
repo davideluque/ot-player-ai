@@ -9,6 +9,20 @@ use crate::world::World;
 /// The hand a weapon is held in.
 const WEAPON_HAND: Slot = Slot::LeftHand;
 
+fn is_for(vocation: &str, gear: &Gear) -> bool {
+    gear.vocations.is_empty() || gear.vocations.iter().any(|v| v == vocation)
+}
+
+pub(super) fn fits(world: &World, vocation: &str, gear: &Gear) -> bool {
+    u32::from(world.stats.level) >= gear.level && is_for(vocation, gear)
+}
+
+/// Whether it is for the bot's own vocation, at a higher level.
+pub(super) fn is_for_later(world: &World, vocation: &str, item: u16) -> bool {
+    let gear = world.item_types().gear(item);
+    gear.is_some_and(|g| g.level > u32::from(world.stats.level) && is_for(vocation, g))
+}
+
 /// Where the bot would wear this, and how much better it is than what is there
 /// now. `None` for what is no better, or not for its level or vocation.
 ///
@@ -18,8 +32,7 @@ const WEAPON_HAND: Slot = Slot::LeftHand;
 pub fn improves(world: &World, vocation: &str, item: u16) -> Option<(Slot, u32)> {
     let items = world.item_types();
     let gear = items.gear(item)?;
-    let may_wear = gear.vocations.is_empty() || gear.vocations.iter().any(|v| v == vocation);
-    if !may_wear || u32::from(world.stats.level) < gear.level {
+    if !fits(world, vocation, gear) {
         return None;
     }
     let worn = |slot: Slot| world.inventory[slot];

@@ -1,19 +1,20 @@
 //! A short stop at a free locker on the way through town.
 
 use super::collect::Limits;
-use super::pack::{Pack, BACK};
+use super::gear;
+use super::pack::{self, Pack, PackDefs, BACK};
 use super::tree::{Ctx, Status};
 use super::Brain;
-use crate::knowledge::{Claims, PlaceKind, Spot};
+use crate::knowledge::{Claims, Knowledge, PlaceKind, Spot};
 use crate::memory::Depot;
 use crate::mover::{MoveState, Mover};
 use crate::world::{Entry, World};
-use ot_game::{Deed, Item, Place, Position};
+use ot_game::{Deed, Item, Place, Position, Slot};
 use std::time::Duration;
 
 const FULL: usize = 30;
 const REPLY: f64 = 3.0;
-const WALK: f64 = 90.0;
+const WALK: f64 = 240.0;
 const STOP: f64 = 45.0;
 
 #[derive(Debug, Default)]
@@ -21,12 +22,100 @@ pub(super) struct State {
     pub limits: Option<Limits>,
     pub preference: f64,
     pub contents: Option<Depot>,
+    /// Pieces still to be worn or returned.
+    pub fetched: Vec<u16>,
     pub retry: Option<f64>,
     pub refused: bool,
     pub active: bool,
     pub needs_care: bool,
     pub next_request: f64,
     visit: Option<Visit>,
+}
+
+impl Pack {
+    /// The box is remembered in window order, including after each deposit.
+    fn within_reach<'a>(&'a self, world: &'a World) -> impl Iterator<Item = (usize, u16)> + 'a {
+        let contents = self.depot.contents.as_ref().filter(|_| world.rules.depot.is_some());
+        contents.into_iter().flat_map(|d| &d.items).enumerate().filter_map(move |(i, &(id, _))| {
+            let weight = world.items().get(id)?.weight;
+            (self.can_use(world, id) && (1..=world.stats.free_capacity).contains(&weight)).then_some((i, id))
+        })
+    }
+
+    pub(super) fn depot_gear<'a>(&'a self, world: &'a World) -> impl Iterator<Item = (usize, Slot, u32)> + 'a {
+        self.within_reach(world).filter_map(move |(i, id)| {
+            let (slot, gain) = gear::improves(world, self.vocation(), id)?;
+            Some((i, slot, gain))
+        })
+    }
+
+    /// With empty hands or a makeshift weapon, there is no skill line to improve on.
+    pub(super) fn depot_weapon(&self, world: &World) -> Option<usize> {
+        self.depot.contents.as_ref()?;
+        world.inventory[BACK]?;
+        let calling = pack::prefers(world.rules, self.vocation())?;
+        if self.fights_with(world) == Some(calling) {
+            return None;
+        }
+        let items = world.items();
+        let free = self.free_places(world);
+        self.within_reach(world)
+            .filter_map(|(i, id)| {
+                let arms = items.arms(id)?;
+                let rated = items.gear(id);
+                if arms.kind != calling
+                    || arms.level > u32::from(world.stats.level)
+                    || rated.is_some_and(|g| !gear::fits(world, self.vocation(), g))
+                    || free <= pack::in_the_way(items, &world.inventory, arms).count()
+                {
+                    return None;
+                }
+                let mut bag = self.carried(world).to_vec();
+                bag.push(Item::new(id));
+                let choice = pack::weapon(
+                    items,
+                    &world.inventory,
+                    &bag,
+                    self.quiver(world),
+                    &|id| self.can_use(world, id),
+                    Some(calling),
+                )?;
+                (choice.loaded && choice.carried == Some(bag.len() - 1))
+                    .then_some((i, rated.map_or(arms.attack, |g| g.worth)))
+            })
+            .max_by_key(|&(i, worth)| (worth, std::cmp::Reverse(i)))
+            .map(|(i, _)| i)
+    }
+
+    fn fetch(&self, world: &World) -> Option<usize> {
+        world.inventory[BACK]?;
+        if let Some(weapon) = self.depot_weapon(world) {
+            return Some(weapon);
+        }
+        let free = self.free_places(world);
+        self.depot_gear(world)
+            .filter(|&(_, slot, gain)| {
+                free > usize::from(world.inventory[slot].is_some())
+                    && !self.carried(world).iter().any(|it| {
+                        !self.refuses(it.id)
+                            && gear::improves(world, self.vocation(), it.id)
+                                .is_some_and(|(s, by)| s == slot && by >= gain)
+                    })
+            })
+            .max_by_key(|&(i, _, gain)| (gain, std::cmp::Reverse(i)))
+            .map(|(i, _, _)| i)
+    }
+
+    fn to_store(&self, defs: &PackDefs, world: &World, k: &Knowledge) -> Option<(usize, u32)> {
+        if self.depot.full() {
+            return None;
+        }
+        let refused = |it: &Item| self.refuses(it.id) && self.depot.fetched.contains(&it.id);
+        if let Some(slot) = self.carried(world).iter().position(refused) {
+            return Some((slot, 1));
+        }
+        self.collection(defs.loot.as_ref()?, world, k).into_iter().next()
+    }
 }
 
 impl State {
@@ -51,6 +140,7 @@ impl State {
 
 #[derive(Debug)]
 struct Visit {
+    weapon_only: bool,
     booth: Position,
     locker: Position,
     started: f64,
@@ -59,11 +149,13 @@ struct Visit {
     opening: Option<(u8, f64)>,
     closing: Option<(u8, f64)>,
     moving: Option<Transfer>,
+    took: bool,
     looked: bool,
 }
 
 #[derive(Debug)]
 struct Transfer {
+    taking: bool,
     item: u16,
     count: u32,
     in_bag: u32,
@@ -80,7 +172,7 @@ fn free(world: &World, pos: Position) -> bool {
 }
 
 impl Visit {
-    fn start(ctx: &mut Ctx, here: Position) -> Option<Self> {
+    fn start(ctx: &mut Ctx, here: Position, weapon_only: bool) -> Option<Self> {
         let places = ctx.knowledge.places_of(PlaceKind::Depot, here);
         let available = |s: &&Spot| free(ctx.world, s.pos) && ctx.claims.borrow().is_free(s.pos, ctx.owner);
         let spot = places.iter().flat_map(|p| &p.spots).filter(available).min_by_key(|s| here.distance(s.pos))?;
@@ -89,6 +181,7 @@ impl Visit {
         ctx.claims.borrow_mut().claim(booth, ctx.owner, Duration::from_secs_f64(WALK + STOP));
         ctx.mover.go(booth, 0, ctx.now);
         Some(Self {
+            weapon_only,
             booth,
             locker,
             started: ctx.now,
@@ -97,6 +190,7 @@ impl Visit {
             opening: None,
             closing: None,
             moving: None,
+            took: false,
             looked: false,
         })
     }
@@ -107,10 +201,13 @@ impl Visit {
         if ctx.pack.depot.refused {
             return Err("server refused");
         }
-        if ctx.waiting_for_band
-            || ctx.reflexes.target().is_some()
-            || !ctx.reflexes.players_attacking(world, now).is_empty()
-            || !ctx.reflexes.monsters_attacking(ctx.reflex_defs, world, now).is_empty()
+        // On the way there it is like any other trip: a fight puts the plan off, and it starts over.
+        if here == self.booth
+            && (ctx.pack.depot.needs_care
+                || ctx.waiting_for_band
+                || ctx.reflexes.target().is_some()
+                || !ctx.reflexes.players_attacking(world, now).is_empty()
+                || !ctx.reflexes.monsters_attacking(ctx.reflex_defs, world, now).is_empty())
         {
             return Err("called away");
         }
@@ -118,6 +215,9 @@ impl Visit {
             return Err("booth taken");
         }
         if here != self.booth {
+            if ctx.waiting_for_band && self.arrived.is_none() {
+                return Ok(Status::Running);
+            }
             if self.arrived.is_some()
                 || now - self.started >= WALK
                 || ctx.mover.goal() != Some(self.booth)
@@ -213,17 +313,21 @@ impl Visit {
             self.looked = true;
         }
         let bag = ctx.pack.carried(world);
-        if self.moving.is_some() || !bag.is_empty() {
-            let source = ctx.pack.bag.ok_or("bag closed")?;
+        if self.moving.is_some() || ctx.pack.bag.is_some() {
+            let backpack = ctx.pack.bag.ok_or("bag closed")?;
             let worn = world.inventory[BACK].ok_or("bag gone")?;
-            if self.windows.contains(&source) || world.containers.get(&source).and_then(|c| c.item) != Some(worn) {
+            if self.windows.contains(&backpack) || world.containers.get(&backpack).and_then(|c| c.item) != Some(worn) {
                 return Err("wrong bag");
             }
         }
         if let Some(sent) = &self.moving {
             let there = contents.count(sent.item);
-            let gained = there.saturating_sub(sent.in_box);
-            let gone = sent.in_bag.saturating_sub(count(bag, sent.item));
+            let here = count(bag, sent.item);
+            let (gained, gone) = if sent.taking {
+                (here.saturating_sub(sent.in_bag), sent.in_box.saturating_sub(there))
+            } else {
+                (there.saturating_sub(sent.in_box), sent.in_bag.saturating_sub(here))
+            };
             if gained == 0 || gone == 0 {
                 if now - sent.sent >= REPLY {
                     return Err("move unconfirmed");
@@ -234,30 +338,53 @@ impl Visit {
                 return Err("unexpected change");
             }
             let name = world.items().name(sent.item);
-            let line = format!("puts {gained} {name} into the depot, {there} there now");
-            ctx.people.put_away(line, ctx.knowledge.values[&sent.item].equipment, now);
-            ctx.pack.shops.sold(sent.item, gained);
-            if gained < sent.count {
-                return Err("only part went in");
+            if sent.taking {
+                let article = if name.starts_with(['a', 'e', 'i', 'o', 'u']) { "an" } else { "a" };
+                ctx.people.depot_move(format!("takes {article} {name} out of the depot"), true, now);
+                ctx.pack.depot.fetched.push(sent.item);
+                self.took = true;
+            } else {
+                let line = format!("puts {gained} {name} into the depot, {there} there now");
+                ctx.people.depot_move(line, world.items().gear(sent.item).is_some(), now);
+                ctx.pack.depot.fetched.retain(|&id| id != sent.item);
+                ctx.pack.shops.sold(sent.item, gained);
+                if gained < sent.count {
+                    return Err("only part went in");
+                }
             }
             self.moving = None;
-        }
-        if ctx.pack.depot.full() || items.len() >= usize::from(world.containers[&number].capacity) {
-            return Err("box full");
         }
         if !ready {
             return Ok(Status::Running);
         }
-        let Some(def) = &ctx.pack_defs.loot else { return self.close(ctx) };
-        let keep = ctx.pack.collection(def, world, ctx.knowledge);
-        let Some(&(slot, amount)) = keep.first() else { return self.close(ctx) };
-        let source = ctx.pack.bag.ok_or("bag closed")?;
-        let item = bag[slot].id;
+        if self.took {
+            return self.close(ctx);
+        }
+        let full = ctx.pack.depot.full() || items.len() >= usize::from(world.containers[&number].capacity);
+        let keep = if full { None } else { ctx.pack.to_store(ctx.pack_defs, world, ctx.knowledge) };
+        let fetch = || if self.weapon_only { ctx.pack.depot_weapon(world) } else { ctx.pack.fetch(world) };
+        let (taking, slot, item, amount) = if let Some((slot, amount)) = keep {
+            (false, slot, bag[slot].id, amount)
+        } else if let Some(slot) = fetch().filter(|_| ctx.pack.free_places(world) != usize::MAX) {
+            (true, slot, items[slot].id, 1)
+        } else if full {
+            return Err("box full");
+        } else {
+            return self.close(ctx);
+        };
+        let backpack = ctx.pack.bag.ok_or("bag closed")?;
+        let (source, target) = if taking { (number, backpack) } else { (backpack, number) };
         let from = Place::Held { container: source, index: slot as u8 };
-        let to = Place::Held { container: number, index: anywhere };
+        let to = Place::Held { container: target, index: anywhere };
         ctx.out.push(Deed::MoveThing { from, item_id: item, to, count: amount as u8 });
-        self.moving =
-            Some(Transfer { item, count: amount, in_bag: count(bag, item), in_box: contents.count(item), sent: now });
+        self.moving = Some(Transfer {
+            taking,
+            item,
+            count: amount,
+            in_bag: count(bag, item),
+            in_box: contents.count(item),
+            sent: now,
+        });
         ctx.pack.depot.asks(now, ctx.rng);
         Ok(Status::Running)
     }
@@ -301,25 +428,23 @@ impl Visit {
     }
 }
 
-pub(super) fn tick(ctx: &mut Ctx) -> Status {
+pub(super) fn tick(ctx: &mut Ctx, weapon_only: bool) -> Status {
     let Some(here) = ctx.world.pos else { return Status::Skipped };
-    if ctx.world.rules.depot.is_none() || ctx.pack.depot.retry.is_some() || ctx.pack.depot.needs_care {
+    if ctx.world.rules.depot.is_none() || ctx.pack.depot.retry.is_some() {
         return Status::Skipped;
     }
     ctx.pack.depot.active = true;
     let mut visit = match ctx.pack.depot.visit.take() {
         Some(visit) => visit,
         None => {
-            if ctx.pack.depot.contents.as_ref().is_some_and(|d| (ctx.clock as u64).saturating_sub(d.seen) <= 86_400)
-                && ctx
-                    .pack_defs
-                    .loot
-                    .as_ref()
-                    .is_none_or(|def| ctx.pack.collection(def, ctx.world, ctx.knowledge).is_empty())
+            if !weapon_only
+                && ctx.pack.depot.contents.as_ref().is_some_and(|d| (ctx.clock as u64).saturating_sub(d.seen) <= 86_400)
+                && ctx.pack.to_store(ctx.pack_defs, ctx.world, ctx.knowledge).is_none()
+                && ctx.pack.fetch(ctx.world).is_none()
             {
                 return Status::Skipped;
             }
-            let Some(visit) = Visit::start(ctx, here) else {
+            let Some(visit) = Visit::start(ctx, here, weapon_only) else {
                 ctx.people.tell("skips depot, no free booth", ctx.now);
                 ctx.pack.depot.pause(ctx.now);
                 return Status::Success;
@@ -349,6 +474,7 @@ impl Brain {
     pub(super) fn finish_depot_tick(&mut self, world: &World, now: f64) {
         if !self.pack.depot.active {
             if let Some(visit) = self.pack.depot.visit.take() {
+                let on_the_way = visit.arrived.is_none();
                 visit.leave(
                     &mut self.pack,
                     &mut self.mover,
@@ -357,8 +483,10 @@ impl Brain {
                     world,
                     now,
                 );
-                self.pack.depot.pause(now);
-                self.notes.push("skips depot, called away".into());
+                if !on_the_way {
+                    self.pack.depot.pause(now);
+                    self.notes.push("skips depot, called away".into());
+                }
             }
         }
     }
@@ -369,13 +497,19 @@ mod tests {
     use super::*;
     use crate::brain::{tests::brain_with, Shared};
     use crate::world::{
-        tests::{stand_at, world, NUGGET},
+        tests::{stand_at, world, NUGGET, ROD},
         Container,
     };
+    use ot_sim::HELMET;
     use std::rc::Rc;
 
     fn at_locker() -> (Brain, World) {
-        let mut town = crate::knowledge::tests::knowledge(&["##L##", "#...#", "#.T.#", "#####"]);
+        with_steps(r#"{ depot = "store" }, { wait = 100 }"#)
+    }
+
+    fn with_steps(steps: &str) -> (Brain, World) {
+        let mut town = crate::knowledge::tests::knowledge(&["##L##", "#..N#", "#.T.#", "#####"]);
+        town.learn_wares("Rashid", vec![ot_data::npcs::Ware { item: ROD, charges: 20, pays: 0 }]);
         town.learn_spells(&crate::brain::tests::healing_spells());
         let mut world = world();
         world.rules = Box::leak(Box::new(ot_game::Rules { depot: Some(ot_sim::DEPOT), ..*world.rules }));
@@ -383,14 +517,297 @@ mod tests {
         world.tiles.get_mut(&Position::new(102, 100, 7)).unwrap().push(Entry::Item(Item::new(ot_sim::LOCKER)));
         let shared = Shared { knowledge: Rc::new(town), vocation: "druid".into(), ..Default::default() };
         let mut brain = brain_with(
-            r#"[reflex.heal]
+            &format!(
+                r#"[reflex.heal]
 below = 0.6
+[pack.supplies]
+spend = 0.5
+[pack.weapons]
+druid = ["rod"]
 [plan.main]
-steps = [{ depot = "store" }, { wait = 100 }]"#,
+steps = [{steps}]"#
+            ),
             shared,
         );
         brain.reflexes.pace = Default::default();
         (brain, world)
+    }
+
+    fn helmet_in_the_box(brain: &mut Brain, world: &mut World) {
+        let sim = ot_sim::Sim::item_types();
+        let mut types = world.items().clone();
+        types.add(sim.get(HELMET).unwrap().clone());
+        types.set_name(HELMET, sim.name(HELMET));
+        types.set_gear(HELMET, sim.gear(HELMET).unwrap().clone());
+        world.set_items_for_tests(Rc::new(types));
+        crate::brain::tests::has(world, 200, 100);
+        world.stats.free_capacity = 4600;
+        let item = Some(Item::new(ot_sim::BACKPACK));
+        world.inventory[BACK] = item;
+        world.containers.insert(0, Container { item, capacity: 1, ..Default::default() });
+        brain.pack.bag = Some(0);
+        brain.clock = || 100_000.0;
+        brain.pack.depot.contents = Some(Depot { seen: 100_000, items: vec![(HELMET, 1)] });
+    }
+
+    #[test]
+    fn the_piece_must_fit_the_bot_and_the_bag() {
+        let (mut brain, mut world) = at_locker();
+        helmet_in_the_box(&mut brain, &mut world);
+        let pack = &mut brain.pack;
+        world.stats.level = 9;
+        assert_eq!(pack.fetch(&world), None, "a druid");
+        pack.set_vocation("knight");
+        world.stats.level = 8;
+        assert_eq!(pack.fetch(&world), None, "too young");
+        world.stats.level = 9;
+        world.stats.free_capacity -= 1;
+        assert_eq!(pack.fetch(&world), None, "too heavy");
+        world.stats.free_capacity += 1;
+        world.containers.get_mut(&0).unwrap().items.push(Item::new(NUGGET));
+        assert_eq!(pack.fetch(&world), None, "bag full");
+        world.containers.get_mut(&0).unwrap().items.clear();
+        assert_eq!(pack.fetch(&world), Some(0));
+
+        let mut types = world.items().clone();
+        let mut lighter = types.gear(HELMET).unwrap().clone();
+        lighter.worth -= 1;
+        types.set_gear(NUGGET, lighter);
+        types.get_mut(NUGGET).unwrap().weight = 100;
+        world.set_items_for_tests(Rc::new(types));
+        pack.depot.contents.as_mut().unwrap().items.insert(0, (NUGGET, 1));
+        assert_eq!(pack.fetch(&world), Some(1), "the better piece comes second");
+        world.stats.free_capacity -= 1;
+        assert_eq!(pack.fetch(&world), Some(0), "the lighter one still fits");
+        world.stats.free_capacity += 1;
+        world.inventory[Slot::Head] = Some(Item::new(NUGGET));
+        assert_eq!(pack.fetch(&world), None, "the old helmet needs a place too");
+        world.containers.get_mut(&0).unwrap().capacity = 2;
+        assert_eq!(pack.fetch(&world), Some(1));
+    }
+
+    fn open_window(world: &mut World, index: u8, id: u16, stored: &[Item]) {
+        let items = match id {
+            ot_sim::LOCKER => vec![Item::new(ot_sim::CHEST)],
+            ot_sim::CHEST => vec![Item::new(ot_sim::BOX_I)],
+            ot_sim::BOX_I => stored.to_vec(),
+            _ => panic!("unexpected use {id}"),
+        };
+        let item = Some(Item::new(id));
+        world.containers.insert(index, Container { item, capacity: 32, items, ..Default::default() });
+    }
+
+    #[test]
+    fn a_weapon_errand_tries_the_remembered_rod_once_then_buys_if_needed() {
+        use crate::brain::pack::tests::{carry_out, SPEAR, WAND};
+        use ot_game::{report::ShopOffer, Report};
+
+        for case in ["unarmed", "makeshift", "gone", "silent", "refused", "unknown"] {
+            let (mut brain, mut world) = with_steps(r#"{ shop = ["weapon"] }, { wait = 100 }"#);
+            helmet_in_the_box(&mut brain, &mut world);
+            let mut types = world.items().clone();
+            let stored = if case == "refused" { WAND } else { ROD };
+            types.add(ot_data::ItemType { id: stored, weight: 200, ..Default::default() });
+            types.set_arms(stored, types.arms(ROD).unwrap().clone());
+            types.set_gear(
+                stored,
+                ot_data::items::Gear {
+                    on: ot_data::items::WornOn::WeaponHand,
+                    worth: 10,
+                    line: "wand".into(),
+                    level: 8,
+                    vocations: vec!["druid".into()],
+                },
+            );
+            if case == "makeshift" {
+                let spear = crate::brain::pack::tests::items().arms(SPEAR).unwrap().clone();
+                types.set_arms(SPEAR, spear);
+                world.inventory[Slot::LeftHand] = Some(Item::new(SPEAR));
+            }
+            world.set_items_for_tests(Rc::new(types));
+            world.containers.get_mut(&0).unwrap().capacity = 2;
+            brain.pack.shops.learn_balance(200, 0.0);
+            brain.pack.depot.contents =
+                (case != "unknown").then_some(Depot { seen: 100_000, items: vec![(stored, 1)] });
+            if case == "makeshift" {
+                world.containers.get_mut(&0).unwrap().capacity = 1;
+                assert_eq!(brain.pack.fetch(&world), None, "nowhere to put the spear");
+                world.containers.get_mut(&0).unwrap().capacity = 2;
+                assert_eq!(brain.pack.fetch(&world), Some(0), "also on an ordinary visit");
+            }
+            let pos = Position::new(103, 101, 7);
+            let thing = crate::world::tests::creature(0x8000_0001, "Rashid", true, 0);
+            world.apply(Report::TileAdd { pos, stack_pos: 1, thing }, 0.0, &mut Vec::new());
+            let mut visits = 0usize;
+            let mut bought = false;
+            for step in 1..=450 {
+                let now = f64::from(step) / 10.0;
+                let mut out = Vec::new();
+                brain.tick(&world, now, &mut out);
+                for deed in out {
+                    match deed {
+                        Deed::UseItem { item_id, index, .. } => {
+                            if item_id == ot_sim::LOCKER {
+                                visits += 1;
+                                if case == "silent" {
+                                    continue;
+                                }
+                            }
+                            let there = if case == "gone" { HELMET } else { stored };
+                            open_window(&mut world, index, item_id, &[Item::new(there)]);
+                        }
+                        Deed::CloseContainer(number) => {
+                            world.containers.remove(&number);
+                        }
+                        Deed::MoveThing { from: Place::Held { container: 3, .. }, item_id, .. } => {
+                            assert_eq!(item_id, stored);
+                            world.containers.get_mut(&3).unwrap().items.clear();
+                            world.containers.get_mut(&0).unwrap().items.push(Item::new(stored));
+                        }
+                        Deed::MoveThing { item_id: WAND, .. } => {} // The server refuses this one.
+                        Deed::MoveThing { .. } => {
+                            carry_out(&deed, &mut world.inventory, &mut world.containers.get_mut(&0).unwrap().items);
+                        }
+                        Deed::Say(words) if words.text() == world.rules.words.greeting => {
+                            brain.pack.shops.npc_spoke("Rashid", "", now + 0.01);
+                        }
+                        Deed::Say(words) if words.text() == world.rules.words.trade => {
+                            let rod = ShopOffer {
+                                item_id: ROD,
+                                subtype: 1,
+                                name: "rod".into(),
+                                weight: 200,
+                                buy_price: 20,
+                                sell_price: 0,
+                            };
+                            world.apply(Report::ShopOpen(vec![rod]), now, &mut Vec::new());
+                            world.apply(Report::ShopGoods { money: 200, sellable: vec![] }, now, &mut Vec::new());
+                        }
+                        Deed::ShopBuy { item_id, .. } => {
+                            assert_eq!(item_id, ROD);
+                            bought = true;
+                        }
+                        _ => {}
+                    }
+                }
+                if bought {
+                    break;
+                }
+            }
+            let found = matches!(case, "unarmed" | "makeshift");
+            assert_eq!(visits, usize::from(case != "unknown"), "{case}");
+            assert_eq!(brain.pack.refuses(WAND), case == "refused", "{case}");
+            assert_eq!(world.inventory[Slot::LeftHand], found.then_some(Item::new(ROD)), "{case}");
+            assert_eq!(bought, !found, "{case}");
+        }
+    }
+
+    #[test]
+    fn a_refused_helmet_goes_back_on_the_next_visit_and_stays_there() {
+        for arrives in [true, false] {
+            let (mut brain, mut world) = with_steps(
+                r#"
+                { depot = "store" }, { wait = 20 }, { depot = "store" },
+                { wait = 5 }, { depot = "store" }, { wait = 100 }
+            "#,
+            );
+            helmet_in_the_box(&mut brain, &mut world);
+            brain.shared.vocation = "knight".into();
+            world.stats.level = 9;
+            let helmet = Item::new(HELMET);
+            let mut stored = vec![helmet];
+            let mut visits = 0usize;
+            let mut moves = Vec::new();
+            for step in 1..=700 {
+                let mut out = Vec::new();
+                brain.tick(&world, f64::from(step) / 10.0, &mut out);
+                for deed in out {
+                    match deed {
+                        Deed::UseItem { item_id, index, .. } => {
+                            visits += usize::from(item_id == ot_sim::LOCKER);
+                            open_window(&mut world, index, item_id, &stored);
+                        }
+                        Deed::CloseContainer(number) => {
+                            world.containers.remove(&number);
+                        }
+                        Deed::MoveThing { from, item_id, to, count } => {
+                            assert_eq!((item_id, count), (HELMET, 1));
+                            moves.push((visits, to));
+                            if to == Place::Worn(Slot::Head) {
+                                assert_eq!(world.containers.len(), 1);
+                                continue; // The server leaves it in the bag.
+                            }
+                            let Place::Held { container, index } = to else { panic!("unexpected move") };
+                            assert_eq!(index, ot_sim::DEPOT.anywhere);
+                            let source = if container == 0 { 3 } else { 0 };
+                            assert_eq!(from, Place::Held { container: source, index: 0 });
+                            assert_eq!(world.containers.get_mut(&source).unwrap().items.pop(), Some(helmet));
+                            if arrives {
+                                world.containers.get_mut(&container).unwrap().items.push(helmet);
+                            }
+                            stored.clone_from(&world.containers[&3].items);
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            let line = "takes a steel helmet out of the depot";
+            assert_eq!(brain.news().iter().filter(|s| *s == line).count(), usize::from(arrives));
+            assert_eq!(brain.lasting().iter().any(|s| s == line), arrives);
+            assert_eq!(world.containers.len(), 1);
+            let into = |container| Place::Held { container, index: ot_sim::DEPOT.anywhere };
+            let wear = Place::Worn(Slot::Head);
+            if arrives {
+                assert_eq!(moves, [(1, into(0)), (1, wear), (1, wear), (2, into(3))]);
+                assert_eq!(visits, 2);
+                assert_eq!(stored, [helmet]);
+                assert!(brain.pack.refuses(HELMET));
+                assert_eq!(brain.pack.shops.for_sale(HELMET), 0);
+                assert_eq!(brain.pack.fetch(&world), None);
+            } else {
+                assert_eq!(moves, [(1, into(0))]);
+                assert!(brain.pack.depot.retry.is_some());
+            }
+        }
+    }
+
+    #[test]
+    fn a_fight_on_the_way_puts_the_visit_off_and_one_at_the_locker_ends_it() {
+        let booth = Position::new(102, 101, 7);
+        for start in [Position::new(101, 102, 7), booth] {
+            let (mut brain, mut world) = at_locker();
+            stand_at(&mut world, start);
+            world.conditions = world.conditions.with(ot_game::Condition::Poisoned);
+            let mut out = Vec::new();
+            brain.tick(&world, 1.0, &mut out);
+            let on_the_way = start != booth;
+            assert_eq!(brain.shared.claims.borrow().held_by(0).is_some(), on_the_way, "poison matters at the locker");
+            brain.pack.depot.active = false; // Something else had the legs this time.
+            brain.finish_depot_tick(&world, 1.1);
+            assert!(brain.shared.claims.borrow().held_by(0).is_none());
+            assert_eq!(brain.pack.depot.retry.is_none(), on_the_way);
+            brain.tick(&world, 1.2, &mut out);
+            assert_eq!(brain.shared.claims.borrow().held_by(0).is_some(), on_the_way, "it sets out again");
+        }
+    }
+
+    #[test]
+    fn what_a_shop_sells_is_kept_only_to_grow_into() {
+        let (mut brain, mut world) = at_locker();
+        helmet_in_the_box(&mut brain, &mut world);
+        let mut town = crate::knowledge::tests::knowledge(&["##L##", "#...#", "#.T.#", "#####"]);
+        town.values.insert(HELMET, crate::value::Value { equipment: true, effort: 50.0 });
+        let loot = super::super::pack::Loot { take: vec![], free_ounces: 30, food: 1, worth: Some(20), keep: vec![] };
+        let pack = &mut brain.pack;
+        pack.depot.limits = Some(Limits { effort: 30.0, share: 0.02 });
+        world.stats.level = 8;
+        assert!(pack.collectible(&loot, &world, &town, HELMET), "nobody sells it");
+        town.learn_wares("Rashid", vec![ot_data::npcs::Ware { item: HELMET, charges: 500, pays: 0 }]);
+        assert!(!pack.collectible(&loot, &world, &town, HELMET), "a druid never wears it");
+        pack.set_vocation("knight");
+        assert!(pack.collectible(&loot, &world, &town, HELMET), "for the next level");
+        world.stats.level = 9;
+        assert!(!pack.collectible(&loot, &world, &town, HELMET), "it can buy one now");
     }
 
     #[test]
