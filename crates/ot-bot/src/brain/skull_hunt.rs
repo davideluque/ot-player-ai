@@ -122,6 +122,7 @@ pub(super) enum Choice {
 struct Chase {
     id: u32,
     grudge: bool,
+    tracked: bool,
     name: String,
     began: Option<f64>,
     died: bool,
@@ -604,7 +605,8 @@ impl Brain {
                 if grudge {
                     bands.skull_hunts.grudge = Some(foe.name.to_lowercase());
                 }
-                hunt.chase = Some(Chase { id, grudge, name: foe.name.clone(), began: None, died: false, stood: None });
+                hunt.chase =
+                    Some(Chase { id, grudge, tracked, name: foe.name.clone(), began: None, died: false, stood: None });
             } else {
                 bands.skull_hunts.release(&foe.name, self.shared.owner, false);
                 meeting.declined = true;
@@ -731,11 +733,14 @@ impl Brain {
         }
     }
 
-    /// Only a hunt that got as far as striking calls for a pause, and only from the one that ends it.
+    /// Finding the player promises peace even if the first attack never goes out.
     fn release_skull(&mut self) -> Option<(Chase, bool)> {
         let chase = self.skull_hunt.chase.take()?;
         let began = chase.began.is_some();
         let ended = self.shared.bands.borrow_mut().skull_hunts.release(&chase.name, self.shared.owner, began);
+        if chase.tracked && !began && ended {
+            self.begin_peace(&chase.name, false);
+        }
         began.then_some((chase, ended))
     }
 

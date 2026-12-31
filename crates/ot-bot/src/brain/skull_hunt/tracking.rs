@@ -1,6 +1,7 @@
 //! Only a login seen on this connection buys a chance. A search reserves a
 //! solo hunt slot. The meeting still has to pass the ordinary fight checks.
 use super::*;
+use crate::brain::temperament::PICKED_ON_SECONDS;
 use crate::knowledge::feared;
 use crate::mover::MoveState;
 use ot_game::{rules::Locate, Direction, Notice, Report, Speech};
@@ -105,7 +106,7 @@ impl Brain {
         if s.from.is_some() && s.seen.is_none() && company::by_name(world, &s.name).is_some() {
             s.seen = Some(now);
             // Count even a blow in this frame as an answer to our own provocation.
-            self.shared.people.borrow_mut().picks_on(&s.name, now);
+            self.shared.people.borrow_mut().excuse_replies(&s.name, now, PICKED_ON_SECONDS);
         }
     }
 
@@ -204,6 +205,14 @@ impl Brain {
         }
         if foe.visible {
             self.allowed_skull(world, foe, people, now)?;
+            // The search already won its roll, but a zero chance still rules out this fight.
+            let rules = &self.behavior.hunts;
+            if rules.skulls
+                && colour(foe.skull).is_some()
+                && rules.chance(foe.skull, people.tie(name), eye.brave, false) == 0.0
+            {
+                return Err(NOT_TODAY);
+            }
             let m = &self.skull_hunt.meetings[&name.to_lowercase()];
             let (Some(ready), Some(at)) = (m.ready, m.decide_at) else { return Err(NO_HUNT) };
             let solo = m.old_score && !m.decided && m.joining.is_none();
@@ -308,8 +317,7 @@ impl Brain {
                     && floor == 0
                     && here.z == p.z
                     && here.direction_to(*p) == dir
-                    && k.city_index(*p) == k.city_index(here)
-                    && k.region(*p) == k.region(here)
+                    && self.trail_safe(world, from, *p)
             };
             let goal = self
                 .skull_hunt
@@ -319,9 +327,6 @@ impl Brain {
                 .filter(|p| fits(p))
                 .min_by_key(|p| here.distance(**p).abs_diff(30))
                 .copied();
-            if goal.is_some_and(|p| !self.trail_safe(world, from, p)) {
-                return Err(UNREACHABLE);
-            }
             let s = self.skull_hunt.tracking.search.as_mut().ok_or(NO_HUNT)?;
             if s.closest.is_none_or(|best| max < best) {
                 s.closest = Some(max);
@@ -370,8 +375,8 @@ impl Brain {
         self.mover.tick(world, now, &mut self.rng, &mut steps);
         for step in steps {
             let Deed::Walk(dir) = step else { return Err(UNREACHABLE) };
-            let p = here.step(dir).ok_or(UNREACHABLE)?;
-            if !self.trail_safe(world, from, p) || !world.walkable(p) {
+            if !here.step(dir).is_some_and(|p| self.trail_safe(world, from, p) && world.walkable(p)) {
+                self.mover.withhold_step();
                 return Err(UNREACHABLE);
             }
             out.push(step);
