@@ -42,13 +42,15 @@ impl Claims {
     }
 
     /// Who ends a hunt that had begun ends it for all, also for one that notices late.
-    fn release(&mut self, name: &str, owner: u32, ends: bool) {
+    /// False for that one: the peace has begun without it, and may be over by now.
+    fn release(&mut self, name: &str, owner: u32, ends: bool) -> bool {
         let key = name.to_lowercase();
-        let Some(owners) = self.hunting.get_mut(&key).filter(|ids| ids.contains(&owner)) else { return };
+        let Some(owners) = self.hunting.get_mut(&key).filter(|ids| ids.contains(&owner)) else { return false };
         owners.retain(|&id| !ends && id != owner);
         if owners.is_empty() {
             self.hunting.remove(&key);
         }
+        true
     }
 }
 
@@ -496,7 +498,7 @@ impl Brain {
     }
 
     fn end_skull_hunt(&mut self, why: &str, lost: bool, now: f64, people: &mut People) {
-        let Some(chase) = self.release_skull() else { return };
+        let Some((chase, ended)) = self.release_skull() else { return };
         let until = now + LAST_BLOWS;
         let name = chase.name.to_lowercase();
         people.hunt_ended(&name, until);
@@ -505,18 +507,21 @@ impl Brain {
         }
         self.notes.push(Topic::Fight.story(format!("lets {} go: {why}", chase.name)));
         // If they fell to the bot the longer peace has begun already, and stays.
-        self.leave_in_peace(&chase.name, false);
+        if ended {
+            self.leave_in_peace(&chase.name, false);
+        }
     }
 
-    /// Only a hunt that got as far as striking calls for a pause.
-    fn release_skull(&mut self) -> Option<Chase> {
+    /// Only a hunt that got as far as striking calls for a pause, and only from the one that ends it.
+    fn release_skull(&mut self) -> Option<(Chase, bool)> {
         let chase = self.skull_hunt.chase.take()?;
-        self.shared.bands.borrow_mut().skull_hunts.release(&chase.name, self.shared.owner, chase.began.is_some());
-        chase.began.map(|_| chase)
+        let began = chase.began.is_some();
+        let ended = self.shared.bands.borrow_mut().skull_hunts.release(&chase.name, self.shared.owner, began);
+        began.then_some((chase, ended))
     }
 
     pub(super) fn drop_skull_claim(&mut self) {
-        if let Some(chase) = self.release_skull() {
+        if let Some((chase, true)) = self.release_skull() {
             self.begin_peace(&chase.name, false);
         }
     }
@@ -1252,6 +1257,9 @@ runes = [{ name = "bolt rune", vocations = ["druid"], count = 5, health = 500, k
         let ground = brain.trip;
         assert!(decide(&mut brain, &world).contains(&Deed::Attack(ANA)));
         world.conditions = Conditions::NONE.with(Condition::ProtectionZoneBlock);
+        turn(&mut brain, &world, 11.5);
+        assert!(brain.skull_hunt.target().is_some() && !brain.prowl.lies_in_wait());
+        assert!(!brain.news().iter().any(|line| line.contains("mark of a fight")));
         world.creatures.get_mut(&ANA).unwrap().skull = Skull::Yellow;
         let near = world.pos.unwrap().offset(1, 0).unwrap();
         appears(&mut world, RAT, "Snake", near);

@@ -55,6 +55,35 @@ impl super::band::Bands {
         let calls = self.calls.iter().filter(|call| call.name.eq_ignore_ascii_case(name));
         calls.map(|call| call.accepted).sum::<usize>() + self.skull_hunts.on(name)
     }
+
+    #[cfg(test)]
+    pub(super) fn sends_helpers(&mut self, name: &str, accepted: usize) {
+        self.calls.push(Call {
+            owner: 99,
+            from: "Dan".into(),
+            foe: 0,
+            name: name.into(),
+            at: Position::new(100, 100, 7),
+            odds: Odds {
+                my_level: 50.0,
+                my_health: 1.0,
+                their_level: 50.0,
+                their_health: 1.0,
+                others: 0,
+                friends: 0,
+                armed: true,
+                heals: true,
+                supplies: Default::default(),
+                blow: 0.05,
+                to_safety: None,
+                shut_out: false,
+            },
+            until: Instant::now() + Duration::from_secs(60),
+            friends: Vec::new(),
+            accepted,
+            send_at: 0.0,
+        });
+    }
 }
 
 impl Call {
@@ -318,8 +347,13 @@ impl Brain {
             if !call.friends.iter().any(|f| f.owner == owner) {
                 continue;
             }
-            let full = bands.sent_against(&call.name) >= HELPERS;
+            let same = bands.calls.iter().filter(|other| other.foe == call.foe);
+            let full = same.map(|other| other.accepted).sum::<usize>() >= HELPERS;
+            // Hunters may soon be gone. Until then a friend waits with its answer.
+            let comes = call.friends.iter().any(|f| f.owner == owner && matches!(f.reply, Reply::Coming { .. }));
+            let hunted = !comes && bands.sent_against(&call.name) >= HELPERS;
             let busy = busy
+                || hunted
                 || help.is_some()
                 || bands.hunts_beside(owner, &call.name)
                 || self.company.with().is_some_and(|with| with.eq_ignore_ascii_case(&call.name));
@@ -466,6 +500,27 @@ why = ["why"]
             let came = friends.iter().filter(|p| p.when(Deed::Attack(ANA)).is_some()).count();
             assert_eq!(came, 3 - hunters as usize);
         }
+        let (mut caller, mut friends) = group(5);
+        for n in 0..3 {
+            assert!(caller.brain.shared.bands.borrow_mut().skull_hunts.take("Ana", 90 + n, n > 0));
+        }
+        for tick in 1..=140 {
+            let now = f64::from(tick) / 4.0;
+            if tick == 64 {
+                assert!(friends.iter().all(|p| p.when(Deed::Attack(ANA)).is_none()));
+                let mut bands = caller.brain.shared.bands.borrow_mut();
+                let replies = || bands.calls[0].friends.iter().map(|f| f.reply);
+                assert!(replies().any(|r| matches!(r, Reply::Thinking { at, .. } if at < now)));
+                assert!(!replies().any(|r| matches!(r, Reply::Done)));
+                bands.skull_hunts = Default::default();
+            }
+            if tick % 4 == 1 {
+                caller.hit("Ana", now);
+            }
+            caller.tick(now);
+            friends.iter_mut().for_each(|friend| friend.tick(now));
+        }
+        assert_eq!(friends.iter().filter(|p| p.when(Deed::Attack(ANA)).is_some()).count(), 3);
         let (mut caller, mut friends) = group(1);
         friends[0].brain.skull_hunt.has_fought("Ana");
         fight(&mut caller, &mut friends, 25);
