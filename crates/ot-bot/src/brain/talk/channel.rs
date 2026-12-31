@@ -32,13 +32,19 @@ pub enum Kind {
     Hit,
     Found,
     Bought,
+    Hunted,
     Cheers,
     Ouch,
 }
 
 impl Kind {
     pub(in crate::brain) fn replaces(self, old: Self) -> bool {
-        self.topic() != Self::Found || !matches!(old.topic(), Self::Died | Self::Hit)
+        match self.topic() {
+            Self::Cheers => old.topic() == Self::Cheers,
+            Self::Hunted => matches!(old.topic(), Self::Cheers | Self::Hunted),
+            Self::Found => !matches!(old.topic(), Self::Died | Self::Hit),
+            _ => true,
+        }
     }
 
     fn topic(self) -> Self {
@@ -51,7 +57,7 @@ impl Kind {
     }
 }
 
-fn name_ok(name: &str) -> bool {
+pub(in crate::brain) fn name_ok(name: &str) -> bool {
     name.len() <= 64
         && name.trim() == name
         && name.chars().any(char::is_alphabetic)
@@ -79,6 +85,8 @@ pub(super) struct Room {
     told: HashMap<String, (Kind, u64)>,
     subjects: HashMap<String, u64>,
     pub(super) claimed: u64,
+    /// A named group can be asked even while two players are talking.
+    pub(super) group_until: u64,
 }
 
 impl Room {
@@ -124,7 +132,7 @@ struct Typing {
 pub(super) struct Channel {
     pub(super) joined: bool,
     find: Option<(u16, f64)>,
-    pub(super) answer: Option<Pending>,
+    pub(super) answer: Option<Pending<super::ChannelLines>>,
     typing: Option<Typing>,
 }
 
@@ -193,18 +201,28 @@ impl Talker {
         let room = &mut partners.room;
         if room.talking(speaker, "", scene.clock, true) {
             if let Some((_, kind)) = room.echo.take_if(|(line, _)| line.as_str() == text) {
-                self.type_news(scene, kind, String::new(), scene.now + super::STILL_TALKING_SECONDS, rng);
+                self.type_news(scene, kind, String::new(), 0.0, rng);
             }
         }
     }
 
-    fn type_news(&mut self, scene: &Scene, kind: Kind, what: String, expires: f64, rng: &mut Rng) {
+    fn type_news(&mut self, scene: &Scene, kind: Kind, what: String, age: f64, rng: &mut Rng) {
+        let fresh = if kind.topic() == Kind::Cheers {
+            super::STILL_TALKING_SECONDS
+        } else {
+            scene.defs.channel.fresh_seconds as f64
+        };
+        if age >= fresh {
+            return;
+        }
         let known = match kind {
             Kind::Level => what.parse::<u16>().is_ok(),
             Kind::Died | Kind::Cheers | Kind::Ouch => true,
             _ => name_ok(&what),
         };
-        if !known || self.channel.typing.as_ref().is_some_and(|line| !kind.replaces(line.kind)) {
+        if !known
+            || self.channel.typing.as_ref().is_some_and(|line| scene.now < line.expires && !kind.replaces(line.kind))
+        {
             return;
         }
         let Some(lines) = scene.defs.tongues.first().and_then(|t| t.news.get(&kind)) else { return };
@@ -212,9 +230,13 @@ impl Talker {
         if what.is_empty() && line.contains("{what}") {
             return;
         }
-        let text = line.replace("{what}", &what.to_lowercase());
+        let what = what.to_lowercase();
+        let text = line.replace("{what}", &what);
         let (low, high) = scene.defs.delay;
-        let due = scene.now + rng.range(low, high) + Voice::typing_seconds(&text, rng);
+        // The fight may already have taken longer than thinking and typing.
+        let began = scene.now - age;
+        let due = began + rng.range(low, high) + Voice::typing_seconds(&text, rng);
+        let expires = began + fresh;
         self.channel.typing = Some(Typing { kind, what, text, due, expires });
     }
 
@@ -232,19 +254,22 @@ impl Talker {
         let mut partners = scene.partners.borrow_mut();
         let room = &mut partners.room;
         if let Some((kind, what, age)) = news {
-            let expires = now + limits.fresh_seconds as f64 - age;
-            if expires > now && room.may_begin(scene, me, kind, &what.to_lowercase()) {
-                self.type_news(scene, kind, what, expires, rng);
-            }
+            self.type_news(scene, kind, what, age, rng);
         }
+        self.channel.typing.take_if(|line| now >= line.expires);
+        self.channel.answer.take_if(|answer| now > answer.expires);
         if !voice.can_say_now(now) || self.channel.answer.as_ref().is_some_and(|answer| now < answer.due) {
             return;
         }
         if let Some(answer) = self.channel.answer.take() {
-            if now > answer.expires || clock < room.answer_at {
+            if clock < room.answer_at {
+                if answer.named {
+                    self.channel.answer = Some(answer);
+                }
                 return;
             }
-            let speech = Speech::Channel { channel: id, text: answer.text };
+            let Some(text) = answer.words.choose(scene, &answer.to, rng) else { return };
+            let speech = Speech::Channel { channel: id, text };
             if voice.answering(answer.reply, |v| v.say_typed(speech, now)) {
                 let to = answer.to.to_lowercase();
                 if let Some(talk) = self.talks.get_mut(&(to.clone(), ot_game::Voice::Channel)) {
@@ -258,11 +283,17 @@ impl Talker {
         }
         let Some(line) = self.channel.typing.take_if(|line| now >= line.due) else { return };
         let kind = line.kind;
-        let subject = line.what.to_lowercase();
-        if now > line.expires || now - line.due > super::TOO_LATE_SECONDS || !room.may_begin(scene, me, kind, &subject)
-        {
+        // A quick "gz" loses its moment. A story waits its turn until it goes stale.
+        if kind.topic() == Kind::Cheers && now - line.due > super::TOO_LATE_SECONDS {
             return;
         }
+        if !room.may_begin(scene, me, kind, &line.what) {
+            if kind.topic() != Kind::Cheers {
+                self.channel.typing = Some(line);
+            }
+            return;
+        }
+        let subject = line.what;
         let speech = Speech::Channel { channel: id, text: line.text.clone() };
         if !voice.say_typed(speech, now) {
             return;
@@ -389,20 +420,61 @@ mod tests {
     }
 
     #[test]
-    fn a_fight_or_a_player_speaking_while_it_types_stops_the_news() {
-        for fight in [false, true] {
+    fn a_story_waits_for_both_the_fight_and_the_quiet_after_a_player_then_goes_out_once() {
+        for already_quiet in [false, true] {
             let (mut brain, mut world) = bot("Ben");
             play(&mut brain, &world, 2..10);
+            let player = heard(&world, "Visitor", "hi everyone");
+            if already_quiet {
+                brain.on_events(&world, std::slice::from_ref(&player), 9.5);
+            }
             world.stats.level = 10;
             brain.on_events(&world, &[Event::LevelChanged { old: 9, new: 10 }], 10.0);
             brain.tick(&world, 10.0, &mut Vec::new());
-            assert!(brain.talker.channel.typing.is_some());
-            if fight {
-                world.conditions = world.conditions.with(Condition::InAFight);
-            } else {
-                brain.on_events(&world, &[heard(&world, "Visitor", "hi everyone")], 10.1);
+            if !already_quiet {
+                brain.on_events(&world, &[player], 10.1);
             }
+            let calm = world.conditions;
+            world.conditions = calm.with(Condition::InAFight);
             assert!(play(&mut brain, &world, 11..40).is_empty());
+            world.conditions = calm;
+            brain.clock = || 1_800_000_059.0;
+            assert!(play(&mut brain, &world, 40..70).is_empty());
+            brain.clock = || 1_800_000_060.0;
+            let lines = play(&mut brain, &world, 70..71);
+            assert_eq!(lines.len(), 1);
+            assert!(lines[0].contains("10"));
+            assert!(brain.talker.channel.typing.is_none());
+            assert!(play(&mut brain, &world, 71..100).is_empty());
+        }
+    }
+
+    #[test]
+    fn a_level_gained_in_a_long_fight_can_go_out_on_the_first_calm_turn() {
+        let (mut brain, mut world) = bot("Ben");
+        play(&mut brain, &world, 2..10);
+        let calm = world.conditions;
+        world.conditions = calm.with(Condition::InAFight);
+        world.stats.level = 10;
+        brain.on_events(&world, &[Event::LevelChanged { old: 9, new: 10 }], 10.0);
+        assert!(play(&mut brain, &world, 11..25).is_empty());
+        world.conditions = calm;
+        let lines = play(&mut brain, &world, 590..591);
+        assert_eq!(lines.len(), 1);
+        assert!(lines[0].contains("10"));
+    }
+
+    #[test]
+    fn waiting_for_the_gap_does_not_restart_the_age_of_a_story() {
+        for opens in [609, 611] {
+            let (mut brain, mut world) = bot("Ben");
+            play(&mut brain, &world, 2..10);
+            brain.shared.partners.borrow_mut().room.next = 1_800_000_600;
+            world.stats.level = 10;
+            brain.on_events(&world, &[Event::LevelChanged { old: 9, new: 10 }], 10.0);
+            assert!(play(&mut brain, &world, 10..40).is_empty());
+            brain.clock = || 1_800_000_600.0;
+            assert_eq!(play(&mut brain, &world, opens..opens + 2).len(), usize::from(opens == 609));
         }
     }
 
@@ -439,6 +511,163 @@ mod tests {
         }
         let replies: usize = bots.iter_mut().map(|(b, w)| play(b, w, 21..50).len()).sum();
         assert_eq!(replies, 1);
+    }
+
+    #[test]
+    fn a_delayed_answer_uses_the_facts_at_the_end_of_the_fight_or_falls_back() {
+        for (question, expected) in
+            [("ben what level?", Some("9")), ("ben where are you hunting?", Some("not")), ("ben what vocation?", None)]
+        {
+            let (mut brain, mut world) = bot("Ben");
+            play(&mut brain, &world, 2..10);
+            let (here, calm) = (world.pos, world.conditions);
+            brain.shared.knowledge = Rc::new(crate::knowledge::tests::islands());
+            brain.shared.vocation = "knight".into();
+            brain.trip = Some(0);
+            world.pos = Some(brain.shared.knowledge.grounds[0].center);
+            world.conditions = calm.with(Condition::InAFight);
+            brain.on_events(&world, &[heard(&world, "Visitor", question)], 10.0);
+            assert!(brain.talker.channel.answer.is_some());
+            brain.trip = None;
+            brain.shared.vocation.clear();
+            world.stats.level = 9;
+            (world.pos, world.conditions) = (here, calm);
+            let lines = play(&mut brain, &world, 60..70);
+            assert_eq!(lines.len(), usize::from(expected.is_some()), "{question}");
+            if let Some(word) = expected {
+                assert!(lines[0].contains(word), "{lines:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn an_unnamed_ground_is_still_a_hunt() {
+        let (mut brain, mut world) = bot("Ben");
+        play(&mut brain, &world, 2..10);
+        let mut map = crate::knowledge::tests::islands();
+        map.grounds[0].monsters[0].0 = "{unknown}".into();
+        world.pos = Some(map.grounds[0].center);
+        brain.shared.knowledge = Rc::new(map);
+        brain.trip = Some(0);
+        brain.on_events(&world, &[heard(&world, "Visitor", "ben where are you hunting?")], 10.0);
+        let lines = play(&mut brain, &world, 11..35);
+        assert_eq!(lines.len(), 1);
+        assert!(lines[0].contains("hunting") && !lines[0].starts_with("no") && !lines[0].contains('{'), "{lines:?}");
+    }
+
+    #[test]
+    fn personal_questions_do_not_start_a_talk_in_the_channel() {
+        let (mut brain, world) = bot("Ben");
+        play(&mut brain, &world, 2..10);
+        for question in [
+            "bob how was your hunt?",
+            "where are you hunting?",
+            "any luck?",
+            "bob whats new?",
+            "are you up for a hunt?",
+        ] {
+            brain.on_events(&world, &[heard(&world, "Visitor", question)], 10.0);
+            assert!(brain.talker.channel.answer.is_none(), "{question}");
+        }
+    }
+
+    #[test]
+    fn a_hunt_answer_uses_the_ground_and_what_happened_there() {
+        for (question, earned, ran, died, tells) in [
+            ("Ben where are you hunting?", 0, 0, 0, "snake"),
+            ("Ben what are you hunting?", 0, 0, 0, "snake"),
+            ("anybody up for a hunt?", 0, 0, 0, "snake"),
+            ("Ben how was your hunt today", 30, 20, 10, "snake"),
+            ("Ben any luck?", 30, 30, 10, "run"),
+            ("Ben how did the hunt go?", 30, 20, 30, "died"),
+        ] {
+            let (mut brain, mut world) = bot("Ben");
+            play(&mut brain, &world, 2..10);
+            brain.shared.knowledge = Rc::new(crate::knowledge::tests::islands());
+            let ground = &brain.shared.knowledge.grounds[0];
+            let town = brain.shared.knowledge.area(ground.center).unwrap().to_lowercase();
+            if earned == 0 {
+                world.pos = Some(ground.center);
+                brain.trip = Some(0);
+            } else {
+                brain.shared.people.borrow_mut().hunted_at(ground.center, |h| {
+                    h.earned(20.0, 0.0, 1.0, earned);
+                    h.ran_at = ran;
+                    h.died_at = died;
+                });
+            }
+            brain.on_events(&world, &[heard(&world, "Visitor", question)], 10.0);
+            let lines = play(&mut brain, &world, 11..35);
+            assert_eq!(lines.len(), 1, "{question}");
+            assert!(lines[0].contains(&format!("snake near {town}")) && lines[0].contains(tells), "{lines:?}");
+            assert!(brain.company.with().is_none());
+        }
+    }
+
+    #[test]
+    fn only_some_finished_hunts_make_news_and_they_never_displace_a_level() {
+        let (mut brain, mut world) = bot("Ben");
+        brain.shared.knowledge = Rc::new(crate::knowledge::tests::islands());
+        Rc::make_mut(&mut brain.behavior).hunt_memory = Some(crate::brain::hunting::tests::MEMORY);
+        brain.trip = Some(0);
+        let center = brain.shared.knowledge.grounds[0].center;
+        let town = brain.shared.knowledge.area(center).unwrap().to_lowercase();
+        world.pos = Some(center);
+        let mut stories = 0;
+        for n in 0..32 {
+            let now = f64::from(n * 400);
+            brain.track_hunt(&world, now);
+            if n < 31 {
+                world.stats.experience += 100;
+            }
+            brain.finish_visit(&world, now + 300.0);
+            if let Some((kind, what, _)) = brain.shared.people.borrow_mut().take_news(now + 301.0) {
+                assert_eq!((kind, what), (Kind::Hunted, format!("snake near {town}")));
+                stories += 1;
+            }
+        }
+        assert!((1..32).contains(&stories));
+        assert!(!Kind::Hunted.replaces(Kind::Level));
+        // The last trip earned nothing even though the average is still good.
+        brain.trip = None;
+        assert_eq!(brain.hunt_to_tell(&world, 13000.0).unwrap().0, super::super::Hunt::Quiet);
+    }
+
+    #[test]
+    fn no_hunt_to_report_and_no_promise_to_join() {
+        let (mut brain, world) = bot("Ben");
+        play(&mut brain, &world, 2..10);
+        brain.on_events(&world, &[heard(&world, "Visitor", "Ben how was your hunt today")], 10.0);
+        let lines = play(&mut brain, &world, 11..35);
+        assert_eq!(lines.len(), 1);
+        assert!(lines[0].contains("hunt") && lines[0].starts_with("no"), "{lines:?}");
+        brain.clock = || 1_800_000_060.0;
+        let english = &mut Rc::make_mut(&mut brain.behavior).talk.as_mut().unwrap().tongues[0];
+        english.doing.insert("go".into(), "taking a break".into());
+        brain.on_events(&world, &[heard(&world, "Visitor", "anybody up for a hunt?")], 60.0);
+        let lines = play(&mut brain, &world, 61..85);
+        assert_eq!(lines.len(), 1);
+        assert!(lines[0].contains("taking a break") && lines[0].contains("testville"), "{lines:?}");
+        assert!(!["yes", "join", "lets", "meet", "follow"].iter().any(|word| lines[0].contains(*word)));
+        assert!(brain.company.with().is_none());
+    }
+
+    #[test]
+    fn asked_for_news_it_can_still_tell_of_a_find_after_saying_it() {
+        let (mut brain, mut world) = bot("Ben");
+        brain.shared.people.borrow_mut().happened(Kind::Found, "Fine Axe".into(), 2.0);
+        assert_eq!(play(&mut brain, &world, 3..25).len(), 1);
+        brain.on_events(&world, &[heard(&world, "Visitor", "any news from anybody")], 25.0);
+        let lines = play(&mut brain, &world, 26..45);
+        assert_eq!(lines.len(), 1);
+        assert!(lines[0].contains("fine axe"));
+        brain.clock = || 1_800_000_060.0;
+        world.stats.level = 9;
+        brain.on_events(&world, &[Event::LevelChanged { old: 8, new: 9 }], 59.0);
+        brain.on_events(&world, &[heard(&world, "Visitor", "whats new")], 60.0);
+        let lines = play(&mut brain, &world, 61..80);
+        assert_eq!(lines.len(), 1);
+        assert!(lines[0].contains('9'));
     }
 
     #[test]
@@ -500,23 +729,30 @@ mod tests {
     }
 
     #[test]
-    fn three_names_in_one_question_never_get_a_chorus() {
-        let names = ["Ben Moss", "Cat Lake", "Dan Hill"];
+    fn a_fighting_bot_leaves_a_group_question_to_one_of_the_other_names() {
+        let names = ["Ben Moss", "Cat Lake", "Dan Hill", "Pip Reed", "Tom"];
         let mut bots = names.map(bot);
         let partners = Rc::clone(&bots[0].0.shared.partners);
         for (brain, world) in &mut bots {
             brain.shared.partners = Rc::clone(&partners);
             *brain.shared.bots.borrow_mut() = names.iter().map(|name| name.to_lowercase()).collect();
             play(brain, world, 2..10);
-            brain.on_events(world, &[heard(world, "Visitor", "ben cat dan what do you think?")], 10.0);
+            brain.on_events(world, &[heard(world, "Someone", "hi all")], 9.5);
         }
-        assert!(bots.iter().filter(|(b, _)| b.talker.channel.answer.is_some()).count() <= 1);
+        bots[0].1.conditions = bots[0].1.conditions.with(Condition::InAFight);
+        for (brain, world) in &mut bots {
+            let question = "Pip, Ben, Cat, Dan: where are you hunting?";
+            brain.on_events(world, &[heard(world, "Visitor", question)], 10.0);
+        }
+        assert!(bots[0].0.talker.channel.answer.is_none());
+        assert!(bots[4].0.talker.channel.answer.is_none());
+        assert_eq!(bots.iter().filter(|(b, _)| b.talker.channel.answer.is_some()).count(), 1);
         let replies: usize = bots.iter_mut().map(|(b, w)| play(b, w, 11..35).len()).sum();
-        assert!(replies <= 1);
+        assert_eq!(replies, 1);
     }
 
     #[test]
-    fn even_named_answers_share_a_pause_and_do_not_queue() {
+    fn a_named_answer_waits_out_the_shared_pause() {
         let (mut ben, here) = bot("Ben");
         let (mut cat, there) = bot("Cat");
         cat.shared.partners = Rc::clone(&ben.shared.partners);
@@ -528,9 +764,7 @@ mod tests {
         cat.clock = || 1_800_000_007.0;
         assert!(play(&mut cat, &there, 11..21).is_empty());
         cat.clock = || 1_800_000_008.0;
-        assert!(play(&mut cat, &there, 21..30).is_empty());
-        cat.on_events(&there, &[heard(&there, "Visitor", "cat lvl?")], 30.0);
-        assert_eq!(play(&mut cat, &there, 31..45).len(), 1);
+        assert_eq!(play(&mut cat, &there, 21..30).len(), 1);
     }
 
     #[test]
@@ -546,7 +780,14 @@ mod tests {
             world.conditions = calm.with(Condition::InAFight);
             brain.on_events(&world, &[heard(&world, "Visitor", "where can i hunt?")], 10.0);
             assert_eq!(brain.shared.partners.borrow().room.claimed, 0);
-            brain.on_events(&world, &[heard(&world, "Visitor", "ben lvl?")], 11.0);
+            let local = Event::Heard {
+                speaker: "Ana".into(),
+                class: ot_game::Voice::Private,
+                text: "lvl?".into(),
+                pos: None,
+                channel: None,
+            };
+            brain.on_events(&world, &[local, heard(&world, "Visitor", "Ben what level are you?")], 11.0);
             assert!(play(&mut brain, &world, 12..end).is_empty());
             world.conditions = calm;
             assert_eq!(play(&mut brain, &world, end..end + 15).len(), usize::from(end == 60));
@@ -576,8 +817,8 @@ mod tests {
         for bad in [Kind::Hit, Kind::Died, Kind::Lost, Kind::Fell] {
             let (mut brain, world) = bot("Ben");
             let people = Rc::clone(&brain.shared.people);
-            people.borrow_mut().happened(bad, "Ana".into(), 2.0);
-            people.borrow_mut().happened(Kind::Bought, "plate".into(), 3.0);
+            people.borrow_mut().happened(bad, "Ana".into(), 6.0);
+            people.borrow_mut().happened(Kind::Bought, "plate".into(), 6.5);
             brain.tick(&world, 7.0, &mut Vec::new());
             assert_eq!(brain.talker.channel.typing.as_ref().unwrap().kind, bad);
             people.borrow_mut().happened(Kind::Found, "axe".into(), 7.1);
@@ -683,16 +924,16 @@ mod tests {
         let (mut brain, world) = bot("Ben");
         let level = Event::LevelChanged { old: 9, new: 10 };
         brain.on_events(&world, &[level], 2.0);
-        assert!(play(&mut brain, &world, 300..320).is_empty());
-        brain.on_events(&world, &[Event::Died], 320.0);
-        assert_eq!(play(&mut brain, &world, 321..340).len(), 1);
+        assert!(play(&mut brain, &world, 610..630).is_empty());
+        brain.on_events(&world, &[Event::Died], 630.0);
+        assert_eq!(play(&mut brain, &world, 631..650).len(), 1);
         // Long past the shared pause, but still too soon for this bot.
         brain.clock = || 1_800_000_600.0;
-        brain.on_events(&world, &[Event::LevelChanged { old: 19, new: 20 }], 340.0);
-        assert!(play(&mut brain, &world, 341..360).is_empty());
+        brain.on_events(&world, &[Event::LevelChanged { old: 19, new: 20 }], 650.0);
+        assert!(play(&mut brain, &world, 651..670).is_empty());
         brain.clock = || 1_800_010_000.0;
-        brain.on_events(&world, &[Event::Died], 360.0);
-        assert!(play(&mut brain, &world, 361..380).is_empty());
+        brain.on_events(&world, &[Event::Died], 670.0);
+        assert!(play(&mut brain, &world, 671..690).is_empty());
     }
 
     #[test]

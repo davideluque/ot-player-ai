@@ -107,6 +107,9 @@ pub struct Answer {
     /// Advice a player can ask for in a crowd.
     #[serde(default)]
     pub game: bool,
+    /// Needs a name or conversation, except for an exact public question.
+    #[serde(default)]
+    pub personal: bool,
     /// A short response to news, even without the teller's name.
     #[serde(default)]
     pub reaction: bool,
@@ -118,6 +121,9 @@ pub struct Answer {
     #[serde(default)]
     pub remembered: Option<bool>,
     pub say: Vec<String>,
+    /// When none of the lines above have all their facts.
+    #[serde(default)]
+    pub fallback: Vec<String>,
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq)]
@@ -159,7 +165,8 @@ impl TalkDefs {
                     bail!("{}: invalid news line {line:?}", tongue.name);
                 }
             }
-            let said = tongue.answers.iter().map(|a| &a.say).chain(tongue.openers.iter().map(|o| &o.say));
+            let said =
+                tongue.answers.iter().flat_map(|a| [&a.say, &a.fallback]).chain(tongue.openers.iter().map(|o| &o.say));
             for line in said.chain([&tongue.unsure, &tongue.nods]).flatten() {
                 if line.trim().is_empty() || line.chars().count() > longest {
                     bail!("{}: a line must have between 1 and {longest} characters", tongue.name);
@@ -189,7 +196,19 @@ impl TalkDefs {
     }
 }
 
-const FACTS: [&str; 8] = ["name", "ago", "doing", "level", "vocation", "city", "home", "from"];
+const FACTS: &[&str] = &[
+    "name", "ago", "doing", "level", "vocation", "city", "home", "from", "hunting", "earned", "quiet", "ran", "died",
+    "nearby", "find",
+];
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Hunt {
+    Hunting,
+    Earned,
+    Quiet,
+    Ran,
+    Died,
+}
 
 /// What the bot can say of itself right now.
 #[derive(Clone, Debug, Default)]
@@ -203,6 +222,9 @@ pub struct Facts {
     pub from: Option<String>,
     /// Its goal, by name.
     pub goal: Option<String>,
+    pub(super) hunt: Option<(Hunt, String)>,
+    pub(super) nearby: Option<String>,
+    pub(super) find: Option<String>,
 }
 
 pub struct Scene<'a> {
@@ -386,14 +408,33 @@ struct Talk {
     last: f64,
 }
 
-struct Pending {
+struct Pending<T> {
     reply: Option<Reply>,
     to: String,
     privately: bool,
+    named: bool,
     public_help: bool,
-    text: String,
+    words: T,
     due: f64,
     expires: f64,
+}
+
+struct ChannelLines {
+    tongue: usize,
+    say: Vec<String>,
+    fallback: Vec<String>,
+    hide_town: bool,
+}
+
+impl ChannelLines {
+    fn choose(&self, scene: &Scene, to: &str, rng: &mut Rng) -> Option<String> {
+        let language = scene.defs.tongues.get(self.tongue)?;
+        // A public question gives no clue where the player is.
+        let away = self.hide_town.then(|| Facts { city: None, home: None, ..scene.facts.clone() });
+        let facts = away.as_ref().unwrap_or(scene.facts);
+        let mut choose = |lines: &[String]| pick(lines, language, to, None, facts, rng);
+        choose(&self.say).or_else(|| choose(&self.fallback))
+    }
 }
 
 #[derive(Default)]
@@ -403,11 +444,15 @@ pub struct Talker {
     channel: channel::Channel,
     /// When it last began with whom.
     began: HashMap<String, f64>,
-    pending: Option<Pending>,
+    pending: Option<Pending<String>>,
     next_look: Option<f64>,
 }
 
 impl Talker {
+    pub(super) fn channel_answer_due(&self, now: f64) -> bool {
+        self.channel.answer.as_ref().is_some_and(|p| p.due <= now && now <= p.expires)
+    }
+
     pub fn forget_pending(&mut self) {
         self.pending = None;
         self.channel.forget_pending();
@@ -492,7 +537,18 @@ impl Talker {
         if !privately && !channel && !(near && others.iter().any(|name| name.eq_ignore_ascii_case(speaker))) {
             return;
         }
-        let (said, named) = without_name(&words_of(text), &me.name, &others);
+        let (mut said, named) = without_name(&words_of(text), &me.name, &others);
+        // A roll call can be longer than the question. Only a bot on the list can take it.
+        let mut group = false;
+        if channel && named {
+            for other in &others {
+                let (rest, called) = without_name(&said, other, &[]);
+                if called {
+                    group = true;
+                    said = rest;
+                }
+            }
+        }
         let key = (key, class);
         // The language they used before goes first: some words mean something in both.
         let before = self.talks.get(&key).map_or(0, |talk| talk.tongue);
@@ -508,8 +564,7 @@ impl Talker {
             line.matched(answer);
         }
         let for_another = |name: &String| !name.eq_ignore_ascii_case(speaker) && without_name(&said, name, &[]).1;
-        // A list of names in the channel is not a question for any one of us.
-        let addressed_elsewhere = (channel || !named) && !privately && others.iter().any(for_another);
+        let addressed_elsewhere = !named && !privately && others.iter().any(for_another);
         let mut talking = self.talks.get(&key).is_some_and(|talk| now - talk.last < STILL_TALKING_SECONDS);
         let mut for_another_bot = false;
         if channel {
@@ -546,7 +601,17 @@ impl Talker {
             }
             return reason(Outcome::Elsewhere);
         }
-        if self.pending.is_some() || (channel && self.channel.answer.is_some()) {
+        if group && (!scene.can_chat || scene.clock < scene.partners.borrow().room.group_until) {
+            return reason(Outcome::Elsewhere);
+        }
+        // A named channel reply can wait alongside local talk and takes priority
+        // over an answer to the room. Keep just one channel reply.
+        let busy = if channel && named {
+            self.channel.answer.as_ref().is_some_and(|p| p.named)
+        } else {
+            self.pending.is_some() || (channel && self.channel.answer.is_some())
+        };
+        if busy {
             return reason(Outcome::Busy);
         }
         if scene.people.tie(speaker).grudge() {
@@ -557,6 +622,15 @@ impl Talker {
         }
         if is_order(speaker, &said) {
             return reason(Outcome::Order);
+        }
+        if let Some((_, answer)) = heard.filter(|(_, a)| a.personal && !named && !privately) {
+            let addressed = |phrase: &String| {
+                let words = words_of(phrase);
+                (talking && said.starts_with(&words)) || (answer.game && said == words)
+            };
+            if !answer.hear.iter().any(addressed) {
+                return reason(Outcome::Elsewhere);
+            }
         }
         let public_help =
             !(a_bot || named || privately || (channel && talking)) && heard.is_some_and(|(_, answer)| answer.game);
@@ -652,13 +726,25 @@ impl Talker {
             return reason(Outcome::Enough);
         }
         let Some(language) = defs.tongues.get(tongue) else { return };
-        // The channel reaches beyond this town and the bot's home town.
-        let facts = (channel && !named && heard.is_some_and(|(_, answer)| answer.game)).then(|| Facts {
-            city: None,
-            home: None,
-            ..scene.facts.clone()
+        let channel_lines = channel.then(|| ChannelLines {
+            tongue,
+            say: lines.clone(),
+            fallback: heard.map_or_else(Vec::new, |(_, answer)| answer.fallback.clone()),
+            hide_town: !named && heard.is_some_and(|(_, answer)| answer.game),
         });
-        if let Some(text) = pick(lines, language, speaker, None, facts.as_ref().unwrap_or(scene.facts), rng) {
+        let text = if let Some(words) = &channel_lines {
+            // Only claim a public question we can answer. Otherwise a template
+            // is enough to estimate typing time.
+            if public_help {
+                words.choose(scene, speaker, rng)
+            } else {
+                rng.pick(lines).cloned()
+            }
+        } else {
+            let mut choose = |lines: &[String]| pick(lines, language, speaker, None, scene.facts, rng);
+            choose(lines).or_else(|| choose(&heard?.1.fallback))
+        };
+        if let Some(text) = text {
             let mut due = now + rng.range(defs.delay.0, defs.delay.1);
             if channel || public_help {
                 // Keep listening while typing. A reply never given starts no talk.
@@ -666,13 +752,15 @@ impl Talker {
             }
             let reply = line.map(|line| line.expecting(heard.is_none()));
             let expires = if channel && named { now + 90.0 } else { due + TOO_LATE_SECONDS };
-            let pending = Pending { reply, to: speaker.into(), privately, public_help, text, due, expires };
-            if channel {
-                if public_help {
+            let to = speaker.into();
+            if let Some(words) = channel_lines {
+                if group {
+                    scene.partners.borrow_mut().room.group_until = scene.clock + SAME_QUESTION_SECONDS;
+                } else if public_help {
                     let hold = SAME_QUESTION_SECONDS.max((due - now).ceil() as u64);
                     scene.partners.borrow_mut().room.claimed = scene.clock + hold;
                 }
-                self.channel.answer = Some(pending);
+                self.channel.answer = Some(Pending { reply, to, privately, named, public_help, words, due, expires });
                 return;
             }
             if !public_help {
@@ -685,7 +773,7 @@ impl Talker {
                 // Asked twice before the answer is there, it is still the same question.
                 scene.partners.borrow_mut().takes(&me.name, speaker.to_lowercase(), scene.clock, due - now);
             }
-            self.pending = Some(pending);
+            self.pending = Some(Pending { reply, to, privately, named, public_help, words: text, due, expires });
         } else if heard.is_some() {
             reason(Outcome::Silent);
         }
@@ -699,7 +787,7 @@ impl Talker {
             let there = |c: &crate::world::Creature| c.name.eq_ignore_ascii_case(&pending.to);
             // A fight came between, or they walked off: too late for an answer.
             let too_late = now > pending.expires || !pending.privately && !scene.world.visible_creatures().any(there);
-            let text = pending.text;
+            let text = pending.words;
             if !too_late && pending.public_help {
                 if voice.answering(pending.reply, |v| v.say_typed(Speech::Say(text), now)) {
                     let key = pending.to.to_lowercase();
@@ -806,17 +894,25 @@ fn pick(
     facts: &Facts,
     rng: &mut Rng,
 ) -> Option<String> {
+    let hunt = |how| facts.hunt.as_ref().filter(|(result, _)| *result == how).map(|(_, place)| place.clone());
+    let known = [
+        ("{name}", Some(first_name(to).to_string())),
+        ("{ago}", ago.map(str::to_string)),
+        ("{doing}", facts.goal.as_ref().and_then(|goal| tongue.doing.get(goal)).cloned()),
+        ("{level}", (facts.level > 0).then(|| facts.level.to_string())),
+        ("{vocation}", facts.vocation.clone()),
+        ("{city}", facts.city.clone()),
+        ("{home}", facts.home.clone()),
+        ("{from}", facts.from.clone()),
+        ("{hunting}", hunt(Hunt::Hunting).map(|place| if place.is_empty() { place } else { format!(" {place}") })),
+        ("{earned}", hunt(Hunt::Earned)),
+        ("{quiet}", hunt(Hunt::Quiet)),
+        ("{ran}", hunt(Hunt::Ran)),
+        ("{died}", hunt(Hunt::Died)),
+        ("{nearby}", facts.nearby.clone()),
+        ("{find}", facts.find.clone()),
+    ];
     let fill = |line: &String| {
-        let known = [
-            ("{name}", Some(first_name(to).to_string())),
-            ("{ago}", ago.map(str::to_string)),
-            ("{doing}", facts.goal.as_ref().and_then(|goal| tongue.doing.get(goal)).cloned()),
-            ("{level}", (facts.level > 0).then(|| facts.level.to_string())),
-            ("{vocation}", facts.vocation.clone()),
-            ("{city}", facts.city.clone()),
-            ("{home}", facts.home.clone()),
-            ("{from}", facts.from.clone()),
-        ];
         known.iter().try_fold(line.clone(), |line, (fact, value)| match value {
             Some(value) => Some(line.replace(fact, value)),
             None => (!line.contains(fact)).then_some(line),
@@ -846,8 +942,6 @@ impl Brain {
             && self.break_for.is_none()
     }
 
-    /// In town with nothing under way: neither a trip nor a deal nor somebody to
-    /// go along with.
     /// What the bot could tell of itself.
     pub(super) fn facts(&self, world: &World) -> Facts {
         let cities = self.shared.knowledge.cities();
@@ -865,9 +959,21 @@ impl Brain {
             city,
             home: self.home_city().map(name),
             goal: self.chooser.current.map(|goal| self.behavior.goals[goal].name.clone()),
+            ..Facts::default()
         }
     }
 
+    pub(super) fn add_hunt_facts(&self, facts: &mut Facts, world: &World, now: f64) {
+        facts.hunt = self.hunt_to_tell(world, now);
+        if !matches!(facts.hunt, Some((Hunt::Hunting, _))) {
+            let area = world.pos.and_then(|at| self.shared.knowledge.area(at));
+            facts.nearby = area.or(facts.city.as_deref()).map(str::to_lowercase);
+        }
+        facts.find.clone_from(&self.shared.people.borrow().last_find);
+    }
+
+    /// In town with nothing under way: neither a trip nor a deal nor somebody to
+    /// go along with.
     pub(super) fn at_leisure(&self, own_plans: bool) -> bool {
         own_plans && self.trip.is_none() && !self.trip_over && !self.at_a_counter && self.making_room.is_none()
     }
@@ -893,7 +999,13 @@ impl Brain {
             && at_it == 0
             && !out[before..].iter().any(|d| matches!(d, Deed::Say(_) | Deed::Logout | Deed::Attack(_)));
         let news = if can_chat { self.shared.people.borrow_mut().take_news(now) } else { None };
-        let about_me = self.behavior.talk.is_some().then(|| (self.facts(world), self.stands_about(world, now)));
+        let about_me = self.behavior.talk.is_some().then(|| {
+            let mut facts = self.facts(world);
+            if can_chat && self.talker.channel_answer_due(now) {
+                self.add_hunt_facts(&mut facts, world, now);
+            }
+            (facts, self.stands_about(world, now))
+        });
         let stand_until = {
             let people = self.shared.people.borrow();
             let tie = |name: &str| people.tie(name);

@@ -905,7 +905,9 @@ mod tests {
             line.matched(&crate::brain::talk::Answer {
                 hear: vec![format!("question {n} {}", "x".repeat(80))],
                 say: Vec::new(),
+                fallback: Vec::new(),
                 game: false,
+                personal: false,
                 reaction: false,
                 beginners: false,
                 remembered: None,
