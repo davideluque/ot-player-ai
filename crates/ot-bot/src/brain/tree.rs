@@ -1053,7 +1053,7 @@ impl Node {
                 // the nearest thing worth going for.
                 given_up.retain(|(_, until)| *until > ctx.now);
                 let mut skip: Vec<u32> = given_up.iter().map(|(id, _)| *id).collect();
-                // And nothing it cannot hurt, nor on with one of those.
+                // And nothing its weapon does no harm to, nor on with one of those.
                 let in_vain = ctx.reflexes.all_in_vain(ctx.world, ctx.now);
                 skip.extend(&in_vain);
                 if ctx.reflexes.target().is_some_and(|id| in_vain.contains(&id)) {
@@ -1075,8 +1075,7 @@ impl Node {
                         return Status::Running;
                     }
                 }
-                let mut attacking = ctx.reflexes.monsters_attacking(ctx.reflex_defs, ctx.world, ctx.now);
-                attacking.sort_by_key(|id| ctx.reflexes.by_magic.contains(id));
+                let attacking = ctx.reflexes.monsters_attacking(ctx.reflex_defs, ctx.world, ctx.now);
                 let hits = hunting::can_hit(ctx.world, here);
                 let within_reach = attacking.iter().copied().find(|id| {
                     !skip.contains(id)
@@ -1279,9 +1278,7 @@ impl Node {
                     // One or the other escapes its notice as long as there are more.
                     let seen = ctx.world.visible_creatures().map(|c| c.id);
                     let overlooked: Vec<u32> = seen.filter(|id| ctx.reflexes.pace.overlooks(*id)).collect();
-                    // Save the mana if its weapon will do.
-                    let magic = &ctx.reflexes.by_magic;
-                    let prey = next(&[skip.as_slice(), &overlooked, magic].concat()).or_else(|| next(&skip));
+                    let prey = next(&[skip.as_slice(), &overlooked].concat()).or_else(|| next(&skip));
                     if let Some(id) = prey {
                         busy_with = ctx.reflexes.engage(id, &around, ctx.mover, ctx.now, ctx.out);
                         if ctx.reflexes.target() == Some(id) {

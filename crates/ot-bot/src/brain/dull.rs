@@ -280,8 +280,12 @@ impl Dull {
         self.let_be.clear();
     }
 
-    pub fn given_up(&self, id: u32, now: f64) -> bool {
-        self.let_be.get(&id).is_some_and(|until| now < *until)
+    /// Whether it knows that what it holds does nothing to this one, or has given up on it.
+    pub fn against(&self, world: &World, foe: &Creature, now: f64) -> bool {
+        if foe.kind == CreatureKind::Monster && self.let_be.get(&foe.id).is_some_and(|until| now < *until) {
+            return true;
+        }
+        foe.kind == CreatureKind::Monster && self.does_nothing_to(world, &foe.name, now)
     }
 
     /// What it has learnt about this kind of monster with the weapon in hand.

@@ -79,7 +79,7 @@ const HARDLY_HURTS: f64 = 0.6;
 /// They come along, though, and with this share of its full health lost to them on the way
 /// it has not got past them: it runs while there is enough left for that.
 const WORN_DOWN: f64 = 0.25;
-/// Out hunting, a bot puts up for so long with those it cannot hurt while it
+/// Out hunting, a bot puts up for so long with those its weapon does nothing to while it
 /// wounds nobody else. Then it goes elsewhere.
 const PUTS_UP_SECONDS: f64 = 15.0;
 /// After a death, a bot runs this much sooner.
@@ -227,14 +227,12 @@ pub struct Me<'a> {
     pub careful: bool,
     /// A player it decided to fight in defence of itself or a friend.
     pub fights: Option<u32>,
-    /// Its weapon is no use, as a bow without arrows or a wand without mana.
+    /// It has nothing to fight with, such as a bow without arrows or a wand without mana.
     pub harmless: bool,
     /// What it is about leads it somewhere: it does not just stand there.
     pub on_its_way: bool,
     /// It is out hunting just now: there may be others to fight.
     pub hunting: bool,
-    /// It goes where a friend goes, even when it has run out of mana.
-    pub follows: bool,
     /// It has made up its mind to get away from a player, blows or no blows.
     pub runs: bool,
     /// Where to, when it may not enter a safe place.
@@ -316,10 +314,8 @@ pub struct Reflexes {
     /// Who is after it just now, and whether it has nothing to fight them with.
     after_it_now: Vec<u32>,
     harmless: bool,
-    unarmed: bool,
-    /// Whom it can hurt only by spell or rune, as of this turn.
-    pub(super) by_magic: Vec<u32>,
-    /// Since when it cannot hurt any of those at it and has wounded nobody else.
+    /// Since when only those are at it that its weapon does nothing to, and it has wounded
+    /// nobody else.
     in_vain_since: Option<f64>,
     /// The health it had when it began to walk on past those that are at it.
     walked_on_with: Option<u32>,
@@ -842,42 +838,11 @@ impl Reflexes {
         out: &mut Vec<Deed>,
     ) -> Option<String> {
         self.dull.settle(now);
-        let world = around.world;
-        let foe = world.creatures.get(&self.target?).filter(|c| c.visible)?;
-        if world.dead || now < self.next_strike {
-            return None;
-        }
-        let attack = self.attack(defs, around, me, foe, now, true)?;
-        let name = if attack.rune {
-            out.push(Deed::UseOnCreature { from: CARRIED, item_id: attack.rune_id, creature_id: foe.id });
-            self.next_potion = now + world.rules.fights.potion_seconds;
-            &attack.name
-        } else {
-            out.push(Deed::Say(Speech::Say(attack.words.clone())));
-            &attack.words
-        };
-        self.struck_with = Some((name.clone(), now));
-        self.ready_at.insert(name.clone(), now + world.rules.fights.spell_seconds(attack.cooldown_ms));
-        let pause = world.rules.fights.group_seconds(attack.group_cooldown_ms);
-        // People press the key when they think of it, not when the clock says so.
-        self.next_strike = now + pause + rng.range(0.2, 2.5);
-        Some(name.clone())
-    }
-
-    /// When choosing a target it can wait for a spell and walk into range.
-    fn attack<'a>(
-        &mut self,
-        defs: &ReflexDefs,
-        around: &Surroundings<'a>,
-        me: Me,
-        foe: &Creature,
-        now: f64,
-        casting: bool,
-    ) -> Option<&'a Spell> {
         let strike = defs.strike.as_ref()?;
         let (world, stats) = (around.world, &around.world.stats);
         let here = world.pos?;
-        if foe.health_percent == 0 || foe.pos.z != here.z {
+        let foe = world.creatures.get(&self.target?).filter(|c| c.visible)?;
+        if world.dead || foe.health_percent == 0 || foe.pos.z != here.z || now < self.next_strike {
             return None;
         }
         let player = match foe.kind {
@@ -901,12 +866,9 @@ impl Reflexes {
         };
         let alone = !on_this_floor().any(|c| c.kind == CreatureKind::Player);
         let among_them = on_this_floor().filter(beside).count() >= 2 && alone;
-        let among_them = among_them && (!casting || self.ready(Sight::Crowd, world, now));
-        let clear = !casting || distance <= 1 || world.clear_shot(here, foe.pos);
+        let among_them = among_them && self.ready(Sight::Crowd, world, now);
+        let clear = distance <= 1 || world.clear_shot(here, foe.pos);
         let reaches = |s: &Spell| {
-            if !casting {
-                return !s.strikes_around() || (distance == 1 && among_them);
-            }
             if player && !direct(s) {
                 return false;
             }
@@ -933,23 +895,16 @@ impl Reflexes {
         } else {
             reserve
         };
-        // After giving up, wait for two casts or full mana before turning back.
-        let waits = !casting && !cornered && self.in_vain_since.is_some() && stats.mana < stats.max_mana;
-        let casts = if waits { 2 } else { 1 };
-        let cost = |s: &Spell| s.mana * casts + if aimed(s) { keep } else { reserve };
-        let ready = |name: &str| !casting || self.ready_at.get(name).is_none_or(|at| now >= *at);
-        let elements = around.knowledge.elements.get(&foe.name.to_lowercase());
-        let resistance = |s: &Spell| elements.and_then(|e| e.get(&s.damage)).copied().unwrap_or(0);
+        let cost = |s: &Spell| s.mana + if aimed(s) { keep } else { reserve };
         let spells = around.knowledge.strikes.iter();
         let spell = spells
             .filter(known)
             .filter(|s| cost(s) <= stats.mana && reaches(s))
-            .filter(|s| ready(&s.words))
-            .filter(|s| player || !aimed(s) || (resistance(s) < 100 && !self.dull.spell_in_vain(s, foe, now)))
+            .filter(|s| self.ready_at.get(&s.words).is_none_or(|at| now >= *at))
+            .filter(|s| player || !aimed(s) || !self.dull.spell_in_vain(s, foe, now))
             .max_by_key(|s| (s.level, s.mana));
         let rune = || {
-            let busy = (casting && now < self.next_potion) || me.parched;
-            if busy || stats.max_health == 0 || health_share(world) < RUNE_HEALTH {
+            if now < self.next_potion || me.parched || stats.max_health == 0 || health_share(world) < RUNE_HEALTH {
                 return None;
             }
             // While hunting, save the next potion for somebody hurt beside it, too.
@@ -962,8 +917,9 @@ impl Reflexes {
             }
             let usable = |r: &Rune| {
                 let s = r.usable(world, &knowledge.runes, me.vocation)?;
+                let ready = self.ready_at.get(&s.name).is_none_or(|at| now >= *at);
                 let carried = || world.inventory.items().chain(me.carried).any(|i| i.id == s.rune_id);
-                (ready(&s.name) && reaches(s) && !self.refused.contains_key(&s.name) && carried()).then_some(s)
+                (ready && reaches(s) && !self.refused.contains_key(&s.name) && carried()).then_some(s)
             };
             if player {
                 // Listed best first. Otherwise try a spell, then the cheaper end of the list.
@@ -973,6 +929,7 @@ impl Reflexes {
                 return if spell.is_none() { strike.runes.iter().rev().find_map(usable) } else { None };
             }
             let health = u64::from(knowledge.beast(&foe.name)?.health) * u64::from(foe.health_percent);
+            let elements = knowledge.elements.get(&foe.name.to_lowercase());
             strike.runes.iter().find_map(|r| {
                 // Prefer the spare to any spell and a strong rune to a cheap single hit. Otherwise say the spell.
                 let better = spell.is_none_or(|s| match r.kind {
@@ -984,17 +941,28 @@ impl Reflexes {
                     return None;
                 }
                 let s = usable(r)?;
-                (resistance(s) < RESISTANT_PERCENT).then_some(s)
+                let resistance = elements.and_then(|e| e.get(&s.damage)).copied().unwrap_or(0);
+                (resistance < RESISTANT_PERCENT).then_some(s)
             })
         };
-        if !casting {
-            return spell.or_else(rune);
-        }
-        let attack = rune().or(spell)?;
-        if !player && !attack.rune && aimed(attack) {
-            self.dull.casts(world, attack, foe, alone, now);
-        }
-        Some(attack)
+        let (attack, name) = if let Some(s) = rune() {
+            out.push(Deed::UseOnCreature { from: CARRIED, item_id: s.rune_id, creature_id: foe.id });
+            self.next_potion = now + world.rules.fights.potion_seconds;
+            (s, &s.name)
+        } else {
+            let s = spell?;
+            out.push(Deed::Say(Speech::Say(s.words.clone())));
+            if !player && aimed(s) {
+                self.dull.casts(world, s, foe, alone, now);
+            }
+            (s, &s.words)
+        };
+        self.struck_with = Some((name.clone(), now));
+        self.ready_at.insert(name.clone(), now + world.rules.fights.spell_seconds(attack.cooldown_ms));
+        let pause = world.rules.fights.group_seconds(attack.group_cooldown_ms);
+        // People press the key when they think of it, not when the clock says so.
+        self.next_strike = now + pause + rng.range(0.2, 2.5);
+        Some(name.clone())
     }
 
     /// The names of all that are after the bot now, for its log.
@@ -1118,7 +1086,7 @@ impl Reflexes {
         let Some(here) = around.world.pos else { return false };
         // The hunt goes on with others, if there are any, and as long as it can heal itself.
         let puts_up = self.in_vain_since.is_none_or(|since| now - since < PUTS_UP_SECONDS);
-        let hunts_on = !me.bare && (me.follows || (me.hunting && puts_up));
+        let hunts_on = me.hunting && !me.harmless && !me.bare && puts_up;
         let may = self.harmless && (me.on_its_way || hunts_on) && !me.leaving && !self.fleeing;
         if !may || attackers.is_empty() || around.knowledge.is_safe(here) {
             return false;
@@ -1152,18 +1120,11 @@ impl Reflexes {
         }
         let attackers = self.attackers_now(defs, around.world, now);
         self.after_it_now = attackers.iter().map(|(id, _)| *id).collect();
-        self.dull.settle(now);
-        self.unarmed = me.harmless;
-        self.by_magic.clear();
-        for foe in around.world.visible_creatures().filter(|c| c.kind == CreatureKind::Monster) {
-            if self.needs_magic(around.world, foe, now) && self.attack(defs, around, me, foe, now, false).is_some() {
-                self.by_magic.push(foe.id);
-            }
-        }
-        let monsters_only = !attackers.is_empty() && attackers.iter().all(|(_, monster)| *monster);
-        let all_in_vain = monsters_only && self.after_it_now.iter().all(|id| self.in_vain(around.world, *id, now));
+        let in_vain = |id: &u32| self.in_vain(around.world, *id, now);
+        // Against these alone its weapon is as good as none.
+        let all_in_vain = !attackers.is_empty() && self.after_it_now.iter().all(in_vain);
         self.in_vain_since = all_in_vain.then(|| self.in_vain_since.unwrap_or(now));
-        self.harmless = if monsters_only { all_in_vain } else { me.harmless };
+        self.harmless = me.harmless || all_in_vain;
         if attackers.is_empty() {
             // The next ones find it with its mind made up anew.
             self.no_way_until = now;
@@ -1390,7 +1351,8 @@ impl Reflexes {
 
     /// The monster to cut down when there is no tile left to step on, or none that
     /// leads anywhere (`held_up`): the one it is at already, or the weakest. With nobody
-    /// beside it, the nearest of those that shoot at it. Whatever it cannot hurt comes last.
+    /// beside it, the nearest of those that shoot at it. Whatever its weapon does nothing
+    /// to comes last.
     fn in_the_way(&self, world: &World, mover: &Mover, here: Position, held_up: bool, now: f64) -> Option<u32> {
         let burns = |p: Position| mover.may_cross(world, p) && world.creature_at(p).is_none();
         let free = |p: Position| world.standable(p) || burns(p);
@@ -1404,7 +1366,7 @@ impl Reflexes {
                 .filter(|c| c.kind == CreatureKind::Monster && c.health_percent > 0 && c.pos.z == here.z)
         };
         let beside = foes().filter(|c| c.pos.distance(here) == 1);
-        let in_vain = |c: &&Creature| self.in_vain(world, c.id, now);
+        let in_vain = |c: &&Creature| self.dull.against(world, c, now);
         // It ends what it began, unless that leads nowhere: then it is another one's turn.
         let hopeless = |c: &Creature| self.hopeless(world, c.id, now);
         let beside = beside.min_by_key(|c| (hopeless(c), self.target != Some(c.id), c.health_percent, c.id));
@@ -1663,32 +1625,27 @@ impl Reflexes {
         self.dull.does_nothing_for_tests(weapon, name);
     }
 
-    fn needs_magic(&self, world: &World, foe: &Creature, now: f64) -> bool {
-        self.unarmed || self.dull.does_nothing_to(world, &foe.name, now)
-    }
-
-    /// Nothing at hand hurts it, or the bot has given up on it.
+    /// Whether the bot has seen that what it holds does nothing to this kind of monster.
     pub fn in_vain(&self, world: &World, id: u32, now: f64) -> bool {
         let foe = world.creatures.get(&id).filter(|c| c.kind == CreatureKind::Monster);
-        foe.is_some_and(|foe| {
-            self.dull.given_up(id, now) || (self.needs_magic(world, foe, now) && !self.by_magic.contains(&id))
-        })
+        foe.is_some_and(|foe| self.dull.against(world, foe, now))
     }
 
-    /// Weapon first, then spells and runes, then those it cannot hurt at all.
-    fn hopeless(&self, world: &World, id: u32, now: f64) -> (bool, bool, u64) {
-        (self.in_vain(world, id, now), self.by_magic.contains(&id), self.dull.turn(world, id))
+    /// How little there is to be had from fighting this one. Last come those its weapon does
+    /// nothing to; of the others it takes the ones first that it has not tried for long.
+    fn hopeless(&self, world: &World, id: u32, now: f64) -> (bool, u64) {
+        (self.in_vain(world, id, now), self.dull.turn(world, id))
     }
 
-    /// Whose turn it is among those it could fight, the lowest first.
-    pub fn turn(&self, world: &World, id: u32, now: f64) -> Option<(bool, u64)> {
-        let (vain, magic, turn) = self.hopeless(world, id, now);
-        (!vain).then_some((magic, turn))
+    /// Whose turn it is among those it could fight, the lowest first; `None` for one its
+    /// weapon does nothing to.
+    pub fn turn(&self, world: &World, id: u32, now: f64) -> Option<u64> {
+        (!self.in_vain(world, id, now)).then(|| self.dull.turn(world, id))
     }
 
     /// Everything in sight that it would hit in vain.
     pub fn all_in_vain(&self, world: &World, now: f64) -> Vec<u32> {
-        world.visible_creatures().filter(|c| self.in_vain(world, c.id, now)).map(|c| c.id).collect()
+        world.visible_creatures().filter(|c| self.dull.against(world, c, now)).map(|c| c.id).collect()
     }
 
     /// It got nowhere with this one: only when there is no way out does it go for it again.
@@ -1896,7 +1853,6 @@ mod tests {
         harmless: false,
         on_its_way: false,
         hunting: false,
-        follows: false,
         runs: false,
         away: None,
         leaving: false,
@@ -3155,67 +3111,6 @@ mod tests {
     }
 
     #[test]
-    fn it_prefers_what_the_rod_hurts_and_does_not_turn_back_for_one_cast() {
-        let mut s = Setup::casting("exori mort");
-        s.world.inventory[Slot::LeftHand] = Some(Item::new(ROD));
-        s.reflexes.does_nothing_for_tests(ROD, "rat");
-        s.appears(BEAR, "Bear", 101, 101);
-        for id in [RAT, BEAR] {
-            s.server_says(Report::CreatureSquare { id, mark: Square::Attacking }, 1.0);
-        }
-        assert_eq!(s.urge(KNIGHT, 1.0), Some(Urge::Fight { id: BEAR }));
-        let turn = |id| s.reflexes.turn(&s.world, id, 1.0).unwrap();
-        assert!(turn(BEAR) < turn(RAT));
-        s.world.creatures.remove(&BEAR);
-        for (now, mana, fights) in [(2.0, 70, true), (3.0, 69, false), (4.0, 70, false), (5.0, 90, true)] {
-            s.world.stats.mana = mana;
-            assert_eq!(s.urge(KNIGHT, now) == Some(Urge::Fight { id: RAT }), fights, "at {now}");
-        }
-        s.reflexes.lets_be(RAT, 100.0, 6.0);
-        assert!(s.reflexes.in_vain(&s.world, RAT, 6.0));
-    }
-
-    #[test]
-    fn a_rune_in_the_bag_will_do_where_the_rod_and_spells_fail() {
-        let mut s = Setup::with_rune(150);
-        s.world.inventory[Slot::LeftHand] = Some(Item::new(ROD));
-        s.reflexes.does_nothing_for_tests(ROD, "rat");
-        let bag = [s.world.inventory[BELT].take().unwrap()];
-        let druid = Me { vocation: "druid", carried: &bag, harmless: true, ..KNIGHT };
-        s.server_says(Report::CreatureSquare { id: RAT, mark: Square::Attacking }, 1.0);
-        assert_eq!(s.urge(druid, 1.0), Some(Urge::Fight { id: RAT }));
-        assert_eq!(s.attack_as(druid, 1.0), [Deed::UseOnCreature { from: CARRIED, item_id: 401, creature_id: RAT }]);
-        assert_eq!(s.urge(druid, 1.1), Some(Urge::Fight { id: RAT }), "it waits for the next shot");
-        assert!(matches!(s.urge(Me { carried: &[], ..druid }, 2.0), Some(Urge::Flee { .. })));
-
-        s.world.stats.mana = 100;
-        s.knowledge.strikes[0].damage = "ice".into();
-        s.knowledge.strikes[1].damage = "earth".into();
-        let immune = [("ice".into(), 100), ("earth".into(), 100), ("fire".into(), 100)];
-        s.knowledge.elements.insert("rat".into(), immune.into());
-        let druid = Me { harmless: false, ..druid };
-        assert!(matches!(s.urge(druid, 6.0), Some(Urge::Flee { .. })));
-        assert!(s.attack_as(druid, 6.0).is_empty());
-        assert_eq!(s.reflexes.turn(&s.world, RAT, 6.0), None);
-    }
-
-    #[test]
-    fn a_spell_it_has_tried_in_vain_is_no_reason_to_stay() {
-        let mut s = Setup::casting("exori mort");
-        s.knowledge.strikes.remove(0);
-        s.world.inventory[Slot::LeftHand] = Some(Item::new(ROD));
-        s.reflexes.does_nothing_for_tests(ROD, "rat");
-        for now in [1.0, 5.0, 9.0] {
-            s.server_says(Report::CreatureSquare { id: RAT, mark: Square::Attacking }, now);
-            assert_eq!(s.urge(KNIGHT, now), Some(Urge::Fight { id: RAT }));
-            s.casts("exori mort", now);
-        }
-        s.health(200, 100, 13.0);
-        assert!(matches!(s.urge(KNIGHT, 13.0), Some(Urge::Flee { .. })));
-        assert_eq!(s.reflexes.all_in_vain(&s.world, 13.0), [RAT]);
-    }
-
-    #[test]
     fn one_rune_or_one_spell_and_a_refusal_pauses_the_rune() {
         let shot = Deed::UseOnCreature { from: CARRIED, item_id: 401, creature_id: RAT };
         let mut s = Setup::with_rune(100);
@@ -3860,20 +3755,20 @@ mod tests {
                 let foe = s.world.creatures.get(&RAT).unwrap();
                 s.reflexes.dull.strikes(&s.world, foe, 1, at_it, f64::from(tenth) / 10.0);
             }
-            s.reflexes.turn(&s.world, RAT, f64::from(to)).expect("it may well hurt it").1
+            s.reflexes.turn(&s.world, RAT, f64::from(to)).expect("it may well hurt it")
         };
         assert_eq!(turn(&mut s, true, 0, 39), 0, "a fist misses, too");
         let bare = turn(&mut s, true, 39, 42);
         assert!(bare > 0);
         // Another weapon is another beginning.
         s.world.inventory[Slot::LeftHand] = Some(Item::new(CLUB));
-        assert_eq!(s.reflexes.turn(&s.world, RAT, 42.0), Some((false, 0)), "at once");
+        assert_eq!(s.reflexes.turn(&s.world, RAT, 42.0), Some(0), "at once");
         assert_eq!(turn(&mut s, false, 42, 80), 0);
         assert!(turn(&mut s, false, 80, 84) > bare, "it does not get there");
         s.reflexes.target = Some(RAT);
         let hurt = |s: &mut Setup, percent: u8, now: f64| {
             s.server_says(Report::CreatureHealth { id: RAT, percent }, now);
-            s.reflexes.turn(&s.world, RAT, now).unwrap().1
+            s.reflexes.turn(&s.world, RAT, now).unwrap()
         };
         assert!(hurt(&mut s, 90, 84.0) > 0, "that was somebody else: it could not reach it");
         turn(&mut s, true, 84, 85);
