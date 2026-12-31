@@ -904,8 +904,11 @@ mod tests {
             let mut line = talks::Line::new(&opponent(n), None, true, 0.0);
             line.matched(&crate::brain::talk::Answer {
                 hear: vec![format!("question {n} {}", "x".repeat(80))],
+                decides: Vec::new(),
                 say: Vec::new(),
+                fallback: Vec::new(),
                 game: false,
+                personal: false,
                 reaction: false,
                 beginners: false,
                 remembered: None,

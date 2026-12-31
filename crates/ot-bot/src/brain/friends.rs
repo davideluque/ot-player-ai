@@ -64,8 +64,8 @@ impl Call {
         let Some(friend) = self.friends.iter_mut().find(|f| matches!(f.reply, Reply::Waiting)) else { return };
         let knowledge = &brain.shared.knowledge;
         let ground = knowledge.grounds.iter().find(|g| tree::is_on(g, self.at));
-        let place = match ground.and_then(|g| g.monsters.first()) {
-            Some((name, _)) => format!(" at the {} camp", name.to_lowercase()),
+        let place = match ground.and_then(|g| g.main_prey()) {
+            Some(name) => format!(" at the {} camp", name.to_lowercase()),
             None => knowledge.area(self.at).map_or(String::new(), |town| format!(" near {town}")),
         };
         let lines = &brain.behavior.temperaments.lines.help;
@@ -148,11 +148,12 @@ impl Call {
         } else if here.z != self.at.z || far || (!seen && now - since > WALK_SECONDS) || brain.mover.no_way_to(self.at)
         {
             Some("too far away")
+        } else if world.dead_creature(self.foe).is_some_and(|c| c.name == self.name) {
+            Some("they are dead")
         } else if foe.is_some_and(|c| {
             c.kind != CreatureKind::Player
                 || c.name != self.name
                 || c.id == world.player_id
-                || c.health_percent == 0
                 || knowledge.is_safe(c.pos)
                 || c.pos.distance(self.at) > 9
                 || !marked_foe(c)
