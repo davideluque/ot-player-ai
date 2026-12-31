@@ -137,6 +137,8 @@ pub struct Hunts {
     pub stranger: f64,
     pub rival: f64,
     pub enemy: f64,
+    pub joins: f64,
+    pub joins_from: f64,
     pub far_from_safety: u32,
     pub weakest: f64,
     pub peace_days: u32,
@@ -150,6 +152,8 @@ impl Default for Hunts {
             stranger: 0.6,
             rival: 0.75,
             enemy: 0.9,
+            joins: 0.7,
+            joins_from: 0.8,
             far_from_safety: 15,
             weakest: 0.5,
             peace_days: 3,
@@ -377,13 +381,18 @@ fn parse_hunts(entry: &Value, at: String) -> Result<Hunts> {
         bail!("{at}: `weakest` must be greater than zero");
     }
     let defaults = Hunts::default();
+    let joins = f.number_in("joins", 0.0, 1.0)?.unwrap_or(defaults.joins);
+    let joins_from = f.number_in("joins_from", 0.0, 1.0)?.unwrap_or(defaults.joins_from);
+    if joins_from == 0.0 {
+        bail!("{at}: `joins_from` must be greater than zero");
+    }
     let peace_days = f.tiles_in("peace_days", 1, u32::MAX)?.unwrap_or(defaults.peace_days);
     let peace_minutes = f.tiles_in("peace_minutes", 1, u32::MAX)?.unwrap_or(defaults.peace_minutes);
     if u64::from(peace_minutes) > u64::from(peace_days) * 24 * 60 {
         bail!("{at}: peace after an escape cannot last longer than after a death");
     }
     f.finish()?;
-    Ok(Hunts { skulls, stranger, rival, enemy, far_from_safety, weakest, peace_days, peace_minutes })
+    Ok(Hunts { skulls, stranger, rival, enemy, joins, joins_from, far_from_safety, weakest, peace_days, peace_minutes })
 }
 
 fn parse_goal(name: &str, value: &Value, at: String) -> Result<GoalDef> {
@@ -1629,6 +1638,11 @@ weakest = 0.5
         let settings = format!("{GOOD}{hunts}");
         let expected = Hunts { skulls: true, ..Hunts::default() };
         assert_eq!(load(&settings).unwrap().hunts, expected);
+        let solo = load(&format!("{settings}joins = 0\njoins_from = 1")).unwrap();
+        assert_eq!(solo.hunts, Hunts { joins: 0.0, joins_from: 1.0, ..expected });
+        for bad in ["joins = -1", "joins = 1.1", "joins_from = 0", "joins_from = 1.1"] {
+            assert!(load(&format!("{settings}{bad}")).is_err());
+        }
         let custom = load(&format!("{settings}peace_days = 2\npeace_minutes = 15")).unwrap();
         assert_eq!(custom.hunts, Hunts { peace_days: 2, peace_minutes: 15, ..expected });
         for bad in ["peace_days = 0", "peace_days = 1.5", "peace_minutes = -1", "peace_minutes = 4321"] {

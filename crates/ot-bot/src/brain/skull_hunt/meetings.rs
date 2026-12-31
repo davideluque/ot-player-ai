@@ -18,6 +18,8 @@ pub(super) struct Meeting {
     pub(super) decide_at: Option<f64>,
     pub(super) ready: bool,
     pub(super) decided: bool,
+    pub(super) fought: bool,
+    pub(super) joining: Option<u32>,
 }
 
 // A bot can't see a login, only someone appearing away from the screen edge and passages.
@@ -70,13 +72,31 @@ impl Brain {
             if !enabled && !hunt.meetings.contains_key(&key) {
                 continue;
             }
-            let meeting = hunt.meetings.entry(key).or_default();
+            let meeting = hunt.meetings.entry(key.clone()).or_default();
             if (meeting.id != Some(c.id) || meeting.seen != last) && just_in(world, here, c.pos) {
                 meeting.wait_until = now + JUST_IN;
             }
             meeting.id = Some(c.id);
             meeting.seen = now;
-            if !enabled || colour(c.skull).is_none() || meeting.decided || now < meeting.retry_at {
+            if !enabled || colour(c.skull).is_none() || now < meeting.retry_at {
+                continue;
+            }
+            // Only a refusal alone can be reconsidered. Check both players in our own view,
+            // including while we wait for the reaction or for a monster to let go.
+            let can_join = self.behavior.hunts.joins > 0.0 && hunt.chase.is_none() && !meeting.fought;
+            if can_join && (!meeting.decided || meeting.joining.is_none()) {
+                let friend = super::friend_hunting(&self.shared, world, &self.shared.people.borrow(), &key);
+                if let Some(id) = friend {
+                    meeting.joining = Some(id);
+                    if meeting.decided {
+                        meeting.decided = false;
+                        meeting.decide_at = None;
+                    }
+                } else if meeting.joining.is_some() {
+                    meeting.decided = true;
+                }
+            }
+            if meeting.decided {
                 continue;
             }
             if meeting.decide_at.is_none() {

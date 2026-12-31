@@ -21,6 +21,8 @@ on_real_players = "defend"
 [players.hunts]
 skulls = false
 red = { stranger = 0.6, rival = 0.75, enemy = 0.9 }
+joins = 0.7            # Chance to join a friend in sight. Zero turns joining off.
+joins_from = 0.8       # At least this share of the other player's estimated level.
 far_from_safety = 15   # Both must be at least this many tiles from a protection zone.
 weakest = 0.5          # Leave players who look below half the bot's level in peace.
 peace_days = 3         # After a player falls to a bot, even in self-defence.
