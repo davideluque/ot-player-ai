@@ -49,9 +49,11 @@ impl Brain {
         blows: &[(u32, f64)],
         people: &mut People,
         now: f64,
+        can_watch: bool,
     ) -> bool {
         let safe = self.shared.knowledge.is_safe(here) || world.conditions.has(Condition::InProtectionZone);
         let mut nearby = Vec::new();
+        let mut threats = 0;
         if !safe {
             for c in world.visible_creatures() {
                 let Some(colour) = super::skull_hunt::colour(c.skull) else { continue };
@@ -72,17 +74,15 @@ impl Brain {
                 {
                     continue;
                 }
+                threats += 1;
                 if self.hunts_skulls() && self.skull_hunt.blocked(&name, now) {
                     continue;
                 }
                 // Once on guard it keeps watching even at the edge of the screen.
                 if matches!(self.skulls.get(&name), Some(Decision::Watching)) || within_reach(world, here, c.pos) {
-                    let at = if self.hunts_skulls() && self.behavior.hunts.considers(c.skull) {
-                        self.skull_hunt.thinking(&name)
-                    } else {
-                        None
-                    };
-                    nearby.push((name, colour, c.id, at));
+                    let weighs = self.hunts_skulls() && self.behavior.hunts.considers(c.skull);
+                    let at = if weighs { self.skull_hunt.thinking(&name) } else { None };
+                    nearby.push((name, colour, c.id, at, weighs));
                 }
             }
         }
@@ -104,18 +104,16 @@ impl Brain {
         let (least, most) = self.behavior.company.skull_seconds;
         let mut watching = false;
         let mut leaves = None;
-        for (name, colour, id, at) in nearby {
-            let easy = self.hunts_skulls() && self.skull_hunt.easy(&name);
-            // Give the hunt the same moment to decide.
+        for (name, colour, id, at, weighs) in nearby {
+            // Share the initial delay. A hunt that is still waiting cannot keep a wounded bot here.
             let choice = self
                 .skulls
                 .entry(name)
                 .or_insert_with(|| Decision::Thinking(at.unwrap_or_else(|| now + self.rng.range(least, most))));
-            let thinks = at.is_some()
-                || self.skull_hunt.target() == Some(id)
-                || matches!(choice, Decision::Thinking(at) if now < *at);
-            if !thinks && !waits && matches!(choice, Decision::Thinking(_)) {
-                if stays || easy {
+            let thinks = self.skull_hunt.target() == Some(id) || matches!(choice, Decision::Thinking(at) if now < *at);
+            let decides = matches!(choice, Decision::Thinking(_)) || (weighs && matches!(choice, Decision::Watching));
+            if !thinks && !waits && decides {
+                if (stays && (!weighs || threats == 1)) || (weighs && can_watch) {
                     *choice = Decision::Watching;
                 } else {
                     let until = now + self.behavior.company.stay_away_minutes * 60.0;

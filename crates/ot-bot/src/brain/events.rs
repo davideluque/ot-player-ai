@@ -155,7 +155,6 @@ impl Brain {
             &mut self.rng,
             &mut hearings,
         );
-        self.report_company(world);
         if let Some(place) = self.company.asked_away() {
             self.leave_place(place, now);
         }

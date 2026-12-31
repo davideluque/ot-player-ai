@@ -911,14 +911,14 @@ impl Brain {
         let place = if beginner { self.ground_here(here, now).map(|g| g.center) } else { None };
         self.company.sees_beginner(place, now);
         self.reflexes.let_go(world, &self.shared.knowledge, here);
-        self.meet_skulls(world, here, now);
+        let assess = self.meet_skulls(world, here, now);
         self.keep_the_peace(world, now, out);
         self.reflexes.update_truces(world, now);
         let blows = self.reflexes.blows_of_players(world, now);
-        let watching = self.skull_hunt.due().is_empty().then(|| {
+        let watching = (!assess && self.skull_hunt.due().is_empty()).then(|| {
             let people = Rc::clone(&self.shared.people);
             let mut people = people.borrow_mut();
-            self.sees_skulls(world, here, &blows, &mut people, now)
+            self.sees_skulls(world, here, &blows, &mut people, now, false)
         });
         self.answer_place(now, out);
         let gives_way = !self.skulls.is_empty() || self.company.gives_way(now, self.behavior.company.stay_away_minutes);
@@ -953,10 +953,7 @@ impl Brain {
         let behavior = Rc::clone(&self.behavior);
         let goals = &behavior.goals;
         let hunt = self.prepare_hunt(world, &behavior, hunt_share, hunt_pace, now);
-        let waiting = self.hunts_skulls() && self.leads_skull_hunters();
-        if !waiting {
-            self.evaluate_goals(world, goals, &hunt, now, out);
-        }
+        self.evaluate_goals(world, goals, &hunt, now, out);
         self.show_ground();
         let steals_from_real = self.watch_loot(world, nearby.gives_way, &is_bot, now, out);
 
@@ -970,12 +967,6 @@ impl Brain {
         if let Some(urge) = urge {
             self.act_on_urge(world, urge, now, out);
             self.pursued(world, &mut people, now);
-            return;
-        }
-        if waiting && fight.response.at_it == 0 && self.reflexes.target().is_none() {
-            self.mover.pause(now + 0.5);
-            self.status.activity = "waiting for the others to finish fighting".into();
-            self.voice.tick(now, out);
             return;
         }
         let Hunt { hunter, own_plans, .. } = hunt;

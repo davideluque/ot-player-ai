@@ -438,11 +438,6 @@ impl Company {
         self.friend.as_ref().map(|friend| friend.name.as_str())
     }
 
-    pub(super) fn with_player(&self) -> bool {
-        self.friend.as_ref().is_some_and(|f| !f.band)
-            || self.asked.as_ref().is_some_and(|a| a.meet.is_none() && a.verdict == Verdict::Yes)
-    }
-
     /// Whether this is an order or an invitation, which `on_events` sees to.
     pub fn is_order(&self, speaker: &str, said: &[String], defs: &CompanyDefs) -> bool {
         let friend = self.with().is_some_and(|name| name.eq_ignore_ascii_case(speaker));

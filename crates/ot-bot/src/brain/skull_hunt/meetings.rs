@@ -18,7 +18,6 @@ pub(super) struct Meeting {
     pub(super) decide_at: Option<f64>,
     pub(super) ready: bool,
     pub(super) decided: bool,
-    pub(super) easy: std::cell::Cell<bool>,
     refused: bool,
     pub(super) fought: bool,
     pub(super) joining: Option<u32>,
@@ -61,26 +60,23 @@ impl Hunt {
         meeting.decide_at.filter(|_| !meeting.decided && !self.crowded && self.turn >= meeting.wait_until)
     }
 
-    pub(in crate::brain) fn easy(&self, name: &str) -> bool {
-        self.meetings.get(name).is_some_and(|m| m.easy.get())
-    }
-
     pub(in crate::brain) fn blocked(&self, name: &str, now: f64) -> bool {
         self.meetings.get(name).is_some_and(|m| now < m.retry_at)
     }
 }
 
 impl Brain {
-    pub(in crate::brain) fn meet_skulls(&mut self, world: &World, here: Position, now: f64) {
+    /// Whether fear needs this turn's assessment of weapons, supplies and opponents.
+    pub(in crate::brain) fn meet_skulls(&mut self, world: &World, here: Position, now: f64) -> bool {
         let enabled = self.hunts_skulls();
-        self.report_company(world);
         let hunt = &mut self.skull_hunt;
         let last = std::mem::replace(&mut hunt.turn, now);
         hunt.due.clear();
         hunt.meetings.retain(|_, m| now - m.seen < OUT_OF_SIGHT);
         if !enabled && hunt.meetings.is_empty() {
-            return;
+            return false;
         }
+        let mut reassess = false;
         let marked =
             |c: &&Creature| c.kind == CreatureKind::Player && c.id != world.player_id && c.skull != Skull::None;
         hunt.crowded = world.visible_creatures().filter(marked).nth(1).is_some();
@@ -108,6 +104,8 @@ impl Brain {
             if !considers || now < meeting.retry_at {
                 continue;
             }
+            // The first sighting starts the reaction timer, unless the delay can be zero.
+            reassess |= least == 0.0 || self.skulls.contains_key(&key);
             // Only a refusal alone leaves a chance to join. Keep checking both players
             // while we wait for the reaction or for a monster to let go.
             let can_join = self.behavior.hunts.joins > 0.0 && hunt.chase.is_none() && !meeting.fought;
@@ -134,10 +132,11 @@ impl Brain {
                 meeting.decide_at = Some(now + self.rng.range(least, most));
             }
             meeting.ready = self.reflexes.ready(pace::Sight::Foe(c.id), world, now);
-            if meeting.decide_at.is_some_and(|at| now >= at) {
+            if now >= meeting.wait_until && meeting.decide_at.is_some_and(|at| now >= at) {
                 hunt.due.push(c.id);
             }
         }
         hunt.due.sort_by_key(|id| (here.distance(world.creatures[id].pos), *id));
+        reassess
     }
 }
