@@ -170,7 +170,7 @@ fn time_logout_blows_and_low_supplies_release_the_slot() {
         let news = brain.news();
         let line = news.iter().find(|line| line.starts_with("gives up looking for Ana: ")).unwrap();
         if why == "time" {
-            assert!(line.ends_with(LATE.0));
+            assert!(line.ends_with(SEARCHED_LONG.0));
         }
         if why == "silence" {
             assert!(line.ends_with(NO_ANSWER.0));

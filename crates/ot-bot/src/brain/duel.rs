@@ -558,8 +558,7 @@ pub fn odds(eye: &Eye, foe: &Creature, people: &People) -> Odds {
 
 pub(super) struct Encounter<'a> {
     pub(super) here: Position,
-    pub(super) blows: &'a [(u32, f64)],
-    pub(super) gives_way: bool,
+    nearby: &'a Nearby,
     pub(super) harmless: bool,
     pub(super) careful: bool,
     pub(super) with: Option<ot_game::rules::FightsWith>,
@@ -647,9 +646,8 @@ impl Brain {
         now: f64,
         out: &mut Vec<Deed>,
     ) -> Fight<'a> {
-        let Nearby { ref blows, watching, gives_way, .. } = *nearby;
         let Hunt { hunter, with, careful, .. } = *hunt;
-        for (id, last) in blows {
+        for (id, last) in &nearby.blows {
             if let Some(attacker) = world.creatures.get(id) {
                 people.hurt(&attacker.name, *last);
             }
@@ -658,9 +656,8 @@ impl Brain {
         let bare = self.bare;
         let harmless = self.is_harmless(hunter, &hunt.stock, now);
         let careful = careful || bare;
-        let encounter = Encounter { here, blows, gives_way, harmless, careful, with };
-        let response = self.face_players(world, encounter, &hunt.stock, people, now, out);
-        let watching = watching.unwrap_or_else(|| self.sees_skulls(world, here, blows, people, now));
+        let encounter = Encounter { here, nearby, harmless, careful, with };
+        let (response, watching) = self.face_players(world, encounter, &hunt.stock, people, now, out);
         let careful = careful || watching;
         Fight { here, nearby, brave, bare, careful, harmless, walking, response }
     }
@@ -673,8 +670,9 @@ impl Brain {
         people: &mut People,
         now: f64,
         out: &mut Vec<Deed>,
-    ) -> Response {
-        let Encounter { here, blows, gives_way, harmless, careful, with } = encounter;
+    ) -> (Response, bool) {
+        let Encounter { here, nearby, harmless, careful, with } = encounter;
+        let blows = nearby.blows.as_slice();
         let supplies::Stock { kit, mana, by_wand, .. } = *stock;
         let brave = self.personality.brave;
         let defs = &self.behavior.reflexes;
@@ -725,7 +723,7 @@ impl Brain {
         let may_fight = |name: &str| may_defend || online.borrow().contains(&name.to_lowercase());
         let advice = self.duels.tick(&eye, may_fight, people, (&mut self.voice, out), &mut self.rng, now);
         let Advice { fights, stopped, runs, stays, .. } = advice;
-        let (begins, easy) = self.quarrels.weigh_quarrels(&eye, people, gives_way, self.clock, now);
+        let (begins, easy) = self.quarrels.weigh_quarrels(&eye, people, nearby.gives_way, self.clock, now);
         let blocked = world.conditions.has(Condition::ProtectionZoneBlock);
         // On the road it just walks on: the block is soon over.
         let after_hunt = blocked && self.skull_hunt.struck && self.trip.is_some();
@@ -753,6 +751,7 @@ impl Brain {
         let occupied = busy || held_up || self.reflexes.helping.is_some();
         let short = self.behavior.pack.eat.is_some() && kit.food == 0;
         let search = searching.then(|| self.search_choice(&eye, people, armed, occupied || short, now));
+        let can_watch = nearby.watching.is_none() && self.can_watch_skulls(&eye, people, armed, now);
         let choice = |&id: &u32| (id, self.skull_choice(&eye, people, &world.creatures[&id], armed, occupied, now));
         let choices: Vec<_> = self.skull_hunt.due().iter().map(choice).collect();
         let request = self.request_for_help(world, &eye, here, may_fight, people, now);
@@ -769,12 +768,13 @@ impl Brain {
         }
         self.reflexes.helping = helping;
         if let Some(choice) = search {
-            self.decide_search(world, if help.is_some() { Err(super::skull_hunt::BUSY) } else { choice });
+            self.decide_search(world, if help.is_some() { Err(super::skull_hunt::OTHER_THINGS) } else { choice });
         } else {
             self.choose_skull(world, &choices, help.is_some());
         }
         let fights = fights.or(helping);
-        Response { monsters, at_it, armed, advice: Advice { fights, ..advice }, help, begins, easy, hides }
+        let watching = nearby.watching.unwrap_or_else(|| self.sees_skulls(world, here, blows, people, now, can_watch));
+        (Response { monsters, at_it, armed, advice: Advice { fights, ..advice }, help, begins, easy, hides }, watching)
     }
 }
 

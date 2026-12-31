@@ -129,7 +129,7 @@ impl Brain {
         let s = self.skull_hunt.tracking.search.as_ref().ok_or(NO_HUNT)?;
         let name = &s.name;
         if now - s.since >= 1800.0 {
-            return Err(LATE);
+            return Err(SEARCHED_LONG);
         }
         if !world.online(name) {
             return Err(OFFLINE);
@@ -150,7 +150,7 @@ impl Brain {
             || self.skull_hunt.crowded
             || !self.trail_safe(world, here)
         {
-            return Err(BUSY);
+            return Err(OTHER_THINGS);
         }
         // Only use the last sighting for strength. With ambiguous identities, stay home.
         let mut known =
@@ -176,7 +176,9 @@ impl Brain {
         }
         match self.skull_choice(eye, people, foe, armed, busy, now) {
             choice @ Choice::Roll(_) => Ok(choice),
-            _ => Err(NO_HUNT),
+            Choice::No(why) => Err(why),
+            Choice::TooStrong(..) => Err(TOO_STRONG),
+            Choice::Wait => Err(NO_HUNT),
         }
     }
 
@@ -281,7 +283,7 @@ impl Brain {
             && (now >= s.again || matches!(self.mover.state(), MoveState::Arrived(_)))
         {
             if out.iter().any(|d| matches!(d, Deed::Say(_))) || !self.voice.can_say_now(now) {
-                return Err(BUSY);
+                return Err(OTHER_THINGS);
             }
             out.push(Deed::Say(Speech::Say(format!("{} \"{}\"", spell.words, s.name))));
             self.mover.stop();

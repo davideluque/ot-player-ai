@@ -920,17 +920,18 @@ impl Brain {
         let place = if beginner { self.ground_here(here, now).map(|g| g.center) } else { None };
         self.company.sees_beginner(place, now);
         self.reflexes.let_go(world, &self.shared.knowledge, here);
-        self.meet_skulls(world, here, now);
+        let assess = self.meet_skulls(world, here, now);
         self.keep_the_peace(world, now, out);
         self.reflexes.update_truces(world, now);
         let blows = self.reflexes.blows_of_players(world, now);
-        let watching = self.skull_hunt.due().is_empty().then(|| {
+        let watching = (!assess && self.skull_hunt.due().is_empty()).then(|| {
             let people = Rc::clone(&self.shared.people);
             let mut people = people.borrow_mut();
-            self.sees_skulls(world, here, &blows, &mut people, now)
+            self.sees_skulls(world, here, &blows, &mut people, now, false)
         });
         self.answer_place(now, out);
-        let gives_way = !self.skulls.is_empty() || self.company.gives_way(now, self.behavior.company.stay_away_minutes);
+        let gives_way =
+            assess || !self.skulls.is_empty() || self.company.gives_way(now, self.behavior.company.stay_away_minutes);
         if gives_way {
             self.pack.hands_off(out);
         }
@@ -975,7 +976,7 @@ impl Brain {
         let mut fight = self.assess_threats(world, here, &nearby, &hunt, walking, &mut people, now, out);
         let (urge, asked_lately) = self.react_to_danger(world, &hunt, &mut fight, &mut people, &is_bot, now, out);
         if let Some(urge) = urge {
-            self.end_search(skull_hunt::BUSY);
+            self.end_search(skull_hunt::OTHER_THINGS);
             self.act_on_urge(world, urge, now, out);
             self.pursued(world, &mut people, now);
             return;

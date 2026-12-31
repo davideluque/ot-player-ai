@@ -20,8 +20,20 @@ pub(super) struct Meeting {
     pub(super) decide_at: Option<f64>,
     pub(super) ready: bool,
     pub(super) decided: bool,
+    /// Its luck said no. Meeting again within the hour is no new chance.
+    pub(super) declined: bool,
+    refused: bool,
     pub(super) fought: bool,
     pub(super) joining: Option<u32>,
+}
+
+impl Meeting {
+    pub(super) fn refuse(&mut self, foe: &Creature, why: super::Reason, log: &mut Vec<String>) {
+        self.decided = true;
+        if !std::mem::replace(&mut self.refused, true) {
+            log.push(format!("lets {} be: {}", foe.name, why.0));
+        }
+    }
 }
 
 // A bot can't see a login, only someone appearing away from the screen edge and passages.
@@ -58,16 +70,19 @@ impl Hunt {
 }
 
 impl Brain {
-    pub(in crate::brain) fn meet_skulls(&mut self, world: &World, here: Position, now: f64) {
+    /// Whether fear needs this turn's assessment of weapons, supplies and opponents.
+    pub(in crate::brain) fn meet_skulls(&mut self, world: &World, here: Position, now: f64) -> bool {
         let enabled = self.hunts_players();
         let rules = &self.behavior.hunts;
         let hunt = &mut self.skull_hunt;
         let last = std::mem::replace(&mut hunt.turn, now);
         hunt.due.clear();
-        hunt.meetings.retain(|_, m| now - m.seen < OUT_OF_SIGHT);
+        let declined = f64::from(rules.peace_minutes) * 60.0;
+        hunt.meetings.retain(|_, m| now - m.seen < if m.declined { declined } else { OUT_OF_SIGHT });
         if !enabled && hunt.meetings.is_empty() {
-            return;
+            return false;
         }
+        let mut reassess = false;
         let marked =
             |c: &&Creature| c.kind == CreatureKind::Player && c.id != world.player_id && c.skull != Skull::None;
         hunt.crowded = world.visible_creatures().filter(marked).nth(1).is_some();
@@ -104,6 +119,8 @@ impl Brain {
             if !considers || now < meeting.retry_at {
                 continue;
             }
+            // The first sighting starts the reaction timer, unless the delay can be zero.
+            reassess |= (least == 0.0 && super::colour(c.skull).is_some()) || self.skulls.contains_key(&key);
             // Only a refusal alone leaves a chance to join. Keep checking both players
             // while we wait for the reaction or for a monster to let go.
             let can_join = skull && rules.joins > 0.0 && hunt.chase.is_none() && !meeting.fought;
@@ -116,7 +133,7 @@ impl Brain {
                         meeting.decide_at = None;
                     }
                 } else if meeting.joining.is_some() {
-                    meeting.decided = true;
+                    meeting.refuse(c, super::CANNOT_JOIN, &mut hunt.refusals);
                 }
             }
             if meeting.decided {
@@ -135,5 +152,6 @@ impl Brain {
             }
         }
         hunt.due.sort_by_key(|id| (here.distance(world.creatures[id].pos), *id));
+        reassess
     }
 }
