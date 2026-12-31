@@ -461,6 +461,7 @@ impl Brain {
         let temper = behavior.temperaments.of(&shared.born, shared.temperament.as_deref());
         shared.people.borrow_mut().begin_session();
         shared.people.borrow_mut().draw_the_lines(&behavior.relations);
+        shared.bands.borrow_mut().peace.limit(|died| behavior.hunts.peace_seconds(died));
         let status = MindStatus { temperament: temper.name.clone(), ..MindStatus::default() };
         let pace = pace::Pace::of(&personality, rng.clone().next_u64());
         let nowhere = nowhere::Nowhere::of(&personality, rng.clone().next_u64());
@@ -605,6 +606,7 @@ impl Brain {
         // The chances may have changed: yesterday's choices do not stand.
         self.shared.people.borrow_mut().forget_choices();
         self.shared.people.borrow_mut().draw_the_lines(&behavior.relations);
+        self.shared.bands.borrow_mut().peace.limit(|died| behavior.hunts.peace_seconds(died));
         self.voice.slips(talk::slips(&behavior));
         self.pack.set_supplies(&behavior.pack);
         self.in_city = None;
@@ -689,7 +691,7 @@ impl Brain {
     }
 
     pub fn leave(&mut self, out: &mut Vec<Deed>) {
-        self.end_skull_hunt("leaving the game", false);
+        self.end_skull_hunt("leaving the game");
         self.reflexes.stand_down(&mut self.mover, out);
         self.pack.leave_the_bodies(out);
         self.end_trip();
@@ -1061,7 +1063,11 @@ impl Brain {
 impl Drop for Brain {
     /// A bot that leaves the game keeps no spot.
     fn drop(&mut self) {
-        self.end_skull_hunt("lost connection", false);
+        let before = self.notes.len();
+        self.end_skull_hunt("lost connection");
+        for story in &self.notes[before..] {
+            crate::log::line(&self.shared.name, &story.log);
+        }
         self.shared.claims.borrow_mut().release(self.shared.owner);
         self.shared.claims.borrow_mut().hunts_no_more(self.shared.owner);
         self.shared.bands.borrow_mut().gone(self.shared.owner);

@@ -332,6 +332,8 @@ pub struct Reflexes {
     aim: Option<Aim>,
     /// The player for whom the safety catch is off.
     catch_off: Option<u32>,
+    /// The server may drop the target and its name before it tells of the death.
+    pub(super) player_target: Option<(u32, String)>,
     /// The creature the server was last asked to attack, and when.
     target: Option<u32>,
     asked_at: f64,
@@ -1698,6 +1700,7 @@ impl Reflexes {
                 out.push(Deed::FightModes { fight: Stance::Balanced, chase: false, secure: false });
             }
             out.push(Deed::Attack(id));
+            self.player_target = (foe.kind == CreatureKind::Player).then(|| (id, foe.name.clone()));
             self.target = Some(id);
             self.asked_at = now;
             self.pace.forget_foes();
@@ -1742,18 +1745,19 @@ impl Reflexes {
 
     /// A player's blow landed on the bot. The server tells only of the blows
     /// that land, so one counts for longer than a monster's.
-    pub fn struck_by(&mut self, id: u32, now: f64) {
+    pub fn struck_by(&mut self, id: u32, now: f64) -> bool {
         // A change of floor ends the fight, but we remember a persistent attacker for a minute.
         self.player_blows.retain(|_, (last, _)| now - *last < 60.0);
         let mut repeated = false;
         if let Some(&(last, went_on)) = self.player_blows.get(&id) {
             if now - last < 0.5 {
-                return; // Several notices of the same blow.
+                return false; // Several notices of the same blow.
             }
             repeated = went_on || now - last <= LET_GO_SECONDS;
         }
         self.player_blows.insert(id, (now, repeated));
         self.attackers.insert(id, now + PLAYER_BLOW_LINGERS_SECONDS);
+        true
     }
 
     pub(super) fn went_on(&self, id: u32) -> bool {
@@ -1787,11 +1791,10 @@ impl Reflexes {
     /// The server tells of a burn or a poison in the words of a blow, long after the one who
     /// brought it has stopped. So while the bot has such a thing, only blows that come
     /// quicker than that one after the other say that somebody still strikes.
-    pub fn told_of_blow(&mut self, id: u32, conditions: Conditions, now: f64) {
+    pub fn told_of_blow(&mut self, id: u32, conditions: Conditions, now: f64) -> bool {
         let before = self.last_told.insert(id, now);
-        if !self.lingers(conditions, now) || before.is_some_and(|at| now - at < TICK_SECONDS) {
-            self.struck_by(id, now);
-        }
+        let quick = before.is_some_and(|at| now - at < TICK_SECONDS);
+        (!self.lingers(conditions, now) || quick) && self.struck_by(id, now)
     }
 
     /// Nobody the bot may not fight stays its target, however it came to that
@@ -1803,6 +1806,7 @@ impl Reflexes {
         let forbidden = target.is_some_and(|c| c.kind == CreatureKind::Player && !may_fight(&c.name));
         let at_a_monster = target.is_some_and(|c| c.kind == CreatureKind::Monster);
         if forbidden || (self.catch_off.is_some() && !at_a_player) {
+            self.player_target = None;
             if !at_a_monster {
                 (self.target, self.aim) = (None, None);
                 out.push(Deed::Attack(0));
@@ -1997,6 +2001,7 @@ impl Reflexes {
     /// Stops attacking, and leaves the walking to whoever has the body next.
     pub fn disengage(&mut self, out: &mut Vec<Deed>) {
         self.aim = None;
+        self.player_target = None;
         // With the catch off the server may hold a player the bot no longer
         // knows of as its target (the server's answers are not told apart):
         // then the attack is called off whatever the bot believes.

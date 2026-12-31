@@ -39,7 +39,7 @@ const BACKUPS: usize = 7;
 
 /// How the tables have changed over time, oldest first. Never change one that
 /// is there: add the next.
-const MIGRATIONS: [&str; 7] = [
+const MIGRATIONS: [&str; 8] = [
     "
     CREATE TABLE bonds (
         world TEXT NOT NULL, bot TEXT NOT NULL, who TEXT NOT NULL, name TEXT NOT NULL,
@@ -118,6 +118,13 @@ const MIGRATIONS: [&str; 7] = [
         PRIMARY KEY (world, bot)
     ) WITHOUT ROWID;
 ",
+    "
+    CREATE TABLE peace (
+        world TEXT NOT NULL, who TEXT NOT NULL,
+        began INTEGER NOT NULL, until INTEGER NOT NULL, died INTEGER NOT NULL,
+        PRIMARY KEY (world, who)
+    ) WITHOUT ROWID;
+",
 ];
 
 /// Something somebody did to the bot, or the bot to them.
@@ -129,6 +136,8 @@ pub enum What {
     Stole,
     /// Was at the bot when it died.
     Killed,
+    /// Fell while the bot was fighting them.
+    Avenged,
     /// The other way round: the bot went for them of its own accord.
     PickedOn,
     /// They fought side by side on a hunt.
@@ -140,11 +149,12 @@ pub enum What {
 }
 
 impl What {
-    const ALL: [What; 8] = [
+    const ALL: [What; 9] = [
         What::Helped,
         What::Attacked,
         What::Stole,
         What::Killed,
+        What::Avenged,
         What::PickedOn,
         What::Hunted,
         What::Healed,
@@ -157,6 +167,7 @@ impl What {
             What::Attacked => "attacked",
             What::Stole => "stole",
             What::Killed => "killed",
+            What::Avenged => "avenged",
             What::PickedOn => "picked_on",
             What::Hunted => "hunted",
             What::Healed => "healed",
@@ -177,6 +188,7 @@ impl What {
             What::Attacked => -3.0,
             What::Stole => -2.0,
             What::Killed => -6.0,
+            What::Avenged => 5.0,
             What::PickedOn => 0.0,
         }
     }
@@ -221,14 +233,19 @@ impl Bond {
     }
 
     pub fn note(&mut self, what: What, now: u64) {
-        (self.raw, self.scored_at) = ((self.score(now) + what.weight()).min(BEST), now);
+        let score = self.score(now);
+        if what == What::Avenged && score >= 0.0 {
+            return;
+        }
+        let ceiling = if what == What::Avenged { 0.0 } else { BEST };
+        (self.raw, self.scored_at) = ((score + what.weight()).min(ceiling), now);
         match what {
             // A potion and a present are help as well.
             What::Helped | What::Healed | What::Gave => self.helped += 1,
             What::Attacked => self.hurt += 1,
             What::Stole => self.stole += 1,
             What::Killed => self.killed += 1,
-            What::PickedOn | What::Hunted => {}
+            What::PickedOn | What::Hunted | What::Avenged => {}
         }
     }
 
@@ -324,6 +341,10 @@ pub struct Standing {
 }
 
 enum Note {
+    Peace {
+        who: String,
+        pause: Option<Pause>,
+    },
     /// Something worth telling later, and in which part of the world it was.
     Diary {
         name: String,
@@ -423,10 +444,74 @@ impl Diary {
     }
 }
 
+#[derive(Clone, Copy, Debug)]
+struct Pause {
+    began: u64,
+    until: u64,
+    died: bool,
+}
+
+/// One list for the whole world, on the same queue as the bots' pens.
+#[derive(Debug, Default)]
+pub(crate) struct Peace {
+    players: HashMap<String, Pause>,
+    notes: Option<Sender<Note>>,
+}
+
+impl Peace {
+    pub fn holds(&self, name: &str, now: u64) -> bool {
+        self.players.get(&name.to_lowercase()).is_some_and(|p| now < p.until)
+    }
+
+    /// Several bots can see the same death. Only the first announces it.
+    pub fn begin(&mut self, name: &str, now: u64, seconds: u64, died: bool) -> bool {
+        self.players.retain(|_, p| now < p.until);
+        let who = name.to_lowercase();
+        let old = self.players.get(&who);
+        if old.is_some() && !died {
+            return false;
+        }
+        let announce = old.is_none_or(|p| !p.died);
+        let pause = Pause { began: now, until: now + seconds, died };
+        if old.is_none_or(|p| p.until < pause.until || !p.died) {
+            self.players.insert(who.clone(), pause);
+            self.write(who, Some(pause));
+        }
+        announce
+    }
+
+    pub fn end(&mut self, name: &str) {
+        let who = name.to_lowercase();
+        if self.players.remove(&who).is_some() {
+            self.write(who, None);
+        }
+    }
+
+    /// A reload can shorten an existing promise, never renew it.
+    pub fn limit(&mut self, seconds: impl Fn(bool) -> u64) {
+        for (who, pause) in &mut self.players {
+            let until = pause.began + seconds(pause.died);
+            if until < pause.until {
+                pause.until = until;
+                if let Some(notes) = &self.notes {
+                    let _ = notes.send(Note::Peace { who: who.clone(), pause: Some(*pause) });
+                }
+            }
+        }
+    }
+
+    fn write(&self, who: String, pause: Option<Pause>) {
+        if let Some(notes) = &self.notes {
+            let _ = notes.send(Note::Peace { who, pause });
+        }
+    }
+}
+
 /// The memory of all bots in one world. Without a file nothing is kept.
 #[derive(Default)]
 pub struct Memory {
     all: HashMap<String, Remembered>,
+    pub(crate) peace: Peace,
     writer: Option<(Sender<Note>, JoinHandle<()>)>,
 }
 
@@ -441,10 +526,12 @@ impl Memory {
         tidy(&db, now)?;
         let all = read(&db, world, now).with_context(|| format!("cannot read {}", path.display()))?;
         let (notes, inbox) = channel();
+        let players = read_peace(&db, world, now)?;
+        let peace = Peace { players, notes: Some(notes.clone()) };
         let (path, world) = (path.to_path_buf(), world.to_string());
         let thread =
             std::thread::Builder::new().name("memory".into()).spawn(move || write_down(&db, &path, &world, &inbox))?;
-        Ok(Self { all, writer: Some((notes, thread)) })
+        Ok(Self { all, peace, writer: Some((notes, thread)) })
     }
 
     /// What this bot remembers, and the pen it writes with.
@@ -493,6 +580,7 @@ pub fn rename(path: &Path, world: &str, names: &[(String, String)]) -> Result<Ve
         UNION ALL SELECT 1 FROM moments WHERE world = ?1 AND (bot = ?2 OR name = ?3)
         UNION ALL SELECT 1 FROM diary WHERE world = ?1 AND name = ?3
         UNION ALL SELECT 1 FROM depot WHERE world = ?1 AND bot = ?2
+        UNION ALL SELECT 1 FROM peace WHERE world = ?1 AND who = ?2
         UNION ALL SELECT 1 FROM promotions WHERE world = ?1 AND bot = ?2
         UNION ALL SELECT 1 FROM hunts WHERE world = ?1 AND bot = ?2
         UNION ALL SELECT 1 FROM lives WHERE world = ?1 AND name = ?3 LIMIT 1";
@@ -520,6 +608,8 @@ pub fn rename(path: &Path, world: &str, names: &[(String, String)]) -> Result<Ve
             change.execute(&others, params![world, was, is, new])?;
         }
         change.execute("UPDATE voyages SET bot = ?3 WHERE world = ?1 AND bot = ?2", params![world, was, is])?;
+        let peace = "UPDATE OR REPLACE peace SET who = ?3 WHERE world = ?1 AND who = ?2";
+        change.execute(peace, params![world, was, is])?;
         for table in ["hunts", "promotions", "depot"] {
             let own = format!("UPDATE OR REPLACE {table} SET bot = ?3 WHERE world = ?1 AND bot = ?2");
             change.execute(&own, params![world, was, is])?;
@@ -589,6 +679,7 @@ fn migrate(db: &mut Connection) -> Result<()> {
 
 /// Lets go of what is long past.
 fn tidy(db: &Connection, now: u64) -> rusqlite::Result<()> {
+    db.execute("DELETE FROM peace WHERE until <= ?1", [now])?;
     let old = now.saturating_sub(DETAILS_DAYS * DAY) as i64;
     db.execute("DELETE FROM moments WHERE at < ?1", [old])?;
     db.execute("DELETE FROM diary WHERE at < ?1", [old])?;
@@ -601,6 +692,14 @@ fn tidy(db: &Connection, now: u64) -> rusqlite::Result<()> {
         [by_the_hour as i64],
     )
     .map(|_| ())
+}
+
+fn read_peace(db: &Connection, world: &str, now: u64) -> rusqlite::Result<HashMap<String, Pause>> {
+    let mut query = db.prepare("SELECT who, began, until, died FROM peace WHERE world = ?1 AND until > ?2")?;
+    let rows = query.query_map(params![world, now], |row| {
+        Ok((row.get(0)?, Pause { began: row.get(1)?, until: row.get(2)?, died: row.get(3)? }))
+    })?;
+    rows.collect()
 }
 
 fn read(db: &Connection, world: &str, now: u64) -> Result<HashMap<String, Remembered>> {
@@ -727,6 +826,14 @@ fn write_down(db: &Connection, path: &Path, world: &str, inbox: &Receiver<Note>)
 
 fn write(db: &Connection, world: &str, note: Note) -> rusqlite::Result<()> {
     match note {
+        Note::Peace { who, pause: Some(p) } => db.execute(
+            "INSERT OR REPLACE INTO peace (world, who, began, until, died) VALUES (?1, ?2, ?3, ?4, ?5)",
+            params![world, who, p.began, p.until, p.died],
+        ),
+        Note::Peace { who, pause: None } => {
+            let remove = "DELETE FROM peace WHERE world = ?1 AND who = ?2";
+            db.execute(remove, params![world, who])
+        }
         Note::Bond { bot, name, bond } => db.execute(
             "INSERT OR REPLACE INTO bonds (world, bot, who, name, score, scored_at, helped, hurt, stole, killed)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
@@ -833,7 +940,7 @@ pub fn check(path: &Path) -> Result<()> {
 /// the day, counted from 1970, so that the names sort by age.
 fn back_up(db: &Connection, path: &Path, now: u64) -> Result<()> {
     let anything = "SELECT 1 FROM moments UNION ALL SELECT 1 FROM diary UNION ALL SELECT 1 FROM lives
-        UNION ALL SELECT 1 FROM hunts UNION ALL SELECT 1 FROM depot LIMIT 1";
+        UNION ALL SELECT 1 FROM hunts UNION ALL SELECT 1 FROM depot UNION ALL SELECT 1 FROM peace LIMIT 1";
     let empty = db.query_row(anything, [], |_| Ok(())).optional()?.is_none();
     if empty {
         return Ok(());
@@ -911,6 +1018,73 @@ mod tests {
     }
 
     #[test]
+    fn version_seven_keeps_the_bots_and_adds_one_peace_per_world() {
+        let folder = Folder::new("peace");
+        let file = folder.file();
+        let now = crate::wardrobe::today();
+        {
+            let db = Connection::open(&file).unwrap();
+            db.execute_batch(&MIGRATIONS[..7].concat()).unwrap();
+            db.execute_batch(
+                "PRAGMA user_version = 7;
+                 INSERT INTO depot VALUES ('here', 'mira', 102, '[[3,5]]');
+                 INSERT INTO lives VALUES ('here', 'mira', 'Mira', 1, 9, 5000, 12, 42, 3);",
+            )
+            .unwrap();
+            let bond = "INSERT INTO bonds VALUES ('here', 'mira', 'ana', 'Ana', -9, ?1, 0, 1, 0, 1)";
+            db.execute(bond, [now]).unwrap();
+        }
+        {
+            let mut memory = Memory::open(&file, "here").unwrap();
+            let (before, pen) = memory.of("Mira");
+            assert_eq!(before.depot, Some(Depot { seen: 102, items: vec![(3, 5)] }));
+            assert_eq!(before.bank, Some(42));
+            let mut bond = before.bonds[0].1;
+            assert_eq!(bond.score(now), -9.0);
+            bond.note(What::Avenged, now);
+            pen.unwrap().write(&moment(What::Avenged, "Ana", now), Some(bond));
+            assert!(memory.peace.begin("Ana", now, 3 * DAY, true));
+            assert!(!memory.peace.begin("ANA", now, HOUR, false));
+            assert!(memory.peace.begin("Ben", now, HOUR, false));
+            assert!(memory.peace.begin("Cam", now - HOUR, HOUR, false));
+        }
+        assert!(Memory::open(&file, "there").unwrap().peace.players.is_empty());
+        {
+            let mut memory = Memory::open(&file, "here").unwrap();
+            let after = memory.of("Mira").0;
+            assert_eq!(after.bonds[0].1.score(now), -4.0);
+            assert_eq!(after.moments, [moment(What::Avenged, "Ana", now)]);
+            assert_eq!(memory.peace.players.len(), 2);
+            assert!(memory.peace.holds("ana", now + 3 * DAY - 1));
+            assert!(!memory.peace.holds("Ana", now + 3 * DAY));
+            assert!(memory.peace.holds("Ben", now + HOUR - 1));
+            assert!(!memory.peace.holds("Ben", now + HOUR));
+            memory.peace.end("BeN");
+            memory.peace.limit(|died| if died { DAY } else { HOUR });
+        }
+        let db = Connection::open(&file).unwrap();
+        let count: usize = db.query_row("SELECT COUNT(*) FROM peace", [], |row| row.get(0)).unwrap();
+        assert_eq!(count, 1);
+        let memory = Memory::open(&file, "here").unwrap();
+        assert!(!memory.peace.holds("Ben", now));
+        assert!(memory.peace.holds("Ana", now + DAY - 1));
+        assert!(!memory.peace.holds("Ana", now + DAY));
+    }
+
+    #[test]
+    fn each_kill_eases_a_grudge_but_never_makes_a_friend() {
+        for (raw, expected) in [(-9.0, -4.0), (-3.0, 0.0), (0.0, 0.0), (2.0, 2.0)] {
+            let mut bond = Bond { raw, ..Default::default() };
+            bond.note(What::Avenged, 0);
+            assert_eq!(bond.score(0), expected);
+            assert_eq!(bond.helped, 0);
+        }
+        let mut bond = Bond { raw: -12.0, ..Default::default() };
+        bond.note(What::Avenged, 60 * DAY);
+        assert_eq!(bond.score(60 * DAY), -1.0);
+    }
+
+    #[test]
     fn adding_hunts_keeps_the_rows_from_version_four() {
         let folder = Folder::new("version-four");
         let file = folder.file();
@@ -931,7 +1105,7 @@ mod tests {
         assert!(remembered.grounds.is_empty());
         let db = Connection::open(&file).unwrap();
         let version: usize = db.query_row("PRAGMA user_version", [], |row| row.get(0)).unwrap();
-        assert_eq!(version, 7);
+        assert_eq!(version, MIGRATIONS.len());
     }
 
     #[test]

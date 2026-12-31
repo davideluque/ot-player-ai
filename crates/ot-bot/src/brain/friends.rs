@@ -911,6 +911,56 @@ why = ["why"]
     }
 
     #[test]
+    fn a_defender_and_a_helper_each_remember_the_fall_once_even_with_hunts_off() {
+        let (mut caller, mut friends) = group(1);
+        fight(&mut caller, &mut friends, 12);
+        let bands = Rc::clone(&caller.brain.shared.bands);
+        let friend = &mut friends[0];
+        friend.brain.shared.people.borrow_mut().stole("Ana", 12.0);
+        let now = crate::wardrobe::today();
+        bands.borrow_mut().peace.begin("Ana", now, 3600, false);
+        friend.hit("Ana", 12.1);
+        let mut announcements = 0;
+        for p in [&mut caller, friend] {
+            assert!(!p.brain.hunts_skulls());
+            p.tick(12.25);
+            assert_eq!(p.brain.reflexes.target(), Some(ANA));
+            assert!(bands.borrow().peace.holds("Ana", now));
+            assert!(p.brain.shared.people.borrow().standing("Ana").score < 0.0);
+            p.world.creatures.remove(&ANA);
+            let death = Event::CreatureHealth { id: ANA, old: 25, new: 0 };
+            let events = [Event::TargetLost, death.clone(), Event::CreatureGone { id: ANA }];
+            p.brain.on_events(&p.world, &events, 12.5);
+            p.brain.on_events(&p.world, &[death], 12.6);
+            let diary = p.brain.lasting();
+            assert!(diary.iter().any(|line| line.contains("less of a grudge after Ana fell")));
+            let news = p.brain.news();
+            announcements += news.iter().filter(|line| *line == "leaves Ana in peace for 3 days").count();
+            let people = p.brain.shared.people.borrow();
+            assert_eq!(people.standing("Ana").score, 0.0);
+            let kills = people.moments_with("Ana").filter(|m| m.what == crate::memory::What::Avenged);
+            assert_eq!(kills.count(), 1);
+        }
+        assert_eq!(announcements, 1);
+        assert!(bands.borrow().peace.holds("ANA", now + 2 * 86400));
+    }
+
+    #[test]
+    fn seeing_a_bystander_die_or_losing_a_target_is_not_a_kill() {
+        let (mut caller, mut friends) = group(1);
+        fight(&mut caller, &mut friends, 12);
+        let p = &mut friends[0];
+        assert_eq!(p.brain.reflexes.target(), Some(ANA));
+        let events = [Event::CreatureHealth { id: BEN, old: 25, new: 0 }, Event::CreatureGone { id: ANA }];
+        p.brain.on_events(&p.world, &events, 12.1);
+        p.tick(12.25);
+        let bands = p.brain.shared.bands.borrow();
+        for name in ["Ana", "Ben"] {
+            assert!(!bands.peace.holds(name, crate::wardrobe::today()));
+        }
+    }
+
+    #[test]
     fn a_helpers_killer_is_known_even_during_the_call() {
         let (mut caller, mut friends) = group(1);
         fight(&mut caller, &mut friends, 12);

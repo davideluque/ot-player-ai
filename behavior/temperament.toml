@@ -24,6 +24,8 @@ never = []             # Players to leave in peace, however their names are capi
 red = { stranger = 0.6, rival = 0.75, enemy = 0.9 }
 far_from_safety = 15   # Both must be at least this many tiles from a protection zone.
 weakest = 0.5          # Leave players who look below half the bot's level in peace.
+peace_days = 3         # After a player falls to a bot, even in self-defence.
+peace_minutes = 60     # After a hunt ends without a known death.
 
 # What a bot says to a player who attacks it: when it warns them, calls friends,
 # and when it stands where nobody can be attacked. {name} is the attacker.

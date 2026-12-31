@@ -488,6 +488,16 @@ impl People {
         self.helped_against.get(&name.to_lowercase()).is_some_and(|until| now + self.session_began < *until)
     }
 
+    /// Once they fell, a new blow cannot be an answer to that fight.
+    pub(super) fn breaks_peace(&self, name: &str, now: f64) -> bool {
+        if !self.picked_on(name, now) && !self.helped_against(name, now) {
+            return true;
+        }
+        self.moments_with(name)
+            .find(|m| matches!(m.what, What::PickedOn | What::Avenged))
+            .is_some_and(|m| m.what == What::Avenged)
+    }
+
     /// Somebody attacked the bot. Not held against those it went for first.
     pub fn hurt(&mut self, name: &str, now: f64) {
         if self.picked_on(name, now) || self.helped_against(name, now) {
@@ -500,6 +510,23 @@ impl People {
             Topic::Fight.story(format!("is attacked by {name}")).in_log(format!("{name} attacked them")),
             now,
         );
+    }
+
+    /// Each death counts, even when two fights end a few minutes apart.
+    pub(super) fn avenged(&mut self, name: &str) {
+        let now = today();
+        let grudge = self.known.get_mut(&name.to_lowercase()).filter(|b| b.score(now) < 0.0);
+        let bond = grudge.map(|bond| {
+            bond.note(What::Avenged, now);
+            *bond
+        });
+        self.keep(name, What::Avenged, bond);
+        let line = if bond.is_some() {
+            format!("bears less of a grudge after {name} fell in the fight")
+        } else {
+            format!("fought until {name} fell")
+        };
+        self.lasting.push(line);
     }
 
     /// Somebody took something out of the body of what the bot had killed.

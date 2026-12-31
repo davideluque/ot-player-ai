@@ -583,6 +583,7 @@ impl Brain {
 
     /// Drops any target the bot may not fight, whatever led to it.
     pub(super) fn keep_the_peace(&mut self, world: &World, now: f64, out: &mut Vec<Deed>) {
+        self.saw_player_fall(world, &[]);
         // Even under "full", and even for another bot, the hunt needs fresh permission.
         if self.skull_hunt.target().is_some() {
             let allowed = self.guard_skull_hunt(world, now);
