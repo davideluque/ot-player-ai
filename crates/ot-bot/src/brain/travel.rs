@@ -834,7 +834,7 @@ mod tests {
         brain.shared.people.borrow_mut().sailed(voyage("Eastport", "Westhaven", 10));
         brain.promotion_at = Some(f64::INFINITY);
         thinks_again(&mut brain, &world);
-        assert_eq!(brain.journey.unwrap().why, Why::Home);
+        assert_eq!(brain.journey.as_ref().unwrap().why, Why::Home);
     }
 
     #[test]
