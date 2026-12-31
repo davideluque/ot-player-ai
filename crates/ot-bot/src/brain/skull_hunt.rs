@@ -19,6 +19,8 @@ const WAIT_SECONDS: f64 = 20.0;
 /// A blow this soon after the bot let go was still meant for the fight.
 const LAST_BLOWS: f64 = 6.0;
 const KILL_WITHIN_SECONDS: f64 = 10.0;
+/// For the report: how long after a hunt ended, and after it began, a fall is still its doing.
+pub(crate) const ENDS_WITHIN: u64 = KILL_WITHIN_SECONDS as u64;
 pub(crate) const FALL_WITHIN: u64 = (tree::PICKED_FIGHT_SECONDS + KILL_WITHIN_SECONDS) as u64;
 
 // Only these endings may follow a player's name in the support report.
