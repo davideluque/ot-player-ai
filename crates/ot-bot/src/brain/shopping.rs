@@ -383,7 +383,7 @@ fn another_spot(ctx: &Ctx, here: Position, npc: Position) -> Option<Position> {
         .filter(|c| !ctx.knowledge.wares(&c.name).is_empty())
         .map(|c| c.pos)
         .collect();
-    let walk = |pos| world.walkable(pos) && ctx.mover.may_step(pos);
+    let walk = |pos| (world.walkable(pos) && ctx.mover.may_step(pos)).then_some(0);
     let diagonal = world.rules.walking.diagonal_steps;
     let nearest = |margin: u32| {
         let suits = |pos: Position| {
@@ -392,7 +392,7 @@ fn another_spot(ctx: &Ctx, here: Position, npc: Position) -> Option<Position> {
                 && world.standable(pos)
                 && others.iter().all(|other| pos.distance(*other) > hears + margin)
         };
-        crate::pathfind::search(here, world.tiles.len(), diagonal, walk, |_| 0, suits, |_| 0).map(|(pos, _)| pos)
+        crate::pathfind::search(here, world.tiles.len(), diagonal, walk, suits, |_| 0).map(|(pos, _)| pos)
     };
     // Leave each trader a step to stroll if there is room.
     nearest(1).or_else(|| nearest(0))

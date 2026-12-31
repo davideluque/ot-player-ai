@@ -8,7 +8,7 @@
 //! sees on its screen (`World`) always wins over what it knows from here.
 
 use crate::danger::{self, Fits};
-use crate::pathfind::{find_path_with, STRAIGHT_COST};
+use crate::pathfind::{find_path_by, MapSet, MapTable, STRAIGHT_COST};
 use crate::rng::Rng;
 use ot_data::items::{flag, floor};
 use ot_data::map::{tile_flag, Town};
@@ -159,6 +159,23 @@ pub fn feared(fears: &[(Position, u32)], at: Position) -> bool {
     fears.iter().any(|(center, reach)| center.z == at.z && center.distance(at) <= *reach)
 }
 
+/// A wide ground can have hundreds of starting tiles. For a search on one
+/// floor, look only at the strip close enough to contain a threat.
+pub(crate) fn fears_on_floor(fears: &[(Position, u32)], z: u8) -> impl Fn(Position) -> bool {
+    let mut fears: Vec<_> = fears.iter().filter(|(center, _)| center.z == z).copied().collect();
+    fears.sort_unstable_by_key(|(center, _)| center.x);
+    let widest = fears.iter().map(|(_, reach)| *reach).max().unwrap_or(0);
+    move |p: Position| {
+        debug_assert_eq!(p.z, z);
+        let x = u32::from(p.x);
+        let first = fears.partition_point(|(center, _)| u32::from(center.x) < x.saturating_sub(widest));
+        fears[first..]
+            .iter()
+            .take_while(|(center, _)| u32::from(center.x) <= x.saturating_add(widest))
+            .any(|(center, reach)| center.distance(p) <= *reach)
+    }
+}
+
 /// A stretch of land where monsters live.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Ground {
@@ -270,7 +287,7 @@ pub struct Knowledge {
     pub(crate) values: HashMap<u16, crate::value::Value>,
     /// What some shop on the map sells: nobody has to hunt for it.
     pub(crate) on_sale: HashSet<u16>,
-    chunks: HashMap<(u8, u8, u8), Chunk>,
+    chunks: MapTable<(u8, u8, u8), Chunk>,
     pub places: Vec<Place>,
     pub promotions: Vec<Promoter>,
     /// Where the characters of each town wake up after a death.
@@ -291,7 +308,7 @@ pub struct Knowledge {
     /// The stairs, ramps, holes and ladders that lead back as well as there.
     links: Vec<Link>,
     /// Which links can be taken from each patch.
-    links_from: HashMap<u16, Vec<u32>>,
+    links_from: MapTable<u16, Vec<u32>>,
     /// The closed doors that open for whoever uses them.
     doors: HashSet<u16>,
     /// The spells a player can heal itself with.
@@ -405,7 +422,7 @@ impl Knowledge {
     pub fn new(rules: &'static Rules) -> Knowledge {
         Knowledge {
             rules,
-            chunks: HashMap::new(),
+            chunks: MapTable::default(),
             places: Vec::new(),
             temples: Vec::new(),
             grounds: Vec::new(),
@@ -417,7 +434,7 @@ impl Knowledge {
             lands: Vec::new(),
             region_sizes: Vec::new(),
             links: Vec::new(),
-            links_from: HashMap::new(),
+            links_from: MapTable::default(),
             doors: HashSet::new(),
             healing: Vec::new(),
             healing_others: Vec::new(),
@@ -996,12 +1013,13 @@ impl Knowledge {
         goals.dedup();
         // Standing where the map knows of no floor, as right on a ladder: what is
         // around counts.
-        let starts = if self.patch(from) != 0 { vec![self.patch(from)] } else { self.patches_at(from) };
+        let start = self.patch(from);
+        let starts = if start != 0 { vec![start] } else { self.patches_at(from) };
         if goals.is_empty() || starts.is_empty() || starts.iter().any(|patch| goals.contains(patch)) {
             return Way::Here;
         }
         // The shortest way by what the walks between passages come to, roughly.
-        let mut done: HashSet<u16> = HashSet::new();
+        let mut done = MapSet::default();
         let mut open = BinaryHeap::new();
         for patch in starts {
             open.push(Reverse((0u32, from, patch, u32::MAX)));
@@ -1582,7 +1600,7 @@ impl Knowledge {
     ) -> Option<Vec<Position>> {
         let mut points = Vec::new();
         self.follow(from, to, near, |at, end, reach, landing| {
-            points.extend(self.stretch(at, end, reach, whim, fears)?);
+            points.extend(self.stretch(at, end, reach, whim, &fears_on_floor(fears, at.z))?);
             points.extend(landing);
             Some(())
         })?;
@@ -1597,8 +1615,11 @@ impl Knowledge {
         near: u32,
         mut walk: impl FnMut(Position, Position, u32, Option<Position>) -> Option<()>,
     ) -> Option<()> {
-        if near == 0 && (self.region(from) == 0 || self.region(from) != self.region(to)) {
-            return None;
+        if near == 0 {
+            let region = self.region(from);
+            if region == 0 || region != self.region(to) {
+                return None;
+            }
         }
         let mut at = from;
         for _ in 0..MAX_FLOORS_ON_A_ROUTE {
@@ -1621,12 +1642,12 @@ impl Knowledge {
         to: Position,
         near: u32,
         whim: u64,
-        fears: &[(Position, u32)],
+        feared: &impl Fn(Position) -> bool,
     ) -> Option<Vec<Position>> {
-        let dislike = self.dislike(from, self.through_the_wild(from, to), whim, fears);
+        let wild = self.through_the_wild(from, to);
+        let extra = |p| self.dislike(p, wild, whim, feared).map(|(cost, _)| cost);
         let diagonal = self.rules.walking.diagonal_steps;
-        let steps =
-            find_path_with(from, to, near, ROUTE_SEARCH_NODES, diagonal, |p| self.walkable(p), |p| dislike(p).0)?;
+        let steps = find_path_by(from, to, near, ROUTE_SEARCH_NODES, diagonal, extra)?;
         let mut at = from;
         Some(steps.into_iter().filter_map(|dir| at.step(dir).inspect(|next| at = *next)).collect())
     }
@@ -1636,33 +1657,25 @@ impl Knowledge {
         self.is_wild(from) || self.is_wild(to)
     }
 
-    /// Extra cost of stepping on a tile, and whether it is feared.
+    /// Extra cost of stepping on a walkable tile, and whether it is feared.
     fn dislike(
         &self,
-        from: Position,
+        p: Position,
         through_the_wild: bool,
         whim: u64,
-        fears: &[(Position, u32)],
-    ) -> impl Fn(Position) -> (u32, bool) + '_ {
-        // A wide ground can have hundreds of starting tiles. On each step
-        // look only at the strip close enough to contain a threat.
-        let mut fears: Vec<_> = fears.iter().filter(|(center, _)| center.z == from.z).copied().collect();
-        fears.sort_unstable_by_key(|(center, _)| center.x);
-        let widest = fears.iter().map(|(_, reach)| *reach).max().unwrap_or(0);
-        move |p: Position| {
-            // Less than half a step per tile, so a whim never makes a real detour.
-            let mixed = (u64::from(p.x) << 32 | u64::from(p.y) << 8 | u64::from(p.z)) ^ whim;
-            let whim = (mixed.wrapping_mul(0x9E37_79B9_7F4A_7C15) >> 61) as u32 % 5;
-            let x = u32::from(p.x);
-            let first = fears.partition_point(|(center, _)| u32::from(center.x) < x.saturating_sub(widest));
-            let feared = fears[first..]
-                .iter()
-                .take_while(|(center, _)| u32::from(center.x) <= x.saturating_add(widest))
-                .any(|(center, reach)| center.distance(p) <= *reach);
-            let wild = !through_the_wild && self.is_wild(p);
-            let extra = if wild { WILD_COST * STRAIGHT_COST } else { 0 };
-            (whim + extra + if feared { FEAR_COST * STRAIGHT_COST } else { 0 }, feared)
+        feared: &impl Fn(Position) -> bool,
+    ) -> Option<(u32, bool)> {
+        let flags = self.flags(p);
+        if flags & bit::WALK == 0 {
+            return None;
         }
+        // Less than half a step per tile, so a whim never makes a real detour.
+        let mixed = (u64::from(p.x) << 32 | u64::from(p.y) << 8 | u64::from(p.z)) ^ whim;
+        let whim = (mixed.wrapping_mul(0x9E37_79B9_7F4A_7C15) >> 61) as u32 % 5;
+        let wild = !through_the_wild && flags & bit::WILD != 0;
+        let extra = if wild { WILD_COST * STRAIGHT_COST } else { 0 };
+        let feared = feared(p);
+        Some((whim + extra + if feared { FEAR_COST * STRAIGHT_COST } else { 0 }, feared))
     }
 
     /// Ask about several grounds in turn. Walks from the same landing can share
@@ -1672,7 +1685,7 @@ impl Knowledge {
         from: Position,
         fears: &'a [(Position, u32)],
     ) -> impl FnMut(&Ground) -> bool + 'a {
-        let mut searches = HashMap::new();
+        let mut searches = MapTable::default();
         // The start itself is never part of the walk.
         let can_end =
             move |at, end, reach| around(end, reach).any(|p| p == at || (self.walkable(p) && !feared(fears, p)));
@@ -1709,19 +1722,20 @@ impl Knowledge {
             settled: bool,
         }
         let start = Tile { extra: 0, feared: false, cost: 0, clear: Some(true), settled: false };
-        let mut best = HashMap::from([(from, Some(start))]);
+        let mut best = MapTable::default();
+        best.insert(from, Some(start));
         let mut open = BinaryHeap::from([Reverse((0u32, from))]);
         let mut visited = 0;
         let mut clear_until = 0;
-        let mut checked = HashMap::new();
-        let dislike = self.dislike(from, wild, 0, fears);
+        let mut checked = MapTable::default();
+        let feared = fears_on_floor(fears, from.z);
         let diagonal = self.rules.walking.diagonal_steps * STRAIGHT_COST;
         move |to, near| {
             // Only the search aimed at this destination can break a tie between
             // safe and unsafe paths, or say whether it fits its own tile budget.
             let mut check = || {
                 *checked.entry((to, near)).or_insert_with(|| {
-                    self.stretch(from, to, near, 0, fears).is_some_and(|way| way.iter().all(|p| !feared(fears, *p)))
+                    self.stretch(from, to, near, 0, &feared).is_some_and(|way| way.iter().all(|p| !feared(*p)))
                 })
             };
             // Within reach, both searches take the cheapest tile, then the first in position order.
@@ -1751,10 +1765,7 @@ impl Knowledge {
                 for dir in Direction::ALL {
                     let Some(next) = pos.step(dir) else { continue };
                     let tile = best.entry(next).or_insert_with(|| {
-                        if !self.walkable(next) {
-                            return None;
-                        }
-                        let (extra, feared) = dislike(next);
+                        let (extra, feared) = self.dislike(next, wild, 0, &feared)?;
                         Some(Tile { extra, feared, cost: u32::MAX, clear: None, settled: false })
                     });
                     let Some(tile) = tile else { continue };

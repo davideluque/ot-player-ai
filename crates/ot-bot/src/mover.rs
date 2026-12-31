@@ -3,8 +3,8 @@
 //! whether it arrived. On the way it opens the doors that anyone can open, and
 //! takes the stairs and ladders that lead to where it is going.
 
-use crate::knowledge::{Knowledge, Link, Passage, Way};
-use crate::pathfind::{find_path, find_path_with, STRAIGHT_COST};
+use crate::knowledge::{fears_on_floor, Knowledge, Link, Passage, Way};
+use crate::pathfind::{find_path, find_path_by, MapTable, STRAIGHT_COST};
 use crate::rng::Rng;
 use crate::world::{Creature, Entry, Event, World};
 use ot_game::Deed;
@@ -122,7 +122,7 @@ pub struct Mover {
     goal: Option<(Position, u32)>,
     state: MoveState,
     pending: Option<Pending>,
-    blocked: HashMap<Position, f64>,
+    blocked: MapTable<Position, f64>,
     next_step_at: f64,
     /// Standing still on purpose until then, as when answering someone.
     paused_until: f64,
@@ -131,11 +131,11 @@ pub struct Mover {
     /// Where it turned to avoid a fire, for the flight reflex.
     refuge: Option<Position>,
     /// The fires it went through, and until when not again.
-    burnt: HashMap<Position, f64>,
+    burnt: MapTable<Position, f64>,
     /// Land to keep out of on the way: a tile and how far from it.
     fears: Vec<(Position, u32)>,
     /// How often each tile was stepped on during this walk: going back and forth
-    /// is no way to get anywhere.
+    /// is no way to get anywhere. Unlike our step targets, these come from the server.
     visits: HashMap<Position, u8>,
     /// The straight way to a nearby destination turned out to be closed.
     direct_failed: bool,
@@ -231,12 +231,12 @@ impl Mover {
             goal: None,
             state: MoveState::Idle,
             pending: None,
-            blocked: HashMap::new(),
+            blocked: MapTable::default(),
             next_step_at: 0.0,
             paused_until: 0.0,
             braves_fire: false,
             refuge: None,
-            burnt: HashMap::new(),
+            burnt: MapTable::default(),
             fears: Vec::new(),
             visits: HashMap::new(),
             direct_failed: false,
@@ -375,10 +375,6 @@ impl Mover {
         &self.fears
     }
 
-    fn feared(&self, pos: Position) -> bool {
-        self.fears.iter().any(|(at, reach)| at.z == pos.z && at.distance(pos) <= *reach)
-    }
-
     /// With its next step it goes through fire, where there is no other way. Whoever
     /// runs says so again on every look.
     pub fn braves_fire(&mut self) {
@@ -420,7 +416,8 @@ impl Mover {
         }
         let dry = |p| if world.sees(p) { self.open(world, p) } else { !here.is_adjacent(p) && self.may_step(p) };
         let safe = |p| self.knowledge.is_safe(p) && (!world.sees(p) || world.standable(p));
-        crate::pathfind::search(here, MAX_SEARCH_NODES, world.rules.walking.diagonal_steps, dry, |_| 0, safe, |_| 0)
+        let diagonal = world.rules.walking.diagonal_steps;
+        crate::pathfind::search(here, MAX_SEARCH_NODES, diagonal, |p| dry(p).then_some(0), safe, |_| 0)
     }
 
     /// The monster but for which there would be a way in sight to within `to.1` tiles of
@@ -590,12 +587,13 @@ impl Mover {
         // Any nearer, whoever comes along would still stand in the way. And not by a long
         // way round.
         let wanted = 3 + times;
+        let feared = fears_on_floor(&self.fears, here.z);
         let (mut seen, mut from) = (vec![here], 0);
         for _ in 0..wanted + 3 {
             for i in std::mem::replace(&mut from, seen.len())..seen.len() {
                 let at = seen[i];
                 for tile in Direction::ALL.into_iter().filter_map(|dir| at.step(dir)) {
-                    if !seen.contains(&tile) && self.open(world, tile) && !self.feared(tile) {
+                    if !seen.contains(&tile) && self.open(world, tile) && !feared(tile) {
                         seen.push(tile);
                     }
                 }
@@ -765,7 +763,7 @@ impl Mover {
         let open = |p: Position| self.open(world, p);
         // Round what the bot fears where there is a way round, on the short
         // stretches too. Already in it, or bound for it, there is nothing to go round.
-        let feared = |p: Position| self.feared(p);
+        let feared = fears_on_floor(&self.fears, pos.z);
         let careful = !self.fears.is_empty() && !feared(pos) && !feared(target);
         let diagonal = world.rules.walking.diagonal_steps;
         let round =
@@ -782,9 +780,8 @@ impl Mover {
                 }
                 path = Some(dry);
             } else {
-                let or_burning = |p: Position| open(p) || burns(p);
-                let dislike = |p: Position| if burns(p) { FIRE_STEPS * STRAIGHT_COST } else { 0 };
-                path = find_path_with(pos, target, target_near, MAX_SEARCH_NODES, diagonal, or_burning, dislike);
+                let extra = |p| if burns(p) { Some(FIRE_STEPS * STRAIGHT_COST) } else { open(p).then_some(0) };
+                path = find_path_by(pos, target, target_near, MAX_SEARCH_NODES, diagonal, extra);
             }
         }
         match path.as_deref() {
