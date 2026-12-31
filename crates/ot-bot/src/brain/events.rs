@@ -71,7 +71,10 @@ impl Brain {
             let hellos = events.iter().enumerate().filter(|(_, event)| !no_hello(event));
             self.reactions.listening(&self.behavior.reactions, hellos, &scene, &mut self.rng, &mut hearings);
             if let Some(defs) = self.behavior.talk.as_ref().filter(|_| heard) {
-                let facts = self.facts(world);
+                let mut facts = self.facts(world);
+                if !hearings.is_empty() {
+                    self.add_hunt_facts(&mut facts, world, now);
+                }
                 let (social, people) = (self.personality.social, &*people);
                 let scene = talk::Scene {
                     world,
@@ -159,6 +162,7 @@ impl Brain {
             }
         }
         let died = events.contains(&Event::Died);
+        let visit = self.visit.as_ref().map(|v| v.center);
         if died {
             self.in_city = None;
             // Death makes the pack forget which bag was open.
@@ -197,6 +201,9 @@ impl Brain {
                 let mut people = self.shared.people.borrow_mut();
                 let best = people.highest_level.max(old);
                 people.highest_level = best.max(new);
+                if old > 0 && new > old {
+                    people.last_find = None;
+                }
                 let grown = world.rules.beginners.is_some_and(|b| b.level == new);
                 if world.rules.talk.public.is_some() && old > 0 && new > best && (new.is_multiple_of(10) || grown) {
                     people.happened(News::Level, new.to_string(), now);
@@ -230,6 +237,9 @@ impl Brain {
             } else if let Some(center) = world.pos.and_then(|here| self.ground_at(here)) {
                 let at = crate::wardrobe::today();
                 people.hunted_at(center, |h| (h.died_level, h.died_at) = (self.level_alive, at));
+            }
+            if visit.is_some() {
+                people.fatal_visit = visit;
             }
             if world.rules.talk.public.is_some() {
                 people.death_news(recent.as_ref(), now);
