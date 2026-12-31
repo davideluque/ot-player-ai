@@ -708,8 +708,12 @@ impl Reflexes {
             .filter(|s| mage && s.mana >= STRONG_SPELL_MANA && s.mana <= stats.max_mana)
             .max_by_key(|s| (s.level, s.mana));
         let drinks_for_strong = bad && strong.is_some_and(|s| s.mana > stats.mana);
+        // In danger it does both, as players do: the server's clock for potions is not the one
+        // for spells. A mage's strong spell is worth more, so it drinks for that one first.
+        let low = defs.flee.as_ref().is_some_and(|flee| health_share(world) < flee.below);
+        let in_danger = bad && (low || self.runs_for_life) && !drinks_for_strong;
         // For that it need not wait until it may heal itself again.
-        let can_drink = now >= self.next_potion && (ready || drinks_for_strong);
+        let can_drink = now >= self.next_potion && (ready || drinks_for_strong || in_danger);
         if !ready && !can_drink {
             return None;
         }
@@ -723,16 +727,15 @@ impl Reflexes {
         // A spell that heals in a moment is not kept waiting for any other drink.
         let casts_soon = !unhurt && known().any(|s| s.mana <= stats.mana);
         let thirsty = (me.parched && !casts_soon) || drinks_for_strong || (bad && short_of_mana);
-        // The book gives no healing amounts. Among many, prefer a bottle to a spell
-        // costing less than half what the best ordinary heal costs.
-        let needs_health = can_drink
-            && ready
-            && bad
-            && spell.is_none_or(|s| {
-                ordinary_heal(world, known()).is_some_and(|mana| s.mana.saturating_mul(2) < mana)
-                    && alone_on_floor(world)
-                    && defs.strike.as_ref().is_some_and(|strike| !self.crowd_spells(strike, around, me, now).is_empty())
-            });
+        // The book gives no healing amounts. In danger or among many, prefer a bottle to a
+        // spell costing less than half what the best ordinary heal costs.
+        let weak = |s: &Spell| ordinary_heal(world, known()).is_some_and(|mana| s.mana.saturating_mul(2) < mana);
+        let among_many = || {
+            alone_on_floor(world)
+                && defs.strike.as_ref().is_some_and(|strike| !self.crowd_spells(strike, around, me, now).is_empty())
+        };
+        let needs_health =
+            can_drink && bad && (ready || in_danger) && spell.is_none_or(|s| weak(s) && (in_danger || among_many()));
         let health = heal.potions.iter().filter(|_| needs_health).map(|p| (p, false));
         let mana = heal.mana_potions.iter().filter(|_| can_drink && thirsty).map(|p| (p, true));
         let mut drinks: Vec<_> = health.chain(mana).filter(|(p, _)| p.fits(me.vocation, stats.level)).collect();
@@ -751,7 +754,7 @@ impl Reflexes {
             }
             let Some(item_id) = world.item_types().id_of(name) else { continue };
             // Only a bottle in sight is worth putting off a weaker spell for.
-            if (spell.is_some() || (for_mana && (casts_soon || !ready))) && !seen(item_id) {
+            if (spell.is_some() || !ready || (for_mana && casts_soon)) && !seen(item_id) {
                 continue;
             }
             if for_mana && self.drank_in_vain(item_id, world) {
@@ -763,13 +766,17 @@ impl Reflexes {
             (self.tried, self.for_mana) = (Some((name.clone(), now)), for_mana);
             let pause = now + rng.range(0.15, 0.7);
             self.next_potion = pause + world.rules.fights.potion_seconds;
-            // A drink for its mana must not keep it from casting right after.
-            self.next_remedy = if for_mana { self.next_remedy.max(pause) } else { self.next_potion };
+            // A drink for its mana, or in danger, must not keep it from casting right after.
+            self.next_remedy = if for_mana || in_danger { self.next_remedy.max(pause) } else { self.next_potion };
             return Some(format!("healing: {name}"));
         }
         let spell = spell?;
         out.push(Deed::Say(Speech::Say(spell.words.clone())));
         self.said_heal(world, spell, rng, now);
+        if in_danger {
+            // One hand after the other.
+            self.next_potion = self.next_potion.max(now + rng.range(0.15, 0.7));
+        }
         Some(format!("healing: {}", spell.words))
     }
 
@@ -2524,9 +2531,31 @@ mod tests {
         s.reflexes.next_remedy = 1.2;
         let sent = s.heal(me, 0.0, 2.0);
         assert_eq!(sent[0].1, Deed::UseOnCreature { from: CARRIED, item_id: ids[0], creature_id: ME });
-        // With the mana for the smaller one it says that, as it always did.
-        s.health(52, 10, 9.0);
+        // With the mana for the smaller one it says that, unless it is in danger.
+        s.health(70, 10, 9.0);
         assert_eq!(s.heal(me, 9.0, 10.0)[0].1, Deed::Say(Speech::Say("exura infir".into())));
+    }
+
+    #[test]
+    fn in_danger_it_drinks_and_casts_side_by_side() {
+        let potion = Deed::UseOnCreature { from: CARRIED, item_id: crate::world::tests::POTION, creature_id: ME };
+        let says = |words: &str| Deed::Say(Speech::Say(words.into()));
+        let heals = |health: u32, mana: u32, runs: bool, carried: &[Item]| {
+            let mut s = Setup::new();
+            s.knowledge.healing = vec![spell("small", 1, 6, "paladin"), spell("great", 8, 90, "paladin")];
+            s.health(health, mana, 0.0);
+            s.reflexes.runs_for_life = runs;
+            s.heal(Me { vocation: "paladin", carried, ..KNIGHT }, 0.0, 0.9)
+        };
+        let order = |sent: Vec<(f64, Deed)>| sent.into_iter().map(|(_, deed)| deed).collect::<Vec<_>>();
+        // Its good spell is gone with its mana: the bottle first, and the small one with it.
+        assert_eq!(order(heals(52, 10, false, KNIGHT.carried)), [potion.clone(), says("small")]);
+        assert_eq!(order(heals(100, 10, true, KNIGHT.carried)), [potion.clone(), says("small")], "on the run");
+        let both = heals(52, 95, false, KNIGHT.carried);
+        assert!(both[1].0 - both[0].0 >= 0.1, "nobody does both at once: {both:?}");
+        assert_eq!(order(both), [says("great"), potion], "the good spell first");
+        assert_eq!(order(heals(100, 10, false, KNIGHT.carried)), [says("small")], "no danger, no bottle");
+        assert_eq!(order(heals(52, 10, false, &[])), [says("small")], "nothing to drink");
     }
 
     #[test]
@@ -2534,6 +2563,8 @@ mod tests {
         let new = || short_of_the_better_spell("sorcerer");
         let mage = Me { vocation: "sorcerer", ..KNIGHT };
         let casts = |mut s: Setup, me| {
+            // Hurt, but in no danger yet.
+            s.defs.flee.as_mut().unwrap().below = 0.2;
             assert_eq!(s.heal(me, 0.0, 1.0), [(0.0, Deed::Say(Speech::Say("small".into())))]);
         };
         casts(new(), Me { carried: &[], ..mage });
