@@ -10,12 +10,14 @@
 //! Nothing here strikes. It says whom the bot would go for, and why; the hunting step
 //! does it, if the switch for real players and the server's marks allow it.
 
-use super::duel::Odds;
+use super::duel::{self, Odds};
 use super::temperament::{People, Temperament};
+use super::{company, tree, Brain};
 use crate::api::stories::{Story, Topic};
 use crate::rng::Rng;
 use crate::voice::Voice;
 use ot_game::deed::Speech;
+use ot_game::CreatureKind;
 use std::collections::HashMap;
 
 /// Hits at the same monster within this long are one and the same annoyance.
@@ -142,7 +144,71 @@ pub struct Quarrels {
     hunted_at: f64,
 }
 
+impl Brain {
+    pub(super) fn mood_for<'a>(
+        &self,
+        name: &str,
+        eye: &duel::Eye<'a>,
+        people: &People,
+        begins: bool,
+        easy: &[u32],
+    ) -> Mood<'a> {
+        // One that attacks for the sake of it goes only for those it can beat easily.
+        let foe = company::by_name(eye.world, name);
+        let winnable = !eye.temper.attacks || foe.is_some_and(|foe| easy.contains(&foe.id));
+        Mood {
+            temper: eye.temper,
+            brave: eye.brave,
+            patient: eye.patient,
+            odds: foe.map(|foe| duel::odds(eye, foe, people)),
+            may_fight: begins && winnable && self.may_fight(name),
+        }
+    }
+}
+
 impl Quarrels {
+    pub(super) fn weigh_quarrels(
+        &mut self,
+        eye: &duel::Eye,
+        people: &mut People,
+        gives_way: bool,
+        clock: fn() -> f64,
+        now: f64,
+    ) -> (bool, Vec<u32>) {
+        let (world, brave) = (eye.world, eye.brave);
+        // What it is fighting, and who was at that before it.
+        let monster = |c: &&crate::world::Creature| c.kind == CreatureKind::Monster;
+        let target = eye.reflexes.target().and_then(|id| world.creatures.get(&id)).filter(monster);
+        let beside = || {
+            let near = |c: &&crate::world::Creature| {
+                let at = target.map_or(c.pos, |target| target.pos);
+                c.kind == CreatureKind::Player && c.id != world.player_id && c.pos.z == at.z && c.pos.distance(at) <= 1
+            };
+            world.visible_creatures().filter(near).map(|c| c.name.clone()).collect()
+        };
+        self.is_at(target.map(|c| (c.id, c.name.as_str())), beside, now);
+        let odds_with = |name: &str| company::by_name(world, name).map(|foe| duel::odds(eye, foe, people));
+        for name in self.thinks_again(odds_with, now) {
+            people.tell_for_good(format!("leaves {name} in peace after all: no chance against them"), now);
+        }
+        // Whether it may begin a fight with anybody just now.
+        let begins = {
+            let rested = people.seconds_since_pick(now).is_none_or(|since| since > tree::PICK_A_FIGHT_AGAIN_SECONDS);
+            // Not while the server has it marked for the last one: that way lies the red skull.
+            // Nor does it pick a fight after a request to leave, whatever the answer.
+            let too_late = is_too_late(world.rules, clock());
+            rested && !gives_way && !tree::is_marked(world) && !too_late
+        };
+        let easy: Vec<u32> = if eye.temper.attacks && begins {
+            let players = world.visible_creatures().filter(|c| c.kind == CreatureKind::Player);
+            let others = players.filter(|c| c.id != world.player_id);
+            others.filter(|c| looks_easy(&duel::odds(eye, c, people), brave)).map(|c| c.id).collect()
+        } else {
+            Vec::new()
+        };
+        (begins, easy)
+    }
+
     /// Somebody did that to the bot just now.
     pub fn wronged(&mut self, name: &str, wrong: Wrong, patient: f64, rng: &mut Rng, now: f64) {
         self.with.retain(|_, quarrel| quarrel.goes_on(now));
