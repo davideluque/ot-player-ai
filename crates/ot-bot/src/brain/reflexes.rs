@@ -868,15 +868,10 @@ impl Reflexes {
         let level = u32::from(world.stats.level);
         let known = |s: &&Spell| s.castable_by(me.vocation, level) && !self.refused.contains_key(&s.words);
         let crowd = |s: &&Spell| {
-            let mut count = 0;
-            let mut health = 0u32;
-            for foe in monsters_around(world).filter(|c| self.can_hurt(around, s, c, now)) {
-                count += 1;
-                let full = around.knowledge.beast(&foe.name).map_or(world.stats.max_health, |b| b.health);
-                health = health.saturating_add(full);
-            }
-            // A handful of rats with less health between them than the bot is no crowd.
-            count >= strike.crowd && health >= world.stats.max_health
+            let foes = monsters_around(world).filter(|c| self.can_hurt(around, s, c, now));
+            let foes: Vec<_> = foes.map(|c| (c.id, true)).collect();
+            // A handful of rats is no crowd.
+            foes.len() >= strike.crowd && !self.hardly_hurt(around, &foes)
         };
         around.knowledge.strikes.iter().filter(|s| s.strikes_around()).filter(known).filter(crowd).collect()
     }
@@ -975,7 +970,7 @@ impl Reflexes {
             };
             let needed = mana.saturating_add(keep);
             if !hurt && cornered && stats.mana < needed {
-                (minimum(), keep)
+                (minimum(), if distance == 1 { minimum() } else { keep })
             } else if !among_them {
                 return None;
             } else {
@@ -3768,7 +3763,7 @@ mod tests {
             Spell { around_the_caster: true, ..knight_spell("exori", 35, 115) },
         ];
         let ghoul =
-            Beast { health: 100, worst_hit: 5, hardest: 5, damage_per_second: 2.0, experience: 85, drops: true };
+            Beast { health: 100, worst_hit: 5, hardest: 5, damage_per_second: 8.0, experience: 85, drops: true };
         s.knowledge.add_beast("Ghoul", ghoul);
         for (i, p) in ring(s.world.pos.unwrap()).take(monsters).enumerate() {
             let id = RAT + i as u32;
@@ -3839,6 +3834,21 @@ mod tests {
         s.knowledge.strikes.push(Spell { at_the_target: true, ..knight_spell("exori ico", 16, 30) });
         s.world.stats.mana = 40;
         assert_eq!(s.says(1.0).as_deref(), Some("exori ico"));
+        let mut s = knight_among(8);
+        s.world.stats.mana = 125;
+        assert_eq!(s.says(1.0).as_deref(), Some("exori"), "one small heal is left");
+    }
+
+    #[test]
+    fn eight_ghouls_are_a_crowd_for_a_knight_with_more_health_than_all_of_them() {
+        let mut s = knight_among(8);
+        (s.world.stats.health, s.world.stats.max_health, s.world.stats.mana) = (920, 920, 155);
+        let ghoul =
+            Beast { health: 100, worst_hit: 70, hardest: 70, damage_per_second: 18.0, experience: 85, drops: true };
+        s.knowledge.add_beast("Ghoul", ghoul);
+        // With one free tile beside it: not boxed in.
+        s.world.creatures.remove(&(RAT + 7));
+        assert_eq!(s.says(1.0).as_deref(), Some("exori"));
     }
 
     #[test]
