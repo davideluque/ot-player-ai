@@ -1419,19 +1419,19 @@ pub(crate) mod tests {
             with: FightsWith::Wand,
             brave: 0.3,
             courage: Some(Courage { timid: 0.7, usual: 1.0, brave: 1.3, crazy: None }),
-            wants_gold: wants_gold(22, 0.3),
+            wants_gold: wants_gold(22, 0.3, 16),
             ..novice()
         };
         assert!(suits(&k.grounds[snake], &hunter));
         assert!(k.route(home, k.grounds[snake].center, 0, 0).is_some());
-        assert!(any(&k, home, &hunter));
+        assert!(any(&k, home, &hunter, |_| true));
         let danger = fears(&k, home, &hunter);
         for x in [108, 140] {
             let edge = Position::new(x, 122 - WILD_MARGIN as u16, 7);
             assert!(feared(&danger, edge), "keep clear of the rats at both ends");
         }
         let chosen = pick(&k, &Claims::default(), 1, home, &hunter, &Past::default(), &mut Rng::seeded(1), &[]);
-        assert_eq!(chosen, Some(snake));
+        assert_eq!(chosen.map(|c| c.index), Some(snake));
     }
 
     #[test]
