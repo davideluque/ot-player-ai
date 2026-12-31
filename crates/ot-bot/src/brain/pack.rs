@@ -1225,20 +1225,10 @@ impl Pack {
         self.job.is_some() || !self.bodies.is_empty()
     }
 
-    /// The player it hunted has just fallen `at` this place. How many bodies lay there `below`
-    /// is not always known. One who only joined the hunt leaves theirs to the `first`.
-    pub(super) fn prey_fell(
-        &mut self,
-        world: &World,
-        id: u32,
-        at: Position,
-        below: Option<usize>,
-        first: bool,
-        now: f64,
-    ) {
-        self.watched = self.watched.filter(|was| was.id != id);
+    /// The player it hunted has just fallen `at` this place, where so many bodies lay `below`.
+    pub(super) fn prey_fell(&mut self, world: &World, at: Position, below: usize, now: f64) {
         let near = world.pos.is_some_and(|here| here.z == at.z && here.distance(at) <= BODY_TILES);
-        if let Some(below) = below.filter(|_| near && first) {
+        if near {
             self.bodies.push(Lies { at, since: now, whose: Whose::Prey, pile: Pile::on(below) });
         }
     }
@@ -1409,8 +1399,7 @@ impl Pack {
             // A body that is not the bot's yet (a thief's find) waits its moment.
             let ripe = |lies: &Lies| lies.since <= now && (self.free || lies.whose.is_its_own());
             let ripe = (0..self.bodies.len()).filter(|i| ripe(&self.bodies[*i]));
-            let nearest =
-                ripe.min_by_key(|i| (self.bodies[*i].whose != Whose::Prey, self.bodies[*i].at.distance(here)));
+            let nearest = ripe.min_by_key(|i| self.bodies[*i].at.distance(here));
             let Some(i) = nearest else { return false };
             let Lies { at, whose, pile, .. } = self.bodies.remove(i);
             self.lying.is_done_with(at, now);

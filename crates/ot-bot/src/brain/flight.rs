@@ -151,7 +151,9 @@ impl Brain {
         if let (reflexes::Urge::Fight { .. }, Some(loot)) = (&urge, &self.behavior.pack.loot) {
             if reflexes::health_share(world) >= HEALTH_TO_LOOT {
                 let (knowledge, hold) = (&self.shared.knowledge, self.reflexes.remedy_pending(now));
-                self.pack.watch_on_the_way(world, knowledge, self.reflexes.target(), now);
+                // What a hunted player drops has a rule of its own.
+                let target = self.reflexes.target().filter(|&id| self.skull_hunt.target() != Some(id));
+                self.pack.watch_on_the_way(world, knowledge, target, now);
                 self.pack.loot_in_reach(loot, world, knowledge, &mut self.mover, &mut self.rng, hold, now, out);
             }
         }

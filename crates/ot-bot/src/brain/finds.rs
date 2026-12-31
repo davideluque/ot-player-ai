@@ -358,6 +358,10 @@ impl Brain {
         now: f64,
         out: &mut Vec<Deed>,
     ) -> bool {
+        if self.pack.has_prey() && !self.hunts_skulls() {
+            // The owner has just switched it off.
+            self.pack.leave_the_bodies(out);
+        }
         // What a hunted player dropped comes before any plan, and is worth a few steps.
         if let (Some(loot), true) = (&self.behavior.pack.loot, calm && self.pack.has_prey()) {
             let (knowledge, hold) = (&self.shared.knowledge, self.reflexes.remedy_pending(now));

@@ -170,9 +170,11 @@ impl Brain {
                     true => Some(below),
                     false => there.visible.then(|| bodies_on(world, there.pos).len()),
                 };
-                let first =
-                    self.skull_hunt.meetings.get(&chase.name.to_lowercase()).is_some_and(|m| m.joining.is_none());
-                self.pack.prey_fell(world, id, there.pos, below, first, now);
+                // One who only joined the hunt leaves the body to the first.
+                let meeting = self.skull_hunt.meetings.get(&chase.name.to_lowercase());
+                if let Some(below) = below.filter(|_| meeting.is_some_and(|m| m.joining.is_none())) {
+                    self.pack.prey_fell(world, there.pos, below, now);
+                }
             }
             chase.died |= fell(id);
         }
