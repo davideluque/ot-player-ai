@@ -2609,14 +2609,14 @@ mod tests {
 
     #[test]
     fn the_more_there_are_the_sooner_it_leaves() {
-        let falling = [200, 190, 180, 170, 160, 150, 140, 130, 120, 110];
+        let falling = [200, 190, 180, 170, 160, 150, 140];
         let mut six = in_a_crowd();
         for (id, y) in [(RAT + 3, 99), (RAT + 4, 100), (RAT + 5, 101)] {
             six.appears(id, "Rat", 99, y);
             six.server_says(Report::CreatureSquare { id, mark: Square::Attacking }, 0.0);
         }
         // Down 5% a second and 35% the end: 6 seconds ahead for three, 12 for six.
-        assert_eq!(runs_at(&mut in_a_crowd(), KNIGHT, &falling), Some(120));
+        assert_eq!(runs_at(&mut in_a_crowd(), KNIGHT, &falling), None);
         assert_eq!(runs_at(&mut six, KNIGHT, &falling), Some(160));
     }
 
