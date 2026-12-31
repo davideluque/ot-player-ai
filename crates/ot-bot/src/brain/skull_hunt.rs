@@ -19,6 +19,36 @@ const WAIT_SECONDS: f64 = 20.0;
 /// A blow this soon after the bot let go was still meant for the fight.
 const LAST_BLOWS: f64 = 6.0;
 const KILL_WITHIN_SECONDS: f64 = 10.0;
+/// For the report: how long after a hunt ended, and after it began, a fall is still its doing.
+pub(crate) const ENDS_WITHIN: u64 = KILL_WITHIN_SECONDS as u64;
+pub(crate) const FALL_WITHIN: u64 = (tree::PICKED_FIGHT_SECONDS + KILL_WITHIN_SECONDS) as u64;
+
+// Only these endings may follow a player's name in the support report.
+#[derive(Debug, PartialEq)]
+pub(super) struct Reason(&'static str);
+
+macro_rules! reasons {
+    ($($id:ident = $text:literal),+ $(,)?) => {
+        $(pub(super) const $id: Reason = Reason($text);)+
+        pub(crate) const REASONS: &[&str] = &[$($text),+];
+    };
+}
+
+reasons! {
+    UNKNOWN = "cannot tell who they are", DISABLED = "the hunt is off",
+    LOST_SIGHT = "lost sight of them", THEY_DIED = "they died",
+    SKULL_GONE = "the skull is gone", TOO_WEAK = "they look too weak",
+    EXEMPT = "on the list of players to leave in peace", PEACE = "leaving them in peace",
+    FRIEND = "a friend or companion", JUST_IN = "they may have just logged in",
+    CANNOT_JOIN = "cannot join the hunt", ANOTHER_SKULL = "another player has a skull",
+    CROWDED = "someone else is too close", BEGINNERS = "on beginners' grounds",
+    NEAR_SAFETY = "too close to safety", GIVING_WAY = "giving way",
+    UNREACHABLE = "out of reach", NO_HUNT = "no hunt",
+    OVER = "the hunt is over", TOO_LONG = "the fight has gone on long enough",
+    LOST_TARGET = "lost the target", UNDER_ATTACK = "under attack",
+    UNARMED = "nothing left to fight with", FLEEING = "getting away",
+    DIED = "died in the fight", LEAVING = "leaving the game",
+}
 
 #[derive(Debug, Default)]
 pub(super) struct Claims {
@@ -69,6 +99,12 @@ struct Chase {
     died: bool,
     /// Where they stood when it last looked, and how many bodies lay there.
     stood: Option<(Position, usize)>,
+}
+
+impl Chase {
+    fn ending(&self, why: Reason) -> String {
+        format!("lets {} go: {}", self.name, why.0)
+    }
 }
 
 #[derive(Default)]
@@ -161,33 +197,33 @@ impl Brain {
             world.dead_creature(id).is_some()
                 || events.iter().any(|e| matches!(e, Event::CreatureHealth { id: who, new: 0, .. } if *who == id))
         };
-        // Close the gate even when the last strike was too long ago to claim the kill.
-        if let Some(chase) = &mut self.skull_hunt.chase {
-            let id = chase.id;
-            if !chase.died && fell(id) {
-                let there = world.creatures.get(&id).filter(|c| c.name == chase.name);
-                // They may have taken a last step. While they stand there the bodies below can be told.
-                let body = there.zip(chase.stood).and_then(|(c, (at, below))| match c.pos == at {
-                    true => Some((at, below)),
-                    false => c.visible.then(|| (c.pos, bodies_on(world, c.pos).len())),
-                });
-                // One who only joined the hunt leaves the body to the first.
-                let meeting = self.skull_hunt.meetings.get(&chase.name.to_lowercase());
-                let body = body.filter(|_| meeting.is_some_and(|m| m.joining.is_none()));
-                self.pack.prey_fell(world, id, body, now);
-            }
-            chase.died |= fell(id);
-        }
-        self.reflexes.struck_players.retain(|(id, name, at)| {
+        let struck = &mut self.reflexes.struck_players;
+        struck.retain(|(id, name, at)| {
             now - *at <= KILL_WITHIN_SECONDS && world.creatures.get(id).is_none_or(|c| c.name == *name)
         });
-        for (id, name, at) in std::mem::take(&mut self.reflexes.struck_players) {
-            if fell(id) {
-                self.shared.people.borrow_mut().avenged(&name);
-                self.leave_in_peace(&name, true);
-            } else {
-                self.reflexes.struck_players.push((id, name, at));
+        let fallen: Vec<_> = struck.extract_if(.., |(id, ..)| fell(*id)).collect();
+        for (_, name, _) in &fallen {
+            self.shared.people.borrow_mut().avenged(name);
+        }
+        // Tell the ending after the fall and before the peace, even if the next turn releases the chase.
+        if let Some(chase) = self.skull_hunt.chase.as_mut().filter(|c| !c.died && fell(c.id)) {
+            let there = world.creatures.get(&chase.id).filter(|c| c.name == chase.name);
+            // They may have taken a last step. While they stand there the bodies below can be told.
+            let body = there.zip(chase.stood).and_then(|(c, (at, below))| match c.pos == at {
+                true => Some((at, below)),
+                false => c.visible.then(|| (c.pos, bodies_on(world, c.pos).len())),
+            });
+            // One who only joined the hunt leaves the body to the first.
+            let meeting = self.skull_hunt.meetings.get(&chase.name.to_lowercase());
+            let body = body.filter(|_| meeting.is_some_and(|m| m.joining.is_none()));
+            self.pack.prey_fell(world, chase.id, body, now);
+            chase.died = true;
+            if chase.began.is_some() {
+                self.shared.people.borrow_mut().skull_story(chase.ending(THEY_DIED));
             }
+        }
+        for (_, name, _) in fallen {
+            self.leave_in_peace(&name, true);
         }
     }
 
@@ -198,12 +234,21 @@ impl Brain {
     }
 
     fn leave_in_peace(&mut self, name: &str, died: bool) {
-        if self.begin_peace(name, died) {
+        let Some(line) = self.peace_line(name, died) else { return };
+        if self.skull_hunt.fought(&name.to_lowercase()) {
+            self.shared.people.borrow_mut().skull_story(line);
+        } else {
+            self.notes.push(Topic::Fight.story(line));
+        }
+    }
+
+    fn peace_line(&self, name: &str, died: bool) -> Option<String> {
+        self.begin_peace(name, died).then(|| {
             let rules = &self.behavior.hunts;
             let (n, unit) = if died { (rules.peace_days, "day") } else { (rules.peace_minutes, "minute") };
             let plural = if n == 1 { "" } else { "s" };
-            self.notes.push(Topic::Fight.story(format!("leaves {name} in peace for {n} {unit}{plural}")));
-        }
+            format!("leaves {name} in peace for {n} {unit}{plural}")
+        })
     }
 
     pub(super) fn hunts_skulls(&self) -> bool {
@@ -226,16 +271,16 @@ impl Brain {
     }
 
     /// Checked both when deciding and independently before each attack and cast.
-    fn allowed_skull(&self, world: &World, foe: &Creature, people: &People, now: f64) -> Result<(), &'static str> {
+    fn allowed_skull(&self, world: &World, foe: &Creature, people: &People, now: f64) -> Result<(), Reason> {
         if foe.name.is_empty() {
-            return Err("cannot tell who they are");
+            return Err(UNKNOWN);
         }
         if !self.hunts_skulls() {
-            return Err("the hunt is off");
+            return Err(DISABLED);
         }
-        let here = world.pos.ok_or("lost sight of them")?;
+        let here = world.pos.ok_or(LOST_SIGHT)?;
         if foe.health_percent == 0 {
-            return Err("they died");
+            return Err(THEY_DIED);
         }
         if world.dead
             || !foe.visible
@@ -243,33 +288,33 @@ impl Brain {
             || foe.id == world.player_id
             || foe.pos.z != here.z
         {
-            return Err("lost sight of them");
+            return Err(LOST_SIGHT);
         }
         if !self.behavior.hunts.considers(foe.skull) {
-            return Err("the skull is gone");
+            return Err(SKULL_GONE);
         }
         let rules = &self.behavior.hunts;
         if duel::level_of(world, foe, 0.0) < f64::from(world.stats.level) * rules.weakest {
-            return Err("they look too weak");
+            return Err(TOO_WEAK);
         }
         if !self.behavior.temperaments.may_hunt(&foe.name) {
-            return Err("on the list of players to leave in peace");
+            return Err(EXEMPT);
         }
         if self.shared.bands.borrow().peace.holds(&foe.name, (self.clock)() as u64) {
-            return Err("leaving them in peace");
+            return Err(PEACE);
         }
         if people.tie(&foe.name).good() || self.hunts_beside(&foe.name) || company::in_a_party(foe.party_shield) {
-            return Err("a friend or companion");
+            return Err(FRIEND);
         }
         let key = foe.name.to_lowercase();
         let meeting = self.skull_hunt.meetings.get(&key);
         let Some(meeting) = meeting.filter(|m| now >= m.wait_until) else {
-            return Err("they may have just logged in");
+            return Err(JUST_IN);
         };
         if meeting.joining.is_some()
             && (rules.joins == 0.0 || friend_hunting(&self.shared, world, people, &key).is_none())
         {
-            return Err("cannot join the hunt");
+            return Err(CANNOT_JOIN);
         }
         let bots = self.shared.bots.borrow();
         for other in world.visible_creatures() {
@@ -277,22 +322,22 @@ impl Brain {
                 continue;
             }
             if other.skull != Skull::None {
-                return Err("another player has a skull");
+                return Err(ANOTHER_SKULL);
             }
             if other.pos.z == foe.pos.z
                 && other.pos.distance(foe.pos) <= 3
                 && !bots.contains(&other.name.to_lowercase())
                 && !people.tie(&other.name).good()
             {
-                return Err("someone else is too close");
+                return Err(CROWDED);
             }
         }
         let knowledge = &self.shared.knowledge;
         if self.shared.island_at(here) || self.shared.island_at(foe.pos) {
-            return Err("on beginners' grounds");
+            return Err(BEGINNERS);
         }
         if world.conditions.has(Condition::InProtectionZone) {
-            return Err("too close to safety");
+            return Err(NEAR_SAFETY);
         }
         let around = pieces::Surroundings { world, knowledge, claims: &self.shared.claims, owner: self.shared.owner };
         if self.company.gives_way(now, self.behavior.company.stay_away_minutes)
@@ -301,17 +346,17 @@ impl Brain {
             || tree::keeps_away_from(&around, here)
             || tree::keeps_away_from(&around, foe.pos)
         {
-            return Err("giving way");
+            return Err(GIVING_WAY);
         }
         let ground = (now, here, foe.pos, rules.far_from_safety);
         if self.skull_hunt.checked.get() != Some(ground) {
             if knowledge.near_safety(here, rules.far_from_safety)
                 || (here != foe.pos && knowledge.near_safety(foe.pos, rules.far_from_safety))
             {
-                return Err("too close to safety");
+                return Err(NEAR_SAFETY);
             }
             if !reachable(world, here, foe.pos) {
-                return Err("out of reach");
+                return Err(UNREACHABLE);
             }
             self.skull_hunt.checked.set(Some(ground));
         }
@@ -422,20 +467,20 @@ impl Brain {
         }
     }
 
-    fn check_chase(&self, world: &World, people: &People, now: f64) -> Result<u32, &'static str> {
-        let chase = self.skull_hunt.chase.as_ref().ok_or("no hunt")?;
+    fn check_chase(&self, world: &World, people: &People, now: f64) -> Result<u32, Reason> {
+        let chase = self.skull_hunt.chase.as_ref().ok_or(NO_HUNT)?;
         if chase.died {
-            return Err("they died");
+            return Err(THEY_DIED);
         }
-        let foe = world.creatures.get(&chase.id).filter(|c| c.name == chase.name).ok_or("lost sight of them")?;
+        let foe = world.creatures.get(&chase.id).filter(|c| c.name == chase.name).ok_or(LOST_SIGHT)?;
         self.allowed_skull(world, foe, people, now)?;
         let bands = self.shared.bands.borrow();
         let owners = bands.skull_hunts.hunting.get(&chase.name.to_lowercase());
         if owners.is_none_or(|ids| !ids.contains(&self.shared.owner)) {
-            return Err("the hunt is over");
+            return Err(OVER);
         }
         if chase.began.is_some_and(|at| now - at >= tree::PICKED_FIGHT_SECONDS) {
-            return Err("the fight has gone on long enough");
+            return Err(TOO_LONG);
         }
         Ok(chase.id)
     }
@@ -451,8 +496,8 @@ impl Brain {
         let lost = chase.began.is_some() && self.reflexes.target() != Some(chase.id);
         let reason = match check {
             Err(why) => why,
-            Ok(_) if lost => "lost the target",
-            Ok(id) if self.reflexes.players_attacking(world, now).iter().any(|&who| who != id) => "under attack",
+            Ok(_) if lost => LOST_TARGET,
+            Ok(id) if self.reflexes.players_attacking(world, now).iter().any(|&who| who != id) => UNDER_ATTACK,
             Ok(id) => return self.reflexes.target() == Some(id),
         };
         self.finish_skull_hunt(reason, now);
@@ -473,9 +518,9 @@ impl Brain {
         let duel::Response { advice, armed, .. } = fight.response;
         let (reason, lost) = match self.check_chase(world, people, now) {
             Err(why) => (why, false),
-            Ok(_) if !armed => ("nothing left to fight with", advice.runs),
-            Ok(_) if advice.runs || advice.stays => ("getting away", true),
-            Ok(_) if fight.response.monsters > 0 => ("under attack", false),
+            Ok(_) if !armed => (UNARMED, advice.runs),
+            Ok(_) if advice.runs || advice.stays => (FLEEING, true),
+            Ok(_) if fight.response.monsters > 0 => (UNDER_ATTACK, false),
             Ok(_) => return Some(id),
         };
         self.end_skull_hunt(reason, lost, now, people);
@@ -506,20 +551,20 @@ impl Brain {
                 }
                 None => format!("goes for {}, who has a {mark} skull", chase.name),
             };
-            people.tell_for_good(Topic::Fight.story(line), now);
+            people.skull_story(line);
         }
         let Some(chase) = &mut self.skull_hunt.chase else { return };
         chase.stood = world.creatures.get(&chase.id).map(|c| (c.pos, bodies_on(world, c.pos).len()));
     }
 
-    pub(super) fn finish_skull_hunt(&mut self, why: &str, now: f64) {
+    pub(super) fn finish_skull_hunt(&mut self, why: Reason, now: f64) {
         if self.skull_hunt.chase.is_some() {
             let people = std::rc::Rc::clone(&self.shared.people);
             self.end_skull_hunt(why, false, now, &mut people.borrow_mut());
         }
     }
 
-    fn end_skull_hunt(&mut self, why: &str, lost: bool, now: f64, people: &mut People) {
+    fn end_skull_hunt(&mut self, why: Reason, lost: bool, now: f64, people: &mut People) {
         let Some((chase, ended)) = self.release_skull() else { return };
         let until = now + LAST_BLOWS;
         let name = chase.name.to_lowercase();
@@ -527,10 +572,14 @@ impl Brain {
         if !lost {
             self.reflexes.spare(chase.id, name, until);
         }
-        self.notes.push(Topic::Fight.story(format!("lets {} go: {why}", chase.name)));
+        if !chase.died {
+            people.skull_story(chase.ending(why));
+        }
         // If they fell to the bot the longer peace has begun already, and stays.
         if ended {
-            self.leave_in_peace(&chase.name, false);
+            if let Some(line) = self.peace_line(&chase.name, false) {
+                people.skull_story(line);
+            }
         }
     }
 
@@ -684,6 +733,56 @@ runes = [{ name = "bolt rune", vocations = ["druid"], count = 5, health = 500, k
     }
 
     #[test]
+    fn own_skull_changes_are_told_once_even_with_hunts_off() {
+        let (mut brain, mut world) = meeting(Skull::Red);
+        Rc::make_mut(&mut brain.behavior).hunts.skulls = false;
+        for _ in 0..2 {
+            brain.shared.people.borrow_mut().begin_session();
+            brain.on_events(&world, &[], 0.0);
+        }
+        for skull in [Skull::None, Skull::Green, Skull::White, Skull::Red, Skull::Black, Skull::None] {
+            for _ in 0..2 {
+                let mut events = Vec::new();
+                world.apply(ot_game::Report::CreatureSkull { id: ME, skull }, 1.0, &mut events);
+                brain.on_events(&world, &events, 1.0);
+            }
+        }
+        let lines = ["has a white skull now", "has a red skull now", "has a black skull now", "the skull is gone"];
+        assert_eq!(brain.news(), lines);
+        assert_eq!(brain.lasting(), lines);
+    }
+
+    #[test]
+    fn the_log_and_diary_tell_the_hunt_in_order_even_if_read_only_at_the_end() {
+        for died in [true, false] {
+            let (mut brain, mut world) = meeting(Skull::Red);
+            assert!(decide(&mut brain, &world).contains(&Deed::Attack(ANA)));
+            let ana = world.creatures.get_mut(&ANA).unwrap();
+            let (why, peace) = if died {
+                ana.health_percent = 0;
+                ("they died", "3 days")
+            } else {
+                ana.skull = Skull::None;
+                ("the skull is gone", "60 minutes")
+            };
+            brain.on_events(&world, &[], 12.0);
+            turn(&mut brain, &world, 12.0);
+            let mut expected = vec![
+                "goes for Ana, who has a red skull".to_string(),
+                format!("lets Ana go: {why}"),
+                format!("leaves Ana in peace for {peace}"),
+            ];
+            for (diary, lines) in [(false, brain.news()), (true, brain.lasting())] {
+                if diary && died {
+                    expected.insert(1, "fought until Ana fell".to_string());
+                }
+                let hunt: Vec<_> = lines.into_iter().filter(|s| expected.contains(s)).collect();
+                assert_eq!(hunt, expected);
+            }
+        }
+    }
+
+    #[test]
     fn only_white_red_and_black_after_a_moment_even_on_another_bot() {
         for mark in [Skull::None, Skull::Yellow, Skull::Green, Skull::Other(6), Skull::White, Skull::Red, Skull::Black]
         {
@@ -730,7 +829,7 @@ runes = [{ name = "bolt rune", vocations = ["druid"], count = 5, health = 500, k
         assert!(brain.skull_hunt.meetings.is_empty());
         assert_eq!(
             brain.allowed_skull(&world, &world.creatures[&ANA], &brain.shared.people.borrow(), 11.0),
-            Err("cannot tell who they are")
+            Err(UNKNOWN)
         );
     }
 
@@ -901,7 +1000,7 @@ runes = [{ name = "bolt rune", vocations = ["druid"], count = 5, health = 500, k
                 assert!(!turn(&mut brain, &world, 39.99).contains(&Deed::Attack(ANA)));
                 assert_eq!(
                     brain.allowed_skull(&world, &world.creatures[&ANA], &brain.shared.people.borrow(), 39.99),
-                    Err("they may have just logged in")
+                    Err(JUST_IN)
                 );
                 brain.next_evaluation = 50.0;
                 brain.rng = willing();
@@ -1408,7 +1507,7 @@ runes = [{ name = "bolt rune", vocations = ["druid"], count = 5, health = 500, k
         assert!(!decide(&mut brain, &world).contains(&Deed::Attack(ANA)));
         assert_eq!(
             brain.allowed_skull(&world, &world.creatures[&ANA], &brain.shared.people.borrow(), 11.0),
-            Err("on beginners' grounds")
+            Err(BEGINNERS)
         );
     }
 
@@ -1530,7 +1629,7 @@ runes = [{ name = "bolt rune", vocations = ["druid"], count = 5, health = 500, k
                         assert!(!brain.shared.knowledge.is_safe(spot));
                         assert_eq!(
                             brain.allowed_skull(&world, &world.creatures[&ANA], &brain.shared.people.borrow(), 16.0),
-                            Err("too close to safety")
+                            Err(NEAR_SAFETY)
                         );
                     }
                     "reload" => {
@@ -1877,7 +1976,7 @@ runes = [{ name = "bolt rune", vocations = ["druid"], count = 5, health = 500, k
         let (mut brain, world) = meeting(Skull::Red);
         assert!(decide(&mut brain, &world).contains(&Deed::Attack(ANA)));
         let people = Rc::clone(&brain.shared.people);
-        brain.end_skull_hunt("getting away", true, 12.0, &mut people.borrow_mut());
+        brain.end_skull_hunt(FLEEING, true, 12.0, &mut people.borrow_mut());
         for (at, clock, holds) in [(13.0, (|| 100_001.0) as fn() -> f64, true), (19.0, || 100_007.0, false)] {
             brain.clock = clock;
             brain.on_blow(&world, "You lose 12 hitpoints due to an attack by Ana.", at);
