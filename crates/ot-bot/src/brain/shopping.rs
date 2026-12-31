@@ -167,7 +167,7 @@ impl Memory {
         self.sold(item, 1);
     }
 
-    fn sold(&mut self, item: u16, count: u32) {
+    pub(super) fn sold(&mut self, item: u16, count: u32) {
         let mut sales = self.sales.borrow_mut();
         if let Some(left) = sales.items.get_mut(&item) {
             *left = left.saturating_sub(count);
@@ -244,10 +244,19 @@ impl Memory {
 
     /// A shop left alone for a while will still buy later.
     pub(super) fn has_buyer(&self, knowledge: &Knowledge, here: Position, item: u16, worth: u32) -> bool {
+        self.bid(knowledge, here, item) >= worth.max(1)
+    }
+
+    pub(super) fn bid(&self, knowledge: &Knowledge, here: Position, item: u16) -> u32 {
         knowledge
-            .shops_with(here, |ware| ware.item == item && ware.pays >= worth.max(1))
-            .iter()
-            .any(|place| !self.is_not_dealt(place.center, Errand::Sell, item))
+            .places_of(crate::knowledge::PlaceKind::Shop, here)
+            .into_iter()
+            .filter(|place| !self.is_not_dealt(place.center, Errand::Sell, item))
+            .flat_map(|place| knowledge.wares(&place.name))
+            .filter(|ware| ware.item == item)
+            .map(|ware| ware.pays)
+            .max()
+            .unwrap_or(0)
     }
 
     fn is_futile(&self, errand: Errand, now: f64) -> bool {
@@ -1101,7 +1110,7 @@ impl<'a, 'p> Wishes<'a, 'p> {
         if loot.worth.is_none() || loot.keep.contains(&name) || self.is_potion(item) {
             return 0;
         }
-        self.pack.shops.for_sale(item)
+        self.pack.sale_count(loot, self.world, self.knowledge, item)
     }
 
     /// The most to spend in one visit on what can wait: a share of the money
@@ -2202,6 +2211,51 @@ mod tests {
         // And once it has some again, that is learned too.
         pack.shops.learn_the_list(there[0], town.wares("Rashid"), &window(50));
         assert_eq!(shops(&pack, Errand::Food).len(), 1);
+    }
+
+    #[test]
+    fn only_the_surplus_is_for_sale_unless_the_offer_matters_more_than_the_find() {
+        use crate::value::Value;
+        const SCALE: u16 = 51;
+        const HELM: u16 = 52;
+        let mut town = crate::knowledge::tests::knowledge(&["###L###", "#..T..#", "#.....#", "#..N..#", "#######"]);
+        let (mut world, mut pack) = paladin(SWORD, 50, &[(SCALE, 8), (HELM, 1), (HELM, 1)]);
+        world.rules = Box::leak(Box::new(ot_game::Rules { depot: Some(ot_sim::DEPOT), ..*world.rules }));
+        let mut items = items();
+        for id in [SCALE, HELM] {
+            items.add(ot_data::ItemType { id, weight: 100, ..Default::default() });
+            town.values.insert(id, Value { ingredient: id == SCALE, equipment: id == HELM, effort: 50.0 });
+        }
+        world.set_items_for_tests(Rc::new(items));
+        town.learn_wares("Rashid", vec![Ware { item: SCALE, charges: 0, pays: 20 }]);
+        let defs = behavior().pack;
+        let loot = defs.loot.as_ref().unwrap();
+        pack.set_supplies(&defs);
+        pack.depot.contents = Some(crate::memory::Depot { seen: 1, items: vec![(SCALE, 20)] });
+        pack.shops.learn_balance(950, 1.0);
+        pack.count_sales(loot, &world, &town);
+        assert_eq!(pack.shops.for_sale(SCALE), 3);
+        assert_eq!(pack.collection(loot, &world, &town), [(0, 5), (1, 1)]);
+        pack.depot.contents.as_mut().unwrap().items.push((HELM, 1));
+        assert_eq!(pack.collection(loot, &world, &town), [(0, 5)]);
+        let mut shop = window(50);
+        shop.offers.push(ShopOffer { sell_price: 20, ..offer(SCALE, 0) });
+        shop.sellable = vec![(SCALE, 8)];
+        let sale = |pack: &Pack| {
+            let wants = Wishes::new(&world, &town, pack, &defs, &ReflexDefs::default(), 2.0);
+            let Some((Deed::ShopSell { amount, .. }, _)) = wants.next_deal(&shop, &[Errand::Sell], &mut a_visit())
+            else {
+                return 0;
+            };
+            amount
+        };
+        pack.shops.took_to_sell(SCALE, 8);
+        assert_eq!(sale(&pack), 3);
+        pack.shops.learn_balance(949, 2.0);
+        assert_eq!(sale(&pack), 8);
+        pack.shops.learn_balance(2000, 3.0);
+        pack.depot.retry = Some(600.0);
+        assert_eq!(sale(&pack), 8);
     }
 
     #[test]

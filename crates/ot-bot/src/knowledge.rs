@@ -250,6 +250,7 @@ impl Ground {
 pub struct Knowledge {
     /// The rules the game goes by on this map.
     pub rules: &'static Rules,
+    pub(crate) values: HashMap<u16, crate::value::Value>,
     chunks: HashMap<(u8, u8, u8), Chunk>,
     pub places: Vec<Place>,
     pub promotions: Vec<Promoter>,
@@ -408,6 +409,7 @@ impl Knowledge {
             beasts: HashMap::new(),
             kinds: Vec::new(),
             lairs: HashMap::new(),
+            values: HashMap::new(),
             foods: HashMap::new(),
             wares: HashMap::new(),
             placed: HashSet::new(),
@@ -421,6 +423,7 @@ impl Knowledge {
         let npc_kind = |name: &str| data.npcs.kind(name).map(str::to_string);
         let (items, spawns) = (&data.items, &data.spawns);
         let mut know = Knowledge::build(map, items, spawns, &data.monsters, &data.passages, rules, npc_kind);
+        know.values = crate::value::learn(data);
         know.learn_spells(&data.spells);
         let shops: Vec<String> =
             know.places.iter().filter(|p| p.kind == PlaceKind::Shop).map(|p| p.name.clone()).collect();

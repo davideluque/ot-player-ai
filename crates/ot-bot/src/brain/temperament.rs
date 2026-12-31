@@ -225,6 +225,8 @@ pub struct People {
     /// Where it has sailed, oldest first.
     voyages: Vec<Voyage>,
     pub(super) promotion: Promotion,
+    pub(super) depot: Option<crate::memory::Depot>,
+    last_equipment: Option<f64>,
     grounds: HashMap<Position, Hunts>,
     pub recent_prey: super::hunting::Recent,
     /// When each thing was last noted, by name and what it was.
@@ -288,6 +290,7 @@ impl People {
         people.voyages = remembered.voyages;
         people.highest_level = remembered.grounds.values().map(|h| h.died_level.max(h.ran_level)).max().unwrap_or(0);
         people.promotion = remembered.promotion;
+        people.depot = remembered.depot;
         people.grounds = remembered.grounds;
         people
     }
@@ -307,6 +310,22 @@ impl People {
     /// Where the lines are, from the behavior files.
     pub fn draw_the_lines(&mut self, defs: &RelationDefs) {
         self.defs.clone_from(defs);
+    }
+
+    pub(super) fn remember_depot(&mut self, contents: &crate::memory::Depot) {
+        if let Some(pen) = &self.pen {
+            pen.depot(contents);
+        }
+        self.depot = Some(contents.clone());
+    }
+
+    pub(super) fn put_away(&mut self, line: String, equipment: bool, now: f64) {
+        let at = now + self.session_began;
+        if equipment && self.last_equipment.is_none_or(|last| at - last >= 3600.0) {
+            self.last_equipment = Some(at);
+            self.lasting.push(line.clone());
+        }
+        self.news.push(line.into());
     }
 
     pub(super) fn remember_promotion(&mut self, state: Promotion) {

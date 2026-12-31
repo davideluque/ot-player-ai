@@ -1436,6 +1436,57 @@ mod tests {
     }
 
     #[tokio::test(flavor = "current_thread")]
+    async fn the_character_and_its_bot_both_keep_the_depot_across_a_restart() {
+        let (sim, dir, config) = install("box", 1, 1).await;
+        let file = config.paths.runtime.join("memory.sqlite");
+        let world = config.world();
+        std::fs::write(
+            config.paths.behavior.join("test.toml"),
+            r#"
+[pack.loot]
+effort = 30
+[goal.home]
+plan = "home"
+score = [{ input = "always" }]
+[plan.home]
+steps = [{ wait = 2 }, { depot = "store" }, { say = "done" }, { wait = 60 }]
+"#,
+        )
+        .unwrap();
+        let pelt = ot_game::Item::new(ot_sim::PELT);
+        let mut last_seen = None;
+        for round in 1..=2 {
+            let (mut setup, behavior) = load_setup(&config).unwrap();
+            let rules = Box::leak(Box::new(Rules { depot: Some(ot_sim::DEPOT), ..*setup.profile.rules() }));
+            setup.profile = setup.profile.by(rules);
+            let town = Rc::get_mut(&mut setup.knowledge).unwrap();
+            town.rules = rules;
+            town.values.insert(pelt.id, crate::value::Value { ingredient: true, equipment: false, effort: 50.0 });
+            let done = async {
+                until("login", || logins(&sim.events()) == round).await;
+                if round == 1 {
+                    sim.give("Bot 1", pelt);
+                }
+                until("past the depot", || {
+                    sim.events().iter().filter(|e| matches!(e, SimEvent::Said { text, .. } if text == "done")).count()
+                        == round
+                })
+                .await;
+                assert_eq!(sim.depot_of("Bot 1"), [pelt]);
+                assert!(sim.bag_of("Bot 1").is_empty());
+                assert!(sim.depot_of("Another").is_empty());
+                assert!(!sim.events().iter().any(|e| matches!(e, SimEvent::Threw { .. })));
+            };
+            tokio::task::LocalSet::new().run_until(run_with(config.clone(), setup, behavior, done)).await.unwrap();
+            let contents = Memory::open(&file, &world).unwrap().of("Bot 1").0.depot.unwrap();
+            assert_eq!(contents.items, [(pelt.id, 1)]);
+            assert!(contents.seen > 0);
+            assert_eq!(contents.seen, *last_seen.get_or_insert(contents.seen));
+        }
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test(flavor = "current_thread")]
     async fn a_bot_that_lost_the_line_is_back_within_seconds_and_first_if_it_was_in_a_fight() {
         let (sim, dir, config) = install("back", 4, 1).await;
         let (setup, behavior) = setup_that_hands_over(&config);

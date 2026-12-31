@@ -240,6 +240,7 @@ enum Kind {
     WalkToGround {
         started: bool,
     },
+    Depot,
     Shop {
         errands: Vec<Errand>,
         state: Shopping,
@@ -620,6 +621,7 @@ impl Node {
                 },
             ),
             Action::Turn { dir } => Node::leaf("turn", Kind::Turn { dir: *dir }),
+            Action::Depot => Node::leaf("depot", Kind::Depot),
             Action::Shop { errands } => {
                 Node::leaf("shop", Kind::Shop { errands: errands.clone(), state: Shopping::default() })
             }
@@ -888,6 +890,7 @@ impl Node {
                 ctx.acted = true;
                 Status::Success
             }
+            Kind::Depot => super::depot::tick(ctx),
             Kind::Shop { errands, state } => state.tick(errands, ctx),
             Kind::Bank { ask, state } => state.tick(*ask, ctx),
             Kind::Sail { state } => state.tick(ctx),
@@ -1531,7 +1534,7 @@ impl Node {
             }
             Kind::OneOf { children, chosen } => chosen.and_then(|i| children.get(i)).is_some_and(Node::leads_somewhere),
             Kind::WalkTo { .. } | Kind::WalkToGround { .. } | Kind::Part { .. } => true,
-            Kind::Shop { .. } | Kind::Bank { .. } | Kind::Sail { .. } => true,
+            Kind::Depot | Kind::Shop { .. } | Kind::Bank { .. } | Kind::Sail { .. } => true,
             Kind::Wait { .. } | Kind::Idle { .. } | Kind::Say { .. } | Kind::Turn { .. } => false,
             Kind::Gather { .. } | Kind::Hunt { .. } | Kind::Offline { .. } | Kind::Sleep => false,
         }
@@ -1565,7 +1568,7 @@ impl Node {
                 }
                 *no_friend = false;
             }
-            Kind::Turn { .. } => {}
+            Kind::Depot | Kind::Turn { .. } => {}
             Kind::Gather { state, .. } => {
                 if state.under_way() {
                     // A question that is no longer meant is not asked.

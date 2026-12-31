@@ -54,6 +54,7 @@ pub const PROFILES: &[Profile] = &[
 /// what the bots have taken that server to go by from the start; to change one
 /// is to say the server works differently.
 const TFS_860: Rules = Rules {
+    depot: None,
     beginners: None,
     daily_restart: None,
     // The wire reads map descriptions by the same numbers: the two cannot disagree.
@@ -172,6 +173,11 @@ const TFS_860: Rules = Rules {
 /// The rules of Canary with the 8.60 port that Ardora's branch has. What it shares
 /// with the first server is said there; what differs was read in its files.
 const CANARY_860: Rules = Rules {
+    depot: Some(ot_game::rules::Depot {
+        lockers: &[3497, 3498, 3499, 3500],
+        windows: [3497, 3502, 22797],
+        anywhere: 255,
+    }),
     beginners: Some(Beginners {
         town: "Rookgaard",
         npc: "The Oracle",
@@ -322,6 +328,7 @@ mod tests {
         // Written out a second time on purpose: whoever changes a rule of this
         // server changes it here too, and so says that it was meant.
         let expected = Rules {
+            depot: None,
             beginners: None,
             daily_restart: None,
             cities: &[],

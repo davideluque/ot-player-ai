@@ -10,9 +10,11 @@ pub mod banking;
 pub mod bodies;
 pub mod caught;
 mod clearing;
+mod collect;
 pub mod company;
 pub mod counter;
 pub mod data;
+mod depot;
 pub mod duel;
 pub mod dull;
 mod events;
@@ -462,6 +464,13 @@ impl Brain {
         let nowhere = nowhere::Nowhere::of(&personality, rng.clone().next_u64());
         let mut pack = pack::Pack::of(&shared.vocation);
         pack.set_supplies(&behavior.pack);
+        pack.depot.preference = (personality.lazy - personality.greedy) * 0.5;
+        pack.depot.contents = shared.people.borrow().depot.clone();
+        let mut notes = Vec::new();
+        if let Some(contents) = &pack.depot.contents {
+            let kinds = contents.items.iter().map(|(id, _)| id).collect::<std::collections::HashSet<_>>().len();
+            notes.push(format!("remembers {kinds} kinds of things in the depot").into());
+        }
         pack.shops.sales = Rc::clone(&shared.sales);
         pack.band = Some((Rc::clone(&shared.bands), shared.owner));
         if shared.people.borrow().promotion.needs_banker {
@@ -542,7 +551,7 @@ impl Brain {
             gets_out: None,
             walks_out: false,
             stays_up: false,
-            notes: Vec::new(),
+            notes,
             finds: Default::default(),
             errand: false,
             savings: false,
@@ -847,7 +856,15 @@ impl Brain {
         if let Some(defs) = &self.behavior.talk {
             self.talker.join(world, now, defs.channel.join_seconds, out);
         }
+        self.pack.depot.active = false;
+        if self.pack.depot.retry.is_some_and(|until| now >= until) {
+            self.pack.depot.retry = None;
+        }
         self.live(world, now, out);
+        self.finish_depot_tick(world, now);
+        if let Some((item, count)) = self.pack.kept.take() {
+            self.notes.push(format!("keeps {count} {}", world.items().name(item)).into());
+        }
         if world.rules.talk.public.is_some() && self.behavior.talk.is_some() {
             let mut people = self.shared.people.borrow_mut();
             self.talker.finds(world, &self.pack, &self.behavior.pack, &mut people, now, &out[before..]);

@@ -19,7 +19,7 @@ use ot_protocol::xtea::XteaKey;
 use ot_protocol::{
     CreatureBlock, CreatureIntro, Direction, Item, Outfit, PartyMark, Place, Position, Skull, Slot, Thing,
 };
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -50,6 +50,10 @@ pub const TELEPORT_TO: Position = Position::new(1015, 1005, FLOOR);
 
 /// Depot lockers set into the north wall of the eastern half.
 pub const LOCKER: u16 = 500;
+pub const CHEST: u16 = 501;
+pub const BOX_I: u16 = 502;
+pub const DEPOT: ot_game::rules::Depot =
+    ot_game::rules::Depot { lockers: &[LOCKER], windows: [LOCKER, CHEST, BOX_I], anywhere: 255 };
 pub const LOCKERS: [Position; 2] = [Position::new(1013, NORTH, FLOOR), Position::new(1015, NORTH, FLOOR)];
 /// A shopkeeper who never moves.
 pub const NPC_NAME: &str = "Rashid";
@@ -74,11 +78,13 @@ pub const ITEMS_XML: &str = r#"<?xml version="1.0"?>
 	<item id="300" name="gold coin" />
 	<item id="400" name="magic forcefield"><attribute key="type" value="teleport" /></item>
 	<item id="500" name="locker"><attribute key="type" value="depot" /></item>
+	<item id="501" name="chest" />
+	<item id="502" name="box I" />
 	<item id="600" name="dead rat" />
 	<item id="700" name="health potion" />
 	<item id="710" name="backpack" />
 	<item id="720" name="cheese" />
-	<item id="730" name="rat pelt" />
+	<item id="730" name="rat pelt"><attribute key="weight" value="100" /></item>
 	<item id="740" name="sword"><attribute key="weaponType" value="sword" /></item>
 </items>
 "#;
@@ -238,6 +244,8 @@ pub fn item_types() -> Vec<ItemType> {
         item(TELEPORT, ItemGroup::None, flag::BLOCK_PATHFIND | flag::ALWAYS_ON_TOP, 0, 2),
         item(COINS, ItemGroup::None, flag::STACKABLE | flag::PICKUPABLE | flag::MOVEABLE, 0, 0),
         item(LOCKER, ItemGroup::Container, flag::BLOCK_SOLID | flag::BLOCK_PROJECTILE | flag::BLOCK_PATHFIND, 0, 0),
+        item(CHEST, ItemGroup::Container, 0, 0, 0),
+        item(BOX_I, ItemGroup::Container, 0, 0, 0),
         item(CORPSE, ItemGroup::Container, 0, 0, 0),
         item(POTION, ItemGroup::None, flag::PICKUPABLE | flag::MOVEABLE, 0, 0),
         item(BACKPACK, ItemGroup::Container, flag::PICKUPABLE | flag::MOVEABLE, 0, 0),
@@ -511,6 +519,7 @@ enum Open {
     Bag,
     /// The body with this place in `State::corpses`.
     Body(usize),
+    Depot(u16),
 }
 
 struct Corpse {
@@ -568,6 +577,7 @@ struct State {
     coins: u8,
     windows_that_shut: u32,
     bags: Vec<(String, Vec<Item>)>,
+    depots: HashMap<String, Vec<Item>>,
     /// What was thrown on the ground, the newest last.
     lying: Vec<(Position, Item)>,
     /// Who has died, once for each time: they come back in the temple, with less experience.
@@ -1161,8 +1171,42 @@ impl State {
         self.players[who].open.iter().find(|(_, open)| *open == Open::Bag).map(|(cid, _)| *cid)
     }
 
+    fn open_depot(&mut self, who: usize, at: Place, item_id: u16, index: u8) {
+        let player = &self.players[who];
+        let near = |pos: Position| player.pos.z == pos.z && player.pos.distance(pos) <= 1;
+        let inside = |outer| {
+            matches!(at, Place::Held { container, index: 0 }
+            if player.open.contains(&(container, Open::Depot(outer))))
+        };
+        let (name, capacity, items) = match item_id {
+            LOCKER if matches!(at, Place::Ground { pos, stack: 1 } if is_locker(pos) && near(pos)) => {
+                ("locker", 3, vec![Item::new(CHEST)])
+            }
+            CHEST if inside(LOCKER) => ("chest", 20, vec![Item::new(BOX_I)]),
+            BOX_I if inside(CHEST) => ("box I", 32, self.depots.get(&player.name).cloned().unwrap_or_default()),
+            _ => return self.refuse(who, "Sorry, not possible."),
+        };
+        let open = &mut self.players[who].open;
+        open.retain(|(n, _)| *n != index);
+        open.push((index, Open::Depot(item_id)));
+        self.send_msg(
+            who,
+            &ServerMsg::ContainerOpen {
+                id: index,
+                item: Item::new(item_id),
+                name: name.into(),
+                capacity,
+                has_parent: item_id != LOCKER,
+                items,
+            },
+        );
+    }
+
     fn use_item(&mut self, id: u32, at: Place, item_id: u16, index: u8, now: tokio::time::Instant) {
         let Some(who) = self.index(id) else { return };
+        if DEPOT.windows.contains(&item_id) {
+            return self.open_depot(who, at, item_id, index);
+        }
         let Place::Ground { pos, .. } = at else {
             if at == Place::Worn(Slot::Back) && item_id == BACKPACK {
                 // Using an open container closes it.
@@ -1221,6 +1265,18 @@ impl State {
         }
     }
 
+    fn remove_from_slot(&mut self, who: usize, slot: u8, item: Item, count: u32) {
+        let cid = self.bag_open(who).expect("the bag is open");
+        if count == item.count() {
+            self.players[who].bag.remove(usize::from(slot));
+            self.send_msg(who, &ServerMsg::ContainerRemove { id: cid, slot });
+        } else {
+            let rest = Item { id: item.id, subtype: Some((item.count() - count) as u8) };
+            self.players[who].bag[usize::from(slot)] = rest;
+            self.send_msg(who, &ServerMsg::ContainerUpdate { id: cid, slot, item: rest });
+        }
+    }
+
     /// Out of the backpack on the ground.
     fn throw(&mut self, who: usize, slot: u8, item_id: u16, count: u8, at: Position) {
         let item = self.players[who].bag.get(usize::from(slot)).copied().filter(|item| item.id == item_id);
@@ -1230,15 +1286,7 @@ impl State {
             return self.refuse(who, "Sorry, not possible.");
         };
         let count = u32::from(count).clamp(1, item.count());
-        let cid = self.bag_open(who).expect("it threw out of it");
-        if count == item.count() {
-            self.players[who].bag.remove(usize::from(slot));
-            self.send_msg(who, &ServerMsg::ContainerRemove { id: cid, slot });
-        } else {
-            let rest = Item { id: item.id, subtype: Some((item.count() - count) as u8) };
-            self.players[who].bag[usize::from(slot)] = rest;
-            self.send_msg(who, &ServerMsg::ContainerUpdate { id: cid, slot, item: rest });
-        }
+        self.remove_from_slot(who, slot, item, count);
         let thrown = Item { id: item.id, subtype: item.subtype.map(|_| count as u8) };
         self.lying.push((at, thrown));
         self.show_lying(at, Some(thrown));
@@ -1260,10 +1308,45 @@ impl State {
         self.events.push(SimEvent::PickedUp { who, item: item_id, count: item.count() });
     }
 
+    fn deposit(&mut self, who: usize, slot: u8, id: u16, count: u8, window: u8) {
+        let player = &self.players[who];
+        let Some(item) = player.bag.get(usize::from(slot)).copied().filter(|it| it.id == id) else {
+            return self.refuse(who, "Sorry, not possible.");
+        };
+        if !player.open.contains(&(window, Open::Depot(BOX_I)))
+            || count == 0
+            || u32::from(count) > item.count()
+            || !LOCKERS.iter().any(|at| player.pos.z == at.z && player.pos.distance(*at) <= 1)
+        {
+            return self.refuse(who, "Sorry, not possible.");
+        }
+        let contents = self.depots.entry(player.name.clone()).or_default();
+        if contents.len() >= 32 {
+            return self.refuse(who, "There is not enough room.");
+        }
+        let moved = Item { id, subtype: item.subtype.map(|_| count) };
+        let pile =
+            contents.iter().position(|it| it.id == id && it.subtype.is_some() && it.count() + moved.count() <= 100);
+        let change = if let Some(i) = pile {
+            contents[i].subtype = Some((contents[i].count() + moved.count()) as u8);
+            ServerMsg::ContainerUpdate { id: window, slot: i as u8, item: contents[i] }
+        } else {
+            contents.insert(0, moved);
+            ServerMsg::ContainerAdd { id: window, item: moved }
+        };
+        self.remove_from_slot(who, slot, item, u32::from(count));
+        self.send_msg(who, &change);
+    }
+
     /// Out of an open body into the backpack, out of that on the ground, and back.
     fn move_thing(&mut self, id: u32, from: Place, item_id: u16, to: Place, count: u8) {
         let Some(who) = self.index(id) else { return };
         match (from, to) {
+            (Place::Held { container, index }, Place::Held { container: window, index: 255 })
+                if self.bag_open(who) == Some(container) =>
+            {
+                return self.deposit(who, index, item_id, count, window);
+            }
             (Place::Held { container, index }, Place::Ground { pos, .. }) if self.bag_open(who) == Some(container) => {
                 return self.throw(who, index, item_id, count, pos);
             }
@@ -1750,6 +1833,17 @@ impl Sim {
     /// bites for up to `max_hit`. Returns its creature id.
     pub fn add_monster(&self, name: &str, pos: Position, health: u32, max_hit: u32) -> u32 {
         self.state.lock().unwrap().add_monster(name, pos, health, max_hit)
+    }
+
+    pub fn give(&self, name: &str, item: Item) {
+        let mut state = self.state.lock().unwrap();
+        let who = state.players.iter().position(|p| p.name == name).expect("player online");
+        state.put_in_bag(who, item);
+    }
+
+    /// The character keeps this box across logins.
+    pub fn depot_of(&self, name: &str) -> Vec<Item> {
+        self.state.lock().unwrap().depots.get(name).cloned().unwrap_or_default()
     }
 
     /// What the player carries in its backpack.

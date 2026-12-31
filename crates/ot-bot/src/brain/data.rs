@@ -79,6 +79,7 @@ pub enum Action {
         min: f64,
         max: f64,
     },
+    Depot,
     /// Errands at shop NPCs, in this order.
     Shop {
         errands: Vec<Errand>,
@@ -506,8 +507,10 @@ pub const MAX_PLAN_STEPS: usize = 500;
 /// bot remembers whom it just greeted, or two bots could answer each other for ever.
 const MAX_REACTION_DELAY: f64 = 30.0;
 
-const ACTIONS: [&str; 13] =
-    ["wait", "idle", "offline", "say", "walk_to", "gather", "hunt", "part", "shop", "bank", "sail", "turn", "plan"];
+const ACTIONS: [&str; 14] = [
+    "wait", "idle", "offline", "say", "walk_to", "gather", "hunt", "part", "depot", "shop", "bank", "sail", "turn",
+    "plan",
+];
 
 fn parse_step(value: &Value, at: String, check_line: &dyn Fn(&str) -> Result<()>) -> Result<StepDef> {
     let mut f = Fields::new(value, at.clone())?;
@@ -566,6 +569,10 @@ fn parse_step(value: &Value, at: String, check_line: &dyn Fn(&str) -> Result<()>
             }
             Action::Say { lines }
         }
+        "depot" => match f.required_text("depot")? {
+            "store" => Action::Depot,
+            _ => bail!("{at}: expected depot = \"store\""),
+        },
         "shop" => {
             let wrong = || anyhow!("{at}: `shop` is a list of errands ({})", Errand::NAMES);
             let named = match f.get("shop") {
@@ -1223,6 +1230,10 @@ impl Behavior {
                                     let free_ounces = f.tiles_in("free_ounces", 0, u32::MAX / 100)?.unwrap_or(0);
                                     let food = f.tiles_in("food", 0, 100)?.unwrap_or(0);
                                     let worth = f.tiles_in("worth", 1, 1_000_000)?;
+                                    let share = f.number_in("sell_share", 0.0, 1.0)?.unwrap_or(0.02);
+                                    pack.collect = f
+                                        .number_in("effort", 0.0, 1e12)?
+                                        .map(|effort| super::collect::Limits { effort, share });
                                     let mut keep = Vec::new();
                                     if f.has("keep") {
                                         for item in f.list("keep")? {

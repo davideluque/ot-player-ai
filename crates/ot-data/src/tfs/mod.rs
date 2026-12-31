@@ -82,7 +82,20 @@ impl Reader for Tfs {
             .map(|b| outfits::looks(&String::from_utf8_lossy(&b)))
             .unwrap_or_default();
         drop(bytes);
-        Ok(GameData { items, map, map_id, spawns, npcs, monsters, passages, spells, foods, looks, blocked_words })
+        Ok(GameData {
+            items,
+            map,
+            map_id,
+            spawns,
+            npcs,
+            monsters,
+            passages,
+            spells,
+            foods,
+            looks,
+            blocked_words,
+            ingredients: Default::default(),
+        })
     }
 }
 

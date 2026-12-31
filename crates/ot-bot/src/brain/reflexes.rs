@@ -2279,7 +2279,7 @@ impl Brain {
             self.status.reflex.clear();
         }
         // Nor does what the bot carries: the backpack stays open, and it eats.
-        if !self.reflexes.remedy_pending(now) {
+        if !self.reflexes.remedy_pending(now) && !self.pack.depot.at_booth() {
             self.pack.tick(world, now, &mut self.rng, out);
             if let Some(eat) = &self.behavior.pack.eat {
                 if let Some(meal) = self.pack.eat(eat, world, &self.shared.knowledge, &mut self.rng, now, out) {

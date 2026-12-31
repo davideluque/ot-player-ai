@@ -19,7 +19,7 @@
 use crate::npcs::{Npc, Promotion, Sail, Ware};
 use crate::tfs::lua_table::{self, Table, Value};
 use crate::DataError;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -176,14 +176,38 @@ pub fn parse(source: &str) -> Option<Script> {
     })
 }
 
+fn addon_items(source: &str, ingredients: &mut HashSet<u16>) {
+    let mut addon = false;
+    let mut costs = Vec::new();
+    lua_table::calls(source, |method, args| match method {
+        "addOutfitAddon" => addon = true,
+        "removeItem" => {
+            if let Some(id) = args.split([',', ')']).next().and_then(|s| s.trim().parse::<u16>().ok()) {
+                costs.push(id);
+            }
+        }
+        _ => {}
+    });
+    if addon {
+        ingredients.extend(costs);
+    }
+}
+
 /// Every NPC of the folder, by the name the spawn file knows it by, in lower case.
-pub fn load(dir: &Path) -> Result<HashMap<String, Script>, DataError> {
-    let entries = std::fs::read_dir(dir).map_err(|source| DataError::Io { path: dir.display().to_string(), source })?;
+pub fn load(dir: &Path, ingredients: &mut HashSet<u16>) -> Result<HashMap<String, Script>, DataError> {
+    let entries = match std::fs::read_dir(dir) {
+        Ok(entries) => entries,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(HashMap::new()),
+        Err(source) => return Err(DataError::Io { path: dir.display().to_string(), source }),
+    };
     let mut paths: Vec<_> = entries.flatten().map(|entry| entry.path()).collect();
     paths.sort();
     let mut scripts = HashMap::new();
     for path in paths.iter().filter(|path| path.extension().is_some_and(|x| x == "lua")) {
-        if let Some(script) = parse(&String::from_utf8_lossy(&crate::read_file(path)?)) {
+        let bytes = crate::read_file(path)?;
+        let source = String::from_utf8_lossy(&bytes);
+        addon_items(&source, ingredients);
+        if let Some(script) = parse(&source) {
             scripts.insert(script.name.to_lowercase(), script);
         }
     }
