@@ -1,6 +1,6 @@
-//! A change of skull or creature id does not buy another roll.
+//! A meeting outlasts a change of creature id. A refusal on white still leaves red open.
 
-use super::{colour, reachable, Brain, Hunt, Position, World};
+use super::{reachable, Brain, Hunt, Position, World};
 use crate::brain::pace;
 use crate::world::Creature;
 use ot_game::{CreatureKind, Direction, Skull};
@@ -18,6 +18,7 @@ pub(super) struct Meeting {
     pub(super) decide_at: Option<f64>,
     pub(super) ready: bool,
     pub(super) decided: bool,
+    pub(super) white_only: bool,
     pub(super) fought: bool,
     pub(super) joining: Option<u32>,
 }
@@ -79,7 +80,10 @@ impl Brain {
                 continue;
             }
             let key = c.name.to_lowercase();
-            if !enabled && !hunt.meetings.contains_key(&key) {
+            let considers = enabled && self.behavior.hunts.considers(c.skull);
+            // Keep earlier sightings for the login delay, even if the mark changes.
+            let track = enabled && (c.skull != Skull::White || considers);
+            if !track && !hunt.meetings.contains_key(&key) {
                 continue;
             }
             let meeting = hunt.meetings.entry(key.clone()).or_default();
@@ -88,11 +92,18 @@ impl Brain {
             }
             meeting.id = Some(c.id);
             meeting.seen = now;
-            if !enabled || colour(c.skull).is_none() || now < meeting.retry_at {
+            if !considers || now < meeting.retry_at {
                 continue;
             }
-            // Only a refusal alone can be reconsidered. Check both players in our own view,
-            // including while we wait for the reaction or for a monster to let go.
+            // A white refusal still holds if the skull fades again while we think.
+            if meeting.white_only && !meeting.fought {
+                if meeting.decided && c.skull != Skull::White {
+                    meeting.decide_at = None;
+                }
+                meeting.decided = c.skull == Skull::White;
+            }
+            // Only a refusal alone leaves a chance to join. Keep checking both players
+            // while we wait for the reaction or for a monster to let go.
             let can_join = self.behavior.hunts.joins > 0.0 && hunt.chase.is_none() && !meeting.fought;
             if can_join && (!meeting.decided || meeting.joining.is_none()) {
                 let friend = super::friend_hunting(&self.shared, world, &self.shared.people.borrow(), &key);
@@ -100,10 +111,12 @@ impl Brain {
                     meeting.joining = Some(id);
                     if meeting.decided {
                         meeting.decided = false;
+                        meeting.white_only = false;
                         meeting.decide_at = None;
                     }
                 } else if meeting.joining.is_some() {
                     meeting.decided = true;
+                    meeting.white_only = false;
                 }
             }
             if meeting.decided {

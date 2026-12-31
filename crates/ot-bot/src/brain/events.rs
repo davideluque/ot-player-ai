@@ -233,6 +233,9 @@ impl Brain {
         self.saw_player_fall(world, events, now);
         if died {
             self.finish_skull_hunt("died in the fight", now);
+        } else if self.skull_hunt.target().is_some_and(|id| events.contains(&Event::SkullGone { id })) {
+            self.finish_skull_hunt("the skull is gone", now);
+            self.mover.stop();
         }
         let mut people = self.shared.people.borrow_mut();
         people.highest_level = people.highest_level.max(self.level_alive);

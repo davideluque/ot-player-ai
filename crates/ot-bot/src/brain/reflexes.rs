@@ -1014,7 +1014,7 @@ impl Reflexes {
     fn may_answer(&self, around: &Surroundings, me: Me, foe: &Creature, now: f64) -> bool {
         let world = around.world;
         let fresh = |(id, at)| id == foe.id && now - at <= LET_GO_SECONDS;
-        let hunted = me.skull_target == Some(foe.id) && matches!(foe.skull, Skull::Red | Skull::Black);
+        let hunted = me.skull_target == Some(foe.id) && super::skull_hunt::colour(foe.skull).is_some();
         (hunted || me.fights == Some(foe.id))
             // It may be the burn that still hurts, and not they.
             && !self.lingers(world.conditions, now)
@@ -1789,6 +1789,11 @@ impl Reflexes {
         self.they_stopped(id);
         self.hardest.remove(&name);
         self.truces.push(Truce { id: Some(id), name, until });
+    }
+
+    #[cfg(test)]
+    pub(super) fn truce_count(&self) -> usize {
+        self.truces.len()
     }
 
     pub(super) fn return_blow(&self, name: &str, at: f64) -> bool {

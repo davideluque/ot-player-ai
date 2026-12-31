@@ -993,9 +993,7 @@ impl Brain {
             behavior.temperaments.may_hunt(name)
                 && (attack_real || online.borrow().contains(&name.to_lowercase()))
                 && (!bands.borrow().peace.holds(name, clock() as u64) || bots.borrow().contains(&name.to_lowercase()))
-                && !(hunts
-                    && company::by_name(world, name)
-                        .is_some_and(|c| matches!(c.skull, ot_game::Skull::Red | ot_game::Skull::Black)))
+                && !(hunts && company::by_name(world, name).is_some_and(|c| behavior.hunts.considers(c.skull)))
         };
         let hands_off = nearby.gives_way || people.keeps_hands_off(now);
         let company = self.join_company(world, &hunt, &fight, &mut people, now, out);
