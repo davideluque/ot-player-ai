@@ -988,11 +988,11 @@ impl Brain {
         // The ordinary prowler gets no second choice about a skull, even on another bot.
         let hunts = self.behavior.hunts.skulls;
         let bands = Rc::clone(&self.shared.bands);
-        let clock = self.clock;
+        let (bots, clock) = (Rc::clone(&self.shared.bots), self.clock);
         let fair_game = move |name: &str| {
             behavior.temperaments.may_hunt(name)
                 && (attack_real || online.borrow().contains(&name.to_lowercase()))
-                && !bands.borrow().peace.holds_this_turn(name, clock)
+                && (!bands.borrow().peace.holds(name, clock() as u64) || bots.borrow().contains(&name.to_lowercase()))
                 && !(hunts
                     && company::by_name(world, name)
                         .is_some_and(|c| matches!(c.skull, ot_game::Skull::Red | ot_game::Skull::Black)))

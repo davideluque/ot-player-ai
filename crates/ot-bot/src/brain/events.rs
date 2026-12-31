@@ -340,9 +340,8 @@ impl Brain {
         {
             return;
         }
-        let mut bands = self.shared.bands.borrow_mut();
-        if !bands.peace.is_empty() && self.shared.people.borrow().breaks_peace(&player.name, now) {
-            bands.peace.end(&player.name);
+        if self.shared.people.borrow().breaks_peace(&player.name, now) {
+            self.shared.bands.borrow_mut().peace.end(&player.name);
         }
     }
 

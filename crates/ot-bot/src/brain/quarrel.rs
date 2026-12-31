@@ -175,7 +175,7 @@ impl Brain {
                 && winnable
                 && self.behavior.temperaments.may_hunt(name)
                 && self.may_fight(name)
-                && !self.shared.bands.borrow().peace.holds_this_turn(name, self.clock),
+                && !self.left_in_peace(name),
         }
     }
 }

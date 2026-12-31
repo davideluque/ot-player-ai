@@ -137,7 +137,8 @@ impl Brain {
         if !fell(*id) {
             return;
         }
-        let (_, name, _) = self.reflexes.last_player_struck.take().unwrap();
+        let name = name.clone();
+        self.reflexes.last_player_struck = None;
         self.shared.people.borrow_mut().avenged(&name);
         self.leave_in_peace(&name, true);
     }
@@ -191,7 +192,7 @@ impl Brain {
         if !self.behavior.temperaments.may_hunt(&foe.name) {
             return Err("on the list of players to leave in peace");
         }
-        if self.shared.bands.borrow().peace.holds_this_turn(&foe.name, self.clock) {
+        if self.shared.bands.borrow().peace.holds(&foe.name, (self.clock)() as u64) {
             return Err("leaving them in peace");
         }
         if people.tie(&foe.name).good() || self.hunts_beside(&foe.name) || company::in_a_party(foe.party_shield) {
@@ -706,9 +707,17 @@ runes = [{ name = "bolt rune", vocations = ["druid"], count = 5, health = 500, k
     }
 
     #[test]
-    fn a_fallen_bot_is_spared_even_by_a_different_prowler() {
-        let (mut killer, mut world) = prowler(Skull::None, true);
-        let (mut next, mut elsewhere) = prowler(Skull::None, true);
+    fn a_fallen_player_is_spared_by_other_prowlers_a_fallen_bot_only_by_skull_hunts() {
+        for bot in [false, true] {
+            a_second_prowler_meets_the_fallen(bot);
+        }
+    }
+
+    fn a_second_prowler_meets_the_fallen(bot: bool) {
+        let (mut killer, mut world) = prowler(Skull::None, bot);
+        let (mut next, mut elsewhere) = prowler(Skull::None, bot);
+        killer.personality.brave = 1.0;
+        next.personality.brave = 1.0;
         world.creatures.get_mut(&ANA).unwrap().health_percent = 20;
         elsewhere.creatures.get_mut(&ANA).unwrap().health_percent = 20;
         next.shared.owner = 2;
@@ -720,9 +729,9 @@ runes = [{ name = "bolt rune", vocations = ["druid"], count = 5, health = 500, k
         turn(&mut killer, &world, 3.0);
         assert!(next.shared.people.borrow().seconds_since_pick(1.0).is_none());
         next.clock = || 359_199.0;
-        for now in [1.0, 2.0, 4.0, 7.0, 9.0] {
-            assert!(!turn(&mut next, &elsewhere, now).contains(&Deed::Attack(ANA)));
-        }
+        let struck =
+            [1.0, 2.0, 4.0, 7.0, 9.0].iter().any(|&now| turn(&mut next, &elsewhere, now).contains(&Deed::Attack(ANA)));
+        assert_eq!(struck, bot);
         let bands = next.shared.bands.borrow();
         assert!(bands.peace.holds("Ana", 359_199));
         assert!(!bands.peace.holds("Ana", 359_200));
