@@ -161,9 +161,12 @@ impl Brain {
                 visit.fallback = None;
             }
         }
+        self.skull_hunt.saw_death(events);
         let died = events.contains(&Event::Died);
         let visit = self.visit.as_ref().map(|v| v.center);
         if died {
+            let both = self.skull_hunt.target().is_some_and(|id| world.dead_creature(id).is_some());
+            self.finish_skull_hunt("died in the fight", both, now);
             self.in_city = None;
             // Death makes the pack forget which bag was open.
             self.finish_visit(world, now);
@@ -171,6 +174,7 @@ impl Brain {
             // Several updates can arrive between turns.
             self.update_visit(world);
         }
+        self.reflexes.update_truces(world, now);
         self.reflexes.on_events(events, world.rules, now);
         self.pack.on_events(events, world.rules, now);
         if self.pack.shops.balance_heard_at() == now {
@@ -209,6 +213,9 @@ impl Brain {
                     people.happened(News::Level, new.to_string(), now);
                 }
             }
+            if let Event::CreatureGone { id } = event {
+                self.skull_hunt.gone(*id);
+            }
             if let Event::Message { text, .. } = event {
                 self.on_blow(world, text, now);
             }
@@ -231,9 +238,11 @@ impl Brain {
         if died {
             self.shared.bands.borrow_mut().gone(self.shared.owner);
             let recent = self.last_blow.take().filter(|(at, ..)| now - at < temperament::KILLED_WITHIN_SECONDS);
-            if let Some((_, CreatureKind::Player, name)) = &recent {
+            if let Some((at, CreatureKind::Player, name)) = &recent {
                 // The first blow may have killed it before it had a turn.
-                people.facts.push(Fact::Attacked(name.clone()));
+                if !people.picked_on(name, *at) {
+                    people.facts.push(Fact::Attacked(name.clone()));
+                }
             } else if let Some(center) = world.pos.and_then(|here| self.ground_at(here)) {
                 let at = crate::wardrobe::today();
                 people.hunted_at(center, |h| (h.died_level, h.died_at) = (self.level_alive, at));
@@ -340,7 +349,7 @@ impl Brain {
             };
             self.last_blow = player.or_else(monster).map(|c| (now, c.kind, c.name.clone()));
             // A reply to our help belongs to that fight, even if it kills us.
-            if player.is_some_and(|c| self.reflexes.helping == Some(c.id)) {
+            if self.reflexes.return_blow(by, now) || player.is_some_and(|c| self.reflexes.helping == Some(c.id)) {
                 return;
             }
         }

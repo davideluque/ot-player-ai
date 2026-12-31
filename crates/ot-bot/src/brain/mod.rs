@@ -41,6 +41,7 @@ pub mod reflexes;
 pub mod relations;
 pub mod rescue;
 pub mod shopping;
+mod skull_hunt;
 mod skulls;
 mod supplies;
 pub mod talk;
@@ -257,7 +258,7 @@ struct Nearby {
     island: bool,
     beginner: bool,
     blows: Vec<(u32, f64)>,
-    watching: bool,
+    watching: Option<bool>,
     gives_way: bool,
 }
 
@@ -306,6 +307,7 @@ pub struct Brain {
     /// The player it goes along with, if any.
     company: company::Company,
     skulls: HashMap<String, skulls::Decision>,
+    skull_hunt: skull_hunt::Hunt,
     /// When a player last struck somebody it goes along with.
     mate_struck_at: Option<f64>,
     /// Leading a band: the goal whose plan it is for, and who falls behind.
@@ -500,6 +502,7 @@ impl Brain {
             manners: manners::Manners::default(),
             company: company::Company::default(),
             skulls: HashMap::new(),
+            skull_hunt: Default::default(),
             mate_struck_at: None,
             band_goal: None,
             looking_back: band::LookingBack::default(),
@@ -686,6 +689,7 @@ impl Brain {
     }
 
     pub fn leave(&mut self, out: &mut Vec<Deed>) {
+        self.finish_skull_hunt("leaving the game", false, self.skull_hunt.turn);
         self.reflexes.stand_down(&mut self.mover, out);
         self.pack.leave_the_bodies(out);
         self.end_trip();
@@ -720,6 +724,7 @@ impl Brain {
             brave,
             careful: false,
             fights: None,
+            skull_target: None,
             harmless,
             on_its_way: false,
             in_company: false,
@@ -904,8 +909,15 @@ impl Brain {
         let place = if beginner { self.ground_here(here, now).map(|g| g.center) } else { None };
         self.company.sees_beginner(place, now);
         self.reflexes.let_go(world, &self.shared.knowledge, here);
+        self.meet_skulls(world, here, now);
+        self.keep_the_peace(world, now, out);
+        self.reflexes.update_truces(world, now);
         let blows = self.reflexes.blows_of_players(world, now);
-        let watching = self.sees_skulls(world, here, &blows, now);
+        let watching = self.skull_hunt.due().is_empty().then(|| {
+            let people = Rc::clone(&self.shared.people);
+            let mut people = people.borrow_mut();
+            self.sees_skulls(world, here, &blows, &mut people, now)
+        });
         self.answer_place(now, out);
         let gives_way = !self.skulls.is_empty() || self.company.gives_way(now, self.behavior.company.stay_away_minutes);
         if gives_way {
@@ -916,7 +928,12 @@ impl Brain {
 
     fn live(&mut self, world: &World, now: f64, out: &mut Vec<Deed>) {
         let before = out.len();
-        let Some(here) = world.pos else { return };
+        let Some(here) = world.pos else {
+            if self.skull_hunt.target().is_some() {
+                self.keep_the_peace(world, now, out);
+            }
+            return;
+        };
         let bots = Rc::clone(&self.shared.bots);
         let is_bot = move |name: &str| bots.borrow().contains(&name.to_lowercase());
         let nearby = self.notice_players(world, here, &is_bot, now, out);
@@ -924,7 +941,6 @@ impl Brain {
         // Whether it is on its way somewhere: a new plan has yet to set out.
         let walking = *self.mover.state() == crate::mover::MoveState::Moving;
         self.feels_the_hour(world, now);
-        self.keep_the_peace(world, now, out);
         out.append(&mut self.outbox);
         self.shared.people.borrow_mut().here = world.pos;
         self.answer_complaints(now, out);
@@ -948,6 +964,7 @@ impl Brain {
         let (urge, asked_lately) = self.react_to_danger(world, &hunt, &mut fight, &mut people, &is_bot, now, out);
         if let Some(urge) = urge {
             self.act_on_urge(world, urge, now, out);
+            self.pursued(world, &mut people, now);
             return;
         }
         let Hunt { hunter, own_plans, .. } = hunt;
@@ -966,7 +983,15 @@ impl Brain {
         let (mut at_a_shop, mut at_the_bank) = (false, false);
         let attack_real = self.behavior.temperaments.real_players == RealPlayers::Full;
         let online = Rc::clone(&self.shared.online);
-        let fair_game = move |name: &str| attack_real || online.borrow().contains(&name.to_lowercase());
+        // The ordinary prowler gets no second choice about a skull, even on another bot.
+        let hunts = self.behavior.hunts.skulls;
+        let fair_game = move |name: &str| {
+            behavior.temperaments.may_hunt(name)
+                && (attack_real || online.borrow().contains(&name.to_lowercase()))
+                && !(hunts
+                    && company::by_name(world, name)
+                        .is_some_and(|c| matches!(c.skull, ot_game::Skull::Red | ot_game::Skull::Black)))
+        };
         let hands_off = nearby.gives_way || people.keeps_hands_off(now);
         let company = self.join_company(world, &hunt, &fight, &mut people, now, out);
         let in_company = company.is_some();
@@ -1042,6 +1067,7 @@ impl Brain {
 impl Drop for Brain {
     /// A bot that leaves the game keeps no spot.
     fn drop(&mut self) {
+        self.drop_skull_claim();
         self.shared.claims.borrow_mut().release(self.shared.owner);
         self.shared.claims.borrow_mut().hunts_no_more(self.shared.owner);
         self.shared.bands.borrow_mut().gone(self.shared.owner);

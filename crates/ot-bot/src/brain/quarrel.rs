@@ -171,7 +171,7 @@ impl Brain {
             brave: eye.brave,
             patient: eye.patient,
             odds: foe.map(|foe| duel::odds(eye, foe, people)),
-            may_fight: begins && winnable && self.may_fight(name),
+            may_fight: begins && winnable && self.behavior.temperaments.may_hunt(name) && self.may_fight(name),
         }
     }
 }

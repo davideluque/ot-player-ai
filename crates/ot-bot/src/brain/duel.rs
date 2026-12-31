@@ -291,6 +291,7 @@ pub struct Eye<'a> {
     pub reaction: f64,
     /// Its health has it running already.
     pub fleeing: bool,
+    pub hunted: Option<u32>,
     pub temper: &'a Temperament,
     pub lines: &'a Lines,
 }
@@ -352,14 +353,20 @@ impl Duels {
             if !foe.visible || foe.pos.z != here.z || eye.knowledge.is_safe(foe.pos) || foe.health_percent == 0 {
                 return Advice::default();
             }
-            people.facts.push(Fact::Attacked(foe.name.clone()));
+            let losing = eye.hunted == Some(*id);
+            if losing && !eye.fleeing && odds(eye, foe, people).ratio() >= GOING_BADLY {
+                return Advice::default();
+            }
+            if !losing {
+                people.facts.push(Fact::Attacked(foe.name.clone()));
+            }
             self.current = Some(Duel {
                 id: *id,
                 name: foe.name.clone(),
-                choice: Choice::Warn,
+                choice: if losing { Choice::Run } else { Choice::Warn },
                 way_out: None,
-                acts_at: now + eye.reaction + rng.range(0.2, 0.6),
-                decided: false,
+                acts_at: if losing { now } else { now + eye.reaction + rng.range(0.2, 0.6) },
+                decided: losing,
                 // Asked to stop once already: that was the warning.
                 warned_at: self.past.get(&foe.name).filter(|past| past.warned).map(|past| past.at),
                 misjudged: rng.range(0.8, 1.25),
@@ -510,7 +517,7 @@ pub fn way_out(knowledge: &Knowledge, here: Position, foe: Position, rng: &mut R
 
 /// Our own haste or boots can exaggerate the gap. Use the higher estimate
 /// from our speed and a new character's. Below that speed assume a slow spell.
-fn level_of(world: &World, foe: &Creature, blow: f64) -> f64 {
+pub(super) fn level_of(world: &World, foe: &Creature, blow: f64) -> f64 {
     let mine = f64::from(world.stats.level);
     let walking = &world.rules.walking;
     let my_speed = world.me().map_or(walking.usual_speed, |me| me.speed);
@@ -554,6 +561,7 @@ pub(super) struct Encounter<'a> {
     pub(super) blows: &'a [(u32, f64)],
     pub(super) gives_way: bool,
     pub(super) harmless: bool,
+    pub(super) careful: bool,
     pub(super) with: Option<ot_game::rules::FightsWith>,
 }
 
@@ -583,14 +591,23 @@ impl Brain {
 
     /// Drops any target the bot may not fight, whatever led to it.
     pub(super) fn keep_the_peace(&mut self, world: &World, now: f64, out: &mut Vec<Deed>) {
+        // Even under "full", and even for another bot, the hunt needs fresh permission.
+        if self.skull_hunt.target().is_some() {
+            let allowed = self.guard_skull_hunt(world, now);
+            self.reflexes.keep_the_peace(world, |_| allowed, out);
+            return;
+        }
         // One who attacks may be fought off, and nobody a moment longer than they do.
         let defends = self.behavior.temperaments.real_players == RealPlayers::Defend;
-        let attackers = if defends { self.names_of_attackers(world, now) } else { Vec::new() };
+        let players = &self.behavior.temperaments;
+        let attackers =
+            if defends || !players.never_hunted.is_empty() { self.names_of_attackers(world, now) } else { Vec::new() };
         let helping = self.reflexes.helping.and_then(|id| world.creatures.get(&id));
         let may_fight = |name: &str| {
-            self.may_fight(name)
-                || attackers.iter().any(|at| at == name)
-                || (defends && helping.is_some_and(|c| c.name == name))
+            let defence = attackers.iter().any(|at| at == name) || helping.is_some_and(|c| c.name == name);
+            let allowed = self.may_fight(name);
+            !self.reflexes.return_blow(name, now)
+                && ((allowed && players.may_hunt(name)) || (defence && (defends || allowed)))
         };
         let may_fight: Vec<String> = world
             .visible_creatures()
@@ -629,10 +646,12 @@ impl Brain {
         }
         let brave = self.personality.brave;
         let bare = self.bare;
-        let careful = careful || bare || watching;
         let harmless = self.is_harmless(hunter, &hunt.stock, now);
-        let encounter = Encounter { here, blows, gives_way, harmless, with };
+        let careful = careful || bare;
+        let encounter = Encounter { here, blows, gives_way, harmless, careful, with };
         let response = self.face_players(world, encounter, &hunt.stock, people, now, out);
+        let watching = watching.unwrap_or_else(|| self.sees_skulls(world, here, blows, people, now));
+        let careful = careful || watching;
         Fight { here, nearby, brave, bare, careful, harmless, walking, response }
     }
 
@@ -645,7 +664,7 @@ impl Brain {
         now: f64,
         out: &mut Vec<Deed>,
     ) -> Response {
-        let Encounter { here, blows, gives_way, harmless, with } = encounter;
+        let Encounter { here, blows, gives_way, harmless, careful, with } = encounter;
         let supplies::Stock { kit, mana, by_wand, .. } = *stock;
         let brave = self.personality.brave;
         let defs = &self.behavior.reflexes;
@@ -667,6 +686,8 @@ impl Brain {
         };
         let vocation = self.pack.vocation();
         let heals = mana > MANA_OUT || !self.reflexes.out_of_potions(defs, world, vocation, self.pack.at_hand(world));
+        let hunted = self.skull_hunt.target().filter(|&id| matches!(blows, [(who, _)] if *who == id));
+        let low = |flee: &reflexes::Flee| self.reflexes.low_health(flee, world, brave, careful);
         let eye = Eye {
             world,
             knowledge: &self.shared.knowledge,
@@ -679,7 +700,8 @@ impl Brain {
             brave,
             patient: self.personality.patient,
             reaction,
-            fleeing: self.fleeing,
+            fleeing: self.fleeing || (hunted.is_some() && defs.flee.as_ref().is_some_and(low)),
+            hunted,
             temper: &self.temper,
             lines: &self.behavior.temperaments.lines,
         };
@@ -699,19 +721,24 @@ impl Brain {
             let (lines, voice) = (&self.behavior.temperaments.quarrel_lines, &mut self.voice);
             self.quarrels.answer(&name, &mood, lines, people, voice, &mut self.rng, now);
         }
-        let request = self.request_for_help(world, &eye, here, may_fight, people, now);
-        if let Some(id) = stopped {
-            self.reflexes.they_stopped(id);
-        }
+        let armed = kit.armed == pack::Armed::Ready;
         let busy = world.dead
             || runs
             || stays
             || !blows.is_empty()
             || harmless
-            || kit.armed != pack::Armed::Ready
+            || !armed
+            || self.skull_hunt.target().is_some()
             || self.rescuer.whom().is_some();
         // Monsters come first, for whoever helps as for whoever is struck.
         let held_up = monsters > 0 || self.reflexes.target().is_some_and(|id| self.reflexes.helping != Some(id));
+        let occupied = busy || held_up || self.reflexes.helping.is_some();
+        let choice = |&id: &u32| (id, self.skull_choice(&eye, people, &world.creatures[&id], armed, occupied, now));
+        let choices: Vec<_> = self.skull_hunt.due().iter().map(choice).collect();
+        let request = self.request_for_help(world, &eye, here, may_fight, people, now);
+        if let Some(id) = stopped {
+            self.reflexes.they_stopped(id);
+        }
         let help = self.friends(world, people, request, busy, now, out).filter(|_| !held_up);
         let helping = match help {
             Some(reflexes::Urge::Fight { id }) => Some(id),
@@ -721,6 +748,7 @@ impl Brain {
             self.reflexes.stand_down(&mut self.mover, out);
         }
         self.reflexes.helping = helping;
+        self.choose_skull(world, &choices, help.is_some());
         let fights = fights.or(helping);
         Response { monsters, at_it, advice: Advice { fights, ..advice }, help, begins, easy, hides }
     }
@@ -924,6 +952,7 @@ mod tests {
                     patient: self.patient,
                     reaction: 0.4,
                     fleeing: false,
+                    hunted: None,
                     temper: &self.temper,
                     lines: &lines,
                 };
