@@ -29,6 +29,13 @@ pub(super) fn blow<'a>(lines: &Lines, text: &'a str) -> Option<(&'a str, &'a str
     Some((who, by.split('.').next()?.trim()))
 }
 
+/// "You lose 12 hitpoints.": the bot was hurt, and nobody is named for it.
+fn lost_with_no_name(lines: &Lines, text: &str) -> bool {
+    let lost = text.strip_prefix(lines.you).and_then(|rest| rest.strip_prefix(lines.blow_lost));
+    let mut rest = lost.unwrap_or_default().chars();
+    rest.next() == Some(' ') && rest.next().is_some_and(|c| c.is_ascii_digit())
+}
+
 /// Who healed the bot, from the server's "You were healed by Ana for 50 hitpoints."
 /// `None` for anything else, also when it did so itself.
 fn healer<'a>(lines: &Lines, text: &'a str) -> Option<&'a str> {
@@ -37,6 +44,11 @@ fn healer<'a>(lines: &Lines, text: &'a str) -> Option<&'a str> {
 }
 
 impl Brain {
+    pub(crate) fn begin_frame(&self, world: &mut World) {
+        world.begin_frame();
+        world.watch_deaths = !world.unread && self.warns_of_killers(world);
+    }
+
     pub fn on_events(&mut self, world: &World, events: &[Event], now: f64) {
         let within = self.behavior.talk.as_ref().map_or(company::HEARS_TILES, |defs| defs.within);
         let hearings = talk::listen(events, world, &self.shared.knowledge, &self.shared.bots.borrow(), within, now);
@@ -136,6 +148,12 @@ impl Brain {
             potions: &[],
             now,
         };
+        // Death and a goodbye end the company. Remember who was with us.
+        let died = events.contains(&Event::Died);
+        let warnings = self.warns_of_killers(world);
+        let companion = if warnings { self.company.with().map(str::to_owned) } else { None };
+        let mut warning = None;
+        let mut hit = None;
         self.company.listening(
             events,
             &scene,
@@ -161,7 +179,6 @@ impl Brain {
                 visit.fallback = None;
             }
         }
-        let died = events.contains(&Event::Died);
         let visit = self.visit.as_ref().map(|v| v.center);
         if died {
             self.in_city = None;
@@ -197,7 +214,7 @@ impl Brain {
         if let Some(dressed) = dressed {
             self.shared.people.borrow_mut().tell(dressed, now);
         }
-        for event in events {
+        for (i, event) in events.iter().enumerate() {
             if let Event::LevelChanged { old, new } = *event {
                 let mut people = self.shared.people.borrow_mut();
                 let best = people.highest_level.max(old);
@@ -213,7 +230,10 @@ impl Brain {
             if let Event::CreatureGone { id } = event {
                 self.skull_hunt.gone(*id);
             }
-            if let Event::Message { text, .. } = event {
+            if let Event::Message { class, text } = event {
+                if warnings && matches!(class, ot_game::Notice::Event | ot_game::Notice::Status) {
+                    self.saw_loss(world, text, now);
+                }
                 self.on_blow(world, text, now);
             }
             if let Event::CreatureHealth { id, new: 0, .. } = event {
@@ -221,8 +241,18 @@ impl Brain {
                     let over = Fact::Over(foe.name.clone(), duel::End::TheyDied);
                     self.shared.people.borrow_mut().facts.push(over);
                 }
+                if warnings && !died && *id != world.player_id {
+                    if let Some(story) = self.death_warning(world, world.at_death(i), *id, companion.as_deref(), now) {
+                        self.shared.people.borrow_mut().offer_news(story, now);
+                    }
+                }
             }
             if matches!(event, Event::Died) {
+                if warnings {
+                    let seen = world.at_death(i);
+                    hit = self.hit_me(world, seen);
+                    warning = self.death_warning(world, seen, world.player_id, companion.as_deref(), now);
+                }
                 let by = self.last_blow.as_ref().filter(|(_, kind, _)| *kind == CreatureKind::Player);
                 self.shared.people.borrow_mut().died(by.map(|(_, _, name)| name.as_str()), now);
             }
@@ -258,7 +288,15 @@ impl Brain {
                 people.fatal_visit = visit;
             }
             if world.rules.talk.public.is_some() {
-                people.death_news(recent.as_ref(), now);
+                if let Some(story) = warning {
+                    people.offer_news(story, now);
+                } else {
+                    // Combat also records mana losses and messages received after death.
+                    let last = recent.as_ref().filter(|(at, kind, name)| {
+                        !warnings || *kind != CreatureKind::Player || hit == Some((*at, name.as_str()))
+                    });
+                    people.death_news(last, now);
+                }
             }
             people.facts.push(Fact::Died(recent.map(|(_, kind, name)| (kind, name))));
         }
@@ -354,7 +392,13 @@ impl Brain {
             self.shared.people.borrow_mut().healed(&friend.name, now);
             return;
         }
-        let Some((who, by)) = blow(&world.rules.lines, text) else { return };
+        let Some((who, by)) = blow(&world.rules.lines, text) else {
+            // Fire or poison struck last, not whoever struck before.
+            if lost_with_no_name(&world.rules.lines, text) {
+                self.last_blow = None;
+            }
+            return;
+        };
         self.company.struck(by, who, now);
         let player = other(by).filter(|c| c.name == by);
         if who == world.rules.lines.you {
