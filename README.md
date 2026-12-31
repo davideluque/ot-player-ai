@@ -16,6 +16,8 @@ To run them beside your server, follow the [installation guide](docs/DEPLOY.md).
 - On the mainland each bot remembers where it earned good experience and gold.
   After dying or running for its life it waits a few levels before going back.
   With no other choice it tries the place where that happened longest ago.
+  The log and [story](docs/api.md) say when a bot changes prey because it
+  has tired of a monster.
 - Live in towns, visit shops, the bank and the depot, and take boats to other cities.
 - Remember who helped, attacked or hunted with them, even after a restart.
 - Talk a little English and Spanish. Ask one to come hunting and it may say yes.
@@ -60,6 +62,7 @@ refuses an existing accounts file.
 ./target/release/otbot online 3    # change the number while they run
 ./target/release/otbot story       # what they have lived through
 ./target/release/otbot dangers 20  # hunting places for about level 20
+./target/release/otbot hunts       # best five from each city by level and vocation, exp and gold per minute
 ./target/release/otbot stop
 ```
 

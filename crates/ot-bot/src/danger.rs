@@ -191,20 +191,25 @@ fn shown(level: Option<u32>) -> String {
     level.map_or("?".into(), |level| level.to_string())
 }
 
-/// What `otbot dangers` prints: every ground with something to gain, once, under
-/// the nearest city there is a way from, as the crow flies, the easiest first.
-pub fn map(knowledge: &Knowledge, level: Option<u32>) -> String {
-    let rules = knowledge.rules;
-    let Some(front) = rules.fighters.first().map(|fighter| fighter.with) else { return String::new() };
+pub(crate) fn temples(knowledge: &Knowledge) -> Vec<(&str, Position)> {
     let mut temples: Vec<(&str, Position)> =
         knowledge.cities().iter().map(|city| (city.name.as_str(), city.temple)).collect();
     if temples.is_empty() {
         let places = knowledge.places.iter().filter(|place| place.kind == crate::knowledge::PlaceKind::Temple);
         temples = places.map(|place| (place.name.as_str(), place.center)).collect();
     }
+    temples
+}
+
+/// What `otbot dangers` prints: every ground with something to gain, once, under
+/// the nearest city there is a way from, as the crow flies, the easiest first.
+pub fn map(knowledge: &Knowledge, level: Option<u32>) -> String {
+    let rules = knowledge.rules;
+    let Some(front) = rules.fighters.first().map(|fighter| fighter.with) else { return String::new() };
+    let temples = temples(knowledge);
     let mut cities: Vec<Vec<Entry>> = temples.iter().map(|_| Vec::new()).collect();
     let mut no_way = 0;
-    for ground in knowledge.grounds.iter().filter(|g| g.experience > 0 && thinkable(g, rules.fighters, level)) {
+    for ground in knowledge.grounds.iter().filter(|g| g.prey().experience > 0 && thinkable(g, rules.fighters, level)) {
         // On foot there and back: temples of the same land only.
         let on_foot = |temple: Position| ground.region != 0 && knowledge.region(temple) == ground.region;
         let near = temples.iter().enumerate().map(|(city, (_, temple))| (temple.distance(ground.center), city));
@@ -237,6 +242,7 @@ pub fn map(knowledge: &Knowledge, level: Option<u32>) -> String {
             };
             let past = worst.map_or(String::new(), |(who, needs)| format!(", past {who} ({})", shown(needs)));
             let c = ground.center;
+            let prey = ground.prey();
             out += &format!(
                 "  {}; 2/3/4 together {}: {} at {},{},{}, {steps} steps{floors}{past}; {} exp and {:.0} gold each\n",
                 alone.join(", "),
@@ -245,8 +251,8 @@ pub fn map(knowledge: &Knowledge, level: Option<u32>) -> String {
                 c.x,
                 c.y,
                 c.z,
-                ground.experience,
-                ground.pay.max(0.0),
+                prey.experience,
+                prey.pay.max(0.0),
             );
         }
     }

@@ -96,6 +96,20 @@ impl Speeds {
 }
 
 impl Walking {
+    /// Speed at this level without haste or equipment, from the speed at level one.
+    pub fn speed_at(&self, level: u32) -> u16 {
+        let first = f64::from(self.usual_speed);
+        let gained = f64::from(level.saturating_sub(1));
+        match self.speeds {
+            Speeds::Steady(each) => (first + gained * f64::from(each)) as u16,
+            Speeds::Slowing { each, stretch, less, .. } => {
+                // Inverting the curve gives n + shift at level one.
+                let start = ((first + less) / stretch).exp();
+                (stretch * (start + gained * each).ln() - less).round() as u16
+            }
+        }
+    }
+
     /// How many seconds a step onto ground of this speed takes a creature of
     /// this speed: the one divided by the other, and more for a diagonal step.
     pub fn step_seconds(&self, ground: u16, speed: u16, diagonal: bool) -> f64 {
@@ -143,6 +157,8 @@ pub struct Fights {
     /// the plain game. Better too little than too much: by this a bot judges which
     /// monsters are not too hard for it.
     pub hits_harder: f64,
+    /// Killed monsters return this many times faster than the map says.
+    pub respawn_rate: f64,
 }
 
 impl Fights {
@@ -441,6 +457,7 @@ mod tests {
 
     #[test]
     fn a_speed_tells_the_level() {
+        assert_eq!(EXACT.speed_at(41), 300);
         assert_eq!(Speeds::Steady(2).levels_between(220, 230), 5.0);
         let slowing = Speeds::Slowing { each: 1.0, stretch: 857.36, shift: 261.29, less: 4795.01 };
         let speed = |level: f64| (857.36 * (209.0 + level + 261.29).ln() - 4795.01).round() as u16;
@@ -449,6 +466,8 @@ mod tests {
         assert!((between - 52.0).abs() < 1.0, "{between}");
         // Where a level adds only half as much, the same speeds are twice as many levels apart.
         let slower = Speeds::Slowing { each: 0.5, stretch: 857.36, shift: 261.29, less: 4795.01 };
+        let walking = Walking { speeds: slower, usual_speed: speed(1.0), ..EXACT };
+        assert!(walking.speed_at(119).abs_diff(speed(60.0)) <= 1, "the starting speed was rounded");
         assert!((slower.levels_between(speed(8.0), speed(60.0)) - 2.0 * between).abs() < 1e-6);
     }
 }
