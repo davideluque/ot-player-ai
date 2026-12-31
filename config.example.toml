@@ -24,10 +24,12 @@ data_dir = "/path/to/server"
 # rsa_modulus = ""
 
 [bots]
-# Usual number. Fewer may play while some take a break.
-# `otbot start N` and `otbot online N` change it for one run.
-# To start with three bots, see Settings in docs/DEPLOY.md.
+# Bot places, including any left empty during breaks. With life_around_players
+# enabled, people count towards play too.
 play = 10
+# Keep this many places for bots unless the server is slow.
+# The default is a third of play, rounded up.
+# fewest = 4
 # Never more than this many, whatever is asked for.
 max_online = 20
 # What bots may do to real players: "off" (never strike at one), "defend"
@@ -62,16 +64,13 @@ port = 7393
 # server_pause_field = "longest_pause_ms"
 # max_server_pause_ms = 300
 
-# Off unless turned on here: near a city where people play, a bot of about their level
-# that is resting there comes back into the game a little sooner. The program looks at
-# this page of the server on this machine once a minute, and keeps nothing of it. The
-# bot itself is told nothing and does as it likes. It appears where it logged out, which
-# may be in sight of a player: the page does not say where exactly somebody stands.
+# Off by default. Check the local page once a minute. Each person takes one
+# bot place. The first answer sets the number, then it changes one place
+# every two minutes. Bots waiting for a turn come before those on a break.
+# `otbot online N` fixes the number of bots until restart. Load limits still apply.
 [life_around_players]
 # enabled = false
 # players_page = "http://127.0.0.1:7180/v1/players?online=1"
-# Extra places above play, still subject to max_online and the load limit.
-# places = 5
 
 # Recordings of how the bots play, for `otbot learn` (docs/learning-format.md).
 # They go to "recordings" in the runtime folder.

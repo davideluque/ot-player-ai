@@ -1,12 +1,8 @@
-//! A switch, off unless the settings turn it on: where people play, a bot near their
-//! level that is resting there comes back into the game a little sooner.
-//!
-//! This part is outside of the bots. It learns from the game server's page about who is
-//! online in which city somebody plays and at about which level, keeps no more than
-//! that, and for no longer than until the next look. The bot that comes back is told
-//! nothing: it is as free as all the others.
+//! People take one place each. Only the manager sees where they play, so it can
+//! give a resting bot near their level and city a turn sooner.
 
 use crate::config::LifeAroundPlayers;
+use crate::log;
 use crate::pressure;
 use crate::rng::Rng;
 use std::cell::RefCell;
@@ -14,9 +10,13 @@ use std::collections::HashSet;
 use std::rc::Rc;
 use std::time::Duration;
 use tokio::sync::mpsc;
+use tokio::time::Instant;
 
 /// The server hears from its players about once a minute.
-const LOOK_EVERY: Duration = Duration::from_secs(60);
+pub(crate) const LOOK_EVERY: Duration = Duration::from_secs(60);
+pub(crate) const ONE_PLACE: Duration = Duration::from_secs(2 * 60);
+const BEFORE_RETURN: Duration = Duration::from_secs(10 * 60);
+const KEEP_COUNT: Duration = Duration::from_secs(10 * 60);
 /// Where each band of levels begins: people of one band can hunt together.
 const BANDS: [u32; 7] = [1, 8, 20, 50, 100, 200, 400];
 /// How likely one comes at a look where nobody of that band is about. The more there
@@ -33,7 +33,87 @@ pub struct Whereabouts {
 impl Whereabouts {
     pub fn suits(&self, other: &Whereabouts) -> bool {
         let band = |level: u32| BANDS.iter().filter(|start| **start <= level).count();
-        self.city == other.city && band(self.level) == band(other.level)
+        self.level > 0 && self.city == other.city && band(self.level) == band(other.level)
+    }
+}
+
+/// Count everyone, even when the page cannot say where they are.
+#[derive(Debug, Default, PartialEq)]
+pub struct People {
+    pub count: usize,
+    pub near: Vec<Whereabouts>,
+}
+
+/// The number of bot places follows the page a little at a time.
+/// No names or positions survive a look.
+pub struct Attendance {
+    play: usize,
+    fewest: usize,
+    count: usize,
+    last_answer: Instant,
+    missing: bool,
+    /// Previous counts and when each ended.
+    recent: Vec<(Instant, usize)>,
+    allowed: Option<usize>,
+    next_change: Instant,
+}
+
+impl Attendance {
+    pub fn new(play: usize, fewest: usize) -> Self {
+        let now = Instant::now();
+        Self {
+            play,
+            fewest,
+            count: 0,
+            last_answer: now,
+            missing: false,
+            recent: Vec::new(),
+            allowed: None,
+            next_change: now,
+        }
+    }
+
+    fn look(&mut self, now: Instant, answer: Option<People>) -> Option<(People, usize)> {
+        let people = if let Some(people) = answer {
+            self.last_answer = now;
+            if self.missing {
+                log::line("otbot", "the players page answers again");
+                self.missing = false;
+            }
+            people
+        } else {
+            if !self.missing && now - self.last_answer >= KEEP_COUNT {
+                log::line("otbot", "no answer from the players page for ten minutes, counting nobody");
+                self.missing = true;
+            }
+            // Until the first answer the manager handles the one-minute wait.
+            self.allowed?;
+            People { count: if self.missing { 0 } else { self.count }, near: Vec::new() }
+        };
+
+        let places = |count| self.play.saturating_sub(count).max(self.fewest);
+        let target = places(people.count);
+        let allowed = self.allowed.get_or_insert(target);
+        if people.count != self.count {
+            self.recent.push((now, self.count));
+            if target < *allowed && places(self.count) >= *allowed {
+                self.next_change = now + ONE_PLACE;
+            }
+            self.count = people.count;
+        }
+        self.recent.retain(|(until, _)| now - *until < BEFORE_RETURN);
+        // Arrivals count at once. For returns use the busiest moment of the
+        // last ten minutes, so each departure has its own wait.
+        let most = self.recent.iter().fold(self.count, |most, &(_, count)| most.max(count));
+        if now >= self.next_change && (*allowed > target || *allowed < places(most)) {
+            if *allowed > target {
+                *allowed -= 1;
+            } else {
+                *allowed += 1;
+            }
+            self.next_change = now + ONE_PLACE;
+        }
+        Some((people, *allowed))
     }
 }
 
@@ -42,38 +122,46 @@ pub async fn watch(
     settings: LifeAroundPlayers,
     bots: Rc<RefCell<HashSet<String>>>,
     cities: Vec<String>,
-    seen: mpsc::UnboundedSender<Vec<Whereabouts>>,
+    mut attendance: Attendance,
+    seen: mpsc::UnboundedSender<(People, usize)>,
 ) {
     let Some((host, page)) = pressure::address(&settings.players_page) else { return };
     let mut every = tokio::time::interval(LOOK_EVERY);
     every.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     loop {
-        every.tick().await;
-        // No answer, or one that cannot be read, is no news.
-        let Some(body) = pressure::ask(&host, &page).await else { continue };
-        let Some(people) = read(&body, &bots.borrow(), &cities) else { continue };
-        // Also that there is nobody: then nobody has to come any more.
-        if seen.send(people).is_err() {
-            return;
+        let now = every.tick().await;
+        let body = pressure::ask(&host, &page).await;
+        let answer = body.and_then(|body| read(&body, &bots.borrow(), &cities));
+        if let Some(update) = attendance.look(now, answer) {
+            if seen.send(update).is_err() {
+                return;
+            }
         }
     }
 }
 
 /// Where the people on this page are, without the program's own `bots` (small letters).
-/// Whoever it does not say a known city of is left out. `None` when it is no such page.
-fn read(body: &str, bots: &HashSet<String>, cities: &[String]) -> Option<Vec<Whereabouts>> {
+/// `None` when it is no such page.
+fn read(body: &str, bots: &HashSet<String>, cities: &[String]) -> Option<People> {
     let page = pressure::json(body)?;
     let players = page.get("players")?.as_array()?;
     let whereabouts = |player: &serde_json::Value| {
-        if bots.contains(&player.get("name")?.as_str()?.to_lowercase()) {
-            return None;
-        }
         let near = player.get("position")?.get("near")?.as_str()?.to_lowercase();
         let named = cities.iter().enumerate().filter(|(_, city)| near.contains(&city.to_lowercase()));
         let (city, _) = named.max_by_key(|(_, city)| city.len())?;
-        Some(Whereabouts { city, level: u32::try_from(player.get("level")?.as_u64()?).ok()? })
+        // An unknown level still tells us which city to leave alone.
+        let level = player.get("level").and_then(|n| n.as_u64()).and_then(|n| u32::try_from(n).ok()).unwrap_or(0);
+        Some(Whereabouts { city, level })
     };
-    Some(players.iter().filter_map(whereabouts).collect())
+    let mut people = People::default();
+    for player in players {
+        let Some(name) = player.get("name").and_then(|name| name.as_str()) else { continue };
+        if !name.is_empty() && !bots.contains(&name.to_lowercase()) {
+            people.count += 1;
+            people.near.extend(whereabouts(player));
+        }
+    }
+    Some(people)
 }
 
 /// Who of those that `rest` comes back at this look, if anybody does: near one of the
@@ -103,6 +191,84 @@ mod tests {
         Whereabouts { city, level }
     }
 
+    fn places(play: usize, fewest: usize) -> impl FnMut(u64, usize) -> usize {
+        let start = Instant::now();
+        let mut attendance = Attendance::new(play, fewest);
+        move |minute, count| {
+            let people = People { count, near: Vec::new() };
+            attendance.look(start + Duration::from_secs(minute * 60), Some(people)).unwrap().1
+        }
+    }
+
+    #[test]
+    fn the_first_answer_sets_the_number_and_later_arrivals_take_one_place_every_two_minutes() {
+        let mut allowed = places(6, 2);
+        assert_eq!(allowed(0, 1), 5);
+        assert_eq!(allowed(1, 3), 5);
+        assert_eq!(allowed(2, 4), 5);
+        assert_eq!(allowed(3, 10), 4);
+        assert_eq!(allowed(4, 10), 4);
+        assert_eq!(allowed(5, 10), 3);
+        assert_eq!(allowed(7, 10), 2);
+        assert_eq!(allowed(9, 10), 2);
+        assert_eq!(places(6, 2)(0, 20), 2);
+    }
+
+    #[test]
+    fn when_one_person_leaves_every_eight_minutes_each_place_comes_back_ten_minutes_later() {
+        let mut allowed = places(10, 3);
+        for minute in 0u64..=34 {
+            let count = 4 - (minute / 8).min(3) as usize;
+            let back = [18, 26, 34].into_iter().filter(|at| minute >= *at).count();
+            assert_eq!(allowed(minute, count), 6 + back, "minute {minute}");
+        }
+    }
+
+    #[test]
+    fn one_person_comes_and_goes_every_five_minutes_while_two_stay() {
+        let mut allowed = places(10, 3);
+        for minute in 0..30 {
+            let count = if minute % 10 < 5 { 3 } else { 2 };
+            assert_eq!(allowed(minute, count), 7, "minute {minute}");
+        }
+        assert_eq!(allowed(35, 2), 8);
+        assert_eq!(allowed(36, 0), 8);
+        assert_eq!(allowed(46, 0), 9);
+        assert_eq!(allowed(47, 0), 9);
+        assert_eq!(allowed(48, 0), 10);
+    }
+
+    #[test]
+    fn a_short_visit_changes_nothing_and_a_longer_one_can_take_the_last_place() {
+        let mut allowed = places(1, 0);
+        assert_eq!(allowed(0, 0), 1);
+        assert_eq!(allowed(1, 1), 1);
+        assert_eq!(allowed(2, 0), 1);
+        assert_eq!(allowed(3, 1), 1);
+        assert_eq!(allowed(4, 1), 1);
+        assert_eq!(allowed(5, 1), 0);
+        assert_eq!(allowed(6, 0), 0);
+        assert_eq!(allowed(16, 0), 1);
+    }
+
+    #[test]
+    fn a_missing_page_keeps_the_count_for_ten_minutes() {
+        let mut attendance = Attendance::new(3, 1);
+        let start = Instant::now();
+        let minute = |n: u64| start + Duration::from_secs(n * 60);
+        let one = || People { count: 1, near: vec![at(0, 12)] };
+        assert_eq!(attendance.look(start, None), None);
+        assert_eq!(attendance.look(minute(2), Some(one())), Some((one(), 2)));
+        assert_eq!(attendance.look(minute(11), None), Some((People { count: 1, near: vec![] }, 2)));
+        assert!(!attendance.missing);
+        assert_eq!(attendance.look(minute(12), None), Some((People::default(), 2)));
+        assert!(attendance.missing);
+        assert_eq!(attendance.look(minute(21), None), Some((People::default(), 2)));
+        assert_eq!(attendance.look(minute(22), None), Some((People::default(), 3)));
+        assert_eq!(attendance.look(minute(23), Some(one())), Some((one(), 3)));
+        assert!(!attendance.missing);
+    }
+
     #[test]
     fn the_page_tells_city_and_level_of_people_and_leaves_out_the_bots() {
         let cities = ["Thais", "Carlin", "Port Hope"].map(String::from);
@@ -111,12 +277,13 @@ mod tests {
             {"name": "Ana", "level": 12, "position": {"near": "west of Carlin"}},
             {"name": "Bot One", "level": 30, "position": {"near": "Thais"}},
             {"name": "Ben", "level": 40, "position": null},
+            {"level": 33, "position": {"near": "Thais"}},
             {"name": "Cyd", "level": 55, "position": {"near": "Port Hope, underground"}},
             {"name": "Dee", "level": 9, "position": {"near": "somewhere else"}},
             {"name": "Eve", "position": {"near": "Thais"}}
         ]}"#;
-        assert_eq!(read(body, &bots, &cities), Some(vec![at(1, 12), at(2, 55)]));
-        assert_eq!(read("{\"players\": []}", &bots, &cities), Some(Vec::new()), "nobody plays");
+        assert_eq!(read(body, &bots, &cities), Some(People { count: 5, near: vec![at(1, 12), at(2, 55), at(0, 0)] }));
+        assert_eq!(read("{\"players\": []}", &bots, &cities), Some(People::default()), "nobody plays");
         for other in ["", "{}", "{\"players\": 3}", "busy"] {
             assert_eq!(read(other, &bots, &cities), None, "no news: {other}");
         }
@@ -126,7 +293,7 @@ mod tests {
     async fn it_also_tells_that_nobody_plays_any_more() {
         let server = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let players_page = format!("http://{}/players", server.local_addr().unwrap());
-        let settings = LifeAroundPlayers { enabled: true, players_page, places: 1 };
+        let settings = LifeAroundPlayers { enabled: true, players_page };
         let (seen, mut told) = mpsc::unbounded_channel();
         let answered = async {
             let (mut stream, _) = server.accept().await.unwrap();
@@ -136,9 +303,10 @@ mod tests {
             drop(stream);
             told.recv().await
         };
+        let watching = watch(settings, Rc::default(), Vec::new(), Attendance::new(3, 1), seen);
         tokio::select! {
-            () = watch(settings, Rc::default(), Vec::new(), seen) => panic!("it looks for as long as the program runs"),
-            people = answered => assert_eq!(people, Some(Vec::new())),
+            () = watching => panic!("it looks for as long as the program runs"),
+            people = answered => assert_eq!(people, Some((People::default(), 3))),
         }
     }
 

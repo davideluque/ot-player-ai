@@ -12,6 +12,7 @@ use tokio::sync::mpsc;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Command {
     Status,
+    StatusText,
     /// Everybody goes somewhere safe and logs out; then the program ends.
     Stop,
     /// Everybody logs out where they are.
@@ -26,6 +27,7 @@ impl Command {
     pub fn line(self) -> String {
         match self {
             Command::Status => "status".into(),
+            Command::StatusText => "status text".into(),
             Command::Stop => "stop".into(),
             Command::StopNow => "stop now".into(),
             Command::Reload => "reload".into(),
@@ -38,6 +40,7 @@ impl Command {
         let mut words = line.split_whitespace();
         let command = match (words.next()?, words.next()) {
             ("status", None) => Command::Status,
+            ("status", Some("text")) => Command::StatusText,
             ("stop", None) => Command::Stop,
             ("stop", Some("now")) => Command::StopNow,
             ("reload", None) => Command::Reload,

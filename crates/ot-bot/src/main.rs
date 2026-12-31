@@ -3,7 +3,6 @@
 use anyhow::{anyhow, bail, Context, Result};
 use ot_bot::config::Config;
 use ot_bot::control::{self, Command};
-use ot_bot::status::{self, BotStatus};
 use ot_bot::{log, manager};
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
@@ -34,9 +33,9 @@ usage: otbot [--config FILE] [--behavior FOLDER] COMMAND
                      or N for this run. --detach runs in the background
   stop [--now]       every bot goes somewhere safe and logs out, then the program
                      ends: some minutes; --now logs them out where they are
-  status [--watch]   what each bot is doing and why (--json for the raw data)
+  status [--watch]   how many may play and why, then each bot (--json for the bots)
   online [N]         how many bots may be online at once. With N, change it
-                     for this run only. Bots come and go one at a time.
+                     for this run only. Server limits still apply.
   reload             re-read the behavior files without stopping
   check              check the config and behavior files without connecting
   knowledge          what the bots know about the map: places and spots to stand on
@@ -225,6 +224,7 @@ fn start_with(config: &mut Config, wanted: usize) -> Result<()> {
         );
     }
     config.bots.play = Some(wanted);
+    config.bots.fewest = config.bots.fewest.map(|fewest| fewest.min(wanted));
     Ok(())
 }
 
@@ -324,20 +324,21 @@ async fn stop(runtime: &Path, now: bool) -> Result<()> {
 }
 
 async fn show_status(runtime: &Path, watch: bool, json: bool) -> Result<()> {
+    let command = if json { Command::Status } else { Command::StatusText };
     loop {
-        let Some(answer) = control::send(runtime, Command::Status).await? else {
+        let Some(answer) = control::send(runtime, command).await? else {
             println!("otbot is not running");
             return Ok(());
         };
         if json {
             println!("{answer}");
         } else {
-            let bots: Vec<BotStatus> = serde_json::from_str(&answer).context("cannot read the status")?;
+            let status: String = serde_json::from_str(&answer).context("cannot read the status")?;
             if watch {
                 // Clear the screen and go to the top.
                 print!("\x1b[2J\x1b[H");
             }
-            print!("{}", status::render(&bots));
+            print!("{status}");
         }
         // Nobody is watching any more.
         let gone = std::io::Write::flush(&mut std::io::stdout()).is_err();
@@ -364,9 +365,10 @@ mod tests {
 
     #[test]
     fn a_number_at_start_changes_only_this_run_and_keeps_to_the_limit() {
-        let mut config: Config = toml::from_str("[bots]\nplay = 3\nmax_online = 4\n").unwrap();
+        let mut config: Config = toml::from_str("[bots]\nplay = 3\nfewest = 3\nmax_online = 4\n").unwrap();
         start_with(&mut config, 2).unwrap();
         assert_eq!(config.bots.play(), 2);
+        assert_eq!(config.bots.fewest(), 2);
         assert!(start_with(&mut config, 5).is_err());
         assert_eq!(config.bots.play(), 2);
     }
