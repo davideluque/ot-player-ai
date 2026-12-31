@@ -131,7 +131,8 @@ pub struct Memory {
     balance: Option<(u32, f64)>,
     /// When each NPC last said something to the bot: two may answer one greeting.
     npc_spoke: Vec<(String, String, f64)>,
-    pub(super) promoted: bool,
+    /// Routes to rulers still worth visiting from this town.
+    pub(super) rulers: Vec<super::travel::Visit>,
     /// Who near by has said what one greets an NPC with, and when they last did.
     greeted: Vec<(String, f64)>,
     /// Bankers that turned out to keep no account for the bot: a guild's banker,
@@ -185,7 +186,7 @@ impl Memory {
     }
 
     pub(super) fn saving_for_promotion(&self, knowledge: &Knowledge, level: u16) -> bool {
-        !self.promoted && knowledge.promotions.iter().any(|npc| level >= npc.offer.level)
+        self.rulers.iter().any(|visit| level >= knowledge.promotions[visit.index].offer.level)
     }
 
     pub(super) fn check_savings(&self, knowledge: &Knowledge, level: u16) -> bool {
@@ -227,6 +228,10 @@ impl Memory {
         if !self.is_no_bank(banker) {
             self.no_bank.push(banker);
         }
+    }
+
+    pub(super) fn forget_balance(&mut self) {
+        self.balance = None;
     }
 
     pub fn learn_balance(&mut self, gold: u32, now: f64) {
@@ -725,7 +730,7 @@ impl Shopping {
                     // shows beyond what the bot carries is its account, before
                     // the first deal and after every one.
                     let in_the_bank = shop.money.saturating_sub(gold(world, ctx.pack.carried(world)));
-                    if ctx.pack.shops.balance() != Some(in_the_bank) {
+                    if !ctx.people.promotion.needs_banker && ctx.pack.shops.balance() != Some(in_the_bank) {
                         ctx.pack.shops.learn_balance(in_the_bank, now);
                     }
                     if visit.deals == 0 {
@@ -914,8 +919,7 @@ impl<'a, 'p> Wishes<'a, 'p> {
     /// A weapon to fight with and the next hunt come first.
     pub(super) fn promotion_budget(&self, there: Position) -> Option<u32> {
         let here = self.world.pos?;
-        if self.pack.shops.promoted
-            || !self.pack.knows_its_bag(self.world)
+        if !self.pack.knows_its_bag(self.world)
             || self.kit.armed != Armed::Ready
             || !self.kit.bag
             || (self.food == 0 && self.likes(Errand::Food) > 0)
@@ -926,7 +930,8 @@ impl<'a, 'p> Wishes<'a, 'p> {
         if supplies.into_iter().any(|e| !self.shops_for(e, here).is_empty()) {
             return None;
         }
-        let cost = self.supplies_cost(here).max(self.supplies_cost(there));
+        // It may eat once on the way.
+        let cost = self.supplies_cost(here, true).max(self.supplies_cost(there, true));
         self.gold.checked_sub(cost)?.checked_sub(self.defs.travel?.keep_gold)
     }
 
@@ -951,14 +956,15 @@ impl<'a, 'p> Wishes<'a, 'p> {
     }
 
     /// What it would cost to replace missing supplies at the cheapest known prices.
-    fn supplies_cost(&self, there: Position) -> u32 {
+    fn supplies_cost(&self, there: Position, extra_meal: bool) -> u32 {
         let shops = self.knowledge.places_of(crate::knowledge::PlaceKind::Shop, there);
         let cost = |errand| {
+            let meal = extra_meal && errand == Errand::Food && (1..=self.likes(errand)).contains(&self.food);
             shops
                 .iter()
                 .flat_map(|p| self.knowledge.wares(&p.name))
                 .filter(|w| self.kind(errand, w))
-                .map(|w| self.short_of(errand, w.item) * w.charges)
+                .map(|w| (self.short_of(errand, w.item) + u32::from(meal)) * w.charges)
                 .min()
                 .unwrap_or(0)
         };
@@ -970,8 +976,8 @@ impl<'a, 'p> Wishes<'a, 'p> {
     fn better_gear(&self, here: Position, fares: Option<u32>) -> Option<Upgrade> {
         let pack = self.pack;
         let (carried, vocation) = (pack.carried(self.world), pack.vocation());
-        if pack.shops.saving_for_promotion(self.knowledge, self.world.stats.level)
-            || self.kit.armed != Armed::Ready
+        let promoting = pack.shops.saving_for_promotion(self.knowledge, self.world.stats.level);
+        if self.kit.armed != Armed::Ready
             || pack.bag_full(self.world)
             || super::gear::best(self.world, vocation, pack.refused_items(), carried).is_some()
         {
@@ -997,7 +1003,10 @@ impl<'a, 'p> Wishes<'a, 'p> {
             if price == 0 || price > money || pack.refuses(item) || pack.shops.is_not_dealt(at, Errand::Gear, item) {
                 return None;
             }
-            let (_, gain) = super::gear::improves(self.world, vocation, item)?;
+            let (slot, gain) = super::gear::improves(self.world, vocation, item)?;
+            if promoting && self.world.inventory[slot].is_some() {
+                return None;
+            }
             let items = self.world.item_types();
             if items.get(item).map_or(1, |kind| kind.weight.max(1)) > self.world.stats.free_capacity {
                 return None;
@@ -1005,14 +1014,14 @@ impl<'a, 'p> Wishes<'a, 'p> {
             let worn = items.gear(item)?.worth - gain;
             // A smaller gain is only worth a local visit on the usual budget.
             let travel = self.defs.travel.as_ref().filter(|d| gain >= d.gear_points);
-            let clear = travel.is_some_and(|d| f64::from(gain) >= d.gear_gain * f64::from(worn));
+            let clear = !promoting && travel.is_some_and(|d| f64::from(gain) >= d.gear_gain * f64::from(worn));
             if !clear && price > share {
                 return None;
             }
             let mut reserve = 0;
             if clear || away {
                 let defs = travel?;
-                reserve = *keep.get_or_insert_with(|| saving + defs.keep_gold + self.supplies_cost(here));
+                reserve = *keep.get_or_insert_with(|| saving + defs.keep_gold + self.supplies_cost(here, false));
                 if price > money.saturating_sub(reserve) {
                     return None;
                 }

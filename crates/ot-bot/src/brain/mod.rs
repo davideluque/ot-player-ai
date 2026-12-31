@@ -456,9 +456,10 @@ impl Brain {
         let mut pack = pack::Pack::of(&shared.vocation);
         pack.set_supplies(&behavior.pack);
         pack.shops.sales = Rc::clone(&shared.sales);
-        pack.shops.promoted = shared.people.borrow().promotion.promoted;
         pack.band = Some((Rc::clone(&shared.bands), shared.owner));
-        if let Some(balance) = shared.savings.get() {
+        if shared.people.borrow().promotion.needs_banker {
+            shared.savings.set(None);
+        } else if let Some(balance) = shared.savings.get() {
             pack.shops.learn_balance(balance, f64::NEG_INFINITY);
         }
         let mut brain = Brain {
@@ -584,6 +585,7 @@ impl Brain {
         self.shared.people.borrow_mut().draw_the_lines(&behavior.relations);
         self.voice.slips(talk::slips(&behavior));
         self.pack.set_supplies(&behavior.pack);
+        self.in_city = None;
         self.behavior = behavior;
         self.reactions.forget_pending();
         self.talker.forget_pending();
@@ -830,7 +832,16 @@ impl Brain {
             return;
         }
         let Some(city) = knowledge.city_index(here) else { return };
-        if self.in_city.replace(city) != Some(city) {
+        let beginner = knowledge.beginners() == Some(city);
+        let arrived = self.in_city.replace(city) != Some(city);
+        // Trace the routes once per town, not every time it looks in a shop.
+        if beginner || self.behavior.pack.travel.is_none() || self.shared.people.borrow().promotion.promoted {
+            self.pack.shops.rulers.clear();
+        } else if arrived {
+            let start = if knowledge.in_town(here) { here } else { knowledge.cities()[city].temple };
+            self.pack.shops.rulers = travel::rulers(&knowledge, start, city, home);
+        }
+        if arrived {
             // What there is to do is another matter here; and a trip that ended
             // in some other way than by boat is over.
             self.can_hunt_known_until = 0.0;
@@ -845,7 +856,6 @@ impl Brain {
                 self.journey = None;
             }
         }
-        let beginner = knowledge.beginners() == Some(city);
         self.pack.shops.fare_home =
             if city == home || beginner { 0 } else { knowledge.boat(city, home).map_or(0, |(_, fare)| fare) };
         let Some(defs) = &self.behavior.pack.travel else {
@@ -913,30 +923,33 @@ impl Brain {
             wares: &wares,
             today: (self.clock)() as u64,
         };
-        if !beginner
-            && !self.needy
+        if !self.needy
             && !self.unload
             && !self.spent
             && !self.bare
-            && self.pack.shops.saving_for_promotion(&knowledge, world.stats.level)
+            && !self.pack.shops.rulers.is_empty()
             && eye.today >= people.promotion.retry_at
             && knowledge.in_town(here)
         {
-            if let Some((index, to)) = eye.promotion(here, &wishes) {
+            let visit = self.pack.shops.rulers.iter().find(|visit| {
+                let npc = &knowledge.promotions[visit.index];
+                eye.level >= npc.offer.level && wishes.promotion_budget(npc.stand).is_some_and(|n| n >= visit.cost)
+            });
+            if let Some(visit) = visit {
                 let when = self
                     .promotion_at
                     .get_or_insert_with(|| now + 60.0 * (20.0 * self.personality.lazy + self.rng.range(0.0, 40.0)));
                 if now >= *when {
-                    let name = &knowledge.promotions[index].name;
+                    let name = &knowledge.promotions[visit.index].name;
                     self.notes.push(Topic::Travel.story(format!("wants to be promoted and goes to {name}")));
                     self.journey = Some(travel::Journey {
                         from: city,
-                        to,
-                        why: travel::Why::Promotion(index),
+                        to: visit.to,
+                        why: travel::Why::Promotion(visit.index),
                         reason: format!("to be promoted by {name}"),
                     });
+                    return;
                 }
-                return;
             }
         }
         self.journey = travel::think(&eye, &mut self.rng);
@@ -1087,6 +1100,7 @@ impl Brain {
         }
         let died = events.contains(&Event::Died);
         if died {
+            self.in_city = None;
             // Death makes the pack forget which bag was open.
             self.finish_visit(world, now);
         } else {
@@ -1095,6 +1109,14 @@ impl Brain {
         }
         self.reflexes.on_events(events, world.rules, now);
         self.pack.on_events(events, world.rules, now);
+        if self.pack.shops.balance_heard_at() == now {
+            self.shared.savings.set(self.pack.shops.balance());
+            let mut people = self.shared.people.borrow_mut();
+            if people.promotion.needs_banker {
+                let state = crate::memory::Promotion { needs_banker: false, ..people.promotion };
+                people.remember_promotion(state);
+            }
+        }
         let (wardrobe, looks) = (&self.shared.wardrobe, &self.behavior.outfit);
         let (name, last_colour) = (&self.shared.name, world.rules.characters.last_colour);
         let dressed = self.dresser.on_events(
@@ -1423,6 +1445,7 @@ impl Brain {
     pub fn tick(&mut self, world: &World, now: f64, out: &mut Vec<Deed>) {
         let before = out.len();
         self.live(world, now, out);
+        self.shared.savings.set(self.pack.shops.balance());
         self.sees_whether_it_gets_anywhere(world, now, out);
         self.track_hunt(world, now);
         self.shows_it_is_there(world, now, before, out);
@@ -1639,7 +1662,6 @@ impl Brain {
             let ask_the_bank = !stuck.is_empty() && savings && bank && self.pack.shops.balance().is_none();
             let needy_before = self.needy;
             self.needy = !settled.is_empty() || ask_the_bank;
-            self.shared.savings.set(self.pack.shops.balance());
             // Reasons for a walk to the shops or the bank, if there are any.
             let settled_in = now - arrived >= SETTLE_IN_SECONDS;
             let (knowledge, defs) = (&self.shared.knowledge, &self.behavior);

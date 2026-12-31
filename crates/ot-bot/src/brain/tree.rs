@@ -1566,7 +1566,9 @@ impl Node {
                 if state.started() {
                     mover.stop();
                 }
-                *state = Sailing::default();
+                if !state.payment_pending() {
+                    *state = Sailing::default();
+                }
             }
             Kind::Hunt { until, quiet_since, given_up, failed, progress, moving_on, .. } => {
                 *moving_on = MovingOn::default();

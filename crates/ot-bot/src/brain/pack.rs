@@ -413,12 +413,10 @@ impl Pack {
                 // What is in the bank outlives the bot; the rest it must look at anew.
                 Event::Died => {
                     let balance = self.shops.balance();
-                    let promoted = self.shops.promoted;
                     let sales = std::mem::take(&mut self.shops.sales);
                     *sales.borrow_mut() = Default::default();
                     *self = Self::of(&self.vocation);
                     self.shops.sales = sales;
-                    self.shops.promoted = promoted;
                     if let Some(balance) = balance {
                         self.shops.learn_balance(balance, f64::NEG_INFINITY);
                     }

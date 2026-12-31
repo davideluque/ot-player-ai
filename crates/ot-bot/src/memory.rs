@@ -39,7 +39,7 @@ const BACKUPS: usize = 7;
 
 /// How the tables have changed over time, oldest first. Never change one that
 /// is there: add the next.
-const MIGRATIONS: [&str; 6] = [
+const MIGRATIONS: [&str; 7] = [
     "
     CREATE TABLE bonds (
         world TEXT NOT NULL, bot TEXT NOT NULL, who TEXT NOT NULL, name TEXT NOT NULL,
@@ -111,6 +111,7 @@ const MIGRATIONS: [&str; 6] = [
         PRIMARY KEY (world, bot)
     ) WITHOUT ROWID;
 ",
+    "ALTER TABLE promotions ADD COLUMN needs_banker INTEGER NOT NULL DEFAULT 0;",
 ];
 
 /// Something somebody did to the bot, or the bot to them.
@@ -272,6 +273,8 @@ impl Hunts {
 pub struct Promotion {
     pub promoted: bool,
     pub retry_at: u64,
+    /// The ruler may have taken payment without answering.
+    pub needs_banker: bool,
 }
 
 /// What one bot takes along from the last run of the program.
@@ -608,9 +611,10 @@ fn read(db: &Connection, world: &str, now: u64) -> rusqlite::Result<HashMap<Stri
             all.entry(bot).or_default().moments.push(Moment { what, name, at, place });
         }
     }
-    let mut promotions = db.prepare("SELECT bot, promoted, retry_at FROM promotions WHERE world = ?1")?;
+    let mut promotions = db.prepare("SELECT bot, promoted, retry_at, needs_banker FROM promotions WHERE world = ?1")?;
     let rows = promotions.query_map([world], |row| {
-        let state = Promotion { promoted: row.get(1)?, retry_at: row.get::<_, i64>(2)? as u64 };
+        let retry_at = row.get::<_, i64>(2)? as u64;
+        let state = Promotion { promoted: row.get(1)?, retry_at, needs_banker: row.get(3)? };
         Ok((row.get::<_, String>(0)?, state))
     })?;
     for row in rows {
@@ -729,8 +733,9 @@ fn write(db: &Connection, world: &str, note: Note) -> rusqlite::Result<()> {
             params![world, name.to_lowercase(), name, (at / HOUR) as i64, level, experience as i64, gold, bank],
         ),
         Note::Promotion { bot, state } => db.execute(
-            "INSERT OR REPLACE INTO promotions (world, bot, promoted, retry_at) VALUES (?1, ?2, ?3, ?4)",
-            params![world, bot, state.promoted, state.retry_at as i64],
+            "INSERT OR REPLACE INTO promotions (world, bot, promoted, retry_at, needs_banker)
+             VALUES (?1, ?2, ?3, ?4, ?5)",
+            params![world, bot, state.promoted, state.retry_at as i64, state.needs_banker],
         ),
         Note::Voyage { bot, voyage: Voyage { from, to, why, at } } => db.execute(
             "INSERT INTO voyages (world, bot, at, from_city, to_city, why) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
@@ -886,14 +891,14 @@ mod tests {
         assert!(remembered.grounds.is_empty());
         let db = Connection::open(&file).unwrap();
         let version: usize = db.query_row("PRAGMA user_version", [], |row| row.get(0)).unwrap();
-        assert_eq!(version, 6);
+        assert_eq!(version, 7);
     }
 
     #[test]
     fn a_promotion_and_a_wait_survive_a_restart() {
         let folder = Folder::new("promotion");
-        let done = Promotion { promoted: true, retry_at: 0 };
-        let wait = Promotion { promoted: false, retry_at: crate::wardrobe::today() + 10800 };
+        let done = Promotion { promoted: true, ..Promotion::default() };
+        let wait = Promotion { promoted: false, retry_at: crate::wardrobe::today() + 10800, needs_banker: true };
         {
             let memory = Memory::open(&folder.file(), "here").unwrap();
             memory.of("Mira").1.unwrap().promotion(done);
