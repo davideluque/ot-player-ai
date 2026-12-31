@@ -278,6 +278,16 @@ fn one_lets_go_and_all_three_spare_the_player_for_six_seconds() {
 }
 
 #[test]
+fn nobody_begins_a_hunt_where_three_help_already() {
+    for helpers in [2, 3] {
+        let (mut brain, world) = meeting(Skull::Red);
+        brain.shared.people.borrow_mut().hurt("Ana", 0.0);
+        brain.shared.bands.borrow_mut().sends_helpers("Ana", helpers);
+        assert_eq!(decide(&mut brain, &world).contains(&Deed::Attack(ANA)), helpers == 2);
+    }
+}
+
+#[test]
 fn one_that_notices_late_does_not_go_on_even_if_the_peace_is_over() {
     let (mut first, world) = leader();
     let (mut second, mut other) = joined(&first, 2);
@@ -289,6 +299,23 @@ fn one_that_notices_late_does_not_go_on_even_if_the_peace_is_over() {
     no_blow(&out);
     assert!(out.contains(&Deed::Attack(0)) && catch(&out, true));
     assert!(first.reflexes.return_blow("Ana", 19.0));
+    assert!(!first.shared.bands.borrow().peace.holds("Ana", 100_006));
+}
+
+#[test]
+fn a_joiner_that_is_losing_runs_and_the_first_lets_go() {
+    let (mut first, world) = leader();
+    let (mut second, mut other) = joined(&first, 2);
+    other.stats.level = 20;
+    other.creatures.get_mut(&ANA).unwrap().speed = world.rules.walking.speed_at(110);
+    second.on_blow(&other, "You lose 20 hitpoints due to an attack by Ana.", 12.0);
+    no_blow(&turn(&mut second, &other, 12.0));
+    assert!(second.fleeing);
+    assert_eq!(second.reflexes.blows_of_players(&other, 12.0), [(ANA, 12.0)]);
+    assert!(!second.reflexes.return_blow("Ana", 12.5));
+    let out = turn(&mut first, &world, 12.5);
+    no_blow(&out);
+    assert!(out.contains(&Deed::Attack(0)) && first.skull_hunt.target().is_none());
 }
 
 #[test]
