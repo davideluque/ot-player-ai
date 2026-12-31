@@ -114,7 +114,7 @@ impl Brain {
 
     fn fought_against(&self, dead: &Creature, now: f64) -> bool {
         let people = self.shared.people.borrow();
-        self.reflexes.player_target.as_ref().is_some_and(|(id, _)| *id == dead.id)
+        self.reflexes.struck_players.iter().any(|(id, ..)| *id == dead.id)
             || self.skull_hunt.target() == Some(dead.id)
             || self.reflexes.helping == Some(dead.id)
             || self.shared.bands.borrow().helps_against(self.shared.owner, &dead.name)
@@ -454,7 +454,7 @@ mod tests {
                     }
                     assert!(brain.shared.people.borrow().tie("Cat").good());
                 }
-                "hunter" => brain.reflexes.player_target = Some((VICTIM, "Lee".into())),
+                "hunter" => brain.reflexes.struck_players.push((VICTIM, "Lee".into(), 1.0)),
                 "helper" => brain.shared.people.borrow_mut().helps_against("Lee", 1.0),
                 "partner" => {
                     let cat = world.creatures.values_mut().find(|c| c.name == "Cat").unwrap();
