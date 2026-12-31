@@ -232,6 +232,8 @@ impl Things {
 /// How far a word carries, and how much of it the server lets through.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Talk {
+    /// Public chat, if any: channel number and first level allowed to speak.
+    pub public: Option<(u16, u16)>,
     /// An NPC hears a player from at most this many tiles.
     pub npc_hears: u32,
     /// The server drops a line longer than this many characters.

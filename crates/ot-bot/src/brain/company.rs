@@ -574,6 +574,9 @@ impl Company {
         use ot_game::Voice as Way;
         let world = scene.around.world;
         let Some(me) = world.me() else { return };
+        if !matches!(class, Way::Private | Way::Say | Way::Yell) {
+            return;
+        }
         // Another bot wants to hunt together: this is the question.
         let question = scene.bands.borrow().question(scene.around.owner);
         if let Some((_, meet)) = question.filter(|(by, _)| class == Way::Private && by.eq_ignore_ascii_case(speaker)) {
@@ -586,9 +589,6 @@ impl Company {
         }
         let friend = self.friend.as_ref().is_some_and(|friend| friend.name.eq_ignore_ascii_case(speaker));
         let privately = class == Way::Private;
-        if !(privately || matches!(class, Way::Say | Way::Yell) || (friend && class == Way::Channel)) {
-            return;
-        }
         let players = || world.visible_creatures().filter(|c| c.kind == CreatureKind::Player && c.id != me.id);
         let others: Vec<String> = players().map(|c| c.name.clone()).collect();
         let (said, named) = without_name(&words_of(text), &me.name, &others);

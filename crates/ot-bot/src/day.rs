@@ -906,6 +906,7 @@ mod tests {
                 hear: vec![format!("question {n} {}", "x".repeat(80))],
                 say: Vec::new(),
                 game: false,
+                reaction: false,
                 beginners: false,
                 remembered: None,
             });

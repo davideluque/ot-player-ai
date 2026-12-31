@@ -6,6 +6,8 @@
 //! bot does not have at that moment is not said. Nobody talks for ever: after a
 //! few answers to the same person the bot leaves it at that for a while.
 
+pub mod channel;
+
 use super::company::{first_name, meant, without_name, words_of};
 use super::temperament::People;
 use crate::day::talks::{Line, Outcome, Reply};
@@ -39,6 +41,7 @@ const DAY_SECONDS: u64 = 86_400;
 #[derive(Clone, Debug, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct TalkDefs {
+    pub channel: channel::Limits,
     /// It looks round for somebody to talk to this often, in seconds.
     pub look_seconds: (f64, f64),
     pub within: u32,
@@ -70,6 +73,8 @@ pub struct TalkDefs {
 #[derive(Clone, Debug, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct Tongue {
+    #[serde(default)]
+    pub news: HashMap<channel::Kind, Vec<String>>,
     pub name: String,
     /// What to call today, yesterday, some days ago, and longer: `{ago}`.
     pub ago: [String; 4],
@@ -101,6 +106,9 @@ pub struct Answer {
     /// Advice a player can ask for in a crowd.
     #[serde(default)]
     pub game: bool,
+    /// A short response to news, even without the teller's name.
+    #[serde(default)]
+    pub reaction: bool,
     /// Only on the beginners' island, where it wins a tie.
     #[serde(default)]
     pub beginners: bool,
@@ -134,7 +142,22 @@ impl TalkDefs {
         if !(1.0..=1e6).contains(&self.again_minutes) {
             bail!("`again_minutes` is at least 1");
         }
+        let c = &self.channel;
+        let intervals =
+            [c.join_seconds, c.fresh_seconds, c.between_minutes, c.gap_seconds, c.answer_seconds, c.quiet_seconds];
+        if intervals.iter().any(|n| !(1..=DAY_SECONDS).contains(n)) || !(0.0..=1.0).contains(&c.react) {
+            bail!("channel intervals must be positive and react between 0 and 1");
+        }
         for tongue in &self.tongues {
+            for line in tongue.news.values().flatten() {
+                if line.trim().is_empty()
+                    || line.chars().count() > longest
+                    || line.replace("{what}", "").contains(['{', '}'])
+                    || line.chars().any(char::is_control)
+                {
+                    bail!("{}: invalid news line {line:?}", tongue.name);
+                }
+            }
             let said = tongue.answers.iter().map(|a| &a.say).chain(tongue.openers.iter().map(|o| &o.say));
             for line in said.chain([&tongue.unsure, &tongue.nods]).flatten() {
                 if line.trim().is_empty() || line.chars().count() > longest {
@@ -195,6 +218,8 @@ pub struct Scene<'a> {
     pub social: f64,
     /// It stands about in town, with nothing under way.
     pub still: bool,
+    /// Free to take a question to everyone in the channel.
+    pub can_chat: bool,
     pub now: f64,
     /// Seconds since 1970.
     pub clock: u64,
@@ -204,6 +229,7 @@ pub struct Scene<'a> {
 /// when, by the player's lower-case name: that one goes on, so that not all answer.
 #[derive(Default)]
 pub struct Partners {
+    room: channel::Room,
     last: HashMap<String, (String, u64)>,
     /// Who took on the question a player has just asked, and until when nobody else does:
     /// two bots near them may be out of each other's sight.
@@ -297,7 +323,11 @@ pub(crate) fn listen(
     let mut hearings = Hearings::new();
     let me = world.me();
     for (i, event) in events.iter().enumerate() {
-        let Event::Heard { speaker, class, text, pos, .. } = event else { continue };
+        let Event::Heard { speaker, class, text, pos, channel } = event else { continue };
+        let public_chat = *class == ot_game::Voice::Channel;
+        if public_chat && !channel::hears(world, *channel, speaker, text) {
+            continue;
+        }
         if speaker.is_empty()
             || me.is_some_and(|c| speaker.eq_ignore_ascii_case(&c.name))
             || bots.contains(&speaker.to_lowercase())
@@ -307,7 +337,9 @@ pub(crate) fn listen(
         let private = *class == ot_game::Voice::Private;
         let mut direct = private;
         let mut npc = false;
-        if !private {
+        if public_chat {
+            direct = me.is_some_and(|c| without_name(&words_of(text), &c.name, &[]).1);
+        } else if !private {
             let (Some(me), Some(here), Some(at)) = (me, world.pos, *pos) else { continue };
             if *class != ot_game::Voice::Say || at.z != here.z || at.distance(here) > within {
                 continue;
@@ -335,7 +367,7 @@ pub(crate) fn listen(
         // deliveries briefly without sending the words to the report.
         let public = (!private).then(|| {
             let mut key = DefaultHasher::new();
-            (class, pos, text).hash(&mut key);
+            (class, channel, pos, text).hash(&mut key);
             key.finish()
         });
         let mut line = Line::new(speaker, public, direct, now);
@@ -360,13 +392,14 @@ struct Pending {
     public_help: bool,
     text: String,
     due: f64,
+    expires: f64,
 }
 
 #[derive(Default)]
 pub struct Talker {
-    /// By lower-case name, and whether in private: how the talk with them stands.
-    /// Who whispers with a bot does not yet talk to it before everybody.
-    talks: HashMap<(String, bool), Talk>,
+    /// A whisper does not begin a talk before everybody.
+    talks: HashMap<(String, ot_game::Voice), Talk>,
+    channel: channel::Channel,
     /// When it last began with whom.
     began: HashMap<String, f64>,
     pending: Option<Pending>,
@@ -376,6 +409,7 @@ pub struct Talker {
 impl Talker {
     pub fn forget_pending(&mut self) {
         self.pending = None;
+        self.channel.forget_pending();
     }
 
     /// Somebody says something. `is_order` tells what others of the bot's senses
@@ -399,11 +433,15 @@ impl Talker {
         hearings: &mut Hearings,
     ) {
         for (i, event) in events {
-            let Event::Heard { speaker, class, text, pos, .. } = event else { continue };
-            let privately = *class == ot_game::Voice::Private;
-            if privately || *class == ot_game::Voice::Say {
-                self.hears(speaker, text, *pos, privately, scene, is_order, rng, hearings.get_mut(&i));
+            let Event::Heard { speaker, class, text, pos, channel } = event else { continue };
+            if *class == ot_game::Voice::Channel {
+                if !self.channel.joined || !channel::hears(scene.world, *channel, speaker, text) {
+                    continue;
+                }
+            } else if !matches!(class, ot_game::Voice::Private | ot_game::Voice::Say) {
+                continue;
             }
+            self.hears(speaker, text, *pos, *class, scene, is_order, rng, hearings.get_mut(&i));
         }
     }
 
@@ -413,7 +451,7 @@ impl Talker {
         speaker: &str,
         text: &str,
         pos: Option<ot_game::Position>,
-        privately: bool,
+        class: ot_game::Voice,
         scene: &Scene,
         is_order: &dyn Fn(&str, &[String]) -> bool,
         rng: &mut Rng,
@@ -424,23 +462,44 @@ impl Talker {
         if speaker.eq_ignore_ascii_case(&me.name) {
             return;
         }
+        let privately = class == ot_game::Voice::Private;
+        let channel = class == ot_game::Voice::Channel;
         let near = pos.is_some_and(|at| at.z == here.z && at.distance(here) <= defs.within);
         let key = speaker.to_lowercase();
         let a_bot = scene.bots.contains(&key);
         // An NPC talks as well, and is no company.
         let somebody = |c: &&crate::world::Creature| c.kind == CreatureKind::Player && c.id != me.id;
-        let others: Vec<String> = world.visible_creatures().filter(somebody).map(|c| c.name.clone()).collect();
-        if !privately && !(near && others.iter().any(|name| name.eq_ignore_ascii_case(speaker))) {
+        let others: Vec<String> = if channel {
+            if a_bot {
+                self.heard_bot(scene, speaker, text, rng);
+                return;
+            }
+            scene.partners.borrow_mut().room.heard(&key, scene.clock, defs.channel.quiet_seconds);
+            if !self.joined(world) {
+                return;
+            }
+            self.channel.answer.take_if(|p| now > p.expires);
+            if self.channel.answer.as_ref().is_some_and(|p| p.public_help && !p.to.eq_ignore_ascii_case(speaker)) {
+                if let Some(reply) = self.channel.answer.take().and_then(|p| p.reply) {
+                    reply.missed(Outcome::Elsewhere);
+                }
+            }
+            scene.bots.iter().filter(|n| !n.eq_ignore_ascii_case(&me.name)).cloned().collect()
+        } else {
+            world.visible_creatures().filter(somebody).map(|c| c.name.clone()).collect()
+        };
+        if !privately && !channel && !(near && others.iter().any(|name| name.eq_ignore_ascii_case(speaker))) {
             return;
         }
         let (said, named) = without_name(&words_of(text), &me.name, &others);
-        let key = (key, privately);
+        let key = (key, class);
         // The language they used before goes first: some words mean something in both.
         let before = self.talks.get(&key).map_or(0, |talk| talk.tongue);
         let order = std::iter::once(before).chain((0..defs.tongues.len()).filter(|i| *i != before));
         let known = scene.people.moments_with(speaker).next().is_some();
+        let on_island = scene.facts.on_island && (!channel || named);
         let fits = order.filter_map(|i| {
-            let (words, answer) = closest(&defs.tongues.get(i)?.answers, &said, known, scene.facts.on_island)?;
+            let (words, answer) = closest(&defs.tongues.get(i)?.answers, &said, known, on_island)?;
             Some((words, i, answer))
         });
         let heard = longest(fits, |(words, _, answer)| (*words, answer.beginners)).map(|(_, i, answer)| (i, answer));
@@ -448,10 +507,15 @@ impl Talker {
             line.matched(answer);
         }
         let for_another = |name: &String| !name.eq_ignore_ascii_case(speaker) && without_name(&said, name, &[]).1;
-        let addressed_elsewhere = !named && !privately && others.iter().any(for_another);
+        // A list of names in the channel is not a question for any one of us.
+        let addressed_elsewhere = (channel || !named) && !privately && others.iter().any(for_another);
         let mut talking = self.talks.get(&key).is_some_and(|talk| now - talk.last < STILL_TALKING_SECONDS);
         let mut for_another_bot = false;
-        if !a_bot && !privately {
+        if channel {
+            talking = heard.is_some_and(|(_, answer)| {
+                scene.partners.borrow().room.talking(&me.name, &key.0, scene.clock, answer.reaction)
+            });
+        } else if !a_bot && !privately {
             // Whichever bot they talked with last goes on, as long as it is there to do so.
             let partners = scene.partners.borrow();
             let partner = partners.of(&key.0, scene.clock);
@@ -473,14 +537,15 @@ impl Talker {
             }
         };
         // Until the bot speaks, another player may answer the question. "lol" is no answer.
-        let answers = !privately && !a_bot && !text.contains('?') && text.split_whitespace().nth(1).is_some();
+        let answers =
+            !channel && !privately && !a_bot && !text.contains('?') && text.split_whitespace().nth(1).is_some();
         if answers && self.pending.as_ref().is_some_and(|p| p.public_help && !p.to.eq_ignore_ascii_case(speaker)) {
             if let Some(reply) = self.pending.take().and_then(|p| p.reply) {
                 reply.missed(Outcome::Elsewhere);
             }
             return reason(Outcome::Elsewhere);
         }
-        if self.pending.is_some() {
+        if self.pending.is_some() || (channel && self.channel.answer.is_some()) {
             return reason(Outcome::Busy);
         }
         if scene.people.tie(speaker).grudge() {
@@ -492,8 +557,16 @@ impl Talker {
         if is_order(speaker, &said) {
             return reason(Outcome::Order);
         }
-        let public_help = !a_bot && !named && !privately && heard.is_some_and(|(_, answer)| answer.game);
+        let public_help =
+            !(a_bot || named || privately || (channel && talking)) && heard.is_some_and(|(_, answer)| answer.game);
         let for_me = || {
+            if channel {
+                let partners = scene.partners.borrow();
+                let room = &partners.room;
+                let asks = |t: &Tongue| t.asks.iter().any(|begin| said.starts_with(&words_of(begin)));
+                let question = text.contains('?') || defs.tongues.iter().any(asks);
+                return scene.can_chat && public_help && question && scene.clock >= room.claimed.max(room.answer_at);
+            }
             let Some(at) = pos.filter(|_| !for_another_bot) else { return false };
             let mut players = world.visible_creatures().filter(somebody).filter(|c| c.pos.z == here.z);
             if a_bot {
@@ -512,13 +585,21 @@ impl Talker {
         if !(named || privately || talking || for_me()) {
             return reason(Outcome::Elsewhere);
         }
-        if !(named || privately || a_bot) && scene.partners.borrow().taken_by_another(&me.name, &key.0, scene.clock) {
+        if !(named || privately || a_bot || channel)
+            && scene.partners.borrow().taken_by_another(&me.name, &key.0, scene.clock)
+        {
             return reason(Outcome::Elsewhere);
         }
-        let (tongue, lines) = match heard {
-            Some((tongue, answer)) => (tongue, &answer.say),
+        let greeting = if channel && named {
+            super::reactions::greeting(scene.reactions, &said, scene.people.tie(speaker))
+        } else {
+            None
+        };
+        let (tongue, lines) = match (heard, greeting) {
+            (Some((tongue, answer)), _) => (tongue, &answer.say),
+            (None, Some(def)) => (before, &def.lines),
             // Only a person is told that the bot did not get it.
-            None if !a_bot && (named || privately || talking) => {
+            (None, _) if !a_bot && (named || privately || talking) => {
                 let asks = |tongue: &Tongue| {
                     let said = match said.split_first() {
                         Some((first, rest)) if tongue.leads.contains(first) => rest,
@@ -528,7 +609,7 @@ impl Talker {
                 };
                 let mut order = std::iter::once(before).chain(0..defs.tongues.len());
                 let begun = order.find(|i| defs.tongues.get(*i).is_some_and(asks));
-                if begun.is_none() && super::reactions::greets(scene.reactions, text) {
+                if !channel && begun.is_none() && super::reactions::greets(scene.reactions, text) {
                     return;
                 }
                 let marked = text.contains('?');
@@ -547,7 +628,7 @@ impl Talker {
                             && !scene.bots.contains(&c.name.to_lowercase())
                     }
                 };
-                if !(marked || named || privately) && world.visible_creatures().any(beside) {
+                if !(marked || named || privately || channel) && world.visible_creatures().any(beside) {
                     return reason(Outcome::Elsewhere);
                 }
                 if asked.is_none() {
@@ -559,7 +640,7 @@ impl Talker {
                 }
                 (asked.unwrap_or(before), if asked.is_some() { &tongue.unsure } else { &tongue.nods })
             }
-            None => return,
+            _ => return,
         };
         let talk = self.talks.entry(key).or_insert(Talk { tongue, answers: 0, last: now });
         if now - talk.last > FORGET_TALK_SECONDS {
@@ -569,12 +650,31 @@ impl Talker {
         if talk.answers >= if a_bot { defs.answers_to_bots } else { defs.answers } {
             return reason(Outcome::Enough);
         }
-        if let Some(text) = pick(lines, &defs.tongues[tongue], speaker, None, scene.facts, rng) {
+        let Some(language) = defs.tongues.get(tongue) else { return };
+        // The channel reaches beyond this town and the bot's home town.
+        let facts = (channel && !named && heard.is_some_and(|(_, answer)| answer.game)).then(|| Facts {
+            city: None,
+            home: None,
+            ..scene.facts.clone()
+        });
+        if let Some(text) = pick(lines, language, speaker, None, facts.as_ref().unwrap_or(scene.facts), rng) {
             let mut due = now + rng.range(defs.delay.0, defs.delay.1);
-            if public_help {
+            if channel || public_help {
                 // Keep listening while typing. A reply never given starts no talk.
                 due += Voice::typing_seconds(&text, rng);
-            } else {
+            }
+            let reply = line.map(|line| line.expecting(heard.is_none()));
+            let expires = if channel && named { now + 90.0 } else { due + TOO_LATE_SECONDS };
+            let pending = Pending { reply, to: speaker.into(), privately, public_help, text, due, expires };
+            if channel {
+                if public_help {
+                    let hold = SAME_QUESTION_SECONDS.max((due - now).ceil() as u64);
+                    scene.partners.borrow_mut().room.claimed = scene.clock + hold;
+                }
+                self.channel.answer = Some(pending);
+                return;
+            }
+            if !public_help {
                 talk.answers += 1;
                 if !a_bot && !privately {
                     scene.partners.borrow_mut().talks(&me.name, speaker.to_lowercase(), scene.clock);
@@ -584,8 +684,7 @@ impl Talker {
                 // Asked twice before the answer is there, it is still the same question.
                 scene.partners.borrow_mut().takes(&me.name, speaker.to_lowercase(), scene.clock, due - now);
             }
-            let reply = line.map(|line| line.expecting(heard.is_none()));
-            self.pending = Some(Pending { reply, to: speaker.to_string(), privately, public_help, text, due });
+            self.pending = Some(pending);
         } else if heard.is_some() {
             reason(Outcome::Silent);
         }
@@ -598,13 +697,12 @@ impl Talker {
         if let Some(pending) = self.pending.take_if(|pending| pending.due <= now) {
             let there = |c: &crate::world::Creature| c.name.eq_ignore_ascii_case(&pending.to);
             // A fight came between, or they walked off: too late for an answer.
-            let too_late = now - pending.due > TOO_LATE_SECONDS
-                || !pending.privately && !scene.world.visible_creatures().any(there);
+            let too_late = now > pending.expires || !pending.privately && !scene.world.visible_creatures().any(there);
             let text = pending.text;
             if !too_late && pending.public_help {
                 if voice.answering(pending.reply, |v| v.say_typed(Speech::Say(text), now)) {
                     let key = pending.to.to_lowercase();
-                    if let Some(talk) = self.talks.get_mut(&(key.clone(), false)) {
+                    if let Some(talk) = self.talks.get_mut(&(key.clone(), ot_game::Voice::Say)) {
                         talk.answers += 1;
                     }
                     if let Some(me) = scene.world.me() {
@@ -650,7 +748,9 @@ impl Talker {
         if !rng.chance((chance * (0.4 + 1.2 * scene.social)).clamp(0.0, 1.0)) {
             return;
         }
-        let talk = [false, true].iter().find_map(|private| self.talks.get(&(key.clone(), *private)));
+        let talk = [ot_game::Voice::Say, ot_game::Voice::Private]
+            .iter()
+            .find_map(|class| self.talks.get(&(key.clone(), *class)));
         let tongue = talk.map_or(0, |talk| talk.tongue);
         let Some(lines) = defs.tongues.get(tongue) else { return };
         // What they went through together, the latest first.
@@ -676,7 +776,7 @@ impl Talker {
             if let Some(me) = world.me().filter(|_| !scene.bots.contains(&key)) {
                 scene.partners.borrow_mut().talks(&me.name, key.clone(), scene.clock);
             }
-            self.talks.entry((key, false)).or_insert(Talk { tongue, answers: 0, last: now }).last = now;
+            self.talks.entry((key, ot_game::Voice::Say)).or_insert(Talk { tongue, answers: 0, last: now }).last = now;
         }
     }
 }
@@ -863,6 +963,7 @@ mod tests {
             facts,
             social: 0.5,
             still,
+            can_chat: true,
             now,
             clock: NOW + now as u64,
         }
@@ -1287,6 +1388,30 @@ mod tests {
         s.bots = HashSet::from(["ana lind".into(), "bruno".into()]);
         s.hears("where can i hunt here?");
         assert!(s.says(20.0).is_empty(), "a bot asked");
+    }
+
+    #[test]
+    fn a_channel_question_to_everyone_gives_no_clue_where_the_player_is() {
+        let mut s = Setup::new();
+        s.world.rules = crate::profile::PROFILES.iter().map(|p| p.rules()).find(|r| r.talk.public.is_some()).unwrap();
+        s.talker.channel.joined = true;
+        s.world.stats.level = 8;
+        s.facts.on_island = true;
+        for answer in s.defs.tongues.iter_mut().flat_map(|t| &mut t.answers).filter(|a| a.game && !a.beginners) {
+            answer.say.retain(|line| line.contains("{city}"));
+        }
+        let scene = scene(&s.world, &s.defs, &s.bots, &s.people, &s.partners, &s.facts, false, 1.0);
+        for text in ["bank?", "where can i hunt?", "Me where can i hunt?"] {
+            let question = Event::Heard {
+                speaker: "Visitor".into(),
+                class: ot_game::Voice::Channel,
+                text: text.into(),
+                pos: None,
+                channel: Some(s.world.rules.talk.public.unwrap().0),
+            };
+            s.talker.on_events(&[question], &scene, &|_, _| false, &mut s.rng);
+            assert_eq!(s.talker.channel.answer.is_some(), text.starts_with("Me"));
+        }
     }
 
     #[test]

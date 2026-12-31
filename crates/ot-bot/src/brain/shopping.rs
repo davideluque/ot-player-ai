@@ -695,6 +695,12 @@ impl Shopping {
                                 match errand {
                                     Errand::Potions => ctx.reflexes.restocked(&name),
                                     Errand::Mana | Errand::Runes => ctx.reflexes.drinks_again(&name),
+                                    Errand::Gear
+                                        if world.rules.talk.public.is_some()
+                                            && ctx.pack.worth_telling(world, ctx.pack_defs, item) =>
+                                    {
+                                        ctx.people.happened(super::talk::channel::Kind::Bought, name, now);
+                                    }
                                     Errand::Ammo => ctx.pack.bought_ammo(world),
                                     Errand::Quiver => ctx.pack.bought_quiver(),
                                     _ => {}
@@ -1655,6 +1661,9 @@ mod tests {
         let mut money = 33_000;
         brain.pack.shops.learn_balance(money, 0.0);
         let mut world = world();
+        let mut rules = *world.rules;
+        rules.talk.public = crate::profile::PROFILES.iter().find_map(|p| p.rules().talk.public);
+        world.rules = Box::leak(Box::new(rules));
         let mut types = items();
         types.add(world.items().get(GROUND).unwrap().clone());
         world.set_items_for_tests(Rc::new(types));
@@ -1724,6 +1733,7 @@ mod tests {
             }
         }
         assert_eq!(world.inventory[Slot::LeftHand].map(|item| item.id), Some(SPEAR), "{greetings:?}");
+        assert!(brain.shared.people.borrow_mut().take_news(60.0).is_none());
         assert_eq!(greetings, [counter.offset(0, 2).unwrap(), counter.offset(2, 2).unwrap()]);
     }
 

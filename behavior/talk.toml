@@ -28,6 +28,15 @@ slips = 0.05               # how likely a line has a typing mistake ...
 corrects = 0.4             # ... and how likely it sets it right
 nods = 0.7                 # how likely it has a word for a remark to it that it does not understand
 
+[talk.small.channel]
+join_seconds = 6
+fresh_seconds = 240
+between_minutes = 60      # per bot, shorter for sociable ones
+gap_seconds = 300         # shared pause between stories
+answer_seconds = 8        # shared pause between answers
+quiet_seconds = 60        # after a player speaks
+react = 0.12              # one chance for the whole group to answer news
+
 [[talk.small.language]]
 name = "english"
 ago = ["earlier today", "yesterday", "the other day", "back then"]
@@ -35,6 +44,18 @@ unsure = ["hm?", "what do you mean?", "no idea, sorry", "dont know {name}", "goo
 asks = ["what", "whats", "where", "wheres", "why", "who", "whos", "how", "which", "can i", "could", "would you", "will you", "do you", "do u", "did you", "did u", "are you", "are u", "r u", "can you", "can u", "have you", "is there", "is it"]
 leads = ["hey", "hi", "hello", "so", "and", "but", "ok", "well"]
 nods = ["hm", "hmm", "oh"]   # nothing that could pass for a yes, or for laughing at them
+
+# {what} is the level, creature, player or item.
+[talk.small.language.news]
+level = ["finally lvl {what}", "ding {what} :)", "just hit {what}"]
+died = ["rip me", "well i died", "just died :("]
+lost = ["rip, {what} got me", "died to {what} :(", "me vs {what}, i lost"]
+fell = ["rip, {what} hit me", "watch out, got hit by {what} then died", "{what} hit me just before i died"]
+hit = ["watch out, {what} hit me", "{what} just attacked me", "careful, got hit by {what}"]
+found = ["look what i found, {what}", "just found {what} :)", "nice find, {what}"]
+bought = ["just bought {what}", "got myself {what} at the shop", "spent some gold on {what} :)"]
+cheers = ["gz", "grats :)", "nice!"]
+ouch = ["ouch", "rip :(", "oof"]
 
 [talk.small.language.doing]
 hang_out = "standing around a bit"
@@ -187,7 +208,13 @@ hear = ["bye", "goodbye", "good bye", "cya", "see you", "see ya", "good night", 
 say = ["bye {name}", "cya", "see you {name}", "take care", "bye bye"]
 
 [[talk.small.language.answer]]
-hear = ["nice", "cool", "great", "lol", "haha", "gratz", "grats", "congrats", "congratulations"]
+reaction = true
+hear = ["rip", "ouch", "oof"]
+say = [":(", "yeah :(", "it happens"]
+
+[[talk.small.language.answer]]
+reaction = true
+hear = ["nice", "cool", "great", "lol", "haha", "gz", "gratz", "grats", "congrats", "congratulations"]
 say = [":)", "hehe", "yeah", "thx"]
 
 # Words to begin with: about something they went through together ...
@@ -228,6 +255,17 @@ unsure = ["eh?", "que quieres decir?", "ni idea, perdon", "no se {name}", "buena
 asks = ["que", "donde", "por que", "quien", "como", "cual", "cuanto", "cuantos", "tienes", "puedo", "puedes", "podrias", "quieres", "sabes", "eres"]
 leads = ["oye", "hola", "y", "pero", "bueno", "entonces", "ok"]
 nods = ["mmm", "ah", "vaya"]
+
+[talk.small.language.news]
+level = ["por fin lvl {what}", "ya soy {what} :)", "acabo de subir a {what}"]
+died = ["rip yo", "me mori :(", "bueno, mori"]
+lost = ["me mato {what}", "rip, cai contra {what}", "mori por {what} :("]
+fell = ["rip, me pego {what}", "ojo, me ataco {what} y mori", "me pego {what} antes de morir"]
+hit = ["ojo, me pego {what}", "{what} me acaba de atacar", "cuidado, me ataco {what}"]
+found = ["mira lo que encontre, {what}", "acabo de encontrar {what} :)", "que suerte, encontre {what}"]
+bought = ["me compre {what}", "ya compre {what} :)", "gaste oro en {what}"]
+cheers = ["gz", "felicidades :)", "bien!"]
+ouch = ["uf", "rip :(", "ay no"]
 
 [talk.small.language.doing]
 hang_out = "aqui parado un rato"
@@ -378,6 +416,12 @@ hear = ["adios", "chao", "chau", "nos vemos", "hasta luego", "me voy"]
 say = ["chao {name}", "nos vemos", "hasta luego {name}", "cuidate"]
 
 [[talk.small.language.answer]]
+reaction = true
+hear = ["uf", "ay no"]
+say = [":(", "si :(", "asi pasa"]
+
+[[talk.small.language.answer]]
+reaction = true
 hear = ["jaja", "jajaja", "genial", "felicidades", "que bueno"]
 say = [":)", "jeje", "si", "gracias"]
 
