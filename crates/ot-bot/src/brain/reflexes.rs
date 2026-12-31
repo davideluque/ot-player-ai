@@ -2261,7 +2261,7 @@ impl Brain {
         self.wait_out_siege(world, now);
         self.update_alarm(urge.as_ref(), out);
         let danger = flight::Danger { here, kit, blows, runs, attacking: &attacking };
-        let fleeing = matches!(urge, Some(reflexes::Urge::Flee { .. }));
+        let fleeing = matches!(urge, Some(Urge::Flee { .. }));
         let sets_out = fleeing && !self.fleeing;
         if sets_out {
             self.start_flight(world, &danger, goes_on, people, now, out);
