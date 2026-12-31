@@ -608,6 +608,7 @@ impl Brain {
         }
         // One who attacks may be fought off, and nobody a moment longer than they do.
         let defends = self.behavior.temperaments.real_players == RealPlayers::Defend;
+        let waiting = self.waiting_for_hunters();
         let players = &self.behavior.temperaments;
         let attackers = self.names_of_attackers(world, now);
         let helping = self.reflexes.helping.and_then(|id| world.creatures.get(&id));
@@ -616,7 +617,7 @@ impl Brain {
             let allowed = self.may_fight(name);
             !self.reflexes.return_blow(name, now)
                 && ((defence && (defends || allowed))
-                    || (allowed && players.may_hunt(name) && !self.left_in_peace(name)))
+                    || (!waiting && allowed && players.may_hunt(name) && !self.left_in_peace(name)))
         };
         let may_fight: Vec<String> = world
             .visible_creatures()
@@ -747,12 +748,12 @@ impl Brain {
         let occupied = busy || held_up || self.reflexes.helping.is_some();
         let can_watch = nearby.watching.is_none() && self.can_watch_skulls(&eye, people, armed, now);
         let choice = |&id: &u32| (id, self.skull_choice(&eye, people, &world.creatures[&id], armed, occupied, now));
-        let choices: Vec<_> = self.skull_hunt.due().iter().map(choice).collect();
+        let waiting = nearby.waiting_for_hunters;
+        let choices: Vec<_> = if waiting { Vec::new() } else { self.skull_hunt.due().iter().map(choice).collect() };
         let request = self.request_for_help(world, &eye, here, may_fight, people, now);
         if let Some(id) = stopped {
             self.reflexes.they_stopped(id);
         }
-        let waiting = self.hunts_players() && self.shared.bands.borrow().waits_for_hunters(self.shared.owner);
         let help = self.friends(world, people, request, busy || waiting, now, out).filter(|_| !held_up);
         let helping = match help {
             Some(reflexes::Urge::Fight { id }) => Some(id),

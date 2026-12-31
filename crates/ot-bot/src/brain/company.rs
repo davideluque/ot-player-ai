@@ -1076,6 +1076,11 @@ impl Company {
             if !with_them && scene.bots.contains(&name.to_lowercase()) {
                 continue;
             }
+            // Do not spend the new companion's invitation on the old party.
+            if with_them && world.me().is_some_and(|me| in_a_party(me.party_shield)) {
+                self.considered.remove(&id);
+                continue;
+            }
             if !self.considered.insert(id) {
                 continue;
             }
@@ -1091,11 +1096,26 @@ impl Company {
     fn leave_the_party(&mut self, scene: &Scene, mark: PartyMark, out: &mut Vec<Deed>) {
         let owner = scene.around.owner;
         let bands = scene.bands.borrow();
-        if !in_a_party(mark) || self.friend.is_some() || bands.leads(owner) || bands.follows(owner) {
+        let world = scene.around.world;
+        // A companion who has gone out of sight keeps the last shield we saw.
+        let together = |name: &str, inviting: bool| {
+            by_name(world, name)
+                .or_else(|| {
+                    world
+                        .creatures
+                        .values()
+                        .find(|c| c.kind == CreatureKind::Player && c.name.eq_ignore_ascii_case(name))
+                })
+                .is_some_and(|c| in_a_party(c.party_shield) || (inviting && c.party_shield == PartyMark::Invited))
+        };
+        if !in_a_party(mark)
+            || self.with().is_some_and(|name| together(name, false))
+            || (bands.leads(owner) && bands.members(owner).iter().any(|(_, name)| together(name, true)))
+        {
             self.leave_party_after = self.leave_party_after.max(scene.now + 2.0);
             return;
         }
-        if scene.now >= self.leave_party_after && !scene.around.world.conditions.has(ot_game::Condition::InAFight) {
+        if scene.now >= self.leave_party_after && !world.conditions.has(ot_game::Condition::InAFight) {
             out.push(Deed::PartyLeave);
             self.leave_party_after = scene.now + LEAVE_PARTY_EVERY;
         }
@@ -1156,7 +1176,11 @@ impl Company {
                 };
                 respond(&lines.yes, privately);
                 if let Some(id) = asked.party {
-                    out.push(Deed::PartyJoin(id));
+                    if scene.around.world.me().is_some_and(|me| in_a_party(me.party_shield)) {
+                        self.considered.remove(&id);
+                    } else {
+                        out.push(Deed::PartyJoin(id));
+                    }
                 }
                 let (short, long) = scene.defs.stay_minutes;
                 let stays = (short + (long - short) * scene.patient.clamp(0.0, 1.0)) * rng.range(0.9, 1.1);

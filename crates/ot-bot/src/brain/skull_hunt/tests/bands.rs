@@ -7,9 +7,15 @@ const MATE: u32 = ANA + 1;
 const VISITOR: u32 = ANA + 2;
 
 fn band(tie: Tie) -> ((Brain, World), (Brain, World)) {
+    band_after(tie, |_, _| {})
+}
+
+fn band_after(tie: Tie, before: impl FnOnce(&mut Brain, &mut World)) -> ((Brain, World), (Brain, World)) {
     let (mut first, mut world) = meeting(Skull::Red);
+    first.on_events(&world, &[], 0.0);
     first.shared.name = "Ben".into();
     let (mut second, mut other) = joining::beside(&first, 2, tie);
+    before(&mut second, &mut other);
     let at = world.pos.unwrap();
     appears(&mut world, MATE, "Hunter 2", at.offset(0, 1).unwrap());
     first.shared.bots.borrow_mut().insert("hunter 2".into());
@@ -48,6 +54,94 @@ fn band(tie: Tie) -> ((Brain, World), (Brain, World)) {
 fn visitor(world: &mut World, mark: PartyMark) {
     appears(world, VISITOR, "Cam", Position::new(120, 100, 7));
     world.creatures.get_mut(&VISITOR).unwrap().party_shield = mark;
+}
+
+#[test]
+fn arriving_in_a_party_even_beside_a_bot_blocks_hunting_until_the_shield_goes() {
+    for leaves in [false, true] {
+        let (mut brain, mut world) = meeting(Skull::Red);
+        visitor(&mut world, PartyMark::Leader);
+        brain.shared.online.borrow_mut().insert("cam".into());
+        world.creatures.get_mut(&ME).unwrap().party_shield = PartyMark::Member;
+        brain.on_events(&world, &[Event::EnteredGame], 0.0);
+        if leaves {
+            for id in [ME, VISITOR] {
+                world.creatures.get_mut(&id).unwrap().party_shield = PartyMark::None;
+            }
+        }
+        assert_eq!(decide(&mut brain, &world).contains(&Deed::Attack(ANA)), leaves);
+    }
+}
+
+#[test]
+fn a_players_invitation_outlasts_sight_and_predates_the_band() {
+    for mark in [PartyMark::Inviting, PartyMark::Invited] {
+        for withdrawn in [false, true] {
+            let ((mut first, world), (_second, _)) = band_after(Tie::Friend, |brain, view| {
+                visitor(view, mark);
+                brain.on_events(view, &[], 0.0);
+                view.creatures.get_mut(&VISITOR).unwrap().visible = false;
+                brain.on_events(view, &[], 0.0);
+                if withdrawn {
+                    appears(view, VISITOR + 1, "CAM", Position::new(119, 100, 7));
+                    brain.on_events(view, &[], 0.0);
+                }
+            });
+            assert_eq!(decide(&mut first, &world).contains(&Deed::Attack(ANA)), withdrawn);
+        }
+    }
+}
+
+fn shield_report(brain: &mut Brain, world: &mut World, shield: PartyMark, now: f64) {
+    let mut events = Vec::new();
+    world.begin_frame();
+    world.apply(ot_game::Report::CreatureShield { id: VISITOR, shield }, now, &mut events);
+    world.end_frame(&mut events);
+    brain.on_events(world, &events, now);
+}
+
+#[test]
+fn even_an_unknown_creatures_shield_or_invitation_ends_the_hunt() {
+    for mark in [PartyMark::Member, PartyMark::Inviting, PartyMark::Invited] {
+        let ((mut first, world), (mut mate, mut view)) = band(Tie::Friend);
+        assert!(decide(&mut first, &world).contains(&Deed::Attack(ANA)));
+        shield_report(&mut mate, &mut view, mark, 11.5);
+        let out = turn(&mut first, &world, 12.0);
+        no_blow(&out);
+        assert!(out.contains(&Deed::Attack(0)));
+    }
+}
+
+#[test]
+fn an_unresolved_invitation_survives_the_frame_even_before_a_band_exists() {
+    for cleared in [false, true] {
+        let (mut brain, mut world) = meeting(Skull::Red);
+        shield_report(&mut brain, &mut world, PartyMark::Inviting, 1.0);
+        if cleared {
+            shield_report(&mut brain, &mut world, PartyMark::None, 2.0);
+        }
+        world.begin_frame();
+        brain.on_events(&world, &[], 3.0);
+        assert_eq!(decide(&mut brain, &world).contains(&Deed::Attack(ANA)), cleared);
+    }
+}
+
+#[test]
+fn a_visitors_own_party_does_not_stop_the_leader() {
+    let ((mut first, world), (mut mate, mut view)) = band(Tie::Friend);
+    let gray = PartyMark::Other(11);
+    shield_report(&mut mate, &mut view, gray, 5.0);
+    let mut visitor = crate::world::tests::creature(VISITOR, "Cam", true, 0);
+    let ot_game::Thing::Creature(block) = &mut visitor else { unreachable!() };
+    block.party_shield = gray;
+    view.begin_frame();
+    let add = ot_game::Report::TileAdd { pos: Position::new(120, 100, 7), stack_pos: 1, thing: visitor };
+    let mut events = Vec::new();
+    view.apply(add, 6.0, &mut events);
+    view.end_frame(&mut events);
+    mate.on_events(&view, &events, 6.0);
+    shield_report(&mut mate, &mut view, gray, 7.0);
+    assert!(decide(&mut first, &world).contains(&Deed::Attack(ANA)));
 }
 
 #[test]
@@ -199,17 +293,87 @@ fn the_follower_gets_time_to_find_the_leader_again_after_a_fight() {
     assert_eq!(second.company.with(), Some("Ben"));
 }
 
+fn follower_hunts(first: &Brain, name: &str) {
+    let mut bands = first.shared.bands.borrow_mut();
+    assert!(bands.skull_hunts.take(name, 3, false));
+    assert!(bands.skull_hunts.take(name, 2, true));
+}
+
 #[test]
-fn the_leader_waits_for_a_follower_that_joined_another_hunt() {
+fn a_waiting_leader_neither_starts_nor_joins_a_hunt() {
+    for joins in [false, true] {
+        let ((mut first, mut world), (_second, _)) = band(Tie::Friend);
+        follower_hunts(&first, if joins { "Ana" } else { "Cam" });
+        if joins {
+            first.shared.bands.borrow_mut().report(3, mate("Hunter 3", 40, false, true));
+            appears(&mut world, VISITOR, "Hunter 3", Position::new(117, 100, 7));
+            befriend(&first, "Hunter 3");
+        }
+        no_blow(&decide(&mut first, &world));
+        assert!(!first.shared.bands.borrow().skull_hunts.busy(1));
+        assert!(first.refusals().is_empty());
+    }
+}
+
+#[test]
+fn a_careful_leader_walks_to_safety_instead_of_waiting() {
     let ((mut first, mut world), (_second, _)) = band(Tie::Friend);
+    follower_hunts(&first, "Cam");
+    first.personality.brave = 0.2;
+    world.creatures.get_mut(&ANA).unwrap().speed = world.rules.walking.speed_at(60);
+    no_blow(&decide(&mut first, &world));
+    assert!(first.walks_out);
+    assert!(first.mover.goal().is_some_and(|at| first.shared.knowledge.is_safe(at)));
+    assert!(!first.mover.pauses(11.0));
+}
+
+fn start_trip(first: &mut Brain, world: &mut World, minutes: u32) {
     world.creatures.get_mut(&ANA).unwrap().visible = false;
-    turn(&mut first, &world, 5.0);
-    let bands = Rc::clone(&first.shared.bands);
-    assert!(bands.borrow_mut().skull_hunts.take("Cam", 3, false));
-    assert!(bands.borrow_mut().skull_hunts.take("Cam", 2, true));
-    turn(&mut first, &world, 70.0);
+    let mut knowledge = crate::knowledge::Knowledge::default();
+    knowledge.grounds.push(crate::brain::hunting::tests::ground(115, 1, 1.0, 1));
+    knowledge.learn_foods(&[ot_data::foods::Food { item: 400, filling: 30 }]);
+    first.shared.knowledge = Rc::new(knowledge);
+    let plan = format!("[plan.main]\nsteps = [{{ hunt = [{minutes}, {minutes}] }}]");
+    first.plans[0] = brain_with(&plan, Shared::default()).plans.remove(0);
+    first.trip = Some(0);
+    turn(first, world, 5.0);
+    assert!(first.plan_fights);
+}
+
+#[test]
+fn the_leader_waits_past_the_usual_timeout_eats_and_goes_on_when_the_hunt_ends() {
+    let ((mut first, mut world), (_second, _)) = band(Tie::Friend);
+    Rc::make_mut(&mut first.behavior).pack.eat = Some(crate::brain::pack::Eat { every: (5.0, 5.0) });
+    world.creatures.get_mut(&MATE).unwrap().visible = false;
+    start_trip(&mut first, &mut world, 10);
+    assert!(first.looking_back.waiting());
+    follower_hunts(&first, "Cam");
+    world.inventory[Slot::Belt] = Some(Item::new(400));
+    world.stats.mana -= 1;
+    let out = turn(&mut first, &world, 70.0);
+    assert!(out.iter().any(|d| matches!(d, Deed::UseItem { item_id: 400, .. })));
     assert!(first.mover.pauses(70.0));
+    let bands = Rc::clone(&first.shared.bands);
+    assert!(bands.borrow_mut().skull_hunts.release("Cam", 3, true));
+    turn(&mut first, &world, 71.0);
     assert!(bands.borrow().follows(2));
+    world.creatures.get_mut(&MATE).unwrap().visible = true;
+    turn(&mut first, &world, 73.0);
+    assert!(!first.mover.pauses(73.0));
+    assert!(first.next_evaluation > 73.0);
+    assert!(first.status.activity.starts_with("go > main"), "{}", first.status.activity);
+}
+
+#[test]
+fn the_trip_can_end_while_the_follower_is_still_hunting() {
+    let ((mut first, mut world), (_second, _)) = band(Tie::Friend);
+    start_trip(&mut first, &mut world, 1);
+    follower_hunts(&first, "Cam");
+    turn(&mut first, &world, 6.0);
+    assert!(first.mover.pauses(6.0));
+    turn(&mut first, &world, 150.0);
+    assert!(first.trip.is_none());
+    assert!(!first.shared.bands.borrow().leads(1));
 }
 
 #[test]
@@ -238,6 +402,38 @@ fn the_leftover_bot_party_can_hunt_and_keeps_trying_to_leave_after_combat() {
         world.creatures.get_mut(&ME).unwrap().party_shield = PartyMark::None;
         assert!(!turn(&mut first, &world, 232.0).contains(&Deed::PartyLeave));
     }
+}
+
+#[test]
+fn new_company_waits_for_the_old_shield_to_go_before_joining() {
+    let ((_first, _), (mut bot, mut world)) = band(Tie::Friend);
+    Rc::make_mut(&mut bot.behavior).hunts.skulls = false;
+    Rc::make_mut(&mut bot.behavior).company.tongues[0].come.push("come along".into());
+    world.creatures.get_mut(&ANA).unwrap().visible = false;
+    world.conditions = Conditions::NONE.with(Condition::InAFight);
+    bot.shared.bands.borrow_mut().dissolve(1);
+    turn(&mut bot, &world, 5.0);
+    assert!(bot.company.with().is_none());
+    visitor(&mut world, PartyMark::None);
+    let ask = Event::Heard {
+        speaker: "Cam".into(),
+        class: ot_game::Voice::Private,
+        text: "come along".into(),
+        pos: None,
+        channel: None,
+    };
+    bot.on_events(&world, &[ask], 6.0);
+    assert!(!turn(&mut bot, &world, 9.0).contains(&Deed::PartyLeave));
+    assert_eq!(bot.company.with(), Some("Cam"));
+    world.creatures.get_mut(&VISITOR).unwrap().party_shield = PartyMark::Inviting;
+    world.conditions = Conditions::NONE;
+    let out = turn(&mut bot, &world, 12.0);
+    assert!(out.contains(&Deed::PartyLeave) && !out.contains(&Deed::PartyJoin(VISITOR)));
+    world.creatures.get_mut(&ME).unwrap().party_shield = PartyMark::None;
+    assert!(turn(&mut bot, &world, 13.0).contains(&Deed::PartyJoin(VISITOR)));
+    world.creatures.get_mut(&ME).unwrap().party_shield = PartyMark::Member;
+    world.creatures.get_mut(&VISITOR).unwrap().party_shield = PartyMark::Leader;
+    assert!(!turn(&mut bot, &world, 45.0).contains(&Deed::PartyLeave));
 }
 
 #[test]
@@ -294,7 +490,7 @@ fn a_shield_by_itself_is_no_proof_and_a_grudge_ends_even_in_a_bot_party() {
 }
 
 #[test]
-fn with_hunts_off_the_bands_warning_changes_no_turn_or_random_draw() {
+fn with_hunts_off_only_warned_and_unwarned_bands_are_compared() {
     let ((mut first, world), (_mate, _)) = band(Tie::Friend);
     let ((mut warned, view), (mut witness, mut other)) = band(Tie::Friend);
     for brain in [&mut first, &mut warned, &mut witness] {

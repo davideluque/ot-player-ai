@@ -20,7 +20,7 @@ use crate::knowledge::PlaceKind;
 use crate::mover::{MoveState, Mover};
 use ot_game::{Deed, PartyMark, Position};
 use std::cell::RefCell;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::rc::{Rc, Weak};
 use std::time::{Duration, Instant};
 
@@ -113,12 +113,35 @@ struct CompanyReport {
     with_player: bool,
     /// The bot saw another of ours in this party before they lost sight of each other.
     with_bot: bool,
-    in_party: bool,
+    /// None until we see our own shield for the first time this session.
+    in_party: Option<bool>,
+    invitations: HashSet<String>,
+    /// An unresolved shield or a mark that disappeared in this frame.
+    warning: bool,
 }
 
 impl CompanyReport {
+    fn player_involved(&self) -> bool {
+        self.with_player || self.warning || !self.invitations.is_empty()
+    }
+
     fn may_hunt(&self) -> bool {
-        !self.with_player && (!self.in_party || self.with_bot)
+        !self.player_involved() && self.in_party.is_some_and(|in_party| !in_party || self.with_bot)
+    }
+
+    fn see_mark(&mut self, name: String, mark: PartyMark, bot: bool) {
+        if !crate::world::our_party(mark) {
+            self.invitations.remove(&name);
+        } else if company::in_a_party(mark) {
+            self.invitations.remove(&name);
+            self.with_bot |= bot;
+            self.with_player |= !bot;
+        } else if !bot {
+            if !name.is_empty() {
+                self.invitations.insert(name);
+            }
+            self.warning = true;
+        }
     }
 }
 
@@ -760,6 +783,29 @@ impl LookingBack {
 }
 
 impl Brain {
+    pub(super) fn waiting_for_hunters(&self) -> bool {
+        self.hunts_players() && self.shared.bands.borrow().waits_for_hunters(self.shared.owner)
+    }
+
+    pub(super) fn can_wait_for_hunters(&self, world: &World, now: f64, hunt: &super::Hunt) -> bool {
+        self.gets_out.is_none()
+            && self.making_room.is_none()
+            && !self.to_shelter
+            && !self.giving_way(now)
+            && !self.skulls.values().any(|d| matches!(d, super::skulls::Decision::Left { .. }))
+            && reflexes::health_share(world) >= HEALTH_TO_GO_ALONG
+            && !self.needy
+            && !self.wont_mend
+            && !self.bare
+            && !self.spent
+            && !self.unload
+            && hunt.stock.kit.armed == pack::Armed::Ready
+            && hunt.hunt_share > 0.0
+            && !self.trip_over
+            && self.band_goal.is_none_or(|goal| self.chooser.current == Some(goal))
+            && !self.chooser.current.is_some_and(|cur| self.plans[cur].time_to_go(now))
+    }
+
     pub(super) fn giving_way(&self, now: f64) -> bool {
         self.company.gives_way(now, self.behavior.company.stay_away_minutes)
             || self.company.is_leaving()
@@ -772,19 +818,28 @@ impl Brain {
         let online = self.shared.online.borrow();
         let company = bands.company.entry(owner).or_default();
         if let Some(me) = world.me() {
-            company.in_party = company::in_a_party(me.party_shield);
+            let in_party = company::in_a_party(me.party_shield);
+            // On reconnect there may be other members beyond our sight.
+            company.with_player = in_party && (company.in_party.is_none() || company.with_player);
+            company.with_bot &= in_party;
+            company.in_party = Some(in_party);
         }
-        company.with_bot &= company.in_party;
-        company.with_player &= company.in_party;
-        company.with_player |= frame && world.frame_party.iter().any(|name| !online.contains(name));
+        company.warning = !world.unknown_party.is_empty();
+        if frame {
+            for (name, mark) in &world.frame_party {
+                if !online.contains(name) {
+                    company.see_mark(name.clone(), *mark, false);
+                }
+            }
+        }
         for c in world.visible_creatures() {
-            if c.id == world.player_id || c.kind != ot_game::CreatureKind::Player || c.party_shield == PartyMark::None {
+            if c.id == world.player_id || c.kind != ot_game::CreatureKind::Player {
                 continue;
             }
-            if online.contains(&c.name.to_lowercase()) {
-                company.with_bot |= company::in_a_party(c.party_shield);
-            } else {
-                company.with_player = true;
+            if crate::world::our_party(c.party_shield) || !company.invitations.is_empty() {
+                let name = c.name.to_lowercase();
+                let bot = online.contains(&name);
+                company.see_mark(name, c.party_shield, bot);
             }
         }
     }
@@ -799,16 +854,17 @@ impl Brain {
         let gives_way = self.giving_way(now);
         company.gives_way = gives_way;
         company.with_player |= self.company.with_player();
+        let involved = company.player_involved();
         let with_player = company.with_player;
         let may_hunt = company.may_hunt();
         let Bands { bands, skull_hunts, company, .. } = &mut *bands;
         let mut band = bands.iter_mut().find(|b| b.includes(owner));
         if let Some(band) = band.as_mut() {
-            band.with_player |= with_player;
+            band.with_player |= involved;
             // The party can outlast the band. Keep the warning until the shield goes.
             if with_player {
                 for id in std::iter::once(&band.leader).chain(&band.members) {
-                    if let Some(other) = company.get_mut(id).filter(|c| c.in_party) {
+                    if let Some(other) = company.get_mut(id).filter(|c| c.in_party == Some(true)) {
                         other.with_player = true;
                     }
                 }
@@ -946,7 +1002,7 @@ impl Brain {
             return;
         }
         // Before they set out nobody is behind yet.
-        if self.trip.is_none() && !self.trip_over {
+        if (self.trip.is_none() && !self.trip_over) || self.waiting_for_hunters() {
             return;
         }
         // Clear the doorway or landing first.
