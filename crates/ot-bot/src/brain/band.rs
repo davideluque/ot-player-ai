@@ -243,7 +243,7 @@ impl Bands {
         found
     }
 
-    fn begin(&mut self, leader: u32, meet: Position, asked: Vec<u32>) {
+    pub(super) fn begin(&mut self, leader: u32, meet: Position, asked: Vec<u32>) {
         self.dissolve(leader);
         self.bands.push(Band { leader, meet, gathering: true, asked, ..Band::default() });
     }
