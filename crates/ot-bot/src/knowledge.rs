@@ -276,6 +276,7 @@ pub struct Knowledge {
     doors: HashSet<u16>,
     /// The spells a player can heal itself with.
     pub healing: Vec<Spell>,
+    pub healing_others: Vec<Spell>,
     /// What strikes the creature one is fighting, or whoever stands around one.
     pub strikes: Vec<Spell>,
     pub runes: Vec<Spell>,
@@ -399,6 +400,7 @@ impl Knowledge {
             links_from: HashMap::new(),
             doors: HashSet::new(),
             healing: Vec::new(),
+            healing_others: Vec::new(),
             strikes: Vec::new(),
             runes: Vec::new(),
             elements: HashMap::new(),
@@ -618,9 +620,10 @@ impl Knowledge {
     }
 
     pub fn learn_spells(&mut self, spells: &Spells) {
-        let said = spells.iter().filter(|s| !s.words.is_empty() && !s.words.starts_with('#'));
-        self.spell_words = said.map(|s| s.words.to_lowercase()).collect();
+        let said = || spells.iter().filter(|s| !s.words.is_empty() && !s.words.starts_with('#'));
+        self.spell_words = said().map(|s| s.words.to_lowercase()).collect();
         self.healing = spells.iter().filter(|s| s.heals_the_caster() && !s.need_learn).cloned().collect();
+        self.healing_others = said().filter(|s| s.heals_a_friend() && !s.need_learn).cloned().collect();
         let strikes = |s: &&Spell| (s.strikes_one() || s.strikes_around()) && !s.need_learn;
         self.strikes = spells.iter().filter(strikes).cloned().collect();
         self.runes = spells

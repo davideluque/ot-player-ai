@@ -382,6 +382,10 @@ mod tests {
         let mate = Mate {
             name: "Bot".into(),
             in_front: false,
+            mage: false,
+            healer: false,
+            exhausted: false,
+            bitten_by: Vec::new(),
             level: 10,
             max_health: 100,
             hunt_cut: 10.0,
