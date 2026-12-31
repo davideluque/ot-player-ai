@@ -1163,7 +1163,7 @@ impl Node {
                 let foes = attacking.iter().copied().filter(|id| !skip.contains(id));
                 let attacker = foes.min_by_key(|id| (by_spell.contains(id), Some(*id) != within_reach));
                 let target = ctx.reflexes.target();
-                let protect = if can_fight && !duels && !ctx.knowledge.healing_others.is_empty() {
+                let protect = if can_fight && !duels {
                     ctx.bands.borrow().biting_a_mate(ctx.owner, ctx.world, target).filter(|id| {
                         let at = ctx.world.creatures[id].pos;
                         !skip.contains(id)

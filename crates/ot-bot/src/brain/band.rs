@@ -60,6 +60,12 @@ pub struct Mate {
     pub short: Short,
 }
 
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+pub(super) enum Aid {
+    Spell,
+    Potion,
+}
+
 #[derive(Debug, Default)]
 struct Band {
     leader: u32,
@@ -74,8 +80,8 @@ struct Band {
     /// Whose each fallen monster is, by its id.
     turns: Vec<(u32, u32, Instant)>,
     next: usize,
-    /// The bots' session clocks start at different times.
-    aided: HashMap<u32, Instant>,
+    /// Who last helped each friend and until when the others wait.
+    aided: HashMap<(u32, Aid), (u32, Instant)>,
     /// Bodies that fell to somebody who was busy with another monster: whose, where, and
     /// how many lay there already.
     kept: Vec<(u32, Position, usize)>,
@@ -141,15 +147,17 @@ impl Bands {
         self.bands.iter().find(|b| b.leader == owner || b.members.contains(&owner))
     }
 
-    pub(super) fn just_helped(&self, owner: u32, friend: u32) -> bool {
-        self.band_of(owner).and_then(|b| b.aided.get(&friend)).is_some_and(|until| *until > Instant::now())
+    pub(super) fn just_helped(&self, owner: u32, friend: u32, aid: Aid) -> bool {
+        self.band_of(owner)
+            .and_then(|b| b.aided.get(&(friend, aid)))
+            .is_some_and(|&(by, until)| by != owner && until > Instant::now())
     }
 
-    pub(super) fn helped(&mut self, owner: u32, friend: u32) {
+    pub(super) fn helped(&mut self, owner: u32, friend: u32, aid: Aid) {
         if let Some(band) = self.of(owner) {
             let now = Instant::now();
-            band.aided.retain(|_, until| *until > now);
-            band.aided.insert(friend, now + Duration::from_secs(2));
+            band.aided.retain(|_, (_, until)| *until > now);
+            band.aided.insert((friend, aid), (owner, now + Duration::from_secs(2)));
         }
     }
 
@@ -836,17 +844,19 @@ mod tests {
             brain.shared.bands.borrow_mut().set_out(1);
             brain.company.struck("A", "A rat", 4.0);
             brain.tick(&world, 4.0, &mut Vec::new());
-            let waits = knight && spells;
-            assert_eq!(brain.reflexes.target(), (!waits).then_some(RAT));
-            if waits {
+            assert_eq!(brain.reflexes.target(), (!knight).then_some(RAT));
+            if knight {
                 assert_eq!(brain.mover.goal(), None);
             }
             brain.tick(&world, 7.0, &mut Vec::new());
             assert_eq!(brain.reflexes.target(), Some(RAT));
-            if waits {
-                world.creatures.get_mut(&RAT).unwrap().pos = Position::new(102, 100, 7);
+            if knight {
+                let at = Position::new(104, 100, 7);
+                world.creatures.get_mut(&RAT).unwrap().pos = at;
                 brain.tick(&world, 8.0, &mut Vec::new());
                 assert_eq!(brain.mover.goal(), None, "it already has a clear shot");
+                brain.tick(&world, 14.1, &mut Vec::new());
+                assert_eq!(brain.mover.errand(), Some((at, 3)), "six seconds without a scratch");
             }
         }
     }
@@ -919,16 +929,15 @@ mod tests {
             bands.answer(3, true);
             bands.set_out(owner);
             bands.report(3, mate("Archer", 8, false, true));
-            bands.report(2, Mate { bitten_by: vec![second], ..mate("Mage", 8, false, true) });
+            bands.report(2, mate("Mage", 8, false, true));
         }
         brain.tick(&world, 2.0, &mut Vec::new());
-        assert_eq!(brain.reflexes.target(), Some(first), "no healing spell on this server");
-        let mut knowledge = crate::knowledge::tests::with_beginners();
-        knowledge.learn_spells(&healing_spells());
-        brain.shared.knowledge = Rc::new(knowledge);
+        assert_eq!(brain.reflexes.target(), Some(first));
         assert!(brain.looking_back.waiting());
+        let mage = Mate { bitten_by: vec![second], ..mate("Mage", 8, false, true) };
+        brain.shared.bands.borrow_mut().report(2, mage);
         brain.tick(&world, 3.0, &mut Vec::new());
-        assert_eq!(brain.reflexes.target(), Some(second), "even while waiting");
+        assert_eq!(brain.reflexes.target(), Some(second), "even while waiting and without a healing spell");
         appears(&mut world, 0x1000_0011, "Archer", here.offset(2, 0).unwrap());
         let archer = Mate { bitten_by: vec![first], ..mate("Archer", 8, false, true) };
         brain.shared.bands.borrow_mut().report(3, archer);
@@ -1122,11 +1131,11 @@ mod tests {
     }
 
     #[test]
-    fn a_spell_or_a_spare_potion_leaves_the_next_wound_for_the_other_healer() {
+    fn only_another_healer_waits_after_a_spell_and_only_above_critical_health() {
         use crate::world::tests::POTION;
         use ot_game::{Item, Slot, Speech};
         let (mut world, mut knowledge) =
-            hunting::tests::scene(&[(0x1000_0002, "A", 101, 100, 20), (0x1000_0003, "B", 102, 100, 40)]);
+            hunting::tests::scene(&[(0x1000_0002, "A", 101, 100, 30), (0x1000_0003, "B", 102, 100, 40)]);
         has(&mut world, 200, 100);
         for id in [0x1000_0002, 0x1000_0003] {
             world.creatures.get_mut(&id).unwrap().party_shield = PartyMark::Member;
@@ -1134,7 +1143,8 @@ mod tests {
         let cast = |name| Deed::Say(Speech::Say(format!("exura sio \"{name}")));
         knowledge.learn_spells(&healing_spells());
         let knowledge = Rc::new(knowledge);
-        for potion in [false, true] {
+        for (vocation, health, next) in [("druid", 30, "B"), ("druid", 29, "A"), ("paladin", 30, "A")] {
+            world.creatures.get_mut(&0x1000_0002).unwrap().health_percent = health;
             let mut first = invited(&world, world.pos.unwrap());
             first.shared.knowledge = Rc::clone(&knowledge);
             first.reflexes.pace = Default::default();
@@ -1148,21 +1158,28 @@ mod tests {
             let mut heal = second.behavior.reflexes.heal.clone().unwrap();
             heal.potions.push("health potion".into());
             Rc::make_mut(&mut first.behavior).reflexes.heal = Some(heal);
-            first.shared.vocation = "druid".into();
+            first.shared.vocation = vocation.into();
+            let potion = vocation == "paladin";
             world.inventory[Slot::Belt] = potion.then_some(Item { id: POTION, subtype: Some(5) });
-            world.stats.mana = if potion { 60 } else { 100 };
             let mut out = Vec::new();
             first.tick(&world, 4.0, &mut out);
             if potion {
                 assert!(out.iter().any(|d| matches!(d, Deed::UseOnCreature { creature_id: 0x1000_0002, .. })));
             } else {
                 assert!(out.contains(&cast("A")));
+                out.clear();
+                first.tick(&world, 8.0, &mut out);
+                assert!(out.contains(&cast("A")), "its own note never delays the next cast");
             }
             out.clear();
-            world.stats.mana = 100;
             second.tick(&world, 90.0, &mut out); // The bots logged in at different times.
-            assert!(out.contains(&cast("B")));
-            bands.borrow_mut().of(1).unwrap().aided.insert(0x1000_0002, Instant::now());
+            assert!(out.contains(&cast(next)), "after a {vocation} helped at {health}%");
+            if potion {
+                assert!(bands.borrow().just_helped(2, 0x1000_0002, Aid::Potion));
+            }
+            for (_, until) in bands.borrow_mut().of(1).unwrap().aided.values_mut() {
+                *until = Instant::now();
+            }
             out.clear();
             second.tick(&world, 94.0, &mut out);
             assert!(out.contains(&cast("A")));
@@ -1227,12 +1244,27 @@ mod tests {
             mage.tell_the_others(&back, &kit, true, 1.0, now);
             supported()
         };
-        assert!(report(4.0, 0, false) && report(48.0, 0, false));
-        assert!(report(49.0, 0, true) && report(50.0, 0, false) && report(94.0, 0, false));
-        assert!(!report(95.0, 0, false));
-        assert!(report(96.0, 60, false));
-        mage.on_events(&back, &[Event::Died], 97.0);
+        assert!(report(4.0, 80, false) && report(5.0, 0, false) && report(49.0, 0, false));
+        assert!(report(50.0, 0, true) && report(51.0, 79, false) && report(95.0, 79, false));
+        assert!(!report(96.0, 79, false), "60 for the friend and 20 in reserve");
+        assert!(report(97.0, 80, false));
+        mage.on_events(&back, &[Event::Died], 98.0);
         assert!(!supported());
+    }
+
+    #[test]
+    fn without_a_healing_spell_a_druid_still_leaves_the_band_on_death() {
+        let mut world = world();
+        has(&mut world, 200, 100);
+        let mut mage = druid(2, Default::default());
+        mage.shared.knowledge = Default::default();
+        mage.tick(&world, 1.0, &mut Vec::new());
+        let bands = Rc::clone(&mage.shared.bands);
+        assert!(!bands.borrow().mate(2).unwrap().healer);
+        bands.borrow_mut().begin(1, world.pos.unwrap(), vec![2]);
+        bands.borrow_mut().answer(2, true);
+        mage.on_events(&world, &[crate::world::Event::Died], 2.0);
+        assert!(!bands.borrow().follows(2));
     }
 
     #[test]

@@ -5,7 +5,7 @@
 //! It walks only ways the map knows, and the map's ways all lead back as well: it
 //! never follows anybody into a place it could not leave on foot.
 
-use super::band::Bands;
+use super::band::{Aid, Bands};
 use super::nature;
 use super::pace::Sight;
 use super::pack::Pack;
@@ -235,7 +235,6 @@ struct Friend {
     /// What they struck last, and when.
     strikes: Option<(String, f64)>,
     waiting_since: Option<f64>,
-    next_potion: f64,
 }
 
 /// One answer for the whole hunting place, whoever asks.
@@ -880,7 +879,6 @@ impl Company {
             return None;
         }
         let name = friend.name.clone();
-        let roles = !scene.around.knowledge.healing_others.is_empty();
         let them = them.filter(|c| c.pos.z == here.z);
         if let Some(them) = them {
             // Theirs may be the health that matters more.
@@ -888,17 +886,13 @@ impl Company {
             let hurt = f64::from(them.health_percent) < below * 100.0;
             if hurt
                 && them.health_percent > 0
-                && now >= friend.next_potion
                 && them.pos.distance(here) <= 1
-                && (!roles || reflexes.may_aid(pack, them, scene.bots.contains(&them.name.to_lowercase()), now))
+                && reflexes.may_aid(pack, people, them, scene.bots.contains(&name.to_lowercase()), Aid::Potion, now)
             {
                 let potion = spare_potion(world, scene.potions, pack);
                 if let Some(potion) = potion.filter(|_| reflexes.ready(Sight::Friend(them.id), world, now)) {
                     out.push(Deed::UseOnCreature { from: Place::Anywhere, item_id: potion, creature_id: them.id });
-                    friend.next_potion = now + POTION_PAUSE_SECONDS;
-                    if roles {
-                        reflexes.aided(pack, them.id, friend.next_potion);
-                    }
+                    reflexes.aided(pack, them.id, Aid::Potion, now + POTION_PAUSE_SECONDS);
                     people.tell_for_good(Topic::Help.story(format!("gives {name} a potion")), now);
                 }
             }
@@ -924,7 +918,6 @@ impl Company {
         }
         let front = them.filter(|c| {
             friend.band
-                && roles
                 && self.goes_since.is_none()
                 && c.health_percent > 0
                 && c.pos.distance(here) <= FIGHT_TILES
@@ -965,8 +958,6 @@ impl Company {
         if let Some(to) = step {
             mover.go(to, 0, now);
             self.next_retreat = now + 3.0;
-        } else if front.is_some() && clear {
-            mover.stop();
         }
         if let Some(what) = fighting {
             let begun = foe.filter(|id| reflexes.target() == Some(*id));
@@ -1169,7 +1160,6 @@ impl Company {
                     help_until: 0.0,
                     strikes: None,
                     waiting_since: None,
-                    next_potion: 0.0,
                 });
             }
         }
@@ -1384,7 +1374,6 @@ mod tests {
             help_until: 0.0,
             strikes: Some(("a rat".into(), 0.0)),
             waiting_since: None,
-            next_potion: 0.0,
         };
         let chooses =
             |at_me: &[u32], theirs: &[u32], target: Option<u32>, turn: &dyn Fn(u32) -> Option<(bool, u64)>| {

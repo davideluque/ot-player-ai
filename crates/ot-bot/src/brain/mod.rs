@@ -1114,11 +1114,7 @@ impl Brain {
             self.mover.on_event(event, now, &mut self.rng);
         }
         if died {
-            if self.shared.knowledge.healing_others.is_empty() {
-                self.shared.bands.borrow_mut().calls.retain_mut(|call| call.stays(self.shared.owner));
-            } else {
-                self.shared.bands.borrow_mut().gone(self.shared.owner);
-            }
+            self.shared.bands.borrow_mut().gone(self.shared.owner);
             let recent = self.last_blow.take().filter(|(at, ..)| now - at < temperament::KILLED_WITHIN_SECONDS);
             let mut people = self.shared.people.borrow_mut();
             if let Some((_, CreatureKind::Player, name)) = &recent {
@@ -1399,22 +1395,16 @@ impl Brain {
         }
         // By the name as it is written: "a bear" is a bear, whatever players are called.
         let Some(player) = player else { return };
-        if who != world.rules.lines.you
-            && !self.shared.knowledge.healing_others.is_empty()
-            && !text.contains(world.rules.lines.blow_came_back)
-        {
-            if let Some(victim) = other(who).filter(|c| c.name == who && c.id != player.id) {
-                self.reflexes.saw_player_blow(player.id, victim.id, now);
-            }
-        }
         if self.goes_along_with(who) {
             self.mate_struck_at = Some(now);
         }
-        // A real player strikes somebody: whoever that is, the bot stays out of it.
-        let real = !self.shared.bots.borrow().contains(&player.name.to_lowercase());
-        if real && self.behavior.temperaments.real_players != RealPlayers::Full {
-            if let Some(victim) = other(who) {
-                self.shared.people.borrow_mut().saw_a_feud(&victim.name, now);
+        // A call for help is answered separately. Neither side gets a heal.
+        if let Some(victim) = other(who).filter(|c| c.id != player.id) {
+            let bots = self.shared.bots.borrow();
+            if !bots.contains(&player.name.to_lowercase()) || !bots.contains(&victim.name.to_lowercase()) {
+                let mut people = self.shared.people.borrow_mut();
+                people.saw_a_feud(&player.name, now);
+                people.saw_a_feud(&victim.name, now);
             }
         }
         // What it fights, and what is at it: one that runs fights nothing.
@@ -2058,7 +2048,7 @@ impl Brain {
                     company::in_a_party(c.party_shield) || with.is_some_and(|n| n.eq_ignore_ascii_case(&c.name));
                 together
                     && !(bands.two_mages(around.owner) && bands.hunts_beside(around.owner, &c.name))
-                    && r.may_aid(&self.pack, c, is_bot(&c.name), now)
+                    && r.may_aid(&self.pack, &people, c, is_bot(&c.name), band::Aid::Spell, now)
             };
             remedy = self.reflexes.heal_friend(defs, &around, me, &self.pack, ally, &mut self.rng, now, out);
         }
@@ -2740,14 +2730,13 @@ impl Brain {
                     && s.magic_level <= u32::from(stats.magic_level)
                     && s.mana <= stats.max_mana
             });
-        let roles = !knowledge.healing_others.is_empty();
-        let dry = healer && f64::from(stats.mana) < MANA_OUT * f64::from(stats.max_mana);
+        let dry = healer && self.reflexes.friend_spell(world, knowledge, vocation, None, now).is_none();
         let empty = dry || self.reflexes.has_nothing_left(defs, world, vocation, self.pack.at_hand(world));
         let out = kit.armed == pack::Armed::Empty
             || (empty && !self.reflexes.has_mana_potion(defs, world, vocation, self.pack.at_hand(world), now));
         self.out_since = out.then(|| self.out_since.unwrap_or(now));
         let exhausted = self.out_since.is_some_and(|since| now - since >= 45.0);
-        let bitten_by = if roles && !in_front && self.shared.bands.borrow().follows(owner) {
+        let bitten_by = if !in_front && self.shared.bands.borrow().follows(owner) {
             self.reflexes
                 .monsters_attacking(defs, world, now)
                 .into_iter()
@@ -2910,7 +2899,7 @@ mod tests {
     }
 
     #[test]
-    fn only_a_witness_to_the_first_blow_heals_a_marked_player_or_one_in_a_fight() {
+    fn no_spell_for_either_side_of_a_fight_with_a_real_player() {
         let casts = |mark, bot, blows: &[(u32, u32)], now| {
             let mut brain = druid(0, Default::default());
             let (mut world, _) = hunting::tests::scene(&[
@@ -2936,13 +2925,17 @@ mod tests {
         for mark in [Skull::Yellow, Skull::White, Skull::Red, Skull::Black] {
             assert!(!casts(mark, false, &[], 3.0));
             assert!(casts(mark, true, &[], 3.0));
-            assert!(casts(mark, false, &[(1, 0), (0, 1)], 3.0));
+            assert!(!casts(mark, false, &[(1, 0), (0, 1)], 3.0));
             assert!(!casts(mark, false, &[(1, 0), (0, 2)], 3.0));
             assert!(!casts(mark, false, &[(1, 0)], 30.0));
         }
         assert!(!casts(Skull::None, false, &[(0, 1), (1, 0)], 3.0));
         assert!(casts(Skull::Green, false, &[(0, 1)], 30.0));
-        assert!(casts(Skull::Red, true, &[(0, 1)], 3.0));
+        for bot in [false, true] {
+            assert!(!casts(Skull::None, bot, &[(1, 0)], 3.0));
+            assert!(!casts(Skull::None, bot, &[(0, 1)], 3.0));
+            assert!(casts(Skull::None, bot, &[(1, 0)], 17.0));
+        }
     }
 
     #[test]
@@ -5223,6 +5216,29 @@ mod tests {
             brain.shared.people.borrow_mut().helped("Ana", f64::from(at) * 1000.0);
         }
         (brain, world)
+    }
+
+    #[test]
+    fn no_rescue_potion_for_a_bot_just_struck_by_a_real_player() {
+        use crate::world::tests::POTION;
+        let (mut brain, mut world) = beside_ana_in_trouble(100);
+        has(&mut world, 200, 100);
+        world.creatures.get_mut(&ANA).unwrap().pos = Position::new(101, 100, 7);
+        world.creatures.get_mut(&RAT).unwrap().pos = Position::new(102, 100, 7);
+        appears(&mut world, ANA + 1, "Ben", Position::new(100, 101, 7));
+        world.inventory[ot_game::Slot::Belt] = Some(ot_game::Item { id: POTION, subtype: Some(5) });
+        brain.shared.bots.borrow_mut().insert("ana".into());
+        Rc::get_mut(&mut brain.shared.knowledge).unwrap().learn_spells(&healing_spells());
+        Rc::make_mut(&mut brain.behavior).reflexes.heal =
+            Some(reflexes::Heal { below: 0.6, potions: vec!["health potion".into()], mana_potions: vec![] });
+        brain.reflexes.pace = Default::default();
+        brain.on_blow(&world, "Ana loses 9 hitpoints due to an attack by Ben.", 5000.0);
+        let (people, novice) = (Rc::clone(&brain.shared.people), hunting::tests::novice());
+        for (now, gives) in [(5001.0, false), (5016.0, true)] {
+            let mut out = Vec::new();
+            brain.help_a_friend(&novice, false, true, &mut people.borrow_mut(), &world, now, &mut out);
+            assert_eq!(out.iter().any(|d| matches!(d, Deed::UseOnCreature { creature_id: ANA, .. })), gives);
+        }
     }
 
     fn helps_a_friend(brain: &mut Brain, world: &World, now: f64) -> bool {

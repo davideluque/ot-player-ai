@@ -11,6 +11,7 @@
 //! starts over when the alarm has passed. The numbers come from the `[reflex.*]`
 //! sections of the behavior files.
 
+use super::band::Aid;
 use super::duel::LET_GO_SECONDS;
 use super::dull::Dull;
 use super::pace::{self, Pace, Sight};
@@ -332,8 +333,6 @@ pub struct Reflexes {
     /// Low health or a blow it may not survive would alone make it run.
     pub(super) runs_for_life: bool,
     next_remedy: f64,
-    /// First attacker and victim of each player fight this bot saw, and the last blow.
-    player_fights: HashMap<(u32, u32), f64>,
     /// Give a potion or spell time to help before trying the other.
     next_aid: f64,
     /// The same for potions: the server has the next one wait, but no spell.
@@ -566,7 +565,6 @@ impl Reflexes {
                     self.dull.interrupted(now);
                     self.attackers.clear();
                     self.player_blows.clear();
-                    self.player_fights.clear();
                     self.clearing = None;
                     // It wakes up with less on it: what it knew of blows is no use.
                     (self.blows_from, self.hardest) = Default::default();
@@ -783,55 +781,41 @@ impl Reflexes {
         self.next_remedy = now + pause + rng.range(0.15, 0.7);
     }
 
-    pub(super) fn saw_player_blow(&mut self, by: u32, who: u32, now: f64) {
-        self.player_fights.retain(|_, at| now - *at <= LET_GO_SECONDS);
-        // A reply keeps the fight alive without changing who started it.
-        if let Some(at) = self.player_fights.get_mut(&(who, by)) {
-            *at = now;
-        } else {
-            self.player_fights.insert((by, who), now);
+    pub(super) fn may_aid(
+        &self,
+        pack: &super::pack::Pack,
+        people: &super::temperament::People,
+        friend: &Creature,
+        bot: bool,
+        aid: Aid,
+        now: f64,
+    ) -> bool {
+        if now < self.next_aid || self.remedy_pending(now) || people.in_a_feud(&friend.name, now) {
+            return false;
         }
-    }
-
-    pub(super) fn may_aid(&self, pack: &super::pack::Pack, friend: &Creature, bot: bool, now: f64) -> bool {
-        if now < self.next_aid
-            || self.remedy_pending(now)
-            || pack.band.as_ref().is_some_and(|(bands, owner)| bands.borrow().just_helped(*owner, friend.id))
+        if friend.health_percent >= 30
+            && pack.band.as_ref().is_some_and(|(bands, owner)| bands.borrow().just_helped(*owner, friend.id, aid))
         {
             return false;
         }
-        if bot {
-            return true;
-        }
-        if self.attackers.get(&friend.id).is_some_and(|at| now - at < CALM_AFTER_SECONDS) {
-            return false;
-        }
-        let mut defended = false;
-        for (&(by, who), &at) in &self.player_fights {
-            if now - at <= LET_GO_SECONDS {
-                if by == friend.id {
-                    return false;
-                }
-                defended |= who == friend.id;
-            }
-        }
-        defended || !hostile_skull(friend.skull)
+        bot || (!hostile_skull(friend.skull)
+            && self.attackers.get(&friend.id).is_none_or(|at| now - at >= CALM_AFTER_SECONDS))
     }
 
-    pub(super) fn aided(&mut self, pack: &super::pack::Pack, id: u32, until: f64) {
+    pub(super) fn aided(&mut self, pack: &super::pack::Pack, id: u32, aid: Aid, until: f64) {
         self.next_aid = until;
         if let Some((bands, owner)) = &pack.band {
-            bands.borrow_mut().helped(*owner, id);
+            bands.borrow_mut().helped(*owner, id, aid);
         }
     }
 
-    /// Keep enough mana for one good heal of its own.
-    fn friend_spell<'a>(
+    /// Keep one good heal for itself. Without a target, check only the mana cost.
+    pub(super) fn friend_spell<'a>(
         &self,
         world: &World,
         knowledge: &'a crate::knowledge::Knowledge,
         vocation: &str,
-        distance: u32,
+        distance: Option<u32>,
         now: f64,
     ) -> Option<&'a Spell> {
         let stats = &world.stats;
@@ -839,12 +823,11 @@ impl Reflexes {
             return None;
         }
         let known = |s: &&Spell| {
-            s.castable_by(vocation, u32::from(stats.level))
-                && s.magic_level <= u32::from(stats.magic_level)
-                && s.soul <= u32::from(stats.soul)
-                && self.refused.get(&s.words).is_none_or(|until| *until <= now)
+            s.castable_by(vocation, u32::from(stats.level)) && s.magic_level <= u32::from(stats.magic_level)
         };
-        let own = knowledge.healing.iter().filter(known).filter(|s| s.mana <= stats.max_mana);
+        let usable =
+            |s: &Spell| s.soul <= u32::from(stats.soul) && self.refused.get(&s.words).is_none_or(|until| *until <= now);
+        let own = knowledge.healing.iter().filter(known).filter(|s| usable(s) && s.mana <= stats.max_mana);
         let low = (f64::from(stats.max_mana) * HARDLY_ANY_MANA) as u32;
         let keep = own.max_by_key(|s| (s.level, s.mana)).map_or(0, |s| s.mana).max(low);
         knowledge
@@ -852,8 +835,13 @@ impl Reflexes {
             .iter()
             .filter(known)
             .filter(|s| s.mana.saturating_add(keep) <= stats.mana)
-            .filter(|s| s.range == 0 || distance <= s.range)
-            .filter(|s| self.ready_at.get(&s.words).is_none_or(|at| now >= *at))
+            .filter(|s| {
+                distance.is_none_or(|tiles| {
+                    usable(s)
+                        && (s.range == 0 || tiles <= s.range)
+                        && self.ready_at.get(&s.words).is_none_or(|at| now >= *at)
+                })
+            })
             .max_by_key(|s| (s.level, s.mana))
     }
 
@@ -872,8 +860,7 @@ impl Reflexes {
         let (world, knowledge) = (around.world, around.knowledge);
         let heal = defs.heal.as_ref()?;
         let here = world.pos?;
-        if knowledge.healing_others.is_empty()
-            || now < self.next_remedy
+        if now < self.next_remedy
             || world.dead
             || knowledge.is_safe(here)
             || self.pressed
@@ -899,7 +886,7 @@ impl Reflexes {
         });
         let (friend, spell) = hurt
             .filter_map(|c| {
-                let spell = self.friend_spell(world, knowledge, me.vocation, c.pos.distance(here), now)?;
+                let spell = self.friend_spell(world, knowledge, me.vocation, Some(c.pos.distance(here)), now)?;
                 Some((c, spell))
             })
             .min_by_key(|(c, _)| (c.health_percent, c.id))?;
@@ -908,7 +895,7 @@ impl Reflexes {
         }
         out.push(Deed::Say(Speech::Say(format!("{} \"{}", spell.words, friend.name))));
         self.said_heal(world, spell, rng, now);
-        self.aided(pack, friend.id, self.next_remedy);
+        self.aided(pack, friend.id, Aid::Spell, self.next_remedy);
         Some(format!("healing {} with {}", friend.name, spell.words))
     }
 
