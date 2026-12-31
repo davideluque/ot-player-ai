@@ -105,7 +105,8 @@ impl Brain {
         let mut watching = false;
         let mut leaves = None;
         for (name, colour, id, at) in nearby {
-            // Give the hunt the same moment to decide. If it declines, fear takes its usual course.
+            let easy = self.hunts_skulls() && self.skull_hunt.easy(&name);
+            // Give the hunt the same moment to decide.
             let choice = self
                 .skulls
                 .entry(name)
@@ -114,7 +115,7 @@ impl Brain {
                 || self.skull_hunt.target() == Some(id)
                 || matches!(choice, Decision::Thinking(at) if now < *at);
             if !thinks && !waits && matches!(choice, Decision::Thinking(_)) {
-                if stays {
+                if stays || easy {
                     *choice = Decision::Watching;
                 } else {
                     let until = now + self.behavior.company.stay_away_minutes * 60.0;

@@ -346,6 +346,9 @@ fn clean(text: &str, bots: &[&str], words: &Words) -> Option<String> {
     if let Some((who, length)) = peace(text) {
         return Some(format!("leaves {} in peace for {length}", player(who)));
     }
+    if let Some((who, why)) = text.strip_prefix("lets ").and_then(|line| line.split_once(" be: ")) {
+        return (name(who) && REASONS.contains(&why)).then(|| format!("lets a player be: {why}"));
+    }
     if let Some((who, why)) = released(text) {
         return Some(format!("lets {} go: {why}", player(who)));
     }
@@ -443,12 +446,14 @@ mod tests {
         check("the skull is gone".into());
         for why in REASONS {
             check(format!("lets Golden Rat go: {why}"));
+            check(format!("lets Golden Rat be: {why}"));
         }
         for duration in ["1 minute", "60 minutes", "1 day", "3 days"] {
             check(format!("leaves Golden Rat in peace for {duration}"));
         }
         for line in [
             "lets Golden Rat go: saw Ana",
+            "lets Golden Rat be: saw Ana",
             "goes for Ana, who has a Golden Rat skull",
             "joins Golden Rat against Ana, who has a red skull, with Ben",
             "leaves Golden Rat in peace for 3 days with Ana",

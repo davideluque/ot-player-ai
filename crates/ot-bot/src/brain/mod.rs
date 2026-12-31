@@ -953,7 +953,10 @@ impl Brain {
         let behavior = Rc::clone(&self.behavior);
         let goals = &behavior.goals;
         let hunt = self.prepare_hunt(world, &behavior, hunt_share, hunt_pace, now);
-        self.evaluate_goals(world, goals, &hunt, now, out);
+        let waiting = self.hunts_skulls() && self.leads_skull_hunters();
+        if !waiting {
+            self.evaluate_goals(world, goals, &hunt, now, out);
+        }
         self.show_ground();
         let steals_from_real = self.watch_loot(world, nearby.gives_way, &is_bot, now, out);
 
@@ -967,6 +970,12 @@ impl Brain {
         if let Some(urge) = urge {
             self.act_on_urge(world, urge, now, out);
             self.pursued(world, &mut people, now);
+            return;
+        }
+        if waiting && fight.response.at_it == 0 && self.reflexes.target().is_none() {
+            self.mover.pause(now + 0.5);
+            self.status.activity = "waiting for the others to finish fighting".into();
+            self.voice.tick(now, out);
             return;
         }
         let Hunt { hunter, own_plans, .. } = hunt;

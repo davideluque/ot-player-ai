@@ -15,7 +15,7 @@ use std::cell::Cell;
 use std::collections::HashMap;
 
 const HUNTERS: usize = 3;
-const WAIT_SECONDS: f64 = 20.0;
+const WAIT_SECONDS: f64 = 40.0;
 /// A blow this soon after the bot let go was still meant for the fight.
 const LAST_BLOWS: f64 = 6.0;
 const KILL_WITHIN_SECONDS: f64 = 10.0;
@@ -24,7 +24,7 @@ pub(crate) const ENDS_WITHIN: u64 = KILL_WITHIN_SECONDS as u64;
 pub(crate) const FALL_WITHIN: u64 = (tree::PICKED_FIGHT_SECONDS + KILL_WITHIN_SECONDS) as u64;
 
 // Only these endings may follow a player's name in the support report.
-#[derive(Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) struct Reason(&'static str);
 
 macro_rules! reasons {
@@ -48,6 +48,11 @@ reasons! {
     LOST_TARGET = "lost the target", UNDER_ATTACK = "under attack",
     UNARMED = "nothing left to fight with", FLEEING = "getting away",
     DIED = "died in the fight", LEAVING = "leaving the game",
+    WITH_PLAYER = "in a group with a player", NOT_TODAY = "not today",
+    NO_HEAL = "nothing to heal with", TOO_STRONG = "no easy win", BUSY = "busy too long",
+    IDLE = "neither walking nor hunting", CLAIMED = "already enough hunters",
+    SETTLING = "just logged in", LATE = "too close to restart", GATHERING = "joining a group",
+    LOW_MANA = "too little mana", HURT = "still hurt", MARKED = "still marked",
 }
 
 #[derive(Debug, Default)]
@@ -56,11 +61,15 @@ pub(super) struct Claims {
 }
 
 impl Claims {
+    pub(super) fn busy(&self, owner: u32) -> bool {
+        self.hunting.values().any(|owners| owners.contains(&owner))
+    }
+
     pub(super) fn take(&mut self, name: &str, owner: u32, joining: bool) -> bool {
         let key = name.to_lowercase();
         if self.hunting.values().map(Vec::len).sum::<usize>() >= HUNTERS
             || self.hunting.contains_key(&key) != joining
-            || self.hunting.values().any(|owners| owners.contains(&owner))
+            || self.busy(owner)
         {
             return false;
         }
@@ -87,7 +96,7 @@ impl Claims {
 
 #[derive(Clone, Copy)]
 pub(super) enum Choice {
-    No,
+    No(Reason),
     Wait,
     Roll(f64),
 }
@@ -111,6 +120,7 @@ impl Chase {
 pub(super) struct Hunt {
     meetings: HashMap<String, Meeting>,
     due: Vec<u32>,
+    refusals: Vec<String>,
     crowded: bool,
     chase: Option<Chase>,
     /// Only a hunt that got as far as attacking can leave a mark behind.
@@ -127,7 +137,7 @@ impl Hunt {
     }
 
     pub(super) fn due(&self) -> &[u32] {
-        if self.crowded || self.chase.is_some() {
+        if self.chase.is_some() {
             &[]
         } else {
             &self.due
@@ -179,8 +189,8 @@ fn friend_hunting(shared: &super::Shared, world: &World, people: &People, key: &
     let bands = shared.bands.borrow();
     bands.skull_hunts.hunting.get(key)?.iter().find_map(|&owner| {
         let other = company::by_name(world, &bands.mate(owner)?.name)?;
-        (owner != shared.owner && other.pos.z == here.z && other.health_percent > 0 && people.tie(&other.name).good())
-            .then_some(other.id)
+        let ally = people.tie(&other.name).good() || bands.hunts_beside(shared.owner, &other.name);
+        (owner != shared.owner && other.pos.z == here.z && other.health_percent > 0 && ally).then_some(other.id)
     })
 }
 
@@ -303,6 +313,9 @@ impl Brain {
         if self.shared.bands.borrow().peace.holds(&foe.name, (self.clock)() as u64) {
             return Err(PEACE);
         }
+        if self.shared.bands.borrow().with_player(self.shared.owner) {
+            return Err(WITH_PLAYER);
+        }
         if people.tie(&foe.name).good() || self.hunts_beside(&foe.name) || company::in_a_party(foe.party_shield) {
             return Err(FRIEND);
         }
@@ -375,41 +388,24 @@ impl Brain {
         let world = eye.world;
         let meeting = &self.skull_hunt.meetings[&foe.name.to_lowercase()];
         let at = meeting.decide_at.unwrap_or(now).max(meeting.wait_until);
+        let expired = now >= at + WAIT_SECONDS;
         let heal = |s: &&ot_data::Spell| {
             s.castable_by(self.pack.vocation(), u32::from(world.stats.level))
                 && self.reflexes.refused.get(&s.words).is_none_or(|until| now >= *until)
         };
         let cost = eye.knowledge.healing.iter().filter(heal).map(|s| s.mana).min();
         let lacks_healing = |mana| eye.supplies.health == 0 && cost.is_none_or(|cost| cost > mana);
-        let bands = self.shared.bands.borrow();
         let joining = meeting.joining.is_some();
         let chance = self.behavior.hunts.chance(foe.skull, people.tie(&foe.name), eye.brave, joining);
-        if now >= at + WAIT_SECONDS
-            || chance == 0.0
-            || self.allowed_skull(world, foe, people, now).is_err()
-            || !armed
-            || super::dull::weapon(world).is_none()
-            || world.stats.max_health == 0
-            || self.behavior.reflexes.heal.is_none()
-            || lacks_healing(world.stats.max_mana)
-            || quarrel::is_too_late(world.rules, (self.clock)())
-            || self.making_room.is_some()
-            || self.to_shelter
-            || self.skulls.values().any(|d| matches!(d, super::skulls::Decision::Left { .. }))
-            || self.gets_out.is_some()
-            || self.company.with().is_some()
-            || self.company.begins(now)
-            || bands.leads(self.shared.owner)
-            || bands.follows(self.shared.owner)
-            || self.in_the_game_since.is_none_or(|at| now - at < super::SETTLE_IN_SECONDS)
-        {
-            return Choice::No;
-        }
-
+        let weapon = super::dull::weapon(world).filter(|_| armed).map(|(_, kind)| kind);
         // While busy, judge the fight as it would be alone and rested.
         let mut odds = duel::Odds { friends: 0, others: 0, ..duel::odds(eye, foe, people) };
         let hurt = odds.my_health <= 0.8;
-        let low = eye.supplies.mana_left.is_some_and(|mana| mana <= 0.6) || lacks_healing(world.stats.mana);
+        let wand = Some(ot_data::WeaponKind::Wand);
+        if weapon != wand && super::pack::prefers(world.rules, self.pack.vocation()) != wand {
+            odds.supplies.mana_left = None;
+        }
+        let low = odds.supplies.mana_left.is_some_and(|mana| mana <= 0.6) || lacks_healing(world.stats.mana);
         if hurt {
             odds.my_health = 1.0;
         }
@@ -418,50 +414,71 @@ impl Brain {
             odds.armed = true;
             odds.heals = true;
         }
-        let least = if joining { self.behavior.hunts.joins_from } else { 1.25 };
-        if odds.my_level < least * odds.their_level || (!joining && !quarrel::looks_easy(&odds, eye.brave)) {
-            return Choice::No;
-        }
-        if busy
-            || !meeting.ready
-            || hurt
-            || low
-            || self.fleeing
-            || self.at_a_counter
-            || world.shop.is_some()
-            || tree::is_marked(world)
-            || world.conditions.has(Condition::ProtectionZoneBlock)
-        {
+        let easy = odds.my_level >= 1.25 * odds.their_level && quarrel::looks_easy(&odds, eye.brave);
+        meeting.easy.set(weapon.is_some() && easy);
+        // Judge whether to leave even during the login grace period. No decision or roll yet.
+        if now < meeting.wait_until || self.skull_hunt.crowded {
             return Choice::Wait;
         }
+        let strong = if joining { odds.my_level >= self.behavior.hunts.joins_from * odds.their_level } else { easy };
+        let leaving = self.skulls.values().any(|d| matches!(d, super::skulls::Decision::Left { .. }));
         let walking =
             *self.mover.state() == crate::mover::MoveState::Moving || now - self.last_step < super::WALKING_SECONDS;
-        if !self.plan_fights && !walking && self.hunting_ground().is_none() {
-            return Choice::No;
+        let marked = tree::is_marked(world) || world.conditions.has(Condition::ProtectionZoneBlock);
+        let unready =
+            busy || !meeting.ready || hurt || low || self.fleeing || self.at_a_counter || world.shop.is_some();
+        let no_heal = self.behavior.reflexes.heal.is_none() || lacks_healing(world.stats.max_mana);
+        match self.allowed_skull(world, foe, people, now) {
+            Err(why) => Choice::No(why),
+            _ if weapon.is_none() => Choice::No(UNARMED),
+            _ if chance == 0.0 => Choice::No(NOT_TODAY),
+            _ if world.stats.max_health == 0 || no_heal => Choice::No(NO_HEAL),
+            _ if quarrel::is_too_late(world.rules, (self.clock)()) => Choice::No(LATE),
+            _ if self.making_room.is_some() || self.to_shelter => Choice::No(LEAVING),
+            _ if leaving || self.gets_out.is_some() => Choice::No(FLEEING),
+            _ if self.company.begins(now) => Choice::No(GATHERING),
+            _ if self.in_the_game_since.is_none_or(|at| now - at < super::SETTLE_IN_SECONDS) => Choice::No(SETTLING),
+            _ if !strong => Choice::No(TOO_STRONG),
+            _ if expired && hurt => Choice::No(HURT),
+            _ if expired && low => Choice::No(LOW_MANA),
+            _ if expired && marked => Choice::No(MARKED),
+            _ if expired => Choice::No(BUSY),
+            _ if unready || marked => Choice::Wait,
+            _ if !self.plan_fights && !walking && self.hunting_ground().is_none() => Choice::No(IDLE),
+            _ => Choice::Roll(chance),
         }
-        Choice::Roll(chance)
+    }
+
+    pub(crate) fn refusals(&mut self) -> Vec<String> {
+        std::mem::take(&mut self.skull_hunt.refusals)
     }
 
     pub(super) fn choose_skull(&mut self, world: &World, choices: &[(u32, Choice)], helping: bool) {
         let hunt = &mut self.skull_hunt;
         for &(id, choice) in choices {
-            if matches!(choice, Choice::Wait) || (helping && matches!(choice, Choice::Roll(_))) {
-                continue;
-            }
             let foe = &world.creatures[&id];
             let Some(meeting) = hunt.meetings.get_mut(&foe.name.to_lowercase()) else { continue };
+            let chance = match choice {
+                Choice::No(why) => {
+                    meeting.refuse(foe, why, &mut hunt.refusals);
+                    continue;
+                }
+                Choice::Roll(chance) if !helping => chance,
+                _ => continue,
+            };
             meeting.decided = true;
-            let Choice::Roll(chance) = choice else { continue };
             let mut bands = self.shared.bands.borrow_mut();
             if bands.sent_against(&foe.name) >= HUNTERS
                 || !bands.skull_hunts.take(&foe.name, self.shared.owner, meeting.joining.is_some())
             {
+                meeting.refuse(foe, CLAIMED, &mut hunt.refusals);
                 continue;
             }
             if self.rng.chance(chance) {
                 hunt.chase = Some(Chase { id, name: foe.name.clone(), began: None, died: false, stood: None });
             } else {
                 bands.skull_hunts.release(&foe.name, self.shared.owner, false);
+                meeting.refuse(foe, NOT_TODAY, &mut hunt.refusals);
             }
             break;
         }
@@ -979,6 +996,7 @@ runes = [{ name = "bolt rune", vocations = ["druid"], count = 5, health = 500, k
     fn arrival_in_the_middle_delays_only_the_hunt_and_the_gate_checks_the_time() {
         for (way, mark) in both_skulls(["middle", "stairs", "teleport", "edge"]) {
             let (mut brain, mut world) = meeting(mark);
+            brain.personality.brave = 0.2;
             let here = world.pos.unwrap();
             world.tiles.get_mut(&Position::new(116, 101, 7)).unwrap().pop();
             match way {
@@ -996,6 +1014,7 @@ runes = [{ name = "bolt rune", vocations = ["druid"], count = 5, health = 500, k
             let out = decide(&mut brain, &world);
             assert_eq!(out.contains(&Deed::Attack(ANA)), way != "middle", "{way} {out:?}");
             if way == "middle" {
+                assert!(brain.gets_out.is_none());
                 brain.last_step = 39.0;
                 assert!(!turn(&mut brain, &world, 39.99).contains(&Deed::Attack(ANA)));
                 assert_eq!(
@@ -1064,7 +1083,7 @@ runes = [{ name = "bolt rune", vocations = ["druid"], count = 5, health = 500, k
             let ben = ANA + 1;
             appears(&mut world, ben, "Ben", Position::new(117, 100, 7));
             brain.meet_skulls(&world, world.pos.unwrap(), 10.0);
-            let ana = if first == "refused" { Choice::No } else { Choice::Roll(0.0) };
+            let ana = if first == "refused" { Choice::No(IDLE) } else { Choice::Roll(0.0) };
             let choices = [(ANA, ana), (ben, Choice::Roll(1.0))];
             if first == "claimed" {
                 assert!(brain.shared.bands.borrow_mut().skull_hunts.take("Ana", 2, false));
@@ -1532,8 +1551,8 @@ runes = [{ name = "bolt rune", vocations = ["druid"], count = 5, health = 500, k
     }
 
     #[test]
-    fn a_monster_can_delay_the_decision_for_twenty_seconds() {
-        for now in [16.0, 32.0] {
+    fn a_monster_can_delay_the_decision_for_forty_seconds() {
+        for now in [46.0, 56.0] {
             let (mut brain, mut world) = hunter();
             brain.personality.brave = 0.2;
             turn(&mut brain, &world, 10.0);
@@ -1545,17 +1564,18 @@ runes = [{ name = "bolt rune", vocations = ["druid"], count = 5, health = 500, k
             assert!(!brain.skull_hunt.meetings["ana"].decided);
             assert_eq!(brain.reflexes.target(), Some(RAT));
             assert!(!brain.news().iter().any(|line| line.contains("leaves because")));
-            if now == 32.0 {
-                brain.on_events(&world, &[Event::AttackedBy { id: RAT }], 31.0);
-                turn(&mut brain, &world, 31.0);
-                assert!(brain.skull_hunt.meetings["ana"].decided);
-                assert!(brain.news().iter().any(|line| line.contains("leaves because")));
-            }
+            brain.on_events(&world, &[Event::AttackedBy { id: RAT }], now - 1.0);
+            turn(&mut brain, &world, now - 1.0);
+            assert_eq!(brain.skull_hunt.meetings["ana"].decided, now == 56.0);
+            assert!(!brain.news().iter().any(|line| line.contains("leaves because")));
             world.creatures.get_mut(&RAT).unwrap().health_percent = 0;
             brain.on_events(&world, &[Event::CreatureGone { id: RAT }], now);
             brain.next_evaluation = now + 1.0;
             brain.rng = willing();
-            assert_eq!(turn(&mut brain, &world, now).contains(&Deed::Attack(ANA)), now == 16.0);
+            assert_eq!(turn(&mut brain, &world, now).contains(&Deed::Attack(ANA)), now == 46.0);
+            if now == 56.0 {
+                assert_eq!(brain.refusals(), ["lets Ana be: busy too long"]);
+            }
         }
     }
 
@@ -1574,7 +1594,9 @@ runes = [{ name = "bolt rune", vocations = ["druid"], count = 5, health = 500, k
             }
             turn(&mut brain, &world, 12.0);
             assert!(brain.skull_hunt.meetings["ana"].decided);
-            assert_eq!(brain.gets_out, Some(12.0));
+            assert_eq!(brain.gets_out, (!guard).then_some(12.0));
+            let why = if guard { EXEMPT } else { TOO_STRONG };
+            assert_eq!(brain.refusals(), [format!("lets Ana be: {}", why.0)]);
         }
     }
 
@@ -1599,13 +1621,46 @@ runes = [{ name = "bolt rune", vocations = ["druid"], count = 5, health = 500, k
         turn(&mut brain, &world, 12.0);
         assert!(brain.gets_out.is_none());
         assert_eq!(brain.reflexes.target(), Some(ANA));
+    }
 
-        let (mut brain, world) = meeting(Skull::Red);
-        brain.personality.brave = 0.2;
-        Rc::make_mut(&mut brain.behavior).hunts.red.stranger = 0.0;
+    #[test]
+    fn a_careful_bot_watches_an_easy_opponent_even_when_it_declines() {
+        for level in [25, 40] {
+            let (mut brain, mut world) = meeting(Skull::Red);
+            brain.personality.brave = 0.2;
+            world.creatures.get_mut(&ANA).unwrap().speed = world.rules.walking.speed_at(level);
+            Rc::make_mut(&mut brain.behavior).hunts.red.stranger = 0.0;
+            assert!(!decide(&mut brain, &world).contains(&Deed::Attack(ANA)));
+            turn(&mut brain, &world, 12.0);
+            assert_eq!(brain.gets_out.is_some(), level == 40);
+            assert_eq!(matches!(brain.skulls["ana"], crate::brain::skulls::Decision::Watching), level == 25);
+        }
+    }
+
+    #[test]
+    fn a_weapon_needs_one_heal_but_a_mage_waits_for_mana() {
+        use crate::world::tests::{CLUB, POTION};
+        for (mana, potion, attacks) in [(83, false, true), (20, false, true), (19, false, false), (0, true, true)] {
+            let (mut brain, mut world) = meeting(Skull::Red);
+            brain.shared.vocation = "knight".into();
+            let mut map = crate::knowledge::tests::knowledge(&["T................................", ":", ":"]);
+            map.learn_spells(&healing_spells());
+            map.healing[0].vocations = vec!["knight".into()];
+            brain.shared.knowledge = Rc::new(map);
+            Rc::make_mut(&mut brain.behavior).reflexes.heal.as_mut().unwrap().potions = vec!["health potion".into()];
+            world.inventory[Slot::LeftHand] = Some(Item::new(CLUB));
+            world.inventory[Slot::Belt] = potion.then(|| Item::new(POTION));
+            world.stats.max_mana = 550;
+            world.stats.mana = mana;
+            assert_eq!(decide(&mut brain, &world).contains(&Deed::Attack(ANA)), attacks);
+        }
+        let (mut brain, mut world) = meeting(Skull::Red);
+        world.stats.mana = 50;
         assert!(!decide(&mut brain, &world).contains(&Deed::Attack(ANA)));
-        turn(&mut brain, &world, 12.0);
-        assert!(brain.news().iter().any(|line| line.contains("leaves because of a player with a red skull")));
+        assert!(!brain.skull_hunt.meetings["ana"].decided);
+        world.stats.mana = 61;
+        brain.rng = willing();
+        assert!(turn(&mut brain, &world, 12.0).contains(&Deed::Attack(ANA)));
     }
 
     #[test]
@@ -1798,6 +1853,34 @@ runes = [{ name = "bolt rune", vocations = ["druid"], count = 5, health = 500, k
             rules.chance(Skull::Red, Tie::Stranger, 0.0, false) < 0.6
                 && rules.chance(Skull::Red, Tie::Stranger, 1.0, false) > 0.6
         );
+    }
+
+    #[test]
+    fn each_refusal_goes_only_to_the_log_once_in_a_meeting() {
+        for &why in REASONS {
+            let (mut brain, world) = meeting(Skull::Red);
+            brain.meet_skulls(&world, world.pos.unwrap(), 10.0);
+            let choice = [(ANA, Choice::No(Reason(why)))];
+            brain.choose_skull(&world, &choice, false);
+            brain.choose_skull(&world, &choice, false);
+            assert_eq!(brain.refusals(), [format!("lets Ana be: {why}")]);
+            assert!(!brain.news().iter().chain(brain.lasting().iter()).any(|line| line.starts_with("lets Ana be")));
+            brain.meet_skulls(&world, world.pos.unwrap(), 200.0);
+            brain.choose_skull(&world, &choice, false);
+            assert_eq!(brain.refusals(), [format!("lets Ana be: {why}")]);
+        }
+    }
+
+    #[test]
+    fn a_failed_roll_says_not_today_once() {
+        let (mut brain, world) = meeting(Skull::Red);
+        turn(&mut brain, &world, 10.0);
+        brain.next_evaluation = 20.0;
+        brain.rng = Rng::seeded((0..1000).find(|&seed| Rng::seeded(seed).unit() > 0.95).unwrap());
+        for now in [11.0, 12.0, 13.0] {
+            assert!(!turn(&mut brain, &world, now).contains(&Deed::Attack(ANA)));
+        }
+        assert_eq!(brain.refusals(), ["lets Ana be: not today"]);
     }
 
     #[test]

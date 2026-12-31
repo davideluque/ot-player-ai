@@ -495,3 +495,197 @@ fn the_third_can_join_the_second_and_keep_fighting_when_the_first_comes_into_vie
     view.creatures.get_mut(&BEN).unwrap().visible = true;
     assert!(spell(&turn(&mut third, &view, 12.0)));
 }
+
+fn band() -> ((Brain, World), (Brain, World)) {
+    use crate::brain::band::tests::mate;
+    use ot_game::PartyMark;
+
+    let (mut first, mut world) = meeting(Skull::Red);
+    first.shared.name = "Ben".into();
+    let (mut second, mut other) = beside(&first, 2, Tie::Stranger);
+    let at = world.pos.unwrap();
+    appears(&mut world, BEN, "Hunter 2", at.offset(0, -1).unwrap());
+    first.shared.bots.borrow_mut().insert("hunter 2".into());
+    first.shared.online.borrow_mut().insert("hunter 2".into());
+    second.shared.online.borrow_mut().insert("ben".into());
+    {
+        let mut bands = first.shared.bands.borrow_mut();
+        bands.report(1, mate("Ben", 40, false, true));
+        bands.begin(1, at, vec![2, 3, 4]);
+    }
+    let rules = &mut Rc::make_mut(&mut second.behavior).company;
+    rules.sociable = (1.0, 1.0);
+    rules.tongues.push(company::Tongue::default());
+    other.creatures.get_mut(&ANA).unwrap().visible = false;
+    let ask = Event::Heard {
+        speaker: "Ben".into(),
+        class: ot_game::Voice::Private,
+        text: "hunt together?".into(),
+        pos: None,
+        channel: None,
+    };
+    second.on_events(&other, &[ask], 0.0);
+    turn(&mut second, &other, 3.0);
+    assert_eq!(second.company.with(), Some("Ben"));
+    other.creatures.get_mut(&ANA).unwrap().visible = true;
+    for (view, me, them) in
+        [(&mut world, PartyMark::Leader, PartyMark::Member), (&mut other, PartyMark::Member, PartyMark::Leader)]
+    {
+        view.creatures.get_mut(&ME).unwrap().party_shield = me;
+        view.creatures.get_mut(&BEN).unwrap().party_shield = them;
+    }
+    ((first, world), (second, other))
+}
+
+#[test]
+fn either_can_begin_and_both_resume_the_same_hunt() {
+    for follower in [false, true] {
+        let ((mut first, mut world), (mut second, mut other)) = band();
+        first.shared.bands.borrow_mut().set_out(1);
+        let (starter, here, joiner, there) = if follower {
+            (&mut second, &other, &mut first, &world)
+        } else {
+            (&mut first, &world, &mut second, &other)
+        };
+        assert!(decide(starter, here).contains(&Deed::Attack(ANA)));
+        assert!(!joiner.shared.people.borrow().tie(&starter.shared.name).good());
+        assert!(decide(joiner, there).contains(&Deed::Attack(ANA)));
+        assert_eq!(joiner.skull_hunt.meetings["ana"].joining, Some(BEN));
+        for view in [&mut world, &mut other] {
+            view.creatures.get_mut(&ANA).unwrap().visible = false;
+        }
+        for now in [12.0, 13.0] {
+            for (bot, view) in [(&mut first, &world), (&mut second, &other)] {
+                let deeds = turn(bot, view, now);
+                assert!(!deeds.contains(&Deed::PartyLeave));
+                assert!(bot.skull_hunt.target().is_none());
+            }
+        }
+        assert_eq!(second.company.with(), Some("Ben"));
+        assert!(first.shared.bands.borrow().hunts_beside(1, "Hunter 2"));
+        assert!(second.status.activity.contains("Ben"));
+    }
+}
+
+#[test]
+fn the_fourth_mate_stays_out() {
+    let ((mut first, world), (mut second, other)) = band();
+    let (mut third, third_view) = beside(&first, 3, Tie::Stranger);
+    let (mut fourth, fourth_view) = beside(&first, 4, Tie::Stranger);
+    {
+        let mut bands = first.shared.bands.borrow_mut();
+        assert!(bands.answer(3, true) && bands.answer(4, true));
+        bands.set_out(1);
+    }
+    for (bot, view) in [(&mut first, &world), (&mut second, &other), (&mut third, &third_view)] {
+        assert!(decide(bot, view).contains(&Deed::Attack(ANA)));
+    }
+    no_blow(&decide(&mut fourth, &fourth_view));
+    assert_eq!(fourth.skull_hunt.meetings["ana"].joining, Some(BEN));
+    assert_eq!(fourth.refusals(), ["lets Ana be: already enough hunters"]);
+    assert_eq!(first.shared.bands.borrow().skull_hunts.on("Ana"), 3);
+}
+
+#[test]
+fn a_party_member_seen_by_only_one_blocks_both_and_ends_a_hunt() {
+    for started in [false, true] {
+        let ((mut first, world), (mut second, mut other)) = band();
+        first.shared.bands.borrow_mut().set_out(1);
+        if started {
+            assert!(decide(&mut first, &world).contains(&Deed::Attack(ANA)));
+        }
+        appears(&mut other, BEN + 1, "Cam", Position::new(120, 100, 7));
+        other.creatures.get_mut(&(BEN + 1)).unwrap().party_shield = ot_game::PartyMark::Member;
+        second.on_events(&other, &[], 10.0);
+        assert!(first.shared.bands.borrow().with_player(1));
+        no_blow(&decide(&mut second, &other));
+        other.creatures.get_mut(&(BEN + 1)).unwrap().visible = false;
+        turn(&mut second, &other, 12.0);
+        if started {
+            let out = turn(&mut first, &world, 12.0);
+            no_blow(&out);
+            assert!(out.contains(&Deed::Attack(0)));
+        } else {
+            no_blow(&decide(&mut first, &world));
+        }
+        assert_eq!(second.refusals(), ["lets Ana be: in a group with a player"]);
+    }
+}
+
+#[test]
+fn the_leader_waits_for_a_follower_even_when_it_does_not_join() {
+    let ((mut first, mut world), (mut second, mut other)) = band();
+    first.shared.bands.borrow_mut().set_out(1);
+    world.creatures.get_mut(&ANA).unwrap().visible = false;
+    turn(&mut first, &world, 9.0);
+    assert!(decide(&mut second, &other).contains(&Deed::Attack(ANA)));
+    let goal = Position::new(112, 100, 7);
+    first.mover.go(goal, 0, 11.0);
+    for now in [12.0, 75.0] {
+        let out = turn(&mut first, &world, now);
+        assert!(!out.iter().any(|d| matches!(d, Deed::Walk(_) | Deed::AutoWalk(_))));
+        assert_eq!(first.mover.goal(), Some(goal));
+        assert!(first.status.activity.contains("waiting for the others"));
+    }
+    other.creatures.get_mut(&ANA).unwrap().visible = false;
+    turn(&mut second, &other, 76.0);
+    let out = turn(&mut first, &world, 76.0);
+    assert!(out.iter().any(|d| matches!(d, Deed::Walk(_) | Deed::AutoWalk(_))), "{out:?}");
+    assert!(!first.status.activity.contains("waiting for the others"));
+    assert_eq!(second.company.with(), Some("Ben"));
+}
+
+#[test]
+fn an_agreement_without_party_shields_also_protects_the_whole_group() {
+    let ((mut first, world), (mut second, other)) = band();
+    let (mut third, mut view) = beside(&first, 3, Tie::Stranger);
+    view.creatures.get_mut(&ANA).unwrap().visible = false;
+    appears(&mut view, BEN + 1, "Cam", Position::new(120, 100, 7));
+    let rules = &mut Rc::make_mut(&mut third.behavior).company;
+    rules.sociable = (1.0, 1.0);
+    rules.tongues.push(company::Tongue { come: vec!["come".into()], ..Default::default() });
+    let ask = Event::Heard {
+        speaker: "Cam".into(),
+        class: ot_game::Voice::Private,
+        text: "come".into(),
+        pos: None,
+        channel: None,
+    };
+    third.on_events(&view, &[ask], 4.0);
+    turn(&mut third, &view, 7.0);
+    assert_eq!(third.company.with(), Some("Cam"));
+    assert!(first.shared.bands.borrow_mut().answer(3, true));
+    first.shared.bands.borrow_mut().set_out(1);
+    view.creatures.get_mut(&ANA).unwrap().visible = true;
+    no_blow(&decide(&mut third, &view));
+    no_blow(&decide(&mut first, &world));
+    no_blow(&decide(&mut second, &other));
+    for bot in [&mut first, &mut second, &mut third] {
+        assert_eq!(bot.refusals(), ["lets Ana be: in a group with a player"]);
+    }
+}
+
+#[test]
+fn with_hunts_off_a_mates_claim_changes_neither_turns_nor_draws() {
+    let ((mut first, world), (mut second, other)) = band();
+    let ((mut plain, view), (mut mate, elsewhere)) = band();
+    for bot in [&mut first, &mut second, &mut plain, &mut mate] {
+        Rc::make_mut(&mut bot.behavior).hunts.skulls = false;
+        bot.reflexes.pace = pace::Pace::of(&bot.personality, 23);
+        bot.shared.bands.borrow_mut().set_out(1);
+    }
+    assert!(first.shared.bands.borrow_mut().skull_hunts.take("Ana", 2, false));
+    for now in [10.0, 11.0, 12.0, 15.0] {
+        for (a, here, b, there) in
+            [(&mut first, &world, &mut plain, &view), (&mut second, &other, &mut mate, &elsewhere)]
+        {
+            assert_eq!(turn(a, here, now), turn(b, there, now));
+            assert_eq!(a.news(), b.news());
+            assert_eq!(a.status.activity, b.status.activity);
+            assert!(a.refusals().is_empty() && b.refusals().is_empty());
+            let sample = |mut rng: Rng| [(); 4].map(|_| rng.next_u64());
+            assert_eq!(sample(a.rng.clone()), sample(b.rng.clone()));
+            assert_eq!(a.reflexes.pace.clone().seconds(0.0), b.reflexes.pace.clone().seconds(0.0));
+        }
+    }
+}

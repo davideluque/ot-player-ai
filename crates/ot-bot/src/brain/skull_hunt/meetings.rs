@@ -18,8 +18,19 @@ pub(super) struct Meeting {
     pub(super) decide_at: Option<f64>,
     pub(super) ready: bool,
     pub(super) decided: bool,
+    pub(super) easy: std::cell::Cell<bool>,
+    refused: bool,
     pub(super) fought: bool,
     pub(super) joining: Option<u32>,
+}
+
+impl Meeting {
+    pub(super) fn refuse(&mut self, foe: &Creature, why: super::Reason, log: &mut Vec<String>) {
+        self.decided = true;
+        if !std::mem::replace(&mut self.refused, true) {
+            log.push(format!("lets {} be: {}", foe.name, why.0));
+        }
+    }
 }
 
 // A bot can't see a login, only someone appearing away from the screen edge and passages.
@@ -50,6 +61,10 @@ impl Hunt {
         meeting.decide_at.filter(|_| !meeting.decided && !self.crowded && self.turn >= meeting.wait_until)
     }
 
+    pub(in crate::brain) fn easy(&self, name: &str) -> bool {
+        self.meetings.get(name).is_some_and(|m| m.easy.get())
+    }
+
     pub(in crate::brain) fn blocked(&self, name: &str, now: f64) -> bool {
         self.meetings.get(name).is_some_and(|m| now < m.retry_at)
     }
@@ -58,6 +73,7 @@ impl Hunt {
 impl Brain {
     pub(in crate::brain) fn meet_skulls(&mut self, world: &World, here: Position, now: f64) {
         let enabled = self.hunts_skulls();
+        self.report_company(world);
         let hunt = &mut self.skull_hunt;
         let last = std::mem::replace(&mut hunt.turn, now);
         hunt.due.clear();
@@ -104,7 +120,7 @@ impl Brain {
                         meeting.decide_at = None;
                     }
                 } else if meeting.joining.is_some() {
-                    meeting.decided = true;
+                    meeting.refuse(c, super::CANNOT_JOIN, &mut hunt.refusals);
                 }
             }
             if meeting.decided {
@@ -118,7 +134,7 @@ impl Brain {
                 meeting.decide_at = Some(now + self.rng.range(least, most));
             }
             meeting.ready = self.reflexes.ready(pace::Sight::Foe(c.id), world, now);
-            if now >= meeting.wait_until && meeting.decide_at.is_some_and(|at| now >= at) {
+            if meeting.decide_at.is_some_and(|at| now >= at) {
                 hunt.due.push(c.id);
             }
         }
