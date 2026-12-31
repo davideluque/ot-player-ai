@@ -978,7 +978,7 @@ impl Brain {
             self.voice.tick(now, out);
             return;
         }
-        if self.loot_after_fight(world, own_plans, now, out) {
+        if self.loot_after_fight(world, own_plans, fight.response.at_it == 0, now, out) {
             return;
         }
 

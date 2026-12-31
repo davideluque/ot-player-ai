@@ -349,24 +349,37 @@ impl Brain {
         steals_from_real
     }
 
-    pub(super) fn loot_after_fight(&mut self, world: &World, own_plans: bool, now: f64, out: &mut Vec<Deed>) -> bool {
+    /// With `calm` nothing is at the bot.
+    pub(super) fn loot_after_fight(
+        &mut self,
+        world: &World,
+        own_plans: bool,
+        calm: bool,
+        now: f64,
+        out: &mut Vec<Deed>,
+    ) -> bool {
+        if self.pack.has_prey() && !self.hunts_skulls() {
+            // The owner has just switched it off.
+            self.pack.leave_the_bodies(out);
+        }
+        // What a hunted player dropped comes before any plan, and is worth a few steps.
+        if let (Some(loot), true) = (&self.behavior.pack.loot, calm && self.pack.has_prey()) {
+            let (knowledge, hold) = (&self.shared.knowledge, self.reflexes.remedy_pending(now));
+            if self.pack.loot(loot, world, knowledge, &mut self.mover, &mut self.rng, hold, now, out) {
+                self.mover.tick(world, now, &mut self.rng, out);
+                self.status.activity = "looting".into();
+                self.status.doing = "hunting".into();
+                self.voice.tick(now, out);
+                return true;
+            }
+        }
         // The fight is over: what fell right here is seen to before going on. A plan
         // that hunts does so by itself, and goes further for it.
         if let (Some(loot), false) = (&self.behavior.pack.loot, self.plan_fights || !own_plans) {
             let (knowledge, hold) = (&self.shared.knowledge, self.reflexes.remedy_pending(now));
             // What it was fighting has just fallen, and nothing else is at it.
             self.pack.watch_on_the_way(world, knowledge, None, now);
-            // Most of what falls on the road is not worth a step aside. A player's is.
-            let (beaten, mover, rng) = (self.pack.has_beaten(), &mut self.mover, &mut self.rng);
-            let busy = if beaten {
-                self.pack.loot(loot, world, knowledge, mover, rng, hold, now, out)
-            } else {
-                self.pack.loot_in_reach(loot, world, knowledge, mover, rng, hold, now, out)
-            };
-            if busy {
-                if beaten {
-                    self.mover.tick(world, now, &mut self.rng, out);
-                }
+            if self.pack.loot_in_reach(loot, world, knowledge, &mut self.mover, &mut self.rng, hold, now, out) {
                 self.status.activity = "looting".into();
                 self.status.doing = "hunting".into();
                 self.voice.tick(now, out);
