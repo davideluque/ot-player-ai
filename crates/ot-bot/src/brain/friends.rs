@@ -801,7 +801,7 @@ why = ["why"]
 
     #[test]
     fn nobody_leaves_a_friend_alone_with_the_skull_that_strikes_them() {
-        let left = |p: &Player| p.brain.lasting().iter().any(|line| line.contains("with a white skull"));
+        let left = |p: &mut Player| p.brain.lasting().iter().any(|line| line.contains("with a white skull"));
         for (victim, stays) in [("Bot 0", true), ("Ben", false)] {
             let (_caller, mut friends) = group(1);
             let p = &mut friends[0];
@@ -821,7 +821,7 @@ why = ["why"]
             for tick in 80..=160 {
                 p.tick(f64::from(tick) / 4.0);
             }
-            assert!(left(p), "and goes once it is over");
+            assert_eq!(left(p), stays, "goes once it is over, and only once");
         }
     }
 
