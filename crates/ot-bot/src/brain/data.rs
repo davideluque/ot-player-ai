@@ -131,12 +131,18 @@ pub struct PlanDef {
     pub steps: Vec<StepDef>,
 }
 
-#[derive(Clone, Debug, PartialEq)]
-pub struct Hunts {
-    pub skulls: bool,
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct SkullWeights {
     pub stranger: f64,
     pub rival: f64,
     pub enemy: f64,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Hunts {
+    pub skulls: bool,
+    pub red: SkullWeights,
+    pub white: SkullWeights,
     pub joins: f64,
     pub joins_from: f64,
     pub far_from_safety: u32,
@@ -149,9 +155,8 @@ impl Default for Hunts {
     fn default() -> Self {
         Self {
             skulls: false,
-            stranger: 0.6,
-            rival: 0.75,
-            enemy: 0.9,
+            red: SkullWeights { stranger: 0.6, rival: 0.75, enemy: 0.9 },
+            white: SkullWeights::default(),
             joins: 0.7,
             joins_from: 0.8,
             far_from_safety: 15,
@@ -370,11 +375,15 @@ fn parse_hunts(entry: &Value, at: String) -> Result<Hunts> {
     let missing = |key: &str| anyhow!("{at}: needs `{key}`");
     let skulls =
         f.get("skulls").and_then(Value::as_bool).ok_or_else(|| anyhow!("{at}: `skulls` must be true or false"))?;
-    let red = f.get("red").ok_or_else(|| missing("red"))?;
-    let mut red = Fields::new(red, format!("{at}.red"))?;
-    let mut chance = |key: &'static str| red.number_in(key, 0.0, 1.0)?.ok_or_else(|| missing(key));
-    let (stranger, rival, enemy) = (chance("stranger")?, chance("rival")?, chance("enemy")?);
-    red.finish()?;
+    let weights = |key: &str, value: &Value| -> Result<SkullWeights> {
+        let mut table = Fields::new(value, format!("{at}.{key}"))?;
+        let mut chance = |tie: &'static str| table.number_in(tie, 0.0, 1.0)?.ok_or_else(|| missing(tie));
+        let weights = SkullWeights { stranger: chance("stranger")?, rival: chance("rival")?, enemy: chance("enemy")? };
+        table.finish()?;
+        Ok(weights)
+    };
+    let red = weights("red", f.get("red").ok_or_else(|| missing("red"))?)?;
+    let white = f.get("white").map(|v| weights("white", v)).transpose()?.unwrap_or_default();
     let far_from_safety = f.tiles_in("far_from_safety", 1, 100)?.ok_or_else(|| missing("far_from_safety"))?;
     let weakest = f.number_in("weakest", 0.0, 1.0)?.ok_or_else(|| missing("weakest"))?;
     if weakest == 0.0 {
@@ -392,7 +401,7 @@ fn parse_hunts(entry: &Value, at: String) -> Result<Hunts> {
         bail!("{at}: peace after an escape cannot last longer than after a death");
     }
     f.finish()?;
-    Ok(Hunts { skulls, stranger, rival, enemy, joins, joins_from, far_from_safety, weakest, peace_days, peace_minutes })
+    Ok(Hunts { skulls, red, white, joins, joins_from, far_from_safety, weakest, peace_days, peace_minutes })
 }
 
 fn parse_goal(name: &str, value: &Value, at: String) -> Result<GoalDef> {
@@ -1638,6 +1647,15 @@ weakest = 0.5
         let settings = format!("{GOOD}{hunts}");
         let expected = Hunts { skulls: true, ..Hunts::default() };
         assert_eq!(load(&settings).unwrap().hunts, expected);
+        let white = "white = { stranger = 0.05, rival = 0.25, enemy = 0.5 }";
+        assert_eq!(
+            load(&format!("{settings}{white}")).unwrap().hunts.white,
+            SkullWeights { stranger: 0.05, rival: 0.25, enemy: 0.5 }
+        );
+        for bad in ["nan", "-0.1", "1.1", "0.5, friend = 1"] {
+            assert!(load(&format!("{settings}{}", white.replace("0.25", bad))).is_err());
+        }
+        assert!(load(&format!("{settings}{}", white.replace(", enemy = 0.5", ""))).is_err());
         let solo = load(&format!("{settings}joins = 0\njoins_from = 1")).unwrap();
         assert_eq!(solo.hunts, Hunts { joins: 0.0, joins_from: 1.0, ..expected });
         for bad in ["joins = -1", "joins = 1.1", "joins_from = 0", "joins_from = 1.1"] {

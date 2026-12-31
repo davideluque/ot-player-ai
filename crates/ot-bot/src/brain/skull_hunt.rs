@@ -105,20 +105,30 @@ impl super::data::Hunts {
         }
     }
 
-    fn chance(&self, tie: Tie, brave: f64, joining: bool) -> f64 {
+    pub(super) fn considers(&self, skull: Skull) -> bool {
+        colour(skull).is_some() && (skull != Skull::White || self.white != Default::default())
+    }
+
+    fn chance(&self, skull: Skull, tie: Tie, brave: f64, joining: bool) -> f64 {
+        let weights = if skull == Skull::White { self.white } else { self.red };
         let chance = match tie {
-            Tie::Friend | Tie::Partner => 0.0,
-            _ if joining => self.joins,
-            Tie::Stranger => self.stranger,
-            Tie::Rival => self.rival,
-            Tie::Enemy => self.enemy,
+            Tie::Friend | Tie::Partner => return 0.0,
+            Tie::Stranger => weights.stranger,
+            Tie::Rival => weights.rival,
+            Tie::Enemy => weights.enemy,
+        };
+        let chance = match (joining, skull) {
+            (false, _) => chance,
+            (true, Skull::White) => self.joins.min(chance),
+            (true, _) => self.joins,
         };
         (chance * (0.5 + brave)).min(0.95)
     }
 }
 
-fn colour(skull: Skull) -> Option<&'static str> {
+pub(super) fn colour(skull: Skull) -> Option<&'static str> {
     match skull {
+        Skull::White => Some("white"),
         Skull::Red => Some("red"),
         Skull::Black => Some("black"),
         _ => None,
@@ -194,6 +204,11 @@ impl Brain {
         }
     }
 
+    pub(super) fn lost_the_skull(&self, world: &World) -> bool {
+        let foe = self.skull_hunt.target().and_then(|id| world.creatures.get(&id));
+        foe.is_some_and(|c| !self.behavior.hunts.considers(c.skull))
+    }
+
     /// Checked both when deciding and independently before each attack and cast.
     fn allowed_skull(&self, world: &World, foe: &Creature, people: &People, now: f64) -> Result<(), &'static str> {
         if foe.name.is_empty() {
@@ -214,7 +229,7 @@ impl Brain {
         {
             return Err("lost sight of them");
         }
-        if colour(foe.skull).is_none() {
+        if !self.behavior.hunts.considers(foe.skull) {
             return Err("the skull is gone");
         }
         let rules = &self.behavior.hunts;
@@ -307,7 +322,7 @@ impl Brain {
         let lacks_healing = |mana| eye.supplies.health == 0 && cost.is_none_or(|cost| cost > mana);
         let bands = self.shared.bands.borrow();
         let joining = meeting.joining.is_some();
-        let chance = self.behavior.hunts.chance(people.tie(&foe.name), eye.brave, joining);
+        let chance = self.behavior.hunts.chance(foe.skull, people.tie(&foe.name), eye.brave, joining);
         if now >= at + WAIT_SECONDS
             || chance == 0.0
             || self.allowed_skull(world, foe, people, now).is_err()
@@ -519,6 +534,7 @@ impl Brain {
 #[cfg(test)]
 mod tests {
     mod joining;
+    mod white;
 
     use super::*;
     use crate::brain::tests::{among_snakes, appears, brain_with, druid, has, healing_spells, RAT};
@@ -539,6 +555,7 @@ on_real_players = "defend"
 [players.hunts]
 skulls = true
 red = { stranger = 1, rival = 1, enemy = 1 }
+white = { stranger = 1, rival = 1, enemy = 1 }
 far_from_safety = 15
 weakest = 0.5
 [reflex.fight_back]
@@ -638,9 +655,14 @@ runes = [{ name = "bolt rune", vocations = ["druid"], count = 5, health = 500, k
         out.iter().any(|d| matches!(d, Deed::UseOnCreature { item_id: 401, creature_id: ANA, .. }))
     }
 
+    fn both_skulls<T: Copy>(cases: impl IntoIterator<Item = T>) -> impl Iterator<Item = (T, Skull)> {
+        cases.into_iter().flat_map(|case| [Skull::Red, Skull::White].map(|mark| (case, mark)))
+    }
+
     #[test]
-    fn only_red_and_black_after_a_moment_even_on_another_bot() {
-        for mark in [Skull::None, Skull::Yellow, Skull::White, Skull::Green, Skull::Red, Skull::Black] {
+    fn only_white_red_and_black_after_a_moment_even_on_another_bot() {
+        for mark in [Skull::None, Skull::Yellow, Skull::Green, Skull::Other(6), Skull::White, Skull::Red, Skull::Black]
+        {
             for bot in [false, true] {
                 let (mut brain, world) = meeting(mark);
                 if bot {
@@ -648,12 +670,12 @@ runes = [{ name = "bolt rune", vocations = ["druid"], count = 5, health = 500, k
                     brain.shared.online.borrow_mut().insert("ana".into());
                 }
                 let out = decide(&mut brain, &world);
-                let goes = matches!(mark, Skull::Red | Skull::Black);
+                let goes = matches!(mark, Skull::White | Skull::Red | Skull::Black);
                 assert_eq!(out.contains(&Deed::Attack(ANA)), goes, "{mark:?} bot {bot} {out:?}");
                 assert_eq!(catch(&out, false), goes);
                 assert_eq!(brain.shared.people.borrow().picked_on("ANA", 11.0), goes);
                 if goes {
-                    let colour = if mark == Skull::Red { "red" } else { "black" };
+                    let colour = format!("{mark:?}").to_lowercase();
                     assert!(brain.news().contains(&format!("goes for Ana, who has a {colour} skull")));
                 }
             }
@@ -833,8 +855,8 @@ runes = [{ name = "bolt rune", vocations = ["druid"], count = 5, health = 500, k
 
     #[test]
     fn arrival_in_the_middle_delays_only_the_hunt_and_the_gate_checks_the_time() {
-        for way in ["middle", "stairs", "teleport", "edge"] {
-            let (mut brain, mut world) = meeting(Skull::Red);
+        for (way, mark) in both_skulls(["middle", "stairs", "teleport", "edge"]) {
+            let (mut brain, mut world) = meeting(mark);
             let here = world.pos.unwrap();
             world.tiles.get_mut(&Position::new(116, 101, 7)).unwrap().pop();
             match way {
@@ -844,7 +866,7 @@ runes = [{ name = "bolt rune", vocations = ["druid"], count = 5, health = 500, k
                     let edge = here.offset(0, -world.rules.sight.view_y).unwrap();
                     appears(&mut world, ANA, "Ana", edge);
                     let ana = world.creatures.get_mut(&ANA).unwrap();
-                    ana.skull = Skull::Red;
+                    ana.skull = mark;
                     ana.speed = world.rules.walking.speed_at(25);
                 }
                 _ => {}
@@ -944,8 +966,8 @@ runes = [{ name = "bolt rune", vocations = ["druid"], count = 5, health = 500, k
 
     #[test]
     fn the_gate_rechecks_skulls_anywhere_and_strangers_within_three_tiles() {
-        for why in ["skull", "near", "far", "bot", "friend"] {
-            let (mut brain, mut world) = meeting(Skull::Red);
+        for (why, mark) in both_skulls(["skull", "near", "far", "bot", "friend"]) {
+            let (mut brain, mut world) = meeting(mark);
             assert!(decide(&mut brain, &world).contains(&Deed::Attack(ANA)));
             let far = matches!(why, "skull" | "far");
             let at = world.creatures[&ANA].pos.offset(if far { 4 } else { 3 }, 0).unwrap();
@@ -1145,7 +1167,7 @@ runes = [{ name = "bolt rune", vocations = ["druid"], count = 5, health = 500, k
 
     #[test]
     fn no_fight_when_unready_or_when_either_player_is_protected() {
-        for why in [
+        for (why, mark) in both_skulls([
             "friend",
             "partner",
             "party",
@@ -1167,8 +1189,8 @@ runes = [{ name = "bolt rune", vocations = ["druid"], count = 5, health = 500, k
             "gone",
             "new",
             "idle",
-        ] {
-            let (mut brain, mut world) = meeting(Skull::Red);
+        ]) {
+            let (mut brain, mut world) = meeting(mark);
             match why {
                 "friend" | "partner" => {
                     let mut people = brain.shared.people.borrow_mut();
@@ -1326,6 +1348,7 @@ runes = [{ name = "bolt rune", vocations = ["druid"], count = 5, health = 500, k
     }
 
     fn on_beginners_island(brain: &mut Brain, world: &mut World) {
+        let mark = world.creatures[&ANA].skull;
         let knowledge = crate::knowledge::tests::with_beginners();
         let heal = Rc::make_mut(&mut brain.behavior).reflexes.heal.as_mut().unwrap();
         heal.potions = vec!["health potion".into()];
@@ -1339,7 +1362,7 @@ runes = [{ name = "bolt rune", vocations = ["druid"], count = 5, health = 500, k
         appears(world, ANA, "Ana", here.offset(-1, 0).unwrap());
         let ana = world.creatures.get_mut(&ANA).unwrap();
         ana.speed = world.rules.walking.speed_at(25);
-        ana.skull = Skull::Red;
+        ana.skull = mark;
         passage(world, HOLE);
         assert!(brain.shared.on_island(world));
         assert!(!brain.shared.knowledge.near_safety(here, 15));
@@ -1368,8 +1391,8 @@ runes = [{ name = "bolt rune", vocations = ["druid"], count = 5, health = 500, k
 
     #[test]
     fn a_wall_or_a_monster_attacking_keeps_it_from_picking_a_fight() {
-        for wall in [true, false] {
-            let (mut brain, mut world) = meeting(Skull::Red);
+        for (wall, mark) in both_skulls([true, false]) {
+            let (mut brain, mut world) = meeting(mark);
             if wall {
                 world.creatures.get_mut(&ANA).unwrap().pos.x = 118;
                 for y in 95..=105 {
@@ -1457,7 +1480,7 @@ runes = [{ name = "bolt rune", vocations = ["druid"], count = 5, health = 500, k
 
         let (mut brain, world) = meeting(Skull::Red);
         brain.personality.brave = 0.2;
-        Rc::make_mut(&mut brain.behavior).hunts.stranger = 0.0;
+        Rc::make_mut(&mut brain.behavior).hunts.red.stranger = 0.0;
         assert!(!decide(&mut brain, &world).contains(&Deed::Attack(ANA)));
         turn(&mut brain, &world, 12.0);
         assert!(brain.news().iter().any(|line| line.contains("leaves because of a player with a red skull")));
@@ -1467,16 +1490,16 @@ runes = [{ name = "bolt rune", vocations = ["druid"], count = 5, health = 500, k
     fn the_gate_closes_before_the_next_spell_or_rune_even_under_full() {
         let reasons =
             ["skull", "protected", "reload", "off", "never", "peace", "friend", "party", "changed", "too weak"];
-        for why in reasons {
+        for (why, mark) in both_skulls(reasons) {
             for after_spell in [false, true] {
-                let (mut brain, mut world) = meeting(Skull::Red);
+                let (mut brain, mut world) = meeting(mark);
                 Rc::make_mut(&mut brain.behavior).temperaments.real_players = RealPlayers::Full;
                 assert!(decide(&mut brain, &world).contains(&Deed::Attack(ANA)));
                 if after_spell {
                     assert!(spell(&turn(&mut brain, &world, 12.0)));
                 }
                 match why {
-                    "skull" => world.creatures.get_mut(&ANA).unwrap().skull = Skull::White,
+                    "skull" => world.creatures.get_mut(&ANA).unwrap().skull = Skull::None,
                     "protected" => {
                         let spot = Position::new(114, 100, 7);
                         world.creatures.get_mut(&ANA).unwrap().pos = spot;
@@ -1547,14 +1570,16 @@ runes = [{ name = "bolt rune", vocations = ["druid"], count = 5, health = 500, k
     }
 
     #[test]
-    fn no_blast_or_area_rune_when_the_direct_spell_is_spent() {
-        let (mut brain, world) = meeting_with_rune(Skull::Red, false);
-        assert!(decide(&mut brain, &world).contains(&Deed::Attack(ANA)));
-        assert!(spell(&turn(&mut brain, &world, 12.0)));
-        let out = turn(&mut brain, &world, 16.0);
-        assert_eq!(brain.reflexes.target(), Some(ANA));
-        assert!(!out.contains(&Deed::Say(Speech::Say("blast".into()))));
-        assert!(!rune(&out));
+    fn only_immediate_direct_hits_even_when_the_spell_is_spent() {
+        for mark in [Skull::Red, Skull::White] {
+            let (mut brain, world) = meeting_with_rune(mark, false);
+            assert!(decide(&mut brain, &world).contains(&Deed::Attack(ANA)));
+            assert!(spell(&turn(&mut brain, &world, 12.0)));
+            let out = turn(&mut brain, &world, 16.0);
+            assert_eq!(brain.reflexes.target(), Some(ANA));
+            assert!(!out.contains(&Deed::Say(Speech::Say("blast".into()))));
+            assert!(!rune(&out));
+        }
     }
 
     #[test]
@@ -1638,24 +1663,27 @@ runes = [{ name = "bolt rune", vocations = ["druid"], count = 5, health = 500, k
     #[test]
     fn the_tie_sets_the_chance_and_courage_shifts_it_but_never_to_certainty() {
         let rules = crate::brain::data::Hunts::default();
-        assert_eq!(rules.chance(Tie::Enemy, 0.5, true), 0.7);
-        assert_eq!(rules.chance(Tie::Rival, 0.0, true), 0.35);
-        assert_eq!(rules.chance(Tie::Stranger, 1.0, true), 0.95);
-        assert_eq!(rules.chance(Tie::Stranger, 0.5, false), 0.6);
-        assert_eq!(rules.chance(Tie::Rival, 0.5, false), 0.75);
-        assert_eq!(rules.chance(Tie::Enemy, 0.5, false), 0.9);
-        assert_eq!(rules.chance(Tie::Enemy, 1.0, false), 0.95);
-        assert_eq!(rules.chance(Tie::Friend, 1.0, false), 0.0);
-        assert_eq!(rules.chance(Tie::Partner, 1.0, false), 0.0);
-        assert!(rules.chance(Tie::Stranger, 0.0, false) < 0.6 && rules.chance(Tie::Stranger, 1.0, false) > 0.6);
+        assert_eq!(rules.chance(Skull::Red, Tie::Enemy, 0.5, true), 0.7);
+        assert_eq!(rules.chance(Skull::Red, Tie::Rival, 0.0, true), 0.35);
+        assert_eq!(rules.chance(Skull::Red, Tie::Stranger, 1.0, true), 0.95);
+        assert_eq!(rules.chance(Skull::Red, Tie::Stranger, 0.5, false), 0.6);
+        assert_eq!(rules.chance(Skull::Red, Tie::Rival, 0.5, false), 0.75);
+        assert_eq!(rules.chance(Skull::Red, Tie::Enemy, 0.5, false), 0.9);
+        assert_eq!(rules.chance(Skull::Red, Tie::Enemy, 1.0, false), 0.95);
+        assert_eq!(rules.chance(Skull::Red, Tie::Friend, 1.0, false), 0.0);
+        assert_eq!(rules.chance(Skull::Red, Tie::Partner, 1.0, false), 0.0);
+        assert!(
+            rules.chance(Skull::Red, Tie::Stranger, 0.0, false) < 0.6
+                && rules.chance(Skull::Red, Tie::Stranger, 1.0, false) > 0.6
+        );
     }
 
     #[test]
     fn a_refusal_lasts_until_several_minutes_out_of_sight() {
         let (mut brain, mut world) = meeting(Skull::Red);
-        Rc::make_mut(&mut brain.behavior).hunts.stranger = 0.0;
+        Rc::make_mut(&mut brain.behavior).hunts.red.stranger = 0.0;
         assert!(!decide(&mut brain, &world).contains(&Deed::Attack(ANA)));
-        Rc::make_mut(&mut brain.behavior).hunts.stranger = 1.0;
+        Rc::make_mut(&mut brain.behavior).hunts.red.stranger = 1.0;
         world.creatures.get_mut(&ANA).unwrap().visible = false;
         turn(&mut brain, &world, 12.0);
         appears(&mut world, ANA + 1, "Ana", Position::new(115, 101, 7));

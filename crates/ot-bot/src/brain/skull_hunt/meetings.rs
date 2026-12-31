@@ -1,6 +1,6 @@
 //! A change of skull or creature id does not buy another roll.
 
-use super::{colour, reachable, Brain, Hunt, Position, World};
+use super::{reachable, Brain, Hunt, Position, World};
 use crate::brain::pace;
 use crate::world::Creature;
 use ot_game::{CreatureKind, Direction, Skull};
@@ -79,6 +79,7 @@ impl Brain {
                 continue;
             }
             let key = c.name.to_lowercase();
+            let considers = enabled && self.behavior.hunts.considers(c.skull);
             if !enabled && !hunt.meetings.contains_key(&key) {
                 continue;
             }
@@ -88,11 +89,11 @@ impl Brain {
             }
             meeting.id = Some(c.id);
             meeting.seen = now;
-            if !enabled || colour(c.skull).is_none() || now < meeting.retry_at {
+            if !considers || now < meeting.retry_at {
                 continue;
             }
-            // Only a refusal alone can be reconsidered. Check both players in our own view,
-            // including while we wait for the reaction or for a monster to let go.
+            // Only a refusal alone leaves a chance to join. Keep checking both players
+            // while we wait for the reaction or for a monster to let go.
             let can_join = self.behavior.hunts.joins > 0.0 && hunt.chase.is_none() && !meeting.fought;
             if can_join && (!meeting.decided || meeting.joining.is_none()) {
                 let friend = super::friend_hunting(&self.shared, world, &self.shared.people.borrow(), &key);

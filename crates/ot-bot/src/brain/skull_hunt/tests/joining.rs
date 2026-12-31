@@ -114,7 +114,7 @@ fn one_more_decision_after_refusing_alone() {
         let (mut first, world) = meeting(Skull::Red);
         first.shared.name = "Ben".into();
         let (mut brain, other) = beside(&first, 2, Tie::Friend);
-        Rc::make_mut(&mut brain.behavior).hunts.stranger = 0.0;
+        Rc::make_mut(&mut brain.behavior).hunts.red.stranger = 0.0;
         assert!(!decide(&mut brain, &other).contains(&Deed::Attack(ANA)));
         assert!(brain.skull_hunt.meetings["ana"].decided);
         assert!(decide(&mut first, &world).contains(&Deed::Attack(ANA)));
@@ -158,7 +158,7 @@ fn no_blow(out: &[Deed]) {
 
 #[test]
 fn the_joiner_checks_its_own_gate_at_the_start_and_before_another_blow() {
-    for why in [
+    for (why, mark) in both_skulls([
         "skull",
         "second skull",
         "stranger",
@@ -187,7 +187,7 @@ fn the_joiner_checks_its_own_gate_at_the_start_and_before_another_blow() {
         "safe",
         "asked",
         "wall",
-    ] {
+    ]) {
         for started in [false, true] {
             // Once it fights, the ordinary fear for its life decides about these.
             if started && matches!(why, "strong" | "hurt" | "mana" | "new" | "no heal") {
@@ -195,12 +195,13 @@ fn the_joiner_checks_its_own_gate_at_the_start_and_before_another_blow() {
             }
             let (first, _) = leader();
             let (mut brain, mut world) = beside(&first, 2, Tie::Friend);
+            world.creatures.get_mut(&ANA).unwrap().skull = mark;
             if started {
                 assert!(decide(&mut brain, &world).contains(&Deed::Attack(ANA)));
                 assert!(spell(&turn(&mut brain, &world, 12.0)));
             }
             match why {
-                "skull" => world.creatures.get_mut(&ANA).unwrap().skull = Skull::White,
+                "skull" => world.creatures.get_mut(&ANA).unwrap().skull = Skull::None,
                 "second skull" => world.creatures.get_mut(&BEN).unwrap().skull = Skull::White,
                 "stranger" => appears(&mut world, BEN + 1, "Cam", Position::new(119, 100, 7)),
                 "floor" => world.creatures.get_mut(&ANA).unwrap().pos.z -= 1,
@@ -255,11 +256,49 @@ fn the_joiner_checks_its_own_gate_at_the_start_and_before_another_blow() {
 }
 
 #[test]
+fn a_joiner_sees_the_white_skull_end_before_anyone_can_strike_again() {
+    for closing in [false, true] {
+        let (mut first, world) = meeting(Skull::White);
+        first.shared.name = "Ben".into();
+        assert!(decide(&mut first, &world).contains(&Deed::Attack(ANA)));
+        let (mut second, mut other) = beside(&first, 2, Tie::Friend);
+        other.creatures.get_mut(&ANA).unwrap().skull = Skull::White;
+        if closing {
+            other.creatures.get_mut(&ANA).unwrap().pos.x = 120;
+            passage(&mut other, HOLE);
+        }
+        assert!(decide(&mut second, &other).contains(&Deed::Attack(ANA)));
+        assert!(second.news().contains(&"joins Ben against Ana, who has a white skull".to_string()));
+        if closing {
+            assert!(second.reflexes.struck_players.is_empty());
+        } else {
+            assert!(spell(&turn(&mut second, &other, 12.0)));
+        }
+        let now = if closing { 12.0 } else { 16.0 };
+        white::report(&mut second, &mut other, &[Skull::None], now);
+        let mut peace = 0;
+        for (brain, view) in [(&mut first, &world), (&mut second, &other)] {
+            let out = turn(brain, view, now);
+            no_blow(&out);
+            assert!(out.contains(&Deed::Attack(0)) && catch(&out, true));
+            assert_eq!(brain.reflexes.truce_count(), 1);
+            assert!(brain.reflexes.return_blow("Ana", now + 5.99));
+            assert!(!brain.reflexes.return_blow("Ana", now + 6.0));
+            let news = brain.news();
+            assert_eq!(news.iter().filter(|s| s.starts_with("lets Ana go")).count(), 1);
+            peace += news.iter().filter(|s| s.contains("leaves Ana in peace")).count();
+        }
+        assert_eq!(peace, 1);
+        assert!(first.shared.bands.borrow().peace.holds("Ana", 103_599));
+    }
+}
+
+#[test]
 fn one_lets_go_and_all_three_spare_the_player_for_six_seconds() {
     let (first, world) = leader();
     let (second, mut other) = joined(&first, 2);
     let (third, last) = joined(&first, 3);
-    other.creatures.get_mut(&ANA).unwrap().skull = Skull::White;
+    other.creatures.get_mut(&ANA).unwrap().skull = Skull::None;
     let mut group = [(second, other), (first, world), (third, last)];
     for (brain, view) in &mut group {
         let out = turn(brain, view, 12.0);
@@ -291,7 +330,7 @@ fn nobody_begins_a_hunt_where_three_help_already() {
 fn one_that_notices_late_does_not_go_on_even_if_the_peace_is_over() {
     let (mut first, world) = leader();
     let (mut second, mut other) = joined(&first, 2);
-    other.creatures.get_mut(&ANA).unwrap().skull = Skull::White;
+    other.creatures.get_mut(&ANA).unwrap().skull = Skull::None;
     turn(&mut second, &other, 12.0);
     first.shared.bands.borrow_mut().peace.end("Ana", 100_006);
     assert!(!first.shared.bands.borrow().peace.holds("Ana", 100_006));

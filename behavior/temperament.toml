@@ -16,11 +16,13 @@
 [players.attacks]
 on_real_players = "defend"
 
-# A stronger bot may go for someone with a red or black skull, once per meeting.
+# A stronger bot may go for someone with a skull. Black counts as red.
+# Without the line `white`, white skulls are left alone.
 # With attacks off nobody is hunted. Friends and hunting partners are always safe.
 [players.hunts]
 skulls = false
 red = { stranger = 0.6, rival = 0.75, enemy = 0.9 }
+white = { stranger = 0.05, rival = 0.25, enemy = 0.5 }
 joins = 0.7            # Chance to join a friend in sight. Zero turns joining off.
 joins_from = 0.8       # At least this share of the other player's estimated level.
 far_from_safety = 15   # Both must be at least this many tiles from a protection zone.

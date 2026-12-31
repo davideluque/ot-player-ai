@@ -3,7 +3,7 @@
 use super::temperament::People;
 use super::{company, reflexes, Brain, Story, World, HEALTH_TO_GO_ALONG, IN_TROUBLE_SHARE};
 use crate::pathfind::find_path;
-use ot_game::{Condition, CreatureKind, Position, Skull};
+use ot_game::{Condition, CreatureKind, Position};
 
 /// For so long after a blow at a friend. Longer than a call for help takes to be written.
 const STAYS_SECONDS: f64 = 15.0;
@@ -54,12 +54,7 @@ impl Brain {
         let mut nearby = Vec::new();
         if !safe {
             for c in world.visible_creatures() {
-                let colour = match c.skull {
-                    Skull::White => "white",
-                    Skull::Red => "red",
-                    Skull::Black => "black",
-                    _ => continue,
-                };
+                let Some(colour) = super::skull_hunt::colour(c.skull) else { continue };
                 let name = c.name.to_lowercase();
                 if c.kind != CreatureKind::Player
                     || c.id == world.player_id
@@ -82,7 +77,7 @@ impl Brain {
                 }
                 // Once on guard it keeps watching even at the edge of the screen.
                 if matches!(self.skulls.get(&name), Some(Decision::Watching)) || within_reach(world, here, c.pos) {
-                    let at = if self.hunts_skulls() && c.skull != Skull::White {
+                    let at = if self.hunts_skulls() && self.behavior.hunts.considers(c.skull) {
                         self.skull_hunt.thinking(&name)
                     } else {
                         None
