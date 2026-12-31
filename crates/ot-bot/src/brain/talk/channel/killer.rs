@@ -132,6 +132,7 @@ impl Brain {
             && earliest.is_some_and(|at| (at.saturating_sub(clock) as f64) < left)
             && !name.eq_ignore_ascii_case(&self.shared.name)
             && !self.goes_along_with(name)
+            && self.behavior.temperaments.may_hunt(name)
             && (!self.shared.bots.borrow().contains(&key) || self.shared.people.borrow().tie(name) == Tie::Stranger)
             && !self.shared.bands.borrow().peace.holds(name, clock)
             && !company::by_name(world, name)
@@ -420,6 +421,34 @@ mod tests {
     }
 
     #[test]
+    fn a_goodbye_right_after_the_death_does_not_make_the_companion_news() {
+        for together in [false, true] {
+            let (mut brain, mut world) = witness("Ben", "Ana", Skull::White);
+            let says = |text: &str| Event::Heard {
+                speaker: "Ana".into(),
+                class: ot_game::Voice::Private,
+                text: text.into(),
+                pos: None,
+                channel: None,
+            };
+            if together {
+                brain.on_events(&world, &[says("come with me")], 2.0);
+                assert_eq!(brain.company.with(), Some("Ana"));
+            }
+            let mut events = Vec::new();
+            brain.begin_frame(&mut world);
+            for report in [blow("Lee loses", "Ana"), FALL] {
+                world.apply(report, 3.0, &mut events);
+            }
+            world.end_frame(&mut events);
+            events.push(says("bye"));
+            brain.on_events(&world, &events, 3.0);
+            assert_eq!(brain.company.with(), None);
+            assert_eq!(warning(&brain, 4.0).is_some(), !together);
+        }
+    }
+
+    #[test]
     fn a_skull_hunt_stays_quiet_whichever_bot_sees_the_death_first() {
         for hunter_first in [false, true] {
             let (mut ben, mut here) = witness("Ben", "Cat", Skull::White);
@@ -470,7 +499,7 @@ mod tests {
     #[test]
     fn no_warning_without_a_safe_name_area_or_channel_or_on_the_island() {
         let names = ["bad{name}", "name12", "I Am A Bot", "gM-Ana", "Ana'Admin"];
-        for why in names.into_iter().chain(["island", "unknown", "channel", "peace"]) {
+        for why in names.into_iter().chain(["island", "unknown", "channel", "peace", "listed"]) {
             let (mut brain, mut world) = witness("Ben", why, Skull::White);
             match why {
                 "island" => {
@@ -480,6 +509,7 @@ mod tests {
                 }
                 "unknown" => brain.shared.knowledge = Rc::default(),
                 "channel" => world.rules = crate::profile::rules(),
+                "listed" => Rc::make_mut(&mut brain.behavior).temperaments.never_hunted = vec![why.into()],
                 "peace" => {
                     brain.shared.bands.borrow_mut().peace.begin(why, (brain.clock)() as u64, 3600, true);
                 }
@@ -552,7 +582,7 @@ mod tests {
 
     #[test]
     fn a_warning_gets_an_ouch_and_one_detail_if_asked() {
-        for (question, answer) in [("where?", "testville"), ("who?", "a player called ana is pking")] {
+        for (question, answer) in [("where?", "testville"), ("who?", "called ana is pking")] {
             let (mut ben, mut world) = witness("Ben", "Ana Is Pking", Skull::White);
             let (mut cat, there) = witness("Cat", "Ana Is Pking", Skull::None);
             cat.shared.partners = Rc::clone(&ben.shared.partners);
@@ -577,7 +607,8 @@ mod tests {
                 bot.on_events(room, &[heard(room, "Visitor", question)], f64::from(at + 15));
             }
             assert!(play(&mut cat, &there, at + 16..at + 31).is_empty());
-            assert_eq!(play(&mut ben, &world, at + 16..at + 31), [answer]);
+            let said = play(&mut ben, &world, at + 16..at + 31);
+            assert!(said.len() == 1 && said[0].ends_with(answer), "{said:?}");
             ben.clock = || 1_800_000_031.0;
             ben.on_events(&world, &[heard(&world, "Visitor", question)], f64::from(at + 31));
             assert!(play(&mut ben, &world, at + 32..at + 46).is_empty());

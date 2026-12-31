@@ -161,7 +161,9 @@ impl Room {
         }
         match word.as_str() {
             "where" => Some(vec![area.clone()]),
-            "who" if killer::label(name) => Some(vec![format!("a player called {name}")]),
+            "who" if killer::label(name) => {
+                Some(["a player", "someone", "one"].map(|a| format!("{a} called {name}")).into())
+            }
             _ => None,
         }
     }
