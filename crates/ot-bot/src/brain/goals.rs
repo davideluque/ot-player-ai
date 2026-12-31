@@ -241,9 +241,12 @@ impl Brain {
         if now >= self.next_evaluation || (own_plans && self.chooser.current.is_none()) {
             self.next_evaluation = now + EVALUATE_EVERY;
             self.check_hunting_grounds(world, hunter, now);
-            let settled_in = self.check_errands(world, goals, &hunt.stock, now);
-            if settled_in {
+            if !self.scouting.pending && self.check_errands(world, goals, &hunt.stock, now) {
                 self.think_of_travelling(world, &hunter, now);
+            }
+            if self.scouting.pending {
+                self.next_evaluation = now;
+                return;
             }
             let needs = self.choose_goal(world, goals, hunt, now, out);
             self.renew_claims(world);
@@ -303,6 +306,7 @@ impl Brain {
         now: f64,
         out: &mut Vec<Deed>,
     ) {
+        self.scouting.cancel();
         self.status.changes_of_mind += 1;
         self.finds.forget_the_job();
         self.plans[old].reset(&mut self.mover, &mut self.voice);

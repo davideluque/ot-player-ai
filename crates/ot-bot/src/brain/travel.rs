@@ -213,8 +213,11 @@ impl Eye<'_> {
         (self.money >= there.checked_add(back)?.checked_add(keep)?).then_some((there, back))
     }
 
-    fn could_live_in(&self, city: usize) -> bool {
-        hunting::any(self.knowledge, self.knowledge.cities()[city].temple, self.hunter, self.hurts)
+    fn could_live_in(&self, city: usize, scouting: &mut hunting::Scouting) -> Option<bool> {
+        let home = self.knowledge.cities()[city].temple;
+        let answer = scouting.any(self.knowledge, home, self.hunter, self.hurts);
+        scouting.pending = answer.is_err();
+        answer.ok()
     }
 
     fn journey(&self, to: usize, why: Why, reason: String) -> Journey {
@@ -224,6 +227,17 @@ impl Eye<'_> {
 
 /// Where the bot would like to go now, if anywhere.
 pub fn think(eye: &Eye, rng: &mut Rng) -> Option<Journey> {
+    think_with(eye, rng, &mut hunting::Scouting::unlimited())
+}
+
+/// Keep the same order of offers and the same wish when a walk takes another turn.
+#[derive(Default)]
+pub(super) struct Rolls {
+    offers: Vec<u32>,
+    wish: Option<f64>,
+}
+
+fn think_with(eye: &Eye, rng: &mut Rng, scouting: &mut hunting::Scouting) -> Option<Journey> {
     if eye.knowledge.beginners() == Some(eye.city) {
         let rules = eye.knowledge.rules;
         if eye.city == eye.home || eye.level < rules.beginners?.level {
@@ -256,7 +270,11 @@ pub fn think(eye: &Eye, rng: &mut Rng) -> Option<Journey> {
             let why = Why::Shopping { item: ware.item, price: ware.price, keep: back + ware.reserve };
             let trip = eye.journey(to, why, format!("to buy a {name}"));
             if ware.clear {
-                upgrades.push((std::cmp::Reverse(ware.gain), rng.next_u32(), trip));
+                let rolls = scouting.travel.get_or_insert_default();
+                if rolls.offers.len() == upgrades.len() {
+                    rolls.offers.push(rng.next_u32());
+                }
+                upgrades.push((std::cmp::Reverse(ware.gain), rolls.offers[upgrades.len()], trip));
             } else {
                 wishes.push((0.5 + me.greedy, trip));
             }
@@ -264,12 +282,12 @@ pub fn think(eye: &Eye, rng: &mut Rng) -> Option<Journey> {
     }
     upgrades.sort_by_key(|&(gain, roll, _)| (gain, roll));
     for (_, _, trip) in upgrades {
-        if eye.could_live_in(trip.to) {
+        if eye.could_live_in(trip.to, scouting)? {
             return Some(trip);
         }
     }
     if eye.city != eye.home {
-        let stranded = !eye.can_hunt && eye.could_live_in(eye.home);
+        let stranded = !eye.can_hunt && eye.could_live_in(eye.home, scouting)?;
         let over = here_to_shop || eye.stayed(eye.defs.stay_hours) || stranded;
         return (over && eye.fares(eye.home).is_some()).then(|| eye.journey(eye.home, Why::Home, "to go home".into()));
     }
@@ -299,12 +317,13 @@ pub fn think(eye: &Eye, rng: &mut Rng) -> Option<Journey> {
     // By the dice, the stronger wish the likelier. Whether it could live there
     // means walking the ways in thought, so only the chosen one is looked into.
     let total: f64 = wishes.iter().map(|(weight, _)| weight).sum();
-    let mut roll = rng.unit() * total;
+    let mut roll = *scouting.travel.get_or_insert_default().wish.get_or_insert_with(|| rng.unit()) * total;
     let chosen = wishes.into_iter().find(|(weight, _)| {
         roll -= weight;
         roll <= 0.0
     });
-    chosen.map(|(_, journey)| journey).filter(|journey| eye.could_live_in(journey.to))
+    let (_, journey) = chosen?;
+    eye.could_live_in(journey.to, scouting)?.then_some(journey)
 }
 
 #[derive(Debug, Default)]
@@ -619,11 +638,13 @@ impl Brain {
             || self.company.with().is_some()
             || self.making_room.is_some()
             || self.shared.bands.borrow().leads(self.shared.owner);
-        if self.journey.is_some() || busy || now < self.next_travel_thought {
+        if self.journey.is_some() || busy || (self.scouting.travel.is_none() && now < self.next_travel_thought) {
             return;
         }
         // The first thought is had soon after coming into the game.
-        self.next_travel_thought = now + 60.0 * self.rng.range(defs.think_minutes.0, defs.think_minutes.1);
+        if self.scouting.travel.is_none() {
+            self.next_travel_thought = now + 60.0 * self.rng.range(defs.think_minutes.0, defs.think_minutes.1);
+        }
         if never_thought && !beginner {
             self.next_travel_thought = now + 60.0 * self.rng.range(0.5, defs.think_minutes.1);
             return;
@@ -695,7 +716,12 @@ impl Brain {
                 }
             }
         }
-        self.journey = think(&eye, &mut self.rng);
+        self.scouting.travel.get_or_insert_default();
+        self.journey = think_with(&eye, &mut self.rng, &mut self.scouting);
+        if self.scouting.pending {
+            return;
+        }
+        self.scouting.travel = None;
         if let Some(journey) = &self.journey {
             self.notes.push(Topic::Travel.story(format!(
                 "wants to go to {} {}",
@@ -776,7 +802,20 @@ mod tests {
             wares: &|_, _| None,
             today: TODAY,
         };
-        think(&eye, &mut Rng::seeded(3))
+        let mut rng = Rng::seeded(3);
+        let mut once = rng.clone();
+        let expected = think(&eye, &mut once);
+        let mut scouting = hunting::Scouting::new();
+        for _ in 0..1000 {
+            scouting.left = 1;
+            let journey = think_with(&eye, &mut rng, &mut scouting);
+            if !scouting.pending {
+                assert_eq!(journey, expected);
+                assert_eq!(rng.next_u64(), once.next_u64());
+                return journey;
+            }
+        }
+        panic!("did not finish considering the trip");
     }
 
     #[test]

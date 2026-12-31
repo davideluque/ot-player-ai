@@ -7,6 +7,9 @@
 //! It is the same for every bot and never changes while the program runs. What a bot
 //! sees on its screen (`World`) always wins over what it knows from here.
 
+mod clear;
+pub(crate) use clear::{ClearWays, Pending};
+
 use crate::danger::{self, Fits};
 use crate::pathfind::{find_path_with, STRAIGHT_COST};
 use crate::rng::Rng;
@@ -1505,17 +1508,23 @@ impl Knowledge {
     /// The hunting grounds one can walk to from `from`, nearest first, and a little
     /// beyond the land the bots live in: what lives there may be a danger.
     pub fn grounds_from(&self, from: Position) -> Vec<&Ground> {
+        self.nearby_grounds(from).map(|(_, ground, _)| ground).collect()
+    }
+
+    /// The ground's index and whether it is close enough to hunt on, as well
+    /// as close enough to fear. Keep the same order for equal distances.
+    pub(crate) fn nearby_grounds(&self, from: Position) -> impl Iterator<Item = (usize, &Ground, bool)> {
         let region = self.region(from);
         let around_here = self.around_here(from);
-        let beyond = self.beyond_town(from) + BEYOND_HOME_TILES;
-        let mut found: Vec<&Ground> = self
+        let beyond = self.beyond_town(from);
+        let mut found: Vec<_> = self
             .grounds
             .iter()
-            .filter(|g| region != 0 && g.region == region)
-            .filter(|g| around_here(g.center, beyond))
+            .enumerate()
+            .filter(|(_, g)| region != 0 && g.region == region && around_here(g.center, beyond + BEYOND_HOME_TILES))
             .collect();
-        found.sort_by_key(|g| (g.center.z != from.z, g.center.distance(from)));
-        found
+        found.sort_by_key(|(_, g)| (g.center.z != from.z, g.center.distance(from)));
+        found.into_iter().map(move |(i, g)| (i, g, around_here(g.center, beyond)))
     }
 
     /// The kinds of monster (in small letters) that start out so close to this way
@@ -1555,10 +1564,7 @@ impl Knowledge {
 
     /// The hunting grounds in the land the bots live in, nearest first.
     pub fn grounds_at_home(&self, from: Position) -> Vec<&Ground> {
-        let mut grounds = self.grounds_from(from);
-        let (around_here, beyond) = (self.around_here(from), self.beyond_town(from));
-        grounds.retain(|ground| around_here(ground.center, beyond));
-        grounds
+        self.nearby_grounds(from).filter_map(|(_, g, home)| home.then_some(g)).collect()
     }
 
     /// The tiles to walk over from `from` to within `near` of `to`, `from` not
@@ -1623,10 +1629,10 @@ impl Knowledge {
         whim: u64,
         fears: &[(Position, u32)],
     ) -> Option<Vec<Position>> {
-        let dislike = self.dislike(from, self.through_the_wild(from, to), whim, fears);
+        let cost = StepCost::new(from, self.through_the_wild(from, to), whim, fears);
         let diagonal = self.rules.walking.diagonal_steps;
         let steps =
-            find_path_with(from, to, near, ROUTE_SEARCH_NODES, diagonal, |p| self.walkable(p), |p| dislike(p).0)?;
+            find_path_with(from, to, near, ROUTE_SEARCH_NODES, diagonal, |p| self.walkable(p), |p| cost.at(self, p).0)?;
         let mut at = from;
         Some(steps.into_iter().filter_map(|dir| at.step(dir).inspect(|next| at = *next)).collect())
     }
@@ -1636,147 +1642,12 @@ impl Knowledge {
         self.is_wild(from) || self.is_wild(to)
     }
 
-    /// Extra cost of stepping on a tile, and whether it is feared.
-    fn dislike(
-        &self,
-        from: Position,
-        through_the_wild: bool,
-        whim: u64,
-        fears: &[(Position, u32)],
-    ) -> impl Fn(Position) -> (u32, bool) + '_ {
-        // A wide ground can have hundreds of starting tiles. On each step
-        // look only at the strip close enough to contain a threat.
-        let mut fears: Vec<_> = fears.iter().filter(|(center, _)| center.z == from.z).copied().collect();
-        fears.sort_unstable_by_key(|(center, _)| center.x);
-        let widest = fears.iter().map(|(_, reach)| *reach).max().unwrap_or(0);
-        move |p: Position| {
-            // Less than half a step per tile, so a whim never makes a real detour.
-            let mixed = (u64::from(p.x) << 32 | u64::from(p.y) << 8 | u64::from(p.z)) ^ whim;
-            let whim = (mixed.wrapping_mul(0x9E37_79B9_7F4A_7C15) >> 61) as u32 % 5;
-            let x = u32::from(p.x);
-            let first = fears.partition_point(|(center, _)| u32::from(center.x) < x.saturating_sub(widest));
-            let feared = fears[first..]
-                .iter()
-                .take_while(|(center, _)| u32::from(center.x) <= x.saturating_add(widest))
-                .any(|(center, reach)| center.distance(p) <= *reach);
-            let wild = !through_the_wild && self.is_wild(p);
-            let extra = if wild { WILD_COST * STRAIGHT_COST } else { 0 };
-            (whim + extra + if feared { FEAR_COST * STRAIGHT_COST } else { 0 }, feared)
-        }
-    }
-
-    /// Ask about several grounds in turn. Walks from the same landing can share
-    /// a search when they count wild tiles the same way.
-    pub(crate) fn clear_ways<'a>(
-        &'a self,
-        from: Position,
-        fears: &'a [(Position, u32)],
-    ) -> impl FnMut(&Ground) -> bool + 'a {
-        let mut searches = HashMap::new();
-        // The start itself is never part of the walk.
-        let can_end =
-            move |at, end, reach| around(end, reach).any(|p| p == at || (self.walkable(p) && !feared(fears, p)));
-        move |ground| {
-            let (to, near) = (ground.center, ground.radius.min(3));
-            if !can_end(from, to, near) {
-                return false;
-            }
-            self.follow(from, to, near, |at, end, reach, landing| {
-                if at.z != end.z || landing.is_some_and(|p| feared(fears, p) || !can_end(at, end, reach)) {
-                    return None;
-                }
-                let wild = self.through_the_wild(at, end);
-                let search = searches.entry((at, wild)).or_insert_with(|| self.clear_stretches(at, wild, fears));
-                search(end, reach).then_some(())
-            })
-            .is_some()
-        }
-    }
-
-    /// Dijkstra on one floor, resumed as each destination is asked for.
-    fn clear_stretches<'a>(
-        &'a self,
-        from: Position,
-        wild: bool,
-        fears: &'a [(Position, u32)],
-    ) -> impl FnMut(Position, u32) -> bool + 'a {
-        struct Tile {
-            extra: u32,
-            feared: bool,
-            cost: u32,
-            // None when equally cheap ways here disagree about safety.
-            clear: Option<bool>,
-            settled: bool,
-        }
-        let start = Tile { extra: 0, feared: false, cost: 0, clear: Some(true), settled: false };
-        let mut best = HashMap::from([(from, Some(start))]);
-        let mut open = BinaryHeap::from([Reverse((0u32, from))]);
-        let mut visited = 0;
-        let mut clear_until = 0;
-        let mut checked = HashMap::new();
-        let dislike = self.dislike(from, wild, 0, fears);
-        let diagonal = self.rules.walking.diagonal_steps * STRAIGHT_COST;
-        move |to, near| {
-            // Only the search aimed at this destination can break a tie between
-            // safe and unsafe paths, or say whether it fits its own tile budget.
-            let mut check = || {
-                *checked.entry((to, near)).or_insert_with(|| {
-                    self.stretch(from, to, near, 0, fears).is_some_and(|way| way.iter().all(|p| !feared(fears, *p)))
-                })
-            };
-            // Within reach, both searches take the cheapest tile, then the first in position order.
-            let reached = around(to, near).filter_map(|p| {
-                let tile = best.get(&p)?.as_ref()?;
-                tile.settled.then_some((tile.cost, p, tile.clear))
-            });
-            if let Some((_, _, clear)) = reached.min() {
-                return clear.unwrap_or_else(check);
-            }
-            while let Some(&Reverse((cost, pos))) = open.peek() {
-                // Every cheapest clear way continues from a clear way in the queue.
-                if cost > clear_until {
-                    return false;
-                }
-                if visited > ROUTE_SEARCH_NODES {
-                    return check();
-                }
-                open.pop();
-                let tile = best.get_mut(&pos).and_then(Option::as_mut).expect("a queued tile is walkable");
-                if tile.cost < cost {
-                    continue;
-                }
-                tile.settled = true;
-                let clear = tile.clear;
-                visited += 1;
-                for dir in Direction::ALL {
-                    let Some(next) = pos.step(dir) else { continue };
-                    let tile = best.entry(next).or_insert_with(|| {
-                        if !self.walkable(next) {
-                            return None;
-                        }
-                        let (extra, feared) = dislike(next);
-                        Some(Tile { extra, feared, cost: u32::MAX, clear: None, settled: false })
-                    });
-                    let Some(tile) = tile else { continue };
-                    let cost = cost + if dir.is_diagonal() { diagonal } else { STRAIGHT_COST } + tile.extra;
-                    let safe = if tile.feared { Some(false) } else { clear };
-                    if cost < tile.cost {
-                        tile.cost = cost;
-                        tile.clear = safe;
-                        open.push(Reverse((cost, next)));
-                    } else if cost == tile.cost && tile.clear != safe {
-                        tile.clear = None;
-                    }
-                    if cost == tile.cost && safe != Some(false) {
-                        clear_until = clear_until.max(cost);
-                    }
-                }
-                if pos.distance(to) <= near {
-                    return clear.unwrap_or_else(check);
-                }
-            }
-            false
-        }
+    /// Synchronous callers (such as the hunting report) can ask for as many
+    /// destinations as they like without pausing between turns.
+    pub(crate) fn clear_ways(&self, from: Position, fears: &[(Position, u32)]) -> impl FnMut(&Ground) -> bool + '_ {
+        let mut ways = ClearWays::new(from, fears.to_vec());
+        let mut remaining = usize::MAX;
+        move |ground| ways.reaches(self, ground, &mut remaining).expect("unlimited search")
     }
 
     pub fn in_town(&self, at: Position) -> bool {
@@ -1959,6 +1830,40 @@ impl Knowledge {
             }
         }
         out
+    }
+}
+
+/// Prepare the strip of dangers once per search, even if it takes several turns.
+struct StepCost {
+    fears: Vec<(Position, u32)>,
+    widest: u32,
+    through_the_wild: bool,
+    whim: u64,
+}
+
+impl StepCost {
+    fn new(from: Position, through_the_wild: bool, whim: u64, fears: &[(Position, u32)]) -> Self {
+        let mut fears: Vec<_> = fears.iter().filter(|(center, _)| center.z == from.z).copied().collect();
+        fears.sort_unstable_by_key(|(center, _)| center.x);
+        let widest = fears.iter().map(|(_, reach)| *reach).max().unwrap_or(0);
+        Self { fears, widest, through_the_wild, whim }
+    }
+
+    /// Extra cost of stepping on a tile, and whether it is feared.
+    fn at(&self, map: &Knowledge, p: Position) -> (u32, bool) {
+        let Self { ref fears, widest, through_the_wild, whim } = *self;
+        // Less than half a step per tile, so a whim never makes a real detour.
+        let mixed = (u64::from(p.x) << 32 | u64::from(p.y) << 8 | u64::from(p.z)) ^ whim;
+        let whim = (mixed.wrapping_mul(0x9E37_79B9_7F4A_7C15) >> 61) as u32 % 5;
+        let x = u32::from(p.x);
+        let first = fears.partition_point(|(center, _)| u32::from(center.x) < x.saturating_sub(widest));
+        let feared = fears[first..]
+            .iter()
+            .take_while(|(center, _)| u32::from(center.x) <= x.saturating_add(widest))
+            .any(|(center, reach)| center.distance(p) <= *reach);
+        let wild = !through_the_wild && map.is_wild(p);
+        let extra = if wild { WILD_COST * STRAIGHT_COST } else { 0 };
+        (whim + extra + if feared { FEAR_COST * STRAIGHT_COST } else { 0 }, feared)
     }
 }
 

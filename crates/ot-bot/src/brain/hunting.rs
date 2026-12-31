@@ -10,7 +10,7 @@ use super::talk::channel::Kind as News;
 use super::{talk, tree, Brain, Visit, CAN_HUNT_HOLDS_SECONDS, CROWDED_REACH};
 use crate::danger::Fits;
 pub use crate::knowledge::feared;
-use crate::knowledge::{walking_distance, Claims, Ground, Knowledge, PlaceKind, Prey, WILD_MARGIN};
+use crate::knowledge::{walking_distance, Claims, ClearWays, Ground, Knowledge, Pending, PlaceKind, Prey, WILD_MARGIN};
 use crate::memory::Hunts;
 use crate::rng::Rng;
 use crate::world::World;
@@ -200,7 +200,7 @@ impl Courage {
 }
 
 /// The bot as far as hunting goes.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Hunter {
     pub max_health: u32,
     /// 0 for one whose level says nothing about it now: it is hurt and does not mend.
@@ -387,6 +387,10 @@ fn is_safe(ground: &Ground, hunter: &Hunter) -> bool {
 /// it passes through a wide ground, out of reach of each single monster on it.
 pub fn fears(knowledge: &Knowledge, from: Position, hunter: &Hunter) -> Vec<(Position, u32)> {
     let grounds: Vec<_> = knowledge.grounds_from(from).into_iter().filter(|g| !suits(g, hunter)).collect();
+    danger_zones(knowledge, from, grounds)
+}
+
+fn danger_zones(knowledge: &Knowledge, from: Position, grounds: Vec<&Ground>) -> Vec<(Position, u32)> {
     let around = |g: &Ground| (g.center, g.radius + WILD_MARGIN);
     let wide: Vec<_> = grounds.iter().map(|g| around(g)).collect();
     if !knowledge.home(from).is_some_and(|home| feared(&wide, home)) {
@@ -408,6 +412,11 @@ fn near_death(g: &Ground, hunter: &Hunter) -> bool {
 }
 
 fn candidates<'a>(knowledge: &'a Knowledge, from: Position, hunter: &'a Hunter) -> impl Iterator<Item = &'a Ground> {
+    let within = in_reach(knowledge, from, hunter);
+    knowledge.grounds_at_home(from).into_iter().filter(move |g| within(g) && suits(g, hunter))
+}
+
+fn in_reach<'a>(knowledge: &'a Knowledge, from: Position, hunter: &'a Hunter) -> impl Fn(&Ground) -> bool + 'a {
     // Not further than a bot finds its way home from, and on the floor of its
     // town, wherever in a house it stands right now, unless it is at home in the
     // caves as well.
@@ -417,19 +426,121 @@ fn candidates<'a>(knowledge: &'a Knowledge, from: Position, hunter: &'a Hunter) 
     // Far out and nearer to another city, it would go home to the wrong one.
     let city = knowledge.city_index(from);
     let ours = move |g: &Ground| g.center.distance(from) <= NEAR_TILES || knowledge.city_index(g.center) == city;
-    let grounds = knowledge.grounds_at_home(from).into_iter();
     // On the mainland a place near a recent death is still a last resort.
     let island = city.is_some() && city == knowledge.beginners();
-    grounds.filter(move |g| near(g) && suits(g, hunter) && !(island && near_death(g, hunter)) && ours(g))
+    move |g| near(g) && !(island && near_death(g, hunter)) && ours(g)
 }
 
 /// Whether there is anywhere to hunt from here at all. This walks the ways there
 /// in thought, so it is not something to ask every moment.
 pub fn any(knowledge: &Knowledge, from: Position, hunter: &Hunter, hurts: impl Fn(&str) -> bool) -> bool {
-    let fears = fears(knowledge, from, hunter);
-    let prey = candidates(knowledge, from, hunter).filter(|g| g.monsters.iter().any(|(name, _)| hurts(name)));
-    let mut grounds = open(from, prey, knowledge.clear_ways(from, &fears));
-    grounds.next().is_some()
+    Scouting::unlimited().any(knowledge, from, hunter, hurts).expect("unlimited search")
+}
+
+/// All the walks considered in one thought share this allowance, including
+/// retries, other floors and the second ranking for the log.
+pub(super) const TILES_PER_TURN: usize = 8_000;
+
+struct Survey {
+    from: Position,
+    hunter: Hunter,
+    candidates: Vec<usize>,
+    ways: ClearWays,
+}
+
+/// Private to one bot. Only map work and dice survive a pause. Claims, company,
+/// memories and exclusions are read again before acting on the result.
+#[derive(Default)]
+pub(super) struct Scouting {
+    pub(super) left: usize,
+    pub(super) pending: bool,
+    start: Option<(Position, Hunter)>,
+    members: Vec<u32>,
+    pub(super) travel: Option<super::travel::Rolls>,
+    surveys: Vec<Survey>,
+    crazy: Option<bool>,
+    // A retry can begin several turns later. Its dice must follow the first
+    // ranking even if the bot has rolled for unrelated things in between.
+    dice: Option<Rng>,
+    rolls: Vec<f64>,
+    rolled: usize,
+}
+
+impl Scouting {
+    pub(super) fn cancel(&mut self) {
+        // A new plan in this same thought gets only the unused tiles.
+        self.surveys.clear();
+        self.dice = None;
+        self.rolls.clear();
+        self.rolled = 0;
+        self.crazy = None;
+        self.travel = None;
+        self.pending = false;
+    }
+
+    pub(super) fn new() -> Self {
+        Self { left: TILES_PER_TURN, ..Self::default() }
+    }
+
+    pub(super) fn unlimited() -> Self {
+        Self { left: usize::MAX, ..Self::default() }
+    }
+
+    pub(super) fn begin(&mut self, here: Position, hunter: Hunter, members: &[u32]) {
+        if self.start != Some((here, hunter)) || self.members != members {
+            self.cancel();
+            self.start = Some((here, hunter));
+            members.clone_into(&mut self.members);
+        }
+        self.left = TILES_PER_TURN;
+        self.rolled = 0;
+    }
+
+    pub(super) fn crazy(&mut self, hunter: &Hunter, rng: &mut Rng) -> bool {
+        *self.crazy.get_or_insert_with(|| goes_crazy(hunter, rng))
+    }
+
+    fn survey(&mut self, knowledge: &Knowledge, from: Position, hunter: &Hunter) -> usize {
+        if let Some(i) = self.surveys.iter().position(|s| s.from == from && s.hunter == *hunter) {
+            return i;
+        }
+        // One sort and one judgement per ground give both the possible
+        // destinations and the dangers on the way.
+        let within = in_reach(knowledge, from, hunter);
+        let (mut candidates, mut dangers) = (Vec::new(), Vec::new());
+        for (index, ground, home) in knowledge.nearby_grounds(from) {
+            if !suits(ground, hunter) {
+                dangers.push(ground);
+            } else if home && within(ground) {
+                candidates.push(index);
+            }
+        }
+        let ways = ClearWays::new(from, danger_zones(knowledge, from, dangers));
+        self.surveys.push(Survey { from, hunter: *hunter, candidates, ways });
+        self.surveys.len() - 1
+    }
+
+    pub(super) fn any(
+        &mut self,
+        knowledge: &Knowledge,
+        from: Position,
+        hunter: &Hunter,
+        hurts: impl Fn(&str) -> bool,
+    ) -> Result<bool, Pending> {
+        let i = self.survey(knowledge, from, hunter);
+        let survey = &mut self.surveys[i];
+        let mut try_way = within_limits(from);
+        for &index in &survey.candidates {
+            let g = &knowledge.grounds[index];
+            if g.monsters.iter().any(|(name, _)| hurts(name))
+                && try_way(g)
+                && survey.ways.reaches(knowledge, g, &mut self.left)?
+            {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
 }
 
 /// The grounds with a good way to them, in the order the hunter considers them.
@@ -569,11 +680,10 @@ impl Choice {
     }
 }
 
-struct Score<'a> {
-    ground: &'a Ground,
+struct Score {
+    index: usize,
     without_boredom: f64,
     score: f64,
-    reachable: std::cell::OnceCell<bool>,
 }
 
 /// The ground to go to and why. Where other bots of the program
@@ -591,66 +701,99 @@ pub fn pick(
     rng: &mut Rng,
     not: &[usize],
 ) -> Option<Choice> {
-    let fears = fears(knowledge, from, hunter);
-    let left = |ground: &Ground| not.iter().any(|i| knowledge.grounds.get(*i).is_some_and(|g| std::ptr::eq(g, ground)));
-    let mut scores = Vec::new();
-    let mut avoided = Vec::new();
-    for ground in candidates(knowledge, from, hunter).filter(|ground| !left(ground)) {
-        let tame = hunter.daring && suits(ground, &Hunter { daring: false, ..*hunter });
-        let shut = claims.has_no_way_to(ground.center, owner);
-        if tame || shut || claims.keeps_away_from(ground.center, ground.radius + NEXT_TO_TILES, owner) {
-            continue;
-        }
-        let rating = past.rating(ground.center);
-        let prey = rating.prey.unwrap_or_else(|| ground.prey());
-        if prey.count == 0 {
-            continue;
-        }
-        if rating.avoid.is_some() || near_death(ground, hunter) {
-            // Try an ordinary trip and the grounds set aside for now before going back.
-            if !hunter.daring && not.is_empty() {
-                avoided.push((rating.avoid, ground));
+    Scouting::unlimited().pick(knowledge, claims, owner, from, hunter, past, rng, not).expect("unlimited search")
+}
+
+impl Scouting {
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn pick(
+        &mut self,
+        knowledge: &Knowledge,
+        claims: &Claims,
+        owner: u32,
+        from: Position,
+        hunter: &Hunter,
+        past: &Past,
+        rng: &mut Rng,
+        not: &[usize],
+    ) -> Result<Option<Choice>, Pending> {
+        let i = self.survey(knowledge, from, hunter);
+        let survey = &mut self.surveys[i];
+        let mut scores = Vec::new();
+        let mut avoided = Vec::new();
+        for &index in &survey.candidates {
+            if not.contains(&index) {
+                continue;
             }
-            continue;
+            let ground = &knowledge.grounds[index];
+            let tame = hunter.daring && suits(ground, &Hunter { daring: false, ..*hunter });
+            let shut = claims.has_no_way_to(ground.center, owner);
+            if tame || shut || claims.keeps_away_from(ground.center, ground.radius + NEXT_TO_TILES, owner) {
+                continue;
+            }
+            let rating = past.rating(ground.center);
+            let prey = rating.prey.unwrap_or_else(|| ground.prey());
+            if prey.count == 0 {
+                continue;
+            }
+            if rating.avoid.is_some() || near_death(ground, hunter) {
+                // Try an ordinary trip and the grounds set aside for now before going back.
+                if !hunter.daring && not.is_empty() {
+                    avoided.push((rating.avoid, index));
+                }
+                continue;
+            }
+            // More to gain is better, a long walk is worse, and no two days are the same.
+            let others = if hunter.pushy { 0 } else { claims.hunters_near(ground.center, NEXT_TO_TILES, owner) };
+            let distance = walking_distance(from, ground.center);
+            let worth = worth(prey, hunter, others, distance);
+            if self.rolled == self.rolls.len() {
+                let dice = self.dice.get_or_insert_with(|| rng.clone());
+                self.rolls.push(dice.range(0.6, 1.4));
+                rng.next_u64();
+            }
+            let without_boredom = worth * self.rolls[self.rolled] * (1.0 + rating.bonus);
+            self.rolled += 1;
+            let score = without_boredom * past.recent.pull(ground);
+            scores.push(Score { index, without_boredom, score });
         }
-        // More to gain is better, a long walk is worse, and no two days are the same.
-        let others = if hunter.pushy { 0 } else { claims.hunters_near(ground.center, NEXT_TO_TILES, owner) };
-        let distance = walking_distance(from, ground.center);
-        let worth = worth(prey, hunter, others, distance);
-        let without_boredom = worth * rng.range(0.6, 1.4) * (1.0 + rating.bonus);
-        let score = without_boredom * past.recent.pull(ground);
-        scores.push(Score { ground, without_boredom, score, reachable: Default::default() });
+        // Stable sort in dice order. Keep the limits separate for each ranking,
+        // but use the same walks even when trying again with fewer exclusions.
+        let mut first = |order: &mut dyn Iterator<Item = usize>| -> Result<Option<usize>, Pending> {
+            let mut try_way = within_limits(from);
+            for index in order {
+                let g = &knowledge.grounds[index];
+                if try_way(g) && survey.ways.reaches(knowledge, g, &mut self.left)? {
+                    return Ok(Some(index));
+                }
+            }
+            Ok(None)
+        };
+        let ranked = |by: fn(&Score) -> f64| best_first(scores.iter().map(|s| (by(s), s.index)).collect());
+        let Some(index) = first(&mut ranked(|s| s.score))? else {
+            avoided.sort_by_key(|&(at, _)| at);
+            let open = first(&mut avoided.into_iter().map(|(_, index)| index))?;
+            return Ok(open.map(|index| Choice { index, why: LAST_RESORT.into() }));
+        };
+        let tired_of = if scores.iter().any(|s| s.score < s.without_boredom) {
+            first(&mut ranked(|s| s.without_boredom))?
+                .filter(|&i| i != index && scores.iter().any(|s| s.index == i && s.score < s.without_boredom))
+                .and_then(|i| {
+                    let prey = &knowledge.grounds[i].monsters;
+                    prey.iter().max_by_key(|(name, count)| past.recent.familiarity(name, *count))
+                })
+        } else {
+            None
+        };
+        let why = if let Some((name, _)) = tired_of {
+            format!(", tired of {}", name.to_lowercase())
+        } else if past.rating(knowledge.grounds[index].center).bonus > 0.0 {
+            ", went well there last time".into()
+        } else {
+            String::new()
+        };
+        Ok(Some(Choice { index, why }))
     }
-    // Start each ranking in dice order for ties. Stop at the first open ground
-    // and never work out the same way twice.
-    let ranked = |by: fn(&Score) -> f64| {
-        let mut try_way = within_limits(from);
-        best_first(scores.iter().map(|s| (by(s), s)).collect()).filter(move |s| try_way(s.ground))
-    };
-    let mut reachable = knowledge.clear_ways(from, &fears);
-    let mut can_go = |s: &Score| *s.reachable.get_or_init(|| reachable(s.ground));
-    let index = |ground: &Ground| knowledge.grounds.iter().position(|g| std::ptr::eq(g, ground));
-    let Some(chosen) = ranked(|s| s.score).find(|s| can_go(s)) else {
-        avoided.sort_by_key(|&(at, _)| at);
-        let ground = open(from, avoided.into_iter().map(|(_, ground)| ground), reachable).next()?;
-        return Some(Choice { index: index(ground)?, why: LAST_RESORT.into() });
-    };
-    let tired_of = if scores.iter().any(|s| s.score < s.without_boredom) {
-        ranked(|s| s.without_boredom)
-            .find(|s| can_go(s))
-            .filter(|s| !std::ptr::eq(*s, chosen) && s.score < s.without_boredom)
-            .and_then(|s| s.ground.monsters.iter().max_by_key(|(name, count)| past.recent.familiarity(name, *count)))
-    } else {
-        None
-    };
-    let why = if let Some((name, _)) = tired_of {
-        format!(", tired of {}", name.to_lowercase())
-    } else if past.rating(chosen.ground.center).bonus > 0.0 {
-        ", went well there last time".into()
-    } else {
-        String::new()
-    };
-    Some(Choice { index: index(chosen.ground)?, why })
 }
 
 pub(super) fn is_badly_hurt(them: &crate::world::Creature, social: f64) -> bool {
@@ -962,13 +1105,25 @@ impl Brain {
             // something odd, or just arrived), there is no telling: ask again soon.
             let home = self.shared.knowledge.home(here);
             let hurts = |name: &str| !self.reflexes.dull.does_nothing_to(world, name, now);
-            self.can_hunt = home.is_some_and(|home| any(&self.shared.knowledge, home, &hunter, hurts));
-            let mut fears = fears(&self.shared.knowledge, here, &hunter);
+            let answer = home.map(|home| self.scouting.any(&self.shared.knowledge, home, &hunter, hurts));
+            match answer {
+                Some(Err(Pending)) => self.scouting.pending = true,
+                ready => self.can_hunt = ready == Some(Ok(true)),
+            }
+            let mut fears = if home == Some(here) {
+                let i = self.scouting.survey(&self.shared.knowledge, here, &hunter);
+                self.scouting.surveys[i].ways.fears().to_vec()
+            } else {
+                fears(&self.shared.knowledge, here, &hunter)
+            };
             self.crowded.retain(|(_, until)| now < *until);
             self.can_hunt_known_until = now + if home.is_some() { CAN_HUNT_HOLDS_SECONDS } else { 3.0 };
             for &(place, until) in &self.crowded {
                 fears.push((place, CROWDED_REACH));
                 self.can_hunt_known_until = self.can_hunt_known_until.min(until);
+            }
+            if self.scouting.pending {
+                self.can_hunt_known_until = now;
             }
             self.mover.fear(fears);
         }
@@ -1575,6 +1730,109 @@ pub(crate) mod tests {
         let choice = choose(&past, 3);
         assert_eq!(choice.reason(false), ", tired of snake");
         assert_eq!(choice.reason(true), ", with nowhere else to go");
+    }
+
+    #[test]
+    fn an_attack_drops_a_half_chosen_walk() {
+        use crate::brain::tests::{brain_with, has, RAT};
+        use crate::world::{tests::CLUB, Event};
+        use ot_game::{Item, Slot};
+
+        let mut world = crate::world::tests::world();
+        has(&mut world, 200, 100);
+        world.inventory[Slot::LeftHand] = Some(Item::new(CLUB));
+        let row = ".".repeat(121);
+        let mut map = crate::knowledge::tests::knowledge(&[row.as_str(); 121]);
+        let mut far = ground(220, 4, 0.1, 10);
+        far.center.y = 220;
+        far.region = map.region(far.center);
+        map.grounds.push(far);
+        let shared = crate::brain::Shared { knowledge: std::rc::Rc::new(map), ..Default::default() };
+        let mut brain = brain_with("[plan.main]\nsteps = [{ walk_to = \"hunting_ground\" }]\n", shared);
+        brain.tick(&world, 1.0, &mut Vec::new());
+        assert!(brain.scouting.pending && !brain.scouting.surveys.is_empty());
+        assert_eq!(brain.scouting.left, 0);
+        assert!(brain.trip.is_none() && brain.mover.errand().is_none());
+        assert_eq!(brain.shared.claims.borrow().hunts_where(brain.shared.owner), None);
+
+        brain.on_events(&world, &[Event::AttackedBy { id: RAT }], 1.05);
+        assert!(!brain.scouting.pending && brain.scouting.surveys.is_empty());
+        assert!(brain.trip.is_none());
+    }
+
+    #[test]
+    fn pausing_keeps_the_choice_the_reason_and_the_next_roll() {
+        let (mut k, home) = two_equal_grounds();
+        k.grounds[1].monsters[0].0 = "Worm".into();
+        let mut past = Past::default();
+        past.recent.hunted(HashSet::from(["snake".into()]), MEMORY);
+        let claims = Claims::default();
+        for hunter in [novice(), Hunter { party: 2, ..novice() }] {
+            for seed in 0..16 {
+                let mut rng = Rng::seeded(seed);
+                let mut once = rng.clone();
+                let expected = pick(&k, &claims, 1, home, &hunter, &past, &mut once, &[]);
+                let mut scouting = Scouting::default();
+                for turn in 1..100 {
+                    scouting.begin(home, hunter, &[]);
+                    scouting.left = 3;
+                    match scouting.pick(&k, &claims, 1, home, &hunter, &past, &mut rng, &[]) {
+                        Err(Pending) => assert_eq!(scouting.left, 0),
+                        Ok(choice) => {
+                            assert!(turn > 1);
+                            assert_eq!(choice, expected);
+                            assert_eq!(rng.next_u64(), once.next_u64());
+                            break;
+                        }
+                    }
+                    assert!(turn < 99, "did not resume");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn checking_from_home_then_retrying_the_choice_shares_one_allowance() {
+        let (k, home) = two_equal_grounds();
+        let (hunter, past, claims) = (novice(), Past::default(), Claims::default());
+        let mut scouting = Scouting::new();
+        let mut rng = Rng::seeded(11);
+        scouting.begin(home, hunter, &[]);
+        let mut once = rng.clone();
+        let expected = pick(&k, &claims, 1, home, &hunter, &past, &mut once, &[1]);
+        // The first pass finds the first ground. A retry can use that answer
+        // even with no tiles left. Starting elsewhere must wait.
+        assert_eq!(scouting.any(&k, home, &hunter, |_| true), Ok(true));
+        scouting.left = 0;
+        assert_eq!(scouting.pick(&k, &claims, 1, home, &hunter, &past, &mut rng, &[1]), Ok(expected));
+        assert_eq!(rng.next_u64(), once.next_u64());
+        assert_eq!(scouting.any(&k, k.grounds[1].center, &hunter, |_| true), Err(Pending));
+    }
+
+    #[test]
+    fn two_hunters_resume_independently_and_heed_a_new_request_to_leave() {
+        let (k, home) = two_equal_grounds();
+        let mut claims = Claims::default();
+        let (mut first, mut second) = (Scouting::default(), Scouting::default());
+        let (mut a, mut b) = (Rng::seeded(3), Rng::seeded(3));
+        let (hunter, past) = (novice(), Past::default());
+        let start = |search: &mut Scouting, owner, rng: &mut Rng| {
+            search.begin(home, hunter, &[3]);
+            search.left = 1;
+            assert_eq!(search.pick(&k, &claims, owner, home, &hunter, &past, rng, &[1]), Err(Pending));
+        };
+        start(&mut first, 1, &mut a);
+        start(&mut second, 2, &mut b);
+        claims.keep_away_from(k.grounds[0].center, 1, std::time::Duration::from_secs(60));
+        first.begin(home, hunter, &[3]);
+        second.begin(home, hunter, &[3]);
+        assert_eq!(first.pick(&k, &claims, 1, home, &hunter, &past, &mut a, &[1]), Ok(None));
+        let chosen = second.pick(&k, &claims, 2, home, &hunter, &past, &mut b, &[1]).unwrap().unwrap();
+        assert_eq!(chosen.index, 0);
+        first.begin(home, hunter, &[]);
+        assert!(first.surveys.is_empty(), "a companion left");
+        second.begin(k.grounds[0].center, hunter, &[3]);
+        assert!(second.surveys.is_empty(), "the hunter moved");
     }
 
     #[test]

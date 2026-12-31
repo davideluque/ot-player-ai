@@ -336,6 +336,7 @@ pub struct Brain {
     reflex_shown_until: f64,
     /// The hunting ground of the trip under way: its place in the knowledge.
     trip: Option<usize>,
+    scouting: hunting::Scouting,
     /// One trip can take in several grounds.
     visit: Option<Visit>,
     trip_prey: HashSet<String>,
@@ -519,6 +520,7 @@ impl Brain {
             fight_modes_sent: false,
             reflex_shown_until: 0.0,
             trip: None,
+            scouting: hunting::Scouting::new(),
             visit: None,
             trip_prey: HashSet::new(),
             level_alive: 0,
@@ -618,6 +620,7 @@ impl Brain {
 
     /// The hunting trip, if there was one, is off.
     fn end_trip(&mut self) {
+        self.scouting.cancel();
         (self.trip, self.trip_over) = (None, false);
     }
 
@@ -860,7 +863,13 @@ impl Brain {
         if self.pack.depot.retry.is_some_and(|until| now >= until) {
             self.pack.depot.retry = None;
         }
+        // Only a search which actually asked for another turn survives.
+        // In particular a reflex or a fight in the hunt can take over at any tick.
+        self.scouting.pending = false;
         self.live(world, now, out);
+        if !self.scouting.pending {
+            self.scouting.cancel();
+        }
         self.finish_depot_tick(world, now);
         if let Some((item, count)) = self.pack.kept.take() {
             self.notes.push(format!("keeps {count} {}", world.items().name(item)).into());
@@ -935,6 +944,7 @@ impl Brain {
         let behavior = Rc::clone(&self.behavior);
         let goals = &behavior.goals;
         let hunt = self.prepare_hunt(world, &behavior, hunt_share, hunt_pace, now);
+        self.scouting.begin(here, hunt.hunter, self.shared.bands.borrow().companions(self.shared.owner));
         self.evaluate_goals(world, goals, &hunt, now, out);
         self.show_ground();
         let steals_from_real = self.watch_loot(world, nearby.gives_way, &is_bot, now, out);

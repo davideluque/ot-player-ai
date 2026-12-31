@@ -291,9 +291,13 @@ impl Bands {
         self.bands.len() < before
     }
 
+    pub(super) fn companions(&self, leader: u32) -> &[u32] {
+        self.led_by(leader).map_or(&[][..], |band| &band.members)
+    }
+
     /// Those who go along with this leader, by name.
     pub fn members(&self, leader: u32) -> Vec<(u32, String)> {
-        let members = self.led_by(leader).map_or(&[][..], |band| &band.members);
+        let members = self.companions(leader);
         members.iter().filter_map(|id| Some((*id, self.mates.get(id)?.0.name.clone()))).collect()
     }
 
@@ -314,7 +318,7 @@ impl Bands {
 
     /// How many hunt where this one goes: those who go along with it, and itself.
     pub fn heads(&self, leader: u32) -> usize {
-        let members = self.led_by(leader).map_or(&[][..], |band| &band.members);
+        let members = self.companions(leader);
         1 + members.iter().filter(|id| self.mate(**id).is_some()).count()
     }
 
@@ -322,7 +326,7 @@ impl Bands {
     /// weakest of them, and the least brave has a say; but they strike together.
     pub fn together(&self, leader: u32, mut hunter: Hunter) -> Hunter {
         hunter.supported = self.supported(leader);
-        let members = self.led_by(leader).map_or(&[][..], |band| &band.members);
+        let members = self.companions(leader);
         let mut strike = hunting::cut(hunter.max_health);
         for mate in members.iter().filter_map(|id| self.mate(*id)) {
             hunter.max_health = hunter.max_health.min(mate.max_health);
@@ -349,7 +353,7 @@ impl Bands {
     }
 
     fn led(&self, leader: u32) -> impl Iterator<Item = &Mate> {
-        let members = self.led_by(leader).map_or(&[][..], |band| &band.members);
+        let members = self.companions(leader);
         members.iter().filter_map(|id| self.mate(*id))
     }
 

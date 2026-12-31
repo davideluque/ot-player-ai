@@ -398,6 +398,7 @@ impl Brain {
             self.ran_from.extend(ground.map(|ground| (ground.center, until)));
             self.finds.forget_the_job();
             self.pack.leave_the_bodies(out);
+            self.scouting.cancel();
             self.plans[cur].reset(&mut self.mover, &mut self.voice);
             self.chooser.finished(&self.behavior.goals, true, now);
             self.chooser.rests(cur, until);

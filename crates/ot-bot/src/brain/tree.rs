@@ -104,6 +104,7 @@ pub struct Ctx<'a> {
     pub pack: &'a mut Pack,
     pub pack_defs: &'a PackDefs,
     pub hunter: Hunter,
+    pub(super) scouting: &'a mut hunting::Scouting,
     pub hunt_memory: Option<hunting::MemoryDef>,
     /// The hunting ground of this trip: its place in `knowledge.grounds`.
     pub trip: &'a mut Option<usize>,
@@ -454,6 +455,63 @@ fn weigh_grounds(ctx: &Ctx) -> (hunting::Past, Vec<usize>) {
         }
     }
     (past, grounds)
+}
+
+/// A pause is neither a failed attempt nor a decision. Leave the trip and
+/// its claims alone until all the ways needed for this choice are known.
+fn pick_ground(
+    ctx: &mut Ctx,
+    here: Position,
+    hunter: Hunter,
+    past: &hunting::Past,
+    skip: &[usize],
+) -> Result<Option<hunting::Choice>, crate::knowledge::Pending> {
+    let claims = ctx.claims.borrow();
+    let result = ctx.scouting.pick(ctx.knowledge, &claims, ctx.owner, here, &hunter, past, ctx.rng, skip);
+    if result.is_err() {
+        ctx.scouting.pending = true;
+        ctx.mover.stop();
+        ctx.activity = format!("{} > choosing a hunting ground", ctx.trail.join(" > "));
+    }
+    result
+}
+
+fn choose_walk(ctx: &mut Ctx, here: Position, start: bool) -> Result<(), crate::knowledge::Pending> {
+    let (past, rivals) = weigh_grounds(ctx);
+    let hunter = ctx.hunter;
+    let daring = if start && ctx.scouting.crazy(&hunter, ctx.rng) {
+        pick_ground(ctx, here, Hunter { daring: true, ..hunter }, &past, &rivals)?
+    } else {
+        None
+    };
+    // The walk checks a new choice against this turn's hunter immediately.
+    // Finish that check before publishing either decision. Next turn the
+    // hunter would already have the new trip's courage.
+    let reconsider = daring.as_ref().is_some_and(|c| !hunting::suits(&ctx.knowledge.grounds[c.index], &hunter));
+    let mut choice = None;
+    if daring.is_none() || reconsider {
+        choice = pick_ground(ctx, here, hunter, &past, &rivals)?;
+        if choice.is_none() && (!start || reconsider || !rivals.is_empty()) {
+            choice = pick_ground(ctx, here, hunter, &past, &[])?;
+        }
+    }
+    if start {
+        *ctx.daring = daring.is_some();
+    }
+    if let Some(bold) = daring {
+        let what = ctx.knowledge.grounds[bold.index].describe();
+        ctx.people.tell_for_good(format!("sets out for something far too strong: {what}"), ctx.now);
+        if reconsider {
+            tell_the_ground(&bold, &rivals, ctx);
+        } else {
+            choice = Some(bold);
+        }
+    }
+    *ctx.trip = choice.as_ref().map(|c| c.index);
+    if let Some(choice) = choice {
+        tell_the_ground(&choice, &rivals, ctx);
+    }
+    Ok(())
 }
 
 /// A hunt that has used up a mage's mana sooner than this counts against its ground.
@@ -906,51 +964,11 @@ impl Node {
                 if *ctx.trip_over {
                     return Status::Success;
                 }
-                if !*started {
-                    // The ground is chosen once for the trip: an interruption on the
-                    // way does not change the bot's mind.
-                    if ctx.trip.is_none() {
-                        let (past, rivals) = weigh_grounds(ctx);
-                        let claims = ctx.claims.borrow();
-                        let mut choice = None;
-                        *ctx.daring = hunting::goes_crazy(&ctx.hunter, ctx.rng);
-                        if *ctx.daring {
-                            let crazy = Hunter { daring: true, ..ctx.hunter };
-                            choice =
-                                hunting::pick(ctx.knowledge, &claims, ctx.owner, here, &crazy, &past, ctx.rng, &rivals);
-                            match &choice {
-                                Some(choice) => {
-                                    let what = ctx.knowledge.grounds[choice.index].describe();
-                                    let told = format!("sets out for something far too strong: {what}");
-                                    ctx.people.tell_for_good(told, ctx.now);
-                                }
-                                None => *ctx.daring = false,
-                            }
-                        }
-                        let mut pick = |not: &[usize]| {
-                            hunting::pick(ctx.knowledge, &claims, ctx.owner, here, &ctx.hunter, &past, ctx.rng, not)
-                        };
-                        // With nowhere else to go it goes there after all, and
-                        // turns round if it does meet them.
-                        if choice.is_none() {
-                            choice = pick(&rivals);
-                            if choice.is_none() && !rivals.is_empty() {
-                                choice = pick(&[]);
-                            }
-                        }
-                        drop(claims);
-                        if let Some(choice) = choice {
-                            *ctx.trip = Some(choice.index);
-                            tell_the_ground(&choice, &rivals, ctx);
-                        }
-                    }
-                    let Some(ground) = ctx.trip.and_then(|i| ctx.knowledge.grounds.get(i)) else {
-                        return Status::Failure(Reason::NoGround);
-                    };
-                    ctx.claims.borrow_mut().claim(ground.center, ctx.owner, CLAIM_HOLD);
-                    ctx.claims.borrow_mut().hunts_at(ground.center, ctx.owner, ctx.hunter.party, CLAIM_HOLD);
-                    ctx.mover.go(ground.center, ground.radius.min(3) + 1, ctx.now);
-                    *started = true;
+                // The ground is chosen once for the trip. An interruption on
+                // the way does not change the bot's mind.
+                let fresh = !*started && ctx.trip.is_none();
+                if fresh && (choose_walk(ctx, here, true).is_err() || (*ctx.daring && ctx.trip.is_some())) {
+                    return Status::Running;
                 }
                 // Meanwhile a real player has asked it to leave, or the bot has lost those
                 // it would need for it: somewhere else, then. A crazy trip stays one.
@@ -959,18 +977,19 @@ impl Node {
                 if ground.is_some_and(|g| was_asked_away(ctx, g) || lost_heart(g)) {
                     ctx.mover.stop();
                     *started = false;
-                    let (past, not_there) = weigh_grounds(ctx);
-                    let claims = ctx.claims.borrow();
-                    let mut pick = |not: &[usize]| {
-                        hunting::pick(ctx.knowledge, &claims, ctx.owner, here, &ctx.hunter, &past, ctx.rng, not)
-                    };
-                    let choice = pick(&not_there).or_else(|| pick(&[]));
-                    drop(claims);
-                    *ctx.trip = choice.as_ref().map(|c| c.index);
-                    if let Some(choice) = choice {
-                        tell_the_ground(&choice, &not_there, ctx);
+                    if choose_walk(ctx, here, false).is_err() {
+                        return Status::Running;
                     }
                     return if ctx.trip.is_some() { Status::Running } else { Status::Failure(Reason::NoGround) };
+                }
+                if !*started {
+                    let Some(ground) = ground else {
+                        return Status::Failure(Reason::NoGround);
+                    };
+                    ctx.claims.borrow_mut().claim(ground.center, ctx.owner, CLAIM_HOLD);
+                    ctx.claims.borrow_mut().hunts_at(ground.center, ctx.owner, ctx.hunter.party, CLAIM_HOLD);
+                    ctx.mover.go(ground.center, ground.radius.min(3) + 1, ctx.now);
+                    *started = true;
                 }
                 match ctx.mover.state() {
                     MoveState::Moving => Status::Running,
@@ -1411,33 +1430,39 @@ impl Node {
                 // Nothing left to fight here: on to another ground while there is
                 // time for one, and home when there is none.
                 if home.is_none() && (leaves.is_some() || ctx.now - quiet > QUIET_SECONDS) {
+                    let time_left = end - ctx.now > MOVE_ON_SECONDS;
+                    let (past, not_there) = if time_left { weigh_grounds(ctx) } else { Default::default() };
+                    let mut left = moving_on.left.clone();
+                    left.extend(*ctx.trip);
+                    left.extend(&not_there);
+                    let current = *ctx.trip;
+                    let hunter = ctx.hunter;
+                    let mut choose = || -> Result<_, crate::knowledge::Pending> {
+                        if !time_left {
+                            return Ok(None);
+                        }
+                        let mut next = pick_ground(ctx, here, hunter, &past, &left)?;
+                        // Been everywhere: back to where it began, for what has grown
+                        // back there meanwhile. With one ground only, it waits on it.
+                        if let (None, Some(current), None) = (&next, current, &leaves) {
+                            left = [&[current][..], &not_there].concat();
+                            next = pick_ground(ctx, here, hunter, &past, &left)?;
+                            if next.is_none() {
+                                left = vec![current];
+                                next = pick_ground(ctx, here, hunter, &past, &left)?;
+                            }
+                        }
+                        Ok(next)
+                    };
+                    let Ok(next) = choose() else { return Status::Running };
                     if let (Some(whom), true) = (&leaves, gives_way) {
                         ctx.people.tell(format!("leaves the place to {whom}"), ctx.now);
                     }
                     moving_on.beside = None;
-                    moving_on.left.extend(*ctx.trip);
-                    let (past, not_there) = weigh_grounds(ctx);
-                    moving_on.left.extend(&not_there);
-                    let time_left = end - ctx.now > MOVE_ON_SECONDS;
-                    let mut choose = |left: &[usize]| {
-                        let claims = ctx.claims.borrow();
-                        hunting::pick(ctx.knowledge, &claims, ctx.owner, here, &ctx.hunter, &past, ctx.rng, left)
-                    };
-                    let mut next = time_left.then(|| choose(&moving_on.left)).flatten();
-                    // Been everywhere: back to where it began, for what has grown
-                    // back there meanwhile. With one ground only, it waits on it.
-                    // (Unless somebody is on it whom it will not have beside it.)
-                    if let (None, true, Some(current), None) = (&next, time_left, *ctx.trip, &leaves) {
-                        moving_on.left = [&[current][..], &not_there].concat();
-                        next = choose(&moving_on.left);
-                        if next.is_none() {
-                            moving_on.left = vec![current];
-                            next = choose(&moving_on.left);
-                        }
-                        if next.is_none() {
-                            *quiet_since = Some(ctx.now);
-                            return Status::Running;
-                        }
+                    moving_on.left = left;
+                    if next.is_none() && time_left && leaves.is_none() && current.is_some() {
+                        *quiet_since = Some(ctx.now);
+                        return Status::Running;
                     }
                     match next {
                         Some(choice) => {
@@ -1691,6 +1716,7 @@ impl Brain {
             pack: &mut self.pack,
             pack_defs: &self.behavior.pack,
             hunter,
+            scouting: &mut self.scouting,
             hunt_memory: self.behavior.hunt_memory.filter(|_| !island),
             trip: &mut self.trip,
             trip_over: &mut self.trip_over,

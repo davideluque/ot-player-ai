@@ -197,6 +197,13 @@ impl Brain {
             self.shared.people.borrow_mut().tell(dressed, now);
         }
         for event in events {
+            match event {
+                Event::Died | Event::Kicked { .. } | Event::SelfMoved { .. } | Event::AttackedBy { .. } => {
+                    self.scouting.cancel();
+                }
+                Event::HealthChanged { old, new } if new < old => self.scouting.cancel(),
+                _ => {}
+            }
             if let Event::LevelChanged { old, new } = *event {
                 let mut people = self.shared.people.borrow_mut();
                 let best = people.highest_level.max(old);
@@ -332,6 +339,7 @@ impl Brain {
         self.company.struck(by, who, now);
         let player = other(by).filter(|c| c.name == by);
         if who == world.rules.lines.you {
+            self.scouting.cancel();
             // Only a name seen in the game, never words from a message.
             let monster = || {
                 world
