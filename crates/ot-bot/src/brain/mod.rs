@@ -315,6 +315,7 @@ pub struct Brain {
     /// The boat trip it has made up its mind to, and when it next thinks about one.
     journey: Option<travel::Journey>,
     next_travel_thought: f64,
+    promotion_at: Option<f64>,
     /// The city it was in when it last looked.
     in_city: Option<usize>,
     /// The one whose monsters the status tells.
@@ -455,6 +456,7 @@ impl Brain {
         let mut pack = pack::Pack::of(&shared.vocation);
         pack.set_supplies(&behavior.pack);
         pack.shops.sales = Rc::clone(&shared.sales);
+        pack.shops.promoted = shared.people.borrow().promotion.promoted;
         pack.band = Some((Rc::clone(&shared.bands), shared.owner));
         if let Some(balance) = shared.savings.get() {
             pack.shops.learn_balance(balance, f64::NEG_INFINITY);
@@ -503,6 +505,7 @@ impl Brain {
             level_alive: 0,
             journey: None,
             next_travel_thought: 0.0,
+            promotion_at: None,
             in_city: None,
             ground_shown: None,
             trip_over: false,
@@ -831,9 +834,13 @@ impl Brain {
             // What there is to do is another matter here; and a trip that ended
             // in some other way than by boat is over.
             self.can_hunt_known_until = 0.0;
-            // Let Sailing finish the passage from the island and the visit to the shop.
+            // Let Sailing finish the passage from the island or the errand ashore.
             if self.journey.as_ref().is_some_and(|j| {
-                j.to == city && !matches!(j.why, travel::Why::GrownUp(_) | travel::Why::Shopping { .. })
+                j.to == city
+                    && !matches!(
+                        j.why,
+                        travel::Why::GrownUp(_) | travel::Why::Shopping { .. } | travel::Why::Promotion(_)
+                    )
             }) {
                 self.journey = None;
             }
@@ -906,6 +913,32 @@ impl Brain {
             wares: &wares,
             today: (self.clock)() as u64,
         };
+        if !beginner
+            && !self.needy
+            && !self.unload
+            && !self.spent
+            && !self.bare
+            && self.pack.shops.saving_for_promotion(&knowledge, world.stats.level)
+            && eye.today >= people.promotion.retry_at
+            && knowledge.in_town(here)
+        {
+            if let Some((index, to)) = eye.promotion(here, &wishes) {
+                let when = self
+                    .promotion_at
+                    .get_or_insert_with(|| now + 60.0 * (20.0 * self.personality.lazy + self.rng.range(0.0, 40.0)));
+                if now >= *when {
+                    let name = &knowledge.promotions[index].name;
+                    self.notes.push(Topic::Travel.story(format!("wants to be promoted and goes to {name}")));
+                    self.journey = Some(travel::Journey {
+                        from: city,
+                        to,
+                        why: travel::Why::Promotion(index),
+                        reason: format!("to be promoted by {name}"),
+                    });
+                }
+                return;
+            }
+        }
         self.journey = travel::think(&eye, &mut self.rng);
         if let Some(journey) = &self.journey {
             self.notes.push(Topic::Travel.story(format!(
@@ -1621,7 +1654,12 @@ impl Brain {
             };
             let deposit = settled_in && bank && banking::surplus(&self.pack, world, defs.pack.savings) > 0;
             self.errand = (at_a_counter && self.errand) || errand.is_some();
-            self.savings = (at_a_counter && self.savings) || deposit;
+            let ask = settled_in
+                && savings
+                && bank
+                && self.trip.is_none()
+                && self.pack.shops.check_savings(knowledge, world.stats.level);
+            self.savings = (at_a_counter && self.savings) || deposit || ask;
             if settled_in {
                 // Buying alone would only make it heavier.
                 let sells = errand == Some(shopping::Errand::Sell);

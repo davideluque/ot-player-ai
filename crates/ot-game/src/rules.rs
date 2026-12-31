@@ -250,10 +250,14 @@ pub struct Words {
 impl Words {
     /// The greeting, said the way it is said here.
     pub fn greet(&self) -> Speech {
+        self.greet_with(self.greeting)
+    }
+
+    pub fn greet_with(&self, greeting: &str) -> Speech {
         if self.greeting_aloud {
-            Speech::Say(self.greeting.into())
+            Speech::Say(greeting.into())
         } else {
-            Speech::ToNpc(self.greeting.into())
+            Speech::ToNpc(greeting.into())
         }
     }
 
@@ -301,6 +305,7 @@ pub struct Lines {
     /// Found in the lines that refuse a spell or potion for a reason that
     /// waiting a moment will not change, in small letters.
     pub lasting_refusals: &'static [&'static str],
+    pub already_promoted: Option<&'static str>,
     /// Stands before the amount in a banker's line about what the account holds...
     pub balance_is: &'static str,
     /// ...sometimes with this between the two.

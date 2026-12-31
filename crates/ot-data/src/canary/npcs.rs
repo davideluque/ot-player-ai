@@ -16,7 +16,7 @@
 //! Position(32387, 31820, 6))`. Some have a condition behind it, a quest or the
 //! like: those passages are nothing to count on, and left out.
 
-use crate::npcs::{Npc, Sail, Ware};
+use crate::npcs::{Npc, Promotion, Sail, Ware};
 use crate::tfs::lua_table::{self, Table, Value};
 use crate::DataError;
 use std::collections::HashMap;
@@ -116,6 +116,41 @@ fn sails(source: &str) -> Vec<Sail> {
     calls.windows(2).filter_map(|pair| passage(pair[0], pair[1])).collect()
 }
 
+/// Follow the confirmation back to its question. Some of these NPCs teach spells too.
+fn promotion(source: &str) -> Option<Promotion> {
+    if !source.contains("StdModule.promotePlayer") {
+        return None;
+    }
+    let source = source.lines().filter(|line| !line.trim_start().starts_with("--")).collect::<Vec<_>>().join("\n");
+    let greeting = source.lines().find_map(|line| {
+        let (_, words) = line.split_once(":addGreetKeyword(").or_else(|| line.split_once(":addCustomGreetKeyword("))?;
+        quoted(words.trim_start().strip_prefix('{')?).map(str::to_string)
+    });
+    let call = |start: &str, action: &str| {
+        let (words, rest) = start.split_once('}')?;
+        let word = quoted(words.trim_start().strip_prefix('{')?)?;
+        let rest = rest.trim_start().strip_prefix(',')?.trim_start().strip_prefix(action)?;
+        let params = rest.trim_start().strip_prefix(',')?.split_once(')')?.0;
+        let Value::Table(table) = lua_table::parse_value(params)? else { return None };
+        Some((word.to_string(), table))
+    };
+    source.match_indices(":addChildKeyword(").find_map(|(at, method)| {
+        let (confirm, terms) = call(&source[at + method.len()..], "StdModule.promotePlayer")?;
+        let node = source[..at].lines().next_back()?.trim();
+        let (_, parent) = source[..at].rsplit_once(&format!("local {node} = "))?;
+        let (word, question) = call(parent.split_once(":addKeyword(")?.1, "StdModule.say")?;
+        Some(Promotion {
+            level: u16::try_from(terms.number("level")? as u32).ok()?,
+            price: terms.number("cost")? as u32,
+            greeting: greeting.clone(),
+            word,
+            question: question.text("text")?.to_string(),
+            confirm,
+            done: terms.text("text").map(str::to_string),
+        })
+    })
+}
+
 /// Reads one script. `None` when it makes no NPC with a name of its own.
 pub fn parse(source: &str) -> Option<Script> {
     let (_, made) = source.split_once("Game.createNpcType(")?;
@@ -137,7 +172,7 @@ pub fn parse(source: &str) -> Option<Script> {
     Some(Script {
         shown: shown.unwrap_or_else(|| name.clone()),
         name,
-        npc: Npc { kind: kind.map(str::to_string), wares, sails: sails(source) },
+        npc: Npc { kind: kind.map(str::to_string), wares, sails: sails(source), promotion: promotion(source) },
     })
 }
 
@@ -164,6 +199,34 @@ mod tests {
 
     const HEAD: &str = "local internalNpcName = \"Mirabel\"\nlocal npcType = Game.createNpcType(internalNpcName)\n\
                         npcConfig.name = internalNpcName\n";
+
+    #[test]
+    fn promotion_belongs_to_the_keyword_whose_answer_grants_it() {
+        let body = r#"
+local lesson = keywordHandler:addKeyword({ "magic" }, StdModule.say, { text = "Learn?" })
+lesson:addChildKeyword({ "yes" }, StdModule.learnSpell, { level = 4, price = 3 })
+local offer = keywordHandler:addKeyword({ "advance" }, StdModule.say, {
+    text = "Would you like to advance?",
+})
+offer:addChildKeyword({ "please" }, StdModule.promotePlayer, {
+    npcHandler = npcHandler, level = 23, cost = 4800, text = "You have advanced!",
+})
+"#;
+        let read = |extra: &str| parse(&format!("{HEAD}{body}{extra}")).unwrap().npc.promotion.unwrap();
+        let offer = read("keywordHandler:addGreetKeyword({ \"hail king\" }, {})");
+        assert_eq!(offer.greeting.as_deref(), Some("hail king"));
+        assert_eq!((offer.level, offer.price), (23, 4800));
+        assert_eq!((offer.word.as_str(), offer.confirm.as_str()), ("advance", "please"));
+        assert_eq!(offer.question, "Would you like to advance?");
+        assert_eq!(offer.done.as_deref(), Some("You have advanced!"));
+        assert_eq!(
+            read("keywordHandler:addCustomGreetKeyword({ \"hail emperor\" }, greet)").greeting.as_deref(),
+            Some("hail emperor")
+        );
+        assert_eq!(read("").greeting, None);
+        assert!(parse(HEAD).unwrap().npc.promotion.is_none());
+        assert!(parse(&format!("{HEAD}{}", body.replace("offer:add", "--offer:add"))).unwrap().npc.promotion.is_none());
+    }
 
     #[test]
     fn reads_a_shop_and_leaves_out_what_needs_a_quest() {

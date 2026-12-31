@@ -8,12 +8,12 @@
 
 use super::counter::{self, Approach, Coming};
 use super::hunting::{self, Hunter};
-use super::shopping::{Errand, Shopping, Upgrade};
+use super::shopping::{self, Errand, Shopping, Upgrade, Wishes};
 use super::tree::{Ctx, Reason, Status};
 use crate::api::stories::Topic;
 use crate::config::Personality;
-use crate::knowledge::{Crossing, Knowledge, Reply};
-use crate::memory::Voyage;
+use crate::knowledge::{Crossing, Knowledge, Promoter, Reply};
+use crate::memory::{Promotion, Voyage};
 use crate::rng::Rng;
 use ot_game::{Deed, Position};
 
@@ -26,6 +26,7 @@ const ASHORE_TILES: u32 = 8;
 /// Another city has to promise this much more for each kill to be worth a trip.
 const BETTER_HUNTING: f64 = 1.5;
 const HOUR: f64 = 3600.0;
+const PROMOTION_RETRY_SECONDS: u64 = 3 * 3600;
 
 /// How the bots travel; from the behavior files. Without it they stay where they are.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -57,6 +58,7 @@ pub enum Why {
     Home,
     Hunting,
     Shopping { item: u16, price: u32, keep: u32 },
+    Promotion(usize),
     Friend,
     Curiosity,
 }
@@ -68,6 +70,7 @@ impl Why {
             Why::Home => "home",
             Why::Hunting => "hunting",
             Why::Shopping { .. } => "shopping",
+            Why::Promotion(_) => "promotion",
             Why::Friend => "friend",
             Why::Curiosity => "curiosity",
         }
@@ -158,10 +161,44 @@ impl Eye<'_> {
 
     /// The way there and from there home, if it can pay for both.
     fn fares(&self, to: usize) -> Option<(u32, u32)> {
-        let (_, there) = self.knowledge.boat(self.city, to)?;
+        let there = if self.city == to { 0 } else { self.knowledge.boat(self.city, to)?.1 };
         let back = if to == self.home { 0 } else { self.knowledge.boat(to, self.home)?.1 };
         let keep = if to == self.home { 0 } else { self.defs.keep_gold };
-        (self.money >= there + back + keep).then_some((there, back))
+        (self.money >= there.checked_add(back)?.checked_add(keep)?).then_some((there, back))
+    }
+
+    /// Prefer a walk, then the fewest crossings. Count the walk from each landing.
+    pub(super) fn promotion(&self, here: Position, wishes: &Wishes) -> Option<(usize, usize)> {
+        let map = self.knowledge;
+        let visit = |index: usize| {
+            let Promoter { stand, offer, .. } = &map.promotions[index];
+            if self.level < offer.level || self.money < offer.price {
+                return None;
+            }
+            let stand = *stand;
+            let to = map.city_index(stand)?;
+            if !map.in_town(stand) || map.beginners() == Some(to) {
+                return None;
+            }
+            let (there, back) = self.fares(to)?;
+            let cost = offer.price.checked_add(there)?.checked_add(back)?;
+            if wishes.promotion_budget(stand)? < cost {
+                return None;
+            }
+            let (mut city, mut at, mut steps, mut boats) = (self.city, here, 0, 0);
+            while city != to {
+                if boats >= map.cities().len() {
+                    return None;
+                }
+                let boat = map.boat(city, to)?.0;
+                steps += map.route(at, boat.stand, 1, 0)?.len();
+                (city, at) = (boat.to, boat.ashore);
+                boats += 1;
+            }
+            steps += map.route(at, stand, 1, 0)?.len();
+            Some((boats, steps, index, to))
+        };
+        (0..map.promotions.len()).filter_map(visit).min().map(|(_, _, i, to)| (i, to))
     }
 
     fn could_live_in(&self, city: usize) -> bool {
@@ -188,9 +225,11 @@ pub fn think(eye: &Eye, rng: &mut Rng) -> Option<Journey> {
     let me = eye.personality;
     let mut wishes = Vec::new();
     let mut upgrades = Vec::new();
-    // After shopping, the next trip is home, even if the shop took hours.
+    // After an errand the next trip is home.
     let here_to_shop = eye.city != eye.home
-        && eye.voyages.last().is_some_and(|v| v.why == "shopping" && v.to.eq_ignore_ascii_case(eye.name(eye.city)));
+        && eye.voyages.last().is_some_and(|v| {
+            matches!(v.why.as_str(), "shopping" | "promotion") && v.to.eq_ignore_ascii_case(eye.name(eye.city))
+        });
     // Rest between shopping trips, and give the same city a full day.
     let shopping = eye.voyages.iter().rev().filter(|v| v.why == "shopping");
     let age = |v: &Voyage| eye.today.saturating_sub(v.at) as f64;
@@ -262,7 +301,7 @@ enum Stage {
     Walking,
     Greet,
     Talk(usize),
-    Aboard,
+    Waiting,
 }
 
 /// Up to the NPC, a greeting and one reply to each question. The same again
@@ -271,6 +310,8 @@ enum Stage {
 pub struct Sailing {
     boat: Option<Crossing>,
     shop: Option<Box<Shopping>>,
+    promoting: bool,
+    bank_cost: u32,
     stage: Stage,
     since: f64,
     next_at: f64,
@@ -281,18 +322,47 @@ pub struct Sailing {
 
 impl Sailing {
     pub fn started(&self) -> bool {
-        self.boat.is_some() || self.shop.is_some()
+        self.boat.is_some() || self.shop.is_some() || self.promoting
     }
 
-    fn give_up(&mut self, captain: &str, why: &str, ctx: &mut Ctx) -> Status {
-        ctx.people.tell(Topic::Travel.failed(format!("gets no passage from {captain}"), why), ctx.now);
+    fn give_up(&mut self, npc: &str, why: &str, ctx: &mut Ctx) -> Status {
+        let what = if ctx.journey.as_ref().is_some_and(|j| matches!(j.why, Why::Promotion(_))) {
+            let retry_at = ctx.clock as u64 + PROMOTION_RETRY_SECONDS;
+            ctx.people.remember_promotion(Promotion { promoted: false, retry_at });
+            format!("puts off the promotion after visiting {npc}")
+        } else {
+            format!("gets no passage from {npc}")
+        };
+        ctx.people.tell(Topic::Travel.failed(what, why), ctx.now);
         if ctx.journey.as_ref().is_some_and(|j| matches!(j.why, Why::Shopping { .. })) {
             ctx.pack.shops.failed_boarding = Some(ctx.now);
         }
+        // A refusal ends the visit, as it does at the bank.
+        let end = if self.promoting { Status::Success } else { Status::Failure(Reason::NoPassage) };
         *self = Self::default();
         ctx.mover.stop();
         *ctx.journey = None;
-        Status::Failure(Reason::NoPassage)
+        end
+    }
+
+    fn paid(&self, ctx: &mut Ctx) {
+        if let Some(bank) = ctx.pack.shops.balance().filter(|_| self.bank_cost > 0) {
+            ctx.pack.shops.learn_balance(bank.saturating_sub(self.bank_cost), ctx.now);
+        }
+    }
+
+    fn promoted(&mut self, ctx: &mut Ctx, already: bool) -> Status {
+        if !already {
+            self.paid(ctx);
+        }
+        ctx.pack.shops.promoted = true;
+        ctx.people.remember_promotion(Promotion { promoted: true, retry_at: 0 });
+        let story = if already { "is already promoted" } else { "is promoted now" };
+        ctx.people.tell_for_good(Topic::Trade.story(story), ctx.now);
+        *self = Self::default();
+        *ctx.journey = None;
+        ctx.mover.stop();
+        Status::Success
     }
 
     pub fn tick(&mut self, ctx: &mut Ctx) -> Status {
@@ -300,7 +370,17 @@ impl Sailing {
         let Some(here) = world.pos else { return Status::Running };
         let Some(journey) = ctx.journey.clone() else { return Status::Success };
         let Some(boat) = self.boat.clone() else {
-            let Some(city) = knowledge.city_index(here).filter(|city| *city != journey.to) else {
+            let Some(city) = knowledge.city_index(here).filter(|city| *city != journey.to && !self.promoting) else {
+                if let Why::Promotion(index) = journey.why {
+                    let npc = &knowledge.promotions[index];
+                    if !self.promoting {
+                        self.promoting = true;
+                        self.since = now;
+                        self.approach = Approach::set_out(npc.stand, 1, ctx.mover, now);
+                    }
+                    ctx.activity = format!("{} > {}", ctx.trail.join(" > "), journey.reason);
+                    return self.talk(ctx, &npc.name, &[], Some(&npc.offer), journey.why);
+                }
                 // Keep the travel goal until it has been to the counter.
                 if matches!(journey.why, Why::Shopping { .. }) {
                     let shop = self.shop.get_or_insert_with(Default::default);
@@ -330,6 +410,7 @@ impl Sailing {
         // The ship is there as soon as it leaves.
         if is_ashore(here, boat.ashore) {
             ctx.mover.stop();
+            self.paid(ctx);
             let (at, why) = (crate::wardrobe::today(), journey.why.name().to_string());
             ctx.people.sailed(Voyage { from: from.clone(), to: to.clone(), why, at });
             let (now_verb, past, trip) = match journey.why {
@@ -339,55 +420,105 @@ impl Sailing {
             let story = Topic::Travel.story(format!("{now_verb} {trip}")).in_log(format!("{past} {trip}"));
             ctx.people.tell_for_good(story, now);
             *self = Self::default();
-            if boat.to != journey.to || matches!(journey.why, Why::Shopping { .. }) {
+            if boat.to != journey.to || matches!(journey.why, Why::Shopping { .. } | Why::Promotion(_)) {
                 return Status::Running;
             }
             *ctx.journey = None;
             return Status::Success;
         }
+        self.talk(ctx, &boat.captain, &boat.replies, None, journey.why)
+    }
+
+    fn talk(
+        &mut self,
+        ctx: &mut Ctx,
+        name: &str,
+        replies: &[Reply],
+        offer: Option<&ot_data::npcs::Promotion>,
+        why: Why,
+    ) -> Status {
+        let (world, now) = (ctx.world, ctx.now);
         if now - self.since > BOARDING_SECONDS {
-            return self.give_up(&boat.captain, "it took too long", ctx);
+            return self.give_up(name, "it took too long", ctx);
         }
         let words = &world.rules.words;
-        let captain = counter::npc_at(world, &boat.captain);
-        let spoke = ctx.pack.shops.npc_spoke_at(&boat.captain) > self.asked_at;
+        let npc = counter::npc_at(world, name);
+        let answer = ctx.pack.shops.answer(name).filter(|(_, at)| *at > self.asked_at).map(|(text, _)| text.trim());
+        let spoke = answer.is_some();
         let silent = !spoke && now - self.asked_at > ANSWER_SECONDS;
+        if let Some(offer) = offer {
+            if silent && matches!(self.stage, Stage::Talk(_) | Stage::Waiting) {
+                return self.give_up(name, "no answer", ctx);
+            }
+            if let Some(line) = answer.filter(|_| matches!(self.stage, Stage::Talk(1) | Stage::Waiting)) {
+                if Some(line) == world.rules.lines.already_promoted {
+                    return self.promoted(ctx, true);
+                }
+                if matches!(self.stage, Stage::Waiting) && offer.done.as_deref() == Some(line) {
+                    return self.promoted(ctx, false);
+                }
+                if matches!(self.stage, Stage::Waiting) || line != offer.question {
+                    return self.give_up(name, "the promotion was refused", ctx);
+                }
+            }
+        }
         // Still here some time after the "yes": the captain said no, or nothing.
-        let refused = matches!(self.stage, Stage::Aboard) && now - self.asked_at > ANSWER_SECONDS;
+        let refused = matches!(self.stage, Stage::Waiting) && now - self.asked_at > ANSWER_SECONDS;
         if refused || (silent && !matches!(self.stage, Stage::Walking | Stage::Greet)) {
             if self.greetings >= counter::GREETINGS {
-                return self.give_up(&boat.captain, "the ship does not leave with them", ctx);
+                return self.give_up(name, "the ship does not leave with them", ctx);
             }
             self.stage = Stage::Walking;
             self.approach.again();
             return Status::Running;
         }
         match self.stage {
-            Stage::Walking => match self.approach.tick(captain, world, &ctx.pack.shops, ctx.mover, now) {
+            Stage::Walking => match self.approach.tick(npc, world, &ctx.pack.shops, ctx.mover, now) {
                 Coming::OnTheWay => {}
                 Coming::Near => {
                     self.stage = Stage::Greet;
                     self.next_at = now + ctx.rng.range(0.6, 1.6);
                 }
-                Coming::Never(why) => return self.give_up(&boat.captain, why, ctx),
+                Coming::Never(why) => return self.give_up(name, why, ctx),
             },
-            Stage::Greet if !counter::hears(world, captain) => self.stage = Stage::Walking,
+            Stage::Greet if !counter::hears(world, npc) => self.stage = Stage::Walking,
             Stage::Greet if now >= self.next_at => {
-                ctx.out.push(Deed::Say(words.greet()));
+                let greeting = offer.and_then(|p| p.greeting.as_deref()).unwrap_or(words.greeting);
+                ctx.out.push(Deed::Say(words.greet_with(greeting)));
                 self.greetings += 1;
                 (self.stage, self.asked_at) = (Stage::Talk(0), now);
                 self.next_at = now + ctx.rng.range(1.3, 2.4);
             }
             Stage::Talk(i) if now >= self.next_at && spoke => {
-                let reply = match (&boat.replies[i], journey.why) {
-                    (Reply::Word(word), _) => word.as_str(),
-                    (Reply::Vocation, Why::GrownUp(vocation)) => vocation,
-                    (Reply::Vocation, _) => return self.give_up(&boat.captain, "no vocation chosen", ctx),
+                let (reply, last) = if let Some(offer) = offer {
+                    if i == 0 {
+                        (offer.word.as_str(), false)
+                    } else {
+                        let wishes = Wishes::new(world, ctx.knowledge, ctx.pack, ctx.pack_defs, ctx.reflex_defs, now);
+                        let cost = offer.price.saturating_add(ctx.pack.shops.fare_home);
+                        if world.stats.level < offer.level
+                            || wishes.promotion_budget(world.pos.unwrap()).is_none_or(|gold| gold < cost)
+                        {
+                            return self.give_up(name, "needs to save more first", ctx);
+                        }
+                        (offer.confirm.as_str(), true)
+                    }
+                } else {
+                    let word = match (&replies[i], why) {
+                        (Reply::Word(word), _) => word.as_str(),
+                        (Reply::Vocation, Why::GrownUp(vocation)) => vocation,
+                        (Reply::Vocation, _) => return self.give_up(name, "no vocation chosen", ctx),
+                    };
+                    (word, i + 1 == replies.len())
                 };
                 ctx.out.push(Deed::Say(words.to_npc(reply)));
                 self.asked_at = now;
-                if i + 1 == boat.replies.len() {
-                    self.stage = Stage::Aboard;
+                if last {
+                    if matches!(why, Why::Promotion(_)) {
+                        let price = offer.map_or_else(|| self.boat.as_ref().map_or(0, |b| b.price), |p| p.price);
+                        self.bank_cost = price.saturating_sub(shopping::gold(world, ctx.pack.carried(world)));
+                    }
+                    self.stage = Stage::Waiting;
                 } else {
                     self.stage = Stage::Talk(i + 1);
                     self.next_at = now + ctx.rng.range(1.5, 2.8);
@@ -518,6 +649,10 @@ mod tests {
     }
 
     fn wand_shops(home: &str, gold: u32, local: u32, worth: u32) -> (Brain, World) {
+        towns(home, gold, local, worth, &[])
+    }
+
+    fn towns(home: &str, gold: u32, local: u32, worth: u32, promotions: &[usize]) -> (Brain, World) {
         use crate::knowledge::{Place, PlaceKind};
         use ot_data::items::{Gear, WornOn};
         use ot_data::npcs::Ware;
@@ -558,6 +693,19 @@ mod tests {
         grocer.name = "Grocer".into();
         knowledge.places.push(grocer);
         knowledge.learn_wares("Grocer", vec![Ware { item: ham, charges: 10, pays: 0 }]);
+        for &city in promotions {
+            let stand = knowledge.cities()[city].temple;
+            let offer = ot_data::npcs::Promotion {
+                greeting: Some("hail ruler".into()),
+                word: "advance".into(),
+                confirm: "please".into(),
+                question: "Shall I promote you?".into(),
+                done: Some("You are promoted!".into()),
+                level: 75,
+                price: 20_000,
+            };
+            knowledge.promotions.push(Promoter { name: format!("Ruler {city}"), stand, offer });
+        }
         let travel = include_str!("../../../../behavior/travel.toml");
         let files = [("test".into(), format!("{travel}\n[pack.supplies]\nfood = 2\nspend = 0.6"))];
         let behavior = Behavior::from_sources(&files, &[], knowledge.rules).unwrap();
@@ -576,6 +724,9 @@ mod tests {
         world.inventory[Slot::LeftHand] = Some(Item::new(WAND));
         world.inventory[Slot::Back] = Some(Item::new(BACKPACK));
         world.containers.insert(0, crate::world::Container { capacity: 20, ..Default::default() });
+        if !promotions.is_empty() {
+            world.containers.get_mut(&0).unwrap().items.push(Item { id: ham, subtype: Some(2) });
+        }
         world.pos = Some(west);
         let mut brain = Brain::new(Rc::new(behavior), Personality::default(), vec![], Rng::seeded(7), shared);
         brain.pack = std::mem::take(&mut brain.pack).with_open_bag(0);
@@ -586,6 +737,152 @@ mod tests {
         assert!(brain.journey.is_none(), "each has its own time for the first thought");
         brain.think_of_travelling(&world, &hunter(), brain.next_travel_thought);
         (brain, world)
+    }
+
+    fn thinks_again(brain: &mut Brain, world: &World) {
+        let when = brain.next_travel_thought.max(5000.0);
+        brain.think_of_travelling(world, &hunter(), when);
+    }
+
+    #[test]
+    fn it_saves_for_promotion_but_still_buys_supplies() {
+        let (mut brain, mut world) = towns("Westhaven", 16_000, 92, 130, &[0]);
+        assert!(brain.journey.is_none(), "no trip for the better wand");
+        world.containers.get_mut(&0).unwrap().items.clear();
+        let errand = |brain: &Brain, world: &World| {
+            let defs = &brain.behavior;
+            shopping::first_errand(world, &brain.shared.knowledge, &brain.pack, &defs.pack, &defs.reflexes, 0.0)
+        };
+        assert_eq!(errand(&brain, &world), None, "no local upgrade either");
+        brain.pack.shops.promoted = true;
+        assert_eq!(errand(&brain, &world), Some(Errand::Gear));
+        brain.pack.shops.promoted = false;
+        world.pos = Some(brain.shared.knowledge.cities()[1].temple);
+        assert_eq!(errand(&brain, &world), Some(Errand::Food));
+        assert!(mage("Westhaven", 16_000, 130).0.journey.is_some(), "no promotion on that server");
+    }
+
+    #[test]
+    fn it_waits_for_town_supplies_level_and_both_fares() {
+        for (money, cities, to) in [
+            (19_999, &[0][..], None),
+            (20_099, &[0], None),
+            (20_100, &[1, 0], Some(0)),
+            (20_169, &[1], None),
+            (20_170, &[1], Some(1)),
+            (20_170, &[1, 0], Some(0)),
+        ] {
+            let (mut brain, world) = towns("Westhaven", money, 92, 130, cities);
+            assert!(brain.journey.is_none(), "it takes its time");
+            thinks_again(&mut brain, &world);
+            assert_eq!(brain.journey.as_ref().map(|j| j.to), to, "with {money} and {cities:?}");
+        }
+        let (mut brain, mut world) = towns("Westhaven", 20_170, 92, 90, &[1]);
+        world.containers.get_mut(&0).unwrap().items[0].subtype = Some(1);
+        thinks_again(&mut brain, &world);
+        assert!(brain.journey.is_none(), "it keeps the price of the missing food too");
+
+        let (mut brain, mut world) = towns("Westhaven", 30_000, 92, 90, &[0]);
+        brain.trip = Some(0);
+        thinks_again(&mut brain, &world);
+        assert!(brain.journey.is_none());
+        brain.trip = None;
+        world.stats.level -= 1;
+        thinks_again(&mut brain, &world);
+        assert!(brain.journey.is_none());
+        world.stats.level += 1;
+        world.containers.get_mut(&0).unwrap().items.clear();
+        thinks_again(&mut brain, &world);
+        assert!(brain.journey.is_none());
+    }
+
+    fn visits_ruler(answer: Option<&str>) -> (Brain, World) {
+        let (mut brain, mut world) = towns("Westhaven", 20_100, 92, 90, &[0]);
+        let lines = ot_game::rules::Lines { already_promoted: Some("Already!"), ..world.rules.lines };
+        world.rules = Box::leak(Box::new(ot_game::rules::Rules { lines, ..*world.rules }));
+        thinks_again(&mut brain, &world);
+        assert_eq!(brain.journey.as_ref().unwrap().why, Why::Promotion(0));
+        let here = world.pos.unwrap();
+        world.apply(Report::SelfAppear { player_id: 1, can_report_bugs: false }, 0.0, &mut vec![]);
+        stands_at(&mut world, here, Some(("Ruler 0", here.offset(1, 0).unwrap())));
+        let mut said = Vec::new();
+        for tick in 0..160 {
+            let now = 5001.0 + f64::from(tick) * 0.25;
+            let mut out = vec![];
+            brain.tick(&world, now, &mut out);
+            for deed in out {
+                let Deed::Say(words) = deed else { continue };
+                let reply = match words.text() {
+                    "hail ruler" => Some("Welcome"),
+                    "advance" => Some("Shall I promote you?"),
+                    "please" => answer,
+                    _ => continue,
+                };
+                said.push(words);
+                if let Some(text) = reply {
+                    let heard = Event::Heard {
+                        speaker: "Ruler 0".into(),
+                        class: Voice::FromNpc,
+                        text: text.into(),
+                        pos: Some(here),
+                        channel: None,
+                    };
+                    brain.on_events(&world, &[heard], now + 0.05);
+                }
+            }
+        }
+        assert_eq!(
+            said,
+            [Speech::Say("hail ruler".into()), Speech::ToNpc("advance".into()), Speech::ToNpc("please".into())]
+        );
+        assert!(brain.journey.is_none());
+        (brain, world)
+    }
+
+    #[test]
+    fn the_rulers_word_is_final_and_only_a_new_promotion_costs_money() {
+        for (reply, left) in [("You are promoted!", 100), ("Already!", 20_100)] {
+            let (mut brain, world) = visits_ruler(Some(reply));
+            assert_eq!(brain.pack.shops.balance(), Some(left));
+            assert!(brain.pack.shops.promoted);
+            let state = brain.shared.people.borrow().promotion;
+            assert!(state.promoted);
+            let news = brain.news();
+            assert!(news.iter().any(|line| line == "wants to be promoted and goes to Ruler 0"));
+            let story = if left == 100 { "is promoted now" } else { "is already promoted" };
+            assert!(news.iter().any(|line| line == story));
+            let remembered = crate::memory::Remembered { promotion: state, ..Default::default() };
+            let people = crate::brain::temperament::People::remember(remembered, None);
+            *brain.shared.people.borrow_mut() = people;
+            let mut again = Brain::new(
+                Rc::clone(&brain.behavior),
+                Personality::default(),
+                vec![],
+                Rng::seeded(7),
+                brain.shared.clone(),
+            );
+            again.pack = std::mem::take(&mut again.pack).with_open_bag(0);
+            again.next_travel_thought = 1.0;
+            again.promotion_at = Some(0.0);
+            thinks_again(&mut again, &world);
+            assert!(again.pack.shops.promoted);
+            assert!(!matches!(again.journey.as_ref().map(|j| j.why), Some(Why::Promotion(_))));
+        }
+    }
+
+    #[test]
+    fn a_refusal_or_silence_ends_the_visit_for_hours() {
+        for reply in [Some("Not enough money!"), Some("Come back at a higher level."), None] {
+            let (mut brain, world) = visits_ruler(reply);
+            assert_eq!(brain.pack.shops.balance(), Some(20_100));
+            assert!(!brain.pack.shops.promoted);
+            brain.clock = || (TODAY + 7200) as f64;
+            thinks_again(&mut brain, &world);
+            assert!(!matches!(brain.journey.take().map(|j| j.why), Some(Why::Promotion(_))));
+            brain.clock = || (TODAY + 10801) as f64;
+            thinks_again(&mut brain, &world);
+            assert_eq!(brain.journey.as_ref().unwrap().why, Why::Promotion(0));
+        }
     }
 
     #[test]
@@ -683,7 +980,7 @@ mod tests {
             for deed in out {
                 match deed {
                     Deed::Say(words) if words.text() == world.rules.words.greeting => {
-                        brain.pack.shops.npc_spoke("East", now + 0.1);
+                        brain.pack.shops.npc_spoke("East", "", now + 0.1);
                     }
                     Deed::Say(words) if words.text() == world.rules.words.trade => {
                         let wand = ShopOffer {

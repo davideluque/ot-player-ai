@@ -12,7 +12,7 @@ use crate::pathfind::{find_path_with, STRAIGHT_COST};
 use crate::rng::Rng;
 use ot_data::items::{flag, floor};
 use ot_data::map::{tile_flag, Town};
-use ot_data::npcs::{Sail, Ware};
+use ot_data::npcs::{Promotion, Sail, Ware};
 use ot_data::passages::Passages;
 use ot_data::spawns::Spawn;
 use ot_data::{GameData, ItemGroup, ItemKind, ItemTypes, Map, Monsters, Spell, Spells};
@@ -206,6 +206,7 @@ pub struct Knowledge {
     pub rules: &'static Rules,
     chunks: HashMap<(u8, u8, u8), Chunk>,
     pub places: Vec<Place>,
+    pub promotions: Vec<Promoter>,
     /// Where the characters of each town wake up after a death.
     pub temples: Vec<Position>,
     pub grounds: Vec<Ground>,
@@ -259,6 +260,12 @@ pub struct City {
     reach: u32,
     hunt_floors: u8,
     hunt_reach: u32,
+}
+
+pub struct Promoter {
+    pub name: String,
+    pub stand: Position,
+    pub offer: Promotion,
 }
 
 /// What a passenger says after the greeting, one answer at a time.
@@ -339,6 +346,7 @@ impl Knowledge {
             beginners: None,
             crossings: Vec::new(),
             sails: HashMap::new(),
+            promotions: Vec::new(),
             lands: Vec::new(),
             region_sizes: Vec::new(),
             links: Vec::new(),
@@ -373,6 +381,10 @@ impl Knowledge {
         }
         know.learn_foods(&data.foods);
         for place in know.places.iter().filter(|p| p.kind != PlaceKind::Temple && p.kind != PlaceKind::Depot) {
+            let offer = data.npcs.get(&place.name).and_then(|npc| npc.promotion.as_ref());
+            if let (Some(offer), Some(spot)) = (offer, place.spots.first()) {
+                know.promotions.push(Promoter { name: place.name.clone(), stand: spot.pos, offer: offer.clone() });
+            }
             let sails = data.npcs.sails(&place.name);
             if !sails.is_empty() {
                 know.sails.insert(place.name.to_lowercase(), sails.to_vec());
@@ -1512,6 +1524,13 @@ impl Knowledge {
         Some(steps.into_iter().filter_map(|dir| at.step(dir).inspect(|next| at = *next)).collect())
     }
 
+    pub fn in_town(&self, at: Position) -> bool {
+        self.city_index(at).is_some_and(|i| {
+            let city = &self.cities[i];
+            city.temple.distance(at) <= city.reach && self.region(city.temple) == self.region(at)
+        })
+    }
+
     /// The places of one kind that can be walked to from `from`, nearest first.
     pub fn places_of(&self, kind: PlaceKind, from: Position) -> Vec<&Place> {
         let region = self.region(from);
@@ -2252,7 +2271,18 @@ pub(crate) mod tests {
         let map_again = map.clone();
         let mut data = GameData { items: item_types(), map, spawns, passages: passages(), ..GameData::default() };
         let wares = vec![Ware { item: 7, charges: 20, pays: 0 }];
-        data.npcs.add("Rashid", Npc { kind: Some("shops".into()), wares: wares.clone(), ..Npc::default() });
+        let offer = Promotion {
+            greeting: None,
+            word: "rise".into(),
+            question: "Ready?".into(),
+            confirm: "yes".into(),
+            level: 23,
+            price: 4800,
+            done: None,
+        };
+        let shop =
+            Npc { kind: Some("shops".into()), wares: wares.clone(), promotion: Some(offer.clone()), ..Npc::default() };
+        data.npcs.add("Rashid", shop);
         // A banker's script may list wares too; nobody goes shopping at a bank.
         data.npcs.add("Banker", Npc { kind: Some("bank".into()), wares: wares.clone(), ..Npc::default() });
         data.spells.add(Spell { words: "Exura".into(), ..Spell::default() });
@@ -2260,6 +2290,9 @@ pub(crate) mod tests {
         let k = Knowledge::from_data(&mut data, crate::profile::rules());
         let kinds: Vec<(PlaceKind, &str)> = k.places.iter().map(|place| (place.kind, place.name.as_str())).collect();
         assert_eq!(kinds, [(PlaceKind::Temple, "Testville"), (PlaceKind::Shop, "Rashid"), (PlaceKind::Bank, "Banker")]);
+        assert_eq!(k.promotions.len(), 1);
+        assert_eq!((&k.promotions[0].name, k.promotions[0].stand), (&k.places[1].name, k.places[1].spots[0].pos));
+        assert_eq!(k.promotions[0].offer, offer);
         assert_eq!((k.wares("rashid"), k.wares("Banker").len()), (&wares[..], 0));
         assert_eq!((k.food(7), k.food(8)), (Some(30), None));
         assert!(k.is_spell("exura") && !k.is_spell("hello"));
@@ -2269,6 +2302,7 @@ pub(crate) mod tests {
         let k = Knowledge::from_data(&mut data, crate::profile::rules());
         assert!(k.places.iter().all(|place| place.kind == PlaceKind::Temple || place.kind == PlaceKind::Npc));
         assert_eq!(k.places.len(), 3);
+        assert!(k.promotions.is_empty());
     }
 
     /// Three islands, each a town with snakes to hunt: Westhaven and Eastport,

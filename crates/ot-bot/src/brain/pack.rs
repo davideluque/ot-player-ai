@@ -413,10 +413,12 @@ impl Pack {
                 // What is in the bank outlives the bot; the rest it must look at anew.
                 Event::Died => {
                     let balance = self.shops.balance();
+                    let promoted = self.shops.promoted;
                     let sales = std::mem::take(&mut self.shops.sales);
                     *sales.borrow_mut() = Default::default();
                     *self = Self::of(&self.vocation);
                     self.shops.sales = sales;
+                    self.shops.promoted = promoted;
                     if let Some(balance) = balance {
                         self.shops.learn_balance(balance, f64::NEG_INFINITY);
                     }
@@ -428,7 +430,7 @@ impl Pack {
                     self.shops.somebody_greeted(speaker, now);
                 }
                 Event::Heard { class: Voice::FromNpc, text, speaker, .. } => {
-                    self.shops.npc_spoke(speaker, now);
+                    self.shops.npc_spoke(speaker, text, now);
                     if let Some(balance) = super::banking::account(&rules.lines, text, self.shops.balance()) {
                         self.shops.learn_balance(balance, now);
                     }

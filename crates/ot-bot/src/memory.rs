@@ -39,7 +39,7 @@ const BACKUPS: usize = 7;
 
 /// How the tables have changed over time, oldest first. Never change one that
 /// is there: add the next.
-const MIGRATIONS: [&str; 5] = [
+const MIGRATIONS: [&str; 6] = [
     "
     CREATE TABLE bonds (
         world TEXT NOT NULL, bot TEXT NOT NULL, who TEXT NOT NULL, name TEXT NOT NULL,
@@ -103,6 +103,12 @@ const MIGRATIONS: [&str; 5] = [
         died_level INTEGER NOT NULL, died_at INTEGER NOT NULL, ran_level INTEGER NOT NULL, ran_at INTEGER NOT NULL,
         experience REAL NOT NULL, gold REAL NOT NULL, earned_at INTEGER NOT NULL,
         PRIMARY KEY (world, bot, x, y, z)
+    ) WITHOUT ROWID;
+",
+    "
+    CREATE TABLE promotions (
+        world TEXT NOT NULL, bot TEXT NOT NULL, promoted INTEGER NOT NULL, retry_at INTEGER NOT NULL,
+        PRIMARY KEY (world, bot)
     ) WITHOUT ROWID;
 ",
 ];
@@ -261,6 +267,13 @@ impl Hunts {
     }
 }
 
+/// Only the NPC can tell the bot it has been promoted.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Promotion {
+    pub promoted: bool,
+    pub retry_at: u64,
+}
+
 /// What one bot takes along from the last run of the program.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Remembered {
@@ -270,6 +283,7 @@ pub struct Remembered {
     pub moments: Vec<Moment>,
     /// Where it has sailed, oldest first.
     pub voyages: Vec<Voyage>,
+    pub promotion: Promotion,
     /// By the centre of the ground, which stays the same when the map is read again.
     pub grounds: HashMap<Position, Hunts>,
     /// What it had in the bank when it last knew.
@@ -312,6 +326,10 @@ enum Note {
         bot: String,
         voyage: Voyage,
     },
+    Promotion {
+        bot: String,
+        state: Promotion,
+    },
     Hunts {
         bot: String,
         center: Position,
@@ -331,6 +349,10 @@ pub struct Pen {
 impl Pen {
     pub fn hunted(&self, center: Position, hunts: Hunts) {
         let _ = self.notes.send(Note::Hunts { bot: self.bot.clone(), center, hunts });
+    }
+
+    pub fn promotion(&self, state: Promotion) {
+        let _ = self.notes.send(Note::Promotion { bot: self.bot.clone(), state });
     }
 
     pub fn sailed(&self, voyage: &Voyage) {
@@ -439,6 +461,7 @@ pub fn rename(path: &Path, world: &str, names: &[(String, String)]) -> Result<Ve
     let known = "SELECT 1 FROM bonds WHERE world = ?1 AND (bot = ?2 OR name = ?3)
         UNION ALL SELECT 1 FROM moments WHERE world = ?1 AND (bot = ?2 OR name = ?3)
         UNION ALL SELECT 1 FROM diary WHERE world = ?1 AND name = ?3
+        UNION ALL SELECT 1 FROM promotions WHERE world = ?1 AND bot = ?2
         UNION ALL SELECT 1 FROM hunts WHERE world = ?1 AND bot = ?2
         UNION ALL SELECT 1 FROM lives WHERE world = ?1 AND name = ?3 LIMIT 1";
     let mut moving = Vec::new();
@@ -465,8 +488,10 @@ pub fn rename(path: &Path, world: &str, names: &[(String, String)]) -> Result<Ve
             change.execute(&others, params![world, was, is, new])?;
         }
         change.execute("UPDATE voyages SET bot = ?3 WHERE world = ?1 AND bot = ?2", params![world, was, is])?;
-        change
-            .execute("UPDATE OR REPLACE hunts SET bot = ?3 WHERE world = ?1 AND bot = ?2", params![world, was, is])?;
+        for table in ["hunts", "promotions"] {
+            let own = format!("UPDATE OR REPLACE {table} SET bot = ?3 WHERE world = ?1 AND bot = ?2");
+            change.execute(&own, params![world, was, is])?;
+        }
         for table in ["diary", "lives"] {
             let own = format!("UPDATE OR REPLACE {table} SET bot = ?3, name = ?4 WHERE world = ?1 AND bot = ?2");
             change.execute(&own, params![world, was, is, new])?;
@@ -583,6 +608,15 @@ fn read(db: &Connection, world: &str, now: u64) -> rusqlite::Result<HashMap<Stri
             all.entry(bot).or_default().moments.push(Moment { what, name, at, place });
         }
     }
+    let mut promotions = db.prepare("SELECT bot, promoted, retry_at FROM promotions WHERE world = ?1")?;
+    let rows = promotions.query_map([world], |row| {
+        let state = Promotion { promoted: row.get(1)?, retry_at: row.get::<_, i64>(2)? as u64 };
+        Ok((row.get::<_, String>(0)?, state))
+    })?;
+    for row in rows {
+        let (bot, state) = row?;
+        all.entry(bot).or_default().promotion = state;
+    }
     let mut voyages =
         db.prepare("SELECT bot, from_city, to_city, why, at FROM voyages WHERE world = ?1 ORDER BY at, id")?;
     let rows = voyages.query_map([world], |row| {
@@ -693,6 +727,10 @@ fn write(db: &Connection, world: &str, note: Note) -> rusqlite::Result<()> {
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8,
                      COALESCE((SELECT deaths FROM lives WHERE world = ?1 AND bot = ?2 ORDER BY hour DESC LIMIT 1), 0))",
             params![world, name.to_lowercase(), name, (at / HOUR) as i64, level, experience as i64, gold, bank],
+        ),
+        Note::Promotion { bot, state } => db.execute(
+            "INSERT OR REPLACE INTO promotions (world, bot, promoted, retry_at) VALUES (?1, ?2, ?3, ?4)",
+            params![world, bot, state.promoted, state.retry_at as i64],
         ),
         Note::Voyage { bot, voyage: Voyage { from, to, why, at } } => db.execute(
             "INSERT INTO voyages (world, bot, at, from_city, to_city, why) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
@@ -848,7 +886,24 @@ mod tests {
         assert!(remembered.grounds.is_empty());
         let db = Connection::open(&file).unwrap();
         let version: usize = db.query_row("PRAGMA user_version", [], |row| row.get(0)).unwrap();
-        assert_eq!(version, 5);
+        assert_eq!(version, 6);
+    }
+
+    #[test]
+    fn a_promotion_and_a_wait_survive_a_restart() {
+        let folder = Folder::new("promotion");
+        let done = Promotion { promoted: true, retry_at: 0 };
+        let wait = Promotion { promoted: false, retry_at: crate::wardrobe::today() + 10800 };
+        {
+            let memory = Memory::open(&folder.file(), "here").unwrap();
+            memory.of("Mira").1.unwrap().promotion(done);
+            memory.of("Sam").1.unwrap().promotion(wait);
+        }
+        let memory = Memory::open(&folder.file(), "here").unwrap();
+        assert_eq!(memory.of("mira").0.promotion, done);
+        assert_eq!(memory.of("Sam").0.promotion, wait);
+        drop(memory);
+        assert_eq!(Memory::open(&folder.file(), "there").unwrap().of("Mira").0.promotion, Promotion::default());
     }
 
     #[test]
