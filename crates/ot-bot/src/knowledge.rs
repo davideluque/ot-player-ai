@@ -213,6 +213,18 @@ impl Ground {
         self.monsters.iter().map(|(_, n)| n).sum()
     }
 
+    /// What people go there for. Sheep beside cyclops are not it, however many there are.
+    pub fn main_prey(&self) -> Option<&str> {
+        let mut best = self.monsters.first().map(|(name, _)| (name, 0));
+        for ((name, n), kind) in self.monsters.iter().zip(&self.by_kind) {
+            let worth = u64::from(kind.experience) * u64::from(*n);
+            if best.is_none_or(|(_, most)| worth > most) {
+                best = Some((name, worth));
+            }
+        }
+        best.map(|(name, _)| name.as_str())
+    }
+
     pub fn prey(&self) -> Prey {
         match self.by_kind.as_slice() {
             [only] => *only,
@@ -2290,6 +2302,19 @@ pub(crate) mod tests {
         let ground = &k.grounds[0];
         assert_eq!(ground.prey_where(|name| name == "Snake").returns_per_minute, 7.5 / 3.0);
         assert_eq!(ground.prey().returns_per_minute, 7.5 / 3.0);
+    }
+
+    #[test]
+    fn a_ground_is_known_for_what_earns_most_there() {
+        let kind = |experience| Prey { experience, ..Prey::default() };
+        let known_for = |by_kind: Vec<Prey>| {
+            let monsters = vec![("Sheep".into(), 17), ("Cyclops".into(), 6), ("Dragon".into(), 1)];
+            let ground = Ground { monsters, by_kind, ..crate::brain::hunting::tests::ground(100, 5, 1.0, 1) };
+            ground.main_prey().unwrap().to_string()
+        };
+        assert_eq!(known_for(vec![kind(0), kind(150), kind(700)]), "Cyclops");
+        assert_eq!(known_for(vec![kind(0), kind(100), kind(700)]), "Dragon");
+        assert_eq!(known_for(vec![kind(0), kind(0), kind(0)]), "Sheep", "the most numerous");
     }
 
     #[test]
