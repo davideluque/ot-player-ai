@@ -647,6 +647,11 @@ runes = [{ name = "bolt rune", vocations = ["druid"], count = 5, health = 500, k
         out
     }
 
+    fn ana_strikes(brain: &mut Brain, world: &World, now: f64) {
+        let text = "You lose 2 hitpoints due to an attack by Ana.".into();
+        brain.on_events(world, &[Event::Message { class: Notice::Event, text }], now);
+    }
+
     fn willing() -> Rng {
         let seed = (0..100).find(|&seed| Rng::seeded(seed).unit() < 0.2).unwrap();
         Rng::seeded(seed)
@@ -779,8 +784,7 @@ runes = [{ name = "bolt rune", vocations = ["druid"], count = 5, health = 500, k
             let now = f64::from(second);
             if second < 20 {
                 for brain in [&mut on, &mut off] {
-                    let text = "You lose 2 hitpoints due to an attack by Ana.".into();
-                    brain.on_events(&world, &[Event::Message { class: Notice::Event, text }], now);
+                    ana_strikes(brain, &world, now);
                 }
             }
             let deeds = turn(&mut on, &world, now);
