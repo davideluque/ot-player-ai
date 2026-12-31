@@ -1,5 +1,6 @@
 //! When a skull makes a bot watch or leave.
 
+use super::temperament::People;
 use super::{company, reflexes, Brain, Story, World, HEALTH_TO_GO_ALONG, IN_TROUBLE_SHARE};
 use crate::pathfind::find_path;
 use ot_game::{Condition, CreatureKind, Position, Skull};
@@ -41,7 +42,14 @@ impl Brain {
 
     /// Look again every turn: somebody standing still can acquire a skull.
     /// Returns whether to run sooner from a fight.
-    pub(super) fn sees_skulls(&mut self, world: &World, here: Position, blows: &[(u32, f64)], now: f64) -> bool {
+    pub(super) fn sees_skulls(
+        &mut self,
+        world: &World,
+        here: Position,
+        blows: &[(u32, f64)],
+        people: &mut People,
+        now: f64,
+    ) -> bool {
         let safe = self.shared.knowledge.is_safe(here) || world.conditions.has(Condition::InProtectionZone);
         let mut nearby = Vec::new();
         if !safe {
@@ -62,7 +70,8 @@ impl Brain {
                     || self.shared.knowledge.is_safe(c.pos)
                     || blows.iter().any(|&(id, _)| id == c.id)
                     || self.shared.bots.borrow().contains(&name)
-                    || self.goes_along_with(&c.name)
+                    || self.hunts_beside(&c.name)
+                    || people.tie(&c.name).good()
                     // It said yes to a friend: whoever they strike at is no reason to go.
                     || self.shared.bands.borrow().helps_against(self.shared.owner, &c.name)
                 {
@@ -107,7 +116,7 @@ impl Brain {
                 .entry(name)
                 .or_insert_with(|| Decision::Thinking(at.unwrap_or_else(|| now + self.rng.range(least, most))));
             let thinks = at.is_some()
-                || self.skull_hunt.considering(id)
+                || self.skull_hunt.target() == Some(id)
                 || matches!(choice, Decision::Thinking(at) if now < *at);
             if !thinks && !waits && matches!(choice, Decision::Thinking(_)) {
                 if stays {
@@ -122,7 +131,7 @@ impl Brain {
             watching |= !thinks;
         }
         if let Some(colour) = leaves {
-            self.shared.people.borrow_mut().tell_for_good(Story::leaves_skull(colour), now);
+            people.tell_for_good(Story::leaves_skull(colour), now);
             if place.is_some() || self.company.with().is_some() {
                 self.company.leaves(place.unwrap_or(here), now);
             }

@@ -446,11 +446,15 @@ impl People {
 
     /// The bot goes for somebody of its own accord.
     pub fn picks_on(&mut self, name: &str, now: f64) {
+        self.picks_on_for(name, now, PICKED_ON_SECONDS);
+    }
+
+    pub(super) fn picks_on_for(&mut self, name: &str, now: f64, seconds: f64) {
         self.facts.push(crate::day::Fact::Picked(name.into()));
         let at = now + self.session_began;
         self.picked_at = Some(at);
         self.picked_on.retain(|(_, until)| at < *until);
-        self.picked_on.push((name.to_lowercase(), at + PICKED_ON_SECONDS));
+        self.picked_on.push((name.to_lowercase(), at + seconds));
         self.keep(name, What::PickedOn, None);
     }
 
@@ -487,10 +491,8 @@ impl People {
     /// Keep the diary and the time of the pick. Only the excuse for hitting back expires early.
     pub(super) fn hunt_ended(&mut self, name: &str, until: f64) {
         let until = self.session_began + until;
-        for (who, expires) in &mut self.picked_on {
-            if who.as_str() == name {
-                *expires = (*expires).min(until);
-            }
+        if let Some((_, expires)) = self.picked_on.iter_mut().rfind(|(who, _)| who.as_str() == name) {
+            *expires = (*expires).min(until);
         }
     }
 

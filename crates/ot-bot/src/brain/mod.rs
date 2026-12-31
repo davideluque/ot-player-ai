@@ -258,7 +258,7 @@ struct Nearby {
     island: bool,
     beginner: bool,
     blows: Vec<(u32, f64)>,
-    watching: bool,
+    watching: Option<bool>,
     gives_way: bool,
 }
 
@@ -909,10 +909,15 @@ impl Brain {
         let place = if beginner { self.ground_here(here, now).map(|g| g.center) } else { None };
         self.company.sees_beginner(place, now);
         self.reflexes.let_go(world, &self.shared.knowledge, here);
-        self.reflexes.notice_retreat(world, now);
-        let blows = self.reflexes.blows_of_players(world, now);
         self.meet_skulls(world, here, now);
-        let watching = self.sees_skulls(world, here, &blows, now);
+        self.keep_the_peace(world, now, out);
+        self.reflexes.update_truces(world, now);
+        let blows = self.reflexes.blows_of_players(world, now);
+        let watching = self.skull_hunt.due().is_empty().then(|| {
+            let people = Rc::clone(&self.shared.people);
+            let mut people = people.borrow_mut();
+            self.sees_skulls(world, here, &blows, &mut people, now)
+        });
         self.answer_place(now, out);
         let gives_way = !self.skulls.is_empty() || self.company.gives_way(now, self.behavior.company.stay_away_minutes);
         if gives_way {
@@ -931,18 +936,11 @@ impl Brain {
         };
         let bots = Rc::clone(&self.shared.bots);
         let is_bot = move |name: &str| bots.borrow().contains(&name.to_lowercase());
-        let mut nearby = self.notice_players(world, here, &is_bot, now, out);
+        let nearby = self.notice_players(world, here, &is_bot, now, out);
         self.pack.set_vocation(self.shared.vocation(world));
         // Whether it is on its way somewhere: a new plan has yet to set out.
         let walking = *self.mover.state() == crate::mover::MoveState::Moving;
         self.feels_the_hour(world, now);
-        let hunting = self.skull_hunt.target().is_some();
-        self.keep_the_peace(world, now, out);
-        if hunting && self.reflexes.backing_off(now) {
-            // The gate just let somebody go. Their last blow belongs to the hunt.
-            self.reflexes.notice_retreat(world, now);
-            nearby.blows = self.reflexes.blows_of_players(world, now);
-        }
         out.append(&mut self.outbox);
         self.shared.people.borrow_mut().here = world.pos;
         self.answer_complaints(now, out);

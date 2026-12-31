@@ -296,9 +296,6 @@ pub struct Me<'a> {
 pub enum Urge {
     /// To stay where it is, for that is a safe place.
     Stay,
-    BackOff {
-        from: Position,
-    },
     Help {
         at: Position,
     },
@@ -310,16 +307,15 @@ pub enum Urge {
     },
 }
 
-struct Retreat {
+struct Truce {
     id: Option<u32>,
     name: String,
-    from: Position,
     until: f64,
 }
 
 #[derive(Default)]
 pub struct Reflexes {
-    retreat: Option<Retreat>,
+    truces: Vec<Truce>,
     /// Who struck at the bot, and when last.
     attackers: HashMap<u32, f64>,
     /// Last distinct player blow and whether they went on. This alone never gives us a target.
@@ -555,7 +551,7 @@ impl Reflexes {
         self.dull.settle(now);
         for event in events {
             match event {
-                Event::AttackedBy { id } if self.helping != Some(*id) && !self.retreating_from(*id, now) => {
+                Event::AttackedBy { id } if self.helping != Some(*id) && !self.spares(*id, now) => {
                     // A player's blow that landed counts for longer than this.
                     let at = self.attackers.entry(*id).or_insert(now);
                     *at = at.max(now);
@@ -1311,6 +1307,15 @@ impl Reflexes {
         (felt * 2).max(by_the_book / 5).min(by_the_book)
     }
 
+    pub(super) fn low_health(&self, flee: &Flee, world: &World, brave: f64, careful: bool) -> bool {
+        let factor = if careful { CAREFUL_FACTOR } else { 1.0 };
+        let mut limit = (flee.below * (1.5 - brave.clamp(0.0, 1.0)) * factor).min(0.9);
+        if self.fleeing {
+            limit = (limit + TURN_ROUND_MARGIN).min(0.95);
+        }
+        health_share(world) < limit
+    }
+
     /// Whether to run, and where to.
     fn wants_to_flee(
         &mut self,
@@ -1323,13 +1328,17 @@ impl Reflexes {
         self.pressed = false;
         self.runs_for_life = false;
         let (Some(flee), Some(here)) = (&defs.flee, around.world.pos) else { return false };
-        if attackers.is_empty() || around.knowledge.is_safe(here) {
+        if around.knowledge.is_safe(here) {
             return false;
         }
-        let careful = if me.careful { CAREFUL_FACTOR } else { 1.0 };
-        let mut limit = (flee.below * (1.5 - me.brave.clamp(0.0, 1.0)) * careful).min(0.9);
-        if self.fleeing {
-            limit = (limit + TURN_ROUND_MARGIN).min(0.95);
+        let low = self.low_health(flee, around.world, me.brave, me.careful);
+        if attackers.is_empty() {
+            let in_sight = |t: &Truce| {
+                let foe = t.id.and_then(|id| around.world.creatures.get(&id));
+                now < t.until && foe.is_some_and(|c| c.visible && c.pos.z == here.z && c.health_percent > 0)
+            };
+            self.runs_for_life = low && self.truces.iter().any(in_sight);
+            return self.runs_for_life;
         }
         for (id, blows) in std::mem::take(&mut self.struck) {
             if let Some(foe) = around.world.creatures.get(&id).filter(|c| c.kind == CreatureKind::Monster) {
@@ -1361,7 +1370,7 @@ impl Reflexes {
         // Two that can hardly hurt it are not. More may well get all round it.
         let two_weak_ones = attackers.len() == 2 && self.hardly_hurt(around, attackers);
         let too_many = me.bare && several && !two_weak_ones;
-        self.runs_for_life = health_share(around.world) < limit || deadly;
+        self.runs_for_life = low || deadly;
         self.runs_for_life || chased || too_many
     }
 
@@ -1596,23 +1605,6 @@ impl Reflexes {
                 };
                 Some(format!("{what}: health {percent}%"))
             }
-            Urge::BackOff { from } => {
-                let shut_out = around.world.conditions.has(ot_game::Condition::ProtectionZoneBlock);
-                let safe = |p| around.knowledge.is_safe(p);
-                let step = ring(here)
-                    .filter(|p| p.distance(*from) > here.distance(*from))
-                    .filter(|p| around.world.standable(*p) && mover.may_step(*p))
-                    .filter(|p| (!shut_out || !safe(*p)) && (!safe(here) || safe(*p)))
-                    .min_by_key(|p| (p.x != here.x && p.y != here.y, *p));
-                if let Some(to) = step {
-                    if mover.goal() != Some(to) {
-                        mover.go(to, 0, now);
-                    }
-                } else {
-                    mover.stop();
-                }
-                Some("walking away from a fight".into())
-            }
             Urge::Help { at } => {
                 if mover.goal() != Some(*at) || *mover.state() != MoveState::Moving {
                     mover.hurry();
@@ -1715,6 +1707,9 @@ impl Reflexes {
             }
             return None;
         };
+        if foe.kind == CreatureKind::Player && self.return_blow(&foe.name, now) {
+            return None;
+        }
         // Nobody is at a new foe the moment it comes into view, or the last one falls.
         if self.target != Some(id) && !self.ready(Sight::Foe(id), around.world, now) {
             return Some(foe.name.clone());
@@ -1769,50 +1764,38 @@ impl Reflexes {
         Some(foe.name.clone())
     }
 
-    pub(super) fn back_off(&mut self, id: u32, name: String, from: Position, until: f64) {
+    pub(super) fn spare(&mut self, id: u32, name: String, until: f64) {
         self.forget_player(id);
         self.they_stopped(id);
         self.hardest.remove(&name);
-        self.retreat = Some(Retreat { id: Some(id), name, from, until });
+        self.truces.push(Truce { id: Some(id), name, until });
     }
 
     pub(super) fn return_blow(&self, name: &str, at: f64) -> bool {
-        self.retreat.as_ref().is_some_and(|r| at < r.until && name.to_lowercase() == r.name)
+        self.truces.iter().any(|t| at < t.until && t.name == name.to_lowercase())
     }
 
-    fn retreating_from(&self, id: u32, now: f64) -> bool {
-        self.retreat.as_ref().is_some_and(|r| now < r.until && r.id == Some(id))
+    fn spares(&self, id: u32, now: f64) -> bool {
+        self.truces.iter().any(|t| now < t.until && t.id == Some(id))
     }
 
-    pub(super) fn backing_off(&self, now: f64) -> bool {
-        self.retreat.as_ref().is_some_and(|r| now < r.until)
-    }
-
-    /// Follow the name through a change of id, even between turns.
-    pub(super) fn notice_retreat(&mut self, world: &World, now: f64) {
-        let Some(retreat) = &mut self.retreat else { return };
-        let until = retreat.until;
-        let foe =
-            world.visible_creatures().find(|c| c.kind == CreatureKind::Player && c.name.to_lowercase() == retreat.name);
-        retreat.id = foe.map(|c| c.id);
-        if let Some(foe) = foe {
-            retreat.from = foe.pos;
-            let old = self.player_blows.get(&foe.id).is_some_and(|(at, _)| *at < until);
-            if now < until || old {
-                self.forget_player(foe.id);
-                self.they_stopped(foe.id);
+    pub(super) fn update_truces(&mut self, world: &World, now: f64) {
+        self.truces.retain(|t| now < t.until);
+        for truce in &mut self.truces {
+            let player = |c: &&Creature| c.kind == CreatureKind::Player && c.name.to_lowercase() == truce.name;
+            truce.id = world.visible_creatures().find(player).map(|c| c.id);
+            if let Some(id) = truce.id {
+                self.attackers.remove(&id);
+                self.player_blows.remove(&id);
+                self.last_told.remove(&id);
             }
-        }
-        // A death report can still refer to a blow from before the deadline.
-        if now >= until + super::temperament::KILLED_WITHIN_SECONDS {
-            self.retreat = None;
         }
     }
 
     /// A player's blow landed on the bot. The server tells only of the blows
     /// that land, so one counts for longer than a monster's.
     pub fn struck_by(&mut self, id: u32, now: f64) {
-        if self.retreating_from(id, now) {
+        if self.spares(id, now) {
             return;
         }
         // A change of floor ends the fight, but we remember a persistent attacker for a minute.
@@ -2237,8 +2220,6 @@ impl Brain {
         let duel::Response { monsters, advice, .. } = fight.response;
         let help = fight.response.help.take();
         let duel::Advice { fights, runs, away, stays, .. } = advice;
-        let retreat = self.reflexes.retreat.as_ref().filter(|r| now < r.until).map(|r| r.from);
-        let runs = runs || (self.fleeing && retreat.is_some());
         let around = Surroundings {
             world,
             knowledge: &self.shared.knowledge,
@@ -2332,9 +2313,7 @@ impl Brain {
             Some(Urge::Fight { id }) if (self.plan_fights || !own_plans) && monster(&id) => None,
             urge => urge,
         };
-        let urge = urge
-            .or_else(|| pursuit.map(|id| Urge::Fight { id }))
-            .or_else(|| retreat.filter(|from| from.z == here.z).map(|from| Urge::BackOff { from }));
+        let urge = urge.or_else(|| pursuit.map(|id| Urge::Fight { id }));
         let free = !asked_lately && !self.reflexes.remedy_pending(now);
         if free
             && remedy.is_none()

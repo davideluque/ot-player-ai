@@ -12,10 +12,11 @@ const TRY_AGAIN: f64 = 4.0;
 #[derive(Default)]
 pub(super) struct Meeting {
     seen: f64,
-    id: u32,
+    id: Option<u32>,
     pub(super) wait_until: f64,
     retry_at: f64,
-    decide_at: Option<f64>,
+    pub(super) decide_at: Option<f64>,
+    pub(super) ready: bool,
     pub(super) decided: bool,
 }
 
@@ -26,6 +27,12 @@ fn just_in(world: &World, here: Position, at: Position) -> bool {
 }
 
 impl Hunt {
+    pub(in crate::brain) fn gone(&mut self, id: u32) {
+        for meeting in self.meetings.values_mut().filter(|m| m.id == Some(id)) {
+            meeting.id = None;
+        }
+    }
+
     pub(in crate::brain) fn thinking(&self, name: &str) -> Option<f64> {
         let meeting = self.meetings.get(name)?;
         meeting.decide_at.filter(|_| !meeting.decided && !self.crowded && self.turn >= meeting.wait_until)
@@ -64,10 +71,10 @@ impl Brain {
                 continue;
             }
             let meeting = hunt.meetings.entry(key).or_default();
-            if (meeting.id != c.id || meeting.seen != last) && just_in(world, here, c.pos) {
+            if (meeting.id != Some(c.id) || meeting.seen != last) && just_in(world, here, c.pos) {
                 meeting.wait_until = now + JUST_IN;
             }
-            meeting.id = c.id;
+            meeting.id = Some(c.id);
             meeting.seen = now;
             if !enabled || colour(c.skull).is_none() || meeting.decided || now < meeting.retry_at {
                 continue;
@@ -79,8 +86,8 @@ impl Brain {
                 }
                 meeting.decide_at = Some(now + self.rng.range(least, most));
             }
-            let ready = self.reflexes.ready(pace::Sight::Foe(c.id), world, now);
-            if ready && now >= meeting.wait_until && meeting.decide_at.is_some_and(|at| now >= at) {
+            meeting.ready = self.reflexes.ready(pace::Sight::Foe(c.id), world, now);
+            if now >= meeting.wait_until && meeting.decide_at.is_some_and(|at| now >= at) {
                 hunt.due.push(c.id);
             }
         }

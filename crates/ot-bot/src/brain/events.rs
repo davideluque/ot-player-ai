@@ -174,7 +174,7 @@ impl Brain {
             // Several updates can arrive between turns.
             self.update_visit(world);
         }
-        self.reflexes.notice_retreat(world, now);
+        self.reflexes.update_truces(world, now);
         self.reflexes.on_events(events, world.rules, now);
         self.pack.on_events(events, world.rules, now);
         if self.pack.shops.balance_heard_at() == now {
@@ -213,6 +213,9 @@ impl Brain {
                     people.happened(News::Level, new.to_string(), now);
                 }
             }
+            if let Event::CreatureGone { id } = event {
+                self.skull_hunt.gone(*id);
+            }
             if let Event::Message { text, .. } = event {
                 self.on_blow(world, text, now);
             }
@@ -237,7 +240,7 @@ impl Brain {
             let recent = self.last_blow.take().filter(|(at, ..)| now - at < temperament::KILLED_WITHIN_SECONDS);
             if let Some((at, CreatureKind::Player, name)) = &recent {
                 // The first blow may have killed it before it had a turn.
-                if !self.reflexes.return_blow(name, *at) {
+                if !people.picked_on(name, *at) {
                     people.facts.push(Fact::Attacked(name.clone()));
                 }
             } else if let Some(center) = world.pos.and_then(|here| self.ground_at(here)) {
