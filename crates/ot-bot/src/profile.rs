@@ -55,6 +55,7 @@ pub const PROFILES: &[Profile] = &[
 /// is to say the server works differently.
 const TFS_860: Rules = Rules {
     watchlist: true,
+    looks: Some(ot_game::rules::Looks { creature: 99, before_name: "You see ", before_level: " (Level " }),
     depot: None,
     beginners: None,
     daily_restart: None,
@@ -333,6 +334,7 @@ mod tests {
         // server changes it here too, and so says that it was meant.
         let expected = Rules {
             watchlist: true,
+            looks: Some(ot_game::rules::Looks { creature: 99, before_name: "You see ", before_level: " (Level " }),
             depot: None,
             beginners: None,
             daily_restart: None,

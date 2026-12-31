@@ -18,6 +18,8 @@ pub struct Rules {
     pub depot: Option<Depot>,
     /// Whether a player can keep a list of people and see when they are online.
     pub watchlist: bool,
+    /// What a player reads who looks at another one, where that tells their level.
+    pub looks: Option<Looks>,
     pub talk: Talk,
     pub words: Words,
     pub lines: Lines,
@@ -31,6 +33,22 @@ pub struct Rules {
     pub beginners: Option<Beginners>,
     /// When the server restarts every day, as hour and minute in UTC, if it does.
     pub daily_restart: Option<(u32, u32)>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Looks {
+    /// What a creature on the ground is called when it is looked at.
+    pub creature: u16,
+    /// Stand before the name and between the name and the level: "You see Ana (Level 8)."
+    pub before_name: &'static str,
+    pub before_level: &'static str,
+}
+
+impl Looks {
+    pub fn read<'a>(&self, text: &'a str) -> Option<(&'a str, u16)> {
+        let (name, rest) = text.strip_prefix(self.before_name)?.split_once(self.before_level)?;
+        Some((name, rest.split_once(')')?.0.parse().ok()?))
+    }
 }
 
 /// The lockers on the map and the three containers a player opens in turn.

@@ -26,6 +26,7 @@ pub mod gifts;
 pub mod goals;
 pub mod hours;
 pub mod hunting;
+mod looks;
 pub mod manners;
 mod nature;
 pub mod needs;
@@ -298,6 +299,7 @@ pub struct Brain {
     rng: Rng,
     channel_rng: Rng,
     watchlist: watchlist::Watchlist,
+    looks: looks::Looks,
     next_evaluation: f64,
     last_tick: Option<f64>,
     last_step: f64,
@@ -496,6 +498,7 @@ impl Brain {
             personality,
             channel_rng: rng.clone(),
             watchlist: watchlist::Watchlist::default(),
+            looks: looks::Looks::default(),
             rng,
             next_evaluation: 0.0,
             last_tick: None,

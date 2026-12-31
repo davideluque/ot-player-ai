@@ -470,6 +470,9 @@ impl Brain {
         if self.skull_hunt.crowded {
             return if expired { Choice::No(ANOTHER_SKULL) } else { Choice::Wait };
         }
+        if self.looks.waits_for(world, &foe.name, now) {
+            return Choice::Wait;
+        }
         let bands = self.shared.bands.borrow();
         let grouped =
             self.company.with().is_some() || bands.leads(self.shared.owner) || bands.follows(self.shared.owner);

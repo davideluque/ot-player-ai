@@ -515,12 +515,20 @@ pub fn way_out(knowledge: &Knowledge, here: Position, foe: Position, rng: &mut R
     calm.or_else(|| spots.iter().max_by_key(farthest)).copied()
 }
 
-/// Our own haste or boots can exaggerate the gap. Use the higher estimate
-/// from our speed and a new character's. Below that speed assume a slow spell.
+/// Known from a look, or else guessed from how fast they are. Our own haste or boots can
+/// exaggerate the gap. Use the higher estimate from our speed and a new character's.
+/// Below that speed assume a slow spell. Slowed itself, the bot sees everybody race by.
 pub(super) fn level_of(world: &World, foe: &Creature, blow: f64) -> f64 {
+    if let Some(level) = world.level(&foe.name) {
+        return f64::from(level);
+    }
     let mine = f64::from(world.stats.level);
     let walking = &world.rules.walking;
-    let my_speed = world.me().map_or(walking.usual_speed, |me| me.speed);
+    let usual = walking.speed_at(u32::from(world.stats.level));
+    let my_speed = match world.me() {
+        Some(me) if !world.conditions.has(Condition::Paralysed) => me.speed,
+        _ => usual,
+    };
     let usual = 1.0 + walking.speeds.levels_between(walking.usual_speed, foe.speed);
     let least = if foe.speed < walking.usual_speed || blow >= HARD_BLOW { mine } else { 1.0 };
     usual.max(mine + walking.speeds.levels_between(my_speed, foe.speed)).max(least)
@@ -673,6 +681,7 @@ impl Brain {
     ) -> (Response, bool) {
         let Encounter { here, nearby, harmless, careful, with } = encounter;
         let blows = nearby.blows.as_slice();
+        self.look_at_strangers(world, here, blows, now, out);
         let supplies::Stock { kit, mana, by_wand, .. } = *stock;
         let brave = self.personality.brave;
         let defs = &self.behavior.reflexes;
