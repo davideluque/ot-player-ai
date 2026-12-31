@@ -97,7 +97,11 @@ pub fn parse_all(source: &str) -> Vec<Spell> {
             ("needCasterTargetOrDirection", _, _, Some(b)) => spell.at_the_target |= b,
             ("range", _, Some(n), _) => spell.range = n,
             ("needDirection", _, _, Some(true)) => directed = true,
-            ("hasParams" | "hasPlayerNameParam", _, _, Some(b)) => spell.has_params |= b,
+            ("hasParams", _, _, Some(b)) => spell.has_params |= b,
+            ("hasPlayerNameParam", _, _, Some(b)) => {
+                spell.has_params |= b;
+                spell.player_name = b;
+            }
             ("isAggressive", _, _, Some(b)) => spell.aggressive = b,
             ("vocation", _, _, _) => {
                 // "knight;true": the part after the semicolon is for the spell list shown to players.
@@ -127,6 +131,7 @@ pub fn parse_all(source: &str) -> Vec<Spell> {
         }
         spell.direct_hit = direct && spell.need_target && !spell.self_target && !spell.damage.is_empty();
         spell.restores_health = restores_health;
+        spell.player_name &= single && !directed;
         spell.around_the_caster = areas == ["AREA_SQUARE1X1"] && !directed && !spell.need_target;
         spell.cures = cures.clone();
     }
@@ -305,6 +310,15 @@ rune:register()"#
             );
             assert!(!parse_all(&script)[0].strikes_one());
         }
+    }
+
+    #[test]
+    fn only_a_heal_for_one_named_player_is_for_a_friend() {
+        let script = LIGHT_HEALING.replace("isSelfTarget", "hasPlayerNameParam");
+        assert!(parse_all(&script)[0].heals_a_friend());
+        assert!(!parse_all(&script.replace("hasPlayerNameParam", "hasParams"))[0].heals_a_friend());
+        assert!(!parse_all(&script.replace("COMBAT_HEALING", "COMBAT_FIRE"))[0].heals_a_friend());
+        assert!(!parse_all(&format!("{script}\ncombat:setArea(area)"))[0].heals_a_friend());
     }
 
     #[test]

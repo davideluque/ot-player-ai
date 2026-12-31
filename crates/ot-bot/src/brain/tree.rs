@@ -1153,7 +1153,8 @@ impl Node {
                 // On its way to a ground on another floor it does not hunt on this one.
                 let elsewhere = moving_on.walks.is_some() && here.z != ground.center.z;
                 let stays = moving_on.rests.is_none() && moving_on.sent_away.is_none() && !elsewhere;
-                let looking = ctx.now < end && !hurt && stays && !hides && !ctx.beginner && !ctx.waiting_for_band;
+                let can_fight = ctx.now < end && !hurt && stays && !hides && !ctx.beginner;
+                let looking = can_fight && !ctx.waiting_for_band;
                 let fears = ctx.mover.fears().to_vec();
                 // What it is fighting and what is at it come first; then the bodies;
                 // then, while there is time, the next one.
@@ -1161,8 +1162,23 @@ impl Node {
                 let by_spell = &ctx.reflexes.dull.by_spell;
                 let foes = attacking.iter().copied().filter(|id| !skip.contains(id));
                 let attacker = foes.min_by_key(|id| (by_spell.contains(id), Some(*id) != within_reach));
-                let mut at_it = [ctx.reflexes.target(), attacker];
-                at_it.sort_by_key(|foe| foe.is_some_and(|id| by_spell.contains(&id)));
+                let target = ctx.reflexes.target();
+                let protect = if can_fight && !duels {
+                    ctx.bands.borrow().biting_a_mate(ctx.owner, ctx.world, target).filter(|id| {
+                        let at = ctx.world.creatures[id].pos;
+                        !skip.contains(id)
+                            && !theirs.contains(id)
+                            && !ctx.knowledge.is_safe(at)
+                            && !hunting::feared(&fears, at)
+                            && !keeps_away_from(&around, at)
+                    })
+                } else {
+                    None
+                };
+                let mut at_it = [protect, target, attacker];
+                if protect.is_none() || protect != target {
+                    at_it.sort_by_key(|foe| foe.is_some_and(|id| by_spell.contains(&id)));
+                }
                 for id in at_it.into_iter().flatten().filter(|_| !overtime && !off) {
                     busy_with = busy_with.or_else(|| ctx.reflexes.engage(id, &around, ctx.mover, ctx.now, ctx.out));
                 }
@@ -1196,7 +1212,7 @@ impl Node {
                     now: ctx.now,
                 };
                 if !ctx.reflexes.remedy_pending(ctx.now) {
-                    ctx.rescuer.heal(&aid, ctx.people, ctx.reflexes, ctx.out);
+                    ctx.rescuer.heal(&aid, ctx.people, ctx.reflexes, ctx.is_bot, ctx.out);
                 }
                 if let (None, true, false) = (&busy_with, looking, hurt) {
                     let (people, rescuer) = (&mut *ctx.people, &mut *ctx.rescuer);

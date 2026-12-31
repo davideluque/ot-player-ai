@@ -26,6 +26,8 @@ const HEALTH_PER_CUT: f64 = 20.0;
 const LEAST_CUT: f64 = 5.0;
 /// What fists take off a monster each second.
 const BARE_CUT: f64 = 2.0;
+/// A fighter and a healer let the party try a little above its level.
+const HEALER_FACTOR: f64 = 1.10;
 /// Those who help see a player in trouble this far off, and count as badly hurt
 /// whoever is at this share of their health or below; for the sociable it is more.
 const HELP_TILES: u32 = 6;
@@ -194,6 +196,7 @@ pub struct Hunter {
     /// What it fights with by choice, and how many of them go, itself included.
     pub with: FightsWith,
     pub party: usize,
+    pub supported: bool,
     /// Without it a bot goes only where the monsters can hardly do anything to it.
     pub courage: Option<Courage>,
     /// This trip is a crazy one.
@@ -245,6 +248,14 @@ pub fn wants_gold(owns: u32, greedy: f64, level: u32) -> f64 {
 }
 
 impl Hunter {
+    pub(super) fn supported_level(&self) -> u32 {
+        if self.supported && self.party > 1 && self.courage.is_some() && !self.bare_handed {
+            (f64::from(self.level) * HEALER_FACTOR) as u32
+        } else {
+            self.level
+        }
+    }
+
     // Keep the health estimate for judging danger.
     fn damage_per_second(&self) -> f64 {
         let alone = if self.bare_handed { BARE_CUT } else { cut(self.max_health) };
@@ -301,7 +312,10 @@ pub fn suits(ground: &Ground, hunter: &Hunter) -> bool {
 }
 
 fn is_up_to(ground: &Ground, hunter: &Hunter) -> bool {
-    dares(&ground.fits, hunter)
+    // No healer saves somebody who falls in a blow or two.
+    let survives = ground.threat.as_ref().is_some_and(|t| t.worst_hit < hunter.max_health.div_ceil(2));
+    let level = if survives { hunter.supported_level() } else { hunter.level };
+    dares(&ground.fits, &Hunter { level, ..*hunter })
 }
 
 /// Whether the bot stands its ground against one of these wherever it meets it, though
@@ -492,6 +506,7 @@ pub fn hunts(knowledge: &Knowledge, courage: Option<Courage>, hunt_minutes: Opti
                     max_health: fighter.health_at(level) as u32,
                     with,
                     party: 1,
+                    supported: false,
                     courage,
                     daring: false,
                     brave: 0.5,
@@ -799,6 +814,7 @@ pub(crate) mod tests {
             level: 8,
             with: FightsWith::Melee,
             party: 1,
+            supported: false,
             courage: None,
             daring: false,
         }
