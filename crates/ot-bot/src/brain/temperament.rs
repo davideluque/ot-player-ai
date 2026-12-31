@@ -279,6 +279,8 @@ pub struct People {
     /// Those of them that belong in the bot's diary.
     lasting: Vec<String>,
     told: HashMap<String, f64>,
+    /// Login notices are throttled across reconnects, and never written to memory.
+    last_online: HashMap<String, f64>,
     /// When this memory began, and how long after that the session did.
     born: Option<std::time::Instant>,
     session_began: f64,
@@ -370,6 +372,16 @@ impl People {
         let born = *self.born.get_or_insert_with(std::time::Instant::now);
         self.session_began = born.elapsed().as_secs_f64();
         self.feuds.clear();
+    }
+
+    pub(super) fn note_login(&mut self, name: &str, now: f64) -> bool {
+        let at = self.session_began + now;
+        self.last_online.retain(|_, last| at - *last < 3600.0);
+        if let std::collections::hash_map::Entry::Vacant(slot) = self.last_online.entry(name.to_lowercase()) {
+            slot.insert(at);
+            return true;
+        }
+        false
     }
 
     pub(super) fn happened(&mut self, kind: News, what: String, now: f64) {

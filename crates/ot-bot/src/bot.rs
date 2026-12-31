@@ -246,6 +246,9 @@ pub async fn run_session(
                     if msg == Report::Ping {
                         out.push(Deed::Ping);
                     }
+                    if let Some(line) = brain.watch_log(&world, &msg, now) {
+                        log::line(name, line);
+                    }
                     world.apply(msg, now, &mut events);
                 }
                 world.end_frame(&mut events);
@@ -331,7 +334,7 @@ pub async fn run_session(
                 match &mut leaving {
                     None if !died => {
                         // It can change targets later in the same tick, after saying the spell.
-                        spell_target = brain.target(&world);
+                        spell_target = brain.target(&world).map(|foe| foe.id);
                         brain.tick(&world, now, &mut out);
                         let doing = Some(brain.status.doing.as_str()).filter(|doing| !doing.is_empty());
                         setup.pace.thought(name, doing.unwrap_or("arriving"), began.elapsed());
@@ -451,7 +454,7 @@ pub async fn run_session(
                 }
                 // A spell's words are not talk. One line in the log for each, and nothing in the diary.
                 Deed::Say(speech) if setup.knowledge.is_strike(speech.text()) => {
-                    if let Some(foe) = spell_target {
+                    if let Some(foe) = spell_target.and_then(|id| world.creatures.get(&id)) {
                         let words = speech.text();
                         let mut line = format!("strikes: {words} at {}", foe.name);
                         let all_around =
@@ -557,6 +560,11 @@ pub async fn run_session(
                 _ => {}
             }
             conn.send(&msg).await?;
+            if let Deed::StopWatching(guid) = msg {
+                if let Some(who) = world.stop_watching(guid) {
+                    log::line(name, format!("takes {who} off the list"));
+                }
+            }
         }
     }
 }
