@@ -838,7 +838,7 @@ impl Brain {
         let beginner = knowledge.beginners() == Some(city);
         self.pack.shops.fare_home =
             if city == home || beginner { 0 } else { knowledge.boat(city, home).map_or(0, |(_, fare)| fare) };
-        let Some(defs) = &self.behavior.travel else {
+        let Some(defs) = &self.behavior.pack.travel else {
             self.journey = None;
             return;
         };
@@ -883,7 +883,7 @@ impl Brain {
         let wishes = shopping::Wishes::new(world, &knowledge, &self.pack, &behavior.pack, &behavior.reflexes, now);
         let wares = |to: usize, fares| {
             let there = knowledge.cities()[to].temple;
-            let ware = wishes.worth_a_voyage(there, fares, defs)?;
+            let ware = wishes.worth_a_voyage(there, fares)?;
             Some((ware, world.items().name(ware.item).to_string()))
         };
         let eye = travel::Eye {

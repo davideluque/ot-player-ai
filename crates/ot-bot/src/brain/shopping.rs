@@ -14,7 +14,7 @@
 use super::counter::{self, Approach, Coming};
 use super::pack::{Armed, Kit, Pack, PackDefs};
 use super::reflexes::{Potion, ReflexDefs, RuneKind};
-use super::travel::{TravelDefs, Why};
+use super::travel::Why;
 use super::tree::{Ctx, Reason, Status};
 use crate::api::stories::Topic;
 use crate::day::{Fact, Fault};
@@ -143,6 +143,8 @@ pub struct Memory {
     /// What the boat home costs, for a bot in another city: not to be spent on
     /// what can wait.
     pub fare_home: u32,
+    /// When a captain last turned it away on a shopping trip, this session only.
+    pub(super) failed_boarding: Option<f64>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -400,7 +402,7 @@ pub(super) struct Wishes<'a, 'p> {
     pack: &'p Pack,
     /// The piece of equipment it would buy next.
     better: Option<u16>,
-    /// On a shopping trip, the agreed price and what must be left afterwards.
+    /// For a clear improvement or a piece it sailed for, the price and what must be left.
     order: Option<(u32, u32)>,
     ammo: u32,
     gold: u32,
@@ -886,37 +888,33 @@ impl<'a, 'p> Wishes<'a, 'p> {
                 && (f64::from(stats.health) < f64::from(stats.max_health) * HURT_SHARE || drained),
         };
         wishes.saving = wishes.vital_cost() + pack.shops.fare_home;
-        if let Some(here) = world.pos {
-            let money = wishes.budget(wishes.gold);
-            wishes.better = wishes.better_gear(here, money, 0.0, |_| true).map(|g| g.item);
+        if let Some(gear) = world.pos.and_then(|here| wishes.better_gear(here, None)) {
+            wishes.better = Some(gear.item);
+            if gear.clear {
+                wishes.order = Some((gear.price, gear.reserve));
+            }
         }
         wishes
     }
 
-    /// Keep both fares and enough to fill up on supplies. The fare from here
-    /// home, already in `saving`, no longer comes into it.
-    pub(super) fn worth_a_voyage(&self, there: Position, fares: u32, defs: &TravelDefs) -> Option<Upgrade> {
+    /// No crossing for a gain it can afford here, even from a different piece.
+    pub(super) fn worth_a_voyage(&self, there: Position, fares: u32) -> Option<Upgrade> {
         let pack = self.pack;
+        let rest = self.defs.travel?.shopping_rest();
+        if pack.shops.failed_boarding.is_some_and(|at| self.now - at < rest) {
+            return None;
+        }
         if !pack.knows_its_bag(self.world) || pack.bag_full(self.world) || pack.shops.is_futile(Errand::Gear, self.now)
         {
             return None;
         }
-        let vital = self.saving - pack.shops.fare_home;
-        let reserve = vital + defs.keep_gold + self.supplies_cost(there);
-        let money = self.gold.saturating_sub(fares).saturating_sub(reserve);
-        let here = self.world.pos?;
-        let worth_it = |g: &Upgrade| {
-            if !g.clear {
-                return self.better.is_none() && g.price <= self.budget(self.gold.saturating_sub(fares));
+        let best = self.better_gear(there, Some(fares))?;
+        if let Some(item) = self.better {
+            let (_, gain) = super::gear::improves(self.world, pack.vocation(), item)?;
+            if !best.clear || gain >= best.gain {
+                return None;
             }
-            // No crossing for something it can buy here just as cheaply.
-            let sells = |w: &Ware| w.item == g.item && w.charges > 0 && w.charges <= g.price + fares;
-            !self.knowledge.shops_with(here, sells).iter().any(|p| {
-                !pack.shops.is_shunned(p.center, self.now) && !pack.shops.is_not_dealt(p.center, Errand::Gear, g.item)
-            })
-        };
-        let mut best = self.better_gear(there, money, defs.gear_gain, worth_it)?;
-        best.reserve = reserve;
+        }
         Some(best)
     }
 
@@ -935,15 +933,9 @@ impl<'a, 'p> Wishes<'a, 'p> {
         [Errand::Food, Errand::Potions, Errand::Mana, Errand::Ammo].into_iter().map(cost).sum()
     }
 
-    /// The best piece it can wear and pay for. A clear improvement comes
-    /// first, then the biggest gain, then the lower price.
-    fn better_gear(
-        &self,
-        here: Position,
-        money: u32,
-        threshold: f64,
-        wanted: impl Fn(&Upgrade) -> bool,
-    ) -> Option<Upgrade> {
+    /// A clear improvement can cost all but supplies, fares and the gold it keeps.
+    /// Away shops replace the fare home in `saving` with both fares for the trip.
+    fn better_gear(&self, here: Position, fares: Option<u32>) -> Option<Upgrade> {
         let pack = self.pack;
         let (carried, vocation) = (pack.carried(self.world), pack.vocation());
         if self.kit.armed != Armed::Ready
@@ -951,6 +943,11 @@ impl<'a, 'p> Wishes<'a, 'p> {
         {
             return None;
         }
+        let away = fares.is_some();
+        let saving = if away { self.saving - pack.shops.fare_home } else { self.saving };
+        let money = self.gold.saturating_sub(fares.unwrap_or(0));
+        let share = self.budget(money);
+        let mut keep = None;
         let shops = self.knowledge.places_of(crate::knowledge::PlaceKind::Shop, here);
         let shops = shops.into_iter().filter(|p| !pack.shops.is_shunned(p.center, self.now));
         let wares = shops.flat_map(|p| self.knowledge.wares(&p.name).iter().map(move |w| (p.center, w)));
@@ -960,11 +957,28 @@ impl<'a, 'p> Wishes<'a, 'p> {
                 return None;
             }
             let (_, gain) = super::gear::improves(self.world, vocation, item)?;
-            let worn = self.world.item_types().gear(item)?.worth - gain;
-            let clear = f64::from(gain) >= threshold * f64::from(worn);
-            Some(Upgrade { item, price, gain, clear, reserve: 0 })
+            let items = self.world.item_types();
+            if items.get(item).map_or(1, |kind| kind.weight.max(1)) > self.world.stats.free_capacity {
+                return None;
+            }
+            let worn = items.gear(item)?.worth - gain;
+            // A smaller gain is only worth a local visit on the usual budget.
+            let travel = self.defs.travel.as_ref().filter(|d| gain >= d.gear_points);
+            let clear = travel.is_some_and(|d| f64::from(gain) >= d.gear_gain * f64::from(worn));
+            if !clear && price > share {
+                return None;
+            }
+            let mut reserve = 0;
+            if clear || away {
+                let defs = travel?;
+                reserve = *keep.get_or_insert_with(|| saving + defs.keep_gold + self.supplies_cost(here));
+                if price > money.saturating_sub(reserve) {
+                    return None;
+                }
+            }
+            Some(Upgrade { item, price, gain, clear, reserve })
         };
-        wares.filter_map(upgrade).filter(wanted).max_by_key(|g| (g.clear, g.gain, std::cmp::Reverse(g.price), g.item))
+        wares.filter_map(upgrade).max_by_key(|g| (away && g.clear, g.gain, std::cmp::Reverse(g.price), g.item))
     }
 
     /// What the vital things the bot lacks cost at the cheapest shop near it.
@@ -2546,6 +2560,65 @@ mod tests {
         assert_eq!(better(&world, 50), Some(SWORD));
         world.inventory[Slot::LeftHand] = Some(Item::new(SWORD));
         assert_eq!(better(&world, 50), Some(ARMOUR));
+    }
+
+    #[test]
+    fn it_will_not_sail_for_boots_worth_one_point_or_too_heavy_to_carry() {
+        use ot_data::items::{Gear, WornOn};
+
+        const BOOTS: u16 = 12;
+        let mut towns = crate::knowledge::tests::knowledge(&["....#.....", "..T.#...N.", "....#.....", "....#....."]);
+        towns.learn_wares("Rashid", vec![Ware { item: BOOTS, charges: 2, pays: 0 }]);
+        let there = Position::new(106, 102, 7);
+        let defs = behavior().pack;
+        let mut pack = Pack::of("knight").with_open_bag(0);
+        pack.shops.learn_balance(1000, 0.0);
+        let mut world = bot(Some(SWORD), None, true, 100);
+        world.containers.insert(0, crate::world::Container::default());
+        for (worth, capacity, goes) in [(1, 1500, false), (3, 1499, false), (3, 1500, true)] {
+            let mut types = items();
+            types.add(ot_data::ItemType { id: BOOTS, weight: 1500, ..Default::default() });
+            types.set_gear(BOOTS, Gear { on: WornOn::Feet, worth, line: String::new(), level: 0, vocations: vec![] });
+            world.set_items_for_tests(Rc::new(types));
+            world.stats.free_capacity = capacity;
+            let wishes = Wishes::new(&world, &towns, &pack, &defs, &ReflexDefs::default(), 0.0);
+            assert_eq!(wishes.worth_a_voyage(there, 140).is_some(), goes);
+        }
+    }
+
+    #[test]
+    fn even_for_an_empty_slot_it_spends_beyond_its_share_only_for_a_clear_gain() {
+        use ot_data::items::{Gear, WornOn};
+
+        const ARMOUR: u16 = 12;
+        let mut town = town();
+        let mut wares = town.wares("Rashid").to_vec();
+        wares.push(Ware { item: ARMOUR, charges: 1200, pays: 0 });
+        town.learn_wares("Rashid", wares);
+        let mut defs = defs();
+        defs.travel = behavior().pack.travel;
+        let buys = |worth, money| {
+            let mut types = items();
+            types.set_gear(ARMOUR, Gear { on: WornOn::Body, worth, line: String::new(), level: 0, vocations: vec![] });
+            let mut world = bot(Some(SWORD), None, true, 100);
+            world.set_items_for_tests(Rc::new(types));
+            world.containers.insert(0, crate::world::Container::default());
+            let mut pack = Pack::of("knight").with_open_bag(0);
+            pack.shops.fare_home = 40;
+            pack.shops.learn_balance(money, 0.0);
+            let wishes = Wishes::new(&world, &town, &pack, &defs, &ReflexDefs::default(), 0.0);
+            let mut shop = window(money);
+            shop.offers.push(offer(ARMOUR, 1200));
+            let visits = !wishes.shops_for(Errand::Gear, world.pos.unwrap()).is_empty();
+            let deal = wishes.next_deal(&shop, &[Errand::Gear], &mut a_visit());
+            assert_eq!(visits, deal.is_some());
+            visits
+        };
+        // Eight hams at 8, the fare home and 100 gold to keep.
+        assert!(buys(3, 1404));
+        assert!(!buys(3, 1403));
+        assert!(!buys(2, 1404));
+        assert!(buys(2, 3000), "a small improvement still fits the usual share");
     }
 
     #[test]

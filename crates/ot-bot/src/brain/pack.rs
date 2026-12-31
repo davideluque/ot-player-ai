@@ -73,6 +73,8 @@ pub struct PackDefs {
     pub supplies: Option<Supplies>,
     /// `None`: the bot takes nothing to the bank.
     pub savings: Option<super::banking::Savings>,
+    /// What it sets aside for travel and when it will sail for better gear.
+    pub travel: Option<super::travel::TravelDefs>,
     /// By vocation, in small letters: what a bot left with nothing to fight
     /// with buys, the first on its list that it can pay for.
     pub weapons: std::collections::HashMap<String, Vec<String>>,
