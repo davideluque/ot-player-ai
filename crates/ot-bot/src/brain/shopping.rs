@@ -250,17 +250,25 @@ impl Memory {
     }
 
     pub(super) fn bid(&self, knowledge: &Knowledge, here: Position, item: u16) -> u32 {
+        self.bids(knowledge, here, item).map(|(_, pays)| pays).max().unwrap_or(0)
+    }
+
+    /// Which shops buy it, and for how much.
+    fn bids<'a>(
+        &'a self,
+        knowledge: &'a Knowledge,
+        here: Position,
+        item: u16,
+    ) -> impl Iterator<Item = (Position, u32)> + 'a {
         knowledge
             .places_of(crate::knowledge::PlaceKind::Shop, here)
             .into_iter()
-            .filter(|place| !self.is_not_dealt(place.center, Errand::Sell, item))
-            .flat_map(|place| {
+            .filter(move |place| !self.is_not_dealt(place.center, Errand::Sell, item))
+            .flat_map(move |place| {
                 let seen = self.pays_less.iter().find(|&&(at, id, _)| (at, id) == (place.center, item));
-                let wares = knowledge.wares(&place.name).iter().filter(|ware| ware.item == item);
-                wares.map(move |ware| seen.map_or(ware.pays, |&(.., pays)| pays))
+                let wares = knowledge.wares(&place.name).iter().filter(move |ware| ware.item == item);
+                wares.map(move |ware| (place.center, seen.map_or(ware.pays, |&(.., pays)| pays)))
             })
-            .max()
-            .unwrap_or(0)
     }
 
     fn is_futile(&self, errand: Errand, now: f64) -> bool {
@@ -1138,7 +1146,11 @@ impl<'a, 'p> Wishes<'a, 'p> {
         });
         let amount = marked.min(sales.get(&item).copied().unwrap_or(0));
         let find = amount > 0 && self.pack.collectible(loot, self.world, self.knowledge, item);
-        let best = self.world.pos.filter(|_| find).map_or(0, |here| self.pack.shops.bid(self.knowledge, here, item));
+        let shops = &self.pack.shops;
+        let bids = self.world.pos.filter(|_| find).map(|here| shops.bids(self.knowledge, here, item));
+        // A shop where it gets nowhere pays nothing.
+        let within_reach = bids.into_iter().flatten().filter(|(shop, _)| !shops.is_shunned(*shop, self.now));
+        let best = within_reach.map(|(_, pays)| pays).max().unwrap_or(0);
         // Nobody lets a find go for a few coins when another pays well for it.
         if pays >= best.div_ceil(2) {
             amount
@@ -2397,6 +2409,22 @@ steps = [{ depot = "store" }, { shop = ["sell"] }, { wait = 100 }]"#,
             assert_eq!(wants.next_deal(&shop, &[Errand::Sell], &mut a_visit()).is_some(), learned);
             pack.shops.learn_the_list(there, town.wares("Rashid"), &shop);
         }
+        // While it shuns the best buyer, the next one will do.
+        let mut other = town.places.iter().find(|p| p.name == "Rashid").unwrap().clone();
+        (other.name, other.center.x) = ("Next door".into(), other.center.x + 1);
+        town.learn_wares(&other.name, vec![bid(60)]);
+        town.places.push(other);
+        pack.shops.pays_less.clear();
+        for shunned in [false, true] {
+            if shunned {
+                pack.shops.shunned.push((there, SHUN_SECONDS));
+            }
+            let wants = Wishes::new(&world, &town, &pack, &defs, &ReflexDefs::default(), 2.0);
+            assert_eq!(wants.shops_for(Errand::Sell, world.pos.unwrap()).len(), 1);
+            assert_eq!(wants.served_by(Errand::Sell, &bid(60)), shunned);
+        }
+        pack.shops.shunned.clear();
+        town.places.pop();
         // More than it had heard is welcome, and it still sets out for what it had heard.
         town.learn_wares("Rashid", vec![bid(60)]);
         shop.offers.last_mut().unwrap().sell_price = 200;
