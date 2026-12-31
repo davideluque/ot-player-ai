@@ -145,6 +145,16 @@ pub struct Quarrels {
 }
 
 impl Brain {
+    pub(super) fn remember_theft(&mut self, now: f64) {
+        if let Some(thief) = self.pack.robbed_by.take() {
+            self.shared.people.borrow_mut().stole(&thief, now);
+            if !self.goes_along_with(&thief) {
+                let patient = self.personality.patient;
+                self.quarrels.wronged(&thief, Wrong::Stole, patient, &mut self.rng, now);
+            }
+        }
+    }
+
     pub(super) fn mood_for<'a>(
         &self,
         name: &str,

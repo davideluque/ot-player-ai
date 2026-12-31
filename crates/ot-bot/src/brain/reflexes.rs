@@ -16,6 +16,11 @@ use super::duel::LET_GO_SECONDS;
 use super::dull::Dull;
 use super::pace::{self, Pace, Sight};
 use super::pieces::Surroundings;
+use super::temperament::People;
+use super::{
+    band, clearing, company, duel, flight, hunting, needs, pack, supplies, tree, Brain, Fight, Hunt, Topic,
+    BESIEGED_SECONDS, MANA_OUT, SETS_OUT_SECONDS,
+};
 use crate::mover::{MoveState, Mover};
 use crate::rng::Rng;
 use crate::world::{Container, Creature, Event, Inventory, World};
@@ -25,6 +30,7 @@ use ot_game::deed::Speech;
 use ot_game::report::Notice;
 use ot_game::{Conditions, CreatureKind, Place, Position, Rules, Skull, Slot};
 use ot_game::{Deed, Stance};
+use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 
 pub(super) fn marked_foe(foe: &Creature) -> bool {
@@ -2111,6 +2117,190 @@ pub fn reach(items: &ItemTypes, inventory: &Inventory, quiver: Option<&Container
 /// The body's slots for what is held in the hands, and the belt for ammunition.
 pub const HANDS: [Slot; 2] = [Slot::RightHand, Slot::LeftHand];
 pub const BELT: Slot = Slot::Belt;
+
+impl Brain {
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn react_to_danger(
+        &mut self,
+        world: &World,
+        hunt: &Hunt,
+        fight: &mut Fight<'_>,
+        people: &mut People,
+        is_bot: &dyn Fn(&str) -> bool,
+        now: f64,
+        out: &mut Vec<Deed>,
+    ) -> (Option<Urge>, bool) {
+        let Hunt { hunter, own_plans, .. } = *hunt;
+        let supplies::Stock { kit, mana, keeps_mana, .. } = hunt.stock;
+        let Fight { here, nearby, brave, bare, careful, harmless, walking, .. } = *fight;
+        let blows = &nearby.blows;
+        let goals = &self.behavior.goals;
+        let defs = &self.behavior.reflexes;
+        let duel::Response { monsters, advice, .. } = fight.response;
+        let help = fight.response.help.take();
+        let duel::Advice { fights, runs, away, stays, .. } = advice;
+        let around = Surroundings {
+            world,
+            knowledge: &self.shared.knowledge,
+            claims: &self.shared.claims,
+            owner: self.shared.owner,
+        };
+        let vocation = self.shared.vocation(world);
+        let leaving = self.making_room.is_some();
+        let thirsty = (self.reflexes.target().is_some() || monsters > 0)
+            && keeps_mana.is_some_and(|keeps| world.stats.mana < keeps)
+            && self.reflexes.stands_a_round(defs, world, &self.shared.knowledge, now);
+        let parched = (self.drained && self.wont_mend) || thirsty;
+        // What it came for, or came along for with the one that leads them.
+        let grounds = &self.shared.knowledge.grounds;
+        let own = self.trip.filter(|_| !self.trip_over);
+        self.shared.bands.borrow_mut().heads_for(self.shared.owner, own);
+        let goes_with = self.shared.bands.borrow().goes_with(self.shared.owner);
+        let (ground, party) = goes_with.unwrap_or((own, hunter.party));
+        let ground = ground.and_then(|i| grounds.get(i));
+        let going = hunting::Hunter { party, ..hunter };
+        let ground = ground.filter(|ground| hunter.courage.is_some() && hunting::suits(ground, &going));
+        let mut hunts = Cow::Borrowed(ground.map_or(&[][..], |ground| &ground.monsters));
+        // On any errand it does not wait for the first blow of what stands in the only way.
+        let mut closes = None;
+        if help.is_none() && !self.fleeing && kit.armed == pack::Armed::Ready {
+            let (knowledge, mover) = (&self.shared.knowledge, &self.mover);
+            let eye = clearing::Eye { world, knowledge, mover, hunter: &going, now };
+            let bands = self.shared.bands.borrow();
+            let with = self.company.with();
+            closes = self.clearing.tick(&eye, |name| {
+                with.is_some_and(|with| with.eq_ignore_ascii_case(name)) || bands.hunts_beside(self.shared.owner, name)
+            });
+        } else {
+            self.clearing.forget();
+        }
+        self.reflexes.clears(closes, defs, &mut self.mover, now, out);
+        // And whatever else is at it that it is up to, on a hunt or not.
+        let attacking = self.reflexes.monsters_attacking(defs, world, now);
+        let names = attacking.iter().filter_map(|id| Some(&world.creatures.get(id)?.name));
+        let up_to = |name: &&String| hunting::takes_on(&self.shared.knowledge, name, &going);
+        let others: Vec<(String, u32)> = names.filter(up_to).map(|name| (name.clone(), 1)).collect();
+        if !others.is_empty() {
+            hunts.to_mut().extend(others);
+        }
+        let hunts = &hunts[..];
+        // Home from a hunt or to a shop it still wants after a flight; to hunt it does not.
+        let goes_on = self.chooser.current.is_some_and(|cur| {
+            let hunts = goals[cur].satisfies.iter().any(|(need, _)| *need == needs::Need::Hunt);
+            self.trip_over || (!hunts && self.plans[cur].leads_somewhere())
+        });
+        let about = (self.chooser.current, self.trip_over, harmless);
+        if std::mem::replace(&mut self.about, about) != about {
+            self.turned_at = now;
+        }
+        let me = Me {
+            carried: self.pack.carried(world),
+            vocation,
+            brave,
+            careful,
+            fights,
+            harmless,
+            on_its_way: walking || now - self.turned_at < SETS_OUT_SECONDS,
+            in_company: !own_plans,
+            runs,
+            away,
+            leaving,
+            stays,
+            parched,
+            bare,
+            hunts,
+            // Without mana for a shot, and none to come, there is nobody it could fight.
+            hunting: self.plan_fights && !(self.drained && self.wont_mend && mana < MANA_OUT),
+        };
+        // Healing needs no hands: it goes on beside whatever else is done. Only
+        // one thing at a time waits for the server's answer, though: "Sorry, not
+        // possible." must not be taken for the answer to something else.
+        let asked_lately = now - self.pack.last_request() <= ANSWER_SECONDS;
+        let mut remedy = if asked_lately {
+            self.reflexes.notices_wounds(defs, world, me, now);
+            None
+        } else {
+            self.reflexes.heal(defs, &around, me, &mut self.rng, now, out)
+        };
+        // A plan that fights of its own accord sees to the monsters at it itself.
+        // A player it has made up its mind to fight is not the plan's business.
+        let monster = |id: &u32| world.creatures.get(id).is_none_or(|c| c.kind != CreatureKind::Player);
+        let urge = match self.reflexes.urge(defs, &around, me, now).or(help) {
+            Some(Urge::Fight { id }) if (self.plan_fights || !own_plans) && monster(&id) => None,
+            urge => urge,
+        };
+        let free = !asked_lately && !self.reflexes.remedy_pending(now);
+        if free && remedy.is_none() && blows.is_empty() && fights.is_none() && !self.company.is_leaving() {
+            let with = self.company.with();
+            let ally = |r: &Reflexes, c: &crate::world::Creature| {
+                let bands = self.shared.bands.borrow();
+                let together =
+                    company::in_a_party(c.party_shield) || with.is_some_and(|n| n.eq_ignore_ascii_case(&c.name));
+                together
+                    && !(bands.two_mages(around.owner) && bands.hunts_beside(around.owner, &c.name))
+                    && r.may_aid(&self.pack, people, c, is_bot(&c.name), band::Aid::Spell, now)
+            };
+            remedy = self.reflexes.heal_friend(defs, &around, me, &self.pack, ally, &mut self.rng, now, out);
+        }
+        if free && remedy.is_none() {
+            // Never in a fight the bot started itself, nor at a friend, who hardly meant it.
+            let lawful =
+                |name: &str| !people.picked_on(name, now) && !people.tie(name).good() && !self.hunts_beside(name);
+            let fights = fights.filter(|&id| {
+                urge == Some(Urge::Fight { id }) && world.creatures.get(&id).is_some_and(|c| lawful(&c.name))
+            });
+            let attack = self.reflexes.strike(defs, &around, Me { fights, ..me }, &mut self.rng, now, out);
+            if let Some(what) = attack {
+                if let Some(foe) = self.target(world).filter(|c| c.kind == CreatureKind::Player) {
+                    let log = format!("answers {} with {what}", foe.name);
+                    self.notes.push(Topic::Fight.story(format!("fights back with {what}")).in_log(log));
+                }
+            }
+        }
+        self.show_remedy_and_eat(world, remedy, now, out);
+        self.wait_out_siege(world, now);
+        self.update_alarm(urge.as_ref(), out);
+        let danger = flight::Danger { here, kit, blows, runs, attacking: &attacking };
+        let fleeing = matches!(urge, Some(reflexes::Urge::Flee { .. }));
+        let sets_out = fleeing && !self.fleeing;
+        if sets_out {
+            self.start_flight(world, &danger, goes_on, people, now, out);
+        }
+        self.check_plan_in_flight(fleeing, sets_out, &danger, leaving, now);
+        self.update_escape(world, fleeing, urge.as_ref(), now);
+        (urge, asked_lately)
+    }
+
+    fn show_remedy_and_eat(&mut self, world: &World, remedy: Option<String>, now: f64, out: &mut Vec<Deed>) {
+        if let Some(remedy) = remedy {
+            self.status.reflex = remedy;
+            self.reflex_shown_until = now + 3.0;
+        } else if now >= self.reflex_shown_until {
+            self.status.reflex.clear();
+        }
+        // Nor does what the bot carries: the backpack stays open, and it eats.
+        if !self.reflexes.remedy_pending(now) {
+            self.pack.tick(world, now, &mut self.rng, out);
+            if let Some(eat) = &self.behavior.pack.eat {
+                if let Some(meal) = self.pack.eat(eat, world, &self.shared.knowledge, &mut self.rng, now, out) {
+                    self.status.reflex = meal;
+                    self.reflex_shown_until = now + 3.0;
+                }
+            }
+        }
+    }
+
+    fn wait_out_siege(&mut self, world: &World, now: f64) {
+        // What waits outside goes away sooner when nobody is there.
+        if self.reflexes.besieged(now)
+            && self.break_for.is_none()
+            && !tree::held_by_a_fight(world, &self.shared.knowledge)
+        {
+            self.notes.push("logs off until what waits outside has gone".into());
+            self.break_for = Some(self.rng.range(BESIEGED_SECONDS.0, BESIEGED_SECONDS.1));
+        }
+    }
+}
 
 #[cfg(test)]
 mod tests {

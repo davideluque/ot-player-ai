@@ -7,7 +7,9 @@
 //! other stops or leaves.
 
 use super::temperament::{People, Temperament};
-use super::{nature, pace, pack, pieces, reflexes, supplies, tree, Brain, RealPlayers, MANA_OUT};
+use super::{
+    nature, pace, pack, pieces, reflexes, supplies, tree, Brain, Fight, Hunt, Nearby, RealPlayers, Stance, MANA_OUT,
+};
 use crate::api::stories::Story;
 use crate::day::Fact;
 use crate::knowledge::Knowledge;
@@ -566,7 +568,75 @@ pub(super) struct Response {
 }
 
 impl Brain {
-    pub(super) fn face_players(
+    /// Whether the bot may fight this player at all: another bot that this
+    /// program has in the game, or anybody once the switch for real players is on.
+    pub(super) fn may_fight(&self, name: &str) -> bool {
+        let online = self.shared.online.borrow();
+        self.behavior.temperaments.real_players == RealPlayers::Full || online.contains(&name.to_lowercase())
+    }
+
+    fn names_of_attackers(&self, world: &World, now: f64) -> Vec<String> {
+        let name = |id: u32| world.creatures.get(&id).map(|c| c.name.clone());
+        let blows = self.reflexes.blows_of_players(world, now).into_iter();
+        blows.filter(|(_, at)| now - at <= LET_GO_SECONDS).filter_map(|(id, _)| name(id)).collect()
+    }
+
+    /// Drops any target the bot may not fight, whatever led to it.
+    pub(super) fn keep_the_peace(&mut self, world: &World, now: f64, out: &mut Vec<Deed>) {
+        // One who attacks may be fought off, and nobody a moment longer than they do.
+        let defends = self.behavior.temperaments.real_players == RealPlayers::Defend;
+        let attackers = if defends { self.names_of_attackers(world, now) } else { Vec::new() };
+        let helping = self.reflexes.helping.and_then(|id| world.creatures.get(&id));
+        let may_fight = |name: &str| {
+            self.may_fight(name)
+                || attackers.iter().any(|at| at == name)
+                || (defends && helping.is_some_and(|c| c.name == name))
+        };
+        let may_fight: Vec<String> = world
+            .visible_creatures()
+            .filter(|c| c.kind == CreatureKind::Player && may_fight(&c.name))
+            .map(|c| c.name.clone())
+            .collect();
+        let may_fight = |name: &str| may_fight.iter().any(|may| may == name);
+        self.reflexes.keep_the_peace(world, may_fight, out);
+    }
+
+    pub(super) fn set_fight_modes(&mut self, out: &mut Vec<Deed>) {
+        // Balanced, and standing its ground: the bot does its own walking in a fight.
+        if !std::mem::replace(&mut self.fight_modes_sent, true) {
+            out.push(Deed::FightModes { fight: Stance::Balanced, chase: false, secure: true });
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn assess_threats<'a>(
+        &mut self,
+        world: &World,
+        here: Position,
+        nearby: &'a Nearby,
+        hunt: &Hunt,
+        walking: bool,
+        people: &mut People,
+        now: f64,
+        out: &mut Vec<Deed>,
+    ) -> Fight<'a> {
+        let Nearby { ref blows, watching, gives_way, .. } = *nearby;
+        let Hunt { hunter, with, careful, .. } = *hunt;
+        for (id, last) in blows {
+            if let Some(attacker) = world.creatures.get(id) {
+                people.hurt(&attacker.name, *last);
+            }
+        }
+        let brave = self.personality.brave;
+        let bare = self.bare;
+        let careful = careful || bare || watching;
+        let harmless = self.is_harmless(hunter, &hunt.stock, now);
+        let encounter = Encounter { here, blows, gives_way, harmless, with };
+        let response = self.face_players(world, encounter, &hunt.stock, people, now, out);
+        Fight { here, nearby, brave, bare, careful, harmless, walking, response }
+    }
+
+    fn face_players(
         &mut self,
         world: &World,
         encounter: Encounter,

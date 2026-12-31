@@ -1,6 +1,7 @@
 //! When danger interrupts a plan, and what is left of it after a flight.
 
 use super::temperament::People;
+use super::tree;
 use super::{
     back_at, close_a_stray_shop, pack, pieces, reflexes, Brain, Story, Topic, World, AFTER_A_FLIGHT_SECONDS,
     CROWDED_SECONDS, HEALTH_TO_LOOT, IN_TROUBLE_SHARE, RAN_BEFORE_SECONDS,
@@ -158,5 +159,44 @@ impl Brain {
         self.status.doing = "hunting".into();
         self.mover.tick(world, now, &mut self.rng, out);
         self.voice.tick(now, out);
+    }
+
+    pub(super) fn walk_to_safety(&mut self, world: &World, in_company: bool, now: f64, out: &mut Vec<Deed>) -> bool {
+        let around = pieces::Surroundings {
+            world,
+            knowledge: &self.shared.knowledge,
+            claims: &self.shared.claims,
+            owner: self.shared.owner,
+        };
+        // With somebody else it goes where they go; alone again, it still wants to get out.
+        if in_company {
+            let safe = world.pos.is_some_and(|here| self.shared.knowledge.is_safe(here));
+            self.gets_out = self.gets_out.filter(|_| !safe).map(|_| now);
+        }
+        let way_out = self.gets_out.filter(|_| !in_company && !self.to_shelter);
+        let way_out = way_out.map(|since| tree::way_out(&around, &mut self.mover, since, now));
+        match way_out {
+            Some(tree::WayOut::Over) => self.gets_out = None,
+            Some(tree::WayOut::To(shelter)) => {
+                // Whatever plan was tried meanwhile gives way to that walk, and to what
+                // is at it on the way.
+                self.finds.forget_the_job();
+                if std::mem::take(&mut self.plan_fights) {
+                    self.reflexes.disengage(out);
+                }
+                if let Some(cur) = self.chooser.current {
+                    self.plans[cur].reset(&mut self.mover, &mut self.voice);
+                }
+                self.mover.go(shelter, 0, now);
+            }
+            Some(tree::WayOut::Walks | tree::WayOut::Shut) | None => {}
+        }
+        let gets_out = matches!(way_out, Some(tree::WayOut::Walks | tree::WayOut::To(_)));
+        // Nor does it walk on there by the side, whatever it does next.
+        let walked = std::mem::replace(&mut self.walks_out, gets_out);
+        if walked && matches!(way_out, Some(tree::WayOut::Over | tree::WayOut::Shut)) {
+            self.mover.stop();
+        }
+        gets_out
     }
 }

@@ -8,6 +8,7 @@
 //! that player may have dropped it, or be about to pick it up.
 
 use super::pack::{Loot, Pack, BACK};
+use super::{bodies, Brain};
 use crate::knowledge::Knowledge;
 use crate::mover::{MoveState, Mover};
 use crate::rng::Rng;
@@ -317,6 +318,51 @@ impl Finds {
             let there = eyes.top(*at).is_some_and(|(_, item)| item.id == *id);
             (!in_view || there) && now - seen.last_seen < FORGET_SECONDS
         });
+    }
+}
+
+impl Brain {
+    pub(super) fn watch_loot(
+        &mut self,
+        world: &World,
+        gives_way: bool,
+        is_bot: &dyn Fn(&str) -> bool,
+        now: f64,
+        out: &mut Vec<Deed>,
+    ) -> bool {
+        // What lies about is noted whatever the bot is doing: a thing dropped
+        // while it fought is still known to have been dropped by somebody.
+        let steals_from_real = self.behavior.temperaments.steal_from_real_players && !gives_way;
+        if let Some(loot) = &self.behavior.pack.loot {
+            let eyes = Eyes { world, knowledge: &self.shared.knowledge, loot, is_bot };
+            self.finds.watch(&eyes, &self.pack, &mut self.rng, now);
+            let players_too = steals_from_real;
+            let (knowledge, is_bot) = (&*self.shared.knowledge, is_bot);
+            let curious = bodies::curiosity(self.personality.greedy);
+            let eyes = bodies::Eyes { world, knowledge, is_bot, curious, players_too };
+            let given_up = self.pack.minds_whose_it_is(&eyes, &mut self.rng, now, out);
+            if given_up.is_some_and(|at| self.mover.goal() == Some(at)) {
+                self.mover.stop();
+            }
+        }
+        steals_from_real
+    }
+
+    pub(super) fn loot_after_fight(&mut self, world: &World, own_plans: bool, now: f64, out: &mut Vec<Deed>) -> bool {
+        // The fight is over: what fell right here is seen to before going on. A plan
+        // that hunts does so by itself, and goes further for it.
+        if let (Some(loot), false) = (&self.behavior.pack.loot, self.plan_fights || !own_plans) {
+            let (knowledge, hold) = (&self.shared.knowledge, self.reflexes.remedy_pending(now));
+            // What it was fighting has just fallen, and nothing else is at it.
+            self.pack.watch_on_the_way(world, knowledge, None, now);
+            if self.pack.loot_in_reach(loot, world, knowledge, &mut self.mover, &mut self.rng, hold, now, out) {
+                self.status.activity = "looting".into();
+                self.status.doing = "hunting".into();
+                self.voice.tick(now, out);
+                return true;
+            }
+        }
+        false
     }
 }
 

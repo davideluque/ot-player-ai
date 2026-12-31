@@ -11,6 +11,9 @@ use super::gifts::{Gifts, Short};
 use super::hunting::{self, Hunter};
 use super::relations::Tie;
 use super::tree::{Ctx, Status};
+use super::{
+    gifts, pack, reflexes, Brain, World, EVALUATE_EVERY, HEALTH_TO_GO_ALONG, SETTLE_IN_SECONDS, THROWS_TO_LEAD,
+};
 use crate::knowledge::PlaceKind;
 use crate::mover::{MoveState, Mover};
 use ot_game::{Deed, PartyMark, Position};
@@ -656,6 +659,136 @@ impl LookingBack {
             }
         }
         self.fetching = None;
+    }
+}
+
+impl Brain {
+    /// One it hunts with, or a friend.
+    pub(super) fn goes_along_with(&self, name: &str) -> bool {
+        self.hunts_beside(name) || self.shared.people.borrow().tie(name).good()
+    }
+
+    pub(super) fn hunts_beside(&self, name: &str) -> bool {
+        self.company.with().is_some_and(|with| with.eq_ignore_ascii_case(name))
+            || self.shared.bands.borrow().hunts_beside(self.shared.owner, name)
+    }
+
+    /// Lets the other bots know how things stand, so that they can ask it along.
+    pub(super) fn tell_the_others(
+        &mut self,
+        world: &World,
+        kit: &pack::Kit,
+        wants_hunts: bool,
+        hunt_cut: f64,
+        now: f64,
+    ) {
+        let Some(at) = world.pos else { return };
+        let owner = self.shared.owner;
+        let busy = self.company.with().is_some()
+            || self.trip.is_some()
+            || self.trip_over
+            || self.plan_fights
+            || self.alarmed
+            || self.at_a_counter
+            || self.making_room.is_some()
+            || self.shared.bands.borrow().leads(owner);
+        // Just arrived, it has not yet looked at what it has on it.
+        let settled = self.in_the_game_since.is_some_and(|since| now - since >= SETTLE_IN_SECONDS + EVALUATE_EVERY);
+        let fit = settled
+            && wants_hunts
+            && kit.armed == pack::Armed::Ready
+            && self.pack.throws_left(world).is_none_or(|left| left >= THROWS_TO_LEAD)
+            && !self.spent
+            && !self.gathers_mana
+            && !self.needy
+            && !self.unload
+            && self.can_hunt
+            && reflexes::health_share(world) >= HEALTH_TO_GO_ALONG;
+        let weapon = self.pack.fights_with(world);
+        let in_front = weapon == Some(ot_data::items::WeaponKind::Melee);
+        let defs = &self.behavior.reflexes;
+        let knowledge = &self.shared.knowledge;
+        let vocation = self.pack.vocation();
+        let stats = &world.stats;
+        let healer = defs.heal.is_some()
+            && knowledge.healing_others.iter().any(|s| {
+                s.castable_by(vocation, u32::from(stats.level))
+                    && s.magic_level <= u32::from(stats.magic_level)
+                    && s.mana <= stats.max_mana
+            });
+        let dry = healer && self.reflexes.friend_spell(world, knowledge, vocation, None, now).is_none();
+        let empty = dry || self.reflexes.has_nothing_left(defs, world, vocation, self.pack.at_hand(world));
+        let out = kit.armed == pack::Armed::Empty
+            || (empty && !self.reflexes.has_mana_potion(defs, world, vocation, self.pack.at_hand(world), now));
+        self.out_since = out.then(|| self.out_since.unwrap_or(now));
+        let exhausted = self.out_since.is_some_and(|since| now - since >= 45.0);
+        let bitten_by = if !in_front && self.shared.bands.borrow().follows(owner) {
+            self.reflexes
+                .monsters_attacking(defs, world, now)
+                .into_iter()
+                .filter(|id| self.reflexes.struck_lately(*id, defs, now) && world.creatures[id].pos.distance(at) <= 2)
+                .collect()
+        } else {
+            Vec::new()
+        };
+        let mate = Mate {
+            name: self.shared.name.clone(),
+            in_front,
+            mage: !in_front && world.rules.characters.fights_with(vocation) == Some(ot_game::rules::FightsWith::Wand),
+            healer,
+            exhausted,
+            bitten_by,
+            level: u32::from(world.stats.level),
+            max_health: world.stats.max_health,
+            hunt_cut,
+            brave: self.personality.brave,
+            at,
+            fit,
+            idle: !busy,
+            still: settled && self.stands_about(world, now),
+            short: match &self.behavior.reflexes.heal {
+                _ if !settled || busy || self.behavior.relations.gifts.is_none() => gifts::Short::default(),
+                heal => {
+                    let potions = heal.as_ref().map_or(&[][..], |heal| heal.potions.as_slice());
+                    let (knowledge, defs) = (&self.shared.knowledge, &self.behavior.pack);
+                    let short = gifts::Short::of(world, knowledge, &self.pack, defs, potions);
+                    gifts::Short { in_need: self.wont_mend, ..short }
+                }
+            },
+        };
+        self.shared.bands.borrow_mut().report(owner, mate);
+    }
+
+    /// Leading a band: waits for those behind; and when the plan it was for is
+    /// over, however it ended, so is the band.
+    pub(super) fn lead(&mut self, world: &World, now: f64) {
+        let owner = self.shared.owner;
+        if !self.shared.bands.borrow().leads(owner) {
+            if self.band_goal.take().is_some() {
+                self.looking_back = LookingBack::default();
+                self.company.leave_party_soon(now);
+            }
+            return;
+        }
+        let goal = *self.band_goal.get_or_insert(self.chooser.current.unwrap_or(usize::MAX));
+        if self.chooser.current != Some(goal) {
+            self.shared.bands.borrow_mut().dissolve(owner);
+            return;
+        }
+        // Before they set out nobody is behind yet.
+        if self.trip.is_none() && !self.trip_over {
+            return;
+        }
+        // Clear the doorway or landing first.
+        let clear = world.pos.is_some_and(|here| !self.shared.knowledge.is_door_or_landing(here));
+        // On a hunt, what lies there from the fight is part of it.
+        let loots = self.plan_fights && self.pack.has_bodies_of_its_own();
+        let free = self.reflexes.target().is_none() && !loots;
+        let mover = (clear && free).then_some(&mut self.mover);
+        let lost = self.looking_back.tick(&mut self.shared.bands.borrow_mut(), owner, world, mover, now);
+        for name in lost {
+            self.notes.push(format!("goes on without {name}").into());
+        }
     }
 }
 

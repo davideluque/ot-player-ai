@@ -12,6 +12,7 @@ use super::reflexes::{self, ReflexDefs, Reflexes};
 use super::shopping::{Errand, Shopping};
 use super::temperament::{People, Temperament};
 use super::travel::{Journey, Sailing};
+use super::{duel, needs, Brain, Fact, Fight, Hunt, Nearby, AFTER_A_FLIGHT_SECONDS};
 use crate::api::stories::{Story, Topic};
 use crate::config::Personality;
 use crate::knowledge::{Claims, Knowledge};
@@ -1608,6 +1609,154 @@ impl Node {
                 given_up.clear();
             }
         }
+    }
+}
+
+pub(super) struct Players<'a> {
+    pub(super) is_bot: &'a dyn Fn(&str) -> bool,
+    pub(super) fair_game: &'a dyn Fn(&str) -> bool,
+    pub(super) hands_off: bool,
+    pub(super) steals_from_real: bool,
+}
+
+impl Brain {
+    /// The plan under way starts over later: something else needs the legs, which
+    /// were on their way to `before` until now.
+    pub(super) fn put_the_plan_off(&mut self, before: Option<(Position, u32)>, now: f64) {
+        let errand = self.mover.errand().filter(|errand| Some(*errand) != before);
+        if let Some(cur) = self.chooser.current {
+            self.plans[cur].reset(&mut self.mover, &mut self.voice);
+        }
+        self.finds.forget_the_job();
+        // The plan has let go of its own walk; the new one goes on.
+        if let Some((to, near)) = errand {
+            self.mover.go(to, near, now);
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn run_plan(
+        &mut self,
+        world: &World,
+        cur: usize,
+        hunt: &Hunt,
+        fight: &Fight<'_>,
+        players: Players<'_>,
+        people: &mut People,
+        now: f64,
+        out: &mut Vec<Deed>,
+    ) -> (bool, bool) {
+        let goals = &self.behavior.goals;
+        let Hunt { hunter, hunt_pace, .. } = *hunt;
+        let Nearby { island, beginner, .. } = *fight.nearby;
+        let duel::Response { begins, ref easy, hides, .. } = fight.response;
+        let bare = fight.bare;
+        let Players { is_bot, fair_game, hands_off, steals_from_real } = players;
+        let night = self.night();
+        let mut ctx = Ctx {
+            now,
+            world,
+            rng: &mut self.rng,
+            mover: &mut self.mover,
+            voice: &mut self.voice,
+            knowledge: &self.shared.knowledge,
+            claims: &self.shared.claims,
+            bands: &self.shared.bands,
+            company: &self.behavior.company,
+            waiting_for_band: self.looking_back.waiting(),
+            owner: self.shared.owner,
+            out,
+            trail: vec![goals[cur].name.clone()],
+            activity: String::new(),
+            acted: false,
+            ran_from: &mut self.ran_from,
+            reflexes: &mut self.reflexes,
+            quarrels: &mut self.quarrels,
+            beginner,
+            begins,
+            easy,
+            prowl: &mut self.prowl,
+            hides,
+            rescuer: &mut self.rescuer,
+            bare,
+            reflex_defs: &self.behavior.reflexes,
+            pack: &mut self.pack,
+            pack_defs: &self.behavior.pack,
+            hunter,
+            hunt_memory: self.behavior.hunt_memory.filter(|_| !island),
+            trip: &mut self.trip,
+            trip_over: &mut self.trip_over,
+            hunt_pace,
+            hunted: &mut self.hunted,
+            daring: &mut self.daring,
+            journey: &mut self.journey,
+            fights: false,
+            shopping: false,
+            temper: &self.temper,
+            people,
+            fair_game,
+            banking: false,
+            finds: &mut self.finds,
+            is_bot,
+            hands_off,
+            steals_from_real,
+            personality: &self.personality,
+            stretch: 1.0,
+            break_for: &mut self.break_for,
+            night,
+            clock: (self.clock)(),
+        };
+        self.at_its_plan = true;
+        let status = self.plans[cur].tick(&mut ctx);
+        let activity = std::mem::take(&mut ctx.activity);
+        let fights = ctx.fights && status == Status::Running;
+        let at_a_shop = ctx.shopping && status == Status::Running;
+        let at_the_bank = ctx.banking && status == Status::Running;
+        // The fighting step is over: let go of whatever it was fighting.
+        if std::mem::replace(&mut self.plan_fights, fights) && !fights {
+            self.reflexes.disengage(out);
+            self.pack.leave_the_bodies(out);
+        }
+        match status {
+            Status::Running => {
+                self.was_at.clone_from(&activity);
+                self.status.activity = activity;
+            }
+            done => self.finish_plan(world, cur, done, people, now),
+        }
+        (at_a_shop, at_the_bank)
+    }
+
+    fn finish_plan(&mut self, world: &World, cur: usize, done: Status, people: &mut People, now: f64) {
+        let goals = &self.behavior.goals;
+        (self.trip, self.trip_over) = (None, false);
+        // For the log: what it was at when the plan came to nothing.
+        if let Status::Failure(reason) = done {
+            let (goal, step) = (&goals[cur].name, &self.was_at);
+            let (walk, failure) = match reason {
+                Reason::Walk(why) => (self.mover.trouble(), Some(why.words())),
+                _ => (None, None),
+            };
+            self.notes.push(Story::gives_up(goal, step, walk, failure));
+            people.facts.push(Fact::GaveUp(goal.clone(), reason));
+            let just_fled = self.fled_at.is_some_and(|at| now - at < AFTER_A_FLIGHT_SECONDS);
+            if just_fled && !world.pos.is_some_and(|here| self.shared.knowledge.is_safe(here)) {
+                self.mover.stop();
+                self.gets_out.get_or_insert(now);
+            }
+        }
+        // A plan whose steps were all skipped has seen to nothing.
+        // And after a hunt that was cut short it still wants to hunt.
+        let hunted = std::mem::replace(&mut self.hunted, 1.0);
+        if done == Status::Success {
+            for (need, amount) in &goals[cur].satisfies {
+                let share = if *need == needs::Need::Hunt { hunted } else { 1.0 };
+                self.needs.ease(*need, amount * share);
+            }
+        }
+        self.chooser.finished(goals, matches!(done, Status::Failure(_)), now);
+        self.finds.forget_the_job();
+        self.status.plans_done += u32::from(done == Status::Success);
     }
 }
 

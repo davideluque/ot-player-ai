@@ -1,5 +1,7 @@
 //! What the bot has to fight and heal with, and where that lets it hunt.
 
+use super::data::GoalDef;
+use super::{banking, pieces, Hunt, MANA_OUT, MANA_SPENT, UNLOAD_PAUSE_SECONDS};
 use super::{hunting, pack, reflexes, shopping, spent, tree, Behavior, Brain, World, SETTLE_IN_SECONDS};
 use ot_game::rules::FightsWith;
 use ot_game::Deed;
@@ -34,7 +36,25 @@ impl Brain {
         }
     }
 
-    pub(super) fn take_stock(&mut self, world: &World, behavior: &Behavior, now: f64) -> Stock {
+    pub(super) fn prepare_hunt(
+        &mut self,
+        world: &World,
+        behavior: &Behavior,
+        hunt_share: f64,
+        hunt_pace: f64,
+        now: f64,
+    ) -> Hunt {
+        let careful_for = self.behavior.reflexes.flee.as_ref().map_or(0.0, |flee| flee.careful_minutes * 60.0);
+        let careful = self.shared.seconds_since_death.is_some_and(|s| s + now < careful_for);
+        let stock = self.take_stock(world, behavior, now);
+        let kit = stock.kit;
+        let (with, hunter) = self.hunter(world, behavior, kit, careful, hunt_share, now);
+        // Going along with somebody, it has no plans of its own.
+        let own_plans = self.company.with().is_none();
+        Hunt { stock, hunter, with, careful, own_plans, hunt_share, hunt_pace }
+    }
+
+    fn take_stock(&mut self, world: &World, behavior: &Behavior, now: f64) -> Stock {
         // Just arrived, the bot has not yet seen all it has on it: nothing is
         // called missing before that.
         let arrived = *self.in_the_game_since.get_or_insert(now);
@@ -79,7 +99,7 @@ impl Brain {
         Stock { arrived, kit, mana, by_wand, keeps_mana }
     }
 
-    pub(super) fn hunter(
+    fn hunter(
         &mut self,
         world: &World,
         behavior: &Behavior,
@@ -127,5 +147,73 @@ impl Brain {
         self.tell_the_others(world, &kit, hunt_share > 0.0, hunter.hunt_damage(), now);
         let hunter = self.shared.bands.borrow().together(self.shared.owner, hunter);
         (with, hunter)
+    }
+
+    pub(super) fn check_errands(&mut self, world: &World, goals: &[GoalDef], stock: &Stock, now: f64) -> bool {
+        let Stock { arrived, kit, .. } = *stock;
+        let (settled, stuck) = if now - arrived < SETTLE_IN_SECONDS {
+            (Vec::new(), Vec::new())
+        } else {
+            let (knowledge, defs) = (&self.shared.knowledge, &self.behavior);
+            shopping::pressing(world, knowledge, &self.pack, &defs.pack, &defs.reflexes, now)
+        };
+        // With no money on it for what it lacks, there may be some in the bank:
+        // a bot that does not know goes and asks.
+        let (knowledge, savings) = (&self.shared.knowledge, self.behavior.pack.savings.is_some());
+        let bank = world.pos.is_some_and(|here| banking::bank(knowledge, &self.pack.shops, here).is_some());
+        let ask_the_bank = !stuck.is_empty() && savings && bank && self.pack.shops.balance().is_none();
+        let needy_before = self.needy;
+        self.needy = !settled.is_empty() || ask_the_bank;
+        // Reasons for a walk to the shops or the bank, if there are any.
+        let settled_in = now - arrived >= SETTLE_IN_SECONDS;
+        let (knowledge, defs) = (&self.shared.knowledge, &self.behavior);
+        // A visit under way is finished, deal and goodbye, though the reason
+        // for it went with the deal: nobody walks off in the middle of one.
+        let at_a_counter = self.at_a_counter;
+        self.needy |= at_a_counter && needy_before;
+        let errand = if settled_in {
+            shopping::first_errand(world, knowledge, &self.pack, &defs.pack, &defs.reflexes, now)
+        } else {
+            None
+        };
+        let deposit = settled_in && bank && banking::surplus(&self.pack, world, defs.pack.savings) > 0;
+        self.errand = (at_a_counter && self.errand) || errand.is_some();
+        let ask = settled_in
+            && savings
+            && bank
+            && self.trip.is_none()
+            && self.pack.shops.check_savings(knowledge, world.stats.level);
+        self.savings = (at_a_counter && self.savings) || deposit || ask;
+        if settled_in {
+            // Buying alone would only make it heavier.
+            let sells = errand == Some(shopping::Errand::Sell);
+            let can = (deposit && self.chooser.ready_for(goals, pieces::Input::Savings, now))
+                || (sells && self.chooser.ready_for(goals, pieces::Input::Errand, now));
+            if self.unload && !can && !at_a_counter {
+                self.unload = false;
+                self.unload_again_at = now + UNLOAD_PAUSE_SECONDS;
+            } else if !self.unload && can && now >= self.unload_again_at && !self.pack.is_taking() {
+                let heavy = defs.pack.loot.as_ref().is_some_and(|loot| !loot.has_room(world));
+                self.unload = heavy || self.pack.bag_full(world);
+            }
+        }
+        // Food presses only where nothing mends without it: the rules say.
+        self.wont_mend = stuck.contains(&shopping::Errand::Food);
+        self.status.kit = match (kit.missing(), stuck.is_empty()) {
+            (missing, _) if missing.is_empty() => missing,
+            (missing, true) => missing,
+            (missing, false) => format!("{missing} (and no money to put it right)"),
+        };
+        settled_in
+    }
+
+    pub(super) fn is_harmless(&mut self, hunter: hunting::Hunter, stock: &Stock, now: f64) -> bool {
+        let Stock { kit, mana, .. } = *stock;
+        // A wand does nothing at all without mana: no standing off with it then.
+        // Unless running gets it nowhere: to fight its way out a few shots are better than none.
+        let still = self.dry && !self.reflexes.gets_nowhere(now);
+        self.dry = self.spent && mana < if still { MANA_SPENT } else { MANA_OUT };
+        let dry = self.dry;
+        kit.armed == pack::Armed::Empty || (hunter.bare_handed && self.out_of_its_depth) || dry
     }
 }
