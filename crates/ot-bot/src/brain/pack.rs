@@ -364,6 +364,8 @@ pub struct Pack {
     /// Real players, and monsters one has had a hand in. They stay theirs, whoever fights them
     /// later, and also when the thief forgets the rest.
     of_real: HashMap<u32, Theirs>,
+    /// The player it hunts, while it does. What they drop it may take.
+    pub(super) prey: Option<u32>,
     /// Which fights are its own, whatever it is doing.
     fights: super::hunting::OwnFights,
     job: Option<Job>,
@@ -1083,6 +1085,7 @@ impl Pack {
                 }
             }
         }
+        self.prey = self.prey.filter(|id| target == Some(*id));
         if let Some((bands, me)) = &self.band {
             let kept = bands.borrow_mut().kept_for(*me);
             let lies = |(at, below)| Lies { at, since: now, whose: Whose::Own, pile: Pile::on(below) };
@@ -1112,7 +1115,7 @@ impl Pack {
     /// `plainly` so, or one of themselves, unless the bot may take from them.
     fn is_real_players(&self, id: u32, plainly: bool) -> bool {
         let theirs = self.of_real.get(&id).filter(|theirs| theirs.plainly || !plainly);
-        theirs.is_some_and(|theirs| !(theirs.player && self.players_too))
+        theirs.is_some_and(|theirs| !(theirs.player && (self.players_too || self.prey == Some(id))))
     }
 
     /// Follows what is real players'. Where that falls the bot has no business, whoever
@@ -1221,6 +1224,12 @@ impl Pack {
     /// Whether there are bodies it has not looked into yet, or is just looking into.
     pub fn has_bodies(&self) -> bool {
         self.job.is_some() || !self.bodies.is_empty()
+    }
+
+    /// Whether the body of a player it has beaten lies there for it.
+    pub fn has_beaten(&self) -> bool {
+        let job = self.job.as_ref().map(|job| job.whose);
+        job.into_iter().chain(self.bodies.iter().map(|lies| lies.whose)).any(|whose| whose == Whose::Beaten)
     }
 
     pub fn has_bodies_of_its_own(&self) -> bool {

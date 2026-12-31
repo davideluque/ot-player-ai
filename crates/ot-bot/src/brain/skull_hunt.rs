@@ -477,6 +477,9 @@ impl Brain {
             let Some(mark) = colour(world.creatures[&chase.id].skull) else { return };
             chase.began = Some(now);
             self.skull_hunt.struck = true;
+            // One body, one bot: those who join leave it to the first.
+            let first = self.skull_hunt.meetings.get(&chase.name.to_lowercase()).is_some_and(|m| m.joining.is_none());
+            self.pack.prey = first.then_some(chase.id);
             people.picks_on_for(&chase.name, now, tree::PICKED_FIGHT_SECONDS + LAST_BLOWS);
             let Some(meeting) = self.skull_hunt.meetings.get_mut(&chase.name.to_lowercase()) else { return };
             meeting.fought = true;
@@ -533,6 +536,7 @@ impl Brain {
 
 #[cfg(test)]
 mod tests {
+    mod drops;
     mod joining;
     mod white;
 

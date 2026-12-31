@@ -356,7 +356,17 @@ impl Brain {
             let (knowledge, hold) = (&self.shared.knowledge, self.reflexes.remedy_pending(now));
             // What it was fighting has just fallen, and nothing else is at it.
             self.pack.watch_on_the_way(world, knowledge, None, now);
-            if self.pack.loot_in_reach(loot, world, knowledge, &mut self.mover, &mut self.rng, hold, now, out) {
+            // Most of what falls on the road is not worth a step aside. A player's is.
+            let (beaten, mover, rng) = (self.pack.has_beaten(), &mut self.mover, &mut self.rng);
+            let busy = if beaten {
+                self.pack.loot(loot, world, knowledge, mover, rng, hold, now, out)
+            } else {
+                self.pack.loot_in_reach(loot, world, knowledge, mover, rng, hold, now, out)
+            };
+            if busy {
+                if beaten {
+                    self.mover.tick(world, now, &mut self.rng, out);
+                }
                 self.status.activity = "looting".into();
                 self.status.doing = "hunting".into();
                 self.voice.tick(now, out);
