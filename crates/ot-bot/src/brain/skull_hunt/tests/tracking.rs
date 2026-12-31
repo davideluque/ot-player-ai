@@ -620,3 +620,5 @@ fn disabled_and_unsupported_keep_whole_turns_and_the_random_streams() {
         assert_eq!(first.reflexes.pace.clone().seconds(0.0), second.reflexes.pace.clone().seconds(0.0));
     }
 }
+
+mod sightings;

@@ -57,6 +57,7 @@ pub struct Lines {
     pub warn: Vec<String>,
     pub help: Vec<String>,
     pub coming: Vec<String>,
+    pub seen: Vec<String>,
     pub why: Vec<String>,
 }
 
@@ -535,18 +536,41 @@ pub fn odds(eye: &Eye, foe: &Creature, people: &People) -> Odds {
             && !eye.attackers.iter().any(|(id, _)| *id == c.id)
             && people.standing(&c.name).score > 0.0
     };
+    Odds {
+        others: eye.monsters + eye.attackers.iter().filter(|(id, _)| *id != foe.id).count() as u32,
+        friends: world.visible_creatures().filter(friend).count() as u32,
+        ..alone(eye, Opponent::seen(world, foe))
+    }
+}
+
+/// A friend's estimate can start a walk. Only our own eyes can start a fight.
+#[derive(Clone, Copy)]
+pub(super) struct Opponent<'a> {
+    pub name: &'a str,
+    pub level: f64,
+    pub seen: Option<&'a Creature>,
+}
+
+impl<'a> Opponent<'a> {
+    pub(super) fn seen(world: &World, foe: &'a Creature) -> Self {
+        Self { name: &foe.name, level: level_of(world, foe, 0.0), seen: Some(foe) }
+    }
+}
+
+pub(super) fn alone(eye: &Eye, foe: Opponent) -> Odds {
+    let world = eye.world;
     let here = world.pos.unwrap_or_default();
     let blow = match world.stats.max_health {
         0 => 0.0,
-        max => f64::from(eye.reflexes.hardest_from(&foe.name)) / f64::from(max),
+        max => f64::from(eye.reflexes.hardest_from(foe.name)) / f64::from(max),
     };
     Odds {
         my_level: f64::from(world.stats.level),
         my_health: super::reflexes::health_share(world),
-        their_level: level_of(world, foe, blow),
-        their_health: f64::from(foe.health_percent) / 100.0,
-        others: eye.monsters + eye.attackers.iter().filter(|(id, _)| *id != foe.id).count() as u32,
-        friends: world.visible_creatures().filter(friend).count() as u32,
+        their_level: if blow >= HARD_BLOW { foe.level.max(f64::from(world.stats.level)) } else { foe.level },
+        their_health: foe.seen.map_or(1.0, |c| f64::from(c.health_percent) / 100.0),
+        others: 0,
+        friends: 0,
         armed: eye.armed,
         heals: eye.heals,
         supplies: eye.supplies,
@@ -752,7 +776,9 @@ impl Brain {
         let short = self.behavior.pack.eat.is_some() && kit.food == 0;
         let search = searching.then(|| self.search_choice(&eye, people, armed, occupied || short, now));
         let can_watch = nearby.watching.is_none() && self.can_watch_skulls(&eye, people, armed, now);
-        let choice = |&id: &u32| (id, self.skull_choice(&eye, people, &world.creatures[&id], armed, occupied, now));
+        let choice = |&id: &u32| {
+            (id, self.skull_choice(&eye, people, Opponent::seen(world, &world.creatures[&id]), armed, occupied, now))
+        };
         let choices: Vec<_> = self.skull_hunt.due().iter().map(choice).collect();
         let request = self.request_for_help(world, &eye, here, may_fight, people, now);
         if let Some(id) = stopped {

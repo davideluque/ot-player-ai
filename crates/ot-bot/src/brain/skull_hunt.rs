@@ -2,6 +2,7 @@
 //! Speed only hints at level. Boots of haste and paralysis can fool it.
 
 mod meetings;
+pub(super) mod sightings;
 pub(crate) mod tracking;
 
 use self::meetings::Meeting;
@@ -328,31 +329,35 @@ impl Brain {
     }
 
     /// Also checked against the last sighting before setting out. No position needed.
-    fn eligible_foe(&self, world: &World, foe: &Creature, people: &People) -> Result<(), Reason> {
+    fn eligible_foe(&self, world: &World, foe: duel::Opponent, people: &People) -> Result<(), Reason> {
         let rules = &self.behavior.hunts;
         let chase = self.skull_hunt.chase.as_ref();
-        let skull = rules.for_skull(foe.skull) && !self.skull_hunt.tracking.after(&foe.name);
+        let mark = foe.seen.map_or(Skull::None, |c| c.skull);
+        let skull = rules.for_skull(mark) && !self.skull_hunt.tracking.after(foe.name);
         if chase.map_or(rules.grudges && !skull, |c| c.grudge) {
             if !rules.grudges
                 || self.shared.bots.borrow().contains(&foe.name.to_lowercase())
-                || matches!(foe.skull, Skull::Green | Skull::Other(_))
-                || people.grudge(&foe.name).is_none()
+                || matches!(mark, Skull::Green | Skull::Other(_))
+                || people.grudge(foe.name).is_none()
             {
                 return Err(SETTLED);
             }
         } else if !skull {
             return Err(SKULL_GONE);
         }
-        if duel::level_of(world, foe, 0.0) < f64::from(world.stats.level) * rules.weakest {
+        if foe.level < f64::from(world.stats.level) * rules.weakest {
             return Err(TOO_WEAK);
         }
-        if !self.behavior.temperaments.may_hunt(&foe.name) {
+        if !self.behavior.temperaments.may_hunt(foe.name) {
             return Err(EXEMPT);
         }
-        if self.shared.bands.borrow().peace.holds(&foe.name, (self.clock)() as u64) {
+        if self.shared.bands.borrow().peace.holds(foe.name, (self.clock)() as u64) {
             return Err(PEACE);
         }
-        if people.tie(&foe.name).good() || self.hunts_beside(&foe.name) || company::in_a_party(foe.party_shield) {
+        if people.tie(foe.name).good()
+            || self.hunts_beside(foe.name)
+            || foe.seen.is_some_and(|c| company::in_a_party(c.party_shield))
+        {
             return Err(FRIEND);
         }
         Ok(())
@@ -384,7 +389,7 @@ impl Brain {
         {
             return Err(LOST_SIGHT);
         }
-        self.eligible_foe(world, foe, people)?;
+        self.eligible_foe(world, duel::Opponent::seen(world, foe), people)?;
         let rules = &self.behavior.hunts;
         let key = foe.name.to_lowercase();
         let meeting = self.skull_hunt.meetings.get(&key);
@@ -475,15 +480,16 @@ impl Brain {
         &self,
         eye: &duel::Eye,
         people: &People,
-        foe: &Creature,
+        foe: duel::Opponent,
         armed: bool,
         busy: bool,
         now: f64,
     ) -> Choice {
         let world = eye.world;
-        let tracking = self.skull_hunt.tracking.after(&foe.name);
+        let mark = foe.seen.map_or(Skull::None, |c| c.skull);
+        let tracking = self.skull_hunt.tracking.after(foe.name);
         // On its way to somebody it does not see yet.
-        let away = tracking && !foe.visible;
+        let away = tracking && !foe.seen.is_some_and(|c| c.visible);
         let meeting = self.skull_hunt.meetings.get(&foe.name.to_lowercase()).filter(|_| !away);
         let at = meeting.map_or(now, |m| m.decide_at.unwrap_or(now).max(m.wait_until));
         let expired = now >= at + WAIT_SECONDS;
@@ -496,20 +502,20 @@ impl Brain {
         let lacks_healing = |mana| self.lacks_healing(eye, now, mana);
         let joining = meeting.is_some_and(|m| m.joining.is_some());
         let rules = &self.behavior.hunts;
-        let chance = if !tracking && rules.for_skull(foe.skull) {
-            rules.chance(foe.skull, people.tie(&foe.name), eye.brave, joining)
+        let chance = if !tracking && rules.for_skull(mark) {
+            rules.chance(mark, people.tie(foe.name), eye.brave, joining)
         } else if joining {
             return Choice::No(CANNOT_JOIN);
         } else if people.last_avenged.is_some_and(|at| crate::wardrobe::today().saturating_sub(at) < WEEK) {
             return Choice::No(LATELY);
         } else {
-            let Some((tie, age)) = people.grudge(&foe.name).filter(|_| world.me().is_some()) else {
+            let Some((tie, age)) = people.grudge(foe.name).filter(|_| world.me().is_some()) else {
                 return Choice::No(SETTLED);
             };
             rules.grudge_chance(tie, age, eye.brave)
         };
         // While busy, judge the fight as it would be alone and rested.
-        let mut odds = duel::Odds { friends: 0, others: 0, ..duel::odds(eye, foe, people) };
+        let mut odds = duel::alone(eye, foe);
         if away {
             odds.their_health = 1.0;
         }
@@ -540,8 +546,11 @@ impl Brain {
             || self.at_a_counter
             || world.shop.is_some();
         let no_heal = self.behavior.reflexes.heal.is_none() || lacks_healing(world.stats.max_mana);
-        let allowed =
-            if away { self.eligible_foe(world, foe, people) } else { self.allowed_skull(world, foe, people, now) };
+        let allowed = match foe.seen {
+            Some(c) if !away => self.allowed_skull(world, c, people, now),
+            _ if away => self.eligible_foe(world, foe, people),
+            _ => Err(UNKNOWN),
+        };
         match allowed {
             Err(why) => Choice::No(why),
             _ if grouped => Choice::No(IN_GROUP),

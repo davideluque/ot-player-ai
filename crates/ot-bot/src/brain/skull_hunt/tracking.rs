@@ -1,5 +1,6 @@
-//! Only a login seen on this connection buys a chance. A search reserves a
+//! A login or a friend's word buys one chance. A search reserves a
 //! solo hunt slot. The meeting still has to pass the ordinary fight checks.
+use super::sightings::{Letter, News};
 use super::*;
 use crate::brain::temperament::PICKED_ON_SECONDS;
 use crate::knowledge::feared;
@@ -9,7 +10,9 @@ use std::collections::BTreeSet;
 
 #[derive(Default)]
 pub(in crate::brain) struct Tracking {
-    pending: Vec<(f64, f64, String)>,
+    pending: Vec<(f64, f64, String, Option<News>)>,
+    pub(super) writing: Option<Letter>,
+    pub(in crate::brain) fighting: HashMap<String, f64>,
     search: Option<Search>,
     visited: BTreeSet<Position>,
     earliest: f64,
@@ -18,6 +21,7 @@ pub(in crate::brain) struct Tracking {
 #[derive(Default)]
 struct Search {
     name: String,
+    news: Option<News>,
     since: f64,
     from: Option<Position>,
     seen: Option<f64>,
@@ -51,18 +55,27 @@ impl Tracking {
         self.search.as_ref().is_some_and(|s| s.name.eq_ignore_ascii_case(name))
     }
 
+    pub(super) fn heard(&mut self, name: &str, at: f64, until: f64, news: News) {
+        if self.after(name) {
+            return;
+        }
+        // Replace a pending login. It must not give a second roll after a refusal.
+        self.pending.retain(|(_, _, n, _)| !n.eq_ignore_ascii_case(name));
+        self.pending.push((at, until, name.to_owned(), Some(news)));
+    }
+
     pub(in crate::brain) fn due(&mut self, now: f64) {
-        for (_, until, name) in self.pending.extract_if(.., |(at, ..)| now >= *at) {
+        for (_, until, name, news) in self.pending.extract_if(.., |(at, ..)| now >= *at) {
             if now > until {
                 continue;
             }
-            self.search.get_or_insert(Search { name, since: now, again: now, ..Search::default() });
+            self.search.get_or_insert(Search { name, news, since: now, again: now, ..Search::default() });
         }
     }
 }
 
 impl Brain {
-    fn locator(&self, world: &World) -> Option<&'static Locate> {
+    pub(super) fn locator(&self, world: &World) -> Option<&'static Locate> {
         world.rules.locate.filter(|_| world.rules.watchlist && self.tracks_players())
     }
 
@@ -80,7 +93,7 @@ impl Brain {
             self.forget_login(name);
         } else if !entry.online && self.locator(world).is_some() && self.shared.people.borrow().grudge(name).is_some() {
             let at = now + self.rng.range(120.0, 900.0);
-            self.skull_hunt.tracking.pending.push((at, now + 900.0, name.clone()));
+            self.skull_hunt.tracking.pending.push((at, now + 900.0, name.clone(), None));
         }
     }
 
@@ -91,7 +104,7 @@ impl Brain {
     }
 
     fn forget_login(&mut self, name: &str) {
-        self.skull_hunt.tracking.pending.retain(|(_, _, n)| !n.eq_ignore_ascii_case(name));
+        self.skull_hunt.tracking.pending.retain(|(_, _, n, _)| !n.eq_ignore_ascii_case(name));
         if self.skull_hunt.tracking.after(name) {
             self.end_search(OFFLINE);
         }
@@ -114,7 +127,13 @@ impl Brain {
         self.notice_sought_player(world, now);
         let Some(spell) = self.locator(world) else { return };
         let tracking = &mut self.skull_hunt.tracking;
+        tracking.fighting.retain(|_, until| now < *until);
         for event in events {
+            if let Event::CreatureHealth { id, old, new } = *event {
+                if let Some(c) = world.creatures.get(&id).filter(|c| new < old && c.kind == CreatureKind::Player) {
+                    tracking.fighting.insert(c.name.to_lowercase(), now + duel::LET_GO_SECONDS);
+                }
+            }
             if let Event::SelfMoved { to, .. } = *event {
                 let paths = Direction::CARDINAL.into_iter().filter_map(|d| to.step(d));
                 if paths.filter(|&p| self.shared.knowledge.walkable(p)).count() >= 3 {
@@ -187,15 +206,21 @@ impl Brain {
         // Only use the last sighting for strength. With ambiguous identities, stay home.
         let mut known =
             world.creatures.values().filter(|c| c.kind == CreatureKind::Player && c.name.eq_ignore_ascii_case(name));
-        let foe =
-            company::by_name(world, name).or_else(|| known.next().filter(|_| known.next().is_none())).ok_or(UNKNOWN)?;
-        if foe.id == world.player_id || world.unread || !crate::brain::talk::channel::name_ok(name) {
+        let visible = company::by_name(world, name);
+        let foe = match visible.or_else(|| known.next()) {
+            Some(c) if c.id == world.player_id || (visible.is_none() && known.next().is_some()) => return Err(UNKNOWN),
+            Some(c) => duel::Opponent::seen(world, c),
+            None => duel::Opponent { name, level: s.news.ok_or(UNKNOWN)?.level, seen: None },
+        };
+        if world.unread || !crate::brain::talk::channel::name_ok(name) {
             return Err(UNKNOWN);
         }
-        if s.seen.is_some() && !foe.visible {
+        if s.seen.is_some() && visible.is_none() {
             return Err(LOST_SIGHT);
         }
-        if !foe.visible && world.visible_creatures().any(|c| c.kind == CreatureKind::Player && c.skull != Skull::None) {
+        if visible.is_none()
+            && world.visible_creatures().any(|c| c.kind == CreatureKind::Player && c.skull != Skull::None)
+        {
             return Err(ANOTHER_SKULL);
         }
         // A no of the last hour still counts, and what happened then is for a later meeting.
@@ -203,7 +228,7 @@ impl Brain {
         if s.from.is_none() && met.is_some_and(|m| m.decided || !m.old_score) {
             return Err(NOT_TODAY);
         }
-        if foe.visible {
+        if let Some(foe) = visible {
             self.allowed_skull(world, foe, people, now)?;
             // The search already won its roll, but a zero chance still rules out this fight.
             let rules = &self.behavior.hunts;
@@ -257,8 +282,12 @@ impl Brain {
                     drop(bands);
                     s.from = world.pos;
                     let now = s.since;
+                    let place = s.news.and_then(|n| n.place);
                     self.put_the_plan_off(self.mover.errand(), now);
                     self.mover.stop();
+                    if let Some(goal) = place.and_then(|p| self.first_stop(world, p)) {
+                        self.mover.go(goal, 0, now);
+                    }
                     self.notes.push(Topic::Fight.story(format!("goes looking for {name}")));
                     return;
                 }
@@ -276,6 +305,29 @@ impl Brain {
             }
         }
         self.end_search(choice.err().unwrap_or(CANNOT_JOIN));
+    }
+
+    fn first_stop(&self, world: &World, place: Position) -> Option<Position> {
+        let here = world.pos?;
+        let k = &self.shared.knowledge;
+        if place.z != here.z || here.distance(place) > k.hunt_reach(here) || k.city_index(place) != k.city_index(here) {
+            return None;
+        }
+        let ground = k.grounds_at_home(here).into_iter().find(|g| g.center == place);
+        if ground.is_none() && !k.temples.contains(&place) {
+            return None;
+        }
+        let crossing = self
+            .skull_hunt
+            .tracking
+            .visited
+            .iter()
+            .copied()
+            .filter(|&p| p.z == here.z && ground.is_none_or(|g| tree::is_on(g, p)) && self.trail_safe(world, here, p))
+            .min_by_key(|p| p.distance(place));
+        let goal = crossing.or(ground.map(|g| g.center))?;
+        let path = k.route_fearing(here, goal, 0, 0, self.mover.fears())?;
+        (goal != here && path.iter().all(|&p| p.z == here.z && self.trail_safe(world, here, p))).then_some(goal)
     }
 
     fn trail_safe(&self, world: &World, from: Position, p: Position) -> bool {
@@ -353,7 +405,8 @@ impl Brain {
             return Err(UNREACHABLE);
         }
         let arrived = matches!(self.mover.state(), MoveState::Arrived(_));
-        if now >= self.skull_hunt.tracking.earliest && (now >= s.again || arrived) {
+        let walking_to_report = s.tried.is_empty() && self.mover.goal().is_some_and(|p| p != here);
+        if !walking_to_report && now >= self.skull_hunt.tracking.earliest && (now >= s.again || arrived) {
             if out.iter().any(|d| matches!(d, Deed::Say(_))) || !self.voice.can_say_now(now) {
                 return Err(OTHER_THINGS);
             }

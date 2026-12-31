@@ -98,6 +98,7 @@ struct Band {
 pub struct Bands {
     pub(crate) peace: crate::memory::Peace,
     pub(super) skull_hunts: super::skull_hunt::Claims,
+    pub(super) sightings: super::skull_hunt::sightings::Sightings,
     mates: HashMap<u32, (Mate, Instant)>,
     bands: Vec<Band>,
     pub(super) calls: Vec<super::friends::Call>,
@@ -113,6 +114,7 @@ impl Bands {
     /// The bot left the game, one way or the other.
     pub fn gone(&mut self, owner: u32) {
         self.mates.remove(&owner);
+        self.sightings.gone(owner);
         self.calls.retain_mut(|call| call.stays(owner));
         self.gifts.gone(owner);
         self.dissolve(owner);
