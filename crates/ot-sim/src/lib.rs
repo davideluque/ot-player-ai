@@ -1386,10 +1386,16 @@ impl State {
                 {
                     return self.refuse(who, "Sorry, not possible.");
                 }
-                self.remove_from_slot(who, index, item, 1);
-                if let Some(old) = self.players[who].helmet.replace(item) {
+                let mut slot = index;
+                if let Some(old) = player.helmet {
+                    if player.bag.len() >= 20 {
+                        return self.refuse(who, "There is not enough room.");
+                    }
                     self.put_in_bag(who, old);
+                    slot += 1;
                 }
+                self.remove_from_slot(who, slot, item, 1);
+                self.players[who].helmet = Some(item);
                 return self.send_msg(who, &ServerMsg::InventorySet { slot: Slot::Head, item });
             }
             (Place::Held { container, index }, Place::Held { container: window, index: 255 })
@@ -2179,6 +2185,28 @@ async fn serve(mut stream: TcpStream, state: Arc<Mutex<State>>, config: Arc<SimC
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_old_helmet_needs_room_before_the_new_one_leaves_the_bag() {
+        let mut state = State::default();
+        let id = state.add_player("Bot 1", TEMPLE, 0, None);
+        let who = state.index(id).unwrap();
+        let player = &mut state.players[who];
+        player.level = 9;
+        player.open.push((0, Open::Bag));
+        player.helmet = Some(Item::new(HELMET));
+        player.bag = vec![Item::new(PELT); 20];
+        player.bag[1] = Item::new(HELMET);
+        let swap = |state: &mut State| {
+            state.move_thing(id, Place::Held { container: 0, index: 1 }, HELMET, Place::Worn(Slot::Head), 1);
+        };
+        swap(&mut state);
+        assert_eq!(state.players[who].bag[1].id, HELMET);
+        state.players[who].bag.pop();
+        swap(&mut state);
+        assert_eq!(state.players[who].bag[0].id, HELMET);
+        assert_eq!(state.players[who].bag[1].id, PELT);
+    }
 
     #[test]
     fn an_old_connection_cannot_take_out_the_character_that_a_new_one_has() {
