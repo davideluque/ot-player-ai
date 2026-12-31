@@ -59,7 +59,7 @@ impl Brain {
         self.ran_from.extend(world.pos.into_iter().chain(ground).map(|place| (place, until)));
         // Even in good health it may be a blow or two from death.
         let enough = self.reflexes.has_had_enough();
-        if self.reflexes.runs_for_life && blows.is_empty() && !runs {
+        if self.reflexes.runs_for_life && self.reflexes.is_hunted() && blows.is_empty() && !runs {
             if let Some(center) = self.ground_at(here) {
                 let at = crate::wardrobe::today();
                 people.hunted_at(center, |h| (h.ran_level, h.ran_at) = (world.stats.level, at));

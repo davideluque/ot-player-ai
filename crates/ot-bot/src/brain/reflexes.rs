@@ -1411,6 +1411,11 @@ impl Reflexes {
         in_company || hunts_on || self.stuck_for(around.world, here, now) < self.held_up_seconds()
     }
 
+    /// Whether anything it reckons with is after it. Somebody it lets go does not count.
+    pub(super) fn is_hunted(&self) -> bool {
+        !self.after_it_now.is_empty()
+    }
+
     /// Whether the bot walks out of a fight because there is no end to it.
     pub fn has_had_enough(&self) -> bool {
         self.brawl.over
@@ -1580,7 +1585,7 @@ impl Reflexes {
                     }
                 });
                 let Some(to) = to else { return Some("nowhere to run".into()) };
-                let hunted = !self.after_it_now.is_empty();
+                let hunted = self.is_hunted();
                 let desperate = health_share(around.world) < BRAVES_FIRE_SHARE || stuck >= BRAVES_FIRE_SECONDS;
                 if desperate && hunted {
                     mover.braves_fire();
