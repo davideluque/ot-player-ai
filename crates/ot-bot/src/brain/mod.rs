@@ -16,6 +16,7 @@ pub mod data;
 pub mod duel;
 pub mod dull;
 pub mod finds;
+mod flight;
 mod friends;
 pub mod gear;
 pub mod gifts;
@@ -1716,7 +1717,8 @@ impl Brain {
         let goals = &behavior.goals;
         let careful_for = self.behavior.reflexes.flee.as_ref().map_or(0.0, |flee| flee.careful_minutes * 60.0);
         let careful = self.shared.seconds_since_death.is_some_and(|s| s + now < careful_for);
-        let supplies::Stock { arrived, kit, mana, by_wand, keeps_mana } = self.take_stock(world, &behavior, now);
+        let stock = self.take_stock(world, &behavior, now);
+        let supplies::Stock { arrived, kit, mana, by_wand, keeps_mana } = stock;
         let (with, hunter) = self.hunter(world, &behavior, kit, careful, hunt_share, now);
         // Going along with somebody, it has no plans of its own.
         let own_plans = self.company.with().is_none();
@@ -1916,14 +1918,6 @@ impl Brain {
         if !std::mem::replace(&mut self.fight_modes_sent, true) {
             out.push(Deed::FightModes { fight: Stance::Balanced, chase: false, secure: true });
         }
-        // A reflex takes the body away from whatever plan is running. The plan
-        // starts over when the alarm has passed.
-        let around = pieces::Surroundings {
-            world,
-            knowledge: &self.shared.knowledge,
-            claims: &self.shared.claims,
-            owner: self.shared.owner,
-        };
         // Players who struck at the bot: remembered, and fought by those who are
         // that way, if such a player may be fought at all.
         let people = Rc::clone(&self.shared.people);
@@ -1943,123 +1937,10 @@ impl Brain {
         let dry = self.dry;
         let harmless = kit.armed == pack::Armed::Empty || (hunter.bare_handed && self.out_of_its_depth) || dry;
         let defs = &behavior.reflexes;
-        let monsters = self.reflexes.monsters_attacking(defs, world, now).len();
-        let at_it = blows.len() + monsters;
-        let reaction = self.reflexes.pace.seconds(pace::trouble(reflexes::health_share(world), at_it));
-        // A player at it: sized up, and then warned, left, run from or fought.
-        let magic = by_wand || with == Some(ot_game::rules::FightsWith::Wand);
-        let supplies = if world.visible_creatures().any(|c| c.kind == CreatureKind::Player && c.id != world.player_id) {
-            self.reflexes.supplies(defs, &around, &self.pack, magic.then_some(mana), now)
-        } else {
-            duel::Supplies::default()
-        };
-        let vocation = self.pack.vocation();
-        let heals = mana > MANA_OUT || !self.reflexes.out_of_potions(defs, world, vocation, self.pack.at_hand(world));
-        let eye = duel::Eye {
-            world,
-            knowledge: &self.shared.knowledge,
-            attackers: &blows,
-            monsters: monsters as u32,
-            armed: !harmless,
-            heals,
-            supplies,
-            reflexes: &self.reflexes,
-            brave,
-            patient: self.personality.patient,
-            reaction,
-            fleeing: self.fleeing,
-            temper: &self.temper,
-            lines: &self.behavior.temperaments.lines,
-        };
-        // A blow at the bot is enough for its own defence.
-        let may_defend = self.behavior.temperaments.real_players != RealPlayers::Off;
-        let online = Rc::clone(&self.shared.online);
-        let may_fight = |name: &str| may_defend || online.borrow().contains(&name.to_lowercase());
-        let advice = self.duels.tick(&eye, may_fight, &mut people, (&mut self.voice, out), &mut self.rng, now);
-        let duel::Advice { fights, stopped, runs, away, stays } = advice;
-        // What it is fighting, and who was at that before it.
-        let monster = |c: &&crate::world::Creature| c.kind == CreatureKind::Monster;
-        let target = self.reflexes.target().and_then(|id| world.creatures.get(&id)).filter(monster);
-        let beside = || {
-            let near = |c: &&crate::world::Creature| {
-                let at = target.map_or(c.pos, |target| target.pos);
-                c.kind == CreatureKind::Player && c.id != world.player_id && c.pos.z == at.z && c.pos.distance(at) <= 1
-            };
-            world.visible_creatures().filter(near).map(|c| c.name.clone()).collect()
-        };
-        self.quarrels.is_at(target.map(|c| (c.id, c.name.as_str())), beside, now);
-        let odds_with = |name: &str| company::by_name(world, name).map(|foe| duel::odds(&eye, foe, &people));
-        for name in self.quarrels.thinks_again(odds_with, now) {
-            people.tell_for_good(format!("leaves {name} in peace after all: no chance against them"), now);
-        }
-        // Whether it may begin a fight with anybody just now.
-        let begins = {
-            let rested = people.seconds_since_pick(now).is_none_or(|since| since > tree::PICK_A_FIGHT_AGAIN_SECONDS);
-            // Not while the server has it marked for the last one: that way lies the red skull.
-            // Nor does it pick a fight after a request to leave, whatever the answer.
-            let too_late = quarrel::is_too_late(world.rules, (self.clock)());
-            rested && !gives_way && !tree::is_marked(world) && !too_late
-        };
-        let easy: Vec<u32> = if self.temper.attacks && begins {
-            let players = world.visible_creatures().filter(|c| c.kind == CreatureKind::Player);
-            let others = players.filter(|c| c.id != world.player_id);
-            others.filter(|c| quarrel::looks_easy(&duel::odds(&eye, c, &people), brave)).map(|c| c.id).collect()
-        } else {
-            Vec::new()
-        };
-        let marked = tree::is_marked(world) || world.conditions.has(ot_game::Condition::ProtectionZoneBlock);
-        let marked = marked && self.temper.attacks;
-        let hides = self.prowl.hides(marked, &self.temper, &mut people, &mut self.rng, now);
-        // Somebody goes on taking what is its own: words first, and then it depends.
-        for name in self.quarrels.open() {
-            // One that attacks for the sake of it goes only for those it can beat easily.
-            let foe = company::by_name(world, &name);
-            let winnable = !self.temper.attacks || foe.is_some_and(|foe| easy.contains(&foe.id));
-            let mood = quarrel::Mood {
-                temper: &self.temper,
-                brave,
-                patient: self.personality.patient,
-                odds: foe.map(|foe| duel::odds(&eye, foe, &people)),
-                may_fight: begins && winnable && self.may_fight(&name),
-            };
-            let (lines, voice) = (&self.behavior.temperaments.quarrel_lines, &mut self.voice);
-            self.quarrels.answer(&name, &mood, lines, &mut people, voice, &mut self.rng, now);
-        }
-        let request = self.duels.needs_help().and_then(|(id, runs)| {
-            let (_, last) = blows.iter().find(|(who, _)| *who == id)?;
-            let foe = world.creatures.get(&id)?;
-            let odds = duel::odds(&eye, foe, &people);
-            let calls = self.reflexes.went_on(id)
-                && now - last <= duel::LET_GO_SECONDS
-                && may_fight(&foe.name)
-                && !people.picked_on(&foe.name, now)
-                && !people.helped_against(&foe.name, *last)
-                && !self.shared.on_island(world)
-                && !tree::keeps_away_but_for(self.left_because_of(&foe.name, now), &around, here);
-            calls.then_some((foe, odds, *last, runs))
-        });
-        if let Some(id) = stopped {
-            self.reflexes.they_stopped(id);
-        }
-        let busy = world.dead
-            || runs
-            || stays
-            || !blows.is_empty()
-            || harmless
-            || kit.armed != pack::Armed::Ready
-            || self.rescuer.whom().is_some();
-        // Monsters come first, for whoever helps as for whoever is struck.
-        let held_up = monsters > 0 || self.reflexes.target().is_some_and(|id| self.reflexes.helping != Some(id));
-        let help = self.friends(world, &mut people, request, busy, now, out).filter(|_| !held_up);
-        let helping = match help {
-            Some(reflexes::Urge::Fight { id }) => Some(id),
-            _ => None,
-        };
-        if self.reflexes.helping.is_some() && self.reflexes.helping != helping {
-            self.reflexes.stand_down(&mut self.mover, out);
-        }
-        self.reflexes.helping = helping;
-        let fights = fights.or(helping);
+        let encounter = duel::Encounter { here, blows: &blows, gives_way, harmless, with };
+        let duel::Response { monsters, at_it, advice, help, begins, easy, hides } =
+            self.face_players(world, encounter, &stock, &mut people, now, out);
+        let duel::Advice { fights, runs, away, stays, .. } = advice;
         let around = pieces::Surroundings {
             world,
             knowledge: &self.shared.knowledge,
@@ -2202,114 +2083,17 @@ impl Brain {
             self.notes.push("logs off until what waits outside has gone".into());
             self.break_for = Some(self.rng.range(BESIEGED_SECONDS.0, BESIEGED_SECONDS.1));
         }
-        if urge.is_some() != self.alarmed {
-            self.alarmed = urge.is_some();
-            if let Some(cur) = self.chooser.current {
-                self.plans[cur].reset(&mut self.mover, &mut self.voice);
-            }
-            if !self.alarmed {
-                self.reflexes.stand_down(&mut self.mover, out);
-            }
-        }
+        self.update_alarm(urge.as_ref(), out);
+        let danger = flight::Danger { here, kit, blows: &blows, runs, attacking: &attacking };
         let fleeing = matches!(urge, Some(reflexes::Urge::Flee { .. }));
         let sets_out = fleeing && !self.fleeing;
         if sets_out {
-            // Wherever it was going, it is not going there now.
-            self.mover.stop();
-            self.finds.forget_the_job();
-            let share = reflexes::health_share(world);
-            let health = (share * 100.0).round();
-            let unarmed = match (self.out_of_its_depth, kit.armed) {
-                (true, pack::Armed::Ready) => ", with little left to fight with",
-                (true, _) => ", with nothing to fight with",
-                (false, _) => "",
-            };
-            // The next hunt goes somewhere else, if there is such a place.
-            let until = back_at(now, &self.personality);
-            let ground = self.trip.and_then(|i| self.shared.knowledge.grounds.get(i)).map(|ground| ground.center);
-            self.ran_from.retain(|(_, until)| now < *until);
-            self.ran_from.extend(world.pos.into_iter().chain(ground).map(|place| (place, until)));
-            // Even in good health it may be a blow or two from death.
-            let enough = self.reflexes.has_had_enough();
-            if self.reflexes.runs_for_life && blows.is_empty() && !runs {
-                if let Some(center) = self.ground_at(here) {
-                    let at = crate::wardrobe::today();
-                    people.hunted_at(center, |h| (h.ran_level, h.ran_at) = (world.stats.level, at));
-                }
-            }
-            let danger = self.reflexes.pressed || share < IN_TROUBLE_SHARE;
-            if enough || (!attacking.is_empty() && danger) {
-                let seconds = if enough { CROWDED_SECONDS } else { AFTER_A_FLIGHT_SECONDS };
-                self.crowded.extend(world.pos.map(|here| (here, now + seconds)));
-                self.can_hunt_known_until = now;
-                self.next_evaluation = now;
-            }
-            if enough {
-                self.notes.push(
-                    Topic::Fight.story(format!("walks away at {health:.0}% of their health: the monsters keep coming")),
-                );
-            } else {
-                let foes = self.reflexes.after_it(defs, world, now);
-                let from = if foes.is_empty() { String::new() } else { format!(", from {foes}") };
-                self.notes
-                    .push(Topic::Fight.story(format!("runs for it at {health:.0}% of their health{unarmed}{from}")));
-            }
-            let again = |(goal, at): (usize, f64)| Some(goal) == self.chooser.current && now - at < RAN_BEFORE_SECONDS;
-            self.keeps_its_plan = goes_on && !self.ran_on.is_some_and(again);
-            self.ran_on = self.chooser.current.map(|goal| (goal, now));
-            self.pack.leave_the_bodies(out);
-            // Whoever it meant to make room for has got it, whatever becomes of its plan.
-            self.quarrels.has_left(&mut self.rng, now);
-            self.plan_fights = false;
+            self.start_flight(world, &danger, goes_on, &mut people, now, out);
         }
-        // A hunt is over when the bot has to run, not put off, and so is standing about. The
-        // way home or to a shop starts over when it has got away, unless a player is at it too
-        // or it is asked to leave, be it only while it runs.
-        if sets_out || self.keeps_its_plan {
-            self.keeps_its_plan &= fleeing && blows.is_empty() && !runs && !leaving;
-            if fleeing && !self.keeps_its_plan {
-                self.status.flights += u32::from(self.chooser.current.is_some());
-                self.chooser.finished(goals, true, now);
-                (self.trip, self.trip_over) = (None, false);
-            }
-        }
-        self.fleeing = fleeing;
-        if fleeing {
-            self.fled_at = Some(now);
-            // With nothing left to heal with, getting rid of them is not enough.
-            if self.bare {
-                self.gets_out = Some(now);
-            }
-        } else if world.pos.is_some_and(|here| self.shared.knowledge.is_safe(here)) {
-            // It got away: whatever goes wrong later has nothing to do with that.
-            (self.fled_at, self.gets_out) = (None, None);
-            if std::mem::take(&mut self.walks_out) {
-                self.mover.stop();
-            }
-        }
-        self.mover.keep_in(self.to_shelter || matches!(urge, Some(reflexes::Urge::Stay)));
-        // With nobody at it, no player either, and nobody it is after, it has the time to make way.
-        let at_ease = self.reflexes.target().is_none() && self.reflexes.players_attacking(world, now).is_empty();
-        if urge.is_none() && at_ease {
-            self.mover.may_step_aside();
-        }
-        self.notes.extend(self.mover.stepped_aside().map(Story::from));
+        self.check_plan_in_flight(fleeing, sets_out, &danger, leaving, now);
+        self.update_escape(world, fleeing, urge.as_ref(), now);
         if let Some(urge) = urge {
-            close_a_stray_shop(world, &mut self.shop_closed_at, now, out);
-            let doing = self.reflexes.act(&urge, &around, &mut self.mover, now, out);
-            self.status.activity = doing.unwrap_or_default();
-            // On the way somewhere, too, a body within reach is seen to between blows.
-            if let (reflexes::Urge::Fight { .. }, Some(loot)) = (&urge, &self.behavior.pack.loot) {
-                if reflexes::health_share(world) >= HEALTH_TO_LOOT {
-                    let (knowledge, hold) = (&self.shared.knowledge, self.reflexes.remedy_pending(now));
-                    self.pack.watch_on_the_way(world, knowledge, self.reflexes.target(), now);
-                    self.pack.loot_in_reach(loot, world, knowledge, &mut self.mover, &mut self.rng, hold, now, out);
-                }
-            }
-            // A fight or a flight: time out in the field either way.
-            self.status.doing = "hunting".into();
-            self.mover.tick(world, now, &mut self.rng, out);
-            self.voice.tick(now, out);
+            self.act_on_urge(world, urge, now, out);
             return;
         }
         if self.help_a_friend(

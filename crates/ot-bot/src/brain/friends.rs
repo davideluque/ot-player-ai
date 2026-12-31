@@ -1,7 +1,7 @@
 //! A private call between bots playing together. Like a band, it lasts only
 //! while they are online. A line from chat can never give a bot a target.
 
-use super::duel::{Odds, LET_GO_SECONDS};
+use super::duel::{self, Odds, LET_GO_SECONDS};
 use super::reflexes::{health_share, marked_foe, Urge};
 use super::temperament::People;
 use super::{company, pieces, skulls, tree, Brain, RealPlayers, World, HEALTH_TO_GO_ALONG};
@@ -202,6 +202,36 @@ impl Call {
 }
 
 impl Brain {
+    pub(super) fn request_for_help<'a>(
+        &self,
+        world: &'a World,
+        eye: &duel::Eye,
+        here: Position,
+        may_fight: impl Fn(&str) -> bool,
+        people: &People,
+        now: f64,
+    ) -> Option<(&'a Creature, Odds, f64, bool)> {
+        let around = pieces::Surroundings {
+            world,
+            knowledge: &self.shared.knowledge,
+            claims: &self.shared.claims,
+            owner: self.shared.owner,
+        };
+        self.duels.needs_help().and_then(|(id, runs)| {
+            let (_, last) = eye.attackers.iter().find(|(who, _)| *who == id)?;
+            let foe = world.creatures.get(&id)?;
+            let odds = duel::odds(eye, foe, people);
+            let calls = self.reflexes.went_on(id)
+                && now - last <= LET_GO_SECONDS
+                && may_fight(&foe.name)
+                && !people.picked_on(&foe.name, now)
+                && !people.helped_against(&foe.name, *last)
+                && !self.shared.on_island(world)
+                && !tree::keeps_away_but_for(self.left_because_of(&foe.name, now), &around, here);
+            calls.then_some((foe, odds, *last, runs))
+        })
+    }
+
     /// The caller alone can keep the call alive. Session clocks differ, so
     /// translate the time left since its last blow to the bands' shared clock.
     pub(super) fn friends(

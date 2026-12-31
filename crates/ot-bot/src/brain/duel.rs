@@ -6,8 +6,8 @@
 //! Nothing here begins a fight. It answers one, and lets go as soon as the
 //! other stops or leaves.
 
-use super::nature;
 use super::temperament::{People, Temperament};
+use super::{nature, pace, pack, pieces, reflexes, supplies, tree, Brain, RealPlayers, MANA_OUT};
 use crate::api::stories::Story;
 use crate::day::Fact;
 use crate::knowledge::Knowledge;
@@ -15,9 +15,10 @@ use crate::rng::Rng;
 use crate::voice::Voice;
 use crate::world::{Creature, World};
 use ot_game::deed::Speech;
-use ot_game::{Condition, CreatureKind, Position};
+use ot_game::{Condition, CreatureKind, Deed, Position};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
+use std::rc::Rc;
 
 /// Below this share of the attacker's strength there is no point in fighting.
 pub(super) const HOPELESS: f64 = 0.65;
@@ -543,6 +544,115 @@ pub fn odds(eye: &Eye, foe: &Creature, people: &People) -> Odds {
         blow,
         to_safety: eye.knowledge.home(here).map(|home| home.distance(here)),
         shut_out: shut_out(world),
+    }
+}
+
+pub(super) struct Encounter<'a> {
+    pub(super) here: Position,
+    pub(super) blows: &'a [(u32, f64)],
+    pub(super) gives_way: bool,
+    pub(super) harmless: bool,
+    pub(super) with: Option<ot_game::rules::FightsWith>,
+}
+
+pub(super) struct Response {
+    pub(super) monsters: usize,
+    pub(super) at_it: usize,
+    pub(super) advice: Advice,
+    pub(super) help: Option<reflexes::Urge>,
+    pub(super) begins: bool,
+    pub(super) easy: Vec<u32>,
+    pub(super) hides: bool,
+}
+
+impl Brain {
+    pub(super) fn face_players(
+        &mut self,
+        world: &World,
+        encounter: Encounter,
+        stock: &supplies::Stock,
+        people: &mut People,
+        now: f64,
+        out: &mut Vec<Deed>,
+    ) -> Response {
+        let Encounter { here, blows, gives_way, harmless, with } = encounter;
+        let supplies::Stock { kit, mana, by_wand, .. } = *stock;
+        let brave = self.personality.brave;
+        let defs = &self.behavior.reflexes;
+        let around = pieces::Surroundings {
+            world,
+            knowledge: &self.shared.knowledge,
+            claims: &self.shared.claims,
+            owner: self.shared.owner,
+        };
+        let monsters = self.reflexes.monsters_attacking(defs, world, now).len();
+        let at_it = blows.len() + monsters;
+        let reaction = self.reflexes.pace.seconds(pace::trouble(reflexes::health_share(world), at_it));
+        // A player at it: sized up, and then warned, left, run from or fought.
+        let magic = by_wand || with == Some(ot_game::rules::FightsWith::Wand);
+        let supplies = if world.visible_creatures().any(|c| c.kind == CreatureKind::Player && c.id != world.player_id) {
+            self.reflexes.supplies(defs, &around, &self.pack, magic.then_some(mana), now)
+        } else {
+            Supplies::default()
+        };
+        let vocation = self.pack.vocation();
+        let heals = mana > MANA_OUT || !self.reflexes.out_of_potions(defs, world, vocation, self.pack.at_hand(world));
+        let eye = Eye {
+            world,
+            knowledge: &self.shared.knowledge,
+            attackers: blows,
+            monsters: monsters as u32,
+            armed: !harmless,
+            heals,
+            supplies,
+            reflexes: &self.reflexes,
+            brave,
+            patient: self.personality.patient,
+            reaction,
+            fleeing: self.fleeing,
+            temper: &self.temper,
+            lines: &self.behavior.temperaments.lines,
+        };
+        // A blow at the bot is enough for its own defence.
+        let may_defend = self.behavior.temperaments.real_players != RealPlayers::Off;
+        let online = Rc::clone(&self.shared.online);
+        let may_fight = |name: &str| may_defend || online.borrow().contains(&name.to_lowercase());
+        let advice = self.duels.tick(&eye, may_fight, people, (&mut self.voice, out), &mut self.rng, now);
+        let Advice { fights, stopped, runs, stays, .. } = advice;
+        let (begins, easy) = self.quarrels.weigh_quarrels(&eye, people, gives_way, self.clock, now);
+        let marked = tree::is_marked(world) || world.conditions.has(ot_game::Condition::ProtectionZoneBlock);
+        let marked = marked && self.temper.attacks;
+        let hides = self.prowl.hides(marked, &self.temper, people, &mut self.rng, now);
+        // Somebody goes on taking what is its own: words first, and then it depends.
+        for name in self.quarrels.open() {
+            let mood = self.mood_for(&name, &eye, people, begins, &easy);
+            let (lines, voice) = (&self.behavior.temperaments.quarrel_lines, &mut self.voice);
+            self.quarrels.answer(&name, &mood, lines, people, voice, &mut self.rng, now);
+        }
+        let request = self.request_for_help(world, &eye, here, may_fight, people, now);
+        if let Some(id) = stopped {
+            self.reflexes.they_stopped(id);
+        }
+        let busy = world.dead
+            || runs
+            || stays
+            || !blows.is_empty()
+            || harmless
+            || kit.armed != pack::Armed::Ready
+            || self.rescuer.whom().is_some();
+        // Monsters come first, for whoever helps as for whoever is struck.
+        let held_up = monsters > 0 || self.reflexes.target().is_some_and(|id| self.reflexes.helping != Some(id));
+        let help = self.friends(world, people, request, busy, now, out).filter(|_| !held_up);
+        let helping = match help {
+            Some(reflexes::Urge::Fight { id }) => Some(id),
+            _ => None,
+        };
+        if self.reflexes.helping.is_some() && self.reflexes.helping != helping {
+            self.reflexes.stand_down(&mut self.mover, out);
+        }
+        self.reflexes.helping = helping;
+        let fights = fights.or(helping);
+        Response { monsters, at_it, advice: Advice { fights, ..advice }, help, begins, easy, hides }
     }
 }
 
