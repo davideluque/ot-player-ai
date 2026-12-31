@@ -415,6 +415,8 @@ impl Pack {
                 Event::Message { class: Notice::Small, text } if text == rules.lines.full => {
                     self.next_meal = now + FULL_SECONDS;
                 }
+                // Any stranger can ask for a trade and call it off.
+                Event::Message { class: Notice::Small, text } if text == rules.lines.trade_cancelled => {}
                 Event::Message { class: Notice::Small, .. } if self.depot.at_booth() => self.depot.refused = true,
                 // What is in the bank outlives the bot; the rest it must look at anew.
                 Event::Died => {
