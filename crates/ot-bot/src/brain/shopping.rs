@@ -2408,18 +2408,21 @@ steps = [{ depot = "store" }, { shop = ["sell"] }, { wait = 100 }]"#,
         world.set_items_for_tests(Rc::new(types));
         town.values.insert(FIND, crate::value::Value { equipment: false, effort: 50.0 });
         let bid = |pays| Ware { item: FIND, charges: 0, pays };
-        town.learn_wares("Rashid", vec![bid(200)]);
         let defs = behavior().pack;
         pack.set_supplies(&defs);
         pack.shops.learn_balance(4950, 0.0);
         pack.shops.took_to_sell(FIND, 1);
-        let wants = Wishes::new(&world, &town, &pack, &defs, &ReflexDefs::default(), 2.0);
-        for (price, sells) in [(5, false), (100, false), (101, true), (200, true)] {
-            assert_eq!(wants.served_by(Errand::Sell, &bid(price)), sells);
-            let mut shop = window(5000);
-            shop.offers.push(ShopOffer { sell_price: price, ..offer(FIND, 0) });
-            shop.sellable.push((FIND, 1));
-            assert_eq!(wants.next_deal(&shop, &[Errand::Sell], &mut a_visit()).is_some(), sells);
+        for (entries, best) in [(0, 200), (30, 200), (30, 20)] {
+            town.learn_wares("Rashid", vec![bid(best)]);
+            pack.depot.contents = Some(crate::memory::Depot { seen: 1, items: vec![(88, 1); entries] });
+            let wants = Wishes::new(&world, &town, &pack, &defs, &ReflexDefs::default(), 2.0);
+            for (price, sells) in [(5, false), (20, false), (100, false), (101, true), (200, true)] {
+                assert_eq!(wants.served_by(Errand::Sell, &bid(price)), sells, "{entries} entries, price {price}");
+                let mut shop = window(5000);
+                shop.offers.push(ShopOffer { sell_price: price, ..offer(FIND, 0) });
+                shop.sellable.push((FIND, 1));
+                assert_eq!(wants.next_deal(&shop, &[Errand::Sell], &mut a_visit()).is_some(), sells);
+            }
         }
     }
 

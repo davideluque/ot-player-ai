@@ -42,6 +42,7 @@ impl Pack {
     }
 
     /// How many more pieces belong in the box, before counting the bag.
+    /// A full box stops deposits without lowering the price at the shop.
     pub(super) fn wants(
         &self,
         def: &Loot,
@@ -54,7 +55,7 @@ impl Pack {
         let Some(here) = world.pos else { return 0 };
         let Some(limits) = self.depot.limits else { return 0 };
         if !self.collectible(def, world, k, id)
-            || self.depot.full()
+            || (offer.is_none() && self.depot.full())
             || k.places_of(PlaceKind::Depot, here).is_empty()
             || self.needs_gear(world, id)
         {
