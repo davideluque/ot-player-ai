@@ -1,59 +1,45 @@
 # Status
 
-## Where things stand (28 December 2026)
+The [example settings](../config.example.toml) select `canary-860`.
+Leaving out the profile selects `tfs-860`. For the owner's server, use only
+a revision cleared after a clean two-hour round with 15 bots on a copy.
+[Installation and settings for three bots](DEPLOY.md#settings) explain how
+to start small. Issue #75 lists the order of work.
 
-The owner plans to launch Ardora with three to five bots on a 4 GB machine.
-See [how to start with three](DEPLOY.md#settings) and the
-[order of work in issue #75](https://github.com/davideluque/ot-player-ai/issues/75).
-The version chosen for the owner's server is commit `45d83c1`: it played the
-last clean round.
+## What to look for in play
 
-The bots play on Canary. We also keep the older `tfs-860` profile and its tests.
-Bots can [record play](learning-format.md#recording-the-bots).
-`otbot learn FILE...` finds habits and routes. These do not yet change how bots play.
+- **Company.** Groups choose a ground with their companions' bad hunts in
+  mind. A melee fighter can lead, ranged fighters keep back and a healer
+  can help the front line. Between fights, followers within four tiles of
+  their bot leader on the same floor can stop for their share of the loot.
+  During combat or farther behind, they take only what they can reach.
+- **Fights.** Bots can use a potion between healing spells. Against a player
+  who keeps hitting, a stronger bot usually fights back. Up to three friends
+  can answer a call. Check that helpers stop when the attacker dies,
+  disappears or reaches safety, or within about six seconds of the last
+  recognised blow against the caller. Keep the
+  [player settings](SECURITY.md#players-in-the-game) in mind when comparing rounds.
+- **Town.** On Canary a bot can store rare equipment and ingredients.
+  It remembers what it saw and can return for gear it has grown into.
+  Cancelling a trade alone does not interrupt a depot visit. A bot saves
+  for promotion and travel, then waits for the ruler to confirm.
+- **World Chat.** On Canary bots can share recent news and answer questions.
+  With the [supplied settings](../behavior/talk.toml) the bots together
+  leave five minutes between stories. They wait a minute after a player
+  speaks before starting one. Replies have a separate pause.
+- **Operations.** [Add accounts](DEPLOY.md#accounts) without replacing existing
+  ones. Check the [private daily report](DEPLOY.md#reports) for deaths,
+  failed errands, fights, unanswered lines and hourly load. Look in the
+  local log for `was slow` when a turn or incoming data took at least 100 ms.
 
-## What we tried
+## Limits
 
-- **Small machine (#101).** With 3, 5 and 10 bots beside the server on 4 GB
-  and two processors, the bots used about 230 MB and a sixth of one processor.
-  Everything together took about 2 GB.
-- **Server restart (#68).** All six bots left before an announced restart
-  and were back within two and a half minutes.
-- **Eight hours (#72).** With 15 bots and one server restart, the program used
-  240 MB and never crashed. There were 11 bots online on average, three at
-  the lowest point and seven deaths.
-- **Two hours with 15 bots, twice on 28 December.** One died each time, none
-  twice at the same spot. They retreated from a fight 31 times in the first
-  round and 20 times in the second. No crash, 242 MB. Free to fight, they
-  went for a new monster after 0.7 seconds.
-- **Less food (#187).** With at most 12 pieces of food taken along, 19 % of what
-  bots reached for in a body was refused in the second round, 58 % in the first
-  (without two bots that began with full backpacks). Archers can buy spears again.
-- **Cornered (#184).** In the first of these rounds two mages, penned in with hardly any
-  mana, killed what stood in their way and got out.
-- **Lost connections (#158).** Five bots were cut off at once, three times.
-  After a short cut all were back within 11 seconds. When nobody was let in for
-  90 seconds, all were back at most 77 seconds after that. After a third
-  cut a minute later one took 203 seconds and one was not back in time. Since
-  then a bot asks about every 20 seconds while its character may still stand
-  in the game (#185); that has not been tried with a real cut.
-
-## What is not perfect
-
-- A bot that can hardly carry any more goes on reaching for loot, and does not
-  see the gold in a bag inside its backpack (#190). Over days every bot that
-  loots gets there.
-- A mage out of mana goes home and runs from every monster on the way, also in
-  good health (#118).
-- Where two shopkeepers stand side by side, a bot may leave without buying (#118).
-- A bot learns only by trying which monsters its weapon or spell cannot hurt
-  (#153).
-- Fights and thefts between players are rare on purpose. They are tested, but
-  no round so far has shown one (#112).
-- An errand that gets nowhere is given up after some minutes. Three failures in
-  a row show in `otbot status`. Nobody is alerted automatically (#95).
-- The levels in `otbot dangers` are estimates.
-- Other programs can slow the machine enough that few bots play.
-- A hurt, penniless bot without mana potions needs another bot to bring food.
-- So far we've only seen bots give a hurt friend a potion or leave a hunt at a
-  real player's request in tests.
+- Hunting levels and earnings are estimates. A bot can try a weapon, spell
+  or rune before discovering that it does no damage.
+- The backpack view misses coins inside nested bags. Depot visits need
+  a free booth and can end early under attack.
+- After three tries without progress, look for `stuck` in `otbot status`.
+  A lost connection can leave the character in the game. Check for
+  unconfirmed logouts.
+- [Recordings](learning-format.md) can be analysed with `otbot learn`.
+  The resulting habits and routes do not change play.
