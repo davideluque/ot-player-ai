@@ -36,6 +36,7 @@ corrects = 0.4             # ... and how likely it sets it right
 nods = 0.7                 # how likely it has a word for a remark to it that it does not understand
 
 [talk.small.channel]
+killers = false           # warn about player killers in World Chat
 join_seconds = 6
 fresh_seconds = 600
 between_minutes = 60      # per bot, shorter for sociable ones
@@ -58,6 +59,17 @@ level = ["finally hit lvl {what}", "made it to {what} :)", "got lvl {what}"]
 died = ["rip me", "well i died", "i died :("]
 lost = ["rip, {what} got me", "died to {what} :(", "me vs {what}, i lost"]
 fell = ["rip, {what} hit me", "watch out, got hit by {what} then died", "{what} hit me just before i died"]
+# Same warning from a witness or the victim, with or without a guess at the level.
+killer = [
+  "pk at {area}, lvl about {level}, {what}",
+  "careful at {area}, {what} is pking, lvl around {level}",
+  "{what} pking at {area}, looks like lvl {level}",
+  "watch out for {what} at {area}, pk lvl about {level}",
+  "pk at {area}, {what}",
+  "careful at {area}, {what} is pking",
+  "{what} pking at {area}",
+  "watch out for {what}, pk at {area}",
+]
 hit = ["watch out, {what} hit me", "{what} attacked me", "careful, got hit by {what}"]
 found = ["look what i found, {what}", "found {what} :)", "nice find, {what}"]
 bought = ["bought {what}", "got myself {what} at the shop", "spent some gold on {what} :)"]
