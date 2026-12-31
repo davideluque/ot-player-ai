@@ -452,6 +452,8 @@ mod tests {
         friends: 0,
         armed: true,
         heals: true,
+        supplies: crate::brain::duel::Supplies { runes: 0, health: 0, mana: 0, mana_left: None },
+        blow: 0.0,
         to_safety: Some(20),
         shut_out: false,
     };

@@ -10,17 +10,19 @@
 
 # THE SWITCH: what bots may do to real players.
 #   "off"     never strike at one, not even at one who attacks: warn them or run
-#   "defend"  strike back at one who attacks, only while they do; never begin
+#   "defend"  defend themselves and friends while the attacker keeps fighting
 #   "full"    treat them as bots treat each other
 # Bots pick fights with each other whatever it says.
 [players.attacks]
 on_real_players = "defend"
 
-# What a bot says to a player who attacks it: when it warns them, when it runs,
+# What a bot says to a player who attacks it: when it warns them, calls friends,
 # and when it stands where nobody can be attacked. {name} is the attacker.
 [players.says]
 warn = ["hey stop", "stop it {name}", "what are you doing", "leave me alone", "stop attacking me"]
-help = ["help!", "help {name} attacks me", "help me please"]
+# Private messages. {place} adds the hunting ground or town when known.
+help = ["help{place}, {name} is after me", "{name} is hitting me{place}, hurry", "help me out{place} pls"]
+coming = ["omw", "be right there", "on my way", "hang on"]
 # To somebody who keeps hitting the monster it is fighting, or empties the body of what
 # it killed: first one of these, and when it goes on, that it has had enough.
 mine = ["that one is mine", "hey {name}, that's my monster", "please leave my monsters alone"]

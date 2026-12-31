@@ -484,8 +484,13 @@ impl Company {
     }
 
     pub(super) fn give_way(&mut self, place: Position, now: f64) {
-        self.asked_away = Some(place);
         self.gave_way_at = Some(now);
+        self.leaves(place, now);
+    }
+
+    /// Goes without having been asked by anybody.
+    pub(super) fn leaves(&mut self, place: Position, now: f64) {
+        self.asked_away = Some(place);
         if self.friend.is_some() {
             self.goes_since.get_or_insert(now);
         }

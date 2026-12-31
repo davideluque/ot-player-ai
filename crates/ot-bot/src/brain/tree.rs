@@ -387,8 +387,12 @@ fn real_players(ctx: &Ctx, here: Position) -> Vec<Position> {
 
 /// Whether a real player has asked the bot to leave the place this spot belongs to.
 pub fn keeps_away_from(around: &Surroundings, at: Position) -> bool {
+    keeps_away_but_for(None, around, at)
+}
+
+pub fn keeps_away_but_for(one: Option<Position>, around: &Surroundings, at: Position) -> bool {
     let claims = around.claims.borrow();
-    let asked = |center: Position, tiles: u32| claims.keeps_away_from(center, tiles, around.owner);
+    let asked = |center: Position, tiles: u32| claims.keeps_away_but_for(one, center, tiles, around.owner);
     let mut grounds = around.knowledge.grounds.iter().filter(|ground| is_on(ground, at));
     asked(at, AROUND_TILES) || grounds.any(|ground| asked(ground.center, ground.radius))
 }

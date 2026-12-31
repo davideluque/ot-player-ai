@@ -16,6 +16,7 @@ pub mod data;
 pub mod duel;
 pub mod dull;
 pub mod finds;
+mod friends;
 pub mod gear;
 pub mod gifts;
 pub mod goals;
@@ -279,6 +280,8 @@ pub struct Brain {
     /// The player it goes along with, if any.
     company: company::Company,
     skulls: HashMap<String, skulls::Decision>,
+    /// When a player last struck somebody it goes along with.
+    mate_struck_at: Option<f64>,
     /// Leading a band: the goal whose plan it is for, and who falls behind.
     band_goal: Option<usize>,
     looking_back: band::LookingBack,
@@ -480,6 +483,7 @@ impl Brain {
             manners: manners::Manners::default(),
             company: company::Company::default(),
             skulls: HashMap::new(),
+            mate_struck_at: None,
             band_goal: None,
             looking_back: band::LookingBack::default(),
             reflexes: reflexes::Reflexes::at(pace),
@@ -669,6 +673,8 @@ impl Brain {
         self.plan_fights = false;
         self.company = company::Company::default();
         self.rescuer.forget();
+        self.shared.bands.borrow_mut().calls.retain_mut(|call| call.stays(self.shared.owner));
+        self.reflexes.helping = None;
     }
 
     pub fn needs_mut(&mut self) -> &mut Needs {
@@ -1103,6 +1109,7 @@ impl Brain {
             self.mover.on_event(event, now, &mut self.rng);
         }
         if died {
+            self.shared.bands.borrow_mut().calls.retain_mut(|call| call.stays(self.shared.owner));
             let recent = self.last_blow.take().filter(|(at, ..)| now - at < temperament::KILLED_WITHIN_SECONDS);
             let mut people = self.shared.people.borrow_mut();
             if let Some((_, CreatureKind::Player, name)) = &recent {
@@ -1230,7 +1237,12 @@ impl Brain {
         // One who attacks may be fought off, and nobody a moment longer than they do.
         let defends = self.behavior.temperaments.real_players == RealPlayers::Defend;
         let attackers = if defends { self.names_of_attackers(world, now) } else { Vec::new() };
-        let may_fight = |name: &str| self.may_fight(name) || attackers.iter().any(|at| at == name);
+        let helping = self.reflexes.helping.and_then(|id| world.creatures.get(&id));
+        let may_fight = |name: &str| {
+            self.may_fight(name)
+                || attackers.iter().any(|at| at == name)
+                || (defends && helping.is_some_and(|c| c.name == name))
+        };
         let may_fight: Vec<String> = world
             .visible_creatures()
             .filter(|c| c.kind == CreatureKind::Player && may_fight(&c.name))
@@ -1371,9 +1383,16 @@ impl Brain {
                     .find(|c| c.kind == CreatureKind::Monster && c.name.eq_ignore_ascii_case(without_article(by)))
             };
             self.last_blow = player.or_else(monster).map(|c| (now, c.kind, c.name.clone()));
+            // A reply to our help belongs to that fight, even if it kills us.
+            if player.is_some_and(|c| self.reflexes.helping == Some(c.id)) {
+                return;
+            }
         }
         // By the name as it is written: "a bear" is a bear, whatever players are called.
         let Some(player) = player else { return };
+        if self.goes_along_with(who) {
+            self.mate_struck_at = Some(now);
+        }
         // A real player strikes somebody: whoever that is, the bot stays out of it.
         let real = !self.shared.bots.borrow().contains(&player.name.to_lowercase());
         if real && self.behavior.temperaments.real_players != RealPlayers::Full {
@@ -1458,6 +1477,7 @@ impl Brain {
         let beginner = island && others.any(|c| c.id != world.player_id && !is_bot(&c.name));
         let place = if beginner { self.ground_here(here, now).map(|g| g.center) } else { None };
         self.company.sees_beginner(place, now);
+        self.reflexes.let_go(world, &self.shared.knowledge, here);
         let blows = self.reflexes.blows_of_players(world, now);
         let watching = self.sees_skulls(world, here, &blows, now);
         self.answer_place(now, out);
@@ -1787,12 +1807,12 @@ impl Brain {
         // that way, if such a player may be fought at all.
         let people = Rc::clone(&self.shared.people);
         let mut people = people.borrow_mut();
-        for (id, _) in &blows {
+        for (id, last) in &blows {
             if let Some(attacker) = world.creatures.get(id) {
-                people.hurt(&attacker.name, now);
+                people.hurt(&attacker.name, *last);
             }
         }
-        let (vocation, brave) = (self.shared.vocation(world), self.personality.brave);
+        let brave = self.personality.brave;
         let bare = self.bare;
         let careful = careful || bare || watching;
         // A wand does nothing at all without mana: no standing off with it then.
@@ -1801,18 +1821,28 @@ impl Brain {
         self.dry = self.spent && mana < if still { MANA_SPENT } else { MANA_OUT };
         let dry = self.dry;
         let harmless = kit.armed == pack::Armed::Empty || (hunter.bare_handed && self.out_of_its_depth) || dry;
-        let defs = &self.behavior.reflexes;
+        let defs = &behavior.reflexes;
         let monsters = self.reflexes.monsters_attacking(defs, world, now).len();
         let at_it = blows.len() + monsters;
         let reaction = self.reflexes.pace.seconds(pace::trouble(reflexes::health_share(world), at_it));
         // A player at it: sized up, and then warned, left, run from or fought.
+        let magic = by_wand || with == Some(ot_game::rules::FightsWith::Wand);
+        let supplies = if world.visible_creatures().any(|c| c.kind == CreatureKind::Player && c.id != world.player_id) {
+            self.reflexes.supplies(defs, &around, &self.pack, magic.then_some(mana), now)
+        } else {
+            duel::Supplies::default()
+        };
+        let vocation = self.pack.vocation();
+        let heals = mana > MANA_OUT || !self.reflexes.out_of_potions(defs, world, vocation, self.pack.at_hand(world));
         let eye = duel::Eye {
             world,
             knowledge: &self.shared.knowledge,
             attackers: &blows,
             monsters: monsters as u32,
             armed: !harmless,
-            heals: mana > MANA_OUT || !self.reflexes.out_of_potions(defs, world, vocation, self.pack.at_hand(world)),
+            heals,
+            supplies,
+            reflexes: &self.reflexes,
             brave,
             patient: self.personality.patient,
             reaction,
@@ -1820,12 +1850,12 @@ impl Brain {
             temper: &self.temper,
             lines: &self.behavior.temperaments.lines,
         };
-        // Whoever is judged here struck first: "defend" is enough.
+        // A blow at the bot is enough for its own defence.
         let may_defend = self.behavior.temperaments.real_players != RealPlayers::Off;
         let online = Rc::clone(&self.shared.online);
         let may_fight = |name: &str| may_defend || online.borrow().contains(&name.to_lowercase());
-        let advice = self.duels.tick(&eye, may_fight, &mut people, &mut self.voice, &mut self.rng, now);
-        let duel::Advice { fights, runs, away, stays } = advice;
+        let advice = self.duels.tick(&eye, may_fight, &mut people, (&mut self.voice, out), &mut self.rng, now);
+        let duel::Advice { fights, stopped, runs, away, stays } = advice;
         // What it is fighting, and who was at that before it.
         let monster = |c: &&crate::world::Creature| c.kind == CreatureKind::Monster;
         let target = self.reflexes.target().and_then(|id| world.creatures.get(&id)).filter(monster);
@@ -1874,6 +1904,48 @@ impl Brain {
             let (lines, voice) = (&self.behavior.temperaments.quarrel_lines, &mut self.voice);
             self.quarrels.answer(&name, &mood, lines, &mut people, voice, &mut self.rng, now);
         }
+        let request = self.duels.needs_help().and_then(|(id, runs)| {
+            let (_, last) = blows.iter().find(|(who, _)| *who == id)?;
+            let foe = world.creatures.get(&id)?;
+            let odds = duel::odds(&eye, foe, &people);
+            let calls = self.reflexes.went_on(id)
+                && now - last <= duel::LET_GO_SECONDS
+                && may_fight(&foe.name)
+                && !people.picked_on(&foe.name, now)
+                && !people.helped_against(&foe.name, *last)
+                && !self.shared.on_island(world)
+                && !tree::keeps_away_but_for(self.left_because_of(&foe.name, now), &around, here);
+            calls.then_some((foe, odds, *last, runs))
+        });
+        if let Some(id) = stopped {
+            self.reflexes.they_stopped(id);
+        }
+        let busy = world.dead
+            || runs
+            || stays
+            || !blows.is_empty()
+            || harmless
+            || kit.armed != pack::Armed::Ready
+            || self.rescuer.whom().is_some();
+        // Monsters come first, for whoever helps as for whoever is struck.
+        let held_up = monsters > 0 || self.reflexes.target().is_some_and(|id| self.reflexes.helping != Some(id));
+        let help = self.friends(world, &mut people, request, busy, now, out).filter(|_| !held_up);
+        let helping = match help {
+            Some(reflexes::Urge::Fight { id }) => Some(id),
+            _ => None,
+        };
+        if self.reflexes.helping.is_some() && self.reflexes.helping != helping {
+            self.reflexes.stand_down(&mut self.mover, out);
+        }
+        self.reflexes.helping = helping;
+        let fights = fights.or(helping);
+        let around = pieces::Surroundings {
+            world,
+            knowledge: &self.shared.knowledge,
+            claims: &self.shared.claims,
+            owner: self.shared.owner,
+        };
+        let vocation = self.shared.vocation(world);
         let leaving = self.making_room.is_some();
         let thirsty = (self.reflexes.target().is_some() || monsters > 0)
             && keeps_mana.is_some_and(|keeps| world.stats.mana < keeps)
@@ -1891,7 +1963,7 @@ impl Brain {
         let mut hunts = Cow::Borrowed(ground.map_or(&[][..], |ground| &ground.monsters));
         // On any errand it does not wait for the first blow of what stands in the only way.
         let mut closes = None;
-        if !self.fleeing && kit.armed == pack::Armed::Ready {
+        if help.is_none() && !self.fleeing && kit.armed == pack::Armed::Ready {
             let (knowledge, mover) = (&self.shared.knowledge, &self.mover);
             let eye = clearing::Eye { world, knowledge, mover, hunter: &going, now };
             let bands = self.shared.bands.borrow();
@@ -1952,7 +2024,7 @@ impl Brain {
         // A plan that fights of its own accord sees to the monsters at it itself.
         // A player it has made up its mind to fight is not the plan's business.
         let monster = |id: &u32| world.creatures.get(id).is_none_or(|c| c.kind != CreatureKind::Player);
-        let urge = match self.reflexes.urge(defs, &around, me, now) {
+        let urge = match self.reflexes.urge(defs, &around, me, now).or(help) {
             Some(reflexes::Urge::Fight { id }) if (self.plan_fights || !own_plans) && monster(&id) => None,
             urge => urge,
         };
