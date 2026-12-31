@@ -55,7 +55,8 @@ pub const PROFILES: &[Profile] = &[
 /// is to say the server works differently.
 const TFS_860: Rules = Rules {
     watchlist: true,
-    looks: Some(ot_game::rules::Looks { creature: 99, before_name: "You see ", before_level: " (Level " }),
+    looks: None,
+    locate: None,
     depot: None,
     beginners: None,
     daily_restart: None,
@@ -178,6 +179,25 @@ const TFS_860: Rules = Rules {
 /// The rules of Canary with the 8.60 port that Ardora's branch has. What it shares
 /// with the first server is said there; what differs was read in its files.
 const CANARY_860: Rules = Rules {
+    // "You see Ana (Level 55). She is a sorcerer."
+    looks: Some(ot_game::rules::Looks { creature: 99, before_name: "You see ", before_level: " (Level " }),
+    locate: Some(&ot_game::rules::Locate {
+        words: "exiva",
+        level: 8,
+        mana: 20,
+        pause: 2.0,
+        directions: ["north", "east", "south", "west", "north-east", "south-east", "south-west", "north-west"],
+        answers: &[
+            (" is standing next to you", 0, 0, 4),
+            (" is below you", 1, 0, 4),
+            (" is above you", -1, 0, 4),
+            (" is to the ", 0, 5, 100),
+            (" is on a lower level to the ", 1, 5, 100),
+            (" is on a higher level to the ", -1, 5, 100),
+            (" is far to the ", 0, 101, 274),
+            (" is very far to the ", 0, 275, u32::MAX),
+        ],
+    }),
     depot: Some(ot_game::rules::Depot {
         lockers: &[3497, 3498, 3499, 3500],
         windows: [3497, 3502, 22797],
@@ -329,12 +349,51 @@ mod tests {
     use ot_game::Sight;
 
     #[test]
+    fn locating_a_player_matches_the_whole_name_then_the_whole_answer() {
+        use crate::brain::skull_hunt::tracking::{bearing, Bearing};
+        use ot_game::Direction::*;
+        let spell = CANARY_860.locate.unwrap();
+        let name = "Who is to the East";
+        let read = |tail: &str| bearing(spell, name, &format!("{name} is {tail}."));
+        for (tail, floor) in [("standing next to you", 0), ("above you", -1), ("below you", 1)] {
+            assert_eq!(read(tail), Some(Bearing(None, floor, 0, 4)));
+        }
+        for (text, dir) in [
+            ("north", North),
+            ("north-east", NorthEast),
+            ("east", East),
+            ("south-east", SouthEast),
+            ("south", South),
+            ("south-west", SouthWest),
+            ("west", West),
+            ("north-west", NorthWest),
+        ] {
+            for (prefix, floor, min, max) in [
+                ("to the", 0, 5, 100),
+                ("on a lower level to the", 1, 5, 100),
+                ("on a higher level to the", -1, 5, 100),
+                ("far to the", 0, 101, 274),
+                ("very far to the", 0, 275, u32::MAX),
+            ] {
+                assert_eq!(read(&format!("{prefix} {text}")), Some(Bearing(Some(dir), floor, min, max)));
+            }
+        }
+        for text in ["Ana is to the west.", "Ana is above you", "Ann is below you."] {
+            assert_eq!(bearing(spell, "An", text), None);
+        }
+        assert_eq!(read("to the east behind you"), None);
+        assert_eq!(read("very far to the "), None);
+        assert_eq!(bearing(spell, "Ana", "Ana is below you"), Some(Bearing(None, 1, 0, 4)));
+    }
+
+    #[test]
     fn the_rules_of_the_default_profile_are_the_ones_the_bots_have_always_played_by() {
         // Written out a second time on purpose: whoever changes a rule of this
         // server changes it here too, and so says that it was meant.
         let expected = Rules {
             watchlist: true,
-            looks: Some(ot_game::rules::Looks { creature: 99, before_name: "You see ", before_level: " (Level " }),
+            looks: None,
+            locate: None,
             depot: None,
             beginners: None,
             daily_restart: None,

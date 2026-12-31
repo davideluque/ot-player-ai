@@ -617,6 +617,10 @@ impl Brain {
         self.pack.set_supplies(&behavior.pack);
         self.in_city = None;
         self.behavior = behavior;
+        if !self.tracks_players() {
+            self.end_search(skull_hunt::DISABLED);
+            self.skull_hunt.tracking = Default::default();
+        }
         self.reactions.forget_pending();
         self.talker.forget_pending();
         self.next_evaluation = 0.0;
@@ -697,6 +701,7 @@ impl Brain {
     }
 
     pub fn leave(&mut self, out: &mut Vec<Deed>) {
+        self.end_search(skull_hunt::LEAVING);
         self.finish_skull_hunt(skull_hunt::LEAVING, self.skull_hunt.turn);
         self.reflexes.stand_down(&mut self.mover, out);
         self.pack.leave_the_bodies(out);
@@ -938,7 +943,9 @@ impl Brain {
 
     fn live(&mut self, world: &World, now: f64, out: &mut Vec<Deed>) {
         let before = out.len();
+        self.notice_sought_player(world, now);
         let Some(here) = world.pos else {
+            self.end_search(skull_hunt::LOST_SIGHT);
             if self.skull_hunt.target().is_some() {
                 self.keep_the_peace(world, now, out);
             }
@@ -973,9 +980,17 @@ impl Brain {
         let mut fight = self.assess_threats(world, here, &nearby, &hunt, walking, &mut people, now, out);
         let (urge, asked_lately) = self.react_to_danger(world, &hunt, &mut fight, &mut people, &is_bot, now, out);
         if let Some(urge) = urge {
+            self.end_search(skull_hunt::OTHER_THINGS);
             self.act_on_urge(world, urge, now, out);
             self.pursued(world, &mut people, now);
             return;
+        }
+        if self.locating() {
+            if let Err(why) = self.seek(world, now, out) {
+                self.end_search(why);
+            } else {
+                return;
+            }
         }
         let Hunt { hunter, own_plans, .. } = hunt;
         let unarmed = fight.harmless || hunt.stock.kit.armed != pack::Armed::Ready;
@@ -1082,6 +1097,7 @@ impl Brain {
 impl Drop for Brain {
     /// A bot that leaves the game keeps no spot.
     fn drop(&mut self) {
+        self.end_search(skull_hunt::LEAVING);
         self.drop_skull_claim();
         self.shared.claims.borrow_mut().release(self.shared.owner);
         self.shared.claims.borrow_mut().hunts_no_more(self.shared.owner);
