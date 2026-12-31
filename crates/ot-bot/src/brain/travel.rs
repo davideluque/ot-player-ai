@@ -562,7 +562,7 @@ mod tests {
     #[test]
     fn an_hour_after_coming_home_a_rich_mage_sets_out_for_a_better_wand() {
         let (brain, _) = mage("Westhaven", 50_000, 130);
-        let trip = brain.journey.unwrap();
+        let trip = brain.journey.clone().unwrap();
         assert_eq!((trip.to, trip.reason.as_str()), (1, "to buy a silver wand"));
     }
 
@@ -570,10 +570,10 @@ mod tests {
     fn a_mage_away_from_home_can_set_out_for_the_wand_too() {
         // Westhaven to Eastport costs 30. From there to Farholm costs 40 + 5.
         let (brain, _) = mage("Farholm", 15_195, 130);
-        let trip = brain.journey.unwrap();
+        let trip = brain.journey.clone().unwrap();
         assert_eq!((trip.from, trip.to, trip.reason.as_str()), (0, 1, "to buy a silver wand"));
         assert!(mage("Farholm", 15_194, 130).0.journey.is_none());
-        assert_eq!(mage("Eastport", 15_150, 130).0.journey.unwrap().reason, "to buy a silver wand");
+        assert_eq!(mage("Eastport", 15_150, 130).0.journey.as_ref().unwrap().reason, "to buy a silver wand");
     }
 
     #[test]
