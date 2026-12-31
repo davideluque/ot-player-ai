@@ -951,8 +951,15 @@ impl<'a, 'p> Wishes<'a, 'p> {
         let shops = self.knowledge.places_of(crate::knowledge::PlaceKind::Shop, here);
         let shops = shops.into_iter().filter(|p| !pack.shops.is_shunned(p.center, self.now));
         let wares = shops.flat_map(|p| self.knowledge.wares(&p.name).iter().map(move |w| (p.center, w)));
+        // Not a better one of what it has only taken up until it has its own again.
+        let prefers = super::pack::prefers(self.world.rules, vocation);
+        let arms = |item| self.world.item_types().arms(item).filter(|arms| arms.kind != WeaponKind::Shield);
+        let its_own = |item| arms(item).is_none_or(|arms| prefers.is_none_or(|kind| arms.kind == kind));
         let upgrade = |(at, w): (Position, &Ware)| {
             let (item, price) = (w.item, w.charges);
+            if !its_own(item) {
+                return None;
+            }
             if price == 0 || price > money || pack.refuses(item) || pack.shops.is_not_dealt(at, Errand::Gear, item) {
                 return None;
             }
@@ -2560,6 +2567,30 @@ mod tests {
         assert_eq!(better(&world, 50), Some(SWORD));
         world.inventory[Slot::LeftHand] = Some(Item::new(SWORD));
         assert_eq!(better(&world, 50), Some(ARMOUR));
+    }
+
+    #[test]
+    fn an_archer_with_a_blade_for_the_moment_buys_no_better_blade() {
+        use ot_data::items::{Gear, WornOn};
+        const AXE: u16 = 12;
+        let mut types = items();
+        for (id, worth) in [(AXE, 8), (SWORD, 14)] {
+            let line = "blade".into();
+            types.set_gear(id, Gear { on: WornOn::WeaponHand, worth, line, level: 0, vocations: vec![] });
+        }
+        types.set_arms(AXE, types.arms(SWORD).unwrap().clone());
+        let mut town = town();
+        town.learn_wares("Rashid", vec![Ware { item: SWORD, charges: 25, pays: 0 }]);
+        let mut world = bot(Some(AXE), None, true, 100);
+        world.set_items_for_tests(Rc::new(types));
+        let better = |vocation: &str| {
+            let mut pack = Pack::of(vocation).with_open_bag(0);
+            pack.shops.learn_balance(1000, 0.0);
+            Wishes::new(&world, &town, &pack, &defs(), &ReflexDefs::default(), 0.0).better
+        };
+        assert_eq!(better("knight"), Some(SWORD));
+        assert_eq!(better("paladin"), None);
+        assert_eq!(better("druid"), None);
     }
 
     #[test]
