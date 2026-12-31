@@ -17,6 +17,8 @@
 on_real_players = "defend"
 
 # Keep the strongest ties on the server's list. Only notice who comes online.
+# The bot looks after the whole list and takes off whoever is not among them: only
+# for an account it has to itself.
 [players.watchlist]
 on = false
 most = 20
