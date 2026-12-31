@@ -36,10 +36,24 @@ impl Pack {
     /// The box is remembered in window order, including after each deposit.
     fn within_reach<'a>(&'a self, world: &'a World) -> impl Iterator<Item = (usize, u16)> + 'a {
         let contents = self.depot.contents.as_ref().filter(|_| world.rules.depot.is_some());
+        let (_, capacity) = self.room(world);
         contents.into_iter().flat_map(|d| &d.items).enumerate().filter_map(move |(i, &(id, _))| {
             let weight = world.items().get(id)?.weight;
-            (self.can_use(world, id) && (1..=world.stats.free_capacity).contains(&weight)).then_some((i, id))
+            (self.can_use(world, id) && (1..=capacity).contains(&weight)).then_some((i, id))
         })
+    }
+
+    /// A piece from the box that the server would not let it wear.
+    fn to_return(&self, world: &World) -> Option<usize> {
+        let refused = |it: &Item| self.refuses(it.id) && self.depot.fetched.contains(&it.id);
+        self.carried(world).iter().position(refused).filter(|_| !self.depot.full())
+    }
+
+    /// Free places and capacity at the box, where such a piece goes back first.
+    fn room(&self, world: &World) -> (usize, u32) {
+        let back = self.to_return(world).and_then(|slot| world.items().get(self.carried(world)[slot].id));
+        let weight = back.map_or(0, |kind| kind.weight);
+        (self.free_places(world).saturating_add(usize::from(back.is_some())), world.stats.free_capacity + weight)
     }
 
     pub(super) fn depot_gear<'a>(&'a self, world: &'a World) -> impl Iterator<Item = (usize, Slot, u32)> + 'a {
@@ -57,7 +71,7 @@ impl Pack {
             return None;
         }
         let items = world.items();
-        let free = self.free_places(world);
+        let (free, _) = self.room(world);
         self.within_reach(world)
             .filter_map(|(i, id)| {
                 let arms = items.arms(id)?;
@@ -90,7 +104,7 @@ impl Pack {
         if let Some(weapon) = self.depot_weapon(world) {
             return Some(weapon);
         }
-        let free = self.free_places(world);
+        let (free, _) = self.room(world);
         self.depot_gear(world)
             .filter(|&(_, slot, gain)| {
                 free > usize::from(world.inventory[slot].is_some())
@@ -108,8 +122,7 @@ impl Pack {
         if self.depot.full() {
             return None;
         }
-        let refused = |it: &Item| self.refuses(it.id) && self.depot.fetched.contains(&it.id);
-        if let Some(slot) = self.carried(world).iter().position(refused) {
+        if let Some(slot) = self.to_return(world) {
             return Some((slot, 1));
         }
         self.collection(defs.loot.as_ref()?, world, k).into_iter().next()
@@ -613,7 +626,9 @@ steps = [{steps}]"#
 
     #[test]
     fn a_penniless_bot_sets_out_for_its_rod() {
-        for sells_rod in [true, false] {
+        use crate::brain::pack::tests::WAND;
+        // Also with its last place taken by a wand from the box that it may not hold.
+        for (sells_rod, refused) in [(true, false), (false, false), (false, true)] {
             let (mut town, mut world) = locker();
             if !sells_rod {
                 town.learn_wares("Rashid", vec![ot_data::npcs::Ware { item: ot_sim::BACKPACK, charges: 20, pays: 0 }]);
@@ -635,8 +650,17 @@ steps = [{ wait = 100 }]"#,
             helmet_in_the_box(&mut brain, &mut world);
             let mut types = world.items().clone();
             types.get_mut(ROD).unwrap().weight = 200;
+            types.add(ot_data::ItemType { id: WAND, weight: 200, ..Default::default() });
+            types.set_arms(WAND, types.arms(ROD).unwrap().clone());
             world.set_items_for_tests(Rc::new(types));
             brain.pack.depot.contents = Some(Depot { seen: 100_000, items: vec![(ROD, 1)] });
+            if refused {
+                world.containers.get_mut(&0).unwrap().items.push(Item::new(WAND));
+                world.stats.free_capacity = 0;
+                brain.pack.refused(WAND);
+                assert_eq!(brain.pack.depot_weapon(&world), None, "a wand of its own stays in the bag");
+                brain.pack.depot.fetched.push(WAND);
+            }
             brain.pack.shops.learn_balance(0, 0.0);
             brain.in_the_game_since = Some(-100.0);
             let mut out = Vec::new();
