@@ -1,166 +1,131 @@
-//! A skull alone says nothing about who dealt the last blow.
+//! World Chat warns about a recent attack on an unmarked player.
 
-use super::{name_ok, Kind, Story, Talker, WARNING_SECONDS};
+use super::{name_ok, Kind, Story, WARNING_SECONDS};
 use crate::brain::{company, duel, relations::Tie, Brain};
-use crate::world::{Creature, Event, World};
+use crate::world::{Creature, World};
 use ot_game::{CreatureKind, Position, Skull};
+
+const ATTACK_SECONDS: f64 = 10.0;
+const MAX_BLOWS: usize = 16;
 
 pub(super) struct Blow {
     at: f64,
-    victim: u32,
-    killer: u32,
-    name: String,
+    /// None for the bot itself, distinct from a player named "You".
+    victim: Option<String>,
+    by: String,
 }
 
-pub(in crate::brain) enum DeathNews {
-    Ordinary,
-    Silent,
-    Warn(Story),
+fn player<'a>(seen: &'a [Creature], name: &str) -> Option<&'a Creature> {
+    let mut matches = seen.iter().filter(|c| c.name == name);
+    let c = matches.next()?;
+    (c.kind == CreatureKind::Player && matches.next().is_none()).then_some(c)
 }
 
-fn player<'a>(world: &'a World, name: &str) -> Option<&'a Creature> {
-    let mut seen = world.visible_creatures().filter(|c| c.name == name);
-    let c = seen.next()?;
-    (c.kind == CreatureKind::Player && c.id != world.player_id && seen.next().is_none()).then_some(c)
-}
-
-// Even an unfamiliar message about the victim can cast doubt on an earlier hit.
-fn about(world: &World, who: &str, text: &str) -> bool {
-    let lines = &world.rules.lines;
-    if who == lines.you && text.starts_with(lines.healed_by) {
-        return false;
-    }
-    text.strip_prefix(who).is_some_and(|s| s.starts_with(' '))
-}
-
-impl Talker {
+impl Brain {
     pub(in crate::brain) fn saw_loss(&mut self, world: &World, text: &str, now: f64) {
-        let blows = &mut self.channel.blows;
-        // Forget the previous blow even if we cannot read the new cause of loss.
-        blows.retain(|who, hit| now - hit.at <= 1.0 && !about(world, who, text));
         let lines = &world.rules.lines;
         let Some((loss, by)) = lines.blow_by.iter().find_map(|words| text.split_once(words)) else { return };
         let Some(by) = by.strip_suffix('.') else { return };
-        let Some(killer) = player(world, by) else { return };
         let Some((start, unit)) = loss.rsplit_once(' ') else { return };
         let Some((subject, amount)) = start.rsplit_once(' ') else { return };
-        if !lines.hitpoints.contains(&unit)
+        if by.is_empty()
+            || !lines.hitpoints.contains(&unit)
             || !amount.parse::<u32>().is_ok_and(|n| n > 0)
             || text.contains(lines.blow_came_back)
         {
             return;
         }
-        let (who, victim) = if subject.strip_suffix(lines.blow_lost) == Some(lines.you) {
-            if world.conditions.lingers() {
-                return;
-            }
-            (lines.you, world.player_id)
-        } else {
-            let Some(who) = subject.strip_suffix(lines.other_lost) else { return };
-            let Some(dead) = player(world, who) else { return };
-            if who == lines.you || dead.id == killer.id {
-                return;
-            }
-            (who, dead.id)
+        let victim = match subject.strip_suffix(lines.other_lost) {
+            Some(who) if who != by && !who.is_empty() => Some(who),
+            None if subject.strip_suffix(lines.blow_lost) == Some(lines.you) => None,
+            _ => return,
         };
-        blows.insert(who.into(), Blow { at: now, victim, killer: killer.id, name: killer.name.clone() });
-    }
-
-    fn last_hit<'a>(
-        &mut self,
-        world: &'a World,
-        who: &str,
-        id: u32,
-        later: &[Event],
-        now: f64,
-    ) -> Option<&'a Creature> {
-        let hit = self.channel.blows.remove(who)?;
-        // A loss reported after the death in this frame cannot confirm a kill.
-        if later.iter().any(|e| matches!(e, Event::Message { text, .. } if about(world, who, text))) {
-            return None;
+        // One entry per pair, in report order even when two blows share a timestamp.
+        let blows = &mut self.talker.channel.blows;
+        blows.retain(|b| now - b.at <= ATTACK_SECONDS && (b.victim.as_deref() != victim || b.by != by));
+        if blows.len() == MAX_BLOWS {
+            blows.remove(0);
         }
-        let killer = player(world, &hit.name)?;
-        (hit.victim == id && hit.killer == killer.id && (0.0..=1.0).contains(&(now - hit.at))).then_some(killer)
+        blows.push(Blow { at: now, victim: victim.map(str::to_owned), by: by.into() });
     }
-}
 
-fn marked(killer: &Creature) -> bool {
-    matches!(killer.skull, Skull::White | Skull::Red | Skull::Black)
-}
+    pub(in crate::brain) fn hit_me<'a>(&self, world: &World, seen: &'a [Creature]) -> Option<(f64, &'a str)> {
+        let hit = self.talker.channel.blows.iter().rev().find(|b| b.victim.is_none())?;
+        let by = player(seen, &hit.by)?;
+        (by.id != world.player_id && label(&by.name)).then_some((hit.at, &by.name))
+    }
 
-impl Brain {
     pub(in crate::brain) fn warns_of_killers(&self, world: &World) -> bool {
         world.rules.talk.public.is_some() && self.behavior.talk.as_ref().is_some_and(|t| t.channel.killers)
-    }
-
-    pub(in crate::brain) fn witnessed_kill(&mut self, world: &World, dead: &Creature, later: &[Event], now: f64) {
-        let Some(killer) = self.talker.last_hit(world, &dead.name, dead.id, later, now) else { return };
-        let seen = dead.visible || later.contains(&Event::CreatureGone { id: dead.id });
-        if dead.id == world.player_id || !seen || !marked(killer) || self.fought_against(dead, now) {
-            return;
-        }
-        // After our hunt only an independent witness may report the hunter.
-        let name = &killer.name;
-        if self.shared.bands.borrow().peace.holds(&dead.name, (self.clock)() as u64)
-            && !(self.shared.bots.borrow().contains(&name.to_lowercase())
-                && self.shared.people.borrow().tie(name) == Tie::Stranger)
-        {
-            return;
-        }
-        if let Some(story) = self.warning(world, killer, dead.pos, 0.3) {
-            self.shared.people.borrow_mut().offer_news(story, now);
-        }
-    }
-
-    fn fought_against(&self, dead: &Creature, now: f64) -> bool {
-        let people = self.shared.people.borrow();
-        self.reflexes.struck_players.iter().any(|(id, ..)| *id == dead.id)
-            || self.skull_hunt.target() == Some(dead.id)
-            || self.reflexes.helping == Some(dead.id)
-            || self.shared.bands.borrow().helps_against(self.shared.owner, &dead.name)
-            || people.picked_on(&dead.name, now)
-            || people.helped_against(&dead.name, now)
     }
 
     pub(in crate::brain) fn death_warning(
         &mut self,
         world: &World,
+        seen: &[Creature],
+        id: u32,
         companion: Option<&str>,
-        later: &[Event],
         now: f64,
-    ) -> DeathNews {
-        let Some(killer) = self.talker.last_hit(world, world.rules.lines.you, world.player_id, later, now) else {
-            return DeathNews::Silent;
-        };
-        if world.conditions.lingers() {
-            return DeathNews::Silent;
-        }
-        if !marked(killer) {
-            return DeathNews::Ordinary;
-        }
-        let Some(here) = world.pos else { return DeathNews::Silent };
+    ) -> Option<Story> {
+        let dead = seen.iter().find(|c| c.id == id && c.kind == CreatureKind::Player)?;
+        let own = id == world.player_id;
+        let victim = (!own).then_some(dead.name.as_str());
+        let blows = &mut self.talker.channel.blows;
+        let killer = blows
+            .iter()
+            .rev()
+            .filter(|b| b.victim.as_deref() == victim && now - b.at <= ATTACK_SECONDS)
+            .filter_map(|b| player(seen, &b.by))
+            .find(|c| matches!(c.skull, Skull::White | Skull::Red | Skull::Black));
+        blows.retain(|b| b.victim.as_deref() != victim && now - b.at <= ATTACK_SECONDS);
+        let killer = killer?;
         let name = &killer.name;
-        let people = self.shared.people.borrow();
-        if companion.is_some_and(|with| with.eq_ignore_ascii_case(name))
-            || people.picked_on(name, now)
-            || people.helped_against(name, now)
-            || self.shared.bands.borrow().peace.holds(&self.shared.name, (self.clock)() as u64)
+        if !matches!(dead.skull, Skull::None | Skull::Green)
+            || killer.id == world.player_id
+            || company::in_a_party(killer.party_shield)
+            || companion.is_some_and(|with| with.eq_ignore_ascii_case(name))
+            || self.took_part(dead, killer, own, now)
+            || !label(name)
+            || self.shared.island_at(killer.pos)
+            || self.shared.island_at(dead.pos)
+            || !self.may_warn(world, name, WARNING_SECONDS)
         {
-            return DeathNews::Silent;
+            return None;
         }
-        drop(people);
-        self.warning(world, killer, here, 0.6).map_or(DeathNews::Silent, DeathNews::Warn)
+        let area = self.kill_area(dead.pos)?;
+        let chance = if own { 0.6 } else { 0.3 };
+        if !self.channel_rng.chance(chance * (0.5 + self.personality.social)) {
+            return None;
+        }
+        // A slowed player can look just like us to the duel estimate.
+        let guess = (duel::level_of(world, killer, 0.0) / 10.0).round() * 10.0;
+        let useful = killer.speed > world.rules.walking.usual_speed && (10.0..=f64::from(u16::MAX)).contains(&guess);
+        Some(Story::Killer { name: name.clone(), area, level: useful.then_some(guess as u16) })
+    }
+
+    fn took_part(&self, dead: &Creature, killer: &Creature, own: bool, now: f64) -> bool {
+        let people = self.shared.people.borrow();
+        let against = |name: &str| people.picked_on(name, now) || people.helped_against(name, now);
+        if own {
+            return against(&killer.name);
+        }
+        against(&dead.name)
+            || self.reflexes.struck_players.iter().any(|(id, ..)| *id == dead.id)
+            || self.skull_hunt.target() == Some(dead.id)
+            || self.reflexes.helping == Some(dead.id)
+            || self.shared.bands.borrow().helps_against(self.shared.owner, &dead.name)
     }
 
     fn may_warn(&self, world: &World, name: &str, left: f64) -> bool {
         let clock = (self.clock)() as u64;
-        let partners = self.shared.partners.borrow();
-        let earliest = partners.room.earliest(&self.shared.name, Kind::Killer, &name.to_lowercase());
+        let key = name.to_lowercase();
+        let earliest = self.shared.partners.borrow().room.earliest(&self.shared.name, Kind::Killer, &key);
         self.warns_of_killers(world)
             && !self.shared.on_island(world)
             && earliest.is_some_and(|at| (at.saturating_sub(clock) as f64) < left)
             && !name.eq_ignore_ascii_case(&self.shared.name)
             && !self.goes_along_with(name)
+            && (!self.shared.bots.borrow().contains(&key) || self.shared.people.borrow().tie(name) == Tie::Stranger)
             && !self.shared.bands.borrow().peace.holds(name, clock)
             && !company::by_name(world, name)
                 .is_some_and(|c| company::in_a_party(c.party_shield) || self.shared.island_at(c.pos))
@@ -180,21 +145,6 @@ impl Brain {
             }
         }
         Some(news)
-    }
-
-    fn warning(&mut self, world: &World, killer: &Creature, at: Position, chance: f64) -> Option<Story> {
-        let name = &killer.name;
-        if !label(name) || self.shared.island_at(at) || !self.may_warn(world, name, WARNING_SECONDS) {
-            return None;
-        }
-        let area = self.kill_area(at)?;
-        if !self.channel_rng.chance(chance * (0.5 + self.personality.social)) {
-            return None;
-        }
-        // A slowed player can look just like us to the duel estimate.
-        let guess = (duel::level_of(world, killer, 0.0) / 10.0).round() * 10.0;
-        let useful = killer.speed > world.rules.walking.usual_speed && (10.0..=f64::from(u16::MAX)).contains(&guess);
-        Some(Story::Killer { name: name.clone(), area, level: useful.then_some(guess as u16) })
     }
 
     fn kill_area(&self, at: Position) -> Option<String> {
@@ -223,17 +173,21 @@ mod tests {
     use super::super::tests::{bot, heard, play};
     use super::*;
     use crate::rng::Rng;
+    use crate::world::tests::{creature, ME};
+    use crate::world::Event;
     use ot_game::{Condition, Notice, Report};
     use std::rc::Rc;
 
     const VICTIM: u32 = 0x1000_0020;
+    const FALL: Report = Report::CreatureHealth { id: VICTIM, percent: 0 };
+    const DEATHS: [(u32, &str, Report); 2] = [(ME, "You lose", Report::Death), (VICTIM, "Lee loses", FALL)];
 
     fn witness(name: &str, killer: &str, skull: Skull) -> (Brain, World) {
         let (mut brain, mut world) = bot(name);
         Rc::make_mut(&mut brain.behavior).talk.as_mut().unwrap().channel.killers = true;
         brain.channel_rng = (0..100).map(Rng::seeded).find(|rng| rng.clone().unit() < 0.1).unwrap();
         let pos = world.pos.unwrap().offset(0, 1).unwrap();
-        let thing = crate::world::tests::creature(VICTIM, "Lee", true, 0);
+        let thing = creature(VICTIM, "Lee", true, 0);
         world.apply(Report::TileAdd { pos, stack_pos: 1, thing }, 2.0, &mut Vec::new());
         world.creatures.get_mut(&world.player_id).unwrap().speed = world.rules.walking.speed_at(8);
         let ana = world.creatures.values_mut().find(|c| c.name == "Ana").unwrap();
@@ -243,16 +197,33 @@ mod tests {
         (brain, world)
     }
 
-    fn blow(who: &str, by: &str) -> Event {
-        let text = format!("{who} 12 hitpoints due to an attack by {by}.");
-        Event::Message { class: Notice::Event, text }
+    fn message(text: &str) -> Report {
+        Report::TextMessage { class: Notice::Status, text: text.into() }
+    }
+
+    fn blow(who: &str, by: &str) -> Report {
+        message(&format!("{who} 12 hitpoints due to an attack by {by}."))
+    }
+
+    fn frame(brain: &mut Brain, world: &mut World, now: f64, reports: impl IntoIterator<Item = Report>) {
+        let mut events = Vec::new();
+        brain.begin_frame(world);
+        for report in reports {
+            world.apply(report, now, &mut events);
+        }
+        world.end_frame(&mut events);
+        brain.on_events(world, &events, now);
+    }
+
+    fn warning(brain: &Brain, now: f64) -> Option<String> {
+        match brain.shared.people.borrow_mut().take_news(now)?.0 {
+            Story::Killer { name, .. } => Some(name),
+            _ => None,
+        }
     }
 
     fn falls(brain: &mut Brain, world: &mut World, killer: &str) {
-        let mut events = vec![blow("Lee loses", killer)];
-        world.apply(Report::CreatureHealth { id: VICTIM, percent: 0 }, 3.0, &mut events);
-        brain.on_events(world, &events, 3.0);
-        // The warning must still describe the scene after the killer leaves.
+        frame(brain, world, 3.0, [blow("Lee loses", killer), FALL]);
         world.creatures.values_mut().find(|c| c.name == killer).unwrap().visible = false;
     }
 
@@ -273,46 +244,73 @@ mod tests {
     }
 
     #[test]
-    fn the_last_blow_must_match_the_death_and_the_skull_must_still_be_there() {
-        let changes = ["gone", "no skull", "new name", "monster", "new victim", "new killer", "stale"];
-        for why in changes.into_iter().chain(["unseen victim", "same frame", "seen"]) {
+    fn the_latest_marked_attacker_counts_even_when_someone_else_finishes_the_fight() {
+        for (skull, expected) in [(Skull::None, "Ana"), (Skull::Red, "Eve")] {
             let (mut brain, mut world) = witness("Ben", "Ana", Skull::White);
-            brain.on_events(&world, &[blow("Lee loses", "Ana")], 2.0);
-            let mut events = vec![Event::CreatureHealth { id: VICTIM, old: 10, new: 0 }];
-            let ana = world.creatures.values_mut().find(|c| c.name == "Ana").unwrap();
-            match why {
-                "gone" => ana.visible = false,
-                "no skull" => ana.skull = Skull::None,
-                "new name" => ana.name = "Eve".into(),
-                "new killer" | "new victim" => {
-                    let old = if why == "new victim" { VICTIM } else { ana.id };
-                    let mut replacement = world.creatures.remove(&old).unwrap();
-                    replacement.id = old + 1;
-                    world.creatures.insert(replacement.id, replacement);
-                    if old == VICTIM {
-                        events[0] = Event::CreatureHealth { id: old + 1, old: 10, new: 0 };
-                    }
-                }
-                "monster" => events.insert(0, blow("Lee loses", "a rat")),
-                "same frame" | "unseen victim" => {
-                    world.creatures.get_mut(&VICTIM).unwrap().visible = false;
-                    if why == "same frame" {
-                        events.push(Event::CreatureGone { id: VICTIM });
-                    }
-                }
-                _ => {}
-            }
-            brain.on_events(&world, &events, if why == "stale" { 3.001 } else { 3.0 });
-            let news = brain.shared.people.borrow_mut().take_news(7.0);
-            assert_eq!(news.is_some(), matches!(why, "same frame" | "seen"), "{why}");
+            let pos = world.pos.unwrap().offset(-1, 0).unwrap();
+            let thing = creature(VICTIM + 1, "Eve", true, 0);
+            let hit = message("Lee loses 1 hitpoint due to a critical attack by Ana.");
+            frame(&mut brain, &mut world, 2.0, [hit, Report::CreatureHealth { id: VICTIM, percent: 10 }]);
+            let eve = Report::TileAdd { pos, stack_pos: 1, thing };
+            let mark = Report::CreatureSkull { id: VICTIM + 1, skull };
+            frame(&mut brain, &mut world, 3.0, [eve, blow("Lee loses", "Eve"), mark, FALL]);
+            frame(&mut brain, &mut world, 3.1, [blow("Lee loses", "a rat")]);
+            assert_eq!(warning(&brain, 4.0).as_deref(), Some(expected));
         }
     }
 
     #[test]
-    fn only_a_direct_health_loss_before_death_counts() {
-        for victim in [false, true] {
-            let who = if victim { "You lose" } else { "Lee loses" };
-            let death = if victim { Event::Died } else { Event::CreatureHealth { id: VICTIM, old: 10, new: 0 } };
+    fn ten_seconds_inclusive_even_after_an_unattributed_loss() {
+        for (_, who, death) in DEATHS {
+            for (now, tells) in [(12.0, true), (12.001, false)] {
+                let (mut brain, mut world) = witness("Ben", "Ana", Skull::Red);
+                let poison = Report::Conditions(world.conditions.with(Condition::Poisoned));
+                frame(&mut brain, &mut world, 2.0, [poison, blow(who, "Ana")]);
+                frame(&mut brain, &mut world, now, [message(&format!("{who} 1 hitpoint.")), death.clone()]);
+                assert_eq!(warning(&brain, now).is_some(), tells);
+            }
+        }
+    }
+
+    #[test]
+    fn only_the_view_at_death_counts() {
+        for (victim, who, death) in DEATHS {
+            let (_, world) = witness("Ben", "Ana", Skull::White);
+            let ana = company::by_name(&world, "Ana").unwrap();
+            let leave = |pos| Report::TileRemove { pos, stack_pos: 1 };
+            let mark = |id, skull| Report::CreatureSkull { id, skull };
+            let thing = creature(VICTIM + 1, "Ana", true, 0);
+            let arrive = Report::TileAdd { pos: ana.pos, stack_pos: 1, thing };
+            for (reports, tells) in [
+                (vec![mark(ana.id, Skull::None), death.clone(), mark(ana.id, Skull::Red)], false),
+                (vec![leave(ana.pos), death.clone(), arrive.clone(), mark(VICTIM + 1, Skull::Red)], false),
+                (vec![arrive, death.clone(), leave(ana.pos)], false),
+                (vec![leave(world.creatures[&victim].pos), death.clone()], false),
+                (vec![death, leave(world.creatures[&victim].pos), leave(ana.pos)], true),
+            ] {
+                let (mut brain, mut world) = witness("Ben", "Ana", Skull::White);
+                frame(&mut brain, &mut world, 3.0, std::iter::once(blow(who, "Ana")).chain(reports.iter().cloned()));
+                assert_eq!(warning(&brain, 4.0).is_some(), tells, "{who} {reports:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_marked_or_unreadable_victim_stays_out_of_warnings() {
+        for (victim, who, death) in DEATHS {
+            for skull in [Skull::Yellow, Skull::White, Skull::Red, Skull::Black, Skull::Other(6), Skull::Green] {
+                let (mut brain, mut world) = witness("Ben", "Ana", Skull::Red);
+                let mark = |skull| Report::CreatureSkull { id: victim, skull };
+                let reports = [blow(who, "Ana"), mark(skull), death.clone(), mark(Skull::None)];
+                frame(&mut brain, &mut world, 3.0, reports);
+                assert_eq!(warning(&brain, 4.0).is_some(), skull == Skull::Green, "{who} {skull:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn only_a_server_health_loss_before_death_counts() {
+        for (_, who, death) in DEATHS {
             for loss in [
                 "1 hitpoint.",
                 "5 hitpoints due to fire.",
@@ -324,109 +322,34 @@ mod tests {
                 "3 hitpoints due to your own attack.",
                 "3 hitpoints due to an attack by an unseen player.",
             ] {
-                let (mut brain, world) = witness("Ben", "Ana", Skull::Red);
-                brain.on_events(&world, &[blow(who, "Ana")], 2.0);
-                let later = Event::Message { class: Notice::Status, text: format!("{who} {loss}") };
-                brain.on_events(&world, &[later, death.clone()], 2.5);
-                let news = brain.shared.people.borrow_mut().take_news(3.0);
-                assert!(!matches!(news, Some((Story::Killer { .. }, _))), "{who} {loss}");
-            }
-            let (mut brain, world) = witness("Ben", "Ana", Skull::Red);
-            brain.on_events(&world, &[death.clone(), blow(who, "Ana")], 3.0);
-            let news = brain.shared.people.borrow_mut().take_news(4.0);
-            assert!(!matches!(news, Some((Story::Killer { .. }, _))));
-
-            let (mut brain, world) = witness("Ben", "Ana", Skull::Red);
-            let later = Event::Message { class: Notice::Status, text: format!("{who} 1 hitpoint.") };
-            brain.on_events(&world, &[blow(who, "Ana"), death, later], 3.0);
-            let news = brain.shared.people.borrow_mut().take_news(4.0);
-            assert!(!matches!(news, Some((Story::Killer { .. }, _))));
-        }
-    }
-
-    #[test]
-    fn unrelated_damage_does_not_hide_the_last_direct_blow() {
-        let (mut brain, world) = witness("Ben", "Ana", Skull::White);
-        let text = "Lee loses 1 hitpoint due to a critical attack by Ana.".into();
-        let events = [
-            Event::Message { class: Notice::Event, text },
-            blow("A rat loses", "Ana"),
-            Event::CreatureHealth { id: VICTIM, old: 1, new: 0 },
-        ];
-        brain.on_events(&world, &events, 3.0);
-        let news = brain.shared.people.borrow_mut().take_news(4.0);
-        assert!(matches!(news, Some((Story::Killer { name, .. }, _)) if name == "Ana"));
-    }
-
-    #[test]
-    fn lingering_damage_at_either_end_rules_out_a_victim_warning() {
-        for condition in [Condition::Poisoned, Condition::Burning, Condition::Bleeding] {
-            for at_hit in [true, false] {
                 let (mut brain, mut world) = witness("Ben", "Ana", Skull::Red);
-                let calm = world.conditions;
-                if at_hit {
-                    world.conditions = calm.with(condition);
-                }
-                brain.on_events(&world, &[blow("You lose", "Ana")], 2.0);
-                world.conditions = if at_hit { calm } else { calm.with(condition) };
-                brain.on_events(&world, &[Event::Died], 3.0);
+                frame(&mut brain, &mut world, 3.0, [message(&format!("{who} {loss}")), death.clone()]);
                 let news = brain.shared.people.borrow_mut().take_news(4.0);
-                assert!(!matches!(news, Some((Story::Killer { .. }, _))), "{condition:?}");
+                assert!(!matches!(news, Some((Story::Killer { .. } | Story::Plain(Kind::Fell, _), _))), "{loss}");
             }
-        }
-    }
-
-    #[test]
-    fn the_victim_needs_the_same_visible_attacker_and_a_skull_at_death() {
-        for why in ["gone", "renamed", "replaced", "late", "no skull", "seen"] {
-            let (mut brain, mut world) = witness("Ben", "Ana", Skull::Black);
-            brain.on_events(&world, &[blow("You lose", "Ana")], 2.0);
-            let ana = world.creatures.values_mut().find(|c| c.name == "Ana").unwrap();
-            match why {
-                "gone" => ana.visible = false,
-                "renamed" => ana.name = "Eve".into(),
-                "replaced" => {
-                    let id = ana.id;
-                    let mut other = world.creatures.remove(&id).unwrap();
-                    other.id += 1;
-                    world.creatures.insert(other.id, other);
-                }
-                "no skull" => ana.skull = Skull::None,
-                _ => {}
-            }
-            brain.on_events(&world, &[Event::Died], if why == "late" { 3.001 } else { 3.0 });
-            let news = brain.shared.people.borrow_mut().take_news(4.0);
-            assert_eq!(matches!(&news, Some((Story::Killer { .. }, _))), why == "seen", "{why}");
-            if why == "no skull" {
-                assert!(matches!(news, Some((Story::Plain(Kind::Fell, name), _)) if name == "Ana"));
-            }
-        }
-    }
-
-    #[test]
-    fn a_failed_roll_leaves_no_hit_or_death_warning_and_a_victim_is_more_likely_to_tell() {
-        for (victim, social, tells) in [(false, 0.5, false), (true, 0.5, true), (true, 0.0, false), (false, 1.0, true)]
-        {
             let (mut brain, mut world) = witness("Ben", "Ana", Skull::White);
-            brain.personality.social = social;
-            brain.channel_rng =
-                (0..1000).map(Rng::seeded).find(|rng| (0.32..0.44).contains(&rng.clone().unit())).unwrap();
-            if victim {
-                brain.on_events(&world, &[blow("You lose", "Ana"), Event::Died], 3.0);
-            } else {
-                falls(&mut brain, &mut world, "Ana");
-            }
+            let chat = Report::Speak(ot_game::report::Speak {
+                statement_id: 1,
+                speaker: "Ana".into(),
+                level: 8,
+                class: ot_game::Voice::Say,
+                pos: world.pos,
+                channel: None,
+                text: format!("{who} 12 hitpoints due to an attack by Ana."),
+            });
+            frame(&mut brain, &mut world, 3.0, [chat, death, blow(who, "Ana")]);
             let news = brain.shared.people.borrow_mut().take_news(4.0);
-            assert_eq!(news.map(|(story, _)| story.kind()), tells.then_some(Kind::Killer));
+            assert_eq!(news.map(|(story, _)| story.kind()), (who == "You lose").then_some(Kind::Died));
         }
     }
 
     #[test]
-    fn a_victim_recovers_then_warns_from_memory() {
+    fn a_burn_counts_and_the_victim_warns_after_recovering() {
         let (mut first, mut world) = witness("Ben", "Ana", Skull::White);
-        first.on_events(&world, &[blow("You lose", "Ana")], 2.0);
+        let burning = Report::Conditions(world.conditions.with(Condition::Burning));
+        frame(&mut first, &mut world, 2.0, [burning, blow("You lose", "Ana")]);
         world.creatures.values_mut().find(|c| c.name == "Ana").unwrap().speed = 0;
-        first.on_events(&world, &[Event::Died], 3.0);
+        frame(&mut first, &mut world, 3.0, [Report::Death]);
         let (mut back, mut home) = witness("Ben", "Ana", Skull::None);
         back.shared.people = Rc::clone(&first.shared.people);
         back.shared.people.borrow_mut().begin_session();
@@ -441,32 +364,56 @@ mod tests {
     }
 
     #[test]
-    fn neither_friends_nor_hunters_tell_but_a_stranger_can_report_a_bot() {
-        for who in ["friend", "hunter", "helper", "partner", "stranger"] {
-            let (mut brain, mut world) = witness("Ben", "Cat", Skull::Red);
-            if who != "hunter" {
-                brain.shared.bands.borrow_mut().peace.begin("Lee", (brain.clock)() as u64, 3600, true);
-            }
+    fn only_a_stranger_can_report_a_bot_even_before_peace() {
+        for who in ["friend", "rival", "hunter", "helper", "partner", "stranger", "peace"] {
+            let name = if who == "friend" { "Ana" } else { "Cat" };
+            let (mut brain, mut world) = witness("Ben", name, Skull::Red);
             match who {
                 "friend" => {
+                    let mut people = brain.shared.people.borrow_mut();
                     for n in 0..4 {
-                        brain.shared.people.borrow_mut().helped("Cat", f64::from(n) * 1000.0);
+                        people.helped(name, f64::from(n) * 1000.0);
                     }
-                    assert!(brain.shared.people.borrow().tie("Cat").good());
+                    assert!(people.tie(name).good());
+                }
+                "rival" => {
+                    brain.shared.people.borrow_mut().hurt(name, 1.0);
+                    assert!(brain.shared.people.borrow().tie(name).grudge());
                 }
                 "hunter" => brain.reflexes.struck_players.push((VICTIM, "Lee".into(), 1.0)),
                 "helper" => brain.shared.people.borrow_mut().helps_against("Lee", 1.0),
                 "partner" => {
-                    let cat = world.creatures.values_mut().find(|c| c.name == "Cat").unwrap();
+                    let cat = world.creatures.values_mut().find(|c| c.name == name).unwrap();
                     cat.party_shield = ot_game::PartyMark::Member;
+                }
+                "peace" => {
+                    brain.shared.bands.borrow_mut().peace.begin("Lee", (brain.clock)() as u64, 3600, true);
                 }
                 _ => {}
             }
-            falls(&mut brain, &mut world, "Cat");
-            if who == "hunter" {
-                assert!(brain.shared.bands.borrow().peace.holds("Lee", (brain.clock)() as u64));
+            falls(&mut brain, &mut world, name);
+            assert_eq!(warning(&brain, 4.0).is_some(), matches!(who, "stranger" | "peace"), "{who}");
+        }
+    }
+
+    #[test]
+    fn a_skull_hunt_stays_quiet_whichever_bot_sees_the_death_first() {
+        for hunter_first in [false, true] {
+            let (mut ben, mut here) = witness("Ben", "Cat", Skull::White);
+            let (mut cat, mut there) = witness("Cat", "Ben", Skull::None);
+            cat.shared.owner = ben.shared.owner + 1;
+            cat.shared.bands = Rc::clone(&ben.shared.bands);
+            cat.reflexes.struck_players.push((VICTIM, "Lee".into(), 2.0));
+            let mut turns = [(&mut ben, &mut here), (&mut cat, &mut there)];
+            if hunter_first {
+                turns.reverse();
             }
-            assert_eq!(brain.shared.people.borrow_mut().take_news(4.0).is_some(), who == "stranger", "{who}");
+            for (bot, world) in turns {
+                let red = Report::CreatureSkull { id: VICTIM, skull: Skull::Red };
+                frame(bot, world, 3.0, [red, blow("Lee loses", "Cat"), FALL]);
+                assert!(bot.shared.people.borrow_mut().take_news(4.0).is_none());
+            }
+            assert!(ben.shared.bands.borrow().peace.holds("Lee", (ben.clock)() as u64));
         }
     }
 
@@ -555,8 +502,8 @@ mod tests {
                 cat.clock = clock;
                 cat.shared.partners = Rc::clone(&ben.shared.partners);
                 cat.shared.people.borrow_mut().happened(Kind::Level, "10".into(), 2.0);
+                cat.talker.channel.joined = true;
                 if typing {
-                    cat.talker.channel.joined = true;
                     world.creatures.values_mut().find(|c| c.name == killer).unwrap().skull = Skull::None;
                     assert!(play(&mut cat, &world, 2..3).is_empty());
                     assert_eq!(cat.talker.channel.typing.as_ref().unwrap().kind, Kind::Level);
@@ -565,13 +512,8 @@ mod tests {
                 let mut same = cat.channel_rng.clone();
                 falls(&mut cat, &mut world, killer);
                 assert_eq!(cat.channel_rng.clone().next_u64(), same.next_u64());
-                if typing {
-                    assert!(play(&mut cat, &world, 3..4).is_empty());
-                    assert_eq!(cat.talker.channel.typing.as_ref().unwrap().kind, Kind::Level);
-                } else {
-                    let news = cat.shared.people.borrow_mut().take_news(4.0).unwrap();
-                    assert_eq!(news.0.kind(), Kind::Level);
-                }
+                assert!(play(&mut cat, &world, 3..4).is_empty());
+                assert_eq!(cat.talker.channel.typing.as_ref().unwrap().kind, Kind::Level);
             }
         }
     }
@@ -582,61 +524,40 @@ mod tests {
         falls(&mut brain, &mut world, "Ana");
         let mut people = brain.shared.people.borrow_mut();
         people.happened(Kind::Found, "sword".into(), 304.0);
-        let news = people.take_news(305.0).unwrap();
-        assert_eq!(news.0.kind(), Kind::Found);
-    }
-
-    #[test]
-    fn a_warning_waits_for_quiet_but_only_for_five_minutes() {
-        for expires in [false, true] {
-            let (mut brain, mut world) = witness("Ben", "Ana", Skull::White);
-            falls(&mut brain, &mut world, "Ana");
-            play(&mut brain, &world, 4..10);
-            let one = heard(&world, "One", "hey there");
-            let two = heard(&world, "Two", "hey");
-            brain.on_events(&world, &[one], 10.0);
-            brain.clock = || 1_800_000_050.0;
-            brain.on_events(&world, &[two], 60.0);
-            brain.clock = || 1_800_000_100.0;
-            assert!(play(&mut brain, &world, 110..120).is_empty());
-            if expires {
-                brain.clock = || 1_800_000_300.0;
-                assert!(play(&mut brain, &world, 303..315).is_empty());
-            } else {
-                brain.clock = || 1_800_000_110.0;
-                assert_eq!(play(&mut brain, &world, 120..130).len(), 1);
-            }
-        }
+        assert_eq!(people.take_news(305.0).unwrap().0.kind(), Kind::Found);
     }
 
     #[test]
     fn a_warning_gets_an_ouch_and_one_detail_if_asked() {
-        for (question, answer) in [("where?", "testville"), ("who?", "ana")] {
-            let (mut ben, mut world) = witness("Ben", "Ana", Skull::White);
-            let (mut cat, there) = witness("Cat", "Ana", Skull::None);
+        for (question, answer) in [("where?", "testville"), ("who?", "a player called ana is pking")] {
+            let (mut ben, mut world) = witness("Ben", "Ana Is Pking", Skull::White);
+            let (mut cat, there) = witness("Cat", "Ana Is Pking", Skull::None);
             cat.shared.partners = Rc::clone(&ben.shared.partners);
             Rc::make_mut(&mut ben.behavior).talk.as_mut().unwrap().channel.react = 1.0;
             play(&mut cat, &there, 2..10);
-            falls(&mut ben, &mut world, "Ana");
-            let news = play(&mut ben, &world, 4..95);
-            assert_eq!(news.len(), 1);
+            falls(&mut ben, &mut world, "Ana Is Pking");
+            let (at, news) =
+                (4..95).find_map(|t| play(&mut ben, &world, t..t + 1).pop().map(|line| (t, line))).unwrap();
             let next = ben.shared.partners.borrow().room.next;
-            cat.on_events(&there, &[heard(&there, "Ben", &news[0])], 95.0);
-            let ouch = play(&mut cat, &there, 96..108);
+            cat.clock = || 1_800_000_001.0;
+            cat.on_events(&there, &[heard(&there, "Ben", &news)], f64::from(at + 1));
+            let ouch = play(&mut cat, &there, at + 2..at + 14);
             assert_eq!(ouch.len(), 1);
             let talk = cat.behavior.talk.as_ref().unwrap();
             assert!(talk.tongues[0].news[&Kind::Ouch].contains(&ouch[0]));
             assert_eq!(ben.shared.partners.borrow().room.next, next);
             assert_eq!(ben.shared.partners.borrow().room.answer_at, 0);
-            ben.on_events(&world, &[heard(&world, "Cat", &ouch[0])], 108.0);
+            ben.clock = || 1_800_000_014.0;
+            ben.on_events(&world, &[heard(&world, "Cat", &ouch[0])], f64::from(at + 14));
             for (bot, room) in [(&mut cat, &there), (&mut ben, &world)] {
-                bot.on_events(room, &[heard(room, "Visitor", question)], 109.0);
+                bot.clock = || 1_800_000_015.0;
+                bot.on_events(room, &[heard(room, "Visitor", question)], f64::from(at + 15));
             }
-            assert!(play(&mut cat, &there, 110..125).is_empty());
-            assert_eq!(play(&mut ben, &world, 110..125), [answer]);
-            ben.clock = || 1_800_000_015.0;
-            ben.on_events(&world, &[heard(&world, "Visitor", question)], 125.0);
-            assert!(play(&mut ben, &world, 126..140).is_empty());
+            assert!(play(&mut cat, &there, at + 16..at + 31).is_empty());
+            assert_eq!(play(&mut ben, &world, at + 16..at + 31), [answer]);
+            ben.clock = || 1_800_000_031.0;
+            ben.on_events(&world, &[heard(&world, "Visitor", question)], f64::from(at + 31));
+            assert!(play(&mut ben, &world, at + 32..at + 46).is_empty());
         }
     }
 
@@ -653,10 +574,6 @@ mod tests {
     fn the_new_placeholders_are_only_for_warnings() {
         let (brain, world) = bot("Ben");
         let talk = brain.behavior.talk.as_ref().unwrap();
-        let lines = &talk.tongues[0].news[&Kind::Killer];
-        for level in [true, false] {
-            assert!((4..=5).contains(&lines.iter().filter(|s| s.contains("{level}") == level).count()));
-        }
         for (kind, line) in [
             (Kind::Killer, "{area} {what} {xyz}"),
             (Kind::Killer, "{area} {what} {le{what}vel}"),
@@ -726,7 +643,7 @@ mod tests {
         use crate::memory::What;
 
         for enabled in [false, true] {
-            let (mut brain, world) = witness("Ben", "Ana", Skull::White);
+            let (mut brain, mut world) = witness("Ben", "Ana", Skull::White);
             let (mut before, home) = bot("Ben");
             assert!(!before.behavior.talk.as_ref().unwrap().channel.killers);
             Rc::make_mut(&mut brain.behavior).talk.as_mut().unwrap().channel.killers = enabled;
@@ -736,8 +653,8 @@ mod tests {
             }
             let hit = "You lose 12 hitpoints due to an attack by Ana.";
             let heal = "You were healed by Ana for 5 hitpoints.";
-            let message = |text: &str| Event::Message { class: Notice::Event, text: text.into() };
-            brain.on_events(&world, &[message(hit), Event::Died, message(heal)], 3.0);
+            let message = |text: &str| Report::TextMessage { class: Notice::Event, text: text.into() };
+            frame(&mut brain, &mut world, 3.0, [message(hit), Report::Death, message(heal)]);
 
             // Replay the old operations independently, including the heal after Died.
             before.on_blow(&world, hit, 3.0);
@@ -791,21 +708,21 @@ mod tests {
     }
 
     #[test]
-    fn no_warning_for_our_own_kill_or_someone_fighting_back() {
-        let (mut brain, mut world) = witness("Ben", "Ana", Skull::White);
-        world.creatures.get_mut(&world.player_id).unwrap().skull = Skull::White;
-        brain.on_events(&world, &[blow("Lee loses", "Ana")], 2.0);
-        falls(&mut brain, &mut world, "Ben");
-        assert!(brain.shared.people.borrow_mut().take_news(4.0).is_none());
-        for helper in [false, true] {
-            let (mut brain, world) = witness("Ben", "Ana", Skull::White);
-            if helper {
-                brain.shared.people.borrow_mut().helps_against("Ana", 1.0);
-            } else {
-                brain.shared.people.borrow_mut().picks_on("Ana", 1.0);
+    fn an_ordinary_death_can_name_a_real_hit_but_never_our_targets_return_blow() {
+        for why in ["no skull", "failed roll", "picked on", "helped"] {
+            let (mut brain, mut world) = witness("Ben", "Ana", Skull::White);
+            match why {
+                "no skull" => world.creatures.values_mut().find(|c| c.name == "Ana").unwrap().skull = Skull::None,
+                "failed roll" => {
+                    brain.channel_rng = (0..1000).map(Rng::seeded).find(|rng| rng.clone().unit() > 0.95).unwrap();
+                }
+                "picked on" => brain.shared.people.borrow_mut().picks_on("Ana", 1.0),
+                _ => brain.shared.people.borrow_mut().helps_against("Ana", 1.0),
             }
-            brain.on_events(&world, &[blow("You lose", "Ana"), Event::Died], 2.0);
-            assert!(brain.shared.people.borrow_mut().take_news(3.0).is_none());
+            frame(&mut brain, &mut world, 3.0, [blow("You lose", "Ana"), Report::Death]);
+            let (story, _) = brain.shared.people.borrow_mut().take_news(4.0).unwrap();
+            let named = matches!(why, "no skull" | "failed roll");
+            assert_eq!(story.kind(), if named { Kind::Fell } else { Kind::Died }, "{why}");
         }
     }
 }

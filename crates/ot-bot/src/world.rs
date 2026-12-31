@@ -178,6 +178,8 @@ pub struct World {
     pub desyncs: u64,
     frame_visible: HashSet<u32>,
     frame_pos: Option<Position>,
+    pub(crate) watch_deaths: bool,
+    frame_deaths: Vec<(usize, Vec<Creature>)>,
 }
 
 fn moves_you(t: &ot_data::ItemType) -> bool {
@@ -203,6 +205,8 @@ impl World {
             desyncs: 0,
             frame_visible: HashSet::new(),
             frame_pos: None,
+            watch_deaths: false,
+            frame_deaths: Vec::new(),
         }
     }
 
@@ -320,6 +324,19 @@ impl World {
     pub fn begin_frame(&mut self) {
         self.frame_visible = self.creatures.values().filter(|c| c.visible).map(|c| c.id).collect();
         self.frame_pos = self.pos;
+        self.frame_deaths.clear();
+    }
+
+    // A skull, a name or who is in sight can change again before end_frame.
+    fn player_fell(&mut self, event: usize) {
+        if self.watch_deaths {
+            let seen = self.visible_creatures().cloned().collect();
+            self.frame_deaths.push((event, seen));
+        }
+    }
+
+    pub(crate) fn at_death(&self, event: usize) -> &[Creature] {
+        self.frame_deaths.iter().find(|(i, _)| *i == event).map_or(&[], |(_, seen)| seen)
     }
 
     /// Call after the last message of a frame: reports who came into and went out of view.
@@ -412,6 +429,9 @@ impl World {
                     if c.health_percent != percent {
                         events.push(Event::CreatureHealth { id, old: c.health_percent, new: percent });
                         c.health_percent = percent;
+                        if percent == 0 && c.kind == CreatureKind::Player && id != self.player_id {
+                            self.player_fell(events.len() - 1);
+                        }
                     }
                 }
             }
@@ -476,6 +496,7 @@ impl World {
             }
             Report::Death => {
                 self.dead = true;
+                self.player_fell(events.len());
                 events.push(Event::Died);
             }
             // A square is drawn around whoever attacks the player.

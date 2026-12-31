@@ -2,8 +2,6 @@
 
 mod killer;
 
-pub(in crate::brain) use killer::DeathNews;
-
 use super::{Pending, Scene, Talker};
 use crate::brain::pack::{Pack, PackDefs, BACK};
 use crate::brain::temperament::People;
@@ -163,7 +161,7 @@ impl Room {
         }
         match word.as_str() {
             "where" => Some(vec![area.clone()]),
-            "who" if killer::label(name) => Some(vec![name.clone()]),
+            "who" if killer::label(name) => Some(vec![format!("a player called {name}")]),
             _ => None,
         }
     }
@@ -199,7 +197,7 @@ pub(super) struct Channel {
     find: Option<(u16, f64)>,
     pub(super) answer: Option<Pending<super::ChannelLines>>,
     typing: Option<Typing>,
-    blows: HashMap<String, killer::Blow>,
+    blows: Vec<killer::Blow>,
 }
 
 impl Channel {
@@ -313,8 +311,8 @@ impl Talker {
                 if !scene.defs.channel.killers || scene.facts.on_island || !killer::label(&name) {
                     return;
                 }
-                let fits = lines.iter().filter(|s| s.contains("{level}") == level.is_some()).collect::<Vec<_>>();
-                let Some(line) = rng.pick(&fits) else { return };
+                let mut fits = lines.iter().filter(|s| s.contains("{level}") == level.is_some());
+                let Some(line) = fits.nth(rng.index(fits.clone().count())) else { return };
                 let what = name.to_lowercase();
                 let mut text = line.replace("{what}", &what).replace("{area}", &area);
                 if let Some(level) = level {

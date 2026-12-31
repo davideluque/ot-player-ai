@@ -384,10 +384,6 @@ impl People {
         }
     }
 
-    pub(super) fn forget_hit(&mut self) {
-        self.to_tell.take_if(|(story, _)| story.kind() == News::Hit);
-    }
-
     /// Only warn about a player if that very blow was theirs to answer for.
     pub(super) fn death_news(&mut self, last: Option<&(f64, CreatureKind, String)>, now: f64) {
         let hit = |name: &str, at: f64| {

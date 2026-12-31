@@ -240,7 +240,7 @@ pub async fn run_session(
                     });
                 };
                 let began = Instant::now();
-                world.begin_frame();
+                brain.begin_frame(&mut world);
                 for msg in heard.reports {
                     // The server expects its ping byte back.
                     if msg == Report::Ping {
