@@ -44,8 +44,10 @@ uses artifact upload and download. These actions run on GitHub.
 ## Game formats and content
 
 - `ot-protocol` implements the 8.60 client wire for The Forgotten Server and
-  Canary, including login, framing and message layouts. The
-  [examples](../messages/README.md) use the neutral types in `ot-game`.
+  Canary, including login, framing and message layouts. Login selects the
+  plain client layout without OTClient extensions. The [examples](../messages/README.md)
+  use the neutral types in `ot-game`. The XTEA reference values in the
+  protocol tests come from a server test client.
 - `ot-data` reads the server's map, items, appearances, XML, JSON and Lua
   data. This includes NPC offers, spells, loot and ingredients.
 - `ot-bot` profiles describe the server rules, including words and replies

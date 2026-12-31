@@ -8,6 +8,9 @@ and file-local creature numbers. Keep accounts, passwords, character names
 and chat text out of the contents. Spell words are allowed. The filename
 identifies the bot, so keep the files private.
 
+Record a person's play only with their agreement. Keep the learned TOML
+private too. It contains play times, favourite places and routes.
+
 ## The file
 
 Use UTF-8 with one JSON object per line. Start with a header, then write
@@ -35,16 +38,16 @@ moments in order.
 
 ### The header
 
-| Field | | What |
+| Field | Presence | Meaning |
 | --- | --- | --- |
-| `learning` | mandatory | The version of the format: `1`. |
+| `learning` | mandatory | Format version `1`. |
 | `began` | mandatory | When the file begins, in whole milliseconds since 1970, UTC. |
 | `session` | optional | Session start in UTC milliseconds. Use the same time in all parts. If absent, later than `began` or over seven days earlier, the learner uses `began`. |
 | `by` | optional | `"bot"` or `"player"`. |
 
 ### Every other line
 
-| Field | | What |
+| Field | Presence | Meaning |
 | --- | --- | --- |
 | `t` | mandatory | Whole milliseconds since `began`. It never goes back, and never passes seven days. |
 | `saw` or `did` | mandatory, one of them | What kind of line it is. |
@@ -60,12 +63,12 @@ and so on, and a share (of health, of mana) a number from 0 to 1.
 | `saw` | Mandatory | Optional | What |
 | --- | --- | --- | --- |
 | `me` | | `place`, `health`, `mana`, `level` | Bots give the initial place and available stats, then changes to stats. |
-| `step` | `to` | | The player is on another tile. If it is not the next one, something took it there: stairs, a boat, a spell. |
+| `step` | `to` | | The player changed tiles. A jump can mean stairs, a boat or a spell. |
 | `creature` | `id` | `kind`, `name`, `place`, `health` | A creature came into view, or this has changed about it. `kind` is `"monster"`, `"npc"` or `"player"`, and given on the first full sighting. A player never has a `name`. With `health` 0 it died. |
 | `gone` | `id` | | It is out of view. |
 | `spoke` | | `id` | Somebody said something. |
 | `died` | | | The player died. |
-| `gap` | | | Lines are missing here: do not conclude anything from before to after. |
+| `gap` | | | Lines are missing. Break the trail here. |
 
 ### Actions
 
@@ -79,8 +82,8 @@ These are attempts. The server may refuse them.
 | `stop_attack` | | | Stopped targeting a creature. |
 | `cast` | `spell` | `heals` | Said a spell's words. |
 | `say` | | | Said anything else. |
-| `use` | `item` | `place`, `on`, `heals` | Used a thing it carries, or the one at `place`; `on` is the creature it was used on. |
-| `take` | `item`, `from` | `count` | Took a thing: `from` is `"container"` (a body, a box) or `"ground"`. |
+| `use` | `item` | `place`, `on`, `heals` | Used an item. `place` is the item's tile for direct use or the target tile when a tool is used on something. `on` is the target creature's file-local id. |
+| `take` | `item`, `from` | `count` | Took an item from a `"container"` (a body or box) or the `"ground"`. |
 | `buy`, `sell` | `item` | `count` | Asked an NPC to trade. |
 | `leave` | | | Asked to leave the game. |
 
@@ -108,22 +111,24 @@ Recording is off by default. To enable it in `config.toml`, use
 ```toml
 [learning]
 record = true
-file_mb = 5       # a file that is this large is closed, and the next one begun
-keep_files = 40   # of all bots together; the oldest go first
+file_mb = 5       # start a new file at this size
+keep_files = 40   # shared by all bots, oldest closed files go first
 ```
 
-Files go under `recordings/` in the runtime folder, mode 600. Their names
-start with the file time and include the bot's name. Rotation applies to
-all bots together. Open files stay until closed. If the writer falls behind,
-the recorder tries to mark missing lines with `gap`.
+The recorder creates `recordings/` under the runtime folder with mode `700`
+and new recording files with mode `600`. Filenames start with the file time
+and include the bot's name. Open files stay until closed. If the writer
+falls behind, the recorder tries to mark missing lines with `gap`.
 
 Bots omit container contents, moves between depot and backpack windows,
 server notices and the steps of other creatures already in sight.
 
 ## Learning from recordings
 
-```
-otbot learn var/recordings/*.jsonl > learned.toml
+Use a new output file. An existing file keeps its old permissions.
+
+```sh
+(umask 077 && ./target/release/otbot learn var/recordings/*.jsonl > var/learned.toml)
 ```
 
 This needs no settings or server. The TOML contains `learning`, `files`,

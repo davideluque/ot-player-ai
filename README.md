@@ -11,7 +11,9 @@ For the installed service, see [Running the bots](docs/DEPLOY.md).
 
 - Bots hunt alone or in groups of up to four. A knight can lead and draw
   monsters off a mage. Ranged fighters step back. A druid can heal a companion
-  while saving mana for itself. Followers stop for their own loot.
+  while saving mana for itself. Between fights, followers within four tiles
+  of their bot leader on the same floor can stop for their share of the loot.
+  During combat or farther behind, they take only what they can reach.
 - On the mainland, bots remember good earnings and places where they died or
   fled for their lives. The leader considers places companions want to avoid.
   A bot can also change grounds when it tires of the same prey.
@@ -45,19 +47,22 @@ cargo build --release --locked
 cp -n config.example.toml config.toml
 ```
 
+In this checkout, use `./target/release/otbot` wherever the guides say `otbot`.
 Set `profile`, `game_port`, `world` and `data_dir` in `config.toml`.
 [The example](config.example.toml) uses `canary-860` and enables the
 [local dashboard API](docs/api.md) on port 7393. Set `enabled = false` under
 `[api]` if unused. Keep one `[[bot]]` per character and set `bots.play`.
 
-Each enabled character needs an account on the server. Keep `accounts.toml`
-beside the settings, mode 600. Use a section like `[account."Character"]`
-with quoted `login` and `password` values.
+Keep `accounts.toml` beside the settings, mode 600. Use a section like
+`[account."Character"]` with quoted `login` and `password` values. One missing
+account for an enabled character prevents the whole group from starting.
 
-For [bulk setup](docs/DEPLOY.md#accounts), `otbot accounts list` lists only
-characters missing accounts, including disabled ones. Keep the server tool's
-JSON private and outside the checkout. `otbot accounts take FILE` adds new
-entries and refuses to replace existing ones. Use `-` to read standard input.
+For [bulk setup](docs/DEPLOY.md#accounts), run `./target/release/otbot accounts list`.
+It lists characters missing from the local accounts file. Each mainland
+character on the list needs a `home` and `vocation`, even if disabled.
+Check the server for existing characters first. Keep the server tool's JSON
+private and outside the checkout. `./target/release/otbot accounts take FILE`
+adds missing accounts without replacing existing ones. Use `-` for standard input.
 
 ```sh
 ./target/release/otbot check       # read settings, accounts and game files offline

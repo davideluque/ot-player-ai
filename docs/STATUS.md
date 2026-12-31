@@ -10,17 +10,23 @@ to start small. Issue #75 lists the order of work.
 
 - **Company.** Groups choose a ground with their companions' bad hunts in
   mind. A melee fighter can lead, ranged fighters keep back and a healer
-  can help the front line. Followers collect their loot before catching up.
+  can help the front line. Between fights, followers within four tiles of
+  their bot leader on the same floor can stop for their share of the loot.
+  During combat or farther behind, they take only what they can reach.
 - **Fights.** Bots can use a potion between healing spells. Against a player
   who keeps hitting, a stronger bot usually fights back. Up to three friends
-  can answer a call. Check that they stop when the attacker dies, disappears
-  or stops hitting. Keep the [player settings](SECURITY.md#players-in-the-game)
-  in mind when comparing rounds.
-- **Town.** On Canary a bot can store rare finds and return for better gear.
-  It remembers the contents it saw. Where promotion is available, a bot
-  saves for the trip and the fee. The ruler's answer matters.
+  can answer a call. Check that helpers stop when the attacker dies,
+  disappears or reaches safety, or within about six seconds of the last
+  recognised blow against the caller. Keep the
+  [player settings](SECURITY.md#players-in-the-game) in mind when comparing rounds.
+- **Town.** On Canary a bot can store rare equipment and ingredients.
+  It remembers what it saw and can return for gear it has grown into.
+  Cancelling a trade alone does not interrupt a depot visit. A bot saves
+  for promotion and travel, then waits for the ruler to confirm.
 - **World Chat.** On Canary bots can share recent news and answer questions.
-  They pause between stories and give players time to speak.
+  With the [supplied settings](../behavior/talk.toml) the bots together
+  leave five minutes between stories. They wait a minute after a player
+  speaks before starting one. Replies have a separate pause.
 - **Operations.** [Add accounts](DEPLOY.md#accounts) without replacing existing
   ones. Check the [private daily report](DEPLOY.md#reports) for deaths,
   failed errands, fights, unanswered lines and hourly load. Look in the

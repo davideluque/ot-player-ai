@@ -10,7 +10,8 @@ profile = "canary-860"
 # permission before setting i_have_the_owners_permission = true.
 game_port = 7172
 # Keep this name when moving. Change it for a fresh world. If empty or
-# omitted, memories use the game host and port.
+# omitted, memories use host:port (localhost becomes 127.0.0.1).
+# In that case set world to the old host:port before changing address.
 world = "my world"
 # Read only. Restart the bots after updating the server files.
 data_dir = "/path/to/server"
@@ -54,14 +55,17 @@ port = 7393
 [limits]
 # max_load_per_processor = 4.0   # five-minute load per processor
 # min_free_memory_mb = 500       # available memory
-# Optional server_health takes a local HTTP URL. The JSON must give the
-# pause in milliseconds as a top-level number with the field name below.
+# Both server_health and players_page require http://localhost or
+# http://127.0.0.1 with an optional port and an HTTP 200 response.
+# Optional server_health gives the pause in milliseconds as a top-level
+# JSON number. Missing readings can count towards recovery.
 # server_health = ""
 # server_pause_field = "longest_pause_ms"
 # max_server_pause_ms = 300
 
-# Set players_page to a local HTTP URL before enabling this. Once a minute
-# the program reads name, level and position.near from the JSON players list.
+# Set players_page before enabling this. Once a minute the program checks
+# the JSON players list for a string name, an unsigned 32-bit integer level
+# and a known city in the string position.near.
 # A bot near that level and city may return where it logged out, even in
 # sight of a player. With a target of zero nobody comes.
 [life_around_players]
@@ -81,8 +85,9 @@ port = 7393
 # runtime = "var"         # memories, logs, reports, events, recordings and socket
 
 # One [[bot]] per character. Name and gender are required.
-# otbot accounts list includes only names without accounts, even disabled
-# ones. Give each a home and vocation unless starting as a beginner.
+# otbot accounts list shows names missing from the local accounts file,
+# including disabled bots. Check the server before creating characters.
+# Give each listed mainland character a home and vocation.
 # otbot accounts take FILE adds accounts. See docs/DEPLOY.md for later additions.
 #
 #   vocation     knight, paladin, sorcerer or druid

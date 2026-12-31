@@ -4,10 +4,11 @@ Keep the dashboard on the same machine. The API has no password and shows
 player names, positions and encounters. It has no chat feed or controls.
 Keep the runtime file `events.jsonl` private too.
 
-Without `[api]` the API is off. [The example](../config.example.toml) sets
-`enabled = true` and `port = 7393`. Restart after changing either setting.
-The listener uses IPv4 loopback only. Use a local host header and serve browser
-pages locally for cross-origin access. Never forward the port.
+Without `[api]` the API is off. The [example settings](../config.example.toml)
+enable it at `http://127.0.0.1:7393/v1`. Restart after changing `enabled` or `port`.
+The listener uses IPv4 loopback only. The `Host` header accepts `localhost`,
+`127.0.0.1` and `[::1]`, with or without a port. Serve browser pages locally.
+Never expose the API through a proxy or tunnel.
 
 For sample data, `otbot fake` runs four invented bots on port 7373.
 `otbot fake 7391` chooses another port. It needs no settings, game or accounts.
@@ -16,7 +17,7 @@ For sample data, `otbot fake` runs four invented bots on port 7373.
 
 `GET /` and `GET /v1` return `version` ("v1"), `at` and `answers` (the six paths
 below). GET returns JSON except on the stream. Accepted OPTIONS returns 204.
-Errors use `{"error":"why"}`. Expect 403 for a nonlocal host, 404 for an
+Errors use `{"error":"why"}`. Expect 403 for an unrecognised host, 404 for an
 unknown path or bot, 405 for other methods and 503 above 64 concurrent readers.
 
 Ignore unknown fields and event kinds. Optional fields marked **?** are
@@ -40,7 +41,7 @@ The world has four fields and no timestamp.
 | `map` | Identifier based on region sizes, place names, kinds and centres, and hunting ground centres |
 | `map_file` | Identifier of the map file alone, useful for caching map images |
 | `floors` | Highest first. Each has `z`, `name` (such as "1 up", "ground floor", "1 down") and `ground` (true at 7) |
-| `places` | Each has `name`, `kind` and `place` (centre). Temples and depots use the town name. Kinds are `temple`, `depot`, `shop`, `bank` and `npc` |
+| `places` | Each has `name`, `kind` and `place` (centre). Temples use the town name. Depots use the matching town name or `depot {id}` when no town matches. Kinds are `temple`, `depot`, `shop`, `bank` and `npc` |
 
 ## `GET /v1/bots` and `GET /v1/bots/{name or id}`
 
@@ -179,8 +180,9 @@ reads `turns to: {goal or nothing} ({reason})`. Story topics are optional.
 A call counts possible helpers. Up to three may join against one attacker.
 Defence decisions can give the odds in `detail`.
 
-An abandoned plan can add a reason such as `finds no way there`. Its
-`detail` gives the goal id, step and any walk failure. The topic is
+An abandoned plan can add a reason such as `finds no way there`. Ordinary
+failures give the goal id, step and any walk failure in `detail`. A stalled
+errand gives elapsed time, location and activity. The topic is
 `hunt` for hunting, `trade` for shopping, banking or restocking, `travel`
 for a trip and absent otherwise.
 

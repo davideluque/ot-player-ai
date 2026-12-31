@@ -15,7 +15,8 @@ Security on GitHub if available. Keep details out of public issues.
   keeps configured bot names and counts channel lines without their text.
   Review the result before sharing. Keep the daily report private.
 - [Recordings](learning-format.md) omit chat text and use numbers for players.
-  Filenames identify bots. Times, routes and positions are private too.
+  Filenames identify bots. Keep the learned TOML private too. It reveals
+  play times, favourite places and routes.
 
 ## Local access
 
@@ -24,7 +25,8 @@ the host header and allows cross-origin browser reads for local origins.
 It has no password and reveals positions. Leave it off when unused.
 Do not forward it.
 
-`stop`, `status`, `online` and `reload` use a local Unix socket with mode 600.
+Keep the runtime directory private (mode `700`) and the local Unix socket
+used by `stop`, `status`, `online` and `reload` at mode `600`.
 The installed service runs as `otbots`, a user without a login shell.
 Root owns the program, service file and `bots` command. The service restricts
 network access to this machine. A standalone client needs the owner's
@@ -43,9 +45,10 @@ Set `bots.on_real_players` to override the behaviour files.
   strike back. It can use single-target spells and runes. If a player
   struck first and keeps hitting, friends and hunting companions can help.
   At most three can join against the same attacker, even if several bots
-  call. Helpers must see the attacker to strike. The call ends if the
-  attacker dies, disappears, reaches safety or stops landing blows on the
-  caller. Bots on the beginners' island neither call nor answer.
+  call. Helpers must see the attacker to strike. The call ends when the
+  attacker dies, disappears or reaches safety, or after about six seconds
+  without another recognised blow against the caller. Bots on the
+  beginners' island neither call nor answer.
 - `full` lets bots start fights under the same rules they use with each
   other. This choice belongs to the owner.
 

@@ -90,11 +90,20 @@ Add the profile name, `wire` and `data` labels, `new_wire` and `new_reader`
 constructors, `knows_key` validator and `rules` reference to `PROFILES`.
 Add profile and reader tests with small invented maps and messages.
 
+For depot visits check `[pack.loot]` in [hunting.toml](../behavior/hunting.toml).
+`effort` sets the threshold for keeping rare finds. `worth` and `sell_share`
+help decide when to sell instead. Bots treat 30 entries as full and check
+the contents again after a day even when they have nothing to move.
+
 ## Towns and travel
 
-[home.toml](../behavior/home.toml) uses the profile's cities. A profile
-with an empty city list and no explicit names leaves the map unrestricted.
-To limit a local setup, replace the home section with one of these.
+[home.toml](../behavior/home.toml) uses the profile's cities. Without profile
+cities or explicit names there is no city boundary. Hunting grounds must
+still be within 120 tiles of the bot and on the home temple's floor, or
+the current floor when there is no home.
+
+To restrict the towns, use one of the following sections. Check that each
+enabled bot's configured `home` belongs to the resulting list.
 
 ```toml
 [home.town]
