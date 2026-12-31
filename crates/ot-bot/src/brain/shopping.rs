@@ -904,8 +904,7 @@ impl<'a, 'p> Wishes<'a, 'p> {
         if pack.shops.failed_boarding.is_some_and(|at| self.now - at < rest) {
             return None;
         }
-        if !pack.knows_its_bag(self.world) || pack.bag_full(self.world) || pack.shops.is_futile(Errand::Gear, self.now)
-        {
+        if !pack.knows_its_bag(self.world) || pack.shops.is_futile(Errand::Gear, self.now) {
             return None;
         }
         let best = self.better_gear(there, Some(fares))?;
@@ -939,6 +938,7 @@ impl<'a, 'p> Wishes<'a, 'p> {
         let pack = self.pack;
         let (carried, vocation) = (pack.carried(self.world), pack.vocation());
         if self.kit.armed != Armed::Ready
+            || pack.bag_full(self.world)
             || super::gear::best(self.world, vocation, pack.refused_items(), carried).is_some()
         {
             return None;
