@@ -847,6 +847,13 @@ impl Pack {
             && gear::improves(world, &self.vocation, item).is_some()
     }
 
+    /// Something worth talking about must improve a piece it already has.
+    pub(super) fn worth_telling(&self, world: &World, defs: &PackDefs, item: u16) -> bool {
+        let Some(travel) = defs.travel else { return false };
+        gear::improves(world, &self.vocation, item)
+            .is_some_and(|(slot, gain)| world.inventory[slot].is_some() && gain >= travel.gear_points)
+    }
+
     /// What the bot would take from a body just to sell. The second of what it wears is:
     /// a shop never gets the piece it has on.
     pub(super) fn to_sell(&self, def: &Loot, world: &World, knowledge: &Knowledge, here: Position, item: u16) -> bool {

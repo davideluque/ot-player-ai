@@ -93,7 +93,7 @@ const TFS_860: Rules = Rules {
         // Nobody has tried.
         coins_change: false,
     },
-    talk: Talk { npc_hears: 3, longest_line: 255, quick_lines: 4, quick_seconds: 1.5 },
+    talk: Talk { public: None, npc_hears: 3, longest_line: 255, quick_lines: 4, quick_seconds: 1.5 },
     words: Words {
         greeting: "hi",
         greeting_aloud: true,
@@ -244,7 +244,7 @@ const CANARY_860: Rules = Rules {
     things: Things { coins_change: true, ..TFS_860.things },
     // Without food a little comes back too, too little to wait for.
     mending: Mending { without_food: false, in_safe_places: false },
-    talk: Talk { npc_hears: 4, ..TFS_860.talk },
+    talk: Talk { public: Some((3, 2)), npc_hears: 4, ..TFS_860.talk },
     lines: Lines {
         blow_by: &[" due to an attack by ", " due to a critical attack by "],
         remedy_worked: &["you heal yourself", "you were healed"],
@@ -359,7 +359,7 @@ mod tests {
                 body_owner_seconds: 12.0,
                 coins_change: false,
             },
-            talk: Talk { npc_hears: 3, longest_line: 255, quick_lines: 4, quick_seconds: 1.5 },
+            talk: Talk { public: None, npc_hears: 3, longest_line: 255, quick_lines: 4, quick_seconds: 1.5 },
             words: Words {
                 greeting: "hi",
                 greeting_aloud: true,

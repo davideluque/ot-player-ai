@@ -10,6 +10,7 @@
 //! `hunt:SECONDS` (chase monsters, back off below 40% health), `loot` (look in the nearest body within seven
 //! tiles and take the coins), `loot:other` (only a monster seen dying that we never attacked),
 //! `invite:NAME` (into a party), `disband` (leave it), `log:on` / `log:off` (print server reports, map aside).
+//! `channel:ID[,TEXT]` (open a public channel, World Chat is 3, and speak there),
 //! `steps:FILE` (stay in the game and do what gets written into this file, line by line, until `quit`).
 //! Speech, server lines, invitations, attacks, blocked walks and death always show.
 
@@ -127,6 +128,9 @@ impl Player {
                     self.others.retain(|p| self.world.tiles.contains_key(p));
                     for event in &events {
                         match event {
+                            Event::Heard { speaker, class: ot_game::Voice::Channel, text, .. } => {
+                                println!("{now:7.1}  [channel] {speaker}: {text}")
+                            }
                             Event::Heard { speaker, text, .. } => println!("{now:7.1}  {speaker}: {text}"),
                             Event::Message { text, .. } => println!("{now:7.1}  {text}"),
                             Event::SelfMoved { .. } => (self.step, self.stuck) = (None, None),
@@ -710,6 +714,17 @@ async fn main() -> Result<()> {
             "npc" => {
                 player.conn.send(&Deed::Say(Speech::ToNpc(rest.to_string()))).await?;
                 player.live(Duration::from_millis(1200), false).await?;
+            }
+            // Opens a public channel (World Chat is 3) and says something there; without text it only listens.
+            "channel" => {
+                let (id, text) = rest.split_once(',').unwrap_or((rest, ""));
+                let channel: u16 = id.parse().map_err(|_| anyhow!("channel:ID[,TEXT]"))?;
+                player.conn.send(&Deed::OpenChannel(channel)).await?;
+                player.live(Duration::from_millis(600), false).await?;
+                if !text.is_empty() {
+                    player.conn.send(&Deed::Say(Speech::Channel { channel, text: text.to_string() })).await?;
+                    println!("{:7.1}  in channel {channel}: {text}", player.now());
+                }
             }
             // The same without waiting for the answer: for trying what an NPC
             // makes of a player who talks faster than it answers.

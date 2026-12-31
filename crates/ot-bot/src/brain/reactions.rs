@@ -132,6 +132,13 @@ fn is_hello(text: &str, words: &[String]) -> bool {
     })
 }
 
+/// A hello by name in a channel, without the name.
+pub(super) fn greeting<'a>(defs: &'a [ReactionDef], said: &[String], tie: Tie) -> Option<&'a ReactionDef> {
+    defs.iter().find(|def| {
+        def.on == Trigger::Greeted && is_for(def, tie, defs) && def.words.iter().any(|word| words_of(word) == said)
+    })
+}
+
 /// Whether the reactions see to this line: a hello.
 pub(super) fn greets(defs: &[ReactionDef], text: &str) -> bool {
     defs.iter().any(|def| def.on == Trigger::Greeted && is_hello(text, &def.words))
