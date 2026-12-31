@@ -14,6 +14,13 @@ pub(super) struct Watchlist {
     refused: HashSet<String>,
 }
 
+/// The server keeps so many names for an account.
+const LIST_HOLDS: usize = 100;
+
+fn can_be_listed(name: &str) -> bool {
+    (2..=25).contains(&name.len()) && name.chars().all(|c| c.is_ascii_alphabetic() || " '-.".contains(c))
+}
+
 impl Brain {
     /// Before applying the report, distinguish an answer from the initial list
     /// and an actual login from another report of somebody already online.
@@ -22,8 +29,10 @@ impl Brain {
         self.behavior.watchlist.filter(|_| world.rules.watchlist)?;
         match report {
             Report::VipState { name, .. } => {
-                let (asked, until) = self.watchlist.pending.as_ref()?;
-                (now <= *until && name.to_lowercase() == *asked && world.watching(name).is_none())
+                // Also when the answer comes late.
+                let key = name.to_lowercase();
+                let asked = self.watchlist.pending.as_ref().is_some_and(|(asked, _)| *asked == key);
+                ((asked || self.watchlist.refused.contains(&key)) && world.watching(name).is_none())
                     .then(|| format!("puts {name} on the list"))
             }
             Report::VipLogin(guid) => {
@@ -44,11 +53,11 @@ impl Brain {
                 list.refused.insert(key);
             }
         }
-        if world.pos.is_none() || world.dead || now < world.logged_in_at + 30.0 {
+        if world.pos.is_none() || world.dead {
             return;
         }
         let rng = list.rng.get_or_insert_with(|| self.rng.clone());
-        let next = list.next.get_or_insert_with(|| world.logged_in_at + rng.range(30.0, 45.0));
+        let next = list.next.get_or_insert_with(|| world.logged_in_at + rng.range(60.0, 90.0));
         if now < *next
             || self.reflexes.is_hunted()
             || self.reflexes.target().is_some()
@@ -65,12 +74,15 @@ impl Brain {
 
         let current: HashMap<_, _> = world.watchlist().iter().map(|(&id, e)| (e.name.to_lowercase(), id)).collect();
         let people = self.shared.people.borrow();
-        let mut wanted = Vec::new();
+        let me = world.me().map(|me| me.name.as_str());
+        let is_me = |name: &str| me.is_some_and(|me| me.eq_ignore_ascii_case(name));
+        let (mut wanted, mut known) = (Vec::new(), HashSet::new());
         for (name, standing) in people.known() {
-            if name.is_empty() || standing.tie.known().is_none() {
+            let key = name.to_lowercase();
+            known.insert(key.clone());
+            if !can_be_listed(name) || is_me(name) || standing.tie.known().is_none() {
                 continue;
             }
-            let key = name.to_lowercase();
             let guid = current.get(&key).copied();
             if guid.is_some() || !list.refused.contains(&key) {
                 wanted.push((name, standing.score.abs(), guid));
@@ -80,10 +92,11 @@ impl Brain {
         wanted.sort_by(|a, b| b.1.total_cmp(&a.1).then(b.2.is_some().cmp(&a.2.is_some())));
         wanted.truncate(most);
 
-        let mut listed = world.watchlist().keys().copied();
+        // Names it knows nothing of were put there by somebody else, and stay.
+        let mut listed = current.iter().filter(|(key, _)| known.contains(*key)).map(|(_, &id)| id);
         if let Some(guid) = listed.find(|&id| !wanted.iter().any(|tie| tie.2 == Some(id))) {
             out.push(Deed::StopWatching(guid));
-        } else if let Some((name, ..)) = wanted.into_iter().find(|tie| tie.2.is_none()) {
+        } else if let Some((name, ..)) = wanted.into_iter().find(|tie| tie.2.is_none() && current.len() < LIST_HOLDS) {
             list.pending = Some((name.to_lowercase(), now + 10.0));
             out.push(Deed::Watch(name.to_owned()));
         } else {
@@ -108,7 +121,9 @@ mod tests {
     fn setup() -> (Brain, World) {
         let mut world = world();
         has(&mut world, 200, 100);
-        (brain(&format!("{PLAN}{ON}")), world)
+        let mut brain = brain(&format!("{PLAN}{ON}"));
+        brain.watchlist.next = Some(45.0);
+        (brain, world)
     }
 
     fn turn(brain: &mut Brain, world: &World, now: f64) -> Vec<Deed> {
@@ -127,6 +142,10 @@ mod tests {
         Report::VipState { guid, name: name.into(), online: false }
     }
 
+    fn player(n: u32) -> String {
+        format!("Player {}", (b'A' + n as u8) as char)
+    }
+
     fn friend(people: &mut People, name: &str) {
         people.helped(name, -500.0);
         people.helped(name, -200.0);
@@ -135,6 +154,7 @@ mod tests {
     #[test]
     fn watches_both_kinds_of_player_and_both_kinds_of_tie_at_human_intervals() {
         let (mut brain, mut world) = setup();
+        brain.watchlist.next = None;
         brain.shared.bots.borrow_mut().insert("ana".into());
         {
             let mut people = brain.shared.people.borrow_mut();
@@ -149,12 +169,12 @@ mod tests {
         }
         let mut added = Vec::new();
         let mut last: Option<f64> = None;
-        for second in 0..=420 {
+        for second in 0..=460 {
             let now = f64::from(second);
             for deed in turn(&mut brain, &world, now) {
                 assert!(!matches!(deed, Deed::StopWatching(_)));
                 if let Deed::Watch(name) = deed {
-                    assert!(now >= 30.0 && last.is_none_or(|at| now - at >= 60.0));
+                    assert!(now >= 60.0 && last.is_none_or(|at| now - at >= 60.0));
                     last = Some(now);
                     let report = entry(second, &name);
                     assert_eq!(brain.watch_log(&world, &report, now), Some(format!("puts {name} on the list")));
@@ -170,7 +190,7 @@ mod tests {
     fn a_stronger_tie_displaces_the_weakest_before_joining_the_twenty() {
         let (mut brain, mut world) = setup();
         for n in 1..=21 {
-            let name = format!("Player {n}");
+            let name = player(n);
             for i in 1..=n {
                 brain.shared.people.borrow_mut().hurt(&name, f64::from(i) * 200.0);
             }
@@ -179,10 +199,10 @@ mod tests {
             }
         }
         assert_eq!(changes(&mut brain, &world, 50.0), [Deed::StopWatching(1)]);
-        assert_eq!(world.stop_watching(1).as_deref(), Some("Player 1"));
+        assert_eq!(world.stop_watching(1).as_deref(), Some(player(1).as_str()));
         assert!(changes(&mut brain, &world, 109.9).is_empty());
-        assert_eq!(changes(&mut brain, &world, 140.0), [Deed::Watch("Player 21".into())]);
-        world.apply(entry(21, "Player 21"), 141.0, &mut Vec::new());
+        assert_eq!(changes(&mut brain, &world, 140.0), [Deed::Watch(player(21))]);
+        world.apply(entry(21, &player(21)), 141.0, &mut Vec::new());
         assert!(changes(&mut brain, &world, 240.0).is_empty());
         assert!(world.watchlist().keys().copied().eq(2..=21));
     }
@@ -209,6 +229,30 @@ mod tests {
         *brain.shared.people.borrow_mut() = People::remember(memory, None);
         world.apply(entry(81, "Ana"), 0.0, &mut Vec::new());
         assert_eq!(changes(&mut brain, &world, 45.0), [Deed::StopWatching(81)]);
+    }
+
+    #[test]
+    fn names_it_does_not_know_stay_and_a_full_list_takes_no_more() {
+        let (mut brain, mut world) = setup();
+        friend(&mut brain.shared.people.borrow_mut(), "Ana");
+        for n in 0..100 {
+            world.apply(entry(n, &format!("Alt {n}")), 0.0, &mut Vec::new());
+        }
+        assert!(changes(&mut brain, &world, 60.0).is_empty());
+        world.stop_watching(3);
+        assert_eq!(changes(&mut brain, &world, 80.0), [Deed::Watch("Ana".into())]);
+    }
+
+    #[test]
+    fn neither_itself_nor_a_name_the_game_does_not_allow_is_sent() {
+        let (mut brain, world) = setup();
+        let me = world.me().unwrap().name.clone();
+        for name in [me.as_str(), "Ana!", "\u{c5}se", "A", "Abcdefghijklmnopqrstuvwxyz"] {
+            friend(&mut brain.shared.people.borrow_mut(), name);
+        }
+        assert!(changes(&mut brain, &world, 60.0).is_empty());
+        friend(&mut brain.shared.people.borrow_mut(), "Ana O'Neil");
+        assert_eq!(changes(&mut brain, &world, 80.0), [Deed::Watch("Ana O'Neil".into())]);
     }
 
     #[test]
@@ -292,6 +336,9 @@ mod tests {
             other.apply(login, 5.0, &mut Vec::new());
             let sample = |mut rng: Rng| [(); 4].map(|_| rng.next_u64());
             for now in [6.0, 30.0, 60.0, 150.0, 250.0] {
+                let drawn = sample(after.rng.clone());
+                assert!(changes(&mut after, &other, now).is_empty());
+                assert_eq!(sample(after.rng.clone()), drawn);
                 let out = turn(&mut after, &other, now);
                 assert_eq!(out, turn(&mut before, &plain, now));
                 assert!(!out.iter().any(|d| matches!(d, Deed::Watch(_) | Deed::StopWatching(_))));
