@@ -9,6 +9,8 @@ use std::time::{Duration, Instant};
 
 /// How often the log gets a line of it.
 pub const TOLD_EVERY: Duration = Duration::from_secs(3600);
+/// What takes longer than this gets a line of its own in the log, at the moment it happens.
+const SLOW: Duration = Duration::from_millis(100);
 /// Lengths are counted in steps, so many to each doubling: a fifth more or less at most.
 const STEPS: f64 = 4.0;
 const LENGTHS: usize = 128;
@@ -107,6 +109,10 @@ impl Tally {
     }
 }
 
+fn slow(at: &str, took: Duration) -> Option<String> {
+    (took >= SLOW).then(|| format!("was slow: {} ms, {at}", took.as_millis()))
+}
+
 /// Kept by all the bots of the program together.
 #[derive(Debug)]
 pub struct Pace(RefCell<Tally>);
@@ -125,6 +131,9 @@ impl Pace {
 
     /// `who` has thought for so long, being at this kind of thing.
     pub fn thought(&self, who: &str, at: &str, took: Duration) {
+        if let Some(slow) = slow(at, took) {
+            crate::log::line(who, slow);
+        }
         let mut tally = self.0.borrow_mut();
         if tally.slowest.is_none() || took > tally.thoughts.longest {
             tally.slowest = Some((who.to_string(), at.to_string()));
@@ -135,6 +144,9 @@ impl Pace {
 
     /// The same for what is not a thought: seeing and hearing.
     pub fn listened(&self, took: Duration) {
+        if let Some(slow) = slow(LISTENING, took) {
+            crate::log::line("otbot", slow);
+        }
         self.0.borrow_mut().spend(LISTENING, took);
     }
 
@@ -197,6 +209,12 @@ mod tests {
             "{told}"
         );
         assert_eq!(pace.so_far(), None, "it has begun anew");
+    }
+
+    #[test]
+    fn only_what_keeps_the_others_waiting_gets_a_line_of_its_own() {
+        assert_eq!(slow("walking", Duration::from_millis(99)), None);
+        assert_eq!(slow("walking", Duration::from_millis(285)).unwrap(), "was slow: 285 ms, walking");
     }
 
     #[test]
