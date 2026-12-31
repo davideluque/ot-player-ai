@@ -350,7 +350,8 @@ impl Brain {
             let same = bands.calls.iter().filter(|other| other.foe == call.foe);
             let full = same.map(|other| other.accepted).sum::<usize>() >= HELPERS;
             // Hunters may soon be gone. Until then a friend waits with its answer.
-            let hunted = bands.sent_against(&call.name) >= HELPERS && !bands.helps_against(owner, &call.name);
+            let comes = call.friends.iter().any(|f| f.owner == owner && matches!(f.reply, Reply::Coming { .. }));
+            let hunted = !comes && bands.sent_against(&call.name) >= HELPERS;
             let busy = busy
                 || hunted
                 || help.is_some()
@@ -507,7 +508,11 @@ why = ["why"]
             let now = f64::from(tick) / 4.0;
             if tick == 40 {
                 assert!(friends.iter().all(|p| p.when(Deed::Attack(ANA)).is_none()));
-                caller.brain.shared.bands.borrow_mut().skull_hunts = Default::default();
+                let mut bands = caller.brain.shared.bands.borrow_mut();
+                let replies = || bands.calls[0].friends.iter().map(|f| f.reply);
+                assert!(replies().any(|r| matches!(r, Reply::Thinking { at, .. } if at < now)));
+                assert!(!replies().any(|r| matches!(r, Reply::Done)));
+                bands.skull_hunts = Default::default();
             }
             if tick % 4 == 1 {
                 caller.hit("Ana", now);

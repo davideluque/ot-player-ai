@@ -308,7 +308,7 @@ fn a_joiner_that_is_losing_runs_and_the_first_lets_go() {
     let (mut second, mut other) = joined(&first, 2);
     other.stats.level = 20;
     other.creatures.get_mut(&ANA).unwrap().speed = world.rules.walking.speed_at(110);
-    second.on_blow(&other, "You lose 20 hitpoints due to an attack by Ana.", 12.0);
+    second.reflexes.struck_by(ANA, 12.0);
     no_blow(&turn(&mut second, &other, 12.0));
     assert!(second.fleeing);
     assert_eq!(second.reflexes.blows_of_players(&other, 12.0), [(ANA, 12.0)]);
