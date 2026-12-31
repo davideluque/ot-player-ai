@@ -261,7 +261,8 @@ impl Talker {
         if !voice.can_say_now(now) || self.channel.answer.as_ref().is_some_and(|answer| now < answer.due) {
             return;
         }
-        if let Some(answer) = self.channel.answer.take() {
+        // Between two monsters only who asked for it by name gets an answer.
+        if let Some(answer) = self.channel.answer.take_if(|answer| scene.can_chat || answer.named) {
             if clock < room.answer_at {
                 if answer.named {
                     self.channel.answer = Some(answer);
@@ -453,15 +454,28 @@ mod tests {
     }
 
     #[test]
-    fn a_hunter_answers_between_two_monsters() {
+    fn between_two_monsters_a_hunter_answers_to_its_name_and_the_rest_waits() {
+        for (question, at_once) in [("Ben what level are you?", 1), ("where can i hunt?", 0)] {
+            let (mut brain, mut world) = bot("Ben");
+            play(&mut brain, &world, 2..10);
+            brain.on_events(&world, &[heard(&world, "Visitor", question)], 10.0);
+            let calm = world.conditions;
+            world.conditions = calm.with(Condition::InAFight);
+            assert_eq!(play(&mut brain, &world, 11..50).len(), at_once, "{question}");
+            world.conditions = calm;
+            assert_eq!(play(&mut brain, &world, 50..60).len(), 1 - at_once, "{question}");
+        }
         let (mut brain, mut world) = bot("Ben");
         play(&mut brain, &world, 2..10);
-        world.conditions = world.conditions.with(Condition::InAFight);
         world.stats.level = 10;
         brain.on_events(&world, &[Event::LevelChanged { old: 9, new: 10 }], 10.0);
-        brain.on_events(&world, &[heard(&world, "Visitor", "Ben what level are you?")], 10.1);
-        let lines = play(&mut brain, &world, 11..60);
-        assert_eq!(lines.len(), 1, "{lines:?}: an answer, and no story yet");
+        brain.tick(&world, 10.0, &mut Vec::new());
+        let calm = world.conditions;
+        world.conditions = calm.with(Condition::InAFight);
+        assert!(brain.talker.channel.typing.is_some());
+        assert!(play(&mut brain, &world, 11..40).is_empty(), "a story of its own is for a quiet moment");
+        world.conditions = calm;
+        assert_eq!(play(&mut brain, &world, 40..45).len(), 1);
     }
 
     #[test]
