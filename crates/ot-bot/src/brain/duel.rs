@@ -253,8 +253,8 @@ struct Duel {
     warned_at: Option<f64>,
     misjudged: f64,
     seen_at: f64,
-    /// Where it runs while no safe place lets it in, and when it looked, even in vain.
-    way_out: Option<(Option<Position>, f64)>,
+    /// Where it runs while no safe place lets it in, and since when.
+    way_out: Option<(Position, f64)>,
 }
 
 /// What there has been with somebody before.
@@ -292,7 +292,6 @@ pub struct Eye<'a> {
     /// Its health has it running already.
     pub fleeing: bool,
     pub hunted: Option<u32>,
-    pub marked_hunter: bool,
     pub temper: &'a Temperament,
     pub lines: &'a Lines,
 }
@@ -489,15 +488,14 @@ impl Duels {
                 if !shut_out(world) {
                     duel.way_out = None;
                 } else if let Some(foe) = foe {
-                    let stale = duel.way_out.is_none_or(|(to, since)| match to {
-                        Some(to) => to.distance(here) <= 1 || now - since > WAY_OUT_SECONDS || to.z != here.z,
-                        None => !eye.marked_hunter || now - since >= WAY_OUT_SECONDS,
+                    let stale = duel.way_out.is_none_or(|(to, since)| {
+                        to.distance(here) <= 1 || now - since > WAY_OUT_SECONDS || to.z != here.z
                     });
                     if stale {
-                        duel.way_out = Some((way_out(eye.knowledge, here, foe.pos, rng), now));
+                        duel.way_out = way_out(eye.knowledge, here, foe.pos, rng).map(|to| (to, now));
                     }
                 }
-                Advice { runs: true, away: duel.way_out.and_then(|(to, _)| to), ..Advice::default() }
+                Advice { runs: true, away: duel.way_out.map(|(to, _)| to), ..Advice::default() }
             }
         }
     }
@@ -508,8 +506,7 @@ fn shut_out(world: &World) -> bool {
     world.conditions.has(Condition::ProtectionZoneBlock)
 }
 
-/// Somewhere away from `foe`, and not past them. Even the fallback uses only
-/// `roam_point` candidates, which exclude protection zones.
+/// Somewhere away from `foe`, and not past them.
 pub fn way_out(knowledge: &Knowledge, here: Position, foe: Position, rng: &mut Rng) -> Option<Position> {
     let spots: Vec<Position> = (0..12).filter_map(|_| knowledge.roam_point(here, WAY_OUT_TILES, rng)).collect();
     let good = |p: &&Position| p.distance(foe) > p.distance(here) && !knowledge.is_wild(**p);
@@ -572,7 +569,6 @@ pub(super) struct Response {
     pub(super) monsters: usize,
     pub(super) at_it: usize,
     pub(super) armed: bool,
-    pub(super) potions: bool,
     pub(super) advice: Advice,
     pub(super) help: Option<reflexes::Urge>,
     pub(super) begins: bool,
@@ -701,7 +697,6 @@ impl Brain {
         let vocation = self.pack.vocation();
         let heals = mana > MANA_OUT || !self.reflexes.out_of_potions(defs, world, vocation, self.pack.at_hand(world));
         let hunted = self.skull_hunt.target().filter(|&id| matches!(blows, [(who, _)] if *who == id));
-        let marked_hunter = self.skull_hunt.marked(world);
         let low = |flee: &reflexes::Flee| self.reflexes.low_health(flee, world, brave, careful);
         let eye = Eye {
             world,
@@ -717,7 +712,6 @@ impl Brain {
             reaction,
             fleeing: self.fleeing || (hunted.is_some() && defs.flee.as_ref().is_some_and(low)),
             hunted,
-            marked_hunter,
             temper: &self.temper,
             lines: &self.behavior.temperaments.lines,
         };
@@ -728,9 +722,11 @@ impl Brain {
         let advice = self.duels.tick(&eye, may_fight, people, (&mut self.voice, out), &mut self.rng, now);
         let Advice { fights, stopped, runs, stays, .. } = advice;
         let (begins, easy) = self.quarrels.weigh_quarrels(&eye, people, gives_way, self.clock, now);
-        let marked = marked_hunter || (self.temper.attacks && (tree::is_marked(world) || shut_out(world)));
+        let blocked = world.conditions.has(Condition::ProtectionZoneBlock);
+        // On the road it just walks on: the block is soon over.
+        let after_hunt = blocked && self.skull_hunt.struck && self.trip.is_some();
+        let marked = after_hunt || (self.temper.attacks && (tree::is_marked(world) || blocked));
         let hides = self.prowl.hides(marked, &self.temper, people, &mut self.rng, now);
-        let hides = hides && (!marked_hunter || at_it == 0);
         // Somebody goes on taking what is its own: words first, and then it depends.
         for name in self.quarrels.open() {
             let mood = self.mood_for(&name, &eye, people, begins, &easy);
@@ -766,8 +762,7 @@ impl Brain {
         self.reflexes.helping = helping;
         self.choose_skull(world, &choices, help.is_some());
         let fights = fights.or(helping);
-        let potions = supplies.health > 0;
-        Response { monsters, at_it, armed, potions, advice: Advice { fights, ..advice }, help, begins, easy, hides }
+        Response { monsters, at_it, armed, advice: Advice { fights, ..advice }, help, begins, easy, hides }
     }
 }
 
@@ -917,7 +912,6 @@ mod tests {
         said: Vec<String>,
         warning: &'static str,
         patient: f64,
-        marked_hunter: bool,
     }
 
     impl Scene {
@@ -944,7 +938,6 @@ mod tests {
                 said: Vec::new(),
                 warning: "stop {name}",
                 patient: 0.5,
-                marked_hunter: false,
             }
         }
 
@@ -972,7 +965,6 @@ mod tests {
                     reaction: 0.4,
                     fleeing: false,
                     hunted: None,
-                    marked_hunter: self.marked_hunter,
                     temper: &self.temper,
                     lines: &lines,
                 };
@@ -1091,35 +1083,6 @@ mod tests {
         assert_eq!(s.pass(30.0, true).fights, Some(ANA));
         s.world.stats.health = 1;
         assert!(s.pass(0.1, true).runs);
-    }
-
-    #[test]
-    fn no_way_out_costs_one_search_per_interval_only_for_a_marked_skull_hunter() {
-        for hunter in [false, true] {
-            let mut s = Scene::new(0.0);
-            assert!(s.pass(12.0, true).runs);
-            s.knowledge = Knowledge::default();
-            s.world.conditions = s.world.conditions.with(Condition::ProtectionZoneBlock);
-            s.marked_hunter = hunter;
-            let next = |s: &Scene| s.rng.clone().next_u64();
-            let before = next(&s);
-            let advice = s.pass(0.1, true);
-            assert!(advice.runs && advice.away.is_none());
-            let first = next(&s);
-            assert_ne!(first, before);
-            s.pass(WAY_OUT_SECONDS - 0.1, true);
-            assert_eq!(next(&s) == first, hunter);
-            s.pass(0.2, true);
-            assert_ne!(next(&s), first);
-        }
-    }
-
-    #[test]
-    fn even_the_fallback_cannot_offer_a_safe_tile() {
-        let town = crate::knowledge::tests::knowledge(&["T::::", ":::::", ":::::"]);
-        let here = Position::new(100, 100, 7);
-        assert!(town.is_safe(here));
-        assert_eq!(way_out(&town, here, Position::new(101, 100, 7), &mut Rng::seeded(4)), None);
     }
 
     #[test]

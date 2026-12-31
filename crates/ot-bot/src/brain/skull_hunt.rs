@@ -53,7 +53,6 @@ struct Chase {
     id: u32,
     name: String,
     began: Option<f64>,
-    had_potions: bool,
     died: bool,
 }
 
@@ -64,7 +63,7 @@ pub(super) struct Hunt {
     crowded: bool,
     chase: Option<Chase>,
     /// Only a hunt that got as far as attacking can leave a mark behind.
-    struck: bool,
+    pub(super) struck: bool,
     /// Cleared at the gate each turn. Reuse only the checks of the ground, at the same two tiles.
     checked: Cell<Option<(f64, Position, Position, u32)>>,
     /// When this turn began.
@@ -72,10 +71,6 @@ pub(super) struct Hunt {
 }
 
 impl Hunt {
-    pub(super) fn marked(&self, world: &World) -> bool {
-        self.struck && world.conditions.has(Condition::ProtectionZoneBlock)
-    }
-
     pub(super) fn target(&self) -> Option<u32> {
         self.chase.as_ref().map(|c| c.id)
     }
@@ -169,7 +164,9 @@ impl Brain {
     /// Check before releasing a chase. The mark can arrive with the last blow
     /// or in the first update after it. Once clear, a new block is unrelated.
     pub(super) fn remember_skull_mark(&mut self, world: &World) {
-        if !self.hunts_skulls() || (self.skull_hunt.chase.is_none() && !self.skull_hunt.marked(world)) {
+        if !self.hunts_skulls()
+            || (self.skull_hunt.chase.is_none() && !world.conditions.has(Condition::ProtectionZoneBlock))
+        {
             self.skull_hunt.struck = false;
         }
     }
@@ -260,14 +257,6 @@ impl Brain {
         Ok(())
     }
 
-    fn healing_cost(&self, world: &World, now: f64) -> Option<u32> {
-        let heal = |s: &&ot_data::Spell| {
-            s.castable_by(self.pack.vocation(), u32::from(world.stats.level))
-                && self.reflexes.refused.get(&s.words).is_none_or(|until| now >= *until)
-        };
-        self.shared.knowledge.healing.iter().filter(heal).map(|s| s.mana).min()
-    }
-
     pub(super) fn skull_choice(
         &self,
         eye: &duel::Eye,
@@ -280,7 +269,11 @@ impl Brain {
         let world = eye.world;
         let meeting = &self.skull_hunt.meetings[&foe.name.to_lowercase()];
         let at = meeting.decide_at.unwrap_or(now).max(meeting.wait_until);
-        let cost = self.healing_cost(world, now);
+        let heal = |s: &&ot_data::Spell| {
+            s.castable_by(self.pack.vocation(), u32::from(world.stats.level))
+                && self.reflexes.refused.get(&s.words).is_none_or(|until| now >= *until)
+        };
+        let cost = eye.knowledge.healing.iter().filter(heal).map(|s| s.mana).min();
         let lacks_healing = |mana| eye.supplies.health == 0 && cost.is_none_or(|cost| cost > mana);
         let bands = self.shared.bands.borrow();
         let chance = self.behavior.hunts.chance(people.tie(&foe.name), eye.brave);
@@ -357,7 +350,7 @@ impl Brain {
                 continue;
             }
             if self.rng.chance(chance) {
-                hunt.chase = Some(Chase { id, name: foe.name.clone(), began: None, had_potions: false, died: false });
+                hunt.chase = Some(Chase { id, name: foe.name.clone(), began: None, died: false });
             } else {
                 bands.skull_hunts.release(&foe.name, self.shared.owner);
             }
@@ -411,25 +404,21 @@ impl Brain {
         now: f64,
         out: &mut Vec<Deed>,
     ) -> Option<u32> {
-        let chase = self.skull_hunt.chase.as_ref()?;
-        let duel::Response { advice, armed, potions, .. } = fight.response;
-        let out_of_healing = chase.had_potions
-            && !potions
-            && self.pack.knows_its_bag(world)
-            && self.healing_cost(world, now).is_none_or(|cost| cost > world.stats.mana);
+        let id = self.skull_hunt.target()?;
+        let duel::Response { advice, armed, .. } = fight.response;
         let (reason, lost) = match self.check_chase(world, people, now) {
             Err(why) => (why, false),
-            Ok(_) if !armed || out_of_healing => ("nothing left to fight with", advice.runs),
+            Ok(_) if !armed => ("nothing left to fight with", advice.runs),
             Ok(_) if advice.runs || advice.stays => ("getting away", true),
             Ok(_) if fight.response.monsters > 0 => ("under attack", false),
-            Ok(id) => return Some(id),
+            Ok(_) => return Some(id),
         };
         self.end_skull_hunt(reason, lost, now, people);
         self.reflexes.stand_down(&mut self.mover, out);
         None
     }
 
-    pub(super) fn pursued(&mut self, world: &World, people: &mut People, potions: bool, now: f64) {
+    pub(super) fn pursued(&mut self, world: &World, people: &mut People, now: f64) {
         let Some(chase) = &mut self.skull_hunt.chase else { return };
         if chase.began.is_none() {
             if self.reflexes.target() != Some(chase.id) {
@@ -438,7 +427,6 @@ impl Brain {
             }
             let Some(mark) = colour(world.creatures[&chase.id].skull) else { return };
             chase.began = Some(now);
-            chase.had_potions = potions;
             self.skull_hunt.struck = true;
             people.picks_on_for(&chase.name, now, tree::PICKED_FIGHT_SECONDS + LAST_BLOWS);
             let line = format!("goes for {}, who has a {mark} skull", chase.name);
@@ -1220,63 +1208,37 @@ runes = [{ name = "bolt rune", vocations = ["druid"], count = 5, health = 500, k
 
     #[test]
     fn a_blow_while_hiding_still_makes_it_run() {
+        for struck in [false, true] {
+            let (mut brain, mut world) = hunter();
+            brain.temper.hunts_marked = 0.0;
+            assert!(decide(&mut brain, &world).contains(&Deed::Attack(ANA)));
+            world.conditions = Conditions::NONE.with(Condition::ProtectionZoneBlock);
+            world.creatures.remove(&ANA);
+            turn(&mut brain, &world, 12.0);
+            turn(&mut brain, &world, 13.0);
+            assert!(brain.status.activity.contains("keeping out of sight"), "{}", brain.status.activity);
+            let ben = ANA + 1;
+            let at = world.pos.unwrap().offset(-1, 0).unwrap();
+            appears(&mut world, ben, "Ben", at);
+            world.stats.health = 20;
+            if struck {
+                brain.reflexes.struck_by(ben, 20.0);
+            }
+            turn(&mut brain, &world, 20.0);
+            assert_eq!(brain.fleeing, struck);
+        }
+    }
+
+    #[test]
+    fn on_the_road_the_mark_changes_nothing() {
         let (mut brain, mut world) = meeting(Skull::Red);
         assert!(decide(&mut brain, &world).contains(&Deed::Attack(ANA)));
+        brain.trip = None;
         world.conditions = Conditions::NONE.with(Condition::ProtectionZoneBlock);
         world.creatures.get_mut(&ANA).unwrap().skull = Skull::Yellow;
         turn(&mut brain, &world, 12.0);
-        assert!(brain.status.activity.contains("keeping out of sight"));
-        let ben = ANA + 1;
-        appears(&mut world, ben, "Ben", Position::new(115, 101, 7));
-        world.stats.health = 20;
-        brain.reflexes.struck_by(ben, 13.0);
-        turn(&mut brain, &world, 13.0);
-        assert!(brain.fleeing);
         assert!(!brain.status.activity.contains("keeping out of sight"));
-    }
-
-    #[test]
-    fn a_missing_bag_is_not_an_empty_bag_and_it_remembers_the_potion_from_the_start() {
-        let (mut brain, mut world) = hunter();
-        let items = vec![world.inventory[Slot::Belt].take().unwrap()];
-        world.inventory[Slot::Back] = Some(Item::new(crate::brain::pack::tests::BACKPACK));
-        brain.pack.bag = Some(0);
-        world.containers.insert(0, crate::world::Container { capacity: 20, items, ..Default::default() });
-        assert!(decide(&mut brain, &world).contains(&Deed::Attack(ANA)));
-        let mut bag = world.containers.remove(&0).unwrap();
-        turn(&mut brain, &world, 12.0);
-        assert_eq!(brain.reflexes.target(), Some(ANA));
-        bag.items.clear();
-        world.containers.insert(0, bag);
-        brain.pack.bag = Some(0);
-        let out = turn(&mut brain, &world, 13.0);
-        assert!(out.contains(&Deed::Attack(0)) && catch(&out, true));
-        assert_eq!(brain.skull_hunt.target(), None);
-        assert!(brain.news().contains(&"lets Ana go: nothing left to fight with".to_string()));
-        world.conditions = Conditions::NONE.with(Condition::ProtectionZoneBlock);
-        turn(&mut brain, &world, 14.0);
-        assert!(brain.status.activity.contains("keeping out of sight"));
-    }
-
-    #[test]
-    fn only_a_hunter_who_started_with_potions_needs_a_spell_when_the_bag_is_empty() {
-        for had_potions in [false, true] {
-            let (mut brain, mut world) = meeting(Skull::Red);
-            let heal = Rc::make_mut(&mut brain.behavior).reflexes.heal.as_mut().unwrap();
-            heal.potions.push("health potion".into());
-            world.inventory[Slot::Back] = Some(Item::new(crate::brain::pack::tests::BACKPACK));
-            brain.pack.bag = Some(0);
-            let items = if had_potions { vec![Item::new(crate::world::tests::POTION)] } else { vec![] };
-            world.containers.insert(0, crate::world::Container { capacity: 20, items, ..Default::default() });
-            assert!(decide(&mut brain, &world).contains(&Deed::Attack(ANA)));
-            world.containers.get_mut(&0).unwrap().items.clear();
-            world.stats.mana = 20;
-            turn(&mut brain, &world, 12.0);
-            assert_eq!(brain.skull_hunt.target(), Some(ANA));
-            world.stats.mana = 19;
-            turn(&mut brain, &world, 13.0);
-            assert_eq!(brain.skull_hunt.target().is_none(), had_potions);
-        }
+        assert!(!brain.news().iter().any(|line| line.contains("mark of a fight")));
     }
 
     #[test]
