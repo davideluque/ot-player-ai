@@ -710,6 +710,22 @@ why = ["why"]
     }
 
     #[test]
+    fn the_mark_does_not_call_off_a_friend_who_has_joined_the_fight() {
+        let (mut caller, mut friends) = group(1);
+        Rc::make_mut(&mut friends[0].brain.behavior).hunts.skulls = true;
+        fight(&mut caller, &mut friends, 12);
+        let friend = &mut friends[0];
+        assert_eq!(friend.brain.reflexes.target(), Some(ANA));
+        friend.world.conditions = friend.world.conditions.with(Condition::ProtectionZoneBlock);
+        caller.hit("Ana", 12.25);
+        caller.tick(12.25);
+        friend.tick(12.25);
+        assert_eq!(friend.brain.reflexes.helping, Some(ANA));
+        assert_eq!(friend.brain.reflexes.target(), Some(ANA));
+        assert!(!friend.brain.prowl.lies_in_wait());
+    }
+
+    #[test]
     fn a_friend_finishes_the_rats_at_it_first_and_then_goes_on_helping() {
         let (mut caller, mut friends) = group(1);
         let p = &mut friends[0];

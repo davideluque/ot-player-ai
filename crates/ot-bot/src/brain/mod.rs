@@ -966,7 +966,7 @@ impl Brain {
         let (urge, asked_lately) = self.react_to_danger(world, &hunt, &mut fight, &mut people, &is_bot, now, out);
         if let Some(urge) = urge {
             self.act_on_urge(world, urge, now, out);
-            self.pursued(world, &mut people, now);
+            self.pursued(world, &mut people, fight.response.potions, now);
             return;
         }
         let Hunt { hunter, own_plans, .. } = hunt;
@@ -1000,9 +1000,15 @@ impl Brain {
         let hands_off = nearby.gives_way || people.keeps_hands_off(now);
         let company = self.join_company(world, &hunt, &fight, &mut people, now, out);
         let in_company = company.is_some();
-        let gets_out = self.walk_to_safety(world, in_company, now, out);
+        // A skull hunt can start on a walk too, outside the hunting step of a plan.
+        let hiding = fight.response.hides && self.skull_hunt.marked(world);
+        let gets_out = !hiding && self.walk_to_safety(world, in_company, now, out);
         if let Some(doing) = company {
             self.go_with_company(doing, now, out);
+        } else if hiding {
+            let ours = |name: &str| self.shared.bands.borrow().hunts_beside(self.shared.owner, name);
+            self.prowl.hide(world, &self.shared.knowledge, ours, &mut self.mover, &mut self.rng, now);
+            self.status.activity = "keeping out of sight".into();
         } else if gets_out {
             self.status.activity = "getting out of here".into();
         } else if let Some(cur) = self.chooser.current.filter(|_| !self.to_shelter) {
