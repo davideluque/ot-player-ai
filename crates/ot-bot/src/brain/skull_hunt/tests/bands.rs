@@ -194,6 +194,22 @@ fn the_leader_judges_the_fight_alone_and_a_companion_can_join_like_a_friend() {
 }
 
 #[test]
+fn only_friends_can_join_when_either_party_shield_is_gone() {
+    use PartyMark::{Leader, Member, None};
+
+    for tie in [Tie::Stranger, Tie::Friend] {
+        let ((mut first, world), (second, mut other)) = band(tie);
+        assert!(decide(&mut first, &world).contains(&Deed::Attack(ANA)));
+        for (mine, theirs) in [(None, Leader), (Member, None), (None, None)] {
+            other.creatures.get_mut(&ME).unwrap().party_shield = mine;
+            other.creatures.get_mut(&MATE).unwrap().party_shield = theirs;
+            let hunter = friend_hunting(&second.shared, &other, &second.shared.people.borrow(), "ana");
+            assert_eq!(hunter, (tie == Tie::Friend).then_some(MATE));
+        }
+    }
+}
+
+#[test]
 fn nobody_forgets_the_player_when_the_witness_or_the_player_goes() {
     for mark in [PartyMark::Member, PartyMark::Invited, PartyMark::Inviting] {
         for gone in ["out of sight", "left", "died", "logged out"] {

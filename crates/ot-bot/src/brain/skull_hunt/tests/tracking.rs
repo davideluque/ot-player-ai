@@ -675,17 +675,11 @@ fn finding_a_rival_respects_their_current_skull_without_another_roll() {
 }
 
 #[test]
-fn the_attack_cooldown_can_prevent_the_hunt_and_the_peace() {
+fn the_search_waits_for_the_attack_cooldown_without_rolling_again() {
     let (mut brain, mut world) = ready("Ana");
     Rc::make_mut(&mut brain.behavior).company.skull_seconds = (0.25, 0.25);
     report(&mut brain, &mut world, Report::VipLogin(7), 0.0);
-    let pos = Position::new(114, 100, 7);
-    appears(&mut world, RAT, "Rat", pos);
-    let mut out = Vec::new();
-    brain.act_on_urge(&world, reflexes::Urge::Fight { id: RAT }, 899.9, &mut out);
-    assert!(out.contains(&Deed::Attack(RAT)));
-    report(&mut brain, &mut world, Report::TileRemove { pos, stack_pos: 1 }, 899.95);
-    brain.on_events(&world, &[Event::TargetLost, Event::CreatureGone { id: RAT }], 899.95);
+    attack_rat(&mut brain, &mut world, 899.9);
     brain.rng = willing();
     assert!(turn(&mut brain, &world, 900.0).contains(&cast(&world, "Ana")));
     brain.last_step = 900.1;
@@ -693,15 +687,17 @@ fn the_attack_cooldown_can_prevent_the_hunt_and_the_peace() {
     turn(&mut brain, &world, 900.1);
     assert!(brain.locating());
     assert!(!turn(&mut brain, &world, 900.5).contains(&Deed::Attack(ANA)));
-    assert!(!brain.locating());
-    assert!(!brain.news().iter().any(|line| line.starts_with("gives up looking")));
+    assert!(brain.locating());
+    assert!(!brain.skull_hunt.meetings["ana"].decided);
+    assert!(brain.shared.bands.borrow().skull_hunts.travelling.contains("ana"));
+    assert!(!brain.news().iter().any(|line| line.starts_with("goes for ") || line.starts_with("gives up looking")));
     assert!(!brain.shared.people.borrow().facts.iter().any(|f| matches!(f, crate::day::Fact::Picked(_))));
-    assert_eq!(brain.shared.bands.borrow().skull_hunts.on("Ana"), 0);
     assert!(!brain.left_in_peace("Ana"));
-    assert!(brain.skull_hunt.meetings["ana"].decided);
-    for now in [902.0, 903.0] {
-        assert!(!turn(&mut brain, &world, now).contains(&Deed::Attack(ANA)));
-    }
+    Rc::make_mut(&mut brain.behavior).hunts.unmarked.rival = 1e-12;
+    assert!(turn(&mut brain, &world, 901.0).contains(&Deed::Attack(ANA)));
+    assert!(!brain.locating());
+    assert!(!turn(&mut brain, &world, 902.0).contains(&Deed::Attack(ANA)));
+    assert_eq!(brain.news().iter().filter(|line| line.starts_with("goes for ")).count(), 1);
 }
 
 #[test]

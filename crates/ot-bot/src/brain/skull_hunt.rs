@@ -329,7 +329,11 @@ fn friend_hunting(shared: &super::Shared, world: &World, people: &People, key: &
     let hunters = if bands.follows(shared.owner) { hunters.get(..1)? } else { hunters.as_slice() };
     hunters.iter().find_map(|&owner| {
         let other = company::by_name(world, &bands.mate(owner)?.name)?;
-        let ally = people.tie(&other.name).good() || (!exclusive && bands.same_band(shared.owner, owner));
+        let ally = people.tie(&other.name).good()
+            || (!exclusive
+                && bands.same_band(shared.owner, owner)
+                && company::in_a_party(other.party_shield)
+                && world.me().is_some_and(|me| company::in_a_party(me.party_shield)));
         (owner != shared.owner && other.pos.z == here.z && other.health_percent > 0 && ally).then_some(other.id)
     })
 }
@@ -1645,6 +1649,39 @@ runes = [{ name = "bolt rune", vocations = ["druid"], count = 5, health = 500, k
             }
             assert!(!map.near_safety(Position::new(100, 100, 9), 15));
         }
+    }
+
+    #[test]
+    fn the_attack_cooldown_delays_both_starting_and_joining_a_hunt() {
+        let (first, _) = joining::leader();
+        for joins in [false, true] {
+            let (mut brain, mut world) =
+                if joins { joining::beside(&first, 2, Tie::Friend) } else { meeting(Skull::Red) };
+            Rc::make_mut(&mut brain.behavior).company.skull_seconds = (0.25, 0.25);
+            attack_rat(&mut brain, &mut world, 9.9);
+            joining::no_blow(&turn(&mut brain, &world, 10.0));
+            brain.next_evaluation = 20.0;
+            brain.rng = willing();
+            let line = if joins { "joins " } else { "goes for " };
+            joining::no_blow(&turn(&mut brain, &world, 10.5));
+            assert!(!brain.skull_hunt.meetings["ana"].decided);
+            assert_eq!(brain.shared.bands.borrow().skull_hunts.on("Ana"), usize::from(joins));
+            assert!(!brain.news().iter().any(|s| s.starts_with(line)));
+            assert_eq!(brain.rng.clone().next_u64(), willing().next_u64());
+            assert!(turn(&mut brain, &world, 11.0).contains(&Deed::Attack(ANA)));
+            assert!(!turn(&mut brain, &world, 12.0).contains(&Deed::Attack(ANA)));
+            assert_eq!(brain.news().iter().filter(|s| s.starts_with(line)).count(), 1);
+        }
+    }
+
+    fn attack_rat(brain: &mut Brain, world: &mut World, now: f64) {
+        let pos = Position::new(114, 100, 7);
+        appears(world, RAT, "Rat", pos);
+        let mut out = Vec::new();
+        brain.act_on_urge(world, reflexes::Urge::Fight { id: RAT }, now, &mut out);
+        assert!(out.contains(&Deed::Attack(RAT)));
+        world.apply(ot_game::Report::TileRemove { pos, stack_pos: 1 }, now + 0.05, &mut Vec::new());
+        brain.on_events(world, &[Event::TargetLost, Event::CreatureGone { id: RAT }], now + 0.05);
     }
 
     #[test]

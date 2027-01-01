@@ -176,7 +176,9 @@ impl Brain {
                 }
                 meeting.decide_at = Some(now + self.rng.range(least, most));
             }
-            meeting.ready = Some(self.reflexes.ready(pace::Sight::Foe(c.id), world, now));
+            meeting.ready = Some(
+                self.reflexes.ready(pace::Sight::Foe(c.id), world, now) && self.reflexes.can_ask_to_attack(c.id, now),
+            );
             if now >= meeting.wait_until && meeting.decide_at.is_some_and(|at| now >= at) {
                 hunt.due.push(c.id);
             }

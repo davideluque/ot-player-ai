@@ -294,6 +294,8 @@ struct Job {
     stuck: Vec<u16>,
     /// Wait for a place to open before trying to take anything.
     dropping: Option<f64>,
+    /// Keep the freed place for another valuable item if a move fails.
+    made_room: bool,
     /// How many things were in it when the bot last looked.
     held: Option<usize>,
     /// Whether it has taken a step since it asked, and how often it has asked.
@@ -1584,7 +1586,8 @@ impl Pack {
             return again;
         };
         let prey = job.whose == Whose::Prey;
-        let made_room = places > 0 && job.dropping.take().is_some();
+        job.made_room = places > 0 && (job.dropping.take().is_some() || job.made_room);
+        let made_room = job.made_room;
         if job.dropping.is_some_and(|since| now - since <= ANSWER_SECONDS) {
             return true;
         }
@@ -1742,8 +1745,10 @@ impl Pack {
         });
         let blocked = can_drop && wanted.is_none() && available.any(|(_, item)| valuable(&item) && fits(&item) == 0);
         let discard = if blocked { self.spare_slot(def, world, knowledge, here, food) } else { None };
+        let reserve = made_room && wanted.is_some_and(|(slot, ..)| valuable(&body.items[slot]));
         let bag_open = self.knows_its_bag(world);
         let Some(job) = self.job.as_mut() else { return false };
+        job.made_room = reserve;
         if let Some((from, item)) = discard {
             let count = item.count().max(1) as u8;
             out.push(Deed::MoveThing { from, item_id: item.id, to: Place::tile(here), count });
@@ -3073,6 +3078,14 @@ pub(crate) mod tests {
         let out = run(&mut pack(Whose::Prey), &world, 1.0);
         assert!(matches!(out[..], [Deed::MoveThing { item_id: PLATINUM, to: Place::Worn(BACK), .. }]));
         world.containers.get_mut(&0).unwrap().items[2] = Item::new(WING);
+        // The platinum is too heavy. The ruby still gets the place ahead of gold.
+        let mut heavy = pack(Whose::Prey);
+        assert!(matches!(run(&mut heavy, &world, 1.0)[..], [Deed::MoveThing { item_id: VIAL, .. }]));
+        let vial = world.containers.get_mut(&0).unwrap().items.pop().unwrap();
+        assert!(matches!(run(&mut heavy, &world, 2.0)[..], [Deed::MoveThing { item_id: PLATINUM, .. }]));
+        assert!(run(&mut heavy, &world, 2.1 + ANSWER_SECONDS).is_empty());
+        assert!(matches!(run(&mut heavy, &world, 5.0)[..], [Deed::MoveThing { item_id: GEM, .. }]));
+        world.containers.get_mut(&0).unwrap().items.push(vial);
         let mut p = pack(Whose::Prey);
         for (now, index, item_id, count, take) in
             [(1.0, 3, VIAL, 1, PLATINUM), (4.0, 2, WING, 1, GEM), (7.0, 1, HAM, 2, PLATE)]

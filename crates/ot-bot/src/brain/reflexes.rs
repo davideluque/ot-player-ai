@@ -1707,6 +1707,10 @@ impl Reflexes {
         self.struck_players.push((foe.id, foe.name.clone(), now));
     }
 
+    pub(super) fn can_ask_to_attack(&self, id: u32, now: f64) -> bool {
+        self.target != Some(id) && now - self.asked_at >= ASK_AGAIN_SECONDS
+    }
+
     /// Fights this creature: asks the server to attack it and keeps next to it,
     /// or as far off as the weapon in hand allows.
     /// Returns its name; `None` when it is no longer there.
@@ -1732,7 +1736,7 @@ impl Reflexes {
         if self.target != Some(id) && !self.ready(Sight::Foe(id), around.world, now) {
             return Some(foe.name.clone());
         }
-        if self.target != Some(id) && now - self.asked_at >= ASK_AGAIN_SECONDS {
+        if self.can_ask_to_attack(id, now) {
             // The client's safety catch is on against hitting players by accident:
             // off for the one fight that is meant, and only as that fight begins.
             if foe.kind == CreatureKind::Player && self.catch_off.replace(id).is_none() {
