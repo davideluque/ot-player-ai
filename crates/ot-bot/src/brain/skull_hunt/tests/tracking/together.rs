@@ -906,11 +906,20 @@ fn from_login_to_two_blows_and_back_to_their_own_plans() {
     assert!(turn(&mut ben, &world, 917.0).contains(&cast(&world, "Ana")));
     let Event::Message { class, text } = answer(&world, "Ana", false) else { unreachable!() };
     frame(&mut ben, &mut world, 917.5, [Report::TextMessage { class, text }]);
+    // The next stretch of the road, which these small worlds do not show by themselves.
+    for (bot, w) in [(&mut ben, &mut world), (&mut cam, &mut view)] {
+        let road = (121..=123).flat_map(|x| [100, 101].map(|y| Position::new(x, y, 7)));
+        let things = || vec![ot_game::Thing::Item(ot_game::Item::new(crate::world::tests::GROUND))];
+        let tiles = road.map(|pos| ot_game::report::TileData { pos, things: things() }).collect();
+        let center = w.pos.unwrap();
+        frame(bot, w, 917.5, [Report::MapStrip { center, tiles }]);
+    }
     let mut steps = 0;
     for second in 918..927 {
         let now = f64::from(second);
         let moved = walk(&mut ben, &mut world, &mut cam, &mut view, now);
-        assert_eq!(moved, second < 925);
+        let way = (world.pos, view.pos, ben.mover.goal(), ben.mover.state());
+        assert_eq!(moved, second < 925, "{second}: {way:?}");
         steps += usize::from(walk(&mut cam, &mut view, &mut ben, &mut world, now + 0.5));
     }
     assert_eq!(world.pos, Some(Position::new(122, 100, 7)));
