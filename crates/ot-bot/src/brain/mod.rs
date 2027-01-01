@@ -489,6 +489,7 @@ impl Brain {
         } else if let Some(balance) = shared.savings.get() {
             pack.shops.learn_balance(balance, f64::NEG_INFINITY);
         }
+        let skull_hunt = skull_hunt::Hunt::new(&mut shared.bands.borrow_mut().skull_hunts);
         let mut brain = Brain {
             temper,
             mover: Mover::new(Rc::clone(&shared.knowledge)),
@@ -514,7 +515,7 @@ impl Brain {
             manners: manners::Manners::default(),
             company: company::Company::default(),
             skulls: HashMap::new(),
-            skull_hunt: Default::default(),
+            skull_hunt,
             mate_struck_at: None,
             band_goal: None,
             looking_back: band::LookingBack::default(),

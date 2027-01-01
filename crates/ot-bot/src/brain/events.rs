@@ -283,7 +283,8 @@ impl Brain {
         for event in events.iter().filter(|_| !died) {
             let Event::AttackedBy { id } = event else { continue };
             if let Some(player) = world.creatures.get(id).filter(|c| c.kind == CreatureKind::Player) {
-                self.excuse_damage(world, player, now);
+                // A square can also be the next tick of a burn.
+                self.excuse_damage(world, player, now, !self.reflexes.lingers(world.conditions, now));
             }
         }
         self.saw_player_fall(world, events, now);
@@ -423,9 +424,12 @@ impl Brain {
         }
     }
 
-    fn excuse_damage(&self, world: &World, player: &crate::world::Creature, now: f64) {
+    fn excuse_damage(&self, world: &World, player: &crate::world::Creature, now: f64, blow: bool) {
         let name = &player.name;
         let mut people = self.shared.people.borrow_mut();
+        if blow {
+            people.answered_hunt(name, now);
+        }
         let by_right = tree::open_to_attack(world) && !self.shared.bots.borrow().contains(&name.to_lowercase());
         // What burns after a fresh blow comes from that one, not from the old fight.
         // A death in the same frame has already cleared the blows, but not what the bot holds against them.
@@ -508,7 +512,7 @@ impl Brain {
         if who == world.rules.lines.you {
             let reflected = text.contains(world.rules.lines.blow_came_back);
             let landed = !reflected && self.reflexes.told_of_blow(player.id, world.conditions, now);
-            self.excuse_damage(world, player, now);
+            self.excuse_damage(world, player, now, landed);
             if landed {
                 self.break_peace(player, now);
             }

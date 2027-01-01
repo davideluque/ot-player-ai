@@ -3,7 +3,6 @@
 use super::sightings::{Letter, News};
 use super::*;
 use crate::brain::band::{Gathering, LookingBack};
-use crate::brain::temperament::PICKED_ON_SECONDS;
 use crate::knowledge::feared;
 use crate::mover::MoveState;
 use ot_game::{rules::Locate, Direction, Notice, Report, Speech};
@@ -16,8 +15,6 @@ pub(in crate::brain) struct Tracking {
     search: Option<Search>,
     visited: BTreeSet<Position>,
     earliest: f64,
-    /// Whose replies we excused on sight, before sending an attack.
-    excused: Option<String>,
 }
 
 #[derive(Default)]
@@ -59,12 +56,6 @@ pub(crate) fn bearing(spell: &Locate, name: &str, text: &str) -> Option<Bearing>
 }
 
 impl Tracking {
-    pub(super) fn end_excuse(&mut self, people: &mut People, name: &str, until: f64) {
-        if let Some(key) = self.excused.take_if(|key| key.eq_ignore_ascii_case(name)) {
-            people.hunt_ended(&key, until);
-        }
-    }
-
     pub(super) fn after(&self, name: &str) -> bool {
         self.search.as_ref().is_some_and(|s| s.name.eq_ignore_ascii_case(name))
     }
@@ -155,26 +146,27 @@ impl Brain {
     }
 
     pub(in crate::brain) fn notice_sought_player(&mut self, world: &World, now: f64) {
-        if let Some((name, left)) = self.shared.bands.borrow().following_against(self.shared.owner, self.clock) {
-            if let Some(left) = left {
-                self.skull_hunt.tracking.end_excuse(&mut self.shared.people.borrow_mut(), name, now + left);
+        let hunt = &mut self.skull_hunt;
+        hunt.now = now;
+        let bands = self.shared.bands.borrow();
+        let sought = hunt.tracking.search.as_mut().filter(|s| s.from.is_some() && s.gathering.is_none());
+        let name = if let Some(s) = sought {
+            if s.seen.is_some() || company::by_name(world, &s.name).is_none() {
+                return;
             }
-            if company::by_name(world, name).is_some() {
-                let mut people = self.shared.people.borrow_mut();
-                if !people.picked_on(name, now) {
-                    people.excuse_replies(name, now, left.unwrap_or(PICKED_ON_SECONDS));
-                    if left.is_none() {
-                        self.skull_hunt.tracking.excused = Some(name.to_lowercase());
-                    }
-                }
-            }
-        }
-        let Some(s) = &mut self.skull_hunt.tracking.search else { return };
-        if s.from.is_some() && s.gathering.is_none() && s.seen.is_none() && company::by_name(world, &s.name).is_some() {
             s.seen = Some(now);
-            // Count even a blow in this frame as an answer to our own provocation.
-            self.shared.people.borrow_mut().excuse_replies(&s.name, now, PICKED_ON_SECONDS);
-            self.skull_hunt.tracking.excused = Some(s.name.to_lowercase());
+            &s.name
+        } else if let Some(name) = bands.following_against(self.shared.owner, hunt.session + now) {
+            if company::by_name(world, name).is_none() {
+                return;
+            }
+            name
+        } else {
+            return;
+        };
+        // Count even a blow in this frame as an answer to our own provocation.
+        if let Some(replies) = bands.skull_hunts.replies.get(&name.to_lowercase()) {
+            self.shared.people.borrow_mut().excuse_hunt(name, now, hunt.session, &replies.deadline);
         }
     }
 
@@ -235,12 +227,12 @@ impl Brain {
         }
         let mut bands = self.shared.bands.borrow_mut();
         bands.skull_hunts.release(&s.name, self.shared.owner, false);
+        bands.skull_hunts.end_replies(&s.name, self.skull_hunt.session + self.skull_hunt.now, false);
         if bands.against(self.shared.owner).is_some() {
             bands.dissolve(self.shared.owner);
         }
         drop(bands);
         if let Some(seen) = s.seen {
-            self.skull_hunt.tracking.excused = None;
             self.skull_hunt.end_meeting(&s.name, seen);
         }
         self.notes.push(Topic::Fight.story(format!("gives up looking for {}: {}", s.name, why.0)));
@@ -258,6 +250,11 @@ impl Brain {
         let spell = self.locator(world).ok_or(DISABLED)?;
         let s = self.skull_hunt.tracking.search.as_ref().ok_or(NO_HUNT)?;
         let name = &s.name;
+        let visible = company::by_name(world, name);
+        // Only a search that actually set out has won a roll.
+        if s.from.is_none() && visible.is_some() {
+            return Err(NO_HUNT);
+        }
         if now - s.since >= 1800.0 {
             return Err(SEARCHED_LONG);
         }
@@ -295,7 +292,6 @@ impl Brain {
         // Only use the last sighting for strength. With ambiguous identities, stay home.
         let mut known =
             world.creatures.values().filter(|c| c.kind == CreatureKind::Player && c.name.eq_ignore_ascii_case(name));
-        let visible = company::by_name(world, name);
         let foe = match visible.or_else(|| known.next()) {
             Some(c) if c.id == world.player_id || (visible.is_none() && known.next().is_some()) => return Err(UNKNOWN),
             Some(c) => duel::Opponent::seen(world, c),
@@ -357,7 +353,7 @@ impl Brain {
             let m = &self.skull_hunt.meetings[&name.to_lowercase()];
             let (Some(ready), Some(at)) = (m.ready, m.decide_at) else { return Err(NO_HUNT) };
             let solo = m.old_score && !m.decided && m.joining.is_none();
-            if s.from.is_none() || !solo || !eye.knowledge.walkable(foe.pos) || foe.skull == Skull::Yellow {
+            if !solo || !eye.knowledge.walkable(foe.pos) || foe.skull == Skull::Yellow {
                 return Err(NO_HUNT);
             }
             if now < at || (!ready && now < at + WAIT_SECONDS) || self.looks.waits_for(world, name, now) {
@@ -421,6 +417,7 @@ impl Brain {
                         drop(bands);
                         return self.end_search(TOO_STRONG);
                     }
+                    bands.skull_hunts.start_replies(&key, self.skull_hunt.session + now);
                     bands.skull_hunts.set_out.insert(key.clone(), clock);
                     bands.skull_hunts.travelling.insert(key);
                     drop(bands);

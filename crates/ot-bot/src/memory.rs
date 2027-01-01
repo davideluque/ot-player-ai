@@ -129,8 +129,8 @@ const MIGRATIONS: [&str; 9] = [
     CREATE TABLE grudge_start (since INTEGER NOT NULL);
     -- Moments have whole seconds. Leave out even the last second of old notes.
     INSERT INTO grudge_start SELECT max(unixepoch(), coalesce(max(at) + 1, 0)) FROM moments;
-    -- A killer's mood keeps its own rules, even across a restart.
-    ALTER TABLE peace ADD COLUMN mood INTEGER NOT NULL DEFAULT 0;
+    -- Old promises cannot be told apart. Keep their six seconds, as for a killer's mood.
+    ALTER TABLE peace ADD COLUMN mood INTEGER NOT NULL DEFAULT 1;
 ",
 ];
 
@@ -1164,6 +1164,25 @@ mod tests {
         assert_eq!(after.moments[2], moment(What::Attacked, "Foe", since));
         let db = Connection::open(&file).unwrap();
         assert_eq!(db.query_row("SELECT count(*) FROM grudge_start", [], |row| row.get::<_, u64>(0)).unwrap(), 1);
+    }
+
+    #[test]
+    fn version_eight_promises_including_a_killers_victim_keep_the_six_second_truce() {
+        let mut db = Connection::open_in_memory().unwrap();
+        db.execute_batch(&MIGRATIONS[..8].concat()).unwrap();
+        db.execute_batch("PRAGMA user_version = 8").unwrap();
+        for who in [MOOD, "ember", "ana"] {
+            db.execute("INSERT INTO peace VALUES ('here', ?1, 100, 3700, 0)", [who]).unwrap();
+        }
+        migrate(&mut db).unwrap();
+        let mut peace = Peace { players: read_peace(&db, "here", 100).unwrap(), ..Peace::default() };
+        assert!(peace.tried_today(106));
+        for name in ["Ember", "Ana"] {
+            peace.end(name, 105);
+            assert!(peace.holds(name, 105));
+            peace.end(name, 106);
+            assert!(!peace.holds(name, 106));
+        }
     }
 
     #[test]

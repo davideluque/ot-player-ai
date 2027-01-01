@@ -11,6 +11,7 @@
 
 use super::mood::Mood;
 use super::relations::{RelationDefs, Tie};
+use super::skull_hunt::Replies;
 use super::talk::channel::{Kind as News, Story as ChannelStory, WARNING_SECONDS};
 use super::{Brain, World};
 use crate::api::stories::{Story, Topic};
@@ -19,6 +20,7 @@ use crate::rng::Rng;
 use crate::wardrobe::today;
 use ot_game::{CreatureKind, Position};
 use std::collections::HashMap;
+use std::rc::Rc;
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Temperament {
@@ -215,6 +217,21 @@ const SORE_HALF_SECONDS: f64 = 12.0 * 3600.0;
 const MOMENTS: usize = 200;
 const OWN_DOING_SECONDS: u64 = 3600;
 
+#[derive(Clone, Debug)]
+enum Until {
+    Fixed(f64),
+    Hunt { replies: Rc<Replies>, offset: f64 },
+}
+
+impl Until {
+    fn end(&self) -> f64 {
+        match self {
+            Self::Fixed(at) => *at,
+            Self::Hunt { replies, offset } => replies.until.get() - offset,
+        }
+    }
+}
+
 /// Who the bot has met, by lower-case name, and what it decided about them
 /// lately. It outlives a session: a bot that died and came back is the same
 /// bot. Every time given to it is the session's; it keeps its own clock.
@@ -269,7 +286,7 @@ pub struct People {
     /// Until when a thief that was told off keeps its hands off what others killed.
     hands_off_until: f64,
     /// A blow from before we set out is still an attack when we hear about it later.
-    picked_on: Vec<(String, std::ops::Range<f64>)>,
+    picked_on: Vec<(String, f64, Until)>,
     /// Whose return blows count as self-defence after we helped a friend, and until when.
     helped_against: HashMap<String, f64>,
     /// What happened between the bot and others, in plain words, for the log;
@@ -310,7 +327,7 @@ impl People {
         for moment in remembered.moments.iter().filter(|moment| moment.what == What::PickedOn) {
             let at = -(now.saturating_sub(moment.at) as f64);
             people.picked_at = Some(at);
-            people.picked_on.push((moment.name.to_lowercase(), at..at + PICKED_ON_SECONDS));
+            people.picked_on.push((moment.name.to_lowercase(), at, Until::Fixed(at + PICKED_ON_SECONDS)));
         }
         people.last_avenged = remembered.moments.iter().filter(|m| m.what == What::Avenged).map(|m| m.at).max();
         people.moments = remembered.moments;
@@ -491,22 +508,49 @@ impl People {
 
     /// The bot goes for somebody of its own accord.
     pub fn picks_on(&mut self, name: &str, now: f64) {
-        self.picks_on_for(name, now, PICKED_ON_SECONDS);
+        self.excuse_replies(name, now, PICKED_ON_SECONDS);
+        self.record_pick(name, now);
     }
 
-    pub(super) fn picks_on_for(&mut self, name: &str, now: f64, seconds: f64) {
+    pub(super) fn record_pick(&mut self, name: &str, now: f64) {
         self.facts.push(crate::day::Fact::Picked(name.into()));
         self.picked_at = Some(now + self.session_began);
-        self.excuse_replies(name, now, seconds);
         self.keep(name, What::PickedOn, None);
     }
 
-    /// A player we went looking for may hit back before we actually attack.
     pub(super) fn excuse_replies(&mut self, name: &str, now: f64, seconds: f64) {
+        self.excuse(name, now, Until::Fixed(now + self.session_began + seconds));
+    }
+
+    /// Keep the first sighting, even when we join the attack later.
+    pub(super) fn excuse_hunt(&mut self, name: &str, now: f64, session: f64, replies: &Rc<Replies>) {
+        if self
+            .picked_on
+            .iter()
+            .any(|(_, _, end)| matches!(end, Until::Hunt { replies: r, .. } if Rc::ptr_eq(r, replies)))
+        {
+            return;
+        }
+        let offset = session - self.session_began;
+        self.excuse(name, now, Until::Hunt { replies: Rc::clone(replies), offset });
+    }
+
+    fn excuse(&mut self, name: &str, now: f64, until: Until) {
         let at = now + self.session_began;
         // A blow is remembered for a minute, and what excused it just as long.
-        self.picked_on.retain(|(_, when)| at < when.end + 60.0);
-        self.picked_on.push((name.to_lowercase(), at..at + seconds));
+        self.picked_on.retain(|(_, _, when)| at < when.end() + 60.0);
+        self.picked_on.push((name.to_lowercase(), at, until));
+    }
+
+    pub(super) fn answered_hunt(&self, name: &str, now: f64) {
+        let at = now + self.session_began;
+        for (who, since, until) in &self.picked_on {
+            if let Until::Hunt { replies, offset } = until {
+                if at >= *since && who.eq_ignore_ascii_case(name) {
+                    replies.answered(at + offset);
+                }
+            }
+        }
     }
 
     /// How long ago the bot last went for somebody of its own accord.
@@ -540,20 +584,13 @@ impl People {
 
     pub(super) fn picked_on(&self, name: &str, now: f64) -> bool {
         let (at, name_lower) = (now + self.session_began, name.to_lowercase());
-        self.answers_mood(name) || self.picked_on.iter().any(|(who, when)| *who == name_lower && when.contains(&at))
+        self.answers_mood(name)
+            || self.picked_on.iter().any(|(who, since, until)| *who == name_lower && *since <= at && at < until.end())
     }
 
     pub(super) fn recently_excused(&self, name: &str, now: f64) -> bool {
         let (at, key) = (now + self.session_began, name.to_lowercase());
-        self.picked_on.iter().any(|(who, when)| *who == key && (0.0..30.0).contains(&(at - when.end)))
-    }
-
-    /// Keep the diary and the time of the pick. Only the excuse for hitting back expires early.
-    pub(super) fn hunt_ended(&mut self, name: &str, until: f64) {
-        let until = self.session_began + until;
-        if let Some((_, when)) = self.picked_on.iter_mut().rfind(|(who, _)| who.as_str() == name) {
-            when.end = when.end.min(until);
-        }
+        self.picked_on.iter().any(|(who, _, until)| *who == key && (0.0..30.0).contains(&(at - until.end())))
     }
 
     pub(super) fn helps_against(&mut self, name: &str, now: f64) {
@@ -587,7 +624,7 @@ impl People {
     pub(super) fn hurt_lately(&self, name: &str, now: f64) -> bool {
         let (at, key) = (now + self.session_began, name.to_lowercase());
         self.at_it.get(name).is_some_and(|&hurt| {
-            at - hurt < 30.0 && !self.picked_on.iter().any(|(who, when)| *who == key && when.end > hurt)
+            at - hurt < 30.0 && !self.picked_on.iter().any(|(who, _, until)| *who == key && until.end() > hurt)
         })
     }
 

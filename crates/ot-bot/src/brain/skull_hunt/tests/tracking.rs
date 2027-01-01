@@ -44,6 +44,36 @@ fn searching() -> (Brain, World) {
 }
 
 #[test]
+fn a_login_due_on_sight_leaves_the_look_and_roll_to_the_meeting() {
+    for answered in [true, false] {
+        let (mut brain, mut world) = ready("Ana");
+        world.rules = crate::brain::looks::tests::with_looks(&world);
+        let due = login(&mut brain, &mut world);
+        world.creatures.get_mut(&ANA).unwrap().visible = true;
+        brain.last_step = due;
+        assert!(!turn(&mut brain, &world, due).contains(&cast(&world, "Ana")));
+        let out = turn(&mut brain, &world, due + 1.0);
+        assert!(out.iter().any(|d| matches!(d, Deed::LookAt { .. })));
+        if answered {
+            let text = "You see Ana (Level 25). She is a druid.".into();
+            report(&mut brain, &mut world, Report::TextMessage { class: Notice::Look, text }, due + 1.1);
+            Rc::make_mut(&mut brain.behavior).hunts.unmarked.rival = 1e-12;
+            brain.rng = Rng::seeded(10);
+            assert!(!turn(&mut brain, &world, due + 1.2).contains(&Deed::Attack(ANA)));
+            assert!(brain.refusals().contains(&"lets Ana be: not today".to_string()));
+        } else {
+            world.creatures.get_mut(&ANA).unwrap().visible = false;
+            turn(&mut brain, &world, due + 5.0);
+            brain.shared.people.borrow_mut().wronged_by("Cam");
+            report(&mut brain, &mut world, Report::VipState { guid: 8, name: "Cam".into(), online: false }, due + 6.0);
+            report(&mut brain, &mut world, Report::VipLogin(8), due + 7.0);
+            brain.rng = willing();
+            assert!(turn(&mut brain, &world, due + 907.0).contains(&cast(&world, "Cam")));
+        }
+    }
+}
+
+#[test]
 fn the_initial_list_duplicates_and_a_lost_chance_do_not_buy_rolls() {
     let (mut brain, mut world) = ready("Ana");
     report(&mut brain, &mut world, Report::VipState { guid: 7, name: "Ana".into(), online: true }, 0.0);
@@ -569,14 +599,17 @@ fn blows_from_the_person_found_do_not_renew_the_wrong() {
     assert_eq!(before.len(), 2);
     world.creatures.get_mut(&ANA).unwrap().visible = true;
     // The first blow can be in the very frame that brings Ana into sight.
-    for now in [901.0, 4500.0] {
+    for now in [901.0, 940.0] {
         ana_strikes(&mut brain, &world, now);
         turn(&mut brain, &world, now);
         let people = brain.shared.people.borrow();
         assert_eq!(wrongs(&people), before);
         assert!(people.picked_on("Ana", now));
     }
-    assert!(!brain.shared.people.borrow().picked_on("Ana", 4501.1));
+    assert!(!brain.locating());
+    let people = brain.shared.people.borrow();
+    assert!(people.picked_on("Ana", 960.99));
+    assert!(!people.picked_on("Ana", 961.0));
 }
 
 #[test]
@@ -626,6 +659,10 @@ fn interrupting_the_reaction_decides_only_this_meeting() {
         assert!(!brain.locating() && !brain.left_in_peace("Ana"), "{why}");
         assert!(brain.skull_hunt.meetings["ana"].decided, "{why}");
         assert_eq!(brain.shared.bands.borrow().skull_hunts.on("Ana"), 0);
+        let until = if why == "reload" { 961.0 } else { 961.5 };
+        let people = brain.shared.people.borrow();
+        assert!(people.picked_on("Ana", until - 0.01), "{why}");
+        assert!(!people.picked_on("Ana", until), "{why}");
     }
 }
 
