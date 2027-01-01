@@ -69,6 +69,10 @@ pub(super) fn compass(from: Position, to: Position) -> Option<Direction> {
     }
 }
 
+/// From this far off the bot sees whoever stands there.
+const SEEN_FROM_A_STOP: u32 = 6;
+const ROUTES_PER_ANSWER: usize = 3;
+
 impl Tracking {
     pub(in crate::brain) fn after(&self, name: &str) -> bool {
         self.search.as_ref().is_some_and(|s| s.name.eq_ignore_ascii_case(name))
@@ -494,9 +498,8 @@ impl Brain {
     fn safe_way(&self, world: &World, from: Position, here: Position, goal: Position) -> bool {
         let k = &self.shared.knowledge;
         goal != here
-            && k.route_fearing(here, goal, 0, 0, self.mover.fears()).is_some_and(|path| {
-                path.iter().all(|&p| p.z == here.z && !k.is_door(p) && self.trail_safe(world, from, p))
-            })
+            && k.route_fearing(here, goal, 0, 0, self.mover.fears())
+                .is_some_and(|path| path.iter().all(|&p| p.z == here.z && self.trail_safe(world, from, p)))
     }
 
     fn trail_safe(&self, world: &World, from: Position, p: Position) -> bool {
@@ -525,44 +528,31 @@ impl Brain {
         if min > max {
             return None;
         }
+        // Around a place it has already been to, or aimed at, the bot would have seen them.
+        let new = |p: Position| search.tried.iter().all(|t| t.z != p.z || t.distance(p) > SEEN_FROM_A_STOP);
         let fits = |&p: &Position| {
-            p.z == here.z
-                && (min..=max).contains(&here.distance(p))
+            (min..=max).contains(&here.distance(p))
                 && compass(here, p) == Some(dir)
-                && !search.tried.contains(&p)
+                && new(p)
+                && k.same_floor_way(here, p)
+                && self.trail_safe(world, from, p)
         };
-        // Keep only the three closest to thirty before checking trails.
-        let mut crossings = BTreeSet::new();
-        for p in self.skull_hunt.tracking.visited.iter().copied().filter(fits) {
-            crossings.insert((here.distance(p).abs_diff(30), p));
-            if crossings.len() > 3 {
-                crossings.pop_last();
-            }
-        }
-        let mut checked = BTreeSet::new();
-        let mut safe =
-            |&p: &Position| checked.insert(p) && self.trail_safe(world, from, p) && self.safe_way(world, from, here, p);
-        if let Some(goal) = crossings.into_iter().map(|(_, p)| p).find(&mut safe) {
-            return Some(goal);
-        }
-
-        // Try the middle and both sides of the eighth, first about thirty steps away.
+        let crossing = self.skull_hunt.tracking.visited.iter().copied().filter(fits);
+        let crossing = crossing.min_by_key(|&p| (here.distance(p).abs_diff(30), p));
+        // Then the middle and both sides of the eighth, first about thirty steps away.
         let (dx, dy) = dir.delta();
         let preferred = 30.clamp(min, max);
-        for distance in [preferred, preferred.midpoint(min), preferred.midpoint(max), min, max] {
+        let distances = [preferred, preferred.midpoint(min), preferred.midpoint(max), min, max];
+        let samples = distances.into_iter().flat_map(|d| [(d, 0), (d, -1), (d, 1)]).filter_map(|(distance, side)| {
             let d = distance as i32;
-            for side in [0, -d / 3, d / 3] {
-                let x = (dx * d - dy * side).clamp(-d, d);
-                let y = (dy * d + dx * side).clamp(-d, d);
-                let Some(at) = here.offset(x, y) else { continue };
-                let nearby = Direction::ALL.into_iter().filter_map(|dir| at.step(dir));
-                let goal = std::iter::once(at).chain(nearby).find(|&p| k.walkable(p));
-                if let Some(goal) = goal.filter(fits).filter(&mut safe) {
-                    return Some(goal);
-                }
-            }
-        }
-        None
+            let x = (dx * d - dy * side * d / 3).clamp(-d, d);
+            let y = (dy * d + dx * side * d / 3).clamp(-d, d);
+            let at = here.offset(x, y)?;
+            let nearby = Direction::ALL.into_iter().filter_map(|dir| at.step(dir));
+            std::iter::once(at).chain(nearby).find(fits)
+        });
+        // A route round a river can take long to work out, and all bots wait for it.
+        crossing.into_iter().chain(samples).take(ROUTES_PER_ANSWER).find(|&p| self.safe_way(world, from, here, p))
     }
 
     pub(in crate::brain) fn seek(&mut self, world: &World, now: f64, out: &mut Vec<Deed>) -> Result<(), Reason> {
