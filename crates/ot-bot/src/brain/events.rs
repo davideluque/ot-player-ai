@@ -478,8 +478,8 @@ impl Brain {
                     .visible_creatures()
                     .find(|c| c.kind == CreatureKind::Monster && c.name.eq_ignore_ascii_case(without_article(by)))
             };
-            // "a wolf" is a monster, seen or not. "Wolf" may be somebody's name.
-            if !self.searching_alone() || !by.starts_with(|c: char| c.is_ascii_lowercase()) {
+            // "a wolf" is a monster, seen or not. Anything else may be somebody's name.
+            if !self.searching_alone() || !["a ", "an "].iter().any(|article| by.starts_with(article)) {
                 self.end_search(super::skull_hunt::UNDER_ATTACK);
             }
             self.last_blow = player.or_else(monster).map(|c| (now, c.kind, c.name.clone()));

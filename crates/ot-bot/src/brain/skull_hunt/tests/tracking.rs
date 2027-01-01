@@ -501,7 +501,9 @@ fn a_player_among_the_monsters_ends_the_search_at_once() {
         text: format!("You lose 12 hitpoints due to an attack by {by}."),
     };
     // The one called Wolf has gone again before the frame ended, and so has a dead wolf.
-    for (by, seen, goes_on) in [("a wolf", false, true), ("Wolf", false, false), ("Ben", true, false)] {
+    for (by, seen, goes_on) in
+        [("a wolf", false, true), ("Wolf", false, false), ("wolf", false, false), ("Ben", true, false)]
+    {
         for player_first in [true, false] {
             let (mut brain, mut world) = searching();
             let here = world.pos.unwrap();
