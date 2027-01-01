@@ -28,6 +28,7 @@ pub mod hours;
 pub mod hunting;
 mod looks;
 pub mod manners;
+mod mood;
 mod nature;
 pub mod needs;
 mod nowhere;
@@ -329,8 +330,7 @@ pub struct Brain {
     pack: pack::Pack,
     shop_closed_at: f64,
     temper: temperament::Temperament,
-    /// It is late, and not quite itself: `temper` is what has become of it.
-    naughty: bool,
+    mood: mood::Mood,
     /// Whether it gets anywhere with what it is after, and whether that is its plan just now.
     nowhere: nowhere::Nowhere,
     at_its_plan: bool,
@@ -517,7 +517,7 @@ impl Brain {
             reflexes: reflexes::Reflexes::at(pace),
             quarrels: quarrel::Quarrels::default(),
             caught: caught::Caught::default(),
-            naughty: false,
+            mood: mood::Mood::Usual,
             nowhere,
             at_its_plan: false,
             counted_to: None,
@@ -608,7 +608,11 @@ impl Brain {
         // A goal that is resting keeps resting: a reload must not make every bot greet again.
         self.chooser = self.chooser.carried_over(&self.behavior.goals, &behavior.goals);
         self.temper = behavior.temperaments.of(&self.shared.born, self.shared.temperament.as_deref());
-        self.naughty = false;
+        if self.bored() {
+            self.temper = self.temper.turned_naughty();
+        } else if self.mood == mood::Mood::Late {
+            self.mood = mood::Mood::Usual;
+        }
         self.status.temperament = self.temper.name.clone();
         // The chances may have changed: yesterday's choices do not stand.
         self.shared.people.borrow_mut().forget_choices();
@@ -703,6 +707,7 @@ impl Brain {
     }
 
     pub fn leave(&mut self, out: &mut Vec<Deed>) {
+        self.end_mood();
         self.end_search(skull_hunt::LEAVING);
         self.finish_skull_hunt(skull_hunt::LEAVING, self.skull_hunt.turn);
         self.reflexes.stand_down(&mut self.mover, out);
@@ -883,6 +888,7 @@ impl Brain {
         self.see_party(world, false);
         self.report_company(now);
         self.live(world, now, out);
+        self.remember_victim(world);
         self.report_company(now);
         self.finish_depot_tick(world, now);
         if let Some((item, count)) = self.pack.kept.take() {
@@ -953,7 +959,7 @@ impl Brain {
         self.notice_sought_player(world, now);
         let Some(here) = world.pos else {
             self.end_search(skull_hunt::LOST_SIGHT);
-            if self.skull_hunt.target().is_some() {
+            if self.skull_hunt.target().is_some() || self.bored() || self.mood_over() {
                 self.keep_the_peace(world, now, out);
             }
             return;

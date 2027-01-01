@@ -45,9 +45,12 @@ enum Reply {
 }
 
 impl super::band::Bands {
+    pub(super) fn coming_to_help(&self, owner: u32) -> bool {
+        self.calls.iter().any(|call| call.coming(owner))
+    }
+
     pub(super) fn helps_against(&self, owner: u32, name: &str) -> bool {
-        let coming = |f: &Friend| f.owner == owner && matches!(f.reply, Reply::Coming { .. });
-        self.calls.iter().any(|call| call.name.eq_ignore_ascii_case(name) && call.friends.iter().any(coming))
+        self.calls.iter().any(|call| call.name.eq_ignore_ascii_case(name) && call.coming(owner))
     }
 
     /// Those who hunt this player and those who help against them, together.
@@ -97,6 +100,10 @@ pub(super) fn place(knowledge: &crate::knowledge::Knowledge, at: Position) -> (S
 }
 
 impl Call {
+    fn coming(&self, owner: u32) -> bool {
+        self.friends.iter().any(|f| f.owner == owner && matches!(f.reply, Reply::Coming { .. }))
+    }
+
     pub(super) fn stays(&mut self, owner: u32) -> bool {
         self.friends.retain(|f| f.owner != owner);
         self.owner != owner
@@ -164,6 +171,7 @@ impl Call {
         } else if !coming && full {
             Some("three already went")
         } else if forbidden
+            || brain.mood.victim(&self.name)
             || people.picked_on(&self.name, now)
             || people.tie(&self.name).good()
             || brain.skull_hunt.fought(&name)
@@ -269,6 +277,7 @@ impl Brain {
             let calls = self.reflexes.went_on(id)
                 && now - last <= LET_GO_SECONDS
                 && may_fight(&foe.name)
+                && !self.mood.victim(&foe.name)
                 && !people.picked_on(&foe.name, *last)
                 && !people.helped_against(&foe.name, *last)
                 && !self.shared.on_island(world)
@@ -355,7 +364,7 @@ impl Brain {
             let same = bands.calls.iter().filter(|other| other.foe == call.foe);
             let full = same.map(|other| other.accepted).sum::<usize>() >= HELPERS;
             // Hunters may soon be gone. Until then a friend waits with its answer.
-            let comes = call.friends.iter().any(|f| f.owner == owner && matches!(f.reply, Reply::Coming { .. }));
+            let comes = call.coming(owner);
             let hunted = !comes && bands.sent_against(&call.name) >= HELPERS;
             let busy = busy
                 || hunted

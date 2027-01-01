@@ -152,7 +152,7 @@ impl Brain {
             harmless: false,
             must_leave: self.making_room.is_some(),
             ground: ground.map(|g| g.center),
-            brave: if self.shared.on_island(world) { 0.0 } else { self.personality.brave },
+            brave: if self.bored() || self.shared.on_island(world) { 0.0 } else { self.personality.brave },
             at_me: &[],
             bodies_left: false,
             potions: &[],
@@ -166,7 +166,7 @@ impl Brain {
         let mut hit = None;
         self.see_party(world, true);
         self.report_company(now);
-        self.company.listening(
+        let asked_to_leave = self.company.listening(
             events.iter().enumerate().filter(|(i, _)| !sightings.contains(i)),
             &scene,
             &mut self.shared.people.borrow_mut(),
@@ -275,6 +275,10 @@ impl Brain {
         }
         self.saw_player_fall(world, events, now);
         self.report_company(now);
+        self.check_mood(world, now);
+        if asked_to_leave || died {
+            self.end_mood();
+        }
         if died {
             self.finish_skull_hunt(super::skull_hunt::DIED, now);
         } else if self.lost_the_skull(world) {

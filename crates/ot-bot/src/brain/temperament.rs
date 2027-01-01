@@ -9,6 +9,7 @@
 //! one run of the program to the next (see `memory`), and what that makes them to
 //! it (see `relations`).
 
+use super::mood::Mood;
 use super::relations::{RelationDefs, Tie};
 use super::talk::channel::{Kind as News, Story as ChannelStory, WARNING_SECONDS};
 use super::{Brain, World};
@@ -92,7 +93,7 @@ impl RealPlayers {
 }
 
 /// A number between 0 and 1 that is always the same for the same words.
-fn lot(words: &str) -> f64 {
+pub(super) fn lot(words: &str) -> f64 {
     // FNV-1a.
     let hash =
         words.bytes().fold(0xcbf2_9ce4_8422_2325_u64, |h, b| (h ^ u64::from(b)).wrapping_mul(0x0000_0100_0000_01b3));
@@ -256,6 +257,9 @@ pub struct People {
     picked_at: Option<f64>,
     /// The server's day by its number, and how many seconds of it the bot has hunted.
     hunted: (i64, f64),
+    /// Count even a second fall of the same player, but never seek one.
+    pub(super) fallen_today: Vec<String>,
+    fallen_day: i64,
     /// Until when a thief has had enough of what real players leave behind.
     content_until: f64,
     /// Until when a thief that was told off keeps its hands off what others killed.
@@ -470,6 +474,13 @@ impl People {
         }
         self.hunted.1 += seconds;
         self.hunted.1
+    }
+
+    pub(super) fn count_falls_on(&mut self, day: i64) {
+        if self.fallen_day != day {
+            self.fallen_day = day;
+            self.fallen_today.clear();
+        }
     }
 
     /// The bot goes for somebody of its own accord.
@@ -837,11 +848,21 @@ impl Brain {
         let (Some(day), Some(left)) = (world.rules.day(clock), world.rules.restarts_after(clock)) else { return };
         let hunting = if self.status.doing == "hunting" { (now - since).clamp(0.0, 5.0) } else { 0.0 };
         let hunted = self.shared.people.borrow_mut().hunted_today(day, hunting);
+        let today = Today { day, hunted, left };
+        match self.mood {
+            Mood::Bored { .. } => return,
+            Mood::Over { day: d, .. } if day == d => return,
+            Mood::Over { .. } => self.mood = Mood::Usual,
+            Mood::Usual | Mood::Late => {}
+        }
+        if self.mood == Mood::Usual && self.try_mood(world, today, now, clock) {
+            return;
+        }
         let nature = || self.behavior.temperaments.of(&self.shared.born, self.shared.temperament.as_deref());
-        let nature = if self.naughty { nature() } else { self.temper.clone() };
-        let naughty = nature.is_late_and_naughty(&self.shared.born, &Today { day, hunted, left });
-        if naughty != self.naughty {
-            self.naughty = naughty;
+        let nature = if self.mood == Mood::Late { nature() } else { self.temper.clone() };
+        let naughty = nature.is_late_and_naughty(&self.shared.born, &today);
+        if naughty != (self.mood == Mood::Late) {
+            self.mood = if naughty { Mood::Late } else { Mood::Usual };
             self.temper = if naughty { nature.turned_naughty() } else { nature };
             self.notes.push(if naughty {
                 format!("feels like trouble: it is late, and they have hunted for {:.0} hours", hunted / 3600.0).into()

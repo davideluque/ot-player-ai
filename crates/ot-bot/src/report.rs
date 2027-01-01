@@ -31,6 +31,7 @@ fn read(config: &Config, hours: usize, now: u64) -> Result<String> {
     let mut channel = 0;
     let (mut begun, mut joined, mut fallen, mut deaths, mut red, mut black) = (0, 0, 0, 0, 0, 0);
     let mut grudges = 0;
+    let mut moods = 0;
     let mut hunters = HashMap::new();
     let mut targets = HashMap::new();
     let mut kinds = BTreeSet::new();
@@ -54,6 +55,7 @@ fn read(config: &Config, hours: usize, now: u64) -> Result<String> {
                     continue;
                 }
                 if let Some(safe) = clean(text, &bots, words) {
+                    moods += usize::from(who != "otbot" && text == "is bored and in a mood for trouble");
                     if let Some((friend, target, skull)) = pursuit(text).filter(|_| who != "otbot") {
                         begun += usize::from(friend.is_none() && skull.is_some());
                         grudges += usize::from(skull.is_none());
@@ -98,6 +100,9 @@ fn read(config: &Config, hours: usize, now: u64) -> Result<String> {
     out += &format!("{omitted} lines of other kinds were left out");
     if !kinds.is_empty() {
         out += &format!(" ({})", kinds.into_iter().collect::<Vec<_>>().join(", "));
+    }
+    if moods > 0 {
+        out += &format!("\nMoods for trouble: {moods}");
     }
     if begun + joined + grudges > 0 {
         let players = if fallen == 1 { "player" } else { "players" };
@@ -169,6 +174,8 @@ const PLAIN: &[&str] = &[
     "has a red skull now",
     "has a black skull now",
     "the skull is gone",
+    "is bored and in a mood for trouble",
+    "is no longer in a mood for trouble",
     "moves on to another hunting ground",
     "has an eye on a body that is not their own",
     "has a look at a body that somebody left behind",
@@ -452,6 +459,13 @@ mod tests {
     }
 
     #[test]
+    fn only_the_moods_own_ending_is_reported() {
+        let end = "is no longer in a mood for trouble";
+        assert_eq!(report(end).as_deref(), Some(end));
+        assert_eq!(report("is their old self again"), None);
+    }
+
+    #[test]
     fn nobody_on_the_watchlist_is_named() {
         for who in ["Ana Rose", "Thorvik Grim"] {
             for line in ["puts @ on the list", "takes @ off the list", "sees @ come online"] {
@@ -534,6 +548,7 @@ mod tests {
             + &entry(1770, "Thorvik Grim: died")
             + &entry(1769, "Thorvik Grim: died; back in a while; trying again in 120 s")
             + &entry(1768, "Ben: died")
+            + &entry(121, "Ben: is bored and in a mood for trouble")
             + &entry(120, "Ben: has a white skull now")
             + &entry(119, "Ben: has a red skull now")
             + &entry(118, "Ben: has a black skull now")
@@ -541,6 +556,7 @@ mod tests {
             + &entry(0, "Ben: leaves Ana in peace for 60 minutes");
         std::fs::write(dir.join("otbot.log"), newer).unwrap();
         let out = read(&config, 1, now).unwrap();
+        assert!(out.contains("Moods for trouble: 1"));
         let counts = "Hunts for a skull: 3 begun, 1 joined, 2 players fell, 1 bot died within a minute of one";
         assert!(out.ends_with(&format!("{counts}, a bot got a red skull, a bot got a black skull")), "{out}");
         assert!(["Golden", "Ana", "Cara", "Stranger"].iter().all(|name| !out.contains(name)));

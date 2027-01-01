@@ -4,6 +4,7 @@ mod helpers;
 mod hunts;
 mod island;
 mod mana;
+mod mood;
 mod passages;
 mod plans;
 mod sharing;
