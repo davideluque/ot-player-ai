@@ -654,6 +654,7 @@ impl Gathering {
         &mut self,
         members: &[(u32, String)],
         world: &World,
+        can_invite: impl Fn(&crate::world::Creature) -> bool,
         walking: bool,
         now: f64,
         out: &mut Vec<Deed>,
@@ -668,7 +669,7 @@ impl Gathering {
                 continue;
             }
             let lately = self.invited.iter().any(|(who, at)| who == id && now - at < INVITE_AGAIN_SECONDS);
-            if near(them.pos) && !walking && !lately {
+            if near(them.pos) && !walking && !lately && can_invite(them) {
                 if them.party_shield != PartyMark::Invited {
                     out.push(Deed::PartyInvite(them.id));
                 }
@@ -692,7 +693,8 @@ impl Gathering {
         let time_left = self.since.is_some_and(|at| now - at < ANSWER_SECONDS);
         if time_left {
             let waiting = bands.led_by(owner).is_some_and(|b| !b.asked.is_empty());
-            let joined = self.invite(&members, world, false, now, out);
+            // Only friends and partners are asked to search.
+            let joined = self.invite(&members, world, |_| true, false, now, out);
             if waiting || joined < members.len() {
                 return Ok(false);
             }
@@ -756,6 +758,9 @@ pub fn gather(state: &mut Gathering, minutes: f64, ctx: &mut Ctx) -> Status {
             let standing = ctx.people.standing(name);
             (standing.score, standing.tie)
         });
+        willing.retain(|(_, mate)| {
+            company::by_name(ctx.world, &mate.name).is_none_or(|c| company::can_approach(c, ctx.people.tie(&mate.name)))
+        });
         willing.truncate(ctx.company.band_most.saturating_sub(1));
         // A line the voice could not queue will never get an answer.
         willing.retain(|(_, mate)| company::say(&lines.ask, &mate.name, true, ctx.voice, ctx.rng, ctx.now));
@@ -808,7 +813,8 @@ pub fn gather(state: &mut Gathering, minutes: f64, ctx: &mut Ctx) -> Status {
         ctx.mover.stop();
     }
     let walking = *ctx.mover.state() == MoveState::Moving;
-    let joined = state.invite(&members, ctx.world, walking, ctx.now, ctx.out);
+    let can_invite = |c: &crate::world::Creature| company::can_approach(c, ctx.people.tie(&c.name));
+    let joined = state.invite(&members, ctx.world, can_invite, walking, ctx.now, ctx.out);
     let complete = !waiting && joined == members.len();
     if !complete && ctx.now - since < minutes * 60.0 {
         ctx.activity =
