@@ -464,6 +464,7 @@ mod tests {
     fn only_the_moods_own_ending_is_reported() {
         let end = "is no longer in a mood for trouble";
         assert_eq!(report(end).as_deref(), Some(end));
+        assert_eq!(report("picks a fight: attacking Ember").as_deref(), Some("picks a fight: attacking a player"));
         assert_eq!(report("is their old self again"), None);
     }
 

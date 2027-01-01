@@ -13,7 +13,6 @@ use std::collections::BTreeSet;
 pub(in crate::brain) struct Tracking {
     pending: Vec<(f64, f64, String, Option<News>)>,
     pub(super) writing: Option<Letter>,
-    pub(in crate::brain) fighting: HashMap<String, f64>,
     search: Option<Search>,
     visited: BTreeSet<Position>,
     earliest: f64,
@@ -166,15 +165,23 @@ impl Brain {
 
     pub(in crate::brain) fn search_events(&mut self, world: &World, events: &[Event], now: f64) {
         self.notice_sought_player(world, now);
-        let Some(spell) = self.locator(world) else { return };
-        let tracking = &mut self.skull_hunt.tracking;
-        tracking.fighting.retain(|_, until| now < *until);
+        let spell = self.locator(world);
+        if spell.is_none() && !self.mood_players() {
+            return;
+        }
+        self.skull_hunt.fighting.retain(|_, until| now < *until);
         for event in events {
             if let Event::CreatureHealth { id, old, new } = *event {
-                if let Some(c) = world.creatures.get(&id).filter(|c| new < old && c.kind == CreatureKind::Player) {
-                    tracking.fighting.insert(c.name.to_lowercase(), now + duel::LET_GO_SECONDS);
+                // Once we attack, the health bar alone cannot distinguish our own blows.
+                let ours = self.mood_fight.as_ref().is_some_and(|fight| fight.id == id);
+                if let Some(c) =
+                    world.creatures.get(&id).filter(|c| !ours && new < old && c.kind == CreatureKind::Player)
+                {
+                    self.skull_hunt.fighting.insert(c.name.to_lowercase(), now + duel::LET_GO_SECONDS);
                 }
             }
+            let Some(spell) = spell else { continue };
+            let tracking = &mut self.skull_hunt.tracking;
             if let Event::SelfMoved { to, .. } = *event {
                 let paths = Direction::CARDINAL.into_iter().filter_map(|d| to.step(d));
                 if paths.filter(|&p| self.shared.knowledge.walkable(p)).count() >= 3 {

@@ -914,5 +914,5 @@ fn from_login_to_two_blows_and_back_to_their_own_plans() {
     let bands = ben.shared.bands.borrow();
     assert!(!bands.leads(1) && !bands.follows(2));
     assert_eq!(bands.sent_against("Ana"), 0);
-    assert!(bands.skull_hunts.leading.is_none() && !bands.skull_hunts.grudge_against("Ana"));
+    assert!(bands.skull_hunts.leading.is_none() && !bands.skull_hunts.exclusive("Ana"));
 }

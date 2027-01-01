@@ -45,14 +45,16 @@ impl Brain {
         world: &World,
         here: Position,
         blows: &[(u32, f64)],
+        people: &super::temperament::People,
         now: f64,
         out: &mut Vec<Deed>,
     ) {
         let Some(rules) = world.rules.looks else { return };
         let hunts = self.hunts_players();
-        let looks = &mut self.looks;
+        let bored = self.bored() && self.mood_players();
         for c in world.visible_creatures() {
             let of_interest = blows.iter().any(|(id, _)| *id == c.id)
+                || (bored && self.mood_gate(world, c, people, now, true))
                 || (hunts && (skull_hunt::colour(c.skull).is_some() || self.skull_hunt.weighs(&c.name)));
             if !of_interest
                 || c.kind != CreatureKind::Player
@@ -64,6 +66,7 @@ impl Brain {
             {
                 continue;
             }
+            let looks = &mut self.looks;
             let rng = looks.rng.get_or_insert_with(|| self.rng.clone());
             let (at, looked) =
                 looks.at.entry(c.name.to_lowercase()).or_insert_with(|| (now + rng.range(0.3, 1.0), false));
@@ -103,7 +106,7 @@ pub(super) mod tests {
 
     fn looks(brain: &mut Brain, world: &World, blows: &[(u32, f64)], now: f64) -> usize {
         let mut out = Vec::new();
-        brain.look_at_strangers(world, world.pos.unwrap(), blows, now, &mut out);
+        brain.look_at_strangers(world, world.pos.unwrap(), blows, &Default::default(), now, &mut out);
         assert!(out.iter().all(|deed| matches!(deed, Deed::LookAt { item_id: 99, .. })));
         out.len()
     }

@@ -445,6 +445,7 @@ impl Diary {
 }
 
 const LAST_BLOWS_SECONDS: u64 = 6;
+const MOOD: &str = "*mood*";
 
 #[derive(Clone, Copy, Debug)]
 struct Pause {
@@ -458,9 +459,41 @@ struct Pause {
 pub(crate) struct Peace {
     players: HashMap<String, Pause>,
     notes: Option<Sender<Note>>,
+    // Only the fight that made this promise may continue. Never restored from disk.
+    fighting: Option<String>,
 }
 
 impl Peace {
+    pub fn tried_today(&self, now: u64) -> bool {
+        self.holds(MOOD, now)
+    }
+
+    pub fn fighting(&self, key: &str) -> bool {
+        self.fighting.as_deref() == Some(key)
+    }
+
+    /// Written when the fight begins, so that a crash in the middle forgets neither.
+    pub fn start_mood(&mut self, name: &str, now: u64, restart: u64, seconds: u64) {
+        let who = name.to_lowercase();
+        for (who, until) in [(MOOD.to_string(), restart), (who.clone(), now + seconds)] {
+            let pause = Pause { began: now, until, died: false };
+            self.players.insert(who.clone(), pause);
+            self.write(who, Some(pause));
+        }
+        self.fighting = Some(who);
+    }
+
+    pub fn finish_mood(&mut self, name: &str, now: u64, seconds: u64) {
+        let who = name.to_lowercase();
+        self.fighting = None;
+        if self.players.get(&who).is_some_and(|p| p.died || p.until > now + seconds) {
+            return;
+        }
+        let pause = Pause { began: now, until: now + seconds, died: false };
+        self.players.insert(who.clone(), pause);
+        self.write(who, Some(pause));
+    }
+
     pub fn holds(&self, name: &str, now: u64) -> bool {
         !self.players.is_empty() && self.players.get(&name.to_lowercase()).is_some_and(|p| now < p.until)
     }
@@ -469,6 +502,8 @@ impl Peace {
     pub fn begin(&mut self, name: &str, now: u64, seconds: u64, died: bool) -> bool {
         self.players.retain(|_, p| now < p.until);
         let who = name.to_lowercase();
+        // An independent peace ends even the fight already in progress.
+        self.fighting.take_if(|target| *target == who);
         let old = self.players.get(&who);
         if old.is_some() && !died {
             return false;
@@ -494,6 +529,9 @@ impl Peace {
     /// A reload can shorten an existing promise, never renew it.
     pub fn limit(&mut self, seconds: impl Fn(bool) -> u64) {
         for (who, pause) in &mut self.players {
+            if who == MOOD {
+                continue;
+            }
             let until = pause.began + seconds(pause.died);
             if until < pause.until {
                 pause.until = until;
@@ -531,7 +569,7 @@ impl Memory {
         let all = read(&db, world, now).with_context(|| format!("cannot read {}", path.display()))?;
         let (notes, inbox) = channel();
         let players = read_peace(&db, world, now)?;
-        let peace = Peace { players, notes: Some(notes.clone()) };
+        let peace = Peace { players, notes: Some(notes.clone()), fighting: None };
         let (path, world) = (path.to_path_buf(), world.to_string());
         let thread =
             std::thread::Builder::new().name("memory".into()).spawn(move || write_down(&db, &path, &world, &inbox))?;
@@ -995,6 +1033,21 @@ mod tests {
 
     fn moment(what: What, name: &str, at: u64) -> Moment {
         Moment { what, name: name.into(), at, place: Some(Position::new(100, 200, 7)) }
+    }
+
+    #[test]
+    fn a_crash_in_the_middle_forgets_neither_the_attempt_nor_the_peace() {
+        let folder = Folder::new("mood");
+        let now = crate::wardrobe::today();
+        let mut memory = Memory::open(&folder.file(), "here").unwrap();
+        memory.peace.start_mood("Ember", now, now + 2 * HOUR, HOUR);
+        // The fight never ends properly.
+        drop(memory);
+        let mut back = Memory::open(&folder.file(), "here").unwrap();
+        back.peace.limit(|_| HOUR);
+        assert!(back.peace.holds("Ember", now + HOUR - 1) && !back.peace.holds("Ember", now + HOUR));
+        assert!(back.peace.tried_today(now + 2 * HOUR - 1) && !back.peace.tried_today(now + 2 * HOUR));
+        assert!(!back.peace.fighting("ember"));
     }
 
     #[test]

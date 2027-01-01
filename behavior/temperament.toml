@@ -43,6 +43,7 @@ peace_minutes = 60     # After a hunt ends without a known death.
 # Once in a while one of the bots gets bored and goes after other bots.
 [players.mood]
 on = false
+players = false # Allow one real target under "defend" or "full". Requires a look.
 days = 7        # About this many days between chances, for all the bots together.
 hours = [1, 2]  # How long it lasts.
 now = ""        # To try it out, name a bot. It still has to be fit for it.

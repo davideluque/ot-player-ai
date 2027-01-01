@@ -18,6 +18,7 @@ use std::collections::HashMap;
 
 const HUNTERS: usize = 3;
 const LEVEL_LEAD: f64 = 1.25;
+const MOOD_LEVEL_SECONDS: f64 = 700.0;
 const WEEK: u64 = 7 * 86_400;
 const WAIT_SECONDS: f64 = 40.0;
 pub(super) const HURT_SHARE: f64 = 0.8;
@@ -69,6 +70,7 @@ pub(super) struct Claims {
     hunting: HashMap<String, Vec<u32>>,
     stopped: HashMap<String, Reason>,
     grudge: Option<String>,
+    mood: Option<String>,
     /// Only after the leader actually began the fight.
     pub(super) leading: Option<u32>,
     travelling: std::collections::HashSet<String>,
@@ -92,9 +94,24 @@ impl Claims {
         self.hunting.values().any(|owners| owners.contains(&owner))
     }
 
-    pub(super) fn grudge_against(&self, name: &str) -> bool {
+    pub(super) fn exclusive(&self, name: &str) -> bool {
         let key = name.to_lowercase();
-        self.grudge.as_ref() == Some(&key) || self.travelling.contains(&key)
+        self.mood.as_ref() == Some(&key) || self.grudge.as_ref() == Some(&key) || self.travelling.contains(&key)
+    }
+
+    fn available(&self, key: &str, owner: u32, joining: bool, together: bool) -> bool {
+        self.hunting.values().map(Vec::len).sum::<usize>() < HUNTERS
+            && self.hunting.contains_key(key) == joining
+            && (!self.exclusive(key) || together)
+            && !self.busy(owner)
+    }
+
+    pub(super) fn take_mood(&mut self, name: &str, owner: u32) -> bool {
+        if self.mood.is_some() || !self.take(name, owner, false) {
+            return false;
+        }
+        self.mood = Some(name.to_lowercase());
+        true
     }
 
     pub(super) fn take(&mut self, name: &str, owner: u32, joining: bool) -> bool {
@@ -103,11 +120,7 @@ impl Claims {
 
     fn claim(&mut self, name: &str, owner: u32, joining: bool, together: bool) -> bool {
         let key = name.to_lowercase();
-        if self.hunting.values().map(Vec::len).sum::<usize>() >= HUNTERS
-            || self.hunting.contains_key(&key) != joining
-            || (self.grudge_against(&key) && !together)
-            || self.busy(owner)
-        {
+        if !self.available(&key, owner, joining, together) {
             return false;
         }
         self.hunting.entry(key).or_default().push(owner);
@@ -120,7 +133,7 @@ impl Claims {
 
     /// Who ends a hunt that had begun ends it for all, also for one that notices late.
     /// False for that one: the peace has begun without it, and may be over by now.
-    fn release(&mut self, name: &str, owner: u32, ends: bool) -> bool {
+    pub(super) fn release(&mut self, name: &str, owner: u32, ends: bool) -> bool {
         let key = name.to_lowercase();
         let Some(owners) = self.hunting.get_mut(&key).filter(|ids| ids.contains(&owner)) else { return false };
         owners.retain(|&id| !ends && id != owner);
@@ -128,6 +141,9 @@ impl Claims {
             self.hunting.remove(&key);
             self.stopped.remove(&key);
             self.travelling.remove(&key);
+            if self.mood.as_ref() == Some(&key) {
+                self.mood = None;
+            }
             if self.grudge.as_ref() == Some(&key) {
                 self.grudge = None;
                 self.leading = None;
@@ -200,6 +216,8 @@ pub(super) struct Hunt {
     crowded: bool,
     chase: Option<Chase>,
     pub(super) tracking: tracking::Tracking,
+    /// Recent combat matters even with the search off, and survives a reload.
+    pub(super) fighting: HashMap<String, f64>,
     /// Only a hunt that got as far as attacking can leave a mark behind.
     pub(super) struck: bool,
     /// Cleared at the gate each turn. Reuse only the checks of the ground, at the same two tiles.
@@ -293,7 +311,7 @@ fn fellow_hunter(shared: &super::Shared, other: &str, target: Option<&str>) -> b
 fn friend_hunting(shared: &super::Shared, world: &World, people: &People, key: &str) -> Option<u32> {
     let here = world.pos?;
     let bands = shared.bands.borrow();
-    if bands.skull_hunts.grudge_against(key) && !bands.joins_score(shared.owner, key) {
+    if bands.skull_hunts.exclusive(key) && !bands.joins_score(shared.owner, key) {
         return None;
     }
     let hunters = bands.skull_hunts.hunting.get(key)?;
@@ -342,7 +360,11 @@ impl Brain {
         });
         let fell = |id| told == Some(id) || fell(id);
         let struck = &mut self.reflexes.struck_players;
-        struck.retain(|(id, name, at)| {
+        // The last swing may land after we give up, even if we never saw it in reach.
+        struck.retain_mut(|(id, name, at)| {
+            if self.mood_fight.as_ref().is_some_and(|fight| fight.id == *id && fight.name == *name) {
+                *at = now;
+            }
             now - *at <= KILL_WITHIN_SECONDS && world.creatures.get(id).is_none_or(|c| c.name == *name)
         });
         let mut fallen: Vec<_> = struck.extract_if(.., |(id, ..)| fell(*id)).collect();
@@ -385,7 +407,7 @@ impl Brain {
         }
     }
 
-    fn begin_peace(&self, name: &str, died: bool) -> bool {
+    pub(super) fn begin_peace(&self, name: &str, died: bool) -> bool {
         let now = (self.clock)() as u64;
         let seconds = self.behavior.hunts.peace_seconds(died);
         self.shared.bands.borrow_mut().peace.begin(name, now, seconds, died)
@@ -436,6 +458,9 @@ impl Brain {
     fn eligible_foe(&self, world: &World, foe: duel::Opponent, people: &People) -> Result<(), Reason> {
         let rules = &self.behavior.hunts;
         let mark = foe.seen.map_or(Skull::None, |c| c.skull);
+        if people.answers_mood(foe.name) {
+            return Err(PEACE);
+        }
         if self.over_a_grudge(foe.name, mark) {
             if !rules.grudges
                 || self.shared.bots.borrow().contains(&foe.name.to_lowercase())
@@ -455,15 +480,21 @@ impl Brain {
         if foe.level.is_some_and(|level| level < f64::from(world.stats.level) * self.behavior.hunts.weakest) {
             return Err(TOO_WEAK);
         }
-        if !self.behavior.temperaments.may_hunt(foe.name) {
+        self.fair_player(foe.name, foe.seen, people)
+    }
+
+    fn fair_player(&self, name: &str, seen: Option<&Creature>, people: &People) -> Result<(), Reason> {
+        if !self.behavior.temperaments.may_hunt(name) {
             return Err(EXEMPT);
         }
-        if self.shared.bands.borrow().peace.holds(foe.name, (self.clock)() as u64) {
+        if self.shared.bands.borrow().peace.holds(name, (self.clock)() as u64)
+            && self.mood_fight.as_ref().is_none_or(|fight| fight.name != name)
+        {
             return Err(PEACE);
         }
-        if people.hunted_with_or_friend(foe.name)
-            || self.hunts_beside(foe.name)
-            || foe.seen.is_some_and(|c| company::in_a_party(c.party_shield))
+        if people.hunted_with_or_friend(name)
+            || self.hunts_beside(name)
+            || seen.is_some_and(|c| company::in_a_party(c.party_shield))
         {
             return Err(FRIEND);
         }
@@ -526,12 +557,13 @@ impl Brain {
             if tree::has_a_mark(other.skull) && !fellow_hunter(&self.shared, &other.name, Some(&key)) {
                 return Err(ANOTHER_SKULL);
             }
-            if other.pos.z == foe.pos.z
-                && other.pos.distance(foe.pos) <= 3
-                && !bots.contains(&other.name.to_lowercase())
-                && (self.bored() || !people.tie(&other.name).good())
-            {
-                return Err(CROWDED);
+            if other.pos.z == foe.pos.z && other.pos.distance(foe.pos) <= 3 {
+                let key = other.name.to_lowercase();
+                let bot = bots.contains(&key)
+                    && (!self.bored() || !self.mood_players() || self.shared.online.borrow().contains(&key));
+                if !bot && (self.bored() || !people.tie(&other.name).good()) {
+                    return Err(CROWDED);
+                }
             }
         }
         Ok(())
@@ -540,20 +572,95 @@ impl Brain {
     /// Even under "full". Once the mood passes, a reply cannot restart the fight it picked.
     pub(super) fn mood_allows(&self, world: &World, foe: &Creature, people: &People, now: f64) -> bool {
         if !self.bored() {
-            return !self.mood_over() || !self.mood.victim(&foe.name);
+            return !people.answers_mood(&foe.name) && (!self.mood_over() || !self.mood.victim(&foe.name));
         }
+        self.mood_gate(world, foe, people, now, false)
+    }
+
+    // A look may supply the missing level. It excuses nothing else.
+    pub(super) fn mood_gate(&self, world: &World, foe: &Creature, people: &People, now: f64, looking: bool) -> bool {
         let Ok(here) = Self::in_sight(world, foe) else { return false };
         let key = foe.name.to_lowercase();
-        !world.unread
-            && self.shared.online.borrow().contains(&key)
-            && self.shared.bots.borrow().contains(&key)
-            && !people.fallen_today.contains(&key)
-            && self.alone(world, now)
-            && self.fair_opponent(world, duel::Opponent::seen(world, foe), people).is_ok()
-            && self.met(&key, now).is_ok()
-            && self.bystanders(world, foe, people).is_ok()
-            && self.hunting_place(world, here, foe, now).is_ok()
-            && self.clear_path(world, here, foe, now).is_ok()
+        let bot = self.shared.bots.borrow().contains(&key);
+        if world.unread
+            || key.is_empty()
+            || (bot && looking)
+            || (!bot && !self.mood_players())
+            || bot != self.shared.online.borrow().contains(&key)
+            || people.fallen_today.contains(&key)
+            || !self.alone(world, now)
+            || self.met(&key, now).is_err()
+            || self.bystanders(world, foe, people).is_err()
+        {
+            return false;
+        }
+        if bot {
+            if self.mood_fight.is_some() || self.fair_opponent(world, duel::Opponent::seen(world, foe), people).is_err()
+            {
+                return false;
+            }
+        } else {
+            if world.rules.looks.is_none()
+                || !self.settled(now)
+                || foe.party_shield != ot_game::PartyMark::None
+                || people.asked_today.contains(&key)
+                || self.fair_player(&foe.name, Some(foe), people).is_err()
+                || self.skull_hunt.fighting.get(&key).is_some_and(|until| now < *until)
+                || world.visible_creatures().any(|c| {
+                    c.kind == CreatureKind::Monster
+                        && c.health_percent > 0
+                        && c.pos.z == foe.pos.z
+                        && c.pos.distance(foe.pos) <= 3
+                })
+            {
+                return false;
+            }
+            // Compare levels alone, both at full health, without credit for allies or supplies.
+            let fresh = world.level_read_at(&key).is_some_and(|at| now - at <= MOOD_LEVEL_SECONDS);
+            if let Some(level) = world.level(&key).filter(|_| fresh) {
+                let (mine, theirs) = (f64::from(world.stats.level), f64::from(level));
+                if level == 0
+                    || theirs < mine * self.behavior.hunts.weakest
+                    || mine < theirs * quarrel::easy_ratio(self.personality.brave).max(1.25)
+                {
+                    return false;
+                }
+            } else if !looking {
+                return false;
+            }
+            let bands = self.shared.bands.borrow();
+            let claims = &bands.skull_hunts;
+            let owner = self.shared.owner;
+            if bands.may_be_with_us(&key) || claims.stopped.contains_key(&key) {
+                return false;
+            }
+            if let Some(fight) = &self.mood_fight {
+                if fight.id != foe.id
+                    || fight.name != foe.name
+                    || !bands.peace.fighting(&key)
+                    || now - fight.began >= tree::PICKED_FIGHT_SECONDS
+                    || self.reflexes.target() != Some(foe.id)
+                    || claims.mood.as_ref() != Some(&key)
+                    || claims.hunting.get(&key).is_none_or(|owners| !owners.contains(&owner))
+                    || bands.sent_against(&key) != 1
+                {
+                    return false;
+                }
+            } else if foe.health_percent <= 80
+                || bands.peace.tried_today((self.clock)() as u64)
+                || self.reflexes.target().is_some()
+                || people.mood_victim.is_some()
+                || !self.reflexes.players_attacking(world, now).is_empty()
+                || people.seconds_since_pick(now).is_some_and(|since| since <= tree::PICK_A_FIGHT_AGAIN_SECONDS)
+                || tree::is_marked(world)
+                || quarrel::is_too_late(world.rules, (self.clock)())
+                || bands.sent_against(&key) != 0
+                || !claims.available(&key, owner, false, false)
+            {
+                return false;
+            }
+        }
+        self.hunting_place(world, here, foe, now).is_ok() && self.clear_path(world, here, foe, now).is_ok()
     }
 
     fn met(&self, key: &str, now: f64) -> Result<&Meeting, Reason> {

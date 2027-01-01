@@ -292,6 +292,8 @@ pub struct Brain {
     /// The player who attacks it, and what it does about that.
     duels: duel::Duels,
     last_blow: Option<(f64, CreatureKind, String)>,
+    // A protected name can still be in the message after its owner has disappeared.
+    last_mood_reply: Option<f64>,
     behavior: Rc<Behavior>,
     /// One plan per goal, in the order of `behavior.goals`.
     plans: Vec<Node>,
@@ -331,6 +333,7 @@ pub struct Brain {
     shop_closed_at: f64,
     temper: temperament::Temperament,
     mood: mood::Mood,
+    mood_fight: Option<mood::Attempt>,
     /// Whether it gets anywhere with what it is after, and whether that is its plan just now.
     nowhere: nowhere::Nowhere,
     at_its_plan: bool,
@@ -492,6 +495,7 @@ impl Brain {
             shared,
             duels: duel::Duels::default(),
             last_blow: None,
+            last_mood_reply: None,
             behavior,
             plans,
             chooser,
@@ -518,6 +522,7 @@ impl Brain {
             quarrels: quarrel::Quarrels::default(),
             caught: caught::Caught::default(),
             mood: mood::Mood::Usual,
+            mood_fight: None,
             nowhere,
             at_its_plan: false,
             counted_to: None,
@@ -622,6 +627,9 @@ impl Brain {
         self.pack.set_supplies(&behavior.pack);
         self.in_city = None;
         self.behavior = behavior;
+        if self.mood_fight.is_some() {
+            self.end_mood();
+        }
         if !self.tracks_players() {
             self.end_search(skull_hunt::DISABLED);
             self.skull_hunt.tracking = Default::default();
@@ -885,6 +893,7 @@ impl Brain {
         if self.pack.depot.retry.is_some_and(|until| now >= until) {
             self.pack.depot.retry = None;
         }
+        self.mood_day(world);
         self.see_party(world, false);
         self.report_company(now);
         self.live(world, now, out);
@@ -904,6 +913,9 @@ impl Brain {
         }
         self.shared.savings.set(self.pack.shops.balance());
         self.sees_whether_it_gets_anywhere(world, now, out);
+        if self.mood_fight.as_ref().is_some_and(|fight| self.reflexes.target() != Some(fight.id)) {
+            self.end_mood();
+        }
         self.track_hunt(world, now);
         self.shows_it_is_there(world, now, before, out);
         self.tend_watchlist(world, now, out);
@@ -1038,6 +1050,8 @@ impl Brain {
         }
 
         let (mut at_a_shop, mut at_the_bank) = (false, false);
+        let picking_players = self.bored() && self.mood_players();
+        let easy = &fight.response.easy;
         let attack_real = self.behavior.temperaments.real_players == RealPlayers::Full;
         let online = Rc::clone(&self.shared.online);
         // A prowler or quarrel gets no second choice about a hunt.
@@ -1045,14 +1059,20 @@ impl Brain {
         let bands = Rc::clone(&self.shared.bands);
         let (bots, clock) = (Rc::clone(&self.shared.bots), self.clock);
         let fair_game = move |name: &str, people: &temperament::People| {
-            !waiting
+            let allowed = if picking_players {
+                company::by_name(world, name).is_some_and(|c| easy.contains(&c.id))
+            } else {
+                attack_real || online.borrow().contains(&name.to_lowercase())
+            };
+            allowed
+                && !waiting
                 && behavior.temperaments.may_hunt(name)
-                && (attack_real || online.borrow().contains(&name.to_lowercase()))
+                && !people.answers_mood(name)
                 && (!bands.borrow().peace.holds(name, clock() as u64) || bots.borrow().contains(&name.to_lowercase()))
                 && !(behavior.hunts.grudges
                     && people.tie(name).grudge()
                     && !bots.borrow().contains(&name.to_lowercase()))
-                && !bands.borrow().skull_hunts.grudge_against(name)
+                && !bands.borrow().skull_hunts.exclusive(name)
                 && !(hunts && company::by_name(world, name).is_some_and(|c| behavior.hunts.considers(c.skull)))
         };
         let hands_off = nearby.gives_way || people.keeps_hands_off(now);
@@ -1131,6 +1151,8 @@ impl Drop for Brain {
     /// A bot that leaves the game keeps no spot.
     fn drop(&mut self) {
         self.end_search(skull_hunt::LEAVING);
+        self.release_mood();
+        self.end_witness_excuse();
         self.drop_skull_claim();
         self.shared.claims.borrow_mut().release(self.shared.owner);
         self.shared.claims.borrow_mut().hunts_no_more(self.shared.owner);

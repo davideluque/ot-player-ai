@@ -53,7 +53,11 @@ pub fn is_too_late(rules: &ot_game::Rules, clock: f64) -> bool {
 /// Whether one that goes for others for the sake of it believes it can beat this one.
 /// The bold ask for less of an edge.
 pub fn looks_easy(odds: &Odds, brave: f64) -> bool {
-    odds.ratio() >= 1.35 - 0.4 * brave
+    odds.ratio() >= easy_ratio(brave)
+}
+
+pub(super) fn easy_ratio(brave: f64) -> f64 {
+    1.35 - 0.4 * brave
 }
 
 /// What a bot says about it. `{name}` is the other one.
@@ -174,7 +178,8 @@ impl Brain {
             may_fight: begins
                 && winnable
                 && self.behavior.temperaments.may_hunt(name)
-                && self.may_fight(name)
+                && !people.answers_mood(name)
+                && (self.bored() || self.may_fight(name))
                 && !(self.behavior.hunts.grudges
                     && people.tie(name).grudge()
                     && !self.shared.bots.borrow().contains(&name.to_lowercase()))
@@ -191,8 +196,8 @@ impl Quarrels {
         gives_way: bool,
         clock: fn() -> f64,
         now: f64,
-    ) -> (bool, Vec<u32>) {
-        let (world, brave) = (eye.world, eye.brave);
+    ) -> bool {
+        let world = eye.world;
         // What it is fighting, and who was at that before it.
         let monster = |c: &&crate::world::Creature| c.kind == CreatureKind::Monster;
         let target = eye.reflexes.target().and_then(|id| world.creatures.get(&id)).filter(monster);
@@ -209,23 +214,13 @@ impl Quarrels {
             people.tell_for_good(format!("leaves {name} in peace after all: no chance against them"), now);
         }
         // Whether it may begin a fight with anybody just now.
-        let begins = {
-            let rested = people.seconds_since_pick(now).is_none_or(|since| since > tree::PICK_A_FIGHT_AGAIN_SECONDS);
-            // Not while the server has it marked for the last one: that way lies the red skull.
-            // Nor does it pick a fight after a request to leave, whatever the answer.
-            let too_late = is_too_late(world.rules, clock());
-            // And not out of a party, where its own skull is green.
-            let plain = eye.world.me().is_none_or(|me| me.skull == Skull::None);
-            rested && !gives_way && plain && !too_late
-        };
-        let easy: Vec<u32> = if eye.temper.attacks && begins {
-            let players = world.visible_creatures().filter(|c| c.kind == CreatureKind::Player);
-            let others = players.filter(|c| c.id != world.player_id);
-            others.filter(|c| looks_easy(&duel::odds(eye, c, people), brave)).map(|c| c.id).collect()
-        } else {
-            Vec::new()
-        };
-        (begins, easy)
+        let rested = people.seconds_since_pick(now).is_none_or(|since| since > tree::PICK_A_FIGHT_AGAIN_SECONDS);
+        // Not while the server has it marked for the last one: that way lies the red skull.
+        // Nor does it pick a fight after a request to leave, whatever the answer.
+        let too_late = is_too_late(world.rules, clock());
+        // And not out of a party, where its own skull is green.
+        let plain = eye.world.me().is_none_or(|me| me.skull == Skull::None);
+        rested && !gives_way && plain && !too_late
     }
 
     /// Somebody did that to the bot just now.
