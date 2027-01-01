@@ -232,7 +232,7 @@ impl Brain {
             return Err(LOST_SIGHT);
         }
         if visible.is_none()
-            && world.visible_creatures().any(|c| c.kind == CreatureKind::Player && c.skull != Skull::None)
+            && world.visible_creatures().any(|c| c.kind == CreatureKind::Player && tree::has_a_mark(c.skull))
         {
             return Err(ANOTHER_SKULL);
         }
