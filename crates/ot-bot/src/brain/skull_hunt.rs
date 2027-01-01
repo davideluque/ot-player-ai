@@ -440,7 +440,7 @@ impl Brain {
             if other.kind != CreatureKind::Player || other.id == world.player_id || other.id == foe.id {
                 continue;
             }
-            if other.skull != Skull::None {
+            if tree::has_a_mark(other.skull) {
                 return Err(ANOTHER_SKULL);
             }
             if other.pos.z == foe.pos.z
