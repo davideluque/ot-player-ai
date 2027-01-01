@@ -807,8 +807,7 @@ impl Brain {
                 && blows.first().is_some_and(|&(id, at)| {
                     let at = self.reflexes.last_struck_by(id).unwrap_or(at);
                     world.creatures.get(&id).is_some_and(|foe| {
-                        !self.shared.bots.borrow().contains(&foe.name.to_lowercase())
-                            && people.picked_on(&foe.name, at)
+                        !self.shared.bots.borrow().contains(&foe.name.to_lowercase()) && people.picked_on(&foe.name, at)
                     })
                 }),
             temper: &self.temper,
