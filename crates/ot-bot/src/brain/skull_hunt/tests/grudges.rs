@@ -13,7 +13,41 @@ fn remember(brain: &Brain, wrongs: &[What], moments: Vec<Moment>) {
         bond.note(wrong, today());
     }
     let bonds = vec![("Ana".into(), bond)];
-    *brain.shared.people.borrow_mut() = People::remember(Remembered { bonds, moments, ..Default::default() }, None);
+    let memory = Remembered { bonds, moments, grudges_since: Some(0), ..Default::default() };
+    *brain.shared.people.borrow_mut() = People::remember(memory, None);
+}
+
+#[test]
+fn without_a_file_old_notes_cannot_supply_a_grudge() {
+    let mut bond = Bond::default();
+    bond.note(What::Killed, today() - 86_400);
+    let memory =
+        Remembered { bonds: vec![("Ana".into(), bond)], moments: vec![moment(What::Killed, 1)], ..Default::default() };
+    let mut people = People::remember(memory, None);
+    assert!(people.tie("Ana").grudge() && people.grudge("Ana").is_none());
+    people.hurt("Ana", 0.0);
+    assert!(people.grudge("Ana").is_none());
+    people.hurt("Ana", 200.0);
+    assert!(people.grudge("Ana").is_some());
+}
+
+#[test]
+fn old_wrongs_still_count_for_standing_but_cannot_supply_even_one_attack_for_a_hunt() {
+    let since = today() - 60;
+    let mut bond = Bond::default();
+    bond.note(What::Killed, since - 1);
+    let mut memory = Remembered { bonds: vec![("Foe".into(), bond)], grudges_since: Some(since), ..Default::default() };
+    for (what, at, enough) in [
+        (What::Killed, since - 1, false),
+        (What::Attacked, since - 1, false),
+        (What::Attacked, since, false),
+        (What::Attacked, since + 1, true),
+    ] {
+        memory.moments.push(Moment { what, name: "Foe".into(), at, place: None });
+        let people = People::remember(memory.clone(), None);
+        assert!(people.tie("Foe").grudge());
+        assert_eq!(people.grudge("Foe").is_some(), enough);
+    }
 }
 
 #[test]
