@@ -504,9 +504,10 @@ fn a_player_among_the_monsters_ends_the_search_at_once() {
     for (by, seen, goes_on) in [("a wolf", false, true), ("Wolf", false, false), ("Ben", true, false)] {
         for player_first in [true, false] {
             let (mut brain, mut world) = searching();
-            appears(&mut world, RAT, "Wolf", world.pos.unwrap().offset(0, 1).unwrap());
+            let here = world.pos.unwrap();
+            appears(&mut world, RAT, "Wolf", here.offset(0, 1).unwrap());
             if seen {
-                appears(&mut world, ANA + 1, "Ben", world.pos.unwrap().offset(-1, 0).unwrap());
+                appears(&mut world, ANA + 1, "Ben", here.offset(-1, 0).unwrap());
             }
             let mut events = vec![bite(by), Event::AttackedBy { id: RAT }, bite("a wolf")];
             if !player_first {
