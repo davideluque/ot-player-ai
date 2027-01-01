@@ -137,6 +137,97 @@ fn nothing_is_its_own_that_falls_after_the_hunt_or_is_somebody_elses() {
     }
 }
 
+/// Its prey has fallen with a snake at it, and its plan has begun the walk to the ground again.
+fn held_up_by_a_snake() -> (Brain, World) {
+    let (mut brain, mut world) = hunter();
+    let plan = r#"[plan.main]
+steps = [{ walk_to = "hunting_ground" }, { hunt = [10, 10] }]"#;
+    brain.plans[0] = brain_with(plan, Shared::default()).plans.remove(0);
+    bag(&mut brain, &mut world);
+    world.creatures.get_mut(&ANA).unwrap().visible = false;
+    turn(&mut brain, &world, 8.0);
+    turn(&mut brain, &world, 9.0);
+    assert!(brain.plan_fights);
+
+    world.creatures.get_mut(&ANA).unwrap().visible = true;
+    assert!(decide(&mut brain, &world).contains(&Deed::Attack(ANA)));
+    assert!(brain.plan_fights);
+    snakes_attack(&mut brain, &mut world, 1, 11.2);
+    fall(&mut world);
+    dies(&mut brain, &world, 11.5);
+    assert!(brain.pack.has_prey());
+
+    let out = step(&mut brain, &mut world, 12.0);
+    assert!(!brain.plan_fights && brain.status.activity.contains("walk to the hunting ground"));
+    assert!(brain.pack.has_prey());
+    assert!(!opened(&out) && !took(&brain, &world));
+    (brain, world)
+}
+
+fn snake_goes(brain: &mut Brain, world: &mut World, now: f64) {
+    world.creatures.get_mut(&RAT).unwrap().visible = false;
+    brain.on_events(world, &[Event::CreatureGone { id: RAT }], now);
+}
+
+#[test]
+fn restarting_the_walk_keeps_the_prey_until_the_monster_is_gone() {
+    let (mut brain, mut world) = held_up_by_a_snake();
+    for now in [13.0, 14.0] {
+        assert!(!opened(&step(&mut brain, &mut world, now)) && !took(&brain, &world));
+    }
+    snake_goes(&mut brain, &mut world, 14.5);
+    for now in 15..=22 {
+        step(&mut brain, &mut world, f64::from(now));
+    }
+    assert!(took(&brain, &world) && !brain.pack.has_prey());
+}
+
+#[test]
+fn after_the_prey_the_plan_sets_out_for_its_ground_again() {
+    let (mut brain, mut world) = held_up_by_a_snake();
+    let (ground, at) = (world.pos.unwrap(), world.creatures[&ANA].pos);
+    assert_eq!(brain.mover.goal(), Some(ground));
+    world.pos = at.offset(-6, 0);
+    // Another one comes while it is on its way to the prey.
+    for now in [12.2, 13.2] {
+        snake_goes(&mut brain, &mut world, now);
+        step(&mut brain, &mut world, now + 0.3);
+        assert_eq!(brain.mover.goal(), Some(at));
+        if now < 13.0 {
+            brain.plan_fights = true;
+            snakes_attack(&mut brain, &mut world, 1, 12.7);
+            step(&mut brain, &mut world, 13.0);
+            assert_eq!(brain.mover.goal(), Some(ground));
+        }
+    }
+    brain.pack.leave_prey(&mut Vec::new());
+    step(&mut brain, &mut world, 14.0);
+    assert_eq!(brain.mover.goal(), Some(ground));
+    assert!(brain.trip.is_some());
+}
+
+#[test]
+fn it_leaves_the_prey_beyond_eight_tiles_or_on_another_floor() {
+    for walking in [false, true] {
+        for (tiles, floor) in [(9, 7), (1, 8)] {
+            let (mut brain, mut world) = joining::leader();
+            bag(&mut brain, &mut world);
+            let at = fall(&mut world);
+            dies(&mut brain, &world, 11.5);
+            assert!(brain.pack.has_prey());
+            if walking {
+                world.pos = at.offset(-8, 0);
+                step(&mut brain, &mut world, 12.0);
+                assert_eq!(brain.mover.goal(), Some(at));
+            }
+            world.pos = Some(Position::new(at.x - tiles, at.y, floor));
+            assert!(!opened(&step(&mut brain, &mut world, 13.0)));
+            assert!(!brain.pack.has_prey());
+            assert_ne!(brain.mover.goal(), Some(at));
+        }
+    }
+}
+
 #[test]
 fn with_something_at_it_the_body_waits_and_with_hunts_off_it_is_let_go() {
     for off in [false, true] {
@@ -231,6 +322,18 @@ fn at_the_body() -> (Brain, World) {
 fn window(id: u16, contents: &[u16]) -> Container {
     let items = contents.iter().copied().map(Item::new).collect();
     Container { item: Some(Item::new(id)), has_parent: id != DEAD_HUMAN, items, ..Default::default() }
+}
+
+#[test]
+fn the_fighting_step_leaves_an_ordinary_body_but_keeps_the_prey_it_has_open() {
+    let (mut brain, world) = at_the_body();
+    let mut pack = std::mem::take(&mut brain.pack).with_a_body(world.pos.unwrap(), true);
+    let mut out = Vec::new();
+    pack.leave_all_but_prey(&mut out);
+    assert!(pack.at_prey() && out.is_empty());
+    pack.leave_prey(&mut out);
+    assert_eq!(out, [Deed::CloseContainer(1)]);
+    assert!(!pack.has_bodies());
 }
 
 #[test]
