@@ -769,6 +769,11 @@ impl Knowledge {
         self.lands.get(usize::from(self.patch(pos))).copied().unwrap_or(0)
     }
 
+    /// Whether one can walk from one to the other without changing floors.
+    pub(crate) fn same_floor_way(&self, from: Position, to: Position) -> bool {
+        from.z == to.z && self.patch(from) != 0 && self.patch(from) == self.patch(to)
+    }
+
     /// Which stretch of its own floor a tile is part of.
     fn patch(&self, pos: Position) -> u16 {
         let (key, index) = Self::chunk_key(pos);

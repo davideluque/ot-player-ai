@@ -647,13 +647,9 @@ fn a_far_answer_needs_room_for_the_start_of_its_band() {
 
 #[test]
 fn the_whole_way_to_a_crossing_or_a_new_stop_must_be_safe() {
-    for case in ["fear", "safety", "floor", "region", "reach", "door"] {
+    for case in ["fear", "safety", "floor", "region", "reach"] {
         let (mut brain, mut world) = ready("Ana");
-        let barrier = match case {
-            "region" => '#',
-            "door" => 'D',
-            _ => '.',
-        };
+        let barrier = if case == "region" { '#' } else { '.' };
         let shelter = if case == "safety" { ':' } else { '.' };
         // The crossing is beyond the barrier. A shelter, if present, cuts off the rest of the road.
         let street = format!("T................{barrier}.............{shelter}{}", ".".repeat(36));
@@ -676,7 +672,7 @@ fn the_whole_way_to_a_crossing_or_a_new_stop_must_be_safe() {
 
 #[test]
 fn the_walk_prefers_thirty_tiles_and_even_arrival_waits_twenty_seconds() {
-    let (mut brain, mut world) = road(60, &[120, 145]);
+    let (mut brain, mut world) = road(60, &[125, 145]);
     let crossing = Position::new(145, 100, 7);
     let home = world.pos.unwrap();
     brain.on_events(&world, &[answer(&world, "Ana", false)], 901.0);
@@ -735,8 +731,8 @@ fn even_a_single_step_past_the_boundary_is_withheld() {
 
 #[test]
 fn a_search_never_aims_at_the_same_crossing_twice() {
-    let (mut brain, mut world) = road(60, &[120, 150]);
-    for (time, x, direction) in [(900.0, 150, Direction::East), (920.0, 120, Direction::West)] {
+    let (mut brain, mut world) = road(60, &[125, 150]);
+    for (time, x, direction) in [(900.0, 150, Direction::East), (920.0, 125, Direction::West)] {
         brain.on_events(&world, &[clue(&world, "Ana", 3, direction)], time + 1.0);
         turn(&mut brain, &world, time + 1.0);
         let goal = Position::new(x, 100, 7);
@@ -749,12 +745,54 @@ fn a_search_never_aims_at_the_same_crossing_twice() {
     brain.on_events(&world, &[answer(&world, "Ana", false)], 941.0);
     turn(&mut brain, &world, 941.0);
     let goal = brain.mover.goal().unwrap();
-    assert!(brain.locating() && goal.x > 120 && goal != Position::new(150, 100, 7));
+    assert!(brain.locating() && goal.x > 125 && goal != Position::new(150, 100, 7));
+}
+
+#[test]
+fn it_goes_to_the_edge_and_round_what_it_fears() {
+    for (reach, fear, crossings, goal) in [(25, None, &[][..], 122), (60, Some(130), &[125, 145][..], 125)] {
+        let (mut brain, world) = road(reach, crossings);
+        if let Some(x) = fear {
+            brain.mover.fear(vec![(Position::new(x, 100, 7), 1)]);
+        }
+        brain.on_events(&world, &[answer(&world, "Ana", false)], 901.0);
+        turn(&mut brain, &world, 901.0);
+        assert_eq!(brain.mover.goal(), Some(Position::new(goal, 100, 7)));
+    }
+}
+
+#[test]
+fn answers_from_both_sides_do_not_send_it_to_and_fro_for_ever() {
+    let (mut brain, mut world) = road(60, &[]);
+    let mut stops = vec![world.pos.unwrap()];
+    let mut now = 900.0;
+    for direction in [Direction::East, Direction::West].into_iter().cycle().take(20) {
+        brain.on_events(&world, &[clue(&world, "Ana", 3, direction)], now + 1.0);
+        turn(&mut brain, &world, now + 1.0);
+        if !brain.locating() {
+            break;
+        }
+        let goal = brain.mover.goal().unwrap();
+        assert!(stops.iter().all(|stop| stop.distance(goal) > 6), "{goal} after {stops:?}");
+        // Every tile of the road becomes one it has walked over.
+        while let Some(from) = world.pos.filter(|&p| p != goal) {
+            let to = Position::new(if goal.x > from.x { from.x + 1 } else { from.x - 1 }, goal.y, goal.z);
+            brain.on_events(&world, &[Event::SelfMoved { from, to }], now + 2.0);
+            world.pos = Some(to);
+        }
+        stand_at(&mut world, goal);
+        world.creatures.get_mut(&ME).unwrap().speed = world.rules.walking.speed_at(40);
+        stops.push(goal);
+        turn(&mut brain, &world, now + 19.0);
+        now += 20.0;
+        assert!(turn(&mut brain, &world, now).contains(&cast(&world, "Ana")));
+    }
+    assert!(stops.len() > 3 && !brain.locating(), "{stops:?}");
 }
 
 #[test]
 fn three_more_casts_without_a_closer_band_or_reaching_a_new_crossing_are_enough() {
-    let (mut brain, world) = road(70, &[135, 140, 145, 150]);
+    let (mut brain, world) = road(70, &[125, 135, 145, 155]);
     for now in [900.0, 1020.0, 1140.0, 1260.0] {
         if now > 900.0 {
             assert!(turn(&mut brain, &world, now).contains(&cast(&world, "Ana")));
