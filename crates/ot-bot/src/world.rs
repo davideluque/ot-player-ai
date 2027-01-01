@@ -236,7 +236,7 @@ impl World {
             desyncs: 0,
             frame_visible: HashSet::new(),
             frame_pos: None,
-            watch_losses: true,
+            watch_losses: false,
             watch_deaths: false,
             unread: false,
             frame_deaths: Vec::new(),

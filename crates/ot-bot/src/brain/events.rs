@@ -167,7 +167,7 @@ impl Brain {
         let mut warning = None;
         let mut hit = None;
         let mut reply = false;
-        self.see_party(world, Some(events));
+        self.see_party(world, true);
         self.report_company(now);
         let asked_to_leave = self.company.listening(
             events.iter().enumerate().filter(|(i, _)| !sightings.contains(i)),

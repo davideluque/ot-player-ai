@@ -18,7 +18,7 @@ use super::{
 };
 use crate::knowledge::PlaceKind;
 use crate::mover::{MoveState, Mover};
-use ot_game::{Deed, Notice, PartyMark, Position};
+use ot_game::{Deed, PartyMark, Position};
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::rc::{Rc, Weak};
@@ -131,8 +131,8 @@ struct CompanyReport {
     /// None until we see our own shield for the first time this session.
     in_party: Option<bool>,
     invitations: HashSet<String>,
-    /// A player's shield can arrive before ours and outlast sight of the player.
-    player_shields: HashSet<String>,
+    /// A player's shield can arrive before ours, and the player be gone by then. Until when it still counts.
+    player_until: Option<f64>,
     /// An unresolved shield or a mark that disappeared in this frame.
     warning: bool,
 }
@@ -153,9 +153,6 @@ impl CompanyReport {
             self.invitations.remove(&name);
             self.with_bot |= bot;
             self.with_player |= !bot;
-            if !bot && !name.is_empty() {
-                self.player_shields.insert(name);
-            }
         } else if !bot {
             if !name.is_empty() {
                 self.invitations.insert(name);
@@ -240,7 +237,7 @@ impl Bands {
                 || c.warning
                 || c.invitations.contains(key)
                 || c.with_player
-                || !c.player_shields.is_empty()
+                || c.player_until.is_some()
         })
     }
 
@@ -1059,7 +1056,7 @@ impl Brain {
             || self.chooser.current.is_some_and(|cur| self.plans[cur].sent_away())
     }
 
-    pub(super) fn see_party(&self, world: &World, frame: Option<&[super::Event]>) {
+    pub(super) fn see_party(&self, world: &World, frame: bool) {
         let owner = self.shared.owner;
         let mut bands = self.shared.bands.borrow_mut();
         let online = self.shared.online.borrow();
@@ -1078,36 +1075,28 @@ impl Brain {
             company.in_party = Some(in_party);
         }
         company.warning = !world.unknown_party.is_empty();
-        if let Some(events) = frame {
-            if events.iter().any(|e| match e {
-                super::Event::Message { class: Notice::Event | Notice::Status, text } => {
-                    world.rules.lines.party_ended.contains(&text.as_str())
-                }
-                _ => false,
-            }) {
-                company.player_shields.clear();
-            }
+        if frame {
             for (name, mark) in &world.frame_party {
                 if !online.contains(name) {
                     company.see_mark(name.clone(), *mark, false);
                 }
             }
         }
-        let unmarked = world.me().is_some_and(|me| me.visible && me.party_shield == PartyMark::None);
         for c in world.visible_creatures() {
             if c.id == world.player_id || c.kind != ot_game::CreatureKind::Player {
                 continue;
             }
-            let both_unmarked = unmarked && c.party_shield == PartyMark::None && !company.player_shields.is_empty();
-            if crate::world::our_party(c.party_shield) || !company.invitations.is_empty() || both_unmarked {
+            if crate::world::our_party(c.party_shield) || !company.invitations.is_empty() {
                 let name = c.name.to_lowercase();
-                if both_unmarked {
-                    company.player_shields.remove(&name);
-                }
                 let bot = online.contains(&name);
                 company.see_mark(name, c.party_shield, bot);
             }
         }
+        let clock = (self.clock)();
+        if company.with_player {
+            company.player_until = Some(clock + 60.0);
+        }
+        company.player_until.take_if(|until| clock >= *until);
     }
 
     /// Tell the band before a goodbye or death too. A warning belongs to the band

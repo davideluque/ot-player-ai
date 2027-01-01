@@ -864,40 +864,35 @@ fn a_companion_or_party_member_of_another_bot_is_left_alone() {
 
 #[test]
 fn a_members_shield_outlasts_sight_while_the_leaders_is_on_its_way() {
-    for end in ["both unmarked", "You have left the party.", "Your party has been disbanded."] {
-        let (mut brain, world) = visitor(Some(6));
-        let (mut frost, mut seen) = visitor(None);
-        frost.shared.name = "Frost".into();
-        frost.shared.owner = 2;
-        frost.shared.bands = Rc::clone(&brain.shared.bands);
-        let mut frame = |report| {
-            let mut events = Vec::new();
-            frost.begin_frame(&mut seen);
-            seen.apply(report, 0.5, &mut events);
-            seen.end_frame(&mut events);
-            frost.on_events(&seen, &events, 0.5);
-            events
-        };
-        let shield = |id, shield| ot_game::Report::CreatureShield { id, shield };
-        for mark in [PartyMark::Invited, PartyMark::Member] {
-            frame(shield(ANA, mark));
-        }
-        let pos = world.creatures[&ANA].pos;
-        let gone = frame(ot_game::Report::TileRemove { pos, stack_pos: 1 });
-        assert!(gone.contains(&Event::CreatureGone { id: ANA }));
-        assert!(!strike(&mut brain, &world));
-        frame(shield(ME, PartyMark::Leader));
-        assert!(brain.shared.bands.borrow().may_be_with_us("ember"));
-        frame(shield(ME, PartyMark::None));
-        assert!(brain.shared.bands.borrow().may_be_with_us("ember"));
-        if end == "both unmarked" {
-            let thing = crate::world::tests::creature(ANA, "Ember", true, 0);
-            frame(ot_game::Report::TileAdd { pos, stack_pos: 1, thing });
-        } else {
-            frame(ot_game::Report::TextMessage { class: ot_game::Notice::Event, text: end.into() });
-        }
-        assert!(!brain.shared.bands.borrow().may_be_with_us("ember"), "{end}");
+    let (mut brain, world) = visitor(Some(6));
+    let (mut frost, mut seen) = visitor(None);
+    frost.shared.name = "Frost".into();
+    frost.shared.owner = 2;
+    frost.shared.bands = Rc::clone(&brain.shared.bands);
+    let frame = |frost: &mut Brain, seen: &mut World, report| {
+        let mut events = Vec::new();
+        frost.begin_frame(seen);
+        seen.apply(report, 0.5, &mut events);
+        seen.end_frame(&mut events);
+        frost.on_events(seen, &events, 0.5);
+        events
+    };
+    let shield = |id, shield| ot_game::Report::CreatureShield { id, shield };
+    for mark in [PartyMark::Invited, PartyMark::Member] {
+        frame(&mut frost, &mut seen, shield(ANA, mark));
     }
+    let pos = world.creatures[&ANA].pos;
+    let gone = frame(&mut frost, &mut seen, ot_game::Report::TileRemove { pos, stack_pos: 1 });
+    assert!(gone.contains(&Event::CreatureGone { id: ANA }));
+    assert!(!strike(&mut brain, &world));
+    frame(&mut frost, &mut seen, shield(ME, PartyMark::Leader));
+    assert!(brain.shared.bands.borrow().may_be_with_us("ember"));
+    // The party is over. A minute later nothing of it is left.
+    frame(&mut frost, &mut seen, shield(ME, PartyMark::None));
+    assert!(brain.shared.bands.borrow().may_be_with_us("ember"));
+    frost.clock = || 100_061.0;
+    frost.see_party(&seen, false);
+    assert!(!brain.shared.bands.borrow().may_be_with_us("ember"));
 }
 
 #[test]
