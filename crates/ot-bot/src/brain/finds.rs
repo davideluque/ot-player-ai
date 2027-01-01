@@ -366,6 +366,10 @@ impl Brain {
     ) -> bool {
         // What a hunted player dropped comes before any plan, and is worth a few steps.
         if let (Some(loot), true) = (&self.behavior.pack.loot, calm && self.pack.has_prey()) {
+            // It takes the walk away from the plan, which sets out afresh afterwards.
+            if let (Some(cur), false) = (self.chooser.current, self.pack.at_prey()) {
+                self.plans[cur].reset(&mut self.mover, &mut self.voice);
+            }
             let (knowledge, hold) = (&self.shared.knowledge, self.reflexes.remedy_pending(now));
             if self.pack.loot_with(
                 loot,

@@ -137,8 +137,8 @@ fn nothing_is_its_own_that_falls_after_the_hunt_or_is_somebody_elses() {
     }
 }
 
-#[test]
-fn restarting_the_walk_keeps_the_prey_until_the_monster_is_gone() {
+/// Its prey has fallen with a snake at it, and its plan has begun the walk to the ground again.
+fn held_up_by_a_snake() -> (Brain, World) {
     let (mut brain, mut world) = hunter();
     let plan = r#"[plan.main]
 steps = [{ walk_to = "hunting_ground" }, { hunt = [10, 10] }]"#;
@@ -161,16 +161,40 @@ steps = [{ walk_to = "hunting_ground" }, { hunt = [10, 10] }]"#;
     assert!(!brain.plan_fights && brain.status.activity.contains("walk to the hunting ground"));
     assert!(brain.pack.has_prey());
     assert!(!opened(&out) && !took(&brain, &world));
+    (brain, world)
+}
+
+fn snake_goes(brain: &mut Brain, world: &mut World, now: f64) {
+    world.creatures.get_mut(&RAT).unwrap().visible = false;
+    brain.on_events(world, &[Event::CreatureGone { id: RAT }], now);
+}
+
+#[test]
+fn restarting_the_walk_keeps_the_prey_until_the_monster_is_gone() {
+    let (mut brain, mut world) = held_up_by_a_snake();
     for now in [13.0, 14.0] {
         assert!(!opened(&step(&mut brain, &mut world, now)) && !took(&brain, &world));
     }
-
-    world.creatures.get_mut(&RAT).unwrap().visible = false;
-    brain.on_events(&world, &[Event::CreatureGone { id: RAT }], 14.5);
+    snake_goes(&mut brain, &mut world, 14.5);
     for now in 15..=22 {
         step(&mut brain, &mut world, f64::from(now));
     }
     assert!(took(&brain, &world) && !brain.pack.has_prey());
+}
+
+#[test]
+fn after_the_prey_the_plan_sets_out_for_its_ground_again() {
+    let (mut brain, mut world) = held_up_by_a_snake();
+    let (ground, at) = (world.pos.unwrap(), world.creatures[&ANA].pos);
+    assert_eq!(brain.mover.goal(), Some(ground));
+    snake_goes(&mut brain, &mut world, 12.2);
+    world.pos = at.offset(-6, 0);
+    step(&mut brain, &mut world, 12.5);
+    assert_eq!(brain.mover.goal(), Some(at));
+    brain.pack.leave_prey(&mut Vec::new());
+    step(&mut brain, &mut world, 13.0);
+    assert_eq!(brain.mover.goal(), Some(ground));
+    assert!(brain.trip.is_some());
 }
 
 #[test]
