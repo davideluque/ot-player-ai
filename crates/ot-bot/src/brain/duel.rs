@@ -769,17 +769,18 @@ impl Brain {
             claims: &self.shared.claims,
             owner: self.shared.owner,
         };
-        let monsters = self.reflexes.monsters_attacking(defs, world, now).len();
+        let attackers = self.reflexes.attackers_now(defs, world, now);
+        let monsters = attackers.iter().filter(|(_, monster)| *monster).count();
         let at_it = blows.len() + monsters;
         let reaction = self.reflexes.pace.seconds(pace::trouble(reflexes::health_share(world), at_it));
         // A player at it: sized up, and then warned, left, run from or fought.
         let bored = self.bored();
         let over = self.mood_over();
-        if !bored && !over {
-            self.skull_hunt.tracking.due(now);
-        }
+        // What has waited too long goes in any mood.
+        let due = self.skull_hunt.due_search(now).filter(|_| !bored && !over);
         let searching = self.locating();
         let supplies = if searching
+            || due.is_some()
             || world.visible_creatures().any(|c| c.kind == CreatureKind::Player && c.id != world.player_id)
         {
             self.duel_supplies(&around, mana, by_wand, with, now)
@@ -875,7 +876,6 @@ impl Brain {
         let held_up = monsters > 0 || self.reflexes.target().is_some_and(|id| self.reflexes.helping != Some(id));
         let occupied = busy || held_up || self.reflexes.helping.is_some();
         let short = self.behavior.pack.eat.is_some() && kit.food == 0;
-        let search = searching.then(|| self.search_choice(&eye, people, armed, occupied || short, now));
         let can_watch = nearby.watching.is_none() && self.can_watch_skulls(&eye, people, armed, now);
         let choice = |&id: &u32| {
             (id, self.skull_choice(&eye, people, Opponent::seen(world, &world.creatures[&id]), armed, occupied, now))
@@ -883,6 +883,15 @@ impl Brain {
         let waiting = nearby.waiting_for_hunters;
         let choices: Vec<_> =
             if waiting || bored { Vec::new() } else { self.skull_hunt.due().iter().map(choice).collect() };
+        // A pending login has no say in the ordinary meetings above.
+        if let Some(index) = due {
+            self.skull_hunt.tracking.consider(index, now);
+        }
+        let search = (searching || due.is_some()).then(|| {
+            // Before departure the last monster may have fallen since the previous turn.
+            let under_attack = if searching { self.reflexes.is_hunted() } else { !attackers.is_empty() };
+            self.search_choice(&eye, people, armed, occupied || short || under_attack, now)
+        });
         let request = self.request_for_help(world, &eye, here, may_fight, people, now);
         if let Some(id) = stopped {
             self.reflexes.they_stopped(id);
@@ -897,9 +906,10 @@ impl Brain {
         }
         self.reflexes.helping = helping;
         if let Some(choice) = search {
-            let choice = if help.is_some() { Err(super::skull_hunt::OTHER_THINGS) } else { choice };
-            self.decide_search(world, people, choice);
-        } else {
+            let choice = if help.is_some() && choice.is_ok() { Err(super::skull_hunt::OTHER_THINGS) } else { choice };
+            self.decide_search(world, people, choice, out);
+        }
+        if !searching && !self.locating() {
             self.choose_skull(world, &choices, help.is_some());
         }
         let fights = fights.or(helping).filter(|id| {
