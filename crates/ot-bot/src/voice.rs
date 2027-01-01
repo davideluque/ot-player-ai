@@ -125,6 +125,11 @@ impl Voice {
         result
     }
 
+    /// A friend may leave the game while a private question is being typed.
+    pub(crate) fn keep_private_for(&mut self, still_here: impl Fn(&str) -> bool) {
+        self.queue.retain(|q| !matches!(&q.speech, Speech::Private { to, .. } if !still_here(to)));
+    }
+
     /// Drops lines not said yet: the plan that wanted them was abandoned.
     pub fn cancel_queued(&mut self) {
         self.queue.clear();
