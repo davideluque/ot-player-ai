@@ -340,21 +340,31 @@ fn two_friends_and_no_bystander_even_if_they_see_a_skull() {
 #[test]
 fn with_joining_off_only_a_solo_search_gets_a_roll() {
     for level in [Some(25), Some(39), None] {
-        let (mut ben, mut world) = leader();
-        Rc::make_mut(&mut ben.behavior).hunts.joins = 0.0;
-        if let Some(level) = level {
-            world.creatures.get_mut(&ANA).unwrap().speed = world.rules.walking.speed_at(level);
-        } else {
-            unknown_level(&mut world);
-        }
-        let mut expected = willing();
+        let bot = |tracks| {
+            let (mut ben, mut world) = leader();
+            let rules = Rc::make_mut(&mut ben.behavior);
+            (rules.hunts.joins, rules.hunts.tracks) = (0.0, tracks);
+            if let Some(level) = level {
+                world.creatures.get_mut(&ANA).unwrap().speed = world.rules.walking.speed_at(level);
+            } else {
+                unknown_level(&mut world);
+            }
+            (ben, world)
+        };
+        let (mut ben, mut world) = bot(1.0);
         let goes = level == Some(25);
-        if goes {
-            expected.unit();
-        }
         assert_eq!(attempt(&mut ben, &mut world).contains(&cast(&world, "Ana")), goes);
         report(&mut ben, &mut world, Report::VipLogin(7), 901.0);
         assert_eq!(ben.locating(), goes);
+        // Whoever stays goes on with its plan, and draws just what it would without any search.
+        let mut expected = willing();
+        if goes {
+            expected.unit();
+        } else {
+            let (mut other, mut its_world) = bot(0.0);
+            attempt(&mut other, &mut its_world);
+            expected = other.rng;
+        }
         assert_eq!(ben.rng.clone().next_u64(), expected.next_u64(), "{level:?}");
     }
 }
