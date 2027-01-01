@@ -187,12 +187,21 @@ fn after_the_prey_the_plan_sets_out_for_its_ground_again() {
     let (mut brain, mut world) = held_up_by_a_snake();
     let (ground, at) = (world.pos.unwrap(), world.creatures[&ANA].pos);
     assert_eq!(brain.mover.goal(), Some(ground));
-    snake_goes(&mut brain, &mut world, 12.2);
     world.pos = at.offset(-6, 0);
-    step(&mut brain, &mut world, 12.5);
-    assert_eq!(brain.mover.goal(), Some(at));
+    // Another one comes while it is on its way to the prey.
+    for now in [12.2, 13.2] {
+        snake_goes(&mut brain, &mut world, now);
+        step(&mut brain, &mut world, now + 0.3);
+        assert_eq!(brain.mover.goal(), Some(at));
+        if now < 13.0 {
+            brain.plan_fights = true;
+            snakes_attack(&mut brain, &mut world, 1, 12.7);
+            step(&mut brain, &mut world, 13.0);
+            assert_eq!(brain.mover.goal(), Some(ground));
+        }
+    }
     brain.pack.leave_prey(&mut Vec::new());
-    step(&mut brain, &mut world, 13.0);
+    step(&mut brain, &mut world, 14.0);
     assert_eq!(brain.mover.goal(), Some(ground));
     assert!(brain.trip.is_some());
 }
