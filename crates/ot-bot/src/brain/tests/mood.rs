@@ -246,6 +246,37 @@ fn even_a_real_friend_beside_the_victim_stops_the_attack() {
 }
 
 #[test]
+fn with_players_off_full_still_takes_the_first_quarrel_before_testing_easy() {
+    let (mut brain, mut world) = encounter(true);
+    let at = world.pos.unwrap().offset(0, 1).unwrap();
+    appears(&mut world, ANA + 1, "Spark", at);
+    brain.shared.bots.borrow_mut().insert("spark".into());
+    brain.shared.online.borrow_mut().insert("spark".into());
+    let other = world.creatures.get_mut(&(ANA + 1)).unwrap();
+    other.health_percent = 20;
+    other.speed = world.rules.walking.speed_at(7);
+    brain.temper.quarrels = 1.0;
+    for name in ["Ember", "Spark"] {
+        brain.quarrels.has_beside(name, 1.0, 0.0);
+    }
+    turn(&mut brain, &world, 0.5);
+    assert!(brain.bored() && !brain.mood_players());
+    assert_eq!(brain.behavior.temperaments.real_players, RealPlayers::Full);
+    // Both are present and fair game on main. Whichever comes first is now too weak.
+    let first = brain.quarrels.fights(1.0, |_| true).unwrap();
+    let second = brain.quarrels.fights(1.0, |name| name != first).unwrap();
+    let id = |name| hunting::opponent(&world, &brain.shared.knowledge, world.pos.unwrap(), name).unwrap();
+    let (first, second) = (id(first), id(second));
+    world.creatures.get_mut(&first).unwrap().speed = world.rules.walking.speed_at(1);
+    let main = hunting::goes_for(true, true, &[second], Some(first), None);
+    for at in [1.0, 2.0, 3.0] {
+        turn(&mut brain, &world, at);
+        assert_eq!(brain.reflexes.target(), main);
+    }
+    assert!(brain.mood_allows(&world, &world.creatures[&second], &brain.shared.people.borrow(), 3.0));
+}
+
+#[test]
 fn only_in_a_mood_does_a_quarrel_wait_for_the_attack_order_before_walking() {
     for mood in [false, true] {
         let (mut brain, world) = encounter_at(true, -4);
@@ -541,6 +572,95 @@ fn the_mood_needs_its_own_switch_even_under_full_and_a_real_answer_even_after_wa
 }
 
 #[test]
+fn an_unanswered_look_expires_and_the_hunt_goes_on() {
+    let (mut brain, mut world) = visitor(None);
+    let mut looked = false;
+    for now in [1.0, 2.0, 3.0] {
+        let out = turn(&mut brain, &world, now);
+        looked |= out.iter().any(|d| matches!(d, Deed::LookAt { .. }));
+        assert!(!out.contains(&Deed::Attack(ANA)));
+    }
+    assert!(looked && brain.looks.waits_for(&world, "Ember", 3.0));
+    assert!(!brain.looks.waits_for(&world, "Ember", 7.0));
+    let at = world.pos.unwrap().offset(1, 0).unwrap();
+    appears(&mut world, RAT, "Snake", at);
+    let mut hunted = false;
+    for now in [7.0, 8.0, 9.0] {
+        let out = turn(&mut brain, &world, now);
+        assert!(!out.contains(&Deed::Attack(ANA)));
+        hunted |= out.contains(&Deed::Attack(RAT));
+    }
+    assert!(hunted && brain.bored());
+}
+
+#[test]
+fn an_old_level_needs_a_fresh_answer() {
+    let (mut brain, mut world) = visitor(Some(6));
+    let mut looked = false;
+    for now in [701.0, 702.0, 703.0] {
+        let out = turn(&mut brain, &world, now);
+        looked |= out.iter().any(|d| matches!(d, Deed::LookAt { .. }));
+        assert!(!out.contains(&Deed::Attack(ANA)));
+    }
+    assert!(looked);
+    let text = "You see Ember (Level 6). She is a druid.".into();
+    world.apply(ot_game::Report::TextMessage { class: ot_game::Notice::Look, text }, 704.0, &mut Vec::new());
+    assert!([704.0, 705.0, 706.0].into_iter().any(|at| turn(&mut brain, &world, at).contains(&Deed::Attack(ANA))));
+}
+
+#[test]
+fn only_the_first_blow_requires_a_healthy_player() {
+    let (mut brain, mut world) = visitor(Some(6));
+    world.creatures.get_mut(&ANA).unwrap().health_percent = 80;
+    assert!(!strike(&mut brain, &world));
+    let (mut brain, mut world) = visitor(Some(6));
+    assert!(strike(&mut brain, &world));
+    world.creatures.get_mut(&ANA).unwrap().health_percent = 35;
+    let loss = Event::CreatureHealth { id: ANA, old: 100, new: 35 };
+    brain.on_events(&world, &[loss], 4.0);
+    turn(&mut brain, &world, 4.0);
+    assert_eq!(brain.reflexes.target(), Some(ANA));
+}
+
+#[test]
+fn even_a_small_unexplained_loss_counts_through_a_reload() {
+    for logged in [false, true] {
+        let (mut brain, mut world) = visitor(Some(6));
+        brain.feels_the_hour(&world, 0.0);
+        assert!(brain.bored() && !brain.tracks_players());
+        world.creatures.get_mut(&ANA).unwrap().health_percent = 95;
+        if logged {
+            brain.on_blow(&world, "Ember loses 5 hitpoints due to an attack by a snake.", 0.5);
+        } else {
+            brain.on_events(&world, &[Event::CreatureHealth { id: ANA, old: 100, new: 95 }], 0.5);
+        }
+        brain.set_behavior(Rc::clone(&brain.behavior));
+        brain.meet_skulls(&world, world.pos.unwrap(), 1.0);
+        let allowed = |now| brain.mood_allows(&world, &world.creatures[&ANA], &brain.shared.people.borrow(), now);
+        assert!(!allowed(1.0));
+        assert!(allowed(1.0 + duel::LET_GO_SECONDS));
+    }
+}
+
+#[test]
+fn only_monsters_within_three_tiles_of_the_player_count() {
+    let (mut brain, mut world) = visitor(Some(6));
+    brain.feels_the_hour(&world, 0.0);
+    brain.meet_skulls(&world, world.pos.unwrap(), 1.0);
+    let at = world.creatures[&ANA].pos;
+    appears(&mut world, RAT, "Snake", at.offset(4, 0).unwrap());
+    assert!(brain.mood_allows(&world, &world.creatures[&ANA], &brain.shared.people.borrow(), 1.0));
+    world.creatures.get_mut(&RAT).unwrap().visible = false;
+    assert!(strike(&mut brain, &world));
+    world.creatures.get_mut(&RAT).unwrap().visible = true;
+    brain.check_mood(&world, 4.0);
+    assert!(brain.bored());
+    world.creatures.get_mut(&RAT).unwrap().pos = at.offset(3, 0).unwrap();
+    brain.check_mood(&world, 5.0);
+    assert!(brain.mood_over());
+}
+
+#[test]
 fn real_players_have_the_same_protection_on_every_turn() {
     for why in [
         "switch",
@@ -557,7 +677,6 @@ fn real_players_have_the_same_protection_on_every_turn() {
         "listed",
         "peace",
         "asked",
-        "hurt",
         "monster",
         "fighting",
         "beginners",
@@ -615,7 +734,6 @@ fn real_players_have_the_same_protection_on_every_turn() {
                 "asked" => {
                     brain.shared.people.borrow_mut().asked_today.insert("ember".into());
                 }
-                "hurt" => world.creatures.get_mut(&ANA).unwrap().health_percent = 35,
                 "monster" => appears(&mut world, RAT, "Snake", at),
                 "fighting" => brain.on_blow(&world, "A snake loses 5 hitpoints due to an attack by Ember.", 0.5),
                 "beginners" => {
@@ -687,7 +805,6 @@ fn a_companion_or_party_member_of_another_bot_is_left_alone() {
             other.shared.name = "Frost".into();
             other.shared.bands = Rc::clone(&brain.shared.bands);
             if party {
-                seen.creatures.get_mut(&ME).unwrap().party_shield = PartyMark::Leader;
                 seen.creatures.get_mut(&ANA).unwrap().party_shield = PartyMark::Member;
                 other.on_events(&seen, &[], 0.0);
             } else {
@@ -708,6 +825,11 @@ fn a_companion_or_party_member_of_another_bot_is_left_alone() {
                 assert!(brain.mood_over());
             } else {
                 assert!(!strike(&mut brain, &world));
+            }
+            if party {
+                seen.creatures.get_mut(&ME).unwrap().party_shield = PartyMark::Leader;
+                other.on_events(&seen, &[], 4.1);
+                assert!(brain.shared.bands.borrow().may_be_with_us("ember"));
             }
         }
     }
@@ -742,6 +864,38 @@ fn the_claim_excludes_a_hunt_in_either_order_and_counts_towards_three() {
 }
 
 const REPLY: &str = "You lose 2 hitpoints due to an attack by Ember.";
+
+#[test]
+fn a_fresh_program_can_still_take_the_mood_but_not_try_another_player_today() {
+    let (mut brain, world) = visitor(Some(6));
+    assert!(strike(&mut brain, &world));
+    let mut peace = std::mem::take(&mut brain.shared.bands.borrow_mut().peace);
+    assert!(peace.holds("Ember", 103_599));
+    peace.limit(|_| 3600);
+    assert!(peace.holds("*mood*", 172_799));
+    assert!(!peace.holds("*mood*", 172_800));
+    let (mut next, world) = visitor(Some(6));
+    next.clock = || 104_000.0;
+    next.shared.bands.borrow_mut().peace = peace;
+    assert!(!strike(&mut next, &world));
+    assert!(next.bored());
+    let (mut bot, world) = encounter(true);
+    bot.clock = next.clock;
+    bot.shared.bands.borrow_mut().peace = std::mem::take(&mut next.shared.bands.borrow_mut().peace);
+    assert!(strike(&mut bot, &world));
+}
+
+#[test]
+fn the_victims_hour_starts_again_at_the_end() {
+    let (mut brain, world) = visitor(Some(6));
+    assert!(strike(&mut brain, &world));
+    assert!(brain.shared.bands.borrow().peace.holds("Ember", 103_599));
+    brain.clock = || 100_030.0;
+    brain.end_mood();
+    let bands = brain.shared.bands.borrow();
+    assert!(bands.peace.holds("Ember", 103_629));
+    assert!(!bands.peace.holds("Ember", 103_630));
+}
 
 #[test]
 fn hitting_back_cannot_extend_the_ninety_seconds() {
@@ -794,12 +948,68 @@ fn no_second_try_and_a_late_fall_extends_the_peace() {
     }
 }
 
+fn visitor_with_chat() -> (Brain, World) {
+    let (brain, mut world) = visitor(Some(6));
+    let talk = crate::profile::PROFILES.iter().map(|p| p.rules().talk).find(|t| t.public.is_some()).unwrap();
+    world.rules = Box::leak(Box::new(ot_game::Rules { talk, ..*world.rules }));
+    (brain, world)
+}
+
+#[test]
+fn a_fatal_answer_needs_neither_a_visible_player_nor_the_last_message_in_the_frame() {
+    for gone in [false, true] {
+        let (mut brain, mut world) = visitor_with_chat();
+        assert!(strike(&mut brain, &world));
+        let mut events = vec![Event::Message { class: ot_game::Notice::Event, text: REPLY.into() }, Event::Died];
+        if gone {
+            world.creatures.remove(&ANA);
+        } else {
+            events.push(Event::Message { class: ot_game::Notice::Event, text: "You lose 2 hitpoints.".into() });
+        }
+        brain.on_events(&world, &events, 4.0);
+        assert!(brain.shared.people.borrow_mut().take_news(4.0).is_none());
+    }
+}
+
+#[test]
+fn a_player_coming_to_the_victims_aid_does_no_wrong_even_after_the_mood_passes() {
+    for over in [false, true] {
+        let (mut brain, mut world) = visitor_with_chat();
+        assert!(strike(&mut brain, &world));
+        if over {
+            world.creatures.get_mut(&ME).unwrap().skull = Skull::White;
+            brain.end_mood();
+        }
+        let at = world.pos.unwrap().offset(1, 0).unwrap();
+        appears(&mut world, ANA + 1, "Spark", at);
+        let hit = Event::Message {
+            class: ot_game::Notice::Event,
+            text: "You lose 2 hitpoints due to an attack by Spark.".into(),
+        };
+        for at in [4.2, 5.2, 6.2] {
+            brain.on_events(&world, std::slice::from_ref(&hit), at);
+            world.creatures.get_mut(&ME).unwrap().skull = Skull::White;
+            assert!(!turn(&mut brain, &world, at).contains(&Deed::Attack(ANA + 1)));
+            assert!(brain.shared.bands.borrow().calls.is_empty());
+            assert!(brain.shared.people.borrow_mut().take_news(at).is_none());
+        }
+        assert!(brain.fleeing);
+        if over {
+            world.creatures.get_mut(&(ANA + 1)).unwrap().visible = false;
+        }
+        brain.on_events(&world, &[hit, Event::Died], 7.0);
+        let mut people = brain.shared.people.borrow_mut();
+        let tie = people.standing("Spark");
+        assert_eq!((tie.hurt, tie.killed), (0, 0));
+        assert!(!people.facts.iter().any(|f| matches!(f, crate::day::Fact::Attacked(_))));
+        assert!(people.take_news(7.0).is_none());
+    }
+}
+
 #[test]
 fn the_victims_answer_is_no_wrong_even_after_a_death_two_hours_and_a_login() {
     for reconnect in [false, true] {
-        let (mut brain, mut world) = visitor(Some(6));
-        let talk = crate::profile::PROFILES.iter().map(|p| p.rules().talk).find(|t| t.public.is_some()).unwrap();
-        world.rules = Box::leak(Box::new(ot_game::Rules { talk, ..*world.rules }));
+        let (mut brain, world) = visitor_with_chat();
         let rules = Rc::make_mut(&mut brain.behavior);
         rules.temperaments.real_players = RealPlayers::Full;
         rules.temperaments.lines.warn = vec!["stop".into()];

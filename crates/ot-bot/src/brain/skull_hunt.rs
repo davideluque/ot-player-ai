@@ -18,6 +18,7 @@ use std::collections::HashMap;
 
 const HUNTERS: usize = 3;
 const LEVEL_LEAD: f64 = 1.25;
+const MOOD_LEVEL_SECONDS: f64 = 700.0;
 const WEEK: u64 = 7 * 86_400;
 const WAIT_SECONDS: f64 = 40.0;
 pub(super) const HURT_SHARE: f64 = 0.8;
@@ -215,6 +216,8 @@ pub(super) struct Hunt {
     crowded: bool,
     chase: Option<Chase>,
     pub(super) tracking: tracking::Tracking,
+    /// Recent combat matters even with the search off, and survives a reload.
+    pub(super) fighting: HashMap<String, f64>,
     /// Only a hunt that got as far as attacking can leave a mark behind.
     pub(super) struck: bool,
     /// Cleared at the gate each turn. Reuse only the checks of the ground, at the same two tiles.
@@ -484,7 +487,9 @@ impl Brain {
         if !self.behavior.temperaments.may_hunt(name) {
             return Err(EXEMPT);
         }
-        if self.shared.bands.borrow().peace.holds(name, (self.clock)() as u64) {
+        if self.shared.bands.borrow().peace.holds(name, (self.clock)() as u64)
+            && self.mood_fight.as_ref().is_none_or(|fight| fight.name != name)
+        {
             return Err(PEACE);
         }
         if people.hunted_with_or_friend(name)
@@ -600,16 +605,19 @@ impl Brain {
                 || foe.party_shield != ot_game::PartyMark::None
                 || people.asked_today.contains(&key)
                 || self.fair_player(&foe.name, Some(foe), people).is_err()
-                || foe.health_percent <= 80
-                || self.skull_hunt.tracking.fighting.get(&key).is_some_and(|until| now < *until)
-                || world
-                    .visible_creatures()
-                    .any(|c| c.kind == CreatureKind::Monster && c.health_percent > 0 && c.pos.z == here.z)
+                || self.skull_hunt.fighting.get(&key).is_some_and(|until| now < *until)
+                || world.visible_creatures().any(|c| {
+                    c.kind == CreatureKind::Monster
+                        && c.health_percent > 0
+                        && c.pos.z == foe.pos.z
+                        && c.pos.distance(foe.pos) <= 3
+                })
             {
                 return false;
             }
             // Compare levels alone, both at full health, without credit for allies or supplies.
-            if let Some(level) = world.level(&key) {
+            let fresh = world.level_read_at(&key).is_some_and(|at| now - at <= MOOD_LEVEL_SECONDS);
+            if let Some(level) = world.level(&key).filter(|_| fresh) {
                 let (mine, theirs) = (f64::from(world.stats.level), f64::from(level));
                 if level == 0
                     || theirs < mine * self.behavior.hunts.weakest
@@ -629,6 +637,7 @@ impl Brain {
             if let Some(fight) = &self.mood_fight {
                 if fight.id != foe.id
                     || fight.name != foe.name
+                    || !bands.peace.fighting(&key)
                     || now - fight.began >= tree::PICKED_FIGHT_SECONDS
                     || self.reflexes.target() != Some(foe.id)
                     || claims.mood.as_ref() != Some(&key)
@@ -637,7 +646,9 @@ impl Brain {
                 {
                     return false;
                 }
-            } else if self.reflexes.target().is_some()
+            } else if foe.health_percent <= 80
+                || bands.peace.tried_today((self.clock)() as u64)
+                || self.reflexes.target().is_some()
                 || people.mood_victim.is_some()
                 || !self.reflexes.players_attacking(world, now).is_empty()
                 || people.seconds_since_pick(now).is_some_and(|since| since <= tree::PICK_A_FIGHT_AGAIN_SECONDS)

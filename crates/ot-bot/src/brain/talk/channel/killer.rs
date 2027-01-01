@@ -49,6 +49,14 @@ impl Brain {
         }
         if let Some(who) = victim {
             let bands = self.shared.bands.borrow();
+            if bands
+                .mood_bot
+                .as_ref()
+                .is_some_and(|(bot, until)| bot.eq_ignore_ascii_case(who) && (self.clock)() <= *until)
+                && !self.shared.bots.borrow().contains(&by.to_lowercase())
+            {
+                return;
+            }
             if bands.mood_day == world.rules.day((self.clock)())
                 && bands
                     .mood_pair
@@ -244,6 +252,14 @@ mod tests {
     fn falls(brain: &mut Brain, world: &mut World, killer: &str) {
         frame(brain, world, 3.0, [blow("Lee loses", killer), FALL]);
         world.creatures.values_mut().find(|c| c.name == killer).unwrap().visible = false;
+    }
+
+    #[test]
+    fn a_witness_does_not_name_somebody_who_helped_the_victim() {
+        let (mut brain, mut world) = witness("Wisp", "Frost", Skull::White);
+        brain.shared.bands.borrow_mut().mood_bot = Some(("Lee".into(), (brain.clock)() + 60.0));
+        falls(&mut brain, &mut world, "Frost");
+        assert!(warning(&brain, 4.0).is_none());
     }
 
     #[test]

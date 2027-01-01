@@ -294,6 +294,8 @@ pub struct Eye<'a> {
     /// Its health has it running already.
     pub fleeing: bool,
     pub hunted: Option<u32>,
+    /// The latest attacker came to the aid of somebody we went for.
+    pub aiding_victim: bool,
     pub temper: &'a Temperament,
     pub lines: &'a Lines,
 }
@@ -356,7 +358,7 @@ impl Duels {
                 return Advice::default();
             }
             let hunted = eye.hunted == Some(*id);
-            let reply = people.answers_mood(&foe.name);
+            let reply = eye.aiding_victim || people.answers_mood(&foe.name);
             if hunted && !eye.fleeing && odds(eye, foe, people).ratio() >= GOING_BADLY {
                 // Answer only within the original fight, never as a new duel.
                 return Advice { fights: reply.then_some(*id), ..Advice::default() };
@@ -800,6 +802,14 @@ impl Brain {
             reaction,
             fleeing: self.fleeing || (hunted.is_some() && defs.flee.as_ref().is_some_and(low)),
             hunted,
+            aiding_victim: (bored || over)
+                && blows.first().is_some_and(|&(id, at)| {
+                    let at = self.reflexes.last_struck_by(id).unwrap_or(at);
+                    world.creatures.get(&id).is_some_and(|foe| {
+                        !self.shared.bots.borrow().contains(&foe.name.to_lowercase())
+                            && people.picked_on(&foe.name, at)
+                    })
+                }),
             temper: &self.temper,
             lines: &self.behavior.temperaments.lines,
         };
@@ -1099,6 +1109,7 @@ mod tests {
                     reaction: 0.4,
                     fleeing: false,
                     hunted: None,
+                    aiding_victim: false,
                     temper: &self.temper,
                     lines: &lines,
                 };

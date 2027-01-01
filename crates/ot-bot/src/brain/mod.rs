@@ -292,6 +292,8 @@ pub struct Brain {
     /// The player who attacks it, and what it does about that.
     duels: duel::Duels,
     last_blow: Option<(f64, CreatureKind, String)>,
+    // A protected name can still be in the message after its owner has disappeared.
+    last_mood_reply: Option<f64>,
     behavior: Rc<Behavior>,
     /// One plan per goal, in the order of `behavior.goals`.
     plans: Vec<Node>,
@@ -493,6 +495,7 @@ impl Brain {
             shared,
             duels: duel::Duels::default(),
             last_blow: None,
+            last_mood_reply: None,
             behavior,
             plans,
             chooser,
@@ -1047,7 +1050,7 @@ impl Brain {
         }
 
         let (mut at_a_shop, mut at_the_bank) = (false, false);
-        let bored = self.bored();
+        let picking_players = self.bored() && self.mood_players();
         let easy = &fight.response.easy;
         let attack_real = self.behavior.temperaments.real_players == RealPlayers::Full;
         let online = Rc::clone(&self.shared.online);
@@ -1056,7 +1059,7 @@ impl Brain {
         let bands = Rc::clone(&self.shared.bands);
         let (bots, clock) = (Rc::clone(&self.shared.bots), self.clock);
         let fair_game = move |name: &str, people: &temperament::People| {
-            let allowed = if bored {
+            let allowed = if picking_players {
                 company::by_name(world, name).is_some_and(|c| easy.contains(&c.id))
             } else {
                 attack_real || online.borrow().contains(&name.to_lowercase())

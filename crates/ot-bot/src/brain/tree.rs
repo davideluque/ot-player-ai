@@ -127,6 +127,7 @@ pub struct Ctx<'a> {
     pub temper: &'a Temperament,
     pub people: &'a mut People,
     mood_fight: &'a mut Option<super::mood::Attempt>,
+    peace_seconds: u64,
     /// Whether this player may be attacked on this turn.
     pub fair_game: &'a dyn Fn(&str, &People) -> bool,
     /// Set by the bank step while it runs.
@@ -1354,12 +1355,15 @@ impl Node {
                     // Only an attack that was really asked for counts as one.
                     let asked = ctx.reflexes.target() == Some(id);
                     if real {
+                        let mut bands = ctx.bands.borrow_mut();
                         if asked {
+                            let restart = ctx.clock + ctx.world.rules.restarts_after(ctx.clock).unwrap_or(86_400.0);
+                            bands.peace.start_mood(&foe.name, ctx.clock as u64, restart as u64, ctx.peace_seconds);
                             ctx.reflexes.struck_player(foe, ctx.now);
                             ctx.people.mood_victim = Some(foe.name.clone());
                             *ctx.mood_fight = Some(super::mood::Attempt { id, name: foe.name.clone(), began: ctx.now });
                         } else {
-                            ctx.bands.borrow_mut().skull_hunts.release(&foe.name, ctx.owner, false);
+                            bands.skull_hunts.release(&foe.name, ctx.owner, false);
                         }
                     }
                     if let (Some(doing), Some(victim), true) = (&busy_with, ctx.world.creatures.get(&id), asked) {
@@ -1745,6 +1749,7 @@ impl Brain {
             people,
             fair_game,
             mood_fight: &mut self.mood_fight,
+            peace_seconds: self.behavior.hunts.peace_seconds(false),
             banking: false,
             finds: &mut self.finds,
             is_bot,

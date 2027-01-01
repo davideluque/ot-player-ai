@@ -164,7 +164,7 @@ impl Brain {
             if writing.as_ref().map_or(meeting.told, |l| l.name != foe.name)
                 || people.in_a_feud(&key, now)
                 || beside_a_friend(foe)
-                || self.skull_hunt.tracking.fighting.get(&key).is_some_and(|until| now < *until)
+                || self.skull_hunt.fighting.get(&key).is_some_and(|until| now < *until)
             {
                 continue;
             }

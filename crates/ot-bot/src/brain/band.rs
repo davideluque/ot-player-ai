@@ -165,6 +165,8 @@ pub struct Bands {
     pub(crate) peace: crate::memory::Peace,
     /// The day is taken even if its one prowler has already gone home. A restart allows another mood.
     pub(super) mood_day: Option<i64>,
+    /// Whose attackers a witness should excuse, and until when on the shared clock.
+    pub(super) mood_bot: Option<(String, f64)>,
     pub(super) mood_pair: Option<(String, String)>,
     pub(super) skull_hunts: super::skull_hunt::Claims,
     pub(super) sightings: super::skull_hunt::sightings::Sightings,
@@ -228,12 +230,9 @@ impl Bands {
     // A shield can outlast sight of the other members. When we cannot tell
     // who is in a bot's mixed party, leave all real players alone.
     pub(super) fn may_be_with_us(&self, key: &str) -> bool {
-        self.company.values().any(|c| {
-            c.companion.as_deref() == Some(key)
-                || c.warning
-                || c.invitations.contains(key)
-                || (c.with_player && c.in_party == Some(true))
-        })
+        self.company
+            .values()
+            .any(|c| c.companion.as_deref() == Some(key) || c.warning || c.invitations.contains(key) || c.with_player)
     }
 
     fn band_of(&self, owner: u32) -> Option<&Band> {

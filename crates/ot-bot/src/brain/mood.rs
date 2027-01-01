@@ -131,6 +131,7 @@ impl Brain {
             return false;
         }
         shared.bands.borrow_mut().mood_day = Some(day);
+        shared.bands.borrow_mut().mood_bot = Some((shared.name.clone(), clock + seconds));
         shared.bands.borrow_mut().mood_pair = None;
         self.mood = Mood::Bored { day, until: clock + seconds, victims: Vec::new(), prey: None };
         self.temper = self.temper.turned_naughty();
@@ -182,8 +183,9 @@ impl Brain {
 
     pub(super) fn release_mood(&mut self) {
         let Some(fight) = self.mood_fight.take() else { return };
-        self.shared.bands.borrow_mut().skull_hunts.release(&fight.name, self.shared.owner, false);
-        self.begin_peace(&fight.name, false);
+        let mut bands = self.shared.bands.borrow_mut();
+        bands.skull_hunts.release(&fight.name, self.shared.owner, false);
+        bands.peace.finish_mood(&fight.name, (self.clock)() as u64, self.behavior.hunts.peace_seconds(false));
         self.reflexes.drop_player(fight.id);
         self.mover.stop();
         self.gets_out = Some(self.skull_hunt.turn);
@@ -192,6 +194,10 @@ impl Brain {
     pub(super) fn end_mood(&mut self) {
         self.release_mood();
         let Mood::Bored { day, victims, .. } = &mut self.mood else { return };
+        // A witness may receive the fatal blow one frame after us.
+        if let Some((_, until)) = &mut self.shared.bands.borrow_mut().mood_bot {
+            *until = (self.clock)() + super::temperament::KILLED_WITHIN_SECONDS;
+        }
         self.mood = Mood::Over { day: *day, victims: std::mem::take(victims) };
         self.temper = self.behavior.temperaments.of(&self.shared.born, self.shared.temperament.as_deref());
         self.prowl.forget(&mut self.mover);

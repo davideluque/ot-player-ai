@@ -54,9 +54,11 @@ Set `bots.on_real_players` to override the behaviour files.
 
 Under `[players.mood]` in `behavior/temperament.toml`, both `on` and `players`
 default to false. With both enabled, even under `defend`, one bot can pick
-a fight with one real player for up to 90 seconds. It must have read the
-player's level in this session. The bot leaves that player alone for the
-rest of the server day. The shared peace follows the hunt settings.
+a fight with one real player per server day for up to 90 seconds.
+The bot must have read the player's level in this session within the last
+700 seconds. It leaves that player alone for the rest of the server day.
+The shared peace follows the hunt settings. Bots run by a second program
+count as real players, and the one-at-a-time limit applies per program.
 `off` always prevents this fight.
 
 `bots.steal_from_real_players` defaults to false. Enabling it lets thieves

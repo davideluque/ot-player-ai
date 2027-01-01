@@ -165,6 +165,7 @@ impl Brain {
         let companion = if warnings { self.company.with().map(str::to_owned) } else { None };
         let mut warning = None;
         let mut hit = None;
+        let mut reply = false;
         self.see_party(world, true);
         self.report_company(now);
         let asked_to_leave = self.company.listening(
@@ -244,10 +245,10 @@ impl Brain {
                 self.skull_hunt.gone(*id);
             }
             if let Event::Message { class, text } = event {
+                self.on_blow(world, text, now);
                 if warnings && matches!(class, ot_game::Notice::Event | ot_game::Notice::Status) {
                     self.saw_loss(world, text, now);
                 }
-                self.on_blow(world, text, now);
             }
             if let Event::CreatureHealth { id, new: 0, .. } = event {
                 if let Some(foe) = world.creatures.get(id).filter(|c| c.kind == CreatureKind::Player) {
@@ -261,12 +262,13 @@ impl Brain {
                 }
             }
             if matches!(event, Event::Died) {
+                reply = self.last_mood_reply.is_some_and(|at| now - at < temperament::KILLED_WITHIN_SECONDS);
                 if warnings {
                     let seen = world.at_death(i);
                     hit = self.hit_me(world, seen);
                     warning = self.death_warning(world, seen, world.player_id, companion.as_deref(), now);
                 }
-                let by = self.last_blow.as_ref().filter(|(_, kind, _)| *kind == CreatureKind::Player);
+                let by = self.last_blow.as_ref().filter(|(_, kind, _)| !reply && *kind == CreatureKind::Player);
                 self.shared.people.borrow_mut().died(by.map(|(_, _, name)| name.as_str()), now);
             }
             if matches!(event, Event::SelfMoved { .. }) {
@@ -295,10 +297,11 @@ impl Brain {
         people.highest_level = people.highest_level.max(self.level_alive);
         if died {
             self.shared.bands.borrow_mut().gone(self.shared.owner);
+            self.last_mood_reply = None;
             let recent = self.last_blow.take().filter(|(at, ..)| now - at < temperament::KILLED_WITHIN_SECONDS);
             if let Some((at, CreatureKind::Player, name)) = &recent {
                 // The first blow may have killed it before it had a turn.
-                if !people.picked_on(name, *at) {
+                if !reply && !people.picked_on(name, *at) {
                     people.facts.push(Fact::Attacked(name.clone()));
                 }
             } else if let Some(center) = world.pos.and_then(|here| self.ground_at(here)) {
@@ -308,9 +311,6 @@ impl Brain {
             if visit.is_some() {
                 people.fatal_visit = visit;
             }
-            let reply = recent
-                .as_ref()
-                .is_some_and(|(_, kind, name)| *kind == CreatureKind::Player && people.answers_mood(name));
             if world.rules.talk.public.is_some() && !reply {
                 if let Some(story) = warning {
                     people.offer_news(story, now);
@@ -397,7 +397,7 @@ impl Brain {
     }
 
     fn break_peace(&self, player: &crate::world::Creature, now: f64) {
-        if self.shared.people.borrow().answers_mood(&player.name)
+        if self.last_mood_reply.is_some()
             || player.health_percent == 0
             || self.reflexes.helping == Some(player.id)
             || self.reflexes.return_blow(&player.name, now)
@@ -421,6 +421,7 @@ impl Brain {
             // Fire or poison struck last, not whoever struck before.
             if lost_with_no_name(&world.rules.lines, text) {
                 self.last_blow = None;
+                self.last_mood_reply = None;
             }
             return;
         };
@@ -430,7 +431,7 @@ impl Brain {
             && !by.eq_ignore_ascii_case(world.rules.lines.you)
             && !by.eq_ignore_ascii_case(&self.shared.name);
         if self.tracks_players() || (self.mood_players() && other_fight) {
-            let fighting = &mut self.skull_hunt.tracking.fighting;
+            let fighting = &mut self.skull_hunt.fighting;
             fighting.retain(|_, until| now < *until);
             for name in [who, by].into_iter().filter(|n| other(n).is_some()) {
                 fighting.insert(name.to_lowercase(), now + duel::LET_GO_SECONDS);
@@ -446,6 +447,14 @@ impl Brain {
                     .find(|c| c.kind == CreatureKind::Monster && c.name.eq_ignore_ascii_case(without_article(by)))
             };
             self.last_blow = player.or_else(monster).map(|c| (now, c.kind, c.name.clone()));
+            let mut people = self.shared.people.borrow_mut();
+            let helper = (self.bored() || (self.mood_over() && tree::is_marked(world)))
+                && (player.is_some() || people.picked_on(by, now))
+                && !self.shared.bots.borrow().contains(&by.to_lowercase());
+            if helper && !people.picked_on(by, now) {
+                people.excuse_replies(by, now, duel::LET_GO_SECONDS);
+            }
+            self.last_mood_reply = (helper || people.answers_mood(by)).then_some(now);
             // A reply to our help belongs to that fight, even if it kills us.
             if self.reflexes.return_blow(by, now) || player.is_some_and(|c| self.reflexes.helping == Some(c.id)) {
                 return;
