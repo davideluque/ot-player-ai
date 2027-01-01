@@ -173,22 +173,40 @@ fn a_visitors_own_party_does_not_stop_the_leader() {
 }
 
 #[test]
-fn the_leader_judges_the_fight_alone_and_only_a_friend_joins() {
-    for tie in [Tie::Friend, Tie::Stranger] {
+fn the_leader_judges_the_fight_alone_and_a_companion_can_join_like_a_friend() {
+    for (tie, joins) in [(Tie::Friend, 1.0), (Tie::Stranger, 1.0), (Tie::Stranger, 0.0)] {
         let ((mut first, world), (mut second, other)) = band(tie);
+        Rc::make_mut(&mut second.behavior).hunts.joins = joins;
         no_blow(&decide(&mut second, &other));
         assert_eq!(second.refusals(), ["lets Ana be: in a group"]);
         assert!(decide(&mut first, &world).contains(&Deed::Attack(ANA)));
         second.last_step = 12.0;
         no_blow(&turn(&mut second, &other, 12.0));
         second.rng = willing();
-        assert_eq!(turn(&mut second, &other, 13.0).contains(&Deed::Attack(ANA)), tie == Tie::Friend);
+        assert_eq!(turn(&mut second, &other, 13.0).contains(&Deed::Attack(ANA)), joins > 0.0);
+        assert_eq!(first.shared.bands.borrow().skull_hunts.on("Ana"), if joins > 0.0 { 2 } else { 1 });
     }
     let ((mut first, mut world), (_second, _)) = band(Tie::Friend);
     befriend(&first, "Hunter 2");
     world.creatures.get_mut(&ANA).unwrap().speed = world.rules.walking.speed_at(36);
     no_blow(&decide(&mut first, &world));
     assert!(first.refusals()[0].contains("no easy win"));
+}
+
+#[test]
+fn only_friends_can_join_when_either_party_shield_is_gone() {
+    use PartyMark::{Leader, Member, None};
+
+    for tie in [Tie::Stranger, Tie::Friend] {
+        let ((mut first, world), (second, mut other)) = band(tie);
+        assert!(decide(&mut first, &world).contains(&Deed::Attack(ANA)));
+        for (mine, theirs) in [(None, Leader), (Member, None), (None, None)] {
+            other.creatures.get_mut(&ME).unwrap().party_shield = mine;
+            other.creatures.get_mut(&MATE).unwrap().party_shield = theirs;
+            let hunter = friend_hunting(&second.shared, &other, &second.shared.people.borrow(), "ana");
+            assert_eq!(hunter, (tie == Tie::Friend).then_some(MATE));
+        }
+    }
 }
 
 #[test]
@@ -493,6 +511,7 @@ fn a_follower_cannot_join_through_a_friend_of_the_first_hunter() {
     let ((mut first, world), (mut second, mut other)) = band(Tie::Stranger);
     assert!(decide(&mut first, &world).contains(&Deed::Attack(ANA)));
     let (_third, _) = joining::joined(&first, 3);
+    other.creatures.get_mut(&MATE).unwrap().visible = false;
     befriend(&second, "Hunter 3");
     appears(&mut other, VISITOR, "Hunter 3", Position::new(115, 101, 7));
     second.shared.bots.borrow_mut().insert("hunter 3".into());

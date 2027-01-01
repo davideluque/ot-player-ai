@@ -1016,7 +1016,7 @@ impl Brain {
         if let Some(urge) = urge {
             self.end_search(skull_hunt::OTHER_THINGS);
             self.act_on_urge(world, urge, now, out);
-            self.pursued(world, &mut people, now);
+            self.pursued(world, &mut people, now, &out[before..]);
             return;
         }
         if waiting && fight.response.at_it == 0 && self.reflexes.target().is_none() {

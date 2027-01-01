@@ -329,7 +329,8 @@ fn on_meeting_the_friend_checks_the_level_again() {
     for now in [106.0, 107.0, 108.0] {
         assert!(!turn(&mut ben, &home, now).contains(&Deed::Attack(ANA)));
     }
-    assert!(ben.left_in_peace("Ana"));
+    assert!(!ben.left_in_peace("Ana"));
+    assert!(ben.skull_hunt.meetings["ana"].decided);
     assert!(!ben.locating());
 }
 
