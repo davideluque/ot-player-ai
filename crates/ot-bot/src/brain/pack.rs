@@ -7,7 +7,7 @@
 
 use super::gear;
 use super::quiver::{self, is_quiver, QUIVER_HAND};
-use super::reflexes::{BELT, HANDS};
+use super::reflexes::{ReflexDefs, BELT, HANDS};
 use super::temperament::People;
 use crate::knowledge::Knowledge;
 use crate::mover::{MoveState, Mover};
@@ -251,6 +251,24 @@ struct Lies {
     pile: Pile,
 }
 
+/// A bag inside a body may look just like the backpack the bot wears.
+#[derive(Clone, Copy, Debug)]
+struct Opening {
+    number: u8,
+    item: u16,
+    since: f64,
+    in_body: bool,
+}
+
+impl Opening {
+    fn opened(self, world: &World) -> Option<&Container> {
+        world
+            .containers
+            .get(&self.number)
+            .filter(|c| (!self.in_body || c.has_parent) && c.item.is_some_and(|it| it.id == self.item))
+    }
+}
+
 /// A body being seen to.
 #[derive(Debug, Default)]
 struct Job {
@@ -260,14 +278,17 @@ struct Job {
     since: f64,
     /// How often the bot set out for it.
     walks: u8,
-    /// The number asked for the body's container, the body's item, and when.
-    asked: Option<(u8, u16, f64)>,
+    asked: Option<Opening>,
     /// The body is open under this number.
     open: Option<u8>,
+    /// From the body down, the open bags and the next bag to try in each parent.
+    bags: Vec<Opening>,
+    searched: [usize; 2],
+    told: bool,
     /// What is on its way into the backpack: how many of it were in the body, the item,
     /// since when, and how many of it are meant for a shop.
     moving: Option<(u32, u16, f64, u32)>,
-    /// For loot to mark for sale, how many were in the bag before the move.
+    /// For sales and dear finds, how many were in the bag before the move.
     in_bag: Option<u32>,
     /// Things left alone after a failed or partial move.
     stuck: Vec<u16>,
@@ -279,12 +300,34 @@ struct Job {
 }
 
 impl Job {
+    fn expired(&self, now: f64) -> bool {
+        now - self.since > if self.whose == Whose::Prey { 40.0 } else { JOB_SECONDS }
+    }
+
+    fn close_bags(&mut self, out: &mut Vec<Deed>) {
+        out.extend(self.bags.drain(..).rev().map(|bag| Deed::CloseContainer(bag.number)));
+    }
+
+    fn next_bag(&mut self, world: &World, body: &Container) -> Option<(u8, u16)> {
+        if self.whose != Whose::Prey {
+            return None;
+        }
+        // Count bags, not slots: taking a thing shifts the slots, and two
+        // bags side by side may have the same item number.
+        let seen = self.searched.get_mut(self.bags.len())?;
+        let mut bags = body.items.iter().enumerate().filter(|(_, it)| is_container(world, it.id));
+        let (slot, item) = bags.nth(*seen)?;
+        *seen += 1;
+        Some((slot as u8, item.id))
+    }
+
     /// It opened nothing, or closed again. Whoever was drawn away meanwhile asks once more:
     /// the server opens a body only for one who stands beside it. Returns whether it does.
     fn asks_again(&mut self) -> bool {
         let again = self.moved && self.asks < ASKS_FOR_A_BODY;
         if again {
             (self.asked, self.open, self.moving, self.held) = (None, None, None, None);
+            self.searched = [0; 2];
         }
         again
     }
@@ -399,10 +442,11 @@ pub struct Pack {
     pub shops: super::shopping::Memory,
     pub(super) depot: super::depot::State,
     pub(super) kept: Option<(u16, u32)>,
+    pub(super) prey_find: Option<u16>,
     /// Those it hunts with take turns with the bodies.
     pub band: Option<(std::rc::Rc<std::cell::RefCell<super::band::Bands>>, u32)>,
     /// Windows that may still open after the bot has turned away.
-    late: Vec<(u8, u16, f64)>,
+    late: Vec<Opening>,
 }
 
 impl Pack {
@@ -451,13 +495,13 @@ impl Pack {
     }
 
     pub(super) fn window(&self, world: &World) -> Option<u8> {
-        let body = self.job.as_ref().and_then(|job| job.asked).map(|(number, _, _)| number);
+        let body = self.job.as_ref().and_then(|job| job.asked.map(|ask| ask.number).or(job.open));
         let quiver = self.quiver_asked.map(|(number, _)| number);
         free_number(world, [body, quiver], &self.late)
     }
 
     pub(super) fn expect_late(&mut self, number: u8, item: u16, now: f64) {
-        self.late.push((number, item, now));
+        self.late.push(Opening { number, item, since: now, in_body: false });
     }
 
     /// Whether something is on its way out of a body, and the server has not answered yet.
@@ -538,23 +582,20 @@ impl Pack {
 
     /// Keeps the backpack open: that is how the bot knows what it carries.
     pub fn tick(&mut self, world: &World, knowledge: &Knowledge, now: f64, rng: &mut Rng, out: &mut Vec<Deed>) {
-        self.late.retain(|(_, _, asked)| now - asked <= 10.0);
-        let opened = |(number, item, _): &(u8, u16, f64)| {
-            world.containers.get(number).is_some_and(|c| c.item.is_some_and(|it| it.id == *item))
-        };
-        if let Some(i) = self.late.iter().position(opened) {
+        if let Some(i) = self.late.iter().position(|ask| ask.opened(world).is_some()) {
             if self.hands_free(now) && now >= self.depot.next_request {
-                out.push(Deed::CloseContainer(self.late.remove(i).0));
+                out.push(Deed::CloseContainer(self.late.remove(i).number));
                 self.depot.asks(now, rng);
             }
             return;
         }
+        self.late.retain(|ask| now - ask.since <= 10.0);
         let Some(bag) = world.inventory[BACK] else { return };
         if self.bag.is_some_and(|number| !world.containers.contains_key(&number)) {
             self.bag = None;
         }
         // A body it has walked away from keeps its hands no longer than any other.
-        if self.job.as_ref().is_some_and(|job| now - job.since > JOB_SECONDS) {
+        if self.job.as_ref().is_some_and(|job| job.expired(now)) {
             self.drop_job(out);
         }
         if self.bag.is_some() {
@@ -569,6 +610,7 @@ impl Pack {
                 (self.bag, self.asked) = (Some(number), None);
             } else if now - at > ANSWER_SECONDS {
                 // No answer, or it was open already and this closed it: once more.
+                self.expect_late(number, bag.id, at);
                 (self.asked, self.next_try) = (None, Some(now + rng.range(1.0, 3.0)));
             }
             return;
@@ -899,7 +941,7 @@ impl Pack {
             || def.keep.contains(&name)
             || knowledge.food(item).is_some()
             || world.rules.things.coin(&name) > 0
-            || items.get(item).is_some_and(|t| t.group == ItemGroup::Container || t.kind == ItemKind::Container)
+            || is_container(world, item)
             || self.needs_gear(world, item)
         {
             return false;
@@ -1241,14 +1283,17 @@ impl Pack {
 
     pub(super) fn leave_prey(&mut self, out: &mut Vec<Deed>) {
         self.bodies.retain(|lies| lies.whose != Whose::Prey);
-        if self.job.as_ref().is_some_and(|job| job.whose == Whose::Prey) {
+        if self.at_prey() {
             self.drop_job(out);
         }
     }
 
+    pub(super) fn at_prey(&self) -> bool {
+        self.job.as_ref().is_some_and(|job| job.whose == Whose::Prey)
+    }
+
     pub(super) fn has_prey(&self) -> bool {
-        let job = self.job.as_ref().map(|job| job.whose);
-        job.into_iter().chain(self.bodies.iter().map(|lies| lies.whose)).any(|whose| whose == Whose::Prey)
+        self.at_prey() || self.bodies.iter().any(|lies| lies.whose == Whose::Prey)
     }
 
     pub fn has_bodies_of_its_own(&self) -> bool {
@@ -1369,10 +1414,15 @@ impl Pack {
         out: &mut Vec<Deed>,
     ) -> bool {
         let Some(here) = world.pos else { return false };
-        let near = |at: Position| at.z == here.z && at.distance(here) <= world.rules.things.reach;
+        let near = |whose: Whose, at: Position| {
+            whose.is_its_own()
+                && whose != Whose::Prey
+                && at.z == here.z
+                && at.distance(here) <= world.rules.things.reach
+        };
         let one = match &self.job {
-            Some(job) => job.whose.is_its_own() && near(job.at),
-            None => self.bodies.iter().any(|l| l.whose.is_its_own() && l.since <= now && near(l.at)),
+            Some(job) => near(job.whose, job.at),
+            None => self.bodies.iter().any(|l| l.since <= now && near(l.whose, l.at)),
         };
         one && self.loot(def, world, knowledge, mover, rng, hold, now, out)
     }
@@ -1392,8 +1442,31 @@ impl Pack {
         now: f64,
         out: &mut Vec<Deed>,
     ) -> bool {
+        self.loot_with(def, None, world, knowledge, mover, rng, hold, now, out)
+    }
+
+    /// Only the quiet turn after a fight allows searching prey. Its reflexes say
+    /// which potions and runes the bot can use.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn loot_with(
+        &mut self,
+        def: &Loot,
+        calm: Option<&ReflexDefs>,
+        world: &World,
+        knowledge: &Knowledge,
+        mover: &mut Mover,
+        rng: &mut Rng,
+        hold: bool,
+        now: f64,
+        out: &mut Vec<Deed>,
+    ) -> bool {
         let Some(here) = world.pos else { return false };
-        if !self.has_bodies() {
+        let allowed = |whose| calm.is_some() || whose != Whose::Prey;
+        let has_bodies = match &self.job {
+            Some(job) => allowed(job.whose),
+            None => self.bodies.iter().any(|lies| allowed(lies.whose)),
+        };
+        if !has_bodies {
             return false;
         }
         let room = def.has_room(world);
@@ -1410,7 +1483,7 @@ impl Pack {
         self.follows_the_piles(world, now);
         if self.job.is_none() {
             // A body that is not the bot's yet (a thief's find) waits its moment.
-            let ripe = |lies: &Lies| lies.since <= now && (self.free || lies.whose.is_its_own());
+            let ripe = |lies: &Lies| lies.since <= now && (self.free || lies.whose.is_its_own()) && allowed(lies.whose);
             let ripe = (0..self.bodies.len()).filter(|i| ripe(&self.bodies[*i]));
             let nearest = ripe.min_by_key(|i| self.bodies[*i].at.distance(here));
             let Some(i) = nearest else { return false };
@@ -1422,7 +1495,7 @@ impl Pack {
             // A look at what fell, then the hands.
             self.hands_free_at = self.hands_free_at.max(now + rng.range(0.3, 1.0));
         }
-        if self.job.as_ref().is_some_and(|job| now - job.since > JOB_SECONDS) {
+        if self.job.as_ref().is_some_and(|job| job.expired(now)) {
             self.drop_job(out);
             return false;
         }
@@ -1454,44 +1527,59 @@ impl Pack {
         }
         let pause = |rng: &mut Rng| rng.range(0.3, 0.9);
         let asked = [self.asked, self.quiver_asked].map(|asked| asked.map(|(number, _)| number));
-        let Some(number) = job.open else {
+        if let Some(ask) = job.asked {
+            if ask.opened(world).is_some() {
+                if ask.in_body {
+                    job.bags.push(ask);
+                    if let Some(seen) = job.searched.get_mut(job.bags.len()) {
+                        *seen = 0;
+                    }
+                } else {
+                    job.open = Some(ask.number);
+                }
+                job.asked = None;
+            } else if now - ask.since > ANSWER_SECONDS {
+                if ask.in_body {
+                    self.late.extend(job.asked.take());
+                } else if !job.asks_again() {
+                    self.job = None;
+                }
+            }
+            return self.job.is_some();
+        }
+        let Some(mut number) = job.open else {
             let a_players = |item: u16| things.is_a_players_body(&world.items().name(item).to_lowercase());
             let may = self.players_too || matches!(job.whose, Whose::Beaten | Whose::Prey);
             let body = job.pile.above.and_then(|above| bodies_on(world, job.at).get(above).copied());
             let body = body.filter(|(_, item)| may || !a_players(*item));
-            let asked_for = job.asked;
-            match asked_for {
-                None => match body.zip(free_number(world, asked, &self.late)) {
-                    Some(((stack, item_id), index)) => {
-                        out.push(Deed::UseItem { at: Place::Ground { pos: job.at, stack }, item_id, index });
-                        job.asked = Some((index, item_id, now));
-                        job.moved = false;
-                        job.asks += 1;
-                        self.asks_and_waits(now, pause(rng));
-                    }
-                    // Rotted away, or somebody carried it off.
-                    None => self.job = None,
-                },
-                // Open, and the body it asked for rather than something else
-                // that came to sit under the same number.
-                Some((number, item, _))
-                    if world.containers.get(&number).is_some_and(|c| c.item.is_some_and(|it| it.id == item)) =>
-                {
-                    job.open = Some(number);
-                }
-                // Nothing in it, or not the bot's to open.
-                Some((_, _, at)) if now - at > ANSWER_SECONDS && !job.asks_again() => self.job = None,
-                Some(_) => {}
-            }
-            return self.job.is_some();
+            let Some(((stack, item_id), index)) = body.zip(free_number(world, asked, &self.late)) else {
+                self.job = None;
+                return false;
+            };
+            out.push(Deed::UseItem { at: Place::Ground { pos: job.at, stack }, item_id, index });
+            job.asked = Some(Opening { number: index, item: item_id, since: now, in_body: false });
+            job.moved = false;
+            job.asks += 1;
+            self.asks_and_waits(now, pause(rng));
+            return true;
         };
-        let Some(body) = world.containers.get(&number) else {
+        let Some(mut body) = world.containers.get(&number) else {
+            job.close_bags(out);
             let again = job.asks_again();
             if !again {
                 self.job = None;
             }
             return again;
         };
+        let prey = job.whose == Whose::Prey;
+        for ask in &job.bags {
+            let Some(bag) = ask.opened(world) else {
+                job.bags.retain(|ask| ask.opened(world).is_some());
+                self.drop_job(out);
+                return false;
+            };
+            (number, body) = (ask.number, bag);
+        }
         // Something is gone that the bot did not take: whoever stands at the
         // body took it, if it is only one who does. Taking a friend's things back is no theft.
         let its_own = job.whose.is_its_own() && job.whose != Whose::Prey;
@@ -1523,6 +1611,10 @@ impl Pack {
                 job.moving = None;
                 if let Some(was) = job.in_bag.take() {
                     let received = taken.min(have.saturating_sub(was));
+                    if prey && received > 0 && !job.told {
+                        self.prey_find = Some(item);
+                        job.told = true;
+                    }
                     self.shops.took_to_sell(item, to_sell.min(received));
                     if received == 0 || !self.collectible(def, world, knowledge, item) {
                         return true;
@@ -1549,6 +1641,7 @@ impl Pack {
             && body.item.is_some_and(|corpse| !things.is_a_players_body(&world.items().name(corpse.id).to_lowercase()));
         let throwable = |item: &Item| world.item_types().arms(item.id).is_some_and(thrown);
         let throws = |item: &Item| needs_throws && throwable(item);
+        let uses = |id| prey && calm.is_some_and(|defs| self.uses_supply(world, knowledge, defs, id));
         // What is taken to be kept, and what only because a shop pays for it.
         let kept = |item: &ot_game::Item| {
             let name = world.items().name(item.id).to_lowercase();
@@ -1576,7 +1669,7 @@ impl Pack {
                 .map_or(0, |own| item.count().min(things.pile - own.count()))
         };
         let available = |(slot, item): (usize, &Item)| {
-            if throwable(item) && !self.can_use(world, item.id) {
+            if (prey && is_container(world, item.id)) || (throwable(item) && !self.can_use(world, item.id)) {
                 return None;
             }
             let count = fits(item);
@@ -1587,50 +1680,96 @@ impl Pack {
             {
                 return None;
             }
-            if !own_monster && self.collectible(def, world, knowledge, item.id) {
+            if !own_monster && !prey && self.collectible(def, world, knowledge, item.id) {
                 return None;
             }
             Some((slot, *item, count))
         };
         let mut choices = body.items.iter().enumerate().filter_map(available);
-        let wanted = choices
-            .clone()
-            .find_map(|(slot, item, count)| {
-                if kept(&item) || self.is_better(world, item.id) {
-                    return Some((slot, count, 0));
-                }
-                self.to_sell(def, world, knowledge, here, item.id).then_some((slot, count, count))
+        let mut wanted = choices.clone().filter_map(|(slot, item, count)| {
+            if kept(&item) || self.is_better(world, item.id) || uses(item.id) {
+                return Some((slot, count, 0));
+            }
+            self.to_sell(def, world, knowledge, here, item.id).then_some((slot, count, count))
+        });
+        let wanted = if prey {
+            wanted.min_by_key(|&(slot, _, sell)| {
+                let item = &body.items[slot];
+                let price = if sell > 0 { self.shops.bid(knowledge, here, item.id) } else { 0 };
+                let ordinary = !self.is_better(world, item.id);
+                (std::cmp::Reverse(coin(item)), std::cmp::Reverse(price), ordinary, knowledge.food(item.id).is_some())
             })
-            .or_else(|| {
-                if !own_monster || self.depot.limits.is_none() {
-                    return None;
-                }
-                let kept = self.collection(def, world, knowledge);
-                choices.find_map(|(slot, item, fits)| {
-                    let n = fits.min(self.take_for_box(def, world, knowledge, item, &kept));
-                    (n > 0).then_some((slot, n, n))
-                })
-            });
+        } else {
+            wanted.next()
+        }
+        .or_else(|| {
+            if !own_monster || self.depot.limits.is_none() {
+                return None;
+            }
+            let kept = self.collection(def, world, knowledge);
+            choices.find_map(|(slot, item, fits)| {
+                let n = fits.min(self.take_for_box(def, world, knowledge, item, &kept));
+                (n > 0).then_some((slot, n, n))
+            })
+        });
         let bag_open = self.knows_its_bag(world);
-        match (wanted, self.job.as_mut()) {
-            (Some((slot, count, for_a_shop)), Some(job)) => {
+        let Some(job) = self.job.as_mut() else { return false };
+        match wanted {
+            Some((slot, count, for_a_shop)) => {
                 let item = body.items[slot];
                 let from = Place::Held { container: number, index: slot as u8 };
                 out.push(Deed::MoveThing { from, item_id: item.id, to: Place::Worn(BACK), count: count as u8 });
                 if count < item.count() {
                     job.stuck.push(item.id);
                 }
-                job.in_bag = (for_a_shop > 0 && bag_open).then(|| in_bag(item.id));
+                // Besides shop finds, remember upgrades and coins worth more than a full pile of gold.
+                let dear =
+                    prey && (coin(&item) > things.pile || gear::improves(world, &self.vocation, item.id).is_some());
+                job.in_bag = ((for_a_shop > 0 || dear) && bag_open).then(|| in_bag(item.id));
                 job.moving = Some((left(item.id), item.id, now, for_a_shop));
                 self.asks_and_waits(now, pause(rng));
             }
-            _ => {
-                out.push(Deed::CloseContainer(number));
-                self.job = None;
-                self.hands_free_at = now + pause(rng);
+            None => {
+                let next =
+                    job.next_bag(world, body).and_then(|bag| free_number(world, asked, &self.late).map(|n| (bag, n)));
+                if let Some(((slot, item_id), index)) = next {
+                    let at = Place::Held { container: number, index: slot };
+                    out.push(Deed::UseItem { at, item_id, index });
+                    job.asked = Some(Opening { number: index, item: item_id, since: now, in_body: true });
+                    self.asks_and_waits(now, pause(rng));
+                } else {
+                    out.push(Deed::CloseContainer(number));
+                    if job.bags.pop().is_none() {
+                        self.job = None;
+                    }
+                    self.hands_free_at = now + pause(rng);
+                }
             }
         }
         true
+    }
+
+    fn uses_supply(&self, world: &World, knowledge: &Knowledge, defs: &ReflexDefs, id: u16) -> bool {
+        let name = world.items().name(id);
+        let potion = defs.heal.as_ref().is_some_and(|heal| {
+            heal.potions
+                .iter()
+                .chain(&heal.mana_potions)
+                .any(|p| p.name.eq_ignore_ascii_case(name) && p.fits(self.vocation(), world.stats.level))
+        });
+        let rune = defs.strike.as_ref().is_some_and(|strike| {
+            strike
+                .runes
+                .iter()
+                .any(|r| r.usable(world, &knowledge.runes, self.vocation()).is_some_and(|spell| spell.rune_id == id))
+        });
+        potion
+            || rune
+            || world.items().arms(id).is_some_and(|a| {
+                a.kind == WeaponKind::Ammunition
+                    && self.can_use(world, id)
+                    && self.shoots(world, |i| self.shops.for_sale(i) > 0).is_some_and(|kind| is_ammo(a, &kind))
+            })
     }
 
     /// The hunt is over or was broken off: what lies there stays there.
@@ -1644,20 +1783,22 @@ impl Pack {
     /// Turns away from the body in hand: closes it, or remembers to close it
     /// should the server still open it.
     fn drop_job(&mut self, out: &mut Vec<Deed>) {
-        let Some(job) = self.job.take() else { return };
-        match (job.open, job.asked) {
-            (Some(number), _) => out.push(Deed::CloseContainer(number)),
-            (None, Some(asked)) => self.late.push(asked),
-            (None, None) => {}
-        }
+        let Some(mut job) = self.job.take() else { return };
+        job.close_bags(out);
+        out.extend(job.open.map(Deed::CloseContainer));
+        self.late.extend(job.asked);
     }
+}
+
+fn is_container(world: &World, id: u16) -> bool {
+    world.items().get(id).is_some_and(|t| t.group == ItemGroup::Container || t.kind == ItemKind::Container)
 }
 
 /// A container number nobody uses: the lowest, as a client would pick. Those `asked` for
 /// are as good as in use, and so are those of bodies it has turned away from, which may
 /// still open.
-fn free_number(world: &World, asked: [Option<u8>; 2], late: &[(u8, u16, f64)]) -> Option<u8> {
-    let waits = |number: u8| late.iter().any(|(asked, ..)| *asked == number);
+fn free_number(world: &World, asked: [Option<u8>; 2], late: &[Opening]) -> Option<u8> {
+    let waits = |number: u8| late.iter().any(|ask| ask.number == number);
     let free =
         |number: &u8| !world.containers.contains_key(number) && !asked.contains(&Some(*number)) && !waits(*number);
     (0..world.rules.things.containers).find(free)
@@ -2468,7 +2609,24 @@ pub(crate) mod tests {
         world.containers.insert(1, Container::default());
         assert_eq!(free_number(&world, [None, None], &[]), Some(0));
         assert_eq!(free_number(&world, [Some(0), Some(2)], &[]), Some(3));
-        assert_eq!(free_number(&world, [Some(0), None], &[(2, 600, 0.0)]), Some(3), "a body may still open there");
+        let late = Opening { number: 2, item: 600, since: 0.0, in_body: false };
+        assert_eq!(free_number(&world, [Some(0), None], &[late]), Some(3), "a body may still open there");
+    }
+
+    #[test]
+    fn a_late_answer_for_the_worn_backpack_keeps_its_number() {
+        let mut world = crate::world::tests::world();
+        world.inventory[BACK] = Some(Item::new(BACKPACK));
+        let mut pack = Pack { next_try: Some(0.0), ..Pack::default() };
+        let (town, mut rng, mut out) = (Knowledge::default(), Rng::seeded(1), Vec::new());
+        pack.tick(&world, &town, 1.0, &mut rng, &mut out);
+        assert_eq!(out, [Deed::UseItem { at: Place::Worn(BACK), item_id: BACKPACK, index: 0 }]);
+        out.clear();
+        pack.tick(&world, &town, 4.0, &mut rng, &mut out);
+        assert_eq!(pack.window(&world), Some(1));
+        world.containers.insert(0, Container { item: Some(Item::new(BACKPACK)), ..Default::default() });
+        pack.tick(&world, &town, 5.0, &mut rng, &mut out);
+        assert_eq!(out, [Deed::CloseContainer(0)]);
     }
 
     #[test]
@@ -2606,6 +2764,94 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn crystal_coins_from_a_monster_count_at_the_shop_and_the_bank_but_bags_stay_shut() {
+        use crate::brain::{banking, shopping, Behavior};
+        use crate::world::tests::{world, DEAD_RAT, POTION};
+        const CRYSTAL: u16 = 11;
+        let mut world = world();
+        let mut types = world.items().clone();
+        types.add(ot_data::ItemType { id: BACKPACK, kind: ItemKind::Container, ..Default::default() });
+        types.add(ot_data::ItemType { id: CRYSTAL, flags: flag::STACKABLE, ..Default::default() });
+        types.set_name(CRYSTAL, "crystal coin");
+        world.set_items_for_tests(std::rc::Rc::new(types));
+        world.stats.free_capacity = 10_000;
+        let files = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../behavior");
+        let defs = Behavior::load(&files, &[], world.rules).unwrap().pack;
+        let loot = defs.loot.unwrap();
+        let coins = Item { id: CRYSTAL, subtype: Some(2) };
+        let at = world.pos.unwrap();
+        for whose in [Whose::Own, Whose::Others, Whose::Found, Whose::Beaten] {
+            let job = Job { at, open: Some(1), whose, ..Default::default() };
+            let mut pack = Pack { job: Some(job), ..Pack::default() }.with_open_bag(0);
+            world.containers.insert(0, Container { capacity: 10, ..Default::default() });
+            let items = vec![Item::new(BACKPACK), Item::new(POTION), coins];
+            world.containers.insert(1, Container { item: Some(Item::new(DEAD_RAT)), items, ..Default::default() });
+            let mut out = Vec::new();
+            for now in 1..=3 {
+                pack.loot(
+                    &loot,
+                    &world,
+                    &Knowledge::default(),
+                    &mut Mover::default(),
+                    &mut Rng::seeded(1),
+                    false,
+                    f64::from(now),
+                    &mut out,
+                );
+                if now == 1 {
+                    assert!(matches!(out[..], [Deed::MoveThing { item_id: CRYSTAL, count: 2, .. }]));
+                    world.containers.get_mut(&1).unwrap().items.pop();
+                    world.containers.get_mut(&0).unwrap().items.push(coins);
+                }
+            }
+            assert_eq!(out[1..], [Deed::CloseContainer(1)]);
+            assert_eq!(shopping::gold(&world, pack.carried(&world)), 20_000);
+            assert_eq!(banking::surplus(&pack, &world, defs.savings), 20_000 - defs.savings.unwrap().pocket);
+        }
+    }
+
+    #[test]
+    fn prey_in_reach_does_not_send_a_fighting_bot_to_a_distant_monster() {
+        let (mut world, town, loot) = a_nugget_for_the_box();
+        let here = world.pos.unwrap();
+        let fight = here.offset(-2, 0).unwrap();
+        let mut pack = Pack::default().with_a_body(here.offset(4, 0).unwrap(), true);
+        pack.prey_fell(&world, 1, Some((here, 0)), 0.0);
+        let (mut mover, mut rng, mut out) = (Mover::default(), Rng::seeded(1), Vec::new());
+        mover.go(fight, 0, 0.0);
+        assert!(!pack.loot_in_reach(&loot, &world, &town, &mut mover, &mut rng, false, 1.0, &mut out));
+        assert_eq!(mover.goal(), Some(fight));
+        assert!(pack.job.is_none());
+
+        // With only prey left, even the check for room waits until the fight is over.
+        pack.bodies.retain(|lies| lies.whose == Whose::Prey);
+        world.stats.free_capacity = 0;
+        assert!(!pack.loot(&loot, &world, &town, &mut mover, &mut rng, false, 2.0, &mut out));
+        assert!(pack.has_prey());
+    }
+
+    #[test]
+    fn prey_supplies_must_suit_the_archer_and_its_level() {
+        let files = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../behavior");
+        let mut world = crate::world::tests::world();
+        let defs = crate::brain::Behavior::load(&files, &[], world.rules).unwrap().reflexes;
+        let mut types = items();
+        types.set_name(11, "strong health potion");
+        types.set_name(12, "great health potion");
+        world.set_items_for_tests(std::rc::Rc::new(types));
+        let pack = Pack::of("paladin");
+        let uses = |world: &World, id| pack.uses_supply(world, &Knowledge::default(), &defs, id);
+        assert!(!uses(&world, ARROW));
+        world.inventory[WEAPON_HAND] = Some(Item::new(BOW));
+        assert!(uses(&world, ARROW));
+        world.stats.level = 49;
+        assert!(!uses(&world, 11));
+        world.stats.level = 80;
+        assert!(uses(&world, 11));
+        assert!(!uses(&world, 12));
+    }
+
+    #[test]
     fn nobody_is_blamed_for_taking_from_hunted_prey() {
         let (mut world, town, loot) = a_nugget_for_the_box();
         let at = world.pos.unwrap();
@@ -2614,7 +2860,17 @@ pub(crate) mod tests {
         for (whose, blamed) in [(Whose::Beaten, Some("Visitor")), (Whose::Prey, None)] {
             let job = Job { at, open: Some(1), held: Some(1), whose, ..Default::default() };
             let mut pack = Pack { job: Some(job), ..Default::default() };
-            pack.loot(&loot, &world, &town, &mut Mover::default(), &mut Rng::seeded(1), false, 1.0, &mut Vec::new());
+            pack.loot_with(
+                &loot,
+                Some(&ReflexDefs::default()),
+                &world,
+                &town,
+                &mut Mover::default(),
+                &mut Rng::seeded(1),
+                false,
+                1.0,
+                &mut Vec::new(),
+            );
             assert_eq!(pack.robbed_by.as_deref(), blamed);
         }
     }

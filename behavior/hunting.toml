@@ -62,7 +62,7 @@ careful_minutes = 30 # after a death it runs sooner for this long
 # server's own food script.
 
 [pack.loot]
-take = ["gold coin", "platinum coin"]
+take = ["gold coin", "platinum coin", "crystal coin"]
 free_ounces = 30  # with less room, leave bodies alone except for spears the bot needs
 food = 12    # take food only while carrying fewer than this many pieces
 effort = 30  # keep ingredients and equipment above this effort to find one

@@ -245,7 +245,7 @@ impl Talker {
                 // A player's body may be the bot's own. It cannot tell whose it was.
                 let found = match from {
                     Place::Ground { .. } => true,
-                    Place::Held { container, .. } if pack.is_taking() => {
+                    Place::Held { container, .. } if pack.is_taking() && !pack.at_prey() => {
                         world.containers.get(container).and_then(|c| c.item).is_some_and(|body| {
                             !world.rules.things.is_a_players_body(&world.items().name(body.id).to_lowercase())
                         })
