@@ -131,6 +131,8 @@ struct CompanyReport {
     /// None until we see our own shield for the first time this session.
     in_party: Option<bool>,
     invitations: HashSet<String>,
+    /// A player's shield can arrive before ours, and the player be gone by then. Until when it still counts.
+    player_until: Option<f64>,
     /// An unresolved shield or a mark that disappeared in this frame.
     warning: bool,
 }
@@ -230,9 +232,13 @@ impl Bands {
     // A shield can outlast sight of the other members. When we cannot tell
     // who is in a bot's mixed party, leave all real players alone.
     pub(super) fn may_be_with_us(&self, key: &str) -> bool {
-        self.company
-            .values()
-            .any(|c| c.companion.as_deref() == Some(key) || c.warning || c.invitations.contains(key) || c.with_player)
+        self.company.values().any(|c| {
+            c.companion.as_deref() == Some(key)
+                || c.warning
+                || c.invitations.contains(key)
+                || c.with_player
+                || c.player_until.is_some()
+        })
     }
 
     fn band_of(&self, owner: u32) -> Option<&Band> {
@@ -1086,6 +1092,11 @@ impl Brain {
                 company.see_mark(name, c.party_shield, bot);
             }
         }
+        let clock = (self.clock)();
+        if company.with_player {
+            company.player_until = Some(clock + 60.0);
+        }
+        company.player_until.take_if(|until| clock >= *until);
     }
 
     /// Tell the band before a goodbye or death too. A warning belongs to the band
