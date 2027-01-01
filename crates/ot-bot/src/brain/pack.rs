@@ -3101,7 +3101,8 @@ pub(crate) mod tests {
         world
             .containers
             .insert(index, Container { item: Some(Item::new(BAG)), has_parent: true, items, ..Default::default() });
-        assert!(matches!(run(&mut nested, &world, 3.0)[..], [Deed::MoveThing { item_id: GEM, .. }]));
+        assert!(run(&mut nested, &world, 3.0).is_empty(), "it sees that the bag is open");
+        assert!(matches!(run(&mut nested, &world, 5.0)[..], [Deed::MoveThing { item_id: GEM, .. }]));
         world.containers.remove(&index);
         world.containers.get_mut(&1).unwrap().items = loose;
         world.containers.get_mut(&0).unwrap().items.push(vial);
