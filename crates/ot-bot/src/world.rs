@@ -432,9 +432,8 @@ impl World {
             Report::VipLogin(guid) | Report::VipLogout(guid) => {
                 if let Some(entry) = self.watched.get_mut(&guid) {
                     let online = matches!(msg, Report::VipLogin(_));
-                    if online != entry.online {
-                        entry.login_at = online.then_some(now);
-                    }
+                    // Told again of somebody already online, they may have died and come back.
+                    entry.login_at = (online && !entry.online).then_some(now);
                     entry.online = online;
                 }
             }

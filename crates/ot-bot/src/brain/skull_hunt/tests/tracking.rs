@@ -624,12 +624,15 @@ fn disabled_and_unsupported_keep_whole_turns_and_the_random_streams() {
 
 #[test]
 fn only_the_player_watched_online_long_enough_has_already_waited() {
-    for login in [Some(0.0), Some(880.0), None] {
+    for (login, again) in [(Some(0.0), false), (Some(0.0), true), (Some(880.0), false), (None, false)] {
         let (mut brain, mut world) = ready("Ana");
         if let Some(at) = login {
             report(&mut brain, &mut world, Report::VipLogin(7), at);
         } else {
             report(&mut brain, &mut world, Report::VipState { guid: 7, name: "Ana".into(), online: true }, 0.0);
+        }
+        if again {
+            report(&mut brain, &mut world, Report::VipLogin(7), 880.0);
         }
         // A friend's word can bring the search forward, even just after login.
         let news = crate::brain::skull_hunt::sightings::News { level: 25.0, place: None };
@@ -641,7 +644,7 @@ fn only_the_player_watched_online_long_enough_has_already_waited() {
         appears(&mut world, ANA + 1, "Dan", Position::new(121, 100, 7));
         assert!(!turn(&mut brain, &world, 901.0).contains(&Deed::Attack(ANA)));
         assert!(brain.skull_hunt.meetings["dan"].wait_until > 901.0);
-        let waited = login == Some(0.0);
+        let waited = login == Some(0.0) && !again;
         assert_eq!(brain.skull_hunt.meetings["ana"].wait_until <= 901.0, waited);
         assert_eq!(turn(&mut brain, &world, 902.0).contains(&Deed::Attack(ANA)), waited);
     }
