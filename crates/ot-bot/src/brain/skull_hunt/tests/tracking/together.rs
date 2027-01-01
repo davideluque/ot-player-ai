@@ -458,8 +458,16 @@ fn putting_off_an_ordinary_gathering_keeps_the_new_question() {
     assert!(ben.status.activity.contains("looking for company"));
     let _cam = friend(&ben, 2, "Cam");
     ben.rng = willing();
-    turn(&mut ben, &world, 900.0);
-    asked(&mut ben, &world, "Cam", 906.0);
+    let mut said = turn(&mut ben, &world, 900.0);
+    let question = ben.shared.bands.borrow().question(2);
+    let state = (ben.status.activity.clone(), ben.news(), ben.shared.bands.borrow().members(1));
+    assert!(question.is_some(), "{said:?} {state:?}");
+    for now in 901..=912 {
+        said.extend(turn(&mut ben, &world, f64::from(now)));
+    }
+    let text = "lets get Ana".to_string();
+    let lost = format!("{said:?} {state:?} idle {}", ben.voice.is_idle());
+    assert!(said.contains(&Deed::Say(Speech::Private { to: "Cam".into(), text })), "{lost}");
 }
 
 #[test]
