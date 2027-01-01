@@ -171,6 +171,7 @@ impl Call {
         } else if !coming && full {
             Some("three already went")
         } else if forbidden
+            || brain.mood.victim(&self.name)
             || people.picked_on(&self.name, now)
             || people.tie(&self.name).good()
             || brain.skull_hunt.fought(&name)
@@ -276,6 +277,7 @@ impl Brain {
             let calls = self.reflexes.went_on(id)
                 && now - last <= LET_GO_SECONDS
                 && may_fight(&foe.name)
+                && !self.mood.victim(&foe.name)
                 && !people.picked_on(&foe.name, *last)
                 && !people.helped_against(&foe.name, *last)
                 && !self.shared.on_island(world)

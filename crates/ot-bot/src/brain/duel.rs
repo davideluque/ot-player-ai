@@ -642,10 +642,15 @@ impl Brain {
         self.remember_skull_mark(world);
         self.check_mood(world, now);
         if self.bored() || self.mood_over() {
-            let allowed =
-                self.target(world).is_some_and(|foe| self.mood_allows(world, foe, &self.shared.people.borrow(), now));
+            let may = |foe: &Creature| self.mood_allows(world, foe, &self.shared.people.borrow(), now);
+            let allowed = self.target(world).is_some_and(may);
+            if self.bored() && self.prowl.following().is_some_and(|id| !world.creatures.get(&id).is_some_and(may)) {
+                self.prowl.forget(&mut self.mover);
+            }
             if self.bored() || !allowed {
-                self.reflexes.keep_the_peace(world, |_| allowed, out);
+                if self.reflexes.keep_the_peace(world, |_| allowed, out) {
+                    self.mover.stop();
+                }
                 return;
             }
         }
@@ -712,6 +717,18 @@ impl Brain {
         Fight { here, nearby, brave, bare, careful, harmless, walking, response }
     }
 
+    pub(super) fn duel_supplies(
+        &self,
+        around: &pieces::Surroundings,
+        mana: f64,
+        by_wand: bool,
+        with: Option<ot_game::rules::FightsWith>,
+        now: f64,
+    ) -> Supplies {
+        let magic = by_wand || with == Some(ot_game::rules::FightsWith::Wand);
+        self.reflexes.supplies(&self.behavior.reflexes, around, &self.pack, magic.then_some(mana), now)
+    }
+
     fn face_players(
         &mut self,
         world: &World,
@@ -737,7 +754,6 @@ impl Brain {
         let at_it = blows.len() + monsters;
         let reaction = self.reflexes.pace.seconds(pace::trouble(reflexes::health_share(world), at_it));
         // A player at it: sized up, and then warned, left, run from or fought.
-        let magic = by_wand || with == Some(ot_game::rules::FightsWith::Wand);
         let bored = self.bored();
         let over = self.mood_over();
         if !bored && !over {
@@ -747,7 +763,7 @@ impl Brain {
         let supplies = if searching
             || world.visible_creatures().any(|c| c.kind == CreatureKind::Player && c.id != world.player_id)
         {
-            self.reflexes.supplies(defs, &around, &self.pack, magic.then_some(mana), now)
+            self.duel_supplies(&around, mana, by_wand, with, now)
         } else {
             Supplies::default()
         };
@@ -775,11 +791,13 @@ impl Brain {
         // A blow at the bot is enough for its own defence.
         let may_defend = !bored && self.behavior.temperaments.real_players != RealPlayers::Off;
         let online = Rc::clone(&self.shared.online);
-        let may_fight = |name: &str| may_defend || online.borrow().contains(&name.to_lowercase());
+        let mood = &self.mood;
+        let may_fight =
+            |name: &str| !(over && mood.victim(name)) && (may_defend || online.borrow().contains(&name.to_lowercase()));
         let advice = self.duels.tick(&eye, may_fight, people, (&mut self.voice, out), &mut self.rng, now);
         let Advice { fights, stopped, runs, stays, .. } = advice;
         let (begins, mut easy) = self.quarrels.weigh_quarrels(&eye, people, nearby.gives_way, self.clock, now);
-        let begins = begins && !over;
+        let begins = begins && !over && (!bored || self.fit_to_hunt(world, supplies, now));
         if bored {
             easy.retain(|id| self.mood_allows(world, &world.creatures[id], people, now));
         }

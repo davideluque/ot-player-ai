@@ -888,6 +888,7 @@ impl Brain {
         self.see_party(world, false);
         self.report_company(now);
         self.live(world, now, out);
+        self.remember_victim(world);
         self.report_company(now);
         self.finish_depot_tick(world, now);
         if let Some((item, count)) = self.pack.kept.take() {

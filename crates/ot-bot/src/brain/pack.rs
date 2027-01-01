@@ -1225,10 +1225,14 @@ impl Pack {
         self.job.is_some() || !self.bodies.is_empty()
     }
 
+    pub(super) fn unwatch(&mut self, id: u32) {
+        self.watched = self.watched.filter(|was| was.id != id);
+    }
+
     /// The player it hunted has just fallen. If the `body` is the bot's: where, and how many
     /// lay there already. No other rule gives it a claim to that one.
     pub(super) fn prey_fell(&mut self, world: &World, id: u32, body: Option<(Position, usize)>, now: f64) {
-        self.watched = self.watched.filter(|was| was.id != id);
+        self.unwatch(id);
         let near = |at: Position| world.pos.is_some_and(|here| here.z == at.z && here.distance(at) <= BODY_TILES);
         if let Some((at, below)) = body.filter(|(at, _)| near(*at)) {
             self.bodies.push(Lies { at, since: now, whose: Whose::Prey, pile: Pile::on(below) });
@@ -2598,6 +2602,20 @@ pub(crate) mod tests {
             run(&world, 1.0 + ANSWER_SECONDS + 0.1);
             assert!(!pack.is_taking());
             assert_eq!(pack.shops.for_sale(NUGGET), u32::from(received));
+        }
+    }
+
+    #[test]
+    fn nobody_is_blamed_for_taking_from_hunted_prey() {
+        let (mut world, town, loot) = a_nugget_for_the_box();
+        let at = world.pos.unwrap();
+        crate::brain::tests::appears(&mut world, 0x1000_0010, "Visitor", at.offset(1, 0).unwrap());
+        world.containers.insert(1, Container::default());
+        for (whose, blamed) in [(Whose::Beaten, Some("Visitor")), (Whose::Prey, None)] {
+            let job = Job { at, open: Some(1), held: Some(1), whose, ..Default::default() };
+            let mut pack = Pack { job: Some(job), ..Default::default() };
+            pack.loot(&loot, &world, &town, &mut Mover::default(), &mut Rng::seeded(1), false, 1.0, &mut Vec::new());
+            assert_eq!(pack.robbed_by.as_deref(), blamed);
         }
     }
 

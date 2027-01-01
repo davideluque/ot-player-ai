@@ -1,11 +1,13 @@
 use super::helpers::*;
 use crate::brain::*;
-use crate::world::tests::{HOLE, ME};
-use ot_game::{Condition, Item, PartyMark, Skull};
+use crate::world::tests::{DEAD_HUMAN, HOLE, ME, POTION};
+use ot_game::{Condition, Item, PartyMark, Skull, Slot};
 
 fn ready(island: bool, hunted: f64) -> (Brain, World) {
     let (mut brain, mut world) = among_snakes(island);
     world.rules = Box::leak(Box::new(ot_game::Rules { daily_restart: Some((0, 0)), ..*world.rules }));
+    brain.in_the_game_since = Some(-100.0);
+    world.inventory[Slot::Belt] = Some(Item::new(POTION));
     brain.clock = || 100_000.0;
     brain.shared.name = "Wisp".into();
     brain.shared.born = "Spark".into();
@@ -13,6 +15,8 @@ fn ready(island: bool, hunted: f64) -> (Brain, World) {
     brain.personality.brave = 1.0;
     brain.rng = Rng::seeded(2);
     let behavior = Rc::make_mut(&mut brain.behavior);
+    behavior.reflexes.heal =
+        Some(reflexes::Heal { below: 0.6, potions: vec!["health potion".into()], mana_potions: vec![] });
     behavior.mood = Some(data::MoodDef { days: 7, hours: (1.0, 1.0), now: "wisp".into() });
     behavior.temperaments.real_players = RealPlayers::Full;
     behavior.hunts.far_from_safety = 2;
@@ -52,6 +56,45 @@ fn even_named_outright_it_has_to_be_fit_for_it() {
 }
 
 #[test]
+fn it_must_be_ready_both_to_take_the_mood_and_to_pick_a_fight() {
+    for why in ["hurt", "nothing left", "healing off", "low mana", "just in"] {
+        for already_bored in [false, true] {
+            let (mut brain, mut world) = encounter(true);
+            if already_bored {
+                brain.feels_the_hour(&world, 0.0);
+                assert!(brain.bored());
+            }
+            match why {
+                "hurt" => world.stats.health = 160,
+                "nothing left" => world.inventory[Slot::Belt] = None,
+                "low mana" => {
+                    world.inventory[Slot::LeftHand] = Some(Item::new(crate::world::tests::ROD));
+                    world.stats.mana = 60;
+                }
+                "healing off" => Rc::make_mut(&mut brain.behavior).reflexes.heal = None,
+                _ => brain.in_the_game_since = Some(0.0),
+            }
+            assert!(!strike(&mut brain, &world), "{why}");
+            assert_eq!(brain.bored(), already_bored, "{why}");
+            assert_eq!(brain.shared.bands.borrow().mood_day.is_some(), already_bored, "{why}");
+        }
+    }
+}
+
+#[test]
+fn asked_to_leave_even_off_the_ground() {
+    let (mut brain, mut world) = encounter(true);
+    brain.trip = None;
+    brain.feels_the_hour(&world, 1.0);
+    assert!(brain.bored() && brain.hunting_ground().is_none());
+    world.creatures.get_mut(&ME).unwrap().name = "Wisp".into();
+    asks_for_place(&mut brain, &world, "Visitor", "Ember please go", 1.1);
+    assert!(brain.bored());
+    asks_for_place(&mut brain, &world, "Visitor", "Wisp please go", 1.2);
+    assert!(brain.mood_over() && !brain.giving_way(1.2));
+}
+
+#[test]
 fn only_one_even_if_it_dies_or_goes_home_or_is_called_off() {
     for end in ["time", "death", "logout", "red", "black", "request", "off", "disconnect"] {
         let (mut brain, mut world) = ready(false, 7200.0);
@@ -86,7 +129,7 @@ fn only_one_even_if_it_dies_or_goes_home_or_is_called_off() {
         if end != "disconnect" {
             turn(&mut brain, &world, 1.5);
             assert!(!brain.bored() && !brain.temper.attacks, "{end}");
-            assert!(brain.lasting().contains(&"is their old self again".to_string()), "{end}");
+            assert!(brain.lasting().contains(&"is no longer in a mood for trouble".to_string()), "{end}");
         }
         drop(brain);
         other.feels_the_hour(&elsewhere, 3.0);
@@ -99,8 +142,12 @@ fn only_one_even_if_it_dies_or_goes_home_or_is_called_off() {
 }
 
 fn encounter(passage: bool) -> (Brain, World) {
+    encounter_at(passage, -1)
+}
+
+fn encounter_at(passage: bool, dx: i32) -> (Brain, World) {
     let (brain, mut world) = ready(false, 7200.0);
-    let at = world.pos.unwrap().offset(-1, 0).unwrap();
+    let at = world.pos.unwrap().offset(dx, 0).unwrap();
     appears(&mut world, ANA, "Ember", at);
     world.creatures.get_mut(&ME).unwrap().speed = world.rules.walking.speed_at(8);
     let foe = world.creatures.get_mut(&ANA).unwrap();
@@ -121,9 +168,21 @@ fn strike(brain: &mut Brain, world: &World) -> bool {
 
 #[test]
 fn the_same_gate_before_the_first_blow_and_the_next_even_under_full() {
-    for why in
-        ["real", "offline", "unknown", "unread", "friend", "partner", "weak", "safety", "listed", "peace", "just in"]
-    {
+    for why in [
+        "real",
+        "offline",
+        "unknown",
+        "unread",
+        "friend",
+        "partner",
+        "weak",
+        "safety",
+        "listed",
+        "peace",
+        "just in",
+        "bystander",
+        "another skull",
+    ] {
         for started in [false, true] {
             let (mut brain, mut world) = encounter(started || why != "just in");
             if started {
@@ -133,6 +192,13 @@ fn the_same_gate_before_the_first_blow_and_the_next_even_under_full() {
                 "real" => {
                     brain.shared.bots.borrow_mut().clear();
                     brain.shared.online.borrow_mut().clear();
+                }
+                "bystander" | "another skull" => {
+                    let at = world.pos.unwrap().offset(if why == "bystander" { 1 } else { 4 }, 0).unwrap();
+                    appears(&mut world, ANA + 1, "Visitor", at);
+                    if why == "another skull" {
+                        world.creatures.get_mut(&(ANA + 1)).unwrap().skull = Skull::White;
+                    }
                 }
                 "unknown" => brain.shared.bots.borrow_mut().clear(),
                 "unread" => world.unread = true,
@@ -161,8 +227,43 @@ fn the_same_gate_before_the_first_blow_and_the_next_even_under_full() {
                 assert!(!strike(&mut brain, &world), "{why}");
             }
             assert!(brain.bored() && brain.reflexes.target().is_none(), "{why}");
+            assert!(!brain.mood_allows(&world, &world.creatures[&ANA], &brain.shared.people.borrow(), 4.0), "{why}");
         }
     }
+}
+
+#[test]
+fn the_walk_ends_with_permission_even_before_the_first_blow() {
+    for why in ["offline", "over", "gone"] {
+        let (mut brain, mut world) = encounter_at(true, -4);
+        let at = world.creatures[&ANA].pos;
+        assert!(strike(&mut brain, &world));
+        assert_eq!(brain.mover.goal(), Some(at));
+        match why {
+            "offline" => brain.shared.online.borrow_mut().clear(),
+            "over" => brain.end_mood(),
+            _ => {
+                world.creatures.get_mut(&ANA).unwrap().visible = false;
+                brain.on_events(&world, &[Event::CreatureGone { id: ANA }], 3.5);
+            }
+        }
+        let mut out = Vec::new();
+        brain.keep_the_peace(&world, 4.0, &mut out);
+        assert!(out.contains(&Deed::Attack(0)), "{why}");
+        assert_eq!(brain.mover.goal(), None, "{why}");
+    }
+}
+
+#[test]
+fn it_does_not_follow_an_unseen_player_in_a_mood() {
+    let (mut brain, mut world) = encounter_at(true, -4);
+    let at = world.pos.unwrap().offset(2, 0).unwrap();
+    appears(&mut world, ANA + 1, "Visitor", at);
+    assert!(!strike(&mut brain, &world));
+    assert_eq!(brain.prowl.following(), Some(ANA));
+    world.creatures.get_mut(&ANA).unwrap().visible = false;
+    turn(&mut brain, &world, 4.0);
+    assert_eq!(brain.prowl.following(), None);
 }
 
 #[test]
@@ -170,11 +271,38 @@ fn it_puts_the_catch_back_on_and_hides_when_time_runs_out_mid_fight() {
     let (mut brain, mut world) = encounter(true);
     assert!(strike(&mut brain, &world));
     world.creatures.get_mut(&ME).unwrap().skull = Skull::White;
-    brain.clock = || 103_600.0;
-    let out = turn(&mut brain, &world, 4.0);
+    brain.clock = || 103_610.0;
+    assert!(!brain.shared.people.borrow().picked_on("Ember", 3610.0));
+    let out = turn(&mut brain, &world, 3610.0);
     assert!(out.contains(&Deed::Attack(0)));
     assert!(out.iter().any(|d| matches!(d, Deed::FightModes { secure: true, .. })));
     assert!(!brain.bored() && brain.prowl.lies_in_wait());
+}
+
+#[test]
+fn even_after_an_hour_it_can_run_from_its_victim_but_cannot_fight_or_call_friends() {
+    let (mut brain, mut world) = encounter(true);
+    Rc::make_mut(&mut brain.behavior).reflexes.fight_back = Some(reflexes::FightBack { calm_after_seconds: 4.0 });
+    assert!(strike(&mut brain, &world));
+    brain.temper.fights_back = 1.0;
+    for now in 4..=16 {
+        let now = f64::from(now);
+        assert!(brain.reflexes.struck_by(ANA, now));
+        turn(&mut brain, &world, now);
+    }
+    assert_eq!(brain.duels.needs_help(), Some((ANA, false)));
+    brain.clock = || 103_610.0;
+    world.creatures.get_mut(&ANA).unwrap().name = "EMBER".into();
+    assert!(!brain.shared.people.borrow().picked_on("Ember", 3610.0));
+    for now in [3610.0, 3611.0, 3612.0] {
+        assert!(brain.reflexes.struck_by(ANA, now));
+        let out = turn(&mut brain, &world, now);
+        assert!(brain.mood_over());
+        assert!(!out.contains(&Deed::Attack(ANA)));
+        assert_eq!(brain.reflexes.target(), None);
+        assert!(brain.shared.bands.borrow().calls.is_empty());
+    }
+    assert!(brain.fleeing);
 }
 
 #[test]
@@ -193,6 +321,44 @@ fn a_kill_keeps_the_peace_even_if_the_victim_breaks_it_and_two_end_the_mood() {
     brain.reflexes.struck_player(&world.creatures[&(ANA + 1)], 5.0);
     brain.on_events(&world, &[Event::CreatureHealth { id: ANA + 1, old: 100, new: 0 }], 5.1);
     assert!(!brain.bored());
+}
+
+#[test]
+fn only_a_death_it_saw_gives_it_the_body_of_its_prey() {
+    for died in [true, false] {
+        let (mut brain, mut world) = encounter(true);
+        assert!(strike(&mut brain, &world));
+        let at = world.creatures[&ANA].pos;
+        let tile = world.tiles.get_mut(&at).unwrap();
+        tile.retain(|entry| *entry != crate::world::Entry::Creature(ANA));
+        tile.push(crate::world::Entry::Item(Item::new(DEAD_HUMAN)));
+        if died {
+            let foe = world.creatures.get_mut(&ANA).unwrap();
+            foe.health_percent = 0;
+            foe.visible = false;
+        } else {
+            world.creatures.remove(&ANA);
+        }
+        brain.on_events(&world, &[Event::CreatureGone { id: ANA }], 3.5);
+        turn(&mut brain, &world, 4.0);
+        assert_eq!(brain.pack.has_prey(), died);
+        assert_eq!(brain.pack.has_bodies(), died);
+    }
+}
+
+#[test]
+fn a_death_with_the_mood_off_does_not_count_towards_it() {
+    let (mut brain, world) = encounter(true);
+    Rc::make_mut(&mut brain.behavior).mood = None;
+    brain.temper.attacks = true;
+    assert!(strike(&mut brain, &world));
+    brain.on_events(&world, &[Event::CreatureHealth { id: ANA, old: 20, new: 0 }], 3.5);
+    assert!(brain.shared.bands.borrow().peace.holds("Ember", 100_001));
+    assert!(brain.shared.people.borrow().fallen_today.is_empty());
+    brain.shared.people.borrow_mut().fallen_today.push("earlier".into());
+    brain.clock = || 186_400.0;
+    brain.feels_the_hour(&world, 5.0);
+    assert_eq!(brain.shared.people.borrow().fallen_today, ["earlier"]);
 }
 
 #[test]

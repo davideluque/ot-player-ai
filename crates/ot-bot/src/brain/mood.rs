@@ -1,16 +1,27 @@
 //! One chance a day for all the bots together. Going home does not give it back.
 
 use super::temperament::{lot, Today};
-use super::{company, data::MoodDef, pieces, tree, Brain, World};
+use super::{company, data::MoodDef, pieces, skull_hunt::Prey, tree, Brain, World};
 use ot_game::{Condition, CreatureKind, Skull};
 
-#[derive(Clone, Copy, PartialEq)]
+#[derive(PartialEq)]
 pub(super) enum Mood {
     Usual,
     Late,
-    Bored { day: i64, until: f64 },
+    Bored { day: i64, until: f64, victims: Vec<String>, prey: Option<Prey> },
     // No second wind late that same day.
-    Over(i64),
+    Over { day: i64, victims: Vec<String> },
+}
+
+impl Mood {
+    pub(super) fn victim(&self, name: &str) -> bool {
+        match self {
+            Self::Bored { victims, .. } | Self::Over { victims, .. } => {
+                victims.iter().any(|v| v.eq_ignore_ascii_case(name))
+            }
+            _ => false,
+        }
+    }
 }
 
 impl MoodDef {
@@ -45,7 +56,7 @@ impl Brain {
     }
 
     pub(super) fn mood_over(&self) -> bool {
-        matches!(self.mood, Mood::Over(_))
+        matches!(self.mood, Mood::Over { .. })
     }
 
     pub(super) fn alone(&self, world: &World, now: f64) -> bool {
@@ -74,6 +85,7 @@ impl Brain {
             return false;
         }
         let Some(seconds) = def.duration(&shared.born, &shared.name, today) else { return false };
+        shared.people.borrow_mut().count_falls_on(day);
         let around =
             pieces::Surroundings { world, knowledge: &shared.knowledge, claims: &shared.claims, owner: shared.owner };
         if world.dead
@@ -95,15 +107,34 @@ impl Brain {
         {
             return false;
         }
+        let (mana, wand) = self.mana_and_wand(world, now);
+        let with = world.rules.characters.fights_with(self.pack.vocation());
+        let supplies = self.duel_supplies(&around, mana, wand, with, now);
+        if !self.fit_to_hunt(world, supplies, now) {
+            return false;
+        }
         shared.bands.borrow_mut().mood_day = Some(day);
-        self.mood = Mood::Bored { day, until: clock + seconds };
+        self.mood = Mood::Bored { day, until: clock + seconds, victims: Vec::new(), prey: None };
         self.temper = self.temper.turned_naughty();
         shared.people.borrow_mut().skull_story("is bored and in a mood for trouble".into());
         true
     }
 
+    // Count the attack order too. The server may land the first blow before our next turn.
+    pub(super) fn remember_victim(&mut self, world: &World) {
+        let Mood::Bored { victims, prey, .. } = &mut self.mood else { return };
+        let foe = self.reflexes.target().and_then(|id| world.creatures.get(&id));
+        *prey = foe.filter(|c| c.kind == CreatureKind::Player).map(|c| {
+            if !victims.contains(&c.name) {
+                victims.push(c.name.clone());
+            }
+            self.pack.unwatch(c.id);
+            Prey::seen(world, c)
+        });
+    }
+
     pub(super) fn check_mood(&mut self, world: &World, now: f64) {
-        let Mood::Bored { day, until } = self.mood else { return };
+        let Mood::Bored { day, until, .. } = self.mood else { return };
         let clock = (self.clock)();
         if self.behavior.mood.is_none()
             || world.dead
@@ -118,11 +149,11 @@ impl Brain {
     }
 
     pub(super) fn end_mood(&mut self) {
-        let Mood::Bored { day, .. } = self.mood else { return };
-        self.mood = Mood::Over(day);
+        let Mood::Bored { day, victims, .. } = &mut self.mood else { return };
+        self.mood = Mood::Over { day: *day, victims: std::mem::take(victims) };
         self.temper = self.behavior.temperaments.of(&self.shared.born, self.shared.temperament.as_deref());
         self.prowl.forget(&mut self.mover);
-        self.shared.people.borrow_mut().skull_story("is their old self again".into());
+        self.shared.people.borrow_mut().skull_story("is no longer in a mood for trouble".into());
     }
 }
 

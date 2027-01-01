@@ -259,6 +259,7 @@ pub struct People {
     hunted: (i64, f64),
     /// Count even a second fall of the same player, but never seek one.
     pub(super) fallen_today: Vec<String>,
+    fallen_day: i64,
     /// Until when a thief has had enough of what real players leave behind.
     content_until: f64,
     /// Until when a thief that was told off keeps its hands off what others killed.
@@ -470,10 +471,16 @@ impl People {
     pub fn hunted_today(&mut self, day: i64, seconds: f64) -> f64 {
         if self.hunted.0 != day {
             self.hunted = (day, 0.0);
-            self.fallen_today.clear();
         }
         self.hunted.1 += seconds;
         self.hunted.1
+    }
+
+    pub(super) fn count_falls_on(&mut self, day: i64) {
+        if self.fallen_day != day {
+            self.fallen_day = day;
+            self.fallen_today.clear();
+        }
     }
 
     /// The bot goes for somebody of its own accord.
@@ -844,8 +851,8 @@ impl Brain {
         let today = Today { day, hunted, left };
         match self.mood {
             Mood::Bored { .. } => return,
-            Mood::Over(d) if day == d => return,
-            Mood::Over(_) => self.mood = Mood::Usual,
+            Mood::Over { day: d, .. } if day == d => return,
+            Mood::Over { .. } => self.mood = Mood::Usual,
             Mood::Usual | Mood::Late => {}
         }
         if self.mood == Mood::Usual && self.try_mood(world, today, now, clock) {

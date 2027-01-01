@@ -1877,7 +1877,8 @@ impl Reflexes {
     /// Nobody the bot may not fight stays its target, however it came to that
     /// (a plan, a reload that turned the switch off, an answer of the server
     /// taken for another); and the safety catch is on whenever no player is fought.
-    pub fn keep_the_peace(&mut self, world: &World, may_fight: impl Fn(&str) -> bool, out: &mut Vec<Deed>) {
+    /// Returns whether it called off an attack.
+    pub fn keep_the_peace(&mut self, world: &World, may_fight: impl Fn(&str) -> bool, out: &mut Vec<Deed>) -> bool {
         let target = self.target.and_then(|id| world.creatures.get(&id));
         let at_a_player = target.is_some_and(|c| c.kind == CreatureKind::Player);
         let forbidden = target.is_some_and(|c| c.kind == CreatureKind::Player && !may_fight(&c.name));
@@ -1890,7 +1891,9 @@ impl Reflexes {
             if self.catch_off.take().is_some() {
                 out.push(Deed::FightModes { fight: Stance::Balanced, chase: false, secure: true });
             }
+            return !at_a_monster;
         }
+        false
     }
 
     /// The players who struck at the bot lately and are still in sight.

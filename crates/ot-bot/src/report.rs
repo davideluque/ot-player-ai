@@ -175,7 +175,7 @@ const PLAIN: &[&str] = &[
     "has a black skull now",
     "the skull is gone",
     "is bored and in a mood for trouble",
-    "is their old self again",
+    "is no longer in a mood for trouble",
     "moves on to another hunting ground",
     "has an eye on a body that is not their own",
     "has a look at a body that somebody left behind",
@@ -456,6 +456,13 @@ mod tests {
 
     fn report(text: &str) -> Option<String> {
         clean(text, &["Thorvik Grim"], &crate::profile::rules().words)
+    }
+
+    #[test]
+    fn only_the_moods_own_ending_is_reported() {
+        let end = "is no longer in a mood for trouble";
+        assert_eq!(report(end).as_deref(), Some(end));
+        assert_eq!(report("is their old self again"), None);
     }
 
     #[test]
