@@ -741,16 +741,17 @@ impl Brain {
         supplies.mana_left.is_some_and(|mana| mana <= 0.6)
     }
 
-    fn healthy(&self, world: &World, supplies: duel::Supplies, now: f64) -> bool {
+    fn can_heal(&self, world: &World, supplies: duel::Supplies, now: f64) -> bool {
         self.settled(now)
             && world.stats.max_health > 0
-            && reflexes::health_share(world) > HURT_SHARE
             && self.behavior.reflexes.heal.is_some()
             && !self.lacks_healing(world, supplies, now, world.stats.mana)
     }
 
     pub(super) fn fit_to_hunt(&self, world: &World, supplies: duel::Supplies, now: f64) -> bool {
-        self.healthy(world, supplies, now) && !Self::short_of_mana(supplies)
+        self.can_heal(world, supplies, now)
+            && reflexes::health_share(world) > HURT_SHARE
+            && !Self::short_of_mana(supplies)
     }
 
     // Fear can decide before the hunt, and must reconsider even after a refusal.
@@ -765,9 +766,11 @@ impl Brain {
         armed
             && eye.armed
             && super::dull::weapon(world).is_some()
-            && self.healthy(world, eye.supplies, now)
+            && self.can_heal(world, eye.supplies, now)
+            // A few scratches from the monster in hand scare nobody off: the hunt waits for them to heal.
+            && reflexes::health_share(world) >= super::IN_TROUBLE_SHARE
             && skulls.all(|foe| {
-                let odds = duel::Odds { friends: 0, others: 0, ..duel::odds(eye, foe, people) };
+                let odds = duel::Odds { friends: 0, others: 0, my_health: 1.0, ..duel::odds(eye, foe, people) };
                 easy(&odds, eye.brave)
             })
     }
@@ -2326,7 +2329,7 @@ runes = [{ name = "bolt rune", vocations = ["druid"], count = 5, health = 500, k
                     ana.speed = world.rules.walking.speed_at(45);
                 }
                 "lost weapon" => world.inventory[Slot::LeftHand] = None,
-                "hurt" => world.stats.health = 160,
+                "hurt" => world.stats.health = 90,
                 "no healing" => Rc::make_mut(&mut brain.behavior).reflexes.heal = None,
                 "mana" => world.stats.mana = 10,
                 "wounded and spent" => {
@@ -2340,6 +2343,24 @@ runes = [{ name = "bolt rune", vocations = ["druid"], count = 5, health = 500, k
             assert!(brain.gets_out.is_some(), "{change}");
             assert_eq!(brain.refusals(), ["lets Ana be: not today"]);
         }
+    }
+
+    #[test]
+    fn scratched_by_a_monster_it_stays_and_hunts_once_it_has_healed() {
+        let (mut brain, mut world) = meeting(Skull::Red);
+        brain.personality.brave = 0.2;
+        Rc::make_mut(&mut brain.behavior).hunts.red.stranger = 1.0;
+        world.stats.health = 130;
+        joining::no_blow(&decide(&mut brain, &world));
+        assert!(matches!(brain.skulls["ana"], crate::brain::skulls::Decision::Stronger));
+        assert!(brain.gets_out.is_none() && brain.refusals().is_empty());
+        world.stats.health = world.stats.max_health;
+        brain.next_evaluation = 100.0;
+        let went = (12..20).any(|now| {
+            brain.last_step = f64::from(now);
+            turn(&mut brain, &world, f64::from(now)).contains(&Deed::Attack(ANA))
+        });
+        assert!(went);
     }
 
     #[test]
