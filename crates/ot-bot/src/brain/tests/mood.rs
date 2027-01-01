@@ -1065,7 +1065,7 @@ fn a_bot_gone_in_its_mood_leaves_its_witnesses_no_excuse() {
 
 #[test]
 fn a_second_helper_does_not_make_the_first_guilty() {
-    let mut people = People::default();
+    let mut people = temperament::People::default();
     people.excuse_replies("Spark", 0.0, 6.0);
     people.excuse_replies("Frost", 7.0, 6.0);
     people.hurt("Spark", 5.0);
