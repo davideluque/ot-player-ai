@@ -87,6 +87,7 @@ impl Brain {
     /// Whether fear needs this turn's assessment of weapons, supplies and opponents.
     pub(in crate::brain) fn meet_skulls(&mut self, world: &World, here: Position, now: f64) -> bool {
         let enabled = self.hunts_players();
+        let tracks = self.tracks_players();
         let rules = &self.behavior.hunts;
         let hunt = &mut self.skull_hunt;
         let last = std::mem::replace(&mut hunt.turn, now);
@@ -130,7 +131,11 @@ impl Brain {
             let grudge = rules.grudges
                 && meeting.old_score
                 && (c.skull == Skull::None || (!rules.skulls && super::colour(c.skull).is_some()));
-            let considers = enabled && (skull || grudge);
+            let together = tracks
+                && rules.joins > 0.0
+                && c.skull != Skull::Yellow
+                && self.shared.bands.borrow().joins_score(self.shared.owner, &key);
+            let considers = enabled && (skull || grudge || together);
             if !considers || now < meeting.retry_at {
                 continue;
             }
@@ -138,7 +143,7 @@ impl Brain {
             reassess |= (least == 0.0 && super::colour(c.skull).is_some()) || self.skulls.contains_key(&key);
             // Only a refusal alone leaves a chance to join. Keep checking both players
             // while we wait for the reaction or for a monster to let go.
-            let can_join = skull && rules.joins > 0.0 && hunt.chase.is_none() && !meeting.fought;
+            let can_join = (skull || together) && rules.joins > 0.0 && hunt.chase.is_none() && !meeting.fought;
             if can_join && (!meeting.decided || meeting.joining.is_none()) {
                 let friend = super::friend_hunting(&self.shared, world, &self.shared.people.borrow(), &key);
                 if let Some(id) = friend {

@@ -82,6 +82,9 @@ struct Band {
     leader: u32,
     /// Even if the one who saw the player has since left.
     with_player: bool,
+    /// Only the friend who holds the score leads this band.
+    against: Option<String>,
+    fallen: bool,
     /// Where they meet.
     meet: Position,
     gathering: bool,
@@ -101,6 +104,10 @@ struct Band {
 }
 
 impl Band {
+    fn goes_for(&self, name: &str) -> bool {
+        self.against.as_deref().is_some_and(|n| n.eq_ignore_ascii_case(name))
+    }
+
     fn includes(&self, owner: u32) -> bool {
         self.leader == owner || self.members.contains(&owner)
     }
@@ -110,6 +117,7 @@ impl Band {
 struct CompanyReport {
     people: Weak<RefCell<People>>,
     gives_way: bool,
+    free_to_search: bool,
     with_player: bool,
     /// The bot saw another of ours in this party before they lost sight of each other.
     with_bot: bool,
@@ -211,28 +219,88 @@ impl Bands {
         self.bands.iter().find(|b| b.includes(owner))
     }
 
+    pub(super) fn against(&self, owner: u32) -> Option<&str> {
+        self.band_of(owner)?.against.as_deref()
+    }
+
+    pub(super) fn joins_score(&self, owner: u32, name: &str) -> bool {
+        self.band_of(owner)
+            .is_some_and(|b| b.leader != owner && self.skull_hunts.leading == Some(b.leader) && b.goes_for(name))
+    }
+
+    /// A follower can see the fall first. The leader settles its score on its own turn.
+    pub(super) fn band_saw_fall(&mut self, owner: u32, name: &str, saw: bool) -> bool {
+        let Some(band) = self.of(owner) else { return false };
+        if !band.goes_for(name) {
+            return false;
+        }
+        band.fallen |= saw;
+        band.leader == owner && band.fallen
+    }
+
+    pub(super) fn may_search(&self, owner: u32, name: &str, underway: bool) -> bool {
+        let Some(me) = self.company.get(&owner).filter(|c| c.may_hunt()) else { return false };
+        let Some(band) = self.band_of(owner) else { return me.in_party == Some(false) };
+        underway
+            && band.leader == owner
+            && !band.with_player
+            && band.goes_for(name)
+            && band.members.iter().all(|id| self.company.get(id).is_some_and(CompanyReport::may_hunt))
+    }
+
+    pub(super) fn beside(&self, leader: u32, world: &World) -> f64 {
+        let Some(band) = self.led_by(leader).filter(|b| b.against.is_some() && !b.gathering) else { return 0.0 };
+        band.members
+            .iter()
+            .filter_map(|&id| {
+                let mate = self.mate(id)?;
+                let c = company::by_name(world, &mate.name)?;
+                (c.health_percent > 0 && c.pos.z == world.pos?.z && company::in_a_party(c.party_shield))
+                    .then_some(f64::from(mate.level))
+            })
+            .sum()
+    }
+
     pub(super) fn check_band(
         &self,
         around: &super::pieces::Surroundings,
         foe: &crate::world::Creature,
         grudge: bool,
         joining: bool,
+        weakest: f64,
     ) -> Result<(), Reason> {
         let owner = around.owner;
-        if self.company.get(&owner).is_some_and(|c| !c.may_hunt() || (grudge && c.with_bot)) {
+        let band = self.band_of(owner);
+        let together = band.is_some_and(|b| b.goes_for(&foe.name));
+        if self.company.get(&owner).is_some_and(|c| !c.may_hunt() || (grudge && !together && c.with_bot)) {
             return Err(skull_hunt::IN_GROUP);
         }
-        let Some(band) = self.band_of(owner) else { return Ok(()) };
-        if grudge || band.gathering || band.with_player || (band.leader != owner && !joining) {
+        let Some(band) = band else { return Ok(()) };
+        if grudge != band.against.is_some()
+            || (grudge && !together)
+            || band.gathering
+            || band.with_player
+            || (band.leader != owner && !joining)
+        {
             return Err(skull_hunt::IN_GROUP);
         }
         for id in std::iter::once(band.leader).chain(band.members.iter().copied()).filter(|&id| id != owner) {
+            if together {
+                let level = self.mate(id).ok_or(skull_hunt::IN_GROUP)?.level;
+                if super::duel::level_of(around.world, foe, 0.0) < f64::from(level) * weakest {
+                    return Err(skull_hunt::TOO_WEAK);
+                }
+            }
             let other = self.company.get(&id).ok_or(skull_hunt::IN_GROUP)?;
             if !other.may_hunt() {
                 return Err(skull_hunt::IN_GROUP);
             }
             let people = other.people.upgrade().ok_or(skull_hunt::IN_GROUP)?;
-            if people.try_borrow().map_err(|_| skull_hunt::IN_GROUP)?.hunted_with_or_friend(&foe.name) {
+            let people = people.try_borrow().map_err(|_| skull_hunt::IN_GROUP)?;
+            if together && id == band.leader && people.grudge(&foe.name).is_none() {
+                return Err(skull_hunt::SETTLED);
+            }
+            if people.hunted_with_or_friend(&foe.name) {
                 return Err(skull_hunt::FRIEND);
             }
             let there = super::pieces::Surroundings { owner: id, ..*around };
@@ -248,7 +316,8 @@ impl Bands {
 
     pub(super) fn waits_for_hunters(&self, leader: u32) -> bool {
         self.led_by(leader).is_some_and(|band| {
-            self.skull_hunts.busy(leader) || band.members.iter().any(|&id| self.skull_hunts.busy(id))
+            band.against.is_none()
+                && (self.skull_hunts.busy(leader) || band.members.iter().any(|&id| self.skull_hunts.busy(id)))
         })
     }
 
@@ -326,6 +395,10 @@ impl Bands {
             let (low, high) = (me.level.min(other.level), me.level.max(other.level));
             f64::from(low) >= f64::from(high) * LEVEL_SHARE
         };
+        self.available(owner, me.at).into_iter().filter(|(_, m)| alike(m) && (me.in_front || !m.in_front)).collect()
+    }
+
+    fn available(&self, owner: u32, here: Position) -> Vec<(u32, Mate)> {
         let taken =
             |id: u32| self.bands.iter().any(|b| b.leader == id || b.members.contains(&id) || b.asked.contains(&id));
         let mut found: Vec<(u32, Mate)> = self
@@ -333,11 +406,9 @@ impl Bands {
             .keys()
             .filter(|id| **id != owner && !taken(**id))
             .filter_map(|id| Some((*id, self.mate(*id)?.clone())))
-            .filter(|(_, m)| {
-                m.fit && m.idle && alike(m) && (me.in_front || !m.in_front) && m.at.distance(me.at) <= ASK_TILES
-            })
+            .filter(|(_, m)| m.fit && m.idle && m.at.distance(here) <= ASK_TILES)
             .collect();
-        found.sort_by_key(|(id, mate)| (mate.at.distance(me.at), *id));
+        found.sort_by_key(|(id, mate)| (mate.at.distance(here), *id));
         found
     }
 
@@ -368,6 +439,24 @@ impl Bands {
             band.asked.clear();
             band.gathering = false;
         }
+    }
+
+    /// Whoever is not there by now is not waited for.
+    fn depart<'a>(&mut self, owner: u32, world: &World, members: &'a [(u32, String)]) -> Vec<&'a str> {
+        let mut with = Vec::new();
+        for (id, name) in members {
+            if company::by_name(world, name).is_some_and(|c| company::in_a_party(c.party_shield)) {
+                with.push(name.as_str());
+            } else {
+                self.leave(*id);
+            }
+        }
+        if with.is_empty() {
+            self.dissolve(owner);
+        } else {
+            self.set_out(owner);
+        }
+        with
     }
 
     /// Once they set out, losing sight of the leader never sends a bot back to town.
@@ -516,6 +605,54 @@ pub struct Gathering {
 }
 
 impl Gathering {
+    fn invite(
+        &mut self,
+        members: &[(u32, String)],
+        world: &World,
+        walking: bool,
+        now: f64,
+        out: &mut Vec<Deed>,
+    ) -> usize {
+        let Some(here) = world.pos else { return 0 };
+        let near = |at: Position| at.z == here.z && at.distance(here) <= MEET_TILES;
+        let mut joined = 0;
+        for (id, name) in members {
+            let Some(them) = company::by_name(world, name) else { continue };
+            if company::in_a_party(them.party_shield) {
+                joined += 1;
+                continue;
+            }
+            let lately = self.invited.iter().any(|(who, at)| who == id && now - at < INVITE_AGAIN_SECONDS);
+            if near(them.pos) && !walking && !lately {
+                if them.party_shield != PartyMark::Invited {
+                    out.push(Deed::PartyInvite(them.id));
+                }
+                self.invited.retain(|(who, _)| who != id);
+                self.invited.push((*id, now));
+            }
+        }
+        joined
+    }
+
+    /// The searcher stays where it asked. A depot would be too near safety.
+    pub(super) fn assembled(
+        &mut self,
+        bands: &mut Bands,
+        owner: u32,
+        world: &World,
+        now: f64,
+        out: &mut Vec<Deed>,
+    ) -> bool {
+        let members = bands.members(owner);
+        let waiting = bands.led_by(owner).is_some_and(|b| !b.asked.is_empty());
+        let joined = self.invite(&members, world, false, now, out);
+        if (waiting || joined < members.len()) && self.since.is_some_and(|at| now - at < ANSWER_SECONDS) {
+            return false;
+        }
+        bands.depart(owner, world, &members);
+        true
+    }
+
     pub fn under_way(&self) -> bool {
         self.looking.is_some() || self.since.is_some()
     }
@@ -608,22 +745,7 @@ pub fn gather(state: &mut Gathering, minutes: f64, ctx: &mut Ctx) -> Status {
         ctx.mover.stop();
     }
     let walking = *ctx.mover.state() == MoveState::Moving;
-    let mut joined = 0;
-    for (id, name) in &members {
-        let Some(them) = company::by_name(ctx.world, name) else { continue };
-        if company::in_a_party(them.party_shield) {
-            joined += 1;
-            continue;
-        }
-        let lately = state.invited.iter().any(|(who, at)| who == id && ctx.now - at < INVITE_AGAIN_SECONDS);
-        if near(them.pos) && !walking && !lately {
-            if them.party_shield != PartyMark::Invited {
-                ctx.out.push(Deed::PartyInvite(them.id));
-            }
-            state.invited.retain(|(who, _)| who != id);
-            state.invited.push((*id, ctx.now));
-        }
-    }
+    let joined = state.invite(&members, ctx.world, walking, ctx.now, ctx.out);
     let complete = !waiting && joined == members.len();
     if !complete && ctx.now - since < minutes * 60.0 {
         ctx.activity =
@@ -632,18 +754,8 @@ pub fn gather(state: &mut Gathering, minutes: f64, ctx: &mut Ctx) -> Status {
     }
     state.since = None;
     state.invited.clear();
-    // Whoever is not there by now is not waited for.
-    let mut with = Vec::new();
-    for (id, name) in &members {
-        if company::by_name(ctx.world, name).is_some_and(|c| company::in_a_party(c.party_shield)) {
-            with.push(name.as_str());
-        } else {
-            ctx.bands.borrow_mut().leave(*id);
-        }
-    }
-    ctx.bands.borrow_mut().set_out(ctx.owner);
-    if joined == 0 {
-        ctx.bands.borrow_mut().dissolve(ctx.owner);
+    let with = ctx.bands.borrow_mut().depart(ctx.owner, ctx.world, &members);
+    if with.is_empty() {
         ctx.people.tell("goes hunting alone after all", ctx.now);
         return Status::Success;
     }
@@ -785,6 +897,53 @@ impl LookingBack {
 }
 
 impl Brain {
+    pub(super) fn ask_to_search(
+        &mut self,
+        people: &People,
+        here: Position,
+        name: &str,
+        level: f64,
+        now: f64,
+    ) -> Option<Gathering> {
+        let owner = self.shared.owner;
+        let mut bands = self.shared.bands.borrow_mut();
+        let rules = &self.behavior.hunts;
+        if rules.joins == 0.0 || bands.question(owner).is_some() || !self.voice.is_idle() {
+            return None;
+        }
+        let k = &self.shared.knowledge;
+        let online = self.shared.online.borrow();
+        let fits = |(id, m): &(u32, Mate)| {
+            let Some(report) = bands.company.get(id) else { return false };
+            report.free_to_search
+                && report.may_hunt()
+                && report.in_party == Some(false)
+                && !report.gives_way
+                && !bands.skull_hunts.busy(*id)
+                && online.contains(&m.name.to_lowercase())
+                && m.at.z == here.z
+                && k.city_index(m.at) == k.city_index(here)
+                && k.region(m.at) == k.region(here)
+                && f64::from(m.level) >= rules.joins_from * level
+                && level >= f64::from(m.level) * rules.weakest
+                && people.tie(&m.name).good()
+                && report.people.upgrade().is_some_and(|other| {
+                    other.try_borrow().is_ok_and(|p| p.tie(&self.shared.name).good() && !p.hunted_with_or_friend(name))
+                })
+        };
+        let most = self.behavior.company.band_most.saturating_sub(1).min(2);
+        let lines: Vec<_> =
+            self.behavior.temperaments.lines.lets_get.iter().map(|l| l.replace("{name}", name)).collect();
+        let mut friends: Vec<_> = bands.available(owner, here).into_iter().filter(fits).take(most).collect();
+        friends.retain(|(_, m)| company::say(&lines, &m.name, true, &mut self.voice, &mut self.rng, now));
+        if friends.is_empty() {
+            return None;
+        }
+        bands.begin(owner, here, friends.into_iter().map(|(id, _)| id).collect());
+        bands.of(owner)?.against = Some(name.to_lowercase());
+        Some(Gathering { since: Some(now), ..Gathering::default() })
+    }
+
     pub(super) fn waiting_for_hunters(&self) -> bool {
         self.hunts_players() && self.shared.bands.borrow().waits_for_hunters(self.shared.owner)
     }
@@ -985,7 +1144,18 @@ impl Brain {
                 }
             },
         };
-        self.shared.bands.borrow_mut().report(owner, mate);
+        let mut bands = self.shared.bands.borrow_mut();
+        bands.company.entry(owner).or_default().free_to_search = self.tracks_players()
+            && self.behavior.hunts.joins > 0.0
+            && !self.locating()
+            && !world.dead
+            && world.stats.health == world.stats.max_health
+            && !world.trading
+            && self.journey.is_none()
+            && !world.conditions.has(ot_game::Condition::InAFight)
+            && !self.reflexes.is_hunted()
+            && self.reflexes.target().is_none();
+        bands.report(owner, mate);
     }
 
     /// Leading a band: waits for those behind; and when the plan it was for is

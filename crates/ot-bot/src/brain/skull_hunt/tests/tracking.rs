@@ -664,3 +664,4 @@ fn a_warning_from_company_ends_a_search_under_way() {
 }
 
 mod sightings;
+mod together;

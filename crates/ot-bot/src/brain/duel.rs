@@ -58,6 +58,7 @@ pub struct Lines {
     pub help: Vec<String>,
     pub coming: Vec<String>,
     pub seen: Vec<String>,
+    pub lets_get: Vec<String>,
     pub why: Vec<String>,
 }
 
@@ -813,7 +814,8 @@ impl Brain {
         }
         self.reflexes.helping = helping;
         if let Some(choice) = search {
-            self.decide_search(world, if help.is_some() { Err(super::skull_hunt::OTHER_THINGS) } else { choice });
+            let choice = if help.is_some() { Err(super::skull_hunt::OTHER_THINGS) } else { choice };
+            self.decide_search(world, people, choice);
         } else {
             self.choose_skull(world, &choices, help.is_some());
         }

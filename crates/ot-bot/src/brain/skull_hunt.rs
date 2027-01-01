@@ -17,6 +17,7 @@ use std::cell::Cell;
 use std::collections::HashMap;
 
 const HUNTERS: usize = 3;
+const LEVEL_LEAD: f64 = 1.25;
 const WEEK: u64 = 7 * 86_400;
 const WAIT_SECONDS: f64 = 40.0;
 const HURT_SHARE: f64 = 0.8;
@@ -68,6 +69,8 @@ pub(super) struct Claims {
     hunting: HashMap<String, Vec<u32>>,
     stopped: HashMap<String, Reason>,
     grudge: Option<String>,
+    /// Only after the leader actually began the fight.
+    pub(super) leading: Option<u32>,
     travelling: std::collections::HashSet<String>,
     /// Shared wall clock, since each bot has its own session clock. Survives release.
     set_out: HashMap<String, u64>,
@@ -95,10 +98,14 @@ impl Claims {
     }
 
     pub(super) fn take(&mut self, name: &str, owner: u32, joining: bool) -> bool {
+        self.claim(name, owner, joining, false)
+    }
+
+    fn claim(&mut self, name: &str, owner: u32, joining: bool, together: bool) -> bool {
         let key = name.to_lowercase();
         if self.hunting.values().map(Vec::len).sum::<usize>() >= HUNTERS
             || self.hunting.contains_key(&key) != joining
-            || self.grudge_against(&key)
+            || (self.grudge_against(&key) && !together)
             || self.busy(owner)
         {
             return false;
@@ -123,6 +130,7 @@ impl Claims {
             self.travelling.remove(&key);
             if self.grudge.as_ref() == Some(&key) {
                 self.grudge = None;
+                self.leading = None;
             }
         }
         true
@@ -136,6 +144,11 @@ pub(super) enum Choice {
     TooStrong(duel::Odds, f64),
     Wait,
     Roll(f64),
+    Search {
+        chance: f64,
+        level: f64,
+        alone: bool,
+    },
 }
 
 struct Chase {
@@ -240,7 +253,7 @@ pub(super) fn colour(skull: Skull) -> Option<&'static str> {
 fn friend_hunting(shared: &super::Shared, world: &World, people: &People, key: &str) -> Option<u32> {
     let here = world.pos?;
     let bands = shared.bands.borrow();
-    if bands.skull_hunts.grudge_against(key) {
+    if bands.skull_hunts.grudge_against(key) && !bands.joins_score(shared.owner, key) {
         return None;
     }
     let hunters = bands.skull_hunts.hunting.get(key)?;
@@ -261,7 +274,7 @@ impl People {
 }
 
 fn easy(odds: &duel::Odds, brave: f64) -> bool {
-    odds.my_level >= 1.25 * odds.their_level && quarrel::looks_easy(odds, brave)
+    odds.my_level >= LEVEL_LEAD * odds.their_level && quarrel::looks_easy(odds, brave)
 }
 
 fn reachable(world: &World, here: Position, there: Position) -> bool {
@@ -282,6 +295,12 @@ impl Brain {
             world.dead_creature(id).is_some()
                 || events.iter().any(|e| matches!(e, Event::CreatureHealth { id: who, new: 0, .. } if *who == id))
         };
+        let told = self.skull_hunt.chase.as_ref().filter(|c| c.grudge && c.began.is_some() && !c.died).and_then(|c| {
+            let saw = fell(c.id);
+            let heard = self.shared.bands.borrow_mut().band_saw_fall(self.shared.owner, &c.name, saw);
+            (heard && !saw).then_some(c.id)
+        });
+        let fell = |id| told == Some(id) || fell(id);
         let struck = &mut self.reflexes.struck_players;
         struck.retain(|(id, name, at)| {
             now - *at <= KILL_WITHIN_SECONDS && world.creatures.get(id).is_none_or(|c| c.name == *name)
@@ -305,7 +324,7 @@ impl Brain {
             });
             // One who only joined the hunt leaves the body to the first.
             let meeting = self.skull_hunt.meetings.get(&chase.name.to_lowercase());
-            let body = body.filter(|_| meeting.is_some_and(|m| m.joining.is_none()));
+            let body = body.filter(|_| told.is_none() && meeting.is_some_and(|m| m.joining.is_none()));
             self.pack.prey_fell(world, chase.id, body, now);
             chase.died = true;
             if chase.began.is_some() {
@@ -369,7 +388,8 @@ impl Brain {
             if !rules.grudges
                 || self.shared.bots.borrow().contains(&foe.name.to_lowercase())
                 || matches!(mark, Skull::Green | Skull::Other(_))
-                || people.grudge(foe.name).is_none()
+                || (people.grudge(foe.name).is_none()
+                    && !self.shared.bands.borrow().joins_score(self.shared.owner, foe.name))
             {
                 return Err(SETTLED);
             }
@@ -396,7 +416,9 @@ impl Brain {
 
     fn over_a_grudge(&self, name: &str, mark: Skull) -> bool {
         let rules = &self.behavior.hunts;
-        let skull = rules.for_skull(mark) && !self.skull_hunt.tracking.after(name);
+        let skull = rules.for_skull(mark)
+            && !self.skull_hunt.tracking.after(name)
+            && !self.shared.bands.borrow().joins_score(self.shared.owner, name);
         self.skull_hunt.chase.as_ref().map_or(rules.grudges && !skull, |c| c.grudge)
     }
 
@@ -466,7 +488,14 @@ impl Brain {
         if self.company.with().is_some() && !bands.follows(self.shared.owner) {
             return Err(IN_GROUP);
         }
-        bands.check_band(&around, foe, self.over_a_grudge(&foe.name, foe.skull), meeting.joining.is_some())?;
+        let grudge = self.over_a_grudge(&foe.name, foe.skull);
+        if grudge && meeting.joining.is_some() && !bands.joins_score(self.shared.owner, &foe.name) {
+            return Err(CANNOT_JOIN);
+        }
+        if bands.against(self.shared.owner).is_some() && !self.tracks_players() {
+            return Err(DISABLED);
+        }
+        bands.check_band(&around, foe, grudge, meeting.joining.is_some(), rules.weakest)?;
         let ground = (now, here, foe.pos, rules.far_from_safety);
         if self.skull_hunt.checked.get() != Some(ground) {
             if knowledge.near_safety(here, rules.far_from_safety)
@@ -541,7 +570,8 @@ impl Brain {
         let lacks_healing = |mana| self.lacks_healing(eye, now, mana);
         let joining = meeting.is_some_and(|m| m.joining.is_some());
         let rules = &self.behavior.hunts;
-        let chance = if !tracking && rules.for_skull(mark) {
+        let together = joining && self.shared.bands.borrow().joins_score(self.shared.owner, foe.name);
+        let chance = if together || (!tracking && rules.for_skull(mark)) {
             rules.chance(mark, people.tie(foe.name), eye.brave, joining)
         } else if joining {
             return Choice::No(CANNOT_JOIN);
@@ -567,6 +597,9 @@ impl Brain {
             odds.supplies.mana_left = None;
             odds.armed = true;
             odds.heals = true;
+        }
+        if tracking && !away {
+            odds.my_level += self.shared.bands.borrow().beside(self.shared.owner, world);
         }
         let strong = if joining {
             odds.my_level >= self.behavior.hunts.joins_from * odds.their_level
@@ -601,13 +634,14 @@ impl Brain {
             _ if leaving || self.gets_out.is_some() => Choice::No(FLEEING),
             _ if self.company.begins(now) => Choice::No(GATHERING),
             _ if self.in_the_game_since.is_none_or(|at| now - at < super::SETTLE_IN_SECONDS) => Choice::No(SETTLING),
-            _ if !strong => Choice::TooStrong(odds, eye.brave),
+            _ if !strong && !away => Choice::TooStrong(odds, eye.brave),
             _ if expired && hurt => Choice::No(HURT),
             _ if expired && low => Choice::No(LOW_MANA),
             _ if expired && marked => Choice::No(MARKED),
             _ if expired => Choice::No(BUSY),
             _ if unready || marked => Choice::Wait,
-            _ if !away && !self.plan_fights && !walking && self.hunting_ground().is_none() => Choice::No(IDLE),
+            _ if away => Choice::Search { chance, level: odds.their_level, alone: strong },
+            _ if !self.plan_fights && !walking && self.hunting_ground().is_none() => Choice::No(IDLE),
             _ => Choice::Roll(chance),
         }
     }
@@ -640,17 +674,18 @@ impl Brain {
             meeting.decided = true;
             let mut bands = self.shared.bands.borrow_mut();
             let tracked = hunt.tracking.after(&foe.name);
-            let grudge = tracked || !self.behavior.hunts.for_skull(foe.skull);
-            let limit = if grudge { 1 } else { HUNTERS };
+            let together = meeting.joining.is_some() && bands.joins_score(self.shared.owner, &foe.name);
+            let grudge = tracked || together || !self.behavior.hunts.for_skull(foe.skull);
+            let limit = if grudge && !together { 1 } else { HUNTERS };
             if bands.sent_against(&foe.name) >= limit
-                || (grudge && bands.skull_hunts.grudge.is_some())
-                || !bands.skull_hunts.take(&foe.name, self.shared.owner, meeting.joining.is_some())
+                || (grudge && !together && bands.skull_hunts.grudge.is_some())
+                || !bands.skull_hunts.claim(&foe.name, self.shared.owner, meeting.joining.is_some(), together)
             {
                 meeting.refuse(foe, CLAIMED, &mut hunt.refusals);
                 continue;
             }
             if tracked || self.rng.chance(chance) {
-                if grudge {
+                if grudge && !together {
                     bands.skull_hunts.grudge = Some(foe.name.to_lowercase());
                 }
                 hunt.chase =
@@ -675,6 +710,14 @@ impl Brain {
         let owners = bands.skull_hunts.hunting.get(&chase.name.to_lowercase());
         if owners.is_none_or(|ids| !ids.contains(&self.shared.owner)) {
             return Err(OVER);
+        }
+        if bands.against(self.shared.owner).is_some() {
+            let level = duel::level_of(world, foe, 0.0);
+            let ours = f64::from(world.stats.level) + bands.beside(self.shared.owner, world);
+            let needs = if chase.tracked { LEVEL_LEAD } else { self.behavior.hunts.joins_from };
+            if ours < needs * level {
+                return Err(TOO_STRONG);
+            }
         }
         if chase.began.is_some_and(|at| now - at >= tree::PICKED_FIGHT_SECONDS) {
             return Err(TOO_LONG);
@@ -736,6 +779,9 @@ impl Brain {
                 return;
             }
             chase.began = Some(now);
+            if chase.tracked && self.shared.bands.borrow().leads(self.shared.owner) {
+                self.shared.bands.borrow_mut().skull_hunts.leading = Some(self.shared.owner);
+            }
             self.skull_hunt.struck = true;
             people.picks_on_for(&chase.name, now, tree::PICKED_FIGHT_SECONDS + LAST_BLOWS);
             let Some(meeting) = self.skull_hunt.meetings.get_mut(&chase.name.to_lowercase()) else { return };
@@ -790,6 +836,9 @@ impl Brain {
         let chase = self.skull_hunt.chase.take()?;
         let began = chase.began.is_some();
         let ended = self.shared.bands.borrow_mut().skull_hunts.release(&chase.name, self.shared.owner, began);
+        if chase.tracked && self.shared.bands.borrow().against(self.shared.owner).is_some() {
+            self.shared.bands.borrow_mut().dissolve(self.shared.owner);
+        }
         if chase.tracked && !began && ended {
             self.begin_peace(&chase.name, false);
         }

@@ -386,3 +386,17 @@ fn the_news_is_no_answer_to_an_open_invitation() {
     turn(&mut ben, &home, 19.0);
     assert!(ben.shared.bands.borrow().question(1).is_some() && ben.company.with().is_none());
 }
+
+#[test]
+fn a_friends_word_can_bring_them_together_before_the_first_crossing() {
+    let (mut ben, home, mut cam, mut camp) = friends(60);
+    camp.creatures.get_mut(&ANA).unwrap().speed = camp.rules.walking.speed_at(39);
+    Rc::make_mut(&mut ben.behavior).temperaments.lines.lets_get = vec!["lets get {name}".into()];
+    ben.on_events(&home, &[message(&mut cam, &camp)], 15.0);
+    cam.can_hunt = true;
+    turn(&mut cam, &camp, 16.0);
+    ben.rng = willing();
+    let out = turn(&mut ben, &home, 105.0);
+    assert!(!out.contains(&cast(&home, "Ana")) && ben.mover.goal().is_none());
+    assert_eq!(ben.shared.bands.borrow().question(2), Some(("Ben".into(), home.pos.unwrap())));
+}
