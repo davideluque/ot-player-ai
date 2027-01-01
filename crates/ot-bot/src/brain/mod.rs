@@ -894,7 +894,7 @@ impl Brain {
             self.pack.depot.retry = None;
         }
         self.mood_day(world);
-        self.see_party(world, false);
+        self.see_party(world, None);
         self.report_company(now);
         self.live(world, now, out);
         self.remember_victim(world);

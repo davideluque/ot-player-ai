@@ -18,7 +18,7 @@ use super::{
 };
 use crate::knowledge::PlaceKind;
 use crate::mover::{MoveState, Mover};
-use ot_game::{Deed, PartyMark, Position};
+use ot_game::{Deed, Notice, PartyMark, Position};
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::rc::{Rc, Weak};
@@ -131,6 +131,8 @@ struct CompanyReport {
     /// None until we see our own shield for the first time this session.
     in_party: Option<bool>,
     invitations: HashSet<String>,
+    /// A player's shield can arrive before ours and outlast sight of the player.
+    player_shields: HashSet<String>,
     /// An unresolved shield or a mark that disappeared in this frame.
     warning: bool,
 }
@@ -151,6 +153,9 @@ impl CompanyReport {
             self.invitations.remove(&name);
             self.with_bot |= bot;
             self.with_player |= !bot;
+            if !bot && !name.is_empty() {
+                self.player_shields.insert(name);
+            }
         } else if !bot {
             if !name.is_empty() {
                 self.invitations.insert(name);
@@ -230,9 +235,13 @@ impl Bands {
     // A shield can outlast sight of the other members. When we cannot tell
     // who is in a bot's mixed party, leave all real players alone.
     pub(super) fn may_be_with_us(&self, key: &str) -> bool {
-        self.company
-            .values()
-            .any(|c| c.companion.as_deref() == Some(key) || c.warning || c.invitations.contains(key) || c.with_player)
+        self.company.values().any(|c| {
+            c.companion.as_deref() == Some(key)
+                || c.warning
+                || c.invitations.contains(key)
+                || c.with_player
+                || !c.player_shields.is_empty()
+        })
     }
 
     fn band_of(&self, owner: u32) -> Option<&Band> {
@@ -1050,7 +1059,7 @@ impl Brain {
             || self.chooser.current.is_some_and(|cur| self.plans[cur].sent_away())
     }
 
-    pub(super) fn see_party(&self, world: &World, frame: bool) {
+    pub(super) fn see_party(&self, world: &World, frame: Option<&[super::Event]>) {
         let owner = self.shared.owner;
         let mut bands = self.shared.bands.borrow_mut();
         let online = self.shared.online.borrow();
@@ -1069,19 +1078,32 @@ impl Brain {
             company.in_party = Some(in_party);
         }
         company.warning = !world.unknown_party.is_empty();
-        if frame {
+        if let Some(events) = frame {
+            if events.iter().any(|e| match e {
+                super::Event::Message { class: Notice::Event | Notice::Status, text } => {
+                    world.rules.lines.party_ended.contains(&text.as_str())
+                }
+                _ => false,
+            }) {
+                company.player_shields.clear();
+            }
             for (name, mark) in &world.frame_party {
                 if !online.contains(name) {
                     company.see_mark(name.clone(), *mark, false);
                 }
             }
         }
+        let unmarked = world.me().is_some_and(|me| me.visible && me.party_shield == PartyMark::None);
         for c in world.visible_creatures() {
             if c.id == world.player_id || c.kind != ot_game::CreatureKind::Player {
                 continue;
             }
-            if crate::world::our_party(c.party_shield) || !company.invitations.is_empty() {
+            let both_unmarked = unmarked && c.party_shield == PartyMark::None && !company.player_shields.is_empty();
+            if crate::world::our_party(c.party_shield) || !company.invitations.is_empty() || both_unmarked {
                 let name = c.name.to_lowercase();
+                if both_unmarked {
+                    company.player_shields.remove(&name);
+                }
                 let bot = online.contains(&name);
                 company.see_mark(name, c.party_shield, bot);
             }

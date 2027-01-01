@@ -623,6 +623,33 @@ fn only_the_first_blow_requires_a_healthy_player() {
 }
 
 #[test]
+fn redrawing_a_visible_player_can_reveal_a_fight() {
+    for enabled in [false, true] {
+        let (mut brain, mut world) = visitor(Some(6));
+        Rc::make_mut(&mut brain.behavior).mood.as_mut().unwrap().players = enabled;
+        let pos = world.creatures[&ANA].pos;
+        let mut redraw = |world: &mut World, percent| {
+            let mut thing = crate::world::tests::creature(ANA, "Ember", true, 0);
+            let ot_game::Thing::Creature(block) = &mut thing else { unreachable!() };
+            block.health_percent = percent;
+            let mut events = Vec::new();
+            brain.begin_frame(world);
+            world.apply(ot_game::Report::TileReplace { pos, things: Some(vec![thing]) }, 0.5, &mut events);
+            world.end_frame(&mut events);
+            brain.on_events(world, &events, 0.5);
+            events
+        };
+        let loss = Event::CreatureHealth { id: ANA, old: 100, new: 95 };
+        assert_eq!(redraw(&mut world, 95).contains(&loss), enabled);
+        assert!(redraw(&mut world, 95).is_empty());
+        assert!(redraw(&mut world, 100).is_empty());
+        world.apply(ot_game::Report::TileRemove { pos, stack_pos: 0 }, 0.5, &mut Vec::new());
+        assert_eq!(redraw(&mut world, 95), [Event::CreatureAppeared { id: ANA }]);
+        assert_eq!(brain.skull_hunt.fighting.contains_key("ember"), enabled);
+    }
+}
+
+#[test]
 fn even_a_small_unexplained_loss_counts_through_a_reload() {
     for logged in [false, true] {
         let (mut brain, mut world) = visitor(Some(6));
@@ -836,6 +863,44 @@ fn a_companion_or_party_member_of_another_bot_is_left_alone() {
 }
 
 #[test]
+fn a_members_shield_outlasts_sight_while_the_leaders_is_on_its_way() {
+    for end in ["both unmarked", "You have left the party.", "Your party has been disbanded."] {
+        let (mut brain, world) = visitor(Some(6));
+        let (mut frost, mut seen) = visitor(None);
+        frost.shared.name = "Frost".into();
+        frost.shared.owner = 2;
+        frost.shared.bands = Rc::clone(&brain.shared.bands);
+        let mut frame = |report| {
+            let mut events = Vec::new();
+            frost.begin_frame(&mut seen);
+            seen.apply(report, 0.5, &mut events);
+            seen.end_frame(&mut events);
+            frost.on_events(&seen, &events, 0.5);
+            events
+        };
+        let shield = |id, shield| ot_game::Report::CreatureShield { id, shield };
+        for mark in [PartyMark::Invited, PartyMark::Member] {
+            frame(shield(ANA, mark));
+        }
+        let pos = world.creatures[&ANA].pos;
+        let gone = frame(ot_game::Report::TileRemove { pos, stack_pos: 1 });
+        assert!(gone.contains(&Event::CreatureGone { id: ANA }));
+        assert!(!strike(&mut brain, &world));
+        frame(shield(ME, PartyMark::Leader));
+        assert!(brain.shared.bands.borrow().may_be_with_us("ember"));
+        frame(shield(ME, PartyMark::None));
+        assert!(brain.shared.bands.borrow().may_be_with_us("ember"));
+        if end == "both unmarked" {
+            let thing = crate::world::tests::creature(ANA, "Ember", true, 0);
+            frame(ot_game::Report::TileAdd { pos, stack_pos: 1, thing });
+        } else {
+            frame(ot_game::Report::TextMessage { class: ot_game::Notice::Event, text: end.into() });
+        }
+        assert!(!brain.shared.bands.borrow().may_be_with_us("ember"), "{end}");
+    }
+}
+
+#[test]
 fn the_claim_excludes_a_hunt_in_either_order_and_counts_towards_three() {
     for first in ["hunter", "three", "mood"] {
         let (mut brain, world) = visitor(Some(6));
@@ -864,6 +929,29 @@ fn the_claim_excludes_a_hunt_in_either_order_and_counts_towards_three() {
 }
 
 const REPLY: &str = "You lose 2 hitpoints due to an attack by Ember.";
+
+#[test]
+fn tracking_does_not_mistake_the_moods_own_blows_for_another_fight() {
+    let (mut brain, world) = visitor(Some(6));
+    let rules = Rc::make_mut(&mut brain.behavior);
+    rules.watchlist = Some(20);
+    rules.hunts.grudges = true;
+    rules.hunts.tracks = 1.0;
+    assert!(brain.tracks_players());
+    assert!(strike(&mut brain, &world));
+    for line in [
+        "Ember loses 2 hitpoints due to an attack by you.",
+        "Ember loses 2 hitpoints due to an attack by Wisp.",
+        REPLY,
+        "Wisp loses 2 hitpoints due to an attack by Ember.",
+    ] {
+        brain.on_blow(&world, line, 3.5);
+    }
+    turn(&mut brain, &world, 4.0);
+    assert_eq!(brain.reflexes.target(), Some(ANA));
+    brain.on_blow(&world, "Ember loses 2 hitpoints due to an attack by a snake.", 4.5);
+    assert!(turn(&mut brain, &world, 5.0).contains(&Deed::Attack(0)));
+}
 
 #[test]
 fn a_fresh_program_can_still_take_the_mood_but_not_try_another_player_today() {

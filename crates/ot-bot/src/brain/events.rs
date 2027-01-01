@@ -46,6 +46,7 @@ fn healer<'a>(lines: &Lines, text: &'a str) -> Option<&'a str> {
 impl Brain {
     pub(crate) fn begin_frame(&self, world: &mut World) {
         world.begin_frame();
+        world.watch_losses = self.mood_players();
         world.watch_deaths = !world.unread && self.warns_of_killers(world);
     }
 
@@ -166,7 +167,7 @@ impl Brain {
         let mut warning = None;
         let mut hit = None;
         let mut reply = false;
-        self.see_party(world, true);
+        self.see_party(world, Some(events));
         self.report_company(now);
         let asked_to_leave = self.company.listening(
             events.iter().enumerate().filter(|(i, _)| !sightings.contains(i)),
@@ -428,9 +429,11 @@ impl Brain {
         self.company.struck(by, who, now);
         // A monster can be beyond sight while the player's blows are still reported.
         let other_fight = who != world.rules.lines.you
+            && !who.eq_ignore_ascii_case(&self.shared.name)
             && !by.eq_ignore_ascii_case(world.rules.lines.you)
             && !by.eq_ignore_ascii_case(&self.shared.name);
-        if self.tracks_players() || (self.mood_players() && other_fight) {
+        let tracking = self.tracks_players() && self.mood_fight.is_none();
+        if tracking || (self.mood_players() && other_fight) {
             let fighting = &mut self.skull_hunt.fighting;
             fighting.retain(|_, until| now < *until);
             for name in [who, by].into_iter().filter(|n| other(n).is_some()) {

@@ -341,6 +341,11 @@ pub struct Standing {
 }
 
 enum Note {
+    Mood {
+        who: String,
+        pause: Pause,
+        restart: u64,
+    },
     Peace {
         who: String,
         pause: Option<Pause>,
@@ -475,10 +480,11 @@ impl Peace {
     /// Written when the fight begins, so that a crash in the middle forgets neither.
     pub fn start_mood(&mut self, name: &str, now: u64, restart: u64, seconds: u64) {
         let who = name.to_lowercase();
-        for (who, until) in [(MOOD.to_string(), restart), (who.clone(), now + seconds)] {
-            let pause = Pause { began: now, until, died: false };
-            self.players.insert(who.clone(), pause);
-            self.write(who, Some(pause));
+        let pause = Pause { began: now, until: now + seconds, died: false };
+        self.players.insert(MOOD.to_string(), Pause { until: restart, ..pause });
+        self.players.insert(who.clone(), pause);
+        if let Some(notes) = &self.notes {
+            let _ = notes.send(Note::Mood { who: who.clone(), pause, restart });
         }
         self.fighting = Some(who);
     }
@@ -865,6 +871,11 @@ fn write_down(db: &Connection, path: &Path, world: &str, inbox: &Receiver<Note>)
 
 fn write(db: &Connection, world: &str, note: Note) -> rusqlite::Result<()> {
     match note {
+        Note::Mood { who, pause, restart } => db.execute(
+            "INSERT OR REPLACE INTO peace (world, who, began, until, died)
+             VALUES (?1, ?2, ?3, ?4, 0), (?1, ?5, ?3, ?6, 0)",
+            params![world, MOOD, pause.began, restart, who, pause.until],
+        ),
         Note::Peace { who, pause: Some(p) } => db.execute(
             "INSERT OR REPLACE INTO peace (world, who, began, until, died) VALUES (?1, ?2, ?3, ?4, ?5)",
             params![world, who, p.began, p.until, p.died],
@@ -1033,6 +1044,25 @@ mod tests {
 
     fn moment(what: What, name: &str, at: u64) -> Moment {
         Moment { what, name: name.into(), at, place: Some(Position::new(100, 200, 7)) }
+    }
+
+    #[test]
+    fn the_attempt_and_the_victims_peace_are_one_note_and_one_write() {
+        let (notes, inbox) = channel();
+        let mut peace = Peace { notes: Some(notes), ..Peace::default() };
+        peace.start_mood("Ember", 10, 100, 30);
+        let note = inbox.try_recv().unwrap();
+        assert!(inbox.try_recv().is_err());
+
+        let mut db = Connection::open_in_memory().unwrap();
+        migrate(&mut db).unwrap();
+        db.execute_batch(
+            "CREATE TRIGGER refuse_second BEFORE INSERT ON peace WHEN EXISTS (SELECT 1 FROM peace)
+             BEGIN SELECT RAISE(ABORT, 'second row refused'); END;",
+        )
+        .unwrap();
+        assert!(write(&db, "here", note).is_err());
+        assert!(read_peace(&db, "here", 10).unwrap().is_empty());
     }
 
     #[test]

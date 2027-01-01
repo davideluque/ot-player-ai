@@ -197,6 +197,8 @@ pub struct World {
     pub desyncs: u64,
     frame_visible: HashSet<u32>,
     frame_pos: Option<Position>,
+    /// Also report health lost between drawings of the same creature.
+    pub(crate) watch_losses: bool,
     pub(crate) watch_deaths: bool,
     /// Part of a frame was lost: what it knows of skulls may be out of date.
     pub(crate) unread: bool,
@@ -234,6 +236,7 @@ impl World {
             desyncs: 0,
             frame_visible: HashSet::new(),
             frame_pos: None,
+            watch_losses: true,
             watch_deaths: false,
             unread: false,
             frame_deaths: Vec::new(),
@@ -400,6 +403,13 @@ impl World {
         self.frame_deaths.iter().find(|(i, _)| *i == event).map_or(&[], |(_, seen)| seen)
     }
 
+    fn health_changed(&mut self, id: u32, old: u8, new: u8, events: &mut Vec<Event>) {
+        events.push(Event::CreatureHealth { id, old, new });
+        if new == 0 && id != self.player_id && self.creatures[&id].kind == CreatureKind::Player {
+            self.player_fell(events.len() - 1);
+        }
+    }
+
     /// Call after the last message of a frame: reports who came into and went out of view.
     pub fn end_frame(&mut self, events: &mut Vec<Event>) {
         let now_visible: HashSet<u32> = self.creatures.values().filter(|c| c.visible).map(|c| c.id).collect();
@@ -445,7 +455,7 @@ impl World {
                 self.creatures.values_mut().for_each(|c| c.visible = false);
                 self.pos = Some(center);
                 for tile in tiles {
-                    self.set_tile(tile.pos, tile.things);
+                    self.set_tile(tile.pos, tile.things, events);
                 }
             }
             Report::MapStrip { center, tiles } | Report::FloorChange { center, tiles } => {
@@ -454,18 +464,18 @@ impl World {
                 let out_of_view: Vec<Position> =
                     self.tiles.keys().filter(|p| !sight.can_see(center, **p)).copied().collect();
                 for pos in out_of_view {
-                    self.drop_tile(pos);
+                    self.drop_tile(pos, &[]);
                 }
                 for tile in tiles {
-                    self.set_tile(tile.pos, tile.things);
+                    self.set_tile(tile.pos, tile.things, events);
                 }
             }
             Report::TileReplace { pos, things } => match things {
-                Some(things) => self.set_tile(pos, things),
-                None => self.drop_tile(pos),
+                Some(things) => self.set_tile(pos, things, events),
+                None => self.drop_tile(pos, &[]),
             },
             Report::TileAdd { pos, stack_pos, thing } => {
-                let entry = self.learn(pos, thing);
+                let entry = self.learn(pos, thing, events);
                 self.insert_bounded(pos, usize::from(stack_pos), entry);
             }
             Report::TileChange { pos, stack_pos, change } => match change {
@@ -475,7 +485,7 @@ impl World {
                     }
                 }
                 TileChange::Thing(thing) => {
-                    let entry = self.learn(pos, thing);
+                    let entry = self.learn(pos, thing, events);
                     let tile = self.tiles.entry(pos).or_default();
                     match tile.get_mut(usize::from(stack_pos)) {
                         Some(slot) => {
@@ -505,11 +515,8 @@ impl World {
             Report::CreatureHealth { id, percent } => {
                 if let Some(c) = self.creatures.get_mut(&id) {
                     if c.health_percent != percent {
-                        events.push(Event::CreatureHealth { id, old: c.health_percent, new: percent });
-                        c.health_percent = percent;
-                        if percent == 0 && c.kind == CreatureKind::Player && id != self.player_id {
-                            self.player_fell(events.len() - 1);
-                        }
+                        let old = std::mem::replace(&mut c.health_percent, percent);
+                        self.health_changed(id, old, percent, events);
                     }
                 }
             }
@@ -686,16 +693,20 @@ impl World {
                 .is_some_and(|stack| !stack.iter().any(|e| matches!(e, Entry::Creature(id) if *id != self.player_id)))
     }
 
-    fn set_tile(&mut self, pos: Position, things: Vec<Thing>) {
-        self.drop_tile(pos);
-        let entries: Vec<Entry> = things.into_iter().map(|thing| self.learn(pos, thing)).collect();
+    fn set_tile(&mut self, pos: Position, things: Vec<Thing>, events: &mut Vec<Event>) {
+        self.drop_tile(pos, &things);
+        let entries: Vec<Entry> = things.into_iter().map(|thing| self.learn(pos, thing, events)).collect();
         self.tiles.insert(pos, entries);
     }
 
-    fn drop_tile(&mut self, pos: Position) {
+    fn drop_tile(&mut self, pos: Position, redraw: &[Thing]) {
         if let Some(entries) = self.tiles.remove(&pos) {
             for entry in entries {
                 if let Entry::Creature(id) = entry {
+                    // Even a creature first seen in this frame can already have lost health.
+                    if self.watch_losses && redraw.iter().any(|t| matches!(t, Thing::Creature(c) if c.id == id)) {
+                        continue;
+                    }
                     self.hide(id, pos);
                 }
             }
@@ -712,18 +723,18 @@ impl World {
     }
 
     /// Records a thing seen on `pos` and returns its stack entry.
-    fn learn(&mut self, pos: Position, thing: Thing) -> Entry {
+    fn learn(&mut self, pos: Position, thing: Thing, events: &mut Vec<Event>) -> Entry {
         match thing {
             Thing::Item(item) => Entry::Item(item),
             Thing::Creature(block) => {
                 let id = block.id;
-                self.learn_creature(pos, block);
+                self.learn_creature(pos, block, events);
                 Entry::Creature(id)
             }
         }
     }
 
-    fn learn_creature(&mut self, pos: Position, block: CreatureBlock) {
+    fn learn_creature(&mut self, pos: Position, block: CreatureBlock, events: &mut Vec<Event>) {
         if let Some(intro) = &block.intro {
             // The server reuses a slot in its list of creatures this client knows. If the
             // creature is still in view it is still there; only its record of being
@@ -754,7 +765,20 @@ impl World {
             blocks_path: block.blocks_path,
             last_moved: known.map_or(f64::NEG_INFINITY, |c| c.last_moved),
         };
+        // A full map description hides everyone before redrawing the screen.
+        let hurt = known
+            .filter(|c| {
+                self.watch_losses
+                    && c.health_percent > block.health_percent
+                    && (c.visible || self.frame_visible.contains(&c.id))
+                    && c.name == creature.name
+                    && c.kind == creature.kind
+            })
+            .map(|c| c.health_percent);
         self.creatures.insert(block.id, creature);
+        if let Some(old) = hurt {
+            self.health_changed(block.id, old, block.health_percent, events);
+        }
         self.note_shield(block.id, block.party_shield);
     }
 
