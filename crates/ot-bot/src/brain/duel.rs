@@ -762,7 +762,8 @@ impl Brain {
         // A player at it: sized up, and then warned, left, run from or fought.
         let bored = self.bored();
         let over = self.mood_over();
-        let due = if bored || over { None } else { self.skull_hunt.due_search(now) };
+        // What has waited too long goes in any mood.
+        let due = self.skull_hunt.due_search(now).filter(|_| !bored && !over);
         let searching = self.locating();
         let supplies = if searching
             || due.is_some()

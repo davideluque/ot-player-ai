@@ -242,7 +242,7 @@ impl Brain {
             self.next_evaluation = now + EVALUATE_EVERY;
             self.check_hunting_grounds(world, hunter, now);
             let settled_in = self.check_errands(world, goals, &hunt.stock, now);
-            if settled_in {
+            if settled_in && !self.locating() {
                 self.think_of_travelling(world, &hunter, now);
             }
             let needs = self.choose_goal(world, goals, hunt, now, out);

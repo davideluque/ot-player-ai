@@ -262,6 +262,33 @@ fn waiting_ends_once_at_the_deadline_or_at_logout() {
 }
 
 #[test]
+fn a_mood_does_not_keep_an_old_login() {
+    let (mut brain, mut world) = ready("Ana");
+    let at = login(&mut brain, &mut world);
+    let day = world.rules.day((brain.clock)()).unwrap();
+    brain.mood = crate::brain::mood::Mood::Over { day, victims: Vec::new() };
+    turn(&mut brain, &world, at + 1.0);
+    assert!(brain.mood_over() && !brain.locating() && brain.refusals().is_empty());
+    turn(&mut brain, &world, at + 900.0);
+    assert_eq!(brain.refusals(), ["does not go looking for Ana: other things came first"]);
+}
+
+#[test]
+fn it_finishes_its_sentence_before_the_first_cast() {
+    let (mut brain, mut world) = ready("Ana");
+    Rc::make_mut(&mut brain.behavior).hunts.joins = 0.0;
+    report(&mut brain, &mut world, Report::VipLogin(7), 0.0);
+    assert!(brain.voice.say(Speech::Say("nice day".into()), 899.5, &mut brain.rng));
+    brain.rng = willing();
+    let mut out = turn(&mut brain, &world, 900.0);
+    assert!(brain.locating() && !out.contains(&cast(&world, "Ana")));
+    for now in 901..=915 {
+        out.extend(turn(&mut brain, &world, f64::from(now)));
+    }
+    assert!(out.contains(&cast(&world, "Ana")), "{out:?}");
+}
+
+#[test]
 fn only_a_won_roll_gives_back_the_hunting_ground() {
     for goes in [false, true] {
         let (mut brain, mut world) = ready("Ana");
