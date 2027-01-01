@@ -1080,6 +1080,7 @@ fn a_helpers_blocked_blow_is_no_wrong_either_but_only_once_it_has_picked_on_some
         let (mut brain, mut world) = visitor_with_chat();
         if picked {
             assert!(strike(&mut brain, &world));
+            world.creatures.get_mut(&ME).unwrap().skull = Skull::White;
         } else {
             world.creatures.remove(&ANA);
             turn(&mut brain, &world, 1.0);
