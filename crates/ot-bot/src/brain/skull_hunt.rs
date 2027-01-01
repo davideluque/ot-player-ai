@@ -2462,6 +2462,8 @@ runes = [{ name = "bolt rune", vocations = ["druid"], count = 5, health = 500, k
         brain.on_events(&world, &[Event::TargetLost, Event::CreatureGone { id: RAT }], 11.7);
         world.stats.health = world.stats.max_health;
         brain.next_evaluation = 100.0;
+        // The healing spell has used up a draw.
+        brain.rng = willing();
         let went = (12..20).any(|now| {
             brain.last_step = f64::from(now);
             turn(&mut brain, &world, f64::from(now)).contains(&Deed::Attack(ANA))
