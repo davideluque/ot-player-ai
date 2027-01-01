@@ -223,6 +223,7 @@ pub struct People {
     known: HashMap<String, Bond>,
     /// What they did, oldest first.
     moments: Vec<Moment>,
+    grudges_since: u64,
     /// Keep the latest even when a busy week pushes it out of the last 200 entries.
     pub(super) last_avenged: Option<u64>,
     /// When it hunted with whom, oldest first, in seconds since 1970.
@@ -296,7 +297,8 @@ pub struct People {
 impl People {
     /// Whom the bot knew when the program last ended, and the pen for what is to come.
     pub fn remember(remembered: Remembered, pen: Option<Pen>) -> Self {
-        let mut people = Self { pen, ..Self::default() };
+        let now = today();
+        let mut people = Self { pen, grudges_since: remembered.grudges_since.unwrap_or(now), ..Self::default() };
         for (name, bond) in remembered.bonds {
             people.names.insert(name.to_lowercase(), name.clone());
             people.known.insert(name.to_lowercase(), bond);
@@ -305,7 +307,6 @@ impl People {
             people.hunts.entry(moment.name.to_lowercase()).or_default().push(moment.at);
         }
         // Its clock starts at zero now: what was before lies below that.
-        let now = today();
         for moment in remembered.moments.iter().filter(|moment| moment.what == What::PickedOn) {
             let at = -(now.saturating_sub(moment.at) as f64);
             people.picked_at = Some(at);
@@ -758,7 +759,8 @@ impl People {
                 What::Killed => 2,
                 _ => continue,
             };
-            if moment.at >= own_doing_until && moment.name.eq_ignore_ascii_case(name) {
+            if moment.at >= self.grudges_since && moment.at >= own_doing_until && moment.name.eq_ignore_ascii_case(name)
+            {
                 wrongs += weight;
                 last = Some(moment.at);
             }

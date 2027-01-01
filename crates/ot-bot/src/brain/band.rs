@@ -258,11 +258,12 @@ impl Bands {
         }
     }
 
-    pub(super) fn following_against(&self, owner: u32, clock: fn() -> f64) -> Option<&str> {
+    pub(super) fn following_against(&self, owner: u32, clock: fn() -> f64) -> Option<(&str, Option<f64>)> {
         let following = self.band_of(owner).filter(|b| b.leader != owner && !b.gathering);
-        following.and_then(|b| b.against.as_deref()).or_else(|| {
+        following.and_then(|b| b.against.as_deref()).map(|name| (name, None)).or_else(|| {
             let (name, until) = self.company.get(&owner)?.last_hunt.as_ref()?;
-            (clock() < *until).then_some(name.as_str())
+            let left = *until - clock();
+            (left > 0.0).then_some((name.as_str(), Some(left)))
         })
     }
 

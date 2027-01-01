@@ -32,6 +32,10 @@ pub(super) struct Meeting {
 }
 
 impl Meeting {
+    pub(super) fn decision_time(&self) -> Option<f64> {
+        self.decide_at.map(|at| at.max(self.wait_until))
+    }
+
     pub(super) fn refuse(&mut self, foe: &Creature, why: super::Reason, log: &mut Vec<String>) {
         self.decided = true;
         if !std::mem::replace(&mut self.refused, true) {

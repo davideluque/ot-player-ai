@@ -166,6 +166,12 @@ impl Brain {
             }
         }
         let news = self.shared.people.borrow_mut().take_news(now)?;
+        // The list may have changed before the next login.
+        if let Story::Plain(Kind::Hit | Kind::Fell, name) = &news.0 {
+            if !self.behavior.temperaments.may_hunt(name) {
+                return None;
+            }
+        }
         if let Story::Killer { name, .. } = &news.0 {
             if !self.may_warn(world, name, WARNING_SECONDS - news.1) {
                 return None;

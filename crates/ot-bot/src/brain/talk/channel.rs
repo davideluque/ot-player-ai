@@ -1116,6 +1116,26 @@ mod tests {
     }
 
     #[test]
+    fn a_listed_player_is_never_named_for_a_hit_or_a_death_even_with_hunts_off() {
+        for fatal in [false, true] {
+            let (mut brain, world) = bot("Ben");
+            Rc::make_mut(&mut brain.behavior).temperaments.never_hunted.push("ana".into());
+            let text = "You lose 12 hitpoints due to an attack by Ana.".into();
+            let mut events = vec![Event::Message { class: Notice::Event, text }];
+            if fatal {
+                events.push(Event::Died);
+            }
+            brain.on_events(&world, &events, 2.0);
+            let news = brain.shared.people.borrow_mut().take_news(3.0);
+            if fatal {
+                assert!(matches!(news, Some((Story::Plain(Kind::Died, who), _)) if who.is_empty()));
+            } else {
+                assert!(news.is_none());
+            }
+        }
+    }
+
+    #[test]
     fn only_a_blow_from_a_seen_player_who_began_it_gets_a_warning() {
         for (attacker, began, warns) in [("Ana", false, true), ("Ana", true, false), ("Absent", false, false)] {
             let (mut brain, world) = bot("Ben");

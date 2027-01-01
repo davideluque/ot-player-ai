@@ -29,7 +29,9 @@ play = 10
 max_online = 20
 # "off" prevents strikes against real players. "defend" allows a bot to
 # strike back. If a player struck first and keeps hitting, up to three
-# friends may help against that attacker alone. "full" allows starting fights.
+# friends may help against that attacker alone.
+# With "defend", bots can start fights only through the three hunt exceptions,
+# while "full" also lets them start fights out of a killer's nature or over a quarrel.
 # If omitted, behavior/temperament.toml decides.
 on_real_players = "defend"
 # Bots never start fights with these players, nor warn others about them. They can still defend themselves.

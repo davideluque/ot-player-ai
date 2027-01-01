@@ -230,6 +230,17 @@ fn fighting() -> ((Brain, World), (Brain, World)) {
 }
 
 #[test]
+fn a_hunt_over_an_old_score_excuses_a_minute_from_the_end_for_both_hunters() {
+    let ((mut ben, _), (mut cam, _)) = fighting();
+    for hunter in [&mut ben, &mut cam] {
+        hunter.finish_skull_hunt(OVER, 920.0);
+        let people = hunter.shared.people.borrow();
+        assert!(people.picked_on("Ana", 979.99));
+        assert!(!people.picked_on("Ana", 980.0));
+    }
+}
+
+#[test]
 fn a_followers_permission_ends_with_the_leader_or_a_change_of_target() {
     for case in ["death", "logout", "another", "friend", "peace", "off", "witness", "safety"] {
         let ((mut ben, world), (mut cam, mut view)) = fighting();

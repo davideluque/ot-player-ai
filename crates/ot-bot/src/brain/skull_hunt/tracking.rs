@@ -16,6 +16,8 @@ pub(in crate::brain) struct Tracking {
     search: Option<Search>,
     visited: BTreeSet<Position>,
     earliest: f64,
+    /// Whose replies we excused on sight, before sending an attack.
+    excused: Option<String>,
 }
 
 #[derive(Default)]
@@ -57,6 +59,12 @@ pub(crate) fn bearing(spell: &Locate, name: &str, text: &str) -> Option<Bearing>
 }
 
 impl Tracking {
+    pub(super) fn end_excuse(&mut self, people: &mut People, name: &str, until: f64) {
+        if let Some(key) = self.excused.take_if(|key| key.eq_ignore_ascii_case(name)) {
+            people.hunt_ended(&key, until);
+        }
+    }
+
     pub(super) fn after(&self, name: &str) -> bool {
         self.search.as_ref().is_some_and(|s| s.name.eq_ignore_ascii_case(name))
     }
@@ -147,11 +155,17 @@ impl Brain {
     }
 
     pub(in crate::brain) fn notice_sought_player(&mut self, world: &World, now: f64) {
-        if let Some(name) = self.shared.bands.borrow().following_against(self.shared.owner, self.clock) {
+        if let Some((name, left)) = self.shared.bands.borrow().following_against(self.shared.owner, self.clock) {
+            if let Some(left) = left {
+                self.skull_hunt.tracking.end_excuse(&mut self.shared.people.borrow_mut(), name, now + left);
+            }
             if company::by_name(world, name).is_some() {
                 let mut people = self.shared.people.borrow_mut();
                 if !people.picked_on(name, now) {
-                    people.excuse_replies(name, now, PICKED_ON_SECONDS);
+                    people.excuse_replies(name, now, left.unwrap_or(PICKED_ON_SECONDS));
+                    if left.is_none() {
+                        self.skull_hunt.tracking.excused = Some(name.to_lowercase());
+                    }
                 }
             }
         }
@@ -160,6 +174,7 @@ impl Brain {
             s.seen = Some(now);
             // Count even a blow in this frame as an answer to our own provocation.
             self.shared.people.borrow_mut().excuse_replies(&s.name, now, PICKED_ON_SECONDS);
+            self.skull_hunt.tracking.excused = Some(s.name.to_lowercase());
         }
     }
 
@@ -225,6 +240,7 @@ impl Brain {
         }
         drop(bands);
         if let Some(seen) = s.seen {
+            self.skull_hunt.tracking.excused = None;
             self.skull_hunt.end_meeting(&s.name, seen);
         }
         self.notes.push(Topic::Fight.story(format!("gives up looking for {}: {}", s.name, why.0)));
@@ -315,16 +331,21 @@ impl Brain {
             }
             // A walk begun without even an estimate cannot turn speed into permission to fight.
             if s.needs_look {
-                let seen = s.seen.ok_or(NO_ANSWER)?;
+                let seen = s.seen.ok_or(NO_LEVEL)?;
                 let Some(at) = self.looks.looked_since(name, seen) else {
                     // They may still be at the edge of the screen, too far away for a look.
-                    return if now - seen < 20.0 { Ok(Choice::Wait) } else { Err(NO_ANSWER) };
+                    return if now - seen < 20.0 { Ok(Choice::Wait) } else { Err(NO_LEVEL) };
                 };
                 if world.level_read_at(name).is_none_or(|read| read < at) {
-                    return if self.looks.waits_for(world, name, now) { Ok(Choice::Wait) } else { Err(NO_ANSWER) };
+                    return if self.looks.waits_for(world, name, now) { Ok(Choice::Wait) } else { Err(NO_LEVEL) };
                 }
             }
-            self.allowed_skull(world, foe, people, now)?;
+            match self.allowed_skull(world, foe, people, now) {
+                Err(NO_LEVEL) if met.and_then(Meeting::decision_time).is_some_and(|at| now < at + WAIT_SECONDS) => {
+                    return Ok(Choice::Wait);
+                }
+                result => result?,
+            }
             // The search already won its roll, but a zero chance still rules out this fight.
             let rules = &self.behavior.hunts;
             if rules.skulls

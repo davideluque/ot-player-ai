@@ -414,7 +414,13 @@ impl Brain {
         {
             return;
         }
-        self.shared.bands.borrow_mut().peace.end(&player.name, (self.clock)() as u64);
+        let people = self.shared.people.borrow();
+        let peace = &mut self.shared.bands.borrow_mut().peace;
+        if peace.after_death(&player.name)
+            || (!people.picked_on(&player.name, now) && !people.helped_against(&player.name, now))
+        {
+            peace.end(&player.name, (self.clock)() as u64);
+        }
     }
 
     fn excuse_damage(&self, world: &World, player: &crate::world::Creature, now: f64) {
@@ -501,13 +507,18 @@ impl Brain {
         let mut mine = mine.filter(|c| c.kind == CreatureKind::Monster).map(|c| c.name.to_lowercase());
         if who == world.rules.lines.you {
             let reflected = text.contains(world.rules.lines.blow_came_back);
-            if !reflected && self.reflexes.told_of_blow(player.id, world.conditions, now) {
+            let landed = !reflected && self.reflexes.told_of_blow(player.id, world.conditions, now);
+            self.excuse_damage(world, player, now);
+            if landed {
                 self.break_peace(player, now);
             }
-            self.excuse_damage(world, player, now);
             if !reflected && world.rules.talk.public.is_some() && !world.conditions.lingers() {
                 let mut people = self.shared.people.borrow_mut();
-                if !people.picked_on(by, now) && !people.helped_against(by, now) {
+                // Only this same Hit can later name the player in a death story.
+                if self.behavior.temperaments.may_hunt(by)
+                    && !people.picked_on(by, now)
+                    && !people.helped_against(by, now)
+                {
                     people.happened(News::Hit, player.name.clone(), now);
                 }
             }

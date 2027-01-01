@@ -823,7 +823,7 @@ fn a_fresh_login_ends_the_search_even_before_the_next_turn() {
 }
 
 #[test]
-fn a_search_outlasts_a_look_that_nobody_answers() {
+fn a_search_waits_for_a_late_level_instead_of_trusting_speed() {
     let (mut brain, mut world) = searching();
     world.rules = crate::brain::looks::tests::with_looks(&world);
     brain.last_step = 901.0;
@@ -833,7 +833,10 @@ fn a_search_outlasts_a_look_that_nobody_answers() {
         assert!(brain.locating(), "{now}");
     }
     brain.last_step = 905.0;
-    assert!(turn(&mut brain, &world, 905.1).contains(&Deed::Attack(ANA)));
+    assert!(!turn(&mut brain, &world, 905.1).contains(&Deed::Attack(ANA)));
+    let text = "You see Ana (Level 25). She is a druid.".into();
+    report(&mut brain, &mut world, Report::TextMessage { class: Notice::Look, text }, 905.2);
+    assert!(turn(&mut brain, &world, 905.3).contains(&Deed::Attack(ANA)));
 }
 
 #[test]
