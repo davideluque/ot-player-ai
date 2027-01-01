@@ -1123,7 +1123,6 @@ impl Pack {
                 if !alive(id) {
                     self.lying.is_done_with(at, now);
                 }
-                let near = world.pos.is_some_and(|here| here.z == at.z && here.distance(at) <= BODY_TILES);
                 // How many lay where it took that step to can still be told while it stands there.
                 let below = match dead {
                     _ if at == was_at => Some(below),
@@ -1134,7 +1133,7 @@ impl Pack {
                     |below| self.band.as_ref().is_none_or(|(bands, me)| bands.borrow_mut().mine(*me, id, at, below));
                 // What was plainly a real player's is not the bot's for having finished it.
                 let theirs = self.is_real_players(id, true);
-                let fell = !alive(id) && near && drops && !theirs;
+                let fell = !alive(id) && near_body(world, at) && drops && !theirs;
                 if let Some(below) = below.filter(|below| fell && mine(*below)) {
                     let whose = if player { Whose::Beaten } else { Whose::Own };
                     self.bodies.push(Lies { at, since: now, whose, pile: Pile::on(below) });
@@ -1268,9 +1267,13 @@ impl Pack {
         self.notes_whose(&Look { world, knowledge, target: None, real: &real, theirs: &theirs }, now);
         self.follows_theirs(world, now);
         self.lying.watch(eyes, rng, now);
-        let theirs = |at: Position, whose: Whose| whose == Whose::Found && super::bodies::is_looked_after(eyes, at);
-        self.bodies.retain(|lies| !theirs(lies.at, lies.whose));
-        if self.job.as_ref().is_some_and(|job| theirs(job.at, job.whose)) {
+        let leave = |at, whose| match whose {
+            Whose::Found => super::bodies::is_looked_after(eyes, at),
+            Whose::Prey => !near_body(world, at),
+            _ => false,
+        };
+        self.bodies.retain(|lies| !leave(lies.at, lies.whose));
+        if self.job.as_ref().is_some_and(|job| leave(job.at, job.whose)) {
             self.drop_job(out);
         }
         job_at.filter(|_| self.job.is_none())
@@ -1289,8 +1292,7 @@ impl Pack {
     /// lay there already. No other rule gives it a claim to that one.
     pub(super) fn prey_fell(&mut self, world: &World, id: u32, body: Option<(Position, usize)>, now: f64) {
         self.unwatch(id);
-        let near = |at: Position| world.pos.is_some_and(|here| here.z == at.z && here.distance(at) <= BODY_TILES);
-        if let Some((at, below)) = body.filter(|(at, _)| near(*at)) {
+        if let Some((at, below)) = body.filter(|(at, _)| near_body(world, *at)) {
             self.bodies.push(Lies { at, since: now, whose: Whose::Prey, pile: Pile::on(below) });
         }
     }
@@ -1865,6 +1867,15 @@ impl Pack {
             })
     }
 
+    pub(super) fn leave_all_but_prey(&mut self, out: &mut Vec<Deed>) {
+        if !self.at_prey() {
+            self.drop_job(out);
+        }
+        self.bodies.retain(|lies| lies.whose == Whose::Prey);
+        self.spied.clear();
+        self.watched = None;
+    }
+
     /// The hunt is over or was broken off: what lies there stays there.
     pub fn leave_the_bodies(&mut self, out: &mut Vec<Deed>) {
         self.drop_job(out);
@@ -1881,6 +1892,10 @@ impl Pack {
         out.extend(job.open.map(Deed::CloseContainer));
         self.late.extend(job.asked);
     }
+}
+
+fn near_body(world: &World, at: Position) -> bool {
+    world.pos.is_some_and(|here| here.z == at.z && here.distance(at) <= BODY_TILES)
 }
 
 fn is_container(world: &World, id: u16) -> bool {

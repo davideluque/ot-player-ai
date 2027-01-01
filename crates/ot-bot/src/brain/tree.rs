@@ -1767,10 +1767,10 @@ impl Brain {
         let fights = ctx.fights && status == Status::Running;
         let at_a_shop = ctx.shopping && status == Status::Running;
         let at_the_bank = ctx.banking && status == Status::Running;
-        // The fighting step is over: let go of whatever it was fighting.
+        // The plan can start over while a monster still keeps it from its prey.
         if std::mem::replace(&mut self.plan_fights, fights) && !fights {
             self.reflexes.disengage(out);
-            self.pack.leave_the_bodies(out);
+            self.pack.leave_all_but_prey(out);
         }
         match status {
             Status::Running => {
