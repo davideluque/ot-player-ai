@@ -1867,13 +1867,21 @@ runes = [{ name = "bolt rune", vocations = ["druid"], count = 5, health = 500, k
 
     #[test]
     fn what_burns_after_a_fresh_blow_is_held_against_them() {
-        let (mut brain, mut world) = let_go(RealPlayers::Defend);
-        ana_strikes(&mut brain, &world, 20.0);
-        turn(&mut brain, &world, 20.0);
-        world.conditions = Conditions::NONE.with(Condition::Burning);
-        brain.on_events(&world, &[ana_hit(), Event::Died], 22.5);
-        let standing = brain.shared.people.borrow().standing("Ana");
-        assert_eq!((standing.hurt, standing.killed), (1, 1));
+        for square in [false, true] {
+            let (mut brain, mut world) = let_go(RealPlayers::Defend);
+            ana_strikes(&mut brain, &world, 20.0);
+            turn(&mut brain, &world, 20.0);
+            world.conditions = Conditions::NONE.with(Condition::Burning);
+            let mut frame = vec![ana_hit(), Event::Died];
+            if square {
+                frame.insert(0, Event::AttackedBy { id: ANA });
+            }
+            brain.on_events(&world, &frame, 22.5);
+            let people = brain.shared.people.borrow();
+            let standing = people.standing("Ana");
+            assert_eq!((standing.hurt, standing.killed), (1, 1), "square {square}");
+            assert!(people.facts.iter().any(|f| matches!(f, crate::day::Fact::Attacked(_))), "square {square}");
+        }
     }
 
     #[test]

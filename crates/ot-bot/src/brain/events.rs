@@ -280,7 +280,7 @@ impl Brain {
             self.mover.on_event(event, now, &mut self.rng);
         }
         // A square can precede the damage line that identifies a fresh blow.
-        for event in events {
+        for event in events.iter().filter(|_| !died) {
             let Event::AttackedBy { id } = event else { continue };
             if let Some(player) = world.creatures.get(id).filter(|c| c.kind == CreatureKind::Player) {
                 self.excuse_damage(world, player, now);
@@ -422,8 +422,9 @@ impl Brain {
         let mut people = self.shared.people.borrow_mut();
         let by_right = tree::open_to_attack(world) && !self.shared.bots.borrow().contains(&name.to_lowercase());
         // What burns after a fresh blow comes from that one, not from the old fight.
-        let fresh =
-            self.reflexes.last_landed(player.id).is_some_and(|at| now - at < 30.0 && !people.picked_on(name, at));
+        // A death in the same frame has already cleared the blows, but not what the bot holds against them.
+        let fresh = people.hurt_lately(name, now)
+            || self.reflexes.last_landed(player.id).is_some_and(|at| now - at < 30.0 && !people.picked_on(name, at));
         let lasting = !fresh && self.reflexes.lingers(world.conditions, now) && people.recently_excused(name, now);
         if (by_right || lasting) && !people.picked_on(name, now) {
             people.excuse_replies(name, now, 1.0);

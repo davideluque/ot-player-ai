@@ -581,6 +581,15 @@ impl People {
         );
     }
 
+    /// Whether this player did the bot a wrong in the last half minute of this life, and nothing
+    /// has excused their blows since.
+    pub(super) fn hurt_lately(&self, name: &str, now: f64) -> bool {
+        let (at, key) = (now + self.session_began, name.to_lowercase());
+        self.at_it.get(name).is_some_and(|&hurt| {
+            at - hurt < 30.0 && !self.picked_on.iter().any(|(who, when)| *who == key && when.end > hurt)
+        })
+    }
+
     /// Each death counts, even when two fights end a few minutes apart.
     pub(super) fn avenged(&mut self, name: &str) {
         let now = today();
