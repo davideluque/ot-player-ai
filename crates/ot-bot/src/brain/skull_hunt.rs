@@ -2445,10 +2445,21 @@ runes = [{ name = "bolt rune", vocations = ["druid"], count = 5, health = 500, k
         let (mut brain, mut world) = meeting(Skull::Red);
         brain.personality.brave = 0.2;
         Rc::make_mut(&mut brain.behavior).hunts.red.stranger = 1.0;
-        world.stats.health = 130;
+        let flee = reflexes::Flee { below: 0.35, careful_minutes: 30.0 };
+        Rc::make_mut(&mut brain.behavior).reflexes.flee = Some(flee.clone());
+        world.stats.health = world.stats.max_health / 2;
+        assert!(brain.reflexes.low_health(&flee, &world, 0.2, true));
+        assert!(!brain.reflexes.low_health(&flee, &world, 0.2, false));
+        let pos = Position::new(114, 100, 7);
+        appears(&mut world, RAT, "Rat", pos);
+        brain.on_events(&world, &[Event::AttackedBy { id: RAT }], 9.9);
         joining::no_blow(&decide(&mut brain, &world));
+        brain.on_events(&world, &[Event::AttackedBy { id: RAT }], 11.5);
+        joining::no_blow(&turn(&mut brain, &world, 11.6));
         assert!(matches!(brain.skulls["ana"], crate::brain::skulls::Decision::Stronger));
-        assert!(brain.gets_out.is_none() && brain.refusals().is_empty());
+        assert!(!brain.fleeing && brain.gets_out.is_none() && brain.refusals().is_empty());
+        world.apply(ot_game::Report::TileRemove { pos, stack_pos: 1 }, 11.7, &mut Vec::new());
+        brain.on_events(&world, &[Event::TargetLost, Event::CreatureGone { id: RAT }], 11.7);
         world.stats.health = world.stats.max_health;
         brain.next_evaluation = 100.0;
         let went = (12..20).any(|now| {

@@ -133,7 +133,8 @@ impl Brain {
                 }
             }
             // One that left keeps an eye on them too, should they come after it.
-            watching |= !thinks;
+            // Who would win easily does not run from its monster any sooner.
+            watching |= !thinks && !matches!(choice, Decision::Stronger);
         }
         if let Some(colour) = leaves {
             people.tell_for_good(Story::leaves_skull(colour), now);
