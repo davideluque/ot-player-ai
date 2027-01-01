@@ -1148,7 +1148,7 @@ pub(crate) mod tests {
         assert_eq!(times(Hunter { died_at: Some(temple), ..hero }), 0);
     }
 
-    fn bestiary() -> ot_data::Monsters {
+    pub(in crate::brain) fn bestiary() -> ot_data::Monsters {
         use ot_data::monsters::{Attack, Monster};
         let bite = |max_damage| Attack {
             name: "melee".into(),

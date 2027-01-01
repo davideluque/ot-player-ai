@@ -2282,10 +2282,10 @@ impl Brain {
         let Fight { here, nearby, brave, bare, careful, harmless, walking, .. } = *fight;
         let blows = &nearby.blows;
         self.reflexes.wait_for_attack = self.bored();
-        let pursuit = self.follow_skull(world, fight, people, now, out);
+        let pursuit = self.follow_skull(world, fight, &hunter, people, now, out);
         let goals = &self.behavior.goals;
         let defs = &self.behavior.reflexes;
-        let duel::Response { monsters, advice, .. } = fight.response;
+        let duel::Response { ref monsters, advice, .. } = fight.response;
         let help = fight.response.help.take();
         let duel::Advice { fights, runs, away, stays, .. } = advice;
         let around = Surroundings {
@@ -2296,7 +2296,7 @@ impl Brain {
         };
         let vocation = self.shared.vocation(world);
         let leaving = self.making_room.is_some();
-        let thirsty = (self.reflexes.target().is_some() || monsters > 0)
+        let thirsty = (self.reflexes.target().is_some() || !monsters.is_empty())
             && keeps_mana.is_some_and(|keeps| world.stats.mana < keeps)
             && self.reflexes.stands_a_round(defs, world, &self.shared.knowledge, now);
         let parched = (self.drained && self.wont_mend) || thirsty;
@@ -2427,6 +2427,11 @@ impl Brain {
         self.update_alarm(urge.as_ref(), out);
         let danger = flight::Danger { here, kit, blows, runs, attacking: &attacking };
         let fleeing = matches!(urge, Some(Urge::Flee { .. }));
+        if fleeing && pursuit.is_some() {
+            // Running waits for the reaction time. Cancelling the attack cannot wait.
+            self.end_skull_hunt(super::skull_hunt::FLEEING, false, now, people);
+            self.reflexes.stand_down(&mut self.mover, out);
+        }
         let sets_out = fleeing && !self.fleeing;
         if sets_out {
             self.start_flight(world, &danger, goes_on, people, now, out);
