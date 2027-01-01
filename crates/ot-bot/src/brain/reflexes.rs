@@ -1918,6 +1918,13 @@ impl Reflexes {
         blows
     }
 
+    /// When this player last struck, blocked or not. Only a blow that landed is kept beyond its time.
+    pub(super) fn last_struck_by(&self, id: u32) -> Option<f64> {
+        let at = *self.attackers.get(&id)?;
+        let landed = self.player_blows.get(&id).map(|&(last, _)| last);
+        Some(landed.filter(|last| last + PLAYER_BLOW_LINGERS_SECONDS == at).unwrap_or(at))
+    }
+
     /// How near the bot keeps to what it fights just now.
     pub fn keeps(&self) -> u32 {
         self.aim.map_or(1, |aim| aim.keep)

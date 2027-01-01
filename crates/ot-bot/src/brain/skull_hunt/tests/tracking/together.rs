@@ -340,21 +340,31 @@ fn two_friends_and_no_bystander_even_if_they_see_a_skull() {
 #[test]
 fn with_joining_off_only_a_solo_search_gets_a_roll() {
     for level in [Some(25), Some(39), None] {
-        let (mut ben, mut world) = leader();
-        Rc::make_mut(&mut ben.behavior).hunts.joins = 0.0;
-        if let Some(level) = level {
-            world.creatures.get_mut(&ANA).unwrap().speed = world.rules.walking.speed_at(level);
-        } else {
-            unknown_level(&mut world);
-        }
-        let mut expected = willing();
+        let bot = |tracks| {
+            let (mut ben, mut world) = leader();
+            let rules = Rc::make_mut(&mut ben.behavior);
+            (rules.hunts.joins, rules.hunts.tracks) = (0.0, tracks);
+            if let Some(level) = level {
+                world.creatures.get_mut(&ANA).unwrap().speed = world.rules.walking.speed_at(level);
+            } else {
+                unknown_level(&mut world);
+            }
+            (ben, world)
+        };
+        let (mut ben, mut world) = bot(1.0);
         let goes = level == Some(25);
-        if goes {
-            expected.unit();
-        }
         assert_eq!(attempt(&mut ben, &mut world).contains(&cast(&world, "Ana")), goes);
         report(&mut ben, &mut world, Report::VipLogin(7), 901.0);
         assert_eq!(ben.locating(), goes);
+        // Whoever stays goes on with its plan, and draws just what it would without any search.
+        let mut expected = willing();
+        if goes {
+            expected.unit();
+        } else {
+            let (mut other, mut its_world) = bot(0.0);
+            attempt(&mut other, &mut its_world);
+            expected = other.rng.clone();
+        }
         assert_eq!(ben.rng.clone().next_u64(), expected.next_u64(), "{level:?}");
     }
 }
@@ -664,6 +674,31 @@ fn the_players_replies_are_no_wrong_even_to_a_follower_who_never_struck() {
             assert!(cam.shared.bands.borrow().calls.is_empty());
         }
     }
+}
+
+/// Armour stops the blow: the bot sees only the black square, and no damage.
+fn a_blocked_reply_is_no_wrong(brain: &mut Brain, world: &World, now: f64) {
+    let before = brain.shared.people.borrow().standing("Ana");
+    brain.on_events(world, &[Event::AttackedBy { id: ANA }], now);
+    assert!(brain.reflexes.players_attacking(world, now).contains(&ANA));
+    turn(brain, world, now + 0.1);
+    brain.on_events(world, &[Event::Died], now + 0.2);
+    let after = brain.shared.people.borrow().standing("Ana");
+    assert_eq!((after.hurt, after.killed), (before.hurt, before.killed));
+}
+
+#[test]
+fn a_blocked_reply_is_no_wrong_to_leader_follower_or_hunter() {
+    let ((mut ben, world), (mut cam, view)) = thinking();
+    // The friend has not struck, and has no reason of its own to dislike Ana.
+    a_blocked_reply_is_no_wrong(&mut cam, &view, 918.5);
+    assert!(cam.shared.people.borrow().grudge("Ana").is_none());
+    a_blocked_reply_is_no_wrong(&mut ben, &world, 919.0);
+
+    let (mut brain, world) = meeting(Skull::Red);
+    Rc::make_mut(&mut brain.behavior).hunts.joins = 0.0;
+    assert!(decide(&mut brain, &world).contains(&Deed::Attack(ANA)));
+    a_blocked_reply_is_no_wrong(&mut brain, &world, 12.0);
 }
 
 #[test]
