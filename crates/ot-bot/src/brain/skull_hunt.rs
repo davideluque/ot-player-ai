@@ -906,6 +906,8 @@ impl Brain {
         // While busy, judge the fight as it would be alone and rested.
         let mut odds = duel::alone(eye, foe);
         if away {
+            // On the road we judge the eventual fight. Seeing the player brings back the full checks.
+            odds.my_health = 1.0;
             odds.their_health = 1.0;
         }
         let hurt = odds.my_health <= HURT_SHARE;
@@ -1074,7 +1076,7 @@ impl Brain {
         false
     }
 
-    fn driven_off_by_monsters(&self, world: &World, hunter: &hunting::Hunter, monsters: &[u32], prey: u32) -> bool {
+    fn driven_off_by_monsters(&self, world: &World, hunter: &hunting::Hunter, monsters: &[u32]) -> bool {
         if monsters.is_empty() {
             return false;
         }
@@ -1083,7 +1085,9 @@ impl Brain {
         }
         // The danger map weighs at most three at once. In a larger crowd, only
         // stay to finish a fight that is already well on its way.
-        if monsters.len() > crate::knowledge::AT_ONCE && world.creatures[&prey].health_percent > 50 {
+        if monsters.len() > crate::knowledge::AT_ONCE
+            && self.skull_hunt.target().is_none_or(|id| world.creatures[&id].health_percent > 50)
+        {
             return true;
         }
         let mut names: Vec<_> = monsters.iter().map(|id| world.creatures[id].name.as_str()).collect();
@@ -1107,7 +1111,7 @@ impl Brain {
             Err(why) => (why, false),
             Ok(_) if !armed => (UNARMED, advice.runs),
             Ok(_) if advice.runs || advice.stays => (FLEEING, true),
-            Ok(_) if self.driven_off_by_monsters(world, hunter, monsters, id) => (UNDER_ATTACK, false),
+            Ok(_) if self.driven_off_by_monsters(world, hunter, monsters) => (UNDER_ATTACK, false),
             Ok(_) => return Some(id),
         };
         self.end_skull_hunt(reason, lost, now, people);

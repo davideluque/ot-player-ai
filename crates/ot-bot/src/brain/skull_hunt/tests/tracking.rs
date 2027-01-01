@@ -216,11 +216,12 @@ fn a_refusal_is_final() {
 
 #[test]
 fn a_login_waits_for_trade_mana_room_and_the_end_of_an_errand() {
-    for case in ["trade", "low", "unload", "counter"] {
+    for case in ["trade", "low", "unload", "counter", "hurt"] {
         let (mut brain, mut world) = ready("Ana");
         match case {
             "trade" => world.trading = true,
             "low" => world.stats.mana = 10,
+            "hurt" => world.stats.health -= 1,
             "unload" => brain.unload = true,
             _ => brain.at_a_counter = true,
         }
@@ -228,6 +229,7 @@ fn a_login_waits_for_trade_mana_room_and_the_end_of_an_errand() {
         assert!(!brain.locating() && brain.refusals().is_empty(), "{case}");
         world.trading = false;
         world.stats.mana = 100;
+        world.stats.health = world.stats.max_health;
         brain.unload = false;
         brain.at_a_counter = false;
         brain.rng = willing();
@@ -409,12 +411,13 @@ fn switching_off_and_back_on_cancels_a_delay_too() {
 
 #[test]
 fn time_logout_blows_and_low_supplies_release_the_slot() {
-    for why in ["time", "logout", "blow", "player", "hurt", "low", "off", "silence"] {
+    for why in ["time", "logout", "blow", "player", "unknown", "hurt", "low", "off", "silence"] {
         let (mut brain, mut world) = searching();
         match why {
             "logout" => report(&mut brain, &mut world, Report::VipLogout(7), 901.0),
             "player" => ana_strikes(&mut brain, &world, 901.0),
             "blow" => brain.on_events(&world, &[Event::AttackedBy { id: ANA }], 901.0),
+            "unknown" => brain.on_events(&world, &[Event::AttackedBy { id: RAT }], 901.0),
             "hurt" => brain.on_events(&world, &[Event::HealthChanged { old: 200, new: 199 }], 901.0),
             "low" => world.stats.mana = 10,
             "off" => Rc::make_mut(&mut brain.behavior).hunts.tracks = 0.0,
@@ -439,6 +442,93 @@ fn time_logout_blows_and_low_supplies_release_the_slot() {
         if why == "silence" {
             assert!(line.ends_with(NO_ANSWER.0));
         }
+    }
+}
+
+#[test]
+fn it_fights_the_wolf_then_walks_on_at_seventy_percent() {
+    use crate::knowledge::{tests, Knowledge};
+    let (mut brain, mut world) = ready("Ana");
+    let from = world.pos.unwrap();
+    stand_at(&mut world, from);
+    world.creatures.get_mut(&ME).unwrap().speed = world.rules.walking.speed_at(40);
+    let (map, mut spawns) = tests::town(&[&format!("T{}s", ".".repeat(80)), ":", ":"]);
+    spawns[0].name = "Wolf".into();
+    let mut beasts = hunting::tests::bestiary();
+    let mut wolf = beasts.get("Snake").unwrap().clone();
+    wolf.name = "Wolf".into();
+    beasts.add(wolf);
+    let mut knowledge =
+        Knowledge::build(map, &tests::item_types(), &spawns, &beasts, &tests::passages(), world.rules, |_| None);
+    knowledge.live_in(&["Testville".into()], 15, 0, 60).unwrap();
+    knowledge.learn_spells(&healing_spells());
+    brain.shared.knowledge = Rc::new(knowledge);
+    brain.mover = crate::mover::Mover::new(Rc::clone(&brain.shared.knowledge));
+    Rc::make_mut(&mut brain.behavior).courage = Some(COURAGE);
+    assert!(attempt(&mut brain, &mut world).contains(&cast(&world, "Ana")));
+    brain.on_events(&world, &[answer(&world, "Ana", false)], 901.0);
+    assert!(turn(&mut brain, &world, 901.0).contains(&Deed::Walk(Direction::East)));
+    let goal = brain.mover.goal().unwrap();
+    let to = from.step(Direction::East).unwrap();
+    stand_at(&mut world, to);
+    world.creatures.get_mut(&ME).unwrap().speed = world.rules.walking.speed_at(40);
+    brain.on_events(&world, &[Event::SelfMoved { from, to }], 901.5);
+    appears(&mut world, RAT, "Wolf", from);
+    world.stats.health = 196;
+    let bite = Event::Message { class: Notice::Event, text: "You lose 4 hitpoints due to an attack by a wolf.".into() };
+    brain.on_events(&world, &[Event::HealthChanged { old: 200, new: 196 }, bite, Event::AttackedBy { id: RAT }], 902.0);
+    let out = turn(&mut brain, &world, 902.0);
+    assert!(out.contains(&Deed::Attack(RAT)));
+    assert!(!out.iter().any(|d| matches!(d, Deed::Walk(_))) && !out.contains(&cast(&world, "Ana")));
+    // The health report for another blow arrives separately from the attacking square.
+    brain.on_events(&world, &[Event::AttackedBy { id: RAT }], 902.5);
+    world.stats.health = 140;
+    brain.on_events(&world, &[Event::HealthChanged { old: 196, new: 140 }], 903.0);
+    turn(&mut brain, &world, 903.0);
+    assert!(brain.locating());
+    assert_eq!(brain.shared.bands.borrow().skull_hunts.on("Ana"), 1);
+    world.creatures.get_mut(&RAT).unwrap().visible = false;
+    brain.on_events(&world, &[Event::CreatureGone { id: RAT }], 904.0);
+    assert!(turn(&mut brain, &world, 904.0).contains(&Deed::Walk(Direction::East)));
+    assert_eq!(brain.mover.goal(), Some(goal));
+    assert!(brain.locating());
+}
+
+#[test]
+fn only_monsters_it_can_handle_may_hold_up_a_search() {
+    for case in ["hurt", "unknown beast", "four", "flee", "player", "supplies", "time"] {
+        let (mut brain, mut world) = searching();
+        knows_monsters(&mut brain);
+        Rc::make_mut(&mut brain.behavior).courage = Some(COURAGE);
+        let now = if case == "time" { 2699.0 } else { 901.0 };
+        if case == "time" {
+            brain.on_events(&world, &[answer(&world, "Ana", true)], 901.0);
+            turn(&mut brain, &world, 901.0);
+        }
+        snakes_attack(&mut brain, &mut world, if case == "four" { 4 } else { 1 }, now);
+        match case {
+            "hurt" => world.stats.health = 139,
+            "unknown beast" => world.creatures.get_mut(&RAT).unwrap().name = "Unknown".into(),
+            "flee" => {
+                brain.personality.brave = 0.0;
+                world.stats.health = 144;
+            }
+            "player" => ana_strikes(&mut brain, &world, now),
+            "supplies" => world.stats.mana = 10,
+            _ => {}
+        }
+        let out = turn(&mut brain, &world, now);
+        if case == "time" {
+            assert!(brain.locating() && out.contains(&Deed::Attack(RAT)));
+            assert!(!out.contains(&cast(&world, "Ana")));
+            turn(&mut brain, &world, 2700.0);
+            assert!(brain.news().iter().any(|line| line.ends_with(SEARCHED_LONG.0)));
+        }
+        if case == "flee" {
+            assert!(brain.fleeing);
+        }
+        assert!(!brain.locating(), "{case}");
+        assert_eq!(brain.shared.bands.borrow().skull_hunts.on("Ana"), 0);
     }
 }
 

@@ -2424,6 +2424,9 @@ impl Brain {
         }
         self.show_remedy_and_eat(world, remedy, now, out);
         self.wait_out_siege(world, now);
+        if self.locating() {
+            self.search_defence(world, &hunter, &attacking, urge.as_ref());
+        }
         self.update_alarm(urge.as_ref(), out);
         let danger = flight::Danger { here, kit, blows, runs, attacking: &attacking };
         let fleeing = matches!(urge, Some(Urge::Flee { .. }));

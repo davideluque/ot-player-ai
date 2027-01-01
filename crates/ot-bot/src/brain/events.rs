@@ -472,14 +472,17 @@ impl Brain {
         }
         let player = other(by).filter(|c| c.name == by);
         if who == world.rules.lines.you {
-            self.end_search(super::skull_hunt::UNDER_ATTACK);
             // Only a name seen in the game, never words from a message.
             let monster = || {
                 world
                     .visible_creatures()
                     .find(|c| c.kind == CreatureKind::Monster && c.name.eq_ignore_ascii_case(without_article(by)))
             };
-            self.last_blow = player.or_else(monster).map(|c| (now, c.kind, c.name.clone()));
+            let attacker = player.or_else(monster);
+            if !self.searching_alone() || attacker.is_none_or(|c| c.kind != CreatureKind::Monster) {
+                self.end_search(super::skull_hunt::UNDER_ATTACK);
+            }
+            self.last_blow = attacker.map(|c| (now, c.kind, c.name.clone()));
             let mut people = self.shared.people.borrow_mut();
             let helper = (player.is_some() || people.picked_on(by, now)) && self.had_it_coming(world, by);
             if helper && !people.picked_on(by, now) {
