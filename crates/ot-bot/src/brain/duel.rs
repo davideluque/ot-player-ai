@@ -58,6 +58,7 @@ pub struct Lines {
     pub help: Vec<String>,
     pub coming: Vec<String>,
     pub seen: Vec<String>,
+    pub lets_get: Vec<String>,
     pub why: Vec<String>,
 }
 
@@ -561,20 +562,23 @@ pub fn odds(eye: &Eye, foe: &Creature, people: &People) -> Odds {
 #[derive(Clone, Copy)]
 pub(super) struct Opponent<'a> {
     pub name: &'a str,
-    pub level: f64,
+    /// Unknown only before the first sighting on a search.
+    pub level: Option<f64>,
     pub seen: Option<&'a Creature>,
 }
 
 impl<'a> Opponent<'a> {
     pub(super) fn seen(world: &World, foe: &'a Creature) -> Self {
-        Self { name: &foe.name, level: level_of(world, foe, 0.0), seen: Some(foe) }
+        Self { name: &foe.name, level: Some(level_of(world, foe, 0.0)), seen: Some(foe) }
     }
 
     /// Whoever hits hard is taken for no weaker than the bot, unless it has read their level.
     pub(super) fn after(&self, world: &World, blow: f64) -> f64 {
+        let mine = f64::from(world.stats.level);
+        let Some(level) = self.level else { return mine };
         match blow >= HARD_BLOW && world.level(self.name).is_none() {
-            true => self.level.max(f64::from(world.stats.level)),
-            false => self.level,
+            true => level.max(mine),
+            false => level,
         }
     }
 }
@@ -878,7 +882,8 @@ impl Brain {
         }
         self.reflexes.helping = helping;
         if let Some(choice) = search {
-            self.decide_search(world, if help.is_some() { Err(super::skull_hunt::OTHER_THINGS) } else { choice });
+            let choice = if help.is_some() { Err(super::skull_hunt::OTHER_THINGS) } else { choice };
+            self.decide_search(world, people, choice);
         } else {
             self.choose_skull(world, &choices, help.is_some());
         }

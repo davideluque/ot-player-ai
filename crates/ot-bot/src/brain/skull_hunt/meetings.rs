@@ -38,7 +38,7 @@ impl Meeting {
     }
 }
 
-// A bot can't see a login, only someone appearing away from the screen edge and passages.
+// Away from the screen edge and passages an appearance might be a login.
 fn just_in(world: &World, here: Position, at: Position) -> bool {
     let around = Direction::ALL.into_iter().filter_map(|dir| at.step(dir));
     !around.chain([at]).any(|p| !world.rules.sight.can_see(here, p) || world.changes_place(p))
@@ -87,6 +87,7 @@ impl Brain {
     /// Whether fear needs this turn's assessment of weapons, supplies and opponents.
     pub(in crate::brain) fn meet_skulls(&mut self, world: &World, here: Position, now: f64) -> bool {
         let enabled = self.hunts_players();
+        let tracks = self.tracks_players();
         let notice = enabled || self.behavior.mood.is_some();
         let rules = &self.behavior.hunts;
         let hunt = &mut self.skull_hunt;
@@ -98,8 +99,12 @@ impl Brain {
             return false;
         }
         let mut reassess = false;
-        let marked =
-            |c: &&Creature| c.kind == CreatureKind::Player && c.id != world.player_id && tree::has_a_mark(c.skull);
+        let marked = |c: &&Creature| {
+            c.kind == CreatureKind::Player
+                && c.id != world.player_id
+                && tree::has_a_mark(c.skull)
+                && !super::fellow_hunter(&self.shared, &c.name, None)
+        };
         hunt.crowded = world.visible_creatures().filter(marked).nth(1).is_some();
         let (least, most) = self.behavior.company.skull_seconds;
         for c in world.visible_creatures() {
@@ -122,7 +127,12 @@ impl Brain {
                 ..Meeting::default()
             });
             if (meeting.id != Some(c.id) || meeting.seen != last) && just_in(world, here, c.pos) {
-                meeting.wait_until = now + JUST_IN;
+                let waited = rules.joins > 0.0
+                    && hunt.tracking.after(&key)
+                    && world
+                        .watching(&key)
+                        .is_some_and(|w| w.online && w.login_at.is_some_and(|at| now - at > JUST_IN));
+                meeting.wait_until = if waited { now } else { now + JUST_IN };
             }
             meeting.id = Some(c.id);
             meeting.seen = now;
@@ -131,7 +141,11 @@ impl Brain {
             let grudge = rules.grudges
                 && meeting.old_score
                 && (c.skull == Skull::None || (!rules.skulls && super::colour(c.skull).is_some()));
-            let considers = enabled && (skull || grudge);
+            let together = tracks
+                && rules.joins > 0.0
+                && c.skull != Skull::Yellow
+                && self.shared.bands.borrow().joins_score(self.shared.owner, &key);
+            let considers = enabled && (skull || grudge || together);
             if !considers || now < meeting.retry_at {
                 continue;
             }
@@ -139,7 +153,7 @@ impl Brain {
             reassess |= (least == 0.0 && super::colour(c.skull).is_some()) || self.skulls.contains_key(&key);
             // Only a refusal alone leaves a chance to join. Keep checking both players
             // while we wait for the reaction or for a monster to let go.
-            let can_join = skull && rules.joins > 0.0 && hunt.chase.is_none() && !meeting.fought;
+            let can_join = (skull || together) && rules.joins > 0.0 && hunt.chase.is_none() && !meeting.fought;
             if can_join && (!meeting.decided || meeting.joining.is_none()) {
                 let friend = super::friend_hunting(&self.shared, world, &self.shared.people.borrow(), &key);
                 if let Some(id) = friend {

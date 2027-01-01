@@ -164,6 +164,8 @@ pub enum Event {
 pub struct Watched {
     pub name: String,
     pub online: bool,
+    /// Only a login we witnessed, never the initial list.
+    pub(crate) login_at: Option<f64>,
     pub(crate) reported_at: f64,
 }
 
@@ -426,11 +428,14 @@ impl World {
                 events.push(Event::EnteredGame);
             }
             Report::VipState { guid, name, online } if self.rules.watchlist => {
-                self.watched.insert(guid, Watched { name, online, reported_at: now });
+                self.watched.insert(guid, Watched { name, online, login_at: None, reported_at: now });
             }
             Report::VipLogin(guid) | Report::VipLogout(guid) => {
                 if let Some(entry) = self.watched.get_mut(&guid) {
-                    entry.online = matches!(msg, Report::VipLogin(_));
+                    let online = matches!(msg, Report::VipLogin(_));
+                    // Told again of somebody already online, they may have died and come back.
+                    entry.login_at = (online && !entry.online).then_some(now);
+                    entry.online = online;
                 }
             }
             Report::TradeOffer { .. } => self.trading = true,

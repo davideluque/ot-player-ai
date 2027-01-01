@@ -151,14 +151,15 @@ fn a_no_of_the_last_hour_is_no_reason_to_set_out() {
 #[test]
 fn a_missed_departure_is_never_retried() {
     for case in
-        ["weak", "strong", "unknown", "trade", "trip", "peace", "avenged", "exempt", "bot", "settled", "off", "low"]
+        ["weak", "strong", "no looks", "trade", "trip", "peace", "avenged", "exempt", "bot", "settled", "off", "low"]
     {
         let (mut brain, mut world) = ready("Ana");
         match case {
             "weak" => world.creatures.get_mut(&ANA).unwrap().speed = world.rules.walking.speed_at(10),
             "strong" => world.creatures.get_mut(&ANA).unwrap().speed = world.rules.walking.speed_at(39),
-            "unknown" => {
+            "no looks" => {
                 world.creatures.remove(&ANA);
+                assert!(world.rules.looks.is_none());
             }
             "trade" => world.trading = true,
             "trip" => brain.trip = Some(0),
@@ -277,8 +278,7 @@ fn a_bearing_is_never_a_destination_or_permission_to_read_the_hidden_position() 
     assert!(!brain.locating());
 }
 
-fn road(reach: u32, crossings: &[u16]) -> (Brain, World) {
-    let (mut brain, mut world) = ready("Ana");
+fn know_road(brain: &mut Brain, world: &mut World, reach: u32, crossings: &[u16]) {
     let street = ".".repeat(80);
     let mut knowledge = crate::knowledge::tests::knowledge(&[&format!("T{street}"), &street, ":"]);
     knowledge.live_in(&["Testville".into()], 15, 0, reach).unwrap();
@@ -288,11 +288,16 @@ fn road(reach: u32, crossings: &[u16]) -> (Brain, World) {
     let home = world.pos.unwrap();
     for &x in crossings {
         let to = Position::new(x, 100, 7);
-        stand_at(&mut world, to);
-        brain.on_events(&world, &[Event::SelfMoved { from: to.offset(1, 0).unwrap(), to }], 0.0);
+        stand_at(world, to);
+        brain.on_events(world, &[Event::SelfMoved { from: to.offset(1, 0).unwrap(), to }], 0.0);
     }
-    stand_at(&mut world, home);
+    stand_at(world, home);
     world.creatures.get_mut(&ME).unwrap().speed = world.rules.walking.speed_at(40);
+}
+
+fn road(reach: u32, crossings: &[u16]) -> (Brain, World) {
+    let (mut brain, mut world) = ready("Ana");
+    know_road(&mut brain, &mut world, reach, crossings);
     assert!(attempt(&mut brain, &mut world).contains(&cast(&world, "Ana")));
     (brain, world)
 }
@@ -544,7 +549,6 @@ fn meeting_uses_the_login_roll_but_every_refusal_starts_peace() {
         "another skull",
         "weak",
         "strong",
-        "new",
         "close",
         "party",
         "crowd",
@@ -561,9 +565,6 @@ fn meeting_uses_the_login_roll_but_every_refusal_starts_peace() {
         match case {
             "weak" => world.creatures.get_mut(&ANA).unwrap().speed = world.rules.walking.speed_at(15),
             "strong" => world.creatures.get_mut(&ANA).unwrap().speed = world.rules.walking.speed_at(50),
-            "new" => {
-                world.tiles.get_mut(&Position::new(116, 101, 7)).unwrap().pop();
-            }
             "close" => world.creatures.get_mut(&ANA).unwrap().pos.x = 114,
             "party" => world.creatures.get_mut(&ANA).unwrap().party_shield = ot_game::PartyMark::Member,
             "crowd" => appears(&mut world, ANA + 1, "Ben", Position::new(117, 100, 7)),
@@ -622,6 +623,42 @@ fn disabled_and_unsupported_keep_whole_turns_and_the_random_streams() {
 }
 
 #[test]
+fn only_the_player_watched_online_long_enough_has_already_waited() {
+    for (login, again) in [(Some(0.0), false), (Some(0.0), true), (Some(880.0), false), (None, false)] {
+        let (mut brain, mut world) = ready("Ana");
+        if let Some(at) = login {
+            report(&mut brain, &mut world, Report::VipLogin(7), at);
+        } else {
+            report(&mut brain, &mut world, Report::VipState { guid: 7, name: "Ana".into(), online: true }, 0.0);
+        }
+        if again {
+            report(&mut brain, &mut world, Report::VipLogin(7), 880.0);
+        }
+        // A friend's word can bring the search forward, even just after login.
+        let news = crate::brain::skull_hunt::sightings::News { level: 25.0, place: None };
+        brain.skull_hunt.tracking.heard("Ana", 900.0, 960.0, news);
+        brain.rng = willing();
+        assert!(turn(&mut brain, &world, 900.0).contains(&cast(&world, "Ana")));
+        world.tiles.get_mut(&Position::new(116, 101, 7)).unwrap().pop();
+        world.creatures.get_mut(&ANA).unwrap().visible = true;
+        appears(&mut world, ANA + 1, "Dan", Position::new(121, 100, 7));
+        assert!(!turn(&mut brain, &world, 901.0).contains(&Deed::Attack(ANA)));
+        assert!(brain.skull_hunt.meetings["dan"].wait_until > 901.0);
+        let waited = login == Some(0.0) && !again;
+        assert_eq!(brain.skull_hunt.meetings["ana"].wait_until <= 901.0, waited);
+        assert_eq!(turn(&mut brain, &world, 902.0).contains(&Deed::Attack(ANA)), waited);
+    }
+}
+
+#[test]
+fn a_fresh_login_ends_the_search_even_before_the_next_turn() {
+    let (mut brain, mut world) = searching();
+    report(&mut brain, &mut world, Report::VipLogin(7), 901.0);
+    assert!(!brain.locating());
+    assert_eq!(brain.shared.bands.borrow().sent_against("Ana"), 0);
+}
+
+#[test]
 fn a_search_outlasts_a_look_that_nobody_answers() {
     let (mut brain, mut world) = searching();
     world.rules = crate::brain::looks::tests::with_looks(&world);
@@ -664,3 +701,4 @@ fn a_warning_from_company_ends_a_search_under_way() {
 }
 
 mod sightings;
+mod together;

@@ -368,6 +368,7 @@ impl Brain {
             let hunted = !comes && bands.sent_against(&call.name) >= HELPERS;
             let busy = busy
                 || hunted
+                || bands.against(owner).is_some()
                 || bands.skull_hunts.exclusive(&call.name)
                 || help.is_some()
                 || bands.hunts_beside(owner, &call.name)

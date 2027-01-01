@@ -267,8 +267,8 @@ pub struct People {
     content_until: f64,
     /// Until when a thief that was told off keeps its hands off what others killed.
     hands_off_until: f64,
-    /// Until when each player is answering a fight this bot started.
-    picked_on: Vec<(String, f64)>,
+    /// A blow from before we set out is still an attack when we hear about it later.
+    picked_on: Vec<(String, std::ops::Range<f64>)>,
     /// Whose return blows count as self-defence after we helped a friend, and until when.
     helped_against: HashMap<String, f64>,
     /// What happened between the bot and others, in plain words, for the log;
@@ -309,7 +309,7 @@ impl People {
         for moment in remembered.moments.iter().filter(|moment| moment.what == What::PickedOn) {
             let at = -(now.saturating_sub(moment.at) as f64);
             people.picked_at = Some(at);
-            people.picked_on.push((moment.name.to_lowercase(), at + PICKED_ON_SECONDS));
+            people.picked_on.push((moment.name.to_lowercase(), at..at + PICKED_ON_SECONDS));
         }
         people.last_avenged = remembered.moments.iter().filter(|m| m.what == What::Avenged).map(|m| m.at).max();
         people.moments = remembered.moments;
@@ -503,8 +503,8 @@ impl People {
     /// A player we went looking for may hit back before we actually attack.
     pub(super) fn excuse_replies(&mut self, name: &str, now: f64, seconds: f64) {
         let at = now + self.session_began;
-        self.picked_on.retain(|(_, until)| at < *until);
-        self.picked_on.push((name.to_lowercase(), at + seconds));
+        self.picked_on.retain(|(_, when)| at < when.end);
+        self.picked_on.push((name.to_lowercase(), at..at + seconds));
     }
 
     /// How long ago the bot last went for somebody of its own accord.
@@ -538,14 +538,14 @@ impl People {
 
     pub(super) fn picked_on(&self, name: &str, now: f64) -> bool {
         let (at, name_lower) = (now + self.session_began, name.to_lowercase());
-        self.answers_mood(name) || self.picked_on.iter().any(|(who, until)| *who == name_lower && at < *until)
+        self.answers_mood(name) || self.picked_on.iter().any(|(who, when)| *who == name_lower && when.contains(&at))
     }
 
     /// Keep the diary and the time of the pick. Only the excuse for hitting back expires early.
     pub(super) fn hunt_ended(&mut self, name: &str, until: f64) {
         let until = self.session_began + until;
-        if let Some((_, expires)) = self.picked_on.iter_mut().rfind(|(who, _)| who.as_str() == name) {
-            *expires = (*expires).min(until);
+        if let Some((_, when)) = self.picked_on.iter_mut().rfind(|(who, _)| who.as_str() == name) {
+            when.end = when.end.min(until);
         }
     }
 

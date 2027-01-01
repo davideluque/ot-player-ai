@@ -1049,7 +1049,8 @@ impl Behavior {
                                 let complaints = if_any("complaints")?;
                                 let (sorry, cheeky) = (if_any("sorry")?, if_any("cheeky")?);
                                 let (coming, seen) = (if_any("coming")?, if_any("seen")?);
-                                temperaments.lines = super::duel::Lines { warn, help, coming, seen, why };
+                                let lets_get = if_any("lets_get")?;
+                                temperaments.lines = super::duel::Lines { warn, help, coming, seen, lets_get, why };
                                 temperaments.quarrel_lines = super::quarrel::Lines { mine, thief, enough };
                                 temperaments.thief_lines = super::caught::Lines { complaints, sorry, cheeky };
                                 f.finish()?;
