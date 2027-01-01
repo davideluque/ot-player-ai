@@ -617,7 +617,7 @@ pub(super) struct Encounter<'a> {
 }
 
 pub(super) struct Response {
-    pub(super) monsters: usize,
+    pub(super) monsters: Vec<u32>,
     pub(super) at_it: usize,
     pub(super) armed: bool,
     pub(super) advice: Advice,
@@ -770,8 +770,9 @@ impl Brain {
             owner: self.shared.owner,
         };
         let attackers = self.reflexes.attackers_now(defs, world, now);
-        let monsters = attackers.iter().filter(|(_, monster)| *monster).count();
-        let at_it = blows.len() + monsters;
+        let attacked = !attackers.is_empty();
+        let monsters: Vec<_> = attackers.into_iter().filter_map(|(id, monster)| monster.then_some(id)).collect();
+        let at_it = blows.len() + monsters.len();
         let reaction = self.reflexes.pace.seconds(pace::trouble(reflexes::health_share(world), at_it));
         // A player at it: sized up, and then warned, left, run from or fought.
         let bored = self.bored();
@@ -799,7 +800,7 @@ impl Brain {
             world,
             knowledge: &self.shared.knowledge,
             attackers: blows,
-            monsters: monsters as u32,
+            monsters: monsters.len() as u32,
             armed: !harmless,
             heals,
             supplies,
@@ -873,7 +874,8 @@ impl Brain {
             || self.skull_hunt.target().is_some()
             || self.rescuer.whom().is_some();
         // Monsters come first, for whoever helps as for whoever is struck.
-        let held_up = monsters > 0 || self.reflexes.target().is_some_and(|id| self.reflexes.helping != Some(id));
+        let held_up =
+            !monsters.is_empty() || self.reflexes.target().is_some_and(|id| self.reflexes.helping != Some(id));
         let occupied = busy || held_up || self.reflexes.helping.is_some();
         let short = self.behavior.pack.eat.is_some() && kit.food == 0;
         let can_watch = nearby.watching.is_none() && self.can_watch_skulls(&eye, people, armed, now);
@@ -889,7 +891,7 @@ impl Brain {
         }
         let search = (searching || due.is_some()).then(|| {
             // Before departure the last monster may have fallen since the previous turn.
-            let under_attack = if searching { self.reflexes.is_hunted() } else { !attackers.is_empty() };
+            let under_attack = if searching { self.reflexes.is_hunted() } else { attacked };
             self.search_choice(&eye, people, armed, occupied || short || under_attack, now)
         });
         let request = self.request_for_help(world, &eye, here, may_fight, people, now);

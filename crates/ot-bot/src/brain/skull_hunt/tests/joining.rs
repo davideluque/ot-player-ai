@@ -211,6 +211,9 @@ fn joiners_and_solo_grudges_check_the_gate_at_the_start_and_before_another_blow(
             world.creatures.get_mut(&ANA).unwrap().skull = mark;
             if started {
                 assert!(decide(&mut brain, &world).contains(&Deed::Attack(ANA)));
+                if why == "monsters" {
+                    snakes_attack(&mut brain, &mut world, 2, 11.5);
+                }
                 assert!(spell(&turn(&mut brain, &world, 12.0)));
             }
             match why {
@@ -256,12 +259,8 @@ fn joiners_and_solo_grudges_check_the_gate_at_the_start_and_before_another_blow(
                 "mana" => world.stats.mana = 60,
                 "unarmed" => world.inventory[Slot::LeftHand] = None,
                 "no heal" => Rc::make_mut(&mut brain.behavior).reflexes.heal = None,
-                "monsters" => {
-                    for (id, y) in [(RAT, 101), (RAT + 1, 99)] {
-                        appears(&mut world, id, "Rat", Position::new(115, y, 7));
-                        brain.on_events(&world, &[Event::AttackedBy { id }], if started { 16.0 } else { 10.0 });
-                    }
-                }
+                "monsters" if started => world.stats.health = 130,
+                "monsters" => snakes_attack(&mut brain, &mut world, 2, 10.0),
                 "near us" => world.pos = Some(Position::new(114, 100, 7)),
                 "near them" => world.creatures.get_mut(&ANA).unwrap().pos.x = 114,
                 "safe" => world.conditions = Conditions::NONE.with(Condition::InProtectionZone),

@@ -9,7 +9,7 @@ use self::meetings::Meeting;
 use super::pack::bodies_on;
 use super::relations::Tie;
 use super::temperament::People;
-use super::{company, duel, pieces, quarrel, reflexes, tree, Brain, RealPlayers, Topic, World};
+use super::{company, duel, hunting, pieces, quarrel, reflexes, tree, Brain, RealPlayers, Topic, World};
 use crate::pathfind::find_path;
 use crate::world::{Creature, Event};
 use ot_game::{Condition, CreatureKind, Deed, Position, Skull};
@@ -998,25 +998,49 @@ impl Brain {
         false
     }
 
+    fn driven_off_by_monsters(&self, world: &World, hunter: &hunting::Hunter, monsters: &[u32], prey: u32) -> bool {
+        if monsters.is_empty() {
+            return false;
+        }
+        if reflexes::health_share(world) < STILL_WELL {
+            return true;
+        }
+        // The danger map weighs at most three at once. In a larger crowd, only
+        // stay to finish a fight that is already well on its way.
+        if monsters.len() > crate::knowledge::AT_ONCE && world.creatures[&prey].health_percent > 50 {
+            return true;
+        }
+        // Without a level estimate, go by the numbers and the two health bars.
+        if hunter.courage.is_none() {
+            return false;
+        }
+        let knowledge = &self.shared.knowledge;
+        let mut names: Vec<_> = monsters
+            .iter()
+            .map(|id| world.creatures[id].name.as_str())
+            .filter(|name| knowledge.kind_fits(name).is_some())
+            .collect();
+        names.sort_unstable();
+        !names.is_empty() && !hunting::takes_on_all(knowledge, &names, hunter)
+    }
+
     /// Once the other player hits back, the duel decides whether to fight or run.
     pub(super) fn follow_skull(
         &mut self,
         world: &World,
         fight: &super::Fight,
+        hunter: &hunting::Hunter,
         people: &mut People,
         now: f64,
         out: &mut Vec<Deed>,
     ) -> Option<u32> {
         let id = self.skull_hunt.target()?;
-        let duel::Response { advice, armed, monsters, .. } = fight.response;
+        let duel::Response { advice, armed, ref monsters, .. } = fight.response;
         let (reason, lost) = match self.check_chase(world, people, now) {
             Err(why) => (why, false),
             Ok(_) if !armed => (UNARMED, advice.runs),
             Ok(_) if advice.runs || advice.stays => (FLEEING, true),
-            // Nobody lets go because of one frog, unless it begins to hurt.
-            Ok(_) if monsters > 1 || (monsters == 1 && reflexes::health_share(world) < STILL_WELL) => {
-                (UNDER_ATTACK, false)
-            }
+            Ok(_) if self.driven_off_by_monsters(world, hunter, monsters, id) => (UNDER_ATTACK, false),
             Ok(_) => return Some(id),
         };
         self.end_skull_hunt(reason, lost, now, people);
@@ -2805,23 +2829,59 @@ runes = [{ name = "bolt rune", vocations = ["druid"], count = 5, health = 500, k
         );
     }
 
+    fn snakes_attack(brain: &mut Brain, world: &mut World, count: usize, now: f64) {
+        for (i, (dx, dy)) in [(0, -1), (0, 1), (-1, -1), (1, -1)].into_iter().take(count).enumerate() {
+            let id = RAT + i as u32;
+            let beside = world.pos.unwrap().offset(dx, dy).unwrap();
+            appears(world, id, "Snake", beside);
+            brain.on_events(world, &[Event::AttackedBy { id }], now);
+        }
+    }
+
+    const COURAGE: hunting::Courage = hunting::Courage { timid: 0.7, usual: 1.0, brave: 1.3, crazy: None };
+
     #[test]
-    fn one_monster_ends_the_hunt_only_when_it_hurts() {
+    fn even_with_the_prey_nearly_beaten_the_hunter_leaves_a_pack_it_cannot_handle() {
+        let (mut brain, mut world) = meeting(Skull::Red);
+        brain.shared.knowledge = Rc::new(hunting::tests::road_to_a_snake());
+        let hunter = hunting::Hunter { courage: Some(COURAGE), ..hunting::tests::novice() };
+        world.creatures.get_mut(&ANA).unwrap().health_percent = 20;
+        snakes_attack(&mut brain, &mut world, 2, 11.5);
+        let pack = [RAT, RAT + 1];
+        assert!(!brain.driven_off_by_monsters(&world, &hunter, &pack, ANA));
+        // On this road a rat is much stronger than a snake.
+        world.creatures.get_mut(&RAT).unwrap().name = "Rat".into();
+        assert!(brain.driven_off_by_monsters(&world, &hunter, &pack, ANA));
+    }
+
+    #[test]
+    fn a_hunter_stays_with_its_prey_until_the_monsters_hurt_or_overwhelm_it() {
         for hunting in [true, false] {
-            for (monsters, health, goes_on) in [(1, 100, true), (1, 65, false), (2, 100, false)] {
+            for (monsters, health, prey, goes_on) in [
+                (1, 100, 100, true),
+                (1, 65, 100, false),
+                (2, 95, 20, true),
+                (2, 70, 100, true),
+                (2, 69, 20, false),
+                (3, 100, 100, true),
+                (4, 100, 51, false),
+                (4, 100, 50, true),
+            ] {
                 let (mut brain, mut world) = if hunting { hunter() } else { meeting(Skull::Red) };
+                // The hunter knows the snakes. The passing druid has only their number to go by.
+                Rc::make_mut(&mut brain.behavior).courage = Some(COURAGE);
                 assert!(decide(&mut brain, &world).contains(&Deed::Attack(ANA)));
                 world.stats.health = world.stats.max_health * health / 100;
-                for (id, dy) in [(RAT, -1), (RAT + 1, 1)].into_iter().take(monsters) {
-                    let beside = world.pos.unwrap().offset(0, dy).unwrap();
-                    appears(&mut world, id, "Snake", beside);
-                    brain.on_events(&world, &[Event::AttackedBy { id }], 11.5);
-                }
+                world.creatures.get_mut(&ANA).unwrap().health_percent = prey;
+                snakes_attack(&mut brain, &mut world, monsters, 11.5);
                 for now in [12.0, 13.0] {
                     turn(&mut brain, &world, now);
-                    let case = format!("{hunting} {monsters} {health}");
+                    let case = format!("{hunting} {monsters} {health} {prey}");
                     assert_eq!(brain.skull_hunt.target() == Some(ANA), goes_on, "{case}");
                     assert_eq!(brain.reflexes.target() == Some(ANA), goes_on, "{case}");
+                }
+                if !goes_on {
+                    assert!(brain.news().contains(&"lets Ana go: under attack".to_string()));
                 }
             }
         }

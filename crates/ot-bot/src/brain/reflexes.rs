@@ -2272,10 +2272,10 @@ impl Brain {
         let Fight { here, nearby, brave, bare, careful, harmless, walking, .. } = *fight;
         let blows = &nearby.blows;
         self.reflexes.wait_for_attack = self.bored();
-        let pursuit = self.follow_skull(world, fight, people, now, out);
+        let pursuit = self.follow_skull(world, fight, &hunter, people, now, out);
         let goals = &self.behavior.goals;
         let defs = &self.behavior.reflexes;
-        let duel::Response { monsters, advice, .. } = fight.response;
+        let duel::Response { ref monsters, advice, .. } = fight.response;
         let help = fight.response.help.take();
         let duel::Advice { fights, runs, away, stays, .. } = advice;
         let around = Surroundings {
@@ -2286,7 +2286,7 @@ impl Brain {
         };
         let vocation = self.shared.vocation(world);
         let leaving = self.making_room.is_some();
-        let thirsty = (self.reflexes.target().is_some() || monsters > 0)
+        let thirsty = (self.reflexes.target().is_some() || !monsters.is_empty())
             && keeps_mana.is_some_and(|keeps| world.stats.mana < keeps)
             && self.reflexes.stands_a_round(defs, world, &self.shared.knowledge, now);
         let parched = (self.drained && self.wont_mend) || thirsty;
