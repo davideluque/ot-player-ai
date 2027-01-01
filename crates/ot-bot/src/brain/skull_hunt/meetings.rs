@@ -38,7 +38,7 @@ impl Meeting {
     }
 }
 
-// A bot can't see a login, only someone appearing away from the screen edge and passages.
+// Away from the screen edge and passages an appearance might be a login.
 fn just_in(world: &World, here: Position, at: Position) -> bool {
     let around = Direction::ALL.into_iter().filter_map(|dir| at.step(dir));
     !around.chain([at]).any(|p| !world.rules.sight.can_see(here, p) || world.changes_place(p))
@@ -98,8 +98,12 @@ impl Brain {
             return false;
         }
         let mut reassess = false;
-        let marked =
-            |c: &&Creature| c.kind == CreatureKind::Player && c.id != world.player_id && c.skull != Skull::None;
+        let marked = |c: &&Creature| {
+            c.kind == CreatureKind::Player
+                && c.id != world.player_id
+                && c.skull != Skull::None
+                && !super::fellow_hunter(&self.shared, &c.name, None)
+        };
         hunt.crowded = world.visible_creatures().filter(marked).nth(1).is_some();
         let (least, most) = self.behavior.company.skull_seconds;
         for c in world.visible_creatures() {
@@ -122,7 +126,11 @@ impl Brain {
                 ..Meeting::default()
             });
             if (meeting.id != Some(c.id) || meeting.seen != last) && just_in(world, here, c.pos) {
-                meeting.wait_until = now + JUST_IN;
+                let waited = hunt.tracking.after(&key)
+                    && world
+                        .watching(&key)
+                        .is_some_and(|w| w.online && w.login_at.is_some_and(|at| now - at > JUST_IN));
+                meeting.wait_until = if waited { now } else { now + JUST_IN };
             }
             meeting.id = Some(c.id);
             meeting.seen = now;

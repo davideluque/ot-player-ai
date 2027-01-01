@@ -1073,7 +1073,9 @@ impl Company {
         self.considered.retain(|id| inviting.iter().any(|(inviting, _)| inviting == id));
         for (id, name) in inviting {
             let with_them = self.with().is_some_and(|with| with.eq_ignore_ascii_case(&name));
-            if !with_them && scene.bots.contains(&name.to_lowercase()) {
+            if scene.bots.contains(&name.to_lowercase())
+                && (!with_them || !scene.bands.borrow().follows_leader(scene.around.owner, &name))
+            {
                 continue;
             }
             // Do not spend the new companion's invitation on the old party.
@@ -1109,6 +1111,7 @@ impl Company {
                 .is_some_and(|c| in_a_party(c.party_shield) || (inviting && c.party_shield == PartyMark::Invited))
         };
         if !in_a_party(mark)
+            || (bands.meeting(owner).is_some() && bands.against(owner).is_some())
             || self.with().is_some_and(|name| together(name, false))
             || (bands.leads(owner) && bands.members(owner).iter().any(|(_, name)| together(name, true)))
         {

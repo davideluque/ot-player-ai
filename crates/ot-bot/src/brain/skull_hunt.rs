@@ -20,7 +20,7 @@ const HUNTERS: usize = 3;
 const LEVEL_LEAD: f64 = 1.25;
 const WEEK: u64 = 7 * 86_400;
 const WAIT_SECONDS: f64 = 40.0;
-const HURT_SHARE: f64 = 0.8;
+pub(super) const HURT_SHARE: f64 = 0.8;
 const STILL_WELL: f64 = 0.7;
 /// A blow this soon after the bot let go was still meant for the fight.
 const LAST_BLOWS: f64 = 6.0;
@@ -146,7 +146,7 @@ pub(super) enum Choice {
     Roll(f64),
     Search {
         chance: f64,
-        level: f64,
+        level: Option<f64>,
         alone: bool,
     },
 }
@@ -248,6 +248,22 @@ pub(super) fn colour(skull: Skull) -> Option<&'static str> {
         Skull::Black => Some("black"),
         _ => None,
     }
+}
+
+// A place in the band alone doesn't mean this bot has joined the attack.
+fn fellow_hunter(shared: &super::Shared, other: &str, target: Option<&str>) -> bool {
+    let bands = shared.bands.borrow();
+    let Some(name) = bands.against(shared.owner) else { return false };
+    if target.is_some_and(|key| key != name) || !shared.online.borrow().contains(&other.to_lowercase()) {
+        return false;
+    }
+    bands.skull_hunts.hunting.get(name).is_some_and(|ids| {
+        ids.iter().any(|&id| {
+            id != shared.owner
+                && bands.same_band(shared.owner, id)
+                && bands.mate(id).is_some_and(|m| m.name.eq_ignore_ascii_case(other))
+        })
+    })
 }
 
 fn friend_hunting(shared: &super::Shared, world: &World, people: &People, key: &str) -> Option<u32> {
@@ -396,7 +412,7 @@ impl Brain {
         } else if !rules.for_skull(mark) {
             return Err(SKULL_GONE);
         }
-        if foe.level < f64::from(world.stats.level) * rules.weakest {
+        if foe.level.is_some_and(|level| level < f64::from(world.stats.level) * rules.weakest) {
             return Err(TOO_WEAK);
         }
         if !self.behavior.temperaments.may_hunt(foe.name) {
@@ -462,7 +478,7 @@ impl Brain {
             if other.kind != CreatureKind::Player || other.id == world.player_id || other.id == foe.id {
                 continue;
             }
-            if other.skull != Skull::None {
+            if other.skull != Skull::None && !fellow_hunter(&self.shared, &other.name, Some(&key)) {
                 return Err(ANOTHER_SKULL);
             }
             if other.pos.z == foe.pos.z
@@ -640,8 +656,14 @@ impl Brain {
             _ if expired && marked => Choice::No(MARKED),
             _ if expired => Choice::No(BUSY),
             _ if unready || marked => Choice::Wait,
-            _ if away => Choice::Search { chance, level: odds.their_level, alone: strong },
-            _ if !self.plan_fights && !walking && self.hunting_ground().is_none() => Choice::No(IDLE),
+            _ if away => Choice::Search {
+                chance,
+                level: foe.level.map(|_| odds.their_level),
+                alone: foe.level.is_none() || strong,
+            },
+            _ if !tracking && !together && !self.plan_fights && !walking && self.hunting_ground().is_none() => {
+                Choice::No(IDLE)
+            }
             _ => Choice::Roll(chance),
         }
     }

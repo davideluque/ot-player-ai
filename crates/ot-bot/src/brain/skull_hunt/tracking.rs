@@ -28,6 +28,7 @@ struct Search {
     gathering: Option<Gathering>,
     looking_back: LookingBack,
     alone: bool,
+    needs_look: bool,
     seen: Option<f64>,
     far: bool,
     cast: Option<f64>,
@@ -92,7 +93,7 @@ impl Brain {
         let (Report::VipLogin(id) | Report::VipLogout(id)) = report else { return };
         let Some(entry) = world.watchlist().get(id) else { return };
         let name = &entry.name;
-        if matches!(report, Report::VipLogout(_)) {
+        if matches!(report, Report::VipLogout(_)) || self.skull_hunt.tracking.after(name) {
             self.notice_sought_player(world, now);
             self.forget_login(name);
         } else if !entry.online && self.locator(world).is_some() && self.shared.people.borrow().grudge(name).is_some() {
@@ -120,6 +121,14 @@ impl Brain {
     }
 
     pub(in crate::brain) fn notice_sought_player(&mut self, world: &World, now: f64) {
+        if let Some(name) = self.shared.bands.borrow().following_against(self.shared.owner) {
+            if company::by_name(world, name).is_some() {
+                let mut people = self.shared.people.borrow_mut();
+                if !people.picked_on(name, now) {
+                    people.excuse_replies(name, now, PICKED_ON_SECONDS);
+                }
+            }
+        }
         let Some(s) = &mut self.skull_hunt.tracking.search else { return };
         if s.from.is_some() && s.seen.is_none() && company::by_name(world, &s.name).is_some() {
             s.seen = Some(now);
@@ -233,7 +242,11 @@ impl Brain {
             None => {
                 // What it has read itself goes before a friend's guess.
                 let read = world.level(name).map(f64::from);
-                duel::Opponent { name, level: read.or(s.news.map(|n| n.level)).ok_or(UNKNOWN)?, seen: None }
+                let level = read.or(s.news.map(|n| n.level));
+                if level.is_none() && world.rules.looks.is_none() {
+                    return Err(UNKNOWN);
+                }
+                duel::Opponent { name, level, seen: None }
             }
         };
         if world.unread || !crate::brain::talk::channel::name_ok(name) {
@@ -253,6 +266,13 @@ impl Brain {
             return Err(NOT_TODAY);
         }
         if let Some(foe) = visible {
+            if s.gathering.is_some() {
+                return Ok(Choice::Wait);
+            }
+            // A walk begun without even an estimate cannot turn speed into permission to fight.
+            if s.needs_look && !self.looks.answered_since(world, name, s.seen.unwrap_or(now)) {
+                return if self.looks.waits_for(world, name, now) { Ok(Choice::Wait) } else { Err(NO_ANSWER) };
+            }
             self.allowed_skull(world, foe, people, now)?;
             // The search already won its roll, but a zero chance still rules out this fight.
             let rules = &self.behavior.hunts;
@@ -309,11 +329,9 @@ impl Brain {
                 {
                     drop(bands);
                     let now = s.since;
-                    let gathering = if !alone || self.rng.chance(1.0 / 3.0) {
-                        self.ask_to_search(people, here, &name, level, now)
-                    } else {
-                        None
-                    };
+                    let gathering = level
+                        .filter(|_| !alone || self.rng.chance(1.0 / 3.0))
+                        .and_then(|level| self.ask_to_search(people, here, &name, level, now));
                     let mut bands = self.shared.bands.borrow_mut();
                     if !alone && gathering.is_none() {
                         bands.skull_hunts.release(&name, owner, false);
@@ -323,10 +341,13 @@ impl Brain {
                     bands.skull_hunts.set_out.insert(key.clone(), clock);
                     bands.skull_hunts.travelling.insert(key);
                     drop(bands);
+                    if gathering.is_none() {
+                        self.put_the_plan_off(self.mover.errand(), now);
+                    }
                     let Some(s) = self.skull_hunt.tracking.search.as_mut() else { return };
                     s.from = Some(here);
+                    s.needs_look = level.is_none();
                     s.gathering = gathering;
-                    self.put_the_plan_off(self.mover.errand(), now);
                     self.mover.stop();
                     self.notes.push(Topic::Fight.story(format!("goes looking for {name}")));
                     return;
@@ -400,7 +421,7 @@ impl Brain {
         let s = self.skull_hunt.tracking.search.as_mut().ok_or(NO_HUNT)?;
         if let Some(gathering) = &mut s.gathering {
             let mut bands = self.shared.bands.borrow_mut();
-            if !gathering.assembled(&mut bands, owner, world, now, out) {
+            if !gathering.assembled(&mut bands, owner, world, now, out)? {
                 let online = self.shared.online.borrow();
                 self.voice.keep_private_for(|to| online.contains(&to.to_lowercase()));
                 self.voice.tick(now, out);
@@ -479,6 +500,7 @@ impl Brain {
                     return Err(TOO_STRONG);
                 }
             } else if s.looking_back.waiting() {
+                self.mover.pause(now + 0.5);
                 return Ok(());
             }
         }
