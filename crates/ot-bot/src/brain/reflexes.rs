@@ -2419,7 +2419,7 @@ impl Brain {
         let fleeing = matches!(urge, Some(Urge::Flee { .. }));
         if fleeing && pursuit.is_some() {
             // Running waits for the reaction time. Cancelling the attack cannot wait.
-            self.end_skull_hunt(super::skull_hunt::FLEEING, true, now, people);
+            self.end_skull_hunt(super::skull_hunt::FLEEING, false, now, people);
             self.reflexes.stand_down(&mut self.mover, out);
         }
         let sets_out = fleeing && !self.fleeing;

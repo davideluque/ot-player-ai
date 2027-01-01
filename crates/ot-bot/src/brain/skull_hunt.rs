@@ -2886,6 +2886,17 @@ runes = [{ name = "bolt rune", vocations = ["druid"], count = 5, health = 500, k
         assert_eq!(brain.reflexes.target(), None);
         assert!(out.contains(&Deed::Attack(0)) && catch(&out, true));
         joining::no_blow(&out);
+        // What Ana strikes back in the first seconds still belongs to the hunt.
+        for id in [RAT, RAT + 1] {
+            world.creatures.remove(&id);
+        }
+        world.stats.health = world.stats.max_health;
+        for now in [14.0, 15.5, 17.0] {
+            brain.reflexes.struck_by(ANA, now);
+            assert!(!turn(&mut brain, &world, now).contains(&Deed::Attack(ANA)));
+            assert!(brain.reflexes.blows_of_players(&world, now).is_empty());
+            assert_eq!(brain.duels.needs_help(), None);
+        }
     }
 
     #[test]
