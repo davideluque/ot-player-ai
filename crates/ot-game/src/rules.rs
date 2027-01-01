@@ -237,6 +237,8 @@ pub struct Things {
     /// Name endings for empty flasks and for supplies kept even by bots that cannot use them.
     pub flasks: &'static [&'static str],
     pub supplies: &'static [&'static str],
+    /// A word in the name of what is worn on a finger or round the neck.
+    pub trinkets: &'static [&'static str],
     /// How the name of what a creature leaves behind when it dies begins, in
     /// small letters.
     pub body_names: &'static [&'static str],

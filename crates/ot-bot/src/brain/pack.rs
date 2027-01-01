@@ -1745,7 +1745,8 @@ impl Pack {
         });
         let blocked = can_drop && wanted.is_none() && available.any(|(_, item)| valuable(&item) && fits(&item) == 0);
         let discard = if blocked { self.spare_slot(def, world, knowledge, here, food) } else { None };
-        let reserve = made_room && wanted.is_some_and(|(slot, ..)| valuable(&body.items[slot]));
+        // The dear thing may be in the next bag, so only what takes the place ends this.
+        let reserve = made_room && wanted.is_none_or(|(slot, ..)| valuable(&body.items[slot]));
         let bag_open = self.knows_its_bag(world);
         let Some(job) = self.job.as_mut() else { return false };
         job.made_room = reserve;
@@ -1830,7 +1831,11 @@ impl Pack {
             if k.food(id).is_some() {
                 return (food >= def.food.saturating_add(item.count())).then_some(2);
             }
-            (!self.shops.has_buyer(k, here, id, 1)).then_some(1)
+            // A ring is dear to somebody, and another town may pay for what this one does not want.
+            let wearable = items.gear(id).is_some()
+                || items.arms(id).is_some()
+                || name.split(' ').any(|word| things.trinkets.contains(&word));
+            (!wearable && !k.is_bought_anywhere(id)).then_some(1)
         };
         let slots = self.carried(world).iter().enumerate();
         let (_, slot, item) = slots.filter_map(|(i, item)| Some((rank(item)?, i, *item))).min_by_key(|s| s.0)?;
@@ -3022,9 +3027,11 @@ pub(crate) mod tests {
         const WING: u16 = 12;
         const GEM: u16 = 13;
         const PLATE: u16 = 14;
+        const BAG: u16 = 15;
         let mut types = items();
         types.add(ot_data::ItemType { id: VIAL, group: ItemGroup::Fluid, ..Default::default() });
-        for (id, name) in [(VIAL, "vial"), (WING, "bat wing"), (GEM, "ruby"), (PLATE, "plate armour")] {
+        types.add(ot_data::ItemType { id: BAG, group: ItemGroup::Container, ..Default::default() });
+        for (id, name) in [(VIAL, "vial"), (WING, "bat wing"), (GEM, "ruby"), (PLATE, "plate armour"), (BAG, "bag")] {
             types.set_name(id, name);
         }
         types.set_gear(PLATE, Gear { on: WornOn::Body, worth: 10, line: String::new(), level: 0, vocations: vec![] });
@@ -3085,6 +3092,18 @@ pub(crate) mod tests {
         assert!(matches!(run(&mut heavy, &world, 2.0)[..], [Deed::MoveThing { item_id: PLATINUM, .. }]));
         assert!(run(&mut heavy, &world, 2.1 + ANSWER_SECONDS).is_empty());
         assert!(matches!(run(&mut heavy, &world, 5.0)[..], [Deed::MoveThing { item_id: GEM, .. }]));
+        // With nothing loose that is dear, the place waits for what is in the next bag.
+        let mut nested = pack(Whose::Prey);
+        nested.job.as_mut().unwrap().made_room = true;
+        let loose = std::mem::replace(&mut world.containers.get_mut(&1).unwrap().items, vec![Item::new(BAG)]);
+        let Deed::UseItem { item_id: BAG, index, .. } = run(&mut nested, &world, 1.0)[0] else { panic!() };
+        let items = [COIN, GEM].map(Item::new).to_vec();
+        world
+            .containers
+            .insert(index, Container { item: Some(Item::new(BAG)), has_parent: true, items, ..Default::default() });
+        assert!(matches!(run(&mut nested, &world, 3.0)[..], [Deed::MoveThing { item_id: GEM, .. }]));
+        world.containers.remove(&index);
+        world.containers.get_mut(&1).unwrap().items = loose;
         world.containers.get_mut(&0).unwrap().items.push(vial);
         let mut p = pack(Whose::Prey);
         for (now, index, item_id, count, take) in
@@ -3116,16 +3135,20 @@ pub(crate) mod tests {
         }
         types.add(ot_data::ItemType { id: 15, group: ItemGroup::Fluid, ..Default::default() });
         types.get_mut(BACKPACK).unwrap().group = ItemGroup::Container;
+        let (ring, pelt) = (16, 17);
+        types.set_name(ring, "ring of healing");
+        types.set_name(pelt, "pelt");
         let mut world = World::new(std::rc::Rc::new(types), crate::profile::rules());
         let at = Position::new(102, 101, 7);
         world.pos = Some(at);
         let mut town = Knowledge::default();
+        town.learn_wares("Far away", vec![ot_data::npcs::Ware { item: pelt, charges: 0, pays: 5 }]);
         town.learn_foods(&[ot_data::foods::Food { item: HAM, filling: 30 }]);
         let loot =
             Loot { take: vec!["sword".into()], free_ounces: 0, food: 2, worth: Some(20), keep: vec!["rope".into()] };
         let mut p = Pack::default().with_open_bag(0);
         p.shops.took_to_sell(14, 1);
-        let mut items = [SWORD, ARROW, SPEAR, COIN, BACKPACK, 11, 12, 13, 14].map(Item::new).to_vec();
+        let mut items = [SWORD, ARROW, SPEAR, COIN, BACKPACK, 11, 12, 13, 14, ring, pelt].map(Item::new).to_vec();
         items.push(Item { id: 15, subtype: Some(3) });
         items.push(Item { id: HAM, subtype: Some(3) });
         world.containers.insert(0, Container { capacity: items.len() as u8, items, ..Default::default() });
