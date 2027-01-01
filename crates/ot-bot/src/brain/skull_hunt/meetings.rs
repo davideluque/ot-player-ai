@@ -138,9 +138,11 @@ impl Brain {
             meeting.seen = now;
             meeting.ready = None;
             let skull = rules.for_skull(c.skull);
+            // Orange can be the very kill it remembers. A fresh attack (yellow) belongs to the duel.
             let grudge = rules.grudges
                 && meeting.old_score
-                && (c.skull == Skull::None || (!rules.skulls && super::colour(c.skull).is_some()));
+                && (matches!(c.skull, Skull::None | Skull::Orange)
+                    || (!rules.skulls && super::colour(c.skull).is_some()));
             let together = tracks
                 && rules.joins > 0.0
                 && c.skull != Skull::Yellow

@@ -43,6 +43,44 @@ fn the_bot_needs_its_own_dated_wrong_and_a_grudge_that_still_stands() {
 }
 
 #[test]
+fn an_unavenged_kill_can_be_settled_on_orange_but_yellow_is_for_the_duel() {
+    for mark in [Skull::Orange, Skull::Yellow, Skull::Green, Skull::Other(7)] {
+        let (mut brain, mut world) = gate_meeting(Skull::None);
+        remember(&brain, &[What::Killed], vec![moment(What::Killed, 0)]);
+        world.creatures.get_mut(&ANA).unwrap().skull = mark;
+        let out = decide(&mut brain, &world);
+        if mark != Skull::Orange {
+            joining::no_blow(&out);
+            continue;
+        }
+        assert!(out.contains(&Deed::Attack(ANA)));
+        assert!(brain.news().contains(&"goes for Ana, over an old score".into()));
+        world.creatures.get_mut(&ANA).unwrap().health_percent = 0;
+        brain.on_events(&world, &[], 12.0);
+        let people = brain.shared.people.borrow();
+        assert!(people.moments_with("Ana").any(|m| m.what == What::Avenged));
+        assert!(people.grudge("Ana").is_none());
+    }
+}
+
+#[test]
+fn with_orange_of_its_own_it_still_hunts_red_and_black() {
+    for mark in [Skull::Red, Skull::Black, Skull::White, Skull::None] {
+        let (mut brain, mut world) = gate_meeting(mark);
+        world.creatures.get_mut(&ME).unwrap().skull = Skull::Orange;
+        let out = decide(&mut brain, &world);
+        assert_eq!(out.contains(&Deed::Attack(ANA)), matches!(mark, Skull::Red | Skull::Black), "{mark:?}");
+    }
+    let (mut brain, mut world) = gate_meeting(Skull::None);
+    assert!(decide(&mut brain, &world).contains(&Deed::Attack(ANA)));
+    world.creatures.get_mut(&ME).unwrap().skull = Skull::Orange;
+    world.creatures.get_mut(&ANA).unwrap().skull = Skull::Red;
+    let out = turn(&mut brain, &world, 12.0);
+    joining::no_blow(&out);
+    assert!(out.contains(&Deed::Attack(0)));
+}
+
+#[test]
 fn whoever_defends_themselves_or_a_friend_against_the_bot_did_it_no_wrong() {
     let then = today() - 86_400;
     let after = |what, name: &str, seconds| Moment { name: name.into(), at: then + seconds, ..moment(what, 1) };

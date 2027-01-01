@@ -462,6 +462,10 @@ impl Brain {
             return Err(PEACE);
         }
         if self.over_a_grudge(foe.name, mark) {
+            // Even a tracked player who now wears red is still an old score.
+            if world.me().is_some_and(|me| me.skull == Skull::Orange) {
+                return Err(MARKED);
+            }
             if !rules.grudges
                 || self.shared.bots.borrow().contains(&foe.name.to_lowercase())
                 || matches!(mark, Skull::Green | Skull::Other(_))
@@ -652,7 +656,7 @@ impl Brain {
                 || people.mood_victim.is_some()
                 || !self.reflexes.players_attacking(world, now).is_empty()
                 || people.seconds_since_pick(now).is_some_and(|since| since <= tree::PICK_A_FIGHT_AGAIN_SECONDS)
-                || tree::is_marked(world)
+                || world.me().is_some_and(|me| tree::has_a_mark(me.skull))
                 || quarrel::is_too_late(world.rules, (self.clock)())
                 || bands.sent_against(&key) != 0
                 || !claims.available(&key, owner, false, false)
@@ -831,7 +835,11 @@ impl Brain {
         let leaving = self.skulls.values().any(|d| matches!(d, super::skulls::Decision::Left { .. }));
         let walking =
             *self.mover.state() == crate::mover::MoveState::Moving || now - self.last_step < super::WALKING_SECONDS;
-        let marked = tree::is_marked(world) || world.conditions.has(Condition::ProtectionZoneBlock);
+        // A recent kill still allows a hunt for a red or black skull.
+        let marked = world.me().is_some_and(|me| match me.skull {
+            Skull::Orange => !matches!(mark, Skull::Red | Skull::Black),
+            skull => tree::has_a_mark(skull),
+        }) || world.conditions.has(Condition::ProtectionZoneBlock);
         let unready = busy
             || meeting.is_some_and(|m| m.ready != Some(true) || now < at)
             || hurt
@@ -1192,6 +1200,58 @@ runes = [{ name = "bolt rune", vocations = ["druid"], count = 5, health = 500, k
         brain.on_events(world, &[Event::Message { class: Notice::Event, text }], now);
     }
 
+    fn with_world_chat(world: &mut World) {
+        let talk = crate::profile::PROFILES.iter().map(|p| p.rules().talk).find(|t| t.public.is_some()).unwrap();
+        world.rules = Box::leak(Box::new(ot_game::Rules { talk, ..*world.rules }));
+    }
+
+    #[test]
+    fn a_public_skull_excuses_a_players_blows_but_the_bot_still_defends_itself() {
+        use crate::brain::talk::channel::Kind as News;
+        for mark in [Skull::None, Skull::Orange, Skull::Other(7), Skull::White, Skull::Red, Skull::Black] {
+            let (mut brain, mut world) = meeting(Skull::Yellow);
+            Rc::make_mut(&mut brain.behavior).hunts.skulls = false;
+            with_world_chat(&mut world);
+            world.creatures.get_mut(&ME).unwrap().skull = mark;
+            brain.temper.fights_back = 1.0;
+            brain.personality.patient = 0.0;
+            let wrong = !matches!(mark, Skull::White | Skull::Red | Skull::Black);
+            let mut fought = false;
+            for second in 10..25 {
+                let now = f64::from(second);
+                ana_strikes(&mut brain, &world, now);
+                let news = brain.shared.people.borrow_mut().take_news(now);
+                assert_eq!(news.is_some_and(|(story, _)| story.kind() == News::Hit), wrong, "{mark:?}");
+                fought |= turn(&mut brain, &world, now).contains(&Deed::Attack(ANA));
+            }
+            assert!(fought, "{mark:?}");
+            assert_eq!(brain.shared.people.borrow().standing("Ana").hurt > 0, wrong, "{mark:?}");
+        }
+    }
+
+    #[test]
+    fn a_public_skull_matters_when_the_blow_came_even_if_the_armour_stopped_it() {
+        for landed in [true, false] {
+            let (mut brain, mut world) = meeting(Skull::Yellow);
+            world.creatures.get_mut(&ME).unwrap().skull = Skull::White;
+            let hit = |brain: &mut Brain, world: &World, now| {
+                if landed {
+                    ana_strikes(brain, world, now);
+                } else {
+                    brain.on_events(world, &[Event::AttackedBy { id: ANA }], now);
+                }
+            };
+            hit(&mut brain, &world, 10.0);
+            world.creatures.get_mut(&ME).unwrap().skull = Skull::Orange;
+            turn(&mut brain, &world, 10.1);
+            assert_eq!(brain.shared.people.borrow().standing("Ana").hurt, 0);
+            let now = if landed { 11.0 } else { 41.0 };
+            hit(&mut brain, &world, now);
+            turn(&mut brain, &world, now);
+            assert_eq!(brain.shared.people.borrow().standing("Ana").hurt, 1);
+        }
+    }
+
     fn willing() -> Rng {
         let seed = (0..100).find(|&seed| Rng::seeded(seed).unit() < 0.2).unwrap();
         Rng::seeded(seed)
@@ -1284,8 +1344,16 @@ runes = [{ name = "bolt rune", vocations = ["druid"], count = 5, health = 500, k
 
     #[test]
     fn only_white_red_and_black_after_a_moment_even_on_another_bot() {
-        for mark in [Skull::None, Skull::Yellow, Skull::Green, Skull::Other(6), Skull::White, Skull::Red, Skull::Black]
-        {
+        for mark in [
+            Skull::None,
+            Skull::Yellow,
+            Skull::Green,
+            Skull::Orange,
+            Skull::Other(7),
+            Skull::White,
+            Skull::Red,
+            Skull::Black,
+        ] {
             for bot in [false, true] {
                 let (mut brain, world) = meeting(mark);
                 if bot {
@@ -1348,6 +1416,25 @@ runes = [{ name = "bolt rune", vocations = ["druid"], count = 5, health = 500, k
         brain.personality.brave = if bot { 1.0 } else { 0.1 };
         Rc::make_mut(&mut brain.behavior).temperaments.real_players = RealPlayers::Full;
         (brain, world)
+    }
+
+    #[test]
+    fn with_hunts_off_naming_orange_changes_neither_deeds_nor_draws() {
+        let setup = |mark| {
+            let (mut brain, mut world) = prowler(mark, false);
+            world.creatures.get_mut(&ME).unwrap().skull = mark;
+            Rc::make_mut(&mut brain.behavior).hunts.skulls = false;
+            brain.reflexes.pace = pace::Pace::of(&brain.personality, 23);
+            (brain, world)
+        };
+        let (mut before, old) = setup(Skull::Other(7));
+        let (mut after, orange) = setup(Skull::Orange);
+        for now in [1.0, 2.0, 4.0, 7.0, 9.0] {
+            assert_eq!(turn(&mut before, &old, now), turn(&mut after, &orange, now));
+            assert_eq!(before.rng.clone().next_u64(), after.rng.clone().next_u64());
+            assert_eq!(before.channel_rng.clone().next_u64(), after.channel_rng.clone().next_u64());
+            assert_eq!(before.reflexes.pace.clone().seconds(0.0), after.reflexes.pace.clone().seconds(0.0));
+        }
     }
 
     #[test]
@@ -1735,6 +1822,35 @@ runes = [{ name = "bolt rune", vocations = ["druid"], count = 5, health = 500, k
             assert_eq!(brain.shared.people.borrow().standing("Ana").hurt, 0);
             assert!(!brain.news().iter().any(|line| line.contains("warns Ana")));
             assert!(!brain.shared.people.borrow().facts.iter().any(|f| matches!(f, crate::day::Fact::Attacked(_))));
+        }
+    }
+
+    #[test]
+    fn the_square_from_a_burn_outlasts_the_truce_but_a_fresh_blow_still_counts() {
+        for effect in [Condition::Burning, Condition::Poisoned, Condition::Bleeding] {
+            let (mut brain, mut world) = let_go(RealPlayers::Defend);
+            world.conditions = Conditions::NONE.with(effect);
+            for now in [13.0, 17.0, 21.0, 29.0, 41.0, 53.0, 65.0] {
+                brain.on_events(&world, &[Event::AttackedBy { id: ANA }], now);
+                if effect == Condition::Poisoned {
+                    ana_strikes(&mut brain, &world, now);
+                }
+                joining::no_blow(&turn(&mut brain, &world, now));
+                assert_eq!(brain.shared.people.borrow().standing("Ana").hurt, 0, "{effect:?} {now}");
+            }
+            if effect == Condition::Poisoned {
+                brain.on_events(&world, &[Event::Died], 65.1);
+                let people = brain.shared.people.borrow();
+                assert_eq!(people.standing("Ana").killed, 0);
+                assert!(!people.facts.iter().any(|f| matches!(f, crate::day::Fact::Attacked(_))));
+                continue;
+            }
+            world.conditions = Conditions::NONE;
+            turn(&mut brain, &world, 72.0);
+            assert_eq!(brain.shared.people.borrow().standing("Ana").hurt, 0);
+            ana_strikes(&mut brain, &world, 73.0);
+            turn(&mut brain, &world, 73.0);
+            assert_eq!(brain.shared.people.borrow().standing("Ana").hurt, 1);
         }
     }
 

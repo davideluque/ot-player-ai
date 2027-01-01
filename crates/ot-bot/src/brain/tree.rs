@@ -376,12 +376,12 @@ fn no_company_for_it(ctx: &Ctx, here: Position, already: Option<&str>) -> Option
     rivals.map(|c| c.name.clone()).max_by_key(|name| already == Some(name.as_str()))
 }
 
-/// Whether the server has marked the bot for a fight with a player.
-pub fn is_marked(world: &World) -> bool {
-    world.me().is_some_and(|me| has_a_mark(me.skull))
+/// Only a public skull gives everyone the right to hit the bot.
+pub fn open_to_attack(world: &World) -> bool {
+    world.me().is_some_and(|me| matches!(me.skull, Skull::White | Skull::Red | Skull::Black))
 }
 
-/// The server shows a party's members a green skull on each other and on themselves.
+/// A reason to avoid another fight, even for a private or unknown mark. Green just means party.
 pub fn has_a_mark(skull: Skull) -> bool {
     !matches!(skull, Skull::None | Skull::Green)
 }

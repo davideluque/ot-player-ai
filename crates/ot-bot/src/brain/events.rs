@@ -244,6 +244,12 @@ impl Brain {
             if let Event::CreatureGone { id } = event {
                 self.skull_hunt.gone(*id);
             }
+            if let Event::AttackedBy { id } = event {
+                let player = world.creatures.get(id).filter(|c| c.kind == CreatureKind::Player);
+                if let Some(c) = player.filter(|c| self.struck_by_right(world, &c.name)) {
+                    self.shared.people.borrow_mut().excuse_blow(&c.name, now);
+                }
+            }
             if let Event::Message { class, text } = event {
                 self.on_blow(world, text, now);
                 if warnings && matches!(class, ot_game::Notice::Event | ot_game::Notice::Status) {
@@ -262,7 +268,7 @@ impl Brain {
                 }
             }
             if matches!(event, Event::Died) {
-                reply = self.last_mood_reply.is_some_and(|at| now - at < temperament::KILLED_WITHIN_SECONDS);
+                reply = self.last_excused_blow.is_some_and(|at| now - at < temperament::KILLED_WITHIN_SECONDS);
                 if warnings {
                     let seen = world.at_death(i);
                     hit = self.hit_me(world, seen);
@@ -297,7 +303,7 @@ impl Brain {
         people.highest_level = people.highest_level.max(self.level_alive);
         if died {
             self.shared.bands.borrow_mut().gone(self.shared.owner);
-            self.last_mood_reply = None;
+            self.last_excused_blow = None;
             let recent = self.last_blow.take().filter(|(at, ..)| now - at < temperament::KILLED_WITHIN_SECONDS);
             if let Some((at, CreatureKind::Player, name)) = &recent {
                 // The first blow may have killed it before it had a turn.
@@ -397,7 +403,7 @@ impl Brain {
     }
 
     fn break_peace(&self, player: &crate::world::Creature, now: f64) {
-        if self.last_mood_reply.is_some()
+        if self.last_excused_blow.is_some()
             || player.health_percent == 0
             || self.reflexes.helping == Some(player.id)
             || self.reflexes.return_blow(&player.name, now)
@@ -407,9 +413,12 @@ impl Brain {
         self.shared.bands.borrow_mut().peace.end(&player.name, (self.clock)() as u64);
     }
 
+    fn struck_by_right(&self, world: &World, by: &str) -> bool {
+        tree::open_to_attack(world) && !self.shared.bots.borrow().contains(&by.to_lowercase())
+    }
+
     /// The server tells who struck whom. "You lose 12 hitpoints due to an attack
-    /// by Ana." names a player who struck the bot (the black square is drawn
-    /// only around monsters); "A rat loses 9 hitpoints due to an attack by
+    /// by Ana." names a player who struck the bot. "A rat loses 9 hitpoints due to an attack by
     /// Ana." names one who strikes at the monster that has the bot in trouble.
     pub(super) fn on_blow(&mut self, world: &World, text: &str, now: f64) {
         let other = |name: &str| company::by_name(world, name).filter(|c| c.id != world.player_id);
@@ -421,7 +430,7 @@ impl Brain {
             // Fire or poison struck last, not whoever struck before.
             if lost_with_no_name(&world.rules.lines, text) {
                 self.last_blow = None;
-                self.last_mood_reply = None;
+                self.last_excused_blow = None;
             }
             return;
         };
@@ -452,7 +461,11 @@ impl Brain {
             if helper && !people.picked_on(by, now) {
                 people.excuse_replies(by, now, duel::LET_GO_SECONDS);
             }
-            self.last_mood_reply = (helper || people.answers_mood(by)).then_some(now);
+            let by_right = player.is_some() && self.struck_by_right(world, by);
+            if by_right {
+                people.excuse_blow(by, now);
+            }
+            self.last_excused_blow = (by_right || helper || people.answers_mood(by)).then_some(now);
             // A reply to our help belongs to that fight, even if it kills us.
             if self.reflexes.return_blow(by, now) || player.is_some_and(|c| self.reflexes.helping == Some(c.id)) {
                 return;
@@ -478,14 +491,20 @@ impl Brain {
         let mut mine = mine.filter(|c| c.kind == CreatureKind::Monster).map(|c| c.name.to_lowercase());
         if who == world.rules.lines.you {
             if !text.contains(world.rules.lines.blow_came_back) {
-                if world.rules.talk.public.is_some() && !world.conditions.lingers() {
+                if self.reflexes.told_of_blow(player.id, world.conditions, now) {
+                    self.break_peace(player, now);
+                } else if self.reflexes.lingers(world.conditions, now)
+                    && self.shared.people.borrow_mut().is_excused(by, now, false)
+                {
+                    // A burn can be the last thing we hear before dying, even before the next turn.
+                    self.last_excused_blow = Some(now);
+                }
+                if self.last_excused_blow.is_none() && world.rules.talk.public.is_some() && !world.conditions.lingers()
+                {
                     let mut people = self.shared.people.borrow_mut();
                     if !people.picked_on(by, now) && !people.helped_against(by, now) {
                         people.happened(News::Hit, player.name.clone(), now);
                     }
-                }
-                if self.reflexes.told_of_blow(player.id, world.conditions, now) {
-                    self.break_peace(player, now);
                 }
             }
         } else if reflexes::health_share(world) < IN_TROUBLE_SHARE

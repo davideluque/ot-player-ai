@@ -76,7 +76,7 @@ impl Brain {
     pub(super) fn had_it_coming(&self, world: &World, by: &str) -> bool {
         let picked = match &self.mood {
             Mood::Bored { victims, .. } => !victims.is_empty(),
-            Mood::Over { .. } => tree::is_marked(world),
+            Mood::Over { .. } => tree::open_to_attack(world),
             _ => false,
         };
         picked && !self.shared.bots.borrow().contains(&by.to_lowercase())
@@ -116,7 +116,7 @@ impl Brain {
         let around =
             pieces::Surroundings { world, knowledge: &shared.knowledge, claims: &shared.claims, owner: shared.owner };
         if world.dead
-            || tree::is_marked(world)
+            || world.me().is_some_and(|me| tree::has_a_mark(me.skull))
             || world.conditions.has(Condition::ProtectionZoneBlock)
             || world.conditions.has(Condition::InAFight)
             || !self.alone(world, now)
@@ -186,7 +186,7 @@ impl Brain {
             || world.rules.day(clock) != Some(day)
             || self.giving_way(now)
             || self.enough_kills()
-            || world.me().is_some_and(|me| matches!(me.skull, Skull::Red | Skull::Black))
+            || world.me().is_some_and(|me| matches!(me.skull, Skull::Orange | Skull::Red | Skull::Black))
         {
             self.end_mood();
         }

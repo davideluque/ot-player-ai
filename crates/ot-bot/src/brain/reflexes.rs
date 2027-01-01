@@ -1867,7 +1867,7 @@ impl Reflexes {
     }
 
     /// Whether something goes on hurting it, or did a moment ago: the last of it may be told of late.
-    fn lingers(&self, conditions: Conditions, now: f64) -> bool {
+    pub(super) fn lingers(&self, conditions: Conditions, now: f64) -> bool {
         conditions.lingers() || self.lingered_at.is_some_and(|at| now - at <= LET_GO_SECONDS)
     }
 
@@ -1918,11 +1918,14 @@ impl Reflexes {
         blows
     }
 
-    /// When this player last struck, blocked or not. Only a blow that landed is kept beyond its time.
-    pub(super) fn last_struck_by(&self, id: u32) -> Option<f64> {
+    /// When this player last struck and whether the blow landed.
+    pub(super) fn last_struck_by(&self, id: u32) -> Option<(f64, bool)> {
         let at = *self.attackers.get(&id)?;
         let landed = self.player_blows.get(&id).map(|&(last, _)| last);
-        Some(landed.filter(|last| last + PLAYER_BLOW_LINGERS_SECONDS == at).unwrap_or(at))
+        Some(match landed {
+            Some(last) if last + PLAYER_BLOW_LINGERS_SECONDS == at => (last, true),
+            _ => (at, false),
+        })
     }
 
     /// How near the bot keeps to what it fights just now.

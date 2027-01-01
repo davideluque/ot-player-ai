@@ -718,12 +718,14 @@ impl Brain {
         for &(id, last) in &nearby.blows {
             if let Some(attacker) = world.creatures.get(&id) {
                 // An answer to our own attack is no wrong, so it matters when it came.
-                let at = self.reflexes.last_struck_by(id).unwrap_or(last);
+                let (at, landed) = self.reflexes.last_struck_by(id).unwrap_or((last, true));
                 // A blocked blow comes without a message, so it is excused here.
                 if self.had_it_coming(world, &attacker.name) && !people.picked_on(&attacker.name, at) {
                     people.excuse_replies(&attacker.name, at, LET_GO_SECONDS);
                 }
-                people.hurt(&attacker.name, at);
+                if !people.is_excused(&attacker.name, at, landed) {
+                    people.hurt(&attacker.name, at);
+                }
             }
         }
         let brave = self.personality.brave;
@@ -810,7 +812,7 @@ impl Brain {
             hunted,
             aiding_victim: (bored || over)
                 && blows.first().is_some_and(|&(id, at)| {
-                    let at = self.reflexes.last_struck_by(id).unwrap_or(at);
+                    let (at, _) = self.reflexes.last_struck_by(id).unwrap_or((at, true));
                     world.creatures.get(&id).is_some_and(|foe| {
                         !self.shared.bots.borrow().contains(&foe.name.to_lowercase()) && people.picked_on(&foe.name, at)
                     })
@@ -853,8 +855,8 @@ impl Brain {
         // On the road it just walks on: the block is soon over.
         let after_hunt = blocked && self.skull_hunt.struck && self.trip.is_some();
         // While it still hunts, it has no wish to hide.
-        let marked = self.skull_hunt.target().is_none()
-            && (after_hunt || ((self.temper.attacks || over) && (tree::is_marked(world) || blocked)));
+        let cautious = world.me().is_some_and(|me| tree::has_a_mark(me.skull)) || blocked;
+        let marked = self.skull_hunt.target().is_none() && (after_hunt || ((self.temper.attacks || over) && cautious));
         let hides = self.prowl.hides(marked, &self.temper, people, &mut self.rng, now);
         // Somebody goes on taking what is its own: words first, and then it depends.
         for name in self.quarrels.open() {

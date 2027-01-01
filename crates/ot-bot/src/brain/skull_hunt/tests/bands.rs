@@ -106,6 +106,29 @@ fn shield_report(brain: &mut Brain, world: &mut World, shield: PartyMark, now: f
 }
 
 #[test]
+fn a_green_player_in_the_party_stops_the_whole_band_even_if_only_one_bot_sees_them() {
+    for member in [ANA, VISITOR] {
+        let ((mut first, world), (mut second, mut other)) = band(Tie::Friend);
+        assert!(decide(&mut first, &world).contains(&Deed::Attack(ANA)));
+        assert!(decide(&mut second, &other).contains(&Deed::Attack(ANA)));
+        if member == VISITOR {
+            visitor(&mut other, PartyMark::Member);
+        }
+        let player = other.creatures.get_mut(&member).unwrap();
+        player.party_shield = PartyMark::Member;
+        player.skull = Skull::Green;
+        second.on_events(&other, &[], 11.5);
+        for (hunter, view) in [(&mut first, &world), (&mut second, &other)] {
+            let out = turn(hunter, view, 12.0);
+            no_blow(&out);
+            assert!(!out.contains(&Deed::Attack(member)));
+            assert!(out.contains(&Deed::Attack(0)) && catch(&out, true));
+            assert_eq!(hunter.skull_hunt.target(), None);
+        }
+    }
+}
+
+#[test]
 fn even_an_unknown_creatures_shield_or_invitation_ends_the_hunt() {
     for mark in [PartyMark::Member, PartyMark::Inviting, PartyMark::Invited] {
         let ((mut first, world), (mut mate, mut view)) = band(Tie::Friend);
