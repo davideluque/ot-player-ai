@@ -22,7 +22,7 @@ fn a_killers_skull_even_on_somebody_already_there_makes_the_careful_leave_quietl
 
 #[test]
 fn only_a_nearby_stranger_with_a_public_skull_counts_outside_safety() {
-    let marks = [Skull::None, Skull::Yellow, Skull::Green, Skull::Other(6)];
+    let marks = [Skull::None, Skull::Yellow, Skull::Green, Skull::Orange, Skull::Other(7)];
     let others = ["safe", "friend", "partner", "party", "bot", "far", "upstairs"];
     for (mark, why) in marks.map(|mark| (mark, "mark")).into_iter().chain(others.map(|why| (Skull::Red, why))) {
         let (mut brain, mut world) = beside_ana(0.1);

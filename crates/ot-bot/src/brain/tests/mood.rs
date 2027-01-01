@@ -33,13 +33,14 @@ fn turn(brain: &mut Brain, world: &World, now: f64) -> Vec<Deed> {
 fn even_named_outright_it_has_to_be_fit_for_it() {
     for why in [
         "friendly", "killer", "skull", "marked", "fighting", "band", "party", "island", "short", "late", "other",
-        "asked",
+        "asked", "orange",
     ] {
         let (mut brain, mut world) = ready(why == "island", if why == "short" { 7199.0 } else { 7200.0 });
         match why {
             "friendly" => brain.temper.name = "friendly".into(),
             "killer" => brain.temper.attacks = true,
             "skull" => world.creatures.get_mut(&ME).unwrap().skull = Skull::White,
+            "orange" => world.creatures.get_mut(&ME).unwrap().skull = Skull::Orange,
             "marked" => world.conditions = world.conditions.with(Condition::ProtectionZoneBlock),
             "fighting" => world.conditions = world.conditions.with(Condition::InAFight),
             "band" => brain.shared.bands.borrow_mut().begin(brain.shared.owner, world.pos.unwrap(), vec![2]),
@@ -96,7 +97,7 @@ fn asked_to_leave_even_off_the_ground() {
 
 #[test]
 fn only_one_even_if_it_dies_or_goes_home_or_is_called_off() {
-    for end in ["time", "death", "logout", "red", "black", "request", "off", "disconnect"] {
+    for end in ["time", "death", "logout", "red", "black", "orange", "request", "off", "disconnect"] {
         let (mut brain, mut world) = ready(false, 7200.0);
         let (mut other, elsewhere) = ready(false, 7200.0);
         other.shared.owner = 2;
@@ -114,6 +115,7 @@ fn only_one_even_if_it_dies_or_goes_home_or_is_called_off() {
             "logout" => brain.leave(&mut Vec::new()),
             "red" => world.creatures.get_mut(&ME).unwrap().skull = Skull::Red,
             "black" => world.creatures.get_mut(&ME).unwrap().skull = Skull::Black,
+            "orange" => world.creatures.get_mut(&ME).unwrap().skull = Skull::Orange,
             "request" => {
                 Rc::make_mut(&mut brain.behavior).company.stays = 1.0;
                 asks_for_place(&mut brain, &world, "Visitor", "please go", 1.2);
@@ -129,6 +131,9 @@ fn only_one_even_if_it_dies_or_goes_home_or_is_called_off() {
         if end != "disconnect" {
             turn(&mut brain, &world, 1.5);
             assert!(!brain.bored() && !brain.temper.attacks, "{end}");
+            if matches!(end, "red" | "black" | "orange") {
+                assert_eq!(brain.had_it_coming(&world, "Visitor"), end != "orange");
+            }
             assert!(brain.lasting().contains(&"is no longer in a mood for trouble".to_string()), "{end}");
         }
         drop(brain);

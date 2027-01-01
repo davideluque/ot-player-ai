@@ -343,7 +343,9 @@ mod tests {
     #[test]
     fn a_marked_or_unreadable_victim_stays_out_of_warnings() {
         for (victim, who, death) in DEATHS {
-            for skull in [Skull::Yellow, Skull::White, Skull::Red, Skull::Black, Skull::Other(6), Skull::Green] {
+            for skull in
+                [Skull::Yellow, Skull::White, Skull::Red, Skull::Black, Skull::Orange, Skull::Other(7), Skull::Green]
+            {
                 let (mut brain, mut world) = witness("Ben", "Ana", Skull::Red);
                 let mark = |skull| Report::CreatureSkull { id: victim, skull };
                 let reports = [blow(who, "Ana"), mark(skull), death.clone(), mark(Skull::None)];

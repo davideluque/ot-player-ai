@@ -631,11 +631,6 @@ fn an_unknown_level_needs_a_look_before_any_blow_and_invites_nobody() {
     }
 }
 
-fn with_world_chat(world: &mut World) {
-    let talk = crate::profile::PROFILES.iter().map(|p| p.rules().talk).find(|t| t.public.is_some()).unwrap();
-    world.rules = Box::leak(Box::new(ot_game::Rules { talk, ..*world.rules }));
-}
-
 #[test]
 fn the_players_replies_are_no_wrong_even_to_a_follower_who_never_struck() {
     use crate::brain::talk::channel::Kind as News;
