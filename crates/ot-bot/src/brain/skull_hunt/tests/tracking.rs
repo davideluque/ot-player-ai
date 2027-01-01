@@ -475,7 +475,7 @@ fn it_fights_the_wolf_then_walks_on_at_seventy_percent() {
     brain.on_events(&world, &[Event::SelfMoved { from, to }], 901.5);
     appears(&mut world, RAT, "Wolf", from);
     world.stats.health = 196;
-    let bite = Event::Message { class: Notice::Event, text: "You lose 4 hitpoints due to an attack by a wolf.".into() };
+    let bite = blow_by(4, "a wolf");
     brain.on_events(&world, &[Event::HealthChanged { old: 200, new: 196 }, bite, Event::AttackedBy { id: RAT }], 902.0);
     let out = turn(&mut brain, &world, 902.0);
     assert!(out.contains(&Deed::Attack(RAT)));
@@ -496,10 +496,7 @@ fn it_fights_the_wolf_then_walks_on_at_seventy_percent() {
 
 #[test]
 fn a_player_among_the_monsters_ends_the_search_at_once() {
-    let bite = |by: &str| Event::Message {
-        class: Notice::Event,
-        text: format!("You lose 12 hitpoints due to an attack by {by}."),
-    };
+    let bite = |by| blow_by(12, by);
     // The one called Wolf has gone again before the frame ended, and so has a dead wolf.
     for (by, seen, goes_on) in
         [("a wolf", false, true), ("Wolf", false, false), ("wolf", false, false), ("Ben", true, false)]

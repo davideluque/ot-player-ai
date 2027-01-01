@@ -1321,7 +1321,13 @@ runes = [{ name = "bolt rune", vocations = ["druid"], count = 5, health = 500, k
     }
 
     fn ana_hit() -> Event {
-        Event::Message { class: Notice::Event, text: "You lose 2 hitpoints due to an attack by Ana.".into() }
+        blow_by(2, "Ana")
+    }
+
+    /// What the server says when `by` has struck the bot.
+    pub(super) fn blow_by(lost: u32, by: &str) -> Event {
+        let text = format!("You lose {lost} hitpoints due to an attack by {by}.");
+        Event::Message { class: Notice::Event, text }
     }
 
     fn ana_strikes(brain: &mut Brain, world: &World, now: f64) {
