@@ -25,9 +25,9 @@ pub(super) struct Looks {
 }
 
 impl Looks {
-    pub(super) fn answered_since(&self, world: &World, name: &str, since: f64) -> bool {
-        let Some(&(at, true)) = self.at.get(&name.to_lowercase()) else { return false };
-        at >= since && world.level_read_at(name).is_some_and(|read| read >= at)
+    pub(super) fn looked_since(&self, name: &str, since: f64) -> Option<f64> {
+        let &(at, sent) = self.at.get(&name.to_lowercase())?;
+        (sent && at >= since).then_some(at)
     }
 
     /// Whether to wait a moment before judging somebody.

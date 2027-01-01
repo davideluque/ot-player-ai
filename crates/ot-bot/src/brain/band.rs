@@ -118,10 +118,15 @@ struct CompanyReport {
     people: Weak<RefCell<People>>,
     gives_way: bool,
     free_to_search: bool,
-    fit_to_fight: bool,
+    /// The share of the opponent's level this bot needs to join, if ready to fight.
+    joins_from: Option<f64>,
+    /// The leader can disappear before this follower sees the player's reply.
+    last_hunt: Option<(String, f64)>,
     with_player: bool,
     /// The bot saw another of ours in this party before they lost sight of each other.
     with_bot: bool,
+    /// A fellow member's shield cannot confirm the search leader's invitation.
+    with_leader: Option<u32>,
     /// None until we see our own shield for the first time this session.
     in_party: Option<bool>,
     invitations: HashSet<String>,
@@ -226,9 +231,21 @@ impl Bands {
         self.band_of(owner)?.against.as_deref()
     }
 
-    pub(super) fn following_against(&self, owner: u32) -> Option<&str> {
-        let band = self.band_of(owner)?;
-        band.against.as_deref().filter(|_| band.leader != owner && !band.gathering)
+    pub(super) fn remember_hunt(&mut self, leader: u32, name: &str, until: f64) {
+        let Some(band) = self.bands.iter().find(|b| b.leader == leader && b.goes_for(name)) else { return };
+        for id in &band.members {
+            if let Some(report) = self.company.get_mut(id) {
+                report.last_hunt = Some((name.to_owned(), until));
+            }
+        }
+    }
+
+    pub(super) fn following_against(&self, owner: u32, clock: fn() -> f64) -> Option<&str> {
+        let following = self.band_of(owner).filter(|b| b.leader != owner && !b.gathering);
+        following.and_then(|b| b.against.as_deref()).or_else(|| {
+            let (name, until) = self.company.get(&owner)?.last_hunt.as_ref()?;
+            (clock() < *until).then_some(name.as_str())
+        })
     }
 
     pub(super) fn follows_leader(&self, owner: u32, name: &str) -> bool {
@@ -268,14 +285,14 @@ impl Bands {
             && band.members.iter().all(|id| self.company.get(id).is_some_and(clear))
     }
 
-    pub(super) fn beside(&self, leader: u32, world: &World) -> f64 {
+    pub(super) fn beside(&self, leader: u32, world: &World, level: f64) -> f64 {
         let Some(band) = self.led_by(leader).filter(|b| b.against.is_some() && !b.gathering) else { return 0.0 };
         band.members
             .iter()
             .filter_map(|&id| {
                 let mate = self.mate(id)?;
                 let c = company::by_name(world, &mate.name)?;
-                (self.company.get(&id)?.fit_to_fight
+                (f64::from(mate.level) >= self.company.get(&id)?.joins_from? * level
                     && f64::from(c.health_percent) > 100.0 * skull_hunt::HURT_SHARE
                     && c.pos.z == world.pos?.z
                     && company::in_a_party(c.party_shield))
@@ -676,7 +693,11 @@ impl Gathering {
             }
         }
         // The two sides can hear about their own shields first, or last.
-        let agrees = |id, joined| bands.company.get(&id).is_some_and(|c| c.in_party == Some(joined) && c.may_hunt());
+        let agrees = |id, joined| {
+            bands.company.get(&id).is_some_and(|c| {
+                c.in_party == Some(joined) && c.may_hunt() && (!joined || id == owner || c.with_leader == Some(owner))
+            })
+        };
         let mut party = false;
         let clear = members.iter().all(|(id, name)| {
             let joined = company::by_name(world, name).is_some_and(|c| company::in_a_party(c.party_shield));
@@ -945,7 +966,7 @@ impl Brain {
         let owner = self.shared.owner;
         let bands = self.shared.bands.borrow();
         let rules = &self.behavior.hunts;
-        if rules.joins == 0.0 || bands.question(owner).is_some() || !self.voice.is_idle() {
+        if bands.question(owner).is_some() || !self.voice.is_idle() {
             return None;
         }
         let k = &self.shared.knowledge;
@@ -1021,7 +1042,13 @@ impl Brain {
         let owner = self.shared.owner;
         let mut bands = self.shared.bands.borrow_mut();
         let online = self.shared.online.borrow();
+        let leader = bands.band_of(owner).filter(|b| b.against.is_some() && b.leader != owner);
+        let with_leader = leader.and_then(|band| {
+            let leader = company::by_name(world, &bands.mate(band.leader)?.name)?;
+            company::in_a_party(leader.party_shield).then_some(band.leader)
+        });
         let company = bands.company.entry(owner).or_default();
+        company.with_leader = with_leader;
         if let Some(me) = world.me() {
             let in_party = company::in_a_party(me.party_shield);
             // On reconnect there may be other members beyond our sight.
@@ -1055,6 +1082,7 @@ impl Brain {
         let owner = self.shared.owner;
         let mut bands = self.shared.bands.borrow_mut();
         let company = bands.company.entry(owner).or_default();
+        company.last_hunt.take_if(|(_, until)| (self.clock)() >= *until);
         company.people = Rc::downgrade(&self.shared.people);
         let gives_way = self.giving_way(now);
         company.gives_way = gives_way;
@@ -1189,14 +1217,24 @@ impl Brain {
                 }
             },
         };
+        let joins = self.tracks_players() && self.behavior.hunts.joins > 0.0;
         let mut bands = self.shared.bands.borrow_mut();
+        let asked = joins
+            && bands
+                .bands
+                .iter()
+                .any(|b| b.against.is_some() && (b.asked.contains(&owner) || b.members.contains(&owner)));
         let report = bands.company.entry(owner).or_default();
-        report.fit_to_fight = kit.armed == pack::Armed::Ready
-            && !self.spent
-            && super::dull::weapon(world).is_some()
-            && reflexes::health_share(world) > skull_hunt::HURT_SHARE;
-        report.free_to_search = self.tracks_players()
-            && self.behavior.hunts.joins > 0.0
+        let armed = kit.armed == pack::Armed::Ready && !self.spent && super::dull::weapon(world).is_some();
+        report.joins_from = if asked && armed {
+            let around = super::pieces::Surroundings { world, knowledge, claims: &self.shared.claims, owner };
+            let (mana, wand) = self.mana_and_wand(world, now);
+            let supplies = self.duel_supplies(&around, mana, wand, world.rules.characters.fights_with(vocation), now);
+            self.fit_to_hunt(world, supplies, now).then_some(self.behavior.hunts.joins_from)
+        } else {
+            None
+        };
+        report.free_to_search = joins
             && !self.locating()
             && !world.dead
             && world.stats.health == world.stats.max_health

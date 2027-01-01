@@ -15,6 +15,13 @@ fn leader() -> (Brain, World) {
     (ben, world)
 }
 
+fn unknown_level(world: &mut World) -> Position {
+    world.rules = crate::brain::looks::tests::with_looks(world);
+    let pos = world.creatures.remove(&ANA).unwrap().pos;
+    world.tiles.get_mut(&pos).unwrap().retain(|e| !matches!(e, Entry::Creature(ANA)));
+    pos
+}
+
 fn friend(ben: &Brain, id: u32, name: &str) -> (Brain, World) {
     let (mut cam, mut view) = ready("Other");
     cam.shared.name = name.into();
@@ -277,7 +284,14 @@ fn two_friends_and_no_bystander_even_if_they_see_a_skull() {
         turn(hunter, view, now + 3.0);
         assert_eq!(hunter.company.with(), Some("Ben"));
         view.creatures.get_mut(&ME).unwrap().party_shield = PartyMark::Member;
-        view.creatures.get_mut(&FRIEND).unwrap().party_shield = PartyMark::Leader;
+        if name == "Cam" {
+            // Cam sees a fellow member before the leader's invitation changes to a shield.
+            appears(view, OTHER, "Dan", Position::new(118, 100, 7));
+            view.creatures.get_mut(&OTHER).unwrap().party_shield = PartyMark::Member;
+            view.creatures.get_mut(&FRIEND).unwrap().party_shield = PartyMark::Inviting;
+        } else {
+            view.creatures.get_mut(&FRIEND).unwrap().party_shield = PartyMark::Leader;
+        }
         hunter.on_events(view, &[], now + 3.5);
     }
     assert!(ben.shared.bands.borrow().question(4).is_none());
@@ -286,6 +300,11 @@ fn two_friends_and_no_bystander_even_if_they_see_a_skull() {
         world.creatures.get_mut(&who).unwrap().party_shield = PartyMark::Member;
     }
     world.creatures.get_mut(&ME).unwrap().party_shield = PartyMark::Leader;
+    assert!(!turn(&mut ben, &world, 915.6).contains(&cast(&world, "Ana")));
+    assert!(ben.shared.bands.borrow().meeting(2).is_some());
+    let (cam, view) = &mut friends[0];
+    view.creatures.get_mut(&FRIEND).unwrap().party_shield = PartyMark::Leader;
+    cam.on_events(view, &[], 915.8);
     assert!(turn(&mut ben, &world, 916.0).contains(&cast(&world, "Ana")));
     world.creatures.get_mut(&ANA).unwrap().visible = true;
     turn(&mut ben, &world, 917.0);
@@ -319,6 +338,28 @@ fn two_friends_and_no_bystander_even_if_they_see_a_skull() {
 }
 
 #[test]
+fn with_joining_off_only_a_solo_search_gets_a_roll() {
+    for level in [Some(25), Some(39), None] {
+        let (mut ben, mut world) = leader();
+        Rc::make_mut(&mut ben.behavior).hunts.joins = 0.0;
+        if let Some(level) = level {
+            world.creatures.get_mut(&ANA).unwrap().speed = world.rules.walking.speed_at(level);
+        } else {
+            unknown_level(&mut world);
+        }
+        let mut expected = willing();
+        let goes = level == Some(25);
+        if goes {
+            expected.unit();
+        }
+        assert_eq!(attempt(&mut ben, &mut world).contains(&cast(&world, "Ana")), goes);
+        report(&mut ben, &mut world, Report::VipLogin(7), 901.0);
+        assert_eq!(ben.locating(), goes);
+        assert_eq!(ben.rng.clone().next_u64(), expected.next_u64(), "{level:?}");
+    }
+}
+
+#[test]
 fn off_even_a_willing_friend_changes_no_message_or_draw() {
     let (mut first, mut a) = leader();
     let (mut second, mut b) = leader();
@@ -334,6 +375,41 @@ fn off_even_a_willing_friend_changes_no_message_or_draw() {
         assert_eq!(first.news(), second.news());
         assert_eq!(first.rng.clone().next_u64(), second.rng.clone().next_u64());
         assert!(!first.locating() && !first.shared.bands.borrow().leads(1));
+    }
+}
+
+#[test]
+fn a_friend_must_still_be_able_to_join_at_the_first_and_the_next_blow() {
+    for fighting_already in [false, true] {
+        for case in ["level", "mana", "healing"] {
+            let ((mut ben, mut world), (mut cam, mut view)) = together();
+            world.creatures.get_mut(&ANA).unwrap().visible = true;
+            if fighting_already {
+                turn(&mut ben, &world, 917.0);
+                assert!(turn(&mut ben, &world, 918.0).contains(&Deed::Attack(ANA)));
+            }
+            match case {
+                "level" => {
+                    // They set out for a level 39. At 55 neither level 40 can join the other.
+                    world.rules = crate::brain::looks::tests::with_looks(&world);
+                    let text = "You see Ana (Level 55). She is a druid.".into();
+                    report(&mut ben, &mut world, Report::TextMessage { class: Notice::Look, text }, 919.5);
+                    assert_eq!(world.level("Ana"), Some(55));
+                }
+                "mana" => view.stats.mana = view.stats.max_mana / 2,
+                "healing" => Rc::make_mut(&mut cam.behavior).reflexes.heal = None,
+                _ => unreachable!(),
+            }
+            if case != "level" {
+                turn(&mut cam, &view, 919.5);
+            }
+            if fighting_already {
+                assert_eq!(ben.check_chase(&world, &ben.shared.people.borrow(), 920.0), Err(TOO_STRONG), "{case}");
+            }
+            no_blow(&turn(&mut ben, &world, 920.0));
+            no_blow(&turn(&mut ben, &world, 921.0));
+            assert!(!ben.locating() && ben.skull_hunt.target().is_none(), "{case}");
+        }
     }
 }
 
@@ -473,13 +549,43 @@ fn putting_off_an_ordinary_gathering_keeps_the_new_question() {
 }
 
 #[test]
+fn an_unknown_player_at_the_edge_has_time_to_step_into_look_range() {
+    for nearer in [false, true] {
+        let (mut ben, mut world) = leader();
+        let to = unknown_level(&mut world);
+        assert!(attempt(&mut ben, &mut world).contains(&cast(&world, "Ana")));
+        let from = world.pos.unwrap().offset(8, 0).unwrap();
+        for dx in 6..=8 {
+            world.tiles.insert(world.pos.unwrap().offset(dx, 0).unwrap(), world.tiles[&to].clone());
+        }
+        appears(&mut world, ANA, "Ana", from);
+        for now in [901.0, 914.0] {
+            let out = turn(&mut ben, &world, now);
+            no_blow(&out);
+            assert!(ben.locating() && !out.iter().any(|d| matches!(d, Deed::LookAt { .. })));
+        }
+        if nearer {
+            report(&mut ben, &mut world, Report::CreatureMove { from, stack_pos: 1, to }, 919.1);
+            no_blow(&turn(&mut ben, &world, 919.2));
+            let out = turn(&mut ben, &world, 920.2);
+            no_blow(&out);
+            assert!(out.iter().any(|d| matches!(d, Deed::LookAt { .. })));
+            let text = "You see Ana (Level 25). She is a druid.".into();
+            report(&mut ben, &mut world, Report::TextMessage { class: Notice::Look, text }, 920.3);
+            assert!(turn(&mut ben, &world, 920.5).contains(&Deed::Attack(ANA)));
+        } else {
+            no_blow(&turn(&mut ben, &world, 921.0));
+        }
+        assert!(!ben.locating());
+    }
+}
+
+#[test]
 fn an_unknown_level_needs_a_look_before_any_blow_and_invites_nobody() {
     for level in [Some(25), Some(10), Some(39), None] {
         let (mut ben, mut world) = leader();
         let _cam = friend(&ben, 2, "Cam");
-        world.rules = crate::brain::looks::tests::with_looks(&world);
-        let pos = world.creatures.remove(&ANA).unwrap().pos;
-        world.tiles.get_mut(&pos).unwrap().retain(|e| !matches!(e, Entry::Creature(ANA)));
+        let pos = unknown_level(&mut world);
         report(&mut ben, &mut world, Report::VipLogin(7), 0.0);
         ben.rng = willing_to_ask(true);
         assert!(turn(&mut ben, &world, 900.0).contains(&cast(&world, "Ana")));
@@ -562,16 +668,61 @@ fn the_players_replies_are_no_wrong_even_to_a_follower_who_never_struck() {
 
 #[test]
 fn a_blow_while_gathering_is_the_players_own_doing() {
-    let ((_ben, _world), (mut cam, mut view)) = gathering();
+    let ((mut ben, mut world), (mut cam, mut view)) = gathering();
     with_world_chat(&mut view);
+    world.creatures.get_mut(&ME).unwrap().party_shield = PartyMark::Leader;
+    world.creatures.get_mut(&FRIEND).unwrap().party_shield = PartyMark::Member;
+    view.creatures.get_mut(&ME).unwrap().party_shield = PartyMark::Member;
+    view.creatures.get_mut(&FRIEND).unwrap().party_shield = PartyMark::Leader;
     view.creatures.get_mut(&ANA).unwrap().visible = true;
     ana_strikes(&mut cam, &view, 913.0);
     let news = cam.shared.people.borrow_mut().take_news(913.0).unwrap().0;
     assert_eq!(news.kind(), crate::brain::talk::channel::Kind::Hit);
-    turn(&mut cam, &view, 913.0);
+    // Ben sets out between the blow and Cam's turn.
+    assert!(turn(&mut ben, &world, 914.0).contains(&cast(&world, "Ana")));
+    turn(&mut cam, &view, 915.0);
     let people = cam.shared.people.borrow();
     assert!(!people.picked_on("Ana", 913.0));
+    assert!(people.picked_on("Ana", 915.0));
     assert!(people.standing("Ana").hurt > 0);
+}
+
+#[test]
+fn the_leader_is_not_yet_provoking_anyone_while_gathering() {
+    let ((mut ben, mut world), _cam) = gathering();
+    with_world_chat(&mut world);
+    world.creatures.get_mut(&ANA).unwrap().visible = true;
+    ana_strikes(&mut ben, &world, 913.0);
+    let mut people = ben.shared.people.borrow_mut();
+    assert!(!people.picked_on("Ana", 913.0));
+    assert_eq!(people.take_news(913.0).unwrap().0.kind(), crate::brain::talk::channel::Kind::Hit);
+}
+
+#[test]
+fn a_follower_can_first_see_the_player_after_the_fight_ends() {
+    for ending in ["death", "disconnect", "break off", "expired", "never struck"] {
+        let ((mut ben, mut world), (mut cam, mut view)) = together();
+        world.creatures.get_mut(&ANA).unwrap().visible = true;
+        turn(&mut ben, &world, 917.0);
+        if ending != "never struck" {
+            assert!(turn(&mut ben, &world, 918.0).contains(&Deed::Attack(ANA)));
+        }
+        match ending {
+            "death" => ben.on_events(&world, &[Event::Died], 918.5),
+            "disconnect" => drop(ben),
+            "never struck" => ben.end_search(OVER),
+            _ => ben.finish_skull_hunt(OVER, 918.5),
+        }
+        assert!(!cam.shared.bands.borrow().follows(2));
+        cam.clock = if ending == "expired" { || 100_000.0 + LAST_BLOWS } else { || 100_000.0 + LAST_BLOWS - 0.1 };
+        with_world_chat(&mut view);
+        view.creatures.get_mut(&ANA).unwrap().visible = true;
+        ana_strikes(&mut cam, &view, 919.0);
+        let reply = !matches!(ending, "expired" | "never struck");
+        assert_eq!(cam.shared.people.borrow_mut().take_news(919.0).is_none(), reply, "{ending}");
+        turn(&mut cam, &view, 920.0);
+        assert_eq!(cam.shared.people.borrow().standing("Ana").hurt == 0, reply, "{ending}");
+    }
 }
 
 #[test]

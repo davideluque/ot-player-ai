@@ -127,7 +127,8 @@ impl Brain {
                 ..Meeting::default()
             });
             if (meeting.id != Some(c.id) || meeting.seen != last) && just_in(world, here, c.pos) {
-                let waited = hunt.tracking.after(&key)
+                let waited = rules.joins > 0.0
+                    && hunt.tracking.after(&key)
                     && world
                         .watching(&key)
                         .is_some_and(|w| w.online && w.login_at.is_some_and(|at| now - at > JUST_IN));

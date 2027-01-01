@@ -685,6 +685,7 @@ impl Brain {
         let joining = meeting.is_some_and(|m| m.joining.is_some());
         let rules = &self.behavior.hunts;
         let together = joining && self.shared.bands.borrow().joins_score(self.shared.owner, foe.name);
+        let may_ask = tracking && rules.joins > 0.0;
         let chance = if together || (!tracking && rules.for_skull(mark)) {
             rules.chance(mark, people.tie(foe.name), eye.brave, joining)
         } else if joining {
@@ -712,8 +713,8 @@ impl Brain {
             odds.armed = true;
             odds.heals = true;
         }
-        if tracking && !away {
-            odds.my_level += self.shared.bands.borrow().beside(self.shared.owner, world);
+        if may_ask && !away {
+            odds.my_level += self.shared.bands.borrow().beside(self.shared.owner, world, odds.their_level);
         }
         let strong = if joining {
             odds.my_level >= self.behavior.hunts.joins_from * odds.their_level
@@ -749,7 +750,7 @@ impl Brain {
             _ if leaving || self.gets_out.is_some() => Choice::No(FLEEING),
             _ if self.company.begins(now) => Choice::No(GATHERING),
             _ if !self.settled(now) => Choice::No(SETTLING),
-            _ if !strong && !away => Choice::TooStrong(odds, eye.brave),
+            _ if !strong && (!away || !may_ask) => Choice::TooStrong(odds, eye.brave),
             _ if expired && hurt => Choice::No(HURT),
             _ if expired && low => Choice::No(LOW_MANA),
             _ if expired && marked => Choice::No(MARKED),
@@ -760,7 +761,7 @@ impl Brain {
                 level: foe.level.map(|_| odds.their_level),
                 alone: foe.level.is_none() || strong,
             },
-            _ if !tracking && !together && !self.plan_fights && !walking && self.hunting_ground().is_none() => {
+            _ if !may_ask && !together && !self.plan_fights && !walking && self.hunting_ground().is_none() => {
                 Choice::No(IDLE)
             }
             _ => Choice::Roll(chance),
@@ -834,7 +835,7 @@ impl Brain {
         }
         if bands.against(self.shared.owner).is_some() {
             let level = duel::level_of(world, foe, 0.0);
-            let ours = f64::from(world.stats.level) + bands.beside(self.shared.owner, world);
+            let ours = f64::from(world.stats.level) + bands.beside(self.shared.owner, world, level);
             let needs = if chase.tracked { LEVEL_LEAD } else { self.behavior.hunts.joins_from };
             if ours < needs * level {
                 return Err(TOO_STRONG);
@@ -958,7 +959,11 @@ impl Brain {
         let began = chase.began.is_some();
         let ended = self.shared.bands.borrow_mut().skull_hunts.release(&chase.name, self.shared.owner, began);
         if chase.tracked && self.shared.bands.borrow().against(self.shared.owner).is_some() {
-            self.shared.bands.borrow_mut().dissolve(self.shared.owner);
+            let mut bands = self.shared.bands.borrow_mut();
+            if began {
+                bands.remember_hunt(self.shared.owner, &chase.name, (self.clock)() + LAST_BLOWS);
+            }
+            bands.dissolve(self.shared.owner);
         }
         if chase.tracked && !began && ended {
             self.begin_peace(&chase.name, false);
