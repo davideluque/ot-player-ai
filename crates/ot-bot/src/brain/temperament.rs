@@ -207,8 +207,6 @@ const CHOICE_HOLDS_SECONDS: f64 = 600.0;
 /// That the bot went for somebody first is held in mind this long: what they
 /// do to it in that time is not held against them.
 pub(super) const PICKED_ON_SECONDS: f64 = 3600.0;
-/// A lasting effect can show another black square well after the fight.
-const SQUARE_GAP_SECONDS: f64 = 30.0;
 /// Whoever was still at the bot this shortly before it died has killed it.
 pub(super) const KILLED_WITHIN_SECONDS: f64 = 3.0;
 /// After this long, what somebody did hurts half as much.
@@ -271,8 +269,6 @@ pub struct People {
     hands_off_until: f64,
     /// A blow from before we set out is still an attack when we hear about it later.
     picked_on: Vec<(String, std::ops::Range<f64>)>,
-    /// An excused hit can be seen again on later turns, even after our skull is gone.
-    excused_blows: Vec<(String, f64)>,
     /// Whose return blows count as self-defence after we helped a friend, and until when.
     helped_against: HashMap<String, f64>,
     /// What happened between the bot and others, in plain words, for the log;
@@ -546,35 +542,9 @@ impl People {
         self.answers_mood(name) || self.picked_on.iter().any(|(who, when)| *who == name_lower && when.contains(&at))
     }
 
-    pub(super) fn excuse_blow(&mut self, name: &str, now: f64) {
-        let at = now + self.session_began;
-        self.excused_blows.retain(|(_, last)| at - last < SQUARE_GAP_SECONDS);
-        self.excused_blows.push((name.to_lowercase(), at));
-    }
-
-    /// Poison and fire keep showing the attacker's square. Allow half a minute between
-    /// squares from the same player, without extending the truce for a fresh blow.
-    pub(super) fn is_excused(&mut self, name: &str, now: f64, landed: bool) -> bool {
-        let at = now + self.session_began;
-        let key = name.to_lowercase();
-        let last =
-            self.excused_blows.iter().rev().find_map(|(who, when)| (*who == key && *when <= at).then_some(*when));
-        if last == Some(at) {
-            return true;
-        }
-        if landed {
-            return false;
-        }
-        let recent = last.is_some_and(|last| at - last < SQUARE_GAP_SECONDS);
-        let reply = self
-            .picked_on
-            .iter()
-            .any(|(who, when)| *who == key && at >= when.start && at < when.end + SQUARE_GAP_SECONDS);
-        if recent || reply {
-            self.excuse_blow(name, now);
-            return true;
-        }
-        false
+    pub(super) fn recently_excused(&self, name: &str, now: f64) -> bool {
+        let (at, key) = (now + self.session_began, name.to_lowercase());
+        self.picked_on.iter().any(|(who, when)| *who == key && (0.0..30.0).contains(&(at - when.end)))
     }
 
     /// Keep the diary and the time of the pick. Only the excuse for hitting back expires early.

@@ -293,7 +293,7 @@ pub struct Brain {
     duels: duel::Duels,
     last_blow: Option<(f64, CreatureKind, String)>,
     // A protected name can still be in the message after its owner has disappeared.
-    last_excused_blow: Option<f64>,
+    last_mood_reply: Option<f64>,
     behavior: Rc<Behavior>,
     /// One plan per goal, in the order of `behavior.goals`.
     plans: Vec<Node>,
@@ -495,7 +495,7 @@ impl Brain {
             shared,
             duels: duel::Duels::default(),
             last_blow: None,
-            last_excused_blow: None,
+            last_mood_reply: None,
             behavior,
             plans,
             chooser,

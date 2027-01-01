@@ -106,8 +106,8 @@ fn shield_report(brain: &mut Brain, world: &mut World, shield: PartyMark, now: f
 }
 
 #[test]
-fn a_green_player_in_the_party_stops_the_whole_band_even_if_only_one_bot_sees_them() {
-    for member in [ANA, VISITOR] {
+fn a_player_in_the_party_stops_the_whole_band_even_if_only_one_bot_sees_them() {
+    for (member, skull) in [(ANA, Skull::Green), (VISITOR, Skull::Green), (ANA, Skull::Orange)] {
         let ((mut first, world), (mut second, mut other)) = band(Tie::Friend);
         assert!(decide(&mut first, &world).contains(&Deed::Attack(ANA)));
         assert!(decide(&mut second, &other).contains(&Deed::Attack(ANA)));
@@ -116,7 +116,7 @@ fn a_green_player_in_the_party_stops_the_whole_band_even_if_only_one_bot_sees_th
         }
         let player = other.creatures.get_mut(&member).unwrap();
         player.party_shield = PartyMark::Member;
-        player.skull = Skull::Green;
+        player.skull = skull;
         second.on_events(&other, &[], 11.5);
         for (hunter, view) in [(&mut first, &world), (&mut second, &other)] {
             let out = turn(hunter, view, 12.0);

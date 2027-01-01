@@ -1867,8 +1867,13 @@ impl Reflexes {
     }
 
     /// Whether something goes on hurting it, or did a moment ago: the last of it may be told of late.
-    pub(super) fn lingers(&self, conditions: Conditions, now: f64) -> bool {
+    fn lingers(&self, conditions: Conditions, now: f64) -> bool {
         conditions.lingers() || self.lingered_at.is_some_and(|at| now - at <= LET_GO_SECONDS)
+    }
+
+    /// A second notice of a blow that just landed is not a tick of poison.
+    pub(super) fn lingering_damage(&self, id: u32, conditions: Conditions, now: f64) -> bool {
+        self.lingers(conditions, now) && self.player_blows.get(&id).is_none_or(|&(at, _)| at != now)
     }
 
     /// The server tells of a burn or a poison in the words of a blow, long after the one who
@@ -1918,14 +1923,11 @@ impl Reflexes {
         blows
     }
 
-    /// When this player last struck and whether the blow landed.
-    pub(super) fn last_struck_by(&self, id: u32) -> Option<(f64, bool)> {
+    /// When this player last struck, blocked or not. Only a blow that landed is kept beyond its time.
+    pub(super) fn last_struck_by(&self, id: u32) -> Option<f64> {
         let at = *self.attackers.get(&id)?;
         let landed = self.player_blows.get(&id).map(|&(last, _)| last);
-        Some(match landed {
-            Some(last) if last + PLAYER_BLOW_LINGERS_SECONDS == at => (last, true),
-            _ => (at, false),
-        })
+        Some(landed.filter(|last| last + PLAYER_BLOW_LINGERS_SECONDS == at).unwrap_or(at))
     }
 
     /// How near the bot keeps to what it fights just now.
