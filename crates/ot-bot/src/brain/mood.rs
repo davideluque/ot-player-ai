@@ -123,6 +123,10 @@ impl Brain {
     // Count the attack order too. The server may land the first blow before our next turn.
     pub(super) fn remember_victim(&mut self, world: &World) {
         let Mood::Bored { victims, prey, .. } = &mut self.mood else { return };
+        // The hunt may have watched the old target again just before giving up.
+        if let Some(previous) = prey {
+            self.pack.unwatch(previous.id);
+        }
         let foe = self.reflexes.target().and_then(|id| world.creatures.get(&id));
         *prey = foe.filter(|c| c.kind == CreatureKind::Player).map(|c| {
             if !victims.contains(&c.name) {

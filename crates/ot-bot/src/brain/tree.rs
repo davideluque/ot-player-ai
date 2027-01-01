@@ -1305,7 +1305,12 @@ impl Node {
                     let suits = |c: &crate::world::Creature| good.contains(&c.id);
                     let (world, knowledge, temper) = (ctx.world, ctx.knowledge, ctx.temper);
                     match ctx.prowl.tick(world, knowledge, temper, suits, ctx.people, ctx.mover, ctx.rng, ctx.now) {
-                        super::prowl::Move::Follows => busy_with = Some("keeping an eye on somebody".to_string()),
+                        super::prowl::Move::Follows => {
+                            if ctx.reflexes.wait_for_attack {
+                                ctx.mover.stop();
+                            }
+                            busy_with = Some("keeping an eye on somebody".to_string());
+                        }
                         super::prowl::Move::Strikes(id) => strikes = Some(id),
                         super::prowl::Move::Nothing => {}
                     }

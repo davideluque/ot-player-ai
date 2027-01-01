@@ -155,7 +155,7 @@ fn encounter_at(passage: bool, dx: i32) -> (Brain, World) {
     foe.speed = world.rules.walking.speed_at(7);
     if passage {
         let beside = at.offset(0, 1).unwrap();
-        world.tiles.get_mut(&beside).unwrap().push(crate::world::Entry::Item(Item::new(HOLE)));
+        world.tiles.entry(beside).or_default().push(crate::world::Entry::Item(Item::new(HOLE)));
     }
     brain.shared.bots.borrow_mut().insert("ember".into());
     brain.shared.online.borrow_mut().insert("ember".into());
@@ -233,6 +233,42 @@ fn the_same_gate_before_the_first_blow_and_the_next_even_under_full() {
 }
 
 #[test]
+fn even_a_real_friend_beside_the_victim_stops_the_attack() {
+    let (mut brain, mut world) = encounter(true);
+    assert!(strike(&mut brain, &world));
+    for at in [0.0, 2000.0, 4000.0] {
+        brain.shared.people.borrow_mut().helped("Visitor", at);
+    }
+    assert!(brain.shared.people.borrow().tie("Visitor").good());
+    let at = world.creatures[&ANA].pos.offset(3, 0).unwrap();
+    appears(&mut world, ANA + 1, "Visitor", at);
+    assert!(turn(&mut brain, &world, 4.0).contains(&Deed::Attack(0)));
+}
+
+#[test]
+fn only_in_a_mood_does_a_quarrel_wait_for_the_attack_order_before_walking() {
+    for mood in [false, true] {
+        let (mut brain, world) = encounter_at(true, -4);
+        brain.temper.attacks = !mood;
+        brain.temper.quarrels = 1.0;
+        brain.quarrels.has_beside("Ember", 1.0, 0.0);
+        // The first second has the same cooldown as the second after another attack.
+        let out = turn(&mut brain, &world, 0.5);
+        assert_eq!(brain.bored(), mood);
+        assert_eq!(brain.quarrels.fights(0.5, |_| true), Some("Ember"));
+        assert_eq!(brain.prowl.following(), None);
+        assert!(!out.contains(&Deed::Attack(ANA)));
+        assert_eq!(brain.mover.goal(), (!mood).then_some(world.creatures[&ANA].pos));
+        if mood {
+            assert!(!out.iter().any(|d| matches!(d, Deed::Walk(_) | Deed::AutoWalk(_))));
+            brain.shared.online.borrow_mut().clear();
+            brain.keep_the_peace(&world, 0.6, &mut Vec::new());
+            assert_eq!(brain.mover.goal(), None);
+        }
+    }
+}
+
+#[test]
 fn the_walk_ends_with_permission_even_before_the_first_blow() {
     for why in ["offline", "over", "gone"] {
         let (mut brain, mut world) = encounter_at(true, -4);
@@ -256,11 +292,12 @@ fn the_walk_ends_with_permission_even_before_the_first_blow() {
 
 #[test]
 fn it_does_not_follow_an_unseen_player_in_a_mood() {
-    let (mut brain, mut world) = encounter_at(true, -4);
+    let (mut brain, mut world) = encounter_at(true, -6);
     let at = world.pos.unwrap().offset(2, 0).unwrap();
     appears(&mut world, ANA + 1, "Visitor", at);
     assert!(!strike(&mut brain, &world));
     assert_eq!(brain.prowl.following(), Some(ANA));
+    assert_eq!(brain.mover.goal(), None);
     world.creatures.get_mut(&ANA).unwrap().visible = false;
     turn(&mut brain, &world, 4.0);
     assert_eq!(brain.prowl.following(), None);
@@ -321,6 +358,34 @@ fn a_kill_keeps_the_peace_even_if_the_victim_breaks_it_and_two_end_the_mood() {
     brain.reflexes.struck_player(&world.creatures[&(ANA + 1)], 5.0);
     brain.on_events(&world, &[Event::CreatureHealth { id: ANA + 1, old: 100, new: 0 }], 5.1);
     assert!(!brain.bored());
+}
+
+#[test]
+fn a_witnessed_death_between_turns_counts_once_even_from_out_of_reach() {
+    for dx in [-1, -4] {
+        let (mut brain, world) = encounter_at(true, dx);
+        assert!(strike(&mut brain, &world));
+        assert_eq!(brain.reflexes.struck_players.is_empty(), dx == -4);
+        brain.on_events(&world, &[Event::CreatureHealth { id: ANA, old: 20, new: 0 }], 3.5);
+        assert!(brain.shared.bands.borrow().peace.holds("Ember", 100_001));
+        assert_eq!(brain.shared.people.borrow().fallen_today, ["ember"]);
+    }
+}
+
+#[test]
+fn a_fight_given_up_for_lack_of_progress_leaves_no_claim_on_the_body() {
+    let (mut brain, mut world) = encounter(true);
+    assert!(strike(&mut brain, &world));
+    turn(&mut brain, &world, 4.0);
+    assert_eq!(brain.reflexes.target(), Some(ANA));
+    assert!(turn(&mut brain, &world, 50.0).contains(&Deed::Attack(0)));
+    assert_eq!(brain.reflexes.target(), None);
+    let at = world.creatures.remove(&ANA).unwrap().pos;
+    let tile = world.tiles.get_mut(&at).unwrap();
+    tile.retain(|entry| *entry != crate::world::Entry::Creature(ANA));
+    tile.push(crate::world::Entry::Item(Item::new(DEAD_HUMAN)));
+    turn(&mut brain, &world, 51.0);
+    assert!(!brain.pack.has_bodies());
 }
 
 #[test]

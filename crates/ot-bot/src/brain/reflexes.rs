@@ -344,6 +344,8 @@ pub struct Reflexes {
     /// The creature the server was last asked to attack, and when.
     target: Option<u32>,
     asked_at: f64,
+    /// In a killer's mood it must have an attack to cancel before it follows a player.
+    pub(super) wait_for_attack: bool,
     fleeing: bool,
     /// Not much more, and it has to run: time to heal.
     pub(super) pressed: bool,
@@ -1464,8 +1466,9 @@ impl Reflexes {
             && !walks_on
             && !attackers.is_empty()
             && around.world.pos.is_some_and(|here| !around.knowledge.is_safe(here));
-        self.fleeing = (leaves || outgunned || in_danger || enough) && home.is_some();
-        if let (true, Some(to)) = (self.fleeing, me.away.or(home)) {
+        let escape = me.away.or(home);
+        self.fleeing = (leaves || outgunned || in_danger || enough) && escape.is_some();
+        if let (true, Some(to)) = (self.fleeing, escape) {
             self.siege.runs_from(attackers.iter().filter(|(_, monster)| *monster).map(|(id, _)| *id), now);
             return Some(Urge::Flee { to });
         }
@@ -1729,7 +1732,6 @@ impl Reflexes {
         if self.target != Some(id) && !self.ready(Sight::Foe(id), around.world, now) {
             return Some(foe.name.clone());
         }
-        mover.hurry();
         if self.target != Some(id) && now - self.asked_at >= ASK_AGAIN_SECONDS {
             // The client's safety catch is on against hitting players by accident:
             // off for the one fight that is meant, and only as that fight begins.
@@ -1744,6 +1746,10 @@ impl Reflexes {
             let trouble = self.trouble(around.world, now);
             self.next_strike = self.next_strike.max(now + self.pace.seconds(trouble));
         }
+        if self.wait_for_attack && foe.kind == CreatureKind::Player && self.target != Some(id) {
+            return Some(foe.name.clone());
+        }
+        mover.hurry();
         let reach = fighting_reach(around.world);
         let distance = foe.pos.distance(here);
         // A new foe, or another weapon in hand (the arrows ran out, or are back):
@@ -2242,6 +2248,7 @@ impl Brain {
         let supplies::Stock { kit, mana, keeps_mana, .. } = hunt.stock;
         let Fight { here, nearby, brave, bare, careful, harmless, walking, .. } = *fight;
         let blows = &nearby.blows;
+        self.reflexes.wait_for_attack = self.bored();
         let pursuit = self.follow_skull(world, fight, people, now, out);
         let goals = &self.behavior.goals;
         let defs = &self.behavior.reflexes;
@@ -3268,6 +3275,16 @@ mod tests {
         // Well as it is, it does not run from the two of them to begin with.
         bites(&mut s, second, 12.0);
         assert!(matches!(s.urge(KNIGHT, 12.0), Some(Urge::Fight { .. })));
+    }
+
+    #[test]
+    fn it_can_run_from_a_player_without_a_known_temple() {
+        let mut s = Setup::new();
+        let here = s.world.pos.unwrap();
+        assert_eq!(s.knowledge.home(here), None);
+        s.world.conditions = s.world.conditions.with(ot_game::Condition::ProtectionZoneBlock);
+        let to = here.offset(4, 0).unwrap();
+        assert_eq!(s.urge(Me { runs: true, away: Some(to), ..KNIGHT }, 1.0), Some(Urge::Flee { to }));
     }
 
     #[test]

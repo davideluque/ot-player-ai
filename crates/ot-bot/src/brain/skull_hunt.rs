@@ -151,7 +151,7 @@ struct Chase {
 /// Where a hunted player stood when we last looked, and how many bodies lay there.
 #[derive(PartialEq)]
 pub(super) struct Prey {
-    id: u32,
+    pub(super) id: u32,
     name: String,
     at: Position,
     below: usize,
@@ -316,6 +316,15 @@ impl Brain {
         if let Some(chase) = hunted.filter(|c| fallen.iter().all(|(id, ..)| *id != c.id)) {
             fallen.push((chase.id, chase.name.clone(), now));
         }
+        if let super::mood::Mood::Bored { prey, .. } = &mut self.mood {
+            if let Some(victim) = prey.take_if(|p| fell(p.id)) {
+                self.pack.prey_fell(world, victim.id, victim.body(world), now);
+                // It may have closed the distance and killed them between turns.
+                if fallen.iter().all(|(id, ..)| *id != victim.id) {
+                    fallen.push((victim.id, victim.name, now));
+                }
+            }
+        }
         for (_, name, _) in &fallen {
             let mut people = self.shared.people.borrow_mut();
             people.avenged(name);
@@ -334,11 +343,6 @@ impl Brain {
             chase.died = true;
             if chase.began.is_some() {
                 self.shared.people.borrow_mut().skull_story(chase.ending(THEY_DIED));
-            }
-        }
-        if let super::mood::Mood::Bored { prey, .. } = &mut self.mood {
-            if let Some(victim) = prey.take_if(|p| fell(p.id)) {
-                self.pack.prey_fell(world, victim.id, victim.body(world), now);
             }
         }
         for (_, name, _) in fallen {
@@ -479,7 +483,7 @@ impl Brain {
             if other.pos.z == foe.pos.z
                 && other.pos.distance(foe.pos) <= 3
                 && !bots.contains(&other.name.to_lowercase())
-                && !people.tie(&other.name).good()
+                && (self.bored() || !people.tie(&other.name).good())
             {
                 return Err(CROWDED);
             }
