@@ -898,9 +898,8 @@ impl Brain {
                     .is_some_and(|id| world.creatures.get(&id).is_none_or(|c| c.kind != CreatureKind::Monster));
                 busy || self.reflexes.helping.is_some() || other_fight
             } else {
-                // Before departure the last monster may have fallen since the previous turn.
-                let under_attack = if searching { self.reflexes.is_hunted() } else { attacked };
-                occupied || under_attack
+                // The last monster may have fallen since the previous turn.
+                occupied || attacked
             };
             self.search_choice(&eye, people, armed, interrupted || short, now)
         });

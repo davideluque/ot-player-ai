@@ -495,6 +495,31 @@ fn it_fights_the_wolf_then_walks_on_at_seventy_percent() {
 }
 
 #[test]
+fn a_player_among_the_monsters_ends_the_search_at_once() {
+    let bite = |by: &str| Event::Message {
+        class: Notice::Event,
+        text: format!("You lose 12 hitpoints due to an attack by {by}."),
+    };
+    // The one called Wolf has gone again before the frame ended, and so has a dead wolf.
+    for (by, seen, goes_on) in [("a wolf", false, true), ("Wolf", false, false), ("Ben", true, false)] {
+        for player_first in [true, false] {
+            let (mut brain, mut world) = searching();
+            appears(&mut world, RAT, "Wolf", world.pos.unwrap().offset(0, 1).unwrap());
+            if seen {
+                appears(&mut world, ANA + 1, "Ben", world.pos.unwrap().offset(-1, 0).unwrap());
+            }
+            let mut events = vec![bite(by), Event::AttackedBy { id: RAT }, bite("a wolf")];
+            if !player_first {
+                events.reverse();
+            }
+            brain.on_events(&world, &events, 901.0);
+            assert_eq!(brain.locating(), goes_on, "{by}, {player_first}");
+            assert_eq!(brain.shared.bands.borrow().skull_hunts.on("Ana"), usize::from(goes_on));
+        }
+    }
+}
+
+#[test]
 fn only_monsters_it_can_handle_may_hold_up_a_search() {
     for case in ["hurt", "unknown beast", "four", "flee", "player", "supplies", "time"] {
         let (mut brain, mut world) = searching();
@@ -972,6 +997,7 @@ fn meeting_uses_the_login_roll_and_refusal_preserves_only_existing_peace() {
         "equipment",
         "floor",
         "hurt",
+        "scratched",
         "off",
     ] {
         let (mut brain, mut world) = searching();
@@ -987,7 +1013,8 @@ fn meeting_uses_the_login_roll_and_refusal_preserves_only_existing_peace() {
             "exempt" => Rc::make_mut(&mut brain.behavior).temperaments.never_hunted.push("ana".into()),
             "equipment" => world.inventory[Slot::LeftHand] = None,
             "floor" => world.creatures.get_mut(&ANA).unwrap().pos.z -= 1,
-            "hurt" => world.stats.health -= 1,
+            "hurt" => world.stats.health = 160,
+            "scratched" => world.stats.health = 161,
             "off" => Rc::make_mut(&mut brain.behavior).hunts.tracks = 0.0,
             "friend" => {
                 for at in [-6000.0, -4000.0, -2000.0, 0.0] {
@@ -1008,7 +1035,8 @@ fn meeting_uses_the_login_roll_and_refusal_preserves_only_existing_peace() {
         assert!(!turn(&mut brain, &world, 901.0).contains(&Deed::Attack(ANA)));
         Rc::make_mut(&mut brain.behavior).hunts.unmarked.rival = 1e-12;
         brain.rng = Rng::seeded(35);
-        assert_eq!(turn(&mut brain, &world, 902.0).contains(&Deed::Attack(ANA)), case == "go", "{case}");
+        let goes = matches!(case, "go" | "scratched");
+        assert_eq!(turn(&mut brain, &world, 902.0).contains(&Deed::Attack(ANA)), goes, "{case}");
         assert_eq!(brain.left_in_peace("Ana"), case == "peace", "{case}");
         assert!(brain.shared.bands.borrow().skull_hunts.travelling.is_empty());
     }

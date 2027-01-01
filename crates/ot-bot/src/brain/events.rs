@@ -478,11 +478,11 @@ impl Brain {
                     .visible_creatures()
                     .find(|c| c.kind == CreatureKind::Monster && c.name.eq_ignore_ascii_case(without_article(by)))
             };
-            let attacker = player.or_else(monster);
-            if !self.searching_alone() || attacker.is_none_or(|c| c.kind != CreatureKind::Monster) {
+            // "a wolf" is a monster, seen or not. "Wolf" may be somebody's name.
+            if !self.searching_alone() || !by.starts_with(|c: char| c.is_ascii_lowercase()) {
                 self.end_search(super::skull_hunt::UNDER_ATTACK);
             }
-            self.last_blow = attacker.map(|c| (now, c.kind, c.name.clone()));
+            self.last_blow = player.or_else(monster).map(|c| (now, c.kind, c.name.clone()));
             let mut people = self.shared.people.borrow_mut();
             let helper = (player.is_some() || people.picked_on(by, now)) && self.had_it_coming(world, by);
             if helper && !people.picked_on(by, now) {
