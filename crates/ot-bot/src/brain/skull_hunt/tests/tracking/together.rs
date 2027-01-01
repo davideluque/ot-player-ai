@@ -911,7 +911,7 @@ fn from_login_to_two_blows_and_back_to_their_own_plans() {
         let now = f64::from(second);
         let moved = walk(&mut ben, &mut world, &mut cam, &mut view, now);
         let way = (world.pos, view.pos, ben.mover.goal(), ben.mover.state());
-        assert_eq!(moved, second < 925, "{second}: {way:?}, {:?}", ben.news());
+        assert_eq!(moved, second < 925, "{second}: {way:?}");
         steps += usize::from(walk(&mut cam, &mut view, &mut ben, &mut world, now + 0.5));
     }
     assert_eq!(world.pos, Some(Position::new(122, 100, 7)));
