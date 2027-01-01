@@ -520,26 +520,25 @@ impl Brain {
             && !tree::keeps_away_from(&around, p)
     }
 
+    /// Where to cast the spell again: about thirty steps the way it points.
     fn next_stop(&self, world: &World, search: &Search, answer: Bearing) -> Option<Position> {
         let Bearing(Some(dir), 0, min, max) = answer else { return None };
         let (here, from) = (world.pos?, search.from?);
         let k = &self.shared.knowledge;
-        let max = max.min(k.hunt_reach(here));
+        let (min, max) = (min.max(SEEN_FROM_A_STOP + 1), max.min(k.hunt_reach(here)));
         if min > max {
             return None;
         }
-        // Around a place it has already been to, or aimed at, the bot would have seen them.
-        let new = |p: Position| search.tried.iter().all(|t| t.z != p.z || t.distance(p) > SEEN_FROM_A_STOP);
-        let fits = |&p: &Position| {
-            (min..=max).contains(&here.distance(p))
-                && compass(here, p) == Some(dir)
-                && new(p)
-                && k.same_floor_way(here, p)
-                && self.trail_safe(world, from, p)
+        // Around a place where it has cast the spell, the bot would have seen them.
+        let fits = |p: &Position| {
+            (min..=max).contains(&here.distance(*p))
+                && compass(here, *p) == Some(dir)
+                && k.same_floor_way(here, *p)
+                && search.tried.iter().all(|t| t.z != p.z || t.distance(*p) > SEEN_FROM_A_STOP)
         };
-        let crossing = self.skull_hunt.tracking.visited.iter().copied().filter(fits);
-        let crossing = crossing.min_by_key(|&p| (here.distance(p).abs_diff(30), p));
-        // Then the middle and both sides of the eighth, first about thirty steps away.
+        let mut crossings: Vec<_> = self.skull_hunt.tracking.visited.iter().copied().filter(fits).collect();
+        crossings.sort_by_key(|p| here.distance(*p).abs_diff(30));
+        // Then the middle and both sides of the eighth.
         let (dx, dy) = dir.delta();
         let preferred = 30.clamp(min, max);
         let distances = [preferred, preferred.midpoint(min), preferred.midpoint(max), min, max];
@@ -549,10 +548,23 @@ impl Brain {
             let y = (dy * d + dx * side * d / 3).clamp(-d, d);
             let at = here.offset(x, y)?;
             let nearby = Direction::ALL.into_iter().filter_map(|dir| at.step(dir));
-            std::iter::once(at).chain(nearby).find(fits)
+            std::iter::once(at).chain(nearby).find(|p| fits(p) && self.trail_safe(world, from, *p))
         });
         // A route round a river can take long to work out, and all bots wait for it.
-        crossing.into_iter().chain(samples).take(ROUTES_PER_ANSWER).find(|&p| self.safe_way(world, from, here, p))
+        let mut refused: Vec<Position> = Vec::new();
+        for p in crossings.into_iter().chain(samples) {
+            if refused.iter().any(|r| r.distance(p) <= SEEN_FROM_A_STOP) || !self.trail_safe(world, from, p) {
+                continue;
+            }
+            if self.safe_way(world, from, here, p) {
+                return Some(p);
+            }
+            refused.push(p);
+            if refused.len() == ROUTES_PER_ANSWER {
+                break;
+            }
+        }
+        None
     }
 
     pub(in crate::brain) fn seek(&mut self, world: &World, now: f64, out: &mut Vec<Deed>) -> Result<(), Reason> {
@@ -604,7 +616,6 @@ impl Brain {
             let at = s.cast.take().ok_or(NO_ANSWER)?;
             s.again = at + self.rng.range(45.0, 120.0);
             if let Some(goal) = goal {
-                s.tried.insert(goal);
                 self.mover.go(goal, 0, now);
             } else if !s.far {
                 return Err(UNREACHABLE);

@@ -582,7 +582,7 @@ fn the_whole_way_to_a_crossing_or_a_new_stop_must_be_safe() {
 
 #[test]
 fn the_walk_prefers_thirty_tiles_and_even_arrival_waits_twenty_seconds() {
-    let (mut brain, mut world) = road(60, &[120, 145]);
+    let (mut brain, mut world) = road(60, &[125, 145]);
     let crossing = Position::new(145, 100, 7);
     let home = world.pos.unwrap();
     brain.on_events(&world, &[answer(&world, "Ana", false)], 901.0);
@@ -656,6 +656,19 @@ fn a_search_never_aims_at_the_same_crossing_twice() {
     turn(&mut brain, &world, 941.0);
     let goal = brain.mover.goal().unwrap();
     assert!(brain.locating() && goal.x > 125 && goal != Position::new(150, 100, 7));
+}
+
+#[test]
+fn it_goes_to_the_edge_and_round_what_it_fears() {
+    for (reach, fear, crossings, goal) in [(25, None, &[][..], 122), (60, Some(130), &[125, 145][..], 125)] {
+        let (mut brain, world) = road(reach, crossings);
+        if let Some(x) = fear {
+            brain.mover.fear(vec![(Position::new(x, 100, 7), 1)]);
+        }
+        brain.on_events(&world, &[answer(&world, "Ana", false)], 901.0);
+        turn(&mut brain, &world, 901.0);
+        assert_eq!(brain.mover.goal(), Some(Position::new(goal, 100, 7)));
+    }
 }
 
 #[test]
