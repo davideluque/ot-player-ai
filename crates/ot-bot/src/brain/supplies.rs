@@ -54,6 +54,18 @@ impl Brain {
         Hunt { stock, hunter, with, careful, own_plans, hunt_share, hunt_pace }
     }
 
+    pub(super) fn settled(&self, now: f64) -> bool {
+        self.in_the_game_since.is_some_and(|at| now - at >= SETTLE_IN_SECONDS)
+    }
+
+    pub(super) fn mana_and_wand(&self, world: &World, now: f64) -> (f64, bool) {
+        let mana = f64::from(world.stats.mana) / f64::from(world.stats.max_mana.max(1));
+        let by_wand = self.settled(now)
+            && world.stats.max_mana > 0
+            && self.pack.fights_with(world) == Some(ot_data::items::WeaponKind::Wand);
+        (mana, by_wand)
+    }
+
     fn take_stock(&mut self, world: &World, behavior: &Behavior, now: f64) -> Stock {
         // Just arrived, the bot has not yet seen all it has on it: nothing is
         // called missing before that.
@@ -69,10 +81,7 @@ impl Brain {
         // Mana is to a wand what arrows are to a bow, and what a mage heals itself
         // with besides. One that is down to its last goes home, and stays there
         // until it is as good as back: not out again for every drop that returns.
-        let mana = f64::from(world.stats.mana) / f64::from(world.stats.max_mana.max(1));
-        let by_wand = now - arrived >= SETTLE_IN_SECONDS
-            && world.stats.max_mana > 0
-            && self.pack.fights_with(world) == Some(ot_data::items::WeaponKind::Wand);
+        let (mana, by_wand) = self.mana_and_wand(world, now);
         // On a hunt it drinks against that, as long as it has something to drink.
         let on_a_hunt =
             self.hunting_ground().is_some() && !self.shared.knowledge.is_safe(world.pos.unwrap_or_default());

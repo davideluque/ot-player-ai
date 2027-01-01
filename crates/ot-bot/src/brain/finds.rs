@@ -331,7 +331,8 @@ impl Brain {
         now: f64,
         out: &mut Vec<Deed>,
     ) -> bool {
-        if !self.hunts_players() {
+        let mood = self.behavior.mood.is_some() && (self.bored() || self.mood_over());
+        if !self.hunts_players() && !mood {
             // The owner may have switched it off just now.
             self.pack.leave_prey(out);
         }

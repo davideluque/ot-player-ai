@@ -1,6 +1,6 @@
 //! A change of skull or creature id does not buy another roll.
 
-use super::{reachable, Brain, Hunt, Position, World};
+use super::{reachable, tree, Brain, Hunt, Position, World};
 use crate::brain::pace;
 use crate::world::Creature;
 use ot_game::{CreatureKind, Direction, Skull};
@@ -88,20 +88,21 @@ impl Brain {
     pub(in crate::brain) fn meet_skulls(&mut self, world: &World, here: Position, now: f64) -> bool {
         let enabled = self.hunts_players();
         let tracks = self.tracks_players();
+        let notice = enabled || self.behavior.mood.is_some();
         let rules = &self.behavior.hunts;
         let hunt = &mut self.skull_hunt;
         let last = std::mem::replace(&mut hunt.turn, now);
         hunt.due.clear();
         let declined = (f64::from(rules.peace_minutes) * 60.0).max(OUT_OF_SIGHT);
         hunt.meetings.retain(|_, m| now - m.seen < if m.declined { declined } else { OUT_OF_SIGHT });
-        if !enabled && hunt.meetings.is_empty() {
+        if !notice && hunt.meetings.is_empty() {
             return false;
         }
         let mut reassess = false;
         let marked = |c: &&Creature| {
             c.kind == CreatureKind::Player
                 && c.id != world.player_id
-                && c.skull != Skull::None
+                && tree::has_a_mark(c.skull)
                 && !super::fellow_hunter(&self.shared, &c.name, None)
         };
         hunt.crowded = world.visible_creatures().filter(marked).nth(1).is_some();
@@ -116,7 +117,7 @@ impl Brain {
                 continue;
             }
             let key = c.name.to_lowercase();
-            if !enabled && !hunt.meetings.contains_key(&key) {
+            if !notice && !hunt.meetings.contains_key(&key) {
                 continue;
             }
             let meeting = hunt.meetings.entry(key.clone()).or_insert_with(|| Meeting {

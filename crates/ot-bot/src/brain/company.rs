@@ -569,7 +569,8 @@ impl Company {
         voice: &mut Voice,
         rng: &mut Rng,
         hearings: &mut Hearings,
-    ) {
+    ) -> bool {
+        let mut asked_to_leave = false;
         for (i, event) in events {
             if let Event::CreatureMoved { id, from, to } = event {
                 let world = scene.around.world;
@@ -582,7 +583,7 @@ impl Company {
             if let Event::Heard { speaker, class, text, pos, .. } = event {
                 let line = hearings.get_mut(&i);
                 voice.answering(line.as_deref().map(Line::link), |voice| {
-                    self.hear(speaker, *class, text, *pos, scene, people, voice, rng, line);
+                    self.hear(speaker, *class, text, *pos, scene, people, voice, rng, line, &mut asked_to_leave);
                 });
             }
             if matches!(event, Event::Died) {
@@ -593,6 +594,7 @@ impl Company {
                 self.asked = None;
             }
         }
+        asked_to_leave
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -607,6 +609,7 @@ impl Company {
         voice: &mut Voice,
         rng: &mut Rng,
         mut line: Option<&mut Line>,
+        asked_to_leave: &mut bool,
     ) {
         use ot_game::Voice as Way;
         let world = scene.around.world;
@@ -642,6 +645,7 @@ impl Company {
         let from = pos.or(known.map(|c| c.pos));
         let hears = from.is_some_and(|at| at.z == me.pos.z && at.distance(me.pos) <= HEARS_TILES);
         let asks = asks_to_go(&said, &scene.defs.tongues).filter(|_| player && (named || privately || friend || hears));
+        *asked_to_leave |= asks.is_some();
         if let (Some(_), Some(line)) = (asks, line.as_deref_mut()) {
             line.request("asks to leave");
         }

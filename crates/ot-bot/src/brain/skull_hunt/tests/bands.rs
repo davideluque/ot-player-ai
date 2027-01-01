@@ -45,6 +45,11 @@ fn band_after(tie: Tie, before: impl FnOnce(&mut Brain, &mut World)) -> ((Brain,
     world.creatures.get_mut(&MATE).unwrap().party_shield = PartyMark::Member;
     other.creatures.get_mut(&ME).unwrap().party_shield = PartyMark::Member;
     other.creatures.get_mut(&MATE).unwrap().party_shield = PartyMark::Leader;
+    for seen in [&mut world, &mut other] {
+        for id in [ME, MATE] {
+            seen.creatures.get_mut(&id).unwrap().skull = Skull::Green;
+        }
+    }
     first.on_events(&world, &[], 4.0);
     second.on_events(&other, &[], 4.0);
     first.shared.bands.borrow_mut().set_out(1);

@@ -17,7 +17,7 @@ use crate::api::stories::{Story, Topic};
 use crate::rng::Rng;
 use crate::voice::Voice;
 use ot_game::deed::Speech;
-use ot_game::CreatureKind;
+use ot_game::{CreatureKind, Skull};
 use std::collections::HashMap;
 
 /// Hits at the same monster within this long are one and the same annoyance.
@@ -214,7 +214,9 @@ impl Quarrels {
             // Not while the server has it marked for the last one: that way lies the red skull.
             // Nor does it pick a fight after a request to leave, whatever the answer.
             let too_late = is_too_late(world.rules, clock());
-            rested && !gives_way && !tree::is_marked(world) && !too_late
+            // And not out of a party, where its own skull is green.
+            let plain = eye.world.me().is_none_or(|me| me.skull == Skull::None);
+            rested && !gives_way && plain && !too_late
         };
         let easy: Vec<u32> = if eye.temper.attacks && begins {
             let players = world.visible_creatures().filter(|c| c.kind == CreatureKind::Player);

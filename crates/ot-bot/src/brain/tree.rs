@@ -377,7 +377,12 @@ fn no_company_for_it(ctx: &Ctx, here: Position, already: Option<&str>) -> Option
 
 /// Whether the server has marked the bot for a fight with a player.
 pub fn is_marked(world: &World) -> bool {
-    world.me().is_some_and(|me| me.skull != Skull::None)
+    world.me().is_some_and(|me| has_a_mark(me.skull))
+}
+
+/// The server shows a party's members a green skull on each other and on themselves.
+pub fn has_a_mark(skull: Skull) -> bool {
+    !matches!(skull, Skull::None | Skull::Green)
 }
 
 /// Where the real players in sight on this floor are.
@@ -1305,7 +1310,12 @@ impl Node {
                     let suits = |c: &crate::world::Creature| good.contains(&c.id);
                     let (world, knowledge, temper) = (ctx.world, ctx.knowledge, ctx.temper);
                     match ctx.prowl.tick(world, knowledge, temper, suits, ctx.people, ctx.mover, ctx.rng, ctx.now) {
-                        super::prowl::Move::Follows => busy_with = Some("keeping an eye on somebody".to_string()),
+                        super::prowl::Move::Follows => {
+                            if ctx.reflexes.wait_for_attack {
+                                ctx.mover.stop();
+                            }
+                            busy_with = Some("keeping an eye on somebody".to_string());
+                        }
                         super::prowl::Move::Strikes(id) => strikes = Some(id),
                         super::prowl::Move::Nothing => {}
                     }

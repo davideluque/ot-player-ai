@@ -145,6 +145,10 @@ impl Prowl {
         Move::Follows
     }
 
+    pub(super) fn following(&self) -> Option<u32> {
+        self.after.as_ref().map(|after| after.id)
+    }
+
     /// Whom it follows is no longer its business.
     pub fn forget(&mut self, mover: &mut Mover) {
         if self.after.take().is_some() {
