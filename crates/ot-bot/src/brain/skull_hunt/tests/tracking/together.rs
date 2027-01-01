@@ -666,6 +666,31 @@ fn the_players_replies_are_no_wrong_even_to_a_follower_who_never_struck() {
     }
 }
 
+/// Armour stops the blow: the bot sees only the black square, and no damage.
+fn a_blocked_reply_is_no_wrong(brain: &mut Brain, world: &World, now: f64) {
+    let before = brain.shared.people.borrow().standing("Ana");
+    brain.on_events(world, &[Event::AttackedBy { id: ANA }], now);
+    assert!(brain.reflexes.players_attacking(world, now).contains(&ANA));
+    turn(brain, world, now + 0.1);
+    brain.on_events(world, &[Event::Died], now + 0.2);
+    let after = brain.shared.people.borrow().standing("Ana");
+    assert_eq!((after.hurt, after.killed), (before.hurt, before.killed));
+}
+
+#[test]
+fn a_blocked_reply_is_no_wrong_to_leader_follower_or_hunter() {
+    let ((mut ben, world), (mut cam, view)) = thinking();
+    // The friend has not struck, and has no reason of its own to dislike Ana.
+    a_blocked_reply_is_no_wrong(&mut cam, &view, 918.5);
+    assert!(cam.shared.people.borrow().grudge("Ana").is_none());
+    a_blocked_reply_is_no_wrong(&mut ben, &world, 919.0);
+
+    let (mut brain, world) = meeting(Skull::Red);
+    Rc::make_mut(&mut brain.behavior).hunts.joins = 0.0;
+    assert!(decide(&mut brain, &world).contains(&Deed::Attack(ANA)));
+    a_blocked_reply_is_no_wrong(&mut brain, &world, 12.0);
+}
+
 #[test]
 fn a_blow_while_gathering_is_the_players_own_doing() {
     let ((mut ben, mut world), (mut cam, mut view)) = gathering();
