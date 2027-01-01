@@ -446,6 +446,8 @@ fn putting_off_an_ordinary_gathering_keeps_the_new_question() {
     let (mut ben, mut world) = leader();
     let mut map = crate::knowledge::tests::knowledge(&["T....................................L", ":"]);
     map.learn_spells(&healing_spells());
+    // Without its spells it would not go after anybody.
+    (map.strikes, map.runes) = (ben.shared.knowledge.strikes.clone(), ben.shared.knowledge.runes.clone());
     ben.shared.knowledge = Rc::new(map);
     ben.mover = crate::mover::Mover::new(Rc::clone(&ben.shared.knowledge));
     let rules = Rc::make_mut(&mut ben.behavior);
