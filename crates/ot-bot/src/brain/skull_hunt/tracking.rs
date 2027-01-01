@@ -578,8 +578,9 @@ impl Brain {
         let walking_to_report = s.tried.is_empty() && self.mover.goal().is_some_and(|p| p != here);
         if !walking_to_report && now >= self.skull_hunt.tracking.earliest && (now >= s.again || arrived) {
             if out.iter().any(|d| matches!(d, Deed::Say(_))) || !self.voice.can_say_now(now) {
-                // It has only just left its hunt for this, so it finishes its sentence first.
-                return if s.cast.is_none() { Ok(()) } else { Err(OTHER_THINGS) };
+                // It finishes its sentence first. Nothing else lets it speak during a search.
+                self.voice.tick(now, out);
+                return Ok(());
             }
             out.push(Deed::Say(Speech::Say(format!("{} \"{}\"", spell.words, s.name))));
             // A new destination alone is no progress until the bot gets there.

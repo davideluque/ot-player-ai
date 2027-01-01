@@ -264,6 +264,7 @@ fn waiting_ends_once_at_the_deadline_or_at_logout() {
 #[test]
 fn a_mood_does_not_keep_an_old_login() {
     let (mut brain, mut world) = ready("Ana");
+    world.rules = Box::leak(Box::new(ot_game::Rules { daily_restart: Some((0, 0)), ..*world.rules }));
     let at = login(&mut brain, &mut world);
     let day = world.rules.day((brain.clock)()).unwrap();
     brain.mood = crate::brain::mood::Mood::Over { day, victims: Vec::new() };
@@ -285,6 +286,8 @@ fn it_finishes_its_sentence_before_the_first_cast() {
     for now in 901..=915 {
         out.extend(turn(&mut brain, &world, f64::from(now)));
     }
+    let said = out.iter().position(|d| matches!(d, Deed::Say(_))).unwrap();
+    assert_ne!(out[said], cast(&world, "Ana"), "its own sentence comes first");
     assert!(out.contains(&cast(&world, "Ana")), "{out:?}");
 }
 
