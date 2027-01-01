@@ -230,7 +230,39 @@ fn at_the_body() -> (Brain, World) {
 
 fn window(id: u16, contents: &[u16]) -> Container {
     let items = contents.iter().copied().map(Item::new).collect();
-    Container { item: Some(Item::new(id)), items, ..Default::default() }
+    Container { item: Some(Item::new(id)), has_parent: id != DEAD_HUMAN, items, ..Default::default() }
+}
+
+#[test]
+fn drawn_away_and_back_it_tries_the_only_backpack_again() {
+    let (mut brain, mut world) = at_the_body();
+    let asks = Deed::UseItem { at: Place::Held { container: 1, index: 1 }, item_id: PACK, index: 2 };
+    assert!(turn(&mut brain, &world, 15.0).contains(&asks));
+    world.containers.insert(2, window(PACK, &[NUGGET]));
+    turn(&mut brain, &world, 16.0);
+    let here = world.pos.unwrap();
+    let away = here.offset(-2, 0).unwrap();
+    brain.pack.on_events(&[Event::SelfMoved { from: here, to: away }], world.rules, 16.5);
+    let body = world.containers.remove(&1).unwrap();
+    assert!(turn(&mut brain, &world, 17.0).contains(&Deed::CloseContainer(2)));
+    world.containers.remove(&2);
+    assert!(opened(&turn(&mut brain, &world, 18.0)));
+    world.containers.insert(1, body);
+    turn(&mut brain, &world, 19.0);
+    assert!(turn(&mut brain, &world, 20.0).contains(&asks));
+}
+
+#[test]
+fn a_window_answered_just_as_a_fight_starts_is_closed_after_a_long_fight() {
+    let (mut brain, mut world) = at_the_body();
+    turn(&mut brain, &world, 15.0);
+    world.containers.insert(2, window(PACK, &[NUGGET]));
+    // During the fight the pack ticks, but looting waits until the job has expired.
+    let mut out = Vec::new();
+    for now in [16.0, 53.0, 54.0] {
+        brain.pack.tick(&world, &brain.shared.knowledge, now, &mut brain.rng, &mut out);
+    }
+    assert_eq!(out, [Deed::CloseContainer(1), Deed::CloseContainer(2)]);
 }
 
 #[test]
@@ -301,12 +333,15 @@ fn the_backpack_and_its_bags_are_searched_once_and_only_two_deep() {
 
 #[test]
 fn a_missing_or_wrong_answer_leaves_the_other_window_alone() {
-    for wrong in [false, true] {
+    let worn = Container { has_parent: false, ..window(PACK, &[NUGGET]) };
+    for wrong in [None, Some(window(BAG, &[NUGGET])), Some(worn)] {
         let (mut brain, mut world) = at_the_body();
+        world.inventory[Slot::Back] = Some(Item::new(PACK));
         let out = turn(&mut brain, &world, 15.0);
         assert!(out.iter().any(|d| matches!(d, Deed::UseItem { item_id: PACK, index: 2, .. })));
-        if wrong {
-            world.containers.insert(2, window(BAG, &[NUGGET]));
+        let missing = wrong.is_none();
+        if let Some(other) = wrong {
+            world.containers.insert(2, other);
         }
         let mut closed = Vec::new();
         for now in 16..=20 {
@@ -323,7 +358,7 @@ fn a_missing_or_wrong_answer_leaves_the_other_window_alone() {
         }
         assert!(!brain.pack.has_prey());
         assert_eq!(closed, [1]);
-        if !wrong {
+        if missing {
             world.containers.insert(2, window(PACK, &[NUGGET]));
             assert!(turn(&mut brain, &world, 21.0).contains(&Deed::CloseContainer(2)));
         }
