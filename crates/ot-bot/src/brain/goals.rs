@@ -238,11 +238,11 @@ impl Brain {
         out: &mut Vec<Deed>,
     ) {
         let Hunt { hunter, own_plans, .. } = *hunt;
-        if now >= self.next_evaluation || (own_plans && self.chooser.current.is_none()) {
+        if now >= self.next_evaluation || (own_plans && self.chooser.current.is_none() && !self.locating()) {
             self.next_evaluation = now + EVALUATE_EVERY;
             self.check_hunting_grounds(world, hunter, now);
             let settled_in = self.check_errands(world, goals, &hunt.stock, now);
-            if settled_in {
+            if settled_in && !self.locating() {
                 self.think_of_travelling(world, &hunter, now);
             }
             let needs = self.choose_goal(world, goals, hunt, now, out);
@@ -284,7 +284,11 @@ impl Brain {
             journey: self.journey.is_some(),
             night: self.night().is_some_and(|night| night.left((self.clock)()).is_some()),
         };
-        let chosen = if own_plans { self.chooser.evaluate(goals, &mind, &mut self.rng) } else { None };
+        let chosen = if own_plans && (before.is_some() || !self.locating()) {
+            self.chooser.evaluate(goals, &mind, &mut self.rng)
+        } else {
+            None
+        };
         if let Some(chosen) = chosen {
             let goal = chosen.map(|i| goals[i].name.as_str());
             self.notes.push(Story::plan(goal, &self.chooser.reason));

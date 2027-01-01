@@ -1290,7 +1290,7 @@ impl Reflexes {
     }
 
     /// Everyone who struck at the bot lately and is still in sight: (id, monster?).
-    fn attackers_now(&self, defs: &ReflexDefs, world: &World, now: f64) -> Vec<(u32, bool)> {
+    pub(super) fn attackers_now(&self, defs: &ReflexDefs, world: &World, now: f64) -> Vec<(u32, bool)> {
         let Some(here) = world.pos else { return Vec::new() };
         let mut found: Vec<(u32, u8, u32, bool)> = world
             .visible_creatures()
