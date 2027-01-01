@@ -1,6 +1,6 @@
 //! A change of skull or creature id does not buy another roll.
 
-use super::{reachable, Brain, Hunt, Position, World};
+use super::{reachable, tree, Brain, Hunt, Position, World};
 use crate::brain::pace;
 use crate::world::Creature;
 use ot_game::{CreatureKind, Direction, Skull};
@@ -99,7 +99,7 @@ impl Brain {
         }
         let mut reassess = false;
         let marked =
-            |c: &&Creature| c.kind == CreatureKind::Player && c.id != world.player_id && c.skull != Skull::None;
+            |c: &&Creature| c.kind == CreatureKind::Player && c.id != world.player_id && tree::has_a_mark(c.skull);
         hunt.crowded = world.visible_creatures().filter(marked).nth(1).is_some();
         let (least, most) = self.behavior.company.skull_seconds;
         for c in world.visible_creatures() {
