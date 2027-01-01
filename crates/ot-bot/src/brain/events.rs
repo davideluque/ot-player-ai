@@ -420,8 +420,10 @@ impl Brain {
         let name = &player.name;
         let mut people = self.shared.people.borrow_mut();
         let by_right = tree::open_to_attack(world) && !self.shared.bots.borrow().contains(&name.to_lowercase());
-        let lasting =
-            self.reflexes.lingering_damage(player.id, world.conditions, now) && people.recently_excused(name, now);
+        // What burns after a fresh blow comes from that one, not from the old fight.
+        let fresh =
+            self.reflexes.last_landed(player.id).is_some_and(|at| now - at < 30.0 && !people.picked_on(name, at));
+        let lasting = !fresh && self.reflexes.lingers(world.conditions, now) && people.recently_excused(name, now);
         if (by_right || lasting) && !people.picked_on(name, now) {
             people.excuse_replies(name, now, 1.0);
         }
