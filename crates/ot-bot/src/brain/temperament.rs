@@ -542,6 +542,11 @@ impl People {
         self.answers_mood(name) || self.picked_on.iter().any(|(who, when)| *who == name_lower && when.contains(&at))
     }
 
+    pub(super) fn recently_excused(&self, name: &str, now: f64) -> bool {
+        let (at, key) = (now + self.session_began, name.to_lowercase());
+        self.picked_on.iter().any(|(who, when)| *who == key && (0.0..30.0).contains(&(at - when.end)))
+    }
+
     /// Keep the diary and the time of the pick. Only the excuse for hitting back expires early.
     pub(super) fn hunt_ended(&mut self, name: &str, until: f64) {
         let until = self.session_began + until;
@@ -574,6 +579,15 @@ impl People {
             Topic::Fight.story(format!("is attacked by {name}")).in_log(format!("{name} attacked them")),
             now,
         );
+    }
+
+    /// Whether this player did the bot a wrong in the last half minute of this life, and nothing
+    /// has excused their blows since.
+    pub(super) fn hurt_lately(&self, name: &str, now: f64) -> bool {
+        let (at, key) = (now + self.session_began, name.to_lowercase());
+        self.at_it.get(name).is_some_and(|&hurt| {
+            at - hurt < 30.0 && !self.picked_on.iter().any(|(who, when)| *who == key && when.end > hurt)
+        })
     }
 
     /// Each death counts, even when two fights end a few minutes apart.

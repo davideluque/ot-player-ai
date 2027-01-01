@@ -252,6 +252,8 @@ pub enum Skull {
     Red,
     /// It went on killing with a red skull.
     Black,
+    /// An unavenged wrongful kill, shown to the victim and to the killer itself.
+    Orange,
     /// A mark this crate has no word for; the number is the wire's own.
     Other(u8),
 }

@@ -183,13 +183,14 @@ impl Prowl {
             }
             return false;
         }
-        let marked = *self.marked.get_or_insert_with(|| {
+        let marked = self.marked.get_or_insert_with(|| {
             let cares = !rng.chance(temper.hunts_marked);
             let does = if cares { "keeps out of sight" } else { "hunts on" };
             people.tell_for_good(format!("{does} with the mark of a fight on them"), now);
             Marked { since: now, cares, chose_at: None }
         });
-        marked.cares && now - marked.since < HIDES_AT_MOST_SECONDS
+        marked.cares &= now - marked.since < HIDES_AT_MOST_SECONDS;
+        marked.cares
     }
 
     /// Goes where nobody sees it, and stays there. From those it hunts with (`ours`) it has
@@ -333,7 +334,9 @@ mod tests {
         let mut stage = Stage::new(&[]);
         let mut hides = |hunts_marked: f64, is_marked: bool, now: f64| {
             let temper = Temperament { hunts_marked, ..stage.temper.clone() };
-            stage.prowl.hides(is_marked, &temper, &mut stage.people, &mut stage.rng, now)
+            let hiding = stage.prowl.hides(is_marked, &temper, &mut stage.people, &mut stage.rng, now);
+            assert_eq!(stage.prowl.lies_in_wait(), hiding);
+            hiding
         };
         assert!(!hides(0.0, false, 0.0) && hides(0.0, true, 1.0) && hides(0.0, true, 900.0));
         assert!(!hides(0.0, true, 2.0 + HIDES_AT_MOST_SECONDS), "but not for ever");

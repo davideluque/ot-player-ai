@@ -1867,8 +1867,12 @@ impl Reflexes {
     }
 
     /// Whether something goes on hurting it, or did a moment ago: the last of it may be told of late.
-    fn lingers(&self, conditions: Conditions, now: f64) -> bool {
+    pub(super) fn lingers(&self, conditions: Conditions, now: f64) -> bool {
         conditions.lingers() || self.lingered_at.is_some_and(|at| now - at <= LET_GO_SECONDS)
+    }
+
+    pub(super) fn last_landed(&self, id: u32) -> Option<f64> {
+        self.player_blows.get(&id).map(|&(at, _)| at)
     }
 
     /// The server tells of a burn or a poison in the words of a blow, long after the one who

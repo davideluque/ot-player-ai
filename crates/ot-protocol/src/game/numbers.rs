@@ -108,8 +108,15 @@ pub(crate) fn place(pos: Position, stack: u8) -> WireResult<Place> {
 }
 
 /// Skulls (server `Skulls_t`).
-const SKULLS: [(Skull, u8); 6] =
-    [(Skull::None, 0), (Skull::Yellow, 1), (Skull::Green, 2), (Skull::White, 3), (Skull::Red, 4), (Skull::Black, 5)];
+const SKULLS: [(Skull, u8); 7] = [
+    (Skull::None, 0),
+    (Skull::Yellow, 1),
+    (Skull::Green, 2),
+    (Skull::White, 3),
+    (Skull::Red, 4),
+    (Skull::Black, 5),
+    (Skull::Orange, 6),
+];
 
 pub(crate) fn skull_of(byte: u8) -> Skull {
     reverse(&SKULLS, byte).unwrap_or(Skull::Other(byte))
@@ -361,8 +368,8 @@ mod tests {
 
     #[test]
     fn skulls_and_party_marks_keep_their_numbers_and_an_unknown_one_survives() {
-        let skulls = [Skull::None, Skull::Yellow, Skull::Green, Skull::White, Skull::Red, Skull::Black];
-        assert_eq!(skulls.map(skull_byte), [0, 1, 2, 3, 4, 5]);
+        let skulls = [Skull::None, Skull::Yellow, Skull::Green, Skull::White, Skull::Red, Skull::Black, Skull::Orange];
+        assert_eq!(skulls.map(skull_byte), [0, 1, 2, 3, 4, 5, 6]);
         let marks = [
             PartyMark::None,
             PartyMark::Inviting,
@@ -377,11 +384,12 @@ mod tests {
             PartyMark::LeaderNotSharing,
         ];
         assert_eq!(marks.map(party_mark_byte), [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10]);
-        assert_eq!((skull_of(6), party_mark_of(11)), (Skull::Other(6), PartyMark::Other(11)));
+        assert_eq!(skull_of(6), Skull::Orange);
+        assert_eq!((skull_of(7), party_mark_of(11)), (Skull::Other(7), PartyMark::Other(11)));
         for byte in 0..=255 {
             assert_eq!(skull_byte(skull_of(byte)), byte);
             assert_eq!(party_mark_byte(party_mark_of(byte)), byte);
-            assert_eq!(matches!(skull_of(byte), Skull::Other(_)), byte > 5);
+            assert_eq!(matches!(skull_of(byte), Skull::Other(_)), byte > 6);
             assert_eq!(matches!(party_mark_of(byte), PartyMark::Other(_)), byte > 10);
         }
     }

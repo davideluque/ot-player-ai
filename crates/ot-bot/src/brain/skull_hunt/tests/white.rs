@@ -77,18 +77,24 @@ pub(super) fn report(brain: &mut Brain, world: &mut World, marks: &[Skull], now:
 }
 
 #[test]
-fn fading_to_white_keeps_the_hunt_only_when_white_is_enabled() {
-    for enabled in [true, false] {
+fn fading_to_white_keeps_the_hunt_only_when_white_is_enabled_and_the_hunter_is_not_orange() {
+    for (enabled, own) in [(true, Skull::None), (false, Skull::None), (true, Skull::Orange)] {
         let (mut brain, mut world) = meeting(Skull::Red);
+        world.creatures.get_mut(&ME).unwrap().skull = own;
         if !enabled {
             Rc::make_mut(&mut brain.behavior).hunts.white = SkullWeights::default();
         }
         assert!(decide(&mut brain, &world).contains(&Deed::Attack(ANA)));
         report(&mut brain, &mut world, &[Skull::White], 12.0);
         let out = turn(&mut brain, &world, 12.0);
-        assert_eq!(catch(&out, true), !enabled);
-        assert_eq!(spell(&out), enabled);
-        assert_eq!(rune(&turn(&mut brain, &world, 16.0)), enabled);
+        let next = turn(&mut brain, &world, 16.0);
+        if enabled && own != Skull::Orange {
+            assert!(!catch(&out, true) && spell(&out) && rune(&next));
+        } else {
+            assert!(out.contains(&Deed::Attack(0)) && catch(&out, true));
+            joining::no_blow(&out);
+            joining::no_blow(&next);
+        }
     }
 }
 

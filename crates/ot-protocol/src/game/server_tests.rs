@@ -488,7 +488,7 @@ fn numbers_the_game_has_no_word_for_survive_the_round_trip() {
     (odd.skull, odd.party_shield) = (Skull::Other(9), PartyMark::Other(200));
     let msgs = vec![
         ServerMsg::TileAdd { pos: Position::new(1, 2, 7), stack_pos: 1, thing: Thing::Creature(odd) },
-        ServerMsg::CreatureSkull { id: 9, skull: Skull::Other(6) },
+        ServerMsg::CreatureSkull { id: 9, skull: Skull::Other(7) },
         ServerMsg::CreatureShield { id: 9, shield: PartyMark::Other(11) },
         ServerMsg::TextMessage { class: Notice::Other(17), text: "?".into() },
         ServerMsg::Speak(Speak {

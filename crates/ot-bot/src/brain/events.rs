@@ -270,12 +270,21 @@ impl Brain {
                     warning = self.death_warning(world, seen, world.player_id, companion.as_deref(), now);
                 }
                 let by = self.last_blow.as_ref().filter(|(_, kind, _)| !reply && *kind == CreatureKind::Player);
-                self.shared.people.borrow_mut().died(by.map(|(_, _, name)| name.as_str()), now);
+                let mut people = self.shared.people.borrow_mut();
+                let by = by.filter(|(at, _, name)| !people.picked_on(name, *at));
+                people.died(by.map(|(_, _, name)| name.as_str()), now);
             }
             if matches!(event, Event::SelfMoved { .. }) {
                 self.last_step = now;
             }
             self.mover.on_event(event, now, &mut self.rng);
+        }
+        // A square can precede the damage line that identifies a fresh blow.
+        for event in events.iter().filter(|_| !died) {
+            let Event::AttackedBy { id } = event else { continue };
+            if let Some(player) = world.creatures.get(id).filter(|c| c.kind == CreatureKind::Player) {
+                self.excuse_damage(world, player, now);
+            }
         }
         self.saw_player_fall(world, events, now);
         self.report_company(now);
@@ -408,10 +417,21 @@ impl Brain {
         self.shared.bands.borrow_mut().peace.end(&player.name, (self.clock)() as u64);
     }
 
-    /// The server tells who struck whom. "You lose 12 hitpoints due to an attack
-    /// by Ana." names a player who struck the bot (the black square is drawn
-    /// only around monsters); "A rat loses 9 hitpoints due to an attack by
-    /// Ana." names one who strikes at the monster that has the bot in trouble.
+    fn excuse_damage(&self, world: &World, player: &crate::world::Creature, now: f64) {
+        let name = &player.name;
+        let mut people = self.shared.people.borrow_mut();
+        let by_right = tree::open_to_attack(world) && !self.shared.bots.borrow().contains(&name.to_lowercase());
+        // What burns after a fresh blow comes from that one, not from the old fight.
+        // A death in the same frame has already cleared the blows, but not what the bot holds against them.
+        let fresh = people.hurt_lately(name, now)
+            || self.reflexes.last_landed(player.id).is_some_and(|at| now - at < 30.0 && !people.picked_on(name, at));
+        let lasting = !fresh && self.reflexes.lingers(world.conditions, now) && people.recently_excused(name, now);
+        if (by_right || lasting) && !people.picked_on(name, now) {
+            people.excuse_replies(name, now, 1.0);
+        }
+    }
+
+    /// The server names both players who struck the bot and those who came to its aid.
     pub(super) fn on_blow(&mut self, world: &World, text: &str, now: f64) {
         let other = |name: &str| company::by_name(world, name).filter(|c| c.id != world.player_id);
         if let Some(friend) = healer(&world.rules.lines, text).and_then(other) {
@@ -480,15 +500,15 @@ impl Brain {
         let mine = self.reflexes.target().into_iter().chain(at_me).filter_map(|id| world.creatures.get(&id));
         let mut mine = mine.filter(|c| c.kind == CreatureKind::Monster).map(|c| c.name.to_lowercase());
         if who == world.rules.lines.you {
-            if !text.contains(world.rules.lines.blow_came_back) {
-                if world.rules.talk.public.is_some() && !world.conditions.lingers() {
-                    let mut people = self.shared.people.borrow_mut();
-                    if !people.picked_on(by, now) && !people.helped_against(by, now) {
-                        people.happened(News::Hit, player.name.clone(), now);
-                    }
-                }
-                if self.reflexes.told_of_blow(player.id, world.conditions, now) {
-                    self.break_peace(player, now);
+            let reflected = text.contains(world.rules.lines.blow_came_back);
+            if !reflected && self.reflexes.told_of_blow(player.id, world.conditions, now) {
+                self.break_peace(player, now);
+            }
+            self.excuse_damage(world, player, now);
+            if !reflected && world.rules.talk.public.is_some() && !world.conditions.lingers() {
+                let mut people = self.shared.people.borrow_mut();
+                if !people.picked_on(by, now) && !people.helped_against(by, now) {
+                    people.happened(News::Hit, player.name.clone(), now);
                 }
             }
         } else if reflexes::health_share(world) < IN_TROUBLE_SHARE

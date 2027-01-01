@@ -854,8 +854,8 @@ impl Brain {
         // On the road it just walks on: the block is soon over.
         let after_hunt = blocked && self.skull_hunt.struck && self.trip.is_some();
         // While it still hunts, it has no wish to hide.
-        let marked = self.skull_hunt.target().is_none()
-            && (after_hunt || ((self.temper.attacks || over) && (tree::is_marked(world) || blocked)));
+        let cautious = world.me().is_some_and(|me| tree::has_a_mark(me.skull)) || blocked;
+        let marked = self.skull_hunt.target().is_none() && (after_hunt || ((self.temper.attacks || over) && cautious));
         let hides = self.prowl.hides(marked, &self.temper, people, &mut self.rng, now);
         // Somebody goes on taking what is its own: words first, and then it depends.
         for name in self.quarrels.open() {
