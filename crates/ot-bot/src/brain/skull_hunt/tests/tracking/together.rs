@@ -444,7 +444,7 @@ fn neither_a_new_invitation_at_the_deadline_nor_a_late_join() {
 #[test]
 fn putting_off_an_ordinary_gathering_keeps_the_new_question() {
     let (mut ben, mut world) = leader();
-    let mut map = crate::knowledge::tests::knowledge(&["T....................................L", ":"]);
+    let mut map = crate::knowledge::tests::knowledge(&["T....................................L", ":", ":"]);
     map.learn_spells(&healing_spells());
     // Without its spells it would not go after anybody.
     (map.strikes, map.runes) = (ben.shared.knowledge.strikes.clone(), ben.shared.knowledge.runes.clone());
