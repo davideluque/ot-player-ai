@@ -1,6 +1,6 @@
 //! A change of skull or creature id does not buy another roll.
 
-use super::{reachable, tree, Brain, Hunt, Position, World};
+use super::{reachable, Brain, Hunt, Position, World};
 use crate::brain::pace;
 use crate::world::Creature;
 use ot_game::{CreatureKind, Direction, Skull};
@@ -22,6 +22,8 @@ pub(super) struct Meeting {
     /// None when this turn's meeting cannot lead to a decision.
     pub(super) ready: Option<bool>,
     pub(super) decided: bool,
+    /// An abandoned hunt is final even if a friend starts one later.
+    abandoned: bool,
     /// Its luck said no. Until an hour apart, meeting again is no new chance.
     pub(super) declined: bool,
     refused: bool,
@@ -50,6 +52,7 @@ impl Hunt {
         let meeting = self.meetings.entry(name.to_lowercase()).or_default();
         meeting.seen = meeting.seen.max(seen);
         meeting.decided = true;
+        meeting.abandoned = true;
     }
 
     pub(in crate::brain) fn gone(&mut self, id: u32) {
@@ -99,12 +102,7 @@ impl Brain {
             return false;
         }
         let mut reassess = false;
-        let marked = |c: &&Creature| {
-            c.kind == CreatureKind::Player
-                && c.id != world.player_id
-                && tree::has_a_mark(c.skull)
-                && !super::fellow_hunter(&self.shared, &c.name, None)
-        };
+        let marked = |c: &&Creature| super::marked_player(&self.shared, world, c, None);
         hunt.crowded = world.visible_creatures().filter(marked).nth(1).is_some();
         let (least, most) = self.behavior.company.skull_seconds;
         for c in world.visible_creatures() {
@@ -146,7 +144,7 @@ impl Brain {
                 && c.skull != Skull::Yellow
                 && self.shared.bands.borrow().joins_score(self.shared.owner, &key);
             let considers = enabled && (skull || grudge || together);
-            if !considers || now < meeting.retry_at {
+            if !considers || meeting.abandoned || now < meeting.retry_at {
                 continue;
             }
             // The first sighting starts the reaction timer, unless the delay can be zero.

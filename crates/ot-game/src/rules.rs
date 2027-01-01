@@ -234,6 +234,9 @@ pub struct Things {
     pub deal: u32,
     /// The coins by name, in small letters, and what each is worth in gold.
     pub coins: &'static [(&'static str, u32)],
+    /// Name endings for empty flasks and for supplies kept even by bots that cannot use them.
+    pub flasks: &'static [&'static str],
+    pub supplies: &'static [&'static str],
     /// How the name of what a creature leaves behind when it dies begins, in
     /// small letters.
     pub body_names: &'static [&'static str],

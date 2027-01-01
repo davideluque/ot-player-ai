@@ -604,7 +604,7 @@ fn only_the_first_attack_goes_in_the_daily_report() {
 }
 
 #[test]
-fn interrupting_the_reaction_decides_the_meeting_and_starts_peace() {
+fn interrupting_the_reaction_decides_only_this_meeting() {
     for why in ["damage", "reload", "logout", "gone"] {
         let (mut brain, mut world) = searching();
         world.creatures.get_mut(&ANA).unwrap().visible = true;
@@ -623,7 +623,7 @@ fn interrupting_the_reaction_decides_the_meeting_and_starts_peace() {
                 turn(&mut brain, &world, 901.5);
             }
         }
-        assert!(!brain.locating() && brain.left_in_peace("Ana"), "{why}");
+        assert!(!brain.locating() && !brain.left_in_peace("Ana"), "{why}");
         assert!(brain.skull_hunt.meetings["ana"].decided, "{why}");
         assert_eq!(brain.shared.bands.borrow().skull_hunts.on("Ana"), 0);
     }
@@ -645,7 +645,7 @@ fn an_excluded_white_skull_ends_even_a_pending_reaction() {
         assert!(brain.locating());
         world.creatures.get_mut(&ANA).unwrap().skull = Skull::White;
         assert!(!turn(&mut brain, &world, 902.0).contains(&Deed::Attack(ANA)));
-        assert!(!brain.locating() && brain.left_in_peace("Ana"));
+        assert!(!brain.locating() && !brain.left_in_peace("Ana"));
         assert!(brain.skull_hunt.meetings["ana"].decided);
     }
 }
@@ -668,14 +668,14 @@ fn finding_a_rival_respects_their_current_skull_without_another_roll() {
             assert_eq!(turn(&mut brain, &world, 902.0).contains(&Deed::Attack(ANA)), chance > 0.0);
             if chance == 0.0 {
                 assert!(brain.news().iter().any(|line| line.ends_with(NOT_TODAY.0)));
-                assert!(brain.left_in_peace("Ana"));
+                assert!(!brain.left_in_peace("Ana"));
             }
         }
     }
 }
 
 #[test]
-fn peace_starts_even_when_the_attack_cooldown_prevents_the_first_blow() {
+fn the_attack_cooldown_can_prevent_the_hunt_and_the_peace() {
     let (mut brain, mut world) = ready("Ana");
     Rc::make_mut(&mut brain.behavior).company.skull_seconds = (0.25, 0.25);
     report(&mut brain, &mut world, Report::VipLogin(7), 0.0);
@@ -697,11 +697,15 @@ fn peace_starts_even_when_the_attack_cooldown_prevents_the_first_blow() {
     assert!(!brain.news().iter().any(|line| line.starts_with("gives up looking")));
     assert!(!brain.shared.people.borrow().facts.iter().any(|f| matches!(f, crate::day::Fact::Picked(_))));
     assert_eq!(brain.shared.bands.borrow().skull_hunts.on("Ana"), 0);
-    assert!(brain.left_in_peace("Ana"));
+    assert!(!brain.left_in_peace("Ana"));
+    assert!(brain.skull_hunt.meetings["ana"].decided);
+    for now in [902.0, 903.0] {
+        assert!(!turn(&mut brain, &world, now).contains(&Deed::Attack(ANA)));
+    }
 }
 
 #[test]
-fn meeting_uses_the_login_roll_but_every_refusal_starts_peace() {
+fn meeting_uses_the_login_roll_and_refusal_preserves_only_existing_peace() {
     for case in [
         "go",
         "friend",
@@ -758,7 +762,7 @@ fn meeting_uses_the_login_roll_but_every_refusal_starts_peace() {
         Rc::make_mut(&mut brain.behavior).hunts.unmarked.rival = 1e-12;
         brain.rng = Rng::seeded(35);
         assert_eq!(turn(&mut brain, &world, 902.0).contains(&Deed::Attack(ANA)), case == "go", "{case}");
-        assert_eq!(brain.left_in_peace("Ana"), case != "go", "{case}");
+        assert_eq!(brain.left_in_peace("Ana"), case == "peace", "{case}");
         assert!(brain.shared.bands.borrow().skull_hunts.travelling.is_empty());
     }
 }

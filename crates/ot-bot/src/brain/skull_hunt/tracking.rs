@@ -226,9 +226,6 @@ impl Brain {
         drop(bands);
         if let Some(seen) = s.seen {
             self.skull_hunt.end_meeting(&s.name, seen);
-            if let Some(line) = self.peace_line(&s.name, false) {
-                self.notes.push(Topic::Fight.story(line));
-            }
         }
         self.notes.push(Topic::Fight.story(format!("gives up looking for {}: {}", s.name, why.0)));
     }
