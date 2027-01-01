@@ -201,3 +201,209 @@ fn ordinary_defence_with_a_body_takes_the_same_turns_and_draws_with_hunts_off() 
         assert_eq!(looked, may_steal && !far);
     }
 }
+
+const PACK: u16 = 51;
+const BAG: u16 = 52;
+const CRYSTAL: u16 = 53;
+const GEM: u16 = 54;
+
+fn at_the_body() -> (Brain, World) {
+    let (mut brain, mut world) = joining::leader();
+    bag(&mut brain, &mut world);
+    let mut types = world.items().clone();
+    for id in [PACK, BAG] {
+        types.add(ot_data::ItemType { id, group: ot_data::items::ItemGroup::Container, ..Default::default() });
+    }
+    types.set_name(PACK, "backpack");
+    types.set_name(BAG, "bag");
+    types.set_name(CRYSTAL, "crystal coin");
+    types.set_name(GEM, "ruby");
+    world.set_items_for_tests(Rc::new(types));
+    fall(&mut world);
+    dies(&mut brain, &world, 11.5);
+    turn(&mut brain, &world, 12.0);
+    assert!(opened(&turn(&mut brain, &world, 13.0)));
+    world.containers.insert(1, window(DEAD_HUMAN, &[OLD_SHOE, PACK]));
+    turn(&mut brain, &world, 14.0);
+    (brain, world)
+}
+
+fn window(id: u16, contents: &[u16]) -> Container {
+    let items = contents.iter().copied().map(Item::new).collect();
+    Container { item: Some(Item::new(id)), has_parent: id != DEAD_HUMAN, items, ..Default::default() }
+}
+
+#[test]
+fn drawn_away_and_back_it_tries_the_only_backpack_again() {
+    let (mut brain, mut world) = at_the_body();
+    let asks = Deed::UseItem { at: Place::Held { container: 1, index: 1 }, item_id: PACK, index: 2 };
+    assert!(turn(&mut brain, &world, 15.0).contains(&asks));
+    world.containers.insert(2, window(PACK, &[NUGGET]));
+    turn(&mut brain, &world, 16.0);
+    let here = world.pos.unwrap();
+    let away = here.offset(-2, 0).unwrap();
+    brain.pack.on_events(&[Event::SelfMoved { from: here, to: away }], world.rules, 16.5);
+    let body = world.containers.remove(&1).unwrap();
+    assert!(turn(&mut brain, &world, 17.0).contains(&Deed::CloseContainer(2)));
+    world.containers.remove(&2);
+    assert!(opened(&turn(&mut brain, &world, 18.0)));
+    world.containers.insert(1, body);
+    turn(&mut brain, &world, 19.0);
+    assert!(turn(&mut brain, &world, 20.0).contains(&asks));
+}
+
+#[test]
+fn a_window_answered_just_as_a_fight_starts_is_closed_after_a_long_fight() {
+    let (mut brain, mut world) = at_the_body();
+    turn(&mut brain, &world, 15.0);
+    world.containers.insert(2, window(PACK, &[NUGGET]));
+    // During the fight the pack ticks, but looting waits until the job has expired.
+    let mut out = Vec::new();
+    for now in [16.0, 53.0, 54.0] {
+        brain.pack.tick(&world, &brain.shared.knowledge, now, &mut brain.rng, &mut out);
+    }
+    assert_eq!(out, [Deed::CloseContainer(1), Deed::CloseContainer(2)]);
+}
+
+#[test]
+fn the_backpack_and_its_bags_are_searched_once_and_only_two_deep() {
+    use crate::world::tests::{MANA_POTION, POTION};
+    for capacity in [1, 10] {
+        let (mut brain, mut world) = at_the_body();
+        world.containers.get_mut(&0).unwrap().capacity = capacity;
+        let mut town = crate::knowledge::tests::knowledge(&["T....N...........................", ":", ":"]);
+        town.runes.clone_from(&brain.shared.knowledge.runes);
+        let shop = town.places_of(crate::knowledge::PlaceKind::Shop, world.pos.unwrap())[0].name.clone();
+        town.learn_wares(&shop, vec![ot_data::npcs::Ware { item: GEM, charges: 0, pays: 200 }]);
+        brain.shared.knowledge = Rc::new(town);
+        let defs = Rc::make_mut(&mut brain.behavior);
+        let loot = defs.pack.loot.as_mut().unwrap();
+        loot.worth = Some(20);
+        loot.take.push("crystal coin".into());
+        loot.take.push("bag".into());
+        if capacity > 1 {
+            world.containers.get_mut(&1).unwrap().items.insert(0, Item::new(NUGGET));
+        }
+        defs.reflexes.heal.as_mut().unwrap().potions = vec!["health potion".into()];
+        let mut opened = Vec::new();
+        let mut closed = Vec::new();
+        for now in 15..=40 {
+            for deed in turn(&mut brain, &world, f64::from(now)) {
+                match deed {
+                    Deed::UseItem { at: Place::Held { container, index }, item_id, index: number } => {
+                        assert_eq!(world.containers[&container].items[usize::from(index)].id, item_id);
+                        opened.push((container, index));
+                        let contents = match (container, index, item_id) {
+                            (1, 1, PACK) => window(PACK, &[POTION, MANA_POTION, GEM, CRYSTAL, BAG, BAG]),
+                            (2, _, BAG) => window(BAG, &[BAG, 401]),
+                            _ => panic!("opened too far"),
+                        };
+                        assert!(world.containers.insert(number, contents).is_none());
+                    }
+                    Deed::MoveThing { from: Place::Held { container, index }, item_id, to, .. } => {
+                        assert_eq!(to, Place::Worn(Slot::Back));
+                        let item = world.containers.get_mut(&container).unwrap().items.remove(usize::from(index));
+                        assert_eq!(item.id, item_id);
+                        world.containers.get_mut(&0).unwrap().items.push(item);
+                    }
+                    Deed::CloseContainer(number) => {
+                        closed.push(world.containers.remove(&number).unwrap().item.unwrap().id)
+                    }
+                    _ => {}
+                }
+            }
+            if !brain.pack.has_prey() {
+                break;
+            }
+        }
+        let taken: Vec<_> = brain.pack.carried(&world).iter().map(|it| it.id).collect();
+        if capacity == 1 {
+            assert_eq!(taken, [CRYSTAL]);
+        } else {
+            assert_eq!(taken, [NUGGET, CRYSTAL, GEM, POTION, 401, 401]);
+            assert_eq!(brain.pack.shops.for_sale(GEM), 1);
+            assert_eq!(opened, [(1, 1), (2, 1), (2, 2)]);
+            assert_eq!(closed, [BAG, BAG, PACK, DEAD_HUMAN]);
+        }
+        assert_eq!(world.containers.len(), 1);
+        let finds: Vec<_> = brain.lasting().into_iter().filter(|s| s.contains("on a fallen player")).collect();
+        assert_eq!(finds, ["finds crystal coin on a fallen player"]);
+    }
+}
+
+#[test]
+fn a_missing_or_wrong_answer_leaves_the_other_window_alone() {
+    let worn = Container { has_parent: false, ..window(PACK, &[NUGGET]) };
+    for wrong in [None, Some(window(BAG, &[NUGGET])), Some(worn)] {
+        let (mut brain, mut world) = at_the_body();
+        world.inventory[Slot::Back] = Some(Item::new(PACK));
+        let out = turn(&mut brain, &world, 15.0);
+        assert!(out.iter().any(|d| matches!(d, Deed::UseItem { item_id: PACK, index: 2, .. })));
+        let missing = wrong.is_none();
+        if let Some(other) = wrong {
+            world.containers.insert(2, other);
+        }
+        let mut closed = Vec::new();
+        for now in 16..=20 {
+            for deed in turn(&mut brain, &world, f64::from(now)) {
+                match deed {
+                    Deed::CloseContainer(n) => closed.push(n),
+                    Deed::MoveThing { .. } | Deed::UseItem { .. } => panic!("{deed:?}"),
+                    _ => {}
+                }
+            }
+            if !brain.pack.has_prey() {
+                break;
+            }
+        }
+        assert!(!brain.pack.has_prey());
+        assert_eq!(closed, [1]);
+        if missing {
+            world.containers.insert(2, window(PACK, &[NUGGET]));
+            assert!(turn(&mut brain, &world, 21.0).contains(&Deed::CloseContainer(2)));
+        }
+    }
+}
+
+#[test]
+fn the_whole_search_has_one_deadline_and_one_capacity_limit() {
+    for heavy in [false, true] {
+        let (mut brain, mut world) = at_the_body();
+        turn(&mut brain, &world, 15.0);
+        world.containers.insert(2, window(PACK, &[BAG]));
+        turn(&mut brain, &world, 16.0);
+        turn(&mut brain, &world, 17.0);
+        world.containers.insert(3, window(BAG, &[NUGGET]));
+        turn(&mut brain, &world, 18.0);
+        if heavy {
+            world.stats.free_capacity = 0;
+        }
+        let out = turn(&mut brain, &world, if heavy { 19.0 } else { 53.0 });
+        let closed: Vec<_> = out
+            .iter()
+            .filter_map(|d| match d {
+                Deed::CloseContainer(n) => Some(*n),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(closed, [3, 2, 1]);
+        assert!(!brain.pack.has_prey());
+        assert!(!out.iter().any(|d| matches!(d, Deed::MoveThing { .. })));
+    }
+}
+
+#[test]
+fn a_blow_interrupts_the_search_and_switching_off_closes_both_windows() {
+    let (mut brain, mut world) = at_the_body();
+    turn(&mut brain, &world, 15.0);
+    world.containers.insert(2, window(PACK, &[NUGGET]));
+    turn(&mut brain, &world, 16.0);
+    appears(&mut world, RAT, "Rat", Position::new(114, 100, 7));
+    brain.on_events(&world, &[Event::AttackedBy { id: RAT }], 16.9);
+    let out = turn(&mut brain, &world, 17.0);
+    assert!(!out.iter().any(|d| matches!(d, Deed::MoveThing { .. })));
+    Rc::make_mut(&mut brain.behavior).hunts.skulls = false;
+    let out = turn(&mut brain, &world, 17.1);
+    assert!(out.contains(&Deed::CloseContainer(2)) && out.contains(&Deed::CloseContainer(1)));
+    assert!(!brain.pack.has_prey());
+}

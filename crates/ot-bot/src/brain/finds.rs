@@ -366,7 +366,17 @@ impl Brain {
         // What a hunted player dropped comes before any plan, and is worth a few steps.
         if let (Some(loot), true) = (&self.behavior.pack.loot, calm && self.pack.has_prey()) {
             let (knowledge, hold) = (&self.shared.knowledge, self.reflexes.remedy_pending(now));
-            if self.pack.loot(loot, world, knowledge, &mut self.mover, &mut self.rng, hold, now, out) {
+            if self.pack.loot_with(
+                loot,
+                Some(&self.behavior.reflexes),
+                world,
+                knowledge,
+                &mut self.mover,
+                &mut self.rng,
+                hold,
+                now,
+                out,
+            ) {
                 self.mover.tick(world, now, &mut self.rng, out);
                 self.status.activity = "looting".into();
                 self.status.doing = "hunting".into();

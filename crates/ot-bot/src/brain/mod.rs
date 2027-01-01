@@ -891,6 +891,10 @@ impl Brain {
         self.remember_victim(world);
         self.report_company(now);
         self.finish_depot_tick(world, now);
+        if let Some(item) = self.pack.prey_find.take() {
+            let line = format!("finds {} on a fallen player", world.items().name(item));
+            self.shared.people.borrow_mut().tell_for_good(line, now);
+        }
         if let Some((item, count)) = self.pack.kept.take() {
             self.notes.push(format!("keeps {count} {}", world.items().name(item)).into());
         }
