@@ -23,11 +23,12 @@ Bots that play on the Open Tibia server "Ardora" like people. Read this and
   attacking or killing it or for taking its loot again and again, may be hunted later
   even without a skull; the grudge falls with every kill and with time. (3) Now and then
   a bot may fall into a killer's mood that passes, and pick a fight with anybody; at
-  most one bot at a time on the whole server. In all three: never a friend, never
-  somebody who looks far weaker, never near a temple or depot, on beginners' grounds or
-  right after login, and only a few bots at a time. When bots have killed a player, all
-  of them leave that player alone for some days, unless the player strikes one of them.
-  The owner can name players who are never hunted. The bots may take what drops.
+  most one bot at a time on the whole server. In all three: never a friend, never where
+  the game itself protects, never in the first moments after login, and only a few bots at
+  a time. In the first two never somebody who looks far weaker; in a killer's mood that
+  may happen. When bots have killed a player, all of them leave that player alone for some
+  days, unless the player strikes one of them. The owner can name players who are never
+  hunted. The bots may take what drops.
 - **No AI service and no internet access** for the bots. They know only what a player
   could see, and what is in the server's data files.
 - **Nothing special about one server or version outside its profile**
