@@ -247,11 +247,10 @@ impl Bands {
         self.band_of(owner)?.against.as_deref()
     }
 
-    pub(super) fn following_against(&self, owner: u32, now: f64) -> Option<&str> {
-        self.band_of(owner)
-            .filter(|b| b.leader != owner && !b.gathering)
-            .and_then(|b| b.against.as_deref())
-            .or_else(|| self.skull_hunts.followed(owner, now))
+    /// Whom its leader goes for, and whom earlier leaders went for just now.
+    pub(super) fn following_against(&self, owner: u32, now: f64) -> Vec<&str> {
+        let following = self.band_of(owner).filter(|b| b.leader != owner && !b.gathering);
+        following.and_then(|b| b.against.as_deref()).into_iter().chain(self.skull_hunts.followed(owner, now)).collect()
     }
 
     pub(super) fn follows_leader(&self, owner: u32, name: &str) -> bool {

@@ -138,10 +138,9 @@ impl Claims {
         }
     }
 
-    pub(super) fn followed(&self, owner: u32, now: f64) -> Option<&str> {
-        self.replies.iter().find_map(|(name, r)| {
-            (now < r.deadline.until.get() && r.followers.contains(&owner)).then_some(name.as_str())
-        })
+    pub(super) fn followed(&self, owner: u32, now: f64) -> impl Iterator<Item = &str> {
+        let lately = move |r: &HuntReplies| now < r.deadline.until.get() && r.followers.contains(&owner);
+        self.replies.iter().filter(move |(_, r)| lately(r)).map(|(name, _)| name.as_str())
     }
 
     /// Also stops a joiner outside the band who takes the next turn before the leader.

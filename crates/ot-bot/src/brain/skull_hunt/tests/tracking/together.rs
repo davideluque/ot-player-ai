@@ -787,6 +787,28 @@ fn a_follower_can_first_see_the_player_after_the_fight_ends() {
 }
 
 #[test]
+fn a_follower_recognises_whichever_player_of_the_last_hunts_comes_into_sight() {
+    let ((mut ben, mut world), (mut cam, mut view)) = together();
+    world.creatures.get_mut(&ANA).unwrap().visible = true;
+    turn(&mut ben, &world, 917.0);
+    assert!(turn(&mut ben, &world, 918.0).contains(&Deed::Attack(ANA)));
+    ben.finish_skull_hunt(OVER, 918.5);
+    // Earlier hunts with other leaders, whose prey is nowhere to be seen.
+    for name in ["dan", "eve", "finn", "gus", "hal", "ida", "jon", "kim"] {
+        let claims = &mut ben.shared.bands.borrow_mut().skull_hunts;
+        claims.start_replies(name, 910.0);
+        claims.replies.get_mut(name).unwrap().followers.push(2);
+        claims.end_replies(name, 918.0, false);
+    }
+    with_world_chat(&mut view);
+    view.creatures.get_mut(&ANA).unwrap().visible = true;
+    ana_strikes(&mut cam, &view, 925.0);
+    assert!(cam.shared.people.borrow_mut().take_news(925.0).is_none());
+    turn(&mut cam, &view, 926.0);
+    assert_eq!(cam.shared.people.borrow().standing("Ana").hurt, 0);
+}
+
+#[test]
 fn a_reply_in_the_first_frame_is_excused_once() {
     let ((mut ben, mut world), (mut cam, mut view)) = together();
     world.creatures.get_mut(&ANA).unwrap().visible = true;

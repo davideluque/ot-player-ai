@@ -149,24 +149,21 @@ impl Brain {
         let hunt = &mut self.skull_hunt;
         hunt.now = now;
         let bands = self.shared.bands.borrow();
-        let sought = hunt.tracking.search.as_mut().filter(|s| s.from.is_some() && s.gathering.is_none());
-        let name = if let Some(s) = sought {
-            if s.seen.is_some() || company::by_name(world, &s.name).is_none() {
-                return;
+        // A new search does not make it forget whom it followed a moment ago.
+        let mut names = bands.following_against(self.shared.owner, hunt.session + now);
+        names.retain(|name| company::by_name(world, name).is_some());
+        let search = hunt.tracking.search.as_mut();
+        if let Some(s) = search.filter(|s| s.from.is_some() && s.gathering.is_none() && s.seen.is_none()) {
+            if company::by_name(world, &s.name).is_some() {
+                s.seen = Some(now);
+                names.push(&s.name);
             }
-            s.seen = Some(now);
-            &s.name
-        } else if let Some(name) = bands.following_against(self.shared.owner, hunt.session + now) {
-            if company::by_name(world, name).is_none() {
-                return;
-            }
-            name
-        } else {
-            return;
-        };
+        }
         // Count even a blow in this frame as an answer to our own provocation.
-        if let Some(replies) = bands.skull_hunts.replies.get(&name.to_lowercase()) {
-            self.shared.people.borrow_mut().excuse_hunt(name, now, hunt.session, &replies.deadline);
+        for name in names {
+            if let Some(replies) = bands.skull_hunts.replies.get(&name.to_lowercase()) {
+                self.shared.people.borrow_mut().excuse_hunt(name, now, hunt.session, &replies.deadline);
+            }
         }
     }
 
