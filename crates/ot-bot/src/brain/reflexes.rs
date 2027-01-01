@@ -2417,6 +2417,11 @@ impl Brain {
         self.update_alarm(urge.as_ref(), out);
         let danger = flight::Danger { here, kit, blows, runs, attacking: &attacking };
         let fleeing = matches!(urge, Some(Urge::Flee { .. }));
+        if fleeing && pursuit.is_some() {
+            // Running waits for the reaction time. Cancelling the attack cannot wait.
+            self.end_skull_hunt(super::skull_hunt::FLEEING, true, now, people);
+            self.reflexes.stand_down(&mut self.mover, out);
+        }
         let sets_out = fleeing && !self.fleeing;
         if sets_out {
             self.start_flight(world, &danger, goes_on, people, now, out);

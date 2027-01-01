@@ -209,6 +209,10 @@ fn joiners_and_solo_grudges_check_the_gate_at_the_start_and_before_another_blow(
                 brain.shared.people.borrow_mut().wronged_by("Ana");
             }
             world.creatures.get_mut(&ANA).unwrap().skull = mark;
+            if why == "monsters" {
+                knows_monsters(&mut brain);
+                Rc::make_mut(&mut brain.behavior).courage = Some(COURAGE);
+            }
             if started {
                 assert!(decide(&mut brain, &world).contains(&Deed::Attack(ANA)));
                 if why == "monsters" {

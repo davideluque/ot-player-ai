@@ -1010,18 +1010,9 @@ impl Brain {
         if monsters.len() > crate::knowledge::AT_ONCE && world.creatures[&prey].health_percent > 50 {
             return true;
         }
-        // Without a level estimate, go by the numbers and the two health bars.
-        if hunter.courage.is_none() {
-            return false;
-        }
-        let knowledge = &self.shared.knowledge;
-        let mut names: Vec<_> = monsters
-            .iter()
-            .map(|id| world.creatures[id].name.as_str())
-            .filter(|name| knowledge.kind_fits(name).is_some())
-            .collect();
+        let mut names: Vec<_> = monsters.iter().map(|id| world.creatures[id].name.as_str()).collect();
         names.sort_unstable();
-        !names.is_empty() && !hunting::takes_on_all(knowledge, &names, hunter)
+        !hunting::takes_on_all(&self.shared.knowledge, &names, hunter)
     }
 
     /// Once the other player hits back, the duel decides whether to fight or run.
@@ -1088,7 +1079,7 @@ impl Brain {
         }
     }
 
-    fn end_skull_hunt(&mut self, why: Reason, lost: bool, now: f64, people: &mut People) {
+    pub(super) fn end_skull_hunt(&mut self, why: Reason, lost: bool, now: f64, people: &mut People) {
         let Some((chase, ended)) = self.release_skull() else { return };
         self.company.fought_with_band(now);
         let until = now + LAST_BLOWS;
@@ -2840,18 +2831,61 @@ runes = [{ name = "bolt rune", vocations = ["druid"], count = 5, health = 500, k
 
     const COURAGE: hunting::Courage = hunting::Courage { timid: 0.7, usual: 1.0, brave: 1.3, crazy: None };
 
+    fn knows_monsters(brain: &mut Brain) {
+        let rows = ["T..............................sr", ":", ":"];
+        let mut knowledge = crate::knowledge::tests::knowledge_with(&rows, &hunting::tests::bestiary());
+        knowledge.learn_spells(&healing_spells());
+        knowledge.strikes.clone_from(&brain.shared.knowledge.strikes);
+        knowledge.runes.clone_from(&brain.shared.knowledge.runes);
+        brain.shared.knowledge = Rc::new(knowledge);
+        brain.mover = crate::mover::Mover::new(Rc::clone(&brain.shared.knowledge));
+    }
+
     #[test]
     fn even_with_the_prey_nearly_beaten_the_hunter_leaves_a_pack_it_cannot_handle() {
+        for (other, courage) in [("Rat", Some(COURAGE)), ("Unknown", Some(COURAGE)), ("Snake", None)] {
+            let (mut brain, mut world) = meeting(Skull::Red);
+            knows_monsters(&mut brain);
+            Rc::make_mut(&mut brain.behavior).courage = courage;
+            assert_eq!(brain.shared.knowledge.kind_fits(other).is_some(), other != "Unknown");
+            // Even the giant rat cannot kill this druid in two rounds.
+            world.stats.max_health = 400;
+            world.stats.health = 400;
+            assert!(decide(&mut brain, &world).contains(&Deed::Attack(ANA)));
+            world.creatures.get_mut(&ANA).unwrap().health_percent = 20;
+            snakes_attack(&mut brain, &mut world, 1, 11.5);
+            let id = RAT + 1;
+            appears(&mut world, id, other, Position::new(115, 101, 7));
+            brain.on_events(&world, &[Event::AttackedBy { id }], 11.5);
+            let out = turn(&mut brain, &world, 12.0);
+            assert_eq!(brain.skull_hunt.target(), None);
+            assert_ne!(brain.reflexes.target(), Some(ANA));
+            assert!(out.contains(&Deed::Attack(0)) && catch(&out, true));
+            assert!(brain.news().contains(&"lets Ana go: under attack".to_string()));
+            joining::no_blow(&out);
+            joining::no_blow(&turn(&mut brain, &world, 13.0));
+        }
+    }
+
+    #[test]
+    fn deciding_to_flee_cancels_the_attack_before_the_hunter_starts_running() {
         let (mut brain, mut world) = meeting(Skull::Red);
-        brain.shared.knowledge = Rc::new(hunting::tests::road_to_a_snake());
-        let hunter = hunting::Hunter { courage: Some(COURAGE), ..hunting::tests::novice() };
-        world.creatures.get_mut(&ANA).unwrap().health_percent = 20;
+        knows_monsters(&mut brain);
+        Rc::make_mut(&mut brain.behavior).courage = Some(COURAGE);
+        brain.personality.brave = 0.0;
+        assert!(decide(&mut brain, &world).contains(&Deed::Attack(ANA)));
+        brain.reflexes.pace = pace::Pace::of(&brain.personality, 23);
+        // Above the hunt's 70% cutoff, below this timid druid's 75% flight threshold.
+        world.stats.health = world.stats.max_health * 72 / 100;
         snakes_attack(&mut brain, &mut world, 2, 11.5);
-        let pack = [RAT, RAT + 1];
-        assert!(!brain.driven_off_by_monsters(&world, &hunter, &pack, ANA));
-        // On this road a rat is much stronger than a snake.
-        world.creatures.get_mut(&RAT).unwrap().name = "Rat".into();
-        assert!(brain.driven_off_by_monsters(&world, &hunter, &pack, ANA));
+        let out = turn(&mut brain, &world, 12.0);
+        assert!(brain.fleeing);
+        assert_eq!(brain.status.activity, "about to run");
+        assert!(brain.news().contains(&"lets Ana go: getting away".to_string()));
+        assert_eq!(brain.skull_hunt.target(), None);
+        assert_eq!(brain.reflexes.target(), None);
+        assert!(out.contains(&Deed::Attack(0)) && catch(&out, true));
+        joining::no_blow(&out);
     }
 
     #[test]
@@ -2868,7 +2902,9 @@ runes = [{ name = "bolt rune", vocations = ["druid"], count = 5, health = 500, k
                 (4, 100, 50, true),
             ] {
                 let (mut brain, mut world) = if hunting { hunter() } else { meeting(Skull::Red) };
-                // The hunter knows the snakes. The passing druid has only their number to go by.
+                if !hunting {
+                    knows_monsters(&mut brain);
+                }
                 Rc::make_mut(&mut brain.behavior).courage = Some(COURAGE);
                 assert!(decide(&mut brain, &world).contains(&Deed::Attack(ANA)));
                 world.stats.health = world.stats.max_health * health / 100;
