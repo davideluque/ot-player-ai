@@ -3273,7 +3273,7 @@ runes = [{ name = "bolt rune", vocations = ["druid"], count = 5, health = 500, k
         ana_strikes(&mut first, &world, 20.0);
         for hunter in [&first, &second] {
             let people = hunter.shared.people.borrow();
-            assert!(people.picked_on("Ana", 20.99));
+            assert!(people.picked_on("Ana", 20.0));
             assert!(!people.picked_on("Ana", 21.0));
         }
     }

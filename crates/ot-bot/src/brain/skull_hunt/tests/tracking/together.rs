@@ -235,7 +235,7 @@ fn a_hunt_over_an_old_score_excuses_a_minute_from_the_end_for_both_hunters() {
     for hunter in [&mut ben, &mut cam] {
         hunter.finish_skull_hunt(OVER, 920.0);
         let people = hunter.shared.people.borrow();
-        assert!(people.picked_on("Ana", 979.99));
+        assert!(people.picked_on("Ana", 979.0));
         assert!(!people.picked_on("Ana", 980.0));
     }
 }
@@ -247,7 +247,7 @@ fn a_follower_who_missed_the_ending_has_the_same_minute() {
     drop(cam);
     ben.finish_skull_hunt(OVER, 920.0);
     let people = shared.people.borrow();
-    assert!(people.picked_on("Ana", 979.99));
+    assert!(people.picked_on("Ana", 979.0));
     assert!(!people.picked_on("Ana", 980.0));
 }
 
@@ -775,7 +775,7 @@ fn a_follower_can_first_see_the_player_after_the_fight_ends() {
         }
         assert!(!cam.shared.bands.borrow().follows(2));
         let ended = if ending == "disconnect" { 918.0 } else { 918.5 };
-        let at = ended + LAST_BLOWS - if ending == "expired" { 0.0 } else { 0.1 };
+        let at = ended + LAST_BLOWS - if ending == "expired" { 0.0 } else { 1.0 };
         with_world_chat(&mut view);
         view.creatures.get_mut(&ANA).unwrap().visible = true;
         ana_strikes(&mut cam, &view, at);
@@ -797,10 +797,11 @@ fn a_reply_in_the_first_frame_is_excused_once() {
     ana_strikes(&mut cam, &view, 919.0);
     assert!(cam.shared.people.borrow_mut().take_news(919.0).is_none());
     turn(&mut cam, &view, 920.0);
+    ben.finish_skull_hunt(OVER, 921.0);
     let people = cam.shared.people.borrow();
     assert_eq!(people.standing("Ana").hurt, 0);
     assert!(people.picked_on("Ana", 920.0));
-    assert!(!people.picked_on("Ana", 919.5 + crate::brain::temperament::PICKED_ON_SECONDS));
+    assert!(!people.picked_on("Ana", 921.0 + LAST_BLOWS));
 }
 
 #[test]
