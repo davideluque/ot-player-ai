@@ -126,8 +126,8 @@ pub struct Ctx<'a> {
     /// The bot's good and bad sides, and whom it remembers.
     pub temper: &'a Temperament,
     pub people: &'a mut People,
-    /// Whether this player may be attacked at all: another bot, or anybody when
-    /// the switch for real players is on.
+    mood_fight: &'a mut Option<super::mood::Attempt>,
+    /// Whether this player may be attacked on this turn.
     pub fair_game: &'a dyn Fn(&str, &People) -> bool,
     /// Set by the bank step while it runs.
     pub banking: bool,
@@ -1344,10 +1344,24 @@ impl Node {
                 let enough_of = enough_of.filter(|name| !ctx.people.tie(name).good()).and_then(|name| opponent(&name));
                 let victim = hunting::goes_for(ctx.begins, ctx.temper.attacks, ctx.easy, enough_of, strikes);
                 if let (None, true, false, Some(id)) = (&busy_with, looking, hurt, victim) {
+                    let foe = &ctx.world.creatures[&id];
+                    let real = ctx.reflexes.wait_for_attack && !(ctx.is_bot)(&foe.name);
+                    if real && !ctx.bands.borrow_mut().skull_hunts.take_mood(&foe.name, ctx.owner) {
+                        return Status::Running;
+                    }
                     let name = ctx.reflexes.engage(id, &around, ctx.mover, ctx.now, ctx.out);
                     busy_with = name.map(|name| format!("attacking {name}"));
                     // Only an attack that was really asked for counts as one.
                     let asked = ctx.reflexes.target() == Some(id);
+                    if real {
+                        if asked {
+                            ctx.reflexes.struck_player(foe, ctx.now);
+                            ctx.people.mood_victim = Some(foe.name.clone());
+                            *ctx.mood_fight = Some(super::mood::Attempt { id, name: foe.name.clone(), began: ctx.now });
+                        } else {
+                            ctx.bands.borrow_mut().skull_hunts.release(&foe.name, ctx.owner, false);
+                        }
+                    }
                     if let (Some(doing), Some(victim), true) = (&busy_with, ctx.world.creatures.get(&id), asked) {
                         ctx.people.picks_on(&victim.name, ctx.now);
                         ctx.people.tell_for_good(format!("picks a fight: {doing}"), ctx.now);
@@ -1730,6 +1744,7 @@ impl Brain {
             temper: &self.temper,
             people,
             fair_game,
+            mood_fight: &mut self.mood_fight,
             banking: false,
             finds: &mut self.finds,
             is_bot,

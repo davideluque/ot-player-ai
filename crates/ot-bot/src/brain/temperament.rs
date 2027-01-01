@@ -260,6 +260,9 @@ pub struct People {
     /// Count even a second fall of the same player, but never seek one.
     pub(super) fallen_today: Vec<String>,
     fallen_day: i64,
+    // These outlast a login and the ordinary hour for answering a fight.
+    pub(super) mood_victim: Option<String>,
+    pub(super) asked_today: std::collections::HashSet<String>,
     /// Until when a thief has had enough of what real players leave behind.
     content_until: f64,
     /// Until when a thief that was told off keeps its hands off what others killed.
@@ -480,6 +483,8 @@ impl People {
         if self.fallen_day != day {
             self.fallen_day = day;
             self.fallen_today.clear();
+            self.mood_victim = None;
+            self.asked_today.clear();
         }
     }
 
@@ -527,9 +532,13 @@ impl People {
         now + self.session_began < self.hands_off_until
     }
 
+    pub(super) fn answers_mood(&self, name: &str) -> bool {
+        self.mood_victim.as_ref().is_some_and(|who| who.eq_ignore_ascii_case(name))
+    }
+
     pub(super) fn picked_on(&self, name: &str, now: f64) -> bool {
         let (at, name_lower) = (now + self.session_began, name.to_lowercase());
-        self.picked_on.iter().any(|(who, until)| *who == name_lower && at < *until)
+        self.answers_mood(name) || self.picked_on.iter().any(|(who, until)| *who == name_lower && at < *until)
     }
 
     /// Keep the diary and the time of the pick. Only the excuse for hitting back expires early.
@@ -599,7 +608,7 @@ impl People {
     pub fn died(&mut self, last_blow_by: Option<&str>, now: f64) {
         let at = now + self.session_began;
         let at_it = std::mem::take(&mut self.at_it);
-        let killer = last_blow_by.and_then(|name| at_it.get_key_value(name));
+        let killer = last_blow_by.filter(|name| !self.answers_mood(name)).and_then(|name| at_it.get_key_value(name));
         if let Some((name, _)) = killer.filter(|(_, last)| at - **last < KILLED_WITHIN_SECONDS) {
             self.befell(
                 name,

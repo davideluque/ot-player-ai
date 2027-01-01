@@ -52,6 +52,13 @@ Set `bots.on_real_players` to override the behaviour files.
 - `full` lets bots start fights under the same rules they use with each
   other. This choice belongs to the owner.
 
+Under `[players.mood]` in `behavior/temperament.toml`, both `on` and `players`
+default to false. With both enabled, even under `defend`, one bot can pick
+a fight with one real player for up to 90 seconds. It must have read the
+player's level in this session. The bot leaves that player alone for the
+rest of the server day. The shared peace follows the hunt settings.
+`off` always prevents this fight.
+
 `bots.steal_from_real_players` defaults to false. Enabling it lets thieves
 take from players' kills and ordinary hunters search abandoned player bodies.
 Bots may search abandoned monsters whose deaths they missed either way.

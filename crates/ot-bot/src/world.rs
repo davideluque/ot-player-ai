@@ -420,6 +420,7 @@ impl World {
                 self.player_id = player_id;
                 self.logged_in_at = now;
                 self.watched.clear();
+                self.levels.clear();
                 self.trading = false;
                 self.dead = false;
                 events.push(Event::EnteredGame);

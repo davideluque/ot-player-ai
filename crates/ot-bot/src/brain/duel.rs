@@ -354,10 +354,13 @@ impl Duels {
             if !foe.visible || foe.pos.z != here.z || eye.knowledge.is_safe(foe.pos) || foe.health_percent == 0 {
                 return Advice::default();
             }
-            let losing = eye.hunted == Some(*id);
-            if losing && !eye.fleeing && odds(eye, foe, people).ratio() >= GOING_BADLY {
-                return Advice::default();
+            let hunted = eye.hunted == Some(*id);
+            let reply = people.answers_mood(&foe.name);
+            if hunted && !eye.fleeing && odds(eye, foe, people).ratio() >= GOING_BADLY {
+                // Answer only within the original fight, never as a new duel.
+                return Advice { fights: reply.then_some(*id), ..Advice::default() };
             }
+            let losing = hunted || reply;
             if !losing {
                 people.facts.push(Fact::Attacked(foe.name.clone()));
             }
@@ -415,7 +418,10 @@ impl Duels {
             people.facts.push(Fact::Over(duel.name.clone(), how));
             if duel.decided {
                 people.tell_for_good(format!("is done with {}: {}", duel.name, how.words()), now);
-                let asks = safe && foe.is_some() && !std::mem::replace(&mut past.asked_why, true);
+                let asks = !people.answers_mood(&duel.name)
+                    && safe
+                    && foe.is_some()
+                    && !std::mem::replace(&mut past.asked_why, true);
                 say(if asks { &eye.lines.why } else { &[] }, &duel.name, rng);
                 if safe {
                     self.refuge = Some(Refuge { from: duel.id, since: now });
@@ -669,7 +675,8 @@ impl Brain {
         let may_fight = |name: &str| {
             let defence = attackers.iter().any(|at| at == name) || helping.is_some_and(|c| c.name == name);
             let allowed = self.may_fight(name);
-            !self.reflexes.return_blow(name, now)
+            !self.shared.people.borrow().answers_mood(name)
+                && !self.reflexes.return_blow(name, now)
                 && ((defence && (defends || allowed))
                     || (!waiting && allowed && players.may_hunt(name) && !self.left_in_peace(name)))
         };
@@ -740,7 +747,7 @@ impl Brain {
     ) -> (Response, bool) {
         let Encounter { here, nearby, harmless, careful, with } = encounter;
         let blows = nearby.blows.as_slice();
-        self.look_at_strangers(world, here, blows, now, out);
+        self.look_at_strangers(world, here, blows, people, now, out);
         let supplies::Stock { kit, mana, by_wand, .. } = *stock;
         let brave = self.personality.brave;
         let defs = &self.behavior.reflexes;
@@ -769,7 +776,11 @@ impl Brain {
         };
         let vocation = self.pack.vocation();
         let heals = mana > MANA_OUT || !self.reflexes.out_of_potions(defs, world, vocation, self.pack.at_hand(world));
-        let hunted = self.skull_hunt.target().filter(|&id| matches!(blows, [(who, _)] if *who == id));
+        let hunted = self
+            .skull_hunt
+            .target()
+            .or_else(|| self.mood_fight.as_ref().map(|fight| fight.id))
+            .filter(|&id| matches!(blows, [(who, _)] if *who == id));
         let low = |flee: &reflexes::Flee| self.reflexes.low_health(flee, world, brave, careful);
         let eye = Eye {
             world,
@@ -796,11 +807,29 @@ impl Brain {
             |name: &str| !(over && mood.victim(name)) && (may_defend || online.borrow().contains(&name.to_lowercase()));
         let advice = self.duels.tick(&eye, may_fight, people, (&mut self.voice, out), &mut self.rng, now);
         let Advice { fights, stopped, runs, stays, .. } = advice;
-        let (begins, mut easy) = self.quarrels.weigh_quarrels(&eye, people, nearby.gives_way, self.clock, now);
-        let begins = begins && !over && (!bored || self.fit_to_hunt(world, supplies, now));
-        if bored {
-            easy.retain(|id| self.mood_allows(world, &world.creatures[id], people, now));
-        }
+        let begins = self.quarrels.weigh_quarrels(&eye, people, nearby.gives_way, self.clock, now)
+            && !over
+            && (!bored || self.fit_to_hunt(world, supplies, now));
+        let easy = if eye.temper.attacks && begins {
+            let suits = |c: &&Creature| {
+                if c.kind != CreatureKind::Player || c.id == world.player_id {
+                    return false;
+                }
+                if bored {
+                    if !self.mood_allows(world, c, people, now) {
+                        return false;
+                    }
+                    // For a real player the gate already compared full health and known levels.
+                    if !online.borrow().contains(&c.name.to_lowercase()) {
+                        return true;
+                    }
+                }
+                super::quarrel::looks_easy(&odds(&eye, c, people), brave)
+            };
+            world.visible_creatures().filter(suits).map(|c| c.id).collect()
+        } else {
+            Vec::new()
+        };
         let blocked = world.conditions.has(Condition::ProtectionZoneBlock);
         // On the road it just walks on: the block is soon over.
         let after_hunt = blocked && self.skull_hunt.struck && self.trip.is_some();
@@ -854,7 +883,12 @@ impl Brain {
             self.choose_skull(world, &choices, help.is_some());
         }
         let fights = fights.or(helping).filter(|id| {
-            (!bored && !over) || world.creatures.get(id).is_some_and(|foe| self.mood_allows(world, foe, people, now))
+            world.creatures.get(id).is_some_and(|foe| {
+                (!bored
+                    || online.borrow().contains(&foe.name.to_lowercase())
+                    || self.mood_fight.as_ref().is_some_and(|fight| fight.id == *id))
+                    && self.mood_allows(world, foe, people, now)
+            })
         });
         let watching = nearby.watching.unwrap_or_else(|| self.sees_skulls(world, here, blows, people, now, can_watch));
         (Response { monsters, at_it, armed, advice: Advice { fights, ..advice }, help, begins, easy, hides }, watching)

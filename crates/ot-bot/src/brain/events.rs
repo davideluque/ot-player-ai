@@ -56,6 +56,7 @@ impl Brain {
     }
 
     pub(super) fn handle_events(&mut self, world: &World, events: &[Event], now: f64, mut hearings: talk::Hearings) {
+        self.mood_day(world);
         self.search_events(world, events, now);
         // The friend can leave it at that. Do not answer the same line as small talk.
         let sightings: Vec<_> = events
@@ -307,7 +308,10 @@ impl Brain {
             if visit.is_some() {
                 people.fatal_visit = visit;
             }
-            if world.rules.talk.public.is_some() {
+            let reply = recent
+                .as_ref()
+                .is_some_and(|(_, kind, name)| *kind == CreatureKind::Player && people.answers_mood(name));
+            if world.rules.talk.public.is_some() && !reply {
                 if let Some(story) = warning {
                     people.offer_news(story, now);
                 } else {
@@ -393,7 +397,8 @@ impl Brain {
     }
 
     fn break_peace(&self, player: &crate::world::Creature, now: f64) {
-        if player.health_percent == 0
+        if self.shared.people.borrow().answers_mood(&player.name)
+            || player.health_percent == 0
             || self.reflexes.helping == Some(player.id)
             || self.reflexes.return_blow(&player.name, now)
         {
@@ -420,8 +425,13 @@ impl Brain {
             return;
         };
         self.company.struck(by, who, now);
-        if self.tracks_players() {
+        // A monster can be beyond sight while the player's blows are still reported.
+        let other_fight = who != world.rules.lines.you
+            && !by.eq_ignore_ascii_case(world.rules.lines.you)
+            && !by.eq_ignore_ascii_case(&self.shared.name);
+        if self.tracks_players() || (self.mood_players() && other_fight) {
             let fighting = &mut self.skull_hunt.tracking.fighting;
+            fighting.retain(|_, until| now < *until);
             for name in [who, by].into_iter().filter(|n| other(n).is_some()) {
                 fighting.insert(name.to_lowercase(), now + duel::LET_GO_SECONDS);
             }

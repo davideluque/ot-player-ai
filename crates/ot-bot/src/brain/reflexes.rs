@@ -2018,6 +2018,14 @@ impl Reflexes {
         self.tried.as_ref().is_some_and(|(_, at)| now - at <= ANSWER_SECONDS)
     }
 
+    // Leave the catch off until keep_the_peace sends the cancellation, even
+    // if the server gives the old target's id to somebody else meanwhile.
+    pub(super) fn drop_player(&mut self, id: u32) {
+        if self.target == Some(id) {
+            (self.target, self.aim) = (None, None);
+        }
+    }
+
     /// The creature being fought, as far as the server was told.
     pub fn target(&self) -> Option<u32> {
         self.target

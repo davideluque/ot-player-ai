@@ -47,6 +47,17 @@ impl Brain {
                 return;
             }
         }
+        if let Some(who) = victim {
+            let bands = self.shared.bands.borrow();
+            if bands.mood_day == world.rules.day((self.clock)())
+                && bands
+                    .mood_pair
+                    .as_ref()
+                    .is_some_and(|(bot, player)| bot.eq_ignore_ascii_case(who) && player.eq_ignore_ascii_case(by))
+            {
+                return;
+            }
+        }
         // One entry per pair, in report order even when two blows share a timestamp.
         let blows = &mut self.talker.channel.blows;
         blows.retain(|b| now - b.at <= ATTACK_SECONDS && (b.victim.as_deref() != victim || b.by != by));
@@ -233,6 +244,16 @@ mod tests {
     fn falls(brain: &mut Brain, world: &mut World, killer: &str) {
         frame(brain, world, 3.0, [blow("Lee loses", killer), FALL]);
         world.creatures.values_mut().find(|c| c.name == killer).unwrap().visible = false;
+    }
+
+    #[test]
+    fn a_witness_does_not_warn_about_the_mood_victim_answering_the_bot() {
+        let (mut brain, mut world) = witness("Wisp", "Ember", Skull::White);
+        brain.shared.bands.borrow_mut().mood_day = world.rules.day((brain.clock)());
+        brain.shared.bands.borrow_mut().mood_pair = Some(("Spark".into(), "Ember".into()));
+        world.creatures.get_mut(&VICTIM).unwrap().name = "Spark".into();
+        frame(&mut brain, &mut world, 3.0, [blow("Spark loses", "Ember"), FALL]);
+        assert!(warning(&brain, 4.0).is_none());
     }
 
     #[test]

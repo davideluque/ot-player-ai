@@ -175,6 +175,7 @@ impl Default for Hunts {
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct MoodDef {
+    pub players: bool,
     pub days: u32,
     pub hours: (f64, f64),
     pub now: String,
@@ -1009,11 +1010,17 @@ impl Behavior {
                                 .get("on")
                                 .and_then(Value::as_bool)
                                 .ok_or_else(|| anyhow!("{at}: `on` must be true or false"))?;
+                            let players = match f.get("players") {
+                                None => false,
+                                Some(v) => {
+                                    v.as_bool().ok_or_else(|| anyhow!("{at}: `players` must be true or false"))?
+                                }
+                            };
                             let days = f.tiles_in("days", 1, u32::MAX)?.unwrap_or(7);
                             let hours = f.range_in("hours", 0.01, 24.0)?.unwrap_or((1.0, 2.0));
                             let now = f.text("now")?.unwrap_or("").trim().to_string();
                             f.finish()?;
-                            mood = Some(on.then_some(MoodDef { days, hours, now }));
+                            mood = Some(on.then_some(MoodDef { players, days, hours, now }));
                         }
                         "players" if name == "hunts" => {
                             if hunts.is_some() {
@@ -1700,9 +1707,12 @@ steps = [{ wait = [1, 3] }, { turn = "random" }, { turn = "north" }, { wait = 2 
     fn the_mood_is_optional_and_checked_even_when_off() {
         let read = |s: &str| load(&format!("{GOOD}[players.mood]\n{s}"));
         assert_eq!(load(GOOD).unwrap(), read("on = false\nnow = 'Wisp'").unwrap());
-        let defaults = MoodDef { days: 7, hours: (1.0, 2.0), now: String::new() };
+        let defaults = MoodDef { players: false, days: 7, hours: (1.0, 2.0), now: String::new() };
         assert_eq!(read("on = true").unwrap().mood, Some(defaults));
-        for bad in ["days = 0", "days = 1.5", "hours = [2, 1]", "hours = [0, 2]", "now = 1", "typo = true"] {
+        assert!(read("on = true\nplayers = true").unwrap().mood.unwrap().players);
+        for bad in
+            ["players = 1", "days = 0", "days = 1.5", "hours = [2, 1]", "hours = [0, 2]", "now = 1", "typo = true"]
+        {
             assert!(read(&format!("on = false\n{bad}")).is_err());
         }
     }

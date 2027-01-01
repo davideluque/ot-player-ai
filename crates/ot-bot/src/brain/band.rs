@@ -109,6 +109,7 @@ impl Band {
 #[derive(Debug, Default)]
 struct CompanyReport {
     people: Weak<RefCell<People>>,
+    companion: Option<String>,
     gives_way: bool,
     with_player: bool,
     /// The bot saw another of ours in this party before they lost sight of each other.
@@ -150,6 +151,7 @@ pub struct Bands {
     pub(crate) peace: crate::memory::Peace,
     /// The day is taken even if its one prowler has already gone home. A restart allows another mood.
     pub(super) mood_day: Option<i64>,
+    pub(super) mood_pair: Option<(String, String)>,
     pub(super) skull_hunts: super::skull_hunt::Claims,
     pub(super) sightings: super::skull_hunt::sightings::Sightings,
     mates: HashMap<u32, (Mate, Instant)>,
@@ -207,6 +209,17 @@ impl Bands {
         let ours = self.band_of(owner);
         let named = |id: &u32| self.mate(*id).is_some_and(|mate| mate.name.eq_ignore_ascii_case(name));
         ours.is_some_and(|band| named(&band.leader) || band.members.iter().any(named))
+    }
+
+    // A shield can outlast sight of the other members. When we cannot tell
+    // who is in a bot's mixed party, leave all real players alone.
+    pub(super) fn may_be_with_us(&self, key: &str) -> bool {
+        self.company.values().any(|c| {
+            c.companion.as_deref() == Some(key)
+                || c.warning
+                || c.invitations.contains(key)
+                || (c.with_player && c.in_party == Some(true))
+        })
     }
 
     fn band_of(&self, owner: u32) -> Option<&Band> {
@@ -855,6 +868,7 @@ impl Brain {
         let mut bands = self.shared.bands.borrow_mut();
         let company = bands.company.entry(owner).or_default();
         company.people = Rc::downgrade(&self.shared.people);
+        company.companion = self.company.with().map(str::to_lowercase);
         let gives_way = self.giving_way(now);
         company.gives_way = gives_way;
         company.with_player |= self.company.with_player();

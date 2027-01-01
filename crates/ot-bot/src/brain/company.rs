@@ -645,7 +645,12 @@ impl Company {
         let from = pos.or(known.map(|c| c.pos));
         let hears = from.is_some_and(|at| at.z == me.pos.z && at.distance(me.pos) <= HEARS_TILES);
         let asks = asks_to_go(&said, &scene.defs.tongues).filter(|_| player && (named || privately || friend || hears));
-        *asked_to_leave |= asks.is_some();
+        if asks.is_some() {
+            *asked_to_leave = true;
+            if world.rules.daily_restart.is_some() {
+                people.asked_today.insert(speaker.to_lowercase());
+            }
+        }
         if let (Some(_), Some(line)) = (asks, line.as_deref_mut()) {
             line.request("asks to leave");
         }
