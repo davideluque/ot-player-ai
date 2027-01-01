@@ -1054,10 +1054,12 @@ impl Brain {
             let people = self.shared.people.borrow();
             let tie = |name: &str| people.tie(name);
             // A hunt or the decision to leave can outlast the visible skull.
+            let against = self.shared.bands.borrow().against(self.shared.owner).map(str::to_owned);
             let avoids = |other: &Creature| {
                 self.skull_hunt.target() == Some(other.id)
                     || self.skull_hunt.tracking.after(&other.name)
                     || self.reflexes.target() == Some(other.id)
+                    || against.as_ref().is_some_and(|name| name.eq_ignore_ascii_case(&other.name))
                     || matches!(
                         self.skulls.get(&other.name.to_lowercase()),
                         Some(super::skulls::Decision::Left { until, .. }) if now < *until

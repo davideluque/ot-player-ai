@@ -654,7 +654,6 @@ impl Gathering {
         &mut self,
         members: &[(u32, String)],
         world: &World,
-        can_invite: impl Fn(&crate::world::Creature) -> bool,
         walking: bool,
         now: f64,
         out: &mut Vec<Deed>,
@@ -669,7 +668,7 @@ impl Gathering {
                 continue;
             }
             let lately = self.invited.iter().any(|(who, at)| who == id && now - at < INVITE_AGAIN_SECONDS);
-            if near(them.pos) && !walking && !lately && can_invite(them) {
+            if near(them.pos) && !walking && !lately {
                 if them.party_shield != PartyMark::Invited {
                     out.push(Deed::PartyInvite(them.id));
                 }
@@ -693,8 +692,7 @@ impl Gathering {
         let time_left = self.since.is_some_and(|at| now - at < ANSWER_SECONDS);
         if time_left {
             let waiting = bands.led_by(owner).is_some_and(|b| !b.asked.is_empty());
-            // Only friends and partners are asked to search.
-            let joined = self.invite(&members, world, |_| true, false, now, out);
+            let joined = self.invite(&members, world, false, now, out);
             if waiting || joined < members.len() {
                 return Ok(false);
             }
@@ -813,8 +811,7 @@ pub fn gather(state: &mut Gathering, minutes: f64, ctx: &mut Ctx) -> Status {
         ctx.mover.stop();
     }
     let walking = *ctx.mover.state() == MoveState::Moving;
-    let can_invite = |c: &crate::world::Creature| company::can_approach(c, ctx.people.tie(&c.name));
-    let joined = state.invite(&members, ctx.world, can_invite, walking, ctx.now, ctx.out);
+    let joined = state.invite(&members, ctx.world, walking, ctx.now, ctx.out);
     let complete = !waiting && joined == members.len();
     if !complete && ctx.now - since < minutes * 60.0 {
         ctx.activity =

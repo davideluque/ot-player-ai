@@ -298,8 +298,13 @@ impl Reactions {
         };
         let can_start = |other: &Creature, tie| !avoids(other) && company::can_approach(other, tie);
         // A skull can appear between choosing a greeting and saying it.
+        let met = &mut self.met;
         self.pending.retain(|p| {
-            p.answering || scene.world.creatures.get(&p.person_id).is_none_or(|c| can_start(c, (scene.tie)(&c.name)))
+            let person = scene.world.creatures.get(&p.person_id).filter(|_| !p.answering);
+            let Some(c) = person.filter(|c| !can_start(c, (scene.tie)(&c.name))) else { return true };
+            // Not greeted after all: another time, without the skull, they may be.
+            met.remove(&(defs[p.reaction].name.clone(), c.name.to_lowercase()));
+            false
         });
         if now >= self.next_look {
             self.next_look = now + LOOK_EVERY_SECONDS;
@@ -744,6 +749,9 @@ say = ["{name}! my friend"]
         s.world.creatures.get_mut(&7).unwrap().skull = Skull::Red;
         s.run(2.1, 10.0);
         assert!(s.said.is_empty());
+        s.world.creatures.get_mut(&7).unwrap().skull = Skull::None;
+        s.run(10.0, 40.0);
+        assert_eq!(s.said, ["hi Ana"]);
     }
 
     #[test]
