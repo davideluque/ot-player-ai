@@ -115,7 +115,8 @@ impl Eyes<'_> {
     /// Not what the map put there, not from where a bot may not walk or cannot
     /// just now, and not from under somebody's feet.
     fn free_to_take(&self, at: Position, item: &Item, here: Position, pack: &Pack) -> bool {
-        self.wanted(item, here, pack)
+        !pack.dropped.contains_key(&(at, item.id))
+            && self.wanted(item, here, pack)
             && !self.knowledge.is_placed(at, item.id)
             && self.knowledge.walkable(at)
             && (self.world.walkable(at) || self.world.pos == Some(at))
@@ -471,6 +472,21 @@ mod tests {
         assert_eq!(out, [Deed::MoveThing { from, item_id: NUGGET, to, count: 1 }]);
         assert_eq!(pack.last_request(), 26.0);
         assert!(!pack.hands_free(26.1));
+    }
+
+    #[test]
+    fn what_it_dropped_is_left_alone_even_after_the_usual_wait() {
+        let (mut world, at) = scene();
+        world.pos = Some(Position::new(102, 100, 7));
+        let knowledge = knowledge(&ROW);
+        let loot = Loot { take: vec!["gold nugget".into()], free_ounces: 0, food: 0, worth: None, keep: Vec::new() };
+        let eyes = Eyes { world: &world, knowledge: &knowledge, loot: &loot, is_bot: &|_| false };
+        let (mut finds, mut pack, mut rng) = (Finds::default(), Pack::default(), Rng::seeded(3));
+        pack.dropped.insert((at, NUGGET), 0.0);
+        finds.watch(&eyes, &pack, &mut rng, 1.0);
+        assert!(finds.choose(&eyes, &pack, world.pos.unwrap(), 6, 60.0, &mut rng).is_none());
+        pack.dropped.clear();
+        assert!(finds.choose(&eyes, &pack, world.pos.unwrap(), 6, 60.0, &mut rng).is_some());
     }
 
     #[test]

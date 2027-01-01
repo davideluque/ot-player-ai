@@ -33,12 +33,12 @@ tracks = 0.0           # Multiply the grudge chance on login or a friend's word.
 unmarked = { rival = 0.15, enemy = 0.4 } # Halved each week since the last wrong.
 red = { stranger = 0.6, rival = 0.75, enemy = 0.9 }
 white = { stranger = 0.05, rival = 0.25, enemy = 0.5 }
-joins = 0.7            # Chance to join a friend in sight. Zero turns joining off.
+joins = 0.7            # Join a friend in sight, or a party mate hunting a skull. Zero turns joining off.
 joins_from = 0.8       # At least this share of the other player's estimated level.
 far_from_safety = 15   # Both must be at least this many tiles from a protection zone.
 weakest = 0.5          # Leave players who look below half the bot's level in peace.
 peace_days = 3         # After a player falls to a bot, even in self-defence.
-peace_minutes = 60     # After a hunt ends without a known death.
+peace_minutes = 60     # After a hunt with an attack and no known death.
 
 # Once in a while one of the bots gets bored and goes after other bots.
 [players.mood]

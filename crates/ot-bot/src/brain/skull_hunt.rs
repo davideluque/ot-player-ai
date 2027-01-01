@@ -292,6 +292,15 @@ pub(super) fn colour(skull: Skull) -> Option<&'static str> {
     }
 }
 
+// Two marks make the whole scene crowded. Even one can rule out a
+// particular target, for instance an unmarked player with an old score.
+fn marked_player(shared: &super::Shared, world: &World, other: &Creature, target: Option<&str>) -> bool {
+    other.kind == CreatureKind::Player
+        && other.id != world.player_id
+        && tree::has_a_mark(other.skull)
+        && !fellow_hunter(shared, &other.name, target)
+}
+
 // A place in the band alone doesn't mean this bot has joined the attack.
 fn fellow_hunter(shared: &super::Shared, other: &str, target: Option<&str>) -> bool {
     let bands = shared.bands.borrow();
@@ -311,16 +320,21 @@ fn fellow_hunter(shared: &super::Shared, other: &str, target: Option<&str>) -> b
 fn friend_hunting(shared: &super::Shared, world: &World, people: &People, key: &str) -> Option<u32> {
     let here = world.pos?;
     let bands = shared.bands.borrow();
-    if bands.skull_hunts.exclusive(key) && !bands.joins_score(shared.owner, key) {
+    let exclusive = bands.skull_hunts.exclusive(key);
+    if exclusive && !bands.joins_score(shared.owner, key) {
         return None;
     }
     let hunters = bands.skull_hunts.hunting.get(key)?;
-    // A follower needs a friend in the one who began, even if it knows another hunter.
+    // A follower must see the one who began, even if it knows another hunter.
     let hunters = if bands.follows(shared.owner) { hunters.get(..1)? } else { hunters.as_slice() };
     hunters.iter().find_map(|&owner| {
         let other = company::by_name(world, &bands.mate(owner)?.name)?;
-        (owner != shared.owner && other.pos.z == here.z && other.health_percent > 0 && people.tie(&other.name).good())
-            .then_some(other.id)
+        let ally = people.tie(&other.name).good()
+            || (!exclusive
+                && bands.same_band(shared.owner, owner)
+                && company::in_a_party(other.party_shield)
+                && world.me().is_some_and(|me| company::in_a_party(me.party_shield)));
+        (owner != shared.owner && other.pos.z == here.z && other.health_percent > 0 && ally).then_some(other.id)
     })
 }
 
@@ -560,7 +574,7 @@ impl Brain {
             if other.kind != CreatureKind::Player || other.id == world.player_id || other.id == foe.id {
                 continue;
             }
-            if tree::has_a_mark(other.skull) && !fellow_hunter(&self.shared, &other.name, Some(&key)) {
+            if marked_player(&self.shared, world, other, Some(&key)) {
                 return Err(ANOTHER_SKULL);
             }
             if other.pos.z == foe.pos.z && other.pos.distance(foe.pos) <= 3 {
@@ -1007,10 +1021,10 @@ impl Brain {
         None
     }
 
-    pub(super) fn pursued(&mut self, world: &World, people: &mut People, now: f64) {
+    pub(super) fn pursued(&mut self, world: &World, people: &mut People, now: f64, sent: &[Deed]) {
         let Some(chase) = &mut self.skull_hunt.chase else { return };
         if chase.began.is_none() {
-            if self.reflexes.target() != Some(chase.id) {
+            if !sent.contains(&Deed::Attack(chase.id)) {
                 self.drop_skull_claim();
                 return;
             }
@@ -1067,7 +1081,7 @@ impl Brain {
         }
     }
 
-    /// Finding the player promises peace even if the first attack never goes out.
+    /// Only a hunter who sent an attack can end the hunt for everybody.
     fn release_skull(&mut self) -> Option<(Chase, bool)> {
         let chase = self.skull_hunt.chase.take()?;
         let began = chase.began.is_some();
@@ -1079,8 +1093,8 @@ impl Brain {
             }
             bands.dissolve(self.shared.owner);
         }
-        if chase.tracked && !began && ended {
-            self.begin_peace(&chase.name, false);
+        if !began {
+            self.skull_hunt.end_meeting(&chase.name, self.skull_hunt.turn);
         }
         began.then_some((chase, ended))
     }
@@ -1634,6 +1648,87 @@ runes = [{ name = "bolt rune", vocations = ["druid"], count = 5, health = 500, k
                 assert!(!map.near_safety(Position::new(115, 100, z), 15));
             }
             assert!(!map.near_safety(Position::new(100, 100, 9), 15));
+        }
+    }
+
+    #[test]
+    fn the_attack_cooldown_delays_both_starting_and_joining_a_hunt() {
+        let (first, _) = joining::leader();
+        for joins in [false, true] {
+            let (mut brain, mut world) =
+                if joins { joining::beside(&first, 2, Tie::Friend) } else { meeting(Skull::Red) };
+            Rc::make_mut(&mut brain.behavior).company.skull_seconds = (0.25, 0.25);
+            attack_rat(&mut brain, &mut world, 9.9);
+            joining::no_blow(&turn(&mut brain, &world, 10.0));
+            brain.next_evaluation = 20.0;
+            brain.rng = willing();
+            let line = if joins { "joins " } else { "goes for " };
+            joining::no_blow(&turn(&mut brain, &world, 10.5));
+            assert!(!brain.skull_hunt.meetings["ana"].decided);
+            assert_eq!(brain.shared.bands.borrow().skull_hunts.on("Ana"), usize::from(joins));
+            assert!(!brain.news().iter().any(|s| s.starts_with(line)));
+            assert_eq!(brain.rng.clone().next_u64(), willing().next_u64());
+            assert!(turn(&mut brain, &world, 11.0).contains(&Deed::Attack(ANA)));
+            assert!(!turn(&mut brain, &world, 12.0).contains(&Deed::Attack(ANA)));
+            assert_eq!(brain.news().iter().filter(|s| s.starts_with(line)).count(), 1);
+        }
+    }
+
+    fn attack_rat(brain: &mut Brain, world: &mut World, now: f64) {
+        let pos = Position::new(114, 100, 7);
+        appears(world, RAT, "Rat", pos);
+        let mut out = Vec::new();
+        brain.act_on_urge(world, reflexes::Urge::Fight { id: RAT }, now, &mut out);
+        assert!(out.contains(&Deed::Attack(RAT)));
+        world.apply(ot_game::Report::TileRemove { pos, stack_pos: 1 }, now + 0.05, &mut Vec::new());
+        brain.on_events(world, &[Event::TargetLost, Event::CreatureGone { id: RAT }], now + 0.05);
+    }
+
+    #[test]
+    fn a_claim_without_an_attack_neither_promises_peace_nor_reopens_for_a_friend() {
+        let (mut first, world) = meeting(Skull::Red);
+        first.shared.name = "Ben".into();
+        let (mut second, other) = joining::beside(&first, 2, Tie::Friend);
+        second.meet_skulls(&other, other.pos.unwrap(), 10.0);
+        second.choose_skull(&other, &[(ANA, Choice::Roll(1.0))], false);
+        assert_eq!(second.skull_hunt.target(), Some(ANA));
+        second.finish_skull_hunt(ANOTHER_SKULL, 10.0);
+        assert!(!second.left_in_peace("Ana"));
+        assert!(decide(&mut first, &world).contains(&Deed::Attack(ANA)));
+        for now in [12.0, 13.0, 14.0] {
+            second.last_step = now;
+            second.rng = willing();
+            joining::no_blow(&turn(&mut second, &other, now));
+        }
+        assert!(!second.news().iter().any(|line| line.starts_with("goes for ") || line.starts_with("joins ")));
+        first.finish_skull_hunt(ANOTHER_SKULL, 15.0);
+        assert!(second.left_in_peace("Ana"));
+    }
+
+    #[test]
+    fn an_existing_target_is_no_attack_for_a_new_hunt() {
+        let (mut brain, world) = meeting(Skull::Red);
+        brain.act_on_urge(&world, reflexes::Urge::Fight { id: ANA }, 9.0, &mut Vec::new());
+        assert_eq!(brain.reflexes.target(), Some(ANA));
+        brain.meet_skulls(&world, world.pos.unwrap(), 10.0);
+        brain.choose_skull(&world, &[(ANA, Choice::Roll(1.0))], false);
+        let people = Rc::clone(&brain.shared.people);
+        brain.pursued(&world, &mut people.borrow_mut(), 10.0, &[]);
+        assert!(brain.skull_hunt.target().is_none());
+        assert!(!brain.news().iter().any(|line| line.starts_with("goes for ")));
+        assert!(!brain.left_in_peace("Ana"));
+    }
+
+    #[test]
+    fn another_mark_blocks_the_announcement_even_if_the_target_has_none() {
+        for mark in [Skull::None, Skull::Red] {
+            let (mut brain, mut world) = gate_meeting(mark);
+            appears(&mut world, ANA + 1, "Visitor", Position::new(120, 100, 7));
+            world.creatures.get_mut(&(ANA + 1)).unwrap().skull = Skull::Yellow;
+            joining::no_blow(&decide(&mut brain, &world));
+            assert!(brain.skull_hunt.target().is_none());
+            assert!(!brain.news().iter().any(|line| line.starts_with("goes for ")));
+            assert!(!brain.left_in_peace("Ana"));
         }
     }
 

@@ -699,6 +699,10 @@ impl Knowledge {
         pays.map(|ware| ware.pays).max().unwrap_or(0)
     }
 
+    pub(crate) fn is_bought_anywhere(&self, item: u16) -> bool {
+        self.wares.values().flatten().any(|ware| ware.item == item && ware.pays > 0)
+    }
+
     /// The shops on foot from here whose wares answer to `wanted`, nearest first.
     pub fn shops_with(&self, from: Position, wanted: impl Fn(&Ware) -> bool) -> Vec<&Place> {
         let shops = self.places_of(PlaceKind::Shop, from).into_iter();

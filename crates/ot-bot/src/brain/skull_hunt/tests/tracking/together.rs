@@ -466,6 +466,14 @@ fn even_another_friends_skull_hunt_cannot_change_the_name() {
 }
 
 #[test]
+fn a_place_in_the_party_does_not_replace_friendship_over_an_old_score() {
+    let ((_ben, _), (cam, view)) = thinking();
+    assert!(cam.shared.bands.borrow().joins_score(cam.shared.owner, "ana"));
+    assert_eq!(friend_hunting(&cam.shared, &view, &People::default(), "ana"), None);
+    assert_eq!(friend_hunting(&cam.shared, &view, &cam.shared.people.borrow(), "ana"), Some(FRIEND));
+}
+
+#[test]
 fn a_white_skull_needs_both_a_claim_and_a_place_in_this_band() {
     let ((mut ben, mut world), (mut cam, mut view)) = thinking();
     // Cam has a place, but has yet to join the attack.
