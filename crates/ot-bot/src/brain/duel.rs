@@ -706,9 +706,10 @@ impl Brain {
         out: &mut Vec<Deed>,
     ) -> Fight<'a> {
         let Hunt { hunter, with, careful, .. } = *hunt;
-        for (id, last) in &nearby.blows {
-            if let Some(attacker) = world.creatures.get(id) {
-                people.hurt(&attacker.name, *last);
+        for &(id, last) in &nearby.blows {
+            if let Some(attacker) = world.creatures.get(&id) {
+                // An answer to our own attack is no wrong, so it matters when it came.
+                people.hurt(&attacker.name, self.reflexes.last_struck_by(id).unwrap_or(last));
             }
         }
         let brave = self.personality.brave;
