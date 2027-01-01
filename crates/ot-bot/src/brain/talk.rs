@@ -16,7 +16,7 @@ use crate::knowledge::Knowledge;
 use crate::memory::What;
 use crate::rng::Rng;
 use crate::voice::Voice;
-use crate::world::{Event, World};
+use crate::world::{Creature, Event, World};
 use anyhow::{bail, Result};
 use ot_game::deed::Speech;
 use ot_game::CreatureKind;
@@ -801,9 +801,19 @@ impl Talker {
     /// Says what is due, and now and then begins a talk. Returns until when the bot
     /// should stand still: nobody walks off in the middle of an answer.
     pub fn tick(&mut self, scene: &Scene, voice: &mut Voice, rng: &mut Rng) -> Option<f64> {
+        self.tick_avoiding(scene, &|_| false, voice, rng)
+    }
+
+    fn tick_avoiding(
+        &mut self,
+        scene: &Scene,
+        avoids: &dyn Fn(&Creature) -> bool,
+        voice: &mut Voice,
+        rng: &mut Rng,
+    ) -> Option<f64> {
         let (now, defs) = (scene.now, scene.defs);
         if let Some(pending) = self.pending.take_if(|pending| pending.due <= now) {
-            let there = |c: &crate::world::Creature| c.name.eq_ignore_ascii_case(&pending.to);
+            let there = |c: &Creature| c.name.eq_ignore_ascii_case(&pending.to);
             // A fight came between, or they walked off: too late for an answer.
             let too_late = now > pending.expires || !pending.privately && !scene.world.visible_creatures().any(there);
             let text = pending.words;
@@ -833,20 +843,24 @@ impl Talker {
             self.talks.retain(|_, talk| now - talk.last < FORGET_TALK_SECONDS);
             self.began.retain(|_, at| now - *at < defs.again_minutes * 60.0);
             if scene.still && voice.is_idle() {
-                self.begin(scene, voice, rng);
+                self.begin(scene, avoids, voice, rng);
             }
         }
         None
     }
 
-    fn begin(&mut self, scene: &Scene, voice: &mut Voice, rng: &mut Rng) {
+    fn begin(&mut self, scene: &Scene, avoids: &dyn Fn(&Creature) -> bool, voice: &mut Voice, rng: &mut Rng) {
         let (world, defs, now) = (scene.world, scene.defs, scene.now);
         let Some(here) = world.pos else { return };
         let mut near: Vec<_> = world
             .visible_creatures()
             .filter(|c| c.kind == CreatureKind::Player && c.id != world.player_id)
             .filter(|c| c.pos.z == here.z && c.pos.distance(here) <= defs.within)
-            .filter(|c| !self.began.contains_key(&c.name.to_lowercase()) && !scene.people.tie(&c.name).grudge())
+            .filter(|c| !self.began.contains_key(&c.name.to_lowercase()) && !avoids(c))
+            .filter(|c| {
+                let tie = scene.people.tie(&c.name);
+                !tie.grudge() && super::company::can_approach(c, tie)
+            })
             .collect();
         near.sort_by_key(|c| (!scene.people.tie(&c.name).good(), c.pos.distance(here), c.id));
         let Some(them) = near.first() else { return };
@@ -1039,10 +1053,29 @@ impl Brain {
         let stand_until = {
             let people = self.shared.people.borrow();
             let tie = |name: &str| people.tie(name);
+            // A hunt or the decision to leave can outlast the visible skull.
+            let against = self.shared.bands.borrow().against(self.shared.owner).map(str::to_owned);
+            let avoids = |other: &Creature| {
+                self.skull_hunt.target() == Some(other.id)
+                    || self.skull_hunt.tracking.after(&other.name)
+                    || self.reflexes.target() == Some(other.id)
+                    || against.as_ref().is_some_and(|name| name.eq_ignore_ascii_case(&other.name))
+                    || matches!(
+                        self.skulls.get(&other.name.to_lowercase()),
+                        Some(super::skulls::Decision::Left { until, .. }) if now < *until
+                    )
+            };
             let clock = (self.clock)() as u64;
             let met = |name: &str, named| said_hello(&self.shared.partners, world, bots, (name, named), clock);
             let scene = reactions::Scene { world, personality: &self.personality, bots, tie: &tie, met: &met, now };
-            let greets = self.reactions.tick(&self.behavior.reactions, &scene, &mut self.voice, &mut self.rng, out);
+            let greets = self.reactions.tick_avoiding(
+                &self.behavior.reactions,
+                &scene,
+                &avoids,
+                &mut self.voice,
+                &mut self.rng,
+                out,
+            );
             let talks = self.behavior.talk.as_ref().zip(about_me.as_ref()).and_then(|(defs, (facts, still))| {
                 let (social, people) = (self.personality.social, &*people);
                 let scene = Scene {
@@ -1059,7 +1092,7 @@ impl Brain {
                     now,
                     clock,
                 };
-                let pause = self.talker.tick(&scene, &mut self.voice, &mut self.rng);
+                let pause = self.talker.tick_avoiding(&scene, &avoids, &mut self.voice, &mut self.rng);
                 if can_answer {
                     self.talker.speak(&scene, news, &mut self.voice, &mut self.channel_rng);
                 }
@@ -1727,6 +1760,18 @@ mod tests {
         assert_eq!(said, 2);
         s.hears("how many dragons fit in a house Me?");
         assert!(s.says(12.0).is_empty());
+    }
+
+    #[test]
+    fn small_talk_skips_the_nearest_stranger_with_a_skull() {
+        let mut s = Setup::new();
+        s.still = true;
+        s.defs.strangers = 1.0;
+        s.world.creatures.get_mut(&20).unwrap().skull = ot_game::Skull::Red;
+        s.another_player();
+        let said = s.says(300.0);
+        assert_eq!(said.len(), 1);
+        assert!(s.talker.began.contains_key("other"));
     }
 
     #[test]

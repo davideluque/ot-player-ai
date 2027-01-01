@@ -75,6 +75,8 @@ struct Pending {
     person_id: u32,
     created: f64,
     due: f64,
+    /// They said hello, possibly while the bot was already typing.
+    answering: bool,
     /// The other player said the bot's name: it would be rude not to answer.
     named: bool,
     /// The line being typed, once the bot has made up its mind to speak.
@@ -238,6 +240,7 @@ impl Reactions {
                 self.met.insert((def.name.clone(), key), now);
                 // Already about to say something to them: that will do for an answer.
                 if let Some(pending) = self.pending.iter_mut().find(|p| p.person_id == other_id) {
+                    pending.answering = true;
                     pending.named |= named;
                     if let Some(line) = hearing.take() {
                         pending.replies.push(line.expecting(false));
@@ -253,6 +256,7 @@ impl Reactions {
                         person_id: other_id,
                         created: now,
                         due,
+                        answering: true,
                         named,
                         line: None,
                     });
@@ -275,11 +279,33 @@ impl Reactions {
         rng: &mut Rng,
         out: &mut Vec<Deed>,
     ) -> Option<f64> {
+        self.tick_avoiding(defs, scene, &|_| false, voice, rng, out)
+    }
+
+    pub(super) fn tick_avoiding(
+        &mut self,
+        defs: &[ReactionDef],
+        scene: &Scene,
+        avoids: &dyn Fn(&Creature) -> bool,
+        voice: &mut Voice,
+        rng: &mut Rng,
+        out: &mut Vec<Deed>,
+    ) -> Option<f64> {
         let (Some(me), Some(here)) = (scene.world.me(), scene.world.pos) else { return None };
         let now = scene.now;
         let can_greet = |other: &Creature| {
             other.health_percent > 0 && !super::hunting::is_badly_hurt(other, scene.personality.social)
         };
+        let can_start = |other: &Creature, tie| !avoids(other) && company::can_approach(other, tie);
+        // A skull can appear between choosing a greeting and saying it.
+        let met = &mut self.met;
+        self.pending.retain(|p| {
+            let person = scene.world.creatures.get(&p.person_id).filter(|_| !p.answering);
+            let Some(c) = person.filter(|c| !can_start(c, (scene.tie)(&c.name))) else { return true };
+            // Not greeted after all: another time, without the skull, they may be.
+            met.remove(&(defs[p.reaction].name.clone(), c.name.to_lowercase()));
+            false
+        });
         if now >= self.next_look {
             self.next_look = now + LOOK_EVERY_SECONDS;
             self.forget_the_old(defs, now);
@@ -289,13 +315,14 @@ impl Reactions {
                     .visible_creatures()
                     .filter(|c| c.kind == CreatureKind::Player && c.id != me.id)
                     .filter(|c| c.pos.z == here.z && c.pos.distance(here) <= def.within)
-                    .filter(|c| can_greet(c))
+                    .filter(|c| can_greet(c) && !self.recently(def, &c.name, now))
+                    .filter(|c| {
+                        let tie = (scene.tie)(&c.name);
+                        can_start(c, tie) && is_for(def, tie, defs)
+                    })
                     .map(|c| (c.id, c.name.clone(), c.pos))
                     .collect();
                 for (id, name, at) in near {
-                    if self.recently(def, &name, now) || !is_for(def, (scene.tie)(&name), defs) {
-                        continue;
-                    }
                     // Considered once per meeting, whatever the dice say.
                     self.met.insert((def.name.clone(), name.to_lowercase()), now);
                     if self.pending.iter().any(|p| p.person_id == id) {
@@ -310,6 +337,7 @@ impl Reactions {
                             person_id: id,
                             created: now,
                             due,
+                            answering: false,
                             named: false,
                             line: None,
                         });
@@ -415,7 +443,7 @@ mod tests {
     use super::*;
     use crate::brain::data::Behavior;
     use crate::world::tests::{creature, world};
-    use ot_game::Report;
+    use ot_game::{Report, Skull};
 
     const DATA: &str = r#"
 [goal.idle]
@@ -680,6 +708,50 @@ say = ["{name}! my friend"]
         s.defs = Behavior::from_sources(&sources, &[], crate::profile::rules()).unwrap().reactions;
         s.ties = vec![("Ana Lind", Tie::Friend), ("Bruno", Tie::Rival)];
         s
+    }
+
+    #[test]
+    fn only_friends_and_partners_get_a_first_hello_with_a_public_skull() {
+        for (skull, tie, expected) in [
+            (Skull::Red, Tie::Stranger, None),
+            (Skull::White, Tie::Stranger, None),
+            (Skull::Black, Tie::Stranger, None),
+            (Skull::Red, Tie::Friend, Some("Ana! my friend")),
+            (Skull::Red, Tie::Partner, Some("Ana! my friend")),
+            (Skull::None, Tie::Stranger, Some("hi Ana")),
+            (Skull::Yellow, Tie::Stranger, Some("hi Ana")),
+        ] {
+            let mut s = with_friends();
+            s.ties = vec![("Ana Lind", tie)];
+            s.arrives(7, "Ana Lind", 102, 100);
+            s.world.creatures.get_mut(&7).unwrap().skull = skull;
+            s.run(0.0, 30.0);
+            assert_eq!(s.said, expected.as_slice(), "{skull:?} {tie:?}");
+        }
+    }
+
+    #[test]
+    fn a_red_skull_still_gets_an_answer() {
+        let mut s = Setup::new();
+        s.arrives(7, "Ana Lind", 102, 100);
+        s.world.creatures.get_mut(&7).unwrap().skull = Skull::Red;
+        s.hears("Ana Lind", "hello", 0.0);
+        s.run(0.0, 30.0);
+        assert_eq!(s.said, ["hey"]);
+    }
+
+    #[test]
+    fn a_skull_appearing_while_typing_stops_the_hello() {
+        let mut s = Setup::new();
+        s.arrives(7, "Ana Lind", 102, 100);
+        s.run(0.0, 2.1);
+        assert!(s.reactions.pending[0].line.is_some());
+        s.world.creatures.get_mut(&7).unwrap().skull = Skull::Red;
+        s.run(2.1, 10.0);
+        assert!(s.said.is_empty());
+        s.world.creatures.get_mut(&7).unwrap().skull = Skull::None;
+        s.run(10.0, 40.0);
+        assert_eq!(s.said, ["hi Ana"]);
     }
 
     #[test]

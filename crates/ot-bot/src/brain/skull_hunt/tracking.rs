@@ -56,7 +56,7 @@ pub(crate) fn bearing(spell: &Locate, name: &str, text: &str) -> Option<Bearing>
 }
 
 impl Tracking {
-    pub(super) fn after(&self, name: &str) -> bool {
+    pub(in crate::brain) fn after(&self, name: &str) -> bool {
         self.search.as_ref().is_some_and(|s| s.name.eq_ignore_ascii_case(name))
     }
 

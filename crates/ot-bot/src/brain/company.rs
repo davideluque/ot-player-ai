@@ -11,6 +11,7 @@ use super::pace::Sight;
 use super::pack::Pack;
 use super::pieces::Surroundings;
 use super::reflexes::Reflexes;
+use super::relations::Tie;
 use super::talk::Hearings;
 use super::temperament::People;
 use super::{band, pack, Brain, Fight, Hunt};
@@ -412,6 +413,11 @@ pub fn in_a_party(mark: PartyMark) -> bool {
 
 pub fn by_name<'a>(world: &'a World, name: &str) -> Option<&'a Creature> {
     world.visible_creatures().find(|c| c.kind == CreatureKind::Player && c.name.eq_ignore_ascii_case(name))
+}
+
+/// A public skull puts off a first word or invitation. Answers are still welcome.
+pub(super) fn can_approach(other: &Creature, tie: Tie) -> bool {
+    tie.good() || super::skull_hunt::colour(other.skull).is_none()
 }
 
 /// What stands before a name and is none itself.

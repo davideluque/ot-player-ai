@@ -756,6 +756,9 @@ pub fn gather(state: &mut Gathering, minutes: f64, ctx: &mut Ctx) -> Status {
             let standing = ctx.people.standing(name);
             (standing.score, standing.tie)
         });
+        willing.retain(|(_, mate)| {
+            company::by_name(ctx.world, &mate.name).is_none_or(|c| company::can_approach(c, ctx.people.tie(&mate.name)))
+        });
         willing.truncate(ctx.company.band_most.saturating_sub(1));
         // A line the voice could not queue will never get an answer.
         willing.retain(|(_, mate)| company::say(&lines.ask, &mate.name, true, ctx.voice, ctx.rng, ctx.now));
