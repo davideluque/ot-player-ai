@@ -448,9 +448,7 @@ impl Brain {
             };
             self.last_blow = player.or_else(monster).map(|c| (now, c.kind, c.name.clone()));
             let mut people = self.shared.people.borrow_mut();
-            let helper = (self.bored() || (self.mood_over() && tree::is_marked(world)))
-                && (player.is_some() || people.picked_on(by, now))
-                && !self.shared.bots.borrow().contains(&by.to_lowercase());
+            let helper = (player.is_some() || people.picked_on(by, now)) && self.had_it_coming(world, by);
             if helper && !people.picked_on(by, now) {
                 people.excuse_replies(by, now, duel::LET_GO_SECONDS);
             }

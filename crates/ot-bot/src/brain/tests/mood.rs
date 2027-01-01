@@ -1073,3 +1073,34 @@ fn a_second_helper_does_not_make_the_first_guilty() {
     people.hurt("Spark", 8.0);
     assert_eq!(people.standing("Spark").hurt, 1);
 }
+
+#[test]
+fn a_helpers_blocked_blow_is_no_wrong_either_but_only_once_it_has_picked_on_somebody() {
+    for picked in [true, false] {
+        let (mut brain, mut world) = visitor_with_chat();
+        if picked {
+            assert!(strike(&mut brain, &world));
+        } else {
+            world.creatures.remove(&ANA);
+            turn(&mut brain, &world, 1.0);
+        }
+        assert!(brain.bored());
+        assert_eq!(brain.shared.bands.borrow().mood_bot.is_some(), picked);
+        let at = world.pos.unwrap().offset(1, 0).unwrap();
+        appears(&mut world, ANA + 1, "Spark", at);
+        let hit = Event::Message {
+            class: ot_game::Notice::Event,
+            text: "You lose 2 hitpoints due to an attack by Spark.".into(),
+        };
+        // The first and the last one are blocked: a black square and no message.
+        for (at, lands) in [(4.0, false), (5.0, true), (7.0, true), (9.0, true), (11.5, false)] {
+            let mut events = vec![Event::AttackedBy { id: ANA + 1 }];
+            if lands {
+                events.push(hit.clone());
+            }
+            brain.on_events(&world, &events, at);
+            turn(&mut brain, &world, at);
+            assert_eq!(brain.shared.people.borrow().standing("Spark").hurt > 0, !picked, "{at}");
+        }
+    }
+}

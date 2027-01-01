@@ -718,7 +718,12 @@ impl Brain {
         for &(id, last) in &nearby.blows {
             if let Some(attacker) = world.creatures.get(&id) {
                 // An answer to our own attack is no wrong, so it matters when it came.
-                people.hurt(&attacker.name, self.reflexes.last_struck_by(id).unwrap_or(last));
+                let at = self.reflexes.last_struck_by(id).unwrap_or(last);
+                // A blocked blow comes without a message, so it is excused here.
+                if self.had_it_coming(world, &attacker.name) && !people.picked_on(&attacker.name, at) {
+                    people.excuse_replies(&attacker.name, at, LET_GO_SECONDS);
+                }
+                people.hurt(&attacker.name, at);
             }
         }
         let brave = self.personality.brave;

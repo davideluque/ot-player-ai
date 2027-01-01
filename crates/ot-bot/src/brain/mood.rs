@@ -72,6 +72,16 @@ impl Brain {
         matches!(self.mood, Mood::Bored { .. })
     }
 
+    /// Whoever strikes a bot that has picked on somebody comes to their aid, and does no wrong.
+    pub(super) fn had_it_coming(&self, world: &World, by: &str) -> bool {
+        let picked = match &self.mood {
+            Mood::Bored { victims, .. } => !victims.is_empty(),
+            Mood::Over { .. } => tree::is_marked(world),
+            _ => false,
+        };
+        picked && !self.shared.bots.borrow().contains(&by.to_lowercase())
+    }
+
     pub(super) fn mood_over(&self) -> bool {
         matches!(self.mood, Mood::Over { .. })
     }
@@ -131,7 +141,7 @@ impl Brain {
             return false;
         }
         shared.bands.borrow_mut().mood_day = Some(day);
-        shared.bands.borrow_mut().mood_bot = Some((shared.name.clone(), clock + seconds));
+        shared.bands.borrow_mut().mood_bot = None;
         shared.bands.borrow_mut().mood_pair = None;
         self.mood = Mood::Bored { day, until: clock + seconds, victims: Vec::new(), prey: None };
         self.temper = self.temper.turned_naughty();
@@ -141,7 +151,7 @@ impl Brain {
 
     // Count the attack order too. The server may land the first blow before our next turn.
     pub(super) fn remember_victim(&mut self, world: &World) {
-        let Mood::Bored { victims, prey, .. } = &mut self.mood else { return };
+        let Mood::Bored { until, victims, prey, .. } = &mut self.mood else { return };
         // The hunt may have watched the old target again just before giving up.
         if let Some(previous) = prey {
             self.pack.unwatch(previous.id);
@@ -153,6 +163,7 @@ impl Brain {
                     self.shared.bands.borrow_mut().mood_pair = Some((self.shared.name.clone(), c.name.clone()));
                 }
                 victims.push(c.name.clone());
+                self.shared.bands.borrow_mut().mood_bot = Some((self.shared.name.clone(), *until));
             }
             self.pack.unwatch(c.id);
             Prey::seen(world, c)
