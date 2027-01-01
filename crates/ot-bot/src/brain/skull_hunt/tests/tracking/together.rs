@@ -877,7 +877,7 @@ fn walk(brain: &mut Brain, world: &mut World, other: &mut Brain, view: &mut Worl
 fn from_login_to_two_blows_and_back_to_their_own_plans() {
     let (mut ben, mut world) = leader();
     let (mut cam, mut view) = friend(&ben, 2, "Cam");
-    know_road(&mut ben, &mut world, 60, &[120]);
+    know_road(&mut ben, &mut world, 60, &[122]);
     cam.shared.knowledge = Rc::clone(&ben.shared.knowledge);
     cam.mover = crate::mover::Mover::new(Rc::clone(&cam.shared.knowledge));
     stand_at(&mut view, Position::new(115, 101, 7));
@@ -907,35 +907,35 @@ fn from_login_to_two_blows_and_back_to_their_own_plans() {
     let Event::Message { class, text } = answer(&world, "Ana", false) else { unreachable!() };
     frame(&mut ben, &mut world, 917.5, [Report::TextMessage { class, text }]);
     let mut steps = 0;
-    for second in 918..925 {
+    for second in 918..927 {
         let now = f64::from(second);
         let moved = walk(&mut ben, &mut world, &mut cam, &mut view, now);
-        assert_eq!(moved, second < 923);
+        assert_eq!(moved, second < 925);
         steps += usize::from(walk(&mut cam, &mut view, &mut ben, &mut world, now + 0.5));
     }
-    assert_eq!(world.pos, Some(Position::new(120, 100, 7)));
+    assert_eq!(world.pos, Some(Position::new(122, 100, 7)));
     assert!(steps >= 3 && world.pos.unwrap().distance(view.pos.unwrap()) <= 2);
     // Plain view, no passage. Only Ben has witnessed the login.
     for w in [&mut world, &mut view] {
-        appears(w, ANA, "Ana", Position::new(119, 100, 7));
+        appears(w, ANA, "Ana", Position::new(121, 100, 7));
         w.creatures.get_mut(&ANA).unwrap().speed = w.rules.walking.speed_at(39);
     }
     let mut began = None;
     let mut joined = false;
     for half in 0..=62 {
-        let now = 926.0 + f64::from(half) / 2.0;
+        let now = 928.0 + f64::from(half) / 2.0;
         if turn(&mut ben, &world, now).contains(&Deed::Attack(ANA)) {
-            assert!((927.5..=931.0).contains(&now));
+            assert!((929.5..=933.0).contains(&now));
             began = Some(now);
             frame(&mut ben, &mut world, now, [Report::CreatureSkull { id: ME, skull: Skull::White }]);
             frame(&mut cam, &mut view, now, [Report::CreatureSkull { id: FRIEND, skull: Skull::White }]);
         }
-        if now == 956.0 {
+        if now == 958.0 {
             cam.rng = willing();
         }
         let out = turn(&mut cam, &view, now);
         if out.contains(&Deed::Attack(ANA)) {
-            assert!(now >= 956.0 && now >= began.unwrap() + 1.5);
+            assert!(now >= 958.0 && now >= began.unwrap() + 1.5);
             joined = true;
             break;
         }
@@ -945,7 +945,7 @@ fn from_login_to_two_blows_and_back_to_their_own_plans() {
     assert_eq!(ben.shared.bands.borrow().sent_against("Ana"), 2);
     world.creatures.get_mut(&ANA).unwrap().visible = false;
     let mut left = [false; 2];
-    for second in 958..=964 {
+    for second in 960..=966 {
         for (i, (bot, w)) in [(&mut ben, &mut world), (&mut cam, &mut view)].into_iter().enumerate() {
             let out = turn(bot, w, f64::from(second));
             no_blow(&out);
