@@ -25,6 +25,7 @@ struct Search {
     until: f64,
     since: f64,
     from: Option<Position>,
+    resume: Option<Position>,
     gathering: Option<Gathering>,
     looking_back: LookingBack,
     alone: bool,
@@ -163,6 +164,38 @@ impl Brain {
         self.skull_hunt.tracking.search.as_ref().is_some_and(|s| s.from.is_some())
     }
 
+    /// Only on the way there. Once the player appears, the ordinary meeting rules apply.
+    pub(in crate::brain) fn searching_alone(&self) -> bool {
+        self.skull_hunt.tracking.search.as_ref().is_some_and(|s| {
+            s.from.is_some()
+                && s.gathering.is_none()
+                && s.seen.is_none()
+                && !self.shared.bands.borrow().leads(self.shared.owner)
+        })
+    }
+
+    pub(in crate::brain) fn search_defence(
+        &mut self,
+        world: &World,
+        hunter: &hunting::Hunter,
+        monsters: &[u32],
+        urge: Option<&reflexes::Urge>,
+    ) {
+        match urge {
+            None if !self.reflexes.is_hunted() => return,
+            Some(reflexes::Urge::Fight { id }) if monsters.contains(id) && self.searching_alone() => {}
+            _ => return self.end_search(OTHER_THINGS),
+        }
+        if self.driven_off_by_monsters(world, hunter, monsters) {
+            return self.end_search(UNDER_ATTACK);
+        }
+        // Save the destination before the alarm hands the mover to ordinary defence.
+        if let Some(s) = self.skull_hunt.tracking.search.as_mut().filter(|_| !self.alarmed) {
+            s.resume = self.mover.goal();
+            self.mover.stop();
+        }
+    }
+
     pub(in crate::brain) fn notice_sought_player(&mut self, world: &World, now: f64) {
         let hunt = &mut self.skull_hunt;
         hunt.now = now;
@@ -192,6 +225,9 @@ impl Brain {
             return;
         }
         self.skull_hunt.fighting.retain(|_, until| now < *until);
+        let alone = self.searching_alone();
+        let mut hurt = false;
+        let mut monster_hit = false;
         for event in events {
             if let Event::CreatureHealth { id, old, new } = *event {
                 // Once we attack, the health bar alone cannot distinguish our own blows.
@@ -211,16 +247,36 @@ impl Brain {
                 }
             }
             let Some(s) = &mut tracking.search else { continue };
-            if matches!(event, Event::AttackedBy { .. } | Event::Died)
-                || matches!(event, Event::HealthChanged { old, new } if new < old)
-            {
-                return self.end_search(UNDER_ATTACK);
-            }
-            if let Event::Message { class: Notice::Look, text } = event {
-                if s.cast.is_some_and(|at| now - at <= 5.0) && s.answer.is_none() {
+            match event {
+                Event::AttackedBy { id }
+                    if alone && world.creatures.get(id).is_some_and(|c| c.kind == CreatureKind::Monster) =>
+                {
+                    monster_hit = true
+                }
+                Event::AttackedBy { .. } | Event::Died => return self.end_search(UNDER_ATTACK),
+                Event::HealthChanged { old, new } if new < old => {
+                    if !alone || f64::from(*new) < STILL_WELL * f64::from(world.stats.max_health) {
+                        return self.end_search(UNDER_ATTACK);
+                    }
+                    hurt = true;
+                }
+                Event::Message { class: Notice::Look, text }
+                    if s.cast.is_some_and(|at| now - at <= 5.0) && s.answer.is_none() =>
+                {
                     s.answer = bearing(spell, &s.name, text);
                 }
+                _ => {}
             }
+        }
+        // The attacking square can come after the loss of health in the same frame.
+        let still_attacking = |c: &Creature| {
+            c.kind == CreatureKind::Monster
+                && c.health_percent > 0
+                && world.pos.is_some_and(|here| c.pos.z == here.z)
+                && self.reflexes.struck_lately(c.id, &self.behavior.reflexes, now)
+        };
+        if hurt && !monster_hit && !world.visible_creatures().any(still_attacking) {
+            self.end_search(UNDER_ATTACK);
         }
     }
 
@@ -286,18 +342,24 @@ impl Brain {
         }
         drop(bands);
         let low = self.needy || self.wont_mend || self.spent || world.stats.mana < spell.mana;
+        // Once it has set out, the ordinary checks say whether it is well enough to fight.
+        let hurt = if s.from.is_some() {
+            reflexes::health_share(world) < STILL_WELL
+        } else {
+            world.stats.health < world.stats.max_health
+        };
         let away = self.journey.is_some()
             || self.break_for.is_some()
             || (s.from.is_none()
                 && self.mover.goal().is_some_and(|to| eye.knowledge.city_index(to) != eye.knowledge.city_index(here)));
         if busy
             || low
+            || hurt
             || away
             || self.unload
             || world.trading
             || self.giving_way(now)
             || world.stats.level < spell.level
-            || world.stats.health < world.stats.max_health
             || world.conditions.has(Condition::InProtectionZone)
             || self.skull_hunt.crowded
             || !self.trail_safe(world, s.from.unwrap_or(here), here)
@@ -572,6 +634,9 @@ impl Brain {
         let here = world.pos.ok_or(LOST_SIGHT)?;
         let owner = self.shared.owner;
         let s = self.skull_hunt.tracking.search.as_mut().ok_or(NO_HUNT)?;
+        if let Some(goal) = s.resume.take() {
+            self.mover.go(goal, 0, now);
+        }
         if let Some(gathering) = &mut s.gathering {
             let mut bands = self.shared.bands.borrow_mut();
             if !gathering.assembled(&mut bands, owner, world, now, out)? {

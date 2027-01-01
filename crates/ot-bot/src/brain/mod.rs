@@ -1015,7 +1015,6 @@ impl Brain {
         let mut fight = self.assess_threats(world, here, &nearby, &hunt, walking, &mut people, now, out);
         let (urge, asked_lately) = self.react_to_danger(world, &hunt, &mut fight, &mut people, &is_bot, now, out);
         if let Some(urge) = urge {
-            self.end_search(skull_hunt::OTHER_THINGS);
             self.act_on_urge(world, urge, now, out);
             self.pursued(world, &mut people, now, &out[before..]);
             return;

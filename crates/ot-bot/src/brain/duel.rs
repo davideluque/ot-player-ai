@@ -890,9 +890,18 @@ impl Brain {
             self.skull_hunt.tracking.consider(index, now);
         }
         let search = (searching || due.is_some()).then(|| {
-            // Before departure the last monster may have fallen since the previous turn.
-            let under_attack = if searching { self.reflexes.is_hunted() } else { attacked };
-            self.search_choice(&eye, people, armed, occupied || short || under_attack, now)
+            let interrupted = if self.searching_alone() {
+                // The last monster can still be our target until the alarm clears this turn.
+                let other_fight = self
+                    .reflexes
+                    .target()
+                    .is_some_and(|id| world.creatures.get(&id).is_none_or(|c| c.kind != CreatureKind::Monster));
+                busy || self.reflexes.helping.is_some() || other_fight
+            } else {
+                // The last monster may have fallen since the previous turn.
+                occupied || attacked
+            };
+            self.search_choice(&eye, people, armed, interrupted || short, now)
         });
         let request = self.request_for_help(world, &eye, here, may_fight, people, now);
         if let Some(id) = stopped {
