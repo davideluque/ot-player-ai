@@ -139,7 +139,9 @@ const MIGRATIONS: [&str; 9] = [
 pub enum What {
     Helped,
     Attacked,
-    /// Took something out of the body of what the bot had killed.
+    /// Took loot, but the bot cannot be sure it was theft.
+    TookLoot,
+    /// The bot saw this one take from its own fresh kill.
     Stole,
     /// Was at the bot when it died.
     Killed,
@@ -156,10 +158,11 @@ pub enum What {
 }
 
 impl What {
-    const ALL: [What; 9] = [
+    const ALL: [What; 10] = [
         What::Helped,
         What::Attacked,
         What::Stole,
+        What::TookLoot,
         What::Killed,
         What::Avenged,
         What::PickedOn,
@@ -172,7 +175,7 @@ impl What {
         match self {
             What::Helped => "helped",
             What::Attacked => "attacked",
-            What::Stole => "stole",
+            What::Stole | What::TookLoot => "stole",
             What::Killed => "killed",
             What::Avenged => "avenged",
             What::PickedOn => "picked_on",
@@ -182,8 +185,22 @@ impl What {
         }
     }
 
-    pub fn parse(name: &str) -> Option<Self> {
+    // Older "stole" notes include guesses. Keep their meaning for standing, talk
+    // and the dashboard, but only a new, distinct entry can supply a grudge.
+    fn stored_as(self) -> &'static str {
+        if self == What::Stole {
+            "stole_from_kill"
+        } else {
+            self.name()
+        }
+    }
+
+    fn from_storage(name: &str) -> Option<Self> {
         // One that a later version wrote is left out, not stumbled over.
+        Self::ALL.into_iter().find(|what| what.stored_as() == name)
+    }
+
+    pub fn parse(name: &str) -> Option<Self> {
         Self::ALL.into_iter().find(|what| what.name() == name)
     }
 
@@ -193,7 +210,7 @@ impl What {
             What::Helped | What::Healed | What::Gave => 1.0,
             What::Hunted => 0.5,
             What::Attacked => -3.0,
-            What::Stole => -2.0,
+            What::Stole | What::TookLoot => -2.0,
             What::Killed => -6.0,
             What::Avenged => 5.0,
             What::PickedOn => 0.0,
@@ -250,7 +267,7 @@ impl Bond {
             // A potion and a present are help as well.
             What::Helped | What::Healed | What::Gave => self.helped += 1,
             What::Attacked => self.hurt += 1,
-            What::Stole => self.stole += 1,
+            What::Stole | What::TookLoot => self.stole += 1,
             What::Killed => self.killed += 1,
             What::PickedOn | What::Hunted | What::Avenged => {}
         }
@@ -801,7 +818,7 @@ fn read(db: &Connection, world: &str, now: u64) -> Result<HashMap<String, Rememb
             _ => None,
         };
         let (what, at): (String, i64) = (row.get(2)?, row.get(3)?);
-        Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?, What::parse(&what), at as u64, place))
+        Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?, What::from_storage(&what), at as u64, place))
     })?;
     for row in rows {
         let (bot, name, what, at, place) = row?;
@@ -933,7 +950,7 @@ fn write(db: &Connection, world: &str, note: Note) -> rusqlite::Result<()> {
                 bot,
                 name.to_lowercase(),
                 name,
-                what.name(),
+                what.stored_as(),
                 at as i64,
                 place.map(|p| p.x),
                 place.map(|p| p.y),
@@ -1426,7 +1443,18 @@ mod tests {
         bond.note(What::Attacked, 0);
         bond.note(What::Killed, 0);
         assert_eq!(bond.score(0), 1.0);
-        assert!(What::ALL.iter().all(|what| What::parse(what.name()) == Some(*what)));
+        assert!(What::ALL
+            .iter()
+            .filter(|&&what| what != What::TookLoot)
+            .all(|what| What::parse(what.name()) == Some(*what)));
+    }
+
+    #[test]
+    fn older_theft_notes_keep_their_public_name_but_supply_no_proof() {
+        assert!(What::ALL.iter().all(|what| What::from_storage(what.stored_as()) == Some(*what)));
+        assert_eq!(What::from_storage("stole"), Some(What::TookLoot));
+        assert_eq!(What::parse("stole"), Some(What::Stole));
+        assert_eq!(What::TookLoot.name(), What::Stole.name());
     }
 
     #[test]

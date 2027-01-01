@@ -648,9 +648,15 @@ impl People {
 
     /// Somebody took something out of the body of what the bot had killed.
     pub fn stole(&mut self, name: &str, now: f64) {
+        self.lost_loot(name, true, now);
+    }
+
+    pub(super) fn lost_loot(&mut self, name: &str, certain: bool, now: f64) {
+        // Losing loot can itself cost a friendship. Check the tie first.
+        let theft = certain && !self.hunted_with_or_friend(name);
         self.befell(
             name,
-            What::Stole,
+            if theft { What::Stole } else { What::TookLoot },
             Story::from(format!("loses loot to {name}")).in_log(format!("{name} stole from what they killed")),
             now,
         );
@@ -725,6 +731,11 @@ impl People {
         let key = (name.to_lowercase(), what.name());
         let again = if what == What::Hunted { HUNT_AGAIN_SECONDS } else { NOTE_AGAIN_SECONDS };
         if self.noted.get(&key).is_some_and(|last| at - last < again) {
+            // The pack counts each body once. Two bodies in quick succession
+            // still count separately, even when standing and the story wait.
+            if what == What::Stole {
+                self.keep(name, what, None);
+            }
             return false;
         }
         self.noted.insert(key, at);
@@ -769,9 +780,9 @@ impl People {
         self.standing(name).tie
     }
 
-    /// The wrongs worth going after somebody for, and how long ago the last one was: a killing
-    /// or two attacks. Never what the bot brought upon itself: for an hour after it went for
-    /// anybody, those who strike it may be defending themselves or a friend.
+    /// Four points make a grudge. Its age runs from the last wrong. Leave out
+    /// the hour after the bot went for anybody, since those who strike it
+    /// may be defending themselves or a friend.
     pub(super) fn grudge(&self, name: &str) -> Option<(Tie, u64)> {
         let tie = self.tie(name);
         if !tie.grudge() {
@@ -792,8 +803,9 @@ impl People {
                     (wrongs, last) = (0, None);
                     continue;
                 }
-                What::Attacked => 1,
-                What::Killed => 2,
+                What::Stole => 1,
+                What::Attacked => 2,
+                What::Killed => 4,
                 _ => continue,
             };
             if moment.at >= self.grudges_since && moment.at >= own_doing_until && moment.name.eq_ignore_ascii_case(name)
@@ -802,7 +814,7 @@ impl People {
                 last = Some(moment.at);
             }
         }
-        Some((tie, today().checked_sub(last.filter(|_| wrongs >= 2)?)?))
+        Some((tie, today().checked_sub(last.filter(|_| wrongs >= 4)?)?))
     }
 
     #[cfg(test)]
@@ -845,7 +857,7 @@ impl People {
             let worst = match moment.what {
                 What::Killed => 1.0,
                 What::Attacked => 0.6,
-                What::Stole => 0.4,
+                What::Stole | What::TookLoot => 0.4,
                 _ => return 0.0,
             };
             worst * 0.5f64.powf(now.saturating_sub(moment.at) as f64 / SORE_HALF_SECONDS)

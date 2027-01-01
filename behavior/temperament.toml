@@ -28,7 +28,9 @@ most = 20
 # With attacks off nobody is hunted. Friends and hunting partners are always safe.
 [players.hunts]
 skulls = false
-grudges = false        # Hunt whoever killed the bot or attacked it twice, even without a skull.
+# At four points a bot may hunt a rival or enemy even without a skull.
+# A killing counts four, an attack two and a clear theft one per body.
+grudges = false
 tracks = 0.0           # Multiply the grudge chance on login or a friend's word. Needs watchlist and grudges.
 unmarked = { rival = 0.15, enemy = 0.4 } # Halved each week since the last wrong.
 red = { stranger = 0.6, rival = 0.75, enemy = 0.9 }

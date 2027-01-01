@@ -206,6 +206,9 @@ impl Brain {
         self.reflexes.update_truces(world, now);
         self.reflexes.on_events(events, world.rules, now);
         self.pack.on_events(events, world.rules, now);
+        if self.behavior.hunts.grudges {
+            self.pack.watch_company(world);
+        }
         if self.pack.shops.balance_heard_at() == now {
             self.shared.savings.set(self.pack.shops.balance());
             let mut people = self.shared.people.borrow_mut();

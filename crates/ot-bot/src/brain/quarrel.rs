@@ -150,8 +150,9 @@ pub struct Quarrels {
 
 impl Brain {
     pub(super) fn remember_theft(&mut self, now: f64) {
-        if let Some(thief) = self.pack.robbed_by.take() {
-            self.shared.people.borrow_mut().stole(&thief, now);
+        if let Some((thief, fresh)) = self.pack.robbed_by.take() {
+            let certain = self.behavior.hunts.grudges && fresh && !self.hunts_beside(&thief);
+            self.shared.people.borrow_mut().lost_loot(&thief, certain, now);
             if !self.goes_along_with(&thief) {
                 let patient = self.personality.patient;
                 self.quarrels.wronged(&thief, Wrong::Stole, patient, &mut self.rng, now);

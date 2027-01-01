@@ -897,7 +897,12 @@ impl Brain {
         self.mood_day(world);
         self.see_party(world, false);
         self.report_company(now);
+        self.pack.grudges = self.behavior.hunts.grudges;
         self.live(world, now, out);
+        // Check company while the bot is still at the body.
+        if self.behavior.hunts.grudges {
+            self.remember_theft(now);
+        }
         self.remember_victim(world);
         self.report_company(now);
         self.finish_depot_tick(world, now);
@@ -991,7 +996,9 @@ impl Brain {
         out.append(&mut self.outbox);
         self.shared.people.borrow_mut().here = world.pos;
         self.answer_complaints(now, out);
-        self.remember_theft(now);
+        if !self.behavior.hunts.grudges {
+            self.remember_theft(now);
+        }
         self.see_to_gear(world, now, out);
         let (hunt_share, hunt_pace) = self.update_needs(world, now);
 

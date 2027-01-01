@@ -52,6 +52,23 @@ Set `bots.on_real_players` to override the behaviour files.
 - `full` lets bots start fights under the same rules they use with each
   other. This choice belongs to the owner.
 
+Under `[players.hunts]` in `behavior/temperament.toml`, `grudges` defaults to
+false. With it enabled under `defend` or `full`, a bot may hunt a rival or
+enemy without a skull at four points. Killing the bot counts four, attacking
+it counts two and taking loot from a fresh kill counts one per body.
+An attack and two thefts are enough.
+
+For a theft to count, the bot must have watched the monster from full
+health to death with no other player in sight on that floor. Only one
+player may have come within reach of the open body before the loss.
+The bot uses the profile's estimate of how long the kill belongs to it.
+Friends, hunting companions and party members are exempt. Older theft
+notes lack these checks and give no points.
+
+The bot ignores wrongs for an hour after it starts a fight with a player.
+The chance of a hunt halves each week since the last wrong. Revenge
+settles the score.
+
 Under `[players.mood]` in `behavior/temperament.toml`, both `on` and `players`
 default to false. With both enabled, even under `defend`, one bot can pick
 a fight with one real player per server day for up to 90 seconds.

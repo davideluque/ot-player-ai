@@ -51,14 +51,87 @@ fn old_wrongs_still_count_for_standing_but_cannot_supply_even_one_attack_for_a_h
 }
 
 #[test]
+fn an_attack_and_two_thefts_count_only_from_the_cutoff() {
+    let since = today() - 60;
+    let mut bond = Bond::default();
+    bond.note(What::Attacked, since);
+    let mut memory = Remembered { bonds: vec![("Foe".into(), bond)], grudges_since: Some(since), ..Default::default() };
+    for (what, at, enough) in [
+        (What::Stole, since - 1, false),
+        (What::Attacked, since, false),
+        (What::Stole, since + 1, false),
+        (What::Stole, since + 2, true),
+        (What::Avenged, since + 3, false),
+    ] {
+        memory.moments.push(Moment { what, name: "Foe".into(), at, place: None });
+        assert_eq!(People::remember(memory.clone(), None).grudge("Foe").is_some(), enough);
+    }
+}
+
+#[test]
+fn only_sure_thefts_count_even_when_four_bodies_fall_in_quick_succession() {
+    for (enabled, certain, counts) in [(true, true, true), (true, false, false), (false, true, false)] {
+        let (mut brain, _) = meeting(Skull::None);
+        Rc::make_mut(&mut brain.behavior).hunts.grudges = enabled;
+        for n in 1..=4 {
+            brain.pack.robbed_by = Some(("Visitor".into(), certain));
+            brain.remember_theft(f64::from(n) * 10.0);
+            let people = brain.shared.people.borrow();
+            assert_eq!(people.standing("Visitor").stole, 1);
+            assert_eq!(people.grudge("Visitor").is_some(), counts && n == 4);
+        }
+    }
+}
+
+#[test]
+fn losing_a_friendship_over_loot_does_not_make_that_loss_a_theft() {
+    let mut people = People::default();
+    people.helped("Visitor", 0.0);
+    people.helped("Visitor", 200.0);
+    assert_eq!(people.tie("Visitor"), Tie::Friend);
+    people.stole("Visitor", 400.0);
+    assert_eq!(people.tie("Visitor"), Tie::Stranger);
+    for n in 1..=3 {
+        people.stole("Visitor", 400.0 + f64::from(n) * 200.0);
+    }
+    assert!(people.tie("Visitor").grudge());
+    assert!(people.grudge("Visitor").is_none());
+}
+
+#[test]
+fn taking_loot_while_hunting_together_never_supplies_a_grudge() {
+    use crate::brain::band::tests::mate;
+
+    let (mut brain, world) = meeting(Skull::None);
+    Rc::make_mut(&mut brain.behavior).hunts.grudges = true;
+    {
+        let mut bands = brain.shared.bands.borrow_mut();
+        bands.report(2, mate("Companion", 40, false, true));
+        bands.begin(brain.shared.owner, world.pos.unwrap(), vec![2]);
+        assert!(bands.answer(2, true));
+    }
+    assert!(brain.goes_along_with("Companion"));
+    for n in 1..=4 {
+        brain.pack.robbed_by = Some(("Companion".into(), true));
+        brain.remember_theft(f64::from(n) * 200.0);
+    }
+    brain.shared.bands.borrow_mut().dissolve(brain.shared.owner);
+    assert!(!brain.goes_along_with("Companion"));
+    let people = brain.shared.people.borrow();
+    assert!(people.tie("Companion").grudge());
+    assert!(people.grudge("Companion").is_none());
+}
+
+#[test]
 fn the_bot_needs_its_own_dated_wrong_and_a_grudge_that_still_stands() {
     for (what, times, attacks) in [
         (What::Attacked, 0, false),
         (What::Attacked, 1, false),
         (What::Attacked, 2, true),
         (What::Killed, 1, true),
-        // Who took something the bot can only guess.
-        (What::Stole, 9, false),
+        (What::Stole, 3, false),
+        (What::Stole, 4, true),
+        (What::TookLoot, 9, false),
     ] {
         let (mut brain, world) = gate_meeting(Skull::None);
         remember(&brain, &vec![what; times], vec![moment(what, 0); times]);
