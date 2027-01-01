@@ -313,13 +313,19 @@ struct Truce {
     until: f64,
 }
 
+struct PlayerBlows {
+    last: f64,
+    /// The most recent pair close enough to count as going on.
+    pair: Option<(f64, f64)>,
+}
+
 #[derive(Default)]
 pub struct Reflexes {
     truces: Vec<Truce>,
     /// Who struck at the bot, and when last.
     attackers: HashMap<u32, f64>,
-    /// Last distinct player blow and whether they went on. This alone never gives us a target.
-    player_blows: HashMap<u32, (f64, bool)>,
+    /// Distinct blows. This alone never gives us a target.
+    player_blows: HashMap<u32, PlayerBlows>,
     /// Only while answering a friend's live call. Never recorded as a blow at us.
     pub(super) helping: Option<u32>,
     /// When the server last told of a blow by each player.
@@ -1834,21 +1840,25 @@ impl Reflexes {
             return false;
         }
         // A change of floor ends the fight, but we remember a persistent attacker for a minute.
-        self.player_blows.retain(|_, (last, _)| now - *last < 60.0);
-        let mut repeated = false;
-        if let Some(&(last, went_on)) = self.player_blows.get(&id) {
+        self.player_blows.retain(|_, blows| now - blows.last < 60.0);
+        let mut repeated = None;
+        if let Some(&PlayerBlows { last, pair }) = self.player_blows.get(&id) {
             if now - last < 0.5 {
                 return false; // Several notices of the same blow.
             }
-            repeated = went_on || now - last <= LET_GO_SECONDS;
+            repeated = if now - last <= LET_GO_SECONDS { Some((last, now)) } else { pair };
         }
-        self.player_blows.insert(id, (now, repeated));
+        self.player_blows.insert(id, PlayerBlows { last: now, pair: repeated });
         self.attackers.insert(id, now + PLAYER_BLOW_LINGERS_SECONDS);
         true
     }
 
     pub(super) fn went_on(&self, id: u32) -> bool {
-        self.player_blows.get(&id).is_some_and(|&(_, repeated)| repeated)
+        self.repeated_blows(id).is_some()
+    }
+
+    pub(super) fn repeated_blows(&self, id: u32) -> Option<(f64, f64)> {
+        self.player_blows.get(&id)?.pair
     }
 
     pub(super) fn they_stopped(&mut self, id: u32) {
@@ -1876,7 +1886,7 @@ impl Reflexes {
     }
 
     pub(super) fn last_landed(&self, id: u32) -> Option<f64> {
-        self.player_blows.get(&id).map(|&(at, _)| at)
+        self.player_blows.get(&id).map(|blows| blows.last)
     }
 
     /// The server tells of a burn or a poison in the words of a blow, long after the one who
@@ -1929,7 +1939,7 @@ impl Reflexes {
     /// When this player last struck, blocked or not. Only a blow that landed is kept beyond its time.
     pub(super) fn last_struck_by(&self, id: u32) -> Option<f64> {
         let at = *self.attackers.get(&id)?;
-        let landed = self.player_blows.get(&id).map(|&(last, _)| last);
+        let landed = self.last_landed(id);
         Some(landed.filter(|last| last + PLAYER_BLOW_LINGERS_SECONDS == at).unwrap_or(at))
     }
 

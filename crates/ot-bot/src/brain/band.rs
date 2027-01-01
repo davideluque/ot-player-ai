@@ -121,8 +121,6 @@ struct CompanyReport {
     free_to_search: bool,
     /// The share of the opponent's level this bot needs to join, if ready to fight.
     joins_from: Option<f64>,
-    /// The leader can disappear before this follower sees the player's reply.
-    last_hunt: Option<(String, f64)>,
     with_player: bool,
     /// The bot saw another of ours in this party before they lost sight of each other.
     with_bot: bool,
@@ -249,21 +247,10 @@ impl Bands {
         self.band_of(owner)?.against.as_deref()
     }
 
-    pub(super) fn remember_hunt(&mut self, leader: u32, name: &str, until: f64) {
-        let Some(band) = self.bands.iter().find(|b| b.leader == leader && b.goes_for(name)) else { return };
-        for id in &band.members {
-            if let Some(report) = self.company.get_mut(id) {
-                report.last_hunt = Some((name.to_owned(), until));
-            }
-        }
-    }
-
-    pub(super) fn following_against(&self, owner: u32, clock: fn() -> f64) -> Option<&str> {
+    /// Whom its leader goes for, and whom earlier leaders went for just now.
+    pub(super) fn following_against(&self, owner: u32, now: f64) -> Vec<&str> {
         let following = self.band_of(owner).filter(|b| b.leader != owner && !b.gathering);
-        following.and_then(|b| b.against.as_deref()).or_else(|| {
-            let (name, until) = self.company.get(&owner)?.last_hunt.as_ref()?;
-            (clock() < *until).then_some(name.as_str())
-        })
+        following.and_then(|b| b.against.as_deref()).into_iter().chain(self.skull_hunts.followed(owner, now)).collect()
     }
 
     pub(super) fn follows_leader(&self, owner: u32, name: &str) -> bool {
@@ -1105,7 +1092,6 @@ impl Brain {
         let owner = self.shared.owner;
         let mut bands = self.shared.bands.borrow_mut();
         let company = bands.company.entry(owner).or_default();
-        company.last_hunt.take_if(|(_, until)| (self.clock)() >= *until);
         company.people = Rc::downgrade(&self.shared.people);
         company.companion = self.company.with().map(str::to_lowercase);
         let gives_way = self.giving_way(now);

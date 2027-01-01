@@ -3,7 +3,6 @@
 use super::sightings::{Letter, News};
 use super::*;
 use crate::brain::band::{Gathering, LookingBack};
-use crate::brain::temperament::PICKED_ON_SECONDS;
 use crate::knowledge::feared;
 use crate::mover::MoveState;
 use ot_game::{rules::Locate, Direction, Notice, Report, Speech};
@@ -147,19 +146,24 @@ impl Brain {
     }
 
     pub(in crate::brain) fn notice_sought_player(&mut self, world: &World, now: f64) {
-        if let Some(name) = self.shared.bands.borrow().following_against(self.shared.owner, self.clock) {
-            if company::by_name(world, name).is_some() {
-                let mut people = self.shared.people.borrow_mut();
-                if !people.picked_on(name, now) {
-                    people.excuse_replies(name, now, PICKED_ON_SECONDS);
-                }
+        let hunt = &mut self.skull_hunt;
+        hunt.now = now;
+        let bands = self.shared.bands.borrow();
+        // A new search does not make it forget whom it followed a moment ago.
+        let mut names = bands.following_against(self.shared.owner, hunt.session + now);
+        names.retain(|name| company::by_name(world, name).is_some());
+        let search = hunt.tracking.search.as_mut();
+        if let Some(s) = search.filter(|s| s.from.is_some() && s.gathering.is_none() && s.seen.is_none()) {
+            if company::by_name(world, &s.name).is_some() {
+                s.seen = Some(now);
+                names.push(&s.name);
             }
         }
-        let Some(s) = &mut self.skull_hunt.tracking.search else { return };
-        if s.from.is_some() && s.gathering.is_none() && s.seen.is_none() && company::by_name(world, &s.name).is_some() {
-            s.seen = Some(now);
-            // Count even a blow in this frame as an answer to our own provocation.
-            self.shared.people.borrow_mut().excuse_replies(&s.name, now, PICKED_ON_SECONDS);
+        // Count even a blow in this frame as an answer to our own provocation.
+        for name in names {
+            if let Some(replies) = bands.skull_hunts.replies.get(&name.to_lowercase()) {
+                self.shared.people.borrow_mut().excuse_hunt(name, now, hunt.session, &replies.deadline);
+            }
         }
     }
 
@@ -220,6 +224,7 @@ impl Brain {
         }
         let mut bands = self.shared.bands.borrow_mut();
         bands.skull_hunts.release(&s.name, self.shared.owner, false);
+        bands.skull_hunts.end_replies(&s.name, self.skull_hunt.session + self.skull_hunt.now, false);
         if bands.against(self.shared.owner).is_some() {
             bands.dissolve(self.shared.owner);
         }
@@ -242,6 +247,11 @@ impl Brain {
         let spell = self.locator(world).ok_or(DISABLED)?;
         let s = self.skull_hunt.tracking.search.as_ref().ok_or(NO_HUNT)?;
         let name = &s.name;
+        let visible = company::by_name(world, name);
+        // Only a search that actually set out has won a roll.
+        if s.from.is_none() && visible.is_some() {
+            return Err(NO_HUNT);
+        }
         if now - s.since >= 1800.0 {
             return Err(SEARCHED_LONG);
         }
@@ -279,7 +289,6 @@ impl Brain {
         // Only use the last sighting for strength. With ambiguous identities, stay home.
         let mut known =
             world.creatures.values().filter(|c| c.kind == CreatureKind::Player && c.name.eq_ignore_ascii_case(name));
-        let visible = company::by_name(world, name);
         let foe = match visible.or_else(|| known.next()) {
             Some(c) if c.id == world.player_id || (visible.is_none() && known.next().is_some()) => return Err(UNKNOWN),
             Some(c) => duel::Opponent::seen(world, c),
@@ -315,16 +324,21 @@ impl Brain {
             }
             // A walk begun without even an estimate cannot turn speed into permission to fight.
             if s.needs_look {
-                let seen = s.seen.ok_or(NO_ANSWER)?;
+                let seen = s.seen.ok_or(NO_LEVEL)?;
                 let Some(at) = self.looks.looked_since(name, seen) else {
                     // They may still be at the edge of the screen, too far away for a look.
-                    return if now - seen < 20.0 { Ok(Choice::Wait) } else { Err(NO_ANSWER) };
+                    return if now - seen < 20.0 { Ok(Choice::Wait) } else { Err(NO_LEVEL) };
                 };
                 if world.level_read_at(name).is_none_or(|read| read < at) {
-                    return if self.looks.waits_for(world, name, now) { Ok(Choice::Wait) } else { Err(NO_ANSWER) };
+                    return if self.looks.waits_for(world, name, now) { Ok(Choice::Wait) } else { Err(NO_LEVEL) };
                 }
             }
-            self.allowed_skull(world, foe, people, now)?;
+            match self.allowed_skull(world, foe, people, now) {
+                Err(NO_LEVEL) if met.and_then(Meeting::decision_time).is_some_and(|at| now < at + WAIT_SECONDS) => {
+                    return Ok(Choice::Wait);
+                }
+                result => result?,
+            }
             // The search already won its roll, but a zero chance still rules out this fight.
             let rules = &self.behavior.hunts;
             if rules.skulls
@@ -336,7 +350,7 @@ impl Brain {
             let m = &self.skull_hunt.meetings[&name.to_lowercase()];
             let (Some(ready), Some(at)) = (m.ready, m.decide_at) else { return Err(NO_HUNT) };
             let solo = m.old_score && !m.decided && m.joining.is_none();
-            if s.from.is_none() || !solo || !eye.knowledge.walkable(foe.pos) || foe.skull == Skull::Yellow {
+            if !solo || !eye.knowledge.walkable(foe.pos) || foe.skull == Skull::Yellow {
                 return Err(NO_HUNT);
             }
             if now < at || (!ready && now < at + WAIT_SECONDS) || self.looks.waits_for(world, name, now) {
@@ -400,6 +414,7 @@ impl Brain {
                         drop(bands);
                         return self.end_search(TOO_STRONG);
                     }
+                    bands.skull_hunts.start_replies(&key, self.skull_hunt.session + now);
                     bands.skull_hunts.set_out.insert(key.clone(), clock);
                     bands.skull_hunts.travelling.insert(key);
                     drop(bands);

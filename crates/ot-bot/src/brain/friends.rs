@@ -274,12 +274,14 @@ impl Brain {
             let (_, last) = eye.attackers.iter().find(|(who, _)| *who == id)?;
             let foe = world.creatures.get(&id)?;
             let odds = duel::odds(eye, foe, people);
-            let calls = self.reflexes.went_on(id)
-                && now - last <= LET_GO_SECONDS
+            let (first, second) = self.reflexes.repeated_blows(id)?;
+            let unexcused = |at| !people.picked_on(&foe.name, at) && !people.helped_against(&foe.name, at);
+            let calls = now - last <= LET_GO_SECONDS
                 && may_fight(&foe.name)
                 && !self.mood.victim(&foe.name)
-                && !people.picked_on(&foe.name, *last)
-                && !people.helped_against(&foe.name, *last)
+                && unexcused(first)
+                && unexcused(second)
+                && unexcused(*last)
                 && !self.shared.on_island(world)
                 && !tree::keeps_away_but_for(self.left_because_of(&foe.name, now), &around, here);
             calls.then_some((foe, odds, *last, runs))
@@ -741,11 +743,29 @@ why = ["why"]
     }
 
     #[test]
+    fn the_first_blow_that_counts_is_enough_for_defence_but_not_for_help() {
+        let (mut caller, _friends) = group(1);
+        let ana = caller.world.creatures.get_mut(&ANA).unwrap();
+        ana.speed = caller.world.rules.walking.speed_at(200);
+        ana.health_percent = 100;
+        caller.brain.shared.people.borrow_mut().excuse_replies("Ana", 12.0, 60.0);
+        caller.hit("Ana", 71.0);
+        caller.tick(71.0);
+        caller.hit("Ana", 72.0);
+        caller.tick(72.0);
+        assert!(caller.brain.reflexes.went_on(ANA));
+        assert_eq!(caller.brain.duels.needs_help(), Some((ANA, true)));
+        assert!(caller.brain.shared.bands.borrow().calls.is_empty());
+        caller.hit("Ana", 73.0);
+        caller.tick(73.0);
+        assert_eq!(caller.brain.shared.bands.borrow().calls.len(), 1);
+    }
+
+    #[test]
     fn return_blows_never_bring_friends_not_even_once_the_hunt_is_forgiven() {
         for (forgiven_at, comes) in [(10.6, false), (4.0, true)] {
             let (mut caller, mut friends) = group(1);
-            caller.brain.shared.people.borrow_mut().picks_on("Ana", 0.0);
-            caller.brain.shared.people.borrow_mut().hunt_ended("ana", forgiven_at);
+            caller.brain.shared.people.borrow_mut().excuse_replies("Ana", 0.0, forgiven_at);
             // The last blow lands at 8.25.
             fight(&mut caller, &mut friends, 9);
             for tick in 37..=60 {

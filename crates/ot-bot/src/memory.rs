@@ -39,7 +39,7 @@ const BACKUPS: usize = 7;
 
 /// How the tables have changed over time, oldest first. Never change one that
 /// is there: add the next.
-const MIGRATIONS: [&str; 8] = [
+const MIGRATIONS: [&str; 9] = [
     "
     CREATE TABLE bonds (
         world TEXT NOT NULL, bot TEXT NOT NULL, who TEXT NOT NULL, name TEXT NOT NULL,
@@ -124,6 +124,13 @@ const MIGRATIONS: [&str; 8] = [
         began INTEGER NOT NULL, until INTEGER NOT NULL, died INTEGER NOT NULL,
         PRIMARY KEY (world, who)
     ) WITHOUT ROWID;
+",
+    "
+    CREATE TABLE grudge_start (since INTEGER NOT NULL);
+    -- Moments have whole seconds. Leave out even the last second of old notes.
+    INSERT INTO grudge_start SELECT max(unixepoch(), coalesce(max(at) + 1, 0)) FROM moments;
+    -- Old promises cannot be told apart. Keep their six seconds, as for a killer's mood.
+    ALTER TABLE peace ADD COLUMN mood INTEGER NOT NULL DEFAULT 1;
 ",
 ];
 
@@ -320,6 +327,8 @@ pub struct Remembered {
     pub bonds: Vec<(String, Bond)>,
     /// Oldest first.
     pub moments: Vec<Moment>,
+    /// Only wrongs recorded under the new rules can justify a hunt.
+    pub grudges_since: Option<u64>,
     /// Where it has sailed, oldest first.
     pub voyages: Vec<Voyage>,
     pub promotion: Promotion,
@@ -449,7 +458,8 @@ impl Diary {
     }
 }
 
-const LAST_BLOWS_SECONDS: u64 = 6;
+pub(crate) const TRUCE_SECONDS: u64 = 6;
+pub(crate) const HUNT_REPLY_SECONDS: u64 = 60;
 const MOOD: &str = "*mood*";
 
 #[derive(Clone, Copy, Debug)]
@@ -457,6 +467,7 @@ struct Pause {
     began: u64,
     until: u64,
     died: bool,
+    mood: bool,
 }
 
 /// One list for the whole world, on the same queue as the bots' pens.
@@ -480,7 +491,7 @@ impl Peace {
     /// Written when the fight begins, so that a crash in the middle forgets neither.
     pub fn start_mood(&mut self, name: &str, now: u64, restart: u64, seconds: u64) {
         let who = name.to_lowercase();
-        let pause = Pause { began: now, until: now + seconds, died: false };
+        let pause = Pause { began: now, until: now + seconds, died: false, mood: true };
         self.players.insert(MOOD.to_string(), Pause { until: restart, ..pause });
         self.players.insert(who.clone(), pause);
         if let Some(notes) = &self.notes {
@@ -495,13 +506,17 @@ impl Peace {
         if self.players.get(&who).is_some_and(|p| p.died || p.until > now + seconds) {
             return;
         }
-        let pause = Pause { began: now, until: now + seconds, died: false };
+        let pause = Pause { began: now, until: now + seconds, died: false, mood: true };
         self.players.insert(who.clone(), pause);
         self.write(who, Some(pause));
     }
 
     pub fn holds(&self, name: &str, now: u64) -> bool {
         !self.players.is_empty() && self.players.get(&name.to_lowercase()).is_some_and(|p| now < p.until)
+    }
+
+    pub fn after_death(&self, name: &str) -> bool {
+        self.players.get(&name.to_lowercase()).is_some_and(|p| p.died)
     }
 
     /// Several bots can see the same death. Only the first announces it.
@@ -515,7 +530,7 @@ impl Peace {
             return false;
         }
         let announce = old.is_none_or(|p| !p.died);
-        let pause = Pause { began: now, until: now + seconds, died };
+        let pause = Pause { began: now, until: now + seconds, died, mood: false };
         if old.is_none_or(|p| p.until < pause.until || !p.died) {
             self.players.insert(who.clone(), pause);
             self.write(who, Some(pause));
@@ -526,7 +541,9 @@ impl Peace {
     /// They struck a bot. In the first seconds that still belongs to the fight before.
     pub fn end(&mut self, name: &str, now: u64) {
         let who = name.to_lowercase();
-        if self.players.get(&who).is_some_and(|p| now >= p.began + LAST_BLOWS_SECONDS) {
+        let Some(p) = self.players.get(&who) else { return };
+        let seconds = if p.died || p.mood { TRUCE_SECONDS } else { HUNT_REPLY_SECONDS };
+        if now >= p.began + seconds {
             self.players.remove(&who);
             self.write(who, None);
         }
@@ -556,11 +573,17 @@ impl Peace {
 }
 
 /// The memory of all bots in one world. Without a file nothing is kept.
-#[derive(Default)]
 pub struct Memory {
     all: HashMap<String, Remembered>,
+    grudges_since: u64,
     pub(crate) peace: Peace,
     writer: Option<(Sender<Note>, JoinHandle<()>)>,
+}
+
+impl Default for Memory {
+    fn default() -> Self {
+        Self { all: HashMap::new(), grudges_since: crate::wardrobe::today(), peace: Peace::default(), writer: None }
+    }
 }
 
 impl Memory {
@@ -571,6 +594,7 @@ impl Memory {
         let mut db = Connection::open(path).with_context(|| format!("cannot open {}", path.display()))?;
         for_nobody_else(path)?;
         migrate(&mut db).with_context(|| format!("cannot use {}", path.display()))?;
+        let grudges_since = db.query_row("SELECT since FROM grudge_start", [], |row| row.get(0))?;
         tidy(&db, now)?;
         let all = read(&db, world, now).with_context(|| format!("cannot read {}", path.display()))?;
         let (notes, inbox) = channel();
@@ -579,13 +603,14 @@ impl Memory {
         let (path, world) = (path.to_path_buf(), world.to_string());
         let thread =
             std::thread::Builder::new().name("memory".into()).spawn(move || write_down(&db, &path, &world, &inbox))?;
-        Ok(Self { all, peace, writer: Some((notes, thread)) })
+        Ok(Self { all, grudges_since, peace, writer: Some((notes, thread)) })
     }
 
     /// What this bot remembers, and the pen it writes with.
     pub fn of(&self, bot: &str) -> (Remembered, Option<Pen>) {
         let bot = bot.to_lowercase();
-        let remembered = self.all.get(&bot).cloned().unwrap_or_default();
+        let mut remembered = self.all.get(&bot).cloned().unwrap_or_default();
+        remembered.grudges_since = Some(self.grudges_since);
         (remembered, self.writer.as_ref().map(|(notes, _)| Pen { bot, notes: notes.clone() }))
     }
 
@@ -740,9 +765,9 @@ fn tidy(db: &Connection, now: u64) -> rusqlite::Result<()> {
 }
 
 fn read_peace(db: &Connection, world: &str, now: u64) -> rusqlite::Result<HashMap<String, Pause>> {
-    let mut query = db.prepare("SELECT who, began, until, died FROM peace WHERE world = ?1 AND until > ?2")?;
+    let mut query = db.prepare("SELECT who, began, until, died, mood FROM peace WHERE world = ?1 AND until > ?2")?;
     let rows = query.query_map(params![world, now], |row| {
-        Ok((row.get(0)?, Pause { began: row.get(1)?, until: row.get(2)?, died: row.get(3)? }))
+        Ok((row.get(0)?, Pause { began: row.get(1)?, until: row.get(2)?, died: row.get(3)?, mood: row.get(4)? }))
     })?;
     rows.collect()
 }
@@ -872,13 +897,13 @@ fn write_down(db: &Connection, path: &Path, world: &str, inbox: &Receiver<Note>)
 fn write(db: &Connection, world: &str, note: Note) -> rusqlite::Result<()> {
     match note {
         Note::Mood { who, pause, restart } => db.execute(
-            "INSERT OR REPLACE INTO peace (world, who, began, until, died)
-             VALUES (?1, ?2, ?3, ?4, 0), (?1, ?5, ?3, ?6, 0)",
+            "INSERT OR REPLACE INTO peace (world, who, began, until, died, mood)
+             VALUES (?1, ?2, ?3, ?4, 0, 1), (?1, ?5, ?3, ?6, 0, 1)",
             params![world, MOOD, pause.began, restart, who, pause.until],
         ),
         Note::Peace { who, pause: Some(p) } => db.execute(
-            "INSERT OR REPLACE INTO peace (world, who, began, until, died) VALUES (?1, ?2, ?3, ?4, ?5)",
-            params![world, who, p.began, p.until, p.died],
+            "INSERT OR REPLACE INTO peace (world, who, began, until, died, mood) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            params![world, who, p.began, p.until, p.died, p.mood],
         ),
         Note::Peace { who, pause: None } => {
             let remove = "DELETE FROM peace WHERE world = ?1 AND who = ?2";
@@ -1078,6 +1103,8 @@ mod tests {
         assert!(back.peace.holds("Ember", now + HOUR - 1) && !back.peace.holds("Ember", now + HOUR));
         assert!(back.peace.tried_today(now + 2 * HOUR - 1) && !back.peace.tried_today(now + 2 * HOUR));
         assert!(!back.peace.fighting("ember"));
+        back.peace.end("Ember", now + 6);
+        assert!(!back.peace.holds("Ember", now + 6));
     }
 
     #[test]
@@ -1086,19 +1113,86 @@ mod tests {
         let now = crate::wardrobe::today();
         let mut bond = Bond::default();
         bond.note(What::Attacked, now);
-        {
+        let empty = {
             let memory = Memory::open(&folder.file(), "here").unwrap();
             let (nothing, pen) = memory.of("Mira");
-            assert_eq!(nothing, Remembered::default());
+            assert_eq!(nothing, Remembered { grudges_since: Some(memory.grudges_since), ..Remembered::default() });
             pen.unwrap().write(&moment(What::Attacked, "Bruno", now), Some(bond));
-        }
+            nothing
+        };
         let expected = Remembered {
+            grudges_since: empty.grudges_since,
             bonds: vec![("Bruno".into(), bond)],
             moments: vec![moment(What::Attacked, "Bruno", now)],
             ..Remembered::default()
         };
         assert_eq!(Memory::open(&folder.file(), "here").unwrap().of("mira").0, expected);
-        assert_eq!(Memory::open(&folder.file(), "there").unwrap().of("mira").0, Remembered::default());
+        assert_eq!(Memory::open(&folder.file(), "there").unwrap().of("mira").0, empty);
+    }
+
+    #[test]
+    fn version_eight_keeps_old_wrongs_but_only_new_ones_can_start_a_hunt() {
+        let folder = Folder::new("grudges");
+        let file = folder.file();
+        let now = crate::wardrobe::today();
+        {
+            let db = Connection::open(&file).unwrap();
+            db.execute_batch(&MIGRATIONS[..8].concat()).unwrap();
+            db.execute_batch("PRAGMA user_version = 8").unwrap();
+            db.execute("INSERT INTO bonds VALUES ('here', 'bot', 'foe', 'Foe', -9, ?1, 0, 1, 0, 1)", [now]).unwrap();
+            for what in ["attacked", "killed"] {
+                db.execute(
+                    "INSERT INTO moments (world, bot, who, name, what, at) VALUES ('here', 'bot', 'foe', 'Foe', ?1, ?2)",
+                    params![what, now - 60],
+                ).unwrap();
+            }
+        }
+        let since = {
+            let memory = Memory::open(&file, "here").unwrap();
+            let (before, pen) = memory.of("Bot");
+            assert_eq!(before.moments.len(), 2);
+            assert_eq!((before.bonds[0].1.hurt, before.bonds[0].1.killed), (1, 1));
+            let since = before.grudges_since.unwrap();
+            assert!((now..=crate::wardrobe::today()).contains(&since));
+            pen.unwrap().write(&moment(What::Attacked, "Foe", since), None);
+            since
+        };
+        let memory = Memory::open(&file, "here").unwrap();
+        let after = memory.of("Bot").0;
+        assert_eq!(after.grudges_since, Some(since));
+        assert_eq!(after.moments.len(), 3);
+        assert_eq!(after.moments[2], moment(What::Attacked, "Foe", since));
+        let db = Connection::open(&file).unwrap();
+        assert_eq!(db.query_row("SELECT count(*) FROM grudge_start", [], |row| row.get::<_, u64>(0)).unwrap(), 1);
+    }
+
+    #[test]
+    fn version_eight_promises_including_a_killers_victim_keep_the_six_second_truce() {
+        let mut db = Connection::open_in_memory().unwrap();
+        db.execute_batch(&MIGRATIONS[..8].concat()).unwrap();
+        db.execute_batch("PRAGMA user_version = 8").unwrap();
+        for who in [MOOD, "ember", "ana"] {
+            db.execute("INSERT INTO peace VALUES ('here', ?1, 100, 3700, 0)", [who]).unwrap();
+        }
+        migrate(&mut db).unwrap();
+        let mut peace = Peace { players: read_peace(&db, "here", 100).unwrap(), ..Peace::default() };
+        assert!(peace.tried_today(106));
+        for name in ["Ember", "Ana"] {
+            peace.end(name, 105);
+            assert!(peace.holds(name, 105));
+            peace.end(name, 106);
+            assert!(!peace.holds(name, 106));
+        }
+    }
+
+    #[test]
+    fn a_failed_ninth_migration_leaves_version_eight_without_a_cutoff() {
+        let mut db = Connection::open_in_memory().unwrap();
+        db.execute_batch(&MIGRATIONS[..8].concat()).unwrap();
+        db.execute_batch("PRAGMA user_version = 8; ALTER TABLE peace ADD COLUMN mood INTEGER").unwrap();
+        assert!(migrate(&mut db).is_err());
+        assert_eq!(db.query_row("PRAGMA user_version", [], |row| row.get::<_, u64>(0)).unwrap(), 8);
+        assert!(db.prepare("SELECT since FROM grudge_start").is_err());
     }
 
     #[test]
@@ -1143,9 +1237,9 @@ mod tests {
             assert!(!memory.peace.holds("Ana", now + 3 * DAY));
             assert!(memory.peace.holds("Ben", now + HOUR - 1));
             assert!(!memory.peace.holds("Ben", now + HOUR));
-            memory.peace.end("BeN", now + 5);
-            assert!(memory.peace.holds("Ben", now + 5));
-            memory.peace.end("BeN", now + 6);
+            memory.peace.end("BeN", now + 59);
+            assert!(memory.peace.holds("Ben", now + 59));
+            memory.peace.end("BeN", now + 60);
             memory.peace.limit(|died| if died { DAY } else { HOUR });
         }
         let db = Connection::open(&file).unwrap();
@@ -1293,7 +1387,10 @@ mod tests {
         assert_eq!(friends("Tam Hollis"), ["Ana", "Edda Rook"]);
         assert_eq!(memory.of("Edda Rook").0.moments, [moment(What::Helped, "Tam Hollis", now)]);
         assert_eq!(memory.of("Edda Rook").0.voyages, [voyage]);
-        assert_eq!(memory.of("Bot One").0, Remembered::default());
+        assert_eq!(
+            memory.of("Bot One").0,
+            Remembered { grudges_since: Some(memory.grudges_since), ..Remembered::default() }
+        );
         let db = Connection::open(folder.file()).unwrap();
         let text = |sql: &str| db.query_row(sql, [], |row| row.get::<_, String>(0)).unwrap();
         assert_eq!(text("SELECT what FROM diary WHERE bot = 'edda rook'"), "hunted with Tam Hollis and Bot Twofold");

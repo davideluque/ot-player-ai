@@ -363,13 +363,13 @@ fn one_that_notices_late_does_not_go_on_even_if_the_peace_is_over() {
     let (mut second, mut other) = joined(&first, 2);
     other.creatures.get_mut(&ANA).unwrap().skull = Skull::None;
     turn(&mut second, &other, 12.0);
-    first.shared.bands.borrow_mut().peace.end("Ana", 100_006);
-    assert!(!first.shared.bands.borrow().peace.holds("Ana", 100_006));
+    first.shared.bands.borrow_mut().peace.end("Ana", 100_060);
+    assert!(!first.shared.bands.borrow().peace.holds("Ana", 100_060));
     let out = turn(&mut first, &world, 18.5);
     no_blow(&out);
     assert!(out.contains(&Deed::Attack(0)) && catch(&out, true));
     assert!(first.reflexes.return_blow("Ana", 19.0));
-    assert!(!first.shared.bands.borrow().peace.holds("Ana", 100_006));
+    assert!(!first.shared.bands.borrow().peace.holds("Ana", 100_060));
 }
 
 #[test]
