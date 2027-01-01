@@ -363,7 +363,7 @@ fn with_joining_off_only_a_solo_search_gets_a_roll() {
         } else {
             let (mut other, mut its_world) = bot(0.0);
             attempt(&mut other, &mut its_world);
-            expected = other.rng;
+            expected = other.rng.clone();
         }
         assert_eq!(ben.rng.clone().next_u64(), expected.next_u64(), "{level:?}");
     }
