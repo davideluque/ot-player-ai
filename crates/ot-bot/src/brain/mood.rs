@@ -76,7 +76,8 @@ impl Brain {
     pub(super) fn had_it_coming(&self, world: &World, by: &str) -> bool {
         let picked = match &self.mood {
             Mood::Bored { victims, .. } => !victims.is_empty(),
-            Mood::Over { .. } => tree::open_to_attack(world),
+            // For striking somebody with a skull the server gives none, but it still bars the temple.
+            Mood::Over { .. } => tree::open_to_attack(world) || world.conditions.has(Condition::ProtectionZoneBlock),
             _ => false,
         };
         picked && !self.shared.bots.borrow().contains(&by.to_lowercase())

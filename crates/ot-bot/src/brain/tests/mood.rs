@@ -1060,7 +1060,7 @@ fn the_victims_answer_is_no_wrong_even_after_a_death_two_hours_and_a_login() {
 
 #[test]
 fn a_bot_gone_in_its_mood_leaves_its_witnesses_no_excuse() {
-    let (mut brain, world) = encounter(false);
+    let (mut brain, world) = encounter(true);
     assert!(strike(&mut brain, &world) && brain.bored());
     let (bands, soon) = (Rc::clone(&brain.shared.bands), (brain.clock)() + 60.0);
     bands.borrow_mut().mood_bot = Some((brain.shared.name.clone(), soon + 7200.0));
@@ -1085,6 +1085,7 @@ fn a_helpers_blocked_blow_is_no_wrong_either_but_only_once_it_has_picked_on_some
         let (mut brain, mut world) = visitor_with_chat();
         if picked {
             assert!(strike(&mut brain, &world));
+            world.creatures.get_mut(&ME).unwrap().skull = Skull::White;
         } else {
             world.creatures.remove(&ANA);
             turn(&mut brain, &world, 1.0);
