@@ -1152,6 +1152,7 @@ impl Drop for Brain {
     fn drop(&mut self) {
         self.end_search(skull_hunt::LEAVING);
         self.release_mood();
+        self.end_witness_excuse();
         self.drop_skull_claim();
         self.shared.claims.borrow_mut().release(self.shared.owner);
         self.shared.claims.borrow_mut().hunts_no_more(self.shared.owner);

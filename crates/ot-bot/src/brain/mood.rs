@@ -191,13 +191,20 @@ impl Brain {
         self.gets_out = Some(self.skull_hunt.turn);
     }
 
-    pub(super) fn end_mood(&mut self) {
-        self.release_mood();
-        let Mood::Bored { day, victims, .. } = &mut self.mood else { return };
-        // A witness may receive the fatal blow one frame after us.
+    /// Witnesses excuse whoever strikes a bot in the mood, and may see the last blow a frame later.
+    pub(super) fn end_witness_excuse(&self) {
+        if !self.bored() {
+            return;
+        }
         if let Some((_, until)) = &mut self.shared.bands.borrow_mut().mood_bot {
             *until = (self.clock)() + super::temperament::KILLED_WITHIN_SECONDS;
         }
+    }
+
+    pub(super) fn end_mood(&mut self) {
+        self.release_mood();
+        self.end_witness_excuse();
+        let Mood::Bored { day, victims, .. } = &mut self.mood else { return };
         self.mood = Mood::Over { day: *day, victims: std::mem::take(victims) };
         self.temper = self.behavior.temperaments.of(&self.shared.born, self.shared.temperament.as_deref());
         self.prowl.forget(&mut self.mover);

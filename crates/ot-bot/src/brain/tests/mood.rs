@@ -1052,3 +1052,24 @@ fn the_victims_answer_is_no_wrong_even_after_a_death_two_hours_and_a_login() {
         assert!(!people.answers_mood("Ember"));
     }
 }
+
+#[test]
+fn a_bot_gone_in_its_mood_leaves_its_witnesses_no_excuse() {
+    let (mut brain, world) = encounter(false);
+    assert!(strike(&mut brain, &world) && brain.bored());
+    let (bands, soon) = (Rc::clone(&brain.shared.bands), (brain.clock)() + 60.0);
+    bands.borrow_mut().mood_bot = Some((brain.shared.name.clone(), soon + 7200.0));
+    drop(brain);
+    assert!(bands.borrow().mood_bot.as_ref().is_some_and(|(_, until)| *until <= soon));
+}
+
+#[test]
+fn a_second_helper_does_not_make_the_first_guilty() {
+    let mut people = People::default();
+    people.excuse_replies("Spark", 0.0, 6.0);
+    people.excuse_replies("Frost", 7.0, 6.0);
+    people.hurt("Spark", 5.0);
+    assert_eq!(people.standing("Spark").hurt, 0);
+    people.hurt("Spark", 8.0);
+    assert_eq!(people.standing("Spark").hurt, 1);
+}

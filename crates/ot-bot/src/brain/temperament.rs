@@ -503,7 +503,8 @@ impl People {
     /// A player we went looking for may hit back before we actually attack.
     pub(super) fn excuse_replies(&mut self, name: &str, now: f64, seconds: f64) {
         let at = now + self.session_began;
-        self.picked_on.retain(|(_, when)| at < when.end);
+        // A blow is remembered for a minute, and what excused it just as long.
+        self.picked_on.retain(|(_, when)| at < when.end + 60.0);
         self.picked_on.push((name.to_lowercase(), at..at + seconds));
     }
 
