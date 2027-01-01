@@ -1871,9 +1871,7 @@ runes = [{ name = "bolt rune", vocations = ["druid"], count = 5, health = 500, k
         ana_strikes(&mut brain, &world, 20.0);
         turn(&mut brain, &world, 20.0);
         world.conditions = Conditions::NONE.with(Condition::Burning);
-        brain.on_events(&world, &[ana_hit()], 23.0);
-        turn(&mut brain, &world, 23.0);
-        brain.on_events(&world, &[ana_hit(), Event::Died], 26.0);
+        brain.on_events(&world, &[ana_hit(), Event::Died], 22.5);
         let standing = brain.shared.people.borrow().standing("Ana");
         assert_eq!((standing.hurt, standing.killed), (1, 1));
     }
