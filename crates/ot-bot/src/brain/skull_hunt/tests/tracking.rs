@@ -149,11 +149,10 @@ fn a_no_of_the_last_hour_is_no_reason_to_set_out() {
 }
 
 #[test]
-fn a_missed_departure_is_never_retried() {
-    for case in
-        ["weak", "strong", "no looks", "trade", "trip", "peace", "avenged", "exempt", "bot", "settled", "off", "low"]
-    {
+fn a_refusal_is_final() {
+    for case in ["weak", "strong", "no looks", "peace", "avenged", "exempt", "bot", "settled", "off"] {
         let (mut brain, mut world) = ready("Ana");
+        report(&mut brain, &mut world, Report::VipLogin(7), 0.0);
         match case {
             "weak" => world.creatures.get_mut(&ANA).unwrap().speed = world.rules.walking.speed_at(10),
             "strong" => world.creatures.get_mut(&ANA).unwrap().speed = world.rules.walking.speed_at(39),
@@ -161,26 +160,161 @@ fn a_missed_departure_is_never_retried() {
                 world.creatures.remove(&ANA);
                 assert!(world.rules.looks.is_none());
             }
-            "trade" => world.trading = true,
-            "trip" => brain.trip = Some(0),
             "peace" => brain.leave_in_peace("Ana", false),
             "avenged" => brain.shared.people.borrow_mut().last_avenged = Some(crate::wardrobe::today()),
             "exempt" => Rc::make_mut(&mut brain.behavior).temperaments.never_hunted.push("ana".into()),
             "bot" => {
                 brain.shared.bots.borrow_mut().insert("ana".into());
             }
-            "settled" => brain.shared.people.borrow_mut().avenged("Ana"),
+            "settled" => {
+                let mut people = brain.shared.people.borrow_mut();
+                people.avenged("Ana");
+                people.last_avenged = None;
+            }
             "off" => Rc::make_mut(&mut brain.behavior).hunts.grudges = false,
-            "low" => world.stats.mana = 10,
             _ => unreachable!(),
         }
-        assert!(!attempt(&mut brain, &mut world).contains(&cast(&world, "Ana")), "{case}");
-        world.trading = false;
-        world.stats.mana = 100;
-        brain.trip = None;
-        turn(&mut brain, &world, 902.0);
+        brain.rng = willing();
+        assert!(!turn(&mut brain, &world, 900.0).contains(&cast(&world, "Ana")), "{case}");
+        let lines = brain.refusals();
+        assert_eq!(lines.len(), usize::from(case != "off"), "{case}");
+        assert!(lines.iter().all(|l| l.starts_with("does not go looking for Ana: ")));
+        assert!(brain.skull_hunt.due_search(960.0).is_none(), "{case}");
         assert!(!brain.locating(), "{case}");
     }
+}
+
+#[test]
+fn a_login_waits_for_trade_mana_room_and_the_end_of_an_errand() {
+    for case in ["trade", "low", "unload", "counter"] {
+        let (mut brain, mut world) = ready("Ana");
+        match case {
+            "trade" => world.trading = true,
+            "low" => world.stats.mana = 10,
+            "unload" => brain.unload = true,
+            _ => brain.at_a_counter = true,
+        }
+        assert!(!attempt(&mut brain, &mut world).contains(&cast(&world, "Ana")), "{case}");
+        assert!(!brain.locating() && brain.refusals().is_empty(), "{case}");
+        world.trading = false;
+        world.stats.mana = 100;
+        brain.unload = false;
+        brain.at_a_counter = false;
+        brain.rng = willing();
+        assert!(turn(&mut brain, &world, 960.0).contains(&cast(&world, "Ana")), "{case}");
+    }
+}
+
+fn login(brain: &mut Brain, world: &mut World) -> f64 {
+    let at = brain.rng.clone().range(120.0, 900.0);
+    report(brain, world, Report::VipLogin(7), 0.0);
+    at
+}
+
+#[test]
+fn it_finishes_the_monster_then_rolls_once() {
+    let (mut brain, mut world) = ready("Ana");
+    let (mut without_login, _) = ready("Ana");
+    Rc::make_mut(&mut brain.behavior).hunts.joins = 0.0;
+    without_login.behavior = Rc::clone(&brain.behavior);
+    let at = login(&mut brain, &mut world);
+    without_login.rng = brain.rng.clone();
+    appears(&mut world, RAT, "Rat", Position::new(114, 100, 7));
+    for bot in [&mut brain, &mut without_login] {
+        bot.on_events(&world, &[Event::AttackedBy { id: RAT }], at);
+        assert!(turn(bot, &world, at).contains(&Deed::Attack(RAT)));
+    }
+    assert_eq!(brain.rng.clone().next_u64(), without_login.rng.next_u64());
+    assert!(!brain.locating() && brain.refusals().is_empty());
+    world.creatures.get_mut(&RAT).unwrap().visible = false;
+    brain.on_events(&world, &[Event::CreatureGone { id: RAT }], at + 60.0);
+    brain.rng = willing();
+    let mut expected = brain.rng.clone();
+    expected.unit();
+    assert!(turn(&mut brain, &world, at + 60.0).contains(&cast(&world, "Ana")));
+    assert_eq!(brain.rng.clone().next_u64(), expected.next_u64());
+}
+
+#[test]
+fn waiting_ends_once_at_the_deadline_or_at_logout() {
+    for logout in [false, true] {
+        let (mut brain, mut world) = ready("Ana");
+        let at = login(&mut brain, &mut world);
+        world.trading = true;
+        for now in [at, at + 60.0, at + 899.0] {
+            turn(&mut brain, &world, now);
+            assert!(!brain.locating() && brain.refusals().is_empty());
+        }
+        if logout {
+            report(&mut brain, &mut world, Report::VipLogout(7), at + 899.5);
+        } else {
+            turn(&mut brain, &world, at + 900.0);
+        }
+        let why = if logout { OFFLINE } else { OTHER_THINGS };
+        assert_eq!(brain.refusals(), [format!("does not go looking for Ana: {}", why.0)]);
+        assert!(!brain.news().iter().any(|l| l.contains("looking for")));
+        world.trading = false;
+        brain.rng = willing();
+        turn(&mut brain, &world, at + 910.0);
+        assert!(!brain.locating() && brain.refusals().is_empty());
+        assert_eq!(brain.shared.bands.borrow().sent_against("Ana"), 0);
+    }
+}
+
+#[test]
+fn only_a_won_roll_gives_back_the_hunting_ground() {
+    for goes in [false, true] {
+        let (mut brain, mut world) = ready("Ana");
+        let here = world.pos.unwrap();
+        let mut map = crate::knowledge::tests::knowledge(&["T..............r................", ":", ":"]);
+        map.learn_spells(&healing_spells());
+        brain.shared.knowledge = Rc::new(map);
+        brain.mover = crate::mover::Mover::new(Rc::clone(&brain.shared.knowledge));
+        brain.trip = Some(0);
+        assert_eq!(brain.hunting_ground().unwrap().center, here);
+        brain.plan_fights = true;
+        let claims = Rc::clone(&brain.shared.claims);
+        claims.borrow_mut().hunts_at(here, 1, 1, pieces::CLAIM_HOLD);
+        assert!(claims.borrow_mut().claim(here, 1, pieces::CLAIM_HOLD));
+        if !goes {
+            Rc::make_mut(&mut brain.behavior).hunts.tracks = 1e-12;
+        }
+        assert_eq!(attempt(&mut brain, &mut world).contains(&cast(&world, "Ana")), goes);
+        assert_eq!(claims.borrow().held_by(1).is_none(), goes);
+        assert_eq!(claims.borrow().hunts_where(1).is_none(), goes);
+        assert_eq!(brain.trip.is_none(), goes);
+        if goes {
+            assert!(!brain.trip_over && !brain.plan_fights && brain.chooser.current.is_none());
+            turn(&mut brain, &world, 906.0);
+            assert!(!brain.locating());
+            turn(&mut brain, &world, 907.0);
+            assert_eq!(brain.chooser.since(), 907.0);
+        } else {
+            assert_eq!(brain.refusals(), ["does not go looking for Ana: not today"]);
+            Rc::make_mut(&mut brain.behavior).hunts.tracks = 1.0;
+            brain.rng = willing();
+            turn(&mut brain, &world, 960.0);
+            assert!(!brain.locating() && brain.refusals().is_empty());
+        }
+    }
+}
+
+#[test]
+fn a_due_retry_does_not_take_the_turn_of_a_skulled_player() {
+    let (mut brain, mut world) = ready("Ana");
+    Rc::make_mut(&mut brain.behavior).hunts.skulls = true;
+    world.trading = true;
+    attempt(&mut brain, &mut world);
+    appears(&mut world, ANA + 1, "Bob", Position::new(117, 100, 7));
+    let other = world.creatures.get_mut(&(ANA + 1)).unwrap();
+    other.skull = Skull::Red;
+    other.speed = world.rules.walking.speed_at(25);
+    turn(&mut brain, &world, 904.0);
+    assert!(!brain.skull_hunt.meetings["bob"].decided);
+    turn(&mut brain, &world, 905.0);
+    assert!(brain.skull_hunt.meetings["bob"].decided);
+    assert_eq!(brain.refusals(), [format!("lets Bob be: {}", EXEMPT.0)]);
+    assert!(!brain.locating());
 }
 
 #[test]
