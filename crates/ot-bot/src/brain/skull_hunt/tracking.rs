@@ -55,6 +55,20 @@ pub(crate) fn bearing(spell: &Locate, name: &str, text: &str) -> Option<Bearing>
     })
 }
 
+/// The spell gives an eighth of the compass. Compare the slope without rounding at the borders.
+pub(super) fn compass(from: Position, to: Position) -> Option<Direction> {
+    let dx = i32::from(to.x) - i32::from(from.x);
+    let dy = i32::from(to.y) - i32::from(from.y);
+    let rise = dy.abs() * 10_000;
+    if rise < dx.abs() * 4142 {
+        Direction::from_delta(dx.signum(), 0)
+    } else if rise < dx.abs() * 24_142 {
+        Direction::from_delta(dx.signum(), dy.signum())
+    } else {
+        Direction::from_delta(0, dy.signum())
+    }
+}
+
 impl Tracking {
     pub(in crate::brain) fn after(&self, name: &str) -> bool {
         self.search.as_ref().is_some_and(|s| s.name.eq_ignore_ascii_case(name))
@@ -473,12 +487,16 @@ impl Brain {
             .copied()
             .filter(|&p| p.z == here.z && ground.is_none_or(|g| tree::is_on(g, p)) && self.trail_safe(world, here, p))
             .min_by_key(|p| p.distance(place));
-        let safe_way = |&goal: &Position| {
-            goal != here
-                && k.route_fearing(here, goal, 0, 0, self.mover.fears())
-                    .is_some_and(|path| path.iter().all(|&p| p.z == here.z && self.trail_safe(world, here, p)))
-        };
+        let safe_way = |&goal: &Position| self.safe_way(world, here, here, goal);
         crossing.filter(safe_way).or_else(|| ground.map(|g| g.center).filter(safe_way))
+    }
+
+    fn safe_way(&self, world: &World, from: Position, here: Position, goal: Position) -> bool {
+        let k = &self.shared.knowledge;
+        goal != here
+            && k.route_fearing(here, goal, 0, 0, self.mover.fears()).is_some_and(|path| {
+                path.iter().all(|&p| p.z == here.z && !k.is_door(p) && self.trail_safe(world, from, p))
+            })
     }
 
     fn trail_safe(&self, world: &World, from: Position, p: Position) -> bool {
@@ -499,10 +517,57 @@ impl Brain {
             && !tree::keeps_away_from(&around, p)
     }
 
+    fn next_stop(&self, world: &World, search: &Search, answer: Bearing) -> Option<Position> {
+        let Bearing(Some(dir), 0, min, max) = answer else { return None };
+        let (here, from) = (world.pos?, search.from?);
+        let k = &self.shared.knowledge;
+        let max = max.min(k.hunt_reach(here));
+        if min > max {
+            return None;
+        }
+        let fits = |&p: &Position| {
+            p.z == here.z
+                && (min..=max).contains(&here.distance(p))
+                && compass(here, p) == Some(dir)
+                && !search.tried.contains(&p)
+        };
+        // Keep only the three closest to thirty before checking trails.
+        let mut crossings = BTreeSet::new();
+        for p in self.skull_hunt.tracking.visited.iter().copied().filter(fits) {
+            crossings.insert((here.distance(p).abs_diff(30), p));
+            if crossings.len() > 3 {
+                crossings.pop_last();
+            }
+        }
+        let mut checked = BTreeSet::new();
+        let mut safe =
+            |&p: &Position| checked.insert(p) && self.trail_safe(world, from, p) && self.safe_way(world, from, here, p);
+        if let Some(goal) = crossings.into_iter().map(|(_, p)| p).find(&mut safe) {
+            return Some(goal);
+        }
+
+        // Try the middle and both sides of the eighth, first about thirty steps away.
+        let (dx, dy) = dir.delta();
+        let preferred = 30.clamp(min, max);
+        for distance in [preferred, preferred.midpoint(min), preferred.midpoint(max), min, max] {
+            let d = distance as i32;
+            for side in [0, -d / 3, d / 3] {
+                let x = (dx * d - dy * side).clamp(-d, d);
+                let y = (dy * d + dx * side).clamp(-d, d);
+                let Some(at) = here.offset(x, y) else { continue };
+                let nearby = Direction::ALL.into_iter().filter_map(|dir| at.step(dir));
+                let goal = std::iter::once(at).chain(nearby).find(|&p| k.walkable(p));
+                if let Some(goal) = goal.filter(fits).filter(&mut safe) {
+                    return Some(goal);
+                }
+            }
+        }
+        None
+    }
+
     pub(in crate::brain) fn seek(&mut self, world: &World, now: f64, out: &mut Vec<Deed>) -> Result<(), Reason> {
         let spell = world.rules.locate.ok_or(DISABLED)?;
         let here = world.pos.ok_or(LOST_SIGHT)?;
-        let k = &self.shared.knowledge;
         let owner = self.shared.owner;
         let s = self.skull_hunt.tracking.search.as_mut().ok_or(NO_HUNT)?;
         if let Some(gathering) = &mut s.gathering {
@@ -532,28 +597,11 @@ impl Brain {
         if company::by_name(world, &s.name).is_some() {
             return Ok(());
         }
-        if let Some(Bearing(dir, floor, min, max)) = s.answer {
+        if let Some(answer @ Bearing(_, _, _, max)) = s.answer {
             if max == u32::MAX && s.far {
                 return Err(TOO_FAR);
             }
-            let fits = |p: &Position| {
-                let d = here.distance(*p);
-                d > 0
-                    && !s.tried.contains(p)
-                    && (min..=max.min(k.hunt_reach(here))).contains(&d)
-                    && floor == 0
-                    && here.z == p.z
-                    && here.direction_to(*p) == dir
-                    && self.trail_safe(world, from, *p)
-            };
-            let goal = self
-                .skull_hunt
-                .tracking
-                .visited
-                .iter()
-                .filter(|p| fits(p))
-                .min_by_key(|p| here.distance(**p).abs_diff(30))
-                .copied();
+            let goal = self.next_stop(world, s, answer);
             let s = self.skull_hunt.tracking.search.as_mut().ok_or(NO_HUNT)?;
             if s.closest.is_none_or(|best| max < best) {
                 s.closest = Some(max);
